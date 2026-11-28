@@ -8,6 +8,7 @@
 * **アバター見た目・ダンス**: [memo/avatar-animation-ux.md](memo/avatar-animation-ux.md)（本線番号と非共有）
 * **既存 Facet 最小**: [slices/x000f-dash-facet-minimal.md](slices/x000f-dash-facet-minimal.md)（公式語彙のみ。**Fc 拡張は deferred** — §4.5）
 * **空きスライス ID**: **`x00f7`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
+* **Dash 差し替え正本**: [dash_single_board_plan.md](dash_single_board_plan.md)（x00f6 Dual 撤回後の単一空間板）
 
 ### 番号規約
 
@@ -59,7 +60,7 @@
 | Inspector（x00bc / [x00f2](slices/x00f2-inspector-setfield-commit.md) / [x00f3](slices/x00f3-soft-lease-visibility.md) / [x00f4](slices/x00f4-drag-volatile-commit.md)） | Desktop POS 2D スクラブ → 多軸 1 Commit；SoftLease chrome | XR スクラブ・ネット揮発・Presence 名は非保証 |
 | XR レーザー | **L0+L1+L2 done**（Primary＋Settings＋XR smooth） | ShowInDesktop 可視化ビームは → L3；XR Stickiness は非保証 |
 | `InteractionLaserConfig` | Settings 露出＋`laser.json` 永続（[x00ee](slices/x00ee-laser-settings-l1.md)） | Desktop ビーム描画本体（→ L3） |
-| Dash | **U0 done**（[x00f6](slices/x00f6-dash-plate-u0.md) Shell/Chrome 板）＋本文 CPU 過渡 | 本文全 prim 化は → U0.1 |
+| Dash | **CPU `dash_quad` 単一**（[x00f6](slices/x00f6-dash-plate-u0.md) Dual 板は **reverted**） | 単一空間板へ → [dash_single_board_plan.md](dash_single_board_plan.md) |
 | Facet | 公式 `FacetId` / Pinned Exit のみ（[x000f](slices/x000f-dash-facet-minimal.md)） | **Fc 拡張は deferred**（§4.5）。グリッド装着・ユーザー追加は当面やらない |
 | 文字 | DirectNumber ＋ Lens Static MSDF（[x00ed](slices/x00ed-static-msdf-t1.md)）＋ Dash 5×7 | CJK / 文言カタログは未（→ T2） |
 
@@ -77,9 +78,10 @@ T1  Static MSDF（ASCII / 数字 / アイコン）
 L1  Settings ↔ InteractionLaserConfig（Resonite LaserSettings 写像）
 F1  Inspector Commit / SoftLease 見える化 / ドラッグ揮発↔Commit
 L2  XR ビームへ角度変調スムージング本配線
-U0  公式 Dash 板経路（シェル＋Chrome）← **done**
-U0.1 / T2  Facet 本文 prim 化 / CJK＋IME（人承認）← **次**
-U1  公式 UI データ駆動
+U0  XR 板＋CPU 重ね Dual ← **reverted**（[x00f6](slices/x00f6-dash-plate-u0.md)）
+U-R* 単一空間板差し替え ← **次**（[dash_single_board_plan.md](dash_single_board_plan.md)・第一実装は U-R1）
+T2   CJK＋IME（人承認）— 板計画と並走可
+U1  公式 UI データ駆動（単一経路のあと）
 F2  AvatarRig host 配線 / アバター見た目 A / 剛体は別決
 U2  CustomUIX（ユーザー中身 — 信頼境界が要る・後段）
 G1  アクティブ板だけの任意 blur（実測後）
@@ -88,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** **U0.1**（Facet 本文 prim 化）または **T2 / E2-1**（人承認）。F0 / F1 / L0 / L1 / L2 / T1 / G0 / **[x00f6](slices/x00f6-dash-plate-u0.md) U0** **done**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** **U-R1**（Desktop も空間クアッドへ・[dash_single_board_plan.md](dash_single_board_plan.md)）を `x00f7` で切る想定。または **T2 / E2-1**（人承認）。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -188,7 +190,7 @@ Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 | ID | 内容 | 注意 |
 |:---|:---|:---|
 | **G0** | 軽量ガラス語彙の契約＋実装：半透明＋縁 glow＋内側グラデ。**背景ブラーなし**。シェル板だけでなく Card / Chrome / Control / Field も同じ語彙 | [x00ec](slices/x00ec-glass-material-g0.md) **done**。標準 α≈0.92。トークン・payload・シェーダ式は本節が正本 |
-| **U0** | 公式 Dash＝1 板＋Shell/Chrome prim | [x00f6](slices/x00f6-dash-plate-u0.md) **done**。本文 → U0.1 |
+| **U0** | XR 板 Dual（撤回） | [x00f6](slices/x00f6-dash-plate-u0.md) **reverted** → [dash_single_board_plan.md](dash_single_board_plan.md) |
 | **G1** | アクティブ最前面板だけの任意 blur / downsample | VR 90Hz が保てるときだけ。本線初期にしない |
 
 #### G0 保証する / しない
@@ -196,7 +198,7 @@ Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 | 保証する | 保証しない |
 |:---|:---|
 | 役割トークン（下表）と RoundedBox payload 意味（角丸・縁・glow） | 背景ブラー / grab-pass / downsample glass（→ G1） |
-| Uber-SDF 1 パスでの内側縦グラデ＋縁 soft glow | Dash 板配線・本文 prim 化（→ [x00f6](slices/x00f6-dash-plate-u0.md) U0 / U0.1） |
+| Uber-SDF 1 パスでの内側縦グラデ＋縁 soft glow | Dash Dual 板（x00f6 reverted）。単一板見た目は → [dash_single_board_plan.md](dash_single_board_plan.md) |
 | Desktop / XR / 将来 Web で **同一トークン＋同一 WGSL** | DOM/CSS `backdrop-filter`・プラットフォーム別マテリアル |
 | LOD2 板色を `ShellFill` 系に揃えること | MSDF / CJK（→ T）・Facet 並べ替え（→ Fc・**deferred**） |
 
@@ -253,7 +255,7 @@ payload = [corner_radius, border_thickness, glow, 0]
 |:---|:---|
 | **単一 SSoT** | トークン表は本節。実装定数は 1 モジュール。Web 到着時も同じ定数＋同じ WGSL |
 | **板経路が本保証** | 角丸・glow・内側グラデは Uber-SDF 板経路でのみ本保証 |
-| **CPU Dash 過渡** | U0 完了まで Desktop/XR の CPU Canvas は **同じ RGB/α を写す**（見た目近似）。角丸・glow は非保証 |
+| **CPU Dash 当面** | Desktop/XR とも CPU Canvas＋空間クアッド（単一経路）。角丸・glow の本保証は単一板計画 U-R3 |
 | **Web** | surface 未実装でもマテリアル分岐を作らない。CSS glass / `backdrop-filter` は採用しない |
 
 ```text
@@ -267,7 +269,7 @@ DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
 | ID | 保証 | 非保証 |
 |:---|:---|:---|
 | **G0** | トークン＋RoundedBox 見た目（グラデ・glow・α）の契約と実装 | Dash 全板移行完了、blur |
-| **U0** | 公式 Dash＝1 板＋Shell/Chrome prim（[x00f6](slices/x00f6-dash-plate-u0.md) **done**） | Facet 本文全移行・CustomUIX・Fc |
+| **U0** | XR 板 Dual（[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**） | 単一空間板は [dash_single_board_plan.md](dash_single_board_plan.md) |
 | **G1** | アクティブ 1 枚の任意 blur（実測後） | 本線初期 |
 
 ### 4.5 Fc — Facet 土台（**deferred・枠のみ**）
@@ -304,13 +306,13 @@ DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
 
 | ID | 内容 |
 |:---|:---|
-| **U0** | 公式 Dash を板＋`GpuUiPrim` 経路へ（[x00f6](slices/x00f6-dash-plate-u0.md) **done**・シェル＋Chrome） |
-| **U0.1** | 公式 Facet 本文の Card／Control／Msdf 段階移行（CPU content blit 縮小） |
-| **U1** | 公式 UI のデータ駆動（コードハードコードから剥がす） |
+| **U0** | XR 板 Dual（[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**） |
+| **U-R\*** | 単一空間板差し替え（[dash_single_board_plan.md](dash_single_board_plan.md)） |
+| **U1** | 公式 UI のデータ駆動（単一経路のあと・コードハードコードから剥がす） |
 | **U2** | ユーザー CustomUIX（Scene Store 疎データで共同編集可能な中身） |
 | **U3** | ワールド制御盤の本格結線（Dual-AST は別本線。Facet 拡張とは独立） |
 
-**U0 / U1** は公式 UI のまま進められる（Fc 前提ではない）。**U2** は Facet 拡張と同系の信頼境界（誰の中身をどこに載せるか）が要る — Fc deferred 中は本線優先にしない。**U2 より前に Resonite 流 Slot ツリー UIX を再発明しない。**
+**U-R\*** / **U1** は公式 UI のまま進められる（Fc 前提ではない）。**U2** は Facet 拡張と同系の信頼境界（誰の中身をどこに載せるか）が要る — Fc deferred 中は本線優先にしない。**U2 より前に Resonite 流 Slot ツリー UIX を再発明しない。** Dual 板の再導入は [dash_single_board_plan.md](dash_single_board_plan.md) の条件を満たすまで禁止。
 
 ### 4.7 E — Expansion（並走・後段）
 
@@ -339,8 +341,8 @@ DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
 
 | 候補 ID | slug | Wave | 状態 / DoD 要約 |
 |:---|:---|:---|:---|
-| **x00f6** | [dash-plate-u0](slices/x00f6-dash-plate-u0.md) | **U0** | **done** — Dash＝1 板＋Shell/Chrome prim |
-| **x00f7+** | （未定） | **U0.1** / **T2** / **U1** | 本文 prim 化／CJK＋IME（人承認）／データ駆動 |
+| **x00f6** | [dash-plate-u0](slices/x00f6-dash-plate-u0.md) | **U0** | **reverted** — Dual 板撤回 |
+| **x00f7+** | （未定） | **U-R1** / **T2** | Desktop 空間クアッド統一／CJK＋IME（人承認） |
 
 ---
 
@@ -397,4 +399,5 @@ DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
 | 2026-11-28 | Laser Default を Smooth/Start/Stick **0**（`≤0` raw パススルー）。x00f5=5 より Dash 反応が速い Empiric。レゾマガ全0＝Resonite 既定とは書かない |
 | 2026-11-28 | [x00f6](slices/x00f6-dash-plate-u0.md) **U0 ready** 発行（Dash＝1 板＋Shell/Chrome prim。本文全移行は U0.1）。次着手 U0 実装。空き `x00f7` |
 | 2026-11-28 | [x00f6](slices/x00f6-dash-plate-u0.md) **U0 done**（`pack_official_dash`・XR のみ板＋`plate_chrome`／Desktop は fullscreen overlay）。次 U0.1 または T2 |
+| 2026-11-29 | [x00f6](slices/x00f6-dash-plate-u0.md) **reverted**（Dual 撤回）。U0.1 草稿破棄。差し替え正本 [dash_single_board_plan.md](dash_single_board_plan.md)。次 U-R1（`x00f7` 想定） |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |
