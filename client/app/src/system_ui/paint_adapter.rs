@@ -2,7 +2,8 @@
 //!
 //! Guarantees: pure conversion; same draw order as `LayoutTree.draws`; Rect / Label / Icon;
 //! **scissor `clip` preserved** into GPU `clip_rect` (Settings scroll etc.); ASCII-only labels
-//! → Tier-1 MsdfGlyph; snapshot-stable PaintList lines; GPU prim spans for S4 partial upload.
+//! → Tier-1 MsdfGlyph / raster via `alchemy_ui_text`; snapshot-stable PaintList lines;
+//! GPU prim spans for S4 partial upload.
 //!
 //! Non-guarantees:
 //! - pixel-perfect Desktop snap (→ F3); CPU paint skip on clean frames (→ F4)
@@ -28,7 +29,8 @@ use alchemy_ui_core::{Color as UiColor, NodeKey, PaintKind, PaintList, PaintPrim
 
 use crate::spatial_lens::glass::{MUTED, TEXT};
 use crate::spatial_lens::msdf::{
-    msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId, DASH_ADVANCE_SCALE,
+    flags_for_size, msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId,
+    DASH_ADVANCE_SCALE,
 };
 use crate::spatial_lens::prim::{pack_panel_kind, rounded_box_payload, GpuUiPrim, UiPrimKind};
 
@@ -212,11 +214,17 @@ pub fn pack_paint_to_gpu(
                 if let Some(name) = meta.icon {
                     if let Some(id) = map_dash_icon(name) {
                         let uv = uv_for_icon(id);
+                        let icon_h = board_rect[3].max(1.0);
+                        let flags = flags_for_size(icon_h);
                         out.push(GpuUiPrim {
                             rect: board_rect,
                             clip_rect: clip,
                             payload: msdf_glyph_payload(uv),
-                            panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::MsdfGlyph, 0),
+                            panel_and_kind: pack_panel_kind(
+                                panel_index,
+                                UiPrimKind::MsdfGlyph,
+                                flags,
+                            ),
                             // Chrome tone (PaintPrim may stay MUTED for unmapped placeholders).
                             color_rgba: TEXT.packed(),
                             border_rgba: 0,
@@ -235,10 +243,10 @@ pub fn pack_paint_to_gpu(
                 } else if let Some(label) = &meta.label {
                     if label_is_tier1_ascii(&label.text) {
                         let scale = label.scale.max(1.0);
-                        let glyph_h = 7.0 * scale;
-                        let glyph_w = 5.0 * scale;
+                        // x00f9: em size; layout quad = bearing + plane_* (pen uses advance).
+                        let size_px = (12.0 * scale).max(8.0);
                         let canvas_top = prim.rect[1];
-                        let origin_y = panel_h - canvas_top - glyph_h;
+                        let origin_y = panel_h - canvas_top - size_px;
                         let origin_x = prim.rect[0];
                         let n = push_ascii_glyphs(
                             out,
@@ -246,13 +254,13 @@ pub fn pack_paint_to_gpu(
                                 panel: panel_index,
                                 origin_x,
                                 origin_y,
-                                glyph_w,
-                                glyph_h,
-                                advance_scale: DASH_ADVANCE_SCALE,
+                                size_px,
+                                tracking: DASH_ADVANCE_SCALE,
                                 clip,
                                 color_rgba: prim.color.packed(),
                                 binding_id: prim.key.0,
                                 text: &label.text,
+                                flags_override: None,
                             },
                         );
                         if n == 0 {
@@ -403,7 +411,7 @@ mod tests {
 
         assert_eq!(spans.len(), 3);
         assert_eq!(spans[0].count, 1);
-        assert_eq!(spans[1].count, 2, "Hi → 2 glyphs");
+        assert_eq!(spans[1].count, 2, "Hi -> 2 glyphs");
         assert_eq!(spans[2].count, 1);
 
         let rect_prim = &gpu[spans[0].start as usize];

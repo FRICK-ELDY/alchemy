@@ -1,9 +1,9 @@
 //! Official default Facet set layout (x000f + x0018 Home + x0037 create panel).
 //!
-//! Facets: Chrome (top) · Home · Inventory · Room · Settings · Exit (Pinned).
-//! Home holds account / create-world form strings only — no auth/world HTTP here.
+//! Facets: Chrome (top) - Home - Inventory - Room - Settings - Exit (Pinned).
+//! Home holds account / create-world form strings only - no auth/world HTTP here.
 //! Create panel visuals are placeholders (swap later).
-//! Onboarding shell: Step1 operator → Step2 auth → MainHub (Participation | Organizing).
+//! Onboarding shell: Step1 operator -> Step2 auth -> MainHub (Participation | Organizing).
 //!
 //! x0053: logical fields live in [`SharedDashLogic`] (SharedState); LayoutTree / hover /
 //! canvas / `hotswitch_available` / derived `hotswitch_label` stay per-surface.
@@ -37,7 +37,7 @@ pub enum MainHubTab {
 /// Session display-name cap (input + status; keep in sync with desktop join status).
 pub const SESSION_NAME_MAX: usize = 48;
 
-/// New `room_id` for Create → Start (16 lowercase hex, same shape as world-server
+/// New `room_id` for Create -> Start (16 lowercase hex, same shape as world-server
 /// `Rooms.random_room_id/0`). Charset `[A-Za-z0-9_-]+`, max 64 bytes.
 ///
 /// Not CSPRNG: time+seq mix is enough to avoid accidental reuse across Create opens;
@@ -56,7 +56,7 @@ pub fn fresh_create_room_id() -> String {
         .wrapping_add(u128::from(seq) << 48);
     format!("{:016x}", mixed as u64)
 }
-/// Login / register field cap (identifier, password, email, …).
+/// Login / register field cap (identifier, password, email, ...).
 const HOME_ACCOUNT_FIELD_MAX: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,12 +148,12 @@ pub struct DashState {
     pub home_access_level: AccessLevel,
     /// Zenoh / world `room_id` (from env); shown read-only on create panel.
     pub home_room_id: String,
-    /// When false (XR), Start/Join hits are omitted — Desktop HTTP only (x0037).
+    /// When false (XR), Start/Join hits are omitted - Desktop HTTP only (x0037).
     pub home_session_actions_enabled: bool,
-    /// Onboarding / main-hub shell (Step1–3).
+    /// Onboarding / main-hub shell (Step1-3).
     pub shell: OnboardingShell,
     /// MainHub: Participation (default) vs Organizing.
-    /// Not in [`SharedDashLogic`] — Desktop↔XR do not sync this sub-tab (same as `worlds_*`).
+    /// Not in [`SharedDashLogic`] - Desktop↔XR do not sync this sub-tab (same as `worlds_*`).
     pub main_hub_tab: MainHubTab,
     pub operator: OperatorKind,
     pub custom_host: String,
@@ -165,7 +165,7 @@ pub struct DashState {
     pub inventory_nodes: Vec<(String, String, String)>, // node_id, kind, name
     pub inventory_selected: Option<usize>,
     /// One-shot take-out target (XR peer / lag); not mirrored.
-    /// Consumed at InventoryTakeOut entry (discarded on busy/blocked — XR re-fires).
+    /// Consumed at InventoryTakeOut entry (discarded on busy/blocked - XR re-fires).
     pub inventory_take_out_override: Option<(String, String)>,
     /// Peer/Context Save PutBack correlation; consumed on put_back mirror publish (x00ce).
     pub inventory_put_back_correlation: Option<u64>,
@@ -186,7 +186,7 @@ pub struct DashState {
     pub worlds_status: String,
     /// Desktop-authored in-session flag mirrored via SharedDashLogic (XR Inventory gate).
     pub in_session_peer: bool,
-    /// Desktop-authored Live flag (Inventory allowed · x007f); XR echoes via SharedDashLogic.
+    /// Desktop-authored Live flag (Inventory allowed - x007f); XR echoes via SharedDashLogic.
     pub inventory_live_peer: bool,
     /// In-room shell: waiting for host frames after Join (x007c).
     pub worlds_waiting_host: bool,
@@ -198,7 +198,7 @@ pub struct DashState {
     pub worlds_nominated_host: bool,
     /// Last Waiting host-session poll (x0080 nomination / takeover CTA).
     pub worlds_session_poll_at: Option<std::time::Instant>,
-    /// Live → WaitingHost after frames stall (distinct copy from first join wait).
+    /// Live -> WaitingHost after frames stall (distinct copy from first join wait).
     pub worlds_host_disconnect: bool,
     /// Last observed `last_frame_tick` used for first-Frame Live transition.
     pub worlds_seen_frame_tick: Option<u64>,
@@ -206,7 +206,7 @@ pub struct DashState {
     pub worlds_last_frame_at: Option<std::time::Instant>,
     /// True after successful Join/Host until Leave/Logout (gates stall UX).
     pub worlds_in_room: bool,
-    /// Room key epoch advanced on Token refresh — Rejoin / Leave required (x007e).
+    /// Room key epoch advanced on Token refresh - Rejoin / Leave required (x007e).
     pub worlds_key_stale: bool,
     /// Create / Join / Host: modal until first host frame (or Cancel).
     pub session_enter_active: bool,
@@ -221,12 +221,12 @@ pub struct DashState {
     pub session_enter_seen_manifest: bool,
     /// Last enter-wait detail / heartbeat log.
     pub session_enter_last_detail_at: Option<std::time::Instant>,
-    /// Room tab sub-menu (local; not mirrored Desktop↔XR · x00b6).
+    /// Room tab sub-menu (local; not mirrored Desktop↔XR - x00b6).
     pub room_sub_tab: RoomSubTab,
-    /// Soft UI: active host Token present (Desktop authors; XR echoes via chrome · x00b7).
+    /// Soft UI: active host Token present (Desktop authors; XR echoes via chrome - x00b7).
     /// World still enforces `active_host ∩ scene_writer`.
     pub room_save_enabled: bool,
-    /// Save Changes status line (saving / saved / forbidden / conflict). Desktop→XR chrome.
+    /// Save Changes status line (saving / saved / forbidden / conflict). Desktop->XR chrome.
     pub room_save_status: String,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.
     pub settings_scroll: f32,
@@ -259,8 +259,8 @@ impl Default for DashState {
             max_speed_label: format!("Max speed: {max_speed:.1} m/s"),
             turn,
             turn_mode_label: format!("Turn: {} (tap to toggle)", turn.mode.label()),
-            snap_degrees_label: format!("Snap angle: {DEFAULT_SNAP_DEGREES:.0}°"),
-            smooth_turn_label: format!("Smooth rate: {DEFAULT_SMOOTH_TURN_DEG_PER_SEC:.0}°/s"),
+            snap_degrees_label: format!("Snap angle: {DEFAULT_SNAP_DEGREES:.0} deg"),
+            smooth_turn_label: format!("Smooth rate: {DEFAULT_SMOOTH_TURN_DEG_PER_SEC:.0} deg/s"),
             laser: InteractionLaserConfig::default(),
             hotswitch_available: false,
             hotswitch_auto: true,
@@ -354,7 +354,7 @@ impl Default for DashState {
 /// derived `hotswitch_label` / `home_password` / `worlds_*` / `in_session_peer` /
 /// `inventory_live_peer`.
 /// Hotswitch auto/suppressed SoT is [`crate::surface::PresentationGate`], not here.
-/// Room Save soft-enable + status are chrome-synced (Desktop authors · x00b7).
+/// Room Save soft-enable + status are chrome-synced (Desktop authors - x00b7).
 #[derive(Clone, Debug)]
 pub struct SharedDashLogic {
     pub open: bool,
@@ -385,9 +385,9 @@ pub struct SharedDashLogic {
     pub custom_host: String,
     pub custom_host_focus: bool,
     pub server_operator: bool,
-    /// Desktop session shell active — XR uses this to block Inventory without local worlds_*.
+    /// Desktop session shell active - XR uses this to block Inventory without local worlds_*.
     pub in_session: bool,
-    /// Desktop Live (Inventory allowed · x007f). XR echoes into `inventory_live_peer`.
+    /// Desktop Live (Inventory allowed - x007f). XR echoes into `inventory_live_peer`.
     pub inventory_live: bool,
     /// Desktop soft Save enable (host Token). XR echoes into `room_save_enabled` (x00b7).
     pub room_save_enabled: bool,
@@ -496,7 +496,7 @@ impl SharedDashLogic {
             && self.custom_host_focus == s.custom_host_focus
     }
 
-    /// Write chrome fields only (push path — does not touch form).
+    /// Write chrome fields only (push path - does not touch form).
     pub fn write_chrome_from(&mut self, s: &DashState) {
         self.open = s.open;
         self.tab = s.tab;
@@ -515,7 +515,7 @@ impl SharedDashLogic {
         self.room_save_status = s.room_save_status.clone();
     }
 
-    /// Write form fields only (push path — does not touch chrome / password).
+    /// Write form fields only (push path - does not touch chrome / password).
     pub fn write_form_from(&mut self, s: &DashState) {
         self.home_mode = s.home_mode;
         self.home_focus = s.home_focus;
@@ -750,8 +750,8 @@ impl DashState {
 
     pub fn refresh_turn_labels(&mut self) {
         self.turn_mode_label = format!("Turn: {} (tap to toggle)", self.turn.mode.label());
-        self.snap_degrees_label = format!("Snap angle: {:.0}°", self.turn.snap_degrees);
-        self.smooth_turn_label = format!("Smooth rate: {:.0}°/s", self.turn.smooth_deg_per_sec);
+        self.snap_degrees_label = format!("Snap angle: {:.0} deg", self.turn.snap_degrees);
+        self.smooth_turn_label = format!("Smooth rate: {:.0} deg/s", self.turn.smooth_deg_per_sec);
     }
 
     pub fn toggle_turn_mode(&mut self) {
@@ -891,7 +891,7 @@ impl DashState {
 const TOP_H: f32 = 44.0;
 const BOTTOM_H: f32 = 72.0;
 
-/// G0 glass tokens → CPU Canvas transitional RGB/α (board path owns corner/glow).
+/// G0 glass tokens -> CPU Canvas transitional RGB/α (board path owns corner/glow).
 const fn glass_color(c: crate::spatial_lens::GlassColor) -> Color {
     Color::rgba(c.rgba[0], c.rgba[1], c.rgba[2], c.rgba[3])
 }
@@ -1019,7 +1019,7 @@ impl DashState {
         const MAX: usize = 14;
         let mut s = line.into();
         if s.chars().count() > 110 {
-            s = s.chars().take(107).collect::<String>() + "…";
+            s = s.chars().take(107).collect::<String>() + "...";
         }
         if s.is_empty() {
             return;
@@ -1051,8 +1051,8 @@ impl DashState {
         self.session_enter_last_detail_at = Some(now);
         self.apply_session_enter_progress(
             0.90,
-            "Waiting for host publish…",
-            "Room bus bound — listening for Manifest then Frame",
+            "Waiting for host publish...",
+            "Room bus bound - listening for Manifest then Frame",
         );
     }
 
@@ -1084,7 +1084,7 @@ impl DashState {
         }
     }
 
-    /// Room tab allowed while in a room session (Waiting / Live / KeyStale / Entering · x00b6).
+    /// Room tab allowed while in a room session (Waiting / Live / KeyStale / Entering - x00b6).
     /// Desktop: local `worlds_*`. XR: Desktop-authored `in_session` via `in_session_peer`.
     pub fn room_tab_allowed(&self) -> bool {
         if self.home_session_actions_enabled {
@@ -1105,7 +1105,7 @@ impl DashState {
         }
     }
 
-    /// True while a Save put is in flight (debounce · x00b7).
+    /// True while a Save put is in flight (debounce - x00b7).
     pub fn room_save_busy(&self) -> bool {
         self.room_save_status.starts_with("saving")
     }
@@ -1157,7 +1157,7 @@ impl DashState {
     /// Organizing body panel (MainHub tabs + status reserved above `body_y`).
     pub fn organizing_body_rect(&self) -> Rect {
         let panel = self.settings_panel_rect();
-        // Match `rebuild_main_hub`: status 18 + gap → tabs 36 + gap 16.
+        // Match `rebuild_main_hub`: status 18 + gap -> tabs 36 + gap 16.
         let body_y = panel.y + 28.0 + 36.0 + 16.0;
         let body_h = (panel.y + panel.h - body_y).max(80.0);
         Rect::new(panel.x, body_y, panel.w, body_h)
@@ -1236,7 +1236,7 @@ impl DashState {
         }
     }
 
-    /// Scroll catalog by room rows (`delta_rows` > 0 → later rooms).
+    /// Scroll catalog by room rows (`delta_rows` > 0 -> later rooms).
     pub fn scroll_worlds_catalog_by(&mut self, delta_rows: i32) {
         let max = self.worlds_active_catalog_max_scroll() as i32;
         let next = (self.worlds_catalog_scroll as i32 + delta_rows).clamp(0, max);
@@ -1272,7 +1272,7 @@ impl DashState {
     }
 }
 
-/// Settings Laser layout (single SSoT for rebuild + content height · x00ee).
+/// Settings Laser layout (single SSoT for rebuild + content height - x00ee).
 const SETTINGS_LASER_Y: f32 = 236.0;
 /// Offset from `SETTINGS_LASER_Y` to first float row (title + ShowInDesktop + gap).
 const SETTINGS_LASER_ROWS_TOP: f32 = 80.0;
@@ -1322,7 +1322,7 @@ fn organizing_content_height(state: &DashState) -> f32 {
     24.0 + 68.0 + 28.0 + list_h + 48.0 + 44.0 + 12.0
 }
 
-/// Local content height for Settings (from panel top). Derived from layout offsets —
+/// Local content height for Settings (from panel top). Derived from layout offsets  - 
 /// includes optional in-session status banner under Server Operator.
 fn settings_content_height(state: &DashState) -> f32 {
     let so = settings_server_operator_y();
@@ -1397,7 +1397,7 @@ const HIERARCHY_ROW_IDS: [WidgetId; 8] = [
     WidgetId::HierarchyRow7,
 ];
 
-/// In-room session shell only (x007c). Catalog lives on MainHub — no Worlds tab body.
+/// In-room session shell only (x007c). Catalog lives on MainHub - no Worlds tab body.
 fn rebuild_session_shell(
     tree: &mut LayoutTree,
     state: &DashState,
@@ -1420,7 +1420,7 @@ fn rebuild_session_shell(
     if state.worlds_key_stale {
         tree.push_label(
             Rect::new(cx, y, cw, 18.0),
-            "Room updated — reconnect required (key rotated).",
+            "Room updated - reconnect required (key rotated).",
             Color::rgba(0.95, 0.55, 0.35, 1.0),
             1.1,
         );
@@ -1446,9 +1446,9 @@ fn rebuild_session_shell(
         y += btn_h + gap;
     } else if state.worlds_waiting_host {
         let wait_msg = if state.worlds_host_disconnect {
-            "Host connection lost — wait for return or Leave."
+            "Host connection lost - wait for return or Leave."
         } else {
-            "Waiting for host — ticket OK; space starts when a host publishes."
+            "Waiting for host - ticket OK; space starts when a host publishes."
         };
         tree.push_label(
             Rect::new(cx, y, cw, 36.0),
@@ -1517,7 +1517,7 @@ fn rebuild_session_shell(
     } else if state.worlds_in_room {
         tree.push_label(
             Rect::new(cx, y, cw, 18.0),
-            "Live — space is running.",
+            "Live - space is running.",
             Color::rgba(0.55, 0.85, 0.55, 1.0),
             1.1,
         );
@@ -1539,7 +1539,7 @@ fn rebuild_session_shell(
         y += 24.0;
     }
 
-    // Save Changes: overlay→canonical (x00b7). Desktop + XR (chrome-synced soft enable).
+    // Save Changes: overlay->canonical (x00b7). Desktop + XR (chrome-synced soft enable).
     let save = Rect::new(cx, y + 8.0, 180.0, 36.0);
     let can_save = state.room_save_hittable();
     let save_bg = if can_save {
@@ -1561,11 +1561,11 @@ fn rebuild_session_shell(
     let help = if !state.room_save_status.is_empty() {
         state.room_save_status.as_str()
     } else if !state.room_save_live() {
-        "Save Changes — join a Live session first."
+        "Save Changes - join a Live session first."
     } else if !state.room_save_enabled {
-        "Save Changes — active host Token required (world also checks scene writer)."
+        "Save Changes - active host Token required (world also checks scene writer)."
     } else {
-        "Save Changes — merge session overlay into the room scene."
+        "Save Changes - merge session overlay into the room scene."
     };
     tree.push_label(Rect::new(cx, save.y + 42.0, cw, 32.0), help, MUTED, 1.0);
 }
@@ -1617,7 +1617,7 @@ fn rebuild_room(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32, cw:
         RoomSubTab::Users => {
             tree.push_label(
                 Rect::new(cx, body_y, cw, 40.0),
-                "Users — participant list and moderation coming later.",
+                "Users - participant list and moderation coming later.",
                 MUTED,
                 1.1,
             );
@@ -1625,7 +1625,7 @@ fn rebuild_room(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32, cw:
         RoomSubTab::Permissions => {
             tree.push_label(
                 Rect::new(cx, body_y, cw, 40.0),
-                "Permissions — editor roles (editor_subs) coming later.",
+                "Permissions - editor roles (editor_subs) coming later.",
                 MUTED,
                 1.1,
             );
@@ -1653,7 +1653,7 @@ fn rebuild_session_enter_overlay(tree: &mut LayoutTree, state: &DashState, w: f3
     tree.push_label(
         Rect::new(px + pad, py + 16.0, pw - pad * 2.0, 24.0),
         if state.session_enter_title.is_empty() {
-            "Entering world…"
+            "Entering world..."
         } else {
             state.session_enter_title.as_str()
         },
@@ -1746,7 +1746,7 @@ fn rebuild_inventory(
     tree.push_label(
         Rect::new(cx + 24.0, cy0 + 36.0, cw - 48.0, 16.0),
         if state.inventory_status.is_empty() {
-            "Live only. Drive→Take out (blob/prefab). Scene multi-select→Put back / Despawn (first)."
+            "Live only. Drive->Take out (blob/prefab). Scene multi-select->Put back / Despawn (first)."
         } else {
             &state.inventory_status
         },
@@ -1947,7 +1947,7 @@ fn rebuild_home(
 
         tree.push_label(
             Rect::new(x, y, fw, 32.0),
-            "Join/Host from Main hub. Fixed ROOM_ID Join/Start → Settings (advanced).",
+            "Join/Host from Main hub. Fixed ROOM_ID Join/Start -> Settings (advanced).",
             MUTED,
             1.0,
         );
@@ -1959,7 +1959,7 @@ fn rebuild_home(
             MUTED,
             1.0,
         );
-        // Logout lives in chrome (`ChromeLogout`) — avoid a second HomeLogout CTA.
+        // Logout lives in chrome (`ChromeLogout`) - avoid a second HomeLogout CTA.
         return;
     }
 
@@ -2157,7 +2157,7 @@ fn rebuild_home_create(
 
     tree.push_label(
         Rect::new(cx + 120.0, cy0 + 16.0, cw - 140.0, 24.0),
-        "Create world — pick access, then Start",
+        "Create world - pick access, then Start",
         TEXT,
         2.0,
     );
@@ -2425,7 +2425,7 @@ fn rebuild_federation_stub(
 ) {
     tree.push_label(
         Rect::new(cx, cy0, cw, 22.0),
-        "STEP 1 / 3 — COMMUNITY FEDERATION",
+        "STEP 1 / 3 - COMMUNITY FEDERATION",
         MUTED,
         1.2,
     );
@@ -2439,7 +2439,7 @@ fn rebuild_federation_stub(
     tree.push_rect(panel, Color::rgba(0.12, 0.13, 0.18, 1.0));
     tree.push_label(
         Rect::new(panel.x + 16.0, panel.y + 16.0, panel.w - 32.0, 20.0),
-        "Search or enter URL… (unavailable)",
+        "Search or enter URL... (unavailable)",
         MUTED,
         1.0,
     );
@@ -2579,7 +2579,7 @@ fn rebuild_main_hub_participation(
     let mut y = y0;
     tree.push_label(
         Rect::new(cx, y, cw, 18.0),
-        "Friends & Following — Active sessions",
+        "Friends & Following - Active sessions",
         TEXT,
         1.4,
     );
@@ -2653,7 +2653,7 @@ fn rebuild_main_hub_participation(
             tree.push_rect(r, state.interact(id, base));
             tree.push_label(
                 Rect::new(r.x + 8.0, r.y + 10.0, r.w - 16.0, 16.0),
-                format!("{room_id} · {visibility}"),
+                format!("{room_id} - {visibility}"),
                 TEXT,
                 1.1,
             );
@@ -2662,7 +2662,7 @@ fn rebuild_main_hub_participation(
         tree.clip = None;
         page_label = if max_scroll > 0 {
             Some(format!(
-                "{start}–{end}/{n}",
+                "{start}-{end}/{n}",
                 start = start + 1,
                 n = state.worlds_rooms.len()
             ))
@@ -2745,7 +2745,7 @@ fn rebuild_main_hub_organizing(
     );
     tree.push_label(
         Rect::new(cx + 12.0, y + 32.0, cw - 24.0, 16.0),
-        "Coming soon — templates to host from will appear here.",
+        "Coming soon - templates to host from will appear here.",
         MUTED,
         1.0,
     );
@@ -2793,7 +2793,7 @@ fn rebuild_main_hub_organizing(
             tree.push_rect(r, state.interact(id, base));
             tree.push_label(
                 Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, 16.0),
-                format!("{room_id} · {visibility}"),
+                format!("{room_id} - {visibility}"),
                 TEXT,
                 1.0,
             );
@@ -2803,7 +2803,7 @@ fn rebuild_main_hub_organizing(
             tree.push_label(
                 Rect::new(cx + 12.0, y + list_h - 18.0, cw - 24.0, 14.0),
                 format!(
-                    "{}–{} / {} (row scroll)",
+                    "{}-{} / {} (row scroll)",
                     start + 1,
                     (start + visible).min(state.worlds_rooms.len()),
                     state.worlds_rooms.len()
@@ -2883,7 +2883,7 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
         return;
     }
     // Single heal site for stale Room (x00b6). Desktop↔XR chrome dirty is
-    // SystemUi::rebuild's job — this path only keeps body + bottom highlight aligned.
+    // SystemUi::rebuild's job - this path only keeps body + bottom highlight aligned.
     if state.tab == DashTab::Room && !state.room_tab_allowed() {
         state.tab = DashTab::Home;
         state.room_sub_tab = RoomSubTab::Settings;
@@ -3054,19 +3054,19 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
                 if state.session_shell_active() {
                     tree.push_label(
                         Rect::new(cx, cy0 + ch - 28.0, cw, 20.0),
-                        "In room — open the Room tab for Leave / host controls.",
+                        "In room - open the Room tab for Leave / host controls.",
                         MUTED,
                         1.0,
                     );
                 }
             }
-            // Legacy tab value after Join — treat as Home until Leave clears session.
+            // Legacy tab value after Join - treat as Home until Leave clears session.
             DashTab::Worlds => {
                 rebuild_home(tree, state, cx, cy0, cw, ch, false);
                 if state.session_shell_active() {
                     tree.push_label(
                         Rect::new(cx, cy0 + ch - 28.0, cw, 20.0),
-                        "In room — open the Room tab for Leave / host controls.",
+                        "In room - open the Room tab for Leave / host controls.",
                         MUTED,
                         1.0,
                     );
@@ -3078,7 +3078,7 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
             DashTab::Room => {
                 rebuild_room(tree, state, cx, cy0, cw, ch);
             }
-            // Pinned Exit Facet body — single Exit (Exit Client only abolished).
+            // Pinned Exit Facet body - single Exit (Exit Client only abolished).
             DashTab::Exit => {
                 tree.push_label(
                     Rect::new(cx, cy0, cw, 28.0),
@@ -3298,7 +3298,7 @@ fn rebuild_settings(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
     );
     tree.push_label(
         Rect::new(cx + 24.0, laser_y + 22.0, cw - 48.0, 16.0),
-        "XR: ShowPrimaryMin + Smooth/Modulate. Stick → Desktop Lens (XR Stick → later).",
+        "XR: ShowPrimaryMin + Smooth/Modulate. Stick -> Desktop Lens (XR Stick -> later).",
         MUTED,
         0.95,
     );
@@ -3319,7 +3319,7 @@ fn rebuild_settings(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
                 20.0,
             ),
             if state.laser.show_lasers_in_desktop_mode {
-                "ShowInDesktop: ON (→ L3)"
+                "ShowInDesktop: ON (-> L3)"
             } else {
                 "ShowInDesktop: OFF"
             },
@@ -3394,9 +3394,9 @@ fn rebuild_settings(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
     tree.push_label(
         Rect::new(so.x + 16.0, so.y + 10.0, so.w - 32.0, 22.0),
         if state.server_operator {
-            "Server Operator: ON — Organizing enabled"
+            "Server Operator: ON - Organizing enabled"
         } else {
-            "Server Operator: OFF — join only"
+            "Server Operator: OFF - join only"
         },
         TEXT,
         1.4,
@@ -3414,7 +3414,7 @@ fn rebuild_settings(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
         adv_y = so_y + 152.0;
     }
 
-    // Hierarchy virtual lens (x0094) — euler_order window; select → X-Ray.
+    // Hierarchy virtual lens (x0094) - euler_order window; select -> X-Ray.
     tree.push_label(
         Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
         "Hierarchy (Epoch)",
@@ -3517,7 +3517,7 @@ fn rebuild_settings(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
         adv_y += 120.0;
     }
 
-    // Advanced: fixed ROOM_ID Join/Start (prefer Worlds for normal use · x007c Phase 4).
+    // Advanced: fixed ROOM_ID Join/Start (prefer Worlds for normal use - x007c Phase 4).
     tree.push_label(
         Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
         "Advanced room (debug)",
@@ -4089,7 +4089,7 @@ mod tests {
         assert!((dst.max_speed - 2.5).abs() < f32::EPSILON);
         assert_eq!(dst.home_status, "from desktop");
         assert_eq!(dst.home_logged_in_as.as_deref(), Some("alice"));
-        // Password + hotswitch stay per-surface / Gate — not in SharedDashLogic.
+        // Password + hotswitch stay per-surface / Gate - not in SharedDashLogic.
         assert_eq!(dst.home_password, "xr-local");
         assert!(!dst.hotswitch_auto);
         assert!(!dst.hotswitch_available);
@@ -4097,7 +4097,7 @@ mod tests {
         assert_eq!(dst.time_label, "xr-clock");
         assert_eq!(dst.fps_label, "90 FPS");
         assert!((dst.canvas_w - 960.0).abs() < f32::EPSILON);
-        // Layout identity changed → hover/pressed cleared.
+        // Layout identity changed -> hover/pressed cleared.
         assert!(dst.hover.is_none());
         assert!(dst.pressed.is_none());
     }
@@ -4200,7 +4200,7 @@ mod tests {
 
     #[test]
     fn xr_apply_chrome_accepts_inventory_from_idle_same_update() {
-        // Same shape as Room: both peer flags false → in_session+live+Inventory.
+        // Same shape as Room: both peer flags false -> in_session+live+Inventory.
         let logic = SharedDashLogic {
             open: true,
             tab: DashTab::Inventory,

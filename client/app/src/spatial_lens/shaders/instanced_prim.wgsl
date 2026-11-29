@@ -1,7 +1,7 @@
 // Spatial Lens instanced prim (x00f8 S1 / foundation F2).
 // 1 prim = 1 quad. Layout matches GpuUiPrim / GpuPanelHeader.
 // Entry: vs_prim_quad / fs_prim · vs_panel_plate / fs_lod2 · vs_panel_plate / fs_depth_mask
-// Atlas layout must match spatial_lens::msdf (512², cell 32, ASCII 0x20 base).
+// Atlas layout must match alchemy_ui_text (512², cell 32, ASCII 0x20 base; MSDF + raster).
 // Board UV: bottom-left origin, y up. Output: premultiplied RGBA.
 
 struct GpuUiPrim {
@@ -36,6 +36,7 @@ struct FrameUniforms {
 @group(0) @binding(2) var<storage, read> prims: array<GpuUiPrim>;
 @group(0) @binding(3) var msdf_atlas: texture_2d<f32>;
 @group(0) @binding(4) var msdf_samp: sampler;
+@group(0) @binding(5) var raster_atlas: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -71,20 +72,10 @@ fn median3(a: f32, b: f32, c: f32) -> f32 {
 
 const MSDF_ATLAS: f32 = 512.0;
 const MSDF_CELL: f32 = 32.0;
-const MSDF_PAD: f32 = 4.0;
+const MSDF_PAD: f32 = 2.0;
 const MSDF_GRID: u32 = 16u;
 const MSDF_ASCII_BASE: u32 = 0x20u;
 const MSDF_AA_HALF: f32 = 0.06;
-
-fn atlas_uv_for_slot(slot: u32) -> vec4<f32> {
-    let col = f32(slot % MSDF_GRID);
-    let row = f32(slot / MSDF_GRID);
-    let u0 = (col * MSDF_CELL + MSDF_PAD) / MSDF_ATLAS;
-    let v0 = (row * MSDF_CELL + MSDF_PAD) / MSDF_ATLAS;
-    let u1 = (col * MSDF_CELL + MSDF_CELL - MSDF_PAD) / MSDF_ATLAS;
-    let v1 = (row * MSDF_CELL + MSDF_CELL - MSDF_PAD) / MSDF_ATLAS;
-    return vec4(u0, v0, u1, v1);
-}
 
 fn sample_msdf(atlas_uv: vec2<f32>) -> f32 {
     let s = textureSampleLevel(msdf_atlas, msdf_samp, atlas_uv, 0.0);
@@ -92,22 +83,39 @@ fn sample_msdf(atlas_uv: vec2<f32>) -> f32 {
     return smoothstep(0.5 - MSDF_AA_HALF, 0.5 + MSDF_AA_HALF, sd);
 }
 
+// Board local_uv is y-up; atlas texels are row-down — flip V once at sample.
 fn sample_msdf_rect(uv_rect: vec4<f32>, local_uv: vec2<f32>) -> f32 {
     let uv = vec2(local_uv.x, 1.0 - local_uv.y);
     let atlas_uv = mix(uv_rect.xy, uv_rect.zw, clamp(uv, vec2(0.0), vec2(1.0)));
     return sample_msdf(atlas_uv);
 }
 
-fn direct_number_code_uv(code: u32) -> vec4<f32> {
-    var ch: u32 = 0x30u;
-    if (code == 10u) {
-        ch = 0x2du;
-    } else if (code == 11u) {
-        ch = 0x2eu;
-    } else {
-        ch = 0x30u + min(code, 9u);
+fn sample_raster(atlas_uv: vec2<f32>) -> f32 {
+    let s = textureSampleLevel(raster_atlas, msdf_samp, atlas_uv, 0.0);
+    // Coverage AA aligned with MSDF mid band (grayscale bake is 0..1 coverage).
+    return smoothstep(0.5 - MSDF_AA_HALF, 0.5 + MSDF_AA_HALF, s.r);
+}
+
+fn sample_raster_rect(uv_rect: vec4<f32>, local_uv: vec2<f32>) -> f32 {
+    let uv = vec2(local_uv.x, 1.0 - local_uv.y);
+    let atlas_uv = mix(uv_rect.xy, uv_rect.zw, clamp(uv, vec2(0.0), vec2(1.0)));
+    return sample_raster(atlas_uv);
+}
+
+fn sample_glyph_rect(uv_rect: vec4<f32>, local_uv: vec2<f32>, flags: u32) -> f32 {
+    if ((flags & 1u) != 0u) {
+        return sample_raster_rect(uv_rect, local_uv);
     }
-    return atlas_uv_for_slot(ch - MSDF_ASCII_BASE);
+    return sample_msdf_rect(uv_rect, local_uv);
+}
+
+// ATM2 tight UV for DirectNumber codes 0..9 / '-' / '.' (injected from alchemy_ui_text).
+const DIRECT_NUMBER_UV: array<vec4<f32>, 12> = array(
+// __DIRECT_NUMBER_UV_ARRAY__
+);
+
+fn direct_number_code_uv(code: u32) -> vec4<f32> {
+    return DIRECT_NUMBER_UV[min(code, 11u)];
 }
 
 fn u64_div10(hi: ptr<function, u32>, lo: ptr<function, u32>) -> u32 {
@@ -125,7 +133,8 @@ fn u64_div10(hi: ptr<function, u32>, lo: ptr<function, u32>) -> u32 {
     return rem;
 }
 
-fn sample_direct_number(payload: vec4<u32>, local_uv: vec2<f32>) -> f32 {
+// Digits keep ~0.55em width from prim height (no stretch-to-fill across wide fields).
+fn sample_direct_number(payload: vec4<u32>, local_uv: vec2<f32>, prim_wh: vec2<f32>) -> f32 {
     let decimals = payload.w & 0xffu;
     let neg = (payload.w >> 8u) & 1u;
     var int_hi = payload.y;
@@ -169,11 +178,16 @@ fn sample_direct_number(payload: vec4<u32>, local_uv: vec2<f32>) -> f32 {
         }
     }
 
-    let cell_w = 1.0 / f32(max(n, 1u));
-    let idx = u32(clamp(floor(local_uv.x / cell_w), 0.0, f32(n - 1u)));
-    let guv = vec2((local_uv.x - f32(idx) * cell_w) / cell_w, local_uv.y);
+    let digit_w_px = prim_wh.y * 0.55;
+    let digit_w_uv = digit_w_px / max(prim_wh.x, 1.0);
+    let idx_f = floor(local_uv.x / max(digit_w_uv, 1e-5));
+    if (idx_f < 0.0 || idx_f >= f32(n)) {
+        return 0.0;
+    }
+    let idx = u32(idx_f);
+    let guv = vec2((local_uv.x - f32(idx) * digit_w_uv) / max(digit_w_uv, 1e-5), local_uv.y);
     let code = digits[idx];
-    return sample_msdf_rect(direct_number_code_uv(code), guv);
+    return sample_msdf_rect(direct_number_code_uv(code), clamp(guv, vec2(0.0), vec2(1.0)));
 }
 
 fn board_local_from_uv(panel: GpuPanelHeader, uv: vec2<f32>) -> vec4<f32> {
@@ -272,7 +286,8 @@ fn fs_prim(in: VsOut) -> @location(0) vec4<f32> {
         }
         color = c;
     } else if (kind == 1u) {
-        let g = sample_msdf_rect(
+        let flags = (prim.panel_and_kind >> 24u) & 0xffu;
+        let g = sample_glyph_rect(
             vec4(
                 bitcast<f32>(prim.payload.x),
                 bitcast<f32>(prim.payload.y),
@@ -280,12 +295,17 @@ fn fs_prim(in: VsOut) -> @location(0) vec4<f32> {
                 bitcast<f32>(prim.payload.w),
             ),
             clamp(in.local_uv, vec2(0.0), vec2(1.0)),
+            flags,
         );
         let fill = unpack_rgba(prim.color_rgba);
         let a = fill.a * g;
         color = vec4(fill.rgb * a, a);
     } else if (kind == 2u) {
-        let g = sample_direct_number(prim.payload, clamp(in.local_uv, vec2(0.0), vec2(1.0)));
+        let g = sample_direct_number(
+            prim.payload,
+            clamp(in.local_uv, vec2(0.0), vec2(1.0)),
+            prim.rect.zw,
+        );
         let fill = unpack_rgba(prim.color_rgba);
         let a = fill.a * g;
         color = vec4(fill.rgb * a, a);

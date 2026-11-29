@@ -1,0 +1,28 @@
+[package]
+name = "alchemy-ui-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UI text: FontChain, T1 TextShaper, bundled MSDF/raster atlases (foundation F2.5 / x00f9)"
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[lib]
+name = "alchemy_ui_text"
+path = "src/lib.rs"
+
+[dependencies]
+alchemy-ui-core = { workspace = true }
+
+[build-dependencies]
+# Human-approved (2026-11-29): user_font_plan — build-time atlas bake only.
+# `image` / `nalgebra`: build-only, default-features=false. Required to drive approved
+# `fdsm` bake APIs (`RgbImage` / `Affine2`). Codec crates may still appear via fdsm's
+# own `image` dependency feature unification — not added as runtime deps.
+ttf-parser = { workspace = true }
+fdsm = { workspace = true }
+fdsm-ttf-parser = { workspace = true }
+image = { version = "0.25", default-features = false }
+nalgebra = { version = "0.34", default-features = false, features = ["std"] }
