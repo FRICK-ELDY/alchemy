@@ -11,22 +11,12 @@ use crate::layout::{layout_ascii_glyphs, measure_ascii_width, LayoutAscii};
 const MEASURE_LRU_CAP: usize = 256;
 
 /// Default bundled-font shaper (foundation F2.5).
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct DefaultShaper {
     pub chain: FontChain,
     measure_cache: HashMap<(u64, u16, u32), f32>,
     /// LRU order: front = oldest, back = newest.
     measure_order: Vec<(u64, u16, u32)>,
-}
-
-impl Default for DefaultShaper {
-    fn default() -> Self {
-        Self {
-            chain: FontChain::default(),
-            measure_cache: HashMap::new(),
-            measure_order: Vec::new(),
-        }
-    }
 }
 
 impl DefaultShaper {

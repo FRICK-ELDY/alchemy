@@ -343,7 +343,7 @@ fn fill_empty_cell(atlas: &mut [u8], slot: u32) {
 }
 
 fn bake_icon(msdf_atlas: &mut [u8], raster_atlas: &mut [u8], slot: u32, icon: u32) {
-    let inner = (CELL - 2 * CELL_PAD) as u32;
+    let inner = CELL - 2 * CELL_PAD;
     let mut msdf = RgbImage::from_pixel(inner, inner, image::Rgb([0, 0, 0]));
     let mut gray = GrayImage::from_pixel(inner, inner, image::Luma([0]));
     for y in 0..inner as i32 {

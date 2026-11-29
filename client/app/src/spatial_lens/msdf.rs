@@ -18,7 +18,7 @@ pub use alchemy_ui_text::{
     MSDF_AA_HALF_WIDTH_WGSL,
 };
 
-use super::prim::{pack_panel_kind, unpack_kind, GpuUiPrim, UiPrimKind};
+use super::prim::{pack_panel_kind, GpuUiPrim, UiPrimKind};
 
 /// Default tracking for Spatial Lens chrome (slightly tight).
 pub const MSDF_ADVANCE_SCALE: f32 = 0.7;
@@ -85,6 +85,7 @@ pub fn bake_raster_atlas() -> &'static [u8] {
 
 #[cfg(test)]
 mod tests {
+    use super::super::prim::unpack_kind;
     use super::*;
 
     #[test]

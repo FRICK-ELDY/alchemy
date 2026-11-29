@@ -434,9 +434,11 @@ impl SpatialLensGpu {
             &frame_buf,
             &panel_buf,
             &prim_buf,
-            &msdf_view,
-            &msdf_samp,
-            &raster_view,
+            AtlasBind {
+                msdf_view: &msdf_view,
+                msdf_samp: &msdf_samp,
+                raster_view: &raster_view,
+            },
         );
 
         Ok(Self {
@@ -576,9 +578,11 @@ impl SpatialLensGpu {
                 &self.frame_buf,
                 &self.panel_buf,
                 &self.prim_buf,
-                &self.msdf_view,
-                &self.msdf_samp,
-                &self.raster_view,
+                AtlasBind {
+                    msdf_view: &self.msdf_view,
+                    msdf_samp: &self.msdf_samp,
+                    raster_view: &self.raster_view,
+                },
             );
         }
         rebuilt
@@ -755,15 +759,19 @@ fn create_raster_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Text
     )
 }
 
+struct AtlasBind<'a> {
+    msdf_view: &'a wgpu::TextureView,
+    msdf_samp: &'a wgpu::Sampler,
+    raster_view: &'a wgpu::TextureView,
+}
+
 fn make_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     frame: &wgpu::Buffer,
     panels: &wgpu::Buffer,
     prims: &wgpu::Buffer,
-    msdf_view: &wgpu::TextureView,
-    msdf_samp: &wgpu::Sampler,
-    raster_view: &wgpu::TextureView,
+    atlas: AtlasBind<'_>,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spatial-lens-bg"),
@@ -787,15 +795,15 @@ fn make_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: wgpu::BindingResource::TextureView(msdf_view),
+                resource: wgpu::BindingResource::TextureView(atlas.msdf_view),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::Sampler(msdf_samp),
+                resource: wgpu::BindingResource::Sampler(atlas.msdf_samp),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
-                resource: wgpu::BindingResource::TextureView(raster_view),
+                resource: wgpu::BindingResource::TextureView(atlas.raster_view),
             },
         ],
     })
