@@ -1,0 +1,296 @@
+//! Design tokens — SSoT for colors / radii / LOD2 / motion / density (foundation §5).
+//!
+//! Concrete RGBA values keep G0 glass look (x00ec). Shell radius follows foundation
+//! (§5.2): former 14dp → `xl` = 12dp. Role names map to Radix-style 12-step scales.
+
+use crate::color::Color;
+use crate::resp::Density;
+use crate::text::FontId;
+
+/// Spacing in dp (Tailwind-like 4dp steps).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpacingScale {
+    /// `space-1` = 4dp … indexed by n in 1..=16 via [`SpacingScale::get`].
+    pub step_dp: f32,
+}
+
+impl SpacingScale {
+    pub const DEFAULT: Self = Self { step_dp: 4.0 };
+
+    #[inline]
+    pub fn get(&self, n: u8) -> f32 {
+        self.step_dp * f32::from(n.clamp(1, 16))
+    }
+}
+
+/// Corner radii in dp.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadiusScale {
+    pub sm: f32,
+    pub md: f32,
+    pub lg: f32,
+    pub xl: f32,
+    pub xxl: f32,
+    /// Sentinel for pill / 半円 (foundation §5.2 `full`). Resolve with [`RadiusScale::resolve`].
+    pub full: f32,
+}
+
+impl RadiusScale {
+    /// Marker stored in [`RadiusScale::full`]; paint resolves to `0.5 * min(w, h)`.
+    pub const FULL_SENTINEL: f32 = -1.0;
+
+    /// foundation §5.2: 2 / 6 / 8 / 12 / 16 / full.
+    pub const DEFAULT: Self = Self {
+        sm: 2.0,
+        md: 6.0,
+        lg: 8.0,
+        xl: 12.0,
+        xxl: 16.0,
+        full: Self::FULL_SENTINEL,
+    };
+
+    /// Resolve a radius token against a box. Only [`Self::FULL_SENTINEL`] becomes a pill;
+    /// any other negative value is clamped to `0.0` (not treated as full).
+    #[inline]
+    pub fn resolve(radius_dp: f32, w_dp: f32, h_dp: f32) -> f32 {
+        if radius_dp == Self::FULL_SENTINEL {
+            0.5 * w_dp.min(h_dp)
+        } else {
+            radius_dp.max(0.0)
+        }
+    }
+}
+
+/// Text sizes in dp.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextScale {
+    pub xs: f32,
+    pub sm: f32,
+    pub base: f32,
+    pub lg: f32,
+    pub xl: f32,
+    pub xxl: f32,
+}
+
+impl TextScale {
+    pub const DEFAULT: Self = Self {
+        xs: 12.0,
+        sm: 14.0,
+        base: 16.0,
+        lg: 18.0,
+        xl: 20.0,
+        xxl: 24.0,
+    };
+}
+
+/// Motion tokens (foundation §5.4). Durations are milliseconds; host supplies `now_ms`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionTokens {
+    pub duration_fast_ms: u32,
+    pub duration_base_ms: u32,
+    pub duration_slow_ms: u32,
+}
+
+impl MotionTokens {
+    pub const DEFAULT: Self = Self {
+        duration_fast_ms: 90,
+        duration_base_ms: 150,
+        duration_slow_ms: 250,
+    };
+}
+
+/// Color roles mapped from G0 glass + Radix-style steps (foundation §5.1).
+///
+/// Values are the former `spatial_lens/glass.rs` constants (x00ec), not stock Radix.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorRoles {
+    /// gray-1 / base-100 — panel outer shell (α≈0.92 dark smoke).
+    pub shell_fill: Color,
+    /// Shell edge / glow base.
+    pub shell_border: Color,
+    /// Top/bottom chrome bars.
+    pub chrome_fill: Color,
+    /// gray-2 / base-200 — inner cards.
+    pub card_fill: Color,
+    /// gray-3 — buttons / tabs off.
+    pub control_idle: Color,
+    /// gray-4 — hover / hot control.
+    pub control_hot: Color,
+    /// Close / chrome secondary control.
+    pub control_close: Color,
+    /// Danger-tinted button face.
+    pub control_danger: Color,
+    /// Active tab chip.
+    pub tab_on: Color,
+    /// Hierarchy / list row selection.
+    pub row_select: Color,
+    /// Text field idle.
+    pub field_idle: Color,
+    /// Text field focus.
+    pub field_focus: Color,
+    /// accent-9 / primary.
+    pub accent: Color,
+    pub danger: Color,
+    /// gray-12 / base-content.
+    pub text: Color,
+    /// gray-11 / neutral-content.
+    pub muted: Color,
+    /// LOD2 plate-only (shell RGB, slightly lower α). WGSL must match.
+    pub lod2_shell: Color,
+}
+
+impl ColorRoles {
+    pub const DEFAULT: Self = Self {
+        shell_fill: Color::new(0.06, 0.07, 0.09, 0.92),
+        shell_border: Color::new(0.45, 0.52, 0.62, 0.55),
+        chrome_fill: Color::new(0.10, 0.11, 0.14, 0.96),
+        card_fill: Color::new(0.12, 0.13, 0.16, 0.98),
+        control_idle: Color::new(0.14, 0.16, 0.20, 1.0),
+        control_hot: Color::new(0.22, 0.24, 0.30, 0.95),
+        control_close: Color::new(0.18, 0.19, 0.22, 1.0),
+        control_danger: Color::new(0.22, 0.12, 0.12, 1.0),
+        tab_on: Color::new(0.55, 0.15, 0.18, 0.95),
+        row_select: Color::new(0.188, 0.353, 0.549, 1.0),
+        field_idle: Color::new(0.10, 0.11, 0.14, 1.0),
+        field_focus: Color::new(0.16, 0.22, 0.34, 1.0),
+        accent: Color::new(0.35, 0.45, 0.95, 1.0),
+        danger: Color::new(0.75, 0.20, 0.22, 1.0),
+        text: Color::new(0.92, 0.93, 0.95, 1.0),
+        muted: Color::new(0.65, 0.68, 0.72, 1.0),
+        lod2_shell: Color::new(0.06, 0.07, 0.09, 0.85),
+    };
+}
+
+/// Geometry / glow constants that Spatial Lens payloads still need (dp / px contract).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShellGeometry {
+    pub radius: f32,
+    pub border_t: f32,
+    pub glow_idle: f32,
+    pub glow_active: f32,
+    pub glow_pad_scale: f32,
+    pub card_radius: f32,
+    pub card_border_t: f32,
+    pub control_radius: f32,
+    pub control_border_t: f32,
+}
+
+impl ShellGeometry {
+    /// Radii follow Theme radius scale (control=`md`, card=`lg`, shell=`xl`).
+    pub const DEFAULT: Self = Self {
+        radius: RadiusScale::DEFAULT.xl,
+        border_t: 1.5,
+        glow_idle: 0.20,
+        glow_active: 0.85,
+        glow_pad_scale: 6.0,
+        card_radius: RadiusScale::DEFAULT.lg,
+        card_border_t: 1.0,
+        control_radius: RadiusScale::DEFAULT.md,
+        control_border_t: 1.0,
+    };
+}
+
+/// Full theme bundle. Host may clone and override density / font.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Theme {
+    pub density: Density,
+    pub colors: ColorRoles,
+    pub space: SpacingScale,
+    pub radius: RadiusScale,
+    pub text: TextScale,
+    pub motion: MotionTokens,
+    pub shell: ShellGeometry,
+    /// Opaque default font; `ui-text` resolves the chain.
+    pub font_family: FontId,
+    pub border_dp: f32,
+    pub border_2_dp: f32,
+}
+
+impl Theme {
+    pub const DEFAULT: Self = Self {
+        density: Density::Compact,
+        colors: ColorRoles::DEFAULT,
+        space: SpacingScale::DEFAULT,
+        radius: RadiusScale::DEFAULT,
+        text: TextScale::DEFAULT,
+        motion: MotionTokens::DEFAULT,
+        shell: ShellGeometry::DEFAULT,
+        font_family: FontId(0),
+        border_dp: 1.0,
+        border_2_dp: 2.0,
+    };
+
+    pub fn with_density(mut self, density: Density) -> Self {
+        self.density = density;
+        self
+    }
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Former `glass.rs` constant names (same values as [`ColorRoles::DEFAULT`]).
+/// Re-exported by Spatial Lens so `glass::SHELL_FILL` call sites stay stable.
+pub mod legacy {
+    use super::Color;
+    use super::ColorRoles;
+    use super::ShellGeometry;
+
+    pub const SHELL_FILL: Color = ColorRoles::DEFAULT.shell_fill;
+    pub const SHELL_BORDER: Color = ColorRoles::DEFAULT.shell_border;
+    pub const CHROME_FILL: Color = ColorRoles::DEFAULT.chrome_fill;
+    pub const CARD_FILL: Color = ColorRoles::DEFAULT.card_fill;
+    pub const CONTROL_IDLE: Color = ColorRoles::DEFAULT.control_idle;
+    pub const CONTROL_HOT: Color = ColorRoles::DEFAULT.control_hot;
+    pub const CONTROL_CLOSE: Color = ColorRoles::DEFAULT.control_close;
+    pub const CONTROL_DANGER: Color = ColorRoles::DEFAULT.control_danger;
+    pub const TAB_ON: Color = ColorRoles::DEFAULT.tab_on;
+    pub const ROW_SELECT: Color = ColorRoles::DEFAULT.row_select;
+    pub const FIELD_IDLE: Color = ColorRoles::DEFAULT.field_idle;
+    pub const FIELD_FOCUS: Color = ColorRoles::DEFAULT.field_focus;
+    pub const ACCENT: Color = ColorRoles::DEFAULT.accent;
+    pub const DANGER: Color = ColorRoles::DEFAULT.danger;
+    pub const TEXT: Color = ColorRoles::DEFAULT.text;
+    pub const MUTED: Color = ColorRoles::DEFAULT.muted;
+    pub const LOD2_SHELL: Color = ColorRoles::DEFAULT.lod2_shell;
+
+    pub const SHELL_RADIUS: f32 = ShellGeometry::DEFAULT.radius;
+    pub const SHELL_BORDER_T: f32 = ShellGeometry::DEFAULT.border_t;
+    pub const SHELL_GLOW_IDLE: f32 = ShellGeometry::DEFAULT.glow_idle;
+    pub const SHELL_GLOW_ACTIVE: f32 = ShellGeometry::DEFAULT.glow_active;
+    pub const SHELL_GLOW_PAD_SCALE: f32 = ShellGeometry::DEFAULT.glow_pad_scale;
+    pub const CARD_RADIUS: f32 = ShellGeometry::DEFAULT.card_radius;
+    pub const CARD_BORDER_T: f32 = ShellGeometry::DEFAULT.card_border_t;
+    pub const CONTROL_RADIUS: f32 = ShellGeometry::DEFAULT.control_radius;
+    pub const CONTROL_BORDER_T: f32 = ShellGeometry::DEFAULT.control_border_t;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_radius_is_xl_12() {
+        assert!((legacy::SHELL_RADIUS - 12.0).abs() < 1e-5);
+        assert!((Theme::DEFAULT.shell.radius - Theme::DEFAULT.radius.xl).abs() < 1e-5);
+    }
+
+    #[test]
+    fn lod2_matches_shell_rgb() {
+        let c = &Theme::DEFAULT.colors;
+        assert_eq!(c.lod2_shell.rgba[0], c.shell_fill.rgba[0]);
+        assert_eq!(c.lod2_shell.rgba[1], c.shell_fill.rgba[1]);
+        assert_eq!(c.lod2_shell.rgba[2], c.shell_fill.rgba[2]);
+        assert!(c.lod2_shell.rgba[3] < c.shell_fill.rgba[3]);
+    }
+
+    #[test]
+    fn resolve_only_full_sentinel_is_pill() {
+        assert!((RadiusScale::resolve(RadiusScale::FULL_SENTINEL, 40.0, 20.0) - 10.0).abs() < 1e-5);
+        assert!((RadiusScale::resolve(-2.0, 40.0, 20.0) - 0.0).abs() < 1e-5);
+        assert!((RadiusScale::resolve(6.0, 40.0, 20.0) - 6.0).abs() < 1e-5);
+    }
+}

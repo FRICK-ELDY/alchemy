@@ -1,7 +1,7 @@
 //! Spatial Lens — Resonite-like spatial inspector without UIX-as-slots (x00ba–x00bd / x00ed / x00f2–x00f4).
 //!
 //! Guarantees: 1 panel = 1 board; GpuUiPrim packing; Uber-SDF draw; Hierarchy/Inspector
-//! extract from Epoch; panel OBB→UV hit + Stickiness; G0 glass tokens (x00ec);
+//! extract from Epoch; panel OBB→UV hit + Stickiness; G0 glass via ui-core Theme (x00ec / x00f7);
 //! Tier-1 Static MSDF atlas + MsdfGlyph (x00ed); Inspector POS scrub → SetField Commit (x00f2);
 //! SoftLease chrome (`LK` + holder · x00f3); multi-axis draft + 1 proposal (x00f4).
 //! Non-guarantees: WorldRoot CRDT sync; Tear-Off; CJK atlas; CustomUIX flex; scene UI entities;

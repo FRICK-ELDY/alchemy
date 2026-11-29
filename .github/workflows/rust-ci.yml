@@ -131,6 +131,7 @@ jobs:
             client/trust/src/lib.rs
             client/zenoh-connect/src/lib.rs
             client/vcs-store/src/lib.rs
+            client/ui-core/src/lib.rs
           )
           for f in "${files[@]}"; do
             grep -q 'forbid(unsafe_code)' "$f" || { echo "missing forbid in $f"; exit 1; }
@@ -149,6 +150,38 @@ jobs:
               exit 1
             fi
           done < <(find client -path '*/src/lib.rs' -print0)
+
+  # foundation F1 / x00f7: ui-core must build for wasm and record size budget.
+  ui-core-wasm-check:
+    name: "Rust — ui-core wasm32"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client -> target
+      - name: cargo build ui-core (wasm release)
+        run: cargo build -p alchemy-ui-core --target wasm32-unknown-unknown --release
+      - name: Record wasm-target rlib size (budget ≤ 2 MiB)
+        run: |
+          set -euo pipefail
+          # Lib crates emit `.rlib` (not `.wasm`) without cdylib/`#[no_mangle]` —
+          # both conflict with `forbid(unsafe_code)`. Record rlib as the F1 budget.
+          # F2+ should revisit once a real wasm surface (W0) exists.
+          RLIB=target/wasm32-unknown-unknown/release/libalchemy_ui_core.rlib
+          BYTES=$(wc -c < "$RLIB")
+          echo "libalchemy_ui_core.rlib (wasm32 release) size=${BYTES} bytes"
+          MAX=$((2 * 1024 * 1024))
+          if [ "$BYTES" -gt "$MAX" ]; then
+            echo "rlib size ${BYTES} exceeds budget ${MAX}"
+            exit 1
+          fi
 
   # Quest priority: shared-sim must compile for aarch64-linux-android (x00a6 / mvcc Phase 1).
   shared-sim-android-check:

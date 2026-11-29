@@ -8,6 +8,7 @@ members = [
     "zenoh-connect",
     "trust",
     "vcs-store",
+    "ui-core",
 ]
 
 [workspace.package]
@@ -25,6 +26,7 @@ alchemy-protocol = { path = "../protocol" }
 alchemy-shared-sim = { path = "shared-sim" }
 zenoh-connect = { path = "zenoh-connect" }
 alchemy-client-trust = { path = "trust" }
+alchemy-ui-core = { path = "ui-core" }
 prost = "0.14"
 zenoh = "1.10"
 anyhow = "1"

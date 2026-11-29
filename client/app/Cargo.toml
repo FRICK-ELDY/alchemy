@@ -16,6 +16,7 @@ path = "src/main.rs"
 alchemy-protocol = { workspace = true }
 alchemy-shared-sim = { workspace = true }
 alchemy-client-trust = { workspace = true }
+alchemy-ui-core = { workspace = true }
 anyhow = { workspace = true }
 blake3 = { workspace = true }
 bytemuck = { workspace = true }

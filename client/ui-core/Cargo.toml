@@ -1,0 +1,16 @@
+[package]
+name = "alchemy-ui-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dash-agnostic UI core: Theme, UiBuilder, interaction, tween, PaintList (foundation F1 / x00f7)"
+
+[lints]
+workspace = true
+
+[lib]
+name = "alchemy_ui_core"
+path = "src/lib.rs"
+
+[dependencies]
+# Intentionally empty: no new crates; host injects clock / shaper / GPU.

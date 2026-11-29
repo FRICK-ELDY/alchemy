@@ -1,7 +1,7 @@
 # Alchemy Dash — UI 土台（Foundation）設計正本
 
 * **種別**: 体験本線 **U 帯の土台設計**（[dash_single_board_plan.md](dash_single_board_plan.md) の P1〜P6 を満たす具体設計）
-* **状態**: 設計のみ（実装スライス未発行）。実装着手時は **`x00f7`** 以降を発行する
+* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。次は **F2**（`x00f8` 想定）
 * **前提**: [dash_single_board_plan.md](dash_single_board_plan.md)（P1〜P6・x00f6 の禁止パターン） · [Spatial Lens 設計](alchemy_zero_base_spatial_ui_lens_uix_architecture.md)（`GpuUiPrim` / `GpuPanelHeader` / LOD の契約）
 * **切り出した計画**: [user_font_plan.md](user_font_plan.md)（ユーザーフォント） · [web_surface_plan.md](web_surface_plan.md)（Web Surface）
 * **ライセンス**: 新設クレートは `client/` 配下の MPL-2.0（② 必須コア）
@@ -419,7 +419,7 @@ flowchart LR
 | 更新量 | hover・トゥイーンは数 KB 以下、構造変化は約 100KB（上限 384KB） | — |
 | 1 パネルあたりの prim | 6000 個以下（超えたら debug assert とログ） | — |
 | 同時トゥイーン | 1 パネルあたり 64 本以下 | — |
-| ui-core の wasm ビルドサイズ | F1 で目標を決め、CI で記録する | CI |
+| ui-core の wasm 向け成果物サイズ | **≤ 2 MiB**（`libalchemy_ui_core.rlib` wasm32 release；cdylib は `forbid(unsafe_code)` と両立しないため rlib を記録） | CI |
 
 Quest 級の GPU は目標値として扱い、ビルドができた時点で計測する。計測できない条件はスライスの完了条件にしない。
 

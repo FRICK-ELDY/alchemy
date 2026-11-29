@@ -129,6 +129,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "alchemy-ui-core"
+version = "0.1.0"
+
+[[package]]
 name = "alchemy-vcs-store"
 version = "0.1.0"
 dependencies = [
@@ -789,6 +793,7 @@ dependencies = [
  "alchemy-client-trust",
  "alchemy-protocol",
  "alchemy-shared-sim",
+ "alchemy-ui-core",
  "anyhow",
  "ash",
  "base64 0.22.1",
