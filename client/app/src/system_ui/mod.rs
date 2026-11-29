@@ -10,9 +10,11 @@
 //! chrome CAS; `PresentationGate` is SoT for hotswitch auto/suppressed.
 //! Hierarchy virtual lens (x0094) mounts in Settings from Epoch `euler_order`.
 //! x00f8 S3: paint via [`paint_adapter`] + [`dash_panel`] -> SpatialLensGpu (no CPU Canvas).
+//! x00fa F3: Desktop IME Preedit/Commit receive hook (`ime_preedit`; underline paint → later).
 //! Non-guarantees: OpenXR types inside this module, user Facet rearrange, Vault layout
 //! persist, WorldRoot, XR virtual keyboard, auth/world HTTP (surface modules), final UI art,
-//! Uber-SDF Spatial Lens panels, Federation directory / friends active-session list (future).
+//! Uber-SDF Spatial Lens panels, Federation directory / friends active-session list (future);
+//! IME preedit underline / caret rect (T2 polish).
 
 mod dash;
 pub mod dash_panel;
@@ -57,6 +59,8 @@ pub struct SystemUi {
     dash_form_dirty: bool,
     /// Last applied [`crate::scene::SharedState::inventory_mirror`] revision (XR).
     inventory_mirror_rev: u64,
+    /// Desktop IME composition buffer (x00fa). Not painted as underline yet.
+    ime_preedit: String,
 }
 
 impl SystemUi {
@@ -72,6 +76,7 @@ impl SystemUi {
             dash_chrome_dirty: false,
             dash_form_dirty: false,
             inventory_mirror_rev: 0,
+            ime_preedit: String::new(),
         }
     }
 
@@ -1319,36 +1324,78 @@ impl SystemUi {
             && self.state.home_focus == Some(HomeField::RoomId)
     }
 
-    /// Desktop text into focused Home / onboarding field (ignored when dash closed).
-    pub fn on_text_input(&mut self, text: &str) {
+    /// True when a focused field can accept typed / IME text (SSoT · x00fa).
+    ///
+    /// [`wants_ime`] and [`on_text_input`] both use this so IME allow and accept stay aligned.
+    pub fn accepts_text_input(&self) -> bool {
         if !self.state.open {
-            return;
+            return false;
         }
         if self.state.shell == OnboardingShell::Step1Operator {
-            self.state.append_home_text(text);
-            self.mark_dash_form_dirty();
-            self.rebuild();
-            return;
+            return self.state.home_focus.is_some();
         }
-        let settings_room = self.allows_settings_room_edit();
-        if !matches!(
-            self.state.shell,
-            OnboardingShell::Step2Auth | OnboardingShell::Dash
-        ) || (self.state.shell == OnboardingShell::Dash
-            && self.state.tab != DashTab::Home
-            && !settings_room)
-        {
-            return;
+        if matches!(self.state.shell, OnboardingShell::Step2Auth) {
+            return self.state.home_focus.is_some();
         }
-        // Logged-in hub: no editable fields. Create: session name. Settings: room_id.
-        if self.state.home_logged_in_as.is_some() && !self.state.home_create_open && !settings_room
-        {
-            return;
+        if self.state.shell != OnboardingShell::Dash {
+            return false;
+        }
+        if self.allows_settings_room_edit() {
+            return true;
+        }
+        if self.state.tab != DashTab::Home {
+            return false;
+        }
+        if self.state.home_logged_in_as.is_some() && !self.state.home_create_open {
+            return false;
         }
         if self.state.home_logged_in_as.is_some()
             && self.state.home_create_open
             && self.state.home_focus != Some(HomeField::SessionName)
         {
+            return false;
+        }
+        self.state.home_focus.is_some()
+    }
+
+    /// True when Desktop should `set_ime_allowed(true)` (any focus path · x00fa).
+    pub fn wants_ime(&self) -> bool {
+        self.accepts_text_input()
+    }
+
+    /// Current IME preedit string (empty when idle). Underline paint is non-guarantee.
+    pub fn ime_preedit(&self) -> &str {
+        &self.ime_preedit
+    }
+
+    /// winit `Ime::Preedit` — keep composition text; `_cursor` reserved for caret.
+    pub fn on_ime_preedit(&mut self, text: &str, _cursor: Option<(usize, usize)>) {
+        if !self.accepts_text_input() {
+            self.ime_preedit.clear();
+            return;
+        }
+        if self.ime_preedit != text {
+            self.ime_preedit = text.to_string();
+        }
+    }
+
+    /// winit `Ime::Commit` — clear preedit and append to the focused field.
+    pub fn on_ime_commit(&mut self, text: &str) {
+        self.ime_preedit.clear();
+        if text.is_empty() {
+            return;
+        }
+        self.on_text_input(text);
+    }
+
+    /// winit `Ime::Disabled` / focus lost — drop composition without committing.
+    pub fn on_ime_disabled(&mut self) {
+        self.ime_preedit.clear();
+    }
+
+    /// Desktop text into focused Home / onboarding field (ignored when not editable).
+    pub fn on_text_input(&mut self, text: &str) {
+        if !self.accepts_text_input() {
             return;
         }
         self.state.append_home_text(text);
@@ -1357,27 +1404,11 @@ impl SystemUi {
     }
 
     pub fn on_home_backspace(&mut self) {
-        if !self.state.open {
-            return;
-        }
-        if self.state.shell == OnboardingShell::Step1Operator {
-            self.state.home_backspace();
-            self.mark_dash_form_dirty();
-            self.rebuild();
-            return;
-        }
-        let settings_room = self.allows_settings_room_edit();
-        if !matches!(
-            self.state.shell,
-            OnboardingShell::Step2Auth | OnboardingShell::Dash
-        ) || (self.state.shell == OnboardingShell::Dash
-            && self.state.tab != DashTab::Home
-            && !settings_room)
-        {
+        if !self.accepts_text_input() {
             return;
         }
         // RoomId must not be edited from Home (invisible) even if focus leaked.
-        if self.state.home_focus == Some(HomeField::RoomId) && !settings_room {
+        if self.state.home_focus == Some(HomeField::RoomId) && !self.allows_settings_room_edit() {
             return;
         }
         self.state.home_backspace();
@@ -1563,6 +1594,41 @@ mod tests {
         ui.clear_pointer();
         assert_eq!(ui.state.hover, None);
         assert_eq!(ui.state.pressed, None);
+    }
+
+    #[test]
+    fn ime_preedit_and_commit_into_home_field() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Home;
+        ui.state.home_focus = Some(HomeField::Identifier);
+        ui.state.home_logged_in_as = None;
+        assert!(ui.accepts_text_input());
+        assert_eq!(ui.wants_ime(), ui.accepts_text_input());
+        ui.on_ime_preedit("あ", Some((0, 1)));
+        assert_eq!(ui.ime_preedit(), "あ");
+        ui.on_ime_commit("亜");
+        assert!(ui.ime_preedit().is_empty());
+        assert!(ui.state.home_identifier.contains('亜'));
+        ui.on_ime_disabled();
+        assert!(ui.ime_preedit().is_empty());
+    }
+
+    #[test]
+    fn step1_enter_grants_ime_via_accepts_text_input() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.home_session_actions_enabled = true;
+        ui.state.home_focus = Some(HomeField::Identifier);
+        let _ = ui.on_home_enter();
+        assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+        assert_eq!(ui.state.home_focus, Some(HomeField::Identifier));
+        assert!(
+            ui.wants_ime(),
+            "Enter→Step2 must enable IME without a click"
+        );
     }
 
     #[test]

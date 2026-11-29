@@ -1,6 +1,7 @@
 //! XR UI intent: menu toggle + controller ray vs head-locked dash quad / world boxes.
 //!
 //! system_ui stays device-agnostic; this module maps XR poses → canvas pixels.
+//! Dash plane hits share [`crate::spatial_lens::hit`] OBB→UV (x00fa F3).
 //! Laser beam model matrices are pure here (session only draws).
 //! World OBB hits live in [`crate::world_hit`] (shared with Desktop Grab; x002b).
 //! Grab hold Intent (entity + world aim) is written in wgpu_session (x0011).
@@ -8,6 +9,8 @@
 use glam::{Mat4, Quat, Vec3};
 
 use crate::scene::EntityPose;
+use crate::spatial_lens::{ray_dash_canvas_uv, GpuPanelHeader};
+use crate::system_ui::dash_panel::dash_board_world_matrix_at;
 pub use crate::system_ui::dash_panel::{
     DESKTOP_QUAD_DISTANCE, DESKTOP_QUAD_HEIGHT, DESKTOP_QUAD_WIDTH, QUAD_DISTANCE, QUAD_HEIGHT,
     QUAD_WIDTH,
@@ -40,7 +43,8 @@ pub fn ray_hit_dash_quad(
     ray_hit_dash_quad_full(head_pos, head_orient, ray, canvas_w, canvas_h).map(|h| (h.px, h.py))
 }
 
-/// Desktop-sized board hit (matches [`DESKTOP_QUAD_*`] draw meters).
+/// Desktop-sized spatial-board hit (legacy meters; Desktop Dash is screen-space · x00fa).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn ray_hit_desktop_dash_quad(
     head_pos: Vec3,
     head_orient: Quat,
@@ -81,7 +85,29 @@ pub fn ray_hit_dash_quad_full(
     )
 }
 
-/// Ray vs head-locked dash plane with explicit board meters.
+/// Build the same head-locked header Dash pack uses (hit ↔ draw contract · x00fa).
+#[allow(clippy::too_many_arguments)]
+pub fn dash_hit_header(
+    head_pos: Vec3,
+    head_orient: Quat,
+    canvas_w: f32,
+    canvas_h: f32,
+    width_m: f32,
+    height_m: f32,
+    distance_m: f32,
+) -> GpuPanelHeader {
+    GpuPanelHeader {
+        world_matrix: dash_board_world_matrix_at(head_pos, head_orient, distance_m)
+            .to_cols_array_2d(),
+        dimensions: [canvas_w, canvas_h, width_m, height_m],
+        prim_start_index: 0,
+        prim_count: 0,
+        lod_level: 0,
+        _pad: 0,
+    }
+}
+
+/// Ray vs head-locked dash plane with explicit board meters (via shared `hit.rs`).
 #[allow(clippy::too_many_arguments)]
 pub fn ray_hit_dash_quad_meters(
     head_pos: Vec3,
@@ -93,37 +119,17 @@ pub fn ray_hit_dash_quad_meters(
     height_m: f32,
     distance_m: f32,
 ) -> Option<DashQuadHit> {
-    let forward = head_orient * Vec3::NEG_Z;
-    let right = head_orient * Vec3::X;
-    let up = head_orient * Vec3::Y;
-    let center = head_pos + forward * distance_m;
-    let normal = -forward;
-
-    let denom = ray.dir.dot(normal);
-    if denom.abs() < 1e-5 {
-        return None;
-    }
-    let t = (center - ray.origin).dot(normal) / denom;
-    if t < 0.0 {
-        return None;
-    }
-    let hit = ray.origin + ray.dir * t;
-    let local = hit - center;
-    let x = local.dot(right);
-    let y = local.dot(up);
-    let half_w = width_m * 0.5;
-    let half_h = height_m * 0.5;
-    if x.abs() > half_w || y.abs() > half_h {
-        return None;
-    }
-    // Canvas: origin top-left, +Y down (same as Desktop mouse).
-    let u = (x / width_m) + 0.5;
-    let v = 0.5 - (y / height_m);
-    Some(DashQuadHit {
-        t,
-        px: u * canvas_w,
-        py: v * canvas_h,
-    })
+    let header = dash_hit_header(
+        head_pos,
+        head_orient,
+        canvas_w,
+        canvas_h,
+        width_m,
+        height_m,
+        distance_m,
+    );
+    let (t, px, py) = ray_dash_canvas_uv(ray, &header)?;
+    Some(DashQuadHit { t, px, py })
 }
 
 /// Beam length for drawing: hit distance minus [`LASER_TIP_GAP`], or [`LASER_MAX_LENGTH`] on miss.
@@ -309,6 +315,19 @@ mod tests {
     }
 
     #[test]
+    fn desktop_meters_helper_still_hits_center() {
+        let head_pos = Vec3::new(0.0, 1.6, 0.0);
+        let head_orient = Quat::IDENTITY;
+        let ray = Ray {
+            origin: head_pos,
+            dir: Vec3::NEG_Z,
+        };
+        let (px, py) = ray_hit_desktop_dash_quad(head_pos, head_orient, ray, 960.0, 540.0).unwrap();
+        assert!((px - 480.0).abs() < 1.0, "px={px}");
+        assert!((py - 270.0).abs() < 1.0, "py={py}");
+    }
+
+    #[test]
     fn miss_when_ray_goes_sideways() {
         let head_pos = Vec3::ZERO;
         let head_orient = Quat::IDENTITY;
@@ -328,7 +347,8 @@ mod tests {
             dir: Vec3::NEG_Z,
         };
         let len = laser_length(head_pos, head_orient, ray, 960.0, 540.0);
-        let expected = QUAD_DISTANCE - LASER_TIP_GAP;
+        // OBB half-depth 0.01: tip stops short of the front face, not mid-plane (x00fa).
+        let expected = QUAD_DISTANCE - 0.01 - LASER_TIP_GAP;
         assert!(
             (len - expected).abs() < 0.01,
             "len={len} expected ~{expected}"

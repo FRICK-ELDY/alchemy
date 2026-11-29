@@ -7,7 +7,7 @@
 * **拡張ギャップ（ヒッチ・IME）**: [memo/alchemy-expansion.md](memo/alchemy-expansion.md)（**E1 / E2** — 本線番号と非共有）
 * **アバター見た目・ダンス**: [memo/avatar-animation-ux.md](memo/avatar-animation-ux.md)（本線番号と非共有）
 * **既存 Facet 最小**: [slices/x000f-dash-facet-minimal.md](slices/x000f-dash-facet-minimal.md)（公式語彙のみ。**Fc 拡張は deferred** — §4.5）
-* **空きスライス ID**: **`x00fa`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
+* **空きスライス ID**: **`x00fb`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
 * **Dash 差し替え正本**: [dash_single_board_plan.md](dash_single_board_plan.md)（x00f6 Dual 撤回後の単一空間板）
 
 ### 番号規約
@@ -60,7 +60,7 @@
 | Inspector（x00bc / [x00f2](slices/x00f2-inspector-setfield-commit.md) / [x00f3](slices/x00f3-soft-lease-visibility.md) / [x00f4](slices/x00f4-drag-volatile-commit.md)） | Desktop POS 2D スクラブ → 多軸 1 Commit；SoftLease chrome | XR スクラブ・ネット揮発・Presence 名は非保証 |
 | XR レーザー | **L0+L1+L2 done**（Primary＋Settings＋XR smooth） | ShowInDesktop 可視化ビームは → L3；XR Stickiness は非保証 |
 | `InteractionLaserConfig` | Settings 露出＋`laser.json` 永続（[x00ee](slices/x00ee-laser-settings-l1.md)） | Desktop ビーム描画本体（→ L3） |
-| Dash | **CPU `dash_quad` 単一**（[x00f6](slices/x00f6-dash-plate-u0.md) Dual 板は **reverted**） | 単一空間板へ → [dash_single_board_plan.md](dash_single_board_plan.md) |
+| Dash | 共通インスタンス板（[x00f8](slices/x00f8-ui-instanced-f2.md)）＋ Desktop 画面空間（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)） | F4 `view` 移植・アダプタ削除 |
 | Facet | 公式 `FacetId` / Pinned Exit のみ（[x000f](slices/x000f-dash-facet-minimal.md)） | **Fc 拡張は deferred**（§4.5）。グリッド装着・ユーザー追加は当面やらない |
 | 文字 | DirectNumber ＋ [x00f9](slices/x00f9-ui-text-f2.5.md) `ui-text`（Source Sans 3 MSDF/ラスタ） | CJK / 文言カタログは未（→ T2） |
 
@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** Dash UI 土台 **foundation F3**（Desktop 画素一致・`hit.rs` 共有・IME 受け口 — スライス未発行）。または **T2 / E2-1**（人承認）。[x00f9](slices/x00f9-ui-text-f2.5.md) F2.5 **done**。[x00f8](slices/x00f8-ui-instanced-f2.md) F2 **done**。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** Dash UI 土台 **foundation F4**（Settings から `view` 移植 → アダプタ削除 — スライス未発行）。または **T2 / E2-1**（人承認）。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) F3 **done**。[x00f9](slices/x00f9-ui-text-f2.5.md) F2.5 **done**。[x00f8](slices/x00f8-ui-instanced-f2.md) F2 **done**。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -345,7 +345,8 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | **x00f7** | [ui-core-f1](slices/x00f7-ui-core-f1.md) | **foundation F1** | **done** — ui-core 新設・Theme←glass・PaintList・wasm CI |
 | **x00f8** | [ui-instanced-f2](slices/x00f8-ui-instanced-f2.md) | **foundation F2** | **done** |
 | **x00f9** | [ui-text-f2.5](slices/x00f9-ui-text-f2.5.md) | **foundation F2.5** | **done** — `ui-text` T1・同梱フォント・5x7 廃止 |
-| **x00fa+** | （未定） | **F3** / **T2** | Desktop 画素一致・hit 共有／CJK＋IME（人承認） |
+| **x00fa** | [ui-desktop-hit-f3](slices/x00fa-ui-desktop-hit-f3.md) | **foundation F3** | **done** — Desktop 画面空間・hit 共有・IME 受け口 |
+| **x00fb+** | （未定） | **F4** / **T2** | Settings `view` 移植／CJK＋rustybuzz（人承認） |
 
 ---
 
@@ -412,4 +413,5 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-11-29 | x00f8 **S4 done** / **F2 done**: dirty/partial `upload` + `uber_sdf` 削除。次 **F2.5**（`ui-text`、スライス未発行） |
 | 2026-11-29 | [x00f9](slices/x00f9-ui-text-f2.5.md) foundation F2.5 発行（`ui-text` T1・同梱フォント・5x7 廃止） |
 | 2026-11-29 | x00f9 **done**: `alchemy-ui-text`・Source Sans 3 MSDF/ラスタ bake・5×7 削除。次 **F3** |
+| 2026-11-29 | [x00fa](slices/x00fa-ui-desktop-hit-f3.md) foundation F3 **done**: Desktop 画面空間・`hit.rs` 共有・IME 受け口。次 **F4** |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |

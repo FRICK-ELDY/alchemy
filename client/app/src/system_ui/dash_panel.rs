@@ -1,13 +1,15 @@
-//! Pack Dash / Context `LayoutTree` into Spatial Lens GPU panels (x00f8 S3).
+//! Pack Dash / Context `LayoutTree` into Spatial Lens GPU panels (x00f8 S3 / x00fa F3).
 //!
-//! Guarantees: paint_adapter → GpuUiPrim; head-locked / world board headers with
-//! unscaled pose + meter dimensions (matches instanced vs_panel_plate).
-//! Non-guarantees: CPU layout skip on clean frames (→ F4); PNG icons; Desktop pixel snap (→ F3).
+//! Guarantees: paint_adapter → GpuUiPrim; XR head-locked / world board headers with
+//! unscaled pose + meter dimensions; Desktop **screen-space** pack (`world_matrix = I`);
+//! Desktop snaps **layout hit/draw edges** to the pixel grid (foundation F3).
+//! Non-guarantees: CPU layout skip on clean frames (→ F4); PNG icons;
+//! **MSDF glyph sub-pixel positions** (character-edge integerization is out of scope).
 //! GPU transfer dirty/partial is in `SpatialLensGpu::upload` (x00f8 S4).
 
 #![forbid(unsafe_code)]
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3, Vec4};
 
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
 
@@ -19,11 +21,98 @@ pub const QUAD_WIDTH: f32 = 1.2;
 pub const QUAD_HEIGHT: f32 = 0.675; // 16:9
 pub const QUAD_DISTANCE: f32 = 1.4;
 
-/// Desktop monitor FOV: larger / slightly nearer so Dash stays readable (x00f8 S3).
-/// Same 16:9 aspect as XR; hit must use these meters via sized ray helpers.
+/// Legacy Desktop spatial-board meters (pre-F3). Kept for XR-sized helpers / tests;
+/// Desktop Dash draw+hit no longer use these (screen-space · x00fa).
 pub const DESKTOP_QUAD_WIDTH: f32 = 2.4;
 pub const DESKTOP_QUAD_HEIGHT: f32 = 1.35;
 pub const DESKTOP_QUAD_DISTANCE: f32 = 1.2;
+
+/// On-screen rect for Desktop Dash (physical framebuffer pixels, top-left origin).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DesktopDashScreenFit {
+    pub ox: f32,
+    pub oy: f32,
+    pub pw: f32,
+    pub ph: f32,
+    pub scale: f32,
+}
+
+/// Center canvas in the framebuffer; prefer integer scale when the window is large enough.
+pub fn desktop_dash_screen_fit(
+    fb_w: f32,
+    fb_h: f32,
+    canvas_w: f32,
+    canvas_h: f32,
+) -> DesktopDashScreenFit {
+    let cw = canvas_w.max(1.0);
+    let ch = canvas_h.max(1.0);
+    let fw = fb_w.max(1.0);
+    let fh = fb_h.max(1.0);
+    let int_sx = (fw / cw).floor().max(1.0);
+    let int_sy = (fh / ch).floor().max(1.0);
+    let int_scale = int_sx.min(int_sy);
+    let scale = if int_scale * cw <= fw + 0.5 && int_scale * ch <= fh + 0.5 {
+        int_scale
+    } else {
+        (fw / cw).min(fh / ch)
+    };
+    let pw = (cw * scale).floor().max(1.0);
+    let ph = (ch * scale).floor().max(1.0);
+    let ox = ((fw - pw) * 0.5).floor();
+    let oy = ((fh - ph) * 0.5).floor();
+    DesktopDashScreenFit {
+        ox,
+        oy,
+        pw,
+        ph,
+        scale,
+    }
+}
+
+/// `view_proj` for Desktop Dash: identity pose + screen ortho (canvas local px → clip).
+///
+/// Panel local XY is center-origin with extents `±canvas/2` (dimensions.zw = canvas px).
+pub fn desktop_dash_view_proj(fb_w: f32, fb_h: f32, canvas_w: f32, canvas_h: f32) -> Mat4 {
+    let fit = desktop_dash_screen_fit(fb_w, fb_h, canvas_w, canvas_h);
+    let cw = canvas_w.max(1.0);
+    let ch = canvas_h.max(1.0);
+    let fw = fb_w.max(1.0);
+    let fh = fb_h.max(1.0);
+    let sx = 2.0 * fit.pw / (fw * cw);
+    let tx = 2.0 * (fit.ox + 0.5 * fit.pw) / fw - 1.0;
+    let sy = 2.0 * fit.ph / (fh * ch);
+    let ty = 1.0 - 2.0 * (fit.oy + 0.5 * fit.ph) / fh;
+    // Near depth in clip (wgpu 0..1): keep Dash in front of world without Dual path.
+    let z = 0.01;
+    Mat4::from_cols(
+        Vec4::new(sx, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, sy, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 0.0, 0.0),
+        Vec4::new(tx, ty, z, 1.0),
+    )
+}
+
+/// Map physical cursor → canvas UV (top-left / y-down). `None` = outside the Dash rect.
+pub fn desktop_dash_pointer_from_cursor(
+    cursor_x: f32,
+    cursor_y: f32,
+    fb_w: f32,
+    fb_h: f32,
+    canvas_w: f32,
+    canvas_h: f32,
+) -> Option<(f32, f32)> {
+    let fit = desktop_dash_screen_fit(fb_w, fb_h, canvas_w, canvas_h);
+    if cursor_x < fit.ox
+        || cursor_y < fit.oy
+        || cursor_x >= fit.ox + fit.pw
+        || cursor_y >= fit.oy + fit.ph
+    {
+        return None;
+    }
+    let u = (cursor_x - fit.ox) / fit.pw;
+    let v = (cursor_y - fit.oy) / fit.ph;
+    Some((u * canvas_w, v * canvas_h))
+}
 
 use super::paint_adapter::{adapt_layout_tree, pack_paint_to_gpu, AdaptedLayout, GpuPrimSpan};
 
@@ -70,7 +159,7 @@ impl DashPanelPack {
         );
     }
 
-    /// Pack head-locked dash with explicit board meters (Desktop uses [`DESKTOP_QUAD_*`]).
+    /// Pack head-locked dash with explicit board meters (XR / spatial boards).
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash_meters(
         &mut self,
@@ -92,6 +181,31 @@ impl DashPanelPack {
             width_m,
             height_m,
             dash_board_world_matrix_at(head_pos, head_orient, distance_m),
+            panel_index,
+            prim_start,
+        );
+    }
+
+    /// Pack Desktop Dash for screen-space ortho (`world_matrix = I`, dims in canvas px).
+    ///
+    /// Snaps **hit + draw** rects on `tree` once so pointer and pixels share the grid (x00fa).
+    /// Board flip of integer canvas rects stays integer — no second GPU-side snap.
+    pub fn pack_dash_screen(
+        &mut self,
+        tree: &mut LayoutTree,
+        canvas_w: f32,
+        canvas_h: f32,
+        panel_index: u16,
+        prim_start: u32,
+    ) {
+        snap_layout_tree_pixels(tree);
+        self.pack_with_pose(
+            tree,
+            canvas_w,
+            canvas_h,
+            canvas_w,
+            canvas_h,
+            Mat4::IDENTITY,
             panel_index,
             prim_start,
         );
@@ -154,6 +268,42 @@ impl DashPanelPack {
             lod_level: 0,
             _pad: 0,
         });
+    }
+}
+
+#[inline]
+fn snap_layout_rect(r: &mut crate::system_ui::layout::Rect) {
+    let x0 = r.x.round();
+    let y0 = r.y.round();
+    let x1 = (r.x + r.w).round();
+    let y1 = (r.y + r.h).round();
+    r.x = x0;
+    r.y = y0;
+    r.w = (x1 - x0).max(1.0);
+    r.h = (y1 - y0).max(1.0);
+}
+
+/// Align LayoutTree hits/draws to the same pixel grid as GPU prims (Desktop · x00fa).
+fn snap_layout_tree_pixels(tree: &mut LayoutTree) {
+    use crate::system_ui::layout::DrawCmd;
+    for (_, rect) in &mut tree.hits {
+        snap_layout_rect(rect);
+    }
+    for cmd in &mut tree.draws {
+        match cmd {
+            DrawCmd::Rect { rect, .. }
+            | DrawCmd::Icon { rect, .. }
+            | DrawCmd::Label { rect, .. } => snap_layout_rect(rect),
+        }
+        match cmd {
+            DrawCmd::Icon { clip: Some(c), .. } | DrawCmd::Label { clip: Some(c), .. } => {
+                snap_layout_rect(c);
+            }
+            _ => {}
+        }
+    }
+    if let Some(clip) = tree.clip.as_mut() {
+        snap_layout_rect(clip);
     }
 }
 
@@ -220,6 +370,51 @@ mod tests {
             (t[2] + DESKTOP_QUAD_DISTANCE).abs() < 1e-4,
             "center z={:?}",
             t
+        );
+    }
+
+    #[test]
+    fn pack_dash_screen_is_identity_pose() {
+        use crate::system_ui::layout::WidgetId;
+        let mut tree = LayoutTree::default();
+        tree.push_rect(
+            Rect::new(10.4, 20.6, 30.2, 40.8),
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+        );
+        tree.register_hit(WidgetId::TabHome, Rect::new(10.4, 20.6, 30.2, 40.8));
+        let mut pack = DashPanelPack::default();
+        pack.pack_dash_screen(&mut tree, 960.0, 540.0, 0, 0);
+        let h = pack.header.expect("header");
+        assert_eq!(h.world_matrix, Mat4::IDENTITY.to_cols_array_2d());
+        assert_eq!(h.dimensions, [960.0, 540.0, 960.0, 540.0]);
+        let r = pack.prims[0].rect;
+        assert_eq!(r[0], r[0].round());
+        assert_eq!(r[1], r[1].round());
+        assert_eq!(r[2], r[2].round());
+        assert_eq!(r[3], r[3].round());
+        let hit = tree.hits[0].1;
+        assert_eq!(hit.x, hit.x.round());
+        assert_eq!(hit.y, hit.y.round());
+        assert_eq!(hit.w, hit.w.round());
+        assert_eq!(hit.h, hit.h.round());
+        assert_eq!(
+            tree.hit_test(hit.x + 0.5, hit.y + 0.5),
+            Some(WidgetId::TabHome)
+        );
+    }
+
+    #[test]
+    fn screen_fit_integer_scale_and_pointer() {
+        let fit = desktop_dash_screen_fit(1920.0, 1080.0, 960.0, 540.0);
+        assert!((fit.scale - 2.0).abs() < f32::EPSILON);
+        assert!((fit.pw - 1920.0).abs() < f32::EPSILON);
+        assert!((fit.ph - 1080.0).abs() < f32::EPSILON);
+        let (px, py) =
+            desktop_dash_pointer_from_cursor(960.0, 540.0, 1920.0, 1080.0, 960.0, 540.0).unwrap();
+        assert!((px - 480.0).abs() < 1.0, "px={px}");
+        assert!((py - 270.0).abs() < 1.0, "py={py}");
+        assert!(
+            desktop_dash_pointer_from_cursor(-1.0, 0.0, 1920.0, 1080.0, 960.0, 540.0).is_none()
         );
     }
 }

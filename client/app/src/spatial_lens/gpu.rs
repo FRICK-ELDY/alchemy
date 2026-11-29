@@ -217,6 +217,10 @@ pub struct SpatialLensGpu {
     draw_order: Vec<usize>,
     /// Reused each `draw` (256B-aligned frame UBO staging).
     frame_staging: Vec<u8>,
+    /// Reused each `draw_with_overrides` (per-storage view_proj · x00fa).
+    vp_by_storage: Vec<Mat4>,
+    /// Reused each `draw_with_overrides` (screen-space sort flags).
+    screen_by_storage: Vec<bool>,
 }
 
 impl SpatialLensGpu {
@@ -461,6 +465,8 @@ impl SpatialLensGpu {
             last_prims: Vec::new(),
             draw_order: Vec::new(),
             frame_staging: Vec::new(),
+            vp_by_storage: Vec::new(),
+            screen_by_storage: Vec::new(),
         })
     }
 
@@ -597,21 +603,75 @@ impl SpatialLensGpu {
         view: Mat4,
         proj: Mat4,
     ) {
+        self.draw_with_overrides(encoder, queue, color_view, depth_view, view, proj, &[]);
+    }
+
+    /// Same as [`Self::draw`], with per-panel `view_proj` overrides (Desktop screen-space · x00fa).
+    ///
+    /// `panel_view_proj` entries are `(storage_index, view_proj)`. Overridden panels sort as
+    /// nearest so they composite above world Spatial Lens boards in the same pass.
+    #[allow(clippy::too_many_arguments)] // mirrors `draw` + overrides slice; keep call sites flat
+    pub fn draw_with_overrides(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        view: Mat4,
+        proj: Mat4,
+        panel_view_proj: &[(u32, Mat4)],
+    ) {
         if self.panels.is_empty() {
             return;
         }
 
         self.draw_order.clear();
         self.draw_order.extend(0..self.panels.len());
-        sort_back_to_front_view_z(view, &self.panels, &mut self.draw_order);
 
-        let view_proj = (proj * view).to_cols_array_2d();
+        let default_vp = proj * view;
+        let max_storage = self
+            .panels
+            .iter()
+            .map(|p| p.storage_index as usize + 1)
+            .max()
+            .unwrap_or(0)
+            .max(
+                panel_view_proj
+                    .iter()
+                    .map(|(i, _)| *i as usize + 1)
+                    .max()
+                    .unwrap_or(0),
+            );
+        // Dense by storage_index — O(1) lookup; scratch reused (F2 dirty spirit · x00fa).
+        self.vp_by_storage.clear();
+        self.vp_by_storage.resize(max_storage, default_vp);
+        self.screen_by_storage.clear();
+        self.screen_by_storage.resize(max_storage, false);
+        for &(idx, m) in panel_view_proj {
+            let i = idx as usize;
+            if i < self.vp_by_storage.len() {
+                self.vp_by_storage[i] = m;
+                self.screen_by_storage[i] = true;
+            }
+        }
+        sort_back_to_front_view_z(
+            view,
+            &self.panels,
+            &mut self.draw_order,
+            &self.screen_by_storage,
+        );
+
         let staging_len = self.panels.len() * FRAME_DYNAMIC_ALIGN as usize;
         self.frame_staging.resize(staging_len, 0);
         // Slots are densely 0..n-1; each write overwrites the used 80B — no full clear.
         for panel in &self.panels {
+            let vp = self
+                .vp_by_storage
+                .get(panel.storage_index as usize)
+                .copied()
+                .unwrap_or(default_vp);
             let uniforms = FrameUniforms {
-                view_proj,
+                view_proj: vp.to_cols_array_2d(),
                 panel_index: panel.storage_index,
                 _pad0: 0,
                 _pad1: 0,
@@ -677,11 +737,31 @@ fn view_space_z(view: Mat4, world_pos: [f32; 3]) -> f32 {
 }
 
 /// Sort `order` (indices into `panels`) back-to-front by view-space Z (far / more-negative first).
-fn sort_back_to_front_view_z(view: Mat4, panels: &[PanelDraw], order: &mut [usize]) {
+/// `screen_by_storage[storage_index]` marks Desktop screen-space panels (sort as nearest).
+fn sort_back_to_front_view_z(
+    view: Mat4,
+    panels: &[PanelDraw],
+    order: &mut [usize],
+    screen_by_storage: &[bool],
+) {
     order.sort_by(|&a, &b| {
-        let za = view_space_z(view, panels[a].world_pos);
-        let zb = view_space_z(view, panels[b].world_pos);
-        za.partial_cmp(&zb).unwrap_or(std::cmp::Ordering::Equal)
+        let a_screen = screen_by_storage
+            .get(panels[a].storage_index as usize)
+            .copied()
+            .unwrap_or(false);
+        let b_screen = screen_by_storage
+            .get(panels[b].storage_index as usize)
+            .copied()
+            .unwrap_or(false);
+        match (a_screen, b_screen) {
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            _ => {
+                let za = view_space_z(view, panels[a].world_pos);
+                let zb = view_space_z(view, panels[b].world_pos);
+                za.partial_cmp(&zb).unwrap_or(std::cmp::Ordering::Equal)
+            }
+        }
     });
 }
 
@@ -1118,7 +1198,7 @@ mod tests {
             },
         ];
         let mut order = vec![0usize, 1, 2];
-        sort_back_to_front_view_z(view, &panels, &mut order);
+        sort_back_to_front_view_z(view, &panels, &mut order, &[]);
         assert_eq!(
             order,
             vec![1, 2, 0],
@@ -1131,6 +1211,34 @@ mod tests {
         assert!(
             view_space_z(view, panels[order[1]].world_pos)
                 < view_space_z(view, panels[order[2]].world_pos)
+        );
+    }
+
+    #[test]
+    fn screen_space_override_sorts_nearest() {
+        let view = Mat4::IDENTITY;
+        // Screen-space must draw last even when its world_pos is farther than the other panel.
+        let panels = [
+            PanelDraw {
+                storage_index: 0,
+                lod_level: 0,
+                prim_count: 1,
+                world_pos: [0.0, 0.0, -20.0],
+            },
+            PanelDraw {
+                storage_index: 1,
+                lod_level: 0,
+                prim_count: 1,
+                world_pos: [0.0, 0.0, -1.0],
+            },
+        ];
+        let screen = [true, false];
+        let mut order = vec![0usize, 1];
+        sort_back_to_front_view_z(view, &panels, &mut order, &screen);
+        assert_eq!(
+            order,
+            vec![1, 0],
+            "screen-space draws after world even if world_pos is farther"
         );
     }
 }

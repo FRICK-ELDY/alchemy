@@ -1,6 +1,7 @@
-//! Panel OBB → local UV → binding lookup (x00bd).
+//! Panel OBB → local UV → binding lookup (x00bd / x00fa F3).
 //!
-//! Guarantees: ray vs panel board; O(n_prims) rect pick inside clip (n small = window).
+//! Guarantees: ray vs panel board; O(n_prims) rect pick inside clip (n small = window);
+//! board UV (bottom-left / y-up) ↔ Dash canvas UV (top-left / y-down) for shared input.
 //! Non-guarantees: Flat Morton LBVH (panel count stays tiny for personal lenses).
 
 #![forbid(unsafe_code)]
@@ -47,6 +48,19 @@ pub fn ray_panel_uv(ray: Ray, header: &GpuPanelHeader) -> Option<(f32, [f32; 2])
         return None;
     }
     Some((t, [u, v]))
+}
+
+/// Board UV (bottom-left / y-up) → Dash / LayoutTree canvas UV (top-left / y-down).
+#[inline]
+pub fn board_uv_to_canvas_uv(uv_px: [f32; 2], panel_height_px: f32) -> [f32; 2] {
+    [uv_px[0], panel_height_px - uv_px[1]]
+}
+
+/// Ray → Dash canvas pixels via shared OBB hit (x00fa). `t` is ray distance.
+pub fn ray_dash_canvas_uv(ray: Ray, header: &GpuPanelHeader) -> Option<(f32, f32, f32)> {
+    let (t, board_uv) = ray_panel_uv(ray, header)?;
+    let canvas = board_uv_to_canvas_uv(board_uv, header.dimensions[1]);
+    Some((t, canvas[0], canvas[1]))
 }
 
 /// Pick interactive prim under UV (top-most by list order = last wins).
@@ -147,5 +161,25 @@ mod tests {
         let hit = pick_binding_at(&[prim], 0, 1, [50.0, 30.0]).expect("bind");
         assert_eq!(hit.0, 99);
         assert!(pick_binding_at(&[prim], 0, 1, [5.0, 5.0]).is_none());
+    }
+
+    #[test]
+    fn board_to_canvas_flips_y() {
+        let c = board_uv_to_canvas_uv([100.0, 50.0], 300.0);
+        assert!((c[0] - 100.0).abs() < f32::EPSILON);
+        assert!((c[1] - 250.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn ray_dash_canvas_uv_center() {
+        let h = facing_panel();
+        let ray = Ray {
+            origin: Vec3::new(0.0, 1.4, 0.0),
+            dir: Vec3::new(0.0, 0.0, -1.0),
+        };
+        let (t, px, py) = ray_dash_canvas_uv(ray, &h).expect("hit");
+        assert!(t > 1.0 && t < 2.0);
+        assert!((px - 200.0).abs() < 5.0, "px={px}");
+        assert!((py - 150.0).abs() < 5.0, "py={py}");
     }
 }
