@@ -1020,6 +1020,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 UI_CANVAS_H as f32,
                 head_pos,
                 head_orient,
+                ui.settings_overlay(),
                 0,
                 0,
             );

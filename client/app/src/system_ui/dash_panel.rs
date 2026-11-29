@@ -114,7 +114,10 @@ pub fn desktop_dash_pointer_from_cursor(
     Some((u * canvas_w, v * canvas_h))
 }
 
-use super::paint_adapter::{adapt_layout_tree, pack_paint_to_gpu, AdaptedLayout, GpuPrimSpan};
+use super::paint_adapter::{
+    adapt_layout_tree, append_adapted_layout, pack_paint_to_gpu, snap_adapted_layout_pixels,
+    AdaptedLayout, GpuPrimSpan,
+};
 
 /// Scratch reused across frames (avoid per-frame alloc churn before S4 pools).
 #[derive(Default)]
@@ -142,6 +145,7 @@ impl DashPanelPack {
         canvas_h: f32,
         head_pos: Vec3,
         head_orient: Quat,
+        overlay: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
@@ -154,6 +158,7 @@ impl DashPanelPack {
             QUAD_WIDTH,
             QUAD_HEIGHT,
             QUAD_DISTANCE,
+            overlay,
             panel_index,
             prim_start,
         );
@@ -171,6 +176,7 @@ impl DashPanelPack {
         width_m: f32,
         height_m: f32,
         distance_m: f32,
+        overlay: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
@@ -181,6 +187,7 @@ impl DashPanelPack {
             width_m,
             height_m,
             dash_board_world_matrix_at(head_pos, head_orient, distance_m),
+            overlay,
             panel_index,
             prim_start,
         );
@@ -188,17 +195,22 @@ impl DashPanelPack {
 
     /// Pack Desktop Dash for screen-space ortho (`world_matrix = I`, dims in canvas px).
     ///
-    /// Snaps **hit + draw** rects on `tree` once so pointer and pixels share the grid (x00fa).
-    /// Board flip of integer canvas rects stays integer — no second GPU-side snap.
+    /// Snaps **hit + draw** rects on `tree` and optional Settings overlay **in place** so
+    /// pointer and pixels share the grid (x00fa). Board flip of integer canvas rects stays
+    /// integer — no second GPU-side snap. No overlay clone.
     pub fn pack_dash_screen(
         &mut self,
         tree: &mut LayoutTree,
         canvas_w: f32,
         canvas_h: f32,
+        mut overlay: Option<&mut AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
         snap_layout_tree_pixels(tree);
+        if let Some(ref mut o) = overlay {
+            snap_adapted_layout_pixels(o);
+        }
         self.pack_with_pose(
             tree,
             canvas_w,
@@ -206,6 +218,7 @@ impl DashPanelPack {
             canvas_w,
             canvas_h,
             Mat4::IDENTITY,
+            overlay.as_deref(),
             panel_index,
             prim_start,
         );
@@ -231,6 +244,7 @@ impl DashPanelPack {
             width_m,
             height_m,
             world_matrix,
+            None,
             panel_index,
             prim_start,
         );
@@ -245,11 +259,15 @@ impl DashPanelPack {
         width_m: f32,
         height_m: f32,
         world_matrix: Mat4,
+        overlay: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
         self.clear();
         adapt_layout_tree(tree, &mut self.adapted);
+        if let Some(overlay) = overlay {
+            append_adapted_layout(&mut self.adapted, overlay);
+        }
         pack_paint_to_gpu(
             &self.adapted,
             canvas_w,
@@ -334,7 +352,7 @@ mod tests {
             Color::rgba(0.1, 0.1, 0.1, 0.9),
         );
         let mut pack = DashPanelPack::default();
-        pack.pack_dash(&tree, 960.0, 540.0, Vec3::ZERO, Quat::IDENTITY, 0, 0);
+        pack.pack_dash(&tree, 960.0, 540.0, Vec3::ZERO, Quat::IDENTITY, None, 0, 0);
         let h = pack.header.expect("header");
         assert_eq!(h.prim_count, 1);
         assert_eq!(h.dimensions[2], QUAD_WIDTH);
@@ -359,6 +377,7 @@ mod tests {
             DESKTOP_QUAD_WIDTH,
             DESKTOP_QUAD_HEIGHT,
             DESKTOP_QUAD_DISTANCE,
+            None,
             0,
             0,
         );
@@ -383,7 +402,7 @@ mod tests {
         );
         tree.register_hit(WidgetId::TabHome, Rect::new(10.4, 20.6, 30.2, 40.8));
         let mut pack = DashPanelPack::default();
-        pack.pack_dash_screen(&mut tree, 960.0, 540.0, 0, 0);
+        pack.pack_dash_screen(&mut tree, 960.0, 540.0, None::<&mut AdaptedLayout>, 0, 0);
         let h = pack.header.expect("header");
         assert_eq!(h.world_matrix, Mat4::IDENTITY.to_cols_array_2d());
         assert_eq!(h.dimensions, [960.0, 540.0, 960.0, 540.0]);
@@ -416,5 +435,56 @@ mod tests {
         assert!(
             desktop_dash_pointer_from_cursor(-1.0, 0.0, 1920.0, 1080.0, 960.0, 540.0).is_none()
         );
+    }
+
+    #[test]
+    fn pack_dash_screen_appends_overlay_prims() {
+        use crate::spatial_lens::glass::TEXT;
+        use crate::system_ui::layout::WidgetId;
+        use crate::system_ui::paint_adapter::{AdaptedHit, DrawMeta, LabelRun};
+        use alchemy_ui_core::{NodeKey, PaintKind, PaintPrim, PrimRange};
+
+        let mut tree = LayoutTree::default();
+        tree.push_rect(
+            Rect::new(0.0, 0.0, 100.0, 50.0),
+            Color::rgba(0.1, 0.1, 0.1, 0.9),
+        );
+        let mut overlay = AdaptedLayout::default();
+        // Fractional canvas rects — pack_dash_screen must snap paint+hit in place (x00fa).
+        overlay.paint.prims.push(PaintPrim {
+            key: NodeKey::new(0),
+            kind: PaintKind::GlyphRun,
+            rect: [10.4, 20.6, 30.2, 16.3],
+            color: TEXT,
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        overlay.paint.ranges.push(PrimRange {
+            key: NodeKey::new(0),
+            start: 0,
+            count: 1,
+        });
+        overlay.meta.push(DrawMeta {
+            clip: None,
+            label: Some(LabelRun {
+                text: "OK".into(),
+                scale: 1.0,
+            }),
+            icon: None,
+        });
+        overlay.hits.push(AdaptedHit {
+            widget: WidgetId::TabSettings,
+            rect: [10.4, 20.6, 30.2, 16.3],
+        });
+
+        let mut pack = DashPanelPack::default();
+        pack.pack_dash_screen(&mut tree, 960.0, 540.0, Some(&mut overlay), 0, 0);
+        assert!(pack.prims.len() >= 3, "base rect + two glyphs for OK");
+        assert_eq!(pack.adapted.hits.len(), 1);
+        // x0=10, y0=21, x1=round(40.6)=41 → w=31; y1=round(36.9)=37 → h=16
+        assert_eq!(overlay.paint.prims[0].rect, [10.0, 21.0, 31.0, 16.0]);
+        assert_eq!(overlay.hits[0].rect, [10.0, 21.0, 31.0, 16.0]);
+        assert_eq!(pack.adapted.hits[0].rect, overlay.hits[0].rect);
     }
 }
