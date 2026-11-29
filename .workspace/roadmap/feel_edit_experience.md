@@ -7,7 +7,7 @@
 * **拡張ギャップ（ヒッチ・IME）**: [memo/alchemy-expansion.md](memo/alchemy-expansion.md)（**E1 / E2** — 本線番号と非共有）
 * **アバター見た目・ダンス**: [memo/avatar-animation-ux.md](memo/avatar-animation-ux.md)（本線番号と非共有）
 * **既存 Facet 最小**: [slices/x000f-dash-facet-minimal.md](slices/x000f-dash-facet-minimal.md)（公式語彙のみ。**Fc 拡張は deferred** — §4.5）
-* **空きスライス ID**: **`x00fb`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
+* **空きスライス ID**: **`x00fe`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
 * **Dash 差し替え正本**: [dash_single_board_plan.md](dash_single_board_plan.md)（x00f6 Dual 撤回後の単一空間板）
 
 ### 番号規約
@@ -60,7 +60,7 @@
 | Inspector（x00bc / [x00f2](slices/x00f2-inspector-setfield-commit.md) / [x00f3](slices/x00f3-soft-lease-visibility.md) / [x00f4](slices/x00f4-drag-volatile-commit.md)） | Desktop POS 2D スクラブ → 多軸 1 Commit；SoftLease chrome | XR スクラブ・ネット揮発・Presence 名は非保証 |
 | XR レーザー | **L0+L1+L2 done**（Primary＋Settings＋XR smooth） | ShowInDesktop 可視化ビームは → L3；XR Stickiness は非保証 |
 | `InteractionLaserConfig` | Settings 露出＋`laser.json` 永続（[x00ee](slices/x00ee-laser-settings-l1.md)） | Desktop ビーム描画本体（→ L3） |
-| Dash | 共通インスタンス板（[x00f8](slices/x00f8-ui-instanced-f2.md)）＋ Desktop 画面空間（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)）＋ Settings/Home/Exit `view`（[x00fb](slices/x00fb-ui-settings-view-f4.md) / [x00fc](slices/x00fc-ui-home-exit-view-f4.md)） | MainHub/Room/Inventory は F4.3。アダプタ削除は全ページ後 |
+| Dash | 共通インスタンス板（[x00f8](slices/x00f8-ui-instanced-f2.md)）＋ Desktop 画面空間（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)）＋ 全本文 `view`（[x00fb](slices/x00fb-ui-settings-view-f4.md)–[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md)） | アダプタ削除（F4 完了）・enter/chrome `view` は後続 |
 | Facet | 公式 `FacetId` / Pinned Exit のみ（[x000f](slices/x000f-dash-facet-minimal.md)） | **Fc 拡張は deferred**（§4.5）。グリッド装着・ユーザー追加は当面やらない |
 | 文字 | DirectNumber ＋ [x00f9](slices/x00f9-ui-text-f2.5.md) `ui-text`（Source Sans 3 MSDF/ラスタ） | CJK / 文言カタログは未（→ T2） |
 
@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** Dash UI 土台 **foundation F4.3**（MainHub / Room / Inventory `view` — スライス未発行）。または **T2 / E2-1**（人承認）。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) F4.2 **done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) F4.1 **done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) F3 **done**。[x00f9](slices/x00f9-ui-text-f2.5.md) F2.5 **done**。[x00f8](slices/x00f8-ui-instanced-f2.md) F2 **done**。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** Dash UI 土台 **F4 完了（`paint_adapter` 削除）** または **F5 / T2 / E2-1**（T2・E2-1 は人承認）。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) F4.3 **done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) F4.2 **done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) F4.1 **done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) F3 **done**。[x00f9](slices/x00f9-ui-text-f2.5.md) F2.5 **done**。[x00f8](slices/x00f8-ui-instanced-f2.md) F2 **done**。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -348,7 +348,8 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | **x00fa** | [ui-desktop-hit-f3](slices/x00fa-ui-desktop-hit-f3.md) | **foundation F3** | **done** — Desktop 画面空間・hit 共有・IME 受け口 |
 | **x00fb** | [ui-settings-view-f4](slices/x00fb-ui-settings-view-f4.md) | **foundation F4.1** | **done** — Settings `view` overlay・chrome dirty skip・ヒット＝描画 |
 | **x00fc** | [ui-home-exit-view-f4](slices/x00fc-ui-home-exit-view-f4.md) | **foundation F4.2** | **done** — Home / Exit `view` overlay |
-| **x00fd+** | （未定） | **F4.3** / **T2** | MainHub/Room/Inventory `view`／CJK＋rustybuzz（人承認） |
+| **x00fd** | [ui-mainhub-room-inventory-f4](slices/x00fd-ui-mainhub-room-inventory-f4.md) | **foundation F4.3** | **done** — MainHub / Room / Inventory / Step1 `view` |
+| **x00fe+** | （未定） | **F4 完了** / **F5** / **T2** | アダプタ削除／LOD1／CJK＋rustybuzz（人承認） |
 
 ---
 
@@ -418,4 +419,5 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-11-29 | [x00fa](slices/x00fa-ui-desktop-hit-f3.md) foundation F3 **done**: Desktop 画面空間・`hit.rs` 共有・IME 受け口。次 **F4** |
 | 2026-11-29 | [x00fb](slices/x00fb-ui-settings-view-f4.md) foundation F4.1 **done**: Settings overlay・時計/FPS は tree のみ・ヒット＝描画テスト。次 **F4.2**（Home / Exit `view`） |
 | 2026-11-29 | [x00fc](slices/x00fc-ui-home-exit-view-f4.md) foundation F4.2 **done**: Home / Exit / Step2 を page overlay へ。次 **F4.3**（MainHub / Room / Inventory） |
+| 2026-11-30 | [x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) foundation F4.3 **done**: MainHub / Room / Inventory / Step1。次 **アダプタ削除（F4 完了）** または F5 / T2 |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |

@@ -1116,7 +1116,7 @@ impl DashState {
     /// Organizing body panel (MainHub tabs + status reserved above `body_y`).
     pub fn organizing_body_rect(&self) -> Rect {
         let panel = self.settings_panel_rect();
-        // Match `rebuild_main_hub`: status 18 + gap -> tabs 36 + gap 16.
+        // Match `build_main_hub_view`: status 18 + gap -> tabs 36 + gap 16.
         let body_y = panel.y + 28.0 + 36.0 + 16.0;
         let body_h = (panel.y + panel.h - body_y).max(80.0);
         Rect::new(panel.x, body_y, panel.w, body_h)
@@ -1139,7 +1139,7 @@ impl DashState {
         self.organizing_scroll = (self.organizing_scroll + delta_y).clamp(0.0, max);
     }
 
-    /// How many Participation rows fit in `list_h` (matches `rebuild_main_hub_participation`).
+    /// How many Participation rows fit in `list_h` (matches `build_main_hub_participation_view`).
     pub fn worlds_catalog_visible_rows(list_h: f32) -> usize {
         const ROW_H: f32 = 36.0;
         const GAP: f32 = 4.0;
@@ -1156,7 +1156,7 @@ impl DashState {
     /// Join bar reserve below the catalog list.
     pub const WORLDS_CATALOG_JOIN_RESERVE: f32 = 52.0;
 
-    /// Participation catalog list height (same offsets as `rebuild_main_hub_participation`).
+    /// Participation catalog list height (same offsets as `build_main_hub_participation_view`).
     pub fn worlds_catalog_list_h(&self) -> f32 {
         let panel_h = self.settings_panel_rect().h;
         let body_h = (panel_h - 80.0).max(80.0);
@@ -1270,7 +1270,7 @@ fn settings_server_operator_y() -> f32 {
 }
 
 /// Organizing body content height (from body top). Keep in sync with
-/// [`rebuild_main_hub_organizing`] offsets (Popular + My worlds window + Host + Create).
+/// [`build_main_hub_organizing_view`] offsets (Popular + My worlds window + Host + Create).
 fn organizing_content_height(state: &DashState) -> f32 {
     const ROW_H: f32 = 32.0;
     const GAP: f32 = 4.0;
@@ -1357,15 +1357,15 @@ const HIERARCHY_ROW_IDS: [WidgetId; 8] = [
 ];
 
 /// In-room session shell only (x007c). Catalog lives on MainHub - no Worlds tab body.
-fn rebuild_session_shell(
-    tree: &mut LayoutTree,
+fn build_session_shell_view(
+    view: &mut PageViewBuilder<'_>,
     state: &DashState,
     cx: f32,
     cy0: f32,
     cw: f32,
     _ch: f32,
 ) {
-    tree.push_label(
+    view.push_label(
         Rect::new(cx, cy0, cw, 16.0),
         format!("room {}", state.home_room_id),
         MUTED,
@@ -1377,7 +1377,7 @@ fn rebuild_session_shell(
     let gap = 10.0;
 
     if state.worlds_key_stale {
-        tree.push_label(
+        view.push_label(
             Rect::new(cx, y, cw, 18.0),
             "Room updated - reconnect required (key rotated).",
             Color::rgba(0.95, 0.55, 0.35, 1.0),
@@ -1385,23 +1385,23 @@ fn rebuild_session_shell(
         );
         y += 26.0;
         let rejoin = Rect::new(cx, y, 160.0, btn_h);
-        tree.push_rect(rejoin, state.interact(WidgetId::WorldsRejoin, ACCENT));
-        tree.push_label(
+        view.push_rect(rejoin, state.interact(WidgetId::WorldsRejoin, ACCENT));
+        view.push_label(
             Rect::new(rejoin.x + 12.0, rejoin.y + 10.0, 136.0, 16.0),
             "Rejoin room",
             TEXT,
             1.2,
         );
-        tree.register_hit(WidgetId::WorldsRejoin, rejoin);
+        view.register_hit(WidgetId::WorldsRejoin, rejoin);
         let leave = Rect::new(cx + 172.0, y, 160.0, btn_h);
-        tree.push_rect(leave, state.interact(WidgetId::WorldsLeave, BTN_DANGER));
-        tree.push_label(
+        view.push_rect(leave, state.interact(WidgetId::WorldsLeave, BTN_DANGER));
+        view.push_label(
             Rect::new(leave.x + 12.0, leave.y + 10.0, 136.0, 16.0),
             "Leave session",
             TEXT,
             1.2,
         );
-        tree.register_hit(WidgetId::WorldsLeave, leave);
+        view.register_hit(WidgetId::WorldsLeave, leave);
         y += btn_h + gap;
     } else if state.worlds_waiting_host {
         let wait_msg = if state.worlds_host_disconnect {
@@ -1409,7 +1409,7 @@ fn rebuild_session_shell(
         } else {
             "Waiting for host - ticket OK; space starts when a host publishes."
         };
-        tree.push_label(
+        view.push_label(
             Rect::new(cx, y, cw, 36.0),
             wait_msg,
             Color::rgba(0.95, 0.75, 0.35, 1.0),
@@ -1417,14 +1417,14 @@ fn rebuild_session_shell(
         );
         y += 40.0;
         let leave = Rect::new(cx, y, 160.0, btn_h);
-        tree.push_rect(leave, state.interact(WidgetId::WorldsLeave, BTN_DANGER));
-        tree.push_label(
+        view.push_rect(leave, state.interact(WidgetId::WorldsLeave, BTN_DANGER));
+        view.push_label(
             Rect::new(leave.x + 12.0, leave.y + 10.0, 136.0, 16.0),
             "Leave session",
             TEXT,
             1.2,
         );
-        tree.register_hit(WidgetId::WorldsLeave, leave);
+        view.register_hit(WidgetId::WorldsLeave, leave);
         let host_cta = state.worlds_can_host_rescue
             || state.worlds_can_takeover
             || state.worlds_nominated_host;
@@ -1439,33 +1439,33 @@ fn rebuild_session_shell(
                     ("Host this room now", WidgetId::WorldsHostRescue)
                 };
                 let rescue = Rect::new(cx + 172.0, y, 220.0, btn_h);
-                tree.push_rect(rescue, state.interact(widget, ACCENT));
-                tree.push_label(
+                view.push_rect(rescue, state.interact(widget, ACCENT));
+                view.push_label(
                     Rect::new(rescue.x + 12.0, rescue.y + 10.0, 196.0, 16.0),
                     label,
                     TEXT,
                     1.2,
                 );
-                tree.register_hit(widget, rescue);
+                view.register_hit(widget, rescue);
             } else {
                 // Avoid Settings deadlock: enable here (or via Settings tab while in-room).
                 let enable = Rect::new(cx + 172.0, y, 260.0, btn_h);
-                tree.push_rect(
+                view.push_rect(
                     enable,
                     state.interact(WidgetId::ServerOperatorToggle, ACCENT),
                 );
-                tree.push_label(
+                view.push_label(
                     Rect::new(enable.x + 10.0, enable.y + 10.0, 240.0, 16.0),
                     "Enable Server Operator",
                     TEXT,
                     1.2,
                 );
-                tree.register_hit(WidgetId::ServerOperatorToggle, enable);
+                view.register_hit(WidgetId::ServerOperatorToggle, enable);
             }
         }
         y += btn_h + gap;
         if host_cta && !state.server_operator {
-            tree.push_label(
+            view.push_label(
                 Rect::new(cx, y, cw, 32.0),
                 "Hosts on this PC (CPU/GPU load). Not recommended on weak machines. Or open Settings.",
                 MUTED,
@@ -1474,7 +1474,7 @@ fn rebuild_session_shell(
             y += 36.0;
         }
     } else if state.worlds_in_room {
-        tree.push_label(
+        view.push_label(
             Rect::new(cx, y, cw, 18.0),
             "Live - space is running.",
             Color::rgba(0.55, 0.85, 0.55, 1.0),
@@ -1482,19 +1482,19 @@ fn rebuild_session_shell(
         );
         y += 26.0;
         let leave = Rect::new(cx, y, 160.0, btn_h);
-        tree.push_rect(leave, state.interact(WidgetId::WorldsLeave, BTN_DANGER));
-        tree.push_label(
+        view.push_rect(leave, state.interact(WidgetId::WorldsLeave, BTN_DANGER));
+        view.push_label(
             Rect::new(leave.x + 12.0, leave.y + 10.0, 136.0, 16.0),
             "Leave session",
             TEXT,
             1.2,
         );
-        tree.register_hit(WidgetId::WorldsLeave, leave);
+        view.register_hit(WidgetId::WorldsLeave, leave);
         y += btn_h + gap;
     }
 
     if !state.worlds_status.is_empty() {
-        tree.push_label(Rect::new(cx, y, cw, 20.0), &state.worlds_status, MUTED, 1.0);
+        view.push_label(Rect::new(cx, y, cw, 20.0), &state.worlds_status, MUTED, 1.0);
         y += 24.0;
     }
 
@@ -1507,15 +1507,15 @@ fn rebuild_session_shell(
         Color::rgba(0.18, 0.18, 0.20, 0.85)
     };
     let save_fg = if can_save { TEXT } else { MUTED };
-    tree.push_rect(save, save_bg);
-    tree.push_label(
+    view.push_rect(save, save_bg);
+    view.push_label(
         Rect::new(save.x + 12.0, save.y + 10.0, 156.0, 16.0),
         "Save Changes",
         save_fg,
         1.1,
     );
     if can_save {
-        tree.register_hit(WidgetId::RoomSaveChanges, save);
+        view.register_hit(WidgetId::RoomSaveChanges, save);
     }
     let help = if !state.room_save_status.is_empty() {
         state.room_save_status.as_str()
@@ -1526,12 +1526,29 @@ fn rebuild_session_shell(
     } else {
         "Save Changes - merge session overlay into the room scene."
     };
-    tree.push_label(Rect::new(cx, save.y + 42.0, cw, 32.0), help, MUTED, 1.0);
+    view.push_label(Rect::new(cx, save.y + 42.0, cw, 32.0), help, MUTED, 1.0);
 }
 
 /// Room tab body: Settings / Users / Permissions sub-menus (x00b6).
-fn rebuild_room(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32, cw: f32, ch: f32) {
-    tree.push_label(Rect::new(cx, cy0, cw, 22.0), "Room", TEXT, 2.0);
+pub(crate) fn build_room_view(out: &mut AdaptedLayout, state: &DashState) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let ch = body.h;
+    let mut view = PageViewBuilder::new(out);
+    build_room_view_inner(&mut view, state, cx, cy0, cw, ch);
+}
+
+fn build_room_view_inner(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    cy0: f32,
+    cw: f32,
+    ch: f32,
+) {
+    view.push_label(Rect::new(cx, cy0, cw, 22.0), "Room", TEXT, 2.0);
 
     let sub_y = cy0 + 28.0;
     let sub_h = 32.0;
@@ -1557,24 +1574,24 @@ fn rebuild_room(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32, cw:
         } else {
             BTN
         };
-        tree.push_rect(r, state.interact(*id, base));
-        tree.push_label(
+        view.push_rect(r, state.interact(*id, base));
+        view.push_label(
             Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, 16.0),
             *label,
             TEXT,
             1.1,
         );
-        tree.register_hit(*id, r);
+        view.register_hit(*id, r);
     }
 
     let body_y = sub_y + sub_h + 16.0;
     let body_h = (cy0 + ch - body_y).max(40.0);
     match state.room_sub_tab {
         RoomSubTab::Settings => {
-            rebuild_session_shell(tree, state, cx, body_y, cw, body_h);
+            build_session_shell_view(view, state, cx, body_y, cw, body_h);
         }
         RoomSubTab::Users => {
-            tree.push_label(
+            view.push_label(
                 Rect::new(cx, body_y, cw, 40.0),
                 "Users - participant list and moderation coming later.",
                 MUTED,
@@ -1582,7 +1599,7 @@ fn rebuild_room(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32, cw:
             );
         }
         RoomSubTab::Permissions => {
-            tree.push_label(
+            view.push_label(
                 Rect::new(cx, body_y, cw, 40.0),
                 "Permissions - editor roles (editor_subs) coming later.",
                 MUTED,
@@ -1683,8 +1700,18 @@ fn rebuild_session_enter_overlay(tree: &mut LayoutTree, state: &DashState, w: f3
     tree.register_hit(WidgetId::SessionEnterCancel, cancel);
 }
 
-fn rebuild_inventory(
-    tree: &mut LayoutTree,
+pub(crate) fn build_inventory_view(out: &mut AdaptedLayout, state: &DashState) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let ch = body.h;
+    let mut view = PageViewBuilder::new(out);
+    build_inventory_view_inner(&mut view, state, cx, cy0, cw, ch);
+}
+
+fn build_inventory_view_inner(
+    view: &mut PageViewBuilder<'_>,
     state: &DashState,
     cx: f32,
     cy0: f32,
@@ -1695,14 +1722,14 @@ fn rebuild_inventory(
     let panel_h = ch.min(520.0);
     let panel = Rect::new(cx, cy0, cw, panel_h);
     let panel_bottom = cy0 + panel_h;
-    tree.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
-    tree.push_label(
+    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    view.push_label(
         Rect::new(cx + 24.0, cy0 + 12.0, cw - 48.0, 22.0),
         "Inventory",
         TEXT,
         2.5,
     );
-    tree.push_label(
+    view.push_label(
         Rect::new(cx + 24.0, cy0 + 36.0, cw - 48.0, 16.0),
         if state.inventory_status.is_empty() {
             "Live only. Drive->Take out (blob/prefab). Scene multi-select->Put back / Despawn (first)."
@@ -1714,52 +1741,52 @@ fn rebuild_inventory(
     );
 
     let refresh = Rect::new(cx + 24.0, cy0 + 58.0, 88.0, 36.0);
-    tree.push_rect(refresh, state.interact(WidgetId::InventoryRefresh, BTN));
-    tree.push_label(
+    view.push_rect(refresh, state.interact(WidgetId::InventoryRefresh, BTN));
+    view.push_label(
         Rect::new(cx + 32.0, cy0 + 68.0, 72.0, 18.0),
         "Refresh",
         TEXT,
         1.5,
     );
-    tree.register_hit(WidgetId::InventoryRefresh, refresh);
+    view.register_hit(WidgetId::InventoryRefresh, refresh);
 
     let take = Rect::new(cx + 120.0, cy0 + 58.0, 100.0, 36.0);
-    tree.push_rect(take, state.interact(WidgetId::InventoryTakeOut, ACCENT));
-    tree.push_label(
+    view.push_rect(take, state.interact(WidgetId::InventoryTakeOut, ACCENT));
+    view.push_label(
         Rect::new(cx + 128.0, cy0 + 68.0, 84.0, 18.0),
         "Take out",
         TEXT,
         1.5,
     );
-    tree.register_hit(WidgetId::InventoryTakeOut, take);
+    view.register_hit(WidgetId::InventoryTakeOut, take);
 
     let put = Rect::new(cx + 228.0, cy0 + 58.0, 100.0, 36.0);
-    tree.push_rect(put, state.interact(WidgetId::InventoryPutBack, ACCENT));
-    tree.push_label(
+    view.push_rect(put, state.interact(WidgetId::InventoryPutBack, ACCENT));
+    view.push_label(
         Rect::new(cx + 236.0, cy0 + 68.0, 84.0, 18.0),
         "Put back",
         TEXT,
         1.5,
     );
-    tree.register_hit(WidgetId::InventoryPutBack, put);
+    view.register_hit(WidgetId::InventoryPutBack, put);
 
     // Destructive: remove from room (not Drive). Distinct from Take out / Put back.
     let despawn = Rect::new(cx + 336.0, cy0 + 58.0, 100.0, 36.0);
-    tree.push_rect(
+    view.push_rect(
         despawn,
         state.interact(WidgetId::InventoryDespawn, BTN_DANGER),
     );
-    tree.push_label(
+    view.push_label(
         Rect::new(cx + 344.0, cy0 + 68.0, 84.0, 18.0),
         "Despawn",
         DANGER,
         1.5,
     );
-    tree.register_hit(WidgetId::InventoryDespawn, despawn);
+    view.register_hit(WidgetId::InventoryDespawn, despawn);
 
     let mut y = cy0 + 102.0;
     let row_h = 26.0;
-    tree.push_label(
+    view.push_label(
         Rect::new(cx + 24.0, y, cw - 48.0, 14.0),
         "Drive",
         MUTED,
@@ -1778,20 +1805,20 @@ fn rebuild_inventory(
         } else {
             BTN
         };
-        tree.push_rect(row, state.interact(id, base));
-        tree.push_label(
+        view.push_rect(row, state.interact(id, base));
+        view.push_label(
             Rect::new(cx + 36.0, y + 4.0, cw - 72.0, 18.0),
             format!("[{kind}] {name} ({})", &node_id[..8.min(node_id.len())]),
             TEXT,
             1.0,
         );
-        tree.register_hit(id, row);
+        view.register_hit(id, row);
         y += row_h + 3.0;
     }
 
     y += 4.0;
     if y + 14.0 <= panel_bottom {
-        tree.push_label(
+        view.push_label(
             Rect::new(cx + 24.0, y, cw - 48.0, 14.0),
             "Scene meshes",
             MUTED,
@@ -1811,14 +1838,14 @@ fn rebuild_inventory(
         } else {
             BTN
         };
-        tree.push_rect(row, state.interact(id, base));
-        tree.push_label(
+        view.push_rect(row, state.interact(id, base));
+        view.push_label(
             Rect::new(cx + 36.0, y + 4.0, cw - 72.0, 18.0),
             format!("[mesh] #{entity_id} {}", &blake3[..8.min(blake3.len())]),
             TEXT,
             1.0,
         );
-        tree.register_hit(id, row);
+        view.register_hit(id, row);
         y += row_h + 3.0;
     }
 }
@@ -1828,15 +1855,25 @@ const FED_CARD: Color = Color::rgba(0.22, 0.14, 0.32, 1.0);
 const CUSTOM_CARD: Color = Color::rgba(0.12, 0.22, 0.32, 1.0);
 const SELECT_RING: Color = Color::rgba(0.45, 0.85, 0.95, 1.0);
 
-fn rebuild_step1_operator(
-    tree: &mut LayoutTree,
+pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashState) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let ch = body.h;
+    let mut view = PageViewBuilder::new(out);
+    build_step1_operator_view_inner(&mut view, state, cx, cy0, cw, ch);
+}
+
+fn build_step1_operator_view_inner(
+    view: &mut PageViewBuilder<'_>,
     state: &DashState,
     cx: f32,
     cy0: f32,
     cw: f32,
     ch: f32,
 ) {
-    tree.push_label(
+    view.push_label(
         Rect::new(cx, cy0, cw, 28.0),
         "SELECT SERVER OPERATOR",
         TEXT,
@@ -1875,31 +1912,31 @@ fn rebuild_step1_operator(
         let r = Rect::new(x, card_y, card_w, card_h);
         let selected = state.operator == *kind;
         if selected {
-            tree.push_rect(
+            view.push_rect(
                 Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0),
                 SELECT_RING,
             );
         }
-        tree.push_rect(r, state.interact(*id, *base));
-        tree.push_label(
+        view.push_rect(r, state.interact(*id, *base));
+        view.push_label(
             Rect::new(x + 12.0, card_y + 24.0, card_w - 24.0, 40.0),
             *title,
             TEXT,
             1.4,
         );
-        tree.push_label(
+        view.push_label(
             Rect::new(x + 12.0, card_y + card_h - 40.0, card_w - 24.0, 28.0),
             *sub,
             MUTED,
             1.0,
         );
-        tree.register_hit(*id, r);
+        view.register_hit(*id, r);
 
         if *kind == OperatorKind::Custom {
             let field = Rect::new(x + 12.0, card_y + 90.0, card_w - 24.0, 36.0);
             let focused = state.custom_host_focus;
             let fc = if focused { FIELD_FOCUS } else { FIELD };
-            tree.push_rect(field, state.interact(WidgetId::OperatorCustomHost, fc));
+            view.push_rect(field, state.interact(WidgetId::OperatorCustomHost, fc));
             let mut shown = state.custom_host.clone();
             if shown.is_empty() {
                 shown = if focused {
@@ -1910,60 +1947,70 @@ fn rebuild_step1_operator(
             } else if focused {
                 shown.push('_');
             }
-            tree.push_label(
+            view.push_label(
                 Rect::new(field.x + 8.0, field.y + 8.0, field.w - 16.0, 20.0),
                 &shown,
                 TEXT,
                 1.2,
             );
-            tree.register_hit(WidgetId::OperatorCustomHost, field);
+            view.register_hit(WidgetId::OperatorCustomHost, field);
         }
     }
 }
 
-fn rebuild_federation_stub(
-    tree: &mut LayoutTree,
+pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashState) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let ch = body.h;
+    let mut view = PageViewBuilder::new(out);
+    build_federation_stub_view_inner(&mut view, state, cx, cy0, cw, ch);
+}
+
+fn build_federation_stub_view_inner(
+    view: &mut PageViewBuilder<'_>,
     state: &DashState,
     cx: f32,
     cy0: f32,
     cw: f32,
     ch: f32,
 ) {
-    tree.push_label(
+    view.push_label(
         Rect::new(cx, cy0, cw, 22.0),
         "STEP 1 / 3 - COMMUNITY FEDERATION",
         MUTED,
         1.2,
     );
-    tree.push_label(
+    view.push_label(
         Rect::new(cx, cy0 + 36.0, cw, 24.0),
         "Federation directory (stub)",
         TEXT,
         2.0,
     );
     let panel = Rect::new(cx, cy0 + 72.0, cw * 0.62, ch - 140.0);
-    tree.push_rect(panel, Color::rgba(0.12, 0.13, 0.18, 1.0));
-    tree.push_label(
+    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.18, 1.0));
+    view.push_label(
         Rect::new(panel.x + 16.0, panel.y + 16.0, panel.w - 32.0, 20.0),
         "Search or enter URL... (unavailable)",
         MUTED,
         1.0,
     );
-    tree.push_label(
+    view.push_label(
         Rect::new(panel.x + 16.0, panel.y + 56.0, panel.w - 32.0, 60.0),
         "No federation hubs listed yet.\nComing soon.",
         TEXT,
         1.3,
     );
     let detail = Rect::new(cx + cw * 0.66, cy0 + 72.0, cw * 0.34, ch - 140.0);
-    tree.push_rect(detail, Color::rgba(0.10, 0.11, 0.15, 1.0));
-    tree.push_label(
+    view.push_rect(detail, Color::rgba(0.10, 0.11, 0.15, 1.0));
+    view.push_label(
         Rect::new(detail.x + 12.0, detail.y + 16.0, detail.w - 24.0, 40.0),
         "alchemy-node-info.json\n(stub)",
         MUTED,
         1.0,
     );
-    tree.push_label(
+    view.push_label(
         Rect::new(
             detail.x + 12.0,
             detail.y + detail.h - 80.0,
@@ -1975,14 +2022,14 @@ fn rebuild_federation_stub(
         1.2,
     );
     let back = Rect::new(cx + cw - 140.0, cy0 + ch - 52.0, 120.0, 40.0);
-    tree.push_rect(back, state.interact(WidgetId::FederationStubBack, BTN));
-    tree.push_label(
+    view.push_rect(back, state.interact(WidgetId::FederationStubBack, BTN));
+    view.push_label(
         Rect::new(back.x + 28.0, back.y + 10.0, 80.0, 20.0),
         "BACK",
         TEXT,
         1.5,
     );
-    tree.register_hit(WidgetId::FederationStubBack, back);
+    view.register_hit(WidgetId::FederationStubBack, back);
 }
 
 const MAIN_PUBLIC_ROW_IDS: [WidgetId; 8] = [
@@ -2007,8 +2054,25 @@ const MAIN_MY_WORLD_ROW_IDS: [WidgetId; 8] = [
     WidgetId::MainMyWorldRow7,
 ];
 
-fn rebuild_main_hub(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32, cw: f32, ch: f32) {
-    tree.push_label(Rect::new(cx, cy0, cw, 18.0), &state.home_status, MUTED, 1.0);
+pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let ch = body.h;
+    let mut view = PageViewBuilder::new(out);
+    build_main_hub_view_inner(&mut view, state, cx, cy0, cw, ch);
+}
+
+fn build_main_hub_view_inner(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    cy0: f32,
+    cw: f32,
+    ch: f32,
+) {
+    view.push_label(Rect::new(cx, cy0, cw, 18.0), &state.home_status, MUTED, 1.0);
 
     let tab_y = cy0 + 28.0;
     let tab_h = 36.0;
@@ -2027,15 +2091,15 @@ fn rebuild_main_hub(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
     } else {
         BTN
     };
-    tree.push_rect(part, state.interact(WidgetId::MainTabParticipation, part_c));
-    tree.push_label(
+    view.push_rect(part, state.interact(WidgetId::MainTabParticipation, part_c));
+    view.push_label(
         Rect::new(part.x + 12.0, part.y + 10.0, part.w - 24.0, 16.0),
         "Participation",
         TEXT,
         1.3,
     );
-    tree.register_hit(WidgetId::MainTabParticipation, part);
-    tree.push_rect(
+    view.register_hit(WidgetId::MainTabParticipation, part);
+    view.push_rect(
         org,
         if state.server_operator {
             state.interact(WidgetId::MainTabOrganizing, org_c)
@@ -2043,7 +2107,7 @@ fn rebuild_main_hub(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
             org_c
         },
     );
-    tree.push_label(
+    view.push_label(
         Rect::new(org.x + 12.0, org.y + 10.0, org.w - 24.0, 16.0),
         if state.server_operator {
             "Organizing"
@@ -2054,7 +2118,7 @@ fn rebuild_main_hub(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
         1.3,
     );
     // Always hittable so off-state can show the Settings tip.
-    tree.register_hit(WidgetId::MainTabOrganizing, org);
+    view.register_hit(WidgetId::MainTabOrganizing, org);
 
     let body_y = tab_y + tab_h + 16.0;
     let body_h = (ch - (body_y - cy0)).max(80.0);
@@ -2066,16 +2130,16 @@ fn rebuild_main_hub(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
     };
     match hub_tab {
         MainHubTab::Participation => {
-            rebuild_main_hub_participation(tree, state, cx, body_y, cw, body_h);
+            build_main_hub_participation_view(view, state, cx, body_y, cw, body_h);
         }
         MainHubTab::Organizing => {
-            rebuild_main_hub_organizing(tree, state, cx, body_y, cw, body_h);
+            build_main_hub_organizing_view(view, state, cx, body_y, cw, body_h);
         }
     }
 }
 
-fn rebuild_main_hub_participation(
-    tree: &mut LayoutTree,
+fn build_main_hub_participation_view(
+    view: &mut PageViewBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,
@@ -2083,7 +2147,7 @@ fn rebuild_main_hub_participation(
     _ch: f32,
 ) {
     let mut y = y0;
-    tree.push_label(
+    view.push_label(
         Rect::new(cx, y, cw, 18.0),
         "Friends & Following - Active sessions",
         TEXT,
@@ -2091,11 +2155,11 @@ fn rebuild_main_hub_participation(
     );
     y += 24.0;
     // Compact stub so Public sessions keeps more rows at 960×540.
-    tree.push_rect(
+    view.push_rect(
         Rect::new(cx, y, cw, 32.0),
         Color::rgba(0.10, 0.11, 0.14, 1.0),
     );
-    tree.push_label(
+    view.push_label(
         Rect::new(cx + 12.0, y + 8.0, cw - 24.0, 16.0),
         "Friends coming soon.",
         MUTED,
@@ -2103,26 +2167,26 @@ fn rebuild_main_hub_participation(
     );
     y += 40.0;
 
-    tree.push_label(
+    view.push_label(
         Rect::new(cx, y, cw * 0.55, 18.0),
         "Public sessions",
         TEXT,
         1.4,
     );
     let refresh = Rect::new(cx + cw - 100.0, y - 4.0, 100.0, 28.0);
-    tree.push_rect(refresh, state.interact(WidgetId::MainHubRefresh, BTN));
-    tree.push_label(
+    view.push_rect(refresh, state.interact(WidgetId::MainHubRefresh, BTN));
+    view.push_label(
         Rect::new(refresh.x + 16.0, refresh.y + 6.0, 68.0, 16.0),
         "Refresh",
         TEXT,
         1.1,
     );
-    tree.register_hit(WidgetId::MainHubRefresh, refresh);
+    view.register_hit(WidgetId::MainHubRefresh, refresh);
     y += 28.0;
 
     let list_h = state.worlds_catalog_list_h();
     let list = Rect::new(cx, y, cw, list_h);
-    tree.push_rect(list, Color::rgba(0.10, 0.11, 0.14, 1.0));
+    view.push_rect(list, Color::rgba(0.10, 0.11, 0.14, 1.0));
 
     // Catalog API already returns visible/joinable rooms only (x007c).
     let page_label;
@@ -2133,7 +2197,7 @@ fn rebuild_main_hub_participation(
         } else {
             "No public sessions yet. Refresh, or enable Server Operator in Settings to create."
         };
-        tree.push_label(
+        view.push_label(
             Rect::new(cx + 12.0, y + 20.0, cw - 24.0, 40.0),
             empty_hint,
             MUTED,
@@ -2146,26 +2210,27 @@ fn rebuild_main_hub_participation(
         let max_scroll = state.worlds_rooms.len().saturating_sub(visible);
         let start = state.worlds_catalog_scroll.min(max_scroll);
         let end = (start + visible).min(state.worlds_rooms.len());
-        tree.clip = Some(list);
-        for (vis_i, &id) in MAIN_PUBLIC_ROW_IDS.iter().enumerate().take(visible) {
-            let room_i = start + vis_i;
-            let Some((room_id, visibility, _role, _owner)) = state.worlds_rooms.get(room_i) else {
-                break;
-            };
-            let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
-            let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
-            let selected = state.worlds_selected.as_deref() == Some(room_id.as_str());
-            let base = if selected { ACCENT } else { BTN };
-            tree.push_rect(r, state.interact(id, base));
-            tree.push_label(
-                Rect::new(r.x + 8.0, r.y + 10.0, r.w - 16.0, 16.0),
-                format!("{room_id} - {visibility}"),
-                TEXT,
-                1.1,
-            );
-            tree.register_hit(id, r);
-        }
-        tree.clip = None;
+        view.with_clip(list, |view| {
+            for (vis_i, &id) in MAIN_PUBLIC_ROW_IDS.iter().enumerate().take(visible) {
+                let room_i = start + vis_i;
+                let Some((room_id, visibility, _role, _owner)) = state.worlds_rooms.get(room_i)
+                else {
+                    break;
+                };
+                let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
+                let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
+                let selected = state.worlds_selected.as_deref() == Some(room_id.as_str());
+                let base = if selected { ACCENT } else { BTN };
+                view.push_rect(r, state.interact(id, base));
+                view.push_label(
+                    Rect::new(r.x + 8.0, r.y + 10.0, r.w - 16.0, 16.0),
+                    format!("{room_id} - {visibility}"),
+                    TEXT,
+                    1.1,
+                );
+                view.register_hit(id, r);
+            }
+        });
         page_label = if max_scroll > 0 {
             Some(format!(
                 "{start}-{end}/{n}",
@@ -2184,19 +2249,19 @@ fn rebuild_main_hub_participation(
         .as_ref()
         .is_some_and(|sel| state.worlds_rooms.iter().any(|(id, ..)| id == sel));
     let join_c = if join_enabled { ACCENT } else { BTN };
-    tree.push_rect(join, state.interact(WidgetId::MainHubJoin, join_c));
-    tree.push_label(
+    view.push_rect(join, state.interact(WidgetId::MainHubJoin, join_c));
+    view.push_label(
         Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 16.0),
         "Join",
         TEXT,
         1.3,
     );
     if join_enabled {
-        tree.register_hit(WidgetId::MainHubJoin, join);
+        view.register_hit(WidgetId::MainHubJoin, join);
     }
     if let Some(page) = page_label.as_ref() {
         let page_w = 88.0;
-        tree.push_label(
+        view.push_label(
             Rect::new(cx + cw - page_w, join_y + 10.0, page_w, 16.0),
             page,
             MUTED,
@@ -2209,7 +2274,7 @@ fn rebuild_main_hub_participation(
         } else {
             (cw - join.w - 12.0).max(40.0)
         };
-        tree.push_label(
+        view.push_label(
             Rect::new(cx + join.w + 12.0, join_y + 10.0, status_w, 16.0),
             &state.worlds_status,
             MUTED,
@@ -2218,8 +2283,8 @@ fn rebuild_main_hub_participation(
     }
 }
 
-fn rebuild_main_hub_organizing(
-    tree: &mut LayoutTree,
+fn build_main_hub_organizing_view(
+    view: &mut PageViewBuilder<'_>,
     state: &DashState,
     cx: f32,
     y0: f32,
@@ -2227,7 +2292,7 @@ fn rebuild_main_hub_organizing(
     ch: f32,
 ) {
     let body = Rect::new(cx, y0, cw, ch);
-    tree.push_rect(body, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    view.push_rect(body, Color::rgba(0.12, 0.13, 0.16, 1.0));
 
     let content_h = organizing_content_height(state);
     let max_body_scroll = (content_h - ch).max(0.0);
@@ -2235,151 +2300,150 @@ fn rebuild_main_hub_organizing(
     let mut y = y0 - scroll;
 
     // Primary overflow mask: scissor body like Settings (Host / Create stay reachable).
-    tree.clip = Some(body);
-
-    tree.push_label(Rect::new(cx, y, cw, 18.0), "Popular worlds", TEXT, 1.4);
-    y += 24.0;
-    tree.push_rect(
-        Rect::new(cx, y, cw, 56.0),
-        Color::rgba(0.10, 0.11, 0.14, 1.0),
-    );
-    tree.push_label(
-        Rect::new(cx + 12.0, y + 12.0, cw - 24.0, 16.0),
-        "Popular catalog is not connected yet.",
-        MUTED,
-        1.1,
-    );
-    tree.push_label(
-        Rect::new(cx + 12.0, y + 32.0, cw - 24.0, 16.0),
-        "Coming soon - templates to host from will appear here.",
-        MUTED,
-        1.0,
-    );
-    y += 68.0;
-
-    tree.push_label(Rect::new(cx, y, cw * 0.55, 18.0), "My worlds", TEXT, 1.4);
-    let refresh = Rect::new(cx + cw - 100.0, y - 4.0, 100.0, 28.0);
-    tree.push_rect(refresh, state.interact(WidgetId::MainHubRefresh, BTN));
-    tree.push_label(
-        Rect::new(refresh.x + 16.0, refresh.y + 6.0, 68.0, 16.0),
-        "Refresh",
-        TEXT,
-        1.1,
-    );
-    tree.register_hit(WidgetId::MainHubRefresh, refresh);
-    y += 28.0;
-
-    let row_h = 32.0;
-    let gap = 4.0;
-    let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
-    debug_assert_eq!(visible, MAIN_MY_WORLD_ROW_IDS.len());
-    let max_scroll = state.worlds_rooms.len().saturating_sub(visible);
-    let start = state.worlds_catalog_scroll.min(max_scroll);
-    let shown = state.worlds_rooms.len().min(visible).max(1);
-    let list_h = 8.0 + shown as f32 * (row_h + gap) + 4.0;
-    let list = Rect::new(cx, y, cw, list_h);
-    tree.push_rect(list, Color::rgba(0.10, 0.11, 0.14, 1.0));
-    if state.worlds_rooms.is_empty() {
-        tree.push_label(
-            Rect::new(cx + 12.0, y + 20.0, cw - 24.0, 40.0),
-            "No owned worlds yet. Create one below, or Refresh after Hosting.",
+    view.with_clip(body, |view| {
+        view.push_label(Rect::new(cx, y, cw, 18.0), "Popular worlds", TEXT, 1.4);
+        y += 24.0;
+        view.push_rect(
+            Rect::new(cx, y, cw, 56.0),
+            Color::rgba(0.10, 0.11, 0.14, 1.0),
+        );
+        view.push_label(
+            Rect::new(cx + 12.0, y + 12.0, cw - 24.0, 16.0),
+            "Popular catalog is not connected yet.",
             MUTED,
             1.1,
         );
-    } else {
-        for (vis_i, &id) in MAIN_MY_WORLD_ROW_IDS.iter().enumerate().take(visible) {
-            let room_i = start + vis_i;
-            let Some((room_id, visibility, _role, _owner)) = state.worlds_rooms.get(room_i) else {
-                break;
-            };
-            let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
-            let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
-            let selected = state.worlds_selected.as_deref() == Some(room_id.as_str());
-            let base = if selected { ACCENT } else { BTN };
-            tree.push_rect(r, state.interact(id, base));
-            tree.push_label(
-                Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, 16.0),
-                format!("{room_id} - {visibility}"),
-                TEXT,
-                1.0,
-            );
-            tree.register_hit(id, r);
-        }
-        if max_scroll > 0 {
-            tree.push_label(
-                Rect::new(cx + 12.0, y + list_h - 18.0, cw - 24.0, 14.0),
-                format!(
-                    "{}-{} / {} (row scroll)",
-                    start + 1,
-                    (start + visible).min(state.worlds_rooms.len()),
-                    state.worlds_rooms.len()
-                ),
+        view.push_label(
+            Rect::new(cx + 12.0, y + 32.0, cw - 24.0, 16.0),
+            "Coming soon - templates to host from will appear here.",
+            MUTED,
+            1.0,
+        );
+        y += 68.0;
+
+        view.push_label(Rect::new(cx, y, cw * 0.55, 18.0), "My worlds", TEXT, 1.4);
+        let refresh = Rect::new(cx + cw - 100.0, y - 4.0, 100.0, 28.0);
+        view.push_rect(refresh, state.interact(WidgetId::MainHubRefresh, BTN));
+        view.push_label(
+            Rect::new(refresh.x + 16.0, refresh.y + 6.0, 68.0, 16.0),
+            "Refresh",
+            TEXT,
+            1.1,
+        );
+        view.register_hit(WidgetId::MainHubRefresh, refresh);
+        y += 28.0;
+
+        let row_h = 32.0;
+        let gap = 4.0;
+        let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
+        debug_assert_eq!(visible, MAIN_MY_WORLD_ROW_IDS.len());
+        let max_scroll = state.worlds_rooms.len().saturating_sub(visible);
+        let start = state.worlds_catalog_scroll.min(max_scroll);
+        let shown = state.worlds_rooms.len().min(visible).max(1);
+        let list_h = 8.0 + shown as f32 * (row_h + gap) + 4.0;
+        let list = Rect::new(cx, y, cw, list_h);
+        view.push_rect(list, Color::rgba(0.10, 0.11, 0.14, 1.0));
+        if state.worlds_rooms.is_empty() {
+            view.push_label(
+                Rect::new(cx + 12.0, y + 20.0, cw - 24.0, 40.0),
+                "No owned worlds yet. Create one below, or Refresh after Hosting.",
                 MUTED,
-                0.9,
+                1.1,
             );
+        } else {
+            for (vis_i, &id) in MAIN_MY_WORLD_ROW_IDS.iter().enumerate().take(visible) {
+                let room_i = start + vis_i;
+                let Some((room_id, visibility, _role, _owner)) = state.worlds_rooms.get(room_i)
+                else {
+                    break;
+                };
+                let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
+                let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
+                let selected = state.worlds_selected.as_deref() == Some(room_id.as_str());
+                let base = if selected { ACCENT } else { BTN };
+                view.push_rect(r, state.interact(id, base));
+                view.push_label(
+                    Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, 16.0),
+                    format!("{room_id} - {visibility}"),
+                    TEXT,
+                    1.0,
+                );
+                view.register_hit(id, r);
+            }
+            if max_scroll > 0 {
+                view.push_label(
+                    Rect::new(cx + 12.0, y + list_h - 18.0, cw - 24.0, 14.0),
+                    format!(
+                        "{}-{} / {} (row scroll)",
+                        start + 1,
+                        (start + visible).min(state.worlds_rooms.len()),
+                        state.worlds_rooms.len()
+                    ),
+                    MUTED,
+                    0.9,
+                );
+            }
         }
-    }
-    y += list_h + 8.0;
+        y += list_h + 8.0;
 
-    let host = Rect::new(cx, y, cw.min(280.0), 36.0);
-    // tuple: (room_id, visibility, role_hint, owner_sub)
-    let host_enabled = state.worlds_selected.as_ref().is_some_and(|sel| {
-        state
-            .worlds_rooms
-            .iter()
-            .any(|(id, _, role, _)| id == sel && role == "owner")
+        let host = Rect::new(cx, y, cw.min(280.0), 36.0);
+        // tuple: (room_id, visibility, role_hint, owner_sub)
+        let host_enabled = state.worlds_selected.as_ref().is_some_and(|sel| {
+            state
+                .worlds_rooms
+                .iter()
+                .any(|(id, _, role, _)| id == sel && role == "owner")
+        });
+        let host_c = if host_enabled { ACCENT } else { BTN };
+        view.push_rect(host, state.interact(WidgetId::WorldsHostRoom, host_c));
+        view.push_label(
+            Rect::new(host.x + 12.0, host.y + 10.0, host.w - 24.0, 16.0),
+            "Host this room",
+            TEXT,
+            1.3,
+        );
+        if host_enabled {
+            view.register_hit(WidgetId::WorldsHostRoom, host);
+        }
+        y += 48.0;
+
+        let create = Rect::new(cx, y, cw.min(320.0), 44.0);
+        view.push_rect(create, state.interact(WidgetId::MainHubCreateWorld, ACCENT));
+        view.push_label(
+            Rect::new(create.x + 14.0, create.y + 8.0, create.w - 28.0, 16.0),
+            "Create new world",
+            TEXT,
+            1.4,
+        );
+        view.push_label(
+            Rect::new(create.x + 14.0, create.y + 26.0, create.w - 28.0, 14.0),
+            "Grid space and templates",
+            MUTED,
+            1.0,
+        );
+        view.register_hit(WidgetId::MainHubCreateWorld, create);
     });
-    let host_c = if host_enabled { ACCENT } else { BTN };
-    tree.push_rect(host, state.interact(WidgetId::WorldsHostRoom, host_c));
-    tree.push_label(
-        Rect::new(host.x + 12.0, host.y + 10.0, host.w - 24.0, 16.0),
-        "Host this room",
-        TEXT,
-        1.3,
-    );
-    if host_enabled {
-        tree.register_hit(WidgetId::WorldsHostRoom, host);
-    }
-    y += 48.0;
-
-    let create = Rect::new(cx, y, cw.min(320.0), 44.0);
-    tree.push_rect(create, state.interact(WidgetId::MainHubCreateWorld, ACCENT));
-    tree.push_label(
-        Rect::new(create.x + 14.0, create.y + 8.0, create.w - 28.0, 16.0),
-        "Create new world",
-        TEXT,
-        1.4,
-    );
-    tree.push_label(
-        Rect::new(create.x + 14.0, create.y + 26.0, create.w - 28.0, 14.0),
-        "Grid space and templates",
-        MUTED,
-        1.0,
-    );
-    tree.register_hit(WidgetId::MainHubCreateWorld, create);
-
-    tree.clip = None;
 
     // Scroll affordance (wheel on Desktop; buttons for XR / no-wheel).
     if max_body_scroll > 1.0 {
         let up = Rect::new(cx + cw - 44.0, y0 + 8.0, 36.0, 28.0);
         let down = Rect::new(cx + cw - 44.0, y0 + ch - 36.0, 36.0, 28.0);
-        tree.push_rect(up, state.interact(WidgetId::OrganizingScrollUp, BTN));
-        tree.push_label(
+        view.push_rect(up, state.interact(WidgetId::OrganizingScrollUp, BTN));
+        view.push_label(
             Rect::new(up.x + 10.0, up.y + 6.0, 16.0, 16.0),
             "^",
             TEXT,
             1.2,
         );
-        tree.register_hit(WidgetId::OrganizingScrollUp, up);
-        tree.push_rect(down, state.interact(WidgetId::OrganizingScrollDown, BTN));
-        tree.push_label(
+        view.register_hit(WidgetId::OrganizingScrollUp, up);
+        view.push_rect(down, state.interact(WidgetId::OrganizingScrollDown, BTN));
+        view.push_label(
             Rect::new(down.x + 10.0, down.y + 6.0, 16.0, 16.0),
             "v",
             TEXT,
             1.2,
         );
-        tree.register_hit(WidgetId::OrganizingScrollDown, down);
+        view.register_hit(WidgetId::OrganizingScrollDown, down);
     }
 }
 
@@ -2397,17 +2461,10 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
 
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
-    // Session shell must win over MainHub: do not treat hub as onboarding while in-room.
-    let onboarding = !state.session_shell_active()
-        && matches!(
-            state.shell,
-            OnboardingShell::Step1Operator
-                | OnboardingShell::Step1FederationStub
-                | OnboardingShell::Step2Auth
-                | OnboardingShell::MainHub
-        );
 
     // Dimmed full-canvas backdrop (still part of one Canvas / DashRoot).
+    // Page bodies (Settings / Home / Exit / MainHub / Room / Inventory / Step1) are
+    // drawn via page overlay (x00fb–x00fd), not into this LayoutTree.
     tree.push_rect(Rect::new(0.0, 0.0, w, h), BG);
 
     // --- Facet: Chrome (top bar) ---
@@ -2529,45 +2586,6 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
         OnboardingShell::Dash | OnboardingShell::MainHub
     );
     let by = if show_bottom_tabs { h - BOTTOM_H } else { h };
-
-    // --- Center (drawn before bottom so tabs mask overflow) ---
-    let cy0 = TOP_H + 24.0;
-    let cy1 = by - 24.0;
-    let ch = (cy1 - cy0).max(80.0);
-    let cx = w * 0.12;
-    let cw = w * 0.76;
-
-    if onboarding {
-        match state.shell {
-            OnboardingShell::Step1Operator => {
-                rebuild_step1_operator(tree, state, cx, cy0, cw, ch);
-            }
-            OnboardingShell::Step1FederationStub => {
-                rebuild_federation_stub(tree, state, cx, cy0, cw, ch);
-            }
-            OnboardingShell::Step2Auth => {
-                // Home body → page overlay (x00fc).
-                let _ = (cx, cy0, cw, ch);
-            }
-            OnboardingShell::MainHub => {
-                rebuild_main_hub(tree, state, cx, cy0, cw, ch);
-            }
-            OnboardingShell::Dash => {}
-        }
-    } else {
-        match state.tab {
-            // Home / Worlds / Exit / Settings bodies → page overlay (x00fb / x00fc).
-            DashTab::Home | DashTab::Worlds | DashTab::Exit | DashTab::Settings => {
-                let _ = (cx, cy0, cw, ch);
-            }
-            DashTab::Inventory => {
-                rebuild_inventory(tree, state, cx, cy0, cw, ch);
-            }
-            DashTab::Room => {
-                rebuild_room(tree, state, cx, cy0, cw, ch);
-            }
-        }
-    }
 
     // Bottom bar last: paints over center overflow and wins hit tests in the strip.
     if show_bottom_tabs {
@@ -3272,7 +3290,8 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
     }
 }
 
-/// Center body metrics shared by Settings / Home / Exit page overlays.
+/// Center body metrics shared by all page overlays (Settings / Home / Exit /
+/// MainHub / Room / Inventory / Step1 / Federation stub).
 fn page_body_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
@@ -3294,6 +3313,11 @@ pub(crate) enum PageOverlayKind {
     Settings,
     Home { step2: bool },
     Exit,
+    MainHub,
+    Room,
+    Inventory,
+    Step1Operator,
+    Step1FederationStub,
 }
 
 /// Which page body (if any) should occupy the single page overlay slot.
@@ -3311,15 +3335,19 @@ pub(crate) fn page_overlay_kind(state: &DashState) -> Option<PageOverlayKind> {
         );
     if onboarding {
         return match state.shell {
+            OnboardingShell::Step1Operator => Some(PageOverlayKind::Step1Operator),
+            OnboardingShell::Step1FederationStub => Some(PageOverlayKind::Step1FederationStub),
             OnboardingShell::Step2Auth => Some(PageOverlayKind::Home { step2: true }),
-            _ => None,
+            OnboardingShell::MainHub => Some(PageOverlayKind::MainHub),
+            OnboardingShell::Dash => None,
         };
     }
     match state.tab {
         DashTab::Settings => Some(PageOverlayKind::Settings),
         DashTab::Exit => Some(PageOverlayKind::Exit),
         DashTab::Home | DashTab::Worlds => Some(PageOverlayKind::Home { step2: false }),
-        _ => None,
+        DashTab::Inventory => Some(PageOverlayKind::Inventory),
+        DashTab::Room => Some(PageOverlayKind::Room),
     }
 }
 
@@ -3328,6 +3356,11 @@ pub(crate) fn build_page_view(out: &mut AdaptedLayout, state: &DashState, kind: 
         PageOverlayKind::Settings => build_settings_view(out, state),
         PageOverlayKind::Exit => build_exit_view(out, state),
         PageOverlayKind::Home { step2 } => build_home_view(out, state, step2),
+        PageOverlayKind::MainHub => build_main_hub_view(out, state),
+        PageOverlayKind::Room => build_room_view(out, state),
+        PageOverlayKind::Inventory => build_inventory_view(out, state),
+        PageOverlayKind::Step1Operator => build_step1_operator_view(out, state),
+        PageOverlayKind::Step1FederationStub => build_federation_stub_view(out, state),
     }
 }
 

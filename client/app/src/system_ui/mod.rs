@@ -566,7 +566,7 @@ impl SystemUi {
         (!self.page_view.paint.prims.is_empty()).then_some(&self.page_view)
     }
 
-    /// Settings body only (not Home / Exit). Prefer [`Self::page_overlay`] for pack/hit.
+    /// Settings body only (not other page overlays). Prefer [`Self::page_overlay`] for pack/hit.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn settings_overlay(&self) -> Option<&AdaptedLayout> {
         matches!(self.page_view_kind, Some(PageOverlayKind::Settings))
@@ -1402,7 +1402,8 @@ impl SystemUi {
             return false;
         }
         if self.state.shell == OnboardingShell::Step1Operator {
-            return self.state.home_focus.is_some();
+            // Custom URL field uses `custom_host_focus`; Step2 advance may leave `home_focus`.
+            return self.state.custom_host_focus || self.state.home_focus.is_some();
         }
         if matches!(self.state.shell, OnboardingShell::Step2Auth) {
             return self.state.home_focus.is_some();
@@ -1640,6 +1641,22 @@ fn chrono_lite_now() -> String {
 mod tests {
     use super::*;
     use crate::spatial_lens::InteractionLaserConfig;
+    use crate::system_ui::layout::Rect;
+
+    fn page_hit_rect(ui: &SystemUi, id: WidgetId) -> Option<Rect> {
+        ui.page_overlay()?
+            .hits
+            .iter()
+            .find(|hit| hit.widget == id)
+            .map(|hit| {
+                let [x, y, w, h] = hit.rect;
+                Rect::new(x, y, w, h)
+            })
+    }
+
+    fn page_has_hit(ui: &SystemUi, id: WidgetId) -> bool {
+        page_hit_rect(ui, id).is_some()
+    }
 
     #[test]
     fn on_pointer_sets_hover_on_open_dash() {
@@ -1732,33 +1749,17 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::OperatorOfficial));
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::OperatorCustom));
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::Step1Next));
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::Step1Back));
+        assert!(page_has_hit(&ui, WidgetId::OperatorOfficial));
+        assert!(page_has_hit(&ui, WidgetId::OperatorCustom));
+        assert!(!page_has_hit(&ui, WidgetId::Step1Next));
+        assert!(!page_has_hit(&ui, WidgetId::Step1Back));
         assert!(!ui.tree.hits.iter().any(|(id, _)| *id == WidgetId::TabHome));
-        assert!(!ui.tree.draws.iter().any(|d| {
-            matches!(
-                d,
-                crate::system_ui::layout::DrawCmd::Label { text, .. } if text.contains("STEP 1")
-            )
-        }));
+        assert!(!ui
+            .page_overlay()
+            .expect("step1 overlay")
+            .meta
+            .iter()
+            .any(|m| m.label.as_ref().is_some_and(|l| l.text.contains("STEP 1"))));
     }
 
     #[test]
@@ -1769,13 +1770,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::OperatorOfficial)
-            .map(|(_, r)| *r)
-            .expect("official");
+        let rect = page_hit_rect(&ui, WidgetId::OperatorOfficial).expect("official");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::ApplyOperatorEndpoints);
         assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
@@ -1888,11 +1883,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::WorldsLeave));
+        assert!(page_has_hit(&ui, WidgetId::WorldsLeave));
         assert!(!ui
             .tree
             .hits
@@ -1959,32 +1950,12 @@ mod tests {
             .expect("room tab");
         assert_eq!(ui.on_click(room.x + 1.0, room.y + 1.0), UiAction::None);
         assert_eq!(ui.state.tab, DashTab::Room);
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::WorldsLeave));
-        let users = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::RoomSubUsers)
-            .map(|(_, r)| *r)
-            .expect("users sub");
+        assert!(page_has_hit(&ui, WidgetId::WorldsLeave));
+        let users = page_hit_rect(&ui, WidgetId::RoomSubUsers).expect("users sub");
         assert_eq!(ui.on_click(users.x + 1.0, users.y + 1.0), UiAction::None);
         assert_eq!(ui.state.room_sub_tab, RoomSubTab::Users);
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::WorldsLeave));
-        let perms = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::RoomSubPermissions)
-            .map(|(_, r)| *r)
-            .expect("permissions sub");
+        assert!(!page_has_hit(&ui, WidgetId::WorldsLeave));
+        let perms = page_hit_rect(&ui, WidgetId::RoomSubPermissions).expect("permissions sub");
         assert_eq!(ui.on_click(perms.x + 1.0, perms.y + 1.0), UiAction::None);
         assert_eq!(ui.state.room_sub_tab, RoomSubTab::Permissions);
     }
@@ -2261,6 +2232,130 @@ mod tests {
         assert!(ui.page_overlay().is_some());
     }
 
+    fn assert_overlay_hits_match_paint(ui: &SystemUi, label: &str) {
+        let overlay = ui
+            .page_overlay()
+            .unwrap_or_else(|| panic!("{label} overlay"));
+        assert!(!overlay.hits.is_empty(), "{label} hits empty");
+        for hit in &overlay.hits {
+            assert!(
+                overlay.paint.prims.iter().any(|prim| prim.rect == hit.rect),
+                "{label} hit {:?} {:?}",
+                hit.widget,
+                hit.rect
+            );
+        }
+    }
+
+    #[test]
+    fn mainhub_room_inventory_step1_overlay_hits_match_paint_rects() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+
+        ui.state.shell = OnboardingShell::MainHub;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.rebuild();
+        assert_overlay_hits_match_paint(&ui, "main hub");
+
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Room;
+        ui.state.worlds_in_room = true;
+        ui.rebuild();
+        assert_overlay_hits_match_paint(&ui, "room");
+
+        ui.state.tab = DashTab::Inventory;
+        ui.state.worlds_waiting_host = false;
+        ui.state.worlds_key_stale = false;
+        ui.state.session_enter_active = false;
+        ui.rebuild();
+        assert_overlay_hits_match_paint(&ui, "inventory");
+
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.home_logged_in_as = None;
+        ui.state.worlds_in_room = false;
+        ui.rebuild();
+        assert_overlay_hits_match_paint(&ui, "step1");
+
+        ui.state.shell = OnboardingShell::Step1FederationStub;
+        ui.rebuild();
+        assert_overlay_hits_match_paint(&ui, "federation");
+    }
+
+    #[test]
+    fn step1_custom_host_focus_accepts_text_input() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.custom_host_focus = true;
+        ui.state.home_focus = None;
+        ui.state.custom_host.clear();
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        assert!(
+            ui.accepts_text_input(),
+            "custom_host_focus alone must enable text/IME"
+        );
+        assert_eq!(ui.wants_ime(), ui.accepts_text_input());
+        ui.on_text_input("localhost:4000");
+        assert_eq!(ui.state.custom_host, "localhost:4000");
+        ui.on_ime_commit(":1");
+        assert_eq!(ui.state.custom_host, "localhost:4000:1");
+    }
+
+    #[test]
+    fn step1_and_mainhub_overlay_skips_rebuild_on_clock_tick() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let epoch = ui.page_view_epoch;
+        ui.state.time_label = "not-now".into();
+        ui.set_time_now();
+        assert_eq!(ui.page_view_epoch, epoch);
+        assert!(ui.page_overlay().is_some());
+
+        ui.state.shell = OnboardingShell::MainHub;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.rebuild();
+        let epoch = ui.page_view_epoch;
+        ui.state.time_label = "still-not-now".into();
+        ui.set_time_now();
+        assert_eq!(ui.page_view_epoch, epoch);
+        assert!(ui.page_overlay().is_some());
+    }
+
+    #[test]
+    fn session_enter_clears_mainhub_overlay_for_cancel() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::MainHub;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        assert!(ui.page_overlay().is_some());
+        ui.state.begin_session_enter("Joining...");
+        ui.rebuild();
+        assert!(ui.page_overlay().is_none());
+        let cancel = ui
+            .tree
+            .hits
+            .iter()
+            .find(|(id, _)| *id == WidgetId::SessionEnterCancel)
+            .map(|(_, r)| *r)
+            .expect("cancel");
+        assert_eq!(
+            ui.on_click(cancel.x + 1.0, cancel.y + 1.0),
+            UiAction::WorldsLeave
+        );
+    }
+
     #[test]
     fn session_enter_bus_bound_marks_wait_and_logs_phases() {
         let mut ui = SystemUi::new();
@@ -2316,23 +2411,11 @@ mod tests {
         assert!(ui.state.session_shell_active());
         ui.rebuild();
         // Leave lives on Room tab now (x00b6); Home keeps Dash shell (no MainHub).
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::WorldsLeave));
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::MainHubRefresh));
+        assert!(!page_has_hit(&ui, WidgetId::WorldsLeave));
+        assert!(!page_has_hit(&ui, WidgetId::MainHubRefresh));
         ui.state.tab = DashTab::Room;
         ui.rebuild();
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::WorldsLeave));
+        assert!(page_has_hit(&ui, WidgetId::WorldsLeave));
     }
 
     #[test]
@@ -2350,16 +2433,8 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::ServerOperatorToggle));
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::WorldsHostRescue));
+        assert!(page_has_hit(&ui, WidgetId::ServerOperatorToggle));
+        assert!(!page_has_hit(&ui, WidgetId::WorldsHostRescue));
         let settings = ui
             .tree
             .hits
@@ -2405,18 +2480,13 @@ mod tests {
         ui.state.tab = DashTab::Room;
         ui.state.room_sub_tab = RoomSubTab::Settings;
         ui.rebuild();
-        assert!(ui.tree.draws.iter().any(|d| {
-            matches!(
-                d,
-                crate::system_ui::layout::DrawCmd::Label { text, .. }
-                    if text.contains("Host this room now")
-            )
+        let room = ui.page_overlay().expect("room overlay");
+        assert!(room.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.contains("Host this room now"))
         }));
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::WorldsHostRescue));
+        assert!(page_has_hit(&ui, WidgetId::WorldsHostRescue));
     }
 
     #[test]
@@ -2475,10 +2545,7 @@ mod tests {
         assert_eq!(ui.state.tab, DashTab::Inventory);
         ui.rebuild();
         assert!(
-            ui.tree
-                .hits
-                .iter()
-                .any(|(id, _)| *id == WidgetId::InventoryRefresh),
+            page_has_hit(&ui, WidgetId::InventoryRefresh),
             "Live Inventory tab must show inventory controls, not session shell"
         );
     }
@@ -2515,26 +2582,10 @@ mod tests {
         ui.state.canvas_h = 540.0;
         ui.rebuild();
         assert_eq!(ui.state.main_hub_tab, MainHubTab::Participation);
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::MainTabParticipation));
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::MainTabOrganizing));
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::MainHubRefresh));
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::MainHubCreateWorld));
+        assert!(page_has_hit(&ui, WidgetId::MainTabParticipation));
+        assert!(page_has_hit(&ui, WidgetId::MainTabOrganizing));
+        assert!(page_has_hit(&ui, WidgetId::MainHubRefresh));
+        assert!(!page_has_hit(&ui, WidgetId::MainHubCreateWorld));
     }
 
     #[test]
@@ -2547,13 +2598,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::MainTabOrganizing)
-            .map(|(_, r)| *r)
-            .expect("organizing tab");
+        let rect = page_hit_rect(&ui, WidgetId::MainTabOrganizing).expect("organizing tab");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::None);
         assert_eq!(ui.state.main_hub_tab, MainHubTab::Participation);
@@ -2570,23 +2615,13 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::MainTabOrganizing)
-            .map(|(_, r)| *r)
-            .expect("organizing tab");
+        let rect = page_hit_rect(&ui, WidgetId::MainTabOrganizing).expect("organizing tab");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         // x0080: entering Organizing refreshes mine catalog (dormant rooms).
         assert_eq!(action, UiAction::WorldsRefresh);
         assert_eq!(ui.state.shell, OnboardingShell::MainHub);
         assert_eq!(ui.state.main_hub_tab, MainHubTab::Organizing);
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::MainHubCreateWorld));
+        assert!(page_has_hit(&ui, WidgetId::MainHubCreateWorld));
     }
 
     #[test]
@@ -2616,26 +2651,13 @@ mod tests {
             "full list must overflow Organizing body"
         );
         assert!(
-            !ui.tree
-                .hits
-                .iter()
-                .any(|(id, _)| *id == WidgetId::MainHubCreateWorld),
+            !page_has_hit(&ui, WidgetId::MainHubCreateWorld),
             "Create stays clipped until scrolled"
         );
         let body = ui.state.organizing_body_rect();
         ui.on_scroll(body.x + 8.0, body.y + 8.0, ui.state.organizing_max_scroll());
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::MainHubCreateWorld));
-        let create = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::MainHubCreateWorld)
-            .map(|(_, r)| *r)
-            .expect("create");
+        assert!(page_has_hit(&ui, WidgetId::MainHubCreateWorld));
+        let create = page_hit_rect(&ui, WidgetId::MainHubCreateWorld).expect("create");
         let _ = ui.on_click(create.x + 1.0, create.y + 1.0);
         assert!(ui.state.home_create_open);
         assert_eq!(ui.state.shell, OnboardingShell::Dash);

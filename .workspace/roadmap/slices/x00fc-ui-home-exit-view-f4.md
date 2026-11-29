@@ -34,7 +34,7 @@
 | **S2** | Exit 本文を `build_exit_view` へ。tree 側の Exit 描画を止める（**done**） |
 | **S3** | Home 本文（login / signed-in / create / Step2）を `build_home_view` へ。IME WidgetId 維持（**done**） |
 | **S4** | ヒット＝描画テスト（Home・Exit）。enter 優先の回帰。時計 tick で epoch が増えないこと（**done**） |
-| **S5** | roadmap の次を **F4.3（MainHub / Room / Inventory）** にする |
+| **S5** | roadmap の次を **F4.3（MainHub / Room / Inventory）** にする（→ [x00fd](x00fd-ui-mainhub-room-inventory-f4.md) **done**） |
 
 ## 完了条件
 
