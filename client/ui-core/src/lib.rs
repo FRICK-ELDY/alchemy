@@ -1,0 +1,39 @@
+//! Alchemy UI core — Dash-agnostic layout / interaction / paint (foundation F1 / x00f7).
+//!
+//! # Guarantees
+//! - Same **view** inputs (host state, [`Theme`], [`PanelSize`], `now_ms`) → same
+//!   structure in [`PaintList`] + [`HitList`] (deterministic; no wall clock / RNG / I/O).
+//! - After `view`, interactive fills are a pure function of [`InteractionState`] via
+//!   [`UiFrame::resolve_interactive_colors`] (pointer does not re-run `view`).
+//! - No knowledge of Dash pages, GPU, files, threads, or OS time.
+//! - `wasm32-unknown-unknown` builds without host glue.
+//!
+//! # Non-guarantees
+//! - Glyph atlas quality / MSDF (→ `ui-text`).
+//! - Instanced GPU draw (→ `ui-wgpu` / F2).
+//! - Full flex layout engine (no approved layout crate yet; stack only).
+//! - `Scroll` [`UiEventKind`] (F1 omitted; see `event` module).
+
+#![forbid(unsafe_code)]
+
+mod builder;
+mod color;
+mod event;
+mod interaction;
+mod node;
+mod paint;
+mod resp;
+mod text;
+mod theme;
+mod tween;
+
+pub use builder::{UiBuilder, UiFrame};
+pub use color::Color;
+pub use event::{UiEvent, UiEventKind};
+pub use interaction::{InteractionState, PointerButtons, PointerInput};
+pub use node::NodeKey;
+pub use paint::{HitList, HitRect, PaintKind, PaintList, PaintPrim, PrimRange};
+pub use resp::{Breakpoint, Density, PanelSize, Resp};
+pub use text::{FixedAdvanceShaper, FontId, ShapedRun, TextShaper};
+pub use theme::{legacy, ColorRoles, MotionTokens, RadiusScale, SpacingScale, TextScale, Theme};
+pub use tween::{Ease, TweenProp, TweenSpec, TweenTable, MAX_TWEENS_PER_PANEL};
