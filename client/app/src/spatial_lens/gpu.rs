@@ -73,6 +73,7 @@ pub fn validate_uber_sdf_wgsl() -> Result<(), String> {
 }
 
 /// Parse + validate instanced prim WGSL (x00f8 S1).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn validate_instanced_prim_wgsl() -> Result<(), String> {
     validate_wgsl_entries(
         INSTANCED_PRIM_WGSL,
