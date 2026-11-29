@@ -1,11 +1,15 @@
 //! Spatial Lens — Resonite-like spatial inspector without UIX-as-slots (x00ba–x00bd / x00ed / x00f2–x00f4).
 //!
-//! Guarantees: 1 panel = 1 board; GpuUiPrim packing; Uber-SDF draw; Hierarchy/Inspector
-//! extract from Epoch; panel OBB→UV hit + Stickiness; G0 glass via ui-core Theme (x00ec / x00f7);
-//! Tier-1 Static MSDF atlas + MsdfGlyph (x00ed); Inspector POS scrub → SetField Commit (x00f2);
-//! SoftLease chrome (`LK` + holder · x00f3); multi-axis draft + 1 proposal (x00f4).
+//! Guarantees: 1 panel = 1 board; GpuUiPrim packing; instanced 1 prim = 1 quad draw (x00f8 S1);
+//! per panel **color then depth shell**; **view-space Z back-to-front** among panels;
+//! Hierarchy/Inspector extract from Epoch; panel OBB→UV hit + Stickiness; G0 glass via ui-core
+//! Theme (x00ec / x00f7); Tier-1 Static MSDF atlas + MsdfGlyph (x00ed); Inspector POS scrub →
+//! SetField Commit (x00f2); SoftLease chrome (`LK` + holder · x00f3); multi-axis draft + 1 proposal
+//! (x00f4).
 //! Non-guarantees: WorldRoot CRDT sync; Tear-Off; CJK atlas; CustomUIX flex; scene UI entities;
-//! background blur (G1); full Dash board migration (U0); Zenoh volatile scrub; Grab release Commit.
+//! background blur (G1); Dash CPU Canvas removal (→ F2 S3); legacy uber_sdf deletion (→ S4);
+//! FS Early-Z savings between translucent panels (BTF α 合成が優先; depth shell は最終深度封じ用);
+//! Zenoh volatile scrub; Grab release Commit.
 
 #![forbid(unsafe_code)]
 
