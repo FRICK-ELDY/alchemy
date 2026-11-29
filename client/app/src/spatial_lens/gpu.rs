@@ -727,7 +727,12 @@ fn create_msdf_atlas(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> (wgpu::TextureView, wgpu::Sampler) {
-    let view = upload_rgba_atlas(device, queue, "spatial-lens-msdf-atlas", bake_static_atlas());
+    let view = upload_rgba_atlas(
+        device,
+        queue,
+        "spatial-lens-msdf-atlas",
+        bake_static_atlas(),
+    );
     let samp = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("spatial-lens-msdf-samp"),
         address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1002,7 +1007,9 @@ mod tests {
         }
         // No pixel-loop over prims (P5): fs_prim shades one prim_index only.
         let fs_prim = {
-            let start = instanced_prim_wgsl().find("fn fs_prim(").expect("fs_prim fn");
+            let start = instanced_prim_wgsl()
+                .find("fn fs_prim(")
+                .expect("fs_prim fn");
             let rest = &instanced_prim_wgsl()[start..];
             let end = rest.find("\nfn ").unwrap_or(rest.len());
             &rest[..end]

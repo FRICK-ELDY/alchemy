@@ -14,11 +14,11 @@ pub use alchemy_ui_text::{
     atlas_grid_wgsl_const, atlas_pad_wgsl_const, atlas_size_wgsl_const, direct_number_code_uv,
     flags_for_size, glyph_payload as msdf_glyph_payload, layout_ascii_glyphs, measure_ascii_width,
     metrics_for, msdf_atlas_rgba, raster_atlas_rgba, select_atlas, uv_for_ascii, uv_for_icon,
-    AtlasKind, IconId, LayoutAscii, ATLAS_SIZE, ASCII_BASE, FLAG_RASTER, MSDF_AA_HALF_WIDTH,
+    AtlasKind, IconId, LayoutAscii, ASCII_BASE, ATLAS_SIZE, FLAG_RASTER, MSDF_AA_HALF_WIDTH,
     MSDF_AA_HALF_WIDTH_WGSL,
 };
 
-use super::prim::{pack_panel_kind, GpuUiPrim, UiPrimKind, unpack_kind};
+use super::prim::{pack_panel_kind, unpack_kind, GpuUiPrim, UiPrimKind};
 
 /// Default tracking for Spatial Lens chrome (slightly tight).
 pub const MSDF_ADVANCE_SCALE: f32 = 0.7;

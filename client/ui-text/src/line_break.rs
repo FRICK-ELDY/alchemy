@@ -4,8 +4,7 @@
 pub fn is_line_start_kinsoku(c: char) -> bool {
     matches!(
         c,
-        '、'
-            | '。'
+        '、' | '。'
             | '）'
             | '」'
             | '』'
@@ -59,7 +58,11 @@ pub fn is_line_end_kinsoku(c: char) -> bool {
 ///
 /// Word-aware for ASCII runs; applies kinsoku so forbidden start/end chars move with the
 /// previous/next cluster when possible. Does not allocate per-char strings beyond the result.
-pub fn wrap_lines(text: &str, max_width: f32, mut char_width: impl FnMut(char) -> f32) -> Vec<String> {
+pub fn wrap_lines(
+    text: &str,
+    max_width: f32,
+    mut char_width: impl FnMut(char) -> f32,
+) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
     }

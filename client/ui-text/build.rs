@@ -39,8 +39,9 @@ fn main() {
     let font_data = fs::read(&font_path).expect("read SourceSans3-Regular.ttf");
     let face = Face::parse(&font_data, 0).expect("parse Source Sans 3");
     let units_per_em = f32::from(face.units_per_em());
-    let descender_em = f32::from(face.descender()) / units_per_em; // typically negative
-    // Line-box bottom → baseline (board y-up): baseline = origin_y - descender_em * size.
+    // typically negative. Line-box bottom -> baseline (board y-up):
+    // baseline = origin_y + (-descender_em) * size.
+    let descender_em = f32::from(face.descender()) / units_per_em;
     let baseline_from_line_bottom_em = -descender_em;
 
     let mut msdf = vec![0u8; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize];
@@ -224,8 +225,12 @@ fn generate_glyph_msdf(
     } else {
         1.0
     };
-    let width = ((width as f64) * scale).round().clamp(4.0, max_inner as f64) as u32;
-    let height = ((height as f64) * scale).round().clamp(4.0, max_inner as f64) as u32;
+    let width = ((width as f64) * scale)
+        .round()
+        .clamp(4.0, max_inner as f64) as u32;
+    let height = ((height as f64) * scale)
+        .round()
+        .clamp(4.0, max_inner as f64) as u32;
     let shrink = shrinkage / scale;
     let range = RANGE * scale;
     // Soft-clamp shrinks texels; keep em metrics in true font space via effective px/em.

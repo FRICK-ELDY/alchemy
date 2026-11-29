@@ -120,15 +120,11 @@ pub fn baseline_from_line_bottom_em() -> f32 {
 }
 
 pub fn msdf_atlas_rgba() -> &'static [u8] {
-    MSDF.get_or_init(|| {
-        include_bytes!(concat!(env!("OUT_DIR"), "/msdf_atlas.bin")).as_slice()
-    })
+    MSDF.get_or_init(|| include_bytes!(concat!(env!("OUT_DIR"), "/msdf_atlas.bin")).as_slice())
 }
 
 pub fn raster_atlas_rgba() -> &'static [u8] {
-    RASTER.get_or_init(|| {
-        include_bytes!(concat!(env!("OUT_DIR"), "/raster_atlas.bin")).as_slice()
-    })
+    RASTER.get_or_init(|| include_bytes!(concat!(env!("OUT_DIR"), "/raster_atlas.bin")).as_slice())
 }
 
 #[inline]

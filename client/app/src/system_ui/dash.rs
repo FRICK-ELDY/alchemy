@@ -1322,7 +1322,7 @@ fn organizing_content_height(state: &DashState) -> f32 {
     24.0 + 68.0 + 28.0 + list_h + 48.0 + 44.0 + 12.0
 }
 
-/// Local content height for Settings (from panel top). Derived from layout offsets  - 
+/// Local content height for Settings (from panel top). Derived from layout offsets -
 /// includes optional in-session status banner under Server Operator.
 fn settings_content_height(state: &DashState) -> f32 {
     let so = settings_server_operator_y();

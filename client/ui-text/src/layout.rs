@@ -153,10 +153,7 @@ mod tests {
         );
         // Heights roughly similar (em-fixed plane, not advance-stretched).
         let ratio = gs[0].w / gs[0].h;
-        assert!(
-            ratio < 0.7,
-            "i should be vertically biased, w/h={ratio}"
-        );
+        assert!(ratio < 0.7, "i should be vertically biased, w/h={ratio}");
     }
 
     #[test]
@@ -177,8 +174,8 @@ mod tests {
         let m0 = metrics_for(gs[0].slot).unwrap();
         let expected_pen_after_first = m0.advance_em * size * tracking;
         assert!((gs[0].pen_after - expected_pen_after_first).abs() < 1e-3);
-        let expected_second_pen = expected_pen_after_first
-            + kerning_em(gs[0].ch, gs[1].ch) * size * tracking;
+        let expected_second_pen =
+            expected_pen_after_first + kerning_em(gs[0].ch, gs[1].ch) * size * tracking;
         let m1 = metrics_for(gs[1].slot).unwrap();
         // Quad x = pen + bearing (not pen alone).
         assert!((gs[1].x - (expected_second_pen + m1.bearing_x_em * size)).abs() < 1e-3);

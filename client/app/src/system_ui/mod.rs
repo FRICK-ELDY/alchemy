@@ -78,7 +78,7 @@ impl SystemUi {
     /// Pull Bitmask / Tape X-Ray from shared Epoch snapshots (Settings panel).
     ///
     /// Layout dirty is **structure-only** (row/mask/depth). Pose text is formatted
-    /// only when `refresh_text` is true (HierarchyRelayout) or structure changed  - 
+    /// only when `refresh_text` is true (HierarchyRelayout) or structure changed -
     /// Redraw paths pass `false` to avoid per-frame string alloc while Settings is open.
     ///
     /// Note: Settings-open Redraw still computes [`XrayStructureKey`] (cheap; may take

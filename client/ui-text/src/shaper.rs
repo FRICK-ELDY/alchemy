@@ -65,9 +65,9 @@ impl DefaultShaper {
 
 impl TextShaper for DefaultShaper {
     fn shape(&mut self, text: &str, font_id: FontId, size_dp: f32) -> ShapedRun {
-        let _ = self
-            .chain
-            .resolve_for_glyph(|f| self.font_has_ascii(f) || (f == font_id && self.font_has_ascii(f)));
+        let _ = self.chain.resolve_for_glyph(|f| {
+            self.font_has_ascii(f) || (f == font_id && self.font_has_ascii(f))
+        });
         let size = size_dp.max(1.0);
         // Pen contract matches measure_ascii_width / layout (advance + kern).
         // Quad placement is layout_ascii_glyphs only — shaped.x is pen, not bearing.
