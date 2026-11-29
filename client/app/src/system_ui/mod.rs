@@ -1,15 +1,15 @@
-//! system_ui — personal DashRoot + LayoutTree (x000f + x0018 Home + x0037 create).
+//! system_ui - personal DashRoot + LayoutTree (x000f + x0018 Home + x0037 create).
 //!
 //! Guarantees: ESC/Menu toggle (via surface), hit-tested chrome, Exit Pinned Facet,
-//! onboarding shell (Step1 operator → Step2 auth → Main hub), Home account /
+//! onboarding shell (Step1 operator -> Step2 auth -> Main hub), Home account /
 //! create-world form (Desktop text input), Button hover/press color, client exit /
 //! auth / start-session action plumbing, Settings defaults (read-only).
-//! Dash is personal — never published on Room `frame`.
+//! Dash is personal - never published on Room `frame`.
 //! x0053: logical [`SharedDashLogic`] is SharedState-owned; LayoutTree /
 //! hover / password stay per-surface. Chrome/form push are field-split with
 //! chrome CAS; `PresentationGate` is SoT for hotswitch auto/suppressed.
 //! Hierarchy virtual lens (x0094) mounts in Settings from Epoch `euler_order`.
-//! x00f8 S3: paint via [`paint_adapter`] + [`dash_panel`] → SpatialLensGpu (no CPU Canvas).
+//! x00f8 S3: paint via [`paint_adapter`] + [`dash_panel`] -> SpatialLensGpu (no CPU Canvas).
 //! Non-guarantees: OpenXR types inside this module, user Facet rearrange, Vault layout
 //! persist, WorldRoot, XR virtual keyboard, auth/world HTTP (surface modules), final UI art,
 //! Uber-SDF Spatial Lens panels, Federation directory / friends active-session list (future).
@@ -78,7 +78,7 @@ impl SystemUi {
     /// Pull Bitmask / Tape X-Ray from shared Epoch snapshots (Settings panel).
     ///
     /// Layout dirty is **structure-only** (row/mask/depth). Pose text is formatted
-    /// only when `refresh_text` is true (HierarchyRelayout) or structure changed —
+    /// only when `refresh_text` is true (HierarchyRelayout) or structure changed -
     /// Redraw paths pass `false` to avoid per-frame string alloc while Settings is open.
     ///
     /// Note: Settings-open Redraw still computes [`XrayStructureKey`] (cheap; may take
@@ -102,7 +102,7 @@ impl SystemUi {
         true
     }
 
-    /// Pull Hierarchy virtual window from Epoch topology (Settings · x0094).
+    /// Pull Hierarchy virtual window from Epoch topology (Settings - x0094).
     ///
     /// Layout dirty is structure-only (`HierarchyRowView` Eq). Pose stays in X-Ray.
     /// When Settings is closed, skip the walk so Redraw does not touch hierarchy.
@@ -272,7 +272,7 @@ impl SystemUi {
             let peer_room = store.logic.tab == DashTab::Room;
             changed |= store.logic.apply_chrome_to(&mut self.state);
             self.dash_chrome_rev = store.chrome_revision;
-            // Reject Companion Inventory while Desktop session is live — push Home back.
+            // Reject Companion Inventory while Desktop session is live - push Home back.
             if peer_inventory
                 && self.state.inventory_blocked()
                 && self.state.tab != DashTab::Inventory
@@ -330,7 +330,7 @@ impl SystemUi {
             } else {
                 // Peer chrome advanced: adopt Esc/Menu/settings; session landing is Desktop-owned.
                 log::info!(
-                    "dash chrome CAS miss: local_rev={} store_rev={} — adopting peer chrome",
+                    "dash chrome CAS miss: local_rev={} store_rev={} - adopting peer chrome",
                     self.dash_chrome_rev,
                     store.chrome_revision
                 );
@@ -449,7 +449,7 @@ impl SystemUi {
     }
 
     /// Pointer / laser UV in canvas pixels. `primary_down` = mouse LMB or XR Select.
-    /// Surfaces pass coordinates only — this module does not know OpenXR / winit.
+    /// Surfaces pass coordinates only - this module does not know OpenXR / winit.
     pub fn on_pointer(&mut self, px: f32, py: f32, primary_down: bool) {
         if !self.state.open {
             if self.state.hover.is_some() || self.state.pressed.is_some() {
@@ -551,7 +551,7 @@ impl SystemUi {
                 UiAction::None
             }
             WidgetId::TabWorlds => {
-                // Worlds bottom tab removed — route to MainHub catalog (not during session).
+                // Worlds bottom tab removed - route to MainHub catalog (not during session).
                 if self.block_nav_while_session("Leave session before opening Main hub") {
                     return UiAction::None;
                 }
@@ -619,7 +619,7 @@ impl SystemUi {
                     self.rebuild();
                     return UiAction::None;
                 }
-                // Mint a fresh room_id so Start creates DemoScene — do not reuse `local`
+                // Mint a fresh room_id so Start creates DemoScene - do not reuse `local`
                 // (existing rooms keep take-out/despawn history in world DB).
                 self.state.home_room_id = dash::fresh_create_room_id();
                 self.state.home_create_open = true;
@@ -628,11 +628,11 @@ impl SystemUi {
                 self.state.home_focus = Some(crate::system_ui::HomeField::SessionName);
                 self.state.home_status = if self.state.home_session_actions_enabled {
                     format!(
-                        "New room_id={} — pick access, then Start (DemoScene)",
+                        "New room_id={} - pick access, then Start (DemoScene)",
                         self.state.home_room_id
                     )
                 } else {
-                    "Create panel (browse only) — Start HTTP is Desktop-only".into()
+                    "Create panel (browse only) - Start HTTP is Desktop-only".into()
                 };
                 self.mark_dash_chrome_dirty();
                 self.mark_dash_form_dirty();
@@ -648,7 +648,7 @@ impl SystemUi {
                 self.state.tab = DashTab::Home;
                 self.state.shell = OnboardingShell::MainHub;
                 self.state.main_hub_tab = MainHubTab::Participation;
-                self.state.home_status = "Main hub — join a session or organize a world".into();
+                self.state.home_status = "Main hub - join a session or organize a world".into();
                 self.mark_dash_chrome_dirty();
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -765,7 +765,7 @@ impl SystemUi {
                     self.rebuild();
                     return UiAction::None;
                 }
-                // XR: Desktop still in session — do not push MainHub into shared chrome.
+                // XR: Desktop still in session - do not push MainHub into shared chrome.
                 if self.block_nav_while_session("Leave session before opening Main hub") {
                     return UiAction::None;
                 }
@@ -813,7 +813,7 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
-            // NEXT removed — cards advance immediately. Id kept for exhaustiveness.
+            // NEXT removed - cards advance immediately. Id kept for exhaustiveness.
             WidgetId::Step1Next | WidgetId::Step1Back => UiAction::None,
             WidgetId::FederationStubBack => {
                 self.state.shell = OnboardingShell::Step1Operator;
@@ -835,7 +835,7 @@ impl SystemUi {
                     self.state.organizing_scroll = 0.0;
                 }
                 self.state.main_hub_tab = MainHubTab::Participation;
-                self.state.home_status = "Participation — join a public session".into();
+                self.state.home_status = "Participation - join a public session".into();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 // Catalog refresh only when entering Participation (Refresh button otherwise).
@@ -858,7 +858,7 @@ impl SystemUi {
                     self.state.organizing_scroll = 0.0;
                 }
                 self.state.main_hub_tab = MainHubTab::Organizing;
-                self.state.home_status = "Organizing — create or host a world".into();
+                self.state.home_status = "Organizing - create or host a world".into();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 // x0080: mine=1 catalog on enter (symmetric with Participation refresh).
@@ -936,7 +936,7 @@ impl SystemUi {
                 self.state.toggle_turn_mode();
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
-                log::info!("turn mode → {}", self.state.turn.mode.label());
+                log::info!("turn mode -> {}", self.state.turn.mode.label());
                 UiAction::None
             }
             WidgetId::LaserShowInDesktopToggle => {
@@ -945,7 +945,7 @@ impl SystemUi {
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
                 log::info!(
-                    "laser show_in_desktop → {}",
+                    "laser show_in_desktop -> {}",
                     self.state.laser.show_lasers_in_desktop_mode
                 );
                 UiAction::LaserConfigChanged
@@ -954,7 +954,7 @@ impl SystemUi {
                 if self.state.laser.reset_to_defaults() {
                     self.mark_dash_chrome_dirty();
                     self.rebuild();
-                    log::info!("laser reset → defaults");
+                    log::info!("laser reset -> defaults");
                     UiAction::LaserConfigChanged
                 } else {
                     UiAction::None
@@ -979,7 +979,7 @@ impl SystemUi {
                     self.mark_dash_chrome_dirty();
                     self.rebuild();
                     log::info!(
-                        "laser {} → {:.3}",
+                        "laser {} -> {:.3}",
                         param.label(),
                         self.state.laser.get_float(param)
                     );
@@ -993,7 +993,7 @@ impl SystemUi {
                 self.state.toggle_hotswitch_auto();
                 self.rebuild();
                 log::info!(
-                    "hotswitch auto → {}",
+                    "hotswitch auto -> {}",
                     if self.state.hotswitch_auto {
                         "ON"
                     } else {
@@ -1032,12 +1032,12 @@ impl SystemUi {
                 }
                 let msg = if self.state.server_operator {
                     if self.state.session_shell_active() {
-                        "Server Operator ON — you can Host this room now"
+                        "Server Operator ON - you can Host this room now"
                     } else {
-                        "Server Operator ON — Organizing unlocked (loads this PC)"
+                        "Server Operator ON - Organizing unlocked (loads this PC)"
                     }
                 } else {
-                    "Server Operator OFF — join-only"
+                    "Server Operator OFF - join-only"
                 };
                 self.state.home_status = msg.into();
                 self.state.worlds_status = msg.into();
@@ -1045,7 +1045,7 @@ impl SystemUi {
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 log::info!(
-                    "server operator → {}",
+                    "server operator -> {}",
                     if self.state.server_operator {
                         "ON"
                     } else {
@@ -1129,7 +1129,7 @@ impl SystemUi {
                     // Reach auth after operator pick; apply Official/Custom endpoints on Desktop.
                     if self.state.operator == OperatorKind::Federation {
                         self.state.home_status =
-                            "Federation is not available yet — pick Official or Custom".into();
+                            "Federation is not available yet - pick Official or Custom".into();
                         self.mark_dash_form_dirty();
                         self.rebuild();
                         return UiAction::None;
@@ -1171,9 +1171,9 @@ impl SystemUi {
                     MainHubTab::Participation
                 };
                 self.state.home_status = if self.state.server_operator {
-                    "Create cancelled — organize a world or go back to Participation".into()
+                    "Create cancelled - organize a world or go back to Participation".into()
                 } else {
-                    "Create cancelled — enable Server Operator in Settings to organize".into()
+                    "Create cancelled - enable Server Operator in Settings to organize".into()
                 };
                 self.mark_dash_chrome_dirty();
                 self.mark_dash_form_dirty();
@@ -1237,7 +1237,7 @@ impl SystemUi {
             }
             WidgetId::HierarchyScrollUp => {
                 self.state.hierarchy_scroll = self.state.hierarchy_scroll.saturating_sub(1);
-                // Surface: pull_hierarchy + pull_epoch_xray → rebuild.
+                // Surface: pull_hierarchy + pull_epoch_xray -> rebuild.
                 UiAction::HierarchyRelayout
             }
             WidgetId::HierarchyScrollDown => {
@@ -1471,23 +1471,23 @@ pub enum UiAction {
     ExitClientAndHost,
     /// Step1 NEXT: write selected operator endpoints into SharedState + prefs.
     ApplyOperatorEndpoints,
-    /// Home tab: POST login (session only; no auto-join · x0037).
+    /// Home tab: POST login (session only; no auto-join - x0037).
     AuthLogin,
-    /// Home tab: POST register (session only; no auto-join · x0037).
+    /// Home tab: POST register (session only; no auto-join - x0037).
     AuthRegister,
     /// Home tab: logout + leave room locally (x0018).
     AuthLogout,
     /// Create panel / Settings Advanced: ensure visibility + local host when Applied (x0037 / x007c).
     StartSession,
-    /// Settings Advanced: guest join fixed `home_room_id` (Waiting shell · x007c Phase 4).
+    /// Settings Advanced: guest join fixed `home_room_id` (Waiting shell - x007c Phase 4).
     JoinRoom,
     /// Settings: VR hotswitch auto toggled (surface writes PresentationGate).
     HotswitchAutoChanged,
     /// Settings: Server Operator toggled (persist to onboarding prefs).
     ServerOperatorChanged,
-    /// Settings Laser knobs changed (persist to laser prefs · x00ee).
+    /// Settings Laser knobs changed (persist to laser prefs - x00ee).
     LaserConfigChanged,
-    /// Inventory: tab opened — sync scene mesh list from SharedState (x006e).
+    /// Inventory: tab opened - sync scene mesh list from SharedState (x006e).
     InventoryOpen,
     /// Inventory: reload Drive nodes from assets (x006d).
     InventoryRefresh,
@@ -1495,7 +1495,7 @@ pub enum UiAction {
     InventoryTakeOut,
     /// Inventory: put-back selected scene mesh as Prefab (x006e).
     InventoryPutBack,
-    /// Context radial Save → Drive put_back (x00ce); payload = held entity id.
+    /// Context radial Save -> Drive put_back (x00ce); payload = held entity id.
     GrabRadialSave(u32),
     /// Inventory: despawn selected scene mesh via host control plane (x007b).
     InventoryDespawn,
@@ -1503,19 +1503,19 @@ pub enum UiAction {
     WorldsRefresh,
     /// Worlds: Join as guest for selected room (x007c).
     WorldsJoinGuest,
-    /// Worlds: Host selected catalog room (owner detail CTA · x007c).
+    /// Worlds: Host selected catalog room (owner detail CTA - x007c).
     WorldsHostRoom,
-    /// Worlds: Host Rescue while Waiting — always the joined room, ignore catalog selection.
+    /// Worlds: Host Rescue while Waiting - always the joined room, ignore catalog selection.
     WorldsHostRescue,
     /// Worlds: Manual Takeover while Waiting and session dormant (x0080).
     WorldsTakeover,
     /// Worlds: Leave room bus back to catalog (x007c).
     WorldsLeave,
-    /// Worlds: KeyStale Rejoin (Leave → Join same room · x007e).
+    /// Worlds: KeyStale Rejoin (Leave -> Join same room - x007e).
     WorldsRejoin,
-    /// Room → Session: merge session_overlay into canonical (x00b7).
+    /// Room -> Session: merge session_overlay into canonical (x00b7).
     RoomSaveChanges,
-    /// Hierarchy scroll / row select: surface pull_hierarchy + pull_epoch_xray → rebuild.
+    /// Hierarchy scroll / row select: surface pull_hierarchy + pull_epoch_xray -> rebuild.
     HierarchyRelayout,
     /// Toggle collapse for `row_id` on EpochViewState, then same as HierarchyRelayout.
     HierarchyCollapseToggle(u32),
@@ -1527,7 +1527,7 @@ fn chrono_lite_now() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // Local offset is not applied (UTC) — good enough for Slice E stub clock.
+    // Local offset is not applied (UTC) - good enough for Slice E stub clock.
     let s = secs % 86400;
     let h = s / 3600;
     let m = (s % 3600) / 60;
@@ -1858,7 +1858,7 @@ mod tests {
         ui.state.home_room_id = "demo".into();
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
-        ui.state.begin_session_enter("Starting local host…");
+        ui.state.begin_session_enter("Starting local host...");
         ui.state.set_session_enter_progress(0.40);
         ui.state
             .push_session_enter_log("Spawning host-server (cargo run can take a while)");
@@ -1910,7 +1910,7 @@ mod tests {
     #[test]
     fn session_enter_bus_bound_marks_wait_and_logs_phases() {
         let mut ui = SystemUi::new();
-        ui.state.begin_session_enter("Joining…");
+        ui.state.begin_session_enter("Joining...");
         ui.state.mark_session_enter_bus_bound();
         assert!(ui.state.session_enter_wait_since.is_some());
         assert!(!ui.state.session_enter_seen_manifest);
@@ -1925,8 +1925,8 @@ mod tests {
             .contains("Waiting for host publish"));
         ui.state.apply_session_enter_progress(
             0.96,
-            "Manifest OK — waiting for Frame…",
-            "Manifest accepted gen=1 rev=1 — waiting for first Frame",
+            "Manifest OK - waiting for Frame...",
+            "Manifest accepted gen=1 rev=1 - waiting for first Frame",
         );
         assert!(ui
             .state
@@ -2404,13 +2404,13 @@ mod tests {
         ui.dash_chrome_rev = 1;
         ui.state.open = false;
         ui.state.tab = DashTab::Home;
-        ui.state.home_identifier = "typing…".into();
+        ui.state.home_identifier = "typing...".into();
         ui.mark_dash_form_dirty();
 
         assert!(ui.pull_dash_store(&dash));
         assert!(ui.state.open);
         assert_eq!(ui.state.tab, DashTab::Settings);
-        assert_eq!(ui.state.home_identifier, "typing…");
+        assert_eq!(ui.state.home_identifier, "typing...");
         assert!(ui.dash_form_dirty);
     }
 
@@ -2430,7 +2430,7 @@ mod tests {
         a.state.open = false;
         a.toggle(); // local open=true, chrome_dirty, still thinks rev=1
 
-        // Peer B publishes open=false→ already false, but advances chrome via tab.
+        // Peer B publishes open=false-> already false, but advances chrome via tab.
         {
             let mut store = dash.lock().unwrap();
             store.logic.open = false;
@@ -2613,7 +2613,7 @@ mod tests {
         let mut ui = SystemUi::new();
         ui.dash_chrome_rev = 5;
         ui.dash_logic_rev = 2;
-        ui.state.open = false; // stale local chrome — must not be written
+        ui.state.open = false; // stale local chrome - must not be written
         ui.state.tab = DashTab::Home;
         ui.state.home_identifier = "alice".into();
         ui.mark_dash_form_dirty();

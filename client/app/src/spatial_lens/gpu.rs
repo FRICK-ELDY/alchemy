@@ -21,9 +21,9 @@ use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
-use super::msdf::{bake_static_atlas, ATLAS_SIZE};
+use super::msdf::{bake_raster_atlas, bake_static_atlas, ATLAS_SIZE};
 use super::prim::{GpuPanelHeader, GpuUiPrim};
-use super::shaders::INSTANCED_PRIM_WGSL;
+use super::shaders::instanced_prim_wgsl;
 
 pub const VS_PRIM: &str = "vs_prim_quad";
 pub const FS_PRIM: &str = "fs_prim";
@@ -70,7 +70,7 @@ impl PanelDraw {
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn validate_instanced_prim_wgsl() -> Result<(), String> {
     validate_wgsl_entries(
-        INSTANCED_PRIM_WGSL,
+        instanced_prim_wgsl(),
         &[VS_PRIM, FS_PRIM, VS_PLATE, FS_LOD2, FS_DEPTH],
     )
 }
@@ -203,6 +203,7 @@ pub struct SpatialLensGpu {
     prim_buf: wgpu::Buffer,
     msdf_view: wgpu::TextureView,
     msdf_samp: wgpu::Sampler,
+    raster_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     panel_cap: u64,
     prim_cap: u64,
@@ -226,7 +227,7 @@ impl SpatialLensGpu {
     ) -> Result<Self> {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("spatial-lens-instanced-prim"),
-            source: wgpu::ShaderSource::Wgsl(INSTANCED_PRIM_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(instanced_prim_wgsl().into()),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -276,6 +277,16 @@ impl SpatialLensGpu {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
                     count: None,
                 },
             ],
@@ -403,6 +414,7 @@ impl SpatialLensGpu {
         );
 
         let (msdf_view, msdf_samp) = create_msdf_atlas(device, queue);
+        let raster_view = create_raster_atlas(device, queue);
 
         let panel_cap = 4u64;
         let prim_cap = 256u64;
@@ -422,8 +434,11 @@ impl SpatialLensGpu {
             &frame_buf,
             &panel_buf,
             &prim_buf,
-            &msdf_view,
-            &msdf_samp,
+            AtlasBind {
+                msdf_view: &msdf_view,
+                msdf_samp: &msdf_samp,
+                raster_view: &raster_view,
+            },
         );
 
         Ok(Self {
@@ -436,6 +451,7 @@ impl SpatialLensGpu {
             prim_buf,
             msdf_view,
             msdf_samp,
+            raster_view,
             bind_group,
             panel_cap,
             prim_cap,
@@ -562,8 +578,11 @@ impl SpatialLensGpu {
                 &self.frame_buf,
                 &self.panel_buf,
                 &self.prim_buf,
-                &self.msdf_view,
-                &self.msdf_samp,
+                AtlasBind {
+                    msdf_view: &self.msdf_view,
+                    msdf_samp: &self.msdf_samp,
+                    raster_view: &self.raster_view,
+                },
             );
         }
         rebuilt
@@ -666,13 +685,14 @@ fn sort_back_to_front_view_z(view: Mat4, panels: &[PanelDraw], order: &mut [usiz
     });
 }
 
-fn create_msdf_atlas(
+fn upload_rgba_atlas(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-) -> (wgpu::TextureView, wgpu::Sampler) {
-    let pixels = bake_static_atlas();
+    label: &str,
+    pixels: &[u8],
+) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("spatial-lens-msdf-atlas"),
+        label: Some(label),
         size: wgpu::Extent3d {
             width: ATLAS_SIZE,
             height: ATLAS_SIZE,
@@ -704,7 +724,19 @@ fn create_msdf_atlas(
             depth_or_array_layers: 1,
         },
     );
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn create_msdf_atlas(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> (wgpu::TextureView, wgpu::Sampler) {
+    let view = upload_rgba_atlas(
+        device,
+        queue,
+        "spatial-lens-msdf-atlas",
+        bake_static_atlas(),
+    );
     let samp = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("spatial-lens-msdf-samp"),
         address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -718,14 +750,28 @@ fn create_msdf_atlas(
     (view, samp)
 }
 
+fn create_raster_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    upload_rgba_atlas(
+        device,
+        queue,
+        "spatial-lens-raster-atlas",
+        bake_raster_atlas(),
+    )
+}
+
+struct AtlasBind<'a> {
+    msdf_view: &'a wgpu::TextureView,
+    msdf_samp: &'a wgpu::Sampler,
+    raster_view: &'a wgpu::TextureView,
+}
+
 fn make_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     frame: &wgpu::Buffer,
     panels: &wgpu::Buffer,
     prims: &wgpu::Buffer,
-    msdf_view: &wgpu::TextureView,
-    msdf_samp: &wgpu::Sampler,
+    atlas: AtlasBind<'_>,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spatial-lens-bg"),
@@ -749,11 +795,15 @@ fn make_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: wgpu::BindingResource::TextureView(msdf_view),
+                resource: wgpu::BindingResource::TextureView(atlas.msdf_view),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::Sampler(msdf_samp),
+                resource: wgpu::BindingResource::Sampler(atlas.msdf_samp),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(atlas.raster_view),
             },
         ],
     })
@@ -874,11 +924,11 @@ mod tests {
     #[test]
     fn legacy_uber_sdf_artifact_gone() {
         assert!(
-            !INSTANCED_PRIM_WGSL.contains("fs_uber_sdf"),
+            !instanced_prim_wgsl().contains("fs_uber_sdf"),
             "instanced path must not keep uber entry"
         );
         assert!(
-            !INSTANCED_PRIM_WGSL.contains("vs_panel_quad"),
+            !instanced_prim_wgsl().contains("vs_panel_quad"),
             "legacy vs_panel_quad must be deleted with uber_sdf"
         );
         let uber_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -900,51 +950,75 @@ mod tests {
 
     #[test]
     fn instanced_prim_mentions_contract() {
-        assert!(INSTANCED_PRIM_WGSL.contains("GpuUiPrim"));
-        assert!(INSTANCED_PRIM_WGSL.contains("GpuPanelHeader"));
-        assert!(INSTANCED_PRIM_WGSL.contains(VS_PRIM));
-        assert!(INSTANCED_PRIM_WGSL.contains(FS_PRIM));
-        assert!(INSTANCED_PRIM_WGSL.contains(VS_PLATE));
-        assert!(INSTANCED_PRIM_WGSL.contains(FS_LOD2));
-        assert!(INSTANCED_PRIM_WGSL.contains(FS_DEPTH));
-        assert!(INSTANCED_PRIM_WGSL.contains("sample_direct_number"));
-        assert!(INSTANCED_PRIM_WGSL.contains("u64_div10"));
-        assert!(INSTANCED_PRIM_WGSL.contains("fwidth(d)"));
+        assert!(instanced_prim_wgsl().contains("GpuUiPrim"));
+        assert!(instanced_prim_wgsl().contains("GpuPanelHeader"));
+        assert!(instanced_prim_wgsl().contains(VS_PRIM));
+        assert!(instanced_prim_wgsl().contains(FS_PRIM));
+        assert!(instanced_prim_wgsl().contains(VS_PLATE));
+        assert!(instanced_prim_wgsl().contains(FS_LOD2));
+        assert!(instanced_prim_wgsl().contains(FS_DEPTH));
+        assert!(instanced_prim_wgsl().contains("sample_direct_number"));
+        assert!(instanced_prim_wgsl().contains("digit_w_px"));
+        assert!(instanced_prim_wgsl().contains("u64_div10"));
+        assert!(instanced_prim_wgsl().contains("fwidth(d)"));
         assert!(
-            INSTANCED_PRIM_WGSL.contains("mix(0.94, 1.06, clamp(local_uv.y, 0.0, 1.0))"),
+            instanced_prim_wgsl().contains("mix(0.94, 1.06, clamp(local_uv.y, 0.0, 1.0))"),
             "G0 vertical gradient must brighten toward board top (y-up)"
         );
         let lod2 = crate::spatial_lens::glass::lod2_wgsl_vec4_literal();
         assert!(
-            INSTANCED_PRIM_WGSL.contains(&lod2),
+            instanced_prim_wgsl().contains(&lod2),
             "instanced LOD2 must match glass::LOD2_SHELL literal {lod2}"
         );
         let glow_stmt = crate::spatial_lens::glass::shell_glow_extent_wgsl_stmt();
         assert!(
-            INSTANCED_PRIM_WGSL.contains(&glow_stmt),
+            instanced_prim_wgsl().contains(&glow_stmt),
             "instanced soft-edge stmt must match glass::shell_glow_extent_wgsl_stmt `{glow_stmt}`"
         );
-        assert!(INSTANCED_PRIM_WGSL.contains("fn to_premul("));
-        assert!(INSTANCED_PRIM_WGSL.contains("fn over_premul("));
+        assert!(instanced_prim_wgsl().contains("fn to_premul("));
+        assert!(instanced_prim_wgsl().contains("fn over_premul("));
         assert!(
-            INSTANCED_PRIM_WGSL.contains("return to_premul(lod2)"),
+            instanced_prim_wgsl().contains("return to_premul(lod2)"),
             "LOD2 must return premul (not straight RGBA)"
         );
-        assert!(INSTANCED_PRIM_WGSL.contains("let fill_a = fill_g.a * inside;"));
+        assert!(instanced_prim_wgsl().contains("let fill_a = fill_g.a * inside;"));
         assert!(
-            !INSTANCED_PRIM_WGSL.contains("to_premul(c)"),
+            !instanced_prim_wgsl().contains("to_premul(c)"),
             "RoundedBox must not to_premul after coverage-scaled RGB"
         );
-        assert!(INSTANCED_PRIM_WGSL.contains("sample_msdf"));
-        assert!(INSTANCED_PRIM_WGSL.contains("msdf_atlas"));
-        assert!(INSTANCED_PRIM_WGSL.contains("@binding(3)"));
-        assert!(INSTANCED_PRIM_WGSL.contains("@binding(4)"));
-        assert!(INSTANCED_PRIM_WGSL.contains("kind == 1u"));
-        assert!(INSTANCED_PRIM_WGSL.contains("direct_number_code_uv"));
+        assert!(instanced_prim_wgsl().contains("sample_msdf"));
+        assert!(instanced_prim_wgsl().contains("msdf_atlas"));
+        assert!(instanced_prim_wgsl().contains("raster_atlas"));
+        assert!(instanced_prim_wgsl().contains("sample_glyph_rect"));
+        assert!(instanced_prim_wgsl().contains("@binding(3)"));
+        assert!(instanced_prim_wgsl().contains("@binding(4)"));
+        assert!(instanced_prim_wgsl().contains("@binding(5)"));
+        assert!(instanced_prim_wgsl().contains("kind == 1u"));
+        assert!(instanced_prim_wgsl().contains("direct_number_code_uv"));
+        assert!(instanced_prim_wgsl().contains("DIRECT_NUMBER_UV"));
+        assert!(
+            !instanced_prim_wgsl().contains("atlas_uv_for_slot"),
+            "DirectNumber must use ATM2 tight UV, not CELL+/-PAD slot rect"
+        );
+        assert!(
+            !instanced_prim_wgsl().contains("__DIRECT_NUMBER_UV_ARRAY__"),
+            "UV marker must be replaced with bake metrics"
+        );
+        {
+            use alchemy_ui_text::direct_number_code_uv;
+            let uv0 = direct_number_code_uv(0);
+            let lit = format!("{:.8}", uv0[0]);
+            assert!(
+                instanced_prim_wgsl().contains(&lit),
+                "injected DirectNumber UV must match ATM2 digit 0"
+            );
+        }
         // No pixel-loop over prims (P5): fs_prim shades one prim_index only.
         let fs_prim = {
-            let start = INSTANCED_PRIM_WGSL.find("fn fs_prim(").expect("fs_prim fn");
-            let rest = &INSTANCED_PRIM_WGSL[start..];
+            let start = instanced_prim_wgsl()
+                .find("fn fs_prim(")
+                .expect("fs_prim fn");
+            let rest = &instanced_prim_wgsl()[start..];
             let end = rest.find("\nfn ").unwrap_or(rest.len());
             &rest[..end]
         };
@@ -953,10 +1027,10 @@ mod tests {
             "fs_prim must not walk panel prims"
         );
         let sample_msdf_rect_fn = {
-            let start = INSTANCED_PRIM_WGSL
+            let start = instanced_prim_wgsl()
                 .find("fn sample_msdf_rect(")
                 .expect("sample_msdf_rect fn");
-            let rest = &INSTANCED_PRIM_WGSL[start..];
+            let rest = &instanced_prim_wgsl()[start..];
             let end = rest.find("\nfn ").unwrap_or(rest.len());
             &rest[..end]
         };
@@ -964,16 +1038,16 @@ mod tests {
             sample_msdf_rect_fn.contains("vec2(local_uv.x, 1.0 - local_uv.y)"),
             "sample_msdf_rect must flip V for board y-up"
         );
-        assert!(INSTANCED_PRIM_WGSL.contains("textureSampleLevel"));
+        assert!(instanced_prim_wgsl().contains("textureSampleLevel"));
         assert!(
-            !INSTANCED_PRIM_WGSL.contains("textureSample(msdf_atlas"),
+            !instanced_prim_wgsl().contains("textureSample(msdf_atlas"),
             "msdf must use textureSampleLevel, not textureSample"
         );
         let sample_msdf_fn = {
-            let start = INSTANCED_PRIM_WGSL
+            let start = instanced_prim_wgsl()
                 .find("fn sample_msdf(")
                 .expect("sample_msdf fn");
-            let rest = &INSTANCED_PRIM_WGSL[start..];
+            let rest = &instanced_prim_wgsl()[start..];
             let end = rest.find("\nfn ").unwrap_or(rest.len());
             &rest[..end]
         };
@@ -994,7 +1068,7 @@ mod tests {
             atlas_aa_half_wgsl_const(),
         ] {
             assert!(
-                INSTANCED_PRIM_WGSL.contains(&lit),
+                instanced_prim_wgsl().contains(&lit),
                 "instanced_prim missing atlas contract literal `{lit}`"
             );
         }

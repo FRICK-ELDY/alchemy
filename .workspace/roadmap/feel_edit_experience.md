@@ -7,7 +7,7 @@
 * **拡張ギャップ（ヒッチ・IME）**: [memo/alchemy-expansion.md](memo/alchemy-expansion.md)（**E1 / E2** — 本線番号と非共有）
 * **アバター見た目・ダンス**: [memo/avatar-animation-ux.md](memo/avatar-animation-ux.md)（本線番号と非共有）
 * **既存 Facet 最小**: [slices/x000f-dash-facet-minimal.md](slices/x000f-dash-facet-minimal.md)（公式語彙のみ。**Fc 拡張は deferred** — §4.5）
-* **空きスライス ID**: **`x00f9`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
+* **空きスライス ID**: **`x00fa`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
 * **Dash 差し替え正本**: [dash_single_board_plan.md](dash_single_board_plan.md)（x00f6 Dual 撤回後の単一空間板）
 
 ### 番号規約
@@ -62,7 +62,7 @@
 | `InteractionLaserConfig` | Settings 露出＋`laser.json` 永続（[x00ee](slices/x00ee-laser-settings-l1.md)） | Desktop ビーム描画本体（→ L3） |
 | Dash | **CPU `dash_quad` 単一**（[x00f6](slices/x00f6-dash-plate-u0.md) Dual 板は **reverted**） | 単一空間板へ → [dash_single_board_plan.md](dash_single_board_plan.md) |
 | Facet | 公式 `FacetId` / Pinned Exit のみ（[x000f](slices/x000f-dash-facet-minimal.md)） | **Fc 拡張は deferred**（§4.5）。グリッド装着・ユーザー追加は当面やらない |
-| 文字 | DirectNumber ＋ Lens Static MSDF（[x00ed](slices/x00ed-static-msdf-t1.md)）＋ Dash 5×7 | CJK / 文言カタログは未（→ T2） |
+| 文字 | DirectNumber ＋ [x00f9](slices/x00f9-ui-text-f2.5.md) `ui-text`（Source Sans 3 MSDF/ラスタ） | CJK / 文言カタログは未（→ T2） |
 
 **原則:** 新アルゴリズムより、**既存契約を Ring2→Ring3 / UI まで通す**。Phase 飛び越し禁止の精神は維持（品質本線の契約を壊さない）。
 
@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** Dash UI 土台 **foundation F2** [x00f8](slices/x00f8-ui-instanced-f2.md)（**S1–S3 done** · 次 **S4** dirty/partial upload + Lens 旧 uber 削除）。または **T2 / E2-1**（人承認）。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** Dash UI 土台 **foundation F3**（Desktop 画素一致・`hit.rs` 共有・IME 受け口 — スライス未発行）。または **T2 / E2-1**（人承認）。[x00f9](slices/x00f9-ui-text-f2.5.md) F2.5 **done**。[x00f8](slices/x00f8-ui-instanced-f2.md) F2 **done**。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -343,8 +343,9 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 |:---|:---|:---|:---|
 | **x00f6** | [dash-plate-u0](slices/x00f6-dash-plate-u0.md) | **U0** | **reverted** — Dual 板撤回 |
 | **x00f7** | [ui-core-f1](slices/x00f7-ui-core-f1.md) | **foundation F1** | **done** — ui-core 新設・Theme←glass・PaintList・wasm CI |
-| **x00f8** | [ui-instanced-f2](slices/x00f8-ui-instanced-f2.md) | **foundation F2** | **in_progress** — S1–S3 done · 残り S4 |
-| **x00f9+** | （未定） | **F2.5** / **T2** | `ui-text`／CJK＋IME（人承認） |
+| **x00f8** | [ui-instanced-f2](slices/x00f8-ui-instanced-f2.md) | **foundation F2** | **done** |
+| **x00f9** | [ui-text-f2.5](slices/x00f9-ui-text-f2.5.md) | **foundation F2.5** | **done** — `ui-text` T1・同梱フォント・5x7 廃止 |
+| **x00fa+** | （未定） | **F3** / **T2** | Desktop 画素一致・hit 共有／CJK＋IME（人承認） |
 
 ---
 
@@ -409,4 +410,6 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-11-29 | x00f8 **S2**: `paint_adapter`（DrawCmd→PaintList→GpuUiPrim、本番未配線） |
 | 2026-11-29 | x00f8 **S3**: Dash cutover（CPU Canvas / overlay 削除・頭前板一本） |
 | 2026-11-29 | x00f8 **S4 done** / **F2 done**: dirty/partial `upload` + `uber_sdf` 削除。次 **F2.5**（`ui-text`、スライス未発行） |
+| 2026-11-29 | [x00f9](slices/x00f9-ui-text-f2.5.md) foundation F2.5 発行（`ui-text` T1・同梱フォント・5x7 廃止） |
+| 2026-11-29 | x00f9 **done**: `alchemy-ui-text`・Source Sans 3 MSDF/ラスタ bake・5×7 削除。次 **F3** |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |

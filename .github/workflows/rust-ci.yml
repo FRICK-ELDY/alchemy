@@ -132,6 +132,7 @@ jobs:
             client/zenoh-connect/src/lib.rs
             client/vcs-store/src/lib.rs
             client/ui-core/src/lib.rs
+            client/ui-text/src/lib.rs
           )
           for f in "${files[@]}"; do
             grep -q 'forbid(unsafe_code)' "$f" || { echo "missing forbid in $f"; exit 1; }
@@ -152,8 +153,9 @@ jobs:
           done < <(find client -path '*/src/lib.rs' -print0)
 
   # foundation F1 / x00f7: ui-core must build for wasm and record size budget.
+  # foundation F2.5 / x00f9: ui-text wasm (baked atlases only; no fdsm at runtime).
   ui-core-wasm-check:
-    name: "Rust — ui-core wasm32"
+    name: "Rust — ui-core/ui-text wasm32"
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -168,7 +170,9 @@ jobs:
           workspaces: client -> target
       - name: cargo build ui-core (wasm release)
         run: cargo build -p alchemy-ui-core --target wasm32-unknown-unknown --release
-      - name: Record wasm-target rlib size (budget ≤ 2 MiB)
+      - name: cargo build ui-text (wasm release)
+        run: cargo build -p alchemy-ui-text --target wasm32-unknown-unknown --release
+      - name: Record wasm-target rlib size (budget ≤ 2 MiB ui-core)
         run: |
           set -euo pipefail
           # Lib crates emit `.rlib` (not `.wasm`) without cdylib/`#[no_mangle]` —
@@ -180,6 +184,15 @@ jobs:
           MAX=$((2 * 1024 * 1024))
           if [ "$BYTES" -gt "$MAX" ]; then
             echo "rlib size ${BYTES} exceeds budget ${MAX}"
+            exit 1
+          fi
+          TEXT_RLIB=target/wasm32-unknown-unknown/release/libalchemy_ui_text.rlib
+          TEXT_BYTES=$(wc -c < "$TEXT_RLIB")
+          echo "libalchemy_ui_text.rlib (wasm32 release) size=${TEXT_BYTES} bytes"
+          # Two 512² RGBA atlases ≈ 2 MiB raw; budget 4 MiB for rlib + metrics.
+          TEXT_MAX=$((4 * 1024 * 1024))
+          if [ "$TEXT_BYTES" -gt "$TEXT_MAX" ]; then
+            echo "ui-text rlib size ${TEXT_BYTES} exceeds budget ${TEXT_MAX}"
             exit 1
           fi
 
