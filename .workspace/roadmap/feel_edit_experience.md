@@ -183,9 +183,9 @@ Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 
 ### 4.4 G — Glass（公式ダッシュ見た目）
 
-添付コンセプト（半透明・縁ハイライト・カードレイアウト）を本番目標とする。現行 Dash は CPU Canvas blit（仮）。最終形は **1 パネル＝1 板＋`GpuUiPrim`**（Spatial Lens / Uber-SDF）。フルスクリーン grab-pass ブラーを第一本番にしない。
+添付コンセプト（半透明・縁ハイライト・カードレイアウト）を本番目標とする。現行 Dash / Lens は **1 パネル＝1 板＋`GpuUiPrim`**（`instanced_prim`・foundation F2 done）。フルスクリーン grab-pass ブラーを第一本番にしない。
 
-参照: Lens 正本 §5 危険② · [`GpuUiPrim` / `rounded_box_payload`](../../client/app/src/spatial_lens/prim.rs) · [`uber_sdf.wgsl`](../../client/app/src/spatial_lens/shaders/uber_sdf.wgsl) · 現行色定数 [`dash.rs`](../../client/app/src/system_ui/dash.rs)
+参照: Lens 正本 §5 危険② · [`GpuUiPrim` / `rounded_box_payload`](../../client/app/src/spatial_lens/prim.rs) · [`instanced_prim.wgsl`](../../client/app/src/spatial_lens/shaders/instanced_prim.wgsl) · 現行色定数 [`dash.rs`](../../client/app/src/system_ui/dash.rs)
 
 | ID | 内容 | 注意 |
 |:---|:---|:---|
@@ -198,7 +198,7 @@ Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 | 保証する | 保証しない |
 |:---|:---|
 | 役割トークン（下表）と RoundedBox payload 意味（角丸・縁・glow） | 背景ブラー / grab-pass / downsample glass（→ G1） |
-| Uber-SDF 1 パスでの内側縦グラデ＋縁 soft glow | Dash Dual 板（x00f6 reverted）。単一板見た目は → [dash_single_board_plan.md](dash_single_board_plan.md) |
+| インスタンス板（`fs_prim`）での内側縦グラデ＋縁 soft glow | Dash Dual 板（x00f6 reverted）。単一板見た目は → [dash_single_board_plan.md](dash_single_board_plan.md) |
 | Desktop / XR / 将来 Web で **同一トークン＋同一 WGSL** | DOM/CSS `backdrop-filter`・プラットフォーム別マテリアル |
 | LOD2 板色を `ShellFill` 系に揃えること | MSDF / CJK（→ T）・Facet 並べ替え（→ Fc・**deferred**） |
 
@@ -234,13 +234,13 @@ payload = [corner_radius, border_thickness, glow, 0]
 | `glow` | 縁外側の安価 soft edge 強度（0=OFF） | 通常 0–0.25。**アクティブ最前面板の Shell のみ** ≤1.0 |
 | `payload.w` | 予約 | **当面 0**。内側縦グラデは UV 固定式（パラメータを増やさない＝軽さ優先） |
 
-実装（[x00ec](slices/x00ec-glass-material-g0.md)）: `payload.z` glow を `uber_sdf.wgsl` が参照。Shell prim は **`shell_rect_inset`（inset = `border_t + 6×glow` の active 到達幅で固定）**し、clip＝板全面でも外側 soft glow が落ちない。hover で glow 強度だけ変わり、シェル枠はジャンプしない。
+実装（[x00ec](slices/x00ec-glass-material-g0.md)）: `payload.z` glow を `instanced_prim.wgsl` が参照。Shell prim は **`shell_rect_inset`（inset = `border_t + 6×glow` の active 到達幅で固定）**し、clip＝板全面でも外側 soft glow が落ちない。hover で glow 強度だけ変わり、シェル枠はジャンプしない。
 
 **active glow:** レーザー／ホバーが乗った最前面板の Shell のみ ≤1.0（`hovered_binding != 0`）。単一 Lens が visible なだけでは idle（0.20）。選択行はシェル glow を上げない。
 
 #### シェーダ見た目（ブラーなし・1 パス）
 
-`fs_uber_sdf` RoundedBox 分岐の仕様:
+`fs_prim` RoundedBox 分岐の仕様:
 
 1. 既存 SDF fill + border
 2. **内側グラデ**: prim 局所 `local_uv.y` で fill RGB を ±数 % だけ混ぜる（追加テクスチャサンプルなし）
@@ -254,12 +254,12 @@ payload = [corner_radius, border_thickness, glow, 0]
 | 規則 | 内容 |
 |:---|:---|
 | **単一 SSoT** | トークン表は本節。実装定数は 1 モジュール。Web 到着時も同じ定数＋同じ WGSL |
-| **板経路が本保証** | 角丸・glow・内側グラデは Uber-SDF 板経路でのみ本保証 |
-| **CPU Dash 当面** | Desktop/XR とも CPU Canvas＋空間クアッド（単一経路）。角丸・glow の本保証は単一板計画 U-R3 |
+| **板経路が本保証** | 角丸・glow・内側グラデはインスタンス板経路（`instanced_prim`）でのみ本保証 |
+| **インスタンス板が本線** | Desktop/XR とも頭前空間板＋`SpatialLensGpu`（x00f8）。角丸・glow は `instanced_prim` で本保証 |
 | **Web** | surface 未実装でもマテリアル分岐を作らない。CSS glass / `backdrop-filter` は採用しない |
 
 ```text
-DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
+DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
                       ↓                ↓
               Desktop / XR（今）    Web（将来・同一）
 ```
@@ -407,4 +407,6 @@ DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
 | 2026-11-29 | [x00f8](slices/x00f8-ui-instanced-f2.md) foundation F2 草稿（S1 パイプライン → S2 アダプタ → S3 Dash 切替+CPU Canvas 削除 → S4 dirty/Lens） |
 | 2026-11-29 | x00f8 **S1**: `instanced_prim.wgsl`・Lens 本線を 1 prim=1 quad に切替（`uber_sdf` は S4 まで残置） |
 | 2026-11-29 | x00f8 **S2**: `paint_adapter`（DrawCmd→PaintList→GpuUiPrim、本番未配線） |
+| 2026-11-29 | x00f8 **S3**: Dash cutover（CPU Canvas / overlay 削除・頭前板一本） |
+| 2026-11-29 | x00f8 **S4 done** / **F2 done**: dirty/partial `upload` + `uber_sdf` 削除。次 **F2.5**（`ui-text`、スライス未発行） |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |

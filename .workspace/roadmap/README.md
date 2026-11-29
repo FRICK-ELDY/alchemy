@@ -15,7 +15,7 @@
 | **見出し** | `# xNNNN — …` | `# x0007 — system_ui ダッシュ` |
 
 - ID は **発行後に変えない**（並べ替え・参照の安定性）。例外: **非 hex 採番の訂正のみ**（例: 誤 `x00ag` → 正 [`x00b0`](slices/x00b0-phase3-sim-state.md)；`0-9a-f` 外の桁は ID として無効）
-- 次の空き番号は目次の最大 ID + 1（いまは次 = **`x00f8`**）
+- 次の空き番号は目次の最大 ID + 1（いまは次 = **`x00f9`**）
 - 旧 A〜E 表記は互換のための別名。新規文書・ブランチ・コミットでは **`xNNNN` を使う**
 
 ### タグ（front matter / ファイル先頭メタ）
@@ -297,9 +297,9 @@ depends_on: [x0006]
 | x00f5 | — | done | 体験本線 L2: XR ビーム角度変調スムージング | [x00f5-laser-xr-smooth-l2.md](slices/x00f5-laser-xr-smooth-l2.md) |
 | x00f6 | — | reverted | 体験本線 U0: XR 板 Dual（撤回） | [x00f6-dash-plate-u0.md](slices/x00f6-dash-plate-u0.md) |
 | x00f7 | — | done | 体験本線 foundation F1: ui-core 新設 | [x00f7-ui-core-f1.md](slices/x00f7-ui-core-f1.md) |
-| x00f8 | — | in_progress | 体験本線 foundation F2: 共通インスタンス描画（S1–S3 done · 次 S4） | [x00f8-ui-instanced-f2.md](slices/x00f8-ui-instanced-f2.md) |
+| x00f8 | — | done | 体験本線 foundation F2: 共通インスタンス描画（S1–S4） | [x00f8-ui-instanced-f2.md](slices/x00f8-ui-instanced-f2.md) |
 
-**現在の次:** 体験本線 **foundation F2** [x00f8](slices/x00f8-ui-instanced-f2.md)（**S1–S3 done** · 次 **S4** dirty/partial upload + Lens 旧 uber 削除）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。または **T2 / E2-1**（人承認）。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。**Fc 帯は deferred**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** 体験本線 **F2.5**（`ui-text` T1・同梱フォント・5x7 廃止 — スライス未発行）。F2 [x00f8](slices/x00f8-ui-instanced-f2.md) **done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。または **T2 / E2-1**（人承認）。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。**Fc 帯は deferred**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
 次の空き番号は **`x00f9`**。

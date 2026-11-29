@@ -2,7 +2,8 @@
 //!
 //! Guarantees: paint_adapter → GpuUiPrim; head-locked / world board headers with
 //! unscaled pose + meter dimensions (matches instanced vs_panel_plate).
-//! Non-guarantees: dirty gating (→ S4); PNG icons; Desktop pixel snap (→ F3).
+//! Non-guarantees: CPU layout skip on clean frames (→ F4); PNG icons; Desktop pixel snap (→ F3).
+//! GPU transfer dirty/partial is in `SpatialLensGpu::upload` (x00f8 S4).
 
 #![forbid(unsafe_code)]
 

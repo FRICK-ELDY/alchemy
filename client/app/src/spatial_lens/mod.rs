@@ -7,7 +7,7 @@
 //! SetField Commit (x00f2); SoftLease chrome (`LK` + holder · x00f3); multi-axis draft + 1 proposal
 //! (x00f4).
 //! Non-guarantees: WorldRoot CRDT sync; Tear-Off; CJK atlas; CustomUIX flex; scene UI entities;
-//! background blur (G1); Dash CPU Canvas removal (→ F2 S3); legacy uber_sdf deletion (→ S4);
+//! background blur (G1); CPU layout/paint skip on clean frames (→ F4 `view`);
 //! FS Early-Z savings between translucent panels (BTF α 合成が優先; depth shell は最終深度封じ用);
 //! Zenoh volatile scrub; Grab release Commit.
 

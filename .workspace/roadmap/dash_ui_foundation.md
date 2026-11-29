@@ -1,7 +1,7 @@
 # Alchemy Dash — UI 土台（Foundation）設計正本
 
 * **種別**: 体験本線 **U 帯の土台設計**（[dash_single_board_plan.md](dash_single_board_plan.md) の P1〜P6 を満たす具体設計）
-* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。**F2** [x00f8](slices/x00f8-ui-instanced-f2.md) in_progress（**S1–S3 done** · 次 S4）
+* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。[x00f8](slices/x00f8-ui-instanced-f2.md) **F2 done**（S1–S4）。**次 F2.5**（`ui-text`）
 * **前提**: [dash_single_board_plan.md](dash_single_board_plan.md)（P1〜P6・x00f6 の禁止パターン） · [Spatial Lens 設計](alchemy_zero_base_spatial_ui_lens_uix_architecture.md)（`GpuUiPrim` / `GpuPanelHeader` / LOD の契約）
 * **切り出した計画**: [user_font_plan.md](user_font_plan.md)（ユーザーフォント） · [web_surface_plan.md](web_surface_plan.md)（Web Surface）
 * **ライセンス**: 新設クレートは `client/` 配下の MPL-2.0（② 必須コア）
@@ -26,9 +26,9 @@
 |:---|:---|:---|
 | レイアウト | `client/app/src/system_ui/dash.rs`（4182 行）の `rebuild_*` に手続き座標（`TOP_H=44` 等） | flex・余白の概念がない。ページを増やすほど肥大化する |
 | 描画 | ~~`rasterize_cpu`~~ → **x00f8 S3**: `paint_adapter` + `SpatialLensGpu`（1 prim = 1 quad） | 未マップ Icon / CJK は placeholder。角丸・ガラスは Theme/F4 以降で本線化 |
-| 表示 | Desktop/XR とも 960×540 頭前空間板（同一パイプライン） | dirty/partial upload は **S4** |
-| 再構築 | hover が変わるたびに全体を `rebuild` | 操作のたびに全ページ分の CPU コスト |
-| Spatial Lens | `spatial_lens/shaders/uber_sdf.wgsl` の `fs_uber_sdf` が、パネル 1 quad の中で画素ごとに全 prim をループ | prim 数 × 全画素のコスト。P5 に反する |
+| 表示 | Desktop/XR とも 960×540 頭前空間板（同一パイプライン） | GPU dirty/partial は **S4 done**。CPU rebuild はまだ毎フレーム |
+| 再構築 | hover が変わるたびに全体を `rebuild` | 操作のたびに全ページ分の CPU コスト（→ F4 `view`） |
+| Spatial Lens | `instanced_prim.wgsl`（1 prim = 1 quad）。旧 `uber_sdf` 削除済（x00f8 S4） | — |
 | ID | `system_ui/layout.rs` に Dash 固有の `WidgetId`（100 個以上） | 汎用層が Dash の固有概念を知っている |
 
 ---
@@ -328,7 +328,7 @@ flowchart LR
 **決定: 2 つの UI 系が並ぶ期間を作らない。トークンは F1、描画は F2 で一本化する。**
 
 - **F1**: `glass.rs` の色・半径・LOD2 の値を Theme に吸収する。`glass.rs` はトークンを持たなくなる
-- **F2**: 1 prim = 1 quad のインスタンス描画を Dash と Spatial Lens の共通パイプラインにし、`fs_uber_sdf` の prim ループを廃止する。`GpuUiPrim` のデータ形は変えないので、`extract.rs` はそのまま動く
+- **F2**: 1 prim = 1 quad のインスタンス描画を Dash と Spatial Lens の共通パイプラインにし、`fs_uber_sdf` の prim ループを廃止する（**done** · x00f8）。`GpuUiPrim` のデータ形は変えないので、`extract.rs` はそのまま動く
 - **F3**: レーザーヒットの `spatial_lens/hit.rs`（OBB → UV）を Dash の入力と共有する
 - **F5**: `extract.rs` のレイアウトを `UiBuilder` に移し、LOD1 を追加する
 
@@ -444,7 +444,7 @@ Quest 級の GPU は目標値として扱い、ビルドができた時点で計
 |:---|:---|:---|:---|
 | **F0** | この正本と、切り出した 2 文書 | roadmap から参照される | U-R0 |
 | **F1** | ui-core（Theme に `glass.rs` を吸収、UiBuilder、Interaction、トゥイーン表、`Resp<T>`、`TextShaper` トレイト） | wasm ビルドが CI で通る・PaintList スナップショットテスト | — |
-| **F2** | 共通のインスタンス描画（LOD0 / LOD2）、旧レイアウト用アダプタ、旧 CPU Canvas の削除、Spatial Lens の prim ループ廃止 — [x00f8](slices/x00f8-ui-instanced-f2.md)（**S1–S3 done** · 次 S4 dirty/uber 削除） | 描画経路が 1 本・dirty でないフレームの転送ゼロ | U-R2・U-R3 |
+| **F2** | 共通のインスタンス描画（LOD0 / LOD2）、旧レイアウト用アダプタ、旧 CPU Canvas の削除、Spatial Lens の prim ループ廃止、dirty/partial upload — [x00f8](slices/x00f8-ui-instanced-f2.md) **done** | 描画経路が 1 本・dirty でないフレームの GPU 転送ゼロ | U-R2・U-R3 |
 | **F2.5** | `ui-text` の T1、同梱の既定フォント（MSDF とラスタ）、フォントチェーンの口 | 5x7 ビットマップの廃止 | U-R3 |
 | **F3** | Desktop の画面空間描画（画素一致）、`hit.rs` の共有、Desktop の IME の受け口 | Desktop と XR で入力契約が同じ | U-R1 |
 | **F4** | ページを `view` に書き直す（Settings から）→ アダプタの削除 | ヒット = 描画矩形のテスト・性能予算を満たす | U-R4 |
