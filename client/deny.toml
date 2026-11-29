@@ -18,6 +18,10 @@ ignore = [
   { id = "RUSTSEC-2023-0071", reason = "rsa Marvin Attack; no fixed release; not used for Alchemy JWT (auth is Elixir jose)" },
   # lz4_flex: block API leak; held until zenoh/deps bump past fixed version.
   { id = "RUSTSEC-2026-0041", reason = "lz4_flex transitive via zenoh; bump when upstream allows" },
+  # curve25519-dalek 4.1.3 via ed25519-dalek (alchemy-protocol). AVX-512 backend only;
+  # Alchemy builds on stable without avx512 cfg. Fixed line is >=5.1.0 (crypto major; needs
+  # human-approved bump when ed25519-dalek allows).
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512-only; stable builds unaffected; held until ed25519-dalek/protocol can take >=5.1.0" },
 ]
 
 [licenses]

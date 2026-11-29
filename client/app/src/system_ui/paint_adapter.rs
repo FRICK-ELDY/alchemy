@@ -4,21 +4,21 @@
 //! **scissor `clip` preserved** into GPU `clip_rect` (Settings scroll / Home panel clip);
 //! ASCII-only labels → Tier-1 MsdfGlyph / raster via `alchemy_ui_text`; snapshot-stable
 //! PaintList lines; GPU prim spans for S4 partial upload; [`append_adapted_layout`] for the
-//! single page-body overlay (Settings / Home / Exit — x00fb / x00fc).
+//! single page-body overlay (all Dash tab bodies + Step1 / MainHub — x00fb–x00fd).
 //!
 //! Non-guarantees:
-//! - CPU paint skip on clean frames (partial; page bodies are view, MainHub/Room/Inventory still LayoutTree)
+//! - CPU paint skip on clean frames (partial; chrome / enter modal still LayoutTree)
 //! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
 //!   muted flat rect placeholders until a later icon path
 //! - CJK / mixed-script labels (any non-ASCII → one placeholder rect)
 //! - PaintList `PrimRange` == GPU prim count (GlyphRun expands; see [`GpuPrimSpan`])
 //!
 //! # Hit input (F4)
-//! Chrome / tabs / enter modal: [`LayoutTree::hit_test`]. Page body (Settings / Home / Exit /
-//! Step2): [`AdaptedHit`] on the page [`AdaptedLayout`] (Desktop snaps those rects in place
-//! with paint — x00fa). [`SystemUi`] merges both; enter modal clears the page overlay so
-//! Cancel stays on top. Page hits must stay inside the body panel (clip) so they cannot
-//! cover bottom tabs.
+//! Chrome / tabs / enter modal: [`LayoutTree::hit_test`]. Page bodies (Settings / Home / Exit /
+//! Step1 / MainHub / Room / Inventory): [`AdaptedHit`] on the page [`AdaptedLayout`]
+//! (Desktop snaps those rects in place with paint — x00fa). [`SystemUi`] merges both; enter
+//! modal clears the page overlay so Cancel stays on top. Page hits must stay inside the body
+//! panel (clip) so they cannot cover bottom tabs.
 //!
 //! # Coordinates
 //! `LayoutTree` is **top-left / y-down** (canvas px ≈ panel dp for S2).
