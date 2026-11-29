@@ -232,6 +232,11 @@ fn bake_slot(rgba: &mut [u8], slot: u32, bits: &[u8; GLYPH_H]) {
     }
 }
 
+/// Default cursor advance as a fraction of [`AsciiGlyphBlit::glyph_w`] (Spatial Lens chrome).
+pub const MSDF_ADVANCE_SCALE: f32 = 0.7;
+/// Dash / paint_adapter labels: full cell advance so glyphs do not crowd (x00f8 S3).
+pub const DASH_ADVANCE_SCALE: f32 = 1.05;
+
 /// Args for [`push_ascii_glyphs`] (keeps the call site under clippy's arity limit).
 pub struct AsciiGlyphBlit<'a> {
     pub panel: u16,
@@ -239,6 +244,8 @@ pub struct AsciiGlyphBlit<'a> {
     pub origin_y: f32,
     pub glyph_w: f32,
     pub glyph_h: f32,
+    /// Multiply `glyph_w` for horizontal advance (see [`MSDF_ADVANCE_SCALE`] / [`DASH_ADVANCE_SCALE`]).
+    pub advance_scale: f32,
     pub clip: [f32; 4],
     pub color_rgba: u32,
     pub binding_id: u32,
@@ -275,7 +282,7 @@ pub fn push_ascii_glyphs(out: &mut Vec<GpuUiPrim>, args: AsciiGlyphBlit<'_>) -> 
             n += 1;
         }
         // Advance only for ASCII codepoints (missing glyph still reserves advance).
-        x += args.glyph_w * 0.7;
+        x += args.glyph_w * args.advance_scale.max(0.1);
     }
     n
 }
@@ -418,6 +425,7 @@ mod tests {
                 origin_y: 0.0,
                 glyph_w: 12.0,
                 glyph_h: 16.0,
+                advance_scale: MSDF_ADVANCE_SCALE,
                 clip: [0.0, 0.0, 100.0, 100.0],
                 color_rgba: 0xffff_ffff,
                 binding_id: 0,
@@ -426,6 +434,7 @@ mod tests {
         );
         assert_eq!(n, 2);
         assert_eq!(out.len(), 2);
+        assert!((out[1].rect[0] - 12.0 * MSDF_ADVANCE_SCALE).abs() < 1e-4);
         assert_eq!(
             super::super::prim::unpack_kind(out[0].panel_and_kind),
             UiPrimKind::MsdfGlyph

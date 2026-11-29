@@ -83,6 +83,9 @@ pub enum WidgetId {
     /// Settings panel scroll (overflow above bottom tabs).
     SettingsScrollUp,
     SettingsScrollDown,
+    /// MainHub Organizing body scroll (same continuous model as Settings; distinct ids).
+    OrganizingScrollUp,
+    OrganizingScrollDown,
     /// Home / account shell (x0018).
     HomeFieldIdentifier,
     HomeFieldPassword,

@@ -1,8 +1,9 @@
 //! OpenXR session via wgpu: SceneGpu dual-eye + overlays（x0051/x0052 既定経路）.
 //!
 //! Guarantees: acquire → SceneGpu×2 + overlays → release → project;
-//! drop 順: `render_models.clear` → aim/view/stage Spaces → swapchain/textures →
-//! frame_stream/wait → session → bridge（EXT handle / Space を session より先に破棄）;
+//! drop 順: `render_models.clear` → aim/view/stage Spaces → overlays →
+//! **spatial_lens_gpu** → scene/depth → swapchain/textures → frame_stream/wait →
+//! session → bridge（wgpu 利用者が bridge/VkDevice より先; EXT/Space は session より先）;
 //! `frame_stream.begin` 後は成功／失敗／panic とも `end` 必須;
 //! actions / Intent / Grab / Menu / UiAction;
 //! x0053: `!vr_active` → wait/begin/end_empty（session 維持・Intent 全ゼロ化して移譲）;
@@ -1387,7 +1388,9 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         ui.push_dash_logic(&shared);
     }
 
-    // OpenXR lifetime: destroy EXT handles + Spaces before session.
+    // OpenXR lifetime: all wgpu users before `bridge` (VkDevice). Dropping
+    // `bridge` while `spatial_lens_gpu` still held Device Arcs caused
+    // STATUS_ACCESS_VIOLATION on Windows after Desktop companion exit.
     controller_gpu.clear();
     render_models.clear(&xr_instance);
     drop(aim_left);
@@ -1395,6 +1398,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     drop(view_ref);
     drop(stage);
     drop(overlays);
+    drop(spatial_lens_gpu);
     drop(scene);
     drop(depth_right);
     drop(depth_left);

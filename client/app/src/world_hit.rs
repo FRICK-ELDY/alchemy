@@ -151,15 +151,41 @@ pub fn desktop_look_forward(look: crate::scene::CameraLook) -> Vec3 {
     .normalize_or_zero()
 }
 
+/// Horizon-locked board / head orientation: local −Z = `forward`, local +Y without world roll.
+///
+/// Prefer this over [`Quat::from_rotation_arc`] for **Desktop** Dash / Lens plates —
+/// shortest-arc facing invents roll when pitch ≠ 0 (panels look "tilted" as the camera moves).
+/// `yaw` seeds a stable right vector near zenith / nadir.
+///
+/// **XR asymmetry (accepted):** HMD head / aim quats keep real device roll; only the
+/// Desktop mouse-look path uses this helper so the monitor plate stays horizon-locked.
+#[inline]
+pub fn horizon_locked_orient(forward: Vec3, yaw: f32) -> Quat {
+    let mut fwd = forward.normalize_or_zero();
+    if fwd.length_squared() < 1e-8 {
+        fwd = Vec3::NEG_Z;
+    }
+    // Horizontal look on XZ from yaw (same convention as [`desktop_look_forward`]).
+    let horizontal = Vec3::new(yaw.sin(), 0.0, -yaw.cos()).normalize_or_zero();
+    let mut right = horizontal.cross(Vec3::Y).normalize_or_zero();
+    if right.length_squared() < 1e-8 {
+        right = Vec3::X;
+    }
+    // Local +Z faces the user (−forward); right × up = +Z.
+    let back = -fwd;
+    let mut up = back.cross(right).normalize_or_zero();
+    if up.length_squared() < 1e-8 {
+        up = Vec3::Y;
+    }
+    right = up.cross(back).normalize_or_zero();
+    Quat::from_mat3(&glam::Mat3::from_cols(right, up, back))
+}
+
 /// Board-facing orientation so local −Z matches look forward (dash / context plate).
+/// Horizon-locked (no roll) — see [`horizon_locked_orient`].
 #[inline]
 pub fn desktop_look_orient(look: crate::scene::CameraLook) -> Quat {
-    let forward = desktop_look_forward(look);
-    if forward.length_squared() < 1e-12 {
-        Quat::IDENTITY
-    } else {
-        Quat::from_rotation_arc(Vec3::NEG_Z, forward)
-    }
+    horizon_locked_orient(desktop_look_forward(look), look.yaw)
 }
 
 /// Screen-pixel cursor → world ray through the Desktop perspective frustum.
@@ -403,6 +429,26 @@ mod tests {
         let ray = desktop_look_ray(eye, crate::scene::CameraLook::default());
         assert!((ray.origin - Vec3::new(0.0, 1.6, 6.0)).length() < 1e-5);
         assert!((ray.dir - Vec3::NEG_Z).length() < 1e-5);
+    }
+
+    #[test]
+    fn desktop_look_orient_pitched_has_no_world_roll() {
+        let look = crate::scene::CameraLook {
+            yaw: 1.1,
+            pitch: 0.6,
+        };
+        let q = desktop_look_orient(look);
+        let forward = q * Vec3::NEG_Z;
+        let expect = desktop_look_forward(look);
+        assert!(
+            (forward - expect).length() < 1e-4,
+            "forward={forward:?} expect={expect:?}"
+        );
+        let right = q * Vec3::X;
+        assert!(
+            right.y.abs() < 1e-4,
+            "local +X must stay horizontal (no roll), right={right:?}"
+        );
     }
 
     #[test]

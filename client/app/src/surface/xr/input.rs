@@ -8,7 +8,10 @@
 use glam::{Mat4, Quat, Vec3};
 
 use crate::scene::EntityPose;
-pub use crate::system_ui::dash_panel::{QUAD_DISTANCE, QUAD_HEIGHT, QUAD_WIDTH};
+pub use crate::system_ui::dash_panel::{
+    DESKTOP_QUAD_DISTANCE, DESKTOP_QUAD_HEIGHT, DESKTOP_QUAD_WIDTH, QUAD_DISTANCE, QUAD_HEIGHT,
+    QUAD_WIDTH,
+};
 pub use crate::world_hit::Ray;
 use crate::world_hit::MAX_HIT_DISTANCE as LASER_MAX_LENGTH;
 
@@ -37,7 +40,28 @@ pub fn ray_hit_dash_quad(
     ray_hit_dash_quad_full(head_pos, head_orient, ray, canvas_w, canvas_h).map(|h| (h.px, h.py))
 }
 
-/// Same as [`ray_hit_dash_quad`] but also returns ray distance `t`.
+/// Desktop-sized board hit (matches [`DESKTOP_QUAD_*`] draw meters).
+pub fn ray_hit_desktop_dash_quad(
+    head_pos: Vec3,
+    head_orient: Quat,
+    ray: Ray,
+    canvas_w: f32,
+    canvas_h: f32,
+) -> Option<(f32, f32)> {
+    ray_hit_dash_quad_meters(
+        head_pos,
+        head_orient,
+        ray,
+        canvas_w,
+        canvas_h,
+        DESKTOP_QUAD_WIDTH,
+        DESKTOP_QUAD_HEIGHT,
+        DESKTOP_QUAD_DISTANCE,
+    )
+    .map(|h| (h.px, h.py))
+}
+
+/// Same as [`ray_hit_dash_quad`] but also returns ray distance `t` (XR meters).
 pub fn ray_hit_dash_quad_full(
     head_pos: Vec3,
     head_orient: Quat,
@@ -45,10 +69,34 @@ pub fn ray_hit_dash_quad_full(
     canvas_w: f32,
     canvas_h: f32,
 ) -> Option<DashQuadHit> {
+    ray_hit_dash_quad_meters(
+        head_pos,
+        head_orient,
+        ray,
+        canvas_w,
+        canvas_h,
+        QUAD_WIDTH,
+        QUAD_HEIGHT,
+        QUAD_DISTANCE,
+    )
+}
+
+/// Ray vs head-locked dash plane with explicit board meters.
+#[allow(clippy::too_many_arguments)]
+pub fn ray_hit_dash_quad_meters(
+    head_pos: Vec3,
+    head_orient: Quat,
+    ray: Ray,
+    canvas_w: f32,
+    canvas_h: f32,
+    width_m: f32,
+    height_m: f32,
+    distance_m: f32,
+) -> Option<DashQuadHit> {
     let forward = head_orient * Vec3::NEG_Z;
     let right = head_orient * Vec3::X;
     let up = head_orient * Vec3::Y;
-    let center = head_pos + forward * QUAD_DISTANCE;
+    let center = head_pos + forward * distance_m;
     let normal = -forward;
 
     let denom = ray.dir.dot(normal);
@@ -63,14 +111,14 @@ pub fn ray_hit_dash_quad_full(
     let local = hit - center;
     let x = local.dot(right);
     let y = local.dot(up);
-    let half_w = QUAD_WIDTH * 0.5;
-    let half_h = QUAD_HEIGHT * 0.5;
+    let half_w = width_m * 0.5;
+    let half_h = height_m * 0.5;
     if x.abs() > half_w || y.abs() > half_h {
         return None;
     }
     // Canvas: origin top-left, +Y down (same as Desktop mouse).
-    let u = (x / QUAD_WIDTH) + 0.5;
-    let v = 0.5 - (y / QUAD_HEIGHT);
+    let u = (x / width_m) + 0.5;
+    let v = 0.5 - (y / height_m);
     Some(DashQuadHit {
         t,
         px: u * canvas_w,

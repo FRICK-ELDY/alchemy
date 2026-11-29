@@ -66,9 +66,12 @@ use crate::spatial_lens::{
 };
 use crate::surface::hotswitch::DesktopRole;
 use crate::surface::xr::input::{
-    classify_context_board_ray, freeze_context_board, ray_hit_dash_quad, ContextBoardRayHit,
+    classify_context_board_ray, freeze_context_board, ray_hit_desktop_dash_quad, ContextBoardRayHit,
 };
-use crate::system_ui::dash_panel::{context_board_world_matrix, DashPanelPack};
+use crate::system_ui::dash_panel::{
+    context_board_world_matrix, DashPanelPack, DESKTOP_QUAD_DISTANCE, DESKTOP_QUAD_HEIGHT,
+    DESKTOP_QUAD_WIDTH,
+};
 use crate::system_ui::{DashTab, LayoutTree, OnboardingShell, SystemUi, UiAction};
 use crate::world_hit::{
     desktop_look_orient, desktop_look_ray, pick_grabbable_desktop, screen_cursor_ray, Ray,
@@ -86,28 +89,34 @@ const LOOK_SENSITIVITY: f32 = 0.0025;
 /// Match `SceneGpu::desktop_view_proj` pitch clamp (~±88°).
 const PITCH_LIMIT: f32 = 1.54;
 
+/// Field order = drop order (Rust: struct fields drop **first → last**, not reverse).
+/// So Device/`Instance` stay alive while Surface / Lens / depth views tear down.
 struct DesktopGpu {
     surface: wgpu::Surface<'static>,
-    scene: SceneGpu,
-    config: wgpu::SurfaceConfiguration,
-    depth_view: wgpu::TextureView,
     /// Spatial Lens Uber-SDF pipeline (x00ba); personal panels only.
     spatial_lens: SpatialLensGpu,
+    depth_view: wgpu::TextureView,
+    config: wgpu::SurfaceConfiguration,
+    /// Outlives `surface` (must not be dropped at end of `new`).
+    _instance: wgpu::Instance,
+    /// Device/queue owner — declared last so it drops last.
+    scene: SceneGpu,
 }
 
 impl DesktopGpu {
     async fn new(window: Arc<Window>, mesh: &CpuMesh, shared: Arc<SharedState>) -> Result<Self> {
-        let (_instance, surface, _adapter, device, queue, config, format) =
+        let (instance, surface, _adapter, device, queue, config, format) =
             create_wgpu_for_window(Arc::clone(&window)).await?;
         let depth_view = create_depth_view(&device, config.width, config.height);
         let scene = SceneGpu::from_device(device, queue, format, mesh, shared)?;
         let spatial_lens = SpatialLensGpu::new(&scene.device, &scene.queue, scene.surface_format)?;
         Ok(Self {
             surface,
-            scene,
-            config,
-            depth_view,
             spatial_lens,
+            depth_view,
+            config,
+            _instance: instance,
+            scene,
         })
     }
 
@@ -161,12 +170,15 @@ impl DesktopGpu {
         if ui.state.open {
             let panel_index = upload_headers.len() as u16;
             let prim_start = upload_prims.len() as u32;
-            dash_pack.pack_dash(
+            dash_pack.pack_dash_meters(
                 &ui.tree,
                 cw,
                 ch,
                 head_pos,
                 head_orient,
+                DESKTOP_QUAD_WIDTH,
+                DESKTOP_QUAD_HEIGHT,
+                DESKTOP_QUAD_DISTANCE,
                 panel_index,
                 prim_start,
             );
@@ -564,7 +576,7 @@ impl App {
             view,
             proj,
         );
-        ray_hit_dash_quad(
+        ray_hit_desktop_dash_quad(
             eye.position(),
             desktop_look_orient(look),
             ray,
@@ -1462,8 +1474,11 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
+                // Same leave / host-stop path as Dash Exit (then `exiting` drops GPU → XR).
+                log::info!("window close: handover stub + stop supervised host if any");
+                session_flow::exit_stop_supervised_host(&self.shared);
+                crate::leave_room(&self.shared, &mut self.zenoh);
                 crate::laser_prefs::flush_blocking();
-                self.shared.presentation.request_exit();
                 event_loop.exit();
             }
             WindowEvent::Focused(false) => {
@@ -1829,6 +1844,22 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // Companion teardown order (Windows STATUS_ACCESS_VIOLATION):
+        // Do not wait for XR while Desktop Vulkan is still alive. Drop Desktop
+        // GPU / HWND first; signal XR after; `run_xr_with_companion` joins the
+        // XR thread once `desktop::run` returns.
+        if let Some(gpu) = self.gpu.as_ref() {
+            let _ = gpu.scene.device.poll(wgpu::Maintain::Wait);
+        }
+        self.gpu = None;
+        // Idempotent: Dash Exit / window Close already `leave_room`; XR-driven exit may not.
+        crate::close_zenoh(&mut self.zenoh);
+        self.window = None;
+        // XR may tear down only after companion Vulkan is gone.
+        self.shared.presentation.request_exit();
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_presentation_requests();
         if self.shared.presentation.exit_requested() {
@@ -1922,10 +1953,14 @@ fn handle_ui_action(
             // Intentional thin glue (x00d0): host stop is session_flow; process teardown
             // needs `ActiveEventLoop` so it stays in the dispatcher (not a flow).
             // Exit Client only abolished: stop supervisor-owned host only.
+            // Handover needs room + live host; stop next; then leave_room closes Zenoh
+            // before GPU / JobObject teardown races bus threads.
+            // Do **not** request_exit yet — `exiting` drops Desktop GPU first, then
+            // signals XR so OpenXR teardown does not race companion Vulkan.
             log::info!("system_ui: exit (handover stub + stop supervised host if any)");
             session_flow::exit_stop_supervised_host(shared);
+            crate::leave_room(shared, zenoh);
             crate::laser_prefs::flush_blocking();
-            shared.presentation.request_exit();
             event_loop.exit();
         }
         UiAction::ApplyOperatorEndpoints => {

@@ -369,6 +369,7 @@ impl SystemUi {
         self.state.canvas_w = width.max(1) as f32;
         self.state.canvas_h = height.max(1) as f32;
         self.state.clamp_settings_scroll();
+        self.state.clamp_organizing_scroll();
         self.rebuild();
     }
 
@@ -382,8 +383,22 @@ impl SystemUi {
         self.rebuild();
     }
 
+    /// Organizing: continuous body scroll first; at the end, page My worlds rows (wheel + ↑↓).
+    /// Returns true when either stage moved.
+    fn scroll_organizing_with_row_fallback(&mut self, delta_y: f32) -> bool {
+        if self.state.organizing_max_scroll() > 0.0 {
+            let before = self.state.organizing_scroll;
+            self.state.scroll_organizing_by(delta_y);
+            if self.state.organizing_scroll != before {
+                return true;
+            }
+        }
+        self.state.worlds_organizing_max_scroll() > 0
+            && self.state.scroll_worlds_catalog_pixels(delta_y)
+    }
+
     /// Mouse wheel / trackpad scroll (canvas pixels).
-    /// Settings: continuous pixel scroll. MainHub Participation catalog: discrete row steps.
+    /// Settings / Organizing: continuous pixel scroll. Participation catalog: discrete row steps.
     /// Positive `delta_y` scrolls content up (reveal lower widgets / later rooms).
     pub fn on_scroll(&mut self, px: f32, py: f32, delta_y: f32) {
         if !self.state.open {
@@ -400,20 +415,35 @@ impl SystemUi {
             self.rebuild();
             return;
         }
-        if self.state.shell == OnboardingShell::MainHub
-            && self.state.home_logged_in_as.is_some()
-            && !self.state.session_shell_active()
-            && self.state.worlds_active_catalog_max_scroll() > 0
+        if self.state.shell != OnboardingShell::MainHub
+            || self.state.home_logged_in_as.is_none()
+            || self.state.session_shell_active()
         {
-            let over_list = match self.state.main_hub_tab {
-                MainHubTab::Participation => self.state.worlds_catalog_list_rect().contains(px, py),
-                // Organizing list Y is content-driven; accept wheel over the hub panel.
-                MainHubTab::Organizing => {
-                    self.state.server_operator && self.state.settings_panel_rect().contains(px, py)
+            return;
+        }
+        match self.state.main_hub_tab {
+            MainHubTab::Organizing => {
+                if !self.state.server_operator {
+                    return;
                 }
-            };
-            if over_list && self.state.scroll_worlds_catalog_pixels(delta_y) {
-                self.rebuild();
+                let body = self.state.organizing_body_rect();
+                if !body.contains(px, py) {
+                    return;
+                }
+                if self.scroll_organizing_with_row_fallback(delta_y) {
+                    self.rebuild();
+                }
+            }
+            MainHubTab::Participation => {
+                if self.state.worlds_active_catalog_max_scroll() == 0 {
+                    return;
+                }
+                if !self.state.worlds_catalog_list_rect().contains(px, py) {
+                    return;
+                }
+                if self.state.scroll_worlds_catalog_pixels(delta_y) {
+                    self.rebuild();
+                }
             }
         }
     }
@@ -476,6 +506,8 @@ impl SystemUi {
     }
 
     pub fn rebuild(&mut self) {
+        self.state.clamp_settings_scroll();
+        self.state.clamp_organizing_scroll();
         // Heal itself lives in dash::rebuild; we only notice stale Room so
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
@@ -799,6 +831,9 @@ impl SystemUi {
             }
             WidgetId::MainTabParticipation => {
                 let switched = self.state.main_hub_tab != MainHubTab::Participation;
+                if switched {
+                    self.state.organizing_scroll = 0.0;
+                }
                 self.state.main_hub_tab = MainHubTab::Participation;
                 self.state.home_status = "Participation — join a public session".into();
                 self.mark_dash_form_dirty();
@@ -819,6 +854,9 @@ impl SystemUi {
                     return UiAction::None;
                 }
                 let switched = self.state.main_hub_tab != MainHubTab::Organizing;
+                if switched {
+                    self.state.organizing_scroll = 0.0;
+                }
                 self.state.main_hub_tab = MainHubTab::Organizing;
                 self.state.home_status = "Organizing — create or host a world".into();
                 self.mark_dash_form_dirty();
@@ -974,11 +1012,23 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            WidgetId::OrganizingScrollUp => {
+                // Same path as wheel: body scroll, then My worlds row page at the end.
+                let _ = self.scroll_organizing_with_row_fallback(-48.0);
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::OrganizingScrollDown => {
+                let _ = self.scroll_organizing_with_row_fallback(48.0);
+                self.rebuild();
+                UiAction::None
+            }
             WidgetId::ServerOperatorToggle => {
                 self.state.server_operator = !self.state.server_operator;
                 if !self.state.server_operator && self.state.main_hub_tab == MainHubTab::Organizing
                 {
                     self.state.main_hub_tab = MainHubTab::Participation;
+                    self.state.organizing_scroll = 0.0;
                 }
                 let msg = if self.state.server_operator {
                     if self.state.session_shell_active() {
@@ -2183,6 +2233,58 @@ mod tests {
             .hits
             .iter()
             .any(|(id, _)| *id == WidgetId::MainHubCreateWorld));
+    }
+
+    #[test]
+    fn main_hub_organizing_scroll_reveals_create_when_list_full() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::MainHub;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.server_operator = true;
+        ui.state.main_hub_tab = MainHubTab::Organizing;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        // Eight owned rows fill the My-worlds window and push Create below the body.
+        ui.state.worlds_rooms = (0..8)
+            .map(|i| {
+                (
+                    format!("room-{i}"),
+                    "private".into(),
+                    "owner".into(),
+                    "alice".into(),
+                )
+            })
+            .collect();
+        ui.rebuild();
+        assert!(
+            ui.state.organizing_max_scroll() > 1.0,
+            "full list must overflow Organizing body"
+        );
+        assert!(
+            !ui.tree
+                .hits
+                .iter()
+                .any(|(id, _)| *id == WidgetId::MainHubCreateWorld),
+            "Create stays clipped until scrolled"
+        );
+        let body = ui.state.organizing_body_rect();
+        ui.on_scroll(body.x + 8.0, body.y + 8.0, ui.state.organizing_max_scroll());
+        assert!(ui
+            .tree
+            .hits
+            .iter()
+            .any(|(id, _)| *id == WidgetId::MainHubCreateWorld));
+        let create = ui
+            .tree
+            .hits
+            .iter()
+            .find(|(id, _)| *id == WidgetId::MainHubCreateWorld)
+            .map(|(_, r)| *r)
+            .expect("create");
+        let _ = ui.on_click(create.x + 1.0, create.y + 1.0);
+        assert!(ui.state.home_create_open);
+        assert_eq!(ui.state.shell, OnboardingShell::Dash);
     }
 
     #[test]

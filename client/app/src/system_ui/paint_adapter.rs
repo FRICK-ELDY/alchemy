@@ -28,7 +28,7 @@ use alchemy_ui_core::{Color as UiColor, NodeKey, PaintKind, PaintList, PaintPrim
 
 use crate::spatial_lens::glass::{MUTED, TEXT};
 use crate::spatial_lens::msdf::{
-    msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId,
+    msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId, DASH_ADVANCE_SCALE,
 };
 use crate::spatial_lens::prim::{pack_panel_kind, rounded_box_payload, GpuUiPrim, UiPrimKind};
 
@@ -248,6 +248,7 @@ pub fn pack_paint_to_gpu(
                                 origin_y,
                                 glyph_w,
                                 glyph_h,
+                                advance_scale: DASH_ADVANCE_SCALE,
                                 clip,
                                 color_rgba: prim.color.packed(),
                                 binding_id: prim.key.0,

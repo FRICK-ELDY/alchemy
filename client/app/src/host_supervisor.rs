@@ -965,7 +965,16 @@ impl JobObject {
 #[cfg(windows)]
 impl Drop for JobObject {
     fn drop(&mut self) {
-        winjob::close(self.handle);
+        // Prefer CloseHandle only after KILL_ON_JOB_CLOSE is cleared. If disarm
+        // fails, **leak** the handle until process exit instead of closing with
+        // the flag still set (same class of exit AV we saw on Windows).
+        if winjob::disarm_kill_on_close(self.handle) {
+            winjob::close(self.handle);
+        } else {
+            log::warn!(
+                "host supervisor: leaving job handle open (disarm failed; avoid CloseHandle+KILL_ON_JOB_CLOSE)"
+            );
+        }
         self.handle = std::ptr::null_mut();
     }
 }
@@ -1036,6 +1045,13 @@ mod winjob {
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> BOOL;
         fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> Handle;
         fn CloseHandle(handle: Handle) -> BOOL;
+        fn QueryInformationJobObject(
+            job: Handle,
+            info_class: DWORD,
+            info: *mut core::ffi::c_void,
+            info_len: DWORD,
+            return_len: *mut DWORD,
+        ) -> BOOL;
     }
 
     pub fn create_kill_on_close_job() -> Result<Handle> {
@@ -1113,6 +1129,51 @@ mod winjob {
             bail!("AssignProcessToJobObject: {err}");
         }
         Ok(())
+    }
+
+    /// Clear `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Returns `true` when the flag is
+    /// believed cleared and `CloseHandle` is safe to call.
+    pub fn disarm_kill_on_close(job: Handle) -> bool {
+        if job.is_null() {
+            return true;
+        }
+        // SAFETY: POD Win32 struct; zeroed before QueryInformationJobObject fills it.
+        let mut info = unsafe { mem::zeroed::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() };
+        // SAFETY: valid job handle; buffer size matches JobObjectExtendedLimitInformation.
+        let queried = unsafe {
+            QueryInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                &mut info as *mut _ as *mut _,
+                mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        } != 0;
+        if !queried {
+            log::warn!(
+                "QueryInformationJobObject(job) failed: {} — not SetInformation (preserve other limits)",
+                std::io::Error::last_os_error()
+            );
+            return false;
+        }
+        info.BasicLimitInformation.LimitFlags &= !JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: same layout / handle as create path; only LimitFlags bit cleared.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                &mut info as *mut _ as *mut _,
+                mem::size_of_val(&info) as u32,
+            )
+        };
+        if ok == 0 {
+            log::warn!(
+                "SetInformationJobObject(clear KILL_ON_JOB_CLOSE) failed: {}",
+                std::io::Error::last_os_error()
+            );
+            return false;
+        }
+        true
     }
 
     pub fn close(handle: Handle) {
