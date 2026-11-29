@@ -20,6 +20,7 @@ mod gpu;
 mod icons;
 mod inventory_peer;
 mod layout;
+mod paint_adapter;
 
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;

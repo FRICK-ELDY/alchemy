@@ -1,0 +1,542 @@
+//! LayoutTree → PaintList → GpuUiPrim adapter (x00f8 S2 / foundation F2).
+//!
+//! Guarantees: pure conversion; same draw order as `LayoutTree.draws`; Rect / Label / Icon;
+//! **scissor `clip` preserved** into GPU `clip_rect` (Settings scroll etc.); ASCII-only labels
+//! → Tier-1 MsdfGlyph; snapshot-stable PaintList lines; GPU prim spans for S4 partial upload.
+//!
+//! Non-guarantees:
+//! - production Dash cutover (→ S3); pixel-perfect Desktop snap (→ F3)
+//! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
+//!   muted flat rect placeholders until a later icon path
+//! - **Dash hit input via `AdaptedLayout`** — S3 keeps [`LayoutTree::hit_test`] / `WidgetId`;
+//!   [`AdaptedHit`] only carries widget+rect for diagnostics / future maps
+//! - CJK / mixed-script labels (any non-ASCII → one placeholder rect)
+//! - PaintList `PrimRange` == GPU prim count (GlyphRun expands; see [`GpuPrimSpan`])
+//!
+//! # Coordinates
+//! `LayoutTree` is **top-left / y-down** (canvas px ≈ panel dp for S2).
+//! `GpuUiPrim` boards are **bottom-left / y-up**. [`pack_paint_to_gpu`] flips Y with
+//! panel size. PaintList stays in LayoutTree space.
+//!
+//! # Radii
+//! Adapter Rects use **radius 0** (matches CPU `fill_rect`). shell/card/control radii belong
+//! to Theme-driven `view` pages (F4), not this transitional path.
+
+#![forbid(unsafe_code)]
+// Wired in S3 (Dash cutover). Until then only unit tests call this module.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use alchemy_ui_core::{Color as UiColor, NodeKey, PaintKind, PaintList, PaintPrim, PrimRange};
+
+use crate::spatial_lens::glass::{MUTED, TEXT};
+use crate::spatial_lens::msdf::{
+    msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId,
+};
+use crate::spatial_lens::prim::{pack_panel_kind, rounded_box_payload, GpuUiPrim, UiPrimKind};
+
+use super::layout::{Color, DrawCmd, LayoutTree, Rect, WidgetId};
+
+/// Per-draw sidecar, **index-aligned** with [`PaintList::prims`] / draw order (`NodeKey.0`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawMeta {
+    /// Optional scissor in canvas xywh (from `DrawCmd::Label` / `Icon`).
+    /// `None` → full panel at pack time (matches CPU blit when clip is absent).
+    pub clip: Option<[f32; 4]>,
+    pub label: Option<LabelRun>,
+    pub icon: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LabelRun {
+    pub text: String,
+    pub scale: f32,
+}
+
+/// Hit target for diagnostics. **Not** a foundation HitList NodeKey bridge — S3 input stays
+/// on [`LayoutTree::hit_test`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct AdaptedHit {
+    pub widget: WidgetId,
+    pub rect: [f32; 4],
+}
+
+/// GPU prim span for one paint node after expansion (GlyphRun → N MsdfGlyphs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuPrimSpan {
+    pub key: NodeKey,
+    pub start: u32,
+    pub count: u32,
+}
+
+/// Result of adapting a [`LayoutTree`] without touching GPU or Dash cutover.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AdaptedLayout {
+    pub paint: PaintList,
+    /// Parallel to `paint.prims` (same length, same order).
+    pub meta: Vec<DrawMeta>,
+    pub hits: Vec<AdaptedHit>,
+}
+
+impl AdaptedLayout {
+    pub fn clear(&mut self) {
+        self.paint.clear();
+        self.meta.clear();
+        self.hits.clear();
+    }
+}
+
+/// Convert `LayoutTree` → PaintList + index-aligned meta + widget hits. Does not flip Y.
+pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
+    out.clear();
+    for (i, cmd) in tree.draws.iter().enumerate() {
+        let key = NodeKey::new(i as u32);
+        let start = out.paint.prims.len() as u32;
+        match cmd {
+            DrawCmd::Rect { rect, color } => {
+                out.paint.prims.push(PaintPrim {
+                    key,
+                    kind: PaintKind::Rect,
+                    rect: rect_xywh(*rect),
+                    color: to_ui_color(*color),
+                    radius_dp: 0.0,
+                    border_dp: 0.0,
+                    interactive_control: false,
+                });
+                out.meta.push(DrawMeta {
+                    clip: None,
+                    label: None,
+                    icon: None,
+                });
+            }
+            DrawCmd::Label {
+                rect,
+                text,
+                color,
+                scale,
+                clip,
+            } => {
+                out.paint.prims.push(PaintPrim {
+                    key,
+                    kind: PaintKind::GlyphRun,
+                    rect: rect_xywh(*rect),
+                    color: to_ui_color(*color),
+                    radius_dp: 0.0,
+                    border_dp: 0.0,
+                    interactive_control: false,
+                });
+                out.meta.push(DrawMeta {
+                    clip: clip.map(rect_xywh),
+                    label: Some(LabelRun {
+                        text: text.clone(),
+                        scale: *scale,
+                    }),
+                    icon: None,
+                });
+            }
+            DrawCmd::Icon { rect, name, clip } => {
+                // GlyphRun so snapshots / S4 ranges treat icons like text runs, not panels.
+                out.paint.prims.push(PaintPrim {
+                    key,
+                    kind: PaintKind::GlyphRun,
+                    rect: rect_xywh(*rect),
+                    color: MUTED,
+                    radius_dp: 0.0,
+                    border_dp: 0.0,
+                    interactive_control: false,
+                });
+                out.meta.push(DrawMeta {
+                    clip: clip.map(rect_xywh),
+                    label: None,
+                    icon: Some(*name),
+                });
+            }
+        }
+        out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+    debug_assert_eq!(out.paint.prims.len(), out.meta.len());
+
+    for (id, rect) in &tree.hits {
+        out.hits.push(AdaptedHit {
+            widget: *id,
+            rect: rect_xywh(*rect),
+        });
+    }
+}
+
+/// Pack adapted paint into `GpuUiPrim`s (board y-up). Fills `spans` with GPU ranges per paint node.
+///
+/// - Label: **entire** string must be ASCII → MsdfGlyphs; else one placeholder rect
+/// - Icon: [`map_dash_icon`] hit → MsdfGlyph with [`TEXT`]; else muted flat rect (PNG atlas not in S2)
+/// - `clip: None` → **full panel** scissor (CPU `font` / blit when clip is absent)
+/// - `clip: Some` → that canvas xywh, flipped to board minmax
+pub fn pack_paint_to_gpu(
+    adapted: &AdaptedLayout,
+    panel_width_px: f32,
+    panel_height_px: f32,
+    panel_index: u16,
+    out: &mut Vec<GpuUiPrim>,
+    spans: &mut Vec<GpuPrimSpan>,
+) {
+    out.clear();
+    spans.clear();
+    assert_eq!(
+        adapted.paint.prims.len(),
+        adapted.meta.len(),
+        "AdaptedLayout paint/meta length mismatch"
+    );
+    let panel_w = panel_width_px.max(1.0);
+    let panel_h = panel_height_px.max(1.0);
+    let panel_clip_xywh = [0.0, 0.0, panel_w, panel_h];
+
+    for (prim, meta) in adapted.paint.prims.iter().zip(&adapted.meta) {
+        let board_rect = flip_y(prim.rect, panel_h);
+        let clip_xywh = meta.clip.unwrap_or(panel_clip_xywh);
+        let clip = flip_y_clip(clip_xywh, panel_h);
+        let gpu_start = out.len() as u32;
+
+        match prim.kind {
+            PaintKind::Rect => {
+                out.push(GpuUiPrim {
+                    rect: board_rect,
+                    clip_rect: clip,
+                    payload: rounded_box_payload(prim.radius_dp, prim.border_dp, 0.0),
+                    panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::RoundedBox, 0),
+                    color_rgba: prim.color.packed(),
+                    border_rgba: 0,
+                    binding_id: prim.key.0,
+                });
+            }
+            PaintKind::GlyphRun => {
+                if let Some(name) = meta.icon {
+                    if let Some(id) = map_dash_icon(name) {
+                        let uv = uv_for_icon(id);
+                        out.push(GpuUiPrim {
+                            rect: board_rect,
+                            clip_rect: clip,
+                            payload: msdf_glyph_payload(uv),
+                            panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::MsdfGlyph, 0),
+                            // Chrome tone (PaintPrim may stay MUTED for unmapped placeholders).
+                            color_rgba: TEXT.packed(),
+                            border_rgba: 0,
+                            binding_id: prim.key.0,
+                        });
+                    } else {
+                        // Unmapped Dash PNG icons → flat muted rect until icon atlas path exists.
+                        out.push(placeholder_rect(
+                            panel_index,
+                            board_rect,
+                            clip,
+                            prim.color.packed(),
+                            prim.key.0,
+                        ));
+                    }
+                } else if let Some(label) = &meta.label {
+                    if label_is_tier1_ascii(&label.text) {
+                        let scale = label.scale.max(1.0);
+                        let glyph_h = 7.0 * scale;
+                        let glyph_w = 5.0 * scale;
+                        let canvas_top = prim.rect[1];
+                        let origin_y = panel_h - canvas_top - glyph_h;
+                        let origin_x = prim.rect[0];
+                        let n = push_ascii_glyphs(
+                            out,
+                            AsciiGlyphBlit {
+                                panel: panel_index,
+                                origin_x,
+                                origin_y,
+                                glyph_w,
+                                glyph_h,
+                                clip,
+                                color_rgba: prim.color.packed(),
+                                binding_id: prim.key.0,
+                                text: &label.text,
+                            },
+                        );
+                        if n == 0 {
+                            out.push(placeholder_rect(
+                                panel_index,
+                                board_rect,
+                                clip,
+                                prim.color.packed(),
+                                prim.key.0,
+                            ));
+                        }
+                    } else {
+                        out.push(placeholder_rect(
+                            panel_index,
+                            board_rect,
+                            clip,
+                            prim.color.packed(),
+                            prim.key.0,
+                        ));
+                    }
+                } else {
+                    out.push(placeholder_rect(
+                        panel_index,
+                        board_rect,
+                        clip,
+                        prim.color.packed(),
+                        prim.key.0,
+                    ));
+                }
+            }
+        }
+
+        spans.push(GpuPrimSpan {
+            key: prim.key,
+            start: gpu_start,
+            count: (out.len() as u32).saturating_sub(gpu_start),
+        });
+    }
+}
+
+/// Tier-1 path: every char is ASCII (empty → false → placeholder).
+#[inline]
+fn label_is_tier1_ascii(text: &str) -> bool {
+    !text.is_empty() && text.is_ascii()
+}
+
+#[inline]
+fn rect_xywh(r: Rect) -> [f32; 4] {
+    [r.x, r.y, r.w, r.h]
+}
+
+#[inline]
+fn to_ui_color(c: Color) -> UiColor {
+    UiColor::new(c.r, c.g, c.b, c.a)
+}
+
+/// Canvas top-left rect → board bottom-left `[x, y, w, h]`.
+#[inline]
+pub fn flip_y(rect: [f32; 4], panel_h: f32) -> [f32; 4] {
+    [rect[0], panel_h - rect[1] - rect[3], rect[2], rect[3]]
+}
+
+#[inline]
+fn flip_y_clip(rect: [f32; 4], panel_h: f32) -> [f32; 4] {
+    xywh_to_minmax(flip_y(rect, panel_h))
+}
+
+#[inline]
+fn xywh_to_minmax(r: [f32; 4]) -> [f32; 4] {
+    [r[0], r[1], r[0] + r[2], r[1] + r[3]]
+}
+
+/// Only names with a Tier-1 [`IconId`]. All other Dash PNG names stay placeholders (S2/S3).
+fn map_dash_icon(name: &str) -> Option<IconId> {
+    match name {
+        "close" => Some(IconId::Close),
+        _ => None,
+    }
+}
+
+fn placeholder_rect(
+    panel: u16,
+    rect: [f32; 4],
+    clip: [f32; 4],
+    color: u32,
+    binding: u32,
+) -> GpuUiPrim {
+    GpuUiPrim {
+        rect,
+        clip_rect: clip,
+        payload: rounded_box_payload(0.0, 0.0, 0.0),
+        panel_and_kind: pack_panel_kind(panel, UiPrimKind::RoundedBox, 0),
+        color_rgba: color,
+        border_rgba: 0,
+        binding_id: binding,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spatial_lens::prim::unpack_kind;
+
+    fn sample_tree() -> LayoutTree {
+        let mut tree = LayoutTree::default();
+        tree.push_rect(
+            Rect::new(10.0, 20.0, 100.0, 40.0),
+            Color::rgba(0.1, 0.2, 0.3, 0.9),
+        );
+        tree.push_label(
+            Rect::new(12.0, 24.0, 80.0, 16.0),
+            "Hi",
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+            2.0,
+        );
+        tree.push_icon(Rect::new(200.0, 10.0, 24.0, 24.0), "close");
+        tree.register_hit(WidgetId::CloseSession, Rect::new(200.0, 10.0, 24.0, 24.0));
+        tree
+    }
+
+    #[test]
+    fn adapt_snapshot_is_stable() {
+        let tree = sample_tree();
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        let lines = adapted.paint.snapshot_lines();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("Rect key=0 "));
+        assert!(lines[0].contains("r=0.00"), "CPU-matching flat rect");
+        assert!(lines[1].starts_with("GlyphRun key=1 "));
+        assert!(lines[2].starts_with("GlyphRun key=2 "), "icon is GlyphRun");
+        assert_eq!(adapted.meta.len(), 3);
+        assert_eq!(adapted.meta[1].label.as_ref().unwrap().text, "Hi");
+        assert_eq!(adapted.meta[2].icon, Some("close"));
+        assert_eq!(adapted.hits.len(), 1);
+        assert_eq!(adapted.hits[0].widget, WidgetId::CloseSession);
+    }
+
+    #[test]
+    fn pack_flips_y_and_emits_msdf_for_ascii_and_close() {
+        let tree = sample_tree();
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        let panel_h = 540.0;
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 960.0, panel_h, 0, &mut gpu, &mut spans);
+
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].count, 1);
+        assert_eq!(spans[1].count, 2, "Hi → 2 glyphs");
+        assert_eq!(spans[2].count, 1);
+
+        let rect_prim = &gpu[spans[0].start as usize];
+        assert_eq!(
+            unpack_kind(rect_prim.panel_and_kind),
+            UiPrimKind::RoundedBox
+        );
+        assert_eq!(rect_prim.rect, [10.0, 480.0, 100.0, 40.0]);
+
+        let icon = &gpu[spans[2].start as usize];
+        assert_eq!(unpack_kind(icon.panel_and_kind), UiPrimKind::MsdfGlyph);
+        assert_eq!(icon.rect, [200.0, 506.0, 24.0, 24.0]);
+        assert_eq!(
+            icon.color_rgba,
+            TEXT.packed(),
+            "mapped close uses TEXT not MUTED"
+        );
+    }
+
+    #[test]
+    fn label_and_icon_clip_reach_gpu() {
+        let mut tree = LayoutTree::default();
+        tree.clip = Some(Rect::new(0.0, 50.0, 200.0, 100.0));
+        tree.push_label(
+            Rect::new(10.0, 60.0, 40.0, 16.0),
+            "A",
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+            1.0,
+        );
+        tree.push_icon(Rect::new(10.0, 80.0, 16.0, 16.0), "close");
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        assert_eq!(adapted.meta[0].clip, Some([0.0, 50.0, 200.0, 100.0]));
+        assert_eq!(adapted.meta[1].clip, Some([0.0, 50.0, 200.0, 100.0]));
+
+        let panel_h = 200.0;
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 200.0, panel_h, 0, &mut gpu, &mut spans);
+        // clip xywh (0,50,200,100) → flip y: y' = 200-50-100 = 50 → minmax [0,50,200,150]
+        let expect = [0.0, 50.0, 200.0, 150.0];
+        assert_eq!(gpu[0].clip_rect, expect);
+        assert_eq!(gpu[spans[1].start as usize].clip_rect, expect);
+    }
+
+    #[test]
+    fn missing_clip_defaults_to_full_panel() {
+        let mut tree = LayoutTree::default();
+        tree.push_label(
+            Rect::new(10.0, 10.0, 20.0, 14.0),
+            "A",
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+            1.0,
+        );
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        assert!(adapted.meta[0].clip.is_none());
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 320.0, 200.0, 0, &mut gpu, &mut spans);
+        // Full panel [0,0,320,200] → flip → minmax [0,0,320,200]
+        assert_eq!(gpu[0].clip_rect, [0.0, 0.0, 320.0, 200.0]);
+    }
+
+    #[test]
+    fn non_ascii_and_mixed_labels_become_placeholder() {
+        for text in ["日本語", "Hi日本語", ""] {
+            let mut tree = LayoutTree::default();
+            tree.push_label(
+                Rect::new(0.0, 0.0, 40.0, 16.0),
+                text,
+                Color::rgba(1.0, 1.0, 1.0, 1.0),
+                1.0,
+            );
+            let mut adapted = AdaptedLayout::default();
+            adapt_layout_tree(&tree, &mut adapted);
+            let mut gpu = Vec::new();
+            let mut spans = Vec::new();
+            pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans);
+            assert_eq!(gpu.len(), 1, "text={text:?}");
+            assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
+            assert_eq!(spans[0].count, 1);
+        }
+    }
+
+    #[test]
+    fn unknown_icon_is_muted_placeholder() {
+        let mut tree = LayoutTree::default();
+        tree.push_icon(Rect::new(0.0, 0.0, 24.0, 24.0), "mic");
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans);
+        assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
+        assert_eq!(adapted.meta[0].icon, Some("mic"));
+    }
+
+    #[test]
+    fn empty_label_placeholder() {
+        let mut tree = LayoutTree::default();
+        tree.push_label(
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            "",
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+            1.0,
+        );
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 50.0, 50.0, 0, &mut gpu, &mut spans);
+        assert_eq!(gpu.len(), 1);
+        assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
+    }
+
+    #[test]
+    fn hits_keep_widget_id_for_s3_layout_tree_path() {
+        let tree = sample_tree();
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        assert_eq!(adapted.hits[0].widget, WidgetId::CloseSession);
+        assert_eq!(adapted.hits[0].rect, [200.0, 10.0, 24.0, 24.0]);
+        // Geometric hit still works on LayoutTree (S3 contract).
+        assert_eq!(tree.hit_test(210.0, 20.0), Some(WidgetId::CloseSession));
+    }
+
+    #[test]
+    fn flip_y_roundtrip_height() {
+        let r = [10.0, 20.0, 30.0, 40.0];
+        let f = flip_y(r, 200.0);
+        assert_eq!(f, [10.0, 140.0, 30.0, 40.0]);
+        assert_eq!(flip_y(f, 200.0), r);
+    }
+}
