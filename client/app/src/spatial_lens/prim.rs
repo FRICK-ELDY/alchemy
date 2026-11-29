@@ -20,7 +20,7 @@ pub enum UiPrimKind {
 
 /// 64-byte GPU UI primitive (one cache line).
 #[repr(C, align(16))]
-#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct GpuUiPrim {
     /// Panel-local rect `[x, y, w, h]` (Bezier: endpoints).
     pub rect: [f32; 4],
@@ -40,7 +40,7 @@ const _: () = assert!(core::mem::size_of::<GpuUiPrim>() == 64);
 
 /// One floating panel = one OBB board in world space.
 #[repr(C, align(16))]
-#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct GpuPanelHeader {
     pub world_matrix: [[f32; 4]; 4],
     /// `[width_px, height_px, width_m, height_m]`.

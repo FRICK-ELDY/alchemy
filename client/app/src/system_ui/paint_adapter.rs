@@ -5,7 +5,7 @@
 //! → Tier-1 MsdfGlyph; snapshot-stable PaintList lines; GPU prim spans for S4 partial upload.
 //!
 //! Non-guarantees:
-//! - dirty / partial upload (→ S4); pixel-perfect Desktop snap (→ F3)
+//! - pixel-perfect Desktop snap (→ F3); CPU paint skip on clean frames (→ F4)
 //! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
 //!   muted flat rect placeholders until a later icon path
 //! - **Dash hit input via `AdaptedLayout`** — S3 keeps [`LayoutTree::hit_test`] / `WidgetId`;

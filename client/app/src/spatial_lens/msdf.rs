@@ -3,7 +3,7 @@
 //! Guarantees: 512² RGBA8 resident atlas; ASCII printable + basic icons; UV lookup;
 //! MsdfGlyph payload pack; bake without new crates (pseudo-MSDF R=G=B from 5×7 bits).
 //! Atlas cell: `v0` is glyph **top** (image row 0). Board local UV is bottom-left / y-up —
-//! `uber_sdf::sample_msdf_rect` flips V; bake / UV pack stay image-space.
+//! `instanced_prim::sample_msdf_rect` flips V; bake / UV pack stay image-space.
 //! Non-guarantees: true msdfgen multi-channel quality; CJK / emoji / LRU dynamic atlas;
 //! message catalog / locale.
 
@@ -30,7 +30,7 @@ const ASCII_COUNT: u32 = 95;
 /// Icon slots start after printable ASCII.
 const ICON_BASE_SLOT: u32 = ASCII_COUNT;
 
-/// Constant AA half-width in SDF space (mid=0.5). Shared with `uber_sdf.wgsl`.
+/// Constant AA half-width in SDF space (mid=0.5). Shared with `instanced_prim.wgsl`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const MSDF_AA_HALF_WIDTH: f32 = 0.06;
 /// Exact WGSL decimal for [`MSDF_AA_HALF_WIDTH`] (SSoT for sync; avoid Display rounding).
@@ -39,7 +39,7 @@ pub const MSDF_AA_HALF_WIDTH_WGSL: &str = "0.06";
 
 static ATLAS_CACHE: OnceLock<Vec<u8>> = OnceLock::new();
 
-/// WGSL `const MSDF_ATLAS` line — must appear verbatim in `uber_sdf.wgsl`.
+/// WGSL `const MSDF_ATLAS` line — must appear verbatim in `instanced_prim.wgsl`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn atlas_size_wgsl_const() -> String {
     format!("const MSDF_ATLAS: f32 = {ATLAS_SIZE}.0;")

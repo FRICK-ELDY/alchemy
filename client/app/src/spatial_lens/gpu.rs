@@ -1,9 +1,11 @@
-//! Instanced Spatial Lens GPU (x00f8 S1 / foundation F2).
+//! Instanced Spatial Lens GPU (x00f8 S1–S4 / foundation F2).
 //!
 //! Guarantees: naga-valid WGSL; 1 prim = 1 quad; LOD0 / LOD2;
 //! per panel **color then depth shell**; **view-space Z back-to-front** (premul α, §3.1);
-//! upload headers/prims; cached bind group; premul α without depth write on color pass;
-//! Tier-1 Static MSDF atlas bind.
+//! upload headers/prims with **dirty gate** (unchanged → no `write_buffer`); prim
+//! **partial runs** when few slots change (headers are full-write only); Skip frames
+//! also skip CPU mirror re-`extend`; cached bind group; premul α without depth write
+//! on color pass; Tier-1 Static MSDF atlas bind.
 //!
 //! Depth shell intent: seal panel depth for later world / opaque readers in the frame.
 //! Classic “draw near first → skip far FS” Early-Z does **not** apply between translucent
@@ -11,7 +13,7 @@
 //! panel so the depth buffer ends consistent.
 //!
 //! Non-guarantees: XR CompositionLayerQuad; multi-eye UBO split; CJK dynamic atlas;
-//! deletion of legacy `uber_sdf.wgsl` (→ S4; shared shading still duplicated until then).
+//! CPU layout/paint skip on clean frames (still host-driven until F4 `view`).
 
 #![forbid(unsafe_code)]
 
@@ -21,7 +23,7 @@ use glam::{Mat4, Vec3};
 
 use super::msdf::{bake_static_atlas, ATLAS_SIZE};
 use super::prim::{GpuPanelHeader, GpuUiPrim};
-use super::shaders::{INSTANCED_PRIM_WGSL, UBER_SDF_WGSL};
+use super::shaders::INSTANCED_PRIM_WGSL;
 
 pub const VS_PRIM: &str = "vs_prim_quad";
 pub const FS_PRIM: &str = "fs_prim";
@@ -29,13 +31,11 @@ pub const VS_PLATE: &str = "vs_panel_plate";
 pub const FS_LOD2: &str = "fs_lod2";
 pub const FS_DEPTH: &str = "fs_depth_mask";
 
-/// Legacy Uber-SDF entry points (validation / S4 removal).
-pub const VS_ENTRY: &str = "vs_panel_quad";
-pub const FS_ENTRY: &str = "fs_uber_sdf";
-
 /// Logical frame uniform (mat4x4 + 4×u32). Dynamic-offset slots are 256B-aligned.
 const FRAME_UNIFORM_SIZE: u64 = 80;
 const FRAME_DYNAMIC_ALIGN: u64 = 256;
+/// Prefer full prim rewrite when dirty runs exceed this (few large writes beat many tiny ones).
+const MAX_PARTIAL_PRIM_RUNS: usize = 8;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -66,12 +66,6 @@ impl PanelDraw {
     }
 }
 
-/// Parse + validate legacy Uber-SDF WGSL (kept until S4).
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn validate_uber_sdf_wgsl() -> Result<(), String> {
-    validate_wgsl_entries(UBER_SDF_WGSL, &[VS_ENTRY, FS_ENTRY])
-}
-
 /// Parse + validate instanced prim WGSL (x00f8 S1).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn validate_instanced_prim_wgsl() -> Result<(), String> {
@@ -79,6 +73,109 @@ pub fn validate_instanced_prim_wgsl() -> Result<(), String> {
         INSTANCED_PRIM_WGSL,
         &[VS_PRIM, FS_PRIM, VS_PLATE, FS_LOD2, FS_DEPTH],
     )
+}
+
+/// What `upload` will transfer for the prim storage buffer (x00f8 S4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrimUploadPlan {
+    /// Identical to last upload — no `write_buffer`.
+    Skip,
+    /// Length change, more than [`MAX_PARTIAL_PRIM_RUNS`] runs, or **strict
+    /// majority** dirty (`dirty * 2 > n`) — rewrite `[0, len)`. Exactly half
+    /// dirty stays Partial.
+    Full,
+    /// Contiguous dirty runs as `(start_index, count)`.
+    Partial(Vec<(u32, u32)>),
+}
+
+/// Result of one `SpatialLensGpu::upload` (contract / tests).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UploadReport {
+    pub headers_written: bool,
+    pub prim_bytes_written: u64,
+    pub prim_full_rewrite: bool,
+}
+
+/// Plan prim `write_buffer` ranges from previous vs next CPU copies.
+pub fn plan_prim_upload(prev: &[GpuUiPrim], next: &[GpuUiPrim]) -> PrimUploadPlan {
+    if prev == next {
+        return PrimUploadPlan::Skip;
+    }
+    if prev.len() != next.len() {
+        return PrimUploadPlan::Full;
+    }
+    let mut runs = Vec::new();
+    let mut i = 0u32;
+    let n = next.len() as u32;
+    while i < n {
+        if prev[i as usize] == next[i as usize] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < n && prev[i as usize] != next[i as usize] {
+            i += 1;
+        }
+        runs.push((start, i - start));
+        if runs.len() > MAX_PARTIAL_PRIM_RUNS {
+            return PrimUploadPlan::Full;
+        }
+    }
+    if runs.is_empty() {
+        return PrimUploadPlan::Skip;
+    }
+    let dirty: u32 = runs.iter().map(|(_, c)| *c).sum();
+    // Strict majority dirty → one full write beats many / large partials.
+    if dirty.saturating_mul(2) > n {
+        PrimUploadPlan::Full
+    } else {
+        PrimUploadPlan::Partial(runs)
+    }
+}
+
+/// Pure upload decision (no GPU). Returns the prim plan **and** matching report
+/// so callers cannot diverge write vs accounting. `caps_rebuilt` forces header
+/// write + prim Full when non-empty (new storage buffers are blank).
+pub fn decide_upload(
+    last_headers: &[GpuPanelHeader],
+    last_prims: &[GpuUiPrim],
+    headers: &[GpuPanelHeader],
+    prims: &[GpuUiPrim],
+    caps_rebuilt: bool,
+) -> (UploadReport, PrimUploadPlan) {
+    let mut report = UploadReport::default();
+    let headers_changed = caps_rebuilt || last_headers != headers;
+    if headers_changed && !headers.is_empty() {
+        report.headers_written = true;
+    }
+
+    let plan = if caps_rebuilt {
+        if prims.is_empty() {
+            PrimUploadPlan::Skip
+        } else {
+            PrimUploadPlan::Full
+        }
+    } else {
+        plan_prim_upload(last_prims, prims)
+    };
+
+    let prim_stride = std::mem::size_of::<GpuUiPrim>() as u64;
+    match &plan {
+        PrimUploadPlan::Skip => {}
+        PrimUploadPlan::Full => {
+            if !prims.is_empty() {
+                report.prim_bytes_written = prim_stride * prims.len() as u64;
+                report.prim_full_rewrite = true;
+            }
+        }
+        PrimUploadPlan::Partial(runs) => {
+            for &(_, count) in runs {
+                report.prim_bytes_written += prim_stride * u64::from(count);
+            }
+        }
+    }
+    (report, plan)
 }
 
 fn validate_wgsl_entries(source: &str, entries: &[&str]) -> Result<(), String> {
@@ -111,6 +208,10 @@ pub struct SpatialLensGpu {
     prim_cap: u64,
     frame_slot_cap: u64,
     panels: Vec<PanelDraw>,
+    /// Last uploaded headers (CPU mirror for dirty gate).
+    last_headers: Vec<GpuPanelHeader>,
+    /// Last uploaded prims (CPU mirror for dirty / partial gate).
+    last_prims: Vec<GpuUiPrim>,
     /// Reused each `draw` (back-to-front indices into `panels`).
     draw_order: Vec<usize>,
     /// Reused each `draw` (256B-aligned frame UBO staging).
@@ -340,38 +441,90 @@ impl SpatialLensGpu {
             prim_cap,
             frame_slot_cap,
             panels: Vec::new(),
+            last_headers: Vec::new(),
+            last_prims: Vec::new(),
             draw_order: Vec::new(),
             frame_staging: Vec::new(),
         })
     }
 
+    /// Upload panel headers + prims with dirty gate / partial prim runs (x00f8 S4).
+    ///
+    /// Unchanged buffers skip `write_buffer` (GPU transfer zero). Headers are
+    /// **full-buffer only** (no Header partial runs) — head-lock pose usually
+    /// changes every frame; world-fixed-only Header run-split is not in scope.
+    /// Cap growth rebuilds GPU storage → forced full rewrite that frame.
+    ///
+    /// CPU mirrors (`last_*`) and `panels` update only when the corresponding
+    /// buffer changed — identical Skip frames do **not** re-`extend` the mirrors
+    /// (GPU gate does not claim zero CPU alloc on Skip; it avoids redundant copies).
     pub fn upload(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         headers: &[GpuPanelHeader],
         prims: &[GpuUiPrim],
-    ) {
-        self.ensure_caps(device, headers.len() as u64, prims.len() as u64);
-        if !headers.is_empty() {
+    ) -> UploadReport {
+        let caps_rebuilt = self.ensure_caps(device, headers.len() as u64, prims.len() as u64);
+        if caps_rebuilt {
+            // New GPU buffers are empty — ignore CPU mirror equality this frame.
+            self.last_headers.clear();
+            self.last_prims.clear();
+        }
+
+        let headers_changed = caps_rebuilt || self.last_headers.as_slice() != headers;
+        let (report, plan) = decide_upload(
+            &self.last_headers,
+            &self.last_prims,
+            headers,
+            prims,
+            caps_rebuilt,
+        );
+
+        if report.headers_written {
             queue.write_buffer(&self.panel_buf, 0, bytemuck::cast_slice(headers));
         }
-        if !prims.is_empty() {
-            queue.write_buffer(&self.prim_buf, 0, bytemuck::cast_slice(prims));
-        }
-        self.panels.clear();
-        self.panels.extend(headers.iter().enumerate().map(|(i, h)| {
-            let t = h.world_matrix[3];
-            PanelDraw {
-                storage_index: i as u32,
-                lod_level: h.lod_level,
-                prim_count: h.prim_count,
-                world_pos: [t[0], t[1], t[2]],
+
+        let prim_stride = std::mem::size_of::<GpuUiPrim>() as u64;
+        match &plan {
+            PrimUploadPlan::Skip => {}
+            PrimUploadPlan::Full => {
+                if !prims.is_empty() {
+                    queue.write_buffer(&self.prim_buf, 0, bytemuck::cast_slice(prims));
+                }
             }
-        }));
+            PrimUploadPlan::Partial(runs) => {
+                for &(start, count) in runs {
+                    let byte_off = prim_stride * u64::from(start);
+                    let slice = &prims[start as usize..(start + count) as usize];
+                    queue.write_buffer(&self.prim_buf, byte_off, bytemuck::cast_slice(slice));
+                }
+            }
+        }
+
+        if headers_changed {
+            self.last_headers.clear();
+            self.last_headers.extend_from_slice(headers);
+            self.panels.clear();
+            self.panels.extend(headers.iter().enumerate().map(|(i, h)| {
+                let t = h.world_matrix[3];
+                PanelDraw {
+                    storage_index: i as u32,
+                    lod_level: h.lod_level,
+                    prim_count: h.prim_count,
+                    world_pos: [t[0], t[1], t[2]],
+                }
+            }));
+        }
+        if !matches!(plan, PrimUploadPlan::Skip) {
+            self.last_prims.clear();
+            self.last_prims.extend_from_slice(prims);
+        }
+        report
     }
 
-    fn ensure_caps(&mut self, device: &wgpu::Device, panels: u64, prims: u64) {
+    /// Returns `true` when storage / frame buffers were reallocated (forces full rewrite).
+    fn ensure_caps(&mut self, device: &wgpu::Device, panels: u64, prims: u64) -> bool {
         let panels = panels.max(1);
         let prims = prims.max(1);
         let mut rebuilt = false;
@@ -413,6 +566,7 @@ impl SpatialLensGpu {
                 &self.msdf_samp,
             );
         }
+        rebuilt
     }
 
     pub fn draw(
@@ -628,13 +782,112 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uber_sdf_wgsl_naga_validates() {
-        validate_uber_sdf_wgsl().expect("uber_sdf.wgsl must parse under naga");
+    fn instanced_prim_wgsl_naga_validates() {
+        validate_instanced_prim_wgsl().expect("instanced_prim.wgsl must parse under naga");
     }
 
     #[test]
-    fn instanced_prim_wgsl_naga_validates() {
-        validate_instanced_prim_wgsl().expect("instanced_prim.wgsl must parse under naga");
+    fn plan_prim_upload_skips_identical() {
+        let a = [GpuUiPrim::default(), GpuUiPrim::default()];
+        assert_eq!(plan_prim_upload(&a, &a), PrimUploadPlan::Skip);
+    }
+
+    #[test]
+    fn plan_prim_upload_partial_single_run() {
+        let prev = [GpuUiPrim::default(); 4];
+        let mut next = prev;
+        next[1].color_rgba = 1;
+        next[2].color_rgba = 2;
+        assert_eq!(
+            plan_prim_upload(&prev, &next),
+            PrimUploadPlan::Partial(vec![(1, 2)])
+        );
+    }
+
+    #[test]
+    fn plan_prim_upload_full_on_len_change() {
+        let prev = [GpuUiPrim::default(); 2];
+        let next = [GpuUiPrim::default(); 3];
+        assert_eq!(plan_prim_upload(&prev, &next), PrimUploadPlan::Full);
+    }
+
+    #[test]
+    fn plan_prim_upload_full_when_majority_dirty() {
+        let prev = [GpuUiPrim::default(); 4];
+        let mut next = prev;
+        for p in &mut next {
+            p.color_rgba = 9;
+        }
+        assert_eq!(plan_prim_upload(&prev, &next), PrimUploadPlan::Full);
+    }
+
+    #[test]
+    fn plan_prim_upload_half_dirty_stays_partial() {
+        // dirty*2 == n → not strict majority → Partial.
+        let prev = [GpuUiPrim::default(); 4];
+        let mut next = prev;
+        next[0].color_rgba = 1;
+        next[1].color_rgba = 1;
+        assert_eq!(
+            plan_prim_upload(&prev, &next),
+            PrimUploadPlan::Partial(vec![(0, 2)])
+        );
+    }
+
+    #[test]
+    fn plan_prim_upload_full_when_too_many_runs() {
+        let n = (MAX_PARTIAL_PRIM_RUNS + 1) * 2;
+        let prev = vec![GpuUiPrim::default(); n];
+        let mut next = prev.clone();
+        for i in 0..=MAX_PARTIAL_PRIM_RUNS {
+            next[i * 2].color_rgba = 1;
+        }
+        assert_eq!(plan_prim_upload(&prev, &next), PrimUploadPlan::Full);
+    }
+
+    #[test]
+    fn decide_upload_identical_is_zero_transfer() {
+        let headers = [GpuPanelHeader::default()];
+        let prims = [GpuUiPrim::default(); 3];
+        let (report, plan) = decide_upload(&headers, &prims, &headers, &prims, false);
+        assert_eq!(report, UploadReport::default());
+        assert_eq!(plan, PrimUploadPlan::Skip);
+        assert!(!report.headers_written);
+        assert_eq!(report.prim_bytes_written, 0);
+    }
+
+    #[test]
+    fn decide_upload_caps_rebuilt_forces_full() {
+        let headers = [GpuPanelHeader::default()];
+        let prims = [GpuUiPrim::default(); 2];
+        // Even when CPU mirrors already match, rebuilt storage must rewrite.
+        let (report, plan) = decide_upload(&headers, &prims, &headers, &prims, true);
+        assert!(report.headers_written);
+        assert!(report.prim_full_rewrite);
+        assert_eq!(plan, PrimUploadPlan::Full);
+        assert_eq!(
+            report.prim_bytes_written,
+            (std::mem::size_of::<GpuUiPrim>() * 2) as u64
+        );
+    }
+
+    #[test]
+    fn legacy_uber_sdf_artifact_gone() {
+        assert!(
+            !INSTANCED_PRIM_WGSL.contains("fs_uber_sdf"),
+            "instanced path must not keep uber entry"
+        );
+        assert!(
+            !INSTANCED_PRIM_WGSL.contains("vs_panel_quad"),
+            "legacy vs_panel_quad must be deleted with uber_sdf"
+        );
+        let uber_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/spatial_lens/shaders/uber_sdf.wgsl");
+        assert!(
+            !uber_path.exists(),
+            "DoD: uber_sdf.wgsl must be absent (found {})",
+            uber_path.display()
+        );
     }
 
     #[test]
@@ -805,95 +1058,5 @@ mod tests {
             view_space_z(view, panels[order[1]].world_pos)
                 < view_space_z(view, panels[order[2]].world_pos)
         );
-    }
-
-    #[test]
-    fn uber_sdf_mentions_contract() {
-        assert!(UBER_SDF_WGSL.contains("GpuUiPrim"));
-        assert!(UBER_SDF_WGSL.contains("GpuPanelHeader"));
-        assert!(UBER_SDF_WGSL.contains(VS_ENTRY));
-        assert!(UBER_SDF_WGSL.contains(FS_ENTRY));
-        assert!(UBER_SDF_WGSL.contains("sample_direct_number"));
-        assert!(UBER_SDF_WGSL.contains("u64_div10"));
-        assert!(UBER_SDF_WGSL.contains("payload.y"));
-        assert!(UBER_SDF_WGSL.contains("payload.z"));
-        assert!(
-            UBER_SDF_WGSL.contains("mix(0.94, 1.06, clamp(local_uv.y, 0.0, 1.0))"),
-            "G0 vertical gradient must brighten toward board top (y-up)"
-        );
-        let lod2 = crate::spatial_lens::glass::lod2_wgsl_vec4_literal();
-        assert!(
-            UBER_SDF_WGSL.contains(&lod2),
-            "uber_sdf LOD2 must match glass::LOD2_SHELL literal {lod2}"
-        );
-        let glow_stmt = crate::spatial_lens::glass::shell_glow_extent_wgsl_stmt();
-        assert!(
-            UBER_SDF_WGSL.contains(&glow_stmt),
-            "uber_sdf soft-edge stmt must match glass::shell_glow_extent_wgsl_stmt `{glow_stmt}`"
-        );
-        assert!(UBER_SDF_WGSL.contains("fn to_premul("));
-        assert!(UBER_SDF_WGSL.contains("fn over_premul("));
-        assert!(
-            UBER_SDF_WGSL.contains("return to_premul(lod2)"),
-            "LOD2 must return premul (not straight RGBA)"
-        );
-        assert!(UBER_SDF_WGSL.contains("let fill_a = fill_g.a * inside;"));
-        assert!(UBER_SDF_WGSL.contains("over_premul(color, c)"));
-        assert!(
-            !UBER_SDF_WGSL.contains("to_premul(c)"),
-            "RoundedBox must not to_premul after coverage-scaled RGB"
-        );
-        assert!(UBER_SDF_WGSL.contains("sample_msdf"));
-        assert!(UBER_SDF_WGSL.contains("msdf_atlas"));
-        assert!(UBER_SDF_WGSL.contains("@binding(3)"));
-        assert!(UBER_SDF_WGSL.contains("@binding(4)"));
-        assert!(UBER_SDF_WGSL.contains("kind == 1u"));
-        assert!(UBER_SDF_WGSL.contains("direct_number_code_uv"));
-        let sample_msdf_rect_fn = {
-            let start = UBER_SDF_WGSL
-                .find("fn sample_msdf_rect(")
-                .expect("sample_msdf_rect fn");
-            let rest = &UBER_SDF_WGSL[start..];
-            let end = rest.find("\nfn ").unwrap_or(rest.len());
-            &rest[..end]
-        };
-        assert!(
-            sample_msdf_rect_fn.contains("vec2(local_uv.x, 1.0 - local_uv.y)"),
-            "sample_msdf_rect must flip V for board y-up"
-        );
-        assert!(UBER_SDF_WGSL.contains("textureSampleLevel"));
-        assert!(
-            !UBER_SDF_WGSL.contains("textureSample(msdf_atlas"),
-            "msdf must use textureSampleLevel, not textureSample"
-        );
-        let sample_msdf_fn = {
-            let start = UBER_SDF_WGSL
-                .find("fn sample_msdf(")
-                .expect("sample_msdf fn");
-            let rest = &UBER_SDF_WGSL[start..];
-            let end = rest.find("\nfn ").unwrap_or(rest.len());
-            &rest[..end]
-        };
-        assert!(
-            !sample_msdf_fn.contains("fwidth("),
-            "sample_msdf must not call fwidth (non-uniform prim paths)"
-        );
-        use crate::spatial_lens::msdf::{
-            atlas_aa_half_wgsl_const, atlas_ascii_base_wgsl_const, atlas_cell_wgsl_const,
-            atlas_grid_wgsl_const, atlas_pad_wgsl_const, atlas_size_wgsl_const,
-        };
-        for lit in [
-            atlas_size_wgsl_const(),
-            atlas_cell_wgsl_const(),
-            atlas_pad_wgsl_const(),
-            atlas_grid_wgsl_const(),
-            atlas_ascii_base_wgsl_const(),
-            atlas_aa_half_wgsl_const(),
-        ] {
-            assert!(
-                UBER_SDF_WGSL.contains(&lit),
-                "uber_sdf missing atlas contract literal `{lit}`"
-            );
-        }
     }
 }

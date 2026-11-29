@@ -58,7 +58,7 @@ pub fn shell_rect_inset(width_px: f32, height_px: f32) -> [f32; 4] {
 /// Exact WGSL **statement** that computes soft-edge reach (not a comment).
 #[cfg_attr(
     not(test),
-    allow(dead_code, reason = "synced to uber_sdf via gpu tests")
+    allow(dead_code, reason = "synced to instanced_prim via gpu tests")
 )]
 pub fn shell_glow_extent_wgsl_stmt() -> String {
     format!(
@@ -82,10 +82,10 @@ pub fn control_payload() -> [u32; 4] {
     rounded_box_payload(CONTROL_RADIUS, CONTROL_BORDER_T, 0.0)
 }
 
-/// Exact `vec4(...)` fragment expected in `uber_sdf.wgsl` for LOD2.
+/// Exact `vec4(...)` fragment expected in `instanced_prim.wgsl` for LOD2.
 #[cfg_attr(
     not(test),
-    allow(dead_code, reason = "synced to uber_sdf via gpu tests")
+    allow(dead_code, reason = "synced to instanced_prim via gpu tests")
 )]
 pub fn lod2_wgsl_vec4_literal() -> String {
     let c = LOD2_SHELL.rgba;

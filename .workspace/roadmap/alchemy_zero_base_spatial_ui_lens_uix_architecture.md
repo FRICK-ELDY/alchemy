@@ -6,7 +6,7 @@
 
 > **2026-11-29 改訂注記（[dash_ui_foundation.md](dash_ui_foundation.md) による訂正）**
 > `GpuUiPrim` / `GpuPanelHeader` / 3 段階 LOD の契約は維持する。ただし次の 4 点は foundation の決定が優先する。
-> 1. **描画方式**: 「Single-Pass Uber-SDF」（パネル 1 quad の中で画素ごとに全 prim をループする方式、現行 `uber_sdf.wgsl` の `fs_uber_sdf`）は、foundation F2 で **1 prim = 1 quad のインスタンス描画**に置き換える。prim 数 × 全画素のコストになり P5 に反するため
+> 1. **描画方式**: 「Single-Pass Uber-SDF」（パネル 1 quad の中で画素ごとに全 prim をループする方式、旧 `uber_sdf.wgsl` の `fs_uber_sdf`）は、foundation F2（x00f8）で **1 prim = 1 quad のインスタンス描画**（`instanced_prim.wgsl`）に置き換え済み。prim 数 × 全画素のコストになり P5 に反するため
 > 2. **DrawCall**: 「全パネルで合計 1 DrawCall」は目標にしない。半透明パネルの Z ソートと両立しないため、**パネル 1 枚につき 1 DrawCall** とする
 > 3. **depth write**: パネル内の要素は同一平面にあるため、要素ごとの depth write は Z ファイティングになる。パネル内は描く順番で重ね、**外枠の形だけを depth に 1 回書く**（§5 危険②の訂正）
 > 4. **文字**: CJK と小さい文字はサイズ指定のラスタアトラス、VR の文字と見出しは MSDF アトラス（§5 危険①の Tier 1 / Tier 2 と整合）

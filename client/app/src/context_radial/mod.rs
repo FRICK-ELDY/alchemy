@@ -157,8 +157,8 @@ impl ContextRadialState {
     }
 
     pub fn set_pointer(&mut self, px: f32, py: f32) {
-        // Crosshair lives in the LayoutTree (x00f8 S3). S4 dirty/partial can avoid
-        // full ring rebuilds; until then pointer motion marks dirty.
+        // Crosshair lives in the LayoutTree (x00f8 S3). GPU upload skips unchanged
+        // prim bytes (S4); CPU still rebuilds the ring while pointer moves.
         let next = (px, py);
         if self.pointer != Some(next) {
             self.pointer = Some(next);

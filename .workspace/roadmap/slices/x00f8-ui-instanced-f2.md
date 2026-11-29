@@ -1,6 +1,6 @@
 # x00f8 — Dash UI 土台 F2（共通インスタンス描画）
 
-> **ID:** `x00f8` · **slug:** `ui-instanced-f2` · **status:** `in_progress` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00f7, dash_ui_foundation]`  
+> **ID:** `x00f8` · **slug:** `ui-instanced-f2` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x00f7, dash_ui_foundation]`  
 > **優先度:** 体験本線 **U 帯 / foundation F2**  
 > **体感 1 文:** Desktop も XR も同じ空間パネルのインスタンス描画になり、角丸・ガラス板が効き、開いているだけで毎フレーム 2MB を流さなくなる。
 
@@ -31,10 +31,10 @@
 
 | Step | 名前 | やること | 完了の見た目 / 検証 | 触る主な場所 |
 |:---|:---|:---|:---|:---|
-| **S1** | Instanced pipeline | ✅ **done（本線切替済）** — `instanced_prim.wgsl` + `SpatialLensGpu` が 1 prim = 1 quad（LOD0 / LOD2）。**パネル単位 color→直後 depth shell**・**view-space Z** back-to-front（半透明 α 優先; depth shell は最終深度封じ。BTF 下ではパネル間 FS Early-Z 節約は非保証）。`uber_sdf.wgsl` はソース残置（S4 削除） | naga + 契約テスト Green。Lens draw は新経路のみ | `spatial_lens/shaders/instanced_prim.wgsl`、`gpu.rs` |
+| **S1** | Instanced pipeline | ✅ **done** — `instanced_prim.wgsl` + `SpatialLensGpu` が 1 prim = 1 quad（LOD0 / LOD2）。**パネル単位 color→直後 depth shell**・**view-space Z** back-to-front（半透明 α 優先; depth shell は最終深度封じ。BTF 下ではパネル間 FS Early-Z 節約は非保証） | naga + 契約テスト Green。Lens draw は新経路のみ | `spatial_lens/shaders/instanced_prim.wgsl`、`gpu.rs` |
 | **S2** | Layout adapter | ✅ **done** — `paint_adapter`: DrawCmd → PaintList + index-aligned `DrawMeta`（**clip 保持**）→ GpuUiPrim + `GpuPrimSpan`。ASCII のみ MSDF、混在/CJK は placeholder。Icon は GlyphRun；`close` のみ IconId、他 PNG 名は MUTED 矩形仮置き。ヒット入力は `LayoutTree::hit_test`。Rect 半径 0 | `cargo test -p client paint_adapter` Green | `system_ui/paint_adapter.rs` |
 | **S3** | Dash cutover | ✅ **done** — Desktop/XR とも頭前空間板＋`dash_panel`→`SpatialLensGpu`。マウス/レーザーは板 UV→`LayoutTree::hit_test`。`rasterize_cpu`・`UiGpu`・`ui_overlay.wgsl`・`upload_ui_canvas`/`draw_dash` **削除**（Dual なし）。Canvas 固定 960×540 | 描画経路 1 本。毎フレーム 2MB `write_texture` なし | `system_ui/{mod,dash_panel,paint_adapter}.rs`、`surface/desktop`、`surface/xr/{wgpu_session,wgpu_overlays}` |
-| **S4** | Dirty / partial upload | 構造変化 → パネル全体 `write_buffer`。hover / press / トゥイーン → `PrimRange` 範囲のみ。変化なし → 転送ゼロ。Lens 本線も S1 パイプラインに完全移行し旧 uber ループ削除 | dirty ゲートの単体 or 契約テスト。prim ループ WGSL / 旧 entry が残っていない | `ui-core` ranges、`spatial_lens/gpu.rs`、uber 旧シェーダ削除 |
+| **S4** | Dirty / partial upload | ✅ **done** — `SpatialLensGpu::upload` が Header/Prim の CPU ミラー比較で **変化なし → `write_buffer` ゼロ**。少数スロット変更は contiguous run の **partial**（run 過多／**strict majority** dirty=`dirty*2 > n` は Full；半分ちょうどは Partial）。`uber_sdf.wgsl` / `fs_uber_sdf` **削除**。CPU layout/paint スキップは F4 `view` まで非保証 | `plan_prim_upload` / `decide_upload` 単体 + naga/契約。リポジトリに uber ソースなし | `spatial_lens/gpu.rs`、`shaders/` |
 
 ### 順序の理由
 
