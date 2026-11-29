@@ -1,7 +1,7 @@
 # Alchemy Dash — UI 土台（Foundation）設計正本
 
 * **種別**: 体験本線 **U 帯の土台設計**（[dash_single_board_plan.md](dash_single_board_plan.md) の P1〜P6 を満たす具体設計）
-* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。[x00f8](slices/x00f8-ui-instanced-f2.md) **F2 done**。[x00f9](slices/x00f9-ui-text-f2.5.md) **F2.5 done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) **F3 done**。**次 F4**
+* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。[x00f8](slices/x00f8-ui-instanced-f2.md) **F2 done**。[x00f9](slices/x00f9-ui-text-f2.5.md) **F2.5 done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) **F3 done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。**次 F4.3（MainHub / Room / Inventory）**
 * **前提**: [dash_single_board_plan.md](dash_single_board_plan.md)（P1〜P6・x00f6 の禁止パターン） · [Spatial Lens 設計](alchemy_zero_base_spatial_ui_lens_uix_architecture.md)（`GpuUiPrim` / `GpuPanelHeader` / LOD の契約）
 * **切り出した計画**: [user_font_plan.md](user_font_plan.md)（ユーザーフォント） · [web_surface_plan.md](web_surface_plan.md)（Web Surface）
 * **ライセンス**: 新設クレートは `client/` 配下の MPL-2.0（② 必須コア）
@@ -27,7 +27,7 @@
 | レイアウト | `client/app/src/system_ui/dash.rs`（4182 行）の `rebuild_*` に手続き座標（`TOP_H=44` 等） | flex・余白の概念がない。ページを増やすほど肥大化する |
 | 描画 | ~~`rasterize_cpu`~~ → **x00f8 S3**: `paint_adapter` + `SpatialLensGpu`（1 prim = 1 quad）。文字は **x00f9** `ui-text`（Source Sans 3 MSDF/ラスタ） | 未マップ Icon / CJK は placeholder。角丸・ガラスは Theme/F4 以降で本線化 |
 | 表示 | XR=頭前空間板 / Desktop=画面空間正射影（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)）。同一 `SpatialLensGpu` | GPU dirty/partial は **S4 done**。CPU rebuild はまだ毎フレーム（→ F4） |
-| 再構築 | hover が変わるたびに全体を `rebuild` | 操作のたびに全ページ分の CPU コスト（→ F4 `view`） |
+| 再構築 | hover が変わるたびに全体を `rebuild`。Settings 本文は時計/FPS では組み直さない（[x00fb](slices/x00fb-ui-settings-view-f4.md)） | 他ページと hover 色はまだ毎フレーム相当（→ F4.2 / InteractionState） |
 | Spatial Lens | `instanced_prim.wgsl`（1 prim = 1 quad）。旧 `uber_sdf` 削除済（x00f8 S4） | — |
 | ID | `system_ui/layout.rs` に Dash 固有の `WidgetId`（100 個以上） | 汎用層が Dash の固有概念を知っている |
 
@@ -393,7 +393,7 @@ flowchart LR
 
 - **アダプタ**: 現行 `LayoutTree` の `DrawCmd`（Rect / Label / Icon）を PaintList に変換する薄い層。既存の Dash がそのまま角丸と滑らかな文字で表示される
 - **描画経路**: F2 の時点で新しいものだけになる。旧 CPU Canvas（`gpu.rs` の `rasterize_cpu`、`ui_overlay.wgsl`、`upload_ui_canvas`）は F2 で削除する。新旧を同時に描く期間はない（x00f6 の禁止パターン 1 を避ける）
-- **F4**: ページを 1 枚ずつ `view` 関数に書き直す。アダプタ経由のページと `view` のページは、どちらも PaintList を出すので混在してよい（描画経路は 1 本のまま）。最初は Settings（スクロール・トグル・スライダー・リストがそろっていて検証に向く）
+- **F4**: ページを 1 枚ずつ `view` 関数に書き直す。アダプタ経由のページと `view` のページは、どちらも PaintList を出すので混在してよい（描画経路は 1 本のまま）。Settings は [x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。Home / Exit は [x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。次は MainHub / Room / Inventory
 - 全ページの書き直しが終わったら、アダプタを削除する
 - **テスト**: ページごとの PaintList スナップショット（コアが決定的なので可能）と、「ヒット矩形 = 描画矩形」のテスト
 
@@ -447,7 +447,7 @@ Quest 級の GPU は目標値として扱い、ビルドができた時点で計
 | **F2** | 共通のインスタンス描画（LOD0 / LOD2）、旧レイアウト用アダプタ、旧 CPU Canvas の削除、Spatial Lens の prim ループ廃止、dirty/partial upload — [x00f8](slices/x00f8-ui-instanced-f2.md) **done** | 描画経路が 1 本・dirty でないフレームの GPU 転送ゼロ | U-R2・U-R3 |
 | **F2.5** | `ui-text` の T1、同梱の既定フォント（MSDF とラスタ）、フォントチェーンの口 — [x00f9](slices/x00f9-ui-text-f2.5.md) **done** | 5x7 ビットマップの廃止 | U-R3 |
 | **F3** | Desktop の画面空間描画（画素一致）、`hit.rs` の共有、Desktop の IME の受け口 — [x00fa](slices/x00fa-ui-desktop-hit-f3.md) **done** | Desktop と XR で入力契約が同じ | U-R1 |
-| **F4** | ページを `view` に書き直す（Settings から）→ アダプタの削除 | ヒット = 描画矩形のテスト・性能予算を満たす | U-R4 |
+| **F4** | ページを `view` に書き直す（Settings から）→ アダプタの削除。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。次は MainHub / Room / Inventory（F4.3） | ヒット = 描画矩形のテスト・性能予算を満たす | U-R4 |
 | **F5** | `extract.rs` を UiBuilder に移す、LOD1、ワールド内パネル | Spatial Lens も同じ API | U-R5 相当 |
 
 別計画: [user_font_plan.md](user_font_plan.md)、[web_surface_plan.md](web_surface_plan.md)、T2（`rustybuzz`・XR 仮想キーボード、人の承認が必要）。

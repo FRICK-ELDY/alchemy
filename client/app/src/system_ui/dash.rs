@@ -942,39 +942,6 @@ pub fn access_level_from_widget(id: WidgetId) -> Option<AccessLevel> {
         .find(|level| access_widget(*level) == id)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_field(
-    tree: &mut LayoutTree,
-    state: &DashState,
-    x: f32,
-    y: f32,
-    w: f32,
-    label: &str,
-    field: HomeField,
-    id: WidgetId,
-) -> f32 {
-    let h = 40.0;
-    tree.push_label(Rect::new(x, y, w, 16.0), label, MUTED, 1.0);
-    let r = Rect::new(x, y + 16.0, w, h);
-    let focused = state.home_focus == Some(field);
-    let base = if focused { FIELD_FOCUS } else { FIELD };
-    tree.push_rect(r, state.interact(id, base));
-    let mut shown = field_value(state, field);
-    if shown.is_empty() {
-        shown = if focused { "_".into() } else { String::new() };
-    } else if focused {
-        shown.push('_');
-    }
-    tree.push_label(
-        Rect::new(x + 10.0, y + 26.0, w - 20.0, 20.0),
-        &shown,
-        TEXT,
-        1.5,
-    );
-    tree.register_hit(id, r);
-    y + 16.0 + h + 10.0
-}
-
 const INVENTORY_ROW_IDS: [WidgetId; 8] = [
     WidgetId::InventoryRow0,
     WidgetId::InventoryRow1,
@@ -1122,19 +1089,9 @@ impl DashState {
         dash_in_session_for_store(self)
     }
 
-    /// Settings center panel rect (same geometry as `rebuild` center).
+    /// Center page-body panel (Settings / Home / Exit). Same geometry as `rebuild` center.
     pub fn settings_panel_rect(&self) -> Rect {
-        let show_bottom = matches!(self.shell, OnboardingShell::Dash | OnboardingShell::MainHub);
-        let by = if show_bottom {
-            self.canvas_h - BOTTOM_H
-        } else {
-            self.canvas_h
-        };
-        let cy0 = TOP_H + 24.0;
-        let ch = (by - 24.0 - cy0).max(80.0);
-        let cx = self.canvas_w * 0.12;
-        let cw = self.canvas_w * 0.76;
-        Rect::new(cx, cy0, cw, ch)
+        page_body_rect(self)
     }
 
     /// Max Settings scroll for current canvas / bottom-tab chrome.
@@ -1866,459 +1823,6 @@ fn rebuild_inventory(
     }
 }
 
-fn rebuild_home(
-    tree: &mut LayoutTree,
-    state: &DashState,
-    cx: f32,
-    cy0: f32,
-    cw: f32,
-    ch: f32,
-    step2: bool,
-) {
-    if state.home_logged_in_as.is_some() && state.home_create_open {
-        rebuild_home_create(tree, state, cx, cy0, cw, ch);
-        return;
-    }
-
-    let panel = Rect::new(cx, cy0, cw, ch.min(420.0));
-    tree.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
-    let title = if step2 {
-        "LOGIN & REGISTRATION"
-    } else {
-        "Home"
-    };
-    let title_w = if step2 { cw - 48.0 - 100.0 } else { cw - 48.0 };
-    tree.push_label(
-        Rect::new(cx + 24.0, cy0 + 16.0, title_w.max(120.0), 24.0),
-        title,
-        TEXT,
-        2.5,
-    );
-    if step2 {
-        let back = Rect::new(cx + cw - 24.0 - 88.0, cy0 + 12.0, 88.0, 32.0);
-        tree.push_rect(back, state.interact(WidgetId::Step2Back, BTN));
-        tree.push_label(
-            Rect::new(back.x + 22.0, back.y + 8.0, 48.0, 18.0),
-            "Back",
-            TEXT,
-            1.2,
-        );
-        tree.register_hit(WidgetId::Step2Back, back);
-    }
-    tree.push_label(
-        Rect::new(cx + 24.0, cy0 + 44.0, cw - 48.0, 18.0),
-        &state.home_status,
-        MUTED,
-        1.0,
-    );
-
-    let x = cx + 24.0;
-    let mut y = cy0 + 72.0;
-    let fw = (cw - 48.0).min(520.0);
-
-    if let Some(name) = state.home_logged_in_as.as_ref() {
-        tree.push_label(
-            Rect::new(x, y, fw, 22.0),
-            format!("Signed in as {name}"),
-            TEXT,
-            1.5,
-        );
-        y += 36.0;
-
-        // Join/Host catalog is MainHub; Home keeps create shortcut (Logout is chrome-only).
-        let hub = Rect::new(x, y, 240.0, 48.0);
-        tree.push_rect(hub, state.interact(WidgetId::HomeOpenWorlds, ACCENT));
-        tree.push_label(
-            Rect::new(x + 16.0, y + 14.0, 208.0, 22.0),
-            "Open Main hub",
-            TEXT,
-            1.5,
-        );
-        tree.register_hit(WidgetId::HomeOpenWorlds, hub);
-
-        let create = Rect::new(x + 256.0, y, 200.0, 48.0);
-        tree.push_rect(create, state.interact(WidgetId::HomeNewWorld, BTN));
-        tree.push_label(
-            Rect::new(x + 272.0, y + 14.0, 168.0, 22.0),
-            "Create world",
-            TEXT,
-            1.5,
-        );
-        tree.register_hit(WidgetId::HomeNewWorld, create);
-        y += 64.0;
-
-        tree.push_label(
-            Rect::new(x, y, fw, 32.0),
-            "Join/Host from Main hub. Fixed ROOM_ID Join/Start -> Settings (advanced).",
-            MUTED,
-            1.0,
-        );
-        y += 40.0;
-
-        tree.push_label(
-            Rect::new(x, y, fw, 18.0),
-            format!("current room_id={} (after Join/Host)", state.home_room_id),
-            MUTED,
-            1.0,
-        );
-        // Logout lives in chrome (`ChromeLogout`) - avoid a second HomeLogout CTA.
-        return;
-    }
-
-    // Mode tabs
-    let mode_w = 120.0;
-    let login_r = Rect::new(x, y, mode_w, 32.0);
-    let reg_r = Rect::new(x + mode_w + 8.0, y, mode_w, 32.0);
-    let login_base = if state.home_mode == HomeMode::Login {
-        ACCENT
-    } else {
-        BTN
-    };
-    let reg_base = if state.home_mode == HomeMode::Register {
-        ACCENT
-    } else {
-        BTN
-    };
-    tree.push_rect(login_r, state.interact(WidgetId::HomeModeLogin, login_base));
-    tree.push_label(
-        Rect::new(login_r.x + 16.0, login_r.y + 8.0, mode_w - 32.0, 18.0),
-        "Login",
-        TEXT,
-        1.2,
-    );
-    tree.register_hit(WidgetId::HomeModeLogin, login_r);
-    tree.push_rect(reg_r, state.interact(WidgetId::HomeModeRegister, reg_base));
-    tree.push_label(
-        Rect::new(reg_r.x + 8.0, reg_r.y + 8.0, mode_w - 16.0, 18.0),
-        "Register",
-        TEXT,
-        1.2,
-    );
-    tree.register_hit(WidgetId::HomeModeRegister, reg_r);
-    y += 44.0;
-
-    match state.home_mode {
-        HomeMode::Login => {
-            y = push_field(
-                tree,
-                state,
-                x,
-                y,
-                fw,
-                "Username or email",
-                HomeField::Identifier,
-                WidgetId::HomeFieldIdentifier,
-            );
-            y = push_field(
-                tree,
-                state,
-                x,
-                y,
-                fw,
-                "Password",
-                HomeField::Password,
-                WidgetId::HomeFieldPassword,
-            );
-        }
-        HomeMode::Register => {
-            y = push_field(
-                tree,
-                state,
-                x,
-                y,
-                fw,
-                "Username",
-                HomeField::Username,
-                WidgetId::HomeFieldUsername,
-            );
-            y = push_field(
-                tree,
-                state,
-                x,
-                y,
-                fw,
-                "Email",
-                HomeField::Email,
-                WidgetId::HomeFieldEmail,
-            );
-            y = push_field(
-                tree,
-                state,
-                x,
-                y,
-                fw,
-                "Password",
-                HomeField::Password,
-                WidgetId::HomeFieldPassword,
-            );
-            y = push_field(
-                tree,
-                state,
-                x,
-                y,
-                fw,
-                "Birthday (YYYY-MM-DD)",
-                HomeField::Birthday,
-                WidgetId::HomeFieldBirthday,
-            );
-        }
-    }
-
-    let remember = Rect::new(x, y, 220.0, 28.0);
-    let rem_label = if state.home_remember_me {
-        "[x] Remember me"
-    } else {
-        "[ ] Remember me"
-    };
-    tree.push_rect(remember, state.interact(WidgetId::HomeRememberMe, BTN));
-    tree.push_label(
-        Rect::new(x + 8.0, y + 6.0, 200.0, 18.0),
-        rem_label,
-        TEXT,
-        1.0,
-    );
-    tree.register_hit(WidgetId::HomeRememberMe, remember);
-    y += 36.0;
-
-    if matches!(state.home_mode, HomeMode::Register) {
-        let tos = Rect::new(x, y, 280.0, 28.0);
-        let tos_label = if state.home_tos_agreed {
-            "[x] I agree to the Terms of Service"
-        } else {
-            "[ ] I agree to the Terms of Service"
-        };
-        tree.push_rect(tos, state.interact(WidgetId::HomeTosAgreed, BTN));
-        tree.push_label(
-            Rect::new(x + 8.0, y + 6.0, 260.0, 18.0),
-            tos_label,
-            TEXT,
-            1.0,
-        );
-        tree.register_hit(WidgetId::HomeTosAgreed, tos);
-        y += 40.0;
-    } else {
-        y += 4.0;
-    }
-
-    let submit = Rect::new(x, y, 200.0, 44.0);
-    let submit_label = if step2 {
-        match state.home_mode {
-            HomeMode::Login => "Start",
-            HomeMode::Register => "Create & Start",
-        }
-    } else {
-        match state.home_mode {
-            HomeMode::Login => "Sign in",
-            HomeMode::Register => "Create account",
-        }
-    };
-    tree.push_rect(submit, state.interact(WidgetId::HomeSubmit, ACCENT));
-    tree.push_label(
-        Rect::new(x + 16.0, y + 12.0, 168.0, 22.0),
-        submit_label,
-        TEXT,
-        1.5,
-    );
-    tree.register_hit(WidgetId::HomeSubmit, submit);
-
-    if !step2 {
-        tree.push_label(
-            Rect::new(x + 220.0, y + 14.0, fw - 220.0, 18.0),
-            "Type while field focused (Tab cycles)",
-            MUTED,
-            1.0,
-        );
-    }
-}
-
-/// Placeholder create-world panel (Resonite-like information structure only).
-///
-/// Layout guarantee (960×540 default): all 7 access levels + Start are hit-registered.
-/// Start lives on the left column so the right column can hold the full ACL list.
-fn rebuild_home_create(
-    tree: &mut LayoutTree,
-    state: &DashState,
-    cx: f32,
-    cy0: f32,
-    cw: f32,
-    ch: f32,
-) {
-    let panel_h = ch.min(460.0);
-    let panel = Rect::new(cx, cy0, cw, panel_h);
-    tree.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
-
-    let back = Rect::new(cx + 16.0, cy0 + 12.0, 88.0, 32.0);
-    tree.push_rect(back, state.interact(WidgetId::HomeCreateBack, BTN));
-    tree.push_label(
-        Rect::new(back.x + 16.0, back.y + 8.0, 56.0, 18.0),
-        "Back",
-        TEXT,
-        1.2,
-    );
-    tree.register_hit(WidgetId::HomeCreateBack, back);
-
-    tree.push_label(
-        Rect::new(cx + 120.0, cy0 + 16.0, cw - 140.0, 24.0),
-        "Create world - pick access, then Start",
-        TEXT,
-        2.0,
-    );
-    tree.push_label(
-        Rect::new(cx + 24.0, cy0 + 48.0, cw - 48.0, 16.0),
-        &state.home_status,
-        MUTED,
-        1.0,
-    );
-
-    let gap = 16.0;
-    let left_w = (cw - 48.0 - gap) * 0.38;
-    let right_w = (cw - 48.0 - gap) - left_w;
-    let left_x = cx + 24.0;
-    let right_x = left_x + left_w + gap;
-    let body_y = cy0 + 72.0;
-    let body_h = panel_h - 88.0;
-    let start_h = 40.0;
-
-    // Left: template (Grid only) + Start (bottom) so right column can fit all 7 levels.
-    tree.push_rect(
-        Rect::new(left_x, body_y, left_w, body_h),
-        Color::rgba(0.10, 0.11, 0.14, 1.0),
-    );
-    tree.push_label(
-        Rect::new(left_x + 12.0, body_y + 12.0, left_w - 24.0, 20.0),
-        "Template",
-        TEXT,
-        1.5,
-    );
-    let templates = [
-        ("Grid", true, Some(WidgetId::HomeTemplateGrid)),
-        ("Platform", false, None),
-        ("Blank", false, None),
-        ("DebugWorld", false, None),
-    ];
-    let mut ty = body_y + 40.0;
-    for (label, selected, hit) in templates {
-        let row = Rect::new(left_x + 12.0, ty, left_w - 24.0, 28.0);
-        let base = if selected { ACCENT } else { BTN };
-        tree.push_rect(
-            row,
-            if let Some(id) = hit {
-                state.interact(id, base)
-            } else {
-                base
-            },
-        );
-        let mark = if selected { "(*)" } else { "( )" };
-        let color = if selected { TEXT } else { MUTED };
-        tree.push_label(
-            Rect::new(row.x + 10.0, row.y + 6.0, row.w - 20.0, 18.0),
-            format!("{mark} {label}"),
-            color,
-            1.1,
-        );
-        if let Some(id) = hit {
-            tree.register_hit(id, row);
-        }
-        ty += 34.0;
-    }
-    tree.push_label(
-        Rect::new(left_x + 12.0, ty + 4.0, left_w - 24.0, 32.0),
-        "Only Grid is wired (DemoScene).",
-        MUTED,
-        1.0,
-    );
-
-    let start_y = body_y + body_h - start_h - 8.0;
-    let start = Rect::new(left_x + 12.0, start_y, left_w - 24.0, start_h);
-    if state.home_session_actions_enabled {
-        tree.push_rect(start, state.interact(WidgetId::HomeStartSession, ACCENT));
-        tree.push_label(
-            Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 22.0),
-            "Start session",
-            TEXT,
-            1.5,
-        );
-        tree.register_hit(WidgetId::HomeStartSession, start);
-    } else {
-        tree.push_rect(start, BTN);
-        tree.push_label(
-            Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 22.0),
-            "Start (Desktop)",
-            MUTED,
-            1.5,
-        );
-    }
-
-    // Right: session name + full 7-level access list (no clipping).
-    tree.push_rect(
-        Rect::new(right_x, body_y, right_w, body_h),
-        Color::rgba(0.10, 0.11, 0.14, 1.0),
-    );
-    tree.push_label(
-        Rect::new(right_x + 12.0, body_y + 10.0, right_w - 24.0, 18.0),
-        "Session",
-        TEXT,
-        1.4,
-    );
-
-    let mut ry = push_field(
-        tree,
-        state,
-        right_x + 12.0,
-        body_y + 32.0,
-        right_w - 24.0,
-        "Session name (display)",
-        HomeField::SessionName,
-        WidgetId::HomeCreateName,
-    );
-    tree.push_label(
-        Rect::new(right_x + 12.0, ry, right_w - 24.0, 14.0),
-        format!(
-            "room_id={} (minted for this Create; DemoScene on first Start)",
-            state.home_room_id
-        ),
-        MUTED,
-        1.0,
-    );
-    ry += 20.0;
-
-    tree.push_label(
-        Rect::new(right_x + 12.0, ry, right_w - 24.0, 16.0),
-        "Access level (who can enter)",
-        TEXT,
-        1.1,
-    );
-    ry += 18.0;
-
-    let access_rows = AccessLevel::ALL.len().div_ceil(2);
-    let avail = (body_y + body_h - 8.0 - ry).max(24.0 * access_rows as f32);
-    let row_step = (avail / access_rows as f32).clamp(22.0, 28.0);
-    let row_h = (row_step - 2.0).max(20.0);
-    let col_w = (right_w - 24.0 - 8.0) * 0.5;
-    for (i, level) in AccessLevel::ALL.iter().copied().enumerate() {
-        let id = access_widget(level);
-        let selected = state.home_access_level == level;
-        let col = i % 2;
-        let row_i = i / 2;
-        let row = Rect::new(
-            right_x + 12.0 + col as f32 * (col_w + 8.0),
-            ry + row_i as f32 * row_step,
-            col_w,
-            row_h,
-        );
-        let base = if selected { ACCENT } else { BTN };
-        tree.push_rect(row, state.interact(id, base));
-        let mark = if selected { "(*)" } else { "( )" };
-        tree.push_label(
-            Rect::new(row.x + 6.0, row.y + 4.0, row.w - 12.0, 16.0),
-            format!("{mark} {}", level.label()),
-            TEXT,
-            0.9,
-        );
-        tree.register_hit(id, row);
-    }
-}
-
 const OFFICIAL_CARD: Color = Color::rgba(0.12, 0.28, 0.22, 1.0);
 const FED_CARD: Color = Color::rgba(0.22, 0.14, 0.32, 1.0);
 const CUSTOM_CARD: Color = Color::rgba(0.12, 0.22, 0.32, 1.0);
@@ -3042,7 +2546,8 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
                 rebuild_federation_stub(tree, state, cx, cy0, cw, ch);
             }
             OnboardingShell::Step2Auth => {
-                rebuild_home(tree, state, cx, cy0, cw, ch, true);
+                // Home body → page overlay (x00fc).
+                let _ = (cx, cy0, cw, ch);
             }
             OnboardingShell::MainHub => {
                 rebuild_main_hub(tree, state, cx, cy0, cw, ch);
@@ -3051,76 +2556,15 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
         }
     } else {
         match state.tab {
-            DashTab::Home => {
-                rebuild_home(tree, state, cx, cy0, cw, ch, false);
-                if state.session_shell_active() {
-                    tree.push_label(
-                        Rect::new(cx, cy0 + ch - 28.0, cw, 20.0),
-                        "In room - open the Room tab for Leave / host controls.",
-                        MUTED,
-                        1.0,
-                    );
-                }
-            }
-            // Legacy tab value after Join - treat as Home until Leave clears session.
-            DashTab::Worlds => {
-                rebuild_home(tree, state, cx, cy0, cw, ch, false);
-                if state.session_shell_active() {
-                    tree.push_label(
-                        Rect::new(cx, cy0 + ch - 28.0, cw, 20.0),
-                        "In room - open the Room tab for Leave / host controls.",
-                        MUTED,
-                        1.0,
-                    );
-                }
+            // Home / Worlds / Exit / Settings bodies → page overlay (x00fb / x00fc).
+            DashTab::Home | DashTab::Worlds | DashTab::Exit | DashTab::Settings => {
+                let _ = (cx, cy0, cw, ch);
             }
             DashTab::Inventory => {
                 rebuild_inventory(tree, state, cx, cy0, cw, ch);
             }
             DashTab::Room => {
                 rebuild_room(tree, state, cx, cy0, cw, ch);
-            }
-            // Pinned Exit Facet body - single Exit (Exit Client only abolished).
-            DashTab::Exit => {
-                tree.push_label(
-                    Rect::new(cx, cy0, cw, 28.0),
-                    "Exit Alchemy",
-                    Color::rgba(0.70, 0.45, 0.95, 1.0),
-                    3.0,
-                );
-
-                let btn_h = 64.0;
-                let btn_y = cy0 + 56.0;
-                let btn_w = cw.min(420.0);
-
-                let exit_btn = Rect::new(cx, btn_y, btn_w, btn_h);
-                tree.push_rect(
-                    exit_btn,
-                    state.interact(WidgetId::ExitClientAndHost, BTN_DANGER),
-                );
-                debug_assert!(DashRoot::is_pinned(facet_of(WidgetId::ExitClientAndHost)));
-                tree.push_icon(
-                    Rect::new(cx + 16.0, btn_y + 16.0, 32.0, 32.0),
-                    "exit_to_app",
-                );
-                tree.push_label(
-                    Rect::new(cx + 56.0, btn_y + 22.0, btn_w - 70.0, 24.0),
-                    "Exit",
-                    TEXT,
-                    2.0,
-                );
-                tree.register_hit(WidgetId::ExitClientAndHost, exit_btn);
-
-                tree.push_label(
-                    Rect::new(cx, btn_y + btn_h + 32.0, cw, 40.0),
-                    "Stops this client's supervised host only (if Start session spawned one). External/CI hosts are untouched. Leave/Logout keep host.",
-                    MUTED,
-                    1.0,
-                );
-            }
-            // Official Settings Facet body
-            DashTab::Settings => {
-                let _ = (cx, cy0, cw, ch);
             }
         }
     }
@@ -3224,13 +2668,13 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
     }
 }
 
-struct SettingsViewBuilder<'a> {
+struct PageViewBuilder<'a> {
     out: &'a mut AdaptedLayout,
     clip: Option<Rect>,
     next_key: u32,
 }
 
-impl<'a> SettingsViewBuilder<'a> {
+impl<'a> PageViewBuilder<'a> {
     fn new(out: &'a mut AdaptedLayout) -> Self {
         out.clear();
         Self {
@@ -3306,6 +2750,68 @@ impl<'a> SettingsViewBuilder<'a> {
         });
     }
 
+    fn push_icon(&mut self, rect: Rect, name: &'static str) {
+        let rect = if self.clip.is_some() && self.clip_rect(rect).is_none() {
+            return;
+        } else {
+            rect
+        };
+        let key = self.next_key();
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::GlyphRun,
+            rect: rect_xywh(rect),
+            color: ui_color(MUTED),
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            label: None,
+            icon: Some(name),
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_field(
+        &mut self,
+        state: &DashState,
+        x: f32,
+        y: f32,
+        w: f32,
+        label: &str,
+        field: HomeField,
+        id: WidgetId,
+    ) -> f32 {
+        let h = 40.0;
+        self.push_label(Rect::new(x, y, w, 16.0), label, MUTED, 1.0);
+        let r = Rect::new(x, y + 16.0, w, h);
+        let focused = state.home_focus == Some(field);
+        let base = if focused { FIELD_FOCUS } else { FIELD };
+        self.push_rect(r, state.interact(id, base));
+        let mut shown = field_value(state, field);
+        if shown.is_empty() {
+            shown = if focused { "_".into() } else { String::new() };
+        } else if focused {
+            shown.push('_');
+        }
+        self.push_label(
+            Rect::new(x + 10.0, y + 26.0, w - 20.0, 20.0),
+            &shown,
+            TEXT,
+            1.5,
+        );
+        self.register_hit(id, r);
+        y + 16.0 + h + 10.0
+    }
+
     fn register_hit(&mut self, widget: WidgetId, rect: Rect) {
         let rect = match self.clip_rect(rect) {
             Some(rect) => rect,
@@ -3352,7 +2858,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
     let cy0 = panel.y;
     let cw = panel.w;
     let y0 = cy0 - scroll;
-    let mut view = SettingsViewBuilder::new(out);
+    let mut view = PageViewBuilder::new(out);
 
     view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
     view.with_clip(panel, |view| {
@@ -3766,6 +3272,571 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
     }
 }
 
+/// Center body metrics shared by Settings / Home / Exit page overlays.
+fn page_body_rect(state: &DashState) -> Rect {
+    let w = state.canvas_w.max(1.0);
+    let h = state.canvas_h.max(1.0);
+    let show_bottom_tabs = matches!(
+        state.shell,
+        OnboardingShell::Dash | OnboardingShell::MainHub
+    );
+    let by = if show_bottom_tabs { h - BOTTOM_H } else { h };
+    let cy0 = TOP_H + 24.0;
+    let cy1 = by - 24.0;
+    let ch = (cy1 - cy0).max(80.0);
+    let cx = w * 0.12;
+    let cw = w * 0.76;
+    Rect::new(cx, cy0, cw, ch)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageOverlayKind {
+    Settings,
+    Home { step2: bool },
+    Exit,
+}
+
+/// Which page body (if any) should occupy the single page overlay slot.
+pub(crate) fn page_overlay_kind(state: &DashState) -> Option<PageOverlayKind> {
+    if !state.open || state.session_enter_active {
+        return None;
+    }
+    let onboarding = !state.session_shell_active()
+        && matches!(
+            state.shell,
+            OnboardingShell::Step1Operator
+                | OnboardingShell::Step1FederationStub
+                | OnboardingShell::Step2Auth
+                | OnboardingShell::MainHub
+        );
+    if onboarding {
+        return match state.shell {
+            OnboardingShell::Step2Auth => Some(PageOverlayKind::Home { step2: true }),
+            _ => None,
+        };
+    }
+    match state.tab {
+        DashTab::Settings => Some(PageOverlayKind::Settings),
+        DashTab::Exit => Some(PageOverlayKind::Exit),
+        DashTab::Home | DashTab::Worlds => Some(PageOverlayKind::Home { step2: false }),
+        _ => None,
+    }
+}
+
+pub(crate) fn build_page_view(out: &mut AdaptedLayout, state: &DashState, kind: PageOverlayKind) {
+    match kind {
+        PageOverlayKind::Settings => build_settings_view(out, state),
+        PageOverlayKind::Exit => build_exit_view(out, state),
+        PageOverlayKind::Home { step2 } => build_home_view(out, state, step2),
+    }
+}
+
+pub(crate) fn build_exit_view(out: &mut AdaptedLayout, state: &DashState) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let mut view = PageViewBuilder::new(out);
+
+    view.push_label(
+        Rect::new(cx, cy0, cw, 28.0),
+        "Exit Alchemy",
+        Color::rgba(0.70, 0.45, 0.95, 1.0),
+        3.0,
+    );
+
+    let btn_h = 64.0;
+    let btn_y = cy0 + 56.0;
+    let btn_w = cw.min(420.0);
+    let exit_btn = Rect::new(cx, btn_y, btn_w, btn_h);
+    view.push_rect(
+        exit_btn,
+        state.interact(WidgetId::ExitClientAndHost, BTN_DANGER),
+    );
+    debug_assert!(DashRoot::is_pinned(facet_of(WidgetId::ExitClientAndHost)));
+    view.push_icon(
+        Rect::new(cx + 16.0, btn_y + 16.0, 32.0, 32.0),
+        "exit_to_app",
+    );
+    view.push_label(
+        Rect::new(cx + 56.0, btn_y + 22.0, btn_w - 70.0, 24.0),
+        "Exit",
+        TEXT,
+        2.0,
+    );
+    view.register_hit(WidgetId::ExitClientAndHost, exit_btn);
+    view.push_label(
+        Rect::new(cx, btn_y + btn_h + 32.0, cw, 40.0),
+        "Stops this client's supervised host only (if Start session spawned one). External/CI hosts are untouched. Leave/Logout keep host.",
+        MUTED,
+        1.0,
+    );
+}
+
+pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2: bool) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let ch = body.h;
+    if state.home_logged_in_as.is_some() && state.home_create_open {
+        build_home_create_view(out, state, cx, cy0, cw, ch);
+        return;
+    }
+
+    let mut view = PageViewBuilder::new(out);
+    // Clip body to panel so overflow cannot cover bottom tabs (paint+hit; x00fc review).
+    let panel = Rect::new(cx, cy0, cw, ch.min(420.0));
+    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    view.with_clip(panel, |view| {
+        let title = if step2 {
+            "LOGIN & REGISTRATION"
+        } else {
+            "Home"
+        };
+        let title_w = if step2 { cw - 48.0 - 100.0 } else { cw - 48.0 };
+        view.push_label(
+            Rect::new(cx + 24.0, cy0 + 16.0, title_w.max(120.0), 24.0),
+            title,
+            TEXT,
+            2.5,
+        );
+        if step2 {
+            let back = Rect::new(cx + cw - 24.0 - 88.0, cy0 + 12.0, 88.0, 32.0);
+            view.push_rect(back, state.interact(WidgetId::Step2Back, BTN));
+            view.push_label(
+                Rect::new(back.x + 22.0, back.y + 8.0, 48.0, 18.0),
+                "Back",
+                TEXT,
+                1.2,
+            );
+            view.register_hit(WidgetId::Step2Back, back);
+        }
+        view.push_label(
+            Rect::new(cx + 24.0, cy0 + 44.0, cw - 48.0, 18.0),
+            &state.home_status,
+            MUTED,
+            1.0,
+        );
+
+        let x = cx + 24.0;
+        let mut y = cy0 + 72.0;
+        let fw = (cw - 48.0).min(520.0);
+
+        if let Some(name) = state.home_logged_in_as.as_ref() {
+            view.push_label(
+                Rect::new(x, y, fw, 22.0),
+                format!("Signed in as {name}"),
+                TEXT,
+                1.5,
+            );
+            y += 36.0;
+
+            let hub = Rect::new(x, y, 240.0, 48.0);
+            view.push_rect(hub, state.interact(WidgetId::HomeOpenWorlds, ACCENT));
+            view.push_label(
+                Rect::new(x + 16.0, y + 14.0, 208.0, 22.0),
+                "Open Main hub",
+                TEXT,
+                1.5,
+            );
+            view.register_hit(WidgetId::HomeOpenWorlds, hub);
+
+            let create = Rect::new(x + 256.0, y, 200.0, 48.0);
+            view.push_rect(create, state.interact(WidgetId::HomeNewWorld, BTN));
+            view.push_label(
+                Rect::new(x + 272.0, y + 14.0, 168.0, 22.0),
+                "Create world",
+                TEXT,
+                1.5,
+            );
+            view.register_hit(WidgetId::HomeNewWorld, create);
+            y += 64.0;
+
+            view.push_label(
+                Rect::new(x, y, fw, 32.0),
+                "Join/Host from Main hub. Fixed ROOM_ID Join/Start -> Settings (advanced).",
+                MUTED,
+                1.0,
+            );
+            y += 40.0;
+            view.push_label(
+                Rect::new(x, y, fw, 18.0),
+                format!("current room_id={} (after Join/Host)", state.home_room_id),
+                MUTED,
+                1.0,
+            );
+            if state.session_shell_active() {
+                view.push_label(
+                    Rect::new(cx, panel.y + panel.h - 28.0, cw, 20.0),
+                    "In room - open the Room tab for Leave / host controls.",
+                    MUTED,
+                    1.0,
+                );
+            }
+            return;
+        }
+
+        let mode_w = 120.0;
+        let login_r = Rect::new(x, y, mode_w, 32.0);
+        let reg_r = Rect::new(x + mode_w + 8.0, y, mode_w, 32.0);
+        let login_base = if state.home_mode == HomeMode::Login {
+            ACCENT
+        } else {
+            BTN
+        };
+        let reg_base = if state.home_mode == HomeMode::Register {
+            ACCENT
+        } else {
+            BTN
+        };
+        view.push_rect(login_r, state.interact(WidgetId::HomeModeLogin, login_base));
+        view.push_label(
+            Rect::new(login_r.x + 16.0, login_r.y + 8.0, mode_w - 32.0, 18.0),
+            "Login",
+            TEXT,
+            1.2,
+        );
+        view.register_hit(WidgetId::HomeModeLogin, login_r);
+        view.push_rect(reg_r, state.interact(WidgetId::HomeModeRegister, reg_base));
+        view.push_label(
+            Rect::new(reg_r.x + 8.0, reg_r.y + 8.0, mode_w - 16.0, 18.0),
+            "Register",
+            TEXT,
+            1.2,
+        );
+        view.register_hit(WidgetId::HomeModeRegister, reg_r);
+        y += 44.0;
+
+        match state.home_mode {
+            HomeMode::Login => {
+                y = view.push_field(
+                    state,
+                    x,
+                    y,
+                    fw,
+                    "Username or email",
+                    HomeField::Identifier,
+                    WidgetId::HomeFieldIdentifier,
+                );
+                y = view.push_field(
+                    state,
+                    x,
+                    y,
+                    fw,
+                    "Password",
+                    HomeField::Password,
+                    WidgetId::HomeFieldPassword,
+                );
+            }
+            // Two columns so Register fits default 960×540 panel without scroll (x00fc).
+            HomeMode::Register => {
+                // Never exceed `fw`: floor widths would overflow when canvas is narrow.
+                let col_gap = 8.0;
+                let col_w = (fw - col_gap).max(0.0) * 0.5;
+                let y_user = view.push_field(
+                    state,
+                    x,
+                    y,
+                    col_w,
+                    "Username",
+                    HomeField::Username,
+                    WidgetId::HomeFieldUsername,
+                );
+                let y_email = view.push_field(
+                    state,
+                    x + col_w + col_gap,
+                    y,
+                    col_w,
+                    "Email",
+                    HomeField::Email,
+                    WidgetId::HomeFieldEmail,
+                );
+                y = y_user.max(y_email);
+                let y_pass = view.push_field(
+                    state,
+                    x,
+                    y,
+                    col_w,
+                    "Password",
+                    HomeField::Password,
+                    WidgetId::HomeFieldPassword,
+                );
+                let y_bday = view.push_field(
+                    state,
+                    x + col_w + col_gap,
+                    y,
+                    col_w,
+                    "Birthday (YYYY-MM-DD)",
+                    HomeField::Birthday,
+                    WidgetId::HomeFieldBirthday,
+                );
+                y = y_pass.max(y_bday);
+            }
+        }
+
+        let remember = Rect::new(x, y, 220.0, 28.0);
+        let rem_label = if state.home_remember_me {
+            "[x] Remember me"
+        } else {
+            "[ ] Remember me"
+        };
+        view.push_rect(remember, state.interact(WidgetId::HomeRememberMe, BTN));
+        view.push_label(
+            Rect::new(x + 8.0, y + 6.0, 200.0, 18.0),
+            rem_label,
+            TEXT,
+            1.0,
+        );
+        view.register_hit(WidgetId::HomeRememberMe, remember);
+        y += 36.0;
+
+        if matches!(state.home_mode, HomeMode::Register) {
+            let tos = Rect::new(x, y, 280.0, 28.0);
+            let tos_label = if state.home_tos_agreed {
+                "[x] I agree to the Terms of Service"
+            } else {
+                "[ ] I agree to the Terms of Service"
+            };
+            view.push_rect(tos, state.interact(WidgetId::HomeTosAgreed, BTN));
+            view.push_label(
+                Rect::new(x + 8.0, y + 6.0, 260.0, 18.0),
+                tos_label,
+                TEXT,
+                1.0,
+            );
+            view.register_hit(WidgetId::HomeTosAgreed, tos);
+            y += 40.0;
+        } else {
+            y += 4.0;
+        }
+
+        let submit = Rect::new(x, y, 200.0, 44.0);
+        let submit_label = if step2 {
+            match state.home_mode {
+                HomeMode::Login => "Start",
+                HomeMode::Register => "Create & Start",
+            }
+        } else {
+            match state.home_mode {
+                HomeMode::Login => "Sign in",
+                HomeMode::Register => "Create account",
+            }
+        };
+        view.push_rect(submit, state.interact(WidgetId::HomeSubmit, ACCENT));
+        view.push_label(
+            Rect::new(x + 16.0, y + 12.0, 168.0, 22.0),
+            submit_label,
+            TEXT,
+            1.5,
+        );
+        view.register_hit(WidgetId::HomeSubmit, submit);
+
+        if !step2 {
+            view.push_label(
+                Rect::new(x + 220.0, y + 14.0, fw - 220.0, 18.0),
+                "Type while field focused (Tab cycles)",
+                MUTED,
+                1.0,
+            );
+        }
+    });
+}
+
+fn build_home_create_view(
+    out: &mut AdaptedLayout,
+    state: &DashState,
+    cx: f32,
+    cy0: f32,
+    cw: f32,
+    ch: f32,
+) {
+    let mut view = PageViewBuilder::new(out);
+    let panel_h = ch.min(460.0);
+    let panel = Rect::new(cx, cy0, cw, panel_h);
+    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    view.with_clip(panel, |view| {
+        build_home_create_body(view, state, cx, cy0, cw, panel_h);
+    });
+}
+
+fn build_home_create_body(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    cy0: f32,
+    cw: f32,
+    panel_h: f32,
+) {
+    let back = Rect::new(cx + 16.0, cy0 + 12.0, 88.0, 32.0);
+    view.push_rect(back, state.interact(WidgetId::HomeCreateBack, BTN));
+    view.push_label(
+        Rect::new(back.x + 16.0, back.y + 8.0, 56.0, 18.0),
+        "Back",
+        TEXT,
+        1.2,
+    );
+    view.register_hit(WidgetId::HomeCreateBack, back);
+
+    view.push_label(
+        Rect::new(cx + 120.0, cy0 + 16.0, cw - 140.0, 24.0),
+        "Create world - pick access, then Start",
+        TEXT,
+        2.0,
+    );
+    view.push_label(
+        Rect::new(cx + 24.0, cy0 + 48.0, cw - 48.0, 16.0),
+        &state.home_status,
+        MUTED,
+        1.0,
+    );
+
+    let gap = 16.0;
+    let left_w = (cw - 48.0 - gap) * 0.38;
+    let right_w = (cw - 48.0 - gap) - left_w;
+    let left_x = cx + 24.0;
+    let right_x = left_x + left_w + gap;
+    let body_y = cy0 + 72.0;
+    let body_h = panel_h - 88.0;
+    let start_h = 40.0;
+
+    view.push_rect(
+        Rect::new(left_x, body_y, left_w, body_h),
+        Color::rgba(0.10, 0.11, 0.14, 1.0),
+    );
+    view.push_label(
+        Rect::new(left_x + 12.0, body_y + 12.0, left_w - 24.0, 20.0),
+        "Template",
+        TEXT,
+        1.5,
+    );
+    let templates = [
+        ("Grid", true, Some(WidgetId::HomeTemplateGrid)),
+        ("Platform", false, None),
+        ("Blank", false, None),
+        ("DebugWorld", false, None),
+    ];
+    let mut ty = body_y + 40.0;
+    for (label, selected, hit) in templates {
+        let row = Rect::new(left_x + 12.0, ty, left_w - 24.0, 28.0);
+        let base = if selected { ACCENT } else { BTN };
+        view.push_rect(
+            row,
+            if let Some(id) = hit {
+                state.interact(id, base)
+            } else {
+                base
+            },
+        );
+        let mark = if selected { "(*)" } else { "( )" };
+        let color = if selected { TEXT } else { MUTED };
+        view.push_label(
+            Rect::new(row.x + 10.0, row.y + 6.0, row.w - 20.0, 18.0),
+            format!("{mark} {label}"),
+            color,
+            1.1,
+        );
+        if let Some(id) = hit {
+            view.register_hit(id, row);
+        }
+        ty += 34.0;
+    }
+    view.push_label(
+        Rect::new(left_x + 12.0, ty + 4.0, left_w - 24.0, 32.0),
+        "Only Grid is wired (DemoScene).",
+        MUTED,
+        1.0,
+    );
+
+    let start_y = body_y + body_h - start_h - 8.0;
+    let start = Rect::new(left_x + 12.0, start_y, left_w - 24.0, start_h);
+    if state.home_session_actions_enabled {
+        view.push_rect(start, state.interact(WidgetId::HomeStartSession, ACCENT));
+        view.push_label(
+            Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 22.0),
+            "Start session",
+            TEXT,
+            1.5,
+        );
+        view.register_hit(WidgetId::HomeStartSession, start);
+    } else {
+        view.push_rect(start, BTN);
+        view.push_label(
+            Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 22.0),
+            "Start (Desktop)",
+            MUTED,
+            1.5,
+        );
+    }
+
+    view.push_rect(
+        Rect::new(right_x, body_y, right_w, body_h),
+        Color::rgba(0.10, 0.11, 0.14, 1.0),
+    );
+    view.push_label(
+        Rect::new(right_x + 12.0, body_y + 10.0, right_w - 24.0, 18.0),
+        "Session",
+        TEXT,
+        1.4,
+    );
+
+    let mut ry = view.push_field(
+        state,
+        right_x + 12.0,
+        body_y + 32.0,
+        right_w - 24.0,
+        "Session name (display)",
+        HomeField::SessionName,
+        WidgetId::HomeCreateName,
+    );
+    view.push_label(
+        Rect::new(right_x + 12.0, ry, right_w - 24.0, 14.0),
+        format!(
+            "room_id={} (minted for this Create; DemoScene on first Start)",
+            state.home_room_id
+        ),
+        MUTED,
+        1.0,
+    );
+    ry += 20.0;
+
+    view.push_label(
+        Rect::new(right_x + 12.0, ry, right_w - 24.0, 16.0),
+        "Access level (who can enter)",
+        TEXT,
+        1.1,
+    );
+    ry += 18.0;
+
+    let access_rows = AccessLevel::ALL.len().div_ceil(2);
+    let avail = (body_y + body_h - 8.0 - ry).max(24.0 * access_rows as f32);
+    let row_step = (avail / access_rows as f32).clamp(22.0, 28.0);
+    let row_h = (row_step - 2.0).max(20.0);
+    let col_w = (right_w - 24.0 - 8.0) * 0.5;
+    for (i, level) in AccessLevel::ALL.iter().copied().enumerate() {
+        let id = access_widget(level);
+        let selected = state.home_access_level == level;
+        let col = i % 2;
+        let row_i = i / 2;
+        let row = Rect::new(
+            right_x + 12.0 + col as f32 * (col_w + 8.0),
+            ry + row_i as f32 * row_step,
+            col_w,
+            row_h,
+        );
+        let base = if selected { ACCENT } else { BTN };
+        view.push_rect(row, state.interact(id, base));
+        let mark = if selected { "(*)" } else { "( )" };
+        view.push_label(
+            Rect::new(row.x + 6.0, row.y + 4.0, row.w - 12.0, 16.0),
+            format!("{mark} {}", level.label()),
+            TEXT,
+            0.9,
+        );
+        view.register_hit(id, row);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::layout::DrawCmd;
@@ -3774,6 +3845,18 @@ mod tests {
     fn settings_view(state: &DashState) -> AdaptedLayout {
         let mut view = AdaptedLayout::default();
         build_settings_view(&mut view, state);
+        view
+    }
+
+    fn home_view(state: &DashState, step2: bool) -> AdaptedLayout {
+        let mut view = AdaptedLayout::default();
+        build_home_view(&mut view, state, step2);
+        view
+    }
+
+    fn exit_view(state: &DashState) -> AdaptedLayout {
+        let mut view = AdaptedLayout::default();
+        build_exit_view(&mut view, state);
         view
     }
 
@@ -3808,10 +3891,11 @@ mod tests {
             ..Default::default()
         };
         rebuild(&mut tree, &mut state);
-        assert!(tree
+        let view = exit_view(&state);
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::ExitClientAndHost));
+            .any(|hit| hit.widget == WidgetId::ExitClientAndHost));
         assert!(tree.hits.iter().any(|(id, _)| *id == WidgetId::TabHome));
         assert!(tree.hit_test(100.0, 100.0).is_some() || tree.draws.len() > 5);
     }
@@ -3828,14 +3912,17 @@ mod tests {
             ..Default::default()
         };
         rebuild(&mut tree, &mut state);
-        assert!(tree.hits.iter().any(|(id, _)| *id == WidgetId::HomeSubmit));
+        let view = home_view(&state, false);
+        assert!(view
+            .hits
+            .iter()
+            .any(|hit| hit.widget == WidgetId::HomeSubmit));
         assert!(tree.hits.iter().any(|(id, _)| *id == WidgetId::TabHome));
     }
 
     #[test]
     fn logged_in_hub_points_to_worlds_not_join() {
-        let mut tree = LayoutTree::default();
-        let mut state = DashState {
+        let state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
             tab: DashTab::Home,
@@ -3844,19 +3931,19 @@ mod tests {
             home_logged_in_as: Some("alice".into()),
             ..Default::default()
         };
-        rebuild(&mut tree, &mut state);
-        assert!(tree
+        let view = home_view(&state, false);
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::HomeOpenWorlds));
-        assert!(tree
+            .any(|hit| hit.widget == WidgetId::HomeOpenWorlds));
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::HomeNewWorld));
-        assert!(!tree
+            .any(|hit| hit.widget == WidgetId::HomeNewWorld));
+        assert!(!view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::HomeJoinRoom));
+            .any(|hit| hit.widget == WidgetId::HomeJoinRoom));
     }
 
     #[test]
@@ -3938,8 +4025,7 @@ mod tests {
 
     #[test]
     fn create_panel_has_all_access_levels_and_start_at_default_canvas() {
-        let mut tree = LayoutTree::default();
-        let mut state = DashState {
+        let state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
             tab: DashTab::Home,
@@ -3950,19 +4036,19 @@ mod tests {
             home_access_level: AccessLevel::Friends,
             ..Default::default()
         };
-        rebuild(&mut tree, &mut state);
-        assert!(tree
+        let view = home_view(&state, false);
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::HomeStartSession));
-        assert!(tree
+            .any(|hit| hit.widget == WidgetId::HomeStartSession));
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::HomeCreateBack));
+            .any(|hit| hit.widget == WidgetId::HomeCreateBack));
         for level in AccessLevel::ALL {
             let id = access_widget(level);
             assert!(
-                tree.hits.iter().any(|(hid, _)| *hid == id),
+                view.hits.iter().any(|hit| hit.widget == id),
                 "missing hit for {level:?} ({})",
                 level.as_str()
             );
@@ -3971,8 +4057,7 @@ mod tests {
 
     #[test]
     fn create_panel_xr_omits_start_hit() {
-        let mut tree = LayoutTree::default();
-        let mut state = DashState {
+        let state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
             tab: DashTab::Home,
@@ -3983,11 +4068,11 @@ mod tests {
             home_session_actions_enabled: false,
             ..Default::default()
         };
-        rebuild(&mut tree, &mut state);
-        assert!(!tree
+        let view = home_view(&state, false);
+        assert!(!view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::HomeStartSession));
+            .any(|hit| hit.widget == WidgetId::HomeStartSession));
     }
 
     #[test]
@@ -4123,7 +4208,6 @@ mod tests {
 
     #[test]
     fn hover_exit_button_changes_draw_color() {
-        let mut tree = LayoutTree::default();
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -4132,26 +4216,29 @@ mod tests {
             canvas_h: 540.0,
             ..Default::default()
         };
-        rebuild(&mut tree, &mut state);
         let id = WidgetId::ExitClientAndHost;
-        let hit_r = tree
+        let before = exit_view(&state);
+        let hit_r = before
             .hits
             .iter()
-            .find(|(w, _)| *w == id)
-            .map(|(_, r)| *r)
+            .find(|hit| hit.widget == id)
+            .map(|hit| hit.rect)
             .expect("exit button hit");
-        let color_at = |tree: &LayoutTree| {
-            tree.draws.iter().rev().find_map(|d| match d {
-                DrawCmd::Rect { rect, color } if *rect == hit_r => Some(*color),
-                _ => None,
-            })
+        let color_at = |view: &AdaptedLayout| {
+            view.paint
+                .prims
+                .iter()
+                .rev()
+                .find(|prim| prim.kind == PaintKind::Rect && prim.rect == hit_r)
+                .map(|prim| prim.color)
         };
-        let color_before = color_at(&tree).expect("button rect");
+        let color_before = color_at(&before).expect("button rect");
         state.hover = Some(id);
-        rebuild(&mut tree, &mut state);
-        let color_after = color_at(&tree).expect("hovered button rect");
+        let after = exit_view(&state);
+        let color_after = color_at(&after).expect("hovered button rect");
         assert!(
-            color_after.r > color_before.r || color_after.g > color_before.g,
+            color_after.rgba[0] > color_before.rgba[0]
+                || color_after.rgba[1] > color_before.rgba[1],
             "hover should lighten button before={color_before:?} after={color_after:?}"
         );
     }
