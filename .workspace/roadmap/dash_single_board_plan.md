@@ -113,7 +113,7 @@ SharedDashLogic / LayoutTree   （定義・ヒット・状態 — 単一）
 > **2026-11-29 改訂**: 段階は [dash_ui_foundation.md](dash_ui_foundation.md) §13 の F0〜F5 に置き換えた（U-R との対応は同表に記載）。
 
 1. 本文書と [dash_ui_foundation.md](dash_ui_foundation.md) を feel 「次の着手」から参照する（U-R0 / F0）  
-2. **foundation F1** [x00f7](slices/x00f7-ui-core-f1.md) **done**。**F2** [x00f8](slices/x00f8-ui-instanced-f2.md) **done**。**F2.5** [x00f9](slices/x00f9-ui-text-f2.5.md) **done**。次は **F3**
+2. **foundation F1** [x00f7](slices/x00f7-ui-core-f1.md) **done**。**F2** [x00f8](slices/x00f8-ui-instanced-f2.md) **done**。**F2.5** [x00f9](slices/x00f9-ui-text-f2.5.md) **done**。**F3** [x00fa](slices/x00fa-ui-desktop-hit-f3.md) **done**。次は **F4**
 3. 旧案の U-R1（Desktop 空間クアッド統一）は foundation F3（Desktop の画面空間描画・`hit.rs` 共有）に吸収した  
 
 ← [feel 正本](feel_edit_experience.md) · [目次](README.md)

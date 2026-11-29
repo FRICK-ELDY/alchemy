@@ -1,7 +1,8 @@
 //! Desktop winit + wgpu surface (ESC dash + Noclip + mouse look + Grab).
 //!
-//! Guarantees: Dash/Context as head-locked spatial plates via SpatialLensGpu (x00f8 S3);
-//! screen cursor → world ray → board UV → system_ui `on_pointer` / click;
+//! Guarantees: Dash as **screen-space** SpatialLensGpu panel (x00fa F3); Context as
+//! world board; cursor → panel UV (Dash = screen rect divide; Context = ray) →
+//! system_ui `on_pointer` / click; winit IME Preedit/Commit receive hook;
 //! dash-closed LMB → cursor grab (`Confined` then `Locked`); mouse Δ → client-local
 //! `CameraLook`; WASD projected from current yaw; look-capture + aim-down then
 //! LMB/RMB/E hold → Grab via look-forward ray (x0013). Floor boxes need pitch down.
@@ -40,7 +41,7 @@ use alchemy_protocol::input_buttons;
 use anyhow::{Context, Result};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Cursor, CursorGrabMode, CustomCursor, Window, WindowId};
@@ -66,11 +67,11 @@ use crate::spatial_lens::{
 };
 use crate::surface::hotswitch::DesktopRole;
 use crate::surface::xr::input::{
-    classify_context_board_ray, freeze_context_board, ray_hit_desktop_dash_quad, ContextBoardRayHit,
+    classify_context_board_ray, freeze_context_board, ContextBoardRayHit,
 };
 use crate::system_ui::dash_panel::{
-    context_board_world_matrix, DashPanelPack, DESKTOP_QUAD_DISTANCE, DESKTOP_QUAD_HEIGHT,
-    DESKTOP_QUAD_WIDTH,
+    context_board_world_matrix, desktop_dash_pointer_from_cursor, desktop_dash_view_proj,
+    DashPanelPack,
 };
 use crate::system_ui::{DashTab, LayoutTree, OnboardingShell, SystemUi, UiAction};
 use crate::world_hit::{
@@ -161,28 +162,17 @@ impl DesktopGpu {
             upload_prims.extend_from_slice(lens_prims);
         }
 
-        let head_pos = eye.position();
-        let head_orient = desktop_look_orient(look);
-        // Same fixed board px as hit rays (`UI_CANVAS_*`); avoid drifting from ui.state.
+        // Same fixed board px as hit (`UI_CANVAS_*`); avoid drifting from ui.state.
         let cw = UI_CANVAS_W as f32;
         let ch = UI_CANVAS_H as f32;
+        let mut dash_screen_storage: Option<u32> = None;
 
         if ui.state.open {
             let panel_index = upload_headers.len() as u16;
             let prim_start = upload_prims.len() as u32;
-            dash_pack.pack_dash_meters(
-                &ui.tree,
-                cw,
-                ch,
-                head_pos,
-                head_orient,
-                DESKTOP_QUAD_WIDTH,
-                DESKTOP_QUAD_HEIGHT,
-                DESKTOP_QUAD_DISTANCE,
-                panel_index,
-                prim_start,
-            );
+            dash_pack.pack_dash_screen(&mut ui.tree, cw, ch, panel_index, prim_start);
             if let Some(h) = dash_pack.header.take() {
+                dash_screen_storage = Some(upload_headers.len() as u32);
                 upload_headers.push(h);
             }
             upload_prims.extend_from_slice(&dash_pack.prims);
@@ -245,13 +235,22 @@ impl DesktopGpu {
                 upload_headers,
                 upload_prims,
             );
-            self.spatial_lens.draw(
+            let fb_w = self.config.width as f32;
+            let fb_h = self.config.height as f32;
+            let screen_override =
+                dash_screen_storage.map(|idx| (idx, desktop_dash_view_proj(fb_w, fb_h, cw, ch)));
+            let overrides: &[(u32, glam::Mat4)] = match &screen_override {
+                Some(pair) => std::slice::from_ref(pair),
+                None => &[],
+            };
+            self.spatial_lens.draw_with_overrides(
                 &mut encoder,
                 &self.scene.queue,
                 &frame_view,
                 &self.depth_view,
                 view,
                 proj,
+                overrides,
             );
         }
 
@@ -322,6 +321,10 @@ struct App {
     pending_room_bind: Option<PendingRoomBind>,
     /// Set after "Binding…" has been drawn once; [`Self::poll_pending_room_bind`] then runs bind.
     room_bind_progress_painted: bool,
+    /// Last `set_ime_allowed` value (avoid redundant winit calls · x00fa).
+    ime_allowed_latched: bool,
+    /// `Ime::Commit` → KeyEvent echo suppress (Commit-only note · x00fa).
+    ime_suppress_key_text: Option<(String, std::time::Instant)>,
     /// Personal Spatial Lens (x00ba–x00bd). Toggle with `I`; activate row with `F`.
     spatial_lens: SpatialLensState,
     spatial_laser: HandLaserState,
@@ -562,27 +565,61 @@ impl App {
         ))
     }
 
-    /// Map screen cursor → Dash board canvas pixels (None = miss).
+    /// Map screen cursor → Dash canvas pixels (screen-space rect · x00fa). None = miss.
     fn dash_pointer_from_cursor(&self) -> Option<(f32, f32)> {
         let gpu = self.gpu.as_ref()?;
-        let (eye, look) = self.eye_and_look();
-        let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
-        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
-        let ray = screen_cursor_ray(
+        desktop_dash_pointer_from_cursor(
             self.cursor.0 as f32,
             self.cursor.1 as f32,
             gpu.config.width as f32,
             gpu.config.height as f32,
-            view,
-            proj,
-        );
-        ray_hit_desktop_dash_quad(
-            eye.position(),
-            desktop_look_orient(look),
-            ray,
             UI_CANVAS_W as f32,
             UI_CANVAS_H as f32,
         )
+    }
+
+    /// Sync winit IME allow with focus (input + async LoginOk/Redraw · x00fa).
+    fn sync_ime_allowed(&mut self) {
+        let want = self.ui.wants_ime();
+        if want == self.ime_allowed_latched {
+            return;
+        }
+        if let Some(window) = self.window.as_ref() {
+            window.set_ime_allowed(want);
+        }
+        // Update latch even if window is not ready yet so a later window matches `want`.
+        self.ime_allowed_latched = want;
+        if !want {
+            self.ime_suppress_key_text = None;
+        }
+    }
+
+    fn ime_commit_echo_window() -> std::time::Duration {
+        std::time::Duration::from_millis(100)
+    }
+
+    /// True when KeyEvent::text echoes a recent `Ime::Commit` (Commit→KeyEvent only).
+    ///
+    /// Note is **Commit-only** — never record on KeyEvent accept (would drop `"book"`'s
+    /// second `o` / repeated chars as false self-duplicates).
+    fn take_ime_commit_echo(&mut self, text: &str) -> bool {
+        let Some((sup, at)) = self.ime_suppress_key_text.as_ref() else {
+            return false;
+        };
+        if at.elapsed() > Self::ime_commit_echo_window() {
+            self.ime_suppress_key_text = None;
+            return false;
+        }
+        if sup == text {
+            self.ime_suppress_key_text = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn note_ime_commit_echo(&mut self, text: &str) {
+        self.ime_suppress_key_text = Some((text.to_string(), std::time::Instant::now()));
     }
 
     /// Context Save with status on the ring (fail keeps open · x00ce review).
@@ -1443,6 +1480,9 @@ impl ApplicationHandler for App {
         self.sync_context_canvas_size();
         self.window = Some(window);
         self.gpu = Some(gpu);
+        // Window may have been absent while latch tracked `want` — push to HWND now.
+        self.ime_allowed_latched = !self.ui.wants_ime();
+        self.sync_ime_allowed();
         self.sync_hotswitch_ui();
         self.ui.rebuild();
         log::info!(
@@ -1483,7 +1523,28 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.set_look_capture(false);
+                self.ui.on_ime_disabled();
+                self.sync_ime_allowed();
             }
+            WindowEvent::Ime(ime) => match ime {
+                Ime::Enabled => {
+                    self.sync_ime_allowed();
+                }
+                Ime::Preedit(text, cursor) => {
+                    self.ui.on_ime_preedit(&text, cursor);
+                }
+                Ime::Commit(text) => {
+                    // One-shot echo arm for the next matching KeyEvent (cleared on take or
+                    // timeout). Intentional second key of the same char within 100ms is rare
+                    // and may be dropped — accepted · x00fa.
+                    self.note_ime_commit_echo(&text);
+                    self.ui.on_ime_commit(&text);
+                }
+                Ime::Disabled => {
+                    self.ui.on_ime_disabled();
+                    self.ime_suppress_key_text = None;
+                }
+            },
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = self.gpu.as_mut() {
                     gpu.resize(size.width, size.height);
@@ -1579,6 +1640,7 @@ impl ApplicationHandler for App {
                     } else {
                         self.ui.clear_pointer();
                     }
+                    self.sync_ime_allowed();
                 } else if self.context_radial.open {
                     self.context_radial.primary_down = pressed;
                     // Interaction only — leave Miss frames advance on Redraw.
@@ -1690,7 +1752,10 @@ impl ApplicationHandler for App {
                                 self.clear_grab_attach();
                                 self.grab_down = false;
                                 self.ui.clear_pointer();
+                            } else {
+                                self.ui.on_ime_disabled();
                             }
+                            self.sync_ime_allowed();
                             log::info!("system_ui open={}", self.ui.state.open);
                         }
                     }
@@ -1703,17 +1768,35 @@ impl ApplicationHandler for App {
                         self.toggle_context_radial();
                     }
                     let dash_text = self.ui.state.open
+                        && matches!(
+                            self.ui.state.shell,
+                            OnboardingShell::Step1Operator
+                                | OnboardingShell::Step2Auth
+                                | OnboardingShell::Dash
+                        )
                         && matches!(self.ui.state.tab, DashTab::Home | DashTab::Settings);
                     if pressed && dash_text {
                         match code {
                             KeyCode::Backspace => {
                                 self.ui.on_home_backspace();
                             }
-                            KeyCode::Tab if self.ui.state.tab == DashTab::Home => {
+                            KeyCode::Tab
+                                if matches!(
+                                    self.ui.state.shell,
+                                    OnboardingShell::Step2Auth | OnboardingShell::Dash
+                                ) && self.ui.state.tab == DashTab::Home =>
+                            {
                                 self.ui.on_home_tab_key();
                             }
                             KeyCode::Enter | KeyCode::NumpadEnter
-                                if !event.repeat && self.ui.state.tab == DashTab::Home =>
+                                if !event.repeat
+                                    && matches!(
+                                        self.ui.state.shell,
+                                        OnboardingShell::Step1Operator
+                                            | OnboardingShell::Step2Auth
+                                            | OnboardingShell::Dash
+                                    )
+                                    && self.ui.state.tab == DashTab::Home =>
                             {
                                 let action = self.ui.on_home_enter();
                                 handle_ui_action(
@@ -1737,13 +1820,29 @@ impl ApplicationHandler for App {
                     if let Some(text) = event.text.as_ref() {
                         let dash_text = self.ui.state.open
                             && matches!(self.ui.state.tab, DashTab::Home | DashTab::Settings);
-                        if dash_text {
-                            // Skip control-ish single chars already handled as keys.
-                            if text != "\u{8}" && text != "\t" && text != "\r" && text != "\n" {
+                        if dash_text
+                            && text != "\u{8}"
+                            && text != "\t"
+                            && text != "\r"
+                            && text != "\n"
+                        {
+                            // Composing → skip. Commit echo → skip. Non-ASCII+IME → Commit SoT.
+                            // ASCII KeyEvent inserts without noting (repeated letters must work).
+                            if !self.ui.ime_preedit().is_empty() {
+                                // skip
+                            } else if self.take_ime_commit_echo(text) {
+                                // One-shot: consume Commit echo suppress (cleared here).
+                            } else if self.ime_allowed_latched && !text.is_ascii() {
+                                // skip — wait for Ime::Commit
+                            } else {
                                 self.ui.on_text_input(text);
                             }
                         }
                     }
+                }
+                // Tab / Enter / shell advances can grant focus without a click.
+                if self.ui.state.open {
+                    self.sync_ime_allowed();
                 }
                 // Mid-frame Grab: `ensure_display_frame` reuses last Redraw freeze
                 // (what is still on screen) until the next `begin_display_frame`.
@@ -1768,6 +1867,8 @@ impl ApplicationHandler for App {
                 self.sync_hotswitch_ui();
                 self.poll_presentation_requests();
                 self.poll_auth_job();
+                // LoginOk / RegisterOk clear editable focus without a key/pointer event.
+                self.sync_ime_allowed();
                 self.drain_inventory_peer_actions(event_loop);
                 self.poll_mtls_reopen();
                 // Freeze display α/PrevCurr before Grab + GPU sync (x0091 同一 α).
@@ -1836,6 +1937,8 @@ impl ApplicationHandler for App {
                     self.room_bind_progress_painted = true;
                 }
                 self.ui.push_dash_logic(&self.shared);
+                // After context / UI actions that may change focus this frame.
+                self.sync_ime_allowed();
                 if let Some(window) = self.window.as_ref() {
                     window.request_redraw();
                 }
@@ -1869,6 +1972,7 @@ impl ApplicationHandler for App {
         }
         self.on_input_ownership_edge();
         self.poll_auth_job();
+        self.sync_ime_allowed();
         self.drain_inventory_peer_actions(event_loop);
         // After Join/Host ticket: bind only once "Binding room bus…" has painted.
         self.poll_pending_room_bind();
@@ -2111,6 +2215,8 @@ pub fn run(
         mesh_epoch: 0,
         pending_room_bind: None,
         room_bind_progress_painted: false,
+        ime_allowed_latched: false,
+        ime_suppress_key_text: None,
         spatial_lens: SpatialLensState::default(),
         spatial_laser: HandLaserState::default(),
         spatial_laser_cfg: laser_cfg,
