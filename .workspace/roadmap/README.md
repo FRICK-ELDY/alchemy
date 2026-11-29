@@ -297,7 +297,7 @@ depends_on: [x0006]
 | x00f5 | — | done | 体験本線 L2: XR ビーム角度変調スムージング | [x00f5-laser-xr-smooth-l2.md](slices/x00f5-laser-xr-smooth-l2.md) |
 | x00f6 | — | reverted | 体験本線 U0: XR 板 Dual（撤回） | [x00f6-dash-plate-u0.md](slices/x00f6-dash-plate-u0.md) |
 
-**現在の次:** 体験本線 [dash_single_board_plan.md](dash_single_board_plan.md) — **U-R1**（Desktop も空間クアッドへ）を `x00f7` で切る想定。または **T2 / E2-1**（人承認）。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。**Fc 帯は deferred**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** 体験本線 [dash_ui_foundation.md](dash_ui_foundation.md) — Dash UI 土台 **F1**（ui-core 新設）を `x00f7` で切る想定（原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md)、旧 U-R1 は F3 に吸収）。または **T2 / E2-1**（人承認）。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。**Fc 帯は deferred**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
 次の空き番号は **`x00f7`**。
@@ -309,7 +309,10 @@ depends_on: [x0006]
 | [ローカル CI](ci.md) | `make ci` など |
 | [scene_store_sim_arena.md](scene_store_sim_arena.md) | **品質本線**（Scene Store × Sim Arena / Host-Sequenced CRDT） |
 | [feel_edit_experience.md](feel_edit_experience.md) | **体験本線**（体感・編集・レーザー・文字・ガラス Dash・Facet 枠 deferred / UIX） |
-| [dash_single_board_plan.md](dash_single_board_plan.md) | Dash 単一空間板差し替え（x00f6 Dual 撤回後） |
+| [dash_single_board_plan.md](dash_single_board_plan.md) | Dash 単一空間板差し替え（x00f6 Dual 撤回後・原則 P1〜P6） |
+| [dash_ui_foundation.md](dash_ui_foundation.md) | Dash UI 土台の設計正本（描画契約・ページ API・デザインシステム・文字・移植手順・F0〜F5） |
+| [user_font_plan.md](user_font_plan.md) | ユーザーフォント（TTF/OTF の検証・ライセンスと共有範囲・ローカルでのアトラス生成） |
+| [web_surface_plan.md](web_surface_plan.md) | Web Surface 構想（wasm + WebGPU / WebXR・IME・キャッシュ・未決事項） |
 | [spatial_interest.md](spatial_interest.md) | 規模本線（配信の空間インデックス / P3-7） |
 | [archive/2026-11-27/](archive/2026-11-27/) | 旧品質本線（`mvcc_xpbd` / zero_base / review）— 実装指示に使わない |
 | [inventory-ladder.md](inventory-ladder.md) | インベントリ B+2→C+3 交互ラダー |

@@ -43,6 +43,13 @@
 
 ## 3. 目標アーキテクチャ（差し替え先）
 
+> **2026-11-29 改訂**: 具体的な土台は [dash_ui_foundation.md](dash_ui_foundation.md) を正本とする。下の「推奨形（空間板 1 枚 + dirty 時ベイク）」は **foundation の描画契約に置き換わった**。
+> - **置き換えた理由**: パネルをテクスチャに焼くと解像度が固定され、MSDF の利点（距離・角度によらずくっきり見える）が消える。x00f6 で重かったのは CPU 側（毎フレームの pack と 2MB の upload）であり、GPU のインスタンス描画ではない
+> - **新しい契約**: パネルは毎フレーム直接インスタンス描画（1 prim = 1 quad）し、CPU 側（view / layout / paint / instance 書き込み）だけを dirty で止める。テクスチャへのベイクは中距離 LOD1（foundation F5）に限る
+> - **第二候補の条件との対応**: dirty ゲート必須 → foundation §3.1・§3.5。本文の prim 予算 → §3.3・§11（無制限の画素ごとの prim ループは §8 で廃止）。ヒット矩形は pack 結果から導出 → §4（HitList と PaintList を同じノードから出す）。Desktop 同時切替 → §10（F2 で旧 CPU Canvas を削除し、新旧を同時に描かない）
+>
+> 以下は経緯として残す（旧推奨）。
+
 ```text
 SharedDashLogic / LayoutTree   （定義・ヒット・状態 — 単一）
         ↓ dirty 時のみ
@@ -103,8 +110,10 @@ SharedDashLogic / LayoutTree   （定義・ヒット・状態 — 単一）
 
 ## 6. 次のアクション
 
-1. 本文書を feel 「次の着手」から参照する（U-R0）  
-2. 実装の第一スライスは **U-R1**（Desktop 空間クアッド統一）を `x00f7` で切る想定  
-3. U-R1 着手前に、現行 XR `dash_quad` のポーズ／ヒットを Desktop へ写す設計メモをスライスに含める  
+> **2026-11-29 改訂**: 段階は [dash_ui_foundation.md](dash_ui_foundation.md) §13 の F0〜F5 に置き換えた（U-R との対応は同表に記載）。
+
+1. 本文書と [dash_ui_foundation.md](dash_ui_foundation.md) を feel 「次の着手」から参照する（U-R0 / F0）  
+2. 実装の第一スライスは **foundation F1**（ui-core 新設）を `x00f7` で切る想定  
+3. 旧案の U-R1（Desktop 空間クアッド統一）は foundation F3（Desktop の画面空間描画・`hit.rs` 共有）に吸収した  
 
 ← [feel 正本](feel_edit_experience.md) · [目次](README.md)
