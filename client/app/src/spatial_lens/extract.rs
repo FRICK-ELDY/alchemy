@@ -10,14 +10,14 @@
 
 #![forbid(unsafe_code)]
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Vec3};
 
 use super::glass::{
     card_payload, control_payload, shell_payload, shell_rect_inset, ACCENT, CARD_FILL, CHROME_FILL,
     CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE, DANGER, MUTED, ROW_SELECT, SHELL_BORDER, SHELL_FILL,
     TEXT,
 };
-use super::msdf::{push_ascii_glyphs, AsciiGlyphBlit};
+use super::msdf::{push_ascii_glyphs, AsciiGlyphBlit, MSDF_ADVANCE_SCALE};
 use super::prim::{
     pack_direct_number, pack_panel_kind, pack_rgba8, GpuPanelHeader, GpuUiPrim, UiPrimKind,
 };
@@ -207,8 +207,9 @@ pub fn scrub_selected_row(state: &mut SpatialLensState, epoch: &EpochViewState) 
 
 /// Snap panel ~`distance_m` along the Desktop look ray (same forward as `desktop_look_ray`).
 ///
-/// Position always follows full pitch so aim and board stay aligned. Near-parallel
-/// `from_rotation_arc(Z, ±Z)` is replaced with a yaw-based facing (board still on the ray).
+/// Position follows full pitch so aim and board stay aligned. Orientation is
+/// **horizon-locked** (no roll) via [`crate::world_hit::horizon_locked_orient`] —
+/// same contract as Desktop Dash plates.
 pub fn place_in_front_of_eye(
     state: &mut SpatialLensState,
     eye: EntityPose,
@@ -228,21 +229,8 @@ pub fn place_in_front_of_eye(
     }
     let eye_pos = Vec3::new(eye.x, eye.y, eye.z);
     let pos = eye_pos + forward * distance_m.max(0.4);
-    let mut face = -forward;
-    if face.length_squared() < 1e-8 {
-        face = Vec3::NEG_Z;
-    }
-    // Panel local +Z faces the user.
-    let rot = if face.cross(Vec3::Z).length_squared() < 1e-8 {
-        // face ≈ ±world Z (look along ±Z): from_rotation_arc(Z, ±Z) is degenerate.
-        let horizontal = Vec3::new(yaw.sin(), 0.0, -yaw.cos()).normalize_or_zero();
-        let right = horizontal.cross(Vec3::Y).normalize_or_zero();
-        let up = face.cross(right).normalize_or_zero();
-        let right = up.cross(face).normalize_or_zero();
-        Quat::from_mat3(&glam::Mat3::from_cols(right, up, face))
-    } else {
-        Quat::from_rotation_arc(Vec3::Z, face)
-    };
+    // Local −Z = look forward; local +Z faces the user (matches Dash `head_orient`).
+    let rot = crate::world_hit::horizon_locked_orient(forward, yaw);
     state.world_matrix = Mat4::from_rotation_translation(rot, pos);
 }
 
@@ -366,6 +354,7 @@ pub fn pack_personal_lens(
             origin_y: chrome_y + 6.0,
             glyph_w: 14.0,
             glyph_h: 20.0,
+            advance_scale: MSDF_ADVANCE_SCALE,
             clip,
             color_rgba: num_col,
             binding_id: 0,
@@ -403,6 +392,7 @@ pub fn pack_personal_lens(
                 origin_y: chrome_y + 6.0,
                 glyph_w: 14.0,
                 glyph_h: 20.0,
+                advance_scale: MSDF_ADVANCE_SCALE,
                 clip,
                 color_rgba: lease_label_col,
                 binding_id: 0,
@@ -562,6 +552,7 @@ fn pack_inspector_fields(
                 origin_y: y + 4.0,
                 glyph_w: label_w,
                 glyph_h: ROW_H - 8.0,
+                advance_scale: MSDF_ADVANCE_SCALE,
                 clip,
                 color_rgba: num_col,
                 binding_id: 0,
@@ -614,6 +605,7 @@ pub fn pack_demo_panel(
             origin_y: 36.0,
             glyph_w: 18.0,
             glyph_h: 28.0,
+            advance_scale: MSDF_ADVANCE_SCALE,
             clip,
             color_rgba: TEXT.packed(),
             binding_id: 0,
@@ -957,6 +949,25 @@ mod tests {
         );
         assert!((center - forward * along).length() < 1e-3);
         assert!(state.world_matrix.is_finite());
+    }
+
+    #[test]
+    fn place_in_front_pitched_has_no_world_roll() {
+        // Shortest-arc facing would tilt local +X off the horizon; we must not.
+        let mut state = SpatialLensState::default();
+        let look = CameraLook {
+            yaw: 0.7,
+            pitch: 0.55,
+        };
+        place_in_front_of_eye(&mut state, eye_at_origin(), look, 1.4);
+        let right = state
+            .world_matrix
+            .transform_vector3(Vec3::X)
+            .normalize_or_zero();
+        assert!(
+            right.y.abs() < 1e-4,
+            "local +X must stay horizontal (no roll), right={right:?}"
+        );
     }
 
     #[test]

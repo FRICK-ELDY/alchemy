@@ -1953,6 +1953,7 @@ pub struct SceneGpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub pipeline: wgpu::RenderPipeline,
+    /// Surface / swapchain format used when this SceneGpu's pipelines were built.
     pub surface_format: wgpu::TextureFormat,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,

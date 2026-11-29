@@ -200,6 +200,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::MainHubJoin
         | WidgetId::MainHubCreateWorld
         | WidgetId::MainHubHostWorld
+        | WidgetId::OrganizingScrollUp
+        | WidgetId::OrganizingScrollDown
         | WidgetId::MainPublicRow0
         | WidgetId::MainPublicRow1
         | WidgetId::MainPublicRow2

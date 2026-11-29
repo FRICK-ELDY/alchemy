@@ -1,26 +1,25 @@
-//! system_ui — personal DashRoot + retained Canvas (x000f + x0018 Home + x0037 create).
+//! system_ui — personal DashRoot + LayoutTree (x000f + x0018 Home + x0037 create).
 //!
 //! Guarantees: ESC/Menu toggle (via surface), hit-tested chrome, Exit Pinned Facet,
 //! onboarding shell (Step1 operator → Step2 auth → Main hub), Home account /
 //! create-world form (Desktop text input), Button hover/press color, client exit /
 //! auth / start-session action plumbing, Settings defaults (read-only).
 //! Dash is personal — never published on Room `frame`.
-//! x0053: logical [`SharedDashLogic`] is SharedState-owned; LayoutTree / UiGpu /
+//! x0053: logical [`SharedDashLogic`] is SharedState-owned; LayoutTree /
 //! hover / password stay per-surface. Chrome/form push are field-split with
 //! chrome CAS; `PresentationGate` is SoT for hotswitch auto/suppressed.
 //! Hierarchy virtual lens (x0094) mounts in Settings from Epoch `euler_order`.
+//! x00f8 S3: paint via [`paint_adapter`] + [`dash_panel`] → SpatialLensGpu (no CPU Canvas).
 //! Non-guarantees: OpenXR types inside this module, user Facet rearrange, Vault layout
 //! persist, WorldRoot, XR virtual keyboard, auth/world HTTP (surface modules), final UI art,
 //! Uber-SDF Spatial Lens panels, Federation directory / friends active-session list (future).
 
 mod dash;
+pub mod dash_panel;
 pub mod facet;
-mod font;
-mod gpu;
-mod icons;
 mod inventory_peer;
 mod layout;
-mod paint_adapter;
+pub mod paint_adapter;
 
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;
@@ -28,7 +27,8 @@ pub use dash::{
     access_level_from_widget, fresh_create_room_id, DashState, DashTab, HomeField, HomeMode,
     MainHubTab, OnboardingShell, RoomSubTab, SharedDashStore, SESSION_NAME_MAX,
 };
-pub use gpu::UiGpu;
+#[allow(unused_imports)] // re-export for surfaces / tests
+pub use dash_panel::DashPanelPack;
 pub use inventory_peer::{
     rematch_inventory_selection, rematch_scene_selection, InventoryMirror, InventoryPeerRequest,
 };
@@ -40,13 +40,10 @@ use crate::operator_prefs::OperatorKind;
 use crate::scene::SharedState;
 use dash::rebuild;
 
-/// Owns dash state + retained layout tree.
+/// Owns dash state + retained layout tree (GPU paint lives in SpatialLensGpu).
 pub struct SystemUi {
     pub state: DashState,
     pub tree: LayoutTree,
-    pub gpu: Option<UiGpu>,
-    /// Keeps wgpu device alive when canvas is used CPU-only (OpenXR path).
-    _gpu_keepalive: Option<(wgpu::Device, wgpu::Queue)>,
     last_fps_instant: std::time::Instant,
     frames_in_window: u32,
     fps: f32,
@@ -67,8 +64,6 @@ impl SystemUi {
         Self {
             state: DashState::default(),
             tree: LayoutTree::default(),
-            gpu: None,
-            _gpu_keepalive: None,
             last_fps_instant: std::time::Instant::now(),
             frames_in_window: 0,
             fps: 0.0,
@@ -369,28 +364,12 @@ impl SystemUi {
         self.push_dash_store(&shared.dash)
     }
 
-    pub fn init_gpu(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-    ) -> anyhow::Result<()> {
-        self.state.canvas_w = width as f32;
-        self.state.canvas_h = height as f32;
-        self.gpu = Some(UiGpu::new(device, queue, format, width, height)?);
-        self.rebuild();
-        Ok(())
-    }
-
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    /// Set logical canvas size for layout / hit (x00f8 S3: fixed board px, not window).
+    pub fn set_canvas_size(&mut self, width: u32, height: u32) {
         self.state.canvas_w = width.max(1) as f32;
         self.state.canvas_h = height.max(1) as f32;
         self.state.clamp_settings_scroll();
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.resize(device, width, height);
-        }
+        self.state.clamp_organizing_scroll();
         self.rebuild();
     }
 
@@ -404,8 +383,22 @@ impl SystemUi {
         self.rebuild();
     }
 
+    /// Organizing: continuous body scroll first; at the end, page My worlds rows (wheel + ↑↓).
+    /// Returns true when either stage moved.
+    fn scroll_organizing_with_row_fallback(&mut self, delta_y: f32) -> bool {
+        if self.state.organizing_max_scroll() > 0.0 {
+            let before = self.state.organizing_scroll;
+            self.state.scroll_organizing_by(delta_y);
+            if self.state.organizing_scroll != before {
+                return true;
+            }
+        }
+        self.state.worlds_organizing_max_scroll() > 0
+            && self.state.scroll_worlds_catalog_pixels(delta_y)
+    }
+
     /// Mouse wheel / trackpad scroll (canvas pixels).
-    /// Settings: continuous pixel scroll. MainHub Participation catalog: discrete row steps.
+    /// Settings / Organizing: continuous pixel scroll. Participation catalog: discrete row steps.
     /// Positive `delta_y` scrolls content up (reveal lower widgets / later rooms).
     pub fn on_scroll(&mut self, px: f32, py: f32, delta_y: f32) {
         if !self.state.open {
@@ -422,20 +415,35 @@ impl SystemUi {
             self.rebuild();
             return;
         }
-        if self.state.shell == OnboardingShell::MainHub
-            && self.state.home_logged_in_as.is_some()
-            && !self.state.session_shell_active()
-            && self.state.worlds_active_catalog_max_scroll() > 0
+        if self.state.shell != OnboardingShell::MainHub
+            || self.state.home_logged_in_as.is_none()
+            || self.state.session_shell_active()
         {
-            let over_list = match self.state.main_hub_tab {
-                MainHubTab::Participation => self.state.worlds_catalog_list_rect().contains(px, py),
-                // Organizing list Y is content-driven; accept wheel over the hub panel.
-                MainHubTab::Organizing => {
-                    self.state.server_operator && self.state.settings_panel_rect().contains(px, py)
+            return;
+        }
+        match self.state.main_hub_tab {
+            MainHubTab::Organizing => {
+                if !self.state.server_operator {
+                    return;
                 }
-            };
-            if over_list && self.state.scroll_worlds_catalog_pixels(delta_y) {
-                self.rebuild();
+                let body = self.state.organizing_body_rect();
+                if !body.contains(px, py) {
+                    return;
+                }
+                if self.scroll_organizing_with_row_fallback(delta_y) {
+                    self.rebuild();
+                }
+            }
+            MainHubTab::Participation => {
+                if self.state.worlds_active_catalog_max_scroll() == 0 {
+                    return;
+                }
+                if !self.state.worlds_catalog_list_rect().contains(px, py) {
+                    return;
+                }
+                if self.state.scroll_worlds_catalog_pixels(delta_y) {
+                    self.rebuild();
+                }
             }
         }
     }
@@ -498,6 +506,8 @@ impl SystemUi {
     }
 
     pub fn rebuild(&mut self) {
+        self.state.clamp_settings_scroll();
+        self.state.clamp_organizing_scroll();
         // Heal itself lives in dash::rebuild; we only notice stale Room so
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
@@ -505,9 +515,6 @@ impl SystemUi {
         if stale_room {
             debug_assert_eq!(self.state.tab, DashTab::Home);
             self.mark_dash_chrome_dirty();
-        }
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.mark_dirty();
         }
     }
 
@@ -824,6 +831,9 @@ impl SystemUi {
             }
             WidgetId::MainTabParticipation => {
                 let switched = self.state.main_hub_tab != MainHubTab::Participation;
+                if switched {
+                    self.state.organizing_scroll = 0.0;
+                }
                 self.state.main_hub_tab = MainHubTab::Participation;
                 self.state.home_status = "Participation — join a public session".into();
                 self.mark_dash_form_dirty();
@@ -844,6 +854,9 @@ impl SystemUi {
                     return UiAction::None;
                 }
                 let switched = self.state.main_hub_tab != MainHubTab::Organizing;
+                if switched {
+                    self.state.organizing_scroll = 0.0;
+                }
                 self.state.main_hub_tab = MainHubTab::Organizing;
                 self.state.home_status = "Organizing — create or host a world".into();
                 self.mark_dash_form_dirty();
@@ -999,11 +1012,23 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            WidgetId::OrganizingScrollUp => {
+                // Same path as wheel: body scroll, then My worlds row page at the end.
+                let _ = self.scroll_organizing_with_row_fallback(-48.0);
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::OrganizingScrollDown => {
+                let _ = self.scroll_organizing_with_row_fallback(48.0);
+                self.rebuild();
+                UiAction::None
+            }
             WidgetId::ServerOperatorToggle => {
                 self.state.server_operator = !self.state.server_operator;
                 if !self.state.server_operator && self.state.main_hub_tab == MainHubTab::Organizing
                 {
                     self.state.main_hub_tab = MainHubTab::Participation;
+                    self.state.organizing_scroll = 0.0;
                 }
                 let msg = if self.state.server_operator {
                     if self.state.session_shell_active() {
@@ -1432,70 +1457,10 @@ impl SystemUi {
         }
     }
 
-    pub fn prepare_frame(&mut self, queue: &wgpu::Queue) {
+    /// Tick clock / FPS labels while Dash is open (paint is SpatialLensGpu).
+    pub fn prepare_dash_frame(&mut self) {
         self.set_time_now();
         self.tick_fps();
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.rasterize_if_dirty(queue, &self.tree, self.state.open);
-        }
-    }
-
-    /// Update labels and rasterize CPU canvas (no GPU upload). Used by OpenXR.
-    pub fn prepare_cpu_canvas(&mut self) {
-        self.set_time_now();
-        self.tick_fps();
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.rasterize_cpu(&self.tree, self.state.open);
-        }
-    }
-
-    pub fn canvas_rgba(&self) -> Option<(&[u8], u32, u32)> {
-        self.gpu.as_ref().map(|g| g.canvas_rgba())
-    }
-
-    /// Init canvas resources without a window surface (OpenXR uses CPU pixels only).
-    pub fn init_cpu_canvas(&mut self, width: u32, height: u32) -> anyhow::Result<()> {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: None,
-            force_fallback_adapter: true,
-        }))
-        .ok_or_else(|| anyhow::anyhow!("no wgpu adapter for system_ui CPU canvas"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("system_ui-cpu"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
-                memory_hints: Default::default(),
-            },
-            None,
-        ))?;
-        self.init_gpu(
-            &device,
-            &queue,
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            width,
-            height,
-        )?;
-        self._gpu_keepalive = Some((device, queue));
-        Ok(())
-    }
-
-    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        if !self.state.open {
-            return;
-        }
-        if let Some(gpu) = self.gpu.as_ref() {
-            gpu.draw(pass);
-        }
-    }
-
-    /// Draw whatever is currently in the UI canvas (Dash or Context radial · x00ce).
-    pub fn draw_canvas<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        if let Some(gpu) = self.gpu.as_ref() {
-            gpu.draw(pass);
-        }
     }
 }
 
@@ -2268,6 +2233,58 @@ mod tests {
             .hits
             .iter()
             .any(|(id, _)| *id == WidgetId::MainHubCreateWorld));
+    }
+
+    #[test]
+    fn main_hub_organizing_scroll_reveals_create_when_list_full() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::MainHub;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.server_operator = true;
+        ui.state.main_hub_tab = MainHubTab::Organizing;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        // Eight owned rows fill the My-worlds window and push Create below the body.
+        ui.state.worlds_rooms = (0..8)
+            .map(|i| {
+                (
+                    format!("room-{i}"),
+                    "private".into(),
+                    "owner".into(),
+                    "alice".into(),
+                )
+            })
+            .collect();
+        ui.rebuild();
+        assert!(
+            ui.state.organizing_max_scroll() > 1.0,
+            "full list must overflow Organizing body"
+        );
+        assert!(
+            !ui.tree
+                .hits
+                .iter()
+                .any(|(id, _)| *id == WidgetId::MainHubCreateWorld),
+            "Create stays clipped until scrolled"
+        );
+        let body = ui.state.organizing_body_rect();
+        ui.on_scroll(body.x + 8.0, body.y + 8.0, ui.state.organizing_max_scroll());
+        assert!(ui
+            .tree
+            .hits
+            .iter()
+            .any(|(id, _)| *id == WidgetId::MainHubCreateWorld));
+        let create = ui
+            .tree
+            .hits
+            .iter()
+            .find(|(id, _)| *id == WidgetId::MainHubCreateWorld)
+            .map(|(_, r)| *r)
+            .expect("create");
+        let _ = ui.on_click(create.x + 1.0, create.y + 1.0);
+        assert!(ui.state.home_create_open);
+        assert_eq!(ui.state.shell, OnboardingShell::Dash);
     }
 
     #[test]

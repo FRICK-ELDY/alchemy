@@ -230,6 +230,8 @@ pub struct DashState {
     pub room_save_status: String,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.
     pub settings_scroll: f32,
+    /// MainHub Organizing body scroll offset (px); same continuous model as Settings.
+    pub organizing_scroll: f32,
     /// Tape / Bitmask X-Ray panel text (local; not mirrored Desktop↔XR).
     pub epoch_xray_text: String,
     /// Last X-Ray structure key used for Layout dirty (pose excluded).
@@ -324,6 +326,7 @@ impl Default for DashState {
             session_enter_seen_manifest: false,
             session_enter_last_detail_at: None,
             settings_scroll: 0.0,
+            organizing_scroll: 0.0,
             epoch_xray_text: String::new(),
             epoch_xray_structure: crate::epoch_view::XrayStructureKey::default(),
             hierarchy_rows: Vec::new(),
@@ -1151,6 +1154,32 @@ impl DashState {
         self.settings_scroll = (self.settings_scroll + delta_y).clamp(0.0, max);
     }
 
+    /// Organizing body panel (MainHub tabs + status reserved above `body_y`).
+    pub fn organizing_body_rect(&self) -> Rect {
+        let panel = self.settings_panel_rect();
+        // Match `rebuild_main_hub`: status 18 + gap → tabs 36 + gap 16.
+        let body_y = panel.y + 28.0 + 36.0 + 16.0;
+        let body_h = (panel.y + panel.h - body_y).max(80.0);
+        Rect::new(panel.x, body_y, panel.w, body_h)
+    }
+
+    pub fn organizing_max_scroll(&self) -> f32 {
+        let body_h = self.organizing_body_rect().h;
+        (organizing_content_height(self) - body_h).max(0.0)
+    }
+
+    pub fn clamp_organizing_scroll(&mut self) {
+        let max = self.organizing_max_scroll();
+        self.organizing_scroll = self.organizing_scroll.clamp(0.0, max);
+    }
+
+    /// `delta_y` > 0 scrolls Organizing content up (reveal Host / Create). Clamped.
+    pub fn scroll_organizing_by(&mut self, delta_y: f32) {
+        self.clamp_organizing_scroll();
+        let max = self.organizing_max_scroll();
+        self.organizing_scroll = (self.organizing_scroll + delta_y).clamp(0.0, max);
+    }
+
     /// How many Participation rows fit in `list_h` (matches `rebuild_main_hub_participation`).
     pub fn worlds_catalog_visible_rows(list_h: f32) -> usize {
         const ROW_H: f32 = 36.0;
@@ -1279,6 +1308,18 @@ fn laser_show_reset_widths(row_w: f32) -> (f32, f32, f32) {
 
 fn settings_server_operator_y() -> f32 {
     SETTINGS_LASER_Y + settings_laser_block_h()
+}
+
+/// Organizing body content height (from body top). Keep in sync with
+/// [`rebuild_main_hub_organizing`] offsets (Popular + My worlds window + Host + Create).
+fn organizing_content_height(state: &DashState) -> f32 {
+    const ROW_H: f32 = 32.0;
+    const GAP: f32 = 4.0;
+    let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
+    let shown = state.worlds_rooms.len().min(visible).max(1);
+    let list_h = 8.0 + shown as f32 * (ROW_H + GAP) + 4.0;
+    // Popular title+card, My worlds header, list, Host row gap, Create, bottom pad.
+    24.0 + 68.0 + 28.0 + list_h + 48.0 + 44.0 + 12.0
 }
 
 /// Local content height for Settings (from panel top). Derived from layout offsets —
@@ -2677,9 +2718,19 @@ fn rebuild_main_hub_organizing(
     cx: f32,
     y0: f32,
     cw: f32,
-    _ch: f32,
+    ch: f32,
 ) {
-    let mut y = y0;
+    let body = Rect::new(cx, y0, cw, ch);
+    tree.push_rect(body, Color::rgba(0.12, 0.13, 0.16, 1.0));
+
+    let content_h = organizing_content_height(state);
+    let max_body_scroll = (content_h - ch).max(0.0);
+    let scroll = state.organizing_scroll.clamp(0.0, max_body_scroll);
+    let mut y = y0 - scroll;
+
+    // Primary overflow mask: scissor body like Settings (Host / Create stay reachable).
+    tree.clip = Some(body);
+
     tree.push_label(Rect::new(cx, y, cw, 18.0), "Popular worlds", TEXT, 1.4);
     y += 24.0;
     tree.push_rect(
@@ -2752,7 +2803,7 @@ fn rebuild_main_hub_organizing(
             tree.push_label(
                 Rect::new(cx + 12.0, y + list_h - 18.0, cw - 24.0, 14.0),
                 format!(
-                    "{}–{} / {} (scroll)",
+                    "{}–{} / {} (row scroll)",
                     start + 1,
                     (start + visible).min(state.worlds_rooms.len()),
                     state.worlds_rooms.len()
@@ -2800,6 +2851,30 @@ fn rebuild_main_hub_organizing(
         1.0,
     );
     tree.register_hit(WidgetId::MainHubCreateWorld, create);
+
+    tree.clip = None;
+
+    // Scroll affordance (wheel on Desktop; buttons for XR / no-wheel).
+    if max_body_scroll > 1.0 {
+        let up = Rect::new(cx + cw - 44.0, y0 + 8.0, 36.0, 28.0);
+        let down = Rect::new(cx + cw - 44.0, y0 + ch - 36.0, 36.0, 28.0);
+        tree.push_rect(up, state.interact(WidgetId::OrganizingScrollUp, BTN));
+        tree.push_label(
+            Rect::new(up.x + 10.0, up.y + 6.0, 16.0, 16.0),
+            "^",
+            TEXT,
+            1.2,
+        );
+        tree.register_hit(WidgetId::OrganizingScrollUp, up);
+        tree.push_rect(down, state.interact(WidgetId::OrganizingScrollDown, BTN));
+        tree.push_label(
+            Rect::new(down.x + 10.0, down.y + 6.0, 16.0, 16.0),
+            "v",
+            TEXT,
+            1.2,
+        );
+        tree.register_hit(WidgetId::OrganizingScrollDown, down);
+    }
 }
 
 pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {

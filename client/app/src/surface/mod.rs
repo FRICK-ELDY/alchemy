@@ -11,7 +11,7 @@
 
 mod desktop;
 mod hotswitch;
-mod xr;
+pub(crate) mod xr;
 
 pub use hotswitch::{DesktopRole, PresentationGate};
 

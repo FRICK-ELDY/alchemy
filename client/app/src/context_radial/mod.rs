@@ -1,8 +1,9 @@
 //! Context radial menu (x00ce).
 //!
 //! Guarantees: Arc button click on primary **release** (falling edge); Desktop MMB/T toggle;
-//! leave-pad exit (Desktop ring / XR board); pointer glyph stamped outside the layout tree;
-//! XR world-anchored board (pose frozen at open/re-anchor); Save enabled when grab+blake3 ready.
+//! leave-pad exit via board-ray Miss (XR + Desktop spatial plate · x00f8 S3);
+//! pointer crosshair as LayoutTree rects (look-capture / XR have no OS cursor);
+//! world-anchored board (pose frozen at open/re-anchor); Save enabled when grab+blake3 ready.
 //! Non-guarantees: flick-through; submenu hierarchy; shared multi-user visibility;
 //! simple_controller Context; hit AABB matching the drawn Save rect (polar Arc band).
 
@@ -20,7 +21,7 @@ pub fn context_board_size(canvas_w: f32, canvas_h: f32) -> (f32, f32) {
     (w, h)
 }
 
-/// Logical ring diameter in canvas pixels (centered in whatever canvas we rasterize).
+/// Logical ring diameter in canvas pixels (centered on the 960×540 board).
 pub const RING_DIAMETER: f32 = 420.0;
 
 const INNER_RATIO: f32 = 0.28;
@@ -68,7 +69,7 @@ pub struct ContextRadialState {
     pub hover: Option<usize>,
     pub status: String,
     pub dirty: bool,
-    /// Raster / hit canvas size (Desktop window or XR UI canvas).
+    /// Layout / hit canvas size (fixed board px · Desktop + XR).
     pub canvas_w: f32,
     pub canvas_h: f32,
 }
@@ -156,15 +157,20 @@ impl ContextRadialState {
     }
 
     pub fn set_pointer(&mut self, px: f32, py: f32) {
-        // Pointer glyph is stamped after raster (not in the layout tree) so aim
-        // motion does not force a full ring rebuild every frame.
-        self.pointer = Some((px, py));
+        // Crosshair lives in the LayoutTree (x00f8 S3). S4 dirty/partial can avoid
+        // full ring rebuilds; until then pointer motion marks dirty.
+        let next = (px, py);
+        if self.pointer != Some(next) {
+            self.pointer = Some(next);
+            self.dirty = true;
+        }
     }
 
-    /// Clear laser/cursor hit (tests / partial miss). Leave-to-close uses [`Self::close`].
-    #[allow(dead_code)]
+    /// Clear laser/cursor hit + hover (board-ray Miss — no crosshair, no Arc highlight, no fire).
     pub fn clear_pointer(&mut self) {
-        if self.pointer.take().is_some() {
+        let cleared_ptr = self.pointer.take().is_some();
+        let cleared_hover = self.hover.take().is_some();
+        if cleared_ptr || cleared_hover {
             self.dirty = true;
         }
     }
@@ -189,6 +195,8 @@ impl ContextRadialState {
         self.was_primary_down = self.primary_down;
 
         let Some((px, py)) = self.pointer else {
+            // Miss / no aim: was_primary_down still advances so a later re-hit
+            // does not see a stale falling edge from off-board release.
             return ContextEvent::None;
         };
         let zone = hit_zone(px, py, self.canvas_w, self.canvas_h, self.items.len());
@@ -236,7 +244,11 @@ impl ContextRadialState {
     }
 }
 
-/// True when pointer is beyond the soft leave radius around the ring (Desktop).
+/// True when pointer is beyond the soft leave radius around the ring.
+///
+/// Spatial-board leave (Desktop + XR · x00f8 S3) uses board-ray `Miss` instead;
+/// this helper remains for ring-geometry unit tests.
+#[cfg(test)]
 pub fn pointer_left_menu(px: f32, py: f32, canvas_w: f32, canvas_h: f32) -> bool {
     let cx = canvas_w * 0.5;
     let cy = canvas_h * 0.5;
@@ -349,61 +361,31 @@ pub fn rebuild_layout(tree: &mut LayoutTree, state: &ContextRadialState) {
             clip: None,
         });
     }
+
+    if let Some((px, py)) = state.pointer {
+        push_pointer_cross(tree, px, py);
+    }
 }
 
-/// Stamp Resonite-style cursor onto an RGBA8 canvas (look-capture has no OS cursor).
-pub fn stamp_pointer_rgba(buf: &mut [u8], width: u32, height: u32, px: f32, py: f32) {
-    let w = width as i32;
-    let h = height as i32;
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let stride = w as usize;
-    let fill = |buf: &mut [u8], x0: i32, y0: i32, x1: i32, y1: i32, rgba: [u8; 4]| {
-        let x0 = x0.clamp(0, w);
-        let y0 = y0.clamp(0, h);
-        let x1 = x1.clamp(0, w);
-        let y1 = y1.clamp(0, h);
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let i = (y as usize * stride + x as usize) * 4;
-                if i + 3 < buf.len() {
-                    buf[i..i + 4].copy_from_slice(&rgba);
-                }
-            }
-        }
-    };
-    let cx = px.round() as i32;
-    let cy = py.round() as i32;
-    let arm = 10;
-    let thick = 3;
-    let tip = 6;
-    let white = [255, 255, 255, 242];
-    let tip_c = [89, 217, 255, 255];
-    fill(
-        buf,
-        cx - arm,
-        cy - thick / 2,
-        cx + arm,
-        cy - thick / 2 + thick,
-        white,
-    );
-    fill(
-        buf,
-        cx - thick / 2,
-        cy - arm,
-        cx - thick / 2 + thick,
-        cy + arm,
-        white,
-    );
-    fill(
-        buf,
-        cx - tip / 2,
-        cy - tip / 2,
-        cx - tip / 2 + tip,
-        cy - tip / 2 + tip,
-        tip_c,
-    );
+/// Resonite-style crosshair (white arms + cyan tip) for look-capture / XR.
+fn push_pointer_cross(tree: &mut LayoutTree, px: f32, py: f32) {
+    let arm = 10.0;
+    let thick = 3.0;
+    let tip = 6.0;
+    let white = Color::rgba(1.0, 1.0, 1.0, 0.95);
+    let tip_c = Color::rgba(89.0 / 255.0, 217.0 / 255.0, 1.0, 1.0);
+    tree.draws.push(DrawCmd::Rect {
+        rect: Rect::new(px - arm, py - thick * 0.5, arm * 2.0, thick),
+        color: white,
+    });
+    tree.draws.push(DrawCmd::Rect {
+        rect: Rect::new(px - thick * 0.5, py - arm, thick, arm * 2.0),
+        color: white,
+    });
+    tree.draws.push(DrawCmd::Rect {
+        rect: Rect::new(px - tip * 0.5, py - tip * 0.5, tip, tip),
+        color: tip_c,
+    });
 }
 
 #[cfg(test)]
@@ -521,5 +503,46 @@ mod tests {
         s.set_status("put-back ok");
         s.close();
         assert!(s.status.is_empty());
+    }
+
+    #[test]
+    fn miss_clear_pointer_suppresses_release_fire_and_hover() {
+        let mut s = ContextRadialState::default();
+        s.canvas_w = 960.0;
+        s.canvas_h = 540.0;
+        s.open = true;
+        s.set_items(build_items(true));
+        s.set_pointer(480.0, 270.0 - 120.0);
+        s.primary_down = true;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        assert_eq!(s.hover, Some(0));
+        // Board Miss: clear UV + hover, then release must not fire.
+        s.clear_pointer();
+        assert!(s.pointer.is_none());
+        assert!(s.hover.is_none());
+        s.primary_down = false;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        assert!(s.hover.is_none());
+    }
+
+    #[test]
+    fn rebuild_layout_includes_pointer_cross() {
+        let mut s = ContextRadialState::default();
+        s.canvas_w = 960.0;
+        s.canvas_h = 540.0;
+        s.open = true;
+        s.set_items(build_items(false));
+        s.set_pointer(480.0, 270.0);
+        let mut tree = LayoutTree::default();
+        rebuild_layout(&mut tree, &s);
+        let n = tree.draws.len();
+        assert!(n >= 3, "crosshair adds 3 rects");
+        match &tree.draws[n - 3..] {
+            [DrawCmd::Rect { .. }, DrawCmd::Rect { .. }, DrawCmd::Rect { rect, color }] => {
+                assert!((rect.x - (480.0 - 3.0)).abs() < 0.1);
+                assert!((color.b - 1.0).abs() < 0.01, "cyan tip");
+            }
+            _ => panic!("expected pointer cross at end of draws"),
+        }
     }
 }

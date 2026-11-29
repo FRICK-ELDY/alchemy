@@ -1,6 +1,7 @@
 //! Desktop winit + wgpu surface (ESC dash + Noclip + mouse look + Grab).
 //!
-//! Guarantees: canvas-pixel pointer → system_ui `on_pointer` (hover/press) + click;
+//! Guarantees: Dash/Context as head-locked spatial plates via SpatialLensGpu (x00f8 S3);
+//! screen cursor → world ray → board UV → system_ui `on_pointer` / click;
 //! dash-closed LMB → cursor grab (`Confined` then `Locked`); mouse Δ → client-local
 //! `CameraLook`; WASD projected from current yaw; look-capture + aim-down then
 //! LMB/RMB/E hold → Grab via look-forward ray (x0013). Floor boxes need pitch down.
@@ -64,8 +65,21 @@ use crate::spatial_lens::{
     SpatialLensGpu, SpatialLensState,
 };
 use crate::surface::hotswitch::DesktopRole;
+use crate::surface::xr::input::{
+    classify_context_board_ray, freeze_context_board, ray_hit_desktop_dash_quad, ContextBoardRayHit,
+};
+use crate::system_ui::dash_panel::{
+    context_board_world_matrix, DashPanelPack, DESKTOP_QUAD_DISTANCE, DESKTOP_QUAD_HEIGHT,
+    DESKTOP_QUAD_WIDTH,
+};
 use crate::system_ui::{DashTab, LayoutTree, OnboardingShell, SystemUi, UiAction};
-use crate::world_hit::{desktop_look_ray, pick_grabbable_desktop, Ray};
+use crate::world_hit::{
+    desktop_look_orient, desktop_look_ray, pick_grabbable_desktop, screen_cursor_ray, Ray,
+};
+
+/// Logical Dash / Context board pixels (same contract as XR · x00f8 S3).
+const UI_CANVAS_W: u32 = 960;
+const UI_CANVAS_H: u32 = 540;
 
 use job::AuthJobOutcome;
 use session_flow::{PendingRoomBind, RoomBindDefer, WaitingSessionSnapshot};
@@ -75,35 +89,34 @@ const LOOK_SENSITIVITY: f32 = 0.0025;
 /// Match `SceneGpu::desktop_view_proj` pitch clamp (~±88°).
 const PITCH_LIMIT: f32 = 1.54;
 
+/// Field order = drop order (Rust: struct fields drop **first → last**, not reverse).
+/// So Device/`Instance` stay alive while Surface / Lens / depth views tear down.
 struct DesktopGpu {
     surface: wgpu::Surface<'static>,
-    scene: SceneGpu,
-    config: wgpu::SurfaceConfiguration,
-    depth_view: wgpu::TextureView,
     /// Spatial Lens Uber-SDF pipeline (x00ba); personal panels only.
     spatial_lens: SpatialLensGpu,
-}
-
-/// Context radial overlay for one Desktop frame (layout + optional aim pointer).
-struct ContextOverlayFrame<'a> {
-    tree: &'a LayoutTree,
-    layout_dirty: bool,
-    pointer: Option<(f32, f32)>,
+    depth_view: wgpu::TextureView,
+    config: wgpu::SurfaceConfiguration,
+    /// Outlives `surface` (must not be dropped at end of `new`).
+    _instance: wgpu::Instance,
+    /// Device/queue owner — declared last so it drops last.
+    scene: SceneGpu,
 }
 
 impl DesktopGpu {
     async fn new(window: Arc<Window>, mesh: &CpuMesh, shared: Arc<SharedState>) -> Result<Self> {
-        let (_instance, surface, _adapter, device, queue, config, format) =
+        let (instance, surface, _adapter, device, queue, config, format) =
             create_wgpu_for_window(Arc::clone(&window)).await?;
         let depth_view = create_depth_view(&device, config.width, config.height);
         let scene = SceneGpu::from_device(device, queue, format, mesh, shared)?;
-        let spatial_lens = SpatialLensGpu::new(&scene.device, &scene.queue, format)?;
+        let spatial_lens = SpatialLensGpu::new(&scene.device, &scene.queue, scene.surface_format)?;
         Ok(Self {
             surface,
-            scene,
-            config,
-            depth_view,
             spatial_lens,
+            depth_view,
+            config,
+            _instance: instance,
+            scene,
         })
     }
 
@@ -117,6 +130,7 @@ impl DesktopGpu {
         self.depth_view = create_depth_view(&self.scene.device, width, height);
     }
 
+    #[allow(clippy::too_many_arguments)] // frame inputs: lens + dash/context packs + upload scratch
     fn render(
         &mut self,
         ui: &mut SystemUi,
@@ -124,7 +138,11 @@ impl DesktopGpu {
         lens: &SpatialLensState,
         lens_headers: &[crate::spatial_lens::GpuPanelHeader],
         lens_prims: &[crate::spatial_lens::GpuUiPrim],
-        context_overlay: Option<ContextOverlayFrame<'_>>,
+        dash_pack: &mut DashPanelPack,
+        context_tree: Option<&LayoutTree>,
+        context_board: Option<(glam::Vec3, glam::Quat)>,
+        upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
+        upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
     ) -> Result<()> {
         self.scene.maybe_log_pose();
         let eye = self.scene.user_root_pose();
@@ -132,18 +150,60 @@ impl DesktopGpu {
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
         let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
 
-        let draw_context = context_overlay.is_some();
         if ui.state.open {
-            ui.prepare_frame(&self.scene.queue);
-        } else if let Some(overlay) = context_overlay {
-            if let Some(gpu) = ui.gpu.as_mut() {
-                gpu.present_context_overlay(
-                    &self.scene.queue,
-                    overlay.tree,
-                    overlay.layout_dirty,
-                    overlay.pointer,
-                );
+            ui.prepare_dash_frame();
+        }
+
+        upload_headers.clear();
+        upload_prims.clear();
+        if lens.visible {
+            upload_headers.extend_from_slice(lens_headers);
+            upload_prims.extend_from_slice(lens_prims);
+        }
+
+        let head_pos = eye.position();
+        let head_orient = desktop_look_orient(look);
+        // Same fixed board px as hit rays (`UI_CANVAS_*`); avoid drifting from ui.state.
+        let cw = UI_CANVAS_W as f32;
+        let ch = UI_CANVAS_H as f32;
+
+        if ui.state.open {
+            let panel_index = upload_headers.len() as u16;
+            let prim_start = upload_prims.len() as u32;
+            dash_pack.pack_dash_meters(
+                &ui.tree,
+                cw,
+                ch,
+                head_pos,
+                head_orient,
+                DESKTOP_QUAD_WIDTH,
+                DESKTOP_QUAD_HEIGHT,
+                DESKTOP_QUAD_DISTANCE,
+                panel_index,
+                prim_start,
+            );
+            if let Some(h) = dash_pack.header.take() {
+                upload_headers.push(h);
             }
+            upload_prims.extend_from_slice(&dash_pack.prims);
+        } else if let (Some(tree), Some((center, orient))) = (context_tree, context_board) {
+            let (bw, bh) = context_radial::context_board_size(cw, ch);
+            let panel_index = upload_headers.len() as u16;
+            let prim_start = upload_prims.len() as u32;
+            dash_pack.pack_board(
+                tree,
+                cw,
+                ch,
+                bw,
+                bh,
+                context_board_world_matrix(center, orient),
+                panel_index,
+                prim_start,
+            );
+            if let Some(h) = dash_pack.header.take() {
+                upload_headers.push(h);
+            }
+            upload_prims.extend_from_slice(&dash_pack.prims);
         }
 
         let frame = self
@@ -178,12 +238,12 @@ impl DesktopGpu {
             highlight_entity,
         );
 
-        if lens.visible {
+        if !upload_headers.is_empty() {
             self.spatial_lens.upload(
                 &self.scene.device,
                 &self.scene.queue,
-                lens_headers,
-                lens_prims,
+                upload_headers,
+                upload_prims,
             );
             self.spatial_lens.draw(
                 &mut encoder,
@@ -193,29 +253,6 @@ impl DesktopGpu {
                 view,
                 proj,
             );
-        }
-
-        let draw_ui = ui.state.open || draw_context;
-        if draw_ui {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ui-overlay"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &frame_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            if ui.state.open {
-                ui.draw(&mut pass);
-            } else {
-                ui.draw_canvas(&mut pass);
-            }
         }
 
         self.scene.queue.submit(Some(encoder.finish()));
@@ -260,12 +297,17 @@ struct App {
     /// Resonite-style Context radial (x00ce); independent of Dash.
     context_radial: ContextRadialState,
     context_tree: LayoutTree,
-    /// Virtual pointer on radial canvas while look-captured (Δ from center).
+    /// Frozen world board while Context is open (same contract as XR).
+    context_board: Option<(glam::Vec3, glam::Quat)>,
+    /// Last board-UV from Inside/Edge (scratch; SoT is `context_radial.pointer`).
     context_pointer: (f32, f32),
-    /// Consecutive frames outside the radial leave pad (x00ce Desktop leave-close).
+    /// Consecutive Redraw frames with board-ray Miss (leave-close · x00f8 S3).
     context_leave_miss: u32,
-    /// Layout changed → re-raster Context overlay once.
-    context_gpu_dirty: bool,
+    /// Scratch pack for Dash / Context → SpatialLensGpu.
+    dash_pack: DashPanelPack,
+    /// Merged Lens + Dash/Context headers for one upload.
+    ui_upload_headers: Vec<crate::spatial_lens::GpuPanelHeader>,
+    ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim>,
     /// Rate-limit "grab miss" logs.
     last_grab_miss_log: Option<std::time::Instant>,
     /// In-flight Auth HTTP (+ join) worker: `(auth_work_epoch, rx)` (x002e / x007c).
@@ -337,17 +379,8 @@ impl App {
         if !self.owns_input() || self.ui.state.open {
             return;
         }
-        if self.context_radial.open {
-            // Radial pointer steers with mouse; look keeps updating so WASD yaw stays live
-            // while the menu is open (x00ce — radial must not suppress locomotion).
-            const RADIAL_SENS: f32 = 1.6;
-            let w = self.context_radial.canvas_w;
-            let h = self.context_radial.canvas_h;
-            self.context_pointer.0 =
-                (self.context_pointer.0 + dx as f32 * RADIAL_SENS).clamp(0.0, w);
-            self.context_pointer.1 =
-                (self.context_pointer.1 + dy as f32 * RADIAL_SENS).clamp(0.0, h);
-        }
+        // Context pointer comes from board ray in `tick_context_radial` (XR-aligned).
+        // Look still updates so WASD yaw stays live while the menu is open (x00ce).
         if !self.look_captured {
             return;
         }
@@ -386,10 +419,18 @@ impl App {
     }
 
     fn sync_context_canvas_size(&mut self) {
-        if let Some(gpu) = self.gpu.as_ref() {
-            self.context_radial.canvas_w = gpu.config.width.max(1) as f32;
-            self.context_radial.canvas_h = gpu.config.height.max(1) as f32;
-        }
+        self.context_radial.canvas_w = UI_CANVAS_W as f32;
+        self.context_radial.canvas_h = UI_CANVAS_H as f32;
+    }
+
+    fn freeze_desktop_context_board(&mut self) {
+        let (eye, look) = self.eye_and_look();
+        let aim_pos = eye.position();
+        let aim_orient = desktop_look_orient(look);
+        // XR passes (aim_orient, head_orient) separately; Desktop has one look so
+        // aim == face (both args are `aim_orient`). Board faces the same yaw/pitch.
+        let (c, o) = freeze_context_board(aim_pos, aim_orient, aim_orient);
+        self.context_board = Some((c, o));
     }
 
     fn toggle_context_radial(&mut self) {
@@ -399,6 +440,7 @@ impl App {
         self.sync_context_canvas_size();
         self.context_radial.toggle_desktop();
         if self.context_radial.open {
+            self.freeze_desktop_context_board();
             self.context_pointer = (
                 self.context_radial.canvas_w * 0.5,
                 self.context_radial.canvas_h * 0.5,
@@ -409,12 +451,18 @@ impl App {
             self.sync_context_radial_items();
             context_radial::rebuild_layout(&mut self.context_tree, &self.context_radial);
             self.context_radial.dirty = false;
-            self.context_gpu_dirty = true;
+            // Hide OS cursor so only board crosshair shows (look-capture already hidden).
+            if let Some(window) = self.window.as_ref() {
+                self.apply_hidden_cursor(window);
+            }
             log::info!("context radial open");
         } else {
             self.context_leave_miss = 0;
-            if let Some(gpu) = self.ui.gpu.as_mut() {
-                gpu.clear_context_overlay_cache();
+            self.context_board = None;
+            if !self.look_captured {
+                if let Some(window) = self.window.as_ref() {
+                    self.apply_default_cursor(window);
+                }
             }
             log::info!("context radial closed");
         }
@@ -423,12 +471,17 @@ impl App {
     fn close_context_radial(&mut self) {
         self.context_radial.close();
         self.context_leave_miss = 0;
-        if let Some(gpu) = self.ui.gpu.as_mut() {
-            gpu.clear_context_overlay_cache();
+        self.context_board = None;
+        if !self.look_captured {
+            if let Some(window) = self.window.as_ref() {
+                self.apply_default_cursor(window);
+            }
         }
     }
 
-    fn tick_context_radial(&mut self) -> Option<UiAction> {
+    /// `count_leave`: only Redraw should advance Miss frames (MouseInput also ticks
+    /// for release-click; double-counting would close earlier than `LEAVE_MISS_FRAMES`).
+    fn tick_context_radial(&mut self, count_leave: bool) -> Option<UiAction> {
         if !self.context_radial.open {
             return None;
         }
@@ -439,33 +492,38 @@ impl App {
         self.sync_context_canvas_size();
         self.sync_context_radial_items();
         self.context_radial.primary_down = self.primary_down;
-        self.context_radial
-            .set_pointer(self.context_pointer.0, self.context_pointer.1);
-        // Leave ring soft-pad → close (same idea as XR board leave).
-        // While Grab is held, keep the menu so WASD reposition + Save stay usable.
-        let grab_held = self.grab_button_held() || self.held_grab.is_some();
-        if !grab_held
-            && context_radial::pointer_left_menu(
-                self.context_pointer.0,
-                self.context_pointer.1,
-                self.context_radial.canvas_w,
-                self.context_radial.canvas_h,
-            )
-        {
-            self.context_leave_miss = self.context_leave_miss.saturating_add(1);
-            if self.context_leave_miss >= context_radial::LEAVE_MISS_FRAMES {
-                self.close_context_radial();
-                log::info!("context radial closed (pointer left menu)");
-                return None;
+
+        // Leave suppress: entity held for Save (not LMB/RMB/E press). XR uses save-pending.
+        let hold_menu = self.held_grab.is_some();
+        match self.classify_context_aim() {
+            Some(ContextBoardRayHit::Inside { px, py })
+            | Some(ContextBoardRayHit::Edge { px, py }) => {
+                self.context_pointer = (px, py);
+                self.context_radial.set_pointer(px, py);
+                self.context_leave_miss = 0;
             }
-        } else {
-            self.context_leave_miss = 0;
+            Some(ContextBoardRayHit::Miss) => {
+                // Clear UV + hover so release cannot fire / highlight last Arc.
+                self.context_radial.clear_pointer();
+                if count_leave && !hold_menu {
+                    self.context_leave_miss = self.context_leave_miss.saturating_add(1);
+                    if self.context_leave_miss >= context_radial::LEAVE_MISS_FRAMES {
+                        self.close_context_radial();
+                        log::info!("context radial closed (board ray miss)");
+                        return None;
+                    }
+                }
+            }
+            None => {
+                // Board/gpu gap: never resurrect UV from scratch (Miss + hold_menu
+                // leaves leave_miss at 0; open already seeded pointer once).
+            }
         }
+
         let ev = self.context_radial.tick_interaction();
         if self.context_radial.dirty {
             context_radial::rebuild_layout(&mut self.context_tree, &self.context_radial);
             self.context_radial.dirty = false;
-            self.context_gpu_dirty = true;
         }
         match ev {
             ContextEvent::Fired(ContextItemId::Save) => {
@@ -476,13 +534,63 @@ impl App {
         }
     }
 
+    /// Aim vs frozen Context board: look-forward when captured, else screen cursor ray.
+    fn classify_context_aim(&self) -> Option<ContextBoardRayHit> {
+        let gpu = self.gpu.as_ref()?;
+        let (center, orient) = self.context_board?;
+        let (eye, look) = self.eye_and_look();
+        let ray = if self.look_captured {
+            desktop_look_ray(eye, look)
+        } else {
+            let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
+            let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
+            screen_cursor_ray(
+                self.cursor.0 as f32,
+                self.cursor.1 as f32,
+                gpu.config.width as f32,
+                gpu.config.height as f32,
+                view,
+                proj,
+            )
+        };
+        Some(classify_context_board_ray(
+            center,
+            orient,
+            ray,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+        ))
+    }
+
+    /// Map screen cursor → Dash board canvas pixels (None = miss).
+    fn dash_pointer_from_cursor(&self) -> Option<(f32, f32)> {
+        let gpu = self.gpu.as_ref()?;
+        let (eye, look) = self.eye_and_look();
+        let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
+        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
+        let ray = screen_cursor_ray(
+            self.cursor.0 as f32,
+            self.cursor.1 as f32,
+            gpu.config.width as f32,
+            gpu.config.height as f32,
+            view,
+            proj,
+        );
+        ray_hit_desktop_dash_quad(
+            eye.position(),
+            desktop_look_orient(look),
+            ray,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+        )
+    }
+
     /// Context Save with status on the ring (fail keeps open · x00ce review).
     fn handle_context_save(&mut self, entity_id: u32) {
         if self.ui.state.inventory_blocked() {
             self.context_radial.set_status("Save needs Live session");
             context_radial::rebuild_layout(&mut self.context_tree, &self.context_radial);
             self.context_radial.dirty = false;
-            self.context_gpu_dirty = true;
             return;
         }
         self.ui.state.scene_meshes = self.shared.scene_meshes();
@@ -502,7 +610,6 @@ impl App {
                 self.context_radial.set_status(msg);
                 context_radial::rebuild_layout(&mut self.context_tree, &self.context_radial);
                 self.context_radial.dirty = false;
-                self.context_gpu_dirty = true;
             }
         }
     }
@@ -613,6 +720,15 @@ impl App {
         window.set_cursor_visible(true);
     }
 
+    /// After look grab ends/fails: keep OS cursor hidden while Context is open.
+    fn apply_cursor_after_look_release(&self, window: &Window) {
+        if self.context_radial.open {
+            self.apply_hidden_cursor(window);
+        } else {
+            self.apply_default_cursor(window);
+        }
+    }
+
     fn warp_cursor_center(&mut self, mark_skip: bool) {
         let Some(window) = self.window.as_ref() else {
             return;
@@ -637,7 +753,17 @@ impl App {
 
     /// Re-assert hide + soft-confine. WSL Confined often reports Ok but still leaks.
     fn maintain_look_capture(&mut self) {
-        if !self.look_captured || self.ui.state.open {
+        if self.ui.state.open {
+            return;
+        }
+        // Context open without look-capture: keep OS cursor hidden (board crosshair only).
+        if self.context_radial.open && !self.look_captured {
+            if let Some(window) = self.window.as_ref() {
+                self.apply_hidden_cursor(window);
+            }
+            return;
+        }
+        if !self.look_captured {
             return;
         }
         let Some(window) = self.window.clone() else {
@@ -678,7 +804,7 @@ impl App {
                         Err(err2) => {
                             log::warn!("cursor Locked failed: {err2}");
                             self.look_captured = false;
-                            self.apply_default_cursor(&window);
+                            self.apply_cursor_after_look_release(&window);
                             return;
                         }
                     }
@@ -695,7 +821,7 @@ impl App {
             );
         } else if self.look_captured {
             let _ = window.set_cursor_grab(CursorGrabMode::None);
-            self.apply_default_cursor(&window);
+            self.apply_cursor_after_look_release(&window);
             self.look_captured = false;
             self.lmb_grab_armed = false;
             self.device_look_active = false;
@@ -1313,21 +1439,14 @@ impl ApplicationHandler for App {
             Arc::clone(&self.shared),
         ))
         .expect("init gpu");
-        self.ui
-            .init_gpu(
-                &gpu.scene.device,
-                &gpu.scene.queue,
-                gpu.scene.surface_format,
-                gpu.config.width,
-                gpu.config.height,
-            )
-            .expect("init system_ui gpu");
+        self.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+        self.sync_context_canvas_size();
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.sync_hotswitch_ui();
         self.ui.rebuild();
         log::info!(
-            "system_ui ready — Esc dash; MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab LMB/RMB/E; WASD+Space+C"
+            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab LMB/RMB/E; WASD+Space+C"
         );
     }
 
@@ -1355,8 +1474,11 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
+                // Same leave / host-stop path as Dash Exit (then `exiting` drops GPU → XR).
+                log::info!("window close: handover stub + stop supervised host if any");
+                session_flow::exit_stop_supervised_host(&self.shared);
+                crate::leave_room(&self.shared, &mut self.zenoh);
                 crate::laser_prefs::flush_blocking();
-                self.shared.presentation.request_exit();
                 event_loop.exit();
             }
             WindowEvent::Focused(false) => {
@@ -1365,39 +1487,25 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = self.gpu.as_mut() {
                     gpu.resize(size.width, size.height);
-                    self.ui.resize(&gpu.scene.device, size.width, size.height);
                 }
-                if self.context_radial.open {
-                    let prev_w = self.context_radial.canvas_w.max(1.0);
-                    let prev_h = self.context_radial.canvas_h.max(1.0);
-                    self.sync_context_canvas_size();
-                    let sx = self.context_radial.canvas_w / prev_w;
-                    let sy = self.context_radial.canvas_h / prev_h;
-                    self.context_pointer.0 *= sx;
-                    self.context_pointer.1 *= sy;
-                    self.context_radial.dirty = true;
-                    self.context_gpu_dirty = true;
-                }
+                // Dash/Context canvas stays fixed 960×540 (spatial plate · x00f8 S3).
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if self.ui.state.open {
                     self.cursor = (position.x, position.y);
-                    self.ui.on_pointer(
-                        self.cursor.0 as f32,
-                        self.cursor.1 as f32,
-                        self.primary_down,
-                    );
+                    if let Some((px, py)) = self.dash_pointer_from_cursor() {
+                        self.ui.on_pointer(px, py, self.primary_down);
+                    } else {
+                        self.ui.clear_pointer();
+                    }
                 } else if self.context_radial.open && self.look_captured {
                     // Same dual path as look: DeviceEvent sets device_look_active; if it never
                     // arrives (Linux/WSL Confined), CursorMoved relative is the fallback.
+                    // Board UV / leave are applied in `tick_context_radial` via look ray.
                     self.on_cursor_moved_look(position.x, position.y);
                 } else if self.context_radial.open {
-                    // Uncaptured: absolute cursor → radial canvas only.
+                    // Uncaptured: store cursor; board UV / leave in `tick_context_radial`.
                     self.cursor = (position.x, position.y);
-                    self.context_pointer = (
-                        (position.x as f32).clamp(0.0, self.context_radial.canvas_w),
-                        (position.y as f32).clamp(0.0, self.context_radial.canvas_h),
-                    );
                 } else if self.look_captured {
                     self.on_cursor_moved_look(position.x, position.y);
                 } else {
@@ -1410,8 +1518,9 @@ impl ApplicationHandler for App {
                         MouseScrollDelta::LineDelta(_, y) => -y * 48.0,
                         MouseScrollDelta::PixelDelta(p) => -p.y as f32,
                     };
-                    self.ui
-                        .on_scroll(self.cursor.0 as f32, self.cursor.1 as f32, dy);
+                    if let Some((px, py)) = self.dash_pointer_from_cursor() {
+                        self.ui.on_scroll(px, py, dy);
+                    }
                 } else if self.spatial_lens.visible {
                     let steps = match delta {
                         MouseScrollDelta::LineDelta(_, y) => {
@@ -1450,29 +1559,30 @@ impl ApplicationHandler for App {
                 let pressed = state == ElementState::Pressed;
                 self.primary_down = pressed;
                 if self.ui.state.open {
-                    self.ui.on_pointer(
-                        self.cursor.0 as f32,
-                        self.cursor.1 as f32,
-                        self.primary_down,
-                    );
-                    if self.primary_down {
-                        let action = self.ui.on_click(self.cursor.0 as f32, self.cursor.1 as f32);
-                        handle_ui_action(
-                            action,
-                            &mut self.ui,
-                            &self.shared,
-                            &mut self.zenoh,
-                            &mut self.auth_job,
-                            RoomBindDefer {
-                                pending: &mut self.pending_room_bind,
-                                painted: &mut self.room_bind_progress_painted,
-                            },
-                            event_loop,
-                        );
+                    if let Some((px, py)) = self.dash_pointer_from_cursor() {
+                        self.ui.on_pointer(px, py, self.primary_down);
+                        if self.primary_down {
+                            let action = self.ui.on_click(px, py);
+                            handle_ui_action(
+                                action,
+                                &mut self.ui,
+                                &self.shared,
+                                &mut self.zenoh,
+                                &mut self.auth_job,
+                                RoomBindDefer {
+                                    pending: &mut self.pending_room_bind,
+                                    painted: &mut self.room_bind_progress_painted,
+                                },
+                                event_loop,
+                            );
+                        }
+                    } else {
+                        self.ui.clear_pointer();
                     }
                 } else if self.context_radial.open {
                     self.context_radial.primary_down = pressed;
-                    if let Some(UiAction::GrabRadialSave(eid)) = self.tick_context_radial() {
+                    // Interaction only — leave Miss frames advance on Redraw.
+                    if let Some(UiAction::GrabRadialSave(eid)) = self.tick_context_radial(false) {
                         self.handle_context_save(eid);
                     }
                 } else if pressed && !self.look_captured && self.owns_input() {
@@ -1670,7 +1780,7 @@ impl ApplicationHandler for App {
                 } else if self.look_captured {
                     self.set_look_capture(false);
                 }
-                if let Some(action) = self.tick_context_radial() {
+                if let Some(action) = self.tick_context_radial(true) {
                     match action {
                         UiAction::GrabRadialSave(eid) => self.handle_context_save(eid),
                         other => handle_ui_action(
@@ -1693,16 +1803,12 @@ impl ApplicationHandler for App {
                 } else {
                     None
                 };
-                let context_gpu_dirty = self.context_gpu_dirty;
-                let context_overlay = if self.context_radial.open && !self.ui.state.open {
-                    Some(ContextOverlayFrame {
-                        tree: &self.context_tree,
-                        layout_dirty: context_gpu_dirty,
-                        pointer: self.context_radial.pointer,
-                    })
+                let context_tree = if self.context_radial.open && !self.ui.state.open {
+                    Some(&self.context_tree)
                 } else {
                     None
                 };
+                let context_board = self.context_board;
                 let rendered = if let Some(gpu) = self.gpu.as_mut() {
                     match gpu.render(
                         &mut self.ui,
@@ -1710,14 +1816,13 @@ impl ApplicationHandler for App {
                         &self.spatial_lens,
                         &self.spatial_headers,
                         &self.spatial_prims,
-                        context_overlay,
+                        &mut self.dash_pack,
+                        context_tree,
+                        context_board,
+                        &mut self.ui_upload_headers,
+                        &mut self.ui_upload_prims,
                     ) {
-                        Ok(()) => {
-                            if context_gpu_dirty {
-                                self.context_gpu_dirty = false;
-                            }
-                            true
-                        }
+                        Ok(()) => true,
                         Err(err) => {
                             log::error!("render failed: {err:#}");
                             false
@@ -1737,6 +1842,22 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // Companion teardown order (Windows STATUS_ACCESS_VIOLATION):
+        // Do not wait for XR while Desktop Vulkan is still alive. Drop Desktop
+        // GPU / HWND first; signal XR after; `run_xr_with_companion` joins the
+        // XR thread once `desktop::run` returns.
+        if let Some(gpu) = self.gpu.as_ref() {
+            let _ = gpu.scene.device.poll(wgpu::Maintain::Wait);
+        }
+        self.gpu = None;
+        // Idempotent: Dash Exit / window Close already `leave_room`; XR-driven exit may not.
+        crate::close_zenoh(&mut self.zenoh);
+        self.window = None;
+        // XR may tear down only after companion Vulkan is gone.
+        self.shared.presentation.request_exit();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1832,10 +1953,14 @@ fn handle_ui_action(
             // Intentional thin glue (x00d0): host stop is session_flow; process teardown
             // needs `ActiveEventLoop` so it stays in the dispatcher (not a flow).
             // Exit Client only abolished: stop supervisor-owned host only.
+            // Handover needs room + live host; stop next; then leave_room closes Zenoh
+            // before GPU / JobObject teardown races bus threads.
+            // Do **not** request_exit yet — `exiting` drops Desktop GPU first, then
+            // signals XR so OpenXR teardown does not race companion Vulkan.
             log::info!("system_ui: exit (handover stub + stop supervised host if any)");
             session_flow::exit_stop_supervised_host(shared);
+            crate::leave_room(shared, zenoh);
             crate::laser_prefs::flush_blocking();
-            shared.presentation.request_exit();
             event_loop.exit();
         }
         UiAction::ApplyOperatorEndpoints => {
@@ -1973,9 +2098,12 @@ pub fn run(
         lmb_grab_armed: false,
         context_radial: ContextRadialState::default(),
         context_tree: LayoutTree::default(),
-        context_pointer: (640.0, 360.0),
+        context_board: None,
+        context_pointer: (480.0, 270.0),
         context_leave_miss: 0,
-        context_gpu_dirty: false,
+        dash_pack: DashPanelPack::default(),
+        ui_upload_headers: Vec::new(),
+        ui_upload_prims: Vec::new(),
         last_grab_miss_log: None,
         auth_job: None,
         waiting_session_job: None,

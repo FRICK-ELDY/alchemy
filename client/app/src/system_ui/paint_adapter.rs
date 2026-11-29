@@ -5,7 +5,7 @@
 //! → Tier-1 MsdfGlyph; snapshot-stable PaintList lines; GPU prim spans for S4 partial upload.
 //!
 //! Non-guarantees:
-//! - production Dash cutover (→ S3); pixel-perfect Desktop snap (→ F3)
+//! - dirty / partial upload (→ S4); pixel-perfect Desktop snap (→ F3)
 //! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
 //!   muted flat rect placeholders until a later icon path
 //! - **Dash hit input via `AdaptedLayout`** — S3 keeps [`LayoutTree::hit_test`] / `WidgetId`;
@@ -23,14 +23,12 @@
 //! to Theme-driven `view` pages (F4), not this transitional path.
 
 #![forbid(unsafe_code)]
-// Wired in S3 (Dash cutover). Until then only unit tests call this module.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use alchemy_ui_core::{Color as UiColor, NodeKey, PaintKind, PaintList, PaintPrim, PrimRange};
 
 use crate::spatial_lens::glass::{MUTED, TEXT};
 use crate::spatial_lens::msdf::{
-    msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId,
+    msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId, DASH_ADVANCE_SCALE,
 };
 use crate::spatial_lens::prim::{pack_panel_kind, rounded_box_payload, GpuUiPrim, UiPrimKind};
 
@@ -250,6 +248,7 @@ pub fn pack_paint_to_gpu(
                                 origin_y,
                                 glyph_w,
                                 glyph_h,
+                                advance_scale: DASH_ADVANCE_SCALE,
                                 clip,
                                 color_rgba: prim.color.packed(),
                                 binding_id: prim.key.0,
