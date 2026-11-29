@@ -5,7 +5,7 @@
 //! → Tier-1 MsdfGlyph; snapshot-stable PaintList lines; GPU prim spans for S4 partial upload.
 //!
 //! Non-guarantees:
-//! - production Dash cutover (→ S3); pixel-perfect Desktop snap (→ F3)
+//! - dirty / partial upload (→ S4); pixel-perfect Desktop snap (→ F3)
 //! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
 //!   muted flat rect placeholders until a later icon path
 //! - **Dash hit input via `AdaptedLayout`** — S3 keeps [`LayoutTree::hit_test`] / `WidgetId`;
@@ -23,8 +23,6 @@
 //! to Theme-driven `view` pages (F4), not this transitional path.
 
 #![forbid(unsafe_code)]
-// Wired in S3 (Dash cutover). Until then only unit tests call this module.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use alchemy_ui_core::{Color as UiColor, NodeKey, PaintKind, PaintList, PaintPrim, PrimRange};
 

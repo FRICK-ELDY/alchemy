@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 use crate::scene::{EntityPose, BOX_HALF_EXTENT};
 
@@ -133,16 +133,47 @@ pub fn ray_hit_grabbable_boxes_with_extents(
 
 /// Look-forward ray from Desktop eye + [`crate::scene::CameraLook`].
 pub fn desktop_look_ray(eye: EntityPose, look: crate::scene::CameraLook) -> Ray {
+    Ray {
+        origin: eye.position(),
+        dir: desktop_look_forward(look),
+    }
+}
+
+/// Unit look forward matching [`SceneGpu::desktop_view_proj`] / [`desktop_look_ray`].
+#[inline]
+pub fn desktop_look_forward(look: crate::scene::CameraLook) -> Vec3 {
     let pitch = look.pitch.clamp(-1.54, 1.54);
-    let forward = Vec3::new(
+    Vec3::new(
         look.yaw.sin() * pitch.cos(),
         pitch.sin(),
         -look.yaw.cos() * pitch.cos(),
     )
-    .normalize_or_zero();
+    .normalize_or_zero()
+}
+
+/// Board-facing orientation so local −Z matches look forward (dash / context plate).
+#[inline]
+pub fn desktop_look_orient(look: crate::scene::CameraLook) -> Quat {
+    let forward = desktop_look_forward(look);
+    if forward.length_squared() < 1e-12 {
+        Quat::IDENTITY
+    } else {
+        Quat::from_rotation_arc(Vec3::NEG_Z, forward)
+    }
+}
+
+/// Screen-pixel cursor → world ray through the Desktop perspective frustum.
+pub fn screen_cursor_ray(mx: f32, my: f32, width: f32, height: f32, view: Mat4, proj: Mat4) -> Ray {
+    let w = width.max(1.0);
+    let h = height.max(1.0);
+    let ndc_x = (2.0 * mx / w) - 1.0;
+    let ndc_y = 1.0 - (2.0 * my / h);
+    let inv = (proj * view).inverse();
+    let near = inv.project_point3(Vec3::new(ndc_x, ndc_y, 0.0));
+    let far = inv.project_point3(Vec3::new(ndc_x, ndc_y, 1.0));
     Ray {
-        origin: eye.position(),
-        dir: forward,
+        origin: near,
+        dir: (far - near).normalize_or_zero(),
     }
 }
 

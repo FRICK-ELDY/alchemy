@@ -17,7 +17,7 @@
 //! PBR maps, SteamVR rendermodels path loading; multiview; Bevy;
 //! Virtual Desktop / broken near-sensor auto (F8 still works).
 
-mod input;
+pub(crate) mod input;
 mod loader;
 mod loco;
 mod math;

@@ -32,8 +32,8 @@
 | Step | 名前 | やること | 完了の見た目 / 検証 | 触る主な場所 |
 |:---|:---|:---|:---|:---|
 | **S1** | Instanced pipeline | ✅ **done（本線切替済）** — `instanced_prim.wgsl` + `SpatialLensGpu` が 1 prim = 1 quad（LOD0 / LOD2）。**パネル単位 color→直後 depth shell**・**view-space Z** back-to-front（半透明 α 優先; depth shell は最終深度封じ。BTF 下ではパネル間 FS Early-Z 節約は非保証）。`uber_sdf.wgsl` はソース残置（S4 削除） | naga + 契約テスト Green。Lens draw は新経路のみ | `spatial_lens/shaders/instanced_prim.wgsl`、`gpu.rs` |
-| **S2** | Layout adapter | ✅ **done（本番未配線）** — `paint_adapter`: DrawCmd → PaintList + index-aligned `DrawMeta`（**clip 保持**）→ GpuUiPrim + `GpuPrimSpan`。ASCII のみ MSDF、混在/CJK は placeholder。Icon は GlyphRun；`close` のみ IconId、他 PNG 名は MUTED 矩形仮置き（S3 も当面）。ヒット入力は S3 も `LayoutTree::hit_test`。Rect 半径 0（CPU `fill_rect` 同等） | `cargo test -p client system_ui::paint_adapter` Green | `system_ui/paint_adapter.rs` |
-| **S3** | Dash cutover | Desktop / XR ともアダプタ経由の PaintList だけを描く。`rasterize_cpu`・`ui_overlay.wgsl`・`upload_ui_canvas` と呼び出しを **同 PR で削除** | 描画経路 1 本。XR 開放中の毎フレーム 2MB `write_texture` が消える | `system_ui/{mod,gpu}.rs`、`surface/desktop`、`surface/xr/{wgpu_session,wgpu_overlays}` |
+| **S2** | Layout adapter | ✅ **done** — `paint_adapter`: DrawCmd → PaintList + index-aligned `DrawMeta`（**clip 保持**）→ GpuUiPrim + `GpuPrimSpan`。ASCII のみ MSDF、混在/CJK は placeholder。Icon は GlyphRun；`close` のみ IconId、他 PNG 名は MUTED 矩形仮置き。ヒット入力は `LayoutTree::hit_test`。Rect 半径 0 | `cargo test -p client paint_adapter` Green | `system_ui/paint_adapter.rs` |
+| **S3** | Dash cutover | ✅ **done** — Desktop/XR とも頭前空間板＋`dash_panel`→`SpatialLensGpu`。マウス/レーザーは板 UV→`LayoutTree::hit_test`。`rasterize_cpu`・`UiGpu`・`ui_overlay.wgsl`・`upload_ui_canvas`/`draw_dash` **削除**（Dual なし）。Canvas 固定 960×540 | 描画経路 1 本。毎フレーム 2MB `write_texture` なし | `system_ui/{mod,dash_panel,paint_adapter}.rs`、`surface/desktop`、`surface/xr/{wgpu_session,wgpu_overlays}` |
 | **S4** | Dirty / partial upload | 構造変化 → パネル全体 `write_buffer`。hover / press / トゥイーン → `PrimRange` 範囲のみ。変化なし → 転送ゼロ。Lens 本線も S1 パイプラインに完全移行し旧 uber ループ削除 | dirty ゲートの単体 or 契約テスト。prim ループ WGSL / 旧 entry が残っていない | `ui-core` ranges、`spatial_lens/gpu.rs`、uber 旧シェーダ削除 |
 
 ### 順序の理由

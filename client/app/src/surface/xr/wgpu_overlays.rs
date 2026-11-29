@@ -1,8 +1,8 @@
-//! XR-only wgpu overlays: dash UI quad, laser, controller render models (x0051).
+//! XR-only wgpu overlays: laser + controller render models (x0051).
 //!
-//! Guarantees: CPU canvas → `write_texture`; draw order world→controllers→dash→laser
-//! is enforced by the session caller; no `openxr` types here.
-//! Non-guarantees: Desktop `UiGpu` screen-space path; PBR; multiview.
+//! Guarantees: draw order world→controllers→SpatialLensGpu(dash)→laser is enforced by
+//! the session caller; no `openxr` types here.
+//! Non-guarantees: Dash paint (→ SpatialLensGpu · x00f8 S3); PBR; multiview.
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -102,7 +102,7 @@ pub struct GpuController {
     submeshes: Vec<TexturedSubGpu>,
 }
 
-/// Pipelines + reusable UI / laser geometry for XR overlays.
+/// Pipelines + laser geometry for XR overlays (Dash is SpatialLensGpu).
 pub struct XrOverlays {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -112,13 +112,6 @@ pub struct XrOverlays {
     sampler: wgpu::Sampler,
     white_tex: wgpu::Texture,
     white_view: wgpu::TextureView,
-    ui_mesh: GpuMesh,
-    ui_uniform: wgpu::Buffer,
-    ui_texture: wgpu::Texture,
-    _ui_view: wgpu::TextureView,
-    ui_bg: wgpu::BindGroup,
-    ui_w: u32,
-    ui_h: u32,
     laser_mesh: GpuMesh,
     laser_uniform: wgpu::Buffer,
     laser_bg: wgpu::BindGroup,
@@ -129,8 +122,6 @@ impl XrOverlays {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
-        ui_w: u32,
-        ui_h: u32,
     ) -> Result<Self> {
         let device = device.clone();
         let queue = queue.clone();
@@ -287,34 +278,6 @@ impl XrOverlays {
         let (white_tex, white_view) =
             create_rgba_texture(&device, &queue, &[255, 255, 255, 255], 1, 1);
 
-        let ui_mesh = upload_textured_mesh(&device, &ui_plane_submesh())?;
-        let blank = vec![0u8; (ui_w * ui_h * 4) as usize];
-        let (ui_texture, ui_view) = create_rgba_texture(&device, &queue, &blank, ui_w, ui_h);
-        let ui_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("xr-ui-ubo"),
-            size: std::mem::size_of::<OverlayUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let ui_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("xr-ui-bg"),
-            layout: &tex_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: ui_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&ui_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
-
         let laser_mesh = upload_pos_mesh(&device, &laser_beam_submesh())?;
         let laser_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("xr-laser-ubo"),
@@ -340,47 +303,10 @@ impl XrOverlays {
             sampler,
             white_tex,
             white_view,
-            ui_mesh,
-            ui_uniform,
-            ui_texture,
-            _ui_view: ui_view,
-            ui_bg,
-            ui_w,
-            ui_h,
             laser_mesh,
             laser_uniform,
             laser_bg,
         })
-    }
-
-    pub fn upload_ui_canvas(&self, pixels: &[u8], w: u32, h: u32) {
-        if w != self.ui_w || h != self.ui_h || pixels.len() < (w * h * 4) as usize {
-            log::warn!(
-                "XR UI canvas size mismatch (got {w}x{h}, expect {}x{})",
-                self.ui_w,
-                self.ui_h
-            );
-            return;
-        }
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.ui_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 4),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
     }
 
     pub fn upload_controller(&self, mesh: &CpuTexturedMesh) -> Result<GpuController> {
@@ -466,23 +392,6 @@ impl XrOverlays {
                 pass.draw_indexed(0..sub.mesh.index_count, 0, 0..1);
             }
         });
-    }
-
-    pub fn draw_dash(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        color_view: &wgpu::TextureView,
-        depth_view: &wgpu::TextureView,
-        view_proj: Mat4,
-        model: Mat4,
-    ) {
-        let mut pass = begin_load_pass(encoder, color_view, depth_view, "xr-overlay-dash");
-        pass.set_pipeline(&self.tex_pipeline);
-        write_uniforms(&self.queue, &self.ui_uniform, view_proj * model, [1.0; 4]);
-        pass.set_bind_group(0, &self.ui_bg, &[]);
-        pass.set_vertex_buffer(0, self.ui_mesh.vbo.slice(..));
-        pass.set_index_buffer(self.ui_mesh.ibo.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.ui_mesh.index_count, 0, 0..1);
     }
 
     pub fn draw_laser(
@@ -630,23 +539,6 @@ fn upload_pos_mesh(device: &wgpu::Device, sub: &CpuSubmesh) -> Result<GpuMesh> {
         ibo,
         index_count: sub.indices.len() as u32,
     })
-}
-
-/// Unit quad in local XY (scaled by `dash_quad_model`). UV: top-left origin.
-fn ui_plane_submesh() -> CpuSubmesh {
-    CpuSubmesh {
-        positions: vec![
-            [-0.5, -0.5, 0.0],
-            [0.5, -0.5, 0.0],
-            [0.5, 0.5, 0.0],
-            [-0.5, 0.5, 0.0],
-        ],
-        uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
-        indices: vec![0, 1, 2, 0, 2, 3],
-        base_color: None,
-        base_color_factor: [1.0, 1.0, 1.0, 1.0],
-        node_index: 0,
-    }
 }
 
 /// Unit box along local -Z from z=0 to z=-1.

@@ -21,10 +21,9 @@ use alchemy_protocol::{input_buttons, DEFAULT_MOVE_SPEED};
 
 use super::super::hotswitch::{HotswitchConfig, HotswitchController};
 use super::input::{
-    aim_orient_from_smoothed_dir, classify_context_board_ray, context_board_model_at,
-    dash_quad_model, freeze_context_board, laser_length, laser_length_context_board,
-    laser_length_world, laser_model, openxr_pose_to_isometry, pose_to_ray, ray_hit_dash_quad,
-    ContextBoardRayHit, Ray,
+    aim_orient_from_smoothed_dir, classify_context_board_ray, freeze_context_board, laser_length,
+    laser_length_context_board, laser_length_world, laser_model, openxr_pose_to_isometry,
+    pose_to_ray, ray_hit_dash_quad, ContextBoardRayHit, Ray,
 };
 use super::loco::{combine_turn_axes, intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
 use super::math::{projection_from_fov_default, view_from_pose};
@@ -34,7 +33,8 @@ use super::wgpu_overlays::{GpuController, XrOverlays};
 use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialState, HandSide};
 use crate::mesh::CpuMesh;
 use crate::scene::{create_depth_view, MoveIntent, SceneGpu, SharedState, BOX_HALF_EXTENT};
-use crate::spatial_lens::{HandLaserState, InteractionLaserConfig};
+use crate::spatial_lens::{HandLaserState, InteractionLaserConfig, SpatialLensGpu};
+use crate::system_ui::dash_panel::{context_board_world_matrix, DashPanelPack};
 use crate::system_ui::{InventoryPeerRequest, LayoutTree, SystemUi, UiAction};
 use crate::turn::{update_turn_yaw, TURN_DEADZONE};
 use crate::world_hit::ray_hit_grabbable_boxes_with_extents;
@@ -276,13 +276,11 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     // Start at 0 so a delayed XR session remounts any pending mesh Desktop already queued
     // (boot empty shell or Join remount), matching Desktop's mesh_epoch: 0 init (x007d).
     let mut mesh_epoch = 0u64;
-    let overlays = XrOverlays::new(
-        bridge.device(),
-        bridge.queue(),
-        wgpu_format,
-        UI_CANVAS_W,
-        UI_CANVAS_H,
-    )?;
+    let overlays = XrOverlays::new(bridge.device(), bridge.queue(), wgpu_format)?;
+    let mut spatial_lens_gpu = SpatialLensGpu::new(bridge.device(), bridge.queue(), wgpu_format)?;
+    let mut dash_pack = DashPanelPack::default();
+    let mut ui_upload_headers: Vec<crate::spatial_lens::GpuPanelHeader> = Vec::new();
+    let mut ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim> = Vec::new();
 
     let mut ui = SystemUi::new();
     ui.state.home_session_actions_enabled = false;
@@ -313,7 +311,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     // Prefer Desktop-seeded logic when companion already pushed
     // (`home_session_actions_enabled` / `hotswitch_available` stay local).
     ui.pull_dash_logic(&shared);
-    ui.init_cpu_canvas(UI_CANVAS_W, UI_CANVAS_H)?;
+    ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
     ui.rebuild();
 
     let mut controller_gpu: Vec<GpuController> = Vec::new();
@@ -443,9 +441,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                         context_radial.close();
                         context_board = None;
                         context_leave_miss = 0;
-                        if let Some(gpu) = ui.gpu.as_mut() {
-                            gpu.clear_context_overlay_cache();
-                        }
                     } else {
                         if !context_radial.open {
                             let hand = context_save_owner.unwrap_or(HandSide::Right);
@@ -662,9 +657,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 context_board = None;
                 context_leave_miss = 0;
                 context_pending_anchor = None;
-                if let Some(gpu) = ui.gpu.as_mut() {
-                    gpu.clear_context_overlay_cache();
-                }
             }
             log::info!("XR menu → system_ui open={}", ui.state.open);
         }
@@ -683,9 +675,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                     let _ = context_radial.toggle_or_reanchor(HandSide::Left);
                     context_board = None;
                     context_leave_miss = 0;
-                    if let Some(gpu) = ui.gpu.as_mut() {
-                        gpu.clear_context_overlay_cache();
-                    }
                 } else if let Some(raw) = aim_left_pose {
                     context_pending_anchor = None;
                     let _ = context_radial.toggle_or_reanchor(HandSide::Left);
@@ -706,9 +695,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                     let _ = context_radial.toggle_or_reanchor(HandSide::Right);
                     context_board = None;
                     context_leave_miss = 0;
-                    if let Some(gpu) = ui.gpu.as_mut() {
-                        gpu.clear_context_overlay_cache();
-                    }
                 } else if let Some(raw) = aim_right_pose {
                     context_pending_anchor = None;
                     let _ = context_radial.toggle_or_reanchor(HandSide::Right);
@@ -798,9 +784,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             context_board = None;
             context_leave_miss = 0;
             context_pending_anchor = None;
-            if let Some(gpu) = ui.gpu.as_mut() {
-                gpu.clear_context_overlay_cache();
-            }
         } else if !context_radial.open {
             let grab_down = grip_down || select_down_for_ui;
             if grab_down {
@@ -834,7 +817,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
 
         // Context radial: world-anchored board; sustained hard miss → close (x00ce).
         let mut context_save_eid: Option<u32> = None;
-        let mut context_layout_dirty = false;
         if context_radial.open && !ui.state.open {
             // Open without a pose (aim missing at toggle) — freeze on smooth beam if possible.
             if context_board.is_none() {
@@ -898,6 +880,8 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                         context_leave_miss = 0;
                     }
                     ContextBoardRayHit::Miss => {
+                        // No UV → release cannot fire last Arc (aligned with Desktop).
+                        context_radial.clear_pointer();
                         // In-flight Save keeps the ring visible (progress status).
                         if !context_save_pending {
                             context_leave_miss = context_leave_miss.saturating_add(1);
@@ -914,9 +898,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 context_board = None;
                 context_leave_miss = 0;
                 context_pending_anchor = None;
-                if let Some(gpu) = ui.gpu.as_mut() {
-                    gpu.clear_context_overlay_cache();
-                }
             } else if let ContextEvent::Fired(ContextItemId::Save) =
                 context_radial.tick_interaction()
             {
@@ -925,7 +906,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             if context_radial.dirty {
                 context_radial::rebuild_layout(&mut context_tree, &context_radial);
                 context_radial.dirty = false;
-                context_layout_dirty = true;
             }
         } else {
             context_leave_miss = 0;
@@ -960,7 +940,6 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             if context_radial.open && context_radial.dirty {
                 context_radial::rebuild_layout(&mut context_tree, &context_radial);
                 context_radial.dirty = false;
-                context_layout_dirty = true;
             }
         }
 
@@ -1029,33 +1008,61 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             ui.clear_pointer();
         }
 
-        let dash_ui_model = if ui.state.open {
-            ui.prepare_cpu_canvas();
-            if let Some((pixels, cw, ch)) = ui.canvas_rgba() {
-                overlays.upload_ui_canvas(pixels, cw, ch);
+        // Pack Dash / Context into SpatialLensGpu (stage space · same as former textured quad).
+        ui_upload_headers.clear();
+        ui_upload_prims.clear();
+        let draw_ui_panels = if ui.state.open {
+            ui.prepare_dash_frame();
+            dash_pack.pack_dash(
+                &ui.tree,
+                UI_CANVAS_W as f32,
+                UI_CANVAS_H as f32,
+                head_pos,
+                head_orient,
+                0,
+                0,
+            );
+            if let Some(h) = dash_pack.header.take() {
+                ui_upload_headers.push(h);
             }
-            Some(dash_quad_model(head_pos, head_orient))
+            ui_upload_prims.extend_from_slice(&dash_pack.prims);
+            true
         } else if context_radial.open {
             if context_tree.draws.is_empty() {
                 context_radial::rebuild_layout(&mut context_tree, &context_radial);
-                context_layout_dirty = true;
             }
-            if let Some(gpu) = ui.gpu.as_mut() {
-                gpu.prepare_context_overlay(
+            if let Some((center, orient)) = context_board {
+                let (bw, bh) =
+                    context_radial::context_board_size(UI_CANVAS_W as f32, UI_CANVAS_H as f32);
+                dash_pack.pack_board(
                     &context_tree,
-                    context_layout_dirty,
-                    context_radial.pointer,
+                    UI_CANVAS_W as f32,
+                    UI_CANVAS_H as f32,
+                    bw,
+                    bh,
+                    context_board_world_matrix(center, orient),
+                    0,
+                    0,
                 );
+                if let Some(h) = dash_pack.header.take() {
+                    ui_upload_headers.push(h);
+                }
+                ui_upload_prims.extend_from_slice(&dash_pack.prims);
+                true
+            } else {
+                false
             }
-            if let Some((pixels, cw, ch)) = ui.canvas_rgba() {
-                overlays.upload_ui_canvas(pixels, cw, ch);
-            }
-            context_board.map(|(center, orient)| {
-                context_board_model_at(center, orient, UI_CANVAS_W as f32, UI_CANVAS_H as f32)
-            })
         } else {
-            None
+            false
         };
+        if draw_ui_panels && !ui_upload_headers.is_empty() {
+            spatial_lens_gpu.upload(
+                bridge.device(),
+                bridge.queue(),
+                &ui_upload_headers,
+                &ui_upload_prims,
+            );
+        }
 
         let highlight = held_grab.or(world_hit_id);
 
@@ -1171,13 +1178,15 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                     }
                 },
             );
-            if let Some(model) = dash_ui_model {
-                overlays.draw_dash(
+            if draw_ui_panels && !ui_upload_headers.is_empty() {
+                // Dash/Context are stage-space (same as former textured quad).
+                spatial_lens_gpu.draw(
                     &mut encoder,
+                    bridge.queue(),
                     &eyes[eye],
                     depths[eye],
-                    view_proj_stage,
-                    model,
+                    view_stage,
+                    proj,
                 );
             }
             if let Some(model) = laser_draw {
@@ -1542,13 +1551,7 @@ fn snap_and_freeze_context(
     head_orient: Quat,
 ) -> ((Vec3, Quat), (Vec3, Quat)) {
     let snapped = laser.snap_hand(hand, raw);
-    let (c, o, _) = freeze_context_board(
-        snapped.0,
-        snapped.1,
-        head_orient,
-        UI_CANVAS_W as f32,
-        UI_CANVAS_H as f32,
-    );
+    let (c, o) = freeze_context_board(snapped.0, snapped.1, head_orient);
     ((c, o), snapped)
 }
 

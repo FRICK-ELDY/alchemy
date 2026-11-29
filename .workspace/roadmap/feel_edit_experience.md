@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** Dash UI 土台 **foundation F2** [x00f8](slices/x00f8-ui-instanced-f2.md)（**S1–S2 done** · 次 **S3** Dash 切替+CPU Canvas 削除）。または **T2 / E2-1**（人承認）。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** Dash UI 土台 **foundation F2** [x00f8](slices/x00f8-ui-instanced-f2.md)（**S1–S3 done** · 次 **S4** dirty/partial upload + Lens 旧 uber 削除）。または **T2 / E2-1**（人承認）。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -343,7 +343,7 @@ DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
 |:---|:---|:---|:---|
 | **x00f6** | [dash-plate-u0](slices/x00f6-dash-plate-u0.md) | **U0** | **reverted** — Dual 板撤回 |
 | **x00f7** | [ui-core-f1](slices/x00f7-ui-core-f1.md) | **foundation F1** | **done** — ui-core 新設・Theme←glass・PaintList・wasm CI |
-| **x00f8** | [ui-instanced-f2](slices/x00f8-ui-instanced-f2.md) | **foundation F2** | **in_progress** — S1–S2 done · 残り S3–S4 |
+| **x00f8** | [ui-instanced-f2](slices/x00f8-ui-instanced-f2.md) | **foundation F2** | **in_progress** — S1–S3 done · 残り S4 |
 | **x00f9+** | （未定） | **F2.5** / **T2** | `ui-text`／CJK＋IME（人承認） |
 
 ---

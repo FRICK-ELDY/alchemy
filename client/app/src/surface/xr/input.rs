@@ -8,13 +8,9 @@
 use glam::{Mat4, Quat, Vec3};
 
 use crate::scene::EntityPose;
+pub use crate::system_ui::dash_panel::{QUAD_DISTANCE, QUAD_HEIGHT, QUAD_WIDTH};
 pub use crate::world_hit::Ray;
 use crate::world_hit::MAX_HIT_DISTANCE as LASER_MAX_LENGTH;
-
-/// Head-locked dash quad in view/local space (meters). Centered, facing -Z of head.
-pub const QUAD_WIDTH: f32 = 1.2;
-pub const QUAD_HEIGHT: f32 = 0.675; // 16:9
-pub const QUAD_DISTANCE: f32 = 1.4;
 
 /// Stop the beam this far short of the dash plane so the tip sits in front (same projection as UI).
 pub const LASER_TIP_GAP: f32 = 0.02;
@@ -151,42 +147,15 @@ pub fn openxr_pose_to_isometry(pose: openxr::Posef) -> (Vec3, Quat) {
     )
 }
 
-/// Model matrix for the dash quad (world), for drawing.
-pub fn dash_quad_model(head_pos: Vec3, head_orient: Quat) -> Mat4 {
-    let forward = head_orient * Vec3::NEG_Z;
-    let center = head_pos + forward * QUAD_DISTANCE;
-    Mat4::from_scale_rotation_translation(
-        Vec3::new(QUAD_WIDTH, QUAD_HEIGHT, 1.0),
-        head_orient,
-        center,
-    )
-}
-
 /// Freeze Context board in world at open/re-anchor (aim forward + face head).
 ///
-/// Returns `(center, face_orient, model)`. Board stays put until close / re-anchor.
-pub fn freeze_context_board(
-    aim_pos: Vec3,
-    aim_orient: Quat,
-    head_orient: Quat,
-    canvas_w: f32,
-    canvas_h: f32,
-) -> (Vec3, Quat, Mat4) {
+/// Returns `(center, face_orient)`. Draw with unscaled
+/// [`crate::system_ui::dash_panel::context_board_world_matrix`] + `dimensions` meters
+/// (x00f8 S3). Hit uses the same center/orient via [`classify_context_board_ray`].
+pub fn freeze_context_board(aim_pos: Vec3, aim_orient: Quat, head_orient: Quat) -> (Vec3, Quat) {
     let forward = aim_orient * Vec3::NEG_Z;
     let center = aim_pos + forward * crate::context_radial::CONTEXT_FORWARD_M;
-    let model = context_board_model_at(center, head_orient, canvas_w, canvas_h);
-    (center, head_orient, model)
-}
-
-/// Model matrix for a world-anchored Context board (aspect-matched to canvas).
-pub fn context_board_model_at(
-    center: Vec3,
-    face_orient: Quat,
-    canvas_w: f32,
-    canvas_h: f32,
-) -> Mat4 {
-    let (bw, bh) = crate::context_radial::context_board_size(canvas_w, canvas_h);
-    Mat4::from_scale_rotation_translation(Vec3::new(bw, bh, 1.0), face_orient, center)
+    (center, head_orient)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -409,8 +378,7 @@ mod tests {
         let aim_pos = Vec3::new(0.0, 1.4, 0.0);
         let aim_orient = Quat::IDENTITY;
         let head_orient = Quat::IDENTITY;
-        let (center, orient, _) =
-            freeze_context_board(aim_pos, aim_orient, head_orient, 960.0, 540.0);
+        let (center, orient) = freeze_context_board(aim_pos, aim_orient, head_orient);
         let ray = pose_to_ray(aim_pos, aim_orient);
         match classify_context_board_ray(center, orient, ray, 960.0, 540.0) {
             ContextBoardRayHit::Inside { px, py } => {
@@ -424,8 +392,7 @@ mod tests {
     #[test]
     fn frozen_context_board_miss_closes_path() {
         let aim_pos = Vec3::ZERO;
-        let (center, orient, _) =
-            freeze_context_board(aim_pos, Quat::IDENTITY, Quat::IDENTITY, 960.0, 540.0);
+        let (center, orient) = freeze_context_board(aim_pos, Quat::IDENTITY, Quat::IDENTITY);
         let ray = Ray {
             origin: aim_pos,
             dir: Vec3::X,
@@ -439,8 +406,7 @@ mod tests {
     #[test]
     fn context_board_edge_keeps_clamped_pointer() {
         let aim_pos = Vec3::new(0.0, 1.4, 0.0);
-        let (center, orient, _) =
-            freeze_context_board(aim_pos, Quat::IDENTITY, Quat::IDENTITY, 960.0, 540.0);
+        let (center, orient) = freeze_context_board(aim_pos, Quat::IDENTITY, Quat::IDENTITY);
         let (bw, _bh) = crate::context_radial::context_board_size(960.0, 540.0);
         // Aim slightly past the right edge but inside leave pad.
         let edge_x = bw * 0.5 * 1.1;
