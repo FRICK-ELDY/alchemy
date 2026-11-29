@@ -1,7 +1,7 @@
 # Alchemy Dash — UI 土台（Foundation）設計正本
 
 * **種別**: 体験本線 **U 帯の土台設計**（[dash_single_board_plan.md](dash_single_board_plan.md) の P1〜P6 を満たす具体設計）
-* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。次は **F2**（`x00f8` 想定）
+* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。**F2** [x00f8](slices/x00f8-ui-instanced-f2.md) in_progress（**S1 done** · S2–S4）
 * **前提**: [dash_single_board_plan.md](dash_single_board_plan.md)（P1〜P6・x00f6 の禁止パターン） · [Spatial Lens 設計](alchemy_zero_base_spatial_ui_lens_uix_architecture.md)（`GpuUiPrim` / `GpuPanelHeader` / LOD の契約）
 * **切り出した計画**: [user_font_plan.md](user_font_plan.md)（ユーザーフォント） · [web_surface_plan.md](web_surface_plan.md)（Web Surface）
 * **ライセンス**: 新設クレートは `client/` 配下の MPL-2.0（② 必須コア）
@@ -91,8 +91,8 @@ flowchart TB
 - **CPU 側**（view / layout / paint / instance 書き込み）: dirty のときだけ動く。dirty でないフレームの CPU コストとアロケーションはゼロ
 - **GPU 側**: 毎フレーム `GpuPanelHeader` の pose を更新し、静的なインスタンスバッファを描く
 - **シェーダ**: 1 prim = 1 quad（自分の bbox だけをシェーディング）。AA は `fwidth` の画面空間幅で行う。全 prim を全画素でループする方式は禁止（P5）
-- **重ね方**: パネル内は奥の要素から手前へ、描く順番で重ねる。要素ごとの depth write はしない（同一平面なので Z ファイティングになる）。パネルを描き終えたら、外枠の形だけを depth に 1 回書く。Early-Z はパネル同士の間で効かせる
-- **DrawCall**: パネル 1 枚につき 1 回。半透明のパネルは奥から順に描く（「全パネルで 1 DrawCall」は Z ソートと両立しないので目標にしない）
+- **重ね方**: パネル内は奥の要素から手前へ、描く順番で重ねる。要素ごとの depth write はしない（同一平面なので Z ファイティングになる）。パネルを描き終えたら、外枠の形だけを depth に 1 回書く（**depth 封じ**）。半透明パネルは **view-space Z の back-to-front（BTF）を優先**する。BTF 下では「手前を先に描いて奥の FS を Early-Z で落とす」節約は **非保証**（合成正しさが先）。depth shell の読み手は、同フレームの後続ワールド／不透明、および最終 depth の一貫性
+- **DrawCall**: パネル 1 枚につき color（＋直後の depth shell）。半透明のパネルは奥から順に描く（「全パネルで 1 DrawCall」は Z ソートと両立しないので目標にしない）
 - **透明**: 背景板は α 0.92 程度のダークスモーク。背景ぼかし（backdrop blur）は使わない
 - **Desktop**: 画面空間の正射影で描く（ポーズが単位行列の特別な場合）。dp に DPR を掛け、辺を画素グリッドにスナップする。1px の枠線がにじまない
 - **XR**: ワールド内のパネルとして描く（頭前アンカーまたはワールドアンカー）
@@ -127,7 +127,7 @@ flowchart LR
     Header["GpuPanelHeader: pose, LOD - 毎フレーム"] --> Pipe
     Inst --> Pipe["パネルごとに 1 DrawCall, 奥から手前へ"]
     Pipe --> Lod{"LOD"}
-    Lod -->|"LOD0"| Direct["直接描画, 最後に外枠の depth を 1 回書く"]
+    Lod -->|"LOD0"| Direct["直接描画, color 直後に外枠 depth 封じ 1 回"]
     Lod -->|"LOD2"| Plate["ガラス板 1 quad"]
     Lod -.->|"LOD1 は F5 で追加"| Bake["パネルテクスチャへベイク"]
 ```
@@ -444,7 +444,7 @@ Quest 級の GPU は目標値として扱い、ビルドができた時点で計
 |:---|:---|:---|:---|
 | **F0** | この正本と、切り出した 2 文書 | roadmap から参照される | U-R0 |
 | **F1** | ui-core（Theme に `glass.rs` を吸収、UiBuilder、Interaction、トゥイーン表、`Resp<T>`、`TextShaper` トレイト） | wasm ビルドが CI で通る・PaintList スナップショットテスト | — |
-| **F2** | 共通のインスタンス描画（LOD0 / LOD2）、旧レイアウト用アダプタ、旧 CPU Canvas の削除、Spatial Lens の prim ループ廃止 | 描画経路が 1 本・dirty でないフレームの転送ゼロ | U-R2・U-R3 |
+| **F2** | 共通のインスタンス描画（LOD0 / LOD2）、旧レイアウト用アダプタ、旧 CPU Canvas の削除、Spatial Lens の prim ループ廃止 — [x00f8](slices/x00f8-ui-instanced-f2.md)（**S1 done** · S2–S4） | 描画経路が 1 本・dirty でないフレームの転送ゼロ | U-R2・U-R3 |
 | **F2.5** | `ui-text` の T1、同梱の既定フォント（MSDF とラスタ）、フォントチェーンの口 | 5x7 ビットマップの廃止 | U-R3 |
 | **F3** | Desktop の画面空間描画（画素一致）、`hit.rs` の共有、Desktop の IME の受け口 | Desktop と XR で入力契約が同じ | U-R1 |
 | **F4** | ページを `view` に書き直す（Settings から）→ アダプタの削除 | ヒット = 描画矩形のテスト・性能予算を満たす | U-R4 |

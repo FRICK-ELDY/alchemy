@@ -7,7 +7,7 @@
 * **拡張ギャップ（ヒッチ・IME）**: [memo/alchemy-expansion.md](memo/alchemy-expansion.md)（**E1 / E2** — 本線番号と非共有）
 * **アバター見た目・ダンス**: [memo/avatar-animation-ux.md](memo/avatar-animation-ux.md)（本線番号と非共有）
 * **既存 Facet 最小**: [slices/x000f-dash-facet-minimal.md](slices/x000f-dash-facet-minimal.md)（公式語彙のみ。**Fc 拡張は deferred** — §4.5）
-* **空きスライス ID**: **`x00f8`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
+* **空きスライス ID**: **`x00f9`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
 * **Dash 差し替え正本**: [dash_single_board_plan.md](dash_single_board_plan.md)（x00f6 Dual 撤回後の単一空間板）
 
 ### 番号規約
@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** Dash UI 土台 **F2**（共通インスタンス描画・旧 CPU Canvas 削除・[dash_ui_foundation.md](dash_ui_foundation.md)）を `x00f8` で切る想定。または **T2 / E2-1**（人承認）。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** Dash UI 土台 **foundation F2** [x00f8](slices/x00f8-ui-instanced-f2.md)（**S1 done** · 次 **S2** Layout adapter）。または **T2 / E2-1**（人承認）。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -342,8 +342,9 @@ DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
 | 候補 ID | slug | Wave | 状態 / DoD 要約 |
 |:---|:---|:---|:---|
 | **x00f6** | [dash-plate-u0](slices/x00f6-dash-plate-u0.md) | **U0** | **reverted** — Dual 板撤回 |
-| **x00f7** | [ui-core-f1](slices/x00f7-ui-core-f1.md) | **foundation F1** | ui-core 新設・Theme←glass・PaintList スナップショット・wasm CI |
-| **x00f8+** | （未定） | **F2** / **T2** | インスタンス描画／CJK＋IME（人承認） |
+| **x00f7** | [ui-core-f1](slices/x00f7-ui-core-f1.md) | **foundation F1** | **done** — ui-core 新設・Theme←glass・PaintList・wasm CI |
+| **x00f8** | [ui-instanced-f2](slices/x00f8-ui-instanced-f2.md) | **foundation F2** | **in_progress** — S1 done（instanced Lens）· 残り S2–S4 |
+| **x00f9+** | （未定） | **F2.5** / **T2** | `ui-text`／CJK＋IME（人承認） |
 
 ---
 
@@ -403,4 +404,6 @@ DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
 | 2026-11-29 | [x00f6](slices/x00f6-dash-plate-u0.md) **reverted**（Dual 撤回）。U0.1 草稿破棄。差し替え正本 [dash_single_board_plan.md](dash_single_board_plan.md)。次 U-R1（`x00f7` 想定） |
 | 2026-11-29 | Dash UI 土台の設計正本 [dash_ui_foundation.md](dash_ui_foundation.md) を作成（直接インスタンス描画・`NodeKey` と `view` API・Radix / Tailwind / shadcn 系トークン・MSDF とラスタの 2 アトラス・F2 で旧 CPU Canvas 削除）。切り出し: [user_font_plan.md](user_font_plan.md) / [web_surface_plan.md](web_surface_plan.md)。次 F1（`x00f7` 想定） |
 | 2026-11-29 | [x00f7](slices/x00f7-ui-core-f1.md) F1 発行・実装（`alchemy-ui-core`・Theme が glass トークン SSoT・wasm CI） |
+| 2026-11-29 | [x00f8](slices/x00f8-ui-instanced-f2.md) foundation F2 草稿（S1 パイプライン → S2 アダプタ → S3 Dash 切替+CPU Canvas 削除 → S4 dirty/Lens） |
+| 2026-11-29 | x00f8 **S1**: `instanced_prim.wgsl`・Lens 本線を 1 prim=1 quad に切替（`uber_sdf` は S4 まで残置） |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |

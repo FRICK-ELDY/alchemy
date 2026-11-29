@@ -1,34 +1,89 @@
-//! Uber-SDF wgpu pipeline for Spatial Lens panels (x00ba / x00ed).
+//! Instanced Spatial Lens GPU (x00f8 S1 / foundation F2).
 //!
-//! Guarantees: naga-valid WGSL; upload headers/prims; cached bind group; premul α without depth write;
-//! Tier-1 Static MSDF atlas bind (texture + sampler).
-//! Non-guarantees: XR CompositionLayerQuad; multi-eye UBO split; CJK dynamic atlas.
+//! Guarantees: naga-valid WGSL; 1 prim = 1 quad; LOD0 / LOD2;
+//! per panel **color then depth shell**; **view-space Z back-to-front** (premul α, §3.1);
+//! upload headers/prims; cached bind group; premul α without depth write on color pass;
+//! Tier-1 Static MSDF atlas bind.
+//!
+//! Depth shell intent: seal panel depth for later world / opaque readers in the frame.
+//! Classic “draw near first → skip far FS” Early-Z does **not** apply between translucent
+//! panels here — BTF color order is required for correct α; shell still runs after each
+//! panel so the depth buffer ends consistent.
+//!
+//! Non-guarantees: XR CompositionLayerQuad; multi-eye UBO split; CJK dynamic atlas;
+//! deletion of legacy `uber_sdf.wgsl` (→ S4; shared shading still duplicated until then).
 
 #![forbid(unsafe_code)]
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 
 use super::msdf::{bake_static_atlas, ATLAS_SIZE};
 use super::prim::{GpuPanelHeader, GpuUiPrim};
-use super::shaders::UBER_SDF_WGSL;
+use super::shaders::{INSTANCED_PRIM_WGSL, UBER_SDF_WGSL};
 
+pub const VS_PRIM: &str = "vs_prim_quad";
+pub const FS_PRIM: &str = "fs_prim";
+pub const VS_PLATE: &str = "vs_panel_plate";
+pub const FS_LOD2: &str = "fs_lod2";
+pub const FS_DEPTH: &str = "fs_depth_mask";
+
+/// Legacy Uber-SDF entry points (validation / S4 removal).
 pub const VS_ENTRY: &str = "vs_panel_quad";
 pub const FS_ENTRY: &str = "fs_uber_sdf";
+
+/// Logical frame uniform (mat4x4 + 4×u32). Dynamic-offset slots are 256B-aligned.
+const FRAME_UNIFORM_SIZE: u64 = 80;
+const FRAME_DYNAMIC_ALIGN: u64 = 256;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameUniforms {
     view_proj: [[f32; 4]; 4],
+    /// Index into the GPU `panels` storage buffer (not draw-order index).
+    panel_index: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
-/// Parse + validate Uber-SDF WGSL (wgpu re-exported naga; no new dep).
+#[derive(Clone, Copy)]
+struct PanelDraw {
+    /// Storage-buffer panel index (stable across back-to-front reorder).
+    storage_index: u32,
+    lod_level: u32,
+    prim_count: u32,
+    /// World translation of the panel (column 3 of `world_matrix`).
+    world_pos: [f32; 3],
+}
+
+impl PanelDraw {
+    /// True when this panel emits color (and therefore a depth shell).
+    #[inline]
+    fn draws_color(self) -> bool {
+        self.lod_level >= 2 || self.prim_count > 0
+    }
+}
+
+/// Parse + validate legacy Uber-SDF WGSL (kept until S4).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn validate_uber_sdf_wgsl() -> Result<(), String> {
-    let module = wgpu::naga::front::wgsl::parse_str(UBER_SDF_WGSL).map_err(|e| e.to_string())?;
-    for name in [VS_ENTRY, FS_ENTRY] {
-        if !module.entry_points.iter().any(|ep| ep.name == name) {
+    validate_wgsl_entries(UBER_SDF_WGSL, &[VS_ENTRY, FS_ENTRY])
+}
+
+/// Parse + validate instanced prim WGSL (x00f8 S1).
+pub fn validate_instanced_prim_wgsl() -> Result<(), String> {
+    validate_wgsl_entries(
+        INSTANCED_PRIM_WGSL,
+        &[VS_PRIM, FS_PRIM, VS_PLATE, FS_LOD2, FS_DEPTH],
+    )
+}
+
+fn validate_wgsl_entries(source: &str, entries: &[&str]) -> Result<(), String> {
+    let module = wgpu::naga::front::wgsl::parse_str(source).map_err(|e| e.to_string())?;
+    for name in entries {
+        if !module.entry_points.iter().any(|ep| ep.name == *name) {
             return Err(format!("missing entry point {name}"));
         }
     }
@@ -41,7 +96,9 @@ pub fn validate_uber_sdf_wgsl() -> Result<(), String> {
 }
 
 pub struct SpatialLensGpu {
-    pipeline: wgpu::RenderPipeline,
+    color_pipeline: wgpu::RenderPipeline,
+    lod2_pipeline: wgpu::RenderPipeline,
+    depth_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     frame_buf: wgpu::Buffer,
     panel_buf: wgpu::Buffer,
@@ -51,7 +108,12 @@ pub struct SpatialLensGpu {
     bind_group: wgpu::BindGroup,
     panel_cap: u64,
     prim_cap: u64,
-    panel_count: u32,
+    frame_slot_cap: u64,
+    panels: Vec<PanelDraw>,
+    /// Reused each `draw` (back-to-front indices into `panels`).
+    draw_order: Vec<usize>,
+    /// Reused each `draw` (256B-aligned frame UBO staging).
+    frame_staging: Vec<u8>,
 }
 
 impl SpatialLensGpu {
@@ -61,8 +123,8 @@ impl SpatialLensGpu {
         surface_format: wgpu::TextureFormat,
     ) -> Result<Self> {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spatial-lens-uber-sdf"),
-            source: wgpu::ShaderSource::Wgsl(UBER_SDF_WGSL.into()),
+            label: Some("spatial-lens-instanced-prim"),
+            source: wgpu::ShaderSource::Wgsl(INSTANCED_PRIM_WGSL.into()),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -73,8 +135,8 @@ impl SpatialLensGpu {
                     visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(FRAME_UNIFORM_SIZE),
                     },
                     count: None,
                 },
@@ -90,7 +152,7 @@ impl SpatialLensGpu {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -123,22 +185,21 @@ impl SpatialLensGpu {
             push_constant_ranges: &[],
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("spatial-lens-rp"),
+        let color_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("spatial-lens-instanced-color"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some(VS_ENTRY),
+                entry_point: Some(VS_PRIM),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some(FS_ENTRY),
+                entry_point: Some(FS_PRIM),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: surface_format,
-                    // Uber-SDF outputs premultiplied RGBA (over_premul / to_premul in WGSL).
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -150,7 +211,6 @@ impl SpatialLensGpu {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                // Premul α blend: do not punch holes in world geometry behind soft edges.
                 depth_write_enabled: false,
                 depth_compare: wgpu::CompareFunction::LessEqual,
                 stencil: wgpu::StencilState::default(),
@@ -161,12 +221,84 @@ impl SpatialLensGpu {
             cache: None,
         });
 
-        let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("spatial-lens-frame"),
-            size: std::mem::size_of::<FrameUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let lod2_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("spatial-lens-lod2"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(VS_PLATE),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(FS_LOD2),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
         });
+
+        let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("spatial-lens-depth-shell"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(VS_PLATE),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(FS_DEPTH),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let frame_slot_cap = 4u64;
+        let frame_buf = empty_uniform(
+            device,
+            "spatial-lens-frame",
+            frame_slot_cap * FRAME_DYNAMIC_ALIGN,
+        );
 
         let (msdf_view, msdf_samp) = create_msdf_atlas(device, queue);
 
@@ -193,7 +325,9 @@ impl SpatialLensGpu {
         );
 
         Ok(Self {
-            pipeline,
+            color_pipeline,
+            lod2_pipeline,
+            depth_pipeline,
             bind_group_layout,
             frame_buf,
             panel_buf,
@@ -203,7 +337,10 @@ impl SpatialLensGpu {
             bind_group,
             panel_cap,
             prim_cap,
-            panel_count: 0,
+            frame_slot_cap,
+            panels: Vec::new(),
+            draw_order: Vec::new(),
+            frame_staging: Vec::new(),
         })
     }
 
@@ -221,7 +358,16 @@ impl SpatialLensGpu {
         if !prims.is_empty() {
             queue.write_buffer(&self.prim_buf, 0, bytemuck::cast_slice(prims));
         }
-        self.panel_count = headers.len() as u32;
+        self.panels.clear();
+        self.panels.extend(headers.iter().enumerate().map(|(i, h)| {
+            let t = h.world_matrix[3];
+            PanelDraw {
+                storage_index: i as u32,
+                lod_level: h.lod_level,
+                prim_count: h.prim_count,
+                world_pos: [t[0], t[1], t[2]],
+            }
+        }));
     }
 
     fn ensure_caps(&mut self, device: &wgpu::Device, panels: u64, prims: u64) {
@@ -246,6 +392,15 @@ impl SpatialLensGpu {
             );
             rebuilt = true;
         }
+        if panels > self.frame_slot_cap {
+            self.frame_slot_cap = panels.next_power_of_two();
+            self.frame_buf = empty_uniform(
+                device,
+                "spatial-lens-frame",
+                self.frame_slot_cap * FRAME_DYNAMIC_ALIGN,
+            );
+            rebuilt = true;
+        }
         if rebuilt {
             self.bind_group = make_bind_group(
                 device,
@@ -260,7 +415,7 @@ impl SpatialLensGpu {
     }
 
     pub fn draw(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         color_view: &wgpu::TextureView,
@@ -268,16 +423,34 @@ impl SpatialLensGpu {
         view: Mat4,
         proj: Mat4,
     ) {
-        if self.panel_count == 0 {
+        if self.panels.is_empty() {
             return;
         }
-        let uniforms = FrameUniforms {
-            view_proj: (proj * view).to_cols_array_2d(),
-        };
-        queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&uniforms));
+
+        self.draw_order.clear();
+        self.draw_order.extend(0..self.panels.len());
+        sort_back_to_front_view_z(view, &self.panels, &mut self.draw_order);
+
+        let view_proj = (proj * view).to_cols_array_2d();
+        let staging_len = self.panels.len() * FRAME_DYNAMIC_ALIGN as usize;
+        self.frame_staging.resize(staging_len, 0);
+        // Slots are densely 0..n-1; each write overwrites the used 80B — no full clear.
+        for panel in &self.panels {
+            let uniforms = FrameUniforms {
+                view_proj,
+                panel_index: panel.storage_index,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
+            };
+            let off = panel.storage_index as usize * FRAME_DYNAMIC_ALIGN as usize;
+            self.frame_staging[off..off + FRAME_UNIFORM_SIZE as usize]
+                .copy_from_slice(bytemuck::bytes_of(&uniforms));
+        }
+        queue.write_buffer(&self.frame_buf, 0, &self.frame_staging);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("spatial-lens-pass"),
+            label: Some("spatial-lens-panels"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: color_view,
                 resolve_target: None,
@@ -297,10 +470,45 @@ impl SpatialLensGpu {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.draw(0..6, 0..self.panel_count);
+
+        for &di in &self.draw_order {
+            let panel = self.panels[di];
+            if !panel.draws_color() {
+                // Empty LOD0: no color and no depth shell (avoid invisible world occluders).
+                continue;
+            }
+            let dyn_off = panel.storage_index * (FRAME_DYNAMIC_ALIGN as u32);
+            pass.set_bind_group(0, &self.bind_group, &[dyn_off]);
+
+            if panel.lod_level >= 2 {
+                pass.set_pipeline(&self.lod2_pipeline);
+                pass.draw(0..6, 0..1);
+            } else {
+                pass.set_pipeline(&self.color_pipeline);
+                pass.draw(0..6, 0..panel.prim_count);
+            }
+
+            // Seal this panel's depth before the next (nearer) panel's color. Does not buy
+            // translucent FS Early-Z under BTF; it keeps the depth buffer consistent (§3.1).
+            pass.set_pipeline(&self.depth_pipeline);
+            pass.draw(0..6, 0..1);
+        }
     }
+}
+
+/// View-space Z of a world point (camera looks down −Z; more negative = farther).
+#[inline]
+fn view_space_z(view: Mat4, world_pos: [f32; 3]) -> f32 {
+    (view * Vec3::from_array(world_pos).extend(1.0)).z
+}
+
+/// Sort `order` (indices into `panels`) back-to-front by view-space Z (far / more-negative first).
+fn sort_back_to_front_view_z(view: Mat4, panels: &[PanelDraw], order: &mut [usize]) {
+    order.sort_by(|&a, &b| {
+        let za = view_space_z(view, panels[a].world_pos);
+        let zb = view_space_z(view, panels[b].world_pos);
+        za.partial_cmp(&zb).unwrap_or(std::cmp::Ordering::Equal)
+    });
 }
 
 fn create_msdf_atlas(
@@ -370,7 +578,11 @@ fn make_bind_group(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: frame.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: frame,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(FRAME_UNIFORM_SIZE),
+                }),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -401,6 +613,15 @@ fn empty_storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer 
     })
 }
 
+fn empty_uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size.max(FRAME_DYNAMIC_ALIGN),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +629,181 @@ mod tests {
     #[test]
     fn uber_sdf_wgsl_naga_validates() {
         validate_uber_sdf_wgsl().expect("uber_sdf.wgsl must parse under naga");
+    }
+
+    #[test]
+    fn instanced_prim_wgsl_naga_validates() {
+        validate_instanced_prim_wgsl().expect("instanced_prim.wgsl must parse under naga");
+    }
+
+    #[test]
+    fn frame_uniforms_size_matches_buffer() {
+        assert_eq!(
+            std::mem::size_of::<FrameUniforms>() as u64,
+            FRAME_UNIFORM_SIZE
+        );
+    }
+
+    #[test]
+    fn instanced_prim_mentions_contract() {
+        assert!(INSTANCED_PRIM_WGSL.contains("GpuUiPrim"));
+        assert!(INSTANCED_PRIM_WGSL.contains("GpuPanelHeader"));
+        assert!(INSTANCED_PRIM_WGSL.contains(VS_PRIM));
+        assert!(INSTANCED_PRIM_WGSL.contains(FS_PRIM));
+        assert!(INSTANCED_PRIM_WGSL.contains(VS_PLATE));
+        assert!(INSTANCED_PRIM_WGSL.contains(FS_LOD2));
+        assert!(INSTANCED_PRIM_WGSL.contains(FS_DEPTH));
+        assert!(INSTANCED_PRIM_WGSL.contains("sample_direct_number"));
+        assert!(INSTANCED_PRIM_WGSL.contains("u64_div10"));
+        assert!(INSTANCED_PRIM_WGSL.contains("fwidth(d)"));
+        assert!(
+            INSTANCED_PRIM_WGSL.contains("mix(0.94, 1.06, clamp(local_uv.y, 0.0, 1.0))"),
+            "G0 vertical gradient must brighten toward board top (y-up)"
+        );
+        let lod2 = crate::spatial_lens::glass::lod2_wgsl_vec4_literal();
+        assert!(
+            INSTANCED_PRIM_WGSL.contains(&lod2),
+            "instanced LOD2 must match glass::LOD2_SHELL literal {lod2}"
+        );
+        let glow_stmt = crate::spatial_lens::glass::shell_glow_extent_wgsl_stmt();
+        assert!(
+            INSTANCED_PRIM_WGSL.contains(&glow_stmt),
+            "instanced soft-edge stmt must match glass::shell_glow_extent_wgsl_stmt `{glow_stmt}`"
+        );
+        assert!(INSTANCED_PRIM_WGSL.contains("fn to_premul("));
+        assert!(INSTANCED_PRIM_WGSL.contains("fn over_premul("));
+        assert!(
+            INSTANCED_PRIM_WGSL.contains("return to_premul(lod2)"),
+            "LOD2 must return premul (not straight RGBA)"
+        );
+        assert!(INSTANCED_PRIM_WGSL.contains("let fill_a = fill_g.a * inside;"));
+        assert!(
+            !INSTANCED_PRIM_WGSL.contains("to_premul(c)"),
+            "RoundedBox must not to_premul after coverage-scaled RGB"
+        );
+        assert!(INSTANCED_PRIM_WGSL.contains("sample_msdf"));
+        assert!(INSTANCED_PRIM_WGSL.contains("msdf_atlas"));
+        assert!(INSTANCED_PRIM_WGSL.contains("@binding(3)"));
+        assert!(INSTANCED_PRIM_WGSL.contains("@binding(4)"));
+        assert!(INSTANCED_PRIM_WGSL.contains("kind == 1u"));
+        assert!(INSTANCED_PRIM_WGSL.contains("direct_number_code_uv"));
+        // No pixel-loop over prims (P5): fs_prim shades one prim_index only.
+        let fs_prim = {
+            let start = INSTANCED_PRIM_WGSL.find("fn fs_prim(").expect("fs_prim fn");
+            let rest = &INSTANCED_PRIM_WGSL[start..];
+            let end = rest.find("\nfn ").unwrap_or(rest.len());
+            &rest[..end]
+        };
+        assert!(
+            !fs_prim.contains("prim_count") && !fs_prim.contains("loop {"),
+            "fs_prim must not walk panel prims"
+        );
+        let sample_msdf_rect_fn = {
+            let start = INSTANCED_PRIM_WGSL
+                .find("fn sample_msdf_rect(")
+                .expect("sample_msdf_rect fn");
+            let rest = &INSTANCED_PRIM_WGSL[start..];
+            let end = rest.find("\nfn ").unwrap_or(rest.len());
+            &rest[..end]
+        };
+        assert!(
+            sample_msdf_rect_fn.contains("vec2(local_uv.x, 1.0 - local_uv.y)"),
+            "sample_msdf_rect must flip V for board y-up"
+        );
+        assert!(INSTANCED_PRIM_WGSL.contains("textureSampleLevel"));
+        assert!(
+            !INSTANCED_PRIM_WGSL.contains("textureSample(msdf_atlas"),
+            "msdf must use textureSampleLevel, not textureSample"
+        );
+        let sample_msdf_fn = {
+            let start = INSTANCED_PRIM_WGSL
+                .find("fn sample_msdf(")
+                .expect("sample_msdf fn");
+            let rest = &INSTANCED_PRIM_WGSL[start..];
+            let end = rest.find("\nfn ").unwrap_or(rest.len());
+            &rest[..end]
+        };
+        assert!(
+            !sample_msdf_fn.contains("fwidth("),
+            "sample_msdf must not call fwidth (keep atlas AA contract; RoundedBox uses fwidth(d))"
+        );
+        use crate::spatial_lens::msdf::{
+            atlas_aa_half_wgsl_const, atlas_ascii_base_wgsl_const, atlas_cell_wgsl_const,
+            atlas_grid_wgsl_const, atlas_pad_wgsl_const, atlas_size_wgsl_const,
+        };
+        for lit in [
+            atlas_size_wgsl_const(),
+            atlas_cell_wgsl_const(),
+            atlas_pad_wgsl_const(),
+            atlas_grid_wgsl_const(),
+            atlas_ascii_base_wgsl_const(),
+            atlas_aa_half_wgsl_const(),
+        ] {
+            assert!(
+                INSTANCED_PRIM_WGSL.contains(&lit),
+                "instanced_prim missing atlas contract literal `{lit}`"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_lod0_skips_color_and_depth() {
+        let empty = PanelDraw {
+            storage_index: 0,
+            lod_level: 0,
+            prim_count: 0,
+            world_pos: [0.0; 3],
+        };
+        assert!(!empty.draws_color());
+        let lod2 = PanelDraw {
+            storage_index: 1,
+            lod_level: 2,
+            prim_count: 0,
+            world_pos: [0.0; 3],
+        };
+        assert!(lod2.draws_color());
+    }
+
+    #[test]
+    fn back_to_front_orders_far_first() {
+        // Identity view: world Z == view Z; more negative = farther.
+        let view = Mat4::IDENTITY;
+        let panels = [
+            PanelDraw {
+                storage_index: 0,
+                lod_level: 0,
+                prim_count: 1,
+                world_pos: [0.0, 0.0, -1.0], // near
+            },
+            PanelDraw {
+                storage_index: 1,
+                lod_level: 0,
+                prim_count: 1,
+                world_pos: [5.0, 0.0, -10.0], // far, offset on X (euclidean would still work;
+                                              // view-Z is what we assert)
+            },
+            PanelDraw {
+                storage_index: 2,
+                lod_level: 0,
+                prim_count: 1,
+                world_pos: [0.0, 0.0, -4.0], // mid
+            },
+        ];
+        let mut order = vec![0usize, 1, 2];
+        sort_back_to_front_view_z(view, &panels, &mut order);
+        assert_eq!(
+            order,
+            vec![1, 2, 0],
+            "expected far(-10) → mid(-4) → near(-1) by view-space Z"
+        );
+        assert!(
+            view_space_z(view, panels[order[0]].world_pos)
+                < view_space_z(view, panels[order[1]].world_pos)
+        );
+        assert!(
+            view_space_z(view, panels[order[1]].world_pos)
+                < view_space_z(view, panels[order[2]].world_pos)
+        );
     }
 
     #[test]
@@ -419,7 +815,6 @@ mod tests {
         assert!(UBER_SDF_WGSL.contains("sample_direct_number"));
         assert!(UBER_SDF_WGSL.contains("u64_div10"));
         assert!(UBER_SDF_WGSL.contains("payload.y"));
-        // G0 glass: glow payload + LOD2 ShellFill + inner gradient (y-up → top brighter).
         assert!(UBER_SDF_WGSL.contains("payload.z"));
         assert!(
             UBER_SDF_WGSL.contains("mix(0.94, 1.06, clamp(local_uv.y, 0.0, 1.0))"),
@@ -435,28 +830,24 @@ mod tests {
             UBER_SDF_WGSL.contains(&glow_stmt),
             "uber_sdf soft-edge stmt must match glass::shell_glow_extent_wgsl_stmt `{glow_stmt}`"
         );
-        // Premultiplied α path (pipeline uses PREMULTIPLIED_ALPHA_BLENDING).
         assert!(UBER_SDF_WGSL.contains("fn to_premul("));
         assert!(UBER_SDF_WGSL.contains("fn over_premul("));
         assert!(
             UBER_SDF_WGSL.contains("return to_premul(lod2)"),
             "LOD2 must return premul (not straight RGBA)"
         );
-        // RoundedBox: fill/border/glow already premul; do not to_premul again (cov²).
         assert!(UBER_SDF_WGSL.contains("let fill_a = fill_g.a * inside;"));
         assert!(UBER_SDF_WGSL.contains("over_premul(color, c)"));
         assert!(
             !UBER_SDF_WGSL.contains("to_premul(c)"),
             "RoundedBox must not to_premul after coverage-scaled RGB"
         );
-        // T1 Static MSDF.
         assert!(UBER_SDF_WGSL.contains("sample_msdf"));
         assert!(UBER_SDF_WGSL.contains("msdf_atlas"));
         assert!(UBER_SDF_WGSL.contains("@binding(3)"));
         assert!(UBER_SDF_WGSL.contains("@binding(4)"));
         assert!(UBER_SDF_WGSL.contains("kind == 1u"));
         assert!(UBER_SDF_WGSL.contains("direct_number_code_uv"));
-        // Board y-up vs atlas v0=glyph-top: flip V at sample time (bake untouched).
         let sample_msdf_rect_fn = {
             let start = UBER_SDF_WGSL
                 .find("fn sample_msdf_rect(")
@@ -469,7 +860,6 @@ mod tests {
             sample_msdf_rect_fn.contains("vec2(local_uv.x, 1.0 - local_uv.y)"),
             "sample_msdf_rect must flip V for board y-up"
         );
-        // Derivative-uniform sampling inside `sample_msdf` only (RoundedBox may use fwidth later).
         assert!(UBER_SDF_WGSL.contains("textureSampleLevel"));
         assert!(
             !UBER_SDF_WGSL.contains("textureSample(msdf_atlas"),
@@ -487,7 +877,6 @@ mod tests {
             !sample_msdf_fn.contains("fwidth("),
             "sample_msdf must not call fwidth (non-uniform prim paths)"
         );
-        // Atlas contract literals must match msdf.rs (G0-style sync).
         use crate::spatial_lens::msdf::{
             atlas_aa_half_wgsl_const, atlas_ascii_base_wgsl_const, atlas_cell_wgsl_const,
             atlas_grid_wgsl_const, atlas_pad_wgsl_const, atlas_size_wgsl_const,
