@@ -1,18 +1,21 @@
-//! LayoutTree → PaintList → GpuUiPrim adapter (x00f8 S2 / foundation F2).
+//! LayoutTree / Settings view → PaintList → GpuUiPrim adapter (x00f8 S2 / foundation F2·F4).
 //!
 //! Guarantees: pure conversion; same draw order as `LayoutTree.draws`; Rect / Label / Icon;
 //! **scissor `clip` preserved** into GPU `clip_rect` (Settings scroll etc.); ASCII-only labels
 //! → Tier-1 MsdfGlyph / raster via `alchemy_ui_text`; snapshot-stable PaintList lines;
-//! GPU prim spans for S4 partial upload.
+//! GPU prim spans for S4 partial upload; [`append_adapted_layout`] for view overlays.
 //!
 //! Non-guarantees:
-//! - pixel-perfect Desktop snap (→ F3); CPU paint skip on clean frames (→ F4)
+//! - CPU paint skip on clean frames (partial; Settings is view, other pages still LayoutTree)
 //! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
 //!   muted flat rect placeholders until a later icon path
-//! - **Dash hit input via `AdaptedLayout`** — S3 keeps [`LayoutTree::hit_test`] / `WidgetId`;
-//!   [`AdaptedHit`] only carries widget+rect for diagnostics / future maps
 //! - CJK / mixed-script labels (any non-ASCII → one placeholder rect)
 //! - PaintList `PrimRange` == GPU prim count (GlyphRun expands; see [`GpuPrimSpan`])
+//!
+//! # Hit input (F4)
+//! Chrome / tabs / enter modal: [`LayoutTree::hit_test`]. Settings body: [`AdaptedHit`] on the
+//! Settings [`AdaptedLayout`] (Desktop snaps those rects in place with paint — x00fa).
+//! [`SystemUi`] merges both; enter modal clears the Settings overlay so Cancel stays on top.
 //!
 //! # Coordinates
 //! `LayoutTree` is **top-left / y-down** (canvas px ≈ panel dp for S2).
@@ -52,8 +55,8 @@ pub struct LabelRun {
     pub scale: f32,
 }
 
-/// Hit target for diagnostics. **Not** a foundation HitList NodeKey bridge — S3 input stays
-/// on [`LayoutTree::hit_test`].
+/// Hit target in canvas xywh. Settings F4 view uses this for real input; chrome still uses
+/// [`LayoutTree::hits`]. Desktop snaps these rects in place with paint (x00fa).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AdaptedHit {
     pub widget: WidgetId,
@@ -165,6 +168,31 @@ pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
             rect: rect_xywh(*rect),
         });
     }
+}
+
+/// Append `src` into `dst`, rebasing paint keys so the combined layout stays unique.
+pub fn append_adapted_layout(dst: &mut AdaptedLayout, src: &AdaptedLayout) {
+    debug_assert_eq!(
+        src.paint.prims.len(),
+        src.meta.len(),
+        "AdaptedLayout paint/meta length mismatch on append"
+    );
+    let key_base = dst.paint.prims.len() as u32;
+    let prim_start = dst.paint.prims.len() as u32;
+    for (prim, meta) in src.paint.prims.iter().zip(&src.meta) {
+        let mut prim = prim.clone();
+        prim.key = NodeKey::new(prim.key.0 + key_base);
+        dst.paint.prims.push(prim);
+        dst.meta.push(meta.clone());
+    }
+    for range in &src.paint.ranges {
+        dst.paint.ranges.push(PrimRange {
+            key: NodeKey::new(range.key.0 + key_base),
+            start: prim_start + range.start,
+            count: range.count,
+        });
+    }
+    dst.hits.extend(src.hits.iter().cloned());
 }
 
 /// Pack adapted paint into `GpuUiPrim`s (board y-up). Fills `spans` with GPU ranges per paint node.
@@ -321,6 +349,33 @@ fn to_ui_color(c: Color) -> UiColor {
 #[inline]
 pub fn flip_y(rect: [f32; 4], panel_h: f32) -> [f32; 4] {
     [rect[0], panel_h - rect[1] - rect[3], rect[2], rect[3]]
+}
+
+#[inline]
+fn snap_xywh(rect: &mut [f32; 4]) {
+    let x0 = rect[0].round();
+    let y0 = rect[1].round();
+    let x1 = (rect[0] + rect[2]).round();
+    let y1 = (rect[1] + rect[3]).round();
+    rect[0] = x0;
+    rect[1] = y0;
+    rect[2] = (x1 - x0).max(1.0);
+    rect[3] = (y1 - y0).max(1.0);
+}
+
+/// Align paint rects, clips, and hit rects to integer canvas pixels for Desktop.
+pub fn snap_adapted_layout_pixels(adapted: &mut AdaptedLayout) {
+    for prim in &mut adapted.paint.prims {
+        snap_xywh(&mut prim.rect);
+    }
+    for meta in &mut adapted.meta {
+        if let Some(clip) = meta.clip.as_mut() {
+            snap_xywh(clip);
+        }
+    }
+    for hit in &mut adapted.hits {
+        snap_xywh(&mut hit.rect);
+    }
 }
 
 #[inline]
@@ -545,5 +600,53 @@ mod tests {
         let f = flip_y(r, 200.0);
         assert_eq!(f, [10.0, 140.0, 30.0, 40.0]);
         assert_eq!(flip_y(f, 200.0), r);
+    }
+
+    #[test]
+    fn append_layout_rebases_keys_but_keeps_hits() {
+        let tree = sample_tree();
+        let mut a = AdaptedLayout::default();
+        let mut b = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut a);
+        adapt_layout_tree(&tree, &mut b);
+        append_adapted_layout(&mut a, &b);
+        assert_eq!(a.paint.prims.len(), 6);
+        assert_eq!(a.meta.len(), 6);
+        assert_eq!(a.hits.len(), 2);
+        assert_eq!(a.paint.prims[0].key, NodeKey::new(0));
+        assert_eq!(a.paint.prims[3].key, NodeKey::new(3));
+        assert_eq!(a.hits[1].widget, WidgetId::CloseSession);
+    }
+
+    #[test]
+    fn snap_adapted_layout_rounds_paint_clip_and_hit() {
+        let mut adapted = AdaptedLayout::default();
+        adapted.paint.prims.push(PaintPrim {
+            key: NodeKey::new(1),
+            kind: PaintKind::Rect,
+            rect: [10.4, 20.6, 30.2, 40.8],
+            color: TEXT,
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        adapted.paint.ranges.push(PrimRange {
+            key: NodeKey::new(1),
+            start: 0,
+            count: 1,
+        });
+        adapted.meta.push(DrawMeta {
+            clip: Some([1.2, 2.7, 30.1, 40.6]),
+            label: None,
+            icon: None,
+        });
+        adapted.hits.push(AdaptedHit {
+            widget: WidgetId::TabHome,
+            rect: [10.4, 20.6, 30.2, 40.8],
+        });
+        snap_adapted_layout_pixels(&mut adapted);
+        assert_eq!(adapted.paint.prims[0].rect, [10.0, 21.0, 31.0, 40.0]);
+        assert_eq!(adapted.meta[0].clip, Some([1.0, 3.0, 30.0, 40.0]));
+        assert_eq!(adapted.hits[0].rect, [10.0, 21.0, 31.0, 40.0]);
     }
 }

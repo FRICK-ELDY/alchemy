@@ -10,10 +10,12 @@
 
 use super::facet::{facet_of, DashRoot, FacetId};
 use super::layout::{Color, LayoutTree, Rect, WidgetId};
+use super::paint_adapter::{AdaptedHit, AdaptedLayout, DrawMeta, LabelRun};
 use crate::access_level::AccessLevel;
 use crate::operator_prefs::{OperatorKind, CUSTOM_DEFAULT_HOST};
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
 use crate::turn::{TurnSettings, DEFAULT_SMOOTH_TURN_DEG_PER_SEC, DEFAULT_SNAP_DEGREES};
+use alchemy_ui_core::{Color as UiColor, NodeKey, PaintKind, PaintPrim, PrimRange};
 
 /// Full-screen onboarding / hub phases (before or instead of classic Dash tabs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3118,7 +3120,7 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
             }
             // Official Settings Facet body
             DashTab::Settings => {
-                rebuild_settings(tree, state, cx, cy0, cw, ch);
+                let _ = (cx, cy0, cw, ch);
             }
         }
     }
@@ -3222,434 +3224,545 @@ pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
     }
 }
 
-fn rebuild_settings(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32, cw: f32, ch: f32) {
-    let panel_h = ch;
-    let panel = Rect::new(cx, cy0, cw, panel_h);
-    tree.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+struct SettingsViewBuilder<'a> {
+    out: &'a mut AdaptedLayout,
+    clip: Option<Rect>,
+    next_key: u32,
+}
 
+impl<'a> SettingsViewBuilder<'a> {
+    fn new(out: &'a mut AdaptedLayout) -> Self {
+        out.clear();
+        Self {
+            out,
+            clip: None,
+            next_key: 0,
+        }
+    }
+
+    fn next_key(&mut self) -> NodeKey {
+        let key = NodeKey::new(self.next_key);
+        self.next_key = self.next_key.saturating_add(1);
+        key
+    }
+
+    fn push_rect(&mut self, rect: Rect, color: Color) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        let key = self.next_key();
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::Rect,
+            rect: rect_xywh(rect),
+            color: ui_color(color),
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            label: None,
+            icon: None,
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    fn push_label(&mut self, rect: Rect, text: impl Into<String>, color: Color, scale: f32) {
+        let rect = if self.clip.is_some() && self.clip_rect(rect).is_none() {
+            return;
+        } else {
+            rect
+        };
+        let key = self.next_key();
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::GlyphRun,
+            rect: rect_xywh(rect),
+            color: ui_color(color),
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            label: Some(LabelRun {
+                text: text.into(),
+                scale,
+            }),
+            icon: None,
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    fn register_hit(&mut self, widget: WidgetId, rect: Rect) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        self.out.hits.push(AdaptedHit {
+            widget,
+            rect: rect_xywh(rect),
+        });
+    }
+
+    fn with_clip(&mut self, clip: Rect, f: impl FnOnce(&mut Self)) {
+        let prev = self.clip;
+        self.clip = Some(clip);
+        f(self);
+        self.clip = prev;
+    }
+
+    fn clip_rect(&self, rect: Rect) -> Option<Rect> {
+        match self.clip {
+            Some(clip) => rect.intersect(clip),
+            None => Some(rect),
+        }
+    }
+}
+
+#[inline]
+fn rect_xywh(rect: Rect) -> [f32; 4] {
+    [rect.x, rect.y, rect.w, rect.h]
+}
+
+#[inline]
+fn ui_color(color: Color) -> UiColor {
+    UiColor::new(color.r, color.g, color.b, color.a)
+}
+
+pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
+    let panel = state.settings_panel_rect();
+    let panel_h = panel.h;
     let content_h = settings_content_height(state);
     let max_scroll = (content_h - panel_h).max(0.0);
     let scroll = state.settings_scroll.clamp(0.0, max_scroll);
+    let cx = panel.x;
+    let cy0 = panel.y;
+    let cw = panel.w;
     let y0 = cy0 - scroll;
+    let mut view = SettingsViewBuilder::new(out);
 
-    // Primary overflow mask: scissor body to the Settings panel.
-    tree.clip = Some(panel);
-
-    tree.push_label(
-        Rect::new(cx + 24.0, y0 + 16.0, cw - 48.0, 24.0),
-        "Locomotion",
-        TEXT,
-        2.0,
-    );
-    tree.push_label(
-        Rect::new(cx + 24.0, y0 + 48.0, cw - 48.0, 22.0),
-        &state.max_speed_label,
-        TEXT,
-        1.5,
-    );
-
-    let toggle = Rect::new(cx + 24.0, y0 + 80.0, (cw - 48.0).min(420.0), 40.0);
-    tree.push_rect(toggle, state.interact(WidgetId::TurnModeToggle, ACCENT));
-    tree.push_label(
-        Rect::new(toggle.x + 16.0, toggle.y + 10.0, toggle.w - 32.0, 22.0),
-        &state.turn_mode_label,
-        TEXT,
-        1.4,
-    );
-    tree.register_hit(WidgetId::TurnModeToggle, toggle);
-
-    tree.push_label(
-        Rect::new(cx + 24.0, y0 + 132.0, cw - 48.0, 18.0),
-        &state.snap_degrees_label,
-        TEXT,
-        1.2,
-    );
-    tree.push_label(
-        Rect::new(cx + 24.0, y0 + 154.0, cw - 48.0, 18.0),
-        &state.smooth_turn_label,
-        TEXT,
-        1.2,
-    );
-
-    let hs = Rect::new(cx + 24.0, y0 + 184.0, (cw - 48.0).min(520.0), 40.0);
-    let hs_color = if state.hotswitch_available {
-        state.interact(WidgetId::HotswitchAutoToggle, ACCENT)
-    } else {
-        Color::rgba(0.25, 0.26, 0.28, 1.0)
-    };
-    tree.push_rect(hs, hs_color);
-    tree.push_label(
-        Rect::new(hs.x + 16.0, hs.y + 10.0, hs.w - 32.0, 22.0),
-        &state.hotswitch_label,
-        TEXT,
-        1.4,
-    );
-    if state.hotswitch_available {
-        tree.register_hit(WidgetId::HotswitchAutoToggle, hs);
-    }
-
-    // Laser (x00ee): Resonite LaserSettings ↔ InteractionLaserConfig.
-    let laser_y = y0 + SETTINGS_LASER_Y;
-    tree.push_label(
-        Rect::new(cx + 24.0, laser_y, cw - 48.0, 22.0),
-        "Laser",
-        TEXT,
-        1.8,
-    );
-    tree.push_label(
-        Rect::new(cx + 24.0, laser_y + 22.0, cw - 48.0, 16.0),
-        "XR: ShowPrimaryMin + Smooth/Modulate. Stick -> Desktop Lens (XR Stick -> later).",
-        MUTED,
-        0.95,
-    );
-    // ShowInDesktop + Reset share one row so Reset stays in the clipped panel (no scroll).
-    let row_w = (cw - 48.0).max(0.0);
-    let (show_w, gap, reset_w) = laser_show_reset_widths(row_w);
-    let show_d = Rect::new(cx + 24.0, laser_y + 40.0, show_w, 36.0);
-    if show_w > 0.0 {
-        tree.push_rect(
-            show_d,
-            state.interact(WidgetId::LaserShowInDesktopToggle, ACCENT),
+    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    view.with_clip(panel, |view| {
+        view.push_label(
+            Rect::new(cx + 24.0, y0 + 16.0, cw - 48.0, 24.0),
+            "Locomotion",
+            TEXT,
+            2.0,
         );
-        tree.push_label(
-            Rect::new(
-                show_d.x + 12.0,
-                show_d.y + 8.0,
-                (show_d.w - 24.0).max(0.0),
-                20.0,
-            ),
-            if state.laser.show_lasers_in_desktop_mode {
-                "ShowInDesktop: ON (-> L3)"
-            } else {
-                "ShowInDesktop: OFF"
-            },
+        view.push_label(
+            Rect::new(cx + 24.0, y0 + 48.0, cw - 48.0, 22.0),
+            &state.max_speed_label,
+            TEXT,
+            1.5,
+        );
+
+        let toggle = Rect::new(cx + 24.0, y0 + 80.0, (cw - 48.0).min(420.0), 40.0);
+        view.push_rect(toggle, state.interact(WidgetId::TurnModeToggle, ACCENT));
+        view.push_label(
+            Rect::new(toggle.x + 16.0, toggle.y + 10.0, toggle.w - 32.0, 22.0),
+            &state.turn_mode_label,
+            TEXT,
+            1.4,
+        );
+        view.register_hit(WidgetId::TurnModeToggle, toggle);
+
+        view.push_label(
+            Rect::new(cx + 24.0, y0 + 132.0, cw - 48.0, 18.0),
+            &state.snap_degrees_label,
             TEXT,
             1.2,
         );
-        tree.register_hit(WidgetId::LaserShowInDesktopToggle, show_d);
-    }
-    if reset_w > 0.0 {
-        let reset = Rect::new(show_d.x + show_d.w + gap, laser_y + 40.0, reset_w, 36.0);
-        tree.push_rect(reset, state.interact(WidgetId::LaserResetDefaults, BTN));
-        tree.push_label(
-            Rect::new(
-                reset.x + 10.0,
-                reset.y + 8.0,
-                (reset.w - 20.0).max(0.0),
-                20.0,
-            ),
-            "Reset defaults",
+        view.push_label(
+            Rect::new(cx + 24.0, y0 + 154.0, cw - 48.0, 18.0),
+            &state.smooth_turn_label,
             TEXT,
-            1.15,
+            1.2,
         );
-        tree.register_hit(WidgetId::LaserResetDefaults, reset);
-    }
-    let mut row_y = laser_y + SETTINGS_LASER_ROWS_TOP;
-    for param in LaserFloatParam::ALL {
-        let label = state.laser.format_float_label(param);
-        tree.push_label(
-            Rect::new(cx + 24.0, row_y, cw - 48.0, 18.0),
-            &label,
-            TEXT,
-            1.1,
-        );
-        let (dec_id, inc_id) = laser_float_widgets(param);
-        let dec = Rect::new(cx + 24.0, row_y + 20.0, 44.0, 28.0);
-        tree.push_rect(dec, state.interact(dec_id, BTN));
-        tree.push_label(
-            Rect::new(dec.x + 14.0, dec.y + 6.0, 20.0, 16.0),
-            "-",
-            TEXT,
-            1.3,
-        );
-        tree.register_hit(dec_id, dec);
-        let inc = Rect::new(cx + 76.0, row_y + 20.0, 44.0, 28.0);
-        tree.push_rect(inc, state.interact(inc_id, BTN));
-        tree.push_label(
-            Rect::new(inc.x + 14.0, inc.y + 6.0, 20.0, 16.0),
-            "+",
-            TEXT,
-            1.3,
-        );
-        tree.register_hit(inc_id, inc);
-        row_y += SETTINGS_LASER_ROW_H;
-    }
 
-    // Server Operator: local HostSupervisor / Organizing (distinct from Step1 OperatorKind).
-    let so_y = y0 + settings_server_operator_y();
-    tree.push_label(
-        Rect::new(cx + 24.0, so_y, cw - 48.0, 22.0),
-        "Server Operator",
-        TEXT,
-        1.8,
-    );
-    tree.push_label(
-        Rect::new(cx + 24.0, so_y + 26.0, cw - 48.0, 36.0),
-        "Hosts a world on this PC (CPU/GPU load). Not recommended on weak machines.",
-        MUTED,
-        1.0,
-    );
-    let so = Rect::new(cx + 24.0, so_y + 68.0, (cw - 48.0).min(520.0), 40.0);
-    tree.push_rect(so, state.interact(WidgetId::ServerOperatorToggle, ACCENT));
-    tree.push_label(
-        Rect::new(so.x + 16.0, so.y + 10.0, so.w - 32.0, 22.0),
-        if state.server_operator {
-            "Server Operator: ON - Organizing enabled"
+        let hs = Rect::new(cx + 24.0, y0 + 184.0, (cw - 48.0).min(520.0), 40.0);
+        let hs_color = if state.hotswitch_available {
+            state.interact(WidgetId::HotswitchAutoToggle, ACCENT)
         } else {
-            "Server Operator: OFF - join only"
-        },
-        TEXT,
-        1.4,
-    );
-    tree.register_hit(WidgetId::ServerOperatorToggle, so);
-    let mut adv_y = so_y + 124.0;
-    // Visible while Settings is open during an in-room session (worlds_status is Home-only).
-    if state.session_shell_active() && !state.home_status.is_empty() {
-        tree.push_label(
-            Rect::new(cx + 24.0, so_y + 116.0, cw - 48.0, 28.0),
-            &state.home_status,
-            Color::rgba(0.95, 0.75, 0.35, 1.0),
-            1.1,
-        );
-        adv_y = so_y + 152.0;
-    }
-
-    // Hierarchy virtual lens (x0094) - euler_order window; select -> X-Ray.
-    tree.push_label(
-        Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
-        "Hierarchy (Epoch)",
-        TEXT,
-        1.8,
-    );
-    let hier_up = Rect::new(cx + 24.0, adv_y + 26.0, 72.0, 28.0);
-    tree.push_rect(hier_up, state.interact(WidgetId::HierarchyScrollUp, BTN));
-    tree.push_label(
-        Rect::new(hier_up.x + 12.0, hier_up.y + 6.0, 48.0, 16.0),
-        "Up",
-        TEXT,
-        1.2,
-    );
-    tree.register_hit(WidgetId::HierarchyScrollUp, hier_up);
-    let hier_dn = Rect::new(cx + 104.0, adv_y + 26.0, 72.0, 28.0);
-    tree.push_rect(hier_dn, state.interact(WidgetId::HierarchyScrollDown, BTN));
-    tree.push_label(
-        Rect::new(hier_dn.x + 8.0, hier_dn.y + 6.0, 56.0, 16.0),
-        "Down",
-        TEXT,
-        1.2,
-    );
-    tree.register_hit(WidgetId::HierarchyScrollDown, hier_dn);
-    let collapse_armed = state
-        .hierarchy_selected
-        .and_then(|id| {
-            state
-                .hierarchy_rows
-                .iter()
-                .find(|r| r.row_id == id)
-                .map(|r| r.has_children)
-        })
-        .unwrap_or(false);
-    let hier_col = Rect::new(cx + 184.0, adv_y + 26.0, 110.0, 28.0);
-    if collapse_armed {
-        tree.push_rect(hier_col, state.interact(WidgetId::HierarchyCollapse, BTN));
-        tree.push_label(
-            Rect::new(hier_col.x + 8.0, hier_col.y + 6.0, 94.0, 16.0),
-            "Collapse",
+            Color::rgba(0.25, 0.26, 0.28, 1.0)
+        };
+        view.push_rect(hs, hs_color);
+        view.push_label(
+            Rect::new(hs.x + 16.0, hs.y + 10.0, hs.w - 32.0, 22.0),
+            &state.hotswitch_label,
             TEXT,
-            1.2,
+            1.4,
         );
-        tree.register_hit(WidgetId::HierarchyCollapse, hier_col);
-    } else {
-        tree.push_rect(hier_col, BTN);
-        tree.push_label(
-            Rect::new(hier_col.x + 8.0, hier_col.y + 6.0, 94.0, 16.0),
-            "Collapse",
-            MUTED,
-            1.2,
-        );
-    }
-    let mut hier_y = adv_y + 60.0;
-    let hier_row_h = 26.0;
-    if state.hierarchy_rows.is_empty() {
-        tree.push_label(
-            Rect::new(cx + 24.0, hier_y, cw - 48.0, 18.0),
-            "No Epoch rows yet (join a Live room).",
-            MUTED,
-            1.0,
-        );
-        hier_y += 28.0;
-    } else {
-        for (i, row) in state.hierarchy_rows.iter().take(8).enumerate() {
-            let id = HIERARCHY_ROW_IDS[i];
-            let row_r = Rect::new(cx + 24.0, hier_y, cw - 48.0, hier_row_h);
-            let selected = state.hierarchy_selected == Some(row.row_id);
-            let base = if selected {
-                Color::rgba(0.22, 0.36, 0.30, 1.0)
-            } else {
-                BTN
-            };
-            tree.push_rect(row_r, state.interact(id, base));
-            tree.push_label(
-                Rect::new(cx + 36.0, hier_y + 4.0, cw - 72.0, 18.0),
-                row.label(),
-                TEXT,
-                0.95,
-            );
-            tree.register_hit(id, row_r);
-            hier_y += hier_row_h + 3.0;
+        if state.hotswitch_available {
+            view.register_hit(WidgetId::HotswitchAutoToggle, hs);
         }
-    }
-    adv_y = hier_y + 8.0;
 
-    if !state.epoch_xray_text.is_empty() {
-        tree.push_label(
-            Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
-            "Tape X-Ray",
+        let laser_y = y0 + SETTINGS_LASER_Y;
+        view.push_label(
+            Rect::new(cx + 24.0, laser_y, cw - 48.0, 22.0),
+            "Laser",
             TEXT,
             1.8,
         );
-        tree.push_label(
-            Rect::new(cx + 24.0, adv_y + 26.0, cw - 48.0, 88.0),
-            &state.epoch_xray_text,
+        view.push_label(
+            Rect::new(cx + 24.0, laser_y + 22.0, cw - 48.0, 16.0),
+            "XR: ShowPrimaryMin + Smooth/Modulate. Stick -> Desktop Lens (XR Stick -> later).",
             MUTED,
             0.95,
         );
-        adv_y += 120.0;
-    }
-
-    // Advanced: fixed ROOM_ID Join/Start (prefer Worlds for normal use - x007c Phase 4).
-    tree.push_label(
-        Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
-        "Advanced room (debug)",
-        TEXT,
-        1.8,
-    );
-    tree.push_label(
-        Rect::new(cx + 24.0, adv_y + 26.0, cw - 48.0, 28.0),
-        "Prefer Main hub for catalog Join/Host. These use a fixed ROOM_ID (env retarget).",
-        MUTED,
-        1.0,
-    );
-
-    let room_field = Rect::new(cx + 24.0, adv_y + 60.0, (cw - 48.0).min(420.0), 36.0);
-    let room_editable = state.home_logged_in_as.is_some();
-    let room_focused = room_editable && state.home_focus == Some(HomeField::RoomId);
-    tree.push_rect(
-        room_field,
-        if room_focused {
-            ACCENT
-        } else if room_editable {
-            state.interact(WidgetId::SettingsRoomId, BTN)
-        } else {
-            BTN
-        },
-    );
-    let room_label = if !room_editable {
-        if state.home_room_id.is_empty() {
-            "room_id (sign in to edit)".into()
-        } else {
-            format!("room_id: {} (sign in to edit)", state.home_room_id)
+        let row_w = (cw - 48.0).max(0.0);
+        let (show_w, gap, reset_w) = laser_show_reset_widths(row_w);
+        let show_d = Rect::new(cx + 24.0, laser_y + 40.0, show_w, 36.0);
+        if show_w > 0.0 {
+            view.push_rect(
+                show_d,
+                state.interact(WidgetId::LaserShowInDesktopToggle, ACCENT),
+            );
+            view.push_label(
+                Rect::new(
+                    show_d.x + 12.0,
+                    show_d.y + 8.0,
+                    (show_d.w - 24.0).max(0.0),
+                    20.0,
+                ),
+                if state.laser.show_lasers_in_desktop_mode {
+                    "ShowInDesktop: ON (-> L3)"
+                } else {
+                    "ShowInDesktop: OFF"
+                },
+                TEXT,
+                1.2,
+            );
+            view.register_hit(WidgetId::LaserShowInDesktopToggle, show_d);
         }
-    } else if state.home_room_id.is_empty() {
-        "room_id (click + type)".into()
-    } else {
-        format!("room_id: {}", state.home_room_id)
-    };
-    tree.push_label(
-        Rect::new(
-            room_field.x + 12.0,
-            room_field.y + 8.0,
-            room_field.w - 24.0,
-            20.0,
-        ),
-        room_label,
-        if room_editable { TEXT } else { MUTED },
-        1.2,
-    );
-    if room_editable {
-        tree.register_hit(WidgetId::SettingsRoomId, room_field);
-    }
+        if reset_w > 0.0 {
+            let reset = Rect::new(show_d.x + show_d.w + gap, laser_y + 40.0, reset_w, 36.0);
+            view.push_rect(reset, state.interact(WidgetId::LaserResetDefaults, BTN));
+            view.push_label(
+                Rect::new(
+                    reset.x + 10.0,
+                    reset.y + 8.0,
+                    (reset.w - 20.0).max(0.0),
+                    20.0,
+                ),
+                "Reset defaults",
+                TEXT,
+                1.15,
+            );
+            view.register_hit(WidgetId::LaserResetDefaults, reset);
+        }
+        let mut row_y = laser_y + SETTINGS_LASER_ROWS_TOP;
+        for param in LaserFloatParam::ALL {
+            let label = state.laser.format_float_label(param);
+            view.push_label(
+                Rect::new(cx + 24.0, row_y, cw - 48.0, 18.0),
+                label,
+                TEXT,
+                1.1,
+            );
+            let (dec_id, inc_id) = laser_float_widgets(param);
+            let dec = Rect::new(cx + 24.0, row_y + 20.0, 44.0, 28.0);
+            let inc = Rect::new(cx + 76.0, row_y + 20.0, 44.0, 28.0);
+            view.push_rect(dec, state.interact(dec_id, BTN));
+            view.push_label(
+                Rect::new(dec.x + 14.0, dec.y + 6.0, 20.0, 16.0),
+                "-",
+                TEXT,
+                1.3,
+            );
+            view.register_hit(dec_id, dec);
+            view.push_rect(inc, state.interact(inc_id, BTN));
+            view.push_label(
+                Rect::new(inc.x + 14.0, inc.y + 6.0, 20.0, 16.0),
+                "+",
+                TEXT,
+                1.3,
+            );
+            view.register_hit(inc_id, inc);
+            row_y += SETTINGS_LASER_ROW_H;
+        }
 
-    let btn_y = adv_y + 108.0;
-    let join = Rect::new(cx + 24.0, btn_y, 160.0, 40.0);
-    let start = Rect::new(cx + 200.0, btn_y, 180.0, 40.0);
-    let advanced_session_ok = state.home_logged_in_as.is_some()
-        && state.home_session_actions_enabled
-        && !state.session_shell_active();
-    if advanced_session_ok {
-        tree.push_rect(join, state.interact(WidgetId::SettingsJoinRoom, BTN));
-        tree.push_label(
-            Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 20.0),
-            "Join room",
+        let so_y = y0 + settings_server_operator_y();
+        view.push_label(
+            Rect::new(cx + 24.0, so_y, cw - 48.0, 22.0),
+            "Server Operator",
             TEXT,
-            1.3,
+            1.8,
         );
-        tree.register_hit(WidgetId::SettingsJoinRoom, join);
+        view.push_label(
+            Rect::new(cx + 24.0, so_y + 26.0, cw - 48.0, 36.0),
+            "Hosts a world on this PC (CPU/GPU load). Not recommended on weak machines.",
+            MUTED,
+            1.0,
+        );
+        let so = Rect::new(cx + 24.0, so_y + 68.0, (cw - 48.0).min(520.0), 40.0);
+        view.push_rect(so, state.interact(WidgetId::ServerOperatorToggle, ACCENT));
+        view.push_label(
+            Rect::new(so.x + 16.0, so.y + 10.0, so.w - 32.0, 22.0),
+            if state.server_operator {
+                "Server Operator: ON - Organizing enabled"
+            } else {
+                "Server Operator: OFF - join only"
+            },
+            TEXT,
+            1.4,
+        );
+        view.register_hit(WidgetId::ServerOperatorToggle, so);
 
-        tree.push_rect(
-            start,
-            state.interact(WidgetId::SettingsStartSession, ACCENT),
-        );
-        tree.push_label(
-            Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 20.0),
-            "Start session",
+        let mut adv_y = so_y + 124.0;
+        if state.session_shell_active() && !state.home_status.is_empty() {
+            view.push_label(
+                Rect::new(cx + 24.0, so_y + 116.0, cw - 48.0, 28.0),
+                &state.home_status,
+                Color::rgba(0.95, 0.75, 0.35, 1.0),
+                1.1,
+            );
+            adv_y = so_y + 152.0;
+        }
+
+        view.push_label(
+            Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
+            "Hierarchy (Epoch)",
             TEXT,
-            1.3,
+            1.8,
         );
-        tree.register_hit(WidgetId::SettingsStartSession, start);
-    } else {
-        let (join_l, start_l) = if state.session_shell_active() {
-            ("Join (Leave first)", "Start (Leave first)")
-        } else if state.home_logged_in_as.is_none() {
-            ("Join (sign in)", "Start (sign in)")
+        let hier_up = Rect::new(cx + 24.0, adv_y + 26.0, 72.0, 28.0);
+        let hier_dn = Rect::new(cx + 104.0, adv_y + 26.0, 72.0, 28.0);
+        view.push_rect(hier_up, state.interact(WidgetId::HierarchyScrollUp, BTN));
+        view.push_label(
+            Rect::new(hier_up.x + 12.0, hier_up.y + 6.0, 48.0, 16.0),
+            "Up",
+            TEXT,
+            1.2,
+        );
+        view.register_hit(WidgetId::HierarchyScrollUp, hier_up);
+        view.push_rect(hier_dn, state.interact(WidgetId::HierarchyScrollDown, BTN));
+        view.push_label(
+            Rect::new(hier_dn.x + 8.0, hier_dn.y + 6.0, 56.0, 16.0),
+            "Down",
+            TEXT,
+            1.2,
+        );
+        view.register_hit(WidgetId::HierarchyScrollDown, hier_dn);
+        let collapse_armed = state
+            .hierarchy_selected
+            .and_then(|id| {
+                state
+                    .hierarchy_rows
+                    .iter()
+                    .find(|r| r.row_id == id)
+                    .map(|r| r.has_children)
+            })
+            .unwrap_or(false);
+        let hier_col = Rect::new(cx + 184.0, adv_y + 26.0, 110.0, 28.0);
+        if collapse_armed {
+            view.push_rect(hier_col, state.interact(WidgetId::HierarchyCollapse, BTN));
+            view.push_label(
+                Rect::new(hier_col.x + 8.0, hier_col.y + 6.0, 94.0, 16.0),
+                "Collapse",
+                TEXT,
+                1.2,
+            );
+            view.register_hit(WidgetId::HierarchyCollapse, hier_col);
         } else {
-            // Signed in but XR / browse-only: HTTP Start/Join is Desktop-only.
-            ("Join (Desktop)", "Start (Desktop)")
+            view.push_rect(hier_col, BTN);
+            view.push_label(
+                Rect::new(hier_col.x + 8.0, hier_col.y + 6.0, 94.0, 16.0),
+                "Collapse",
+                MUTED,
+                1.2,
+            );
+        }
+
+        let mut hier_y = adv_y + 60.0;
+        let hier_row_h = 26.0;
+        if state.hierarchy_rows.is_empty() {
+            view.push_label(
+                Rect::new(cx + 24.0, hier_y, cw - 48.0, 18.0),
+                "No Epoch rows yet (join a Live room).",
+                MUTED,
+                1.0,
+            );
+            hier_y += 28.0;
+        } else {
+            for (i, row) in state.hierarchy_rows.iter().take(8).enumerate() {
+                let id = HIERARCHY_ROW_IDS[i];
+                let row_r = Rect::new(cx + 24.0, hier_y, cw - 48.0, hier_row_h);
+                let selected = state.hierarchy_selected == Some(row.row_id);
+                let base = if selected {
+                    Color::rgba(0.22, 0.36, 0.30, 1.0)
+                } else {
+                    BTN
+                };
+                view.push_rect(row_r, state.interact(id, base));
+                view.push_label(
+                    Rect::new(cx + 36.0, hier_y + 4.0, cw - 72.0, 18.0),
+                    row.label(),
+                    TEXT,
+                    0.95,
+                );
+                view.register_hit(id, row_r);
+                hier_y += hier_row_h + 3.0;
+            }
+        }
+        adv_y = hier_y + 8.0;
+
+        if !state.epoch_xray_text.is_empty() {
+            view.push_label(
+                Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
+                "Tape X-Ray",
+                TEXT,
+                1.8,
+            );
+            view.push_label(
+                Rect::new(cx + 24.0, adv_y + 26.0, cw - 48.0, 88.0),
+                &state.epoch_xray_text,
+                MUTED,
+                0.95,
+            );
+            adv_y += 120.0;
+        }
+
+        view.push_label(
+            Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
+            "Advanced room (debug)",
+            TEXT,
+            1.8,
+        );
+        view.push_label(
+            Rect::new(cx + 24.0, adv_y + 26.0, cw - 48.0, 28.0),
+            "Prefer Main hub for catalog Join/Host. These use a fixed ROOM_ID (env retarget).",
+            MUTED,
+            1.0,
+        );
+
+        let room_field = Rect::new(cx + 24.0, adv_y + 60.0, (cw - 48.0).min(420.0), 36.0);
+        let room_editable = state.home_logged_in_as.is_some();
+        let room_focused = room_editable && state.home_focus == Some(HomeField::RoomId);
+        view.push_rect(
+            room_field,
+            if room_focused {
+                ACCENT
+            } else if room_editable {
+                state.interact(WidgetId::SettingsRoomId, BTN)
+            } else {
+                BTN
+            },
+        );
+        let room_label = if !room_editable {
+            if state.home_room_id.is_empty() {
+                "room_id (sign in to edit)".into()
+            } else {
+                format!("room_id: {} (sign in to edit)", state.home_room_id)
+            }
+        } else if state.home_room_id.is_empty() {
+            "room_id (click + type)".into()
+        } else {
+            format!("room_id: {}", state.home_room_id)
         };
-        tree.push_rect(join, BTN);
-        tree.push_label(
-            Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 20.0),
-            join_l,
-            MUTED,
+        view.push_label(
+            Rect::new(
+                room_field.x + 12.0,
+                room_field.y + 8.0,
+                room_field.w - 24.0,
+                20.0,
+            ),
+            room_label,
+            if room_editable { TEXT } else { MUTED },
             1.2,
         );
-        tree.push_rect(start, BTN);
-        tree.push_label(
-            Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 20.0),
-            start_l,
+        if room_editable {
+            view.register_hit(WidgetId::SettingsRoomId, room_field);
+        }
+
+        let btn_y = adv_y + 108.0;
+        let join = Rect::new(cx + 24.0, btn_y, 160.0, 40.0);
+        let start = Rect::new(cx + 200.0, btn_y, 180.0, 40.0);
+        let advanced_session_ok = state.home_logged_in_as.is_some()
+            && state.home_session_actions_enabled
+            && !state.session_shell_active();
+        if advanced_session_ok {
+            view.push_rect(join, state.interact(WidgetId::SettingsJoinRoom, BTN));
+            view.push_label(
+                Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 20.0),
+                "Join room",
+                TEXT,
+                1.3,
+            );
+            view.register_hit(WidgetId::SettingsJoinRoom, join);
+            view.push_rect(
+                start,
+                state.interact(WidgetId::SettingsStartSession, ACCENT),
+            );
+            view.push_label(
+                Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 20.0),
+                "Start session",
+                TEXT,
+                1.3,
+            );
+            view.register_hit(WidgetId::SettingsStartSession, start);
+        } else {
+            let (join_l, start_l) = if state.session_shell_active() {
+                ("Join (Leave first)", "Start (Leave first)")
+            } else if state.home_logged_in_as.is_none() {
+                ("Join (sign in)", "Start (sign in)")
+            } else {
+                ("Join (Desktop)", "Start (Desktop)")
+            };
+            view.push_rect(join, BTN);
+            view.push_label(
+                Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 20.0),
+                join_l,
+                MUTED,
+                1.2,
+            );
+            view.push_rect(start, BTN);
+            view.push_label(
+                Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 20.0),
+                start_l,
+                MUTED,
+                1.2,
+            );
+        }
+        view.push_label(
+            Rect::new(cx + 24.0, btn_y + 48.0, cw - 48.0, 18.0),
+            &state.home_status,
             MUTED,
-            1.2,
+            1.0,
         );
-    }
-    tree.push_label(
-        Rect::new(cx + 24.0, btn_y + 48.0, cw - 48.0, 18.0),
-        &state.home_status,
-        MUTED,
-        1.0,
-    );
+    });
 
-    tree.clip = None;
-
-    // Scroll affordance (wheel on Desktop; buttons for XR / no-wheel).
     if max_scroll > 1.0 {
         let up = Rect::new(cx + cw - 44.0, cy0 + 8.0, 36.0, 28.0);
         let down = Rect::new(cx + cw - 44.0, cy0 + panel_h - 36.0, 36.0, 28.0);
-        tree.push_rect(up, state.interact(WidgetId::SettingsScrollUp, BTN));
-        tree.push_label(
+        view.push_rect(up, state.interact(WidgetId::SettingsScrollUp, BTN));
+        view.push_label(
             Rect::new(up.x + 10.0, up.y + 6.0, 16.0, 16.0),
             "^",
             TEXT,
             1.2,
         );
-        tree.register_hit(WidgetId::SettingsScrollUp, up);
-        tree.push_rect(down, state.interact(WidgetId::SettingsScrollDown, BTN));
-        tree.push_label(
+        view.register_hit(WidgetId::SettingsScrollUp, up);
+        view.push_rect(down, state.interact(WidgetId::SettingsScrollDown, BTN));
+        view.push_label(
             Rect::new(down.x + 10.0, down.y + 6.0, 16.0, 16.0),
             "v",
             TEXT,
             1.2,
         );
-        tree.register_hit(WidgetId::SettingsScrollDown, down);
+        view.register_hit(WidgetId::SettingsScrollDown, down);
     }
 }
 
@@ -3657,6 +3770,12 @@ fn rebuild_settings(tree: &mut LayoutTree, state: &DashState, cx: f32, cy0: f32,
 mod tests {
     use super::super::layout::DrawCmd;
     use super::*;
+
+    fn settings_view(state: &DashState) -> AdaptedLayout {
+        let mut view = AdaptedLayout::default();
+        build_settings_view(&mut view, state);
+        view
+    }
 
     #[test]
     fn laser_show_reset_widths_never_overflow_or_panic() {
@@ -3742,7 +3861,6 @@ mod tests {
 
     #[test]
     fn settings_advanced_has_join_start_when_signed_in() {
-        let mut tree = LayoutTree::default();
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -3753,28 +3871,27 @@ mod tests {
             ..Default::default()
         };
         state.settings_scroll = state.settings_max_scroll();
-        rebuild(&mut tree, &mut state);
-        assert!(tree
+        let view = settings_view(&state);
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsRoomId));
-        assert!(tree
+            .any(|hit| hit.widget == WidgetId::SettingsRoomId));
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsJoinRoom));
-        assert!(tree
+            .any(|hit| hit.widget == WidgetId::SettingsJoinRoom));
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsStartSession));
-        assert!(tree
+            .any(|hit| hit.widget == WidgetId::SettingsStartSession));
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsScrollUp));
+            .any(|hit| hit.widget == WidgetId::SettingsScrollUp));
     }
 
     #[test]
     fn settings_advanced_omits_join_start_hits_when_desktop_actions_disabled() {
-        let mut tree = LayoutTree::default();
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -3786,25 +3903,24 @@ mod tests {
             ..Default::default()
         };
         state.settings_scroll = state.settings_max_scroll();
-        rebuild(&mut tree, &mut state);
-        assert!(tree
+        let view = settings_view(&state);
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsRoomId));
-        assert!(!tree
+            .any(|hit| hit.widget == WidgetId::SettingsRoomId));
+        assert!(!view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsJoinRoom));
-        assert!(!tree
+            .any(|hit| hit.widget == WidgetId::SettingsJoinRoom));
+        assert!(!view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsStartSession));
+            .any(|hit| hit.widget == WidgetId::SettingsStartSession));
     }
 
     #[test]
     fn settings_advanced_room_id_not_editable_when_signed_out() {
-        let mut tree = LayoutTree::default();
-        let mut state = DashState {
+        let state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
@@ -3813,11 +3929,11 @@ mod tests {
             home_logged_in_as: None,
             ..Default::default()
         };
-        rebuild(&mut tree, &mut state);
-        assert!(!tree
+        let view = settings_view(&state);
+        assert!(!view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsRoomId));
+            .any(|hit| hit.widget == WidgetId::SettingsRoomId));
     }
 
     #[test]
@@ -3942,7 +4058,6 @@ mod tests {
 
     #[test]
     fn settings_tab_shows_hotswitch_when_available() {
-        let mut tree = LayoutTree::default();
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -3954,11 +4069,11 @@ mod tests {
             ..Default::default()
         };
         state.refresh_hotswitch_label();
-        rebuild(&mut tree, &mut state);
-        assert!(tree
+        let view = settings_view(&state);
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::HotswitchAutoToggle));
+            .any(|hit| hit.widget == WidgetId::HotswitchAutoToggle));
         state.toggle_hotswitch_auto();
         assert!(!state.hotswitch_auto);
         assert!(state.hotswitch_label.contains("OFF"));
@@ -3966,7 +4081,7 @@ mod tests {
 
     #[test]
     fn settings_tab_shows_max_speed() {
-        let mut state = DashState {
+        let state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
@@ -3980,13 +4095,12 @@ mod tests {
         assert!((state.max_speed - alchemy_protocol::DEFAULT_MOVE_SPEED).abs() < f32::EPSILON);
         assert!(state.turn_mode_label.contains("Snap"));
         assert!(state.snap_degrees_label.contains("30"));
-        let mut tree = LayoutTree::default();
-        rebuild(&mut tree, &mut state);
-        assert!(tree.draws.len() > 5);
-        assert!(tree
+        let view = settings_view(&state);
+        assert!(view.paint.prims.len() > 5);
+        assert!(view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::TurnModeToggle));
+            .any(|hit| hit.widget == WidgetId::TurnModeToggle));
     }
 
     #[test]

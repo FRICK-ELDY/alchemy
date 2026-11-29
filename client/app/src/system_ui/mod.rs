@@ -40,12 +40,14 @@ use std::sync::Mutex;
 
 use crate::operator_prefs::OperatorKind;
 use crate::scene::SharedState;
-use dash::rebuild;
+use dash::{build_settings_view, rebuild};
+use paint_adapter::AdaptedLayout;
 
 /// Owns dash state + retained layout tree (GPU paint lives in SpatialLensGpu).
 pub struct SystemUi {
     pub state: DashState,
     pub tree: LayoutTree,
+    settings_view: AdaptedLayout,
     last_fps_instant: std::time::Instant,
     frames_in_window: u32,
     fps: f32,
@@ -68,6 +70,7 @@ impl SystemUi {
         Self {
             state: DashState::default(),
             tree: LayoutTree::default(),
+            settings_view: AdaptedLayout::default(),
             last_fps_instant: std::time::Instant::now(),
             frames_in_window: 0,
             fps: 0.0,
@@ -464,7 +467,7 @@ impl SystemUi {
             }
             return;
         }
-        let hit = self.tree.hit_test(px, py);
+        let hit = self.hit_test(px, py);
         let pressed = if primary_down { hit } else { None };
         if hit != self.state.hover || pressed != self.state.pressed {
             self.state.hover = hit;
@@ -517,18 +520,52 @@ impl SystemUi {
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
         rebuild(&mut self.tree, &mut self.state);
+        // Enter modal lives at the end of `tree` and must win paint+hit (old LayoutTree
+        // path). Skip Settings overlay while enter is active so it cannot cover Cancel.
+        if self.state.open
+            && self.state.tab == DashTab::Settings
+            && !self.state.session_enter_active
+        {
+            build_settings_view(&mut self.settings_view, &self.state);
+        } else {
+            self.settings_view.clear();
+        }
         if stale_room {
             debug_assert_eq!(self.state.tab, DashTab::Home);
             self.mark_dash_chrome_dirty();
         }
     }
 
+    pub fn settings_overlay(&self) -> Option<&AdaptedLayout> {
+        (!self.settings_view.paint.prims.is_empty()).then_some(&self.settings_view)
+    }
+
+    /// Disjoint borrows for Desktop pack: snap `tree` + Settings overlay in place together.
+    pub fn dash_pack_mut(&mut self) -> (&mut LayoutTree, Option<&mut AdaptedLayout>) {
+        let overlay =
+            (!self.settings_view.paint.prims.is_empty()).then_some(&mut self.settings_view);
+        (&mut self.tree, overlay)
+    }
+
+    fn hit_test(&self, px: f32, py: f32) -> Option<WidgetId> {
+        // Settings body wins over chrome when both hit; enter modal clears settings_view.
+        self.settings_view
+            .hits
+            .iter()
+            .rev()
+            .find(|hit| {
+                let [x, y, w, h] = hit.rect;
+                px >= x && py >= y && px < x + w && py < y + h
+            })
+            .map(|hit| hit.widget)
+            .or_else(|| self.tree.hit_test(px, py))
+    }
+
     pub fn on_click(&mut self, px: f32, py: f32) -> UiAction {
         if !self.state.open {
             return UiAction::None;
         }
-        // Hit against current tree (hover rebuild already applied this frame when wired).
-        let Some(hit) = self.tree.hit_test(px, py) else {
+        let Some(hit) = self.hit_test(px, py) else {
             return UiAction::None;
         };
         if let Some(level) = access_level_from_widget(hit) {
@@ -1974,6 +2011,37 @@ mod tests {
     }
 
     #[test]
+    fn session_enter_from_settings_keeps_cancel_above_settings() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        assert!(ui.settings_overlay().is_some());
+
+        ui.state.begin_session_enter("Joining from Settings...");
+        ui.rebuild();
+        assert!(
+            ui.settings_overlay().is_none(),
+            "enter modal must clear Settings overlay so Cancel/blocker win"
+        );
+        let cancel = ui
+            .tree
+            .hits
+            .iter()
+            .find(|(id, _)| *id == WidgetId::SessionEnterCancel)
+            .map(|(_, r)| *r)
+            .expect("cancel");
+        assert_eq!(
+            ui.on_click(cancel.x + 1.0, cancel.y + 1.0),
+            UiAction::WorldsLeave
+        );
+    }
+
+    #[test]
     fn session_enter_bus_bound_marks_wait_and_logs_phases() {
         let mut ui = SystemUi::new();
         ui.state.begin_session_enter("Joining...");
@@ -2084,33 +2152,33 @@ mod tests {
             UiAction::None
         );
         assert_eq!(ui.state.tab, DashTab::Settings);
-        assert!(!ui
-            .tree
+        let settings_view = ui.settings_overlay().expect("settings overlay");
+        assert!(!settings_view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsJoinRoom));
-        assert!(!ui
-            .tree
+            .any(|hit| hit.widget == WidgetId::SettingsJoinRoom));
+        assert!(!settings_view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::SettingsStartSession));
+            .any(|hit| hit.widget == WidgetId::SettingsStartSession));
         // Laser block (x00ee) pushes Server Operator below the first panel page.
         ui.state.scroll_settings_by(400.0);
         ui.rebuild();
-        assert!(ui
-            .tree
+        let settings_view = ui
+            .settings_overlay()
+            .expect("settings overlay after scroll");
+        assert!(settings_view
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::ServerOperatorToggle));
-        let enable = ui
-            .tree
+            .any(|hit| hit.widget == WidgetId::ServerOperatorToggle));
+        let enable = settings_view
             .hits
             .iter()
-            .find(|(id, _)| *id == WidgetId::ServerOperatorToggle)
-            .map(|(_, r)| *r)
+            .find(|hit| hit.widget == WidgetId::ServerOperatorToggle)
+            .map(|hit| hit.rect)
             .expect("server operator toggle");
         assert_eq!(
-            ui.on_click(enable.x + 1.0, enable.y + 1.0),
+            ui.on_click(enable[0] + 1.0, enable[1] + 1.0),
             UiAction::ServerOperatorChanged
         );
         assert!(ui.state.server_operator);
@@ -2367,13 +2435,14 @@ mod tests {
         ui.state.scroll_settings_by(400.0);
         ui.rebuild();
         let rect = ui
-            .tree
+            .settings_overlay()
+            .expect("settings overlay")
             .hits
             .iter()
-            .find(|(id, _)| *id == WidgetId::ServerOperatorToggle)
-            .map(|(_, r)| *r)
+            .find(|hit| hit.widget == WidgetId::ServerOperatorToggle)
+            .map(|hit| hit.rect)
             .expect("server operator toggle");
-        let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
+        let action = ui.on_click(rect[0] + 1.0, rect[1] + 1.0);
         assert_eq!(action, UiAction::ServerOperatorChanged);
         assert!(ui.state.server_operator);
     }
@@ -2389,39 +2458,42 @@ mod tests {
         ui.state.canvas_h = 540.0;
         ui.rebuild();
         let show = ui
-            .tree
+            .settings_overlay()
+            .expect("settings overlay")
             .hits
             .iter()
-            .find(|(id, _)| *id == WidgetId::LaserShowInDesktopToggle)
-            .map(|(_, r)| *r)
+            .find(|hit| hit.widget == WidgetId::LaserShowInDesktopToggle)
+            .map(|hit| hit.rect)
             .expect("laser show in desktop");
         assert_eq!(
-            ui.on_click(show.x + 1.0, show.y + 1.0),
+            ui.on_click(show[0] + 1.0, show[1] + 1.0),
             UiAction::LaserConfigChanged
         );
         assert!(ui.state.laser.show_lasers_in_desktop_mode);
         let before = ui.state.laser.laser_smooth_speed;
         let inc = ui
-            .tree
+            .settings_overlay()
+            .expect("settings overlay")
             .hits
             .iter()
-            .find(|(id, _)| *id == WidgetId::LaserSmoothInc)
-            .map(|(_, r)| *r)
+            .find(|hit| hit.widget == WidgetId::LaserSmoothInc)
+            .map(|hit| hit.rect)
             .expect("smooth speed +");
         assert_eq!(
-            ui.on_click(inc.x + 1.0, inc.y + 1.0),
+            ui.on_click(inc[0] + 1.0, inc[1] + 1.0),
             UiAction::LaserConfigChanged
         );
         assert!(ui.state.laser.laser_smooth_speed > before);
         let reset = ui
-            .tree
+            .settings_overlay()
+            .expect("settings overlay")
             .hits
             .iter()
-            .find(|(id, _)| *id == WidgetId::LaserResetDefaults)
-            .map(|(_, r)| *r)
+            .find(|hit| hit.widget == WidgetId::LaserResetDefaults)
+            .map(|hit| hit.rect)
             .expect("laser reset");
         assert_eq!(
-            ui.on_click(reset.x + 1.0, reset.y + 1.0),
+            ui.on_click(reset[0] + 1.0, reset[1] + 1.0),
             UiAction::LaserConfigChanged
         );
         assert_eq!(ui.state.laser, InteractionLaserConfig::default());
