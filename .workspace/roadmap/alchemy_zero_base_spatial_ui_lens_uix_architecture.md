@@ -4,6 +4,13 @@
 - **目的**: UnityのCanvasやResoniteのUIXに相当する「3D空間内の汎用UI・インスペクター・ヒエラルキー・ノードグラフ基盤」において、大量のパネルを展開し60Hzで変化する数値を同時表示・共同編集しても、CPU・メモリ・GPU・通信帯域が一切逼迫しないゼロベース（第一原理）設計を定義する。
 - **前提土台**: `docs/architecture/zero_base_spatial_lifecycle.md` で定義した `EpochSheet`（MVCC連続メモリ）、`FlatTopology`（オイラーツアー配列）、および `Flat Morton LBVH` と完全統合する。
 
+> **2026-11-29 改訂注記（[dash_ui_foundation.md](dash_ui_foundation.md) による訂正）**
+> `GpuUiPrim` / `GpuPanelHeader` / 3 段階 LOD の契約は維持する。ただし次の 4 点は foundation の決定が優先する。
+> 1. **描画方式**: 「Single-Pass Uber-SDF」（パネル 1 quad の中で画素ごとに全 prim をループする方式、現行 `uber_sdf.wgsl` の `fs_uber_sdf`）は、foundation F2 で **1 prim = 1 quad のインスタンス描画**に置き換える。prim 数 × 全画素のコストになり P5 に反するため
+> 2. **DrawCall**: 「全パネルで合計 1 DrawCall」は目標にしない。半透明パネルの Z ソートと両立しないため、**パネル 1 枚につき 1 DrawCall** とする
+> 3. **depth write**: パネル内の要素は同一平面にあるため、要素ごとの depth write は Z ファイティングになる。パネル内は描く順番で重ね、**外枠の形だけを depth に 1 回書く**（§5 危険②の訂正）
+> 4. **文字**: CJK と小さい文字はサイズ指定のラスタアトラス、VR の文字と見出しは MSDF アトラス（§5 危険①の Tier 1 / Tier 2 と整合）
+
 ---
 
 ## 1. なぜ従来の「Canvas / UIX」は空間にたくさん出すと重くなるのか？
@@ -172,6 +179,7 @@ Stickinessやスムージングが効いている間、コントローラー銃�
 - **🛡️ 毒消し（パネル単位Zソート ＆ 背面パネルの不透明フォールバック）**:
   - パネルの背景板は不透明に近いダークスモーク（$\alpha = 0.92$、背景ブラーなし）を標準とし、現在レーザーが当たっている「アクティブな最前面の1枚」にのみリッチなハイライト演出を適用する。
   - パネル内の不透明要素（ボタンやスライダー背景）は深度バッファ（Depth Write）を有効にして手前から描画し、背面に隠れたパネルのピクセルシェーダーをGPUの **Early-Z カリング** でハードウェア的にスキップさせる。
+  - **訂正（2026-11-29）**: パネル内の要素は同一平面上にあるため、要素ごとの depth write は Z ファイティングになる。パネル内は奥から手前へ描く順番で重ね、パネルを描き終えたら外枠の形だけを depth に 1 回書く。Early-Z はパネル同士の間で効かせる → [dash_ui_foundation.md](dash_ui_foundation.md) §3.1
 
 ### 🚨 危険③：シェーダー内数値展開における浮動小数点精度限界と「直接テキスト入力」の矛盾
 - **問題**: WGSLシェーダー内の `f32` 除算で10進数を展開すると、`0.30000004` のような丸め誤差で末尾桁がチラつく。また、ユーザーが数値をクリックしてキーボードから `12.5` と手打ち（または数式を入力）したい瞬間には文字列バッファが必要になる。
@@ -550,6 +558,7 @@ impl HierarchyLensState {
 
 1. **Step 1: `client/render::ui_uber_shader` (1 DrawCall SDF/MSDF パイプライン) の実装**
    - `GpuPanelHeader` と `GpuUiPrim` の Storage Buffer バインディングを作成し、角丸矩形・クリッピング・Static MSDF文字・`DirectNumber`（シェーダー内数値展開）・ベジェ曲線レーザーを1パスで描画する WGSL シェーダーを実装する。
+   - **改訂（2026-11-29）**: 描画は 1 prim = 1 quad のインスタンス描画、DrawCall はパネルごとに 1 回とする。Dash と共通のパイプラインとして [dash_ui_foundation.md](dash_ui_foundation.md) の F2 で実装する
 2. **Step 2: `client/system_ui::lens_hierarchy` & `lens_inspector` の実装**
    - `FlatTopology::euler_order` / `euler_tout` を使った仮想スクロール Hierarchy レンズと、選択した `row_id` の `WorldTransformf64` や `ReadinessMask` を文字列アロケーションゼロで `GpuUiPrim` に変換する Inspector レンズを実装する。
 3. **Step 3: Resonite流 `InteractionLaserConfig` と 2段階 $O(1)$ 吸着ヒットテストの接続**

@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** **U-R1**（Desktop も空間クアッドへ・[dash_single_board_plan.md](dash_single_board_plan.md)）を `x00f7` で切る想定。または **T2 / E2-1**（人承認）。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** Dash UI 土台 **F1**（ui-core 新設・[dash_ui_foundation.md](dash_ui_foundation.md)、P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md)）を `x00f7` で切る想定（旧 U-R1 は foundation F3 に吸収）。または **T2 / E2-1**（人承認）。F0 / F1 / L0 / L1 / L2 / T1 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -400,4 +400,5 @@ DashGlassTokens → RoundedBox pack → uber_sdf.wgsl
 | 2026-11-28 | [x00f6](slices/x00f6-dash-plate-u0.md) **U0 ready** 発行（Dash＝1 板＋Shell/Chrome prim。本文全移行は U0.1）。次着手 U0 実装。空き `x00f7` |
 | 2026-11-28 | [x00f6](slices/x00f6-dash-plate-u0.md) **U0 done**（`pack_official_dash`・XR のみ板＋`plate_chrome`／Desktop は fullscreen overlay）。次 U0.1 または T2 |
 | 2026-11-29 | [x00f6](slices/x00f6-dash-plate-u0.md) **reverted**（Dual 撤回）。U0.1 草稿破棄。差し替え正本 [dash_single_board_plan.md](dash_single_board_plan.md)。次 U-R1（`x00f7` 想定） |
+| 2026-11-29 | Dash UI 土台の設計正本 [dash_ui_foundation.md](dash_ui_foundation.md) を作成（直接インスタンス描画・`NodeKey` と `view` API・Radix / Tailwind / shadcn 系トークン・MSDF とラスタの 2 アトラス・F2 で旧 CPU Canvas 削除）。切り出し: [user_font_plan.md](user_font_plan.md) / [web_surface_plan.md](web_surface_plan.md)。次 F1（`x00f7` 想定） |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |
