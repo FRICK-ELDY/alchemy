@@ -114,18 +114,33 @@ pub fn desktop_dash_pointer_from_cursor(
     Some((u * canvas_w, v * canvas_h))
 }
 
+use alchemy_ui_text::Tier2Atlas;
+
 use super::paint_adapter::{
     adapt_layout_tree, append_adapted_layout, pack_paint_to_gpu, snap_adapted_layout_pixels,
     AdaptedLayout, GpuPrimSpan,
 };
 
 /// Scratch reused across frames (avoid per-frame alloc churn before S4 pools).
-#[derive(Default)]
 pub struct DashPanelPack {
     pub adapted: AdaptedLayout,
     pub prims: Vec<GpuUiPrim>,
     pub spans: Vec<GpuPrimSpan>,
     pub header: Option<GpuPanelHeader>,
+    /// Tier2 CJK atlas (x00fe); persists across packs for LRU.
+    pub tier2: Tier2Atlas,
+}
+
+impl Default for DashPanelPack {
+    fn default() -> Self {
+        Self {
+            adapted: AdaptedLayout::default(),
+            prims: Vec::new(),
+            spans: Vec::new(),
+            header: None,
+            tier2: Tier2Atlas::new(),
+        }
+    }
 }
 
 impl DashPanelPack {
@@ -134,6 +149,12 @@ impl DashPanelPack {
         self.prims.clear();
         self.spans.clear();
         self.header = None;
+        // Keep tier2 LRU warm across frames.
+    }
+
+    /// Open a Tier2 pin epoch for this **render frame** (call once before any `pack_*`).
+    pub fn begin_tier2_frame(&mut self) {
+        self.tier2.begin_frame();
     }
 
     /// Pack `tree` for a head-locked dash board (XR meters).
@@ -275,6 +296,7 @@ impl DashPanelPack {
             panel_index,
             &mut self.prims,
             &mut self.spans,
+            Some(&mut self.tier2),
         );
         let count = self.prims.len() as u32;
         self.header = Some(GpuPanelHeader {

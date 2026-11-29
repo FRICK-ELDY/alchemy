@@ -17,7 +17,8 @@ alchemy-protocol = { workspace = true }
 alchemy-shared-sim = { workspace = true }
 alchemy-client-trust = { workspace = true }
 alchemy-ui-core = { workspace = true }
-alchemy-ui-text = { workspace = true }
+# tier2: CJK on-demand atlas (x00fe; human-approved cosmic-text + etagere).
+alchemy-ui-text = { workspace = true, features = ["tier2"] }
 anyhow = { workspace = true }
 blake3 = { workspace = true }
 bytemuck = { workspace = true }

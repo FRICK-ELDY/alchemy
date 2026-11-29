@@ -3,7 +3,8 @@
 //! Guarantees: re-exports [`alchemy_ui_text`] atlas UV / AA contracts used by Spatial Lens
 //! and `paint_adapter`. Glyph placement goes through [`alchemy_ui_text::layout_ascii_glyphs`]
 //! (pen = advance+kern; quad = bearing + plane from em-fixed bake). Atlas from Source Sans 3.
-//! Non-guarantees: CJK dynamic atlas. Y-flip in WGSL (`1.0 - local_uv.y`) is intentional
+//! Tier2 CJK dynamic atlas lives in [`alchemy_ui_text::Tier2Atlas`] (x00fe).
+//! Non-guarantees: Y-flip in WGSL (`1.0 - local_uv.y`) is intentional
 //! (board y-up vs atlas row-down); on-device visual sign-off is separate.
 
 #![forbid(unsafe_code)]
@@ -14,8 +15,8 @@ pub use alchemy_ui_text::{
     atlas_grid_wgsl_const, atlas_pad_wgsl_const, atlas_size_wgsl_const, direct_number_code_uv,
     flags_for_size, glyph_payload as msdf_glyph_payload, layout_ascii_glyphs, measure_ascii_width,
     metrics_for, msdf_atlas_rgba, raster_atlas_rgba, select_atlas, uv_for_ascii, uv_for_icon,
-    AtlasKind, IconId, LayoutAscii, ASCII_BASE, ATLAS_SIZE, FLAG_RASTER, MSDF_AA_HALF_WIDTH,
-    MSDF_AA_HALF_WIDTH_WGSL,
+    AtlasKind, IconId, LayoutAscii, ASCII_BASE, ATLAS_SIZE, FLAG_RASTER, FLAG_TIER2,
+    MSDF_AA_HALF_WIDTH, MSDF_AA_HALF_WIDTH_WGSL, TIER2_ATLAS_SIZE,
 };
 
 use super::prim::{pack_panel_kind, GpuUiPrim, UiPrimKind};

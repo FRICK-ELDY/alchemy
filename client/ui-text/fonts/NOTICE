@@ -2,3 +2,11 @@ Source Sans 3 Regular
 Copyright 2010-2024 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
 Licensed under the SIL Open Font License, Version 1.1.
 See LICENSE.md in this directory.
+
+Noto Sans JP Regular (client-bundled Tier2 default · x00fe / T2)
+Copyright 2014–2021 Adobe Inc. / Copyright 2015–2021 Google LLC.
+Licensed under the SIL Open Font License, Version 1.1.
+Font file: NotoSansJP-Regular.ttf (OFL; Alchemy client bundle only —
+default Font Software is not placed in world distribution packages).
+Covers CJK and Latin for Tier2 runs; Tier1 ASCII still uses Source Sans 3 bake.
+See LICENSE.md in this directory.

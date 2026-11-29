@@ -37,6 +37,7 @@ struct FrameUniforms {
 @group(0) @binding(3) var msdf_atlas: texture_2d<f32>;
 @group(0) @binding(4) var msdf_samp: sampler;
 @group(0) @binding(5) var raster_atlas: texture_2d<f32>;
+@group(0) @binding(6) var tier2_atlas: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -102,7 +103,22 @@ fn sample_raster_rect(uv_rect: vec4<f32>, local_uv: vec2<f32>) -> f32 {
     return sample_raster(atlas_uv);
 }
 
+fn sample_tier2(atlas_uv: vec2<f32>) -> f32 {
+    let s = textureSampleLevel(tier2_atlas, msdf_samp, atlas_uv, 0.0);
+    return smoothstep(0.5 - MSDF_AA_HALF, 0.5 + MSDF_AA_HALF, s.r);
+}
+
+fn sample_tier2_rect(uv_rect: vec4<f32>, local_uv: vec2<f32>) -> f32 {
+    let uv = vec2(local_uv.x, 1.0 - local_uv.y);
+    let atlas_uv = mix(uv_rect.xy, uv_rect.zw, clamp(uv, vec2(0.0), vec2(1.0)));
+    return sample_tier2(atlas_uv);
+}
+
 fn sample_glyph_rect(uv_rect: vec4<f32>, local_uv: vec2<f32>, flags: u32) -> f32 {
+    // bit1 = Tier2 dynamic CJK atlas (x00fe); bit0 = Tier1 resident raster.
+    if ((flags & 2u) != 0u) {
+        return sample_tier2_rect(uv_rect, local_uv);
+    }
     if ((flags & 1u) != 0u) {
         return sample_raster_rect(uv_rect, local_uv);
     }

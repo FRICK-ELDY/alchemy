@@ -1,15 +1,17 @@
 //! Alchemy UI text — bundled Tier-1 atlases + T1 shaper (foundation F2.5 / x00f9).
+//! Optional Tier-2 CJK dynamic atlas behind feature `tier2` (x00fe / T2).
 //!
 //! # Guarantees
 //! - [`DefaultShaper`] implements [`alchemy_ui_core::TextShaper`] for the bundled font chain.
 //! - [`select_atlas`] chooses MSDF vs raster from on-screen px / script.
 //! - Resident MSDF 512² + raster 512² (ASCII printable + icons) are `include_bytes!` baked.
-//! - No font file I/O / fdsm / threads at runtime (`wasm32` safe).
+//! - Without `tier2`: no font file I/O / fdsm / threads at runtime (`wasm32` safe).
+//! - With `tier2`: client-bundled OFL CJK + cosmic-text / etagere LRU (native Dash);
+//!   frame-pin so mid-pack eviction cannot rewrite already-emitted UVs.
 //!
 //! # Non-guarantees
-//! - CJK glyph coverage / dynamic LRU atlas (→ T2 / UF).
-//! - Full OpenType shaping / Bidi (`rustybuzz` — human approval).
-//! - Pixel-identical Desktop snap (→ F3).
+//! - Bidi; world-distributed default TTF; UF user fonts.
+//! - XR OS IME candidate bridge completion (E2-1 follow-up).
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +21,8 @@ mod icon;
 mod layout;
 mod line_break;
 mod shaper;
+#[cfg(feature = "tier2")]
+mod tier2;
 
 pub use atlas::{
     atlas_aa_half_wgsl_const, atlas_ascii_base_wgsl_const, atlas_cell_wgsl_const,
@@ -34,3 +38,8 @@ pub use icon::IconId;
 pub use layout::{layout_ascii_glyphs, measure_ascii_width, LaidOutGlyph, LayoutAscii};
 pub use line_break::{is_line_end_kinsoku, is_line_start_kinsoku, wrap_lines};
 pub use shaper::{flags_for_size, push_shaped_glyphs, DefaultShaper, GlyphQuad, ShapedGlyphBlit};
+#[cfg(feature = "tier2")]
+pub use tier2::{
+    Tier2Atlas, Tier2DirtyRect, Tier2GlyphQuad, Tier2Layout, FLAG_TIER2, FLAG_TIER2_RASTER,
+    TIER2_ATLAS_SIZE,
+};

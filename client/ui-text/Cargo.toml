@@ -3,7 +3,7 @@ name = "alchemy-ui-text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "UI text: FontChain, T1 TextShaper, bundled MSDF/raster atlases (foundation F2.5 / x00f9)"
+description = "UI text: FontChain, T1/T2 TextShaper, bundled MSDF/raster + optional Tier2 CJK (x00f9 / x00fe)"
 build = "build.rs"
 
 [lints]
@@ -13,8 +13,15 @@ workspace = true
 name = "alchemy_ui_text"
 path = "src/lib.rs"
 
+[features]
+default = []
+# Native Dash / Lens only. wasm CI builds without this (baked T1 atlases only).
+tier2 = ["dep:cosmic-text", "dep:etagere"]
+
 [dependencies]
 alchemy-ui-core = { workspace = true }
+cosmic-text = { workspace = true, optional = true }
+etagere = { workspace = true, optional = true }
 
 [build-dependencies]
 # Human-approved (2026-11-29): user_font_plan — build-time atlas bake only.

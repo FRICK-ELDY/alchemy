@@ -35,6 +35,10 @@ ttf-parser = "0.25"
 fdsm = "0.8"
 # Human-approved (2026-11-29): MIT; ttf-parser → fdsm bridge. build-only.
 fdsm-ttf-parser = "0.2"
+# Human-approved (2026-11-30): MIT OR Apache-2.0; T2/E2-1 shaping (x00fe, no fontconfig).
+cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash"] }
+# Human-approved (2026-11-30): MIT OR Apache-2.0; Tier2 atlas packer (x00fe).
+etagere = "0.2"
 prost = "0.14"
 zenoh = "1.10"
 anyhow = "1"
