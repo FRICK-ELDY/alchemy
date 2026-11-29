@@ -1,21 +1,24 @@
-//! LayoutTree / Settings view → PaintList → GpuUiPrim adapter (x00f8 S2 / foundation F2·F4).
+//! LayoutTree / page-body view → PaintList → GpuUiPrim adapter (x00f8 S2 / foundation F2·F4).
 //!
 //! Guarantees: pure conversion; same draw order as `LayoutTree.draws`; Rect / Label / Icon;
-//! **scissor `clip` preserved** into GPU `clip_rect` (Settings scroll etc.); ASCII-only labels
-//! → Tier-1 MsdfGlyph / raster via `alchemy_ui_text`; snapshot-stable PaintList lines;
-//! GPU prim spans for S4 partial upload; [`append_adapted_layout`] for view overlays.
+//! **scissor `clip` preserved** into GPU `clip_rect` (Settings scroll / Home panel clip);
+//! ASCII-only labels → Tier-1 MsdfGlyph / raster via `alchemy_ui_text`; snapshot-stable
+//! PaintList lines; GPU prim spans for S4 partial upload; [`append_adapted_layout`] for the
+//! single page-body overlay (Settings / Home / Exit — x00fb / x00fc).
 //!
 //! Non-guarantees:
-//! - CPU paint skip on clean frames (partial; Settings is view, other pages still LayoutTree)
+//! - CPU paint skip on clean frames (partial; page bodies are view, MainHub/Room/Inventory still LayoutTree)
 //! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
 //!   muted flat rect placeholders until a later icon path
 //! - CJK / mixed-script labels (any non-ASCII → one placeholder rect)
 //! - PaintList `PrimRange` == GPU prim count (GlyphRun expands; see [`GpuPrimSpan`])
 //!
 //! # Hit input (F4)
-//! Chrome / tabs / enter modal: [`LayoutTree::hit_test`]. Settings body: [`AdaptedHit`] on the
-//! Settings [`AdaptedLayout`] (Desktop snaps those rects in place with paint — x00fa).
-//! [`SystemUi`] merges both; enter modal clears the Settings overlay so Cancel stays on top.
+//! Chrome / tabs / enter modal: [`LayoutTree::hit_test`]. Page body (Settings / Home / Exit /
+//! Step2): [`AdaptedHit`] on the page [`AdaptedLayout`] (Desktop snaps those rects in place
+//! with paint — x00fa). [`SystemUi`] merges both; enter modal clears the page overlay so
+//! Cancel stays on top. Page hits must stay inside the body panel (clip) so they cannot
+//! cover bottom tabs.
 //!
 //! # Coordinates
 //! `LayoutTree` is **top-left / y-down** (canvas px ≈ panel dp for S2).
@@ -55,8 +58,9 @@ pub struct LabelRun {
     pub scale: f32,
 }
 
-/// Hit target in canvas xywh. Settings F4 view uses this for real input; chrome still uses
-/// [`LayoutTree::hits`]. Desktop snaps these rects in place with paint (x00fa).
+/// Hit target in canvas xywh. Page-body F4 views (Settings / Home / Exit) use this for
+/// real input; chrome still uses [`LayoutTree::hits`]. Desktop snaps these rects in place
+/// with paint (x00fa).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AdaptedHit {
     pub widget: WidgetId,

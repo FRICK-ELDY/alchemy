@@ -40,14 +40,20 @@ use std::sync::Mutex;
 
 use crate::operator_prefs::OperatorKind;
 use crate::scene::SharedState;
-use dash::{build_settings_view, rebuild};
+use dash::{build_page_view, page_overlay_kind, rebuild, PageOverlayKind};
 use paint_adapter::AdaptedLayout;
 
 /// Owns dash state + retained layout tree (GPU paint lives in SpatialLensGpu).
 pub struct SystemUi {
     pub state: DashState,
     pub tree: LayoutTree,
-    settings_view: AdaptedLayout,
+    /// Single page-body overlay (Settings / Home / Exit — x00fb / x00fc).
+    page_view: AdaptedLayout,
+    /// Kind currently baked into `page_view` (None when cleared).
+    page_view_kind: Option<PageOverlayKind>,
+    /// Bumped only when `build_page_view` runs (x00fb S2 / x00fc).
+    #[cfg_attr(not(test), allow(dead_code))]
+    page_view_epoch: u64,
     last_fps_instant: std::time::Instant,
     frames_in_window: u32,
     fps: f32,
@@ -70,7 +76,9 @@ impl SystemUi {
         Self {
             state: DashState::default(),
             tree: LayoutTree::default(),
-            settings_view: AdaptedLayout::default(),
+            page_view: AdaptedLayout::default(),
+            page_view_kind: None,
+            page_view_epoch: 0,
             last_fps_instant: std::time::Instant::now(),
             frames_in_window: 0,
             fps: 0.0,
@@ -491,7 +499,7 @@ impl SystemUi {
         if self.state.time_label != now {
             self.state.time_label = now;
             if self.state.open {
-                self.rebuild();
+                self.rebuild_chrome_only();
             }
         }
     }
@@ -507,28 +515,46 @@ impl SystemUi {
             if self.state.fps_label != label {
                 self.state.fps_label = label;
                 if self.state.open {
-                    self.rebuild();
+                    self.rebuild_chrome_only();
                 }
             }
         }
     }
 
     pub fn rebuild(&mut self) {
+        self.rebuild_dash(true);
+    }
+
+    /// Clock / FPS: chrome `LayoutTree` only. Keep page overlay if still valid (x00fb S2).
+    fn rebuild_chrome_only(&mut self) {
+        self.rebuild_dash(false);
+    }
+
+    fn rebuild_dash(&mut self, rebuild_page_overlay: bool) {
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
         // Heal itself lives in dash::rebuild; we only notice stale Room so
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
         rebuild(&mut self.tree, &mut self.state);
-        // Enter modal lives at the end of `tree` and must win paint+hit (old LayoutTree
-        // path). Skip Settings overlay while enter is active so it cannot cover Cancel.
-        if self.state.open
-            && self.state.tab == DashTab::Settings
-            && !self.state.session_enter_active
-        {
-            build_settings_view(&mut self.settings_view, &self.state);
-        } else {
-            self.settings_view.clear();
+        // Enter modal lives at the end of `tree` and must win paint+hit. Page overlay
+        // is skipped while enter is active (x00fb / x00fc). Rebuild when forced, empty,
+        // or kind changed so chrome-only ticks never keep a stale page body.
+        match page_overlay_kind(&self.state) {
+            None => {
+                self.page_view.clear();
+                self.page_view_kind = None;
+            }
+            Some(kind)
+                if rebuild_page_overlay
+                    || self.page_view.paint.prims.is_empty()
+                    || self.page_view_kind != Some(kind) =>
+            {
+                build_page_view(&mut self.page_view, &self.state, kind);
+                self.page_view_kind = Some(kind);
+                self.page_view_epoch = self.page_view_epoch.saturating_add(1);
+            }
+            Some(_) => {}
         }
         if stale_room {
             debug_assert_eq!(self.state.tab, DashTab::Home);
@@ -536,20 +562,27 @@ impl SystemUi {
         }
     }
 
-    pub fn settings_overlay(&self) -> Option<&AdaptedLayout> {
-        (!self.settings_view.paint.prims.is_empty()).then_some(&self.settings_view)
+    pub fn page_overlay(&self) -> Option<&AdaptedLayout> {
+        (!self.page_view.paint.prims.is_empty()).then_some(&self.page_view)
     }
 
-    /// Disjoint borrows for Desktop pack: snap `tree` + Settings overlay in place together.
+    /// Settings body only (not Home / Exit). Prefer [`Self::page_overlay`] for pack/hit.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn settings_overlay(&self) -> Option<&AdaptedLayout> {
+        matches!(self.page_view_kind, Some(PageOverlayKind::Settings))
+            .then(|| self.page_overlay())
+            .flatten()
+    }
+
+    /// Disjoint borrows for Desktop pack: snap `tree` + page overlay in place together.
     pub fn dash_pack_mut(&mut self) -> (&mut LayoutTree, Option<&mut AdaptedLayout>) {
-        let overlay =
-            (!self.settings_view.paint.prims.is_empty()).then_some(&mut self.settings_view);
+        let overlay = (!self.page_view.paint.prims.is_empty()).then_some(&mut self.page_view);
         (&mut self.tree, overlay)
     }
 
     fn hit_test(&self, px: f32, py: f32) -> Option<WidgetId> {
-        // Settings body wins over chrome when both hit; enter modal clears settings_view.
-        self.settings_view
+        // Page body wins over chrome when both hit; enter modal clears page_view.
+        self.page_view
             .hits
             .iter()
             .rev()
@@ -1617,16 +1650,19 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let (id, rect) = ui
-            .tree
+        let hit = ui
+            .page_overlay()
+            .expect("exit overlay")
             .hits
             .iter()
-            .find(|(w, _)| *w == WidgetId::ExitClientAndHost)
-            .copied()
+            .find(|h| h.widget == WidgetId::ExitClientAndHost)
+            .cloned()
             .expect("exit hit");
-        ui.on_pointer(rect.x + 1.0, rect.y + 1.0, false);
+        let id = hit.widget;
+        let [x, y, _, _] = hit.rect;
+        ui.on_pointer(x + 1.0, y + 1.0, false);
         assert_eq!(ui.state.hover, Some(id));
-        ui.on_pointer(rect.x + 1.0, rect.y + 1.0, true);
+        ui.on_pointer(x + 1.0, y + 1.0, true);
         assert_eq!(ui.state.pressed, Some(id));
         ui.clear_pointer();
         assert_eq!(ui.state.hover, None);
@@ -1679,10 +1715,11 @@ mod tests {
         ui.rebuild();
         assert!(ui.tree.hits.iter().any(|(id, _)| *id == WidgetId::TabHome));
         assert!(ui
-            .tree
+            .page_overlay()
+            .expect("home overlay")
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::HomeSubmit));
+            .any(|hit| hit.widget == WidgetId::HomeSubmit));
         ui.state.append_home_text("alice");
         assert_eq!(ui.state.home_identifier, "alice");
     }
@@ -1747,10 +1784,11 @@ mod tests {
             crate::operator_prefs::OperatorKind::Official
         );
         assert!(ui
-            .tree
+            .page_overlay()
+            .expect("step2 home overlay")
             .hits
             .iter()
-            .any(|(id, _)| *id == WidgetId::HomeSubmit));
+            .any(|hit| hit.widget == WidgetId::HomeSubmit));
     }
 
     #[test]
@@ -2039,6 +2077,188 @@ mod tests {
             ui.on_click(cancel.x + 1.0, cancel.y + 1.0),
             UiAction::WorldsLeave
         );
+    }
+
+    #[test]
+    fn settings_overlay_hits_match_paint_rects() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let overlay = ui.page_overlay().expect("settings overlay");
+        assert!(!overlay.hits.is_empty());
+        for hit in &overlay.hits {
+            assert!(
+                overlay.paint.prims.iter().any(|prim| prim.rect == hit.rect),
+                "hit {:?} {:?} has no matching paint prim",
+                hit.widget,
+                hit.rect
+            );
+        }
+    }
+
+    #[test]
+    fn home_and_exit_overlay_hits_match_paint_rects() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.tab = DashTab::Home;
+        ui.rebuild();
+        let home = ui.page_overlay().expect("home overlay");
+        for hit in &home.hits {
+            assert!(
+                home.paint.prims.iter().any(|prim| prim.rect == hit.rect),
+                "home hit {:?} {:?}",
+                hit.widget,
+                hit.rect
+            );
+        }
+        ui.state.tab = DashTab::Exit;
+        ui.rebuild();
+        let exit = ui.page_overlay().expect("exit overlay");
+        for hit in &exit.hits {
+            assert!(
+                exit.paint.prims.iter().any(|prim| prim.rect == hit.rect),
+                "exit hit {:?} {:?}",
+                hit.widget,
+                hit.rect
+            );
+        }
+    }
+
+    #[test]
+    fn home_register_fits_panel_and_does_not_cover_bottom_tabs() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Home;
+        ui.state.home_mode = HomeMode::Register;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let tab = ui
+            .tree
+            .hits
+            .iter()
+            .find(|(id, _)| *id == WidgetId::TabHome)
+            .map(|(_, r)| *r)
+            .expect("TabHome");
+        let tab_top = tab.y;
+        {
+            let body = ui.state.settings_panel_rect();
+            let panel_h = body.h.min(420.0);
+            let panel_bottom = body.y + panel_h;
+            let overlay = ui.page_overlay().expect("home overlay");
+            let submit = overlay
+                .hits
+                .iter()
+                .find(|hit| hit.widget == WidgetId::HomeSubmit)
+                .expect("Create account must remain hittable on default 960x540");
+            let submit_bottom = submit.rect[1] + submit.rect[3];
+            assert!(
+                submit_bottom <= panel_bottom + 0.5,
+                "Submit must fit in panel: bottom={submit_bottom} panel_bottom={panel_bottom}"
+            );
+            assert!(
+                overlay
+                    .hits
+                    .iter()
+                    .any(|hit| hit.widget == WidgetId::HomeTosAgreed),
+                "TOS must remain hittable on default 960x540"
+            );
+            for hit in &overlay.hits {
+                let y1 = hit.rect[1] + hit.rect[3];
+                assert!(
+                    y1 <= tab_top + 0.5,
+                    "page hit {:?} extends into tab strip: y1={y1} tab_top={tab_top}",
+                    hit.widget
+                );
+                assert!(
+                    y1 <= panel_bottom + 0.5,
+                    "page hit {:?} extends past panel: y1={y1} panel_bottom={panel_bottom}",
+                    hit.widget
+                );
+            }
+        }
+        assert_eq!(
+            ui.on_click(tab.x + 1.0, tab.y + 1.0),
+            UiAction::None,
+            "tab click must reach tree, not a Home widget"
+        );
+        assert_eq!(ui.state.tab, DashTab::Home);
+        assert!(ui.settings_overlay().is_none());
+    }
+
+    #[test]
+    fn step2_auth_overlay_hits_match_paint_and_not_settings() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step2Auth;
+        ui.state.home_mode = HomeMode::Register;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let overlay = ui.page_overlay().expect("step2 overlay");
+        assert!(!overlay.hits.is_empty());
+        assert!(
+            overlay
+                .hits
+                .iter()
+                .any(|hit| hit.widget == WidgetId::HomeSubmit),
+            "Step2 Register must keep Create & Start hittable"
+        );
+        for hit in &overlay.hits {
+            assert!(
+                overlay.paint.prims.iter().any(|prim| prim.rect == hit.rect),
+                "step2 hit {:?} {:?}",
+                hit.widget,
+                hit.rect
+            );
+        }
+        assert!(ui.settings_overlay().is_none());
+    }
+
+    #[test]
+    fn settings_overlay_skips_rebuild_on_clock_tick() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let epoch = ui.page_view_epoch;
+        assert!(epoch > 0);
+        ui.state.time_label = "not-now".into();
+        ui.set_time_now();
+        assert_eq!(
+            ui.page_view_epoch, epoch,
+            "clock must not rebuild Settings overlay"
+        );
+        assert!(ui.page_overlay().is_some());
+    }
+
+    #[test]
+    fn home_overlay_skips_rebuild_on_clock_tick() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Home;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let epoch = ui.page_view_epoch;
+        ui.state.time_label = "not-now".into();
+        ui.set_time_now();
+        assert_eq!(ui.page_view_epoch, epoch);
+        assert!(ui.page_overlay().is_some());
     }
 
     #[test]
