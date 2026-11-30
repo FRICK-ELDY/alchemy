@@ -319,8 +319,7 @@ pub fn pack_paint_to_gpu(
                         let canvas_top = prim.rect[1];
                         let origin_y = panel_h - canvas_top - size_px;
                         let origin_x = prim.rect[0];
-                        let layout =
-                            atlas.layout_glyphs(&label.text, origin_x, origin_y, size_px);
+                        let layout = atlas.layout_glyphs(&label.text, origin_x, origin_y, size_px);
                         // Atlas pressure / pin: omit ⇒ whole-label placeholder (no partial text).
                         if layout.omitted_glyphs || layout.quads.is_empty() {
                             out.push(placeholder_rect(
@@ -607,9 +606,7 @@ mod tests {
             assert!(gpu
                 .iter()
                 .all(|p| unpack_kind(p.panel_and_kind) == UiPrimKind::MsdfGlyph));
-            assert!(gpu
-                .iter()
-                .all(|p| (p.panel_and_kind >> 24) & 0x02 != 0));
+            assert!(gpu.iter().all(|p| (p.panel_and_kind >> 24) & 0x02 != 0));
         }
     }
 

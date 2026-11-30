@@ -178,8 +178,7 @@ impl Tier2Atlas {
             .set_size(&mut self.font_system, Some(8192.0), Some(size * 2.0));
         self.buffer
             .set_text(&mut self.font_system, text, &attrs, Shaping::Advanced);
-        self.buffer
-            .shape_until_scroll(&mut self.font_system, false);
+        self.buffer.shape_until_scroll(&mut self.font_system, false);
 
         // Snapshot physical glyphs first — `layout_runs` borrows `buffer`, while
         // `ensure_glyph` needs `&mut self` (atlas / swash).
@@ -481,12 +480,8 @@ mod tests {
         atlas.begin_frame();
         let size = 12.0;
         let origin_y = 100.0;
-        let layout = atlas.layout_glyphs(
-            "サインイン済み - 公開セッションに参加",
-            0.0,
-            origin_y,
-            size,
-        );
+        let layout =
+            atlas.layout_glyphs("サインイン済み - 公開セッションに参加", 0.0, origin_y, size);
         assert!(!layout.omitted_glyphs);
         assert!(
             layout.quads.len() >= 10,
@@ -593,9 +588,6 @@ mod tests {
         let b = atlas.layout_glyphs("日", 0.0, 0.0, 24.0);
         assert_eq!(a.quads.len(), b.quads.len());
         assert_eq!(a.quads[0].uv, b.quads[0].uv);
-        assert!(
-            atlas.take_dirty().is_empty(),
-            "cache hit must not re-blit"
-        );
+        assert!(atlas.take_dirty().is_empty(), "cache hit must not re-blit");
     }
 }
