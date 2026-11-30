@@ -11,8 +11,7 @@
 //! Hierarchy virtual lens (x0094) mounts in Settings from Epoch `euler_order`.
 //! x00f8 S3: paint via [`paint`] + [`dash_panel`] -> SpatialLensGpu (no CPU Canvas).
 //! x00fa F3: Desktop IME Preedit/Commit receive hook (`ime_preedit`; underline paint → later).
-//! x00ff: Dash chrome / enter / page bodies are [`AdaptedLayout`] (Context radial still
-//! uses [`LayoutTree`] → adapt).
+//! x00ff / x0100: Dash chrome / enter / page and Context radial are [`AdaptedLayout`].
 //! Non-guarantees: OpenXR types inside this module, user Facet rearrange, Vault layout
 //! persist, WorldRoot, XR virtual keyboard, auth/world HTTP (surface modules), final UI art,
 //! Uber-SDF Spatial Lens panels, Federation directory / friends active-session list (future);
@@ -36,7 +35,7 @@ pub use dash_panel::DashPanelPack;
 pub use inventory_peer::{
     rematch_inventory_selection, rematch_scene_selection, InventoryMirror, InventoryPeerRequest,
 };
-pub use layout::{Color, DrawCmd, LayoutTree, Rect, WidgetId};
+pub use layout::{Color, Rect, WidgetId};
 
 use std::sync::Mutex;
 

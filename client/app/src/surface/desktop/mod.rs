@@ -73,7 +73,8 @@ use crate::system_ui::dash_panel::{
     context_board_world_matrix, desktop_dash_pointer_from_cursor, desktop_dash_view_proj,
     DashPanelPack,
 };
-use crate::system_ui::{DashTab, LayoutTree, OnboardingShell, SystemUi, UiAction};
+use crate::system_ui::paint::AdaptedLayout;
+use crate::system_ui::{DashTab, OnboardingShell, SystemUi, UiAction};
 use crate::world_hit::{
     desktop_look_orient, desktop_look_ray, pick_grabbable_desktop, screen_cursor_ray, Ray,
 };
@@ -140,7 +141,7 @@ impl DesktopGpu {
         lens_headers: &[crate::spatial_lens::GpuPanelHeader],
         lens_prims: &[crate::spatial_lens::GpuUiPrim],
         dash_pack: &mut DashPanelPack,
-        context_tree: Option<&LayoutTree>,
+        context_view: Option<&AdaptedLayout>,
         context_board: Option<(glam::Vec3, glam::Quat)>,
         upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
         upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
@@ -169,7 +170,7 @@ impl DesktopGpu {
 
         // One Tier2 pin epoch per frame (before any Dash / Context pack).
         let will_pack_ui =
-            ui.state.open || matches!((context_tree, context_board), (Some(_), Some(_)));
+            ui.state.open || matches!((context_view, context_board), (Some(_), Some(_)));
         if will_pack_ui {
             dash_pack.begin_tier2_frame();
         }
@@ -184,12 +185,12 @@ impl DesktopGpu {
                 upload_headers.push(h);
             }
             upload_prims.extend_from_slice(&dash_pack.prims);
-        } else if let (Some(tree), Some((center, orient))) = (context_tree, context_board) {
+        } else if let (Some(layout), Some((center, orient))) = (context_view, context_board) {
             let (bw, bh) = context_radial::context_board_size(cw, ch);
             let panel_index = upload_headers.len() as u16;
             let prim_start = upload_prims.len() as u32;
             dash_pack.pack_board(
-                tree,
+                layout,
                 cw,
                 ch,
                 bw,
@@ -306,7 +307,7 @@ struct App {
     lmb_grab_armed: bool,
     /// Resonite-style Context radial (x00ce); independent of Dash.
     context_radial: ContextRadialState,
-    context_tree: LayoutTree,
+    context_view: AdaptedLayout,
     /// Frozen world board while Context is open (same contract as XR).
     context_board: Option<(glam::Vec3, glam::Quat)>,
     /// Last board-UV from Inside/Edge (scratch; SoT is `context_radial.pointer`).
@@ -463,7 +464,7 @@ impl App {
             self.context_radial
                 .set_pointer(self.context_pointer.0, self.context_pointer.1);
             self.sync_context_radial_items();
-            context_radial::rebuild_layout(&mut self.context_tree, &self.context_radial);
+            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
             self.context_radial.dirty = false;
             // Hide OS cursor so only board crosshair shows (look-capture already hidden).
             if let Some(window) = self.window.as_ref() {
@@ -536,7 +537,7 @@ impl App {
 
         let ev = self.context_radial.tick_interaction();
         if self.context_radial.dirty {
-            context_radial::rebuild_layout(&mut self.context_tree, &self.context_radial);
+            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
             self.context_radial.dirty = false;
         }
         match ev {
@@ -637,7 +638,7 @@ impl App {
     fn handle_context_save(&mut self, entity_id: u32) {
         if self.ui.state.inventory_blocked() {
             self.context_radial.set_status("Save needs Live session");
-            context_radial::rebuild_layout(&mut self.context_tree, &self.context_radial);
+            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
             self.context_radial.dirty = false;
             return;
         }
@@ -656,7 +657,7 @@ impl App {
             Err(msg) => {
                 log::warn!("context Save put_back failed: {msg}");
                 self.context_radial.set_status(msg);
-                context_radial::rebuild_layout(&mut self.context_tree, &self.context_radial);
+                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
                 self.context_radial.dirty = false;
             }
         }
@@ -1915,8 +1916,8 @@ impl ApplicationHandler for App {
                 } else {
                     None
                 };
-                let context_tree = if self.context_radial.open && !self.ui.state.open {
-                    Some(&self.context_tree)
+                let context_view = if self.context_radial.open && !self.ui.state.open {
+                    Some(&self.context_view)
                 } else {
                     None
                 };
@@ -1929,7 +1930,7 @@ impl ApplicationHandler for App {
                         &self.spatial_headers,
                         &self.spatial_prims,
                         &mut self.dash_pack,
-                        context_tree,
+                        context_view,
                         context_board,
                         &mut self.ui_upload_headers,
                         &mut self.ui_upload_prims,
@@ -2213,7 +2214,7 @@ pub fn run(
         grab_down: false,
         lmb_grab_armed: false,
         context_radial: ContextRadialState::default(),
-        context_tree: LayoutTree::default(),
+        context_view: AdaptedLayout::default(),
         context_board: None,
         context_pointer: (480.0, 270.0),
         context_leave_miss: 0,

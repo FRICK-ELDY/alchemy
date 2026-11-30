@@ -36,7 +36,8 @@ use crate::mesh::CpuMesh;
 use crate::scene::{create_depth_view, MoveIntent, SceneGpu, SharedState, BOX_HALF_EXTENT};
 use crate::spatial_lens::{HandLaserState, InteractionLaserConfig, SpatialLensGpu};
 use crate::system_ui::dash_panel::{context_board_world_matrix, DashPanelPack};
-use crate::system_ui::{InventoryPeerRequest, LayoutTree, SystemUi, UiAction};
+use crate::system_ui::paint::AdaptedLayout;
+use crate::system_ui::{InventoryPeerRequest, SystemUi, UiAction};
 use crate::turn::{update_turn_yaw, TURN_DEADZONE};
 use crate::world_hit::ray_hit_grabbable_boxes_with_extents;
 
@@ -333,7 +334,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     let mut context_radial = ContextRadialState::default();
     context_radial.canvas_w = UI_CANVAS_W as f32;
     context_radial.canvas_h = UI_CANVAS_H as f32;
-    let mut context_tree = LayoutTree::default();
+    let mut context_view = AdaptedLayout::default();
     // World-anchored board pose frozen at open / hand re-anchor (x00ce).
     let mut context_board: Option<(Vec3, Quat)> = None;
     let mut context_leave_miss: u32 = 0;
@@ -906,7 +907,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 context_save_eid = held_grab;
             }
             if context_radial.dirty {
-                context_radial::rebuild_layout(&mut context_tree, &context_radial);
+                context_radial::build_context_view(&mut context_view, &context_radial);
                 context_radial.dirty = false;
             }
         } else {
@@ -940,7 +941,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 }
             }
             if context_radial.open && context_radial.dirty {
-                context_radial::rebuild_layout(&mut context_tree, &context_radial);
+                context_radial::build_context_view(&mut context_view, &context_radial);
                 context_radial.dirty = false;
             }
         }
@@ -1042,14 +1043,14 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             ui_upload_prims.extend_from_slice(&dash_pack.prims);
             true
         } else if context_radial.open {
-            if context_tree.draws.is_empty() {
-                context_radial::rebuild_layout(&mut context_tree, &context_radial);
+            if context_view.paint.prims.is_empty() {
+                context_radial::build_context_view(&mut context_view, &context_radial);
             }
             if let Some((center, orient)) = context_board {
                 let (bw, bh) =
                     context_radial::context_board_size(UI_CANVAS_W as f32, UI_CANVAS_H as f32);
                 dash_pack.pack_board(
-                    &context_tree,
+                    &context_view,
                     UI_CANVAS_W as f32,
                     UI_CANVAS_H as f32,
                     bw,
