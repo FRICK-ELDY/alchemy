@@ -462,6 +462,8 @@ pub struct SharedState {
     pub intent: Mutex<MoveIntent>,
     /// XR ↔ Desktop present ownership (x0053). Desktop-only keeps `vr_active=false`.
     pub presentation: crate::surface::PresentationGate,
+    /// XR → Desktop one-shot auth credentials (password not in SharedDashLogic).
+    pub xr_auth_handoff: Mutex<Option<crate::surface::XrAuthHandoff>>,
     /// Dash logical state shared Desktop ↔ XR (x0053). Layout/hover stay per-surface.
     pub dash: Mutex<crate::system_ui::SharedDashStore>,
     /// XR → Desktop Inventory ops with selection payloads (x007f). Desktop owns HTTP/Zenoh.

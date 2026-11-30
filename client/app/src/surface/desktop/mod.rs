@@ -178,8 +178,7 @@ impl DesktopGpu {
         if ui.state.open {
             let panel_index = upload_headers.len() as u16;
             let prim_start = upload_prims.len() as u32;
-            let (chrome, page_overlay) = ui.dash_pack_mut();
-            dash_pack.pack_dash_screen(chrome, cw, ch, page_overlay, panel_index, prim_start);
+            ui.pack_dash_screen(dash_pack, cw, ch, panel_index, prim_start);
             if let Some(h) = dash_pack.header.take() {
                 dash_screen_storage = Some(upload_headers.len() as u32);
                 upload_headers.push(h);
@@ -686,6 +685,7 @@ impl App {
     }
 
     /// XR-requested leave / rejoin / host shutdown (Desktop is the Zenoh owner · x00d5).
+    /// Safe from `about_to_wait` (no Dash form pull required).
     fn poll_presentation_requests(&mut self) {
         hotswitch_flow::poll_presentation_requests(
             &mut self.ui,
@@ -696,6 +696,16 @@ impl App {
                 pending: &mut self.pending_room_bind,
                 painted: &mut self.room_bind_progress_painted,
             },
+        );
+    }
+
+    /// XR Step1 / Login / Register — call only after [`SystemUi::pull_dash_logic`] (Redraw).
+    fn poll_presentation_auth_requests(&mut self) {
+        hotswitch_flow::poll_presentation_auth_requests(
+            &mut self.ui,
+            &self.shared,
+            &mut self.zenoh,
+            &mut self.auth_job,
         );
     }
 
@@ -1878,6 +1888,8 @@ impl ApplicationHandler for App {
                 self.refresh_window_title();
                 self.sync_hotswitch_ui();
                 self.poll_presentation_requests();
+                // After pull_dash_logic above — never from about_to_wait (stale operator/host).
+                self.poll_presentation_auth_requests();
                 self.poll_auth_job();
                 // LoginOk / RegisterOk clear editable focus without a key/pointer event.
                 self.sync_ime_allowed();

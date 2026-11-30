@@ -13,7 +13,7 @@ mod desktop;
 mod hotswitch;
 pub(crate) mod xr;
 
-pub use hotswitch::{DesktopRole, PresentationGate};
+pub use hotswitch::{DesktopRole, PresentationGate, XrAuthHandoff};
 
 use anyhow::Result;
 

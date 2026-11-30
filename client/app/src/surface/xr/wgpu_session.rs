@@ -22,9 +22,10 @@ use alchemy_protocol::{input_buttons, DEFAULT_MOVE_SPEED};
 
 use super::super::hotswitch::{HotswitchConfig, HotswitchController};
 use super::input::{
-    aim_orient_from_smoothed_dir, classify_context_board_ray, freeze_context_board, laser_length,
-    laser_length_context_board, laser_length_world, laser_model, openxr_pose_to_isometry,
-    pose_to_ray, ray_hit_dash_quad, ContextBoardRayHit, Ray,
+    aim_orient_from_smoothed_dir, classify_context_board_ray, freeze_context_board,
+    laser_length_context_board, laser_length_dash_and_keyboard, laser_length_world, laser_model,
+    openxr_pose_to_isometry, pose_to_ray, ray_hit_dash_quad_full, ray_hit_keyboard_board,
+    ContextBoardRayHit, Ray,
 };
 use super::loco::{combine_turn_axes, intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
 use super::math::{projection_from_fov_default, view_from_pose};
@@ -285,7 +286,10 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     let mut ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim> = Vec::new();
 
     let mut ui = SystemUi::new();
-    ui.state.home_session_actions_enabled = false;
+    // Companion XR: Step1 / Login emit UiActions; Desktop owns HTTP/Zenoh via PresentationGate.
+    ui.state.home_session_actions_enabled = true;
+    // Official KB is an XR-only separate board (Desktop uses OS/IME).
+    ui.vr_keyboard_enabled = true;
     ui.state.home_room_id = shared.get_room_id().to_string();
     // Match Desktop: hotswitch row only after READY (`xr_session_started`).
     ui.state.hotswitch_available = false;
@@ -970,12 +974,13 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 laser_aim.map(|(aim_pos, aim_orient)| {
                     let stage_ray = pose_to_ray(aim_pos, aim_orient);
                     let len = if ui.state.open {
-                        laser_length(
+                        laser_length_dash_and_keyboard(
                             head_pos,
                             head_orient,
                             stage_ray,
                             UI_CANVAS_W as f32,
                             UI_CANVAS_H as f32,
+                            ui.keyboard.visible,
                         )
                     } else if let (true, Some((c, o))) = (context_radial.open, context_board) {
                         laser_length_context_board(c, o, stage_ray)
@@ -998,16 +1003,32 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         if ui.state.open {
             if let Some((aim_pos, aim_orient)) = smooth_aim_pose {
                 let ray = pose_to_ray(aim_pos, aim_orient);
-                if let Some((px, py)) = ray_hit_dash_quad(
+                let kb_hit = if ui.keyboard.visible {
+                    ray_hit_keyboard_board(head_pos, head_orient, ray)
+                } else {
+                    None
+                };
+                let dash_hit = ray_hit_dash_quad_full(
                     head_pos,
                     head_orient,
                     ray,
                     UI_CANVAS_W as f32,
                     UI_CANVAS_H as f32,
-                ) {
-                    ui.on_pointer(px, py, select_down_for_ui);
-                } else {
-                    ui.clear_pointer();
+                );
+                match (kb_hit, dash_hit) {
+                    (Some(kb), Some(dash)) if kb.t <= dash.t => {
+                        ui.on_keyboard_pointer(kb.px, kb.py);
+                    }
+                    (Some(kb), None) => {
+                        ui.on_keyboard_pointer(kb.px, kb.py);
+                    }
+                    (_, Some(dash)) => {
+                        ui.clear_keyboard_pointer();
+                        ui.on_pointer(dash.px, dash.py, select_down_for_ui);
+                    }
+                    (None, None) => {
+                        ui.clear_pointer();
+                    }
                 }
             } else {
                 ui.clear_pointer();
@@ -1016,7 +1037,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             ui.clear_pointer();
         }
 
-        // Pack Dash / Context into SpatialLensGpu (stage space · same as former textured quad).
+        // Pack Dash / Context / official KB into SpatialLensGpu (stage space).
         ui_upload_headers.clear();
         ui_upload_prims.clear();
         // One Tier2 pin epoch per frame (before any Dash / Context pack).
@@ -1025,7 +1046,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         }
         let draw_ui_panels = if ui.state.open {
             // prepare_dash_frame already ran above (hit + pack share chrome).
-            // Pack even if chrome is still empty — same as Desktop `dash_pack_mut` (x00ff).
+            // Pack even if chrome is still empty — XR uses shared refs (no Desktop pixel snap).
             let (chrome, page) = ui.dash_pack_ref();
             dash_pack.pack_dash(
                 chrome,
@@ -1041,6 +1062,27 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 ui_upload_headers.push(h);
             }
             ui_upload_prims.extend_from_slice(&dash_pack.prims);
+            if let Some(kb) = ui.keyboard_overlay() {
+                use crate::virtual_keyboard::{
+                    keyboard_board_size, keyboard_board_world_matrix, KB_CANVAS_H, KB_CANVAS_W,
+                };
+                let (bw, bh) = keyboard_board_size();
+                let prim_start = ui_upload_prims.len() as u32;
+                dash_pack.pack_board(
+                    kb,
+                    KB_CANVAS_W,
+                    KB_CANVAS_H,
+                    bw,
+                    bh,
+                    keyboard_board_world_matrix(head_pos, head_orient),
+                    1,
+                    prim_start,
+                );
+                if let Some(h) = dash_pack.header.take() {
+                    ui_upload_headers.push(h);
+                }
+                ui_upload_prims.extend_from_slice(&dash_pack.prims);
+            }
             true
         } else if context_radial.open {
             if context_view.paint.prims.is_empty() {
@@ -1257,146 +1299,183 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         if select_down_for_ui && !select_was_down {
             if let Some((aim_pos, aim_orient)) = smooth_aim_pose {
                 let ray = pose_to_ray(aim_pos, aim_orient);
-                if let Some((px, py)) = ray_hit_dash_quad(
+                let kb_hit = if ui.keyboard.visible {
+                    ray_hit_keyboard_board(head_pos, head_orient, ray)
+                } else {
+                    None
+                };
+                let dash_hit = ray_hit_dash_quad_full(
                     head_pos,
                     head_orient,
                     ray,
                     UI_CANVAS_W as f32,
                     UI_CANVAS_H as f32,
-                ) {
-                    match ui.on_click(px, py) {
-                        UiAction::ExitClientOnly | UiAction::ExitClientAndHost => {
-                            // Exit Client only abolished — Desktop performs handover + host stop.
-                            log::info!("XR UI: exit (handover + stop local host via Desktop)");
-                            shared.presentation.request_host_shutdown();
-                            exit_requested = true;
-                        }
-                        UiAction::ApplyOperatorEndpoints => {
-                            ui.state.home_status =
-                                "Operator select / login text entry is Desktop-only".into();
-                            ui.mark_dash_form_dirty();
-                            ui.rebuild();
-                        }
-                        UiAction::AuthLogin | UiAction::AuthRegister => {
-                            ui.state.home_status =
-                                "Login/register text entry is Desktop-only (x0018)".into();
-                            ui.mark_dash_form_dirty();
-                            ui.rebuild();
-                        }
-                        UiAction::AuthLogout => {
-                            // Desktop owns Zenoh + auth clear (needs room_token for Leave put).
-                            // Clear local session/catalog immediately so Session shell cannot stick.
-                            shared.presentation.request_leave();
-                            ui.state.worlds_waiting_host = false;
-                            ui.state.worlds_host_disconnect = false;
-                            ui.state.worlds_can_host_rescue = false;
-                            ui.state.worlds_seen_frame_tick = None;
-                            ui.state.worlds_last_frame_at = None;
-                            ui.state.worlds_in_room = false;
-                            ui.state.worlds_key_stale = false;
-                            ui.state.worlds_rooms.clear();
-                            ui.state.worlds_selected = None;
-                            ui.state.worlds_catalog_scroll = 0;
-                            ui.state.worlds_catalog_scroll_accum = 0.0;
-                            ui.state.worlds_status.clear();
-                            ui.state.in_session_peer = false;
-                            ui.state.inventory_live_peer = false;
-                            // Match Desktop clear_worlds_session_shell (x00b6).
-                            if ui.state.tab == crate::system_ui::DashTab::Room {
-                                ui.state.tab = crate::system_ui::DashTab::Home;
-                            }
-                            ui.state.room_sub_tab = crate::system_ui::RoomSubTab::Settings;
-                            ui.state.home_logged_in_as = None;
-                            ui.state.home_create_open = false;
-                            ui.state.shell = crate::system_ui::OnboardingShell::Step1Operator;
-                            ui.state.home_status =
-                                "Signing out… (Desktop owns Zenoh leave) — operator select".into();
-                            ui.mark_dash_chrome_dirty();
-                            ui.mark_dash_logic_dirty();
-                            ui.rebuild();
-                        }
-                        UiAction::WorldsLeave => {
-                            // Desktop owns Zenoh Leave (stay signed in · x00d5).
-                            // Keep worlds_key_stale until Desktop clears shared.key_stale().
-                            shared.presentation.request_session_leave();
-                            ui.state.worlds_waiting_host = false;
-                            ui.state.worlds_host_disconnect = false;
-                            ui.state.worlds_in_room = false;
-                            ui.state.worlds_status = "Leaving… (Desktop owns Zenoh leave)".into();
-                            ui.state.in_session_peer = false;
-                            ui.state.inventory_live_peer = false;
-                            if ui.state.tab == crate::system_ui::DashTab::Room {
-                                ui.state.tab = crate::system_ui::DashTab::Home;
-                            }
-                            ui.mark_dash_chrome_dirty();
-                            ui.mark_dash_logic_dirty();
-                            ui.rebuild();
-                        }
-                        UiAction::WorldsRejoin => {
-                            // Desktop owns Leave+Join HTTP/Zenoh (x00d5 KeyStale fallback).
-                            // Do not clear worlds_key_stale here — Desktop completion +
-                            // shared.key_stale() sync owns the overlay (avoids flicker on fail).
-                            shared.presentation.request_rejoin();
-                            ui.state.worlds_status = "Rejoining… (Desktop owns HTTP/Zenoh)".into();
-                            ui.mark_dash_chrome_dirty();
-                            ui.mark_dash_form_dirty();
-                            ui.rebuild();
-                        }
-                        UiAction::StartSession
-                        | UiAction::JoinRoom
-                        | UiAction::WorldsRefresh
-                        | UiAction::WorldsJoinGuest
-                        | UiAction::WorldsHostRoom
-                        | UiAction::WorldsHostRescue
-                        | UiAction::WorldsTakeover => {
-                            ui.state.home_status =
-                                "Worlds / Start/Join HTTP is Desktop-only this Slice (use silent login or Desktop)".into();
-                            ui.state.worlds_status = ui.state.home_status.clone();
-                            ui.mark_dash_form_dirty();
-                            ui.rebuild();
-                        }
-                        action @ (UiAction::InventoryOpen
-                        | UiAction::InventoryRefresh
-                        | UiAction::InventoryTakeOut
-                        | UiAction::InventoryPutBack
-                        | UiAction::InventoryDespawn
-                        | UiAction::RoomSaveChanges) => {
-                            enqueue_inventory_peer(&mut ui, &shared, action);
-                        }
-                        UiAction::HotswitchAutoChanged => {
-                            shared
-                                .presentation
-                                .set_hotswitch_auto(ui.state.hotswitch_auto);
-                            if ui.state.hotswitch_auto {
-                                shared
-                                    .presentation
-                                    .auto_suppressed
-                                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                                ui.state.hotswitch_suppressed = false;
-                                ui.state.refresh_hotswitch_label();
-                            }
-                            ui.rebuild();
-                        }
-                        UiAction::ServerOperatorChanged => {
-                            let server_operator = ui.state.server_operator;
-                            crate::operator_prefs::update_prefs(|prefs| {
-                                prefs.server_operator = server_operator;
+                );
+                let action = match (kb_hit, dash_hit) {
+                    (Some(kb), Some(dash)) if kb.t <= dash.t => ui.on_keyboard_click(kb.px, kb.py),
+                    (Some(kb), None) => ui.on_keyboard_click(kb.px, kb.py),
+                    (_, Some(dash)) => ui.on_click(dash.px, dash.py),
+                    (None, None) => UiAction::None,
+                };
+                match action {
+                    UiAction::ExitClientOnly | UiAction::ExitClientAndHost => {
+                        // Exit Client only abolished — Desktop performs handover + host stop.
+                        log::info!("XR UI: exit (handover + stop local host via Desktop)");
+                        shared.presentation.request_host_shutdown();
+                        exit_requested = true;
+                    }
+                    UiAction::ApplyOperatorEndpoints => {
+                        // Push operator/custom_host before Desktop applies endpoints.
+                        ui.push_dash_logic(&shared);
+                        shared.presentation.request_apply_operator_endpoints();
+                        // Local-only pending text — do not dirty form or Desktop miss/ok
+                        // status cannot pull through SharedDash.
+                        ui.state.home_status = "Applying server… (Desktop owns endpoints)".into();
+                        ui.rebuild();
+                    }
+                    UiAction::AuthLogin => {
+                        ui.push_dash_logic(&shared);
+                        if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
+                            *slot = Some(crate::surface::XrAuthHandoff::Login {
+                                identifier: ui.state.home_identifier.clone(),
+                                password: ui.state.home_password.clone(),
+                                remember: ui.state.home_remember_me,
                             });
                         }
-                        UiAction::LaserConfigChanged => {
-                            crate::laser_prefs::save(&ui.state.laser);
-                        }
-                        UiAction::HierarchyCollapseToggle(row) => {
-                            ui.apply_hierarchy_collapse_toggle(&shared, row);
-                        }
-                        UiAction::HierarchyRelayout => {
-                            ui.apply_hierarchy_relayout(&shared);
-                        }
-                        UiAction::GrabRadialSave(_) => {
-                            // Context radial Save is handled via InventoryPeerRequest::PutBack.
-                        }
-                        UiAction::None => {}
+                        shared.presentation.request_auth_login();
+                        // Local pending only (see ApplyOperatorEndpoints).
+                        ui.state.home_status = "Signing in… (Desktop owns auth HTTP)".into();
+                        ui.rebuild();
                     }
+                    UiAction::AuthRegister => {
+                        ui.push_dash_logic(&shared);
+                        if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
+                            *slot = Some(crate::surface::XrAuthHandoff::Register {
+                                username: ui.state.home_username.clone(),
+                                email: ui.state.home_email.clone(),
+                                birthday: ui.state.home_birthday.clone(),
+                                password: ui.state.home_password.clone(),
+                                remember: ui.state.home_remember_me,
+                                tos_agreed: ui.state.home_tos_agreed,
+                            });
+                        }
+                        shared.presentation.request_auth_register();
+                        ui.state.home_status = "Registering… (Desktop owns auth HTTP)".into();
+                        ui.rebuild();
+                    }
+                    UiAction::AuthLogout => {
+                        // Desktop owns Zenoh + auth clear (needs room_token for Leave put).
+                        // Clear local session/catalog immediately so Session shell cannot stick.
+                        shared.presentation.request_leave();
+                        ui.state.worlds_waiting_host = false;
+                        ui.state.worlds_host_disconnect = false;
+                        ui.state.worlds_can_host_rescue = false;
+                        ui.state.worlds_seen_frame_tick = None;
+                        ui.state.worlds_last_frame_at = None;
+                        ui.state.worlds_in_room = false;
+                        ui.state.worlds_key_stale = false;
+                        ui.state.worlds_rooms.clear();
+                        ui.state.worlds_selected = None;
+                        ui.state.worlds_catalog_scroll = 0;
+                        ui.state.worlds_catalog_scroll_accum = 0.0;
+                        ui.state.worlds_status.clear();
+                        ui.state.in_session_peer = false;
+                        ui.state.inventory_live_peer = false;
+                        // Match Desktop clear_worlds_session_shell (x00b6).
+                        if ui.state.tab == crate::system_ui::DashTab::Room {
+                            ui.state.tab = crate::system_ui::DashTab::Home;
+                        }
+                        ui.state.room_sub_tab = crate::system_ui::RoomSubTab::Settings;
+                        ui.state.home_logged_in_as = None;
+                        ui.state.home_create_open = false;
+                        ui.state.shell = crate::system_ui::OnboardingShell::Step1Operator;
+                        ui.state.home_status =
+                            "Signing out… (Desktop owns Zenoh leave) — operator select".into();
+                        ui.mark_dash_chrome_dirty();
+                        ui.mark_dash_logic_dirty();
+                        ui.rebuild();
+                    }
+                    UiAction::WorldsLeave => {
+                        // Desktop owns Zenoh Leave (stay signed in · x00d5).
+                        // Keep worlds_key_stale until Desktop clears shared.key_stale().
+                        shared.presentation.request_session_leave();
+                        ui.state.worlds_waiting_host = false;
+                        ui.state.worlds_host_disconnect = false;
+                        ui.state.worlds_in_room = false;
+                        ui.state.worlds_status = "Leaving… (Desktop owns Zenoh leave)".into();
+                        ui.state.in_session_peer = false;
+                        ui.state.inventory_live_peer = false;
+                        if ui.state.tab == crate::system_ui::DashTab::Room {
+                            ui.state.tab = crate::system_ui::DashTab::Home;
+                        }
+                        ui.mark_dash_chrome_dirty();
+                        ui.mark_dash_logic_dirty();
+                        ui.rebuild();
+                    }
+                    UiAction::WorldsRejoin => {
+                        // Desktop owns Leave+Join HTTP/Zenoh (x00d5 KeyStale fallback).
+                        // Do not clear worlds_key_stale here — Desktop completion +
+                        // shared.key_stale() sync owns the overlay (avoids flicker on fail).
+                        shared.presentation.request_rejoin();
+                        ui.state.worlds_status = "Rejoining… (Desktop owns HTTP/Zenoh)".into();
+                        ui.mark_dash_chrome_dirty();
+                        ui.mark_dash_form_dirty();
+                        ui.rebuild();
+                    }
+                    UiAction::StartSession
+                    | UiAction::JoinRoom
+                    | UiAction::WorldsRefresh
+                    | UiAction::WorldsJoinGuest
+                    | UiAction::WorldsHostRoom
+                    | UiAction::WorldsHostRescue
+                    | UiAction::WorldsTakeover => {
+                        ui.state.home_status =
+                                "Worlds / Start/Join HTTP is Desktop-only this Slice (use silent login or Desktop)".into();
+                        ui.state.worlds_status = ui.state.home_status.clone();
+                        ui.mark_dash_form_dirty();
+                        ui.rebuild();
+                    }
+                    action @ (UiAction::InventoryOpen
+                    | UiAction::InventoryRefresh
+                    | UiAction::InventoryTakeOut
+                    | UiAction::InventoryPutBack
+                    | UiAction::InventoryDespawn
+                    | UiAction::RoomSaveChanges) => {
+                        enqueue_inventory_peer(&mut ui, &shared, action);
+                    }
+                    UiAction::HotswitchAutoChanged => {
+                        shared
+                            .presentation
+                            .set_hotswitch_auto(ui.state.hotswitch_auto);
+                        if ui.state.hotswitch_auto {
+                            shared
+                                .presentation
+                                .auto_suppressed
+                                .store(false, std::sync::atomic::Ordering::SeqCst);
+                            ui.state.hotswitch_suppressed = false;
+                            ui.state.refresh_hotswitch_label();
+                        }
+                        ui.rebuild();
+                    }
+                    UiAction::ServerOperatorChanged => {
+                        let server_operator = ui.state.server_operator;
+                        crate::operator_prefs::update_prefs(|prefs| {
+                            prefs.server_operator = server_operator;
+                        });
+                    }
+                    UiAction::LaserConfigChanged => {
+                        crate::laser_prefs::save(&ui.state.laser);
+                    }
+                    UiAction::HierarchyCollapseToggle(row) => {
+                        ui.apply_hierarchy_collapse_toggle(&shared, row);
+                    }
+                    UiAction::HierarchyRelayout => {
+                        ui.apply_hierarchy_relayout(&shared);
+                    }
+                    UiAction::GrabRadialSave(_) => {
+                        // Context radial Save is handled via InventoryPeerRequest::PutBack.
+                    }
+                    UiAction::None => {}
                 }
             }
         }

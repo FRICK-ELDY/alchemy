@@ -9,6 +9,24 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+/// One-shot XR → Desktop auth credentials (`home_password` stays out of SharedDashLogic).
+#[derive(Clone, Debug)]
+pub enum XrAuthHandoff {
+    Login {
+        identifier: String,
+        password: String,
+        remember: bool,
+    },
+    Register {
+        username: String,
+        email: String,
+        birthday: String,
+        password: String,
+        remember: bool,
+        tos_agreed: bool,
+    },
+}
+
 /// Shared present / exit flags between XR thread and Desktop companion window.
 ///
 /// Zenoh session ownership: **Desktop only** (companion or Solo). XR must not
@@ -34,6 +52,12 @@ pub struct PresentationGate {
     pub rejoin_requested: AtomicBool,
     /// XR UI asked Desktop to publish host shutdown then exit.
     pub host_shutdown_requested: AtomicBool,
+    /// XR Step1 / operator card asked Desktop to apply endpoints (HTTP/Zenoh SoT).
+    pub apply_operator_endpoints_requested: AtomicBool,
+    /// XR Login asked Desktop to run auth HTTP (credentials already in SharedDashStore).
+    pub auth_login_requested: AtomicBool,
+    /// XR Register asked Desktop to run auth HTTP.
+    pub auth_register_requested: AtomicBool,
     /// Last presence sample (EXT event); informational + auto input.
     pub user_present: AtomicBool,
     /// Auto path disabled by broken-sensor heuristic (F8 still works).
@@ -54,6 +78,9 @@ impl Default for PresentationGate {
             session_leave_requested: AtomicBool::new(false),
             rejoin_requested: AtomicBool::new(false),
             host_shutdown_requested: AtomicBool::new(false),
+            apply_operator_endpoints_requested: AtomicBool::new(false),
+            auth_login_requested: AtomicBool::new(false),
+            auth_register_requested: AtomicBool::new(false),
             user_present: AtomicBool::new(true),
             auto_suppressed: AtomicBool::new(false),
             manual_epoch: AtomicU64::new(0),
@@ -131,6 +158,37 @@ impl PresentationGate {
 
     pub fn take_host_shutdown_requested(&self) -> bool {
         self.host_shutdown_requested.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn request_apply_operator_endpoints(&self) {
+        self.apply_operator_endpoints_requested
+            .store(true, Ordering::SeqCst);
+    }
+
+    pub fn apply_operator_endpoints_requested(&self) -> bool {
+        self.apply_operator_endpoints_requested
+            .load(Ordering::SeqCst)
+    }
+
+    pub fn take_apply_operator_endpoints_requested(&self) -> bool {
+        self.apply_operator_endpoints_requested
+            .swap(false, Ordering::SeqCst)
+    }
+
+    pub fn request_auth_login(&self) {
+        self.auth_login_requested.store(true, Ordering::SeqCst);
+    }
+
+    pub fn take_auth_login_requested(&self) -> bool {
+        self.auth_login_requested.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn request_auth_register(&self) {
+        self.auth_register_requested.store(true, Ordering::SeqCst);
+    }
+
+    pub fn take_auth_register_requested(&self) -> bool {
+        self.auth_register_requested.swap(false, Ordering::SeqCst)
     }
 
     pub fn mark_xr_started(&self) {

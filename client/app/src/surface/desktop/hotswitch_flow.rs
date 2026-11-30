@@ -2,8 +2,9 @@
 //! flip, Dash auto toggle, and XR-requested leave / rejoin / host shutdown.
 //!
 //! Guarantees: the presentation gate is the SoT for auto / suppressed (Dash only mirrors
-//! it or stores the toggle); XR `AuthLogout` / Room Leave / Rejoin / Exit requests run here
-//! because Desktop owns Zenoh + HTTP teardown (x00d5).
+//! it or stores the toggle); XR leave / rejoin / exit run from any poll; Step1 endpoints /
+//! auth HTTP run only after Dash pull (Redraw) because Desktop owns Zenoh + HTTP
+//! (x00d5 / companion auth).
 //! Non-guarantee: input-ownership edges (look / Grab / Intent reset, window title) stay on
 //! `App` in `mod.rs`.
 
@@ -18,8 +19,9 @@ use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
 
 use super::job::{discard_auth_job, AuthJobOutcome};
 use super::session_flow::{
-    clear_worlds_catalog, clear_worlds_session_shell, exit_stop_supervised_host,
-    maybe_handover_before_leave, worlds_leave, worlds_rejoin, RoomBindDefer,
+    apply_operator_endpoints, auth_login, auth_register, clear_worlds_catalog,
+    clear_worlds_session_shell, exit_stop_supervised_host, maybe_handover_before_leave,
+    worlds_leave, worlds_rejoin, RoomBindDefer,
 };
 use super::support::stop_supervised_host;
 
@@ -56,6 +58,9 @@ pub(super) fn sync_hotswitch_ui_state(
 }
 
 /// XR-requested AuthLogout / Room Leave / Rejoin / host shutdown (Desktop owns Zenoh).
+///
+/// Safe from `about_to_wait` (no SharedDash form dependency). Operator / auth HTTP
+/// live in [`poll_presentation_auth_requests`] after a Dash pull (Redraw only).
 pub(super) fn poll_presentation_requests(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
@@ -116,6 +121,102 @@ pub(super) fn poll_presentation_requests(
         log::info!("hotswitch: Desktop graceful host stop for XR Exit");
         shared.presentation.request_exit();
     }
+}
+
+/// XR Step1 endpoints / Login / Register after SharedDashStore pull (Redraw only).
+///
+/// Must not run from `about_to_wait`: `take_*` would consume flags against stale
+/// `ui.state.operator` / `custom_host` (or empty password without handoff).
+pub(super) fn poll_presentation_auth_requests(
+    ui: &mut SystemUi,
+    shared: &Arc<SharedState>,
+    zenoh: &mut Option<zenoh::Session>,
+    auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
+) {
+    // Pull before take: lock failure must leave the flag so the next Redraw retries.
+    if shared.presentation.apply_operator_endpoints_requested() {
+        if !ui.force_pull_dash_form(&shared.dash) {
+            log::warn!("hotswitch: defer ApplyOperatorEndpoints — dash lock failed (flag kept)");
+        } else if shared
+            .presentation
+            .take_apply_operator_endpoints_requested()
+        {
+            apply_operator_endpoints(ui, shared, zenoh);
+            log::info!("hotswitch: Desktop applied operator endpoints for XR Step1");
+        }
+    }
+    if shared.presentation.take_auth_login_requested() {
+        let handoff = shared
+            .xr_auth_handoff
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        match handoff {
+            Some(crate::surface::XrAuthHandoff::Login {
+                identifier,
+                password,
+                remember,
+            }) => {
+                ui.state.home_identifier = identifier;
+                ui.state.home_password = password;
+                ui.state.home_remember_me = remember;
+                auth_login(ui, shared, auth_job);
+                log::info!("hotswitch: Desktop auth_login for XR");
+            }
+            other => {
+                let detail = if other.is_some() {
+                    "wrong handoff kind"
+                } else {
+                    "missing handoff"
+                };
+                log::warn!("hotswitch: auth_login requested but {detail} — skipped");
+                publish_xr_auth_miss(ui, shared, "Sign-in failed — retry from VR");
+            }
+        }
+    }
+    if shared.presentation.take_auth_register_requested() {
+        let handoff = shared
+            .xr_auth_handoff
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        match handoff {
+            Some(crate::surface::XrAuthHandoff::Register {
+                username,
+                email,
+                birthday,
+                password,
+                remember,
+                tos_agreed,
+            }) => {
+                ui.state.home_username = username;
+                ui.state.home_email = email;
+                ui.state.home_birthday = birthday;
+                ui.state.home_password = password;
+                ui.state.home_remember_me = remember;
+                ui.state.home_tos_agreed = tos_agreed;
+                auth_register(ui, shared, auth_job);
+                log::info!("hotswitch: Desktop auth_register for XR");
+            }
+            other => {
+                let detail = if other.is_some() {
+                    "wrong handoff kind"
+                } else {
+                    "missing handoff"
+                };
+                log::warn!("hotswitch: auth_register requested but {detail} — skipped");
+                publish_xr_auth_miss(ui, shared, "Register failed — retry from VR");
+            }
+        }
+    }
+}
+
+/// Clear XR "Signing in…" by pushing a failure status through SharedDashStore.
+fn publish_xr_auth_miss(ui: &mut SystemUi, shared: &Arc<SharedState>, status: &str) {
+    ui.state.home_status = status.into();
+    ui.mark_dash_form_dirty();
+    ui.rebuild();
+    ui.push_dash_logic(shared);
 }
 
 /// F8 is allowed only for Companion after XR READY (same gate as Dash hotswitch controls).

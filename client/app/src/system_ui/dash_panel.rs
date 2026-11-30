@@ -157,6 +157,7 @@ impl DashPanelPack {
     }
 
     /// Pack Dash chrome (+ optional page overlay) for a head-locked board (XR meters).
+    /// Official KB packs via [`Self::pack_board`] (separate panel · x0101).
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash(
         &mut self,
@@ -215,10 +216,10 @@ impl DashPanelPack {
 
     /// Pack Desktop Dash for screen-space ortho (`world_matrix = I`, dims in canvas px).
     ///
-    /// Snaps **hit + draw** rects on chrome and optional page overlay **in place** so
-    /// pointer and pixels share the grid (x00fa). Board flip of integer canvas rects stays
-    /// integer — no second GPU-side snap. Chrome/page are not cloned for snap; packing
-    /// still copies paint/meta (including label `String`s) into the scratch buffer via
+    /// Snaps **hit + draw** rects on chrome / page **in place** so pointer and pixels
+    /// share the grid (x00fa). Board flip of integer canvas rects stays integer — no
+    /// second GPU-side snap. Layouts are not cloned for snap; packing still copies
+    /// paint/meta (including label `String`s) into the scratch buffer via
     /// [`append_adapted_layout`].
     pub fn pack_dash_screen(
         &mut self,

@@ -12,10 +12,11 @@
 //! x00f8 S3: paint via [`paint`] + [`dash_panel`] -> SpatialLensGpu (no CPU Canvas).
 //! x00fa F3: Desktop IME Preedit/Commit receive hook (`ime_preedit`; underline paint → later).
 //! x00ff / x0100: Dash chrome / enter / page and Context radial are [`AdaptedLayout`].
+//! x0101: official virtual keyboard docks on Dash and feeds Active Focus text sink.
 //! Non-guarantees: OpenXR types inside this module, user Facet rearrange, Vault layout
-//! persist, WorldRoot, XR virtual keyboard, auth/world HTTP (surface modules), final UI art,
+//! persist, WorldRoot, XR IME candidate bridge, auth/world HTTP (surface modules), final UI art,
 //! Uber-SDF Spatial Lens panels, Federation directory / friends active-session list (future);
-//! IME preedit underline / caret rect (T2 polish).
+//! IME preedit underline / caret rect (T2 polish); user-authored KB mount (Fc/U2).
 
 mod dash;
 pub mod dash_panel;
@@ -41,6 +42,10 @@ use std::sync::Mutex;
 
 use crate::operator_prefs::OperatorKind;
 use crate::scene::SharedState;
+use crate::virtual_keyboard::{
+    apply_keyboard_hover_colors, build_keyboard_view, KeyboardEvent, PaintDirty, PressResult,
+    VirtualKeyboardState,
+};
 use dash::{build_chrome_view, build_page_view, page_overlay_kind, PageOverlayKind};
 use paint::AdaptedLayout;
 
@@ -53,6 +58,12 @@ pub struct SystemUi {
     page_view: AdaptedLayout,
     /// Kind currently baked into `page_view` (None when cleared).
     page_view_kind: Option<PageOverlayKind>,
+    /// Official virtual keyboard board paint (x0101). Empty when hidden.
+    keyboard_view: AdaptedLayout,
+    pub(crate) keyboard: VirtualKeyboardState,
+    /// XR-only: show official KB board while a text field has focus.
+    /// Desktop keeps `false` (OS/IME owns typing).
+    pub vr_keyboard_enabled: bool,
     /// Bumped only when `build_page_view` runs (x00fb S2 / x00fc).
     #[cfg_attr(not(test), allow(dead_code))]
     page_view_epoch: u64,
@@ -80,6 +91,9 @@ impl SystemUi {
             chrome_view: AdaptedLayout::default(),
             page_view: AdaptedLayout::default(),
             page_view_kind: None,
+            keyboard_view: AdaptedLayout::default(),
+            keyboard: VirtualKeyboardState::default(),
+            vr_keyboard_enabled: false,
             page_view_epoch: 0,
             last_fps_instant: std::time::Instant::now(),
             frames_in_window: 0,
@@ -318,6 +332,29 @@ impl SystemUi {
         self.pull_dash_store(&shared.dash)
     }
 
+    /// Force-adopt SharedDash **form** (ignores `dash_form_dirty`).
+    ///
+    /// Used when consuming XR `ApplyOperatorEndpoints`: a dirty Desktop form must not
+    /// leave stale `operator` / `custom_host` in place while the request flag is taken.
+    ///
+    /// Returns `false` only when the dash mutex could not be locked (caller must not
+    /// consume the request flag). `true` means form was read — fields may be unchanged.
+    pub fn force_pull_dash_form(&mut self, dash: &Mutex<SharedDashStore>) -> bool {
+        let Ok(store) = dash.lock() else {
+            return false;
+        };
+        let changed = store.logic.apply_form_to(&mut self.state);
+        self.dash_logic_rev = store.revision;
+        // Drop local form-dirty: state now matches store (XR SoT for this request).
+        self.dash_form_dirty = false;
+        drop(store);
+        if changed {
+            self.state.refresh_hotswitch_label();
+            self.rebuild();
+        }
+        true
+    }
+
     /// Push dirty chrome/form separately. Chrome uses CAS on `chrome_revision`.
     pub fn push_dash_store(&mut self, dash: &Mutex<SharedDashStore>) {
         if !self.dash_chrome_dirty && !self.dash_form_dirty {
@@ -382,7 +419,8 @@ impl SystemUi {
         self.push_dash_store(&shared.dash)
     }
 
-    /// Set logical canvas size for layout / hit (x00f8 S3: fixed board px, not window).
+    /// Set logical **Dash** canvas size for layout / hit (x00f8 S3: fixed board px, not window).
+    /// Official KB keeps its own [`crate::virtual_keyboard::KB_CANVAS_*`] (XR board · x0101).
     pub fn set_canvas_size(&mut self, width: u32, height: u32) {
         self.state.canvas_w = width.max(1) as f32;
         self.state.canvas_h = height.max(1) as f32;
@@ -466,8 +504,9 @@ impl SystemUi {
         }
     }
 
-    /// Pointer / laser UV in canvas pixels. `primary_down` = mouse LMB or XR Select.
+    /// Pointer / laser UV in **Dash** canvas pixels. `primary_down` = mouse LMB or XR Select.
     /// Surfaces pass coordinates only - this module does not know OpenXR / winit.
+    /// Official KB is a separate board — use [`Self::on_keyboard_pointer`] (XR).
     pub fn on_pointer(&mut self, px: f32, py: f32, primary_down: bool) {
         if !self.state.open {
             if self.state.hover.is_some() || self.state.pressed.is_some() {
@@ -486,13 +525,58 @@ impl SystemUi {
         }
     }
 
-    pub fn clear_pointer(&mut self) {
+    /// XR: pointer on the official keyboard board (dedicated canvas · x0101).
+    /// Clears Dash widget hover while the ray is on the KB.
+    pub fn on_keyboard_pointer(&mut self, px: f32, py: f32) {
+        if !self.keyboard.visible {
+            return;
+        }
+        let kb_dirty = self.keyboard.set_pointer(px, py);
         if self.state.hover.is_some() || self.state.pressed.is_some() {
             self.state.hover = None;
             self.state.pressed = None;
             if self.state.open {
                 self.rebuild();
             }
+        } else if kb_dirty {
+            self.sync_keyboard_view();
+        }
+    }
+
+    /// XR: Select click on the official keyboard board UV.
+    pub fn on_keyboard_click(&mut self, px: f32, py: f32) -> UiAction {
+        match self.keyboard.press(px, py) {
+            PressResult::Consumed(Some(ev)) => self.apply_keyboard_event(ev),
+            PressResult::Consumed(None) => {
+                if self.keyboard.needs_paint() {
+                    self.sync_keyboard_view();
+                }
+                UiAction::None
+            }
+            PressResult::Miss => UiAction::None,
+        }
+    }
+
+    /// XR: ray left the keyboard board onto Dash / empty space.
+    pub fn clear_keyboard_pointer(&mut self) {
+        if self.keyboard.clear_pointer() {
+            self.sync_keyboard_view();
+        }
+    }
+
+    pub fn clear_pointer(&mut self) {
+        let had_widget = self.state.hover.is_some() || self.state.pressed.is_some();
+        let kb_cleared = self.keyboard.clear_pointer();
+        if had_widget {
+            self.state.hover = None;
+            self.state.pressed = None;
+            if self.state.open {
+                self.rebuild();
+            } else if kb_cleared {
+                self.sync_keyboard_view();
+            }
+        } else if kb_cleared {
+            self.sync_keyboard_view();
         }
     }
 
@@ -562,10 +646,89 @@ impl SystemUi {
             debug_assert_eq!(self.state.tab, DashTab::Home);
             self.mark_dash_chrome_dirty();
         }
+        self.sync_keyboard_from_focus();
+    }
+
+    /// Show/hide official KB board from Active Focus (XR only · x0101).
+    fn sync_keyboard_from_focus(&mut self) {
+        use crate::virtual_keyboard::{KB_CANVAS_H, KB_CANVAS_W};
+        self.keyboard.set_canvas(KB_CANVAS_W, KB_CANVAS_H);
+        let want = self.vr_keyboard_enabled && self.accepts_text_input();
+        self.keyboard.set_visible(want);
+        if !want {
+            self.keyboard_view.clear();
+            let _ = self.keyboard.take_paint_dirty();
+            return;
+        }
+        if self.keyboard_view.paint.prims.is_empty() {
+            // Force a full bake when the overlay was cleared.
+            let _ = self.keyboard.take_paint_dirty();
+            build_keyboard_view(&mut self.keyboard_view, &mut self.keyboard);
+            return;
+        }
+        if self.keyboard.needs_paint() {
+            self.sync_keyboard_view();
+        }
+    }
+
+    fn sync_keyboard_view(&mut self) {
+        match self.keyboard.take_paint_dirty() {
+            PaintDirty::Clean => {}
+            PaintDirty::Hover => {
+                apply_keyboard_hover_colors(&mut self.keyboard_view, &self.keyboard);
+            }
+            PaintDirty::Full => {
+                build_keyboard_view(&mut self.keyboard_view, &mut self.keyboard);
+            }
+        }
+    }
+
+    /// Desktop screen pack: snaps chrome/page paint in place (x00fa). KB is XR-only.
+    ///
+    /// Prefer this over calling [`DashPanelPack::pack_dash_screen`] alone so hit=paint stays closed.
+    pub fn pack_dash_screen(
+        &mut self,
+        pack: &mut DashPanelPack,
+        canvas_w: f32,
+        canvas_h: f32,
+        panel_index: u16,
+        prim_start: u32,
+    ) {
+        let (chrome, page) = self.dash_pack_mut();
+        pack.pack_dash_screen(chrome, canvas_w, canvas_h, page, panel_index, prim_start);
+    }
+
+    /// Map keyboard producer events into the existing text sink (x0101).
+    fn apply_keyboard_event(&mut self, ev: KeyboardEvent) -> UiAction {
+        match ev {
+            KeyboardEvent::Text(text) => {
+                self.on_text_input(&text);
+                UiAction::None
+            }
+            KeyboardEvent::Backspace => {
+                self.on_home_backspace();
+                UiAction::None
+            }
+            KeyboardEvent::Enter => self.on_home_enter(),
+            KeyboardEvent::Hide => {
+                // Clear focus so the board stays hidden until the field is touched again.
+                self.state.home_focus = None;
+                self.state.custom_host_focus = false;
+                self.ime_preedit.clear();
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+        }
     }
 
     pub fn page_overlay(&self) -> Option<&AdaptedLayout> {
         (!self.page_view.paint.prims.is_empty()).then_some(&self.page_view)
+    }
+
+    /// Official virtual keyboard paint (XR board · x0101). `None` when hidden / empty.
+    pub fn keyboard_overlay(&self) -> Option<&AdaptedLayout> {
+        (!self.keyboard_view.paint.prims.is_empty()).then_some(&self.keyboard_view)
     }
 
     /// Chrome (± enter) for pack / tests (x00ff).
@@ -582,9 +745,10 @@ impl SystemUi {
             .flatten()
     }
 
-    /// Disjoint borrows for Desktop pack: snap chrome + page overlay in place together.
-    /// Chrome may be empty (open before rebuild); packers must tolerate that.
-    pub fn dash_pack_mut(&mut self) -> (&mut AdaptedLayout, Option<&mut AdaptedLayout>) {
+    /// Disjoint borrows for [`Self::pack_dash_screen`] (Desktop).
+    ///
+    /// Not `pub`: callers must use [`Self::pack_dash_screen`] (Desktop) or [`Self::dash_pack_ref`] (XR).
+    fn dash_pack_mut(&mut self) -> (&mut AdaptedLayout, Option<&mut AdaptedLayout>) {
         let has_page = !self.page_view.paint.prims.is_empty();
         (
             &mut self.chrome_view,
@@ -596,7 +760,7 @@ impl SystemUi {
         )
     }
 
-    /// Shared refs for XR pack (no in-place snap). Empty chrome is allowed.
+    /// Shared refs for XR Dash pack (no in-place snap). KB packs separately via [`Self::keyboard_overlay`].
     pub fn dash_pack_ref(&self) -> (&AdaptedLayout, Option<&AdaptedLayout>) {
         (
             &self.chrome_view,
@@ -3010,5 +3174,127 @@ mod tests {
         let store = dash.lock().unwrap();
         assert_eq!(store.revision, 4);
         assert!(!ui.dash_form_dirty);
+    }
+
+    #[test]
+    fn official_keyboard_hidden_without_text_focus() {
+        let mut ui = SystemUi::new();
+        ui.set_canvas_size(960, 540);
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Home;
+        ui.state.home_focus = None;
+        ui.rebuild();
+        assert!(ui.keyboard_overlay().is_none());
+        assert!(!ui.keyboard.visible);
+    }
+
+    fn focus_home_identifier() -> SystemUi {
+        let mut ui = SystemUi::new();
+        ui.set_canvas_size(960, 540);
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Home;
+        ui.state.home_focus = Some(HomeField::Identifier);
+        ui.state.home_logged_in_as = None;
+        ui.rebuild();
+        ui
+    }
+
+    fn focus_home_identifier_vr_kb() -> SystemUi {
+        let mut ui = focus_home_identifier();
+        ui.vr_keyboard_enabled = true;
+        ui.rebuild();
+        ui
+    }
+
+    fn click_key(ui: &mut SystemUi, id: crate::virtual_keyboard::KeyId) -> UiAction {
+        use crate::virtual_keyboard::key_face_rects;
+        let faces = key_face_rects(&mut ui.keyboard);
+        let (rect, _) = faces.iter().find(|(_, k)| *k == id).expect("key");
+        ui.on_keyboard_click(rect[0] + 1.0, rect[1] + 1.0)
+    }
+
+    #[test]
+    fn official_keyboard_hidden_on_desktop_even_with_focus() {
+        let ui = focus_home_identifier();
+        assert!(!ui.vr_keyboard_enabled);
+        assert!(ui.accepts_text_input());
+        assert!(ui.keyboard_overlay().is_none());
+        assert!(!ui.keyboard.visible);
+    }
+
+    #[test]
+    fn official_keyboard_types_into_home_field() {
+        use crate::virtual_keyboard::KeyId;
+
+        let mut ui = focus_home_identifier_vr_kb();
+        assert!(ui.accepts_text_input());
+        assert!(ui.keyboard_overlay().is_some());
+        assert_eq!(click_key(&mut ui, KeyId::Char('a')), UiAction::None);
+        assert!(
+            ui.state.home_identifier.contains('a'),
+            "got {:?}",
+            ui.state.home_identifier
+        );
+    }
+
+    #[test]
+    fn official_keyboard_shift_uppercase_and_hit_paint() {
+        use crate::virtual_keyboard::{key_face_rects, KeyId};
+
+        let mut ui = focus_home_identifier_vr_kb();
+        let faces = key_face_rects(&mut ui.keyboard);
+        let paint_rects: Vec<[f32; 4]> = ui
+            .keyboard_overlay()
+            .expect("keyboard")
+            .paint
+            .prims
+            .iter()
+            .map(|p| p.rect)
+            .collect();
+        assert!(!faces.is_empty());
+        for (rect, _) in &faces {
+            assert!(
+                paint_rects.iter().any(|p| p == rect),
+                "key face {:?} missing from keyboard paint",
+                rect
+            );
+        }
+        assert_eq!(click_key(&mut ui, KeyId::Shift), UiAction::None);
+        assert_eq!(click_key(&mut ui, KeyId::Char('a')), UiAction::None);
+        assert!(
+            ui.state.home_identifier.contains('A'),
+            "got {:?}",
+            ui.state.home_identifier
+        );
+    }
+
+    #[test]
+    fn official_keyboard_backspace_enter_hide_sink() {
+        use crate::virtual_keyboard::KeyId;
+
+        let mut ui = focus_home_identifier_vr_kb();
+        assert_eq!(click_key(&mut ui, KeyId::Char('a')), UiAction::None);
+        assert!(ui.state.home_identifier.contains('a'));
+        assert_eq!(click_key(&mut ui, KeyId::Backspace), UiAction::None);
+        assert!(
+            !ui.state.home_identifier.contains('a'),
+            "backspace should clear typed char; got {:?}",
+            ui.state.home_identifier
+        );
+
+        // Enter == on_home_enter on the same signed-out Login Home state.
+        let mut via_key = focus_home_identifier_vr_kb();
+        let mut via_api = focus_home_identifier_vr_kb();
+        assert_eq!(via_api.state.home_mode, HomeMode::Login);
+        assert_eq!(via_api.on_home_enter(), UiAction::AuthLogin);
+        assert_eq!(click_key(&mut via_key, KeyId::Enter), UiAction::AuthLogin);
+
+        let mut ui = focus_home_identifier_vr_kb();
+        assert_eq!(click_key(&mut ui, KeyId::Hide), UiAction::None);
+        assert!(ui.state.home_focus.is_none());
+        assert!(!ui.accepts_text_input());
+        assert!(ui.keyboard_overlay().is_none());
     }
 }
