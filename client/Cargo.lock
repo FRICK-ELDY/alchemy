@@ -838,6 +838,7 @@ dependencies = [
  "serde_json",
  "ureq",
  "wgpu",
+ "windows",
  "winit",
  "winreg",
  "zenoh",

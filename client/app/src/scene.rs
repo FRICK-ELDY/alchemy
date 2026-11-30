@@ -464,6 +464,8 @@ pub struct SharedState {
     pub presentation: crate::surface::PresentationGate,
     /// XR → Desktop one-shot auth credentials (password not in SharedDashLogic).
     pub xr_auth_handoff: Mutex<Option<crate::surface::XrAuthHandoff>>,
+    /// XR ↔ Desktop OS IME bridge (preedit / candidates / key inject · x0102).
+    pub ime_bridge: crate::surface::ImeBridge,
     /// Dash logical state shared Desktop ↔ XR (x0053). Layout/hover stay per-surface.
     pub dash: Mutex<crate::system_ui::SharedDashStore>,
     /// XR → Desktop Inventory ops with selection payloads (x007f). Desktop owns HTTP/Zenoh.

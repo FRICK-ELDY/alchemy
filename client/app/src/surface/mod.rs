@@ -11,9 +11,11 @@
 
 mod desktop;
 mod hotswitch;
+pub mod ime_bridge;
 pub(crate) mod xr;
 
 pub use hotswitch::{DesktopRole, PresentationGate, XrAuthHandoff};
+pub use ime_bridge::{ImeBridge, ImeKeyInject, ImeSnapshot};
 
 use anyhow::Result;
 
