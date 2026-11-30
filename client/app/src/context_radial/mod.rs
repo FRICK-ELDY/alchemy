@@ -1,13 +1,14 @@
-//! Context radial menu (x00ce).
+//! Context radial menu (x00ce / x0100).
 //!
 //! Guarantees: Arc button click on primary **release** (falling edge); Desktop MMB/T toggle;
 //! leave-pad exit via board-ray Miss (XR + Desktop spatial plate · x00f8 S3);
-//! pointer crosshair as LayoutTree rects (look-capture / XR have no OS cursor);
+//! pointer crosshair as AdaptedLayout paint (look-capture / XR have no OS cursor);
 //! world-anchored board (pose frozen at open/re-anchor); Save enabled when grab+blake3 ready.
 //! Non-guarantees: flick-through; submenu hierarchy; shared multi-user visibility;
 //! simple_controller Context; hit AABB matching the drawn Save rect (polar Arc band).
 
-use crate::system_ui::{Color, DrawCmd, LayoutTree, Rect};
+use crate::system_ui::paint::{AdaptedLayout, AdaptedViewBuilder};
+use crate::system_ui::{Color, Rect};
 
 /// Meters along aim forward from laser origin (XR).
 pub const CONTEXT_FORWARD_M: f32 = 0.30;
@@ -157,8 +158,8 @@ impl ContextRadialState {
     }
 
     pub fn set_pointer(&mut self, px: f32, py: f32) {
-        // Crosshair lives in the LayoutTree (x00f8 S3). GPU upload skips unchanged
-        // prim bytes (S4); CPU still rebuilds the ring while pointer moves.
+        // Crosshair lives in the AdaptedLayout paint (x00f8 S3 / x0100). GPU upload
+        // skips unchanged prim bytes (S4); CPU still rebuilds the ring while pointer moves.
         let next = (px, py);
         if self.pointer != Some(next) {
             self.pointer = Some(next);
@@ -274,7 +275,7 @@ pub fn build_items(save_enabled: bool) -> Vec<ContextItem> {
 /// Polar Arc-band hit (inner..outer radius × equal sectors). Intentional vs the
 /// drawn label rect: hover/fire uses the sector wedge so multi-item rings stay
 /// usable; with one item that means the whole annulus maps to Save (not just the
-/// 110×44 button AABB in [`rebuild_layout`]).
+/// 110×44 button AABB in [`build_context_view`]).
 fn hit_zone(px: f32, py: f32, w: f32, h: f32, n_items: usize) -> Zone {
     let cx = w * 0.5;
     let cy = h * 0.5;
@@ -302,9 +303,9 @@ fn hit_zone(px: f32, py: f32, w: f32, h: f32, n_items: usize) -> Zone {
     Zone::Arc(idx)
 }
 
-/// Fill a LayoutTree with radial visuals centered in `state.canvas_*`.
-pub fn rebuild_layout(tree: &mut LayoutTree, state: &ContextRadialState) {
-    tree.clear();
+/// Fill an [`AdaptedLayout`] with radial visuals centered in `state.canvas_*` (x0100).
+pub fn build_context_view(out: &mut AdaptedLayout, state: &ContextRadialState) {
+    let mut view = AdaptedViewBuilder::new(out);
     let w = state.canvas_w;
     let h = state.canvas_h;
     let cx = w * 0.5;
@@ -314,10 +315,10 @@ pub fn rebuild_layout(tree: &mut LayoutTree, state: &ContextRadialState) {
     let outer = max_r * OUTER_RATIO;
 
     // Dim backdrop disk (approx square).
-    tree.draws.push(DrawCmd::Rect {
-        rect: Rect::new(cx - outer, cy - outer, outer * 2.0, outer * 2.0),
-        color: Color::rgba(0.08, 0.09, 0.12, 0.85),
-    });
+    view.push_rect(
+        Rect::new(cx - outer, cy - outer, outer * 2.0, outer * 2.0),
+        Color::rgba(0.08, 0.09, 0.12, 0.85),
+    );
 
     let n = state.items.len().max(1);
     let sector = std::f32::consts::TAU / n as f32;
@@ -337,60 +338,56 @@ pub fn rebuild_layout(tree: &mut LayoutTree, state: &ContextRadialState) {
             Color::rgba(0.18, 0.32, 0.48, 0.95)
         };
         let rect = Rect::new(bx - bw * 0.5, by - bh * 0.5, bw, bh);
-        tree.draws.push(DrawCmd::Rect { rect, color });
-        tree.draws.push(DrawCmd::Label {
-            rect: Rect::new(rect.x + 8.0, rect.y + 10.0, rect.w - 16.0, rect.h - 12.0),
-            text: item.label.to_string(),
-            color: Color::rgba(0.95, 0.95, 0.98, 1.0),
-            scale: 2.0,
-            clip: None,
-        });
+        view.push_rect(rect, color);
+        view.push_label(
+            Rect::new(rect.x + 8.0, rect.y + 10.0, rect.w - 16.0, rect.h - 12.0),
+            item.label,
+            Color::rgba(0.95, 0.95, 0.98, 1.0),
+            2.0,
+        );
     }
 
-    tree.draws.push(DrawCmd::Rect {
-        rect: Rect::new(cx - inner, cy - inner, inner * 2.0, inner * 2.0),
-        color: Color::rgba(0.35, 0.38, 0.45, 0.95),
-    });
+    view.push_rect(
+        Rect::new(cx - inner, cy - inner, inner * 2.0, inner * 2.0),
+        Color::rgba(0.35, 0.38, 0.45, 0.95),
+    );
 
     if !state.status.is_empty() {
-        tree.draws.push(DrawCmd::Label {
-            rect: Rect::new(24.0, h - 48.0, w - 48.0, 32.0),
-            text: state.status.clone(),
-            color: Color::rgba(0.9, 0.85, 0.6, 1.0),
-            scale: 2.0,
-            clip: None,
-        });
+        view.push_label(
+            Rect::new(24.0, h - 48.0, w - 48.0, 32.0),
+            state.status.clone(),
+            Color::rgba(0.9, 0.85, 0.6, 1.0),
+            2.0,
+        );
     }
 
     if let Some((px, py)) = state.pointer {
-        push_pointer_cross(tree, px, py);
+        push_pointer_cross(&mut view, px, py);
     }
 }
 
 /// Resonite-style crosshair (white arms + cyan tip) for look-capture / XR.
-fn push_pointer_cross(tree: &mut LayoutTree, px: f32, py: f32) {
+fn push_pointer_cross(view: &mut AdaptedViewBuilder<'_>, px: f32, py: f32) {
     let arm = 10.0;
     let thick = 3.0;
     let tip = 6.0;
     let white = Color::rgba(1.0, 1.0, 1.0, 0.95);
     let tip_c = Color::rgba(89.0 / 255.0, 217.0 / 255.0, 1.0, 1.0);
-    tree.draws.push(DrawCmd::Rect {
-        rect: Rect::new(px - arm, py - thick * 0.5, arm * 2.0, thick),
-        color: white,
-    });
-    tree.draws.push(DrawCmd::Rect {
-        rect: Rect::new(px - thick * 0.5, py - arm, thick, arm * 2.0),
-        color: white,
-    });
-    tree.draws.push(DrawCmd::Rect {
-        rect: Rect::new(px - tip * 0.5, py - tip * 0.5, tip, tip),
-        color: tip_c,
-    });
+    view.push_rect(
+        Rect::new(px - arm, py - thick * 0.5, arm * 2.0, thick),
+        white,
+    );
+    view.push_rect(
+        Rect::new(px - thick * 0.5, py - arm, thick, arm * 2.0),
+        white,
+    );
+    view.push_rect(Rect::new(px - tip * 0.5, py - tip * 0.5, tip, tip), tip_c);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alchemy_ui_core::PaintKind;
 
     #[test]
     fn inner_zone_at_center() {
@@ -526,23 +523,50 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_layout_includes_pointer_cross() {
+    fn build_context_view_snapshot_shapes_and_labels() {
         let mut s = ContextRadialState::default();
         s.canvas_w = 960.0;
         s.canvas_h = 540.0;
         s.open = true;
         s.set_items(build_items(false));
+        s.set_status("Saving…");
         s.set_pointer(480.0, 270.0);
-        let mut tree = LayoutTree::default();
-        rebuild_layout(&mut tree, &s);
-        let n = tree.draws.len();
-        assert!(n >= 3, "crosshair adds 3 rects");
-        match &tree.draws[n - 3..] {
-            [DrawCmd::Rect { .. }, DrawCmd::Rect { .. }, DrawCmd::Rect { rect, color }] => {
-                assert!((rect.x - (480.0 - 3.0)).abs() < 0.1);
-                assert!((color.b - 1.0).abs() < 0.01, "cyan tip");
-            }
-            _ => panic!("expected pointer cross at end of draws"),
-        }
+        let mut view = AdaptedLayout::default();
+        build_context_view(&mut view, &s);
+
+        // backdrop + Save rect/label + hub + status + 3 crosshair rects
+        assert_eq!(view.paint.prims.len(), 8);
+        assert_eq!(view.meta.len(), 8);
+        assert_eq!(view.paint.ranges.len(), 8);
+        assert!(
+            view.hits.is_empty(),
+            "radial keeps polar hit, not AdaptedHit"
+        );
+
+        let kinds: Vec<_> = view.paint.prims.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                PaintKind::Rect,
+                PaintKind::Rect,
+                PaintKind::GlyphRun,
+                PaintKind::Rect,
+                PaintKind::GlyphRun,
+                PaintKind::Rect,
+                PaintKind::Rect,
+                PaintKind::Rect,
+            ]
+        );
+        assert_eq!(
+            view.meta[2].label.as_ref().map(|l| l.text.as_str()),
+            Some("Save")
+        );
+        assert_eq!(
+            view.meta[4].label.as_ref().map(|l| l.text.as_str()),
+            Some("Saving…")
+        );
+        let tip = &view.paint.prims[7];
+        assert!((tip.rect[0] - (480.0 - 3.0)).abs() < 0.1);
+        assert!((tip.color.rgba[2] - 1.0).abs() < 0.01, "cyan tip");
     }
 }

@@ -1,9 +1,9 @@
-//! Pack Dash / Context paint into Spatial Lens GPU panels (x00f8 S3 / x00fa F3 / x00ff).
+//! Pack Dash / Context paint into Spatial Lens GPU panels (x00f8 S3 / x00fa F3 / x00ff / x0100).
 //!
 //! Guarantees: [`paint`] → GpuUiPrim; XR head-locked / world board headers with
 //! unscaled pose + meter dimensions; Desktop **screen-space** pack (`world_matrix = I`);
 //! Desktop snaps **layout hit/draw edges** to the pixel grid (foundation F3).
-//! Dash chrome + page are [`AdaptedLayout`]; Context radial still uses `LayoutTree`→adapt.
+//! Dash chrome / page and Context radial are [`AdaptedLayout`] (x0100).
 //! Non-guarantees: CPU layout skip on clean frames (partial); PNG icons;
 //! **MSDF glyph sub-pixel positions** (character-edge integerization is out of scope).
 //! GPU transfer dirty/partial is in `SpatialLensGpu::upload` (x00f8 S4).
@@ -13,8 +13,6 @@
 use glam::{Mat4, Quat, Vec3, Vec4};
 
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
-
-use super::layout::LayoutTree;
 
 /// Head-locked dash board size / distance (meters) — **XR** default.
 /// Shared with XR ray hit (`surface/xr/input`).
@@ -118,8 +116,8 @@ pub fn desktop_dash_pointer_from_cursor(
 use alchemy_ui_text::Tier2Atlas;
 
 use super::paint::{
-    adapt_layout_tree, append_adapted_layout, pack_paint_to_gpu, snap_adapted_layout_pixels,
-    AdaptedLayout, GpuPrimSpan,
+    append_adapted_layout, pack_paint_to_gpu, snap_adapted_layout_pixels, AdaptedLayout,
+    GpuPrimSpan,
 };
 
 /// Scratch reused across frames (avoid per-frame alloc churn before S4 pools).
@@ -248,11 +246,11 @@ impl DashPanelPack {
         );
     }
 
-    /// Pack `tree` for an arbitrary world board (Context radial — still LayoutTree).
+    /// Pack an [`AdaptedLayout`] for an arbitrary world board (Context radial · x0100).
     #[allow(clippy::too_many_arguments)]
     pub fn pack_board(
         &mut self,
-        tree: &LayoutTree,
+        layout: &AdaptedLayout,
         canvas_w: f32,
         canvas_h: f32,
         width_m: f32,
@@ -262,7 +260,7 @@ impl DashPanelPack {
         prim_start: u32,
     ) {
         self.clear();
-        adapt_layout_tree(tree, &mut self.adapted);
+        self.adapted.clone_from(layout);
         self.finish_pack(
             canvas_w,
             canvas_h,
@@ -353,8 +351,8 @@ pub fn context_board_world_matrix(center: Vec3, face_orient: Quat) -> Mat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_ui::layout::{Color, Rect, WidgetId};
-    use crate::system_ui::paint::{AdaptedHit, DrawMeta};
+    use crate::system_ui::layout::{Color, LayoutTree, Rect, WidgetId};
+    use crate::system_ui::paint::{adapt_layout_tree, AdaptedHit, DrawMeta};
     use alchemy_ui_core::{NodeKey, PaintKind, PaintPrim, PrimRange};
 
     fn chrome_rect(rect: Rect, color: Color) -> AdaptedLayout {

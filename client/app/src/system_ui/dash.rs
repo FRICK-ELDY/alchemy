@@ -7,16 +7,15 @@
 //!
 //! x0053: logical fields live in [`SharedDashLogic`] (SharedState); hover / canvas /
 //! `hotswitch_available` / derived `hotswitch_label` stay per-surface. Chrome / enter /
-//! page paint+hit are [`AdaptedLayout`] (x00ff); Context radial still uses LayoutTree.
+//! page paint+hit are [`AdaptedLayout`] (x00ff); Context radial is also Adapted (x0100).
 
 use super::facet::{facet_of, DashRoot, FacetId};
 use super::layout::{Color, Rect, WidgetId};
-use super::paint::{AdaptedHit, AdaptedLayout, DrawMeta, LabelRun};
+use super::paint::{AdaptedLayout, AdaptedViewBuilder};
 use crate::access_level::AccessLevel;
 use crate::operator_prefs::{OperatorKind, CUSTOM_DEFAULT_HOST};
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
 use crate::turn::{TurnSettings, DEFAULT_SMOOTH_TURN_DEG_PER_SEC, DEFAULT_SNAP_DEGREES};
-use alchemy_ui_core::{Color as UiColor, NodeKey, PaintKind, PaintPrim, PrimRange};
 
 /// Full-screen onboarding / hub phases (before or instead of classic Dash tabs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2357,120 +2356,24 @@ fn build_main_hub_organizing_view(
     }
 }
 
-// Chrome / enter live in build_chrome_view (x00ff) after PageViewBuilder.
+// Chrome / enter live in build_chrome_view (x00ff) via AdaptedViewBuilder (paint · x0100).
+type PageViewBuilder<'a> = AdaptedViewBuilder<'a>;
 
-struct PageViewBuilder<'a> {
-    out: &'a mut AdaptedLayout,
-    clip: Option<Rect>,
-    next_key: u32,
+trait PageViewDashExt {
+    #[allow(clippy::too_many_arguments)]
+    fn push_field(
+        &mut self,
+        state: &DashState,
+        x: f32,
+        y: f32,
+        w: f32,
+        label: &str,
+        field: HomeField,
+        id: WidgetId,
+    ) -> f32;
 }
 
-impl<'a> PageViewBuilder<'a> {
-    fn new(out: &'a mut AdaptedLayout) -> Self {
-        out.clear();
-        Self {
-            out,
-            clip: None,
-            next_key: 0,
-        }
-    }
-
-    fn next_key(&mut self) -> NodeKey {
-        let key = NodeKey::new(self.next_key);
-        self.next_key = self.next_key.saturating_add(1);
-        key
-    }
-
-    fn push_rect(&mut self, rect: Rect, color: Color) {
-        let rect = match self.clip_rect(rect) {
-            Some(rect) => rect,
-            None => return,
-        };
-        let key = self.next_key();
-        let start = self.out.paint.prims.len() as u32;
-        self.out.paint.prims.push(PaintPrim {
-            key,
-            kind: PaintKind::Rect,
-            rect: rect_xywh(rect),
-            color: ui_color(color),
-            radius_dp: 0.0,
-            border_dp: 0.0,
-            interactive_control: false,
-        });
-        self.out.meta.push(DrawMeta {
-            clip: self.clip.map(rect_xywh),
-            label: None,
-            icon: None,
-        });
-        self.out.paint.ranges.push(PrimRange {
-            key,
-            start,
-            count: 1,
-        });
-    }
-
-    fn push_label(&mut self, rect: Rect, text: impl Into<String>, color: Color, scale: f32) {
-        let rect = if self.clip.is_some() && self.clip_rect(rect).is_none() {
-            return;
-        } else {
-            rect
-        };
-        let key = self.next_key();
-        let start = self.out.paint.prims.len() as u32;
-        self.out.paint.prims.push(PaintPrim {
-            key,
-            kind: PaintKind::GlyphRun,
-            rect: rect_xywh(rect),
-            color: ui_color(color),
-            radius_dp: 0.0,
-            border_dp: 0.0,
-            interactive_control: false,
-        });
-        self.out.meta.push(DrawMeta {
-            clip: self.clip.map(rect_xywh),
-            label: Some(LabelRun {
-                text: text.into(),
-                scale,
-            }),
-            icon: None,
-        });
-        self.out.paint.ranges.push(PrimRange {
-            key,
-            start,
-            count: 1,
-        });
-    }
-
-    fn push_icon(&mut self, rect: Rect, name: &'static str) {
-        let rect = if self.clip.is_some() && self.clip_rect(rect).is_none() {
-            return;
-        } else {
-            rect
-        };
-        let key = self.next_key();
-        let start = self.out.paint.prims.len() as u32;
-        self.out.paint.prims.push(PaintPrim {
-            key,
-            kind: PaintKind::GlyphRun,
-            rect: rect_xywh(rect),
-            color: ui_color(MUTED),
-            radius_dp: 0.0,
-            border_dp: 0.0,
-            interactive_control: false,
-        });
-        self.out.meta.push(DrawMeta {
-            clip: self.clip.map(rect_xywh),
-            label: None,
-            icon: Some(name),
-        });
-        self.out.paint.ranges.push(PrimRange {
-            key,
-            start,
-            count: 1,
-        });
-    }
-
-    #[allow(clippy::too_many_arguments)]
+impl PageViewDashExt for AdaptedViewBuilder<'_> {
     fn push_field(
         &mut self,
         state: &DashState,
@@ -2502,41 +2405,6 @@ impl<'a> PageViewBuilder<'a> {
         self.register_hit(id, r);
         y + 16.0 + h + 10.0
     }
-
-    fn register_hit(&mut self, widget: WidgetId, rect: Rect) {
-        let rect = match self.clip_rect(rect) {
-            Some(rect) => rect,
-            None => return,
-        };
-        self.out.hits.push(AdaptedHit {
-            widget,
-            rect: rect_xywh(rect),
-        });
-    }
-
-    fn with_clip(&mut self, clip: Rect, f: impl FnOnce(&mut Self)) {
-        let prev = self.clip;
-        self.clip = Some(clip);
-        f(self);
-        self.clip = prev;
-    }
-
-    fn clip_rect(&self, rect: Rect) -> Option<Rect> {
-        match self.clip {
-            Some(clip) => rect.intersect(clip),
-            None => Some(rect),
-        }
-    }
-}
-
-#[inline]
-fn rect_xywh(rect: Rect) -> [f32; 4] {
-    [rect.x, rect.y, rect.w, rect.h]
-}
-
-#[inline]
-fn ui_color(color: Color) -> UiColor {
-    UiColor::new(color.r, color.g, color.b, color.a)
 }
 
 /// Heal stale Room tab, then build chrome (± enter modal) into `out` (x00ff).
@@ -3871,6 +3739,8 @@ fn build_home_create_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system_ui::paint::to_ui_color;
+    use alchemy_ui_core::PaintKind;
 
     fn settings_view(state: &DashState) -> AdaptedLayout {
         let mut view = AdaptedLayout::default();
@@ -4161,8 +4031,8 @@ mod tests {
             .find(|hit| hit.widget == WidgetId::TabRoom)
             .map(|hit| hit.rect)
             .expect("TabRoom");
-        let home_active = ui_color(Color::rgba(0.18, 0.28, 0.42, 0.95));
-        let room_active = ui_color(Color::rgba(0.16, 0.28, 0.30, 0.95));
+        let home_active = to_ui_color(Color::rgba(0.18, 0.28, 0.42, 0.95));
+        let room_active = to_ui_color(Color::rgba(0.16, 0.28, 0.30, 0.95));
         // Idle tabs get a transparent hit-sized rect (hit=paint); active uses the tab tint.
         assert!(
             chrome.paint.prims.iter().any(|p| {

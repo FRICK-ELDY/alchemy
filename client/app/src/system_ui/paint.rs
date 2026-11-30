@@ -1,12 +1,12 @@
-//! Dash / LayoutTree paint → PaintList → GpuUiPrim (x00f8 S2 / foundation F2·F4 / x00ff).
+//! Dash / LayoutTree paint → PaintList → GpuUiPrim (x00f8 S2 / foundation F2·F4 / x00ff / x0100).
 //!
 //! Guarantees: pure conversion; Rect / Label / Icon; **scissor `clip` preserved** into GPU
 //! `clip_rect`; ASCII Tier-1 via `alchemy_ui_text`; Tier2 when given a
 //! [`alchemy_ui_text::Tier2Atlas`] (x00fe); GPU prim spans for S4 partial upload;
 //! [`append_adapted_layout`] to compose chrome + page (x00ff).
 //!
-//! Dash chrome / enter / page bodies build [`AdaptedLayout`] directly. [`adapt_layout_tree`]
-//! remains for Context radial (`LayoutTree` consumers only).
+//! Dash chrome / enter / page and Context radial build [`AdaptedLayout`] directly via
+//! [`AdaptedViewBuilder`] (x0100). [`adapt_layout_tree`] remains for tests / LayoutTree fixtures.
 //!
 //! Non-guarantees:
 //! - CPU paint skip on clean frames (partial)
@@ -38,7 +38,9 @@ use crate::spatial_lens::msdf::{
 };
 use crate::spatial_lens::prim::{pack_panel_kind, rounded_box_payload, GpuUiPrim, UiPrimKind};
 
-use super::layout::{Color, DrawCmd, LayoutTree, Rect, WidgetId};
+use super::layout::{Color, Rect, WidgetId};
+#[cfg(test)]
+use super::layout::{DrawCmd, LayoutTree};
 
 /// Per-draw sidecar, **index-aligned** with [`PaintList::prims`] / draw order (`NodeKey.0`).
 #[derive(Clone, Debug, PartialEq)]
@@ -72,7 +74,7 @@ pub struct GpuPrimSpan {
     pub count: u32,
 }
 
-/// Paint + hit layout for Dash views (and LayoutTree adapt for Context radial).
+/// Paint + hit layout for Dash / Context radial views.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AdaptedLayout {
     pub paint: PaintList,
@@ -89,7 +91,151 @@ impl AdaptedLayout {
     }
 }
 
+/// Thin host-side builder for [`AdaptedLayout`] paint + optional hits (Dash / Context · x0100).
+///
+/// Guarantees: one `PaintPrim` + `DrawMeta` + `PrimRange` per push; keys are contiguous from 0
+/// after [`Self::new`]. Clip scopes via [`Self::with_clip`]. Dash-only widgets (fields) stay
+/// in the caller; this type holds the shared paint contract only.
+pub struct AdaptedViewBuilder<'a> {
+    out: &'a mut AdaptedLayout,
+    clip: Option<Rect>,
+    next_key: u32,
+}
+
+impl<'a> AdaptedViewBuilder<'a> {
+    pub fn new(out: &'a mut AdaptedLayout) -> Self {
+        out.clear();
+        Self {
+            out,
+            clip: None,
+            next_key: 0,
+        }
+    }
+
+    fn next_key(&mut self) -> NodeKey {
+        let key = NodeKey::new(self.next_key);
+        self.next_key = self.next_key.saturating_add(1);
+        key
+    }
+
+    pub fn push_rect(&mut self, rect: Rect, color: Color) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        let key = self.next_key();
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::Rect,
+            rect: rect_xywh(rect),
+            color: to_ui_color(color),
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            label: None,
+            icon: None,
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    pub fn push_label(&mut self, rect: Rect, text: impl Into<String>, color: Color, scale: f32) {
+        let rect = if self.clip.is_some() && self.clip_rect(rect).is_none() {
+            return;
+        } else {
+            rect
+        };
+        let key = self.next_key();
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::GlyphRun,
+            rect: rect_xywh(rect),
+            color: to_ui_color(color),
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            label: Some(LabelRun {
+                text: text.into(),
+                scale,
+            }),
+            icon: None,
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    pub fn push_icon(&mut self, rect: Rect, name: &'static str) {
+        let rect = if self.clip.is_some() && self.clip_rect(rect).is_none() {
+            return;
+        } else {
+            rect
+        };
+        let key = self.next_key();
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::GlyphRun,
+            rect: rect_xywh(rect),
+            color: MUTED,
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            label: None,
+            icon: Some(name),
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    pub fn register_hit(&mut self, widget: WidgetId, rect: Rect) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        self.out.hits.push(AdaptedHit {
+            widget,
+            rect: rect_xywh(rect),
+        });
+    }
+
+    pub fn with_clip(&mut self, clip: Rect, f: impl FnOnce(&mut Self)) {
+        let prev = self.clip;
+        self.clip = Some(clip);
+        f(self);
+        self.clip = prev;
+    }
+
+    fn clip_rect(&self, rect: Rect) -> Option<Rect> {
+        match self.clip {
+            Some(clip) => rect.intersect(clip),
+            None => Some(rect),
+        }
+    }
+}
+
 /// Convert `LayoutTree` → PaintList + index-aligned meta + widget hits. Does not flip Y.
+/// Production Dash / Context paths build [`AdaptedLayout`] directly; this remains for tests.
+#[cfg(test)]
 pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
     out.clear();
     for (i, cmd) in tree.draws.iter().enumerate() {
@@ -381,7 +527,7 @@ fn rect_xywh(r: Rect) -> [f32; 4] {
 }
 
 #[inline]
-fn to_ui_color(c: Color) -> UiColor {
+pub(crate) fn to_ui_color(c: Color) -> UiColor {
     UiColor::new(c.r, c.g, c.b, c.a)
 }
 
