@@ -1,9 +1,10 @@
-//! Pack Dash / Context `LayoutTree` into Spatial Lens GPU panels (x00f8 S3 / x00fa F3).
+//! Pack Dash / Context paint into Spatial Lens GPU panels (x00f8 S3 / x00fa F3 / x00ff).
 //!
-//! Guarantees: paint_adapter → GpuUiPrim; XR head-locked / world board headers with
+//! Guarantees: [`paint`] → GpuUiPrim; XR head-locked / world board headers with
 //! unscaled pose + meter dimensions; Desktop **screen-space** pack (`world_matrix = I`);
 //! Desktop snaps **layout hit/draw edges** to the pixel grid (foundation F3).
-//! Non-guarantees: CPU layout skip on clean frames (→ F4); PNG icons;
+//! Dash chrome + page are [`AdaptedLayout`]; Context radial still uses `LayoutTree`→adapt.
+//! Non-guarantees: CPU layout skip on clean frames (partial); PNG icons;
 //! **MSDF glyph sub-pixel positions** (character-edge integerization is out of scope).
 //! GPU transfer dirty/partial is in `SpatialLensGpu::upload` (x00f8 S4).
 
@@ -116,7 +117,7 @@ pub fn desktop_dash_pointer_from_cursor(
 
 use alchemy_ui_text::Tier2Atlas;
 
-use super::paint_adapter::{
+use super::paint::{
     adapt_layout_tree, append_adapted_layout, pack_paint_to_gpu, snap_adapted_layout_pixels,
     AdaptedLayout, GpuPrimSpan,
 };
@@ -157,21 +158,21 @@ impl DashPanelPack {
         self.tier2.begin_frame();
     }
 
-    /// Pack `tree` for a head-locked dash board (XR meters).
+    /// Pack Dash chrome (+ optional page overlay) for a head-locked board (XR meters).
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash(
         &mut self,
-        tree: &LayoutTree,
+        chrome: &AdaptedLayout,
         canvas_w: f32,
         canvas_h: f32,
         head_pos: Vec3,
         head_orient: Quat,
-        overlay: Option<&AdaptedLayout>,
+        page: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
         self.pack_dash_meters(
-            tree,
+            chrome,
             canvas_w,
             canvas_h,
             head_pos,
@@ -179,7 +180,7 @@ impl DashPanelPack {
             QUAD_WIDTH,
             QUAD_HEIGHT,
             QUAD_DISTANCE,
-            overlay,
+            page,
             panel_index,
             prim_start,
         );
@@ -189,7 +190,7 @@ impl DashPanelPack {
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash_meters(
         &mut self,
-        tree: &LayoutTree,
+        chrome: &AdaptedLayout,
         canvas_w: f32,
         canvas_h: f32,
         head_pos: Vec3,
@@ -197,18 +198,18 @@ impl DashPanelPack {
         width_m: f32,
         height_m: f32,
         distance_m: f32,
-        overlay: Option<&AdaptedLayout>,
+        page: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
-        self.pack_with_pose(
-            tree,
+        self.pack_adapted_with_pose(
+            chrome,
             canvas_w,
             canvas_h,
             width_m,
             height_m,
             dash_board_world_matrix_at(head_pos, head_orient, distance_m),
-            overlay,
+            page,
             panel_index,
             prim_start,
         );
@@ -216,36 +217,38 @@ impl DashPanelPack {
 
     /// Pack Desktop Dash for screen-space ortho (`world_matrix = I`, dims in canvas px).
     ///
-    /// Snaps **hit + draw** rects on `tree` and optional Settings overlay **in place** so
+    /// Snaps **hit + draw** rects on chrome and optional page overlay **in place** so
     /// pointer and pixels share the grid (x00fa). Board flip of integer canvas rects stays
-    /// integer — no second GPU-side snap. No overlay clone.
+    /// integer — no second GPU-side snap. Chrome/page are not cloned for snap; packing
+    /// still copies paint/meta (including label `String`s) into the scratch buffer via
+    /// [`append_adapted_layout`].
     pub fn pack_dash_screen(
         &mut self,
-        tree: &mut LayoutTree,
+        chrome: &mut AdaptedLayout,
         canvas_w: f32,
         canvas_h: f32,
-        mut overlay: Option<&mut AdaptedLayout>,
+        mut page: Option<&mut AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
-        snap_layout_tree_pixels(tree);
-        if let Some(ref mut o) = overlay {
+        snap_adapted_layout_pixels(chrome);
+        if let Some(ref mut o) = page {
             snap_adapted_layout_pixels(o);
         }
-        self.pack_with_pose(
-            tree,
+        self.pack_adapted_with_pose(
+            chrome,
             canvas_w,
             canvas_h,
             canvas_w,
             canvas_h,
             Mat4::IDENTITY,
-            overlay.as_deref(),
+            page.as_deref(),
             panel_index,
             prim_start,
         );
     }
 
-    /// Pack `tree` for an arbitrary world board (Context radial).
+    /// Pack `tree` for an arbitrary world board (Context radial — still LayoutTree).
     #[allow(clippy::too_many_arguments)]
     pub fn pack_board(
         &mut self,
@@ -258,37 +261,59 @@ impl DashPanelPack {
         panel_index: u16,
         prim_start: u32,
     ) {
-        self.pack_with_pose(
-            tree,
+        self.clear();
+        adapt_layout_tree(tree, &mut self.adapted);
+        self.finish_pack(
             canvas_w,
             canvas_h,
             width_m,
             height_m,
             world_matrix,
-            None,
             panel_index,
             prim_start,
         );
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn pack_with_pose(
+    fn pack_adapted_with_pose(
         &mut self,
-        tree: &LayoutTree,
+        chrome: &AdaptedLayout,
         canvas_w: f32,
         canvas_h: f32,
         width_m: f32,
         height_m: f32,
         world_matrix: Mat4,
-        overlay: Option<&AdaptedLayout>,
+        page: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
         self.clear();
-        adapt_layout_tree(tree, &mut self.adapted);
-        if let Some(overlay) = overlay {
-            append_adapted_layout(&mut self.adapted, overlay);
+        append_adapted_layout(&mut self.adapted, chrome);
+        if let Some(page) = page {
+            append_adapted_layout(&mut self.adapted, page);
         }
+        self.finish_pack(
+            canvas_w,
+            canvas_h,
+            width_m,
+            height_m,
+            world_matrix,
+            panel_index,
+            prim_start,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_pack(
+        &mut self,
+        canvas_w: f32,
+        canvas_h: f32,
+        width_m: f32,
+        height_m: f32,
+        world_matrix: Mat4,
+        panel_index: u16,
+        prim_start: u32,
+    ) {
         pack_paint_to_gpu(
             &self.adapted,
             canvas_w,
@@ -311,42 +336,6 @@ impl DashPanelPack {
     }
 }
 
-#[inline]
-fn snap_layout_rect(r: &mut crate::system_ui::layout::Rect) {
-    let x0 = r.x.round();
-    let y0 = r.y.round();
-    let x1 = (r.x + r.w).round();
-    let y1 = (r.y + r.h).round();
-    r.x = x0;
-    r.y = y0;
-    r.w = (x1 - x0).max(1.0);
-    r.h = (y1 - y0).max(1.0);
-}
-
-/// Align LayoutTree hits/draws to the same pixel grid as GPU prims (Desktop · x00fa).
-fn snap_layout_tree_pixels(tree: &mut LayoutTree) {
-    use crate::system_ui::layout::DrawCmd;
-    for (_, rect) in &mut tree.hits {
-        snap_layout_rect(rect);
-    }
-    for cmd in &mut tree.draws {
-        match cmd {
-            DrawCmd::Rect { rect, .. }
-            | DrawCmd::Icon { rect, .. }
-            | DrawCmd::Label { rect, .. } => snap_layout_rect(rect),
-        }
-        match cmd {
-            DrawCmd::Icon { clip: Some(c), .. } | DrawCmd::Label { clip: Some(c), .. } => {
-                snap_layout_rect(c);
-            }
-            _ => {}
-        }
-    }
-    if let Some(clip) = tree.clip.as_mut() {
-        snap_layout_rect(clip);
-    }
-}
-
 /// Unscaled board pose (center + orientation). Scale lives in `GpuPanelHeader.dimensions`.
 #[inline]
 pub fn dash_board_world_matrix_at(head_pos: Vec3, head_orient: Quat, distance_m: f32) -> Mat4 {
@@ -364,17 +353,35 @@ pub fn context_board_world_matrix(center: Vec3, face_orient: Quat) -> Mat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_ui::layout::{Color, Rect};
+    use crate::system_ui::layout::{Color, Rect, WidgetId};
+    use crate::system_ui::paint::{AdaptedHit, DrawMeta};
+    use alchemy_ui_core::{NodeKey, PaintKind, PaintPrim, PrimRange};
+
+    fn chrome_rect(rect: Rect, color: Color) -> AdaptedLayout {
+        let mut tree = LayoutTree::default();
+        tree.push_rect(rect, color);
+        let mut chrome = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut chrome);
+        chrome
+    }
 
     #[test]
     fn pack_dash_emits_header_and_prims() {
-        let mut tree = LayoutTree::default();
-        tree.push_rect(
+        let chrome = chrome_rect(
             Rect::new(0.0, 0.0, 100.0, 50.0),
             Color::rgba(0.1, 0.1, 0.1, 0.9),
         );
         let mut pack = DashPanelPack::default();
-        pack.pack_dash(&tree, 960.0, 540.0, Vec3::ZERO, Quat::IDENTITY, None, 0, 0);
+        pack.pack_dash(
+            &chrome,
+            960.0,
+            540.0,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            None,
+            0,
+            0,
+        );
         let h = pack.header.expect("header");
         assert_eq!(h.prim_count, 1);
         assert_eq!(h.dimensions[2], QUAD_WIDTH);
@@ -384,14 +391,13 @@ mod tests {
 
     #[test]
     fn pack_dash_meters_uses_desktop_size() {
-        let mut tree = LayoutTree::default();
-        tree.push_rect(
+        let chrome = chrome_rect(
             Rect::new(0.0, 0.0, 10.0, 10.0),
             Color::rgba(1.0, 1.0, 1.0, 1.0),
         );
         let mut pack = DashPanelPack::default();
         pack.pack_dash_meters(
-            &tree,
+            &chrome,
             960.0,
             540.0,
             Vec3::ZERO,
@@ -416,15 +422,16 @@ mod tests {
 
     #[test]
     fn pack_dash_screen_is_identity_pose() {
-        use crate::system_ui::layout::WidgetId;
         let mut tree = LayoutTree::default();
         tree.push_rect(
             Rect::new(10.4, 20.6, 30.2, 40.8),
             Color::rgba(1.0, 1.0, 1.0, 1.0),
         );
         tree.register_hit(WidgetId::TabHome, Rect::new(10.4, 20.6, 30.2, 40.8));
+        let mut chrome = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut chrome);
         let mut pack = DashPanelPack::default();
-        pack.pack_dash_screen(&mut tree, 960.0, 540.0, None::<&mut AdaptedLayout>, 0, 0);
+        pack.pack_dash_screen(&mut chrome, 960.0, 540.0, None::<&mut AdaptedLayout>, 0, 0);
         let h = pack.header.expect("header");
         assert_eq!(h.world_matrix, Mat4::IDENTITY.to_cols_array_2d());
         assert_eq!(h.dimensions, [960.0, 540.0, 960.0, 540.0]);
@@ -433,15 +440,12 @@ mod tests {
         assert_eq!(r[1], r[1].round());
         assert_eq!(r[2], r[2].round());
         assert_eq!(r[3], r[3].round());
-        let hit = tree.hits[0].1;
-        assert_eq!(hit.x, hit.x.round());
-        assert_eq!(hit.y, hit.y.round());
-        assert_eq!(hit.w, hit.w.round());
-        assert_eq!(hit.h, hit.h.round());
-        assert_eq!(
-            tree.hit_test(hit.x + 0.5, hit.y + 0.5),
-            Some(WidgetId::TabHome)
-        );
+        let hit = chrome.hits[0].rect;
+        assert_eq!(hit[0], hit[0].round());
+        assert_eq!(hit[1], hit[1].round());
+        assert_eq!(hit[2], hit[2].round());
+        assert_eq!(hit[3], hit[3].round());
+        assert_eq!(chrome.hits[0].widget, WidgetId::TabHome);
     }
 
     #[test]
@@ -462,12 +466,9 @@ mod tests {
     #[test]
     fn pack_dash_screen_appends_overlay_prims() {
         use crate::spatial_lens::glass::TEXT;
-        use crate::system_ui::layout::WidgetId;
-        use crate::system_ui::paint_adapter::{AdaptedHit, DrawMeta, LabelRun};
-        use alchemy_ui_core::{NodeKey, PaintKind, PaintPrim, PrimRange};
+        use crate::system_ui::paint::LabelRun;
 
-        let mut tree = LayoutTree::default();
-        tree.push_rect(
+        let mut chrome = chrome_rect(
             Rect::new(0.0, 0.0, 100.0, 50.0),
             Color::rgba(0.1, 0.1, 0.1, 0.9),
         );
@@ -501,7 +502,7 @@ mod tests {
         });
 
         let mut pack = DashPanelPack::default();
-        pack.pack_dash_screen(&mut tree, 960.0, 540.0, Some(&mut overlay), 0, 0);
+        pack.pack_dash_screen(&mut chrome, 960.0, 540.0, Some(&mut overlay), 0, 0);
         assert!(pack.prims.len() >= 3, "base rect + two glyphs for OK");
         assert_eq!(pack.adapted.hits.len(), 1);
         // x0=10, y0=21, x1=round(40.6)=41 → w=31; y1=round(36.9)=37 → h=16

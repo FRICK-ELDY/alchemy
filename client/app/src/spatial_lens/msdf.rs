@@ -1,7 +1,7 @@
 //! Tier-1 Static MSDF / raster atlas facade (x00ed → x00f9 / foundation F2.5).
 //!
 //! Guarantees: re-exports [`alchemy_ui_text`] atlas UV / AA contracts used by Spatial Lens
-//! and `paint_adapter`. Glyph placement goes through [`alchemy_ui_text::layout_ascii_glyphs`]
+//! and `system_ui::paint`. Glyph placement goes through [`alchemy_ui_text::layout_ascii_glyphs`]
 //! (pen = advance+kern; quad = bearing + plane from em-fixed bake). Atlas from Source Sans 3.
 //! Tier2 CJK dynamic atlas lives in [`alchemy_ui_text::Tier2Atlas`] (x00fe).
 //! Non-guarantees: Y-flip in WGSL (`1.0 - local_uv.y`) is intentional
@@ -9,7 +9,7 @@
 
 #![forbid(unsafe_code)]
 
-#[allow(unused_imports)] // facade re-exports for Lens / paint_adapter callers
+#[allow(unused_imports)] // facade re-exports for Lens / paint callers
 pub use alchemy_ui_text::{
     atlas_aa_half_wgsl_const, atlas_ascii_base_wgsl_const, atlas_cell_wgsl_const,
     atlas_grid_wgsl_const, atlas_pad_wgsl_const, atlas_size_wgsl_const, direct_number_code_uv,

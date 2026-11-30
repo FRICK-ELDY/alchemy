@@ -778,6 +778,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             ui.state.open = true;
             ui.state.tab = crate::system_ui::DashTab::Home;
             ui.mark_dash_logic_dirty();
+            ui.rebuild();
         }
         if ui.state.open {
             held_grab = None;
@@ -988,6 +989,11 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             }
         };
 
+        // Clock / empty-chrome recovery before hit so pointer and paint share one layout.
+        if ui.state.open {
+            ui.prepare_dash_frame();
+        }
+
         if ui.state.open {
             if let Some((aim_pos, aim_orient)) = smooth_aim_pose {
                 let ray = pose_to_ray(aim_pos, aim_orient);
@@ -1017,14 +1023,16 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             dash_pack.begin_tier2_frame();
         }
         let draw_ui_panels = if ui.state.open {
-            ui.prepare_dash_frame();
+            // prepare_dash_frame already ran above (hit + pack share chrome).
+            // Pack even if chrome is still empty — same as Desktop `dash_pack_mut` (x00ff).
+            let (chrome, page) = ui.dash_pack_ref();
             dash_pack.pack_dash(
-                &ui.tree,
+                chrome,
                 UI_CANVAS_W as f32,
                 UI_CANVAS_H as f32,
                 head_pos,
                 head_orient,
-                ui.page_overlay(),
+                page,
                 0,
                 0,
             );

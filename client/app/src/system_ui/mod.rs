@@ -1,16 +1,18 @@
-//! system_ui - personal DashRoot + LayoutTree (x000f + x0018 Home + x0037 create).
+//! system_ui - personal DashRoot (x000f + x0018 Home + x0037 create).
 //!
 //! Guarantees: ESC/Menu toggle (via surface), hit-tested chrome, Exit Pinned Facet,
 //! onboarding shell (Step1 operator -> Step2 auth -> Main hub), Home account /
 //! create-world form (Desktop text input), Button hover/press color, client exit /
 //! auth / start-session action plumbing, Settings defaults (read-only).
 //! Dash is personal - never published on Room `frame`.
-//! x0053: logical [`SharedDashLogic`] is SharedState-owned; LayoutTree /
-//! hover / password stay per-surface. Chrome/form push are field-split with
-//! chrome CAS; `PresentationGate` is SoT for hotswitch auto/suppressed.
+//! x0053: logical [`SharedDashLogic`] is SharedState-owned; hover / password /
+//! canvas stay per-surface. Chrome/form push are field-split with chrome CAS;
+//! `PresentationGate` is SoT for hotswitch auto/suppressed.
 //! Hierarchy virtual lens (x0094) mounts in Settings from Epoch `euler_order`.
-//! x00f8 S3: paint via [`paint_adapter`] + [`dash_panel`] -> SpatialLensGpu (no CPU Canvas).
+//! x00f8 S3: paint via [`paint`] + [`dash_panel`] -> SpatialLensGpu (no CPU Canvas).
 //! x00fa F3: Desktop IME Preedit/Commit receive hook (`ime_preedit`; underline paint → later).
+//! x00ff: Dash chrome / enter / page bodies are [`AdaptedLayout`] (Context radial still
+//! uses [`LayoutTree`] → adapt).
 //! Non-guarantees: OpenXR types inside this module, user Facet rearrange, Vault layout
 //! persist, WorldRoot, XR virtual keyboard, auth/world HTTP (surface modules), final UI art,
 //! Uber-SDF Spatial Lens panels, Federation directory / friends active-session list (future);
@@ -21,7 +23,7 @@ pub mod dash_panel;
 pub mod facet;
 mod inventory_peer;
 mod layout;
-pub mod paint_adapter;
+pub mod paint;
 
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;
@@ -40,13 +42,14 @@ use std::sync::Mutex;
 
 use crate::operator_prefs::OperatorKind;
 use crate::scene::SharedState;
-use dash::{build_page_view, page_overlay_kind, rebuild, PageOverlayKind};
-use paint_adapter::AdaptedLayout;
+use dash::{build_chrome_view, build_page_view, page_overlay_kind, PageOverlayKind};
+use paint::AdaptedLayout;
 
-/// Owns dash state + retained layout tree (GPU paint lives in SpatialLensGpu).
+/// Owns dash state + retained chrome/page paint (GPU paint lives in SpatialLensGpu).
 pub struct SystemUi {
     pub state: DashState,
-    pub tree: LayoutTree,
+    /// Chrome (± enter modal) paint/hit (x00ff).
+    chrome_view: AdaptedLayout,
     /// Single page-body overlay (Settings / Home / Exit — x00fb / x00fc).
     page_view: AdaptedLayout,
     /// Kind currently baked into `page_view` (None when cleared).
@@ -75,7 +78,7 @@ impl SystemUi {
     pub fn new() -> Self {
         Self {
             state: DashState::default(),
-            tree: LayoutTree::default(),
+            chrome_view: AdaptedLayout::default(),
             page_view: AdaptedLayout::default(),
             page_view_kind: None,
             page_view_epoch: 0,
@@ -525,7 +528,7 @@ impl SystemUi {
         self.rebuild_dash(true);
     }
 
-    /// Clock / FPS: chrome `LayoutTree` only. Keep page overlay if still valid (x00fb S2).
+    /// Clock / FPS: chrome view only. Keep page overlay if still valid (x00fb S2).
     fn rebuild_chrome_only(&mut self) {
         self.rebuild_dash(false);
     }
@@ -533,11 +536,11 @@ impl SystemUi {
     fn rebuild_dash(&mut self, rebuild_page_overlay: bool) {
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
-        // Heal itself lives in dash::rebuild; we only notice stale Room so
+        // Heal itself lives in build_chrome_view; we only notice stale Room so
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
-        rebuild(&mut self.tree, &mut self.state);
-        // Enter modal lives at the end of `tree` and must win paint+hit. Page overlay
+        build_chrome_view(&mut self.chrome_view, &mut self.state);
+        // Enter modal lives at the end of chrome and must win paint+hit. Page overlay
         // is skipped while enter is active (x00fb / x00fc). Rebuild when forced, empty,
         // or kind changed so chrome-only ticks never keep a stale page body.
         match page_overlay_kind(&self.state) {
@@ -566,6 +569,12 @@ impl SystemUi {
         (!self.page_view.paint.prims.is_empty()).then_some(&self.page_view)
     }
 
+    /// Chrome (± enter) for pack / tests (x00ff).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn chrome_overlay(&self) -> Option<&AdaptedLayout> {
+        (!self.chrome_view.paint.prims.is_empty()).then_some(&self.chrome_view)
+    }
+
     /// Settings body only (not other page overlays). Prefer [`Self::page_overlay`] for pack/hit.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn settings_overlay(&self) -> Option<&AdaptedLayout> {
@@ -574,24 +583,41 @@ impl SystemUi {
             .flatten()
     }
 
-    /// Disjoint borrows for Desktop pack: snap `tree` + page overlay in place together.
-    pub fn dash_pack_mut(&mut self) -> (&mut LayoutTree, Option<&mut AdaptedLayout>) {
-        let overlay = (!self.page_view.paint.prims.is_empty()).then_some(&mut self.page_view);
-        (&mut self.tree, overlay)
+    /// Disjoint borrows for Desktop pack: snap chrome + page overlay in place together.
+    /// Chrome may be empty (open before rebuild); packers must tolerate that.
+    pub fn dash_pack_mut(&mut self) -> (&mut AdaptedLayout, Option<&mut AdaptedLayout>) {
+        let has_page = !self.page_view.paint.prims.is_empty();
+        (
+            &mut self.chrome_view,
+            if has_page {
+                Some(&mut self.page_view)
+            } else {
+                None
+            },
+        )
+    }
+
+    /// Shared refs for XR pack (no in-place snap). Empty chrome is allowed.
+    pub fn dash_pack_ref(&self) -> (&AdaptedLayout, Option<&AdaptedLayout>) {
+        (
+            &self.chrome_view,
+            (!self.page_view.paint.prims.is_empty()).then_some(&self.page_view),
+        )
     }
 
     fn hit_test(&self, px: f32, py: f32) -> Option<WidgetId> {
-        // Page body wins over chrome when both hit; enter modal clears page_view.
-        self.page_view
-            .hits
-            .iter()
-            .rev()
-            .find(|hit| {
-                let [x, y, w, h] = hit.rect;
-                px >= x && py >= y && px < x + w && py < y + h
-            })
-            .map(|hit| hit.widget)
-            .or_else(|| self.tree.hit_test(px, py))
+        // Page body wins over chrome when both hit; enter modal clears page_view
+        // and registers last on chrome so Cancel/blocker win in reverse order.
+        let hit_in = |hits: &[paint::AdaptedHit]| {
+            hits.iter()
+                .rev()
+                .find(|hit| {
+                    let [x, y, w, h] = hit.rect;
+                    px >= x && py >= y && px < x + w && py < y + h
+                })
+                .map(|hit| hit.widget)
+        };
+        hit_in(&self.page_view.hits).or_else(|| hit_in(&self.chrome_view.hits))
     }
 
     pub fn on_click(&mut self, px: f32, py: f32) -> UiAction {
@@ -1560,7 +1586,18 @@ impl SystemUi {
     }
 
     /// Tick clock / FPS labels while Dash is open (paint is SpatialLensGpu).
+    ///
+    /// If `open` but chrome was never rebuilt (e.g. surface set `open = true` only),
+    /// seed the clock into state and rebuild **once** so pack/hit share a layout (x00ff).
+    /// Avoids `set_time_now` immediately re-rebuilding chrome on the recovery frame.
     pub fn prepare_dash_frame(&mut self) {
+        if self.state.open && self.chrome_view.paint.prims.is_empty() {
+            self.state.time_label = chrono_lite_now();
+            self.rebuild();
+            // Count this frame toward FPS without a second chrome rebuild.
+            self.frames_in_window = self.frames_in_window.saturating_add(1);
+            return;
+        }
         self.set_time_now();
         self.tick_fps();
     }
@@ -1658,6 +1695,33 @@ mod tests {
         page_hit_rect(ui, id).is_some()
     }
 
+    fn chrome_has_hit(ui: &SystemUi, id: WidgetId) -> bool {
+        ui.chrome_overlay()
+            .map(|c| c.hits.iter().any(|hit| hit.widget == id))
+            .unwrap_or(false)
+    }
+
+    fn chrome_hit_rect(ui: &SystemUi, id: WidgetId) -> Option<Rect> {
+        ui.chrome_overlay()?
+            .hits
+            .iter()
+            .find(|hit| hit.widget == id)
+            .map(|hit| {
+                let [x, y, w, h] = hit.rect;
+                Rect::new(x, y, w, h)
+            })
+    }
+
+    fn chrome_label_contains(ui: &SystemUi, needle: &str) -> bool {
+        ui.chrome_overlay()
+            .map(|c| {
+                c.meta
+                    .iter()
+                    .any(|m| m.label.as_ref().is_some_and(|l| l.text.contains(needle)))
+            })
+            .unwrap_or(false)
+    }
+
     #[test]
     fn on_pointer_sets_hover_on_open_dash() {
         let mut ui = SystemUi::new();
@@ -1730,7 +1794,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        assert!(ui.tree.hits.iter().any(|(id, _)| *id == WidgetId::TabHome));
+        assert!(chrome_has_hit(&ui, WidgetId::TabHome));
         assert!(ui
             .page_overlay()
             .expect("home overlay")
@@ -1753,7 +1817,7 @@ mod tests {
         assert!(page_has_hit(&ui, WidgetId::OperatorCustom));
         assert!(!page_has_hit(&ui, WidgetId::Step1Next));
         assert!(!page_has_hit(&ui, WidgetId::Step1Back));
-        assert!(!ui.tree.hits.iter().any(|(id, _)| *id == WidgetId::TabHome));
+        assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
         assert!(!ui
             .page_overlay()
             .expect("step1 overlay")
@@ -1794,30 +1858,14 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::ChromeLoginRegister));
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::ChromeLogout));
+        assert!(chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
+        assert!(!chrome_has_hit(&ui, WidgetId::ChromeLogout));
 
         ui.state.home_logged_in_as = Some("alice".into());
         ui.state.shell = OnboardingShell::MainHub;
         ui.rebuild();
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::ChromeLogout));
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::ChromeLoginRegister));
+        assert!(chrome_has_hit(&ui, WidgetId::ChromeLogout));
+        assert!(!chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
     }
 
     #[test]
@@ -1829,13 +1877,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::ChromeLogout)
-            .map(|(_, r)| *r)
-            .expect("chrome logout");
+        let rect = chrome_hit_rect(&ui, WidgetId::ChromeLogout).expect("chrome logout");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::AuthLogout);
         assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
@@ -1850,24 +1892,12 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::TabWorlds));
-        assert!(ui.tree.hits.iter().any(|(id, _)| *id == WidgetId::TabHome));
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::TabInventory));
-        assert!(ui.tree.hits.iter().any(|(id, _)| *id == WidgetId::TabRoom));
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::TabSettings));
-        assert!(ui.tree.hits.iter().any(|(id, _)| *id == WidgetId::TabExit));
+        assert!(!chrome_has_hit(&ui, WidgetId::TabWorlds));
+        assert!(chrome_has_hit(&ui, WidgetId::TabHome));
+        assert!(chrome_has_hit(&ui, WidgetId::TabInventory));
+        assert!(chrome_has_hit(&ui, WidgetId::TabRoom));
+        assert!(chrome_has_hit(&ui, WidgetId::TabSettings));
+        assert!(chrome_has_hit(&ui, WidgetId::TabExit));
     }
 
     #[test]
@@ -1884,11 +1914,7 @@ mod tests {
         ui.state.canvas_h = 540.0;
         ui.rebuild();
         assert!(page_has_hit(&ui, WidgetId::WorldsLeave));
-        assert!(!ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::TabWorlds));
+        assert!(!chrome_has_hit(&ui, WidgetId::TabWorlds));
     }
 
     #[test]
@@ -1901,13 +1927,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::TabRoom)
-            .map(|(_, r)| *r)
-            .expect("room tab");
+        let rect = chrome_hit_rect(&ui, WidgetId::TabRoom).expect("room tab");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::None);
         assert_eq!(ui.state.tab, DashTab::Home);
@@ -1941,13 +1961,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let room = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::TabRoom)
-            .map(|(_, r)| *r)
-            .expect("room tab");
+        let room = chrome_hit_rect(&ui, WidgetId::TabRoom).expect("room tab");
         assert_eq!(ui.on_click(room.x + 1.0, room.y + 1.0), UiAction::None);
         assert_eq!(ui.state.tab, DashTab::Room);
         assert!(page_has_hit(&ui, WidgetId::WorldsLeave));
@@ -1976,43 +1990,12 @@ mod tests {
             .push_session_enter_log("Spawning host-server (cargo run can take a while)");
         ui.rebuild();
         assert!(ui.state.session_shell_active());
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::SessionEnterCancel));
-        assert!(ui
-            .tree
-            .hits
-            .iter()
-            .any(|(id, _)| *id == WidgetId::SessionEnterBlocker));
-        assert!(ui.tree.draws.iter().any(|d| {
-            matches!(
-                d,
-                crate::system_ui::layout::DrawCmd::Label { text, .. }
-                    if text.contains("Starting local host")
-            )
-        }));
-        assert!(ui.tree.draws.iter().any(|d| {
-            matches!(
-                d,
-                crate::system_ui::layout::DrawCmd::Label { text, .. }
-                    if text.contains("Spawning host-server")
-            )
-        }));
-        assert!(ui.tree.draws.iter().any(|d| {
-            matches!(
-                d,
-                crate::system_ui::layout::DrawCmd::Label { text, .. } if text.contains("40%")
-            )
-        }));
-        let cancel = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::SessionEnterCancel)
-            .map(|(_, r)| *r)
-            .expect("cancel");
+        assert!(chrome_has_hit(&ui, WidgetId::SessionEnterCancel));
+        assert!(chrome_has_hit(&ui, WidgetId::SessionEnterBlocker));
+        assert!(chrome_label_contains(&ui, "Starting local host"));
+        assert!(chrome_label_contains(&ui, "Spawning host-server"));
+        assert!(chrome_label_contains(&ui, "40%"));
+        let cancel = chrome_hit_rect(&ui, WidgetId::SessionEnterCancel).expect("cancel");
         assert_eq!(
             ui.on_click(cancel.x + 1.0, cancel.y + 1.0),
             UiAction::WorldsLeave
@@ -2037,13 +2020,7 @@ mod tests {
             ui.settings_overlay().is_none(),
             "enter modal must clear Settings overlay so Cancel/blocker win"
         );
-        let cancel = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::SessionEnterCancel)
-            .map(|(_, r)| *r)
-            .expect("cancel");
+        let cancel = chrome_hit_rect(&ui, WidgetId::SessionEnterCancel).expect("cancel");
         assert_eq!(
             ui.on_click(cancel.x + 1.0, cancel.y + 1.0),
             UiAction::WorldsLeave
@@ -2066,6 +2043,57 @@ mod tests {
             assert!(
                 overlay.paint.prims.iter().any(|prim| prim.rect == hit.rect),
                 "hit {:?} {:?} has no matching paint prim",
+                hit.widget,
+                hit.rect
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_dash_frame_rebuilds_empty_chrome_when_open() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        // Simulate surface setting open without rebuild (x00ff XR regression).
+        assert!(ui.chrome_overlay().is_none());
+        ui.prepare_dash_frame();
+        assert!(
+            ui.chrome_overlay().is_some(),
+            "prepare_dash_frame must fill chrome when open with empty paint"
+        );
+    }
+
+    #[test]
+    fn chrome_and_enter_hits_match_paint_rects() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Home;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let chrome = ui.chrome_overlay().expect("chrome");
+        assert!(!chrome.hits.is_empty());
+        for hit in &chrome.hits {
+            assert!(
+                chrome.paint.prims.iter().any(|prim| prim.rect == hit.rect),
+                "chrome hit {:?} {:?}",
+                hit.widget,
+                hit.rect
+            );
+        }
+        ui.state.begin_session_enter("Entering...");
+        ui.state.set_session_enter_progress(0.25);
+        ui.rebuild();
+        let chrome = ui.chrome_overlay().expect("chrome with enter");
+        assert!(chrome_has_hit(&ui, WidgetId::SessionEnterCancel));
+        for hit in &chrome.hits {
+            assert!(
+                chrome.paint.prims.iter().any(|prim| prim.rect == hit.rect),
+                "enter chrome hit {:?} {:?}",
                 hit.widget,
                 hit.rect
             );
@@ -2113,13 +2141,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let tab = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::TabHome)
-            .map(|(_, r)| *r)
-            .expect("TabHome");
+        let tab = chrome_hit_rect(&ui, WidgetId::TabHome).expect("TabHome");
         let tab_top = tab.y;
         {
             let body = ui.state.settings_panel_rect();
@@ -2343,13 +2365,7 @@ mod tests {
         ui.state.begin_session_enter("Joining...");
         ui.rebuild();
         assert!(ui.page_overlay().is_none());
-        let cancel = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::SessionEnterCancel)
-            .map(|(_, r)| *r)
-            .expect("cancel");
+        let cancel = chrome_hit_rect(&ui, WidgetId::SessionEnterCancel).expect("cancel");
         assert_eq!(
             ui.on_click(cancel.x + 1.0, cancel.y + 1.0),
             UiAction::WorldsLeave
@@ -2397,13 +2413,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::TabHome)
-            .map(|(_, r)| *r)
-            .expect("home tab");
+        let rect = chrome_hit_rect(&ui, WidgetId::TabHome).expect("home tab");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::None);
         assert_eq!(ui.state.shell, OnboardingShell::Dash);
@@ -2435,13 +2445,7 @@ mod tests {
         ui.rebuild();
         assert!(page_has_hit(&ui, WidgetId::ServerOperatorToggle));
         assert!(!page_has_hit(&ui, WidgetId::WorldsHostRescue));
-        let settings = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::TabSettings)
-            .map(|(_, r)| *r)
-            .expect("settings tab");
+        let settings = chrome_hit_rect(&ui, WidgetId::TabSettings).expect("settings tab");
         assert_eq!(
             ui.on_click(settings.x + 1.0, settings.y + 1.0),
             UiAction::None
@@ -2501,13 +2505,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::TabInventory)
-            .map(|(_, r)| *r)
-            .expect("inventory tab");
+        let rect = chrome_hit_rect(&ui, WidgetId::TabInventory).expect("inventory tab");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::None);
         assert_eq!(ui.state.tab, DashTab::Home);
@@ -2533,13 +2531,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::TabInventory)
-            .map(|(_, r)| *r)
-            .expect("inventory tab");
+        let rect = chrome_hit_rect(&ui, WidgetId::TabInventory).expect("inventory tab");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::InventoryOpen);
         assert_eq!(ui.state.tab, DashTab::Inventory);
@@ -2560,13 +2552,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = ui
-            .tree
-            .hits
-            .iter()
-            .find(|(id, _)| *id == WidgetId::TabHome)
-            .map(|(_, r)| *r)
-            .expect("home tab");
+        let rect = chrome_hit_rect(&ui, WidgetId::TabHome).expect("home tab");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::None);
         assert_eq!(ui.state.shell, OnboardingShell::MainHub);
