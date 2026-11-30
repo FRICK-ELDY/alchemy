@@ -157,8 +157,9 @@ impl Tier2Atlas {
     /// Layout `text` at `size_px` with origin at the line box bottom-left (board y-up).
     ///
     /// Baseline contract matches Tier1 ASCII pack: caller passes
-    /// `origin_y = panel_h - canvas_top - size_px` (line box bottom). Mixed labels use the
-    /// same origin; cosmic `line_y` is mapped so the primary baseline sits near that box.
+    /// `origin_y = panel_h - canvas_top - size_px` (line box bottom). Cosmic places ink
+    /// relative to the run baseline; we map that baseline to
+    /// `origin_y + baseline_from_line_bottom_em() * size` (same as Tier1).
     ///
     /// If [`Tier2Layout::omitted_glyphs`] is set, prefer a whole-label placeholder — partial
     /// glyph drops under pin pressure are not a supported presentation mode.
@@ -182,17 +183,21 @@ impl Tier2Atlas {
 
         // Snapshot physical glyphs first — `layout_runs` borrows `buffer`, while
         // `ensure_glyph` needs `&mut self` (atlas / swash).
-        let mut planned: Vec<(f32, cosmic_text::PhysicalGlyph)> = Vec::new();
+        // Y: cosmic `Buffer::draw` + `SwashCache::with_pixels` put image origin at
+        // `(physical.x + left, line_y + physical.y - top)` in y-down; relative to the
+        // baseline (`line_y`) that is `(left, physical.y - top)`. Board y-up anchors the
+        // same baseline as Tier1 so a tight label clip does not slice glyphs into slivers.
+        let board_baseline = origin_y + crate::baseline_from_line_bottom_em() * size;
+        let mut planned: Vec<cosmic_text::PhysicalGlyph> = Vec::new();
         for run in self.buffer.layout_runs() {
-            let baseline = origin_y + (size - run.line_y);
             for glyph in run.glyphs.iter() {
-                planned.push((baseline, glyph.physical((0.0, 0.0), 1.0)));
+                planned.push(glyph.physical((0.0, 0.0), 1.0));
             }
         }
 
         let mut out = Vec::with_capacity(planned.len());
         let mut omitted_glyphs = false;
-        for (baseline, physical) in planned {
+        for physical in planned {
             match self.ensure_glyph(physical.cache_key) {
                 EnsureGlyph::NoInk => {
                     // Space / mark with no coverage: advance already in physical.x of neighbors.
@@ -207,11 +212,11 @@ impl Tier2Atlas {
                     left,
                     top,
                 } => {
-                    let gx = origin_x + physical.x as f32 + left as f32;
-                    // Image top is above baseline in cosmic; board y-up → bottom = baseline - top.
-                    let gy = baseline - physical.y as f32 - top as f32;
+                    let img_x = origin_x + physical.x as f32 + left as f32;
+                    let board_top = board_baseline - physical.y as f32 + top as f32;
+                    let board_bottom = board_top - place_h as f32;
                     out.push(Tier2GlyphQuad {
-                        rect: [gx, gy - place_h as f32, place_w as f32, place_h as f32],
+                        rect: [img_x, board_bottom, place_w as f32, place_h as f32],
                         uv,
                         flags: FLAG_TIER2_RASTER,
                     });
@@ -438,6 +443,74 @@ mod tests {
         assert!(
             layout.quads.len() >= 5,
             "expected CJK ink quads around space, got {}",
+            layout.quads.len()
+        );
+        for q in &layout.quads {
+            assert!(
+                q.rect[3] > 8.0,
+                "glyph height too flat (placement bug): {:?}",
+                q.rect
+            );
+        }
+    }
+
+    #[test]
+    fn latin_via_tier2_has_readable_quad_heights() {
+        // Em-dash / non-ASCII punctuation forces Tier2 for whole English labels.
+        let mut atlas = Tier2Atlas::new();
+        atlas.begin_frame();
+        let layout = atlas.layout_glyphs("Signed in - join a public session", 0.0, 0.0, 12.0);
+        assert!(!layout.omitted_glyphs);
+        assert!(layout.quads.len() > 10);
+        let tall = layout.quads.iter().filter(|q| q.rect[3] >= 6.0).count();
+        assert!(
+            tall >= 10,
+            "expected letter-sized quads, tall={tall} / {}",
+            layout.quads.len()
+        );
+        for q in &layout.quads {
+            assert!(q.rect[2] > 0.0 && q.rect[3] > 0.0);
+        }
+    }
+
+    #[test]
+    fn japanese_status_line_fits_label_band() {
+        // MainHub home_status (x00fe verify): must sit in the em line box, not scatter
+        // so a ~18px label clip shreds ink into horizontal slivers.
+        let mut atlas = Tier2Atlas::new();
+        atlas.begin_frame();
+        let size = 12.0;
+        let origin_y = 100.0;
+        let layout = atlas.layout_glyphs(
+            "サインイン済み - 公開セッションに参加",
+            0.0,
+            origin_y,
+            size,
+        );
+        assert!(!layout.omitted_glyphs);
+        assert!(
+            layout.quads.len() >= 10,
+            "expected JP ink quads, got {}",
+            layout.quads.len()
+        );
+        let band_lo = origin_y - 4.0;
+        let band_hi = origin_y + size + 4.0;
+        let mut tall = 0usize;
+        for q in &layout.quads {
+            let bottom = q.rect[1];
+            let top = bottom + q.rect[3];
+            assert!(
+                bottom >= band_lo && top <= band_hi,
+                "glyph outside label band [{band_lo},{band_hi}]: {:?}",
+                q.rect
+            );
+            if q.rect[3] > 6.0 {
+                tall += 1;
+            }
+        }
+        assert!(
+            tall >= 10,
+            "expected CJK-sized quads in band, tall={tall} / {}",
             layout.quads.len()
         );
     }

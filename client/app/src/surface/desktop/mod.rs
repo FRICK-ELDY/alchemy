@@ -2156,8 +2156,8 @@ pub fn run(
         ui.state.shell = OnboardingShell::Dash;
         ui.state.tab = DashTab::Home;
         ui.state.worlds_in_room = true;
-        ui.state.home_status = "In room — use Session for Leave / Host Rescue".into();
-        ui.state.worlds_status = "In room — Leave or Host Rescue from Session".into();
+        ui.state.home_status = "In room - use Session for Leave / Host Rescue".into();
+        ui.state.worlds_status = "In room - Leave or Host Rescue from Session".into();
     } else {
         ui.state.open = true;
         ui.state.tab = DashTab::Home;
@@ -2165,7 +2165,8 @@ pub fn run(
             ui.state.home_logged_in_as = username;
             ui.state.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
-            ui.state.home_status = "Signed in — join a public session".into();
+            // ASCII hyphen (not em-dash) so this label stays on Tier1 MSDF until i18n lands.
+            ui.state.home_status = "Signed in - join a public session".into();
         } else if !prefs.operator_chosen {
             ui.state.shell = OnboardingShell::Step1Operator;
             ui.state.home_status = "Select a server operator".into();
