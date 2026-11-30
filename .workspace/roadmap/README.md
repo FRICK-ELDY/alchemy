@@ -15,7 +15,7 @@
 | **見出し** | `# xNNNN — …` | `# x0007 — system_ui ダッシュ` |
 
 - ID は **発行後に変えない**（並べ替え・参照の安定性）。例外: **非 hex 採番の訂正のみ**（例: 誤 `x00ag` → 正 [`x00b0`](slices/x00b0-phase3-sim-state.md)；`0-9a-f` 外の桁は ID として無効）
-- 次の空き番号は目次の最大 ID + 1（いまは次 = **`x00ff`**）
+- 次の空き番号は目次の最大 ID + 1（いまは次 = **`x0100`**）
 - 旧 A〜E 表記は互換のための別名。新規文書・ブランチ・コミットでは **`xNNNN` を使う**
 
 ### タグ（front matter / ファイル先頭メタ）
@@ -304,11 +304,12 @@ depends_on: [x0006]
 | x00fc | — | done | 体験本線 foundation F4.2: Home / Exit `view` | [x00fc-ui-home-exit-view-f4.md](slices/x00fc-ui-home-exit-view-f4.md) |
 | x00fd | — | done | 体験本線 foundation F4.3: MainHub / Room / Inventory / Step1 `view` | [x00fd-ui-mainhub-room-inventory-f4.md](slices/x00fd-ui-mainhub-room-inventory-f4.md) |
 | x00fe | — | done | 体験本線 T2/E2-1: CJK Tier2（cosmic-text+etagere・クライアント同梱） | [x00fe-ui-text-cjk-t2.md](slices/x00fe-ui-text-cjk-t2.md) |
+| x00ff | — | done | 体験本線 foundation F4 完了: chrome/enter `view`・`paint_adapter`→`paint` | [x00ff-ui-paint-adapter-removal-f4.md](slices/x00ff-ui-paint-adapter-removal-f4.md) |
 
-**現在の次:** 体験本線 **F4 完了（`paint_adapter` 削除）** または **F5** / **XR IME ブリッジ後続**。T2 描画は [x00fe](slices/x00fe-ui-text-cjk-t2.md) **done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** 体験本線 **F5** または **XR IME** / **context_radial `view` 後続**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) F4 完了 **done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x00ff`**。
+次の空き番号は **`x0100`**。
 
 ## 関連
 

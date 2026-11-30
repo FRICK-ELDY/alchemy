@@ -1,34 +1,29 @@
-//! LayoutTree / page-body view → PaintList → GpuUiPrim adapter (x00f8 S2 / foundation F2·F4).
+//! Dash / LayoutTree paint → PaintList → GpuUiPrim (x00f8 S2 / foundation F2·F4 / x00ff).
 //!
-//! Guarantees: pure conversion; same draw order as `LayoutTree.draws`; Rect / Label / Icon;
-//! **scissor `clip` preserved** into GPU `clip_rect` (Settings scroll / Home panel clip);
-//! ASCII-only labels → Tier-1 MsdfGlyph / raster via `alchemy_ui_text`; snapshot-stable
-//! PaintList lines; GPU prim spans for S4 partial upload; [`append_adapted_layout`] for the
-//! single page-body overlay (all Dash tab bodies + Step1 / MainHub — x00fb–x00fd).
+//! Guarantees: pure conversion; Rect / Label / Icon; **scissor `clip` preserved** into GPU
+//! `clip_rect`; ASCII Tier-1 via `alchemy_ui_text`; Tier2 when given a
+//! [`alchemy_ui_text::Tier2Atlas`] (x00fe); GPU prim spans for S4 partial upload;
+//! [`append_adapted_layout`] to compose chrome + page (x00ff).
+//!
+//! Dash chrome / enter / page bodies build [`AdaptedLayout`] directly. [`adapt_layout_tree`]
+//! remains for Context radial (`LayoutTree` consumers only).
 //!
 //! Non-guarantees:
-//! - CPU paint skip on clean frames (partial; chrome / enter modal still LayoutTree)
+//! - CPU paint skip on clean frames (partial)
 //! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
 //!   muted flat rect placeholders until a later icon path
-//! - CJK / mixed-script labels → Tier2 atlas when [`pack_paint_to_gpu`] is given a
-//!   [`alchemy_ui_text::Tier2Atlas`] (x00fe); otherwise placeholder
 //! - PaintList `PrimRange` == GPU prim count (GlyphRun expands; see [`GpuPrimSpan`])
 //!
-//! # Hit input (F4)
-//! Chrome / tabs / enter modal: [`LayoutTree::hit_test`]. Page bodies (Settings / Home / Exit /
-//! Step1 / MainHub / Room / Inventory): [`AdaptedHit`] on the page [`AdaptedLayout`]
-//! (Desktop snaps those rects in place with paint — x00fa). [`SystemUi`] merges both; enter
-//! modal clears the page overlay so Cancel stays on top. Page hits must stay inside the body
-//! panel (clip) so they cannot cover bottom tabs.
+//! # Hit input (F4 / x00ff)
+//! Dash chrome / enter / page: [`AdaptedHit`] on [`AdaptedLayout`]. [`SystemUi`] merges page
+//! then chrome (reverse within each); enter clears the page overlay so Cancel stays on top.
 //!
 //! # Coordinates
-//! `LayoutTree` is **top-left / y-down** (canvas px ≈ panel dp for S2).
-//! `GpuUiPrim` boards are **bottom-left / y-up**. [`pack_paint_to_gpu`] flips Y with
-//! panel size. PaintList stays in LayoutTree space.
+//! Canvas space is **top-left / y-down**. `GpuUiPrim` boards are **bottom-left / y-up**.
+//! [`pack_paint_to_gpu`] flips Y with panel size.
 //!
 //! # Radii
-//! Adapter Rects use **radius 0** (matches CPU `fill_rect`). shell/card/control radii belong
-//! to Theme-driven `view` pages (F4), not this transitional path.
+//! Rects use **radius 0** unless a Theme-driven path sets otherwise.
 
 #![forbid(unsafe_code)]
 
@@ -61,9 +56,8 @@ pub struct LabelRun {
     pub scale: f32,
 }
 
-/// Hit target in canvas xywh. Page-body F4 views (Settings / Home / Exit) use this for
-/// real input; chrome still uses [`LayoutTree::hits`]. Desktop snaps these rects in place
-/// with paint (x00fa).
+/// Hit target in canvas xywh. Dash chrome / enter / page views use this for input.
+/// Desktop snaps these rects in place with paint (x00fa).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AdaptedHit {
     pub widget: WidgetId,
@@ -78,7 +72,7 @@ pub struct GpuPrimSpan {
     pub count: u32,
 }
 
-/// Result of adapting a [`LayoutTree`] without touching GPU or Dash cutover.
+/// Paint + hit layout for Dash views (and LayoutTree adapt for Context radial).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AdaptedLayout {
     pub paint: PaintList,

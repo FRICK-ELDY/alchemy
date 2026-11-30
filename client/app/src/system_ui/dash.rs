@@ -5,12 +5,13 @@
 //! Create panel visuals are placeholders (swap later).
 //! Onboarding shell: Step1 operator -> Step2 auth -> MainHub (Participation | Organizing).
 //!
-//! x0053: logical fields live in [`SharedDashLogic`] (SharedState); LayoutTree / hover /
-//! canvas / `hotswitch_available` / derived `hotswitch_label` stay per-surface.
+//! x0053: logical fields live in [`SharedDashLogic`] (SharedState); hover / canvas /
+//! `hotswitch_available` / derived `hotswitch_label` stay per-surface. Chrome / enter /
+//! page paint+hit are [`AdaptedLayout`] (x00ff); Context radial still uses LayoutTree.
 
 use super::facet::{facet_of, DashRoot, FacetId};
-use super::layout::{Color, LayoutTree, Rect, WidgetId};
-use super::paint_adapter::{AdaptedHit, AdaptedLayout, DrawMeta, LabelRun};
+use super::layout::{Color, Rect, WidgetId};
+use super::paint::{AdaptedHit, AdaptedLayout, DrawMeta, LabelRun};
 use crate::access_level::AccessLevel;
 use crate::operator_prefs::{OperatorKind, CUSTOM_DEFAULT_HOST};
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
@@ -1609,97 +1610,6 @@ fn build_room_view_inner(
     }
 }
 
-/// Modal covering Create/Join/Host until first host frame (or Cancel).
-fn rebuild_session_enter_overlay(tree: &mut LayoutTree, state: &DashState, w: f32, h: f32) {
-    // Dim + hit sink so hub/create controls cannot fire underneath.
-    tree.push_rect(
-        Rect::new(0.0, 0.0, w, h),
-        Color::rgba(0.02, 0.03, 0.05, 0.88),
-    );
-    tree.register_hit(WidgetId::SessionEnterBlocker, Rect::new(0.0, 0.0, w, h));
-
-    let pw = (w * 0.62).clamp(360.0, 640.0);
-    let ph = (h * 0.55).clamp(260.0, 420.0);
-    let px = (w - pw) * 0.5;
-    let py = (h - ph) * 0.42;
-    let panel = Rect::new(px, py, pw, ph);
-    tree.push_rect(panel, Color::rgba(0.11, 0.12, 0.16, 1.0));
-
-    let pad = 20.0;
-    tree.push_label(
-        Rect::new(px + pad, py + 16.0, pw - pad * 2.0, 24.0),
-        if state.session_enter_title.is_empty() {
-            "Entering world..."
-        } else {
-            state.session_enter_title.as_str()
-        },
-        TEXT,
-        1.6,
-    );
-    tree.push_label(
-        Rect::new(px + pad, py + 44.0, pw - pad * 2.0, 16.0),
-        format!("room {}", state.home_room_id),
-        MUTED,
-        1.0,
-    );
-
-    let track = Rect::new(px + pad, py + 78.0, pw - pad * 2.0, 14.0);
-    tree.push_rect(track, Color::rgba(0.08, 0.09, 0.12, 1.0));
-    let progress = state.session_enter_progress.clamp(0.0, 1.0);
-    if progress > 0.0 {
-        let fill_w = (track.w * progress).max(2.0);
-        tree.push_rect(
-            Rect::new(track.x, track.y, fill_w, track.h),
-            Color::rgba(0.40, 0.55, 0.95, 1.0),
-        );
-    }
-    tree.push_label(
-        Rect::new(px + pad, py + 98.0, pw - pad * 2.0, 14.0),
-        format!(
-            "{:.0}%",
-            state.session_enter_progress.clamp(0.0, 1.0) * 100.0
-        ),
-        MUTED,
-        0.95,
-    );
-
-    let log_top = py + 122.0;
-    let log_h = ph - 122.0 - 56.0;
-    tree.push_rect(
-        Rect::new(px + pad, log_top, pw - pad * 2.0, log_h),
-        Color::rgba(0.07, 0.08, 0.10, 1.0),
-    );
-    let mut ly = log_top + 8.0;
-    let line_h = 16.0;
-    let max_lines = ((log_h - 12.0) / line_h).floor() as usize;
-    let start = state
-        .session_enter_logs
-        .len()
-        .saturating_sub(max_lines.max(1));
-    for line in state.session_enter_logs.iter().skip(start) {
-        tree.push_label(
-            Rect::new(px + pad + 8.0, ly, pw - pad * 2.0 - 16.0, line_h),
-            line,
-            MUTED,
-            0.95,
-        );
-        ly += line_h;
-    }
-
-    let cancel = Rect::new(px + pad, py + ph - 44.0, 140.0, 32.0);
-    tree.push_rect(
-        cancel,
-        state.interact(WidgetId::SessionEnterCancel, BTN_DANGER),
-    );
-    tree.push_label(
-        Rect::new(cancel.x + 18.0, cancel.y + 8.0, 104.0, 16.0),
-        "Cancel",
-        TEXT,
-        1.1,
-    );
-    tree.register_hit(WidgetId::SessionEnterCancel, cancel);
-}
-
 pub(crate) fn build_inventory_view(out: &mut AdaptedLayout, state: &DashState) {
     let body = page_body_rect(state);
     let cx = body.x;
@@ -2447,244 +2357,7 @@ fn build_main_hub_organizing_view(
     }
 }
 
-pub fn rebuild(tree: &mut LayoutTree, state: &mut DashState) {
-    tree.clear();
-    if !state.open {
-        return;
-    }
-    // Single heal site for stale Room (x00b6). Desktop↔XR chrome dirty is
-    // SystemUi::rebuild's job - this path only keeps body + bottom highlight aligned.
-    if state.tab == DashTab::Room && !state.room_tab_allowed() {
-        state.tab = DashTab::Home;
-        state.room_sub_tab = RoomSubTab::Settings;
-    }
-
-    let w = state.canvas_w.max(1.0);
-    let h = state.canvas_h.max(1.0);
-
-    // Dimmed full-canvas backdrop (still part of one Canvas / DashRoot).
-    // Page bodies (Settings / Home / Exit / MainHub / Room / Inventory / Step1) are
-    // drawn via page overlay (x00fb–x00fd), not into this LayoutTree.
-    tree.push_rect(Rect::new(0.0, 0.0, w, h), BG);
-
-    // --- Facet: Chrome (top bar) ---
-    debug_assert_eq!(facet_of(WidgetId::Mic), FacetId::Chrome);
-    debug_assert!(DashRoot::official_facets().contains(&FacetId::Chrome));
-    tree.push_rect(Rect::new(0.0, 0.0, w, TOP_H), BAR);
-    let icon = 28.0_f32;
-    let mut x = 12.0_f32;
-    let iy = (TOP_H - icon) * 0.5;
-
-    // Account affordance left of mic / volume (always visible while dash is open).
-    if let Some(name) = state.home_logged_in_as.as_ref() {
-        let name_w = (name.chars().count() as f32 * 9.0 + 8.0).clamp(48.0, 140.0);
-        tree.push_label(Rect::new(x, 14.0, name_w, 18.0), name, TEXT, 1.2);
-        x += name_w + 6.0;
-        let logout_w = 88.0;
-        let logout = Rect::new(x, 8.0, logout_w, TOP_H - 16.0);
-        tree.push_rect(logout, state.interact(WidgetId::ChromeLogout, BTN_DANGER));
-        tree.push_label(
-            Rect::new(logout.x + 10.0, 14.0, logout_w - 20.0, 18.0),
-            "Logout",
-            TEXT,
-            1.1,
-        );
-        tree.register_hit(WidgetId::ChromeLogout, logout);
-        x += logout_w + 12.0;
-    } else {
-        let login_w = 128.0;
-        let login = Rect::new(x, 8.0, login_w, TOP_H - 16.0);
-        tree.push_rect(login, state.interact(WidgetId::ChromeLoginRegister, ACCENT));
-        tree.push_label(
-            Rect::new(login.x + 8.0, 14.0, login_w - 16.0, 18.0),
-            "Login / Register",
-            TEXT,
-            1.0,
-        );
-        tree.register_hit(WidgetId::ChromeLoginRegister, login);
-        x += login_w + 12.0;
-    }
-
-    for (name, id) in [
-        ("mic", WidgetId::Mic),
-        ("mic_off", WidgetId::MicOff),
-        ("volume_up", WidgetId::Volume),
-        ("hearing", WidgetId::Hearing),
-    ] {
-        let r = Rect::new(x, iy, icon, icon);
-        if state.hover == Some(id) || state.pressed == Some(id) {
-            tree.push_rect(r, state.interact(id, ICON_HOT));
-        }
-        tree.push_icon(r, name);
-        tree.register_hit(id, r);
-        x += icon + 8.0;
-    }
-
-    // Param stub bar
-    let bar_x = x + 8.0;
-    let bar_w = 120.0_f32.min(w * 0.15);
-    tree.push_rect(
-        Rect::new(bar_x, TOP_H * 0.35, bar_w, TOP_H * 0.3),
-        Color::rgba(0.15, 0.55, 0.25, 1.0),
-    );
-
-    // Time + FPS (right-ish center)
-    let time_w = 110.0;
-    let fps_w = 90.0;
-    let sync_w = 100.0;
-    let close_w = 150.0;
-    let right = w - 12.0;
-    let close_x = right - close_w;
-    let sync_x = close_x - 12.0 - sync_w;
-    let fps_x = sync_x - 12.0 - fps_w;
-    let time_x = fps_x - 12.0 - time_w;
-
-    tree.push_label(
-        Rect::new(time_x, 12.0, time_w, 20.0),
-        &state.time_label,
-        TEXT,
-        2.0,
-    );
-    tree.push_label(
-        Rect::new(fps_x, 12.0, fps_w, 20.0),
-        &state.fps_label,
-        TEXT,
-        2.0,
-    );
-
-    let sync_r = Rect::new(sync_x, 8.0, sync_w, TOP_H - 16.0);
-    tree.push_rect(sync_r, state.interact(WidgetId::SyncBadge, ACCENT));
-    tree.push_icon(
-        Rect::new(sync_x + 6.0, iy, icon * 0.75, icon * 0.75),
-        "sync",
-    );
-    tree.push_label(
-        Rect::new(sync_x + 28.0, 14.0, sync_w - 32.0, 18.0),
-        "Synced",
-        TEXT,
-        2.0,
-    );
-    tree.register_hit(WidgetId::SyncBadge, sync_r);
-
-    let close_r = Rect::new(close_x, 8.0, close_w - 36.0, TOP_H - 16.0);
-    tree.push_rect(close_r, state.interact(WidgetId::CloseSession, CLOSE_BTN));
-    tree.push_label(
-        Rect::new(close_x + 8.0, 14.0, close_w - 50.0, 18.0),
-        "Close session",
-        MUTED,
-        1.0,
-    );
-    tree.register_hit(WidgetId::CloseSession, close_r);
-
-    let x_r = Rect::new(w - 36.0, 8.0, 28.0, TOP_H - 16.0);
-    tree.push_rect(x_r, state.interact(WidgetId::CloseSession, DANGER));
-    tree.push_icon(Rect::new(w - 32.0, iy, icon * 0.7, icon * 0.7), "close");
-    tree.register_hit(WidgetId::CloseSession, x_r);
-
-    let show_bottom_tabs = matches!(
-        state.shell,
-        OnboardingShell::Dash | OnboardingShell::MainHub
-    );
-    let by = if show_bottom_tabs { h - BOTTOM_H } else { h };
-
-    // Bottom bar last: paints over center overflow and wins hit tests in the strip.
-    if show_bottom_tabs {
-        tree.clip = None;
-        tree.push_rect(Rect::new(0.0, by, w, BOTTOM_H), BAR);
-
-        let tab_w = 72.0;
-        let gap = 8.0;
-        let tabs_total = tab_w * 5.0 + gap * 4.0;
-        let tab0_x = (w - tabs_total) * 0.5;
-
-        let draw_tab = |tree: &mut LayoutTree,
-                        state: &DashState,
-                        x: f32,
-                        tab: DashTab,
-                        id: WidgetId,
-                        icon: &'static str,
-                        label: &str,
-                        active_color: Color| {
-            let r = Rect::new(x, by + 8.0, tab_w, BOTTOM_H - 16.0);
-            let hot = state.hover == Some(id) || state.pressed == Some(id);
-            if state.tab == tab || hot {
-                let base = if state.tab == tab {
-                    active_color
-                } else {
-                    ICON_HOT
-                };
-                tree.push_rect(r, state.interact(id, base));
-            }
-            tree.push_icon(
-                Rect::new(x + (tab_w - 32.0) * 0.5, by + 12.0, 32.0, 32.0),
-                icon,
-            );
-            tree.push_label(
-                Rect::new(x + 4.0, by + 46.0, tab_w - 8.0, 14.0),
-                label,
-                TEXT,
-                1.0,
-            );
-            tree.register_hit(id, r);
-        };
-
-        draw_tab(
-            tree,
-            state,
-            tab0_x,
-            DashTab::Home,
-            WidgetId::TabHome,
-            "home",
-            FacetId::Home.label(),
-            Color::rgba(0.18, 0.28, 0.42, 0.95),
-        );
-        draw_tab(
-            tree,
-            state,
-            tab0_x + tab_w + gap,
-            DashTab::Inventory,
-            WidgetId::TabInventory,
-            "inventory_2",
-            FacetId::Inventory.label(),
-            Color::rgba(0.16, 0.30, 0.26, 0.95),
-        );
-        draw_tab(
-            tree,
-            state,
-            tab0_x + (tab_w + gap) * 2.0,
-            DashTab::Room,
-            WidgetId::TabRoom,
-            "sync",
-            FacetId::Room.label(),
-            Color::rgba(0.16, 0.28, 0.30, 0.95),
-        );
-        draw_tab(
-            tree,
-            state,
-            tab0_x + (tab_w + gap) * 3.0,
-            DashTab::Settings,
-            WidgetId::TabSettings,
-            "settings",
-            FacetId::Settings.label(),
-            Color::rgba(0.20, 0.22, 0.28, 0.95),
-        );
-        draw_tab(
-            tree,
-            state,
-            tab0_x + (tab_w + gap) * 4.0,
-            DashTab::Exit,
-            WidgetId::TabExit,
-            "power",
-            FacetId::Exit.label(),
-            TAB_ON,
-        );
-    }
-
-    // Enter modal last: covers hub/session chrome until first frame or Cancel.
-    if state.session_enter_active {
-        rebuild_session_enter_overlay(tree, state, w, h);
-    }
-}
+// Chrome / enter live in build_chrome_view (x00ff) after PageViewBuilder.
 
 struct PageViewBuilder<'a> {
     out: &'a mut AdaptedLayout,
@@ -2864,6 +2537,331 @@ fn rect_xywh(rect: Rect) -> [f32; 4] {
 #[inline]
 fn ui_color(color: Color) -> UiColor {
     UiColor::new(color.r, color.g, color.b, color.a)
+}
+
+/// Heal stale Room tab, then build chrome (± enter modal) into `out` (x00ff).
+pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) {
+    if !state.open {
+        out.clear();
+        return;
+    }
+    // Single heal site for stale Room (x00b6). Desktop↔XR chrome dirty is
+    // SystemUi::rebuild's job - this path only keeps body + bottom highlight aligned.
+    if state.tab == DashTab::Room && !state.room_tab_allowed() {
+        state.tab = DashTab::Home;
+        state.room_sub_tab = RoomSubTab::Settings;
+    }
+
+    let w = state.canvas_w.max(1.0);
+    let h = state.canvas_h.max(1.0);
+    // PageViewBuilder::new clears `out`.
+    let mut view = PageViewBuilder::new(out);
+
+    // Dimmed full-canvas backdrop. Page bodies are a separate overlay (x00fb–x00fd).
+    view.push_rect(Rect::new(0.0, 0.0, w, h), BG);
+
+    debug_assert_eq!(facet_of(WidgetId::Mic), FacetId::Chrome);
+    debug_assert!(DashRoot::official_facets().contains(&FacetId::Chrome));
+    view.push_rect(Rect::new(0.0, 0.0, w, TOP_H), BAR);
+    let icon = 28.0_f32;
+    let mut x = 12.0_f32;
+    let iy = (TOP_H - icon) * 0.5;
+
+    if let Some(name) = state.home_logged_in_as.as_ref() {
+        let name_w = (name.chars().count() as f32 * 9.0 + 8.0).clamp(48.0, 140.0);
+        view.push_label(Rect::new(x, 14.0, name_w, 18.0), name.clone(), TEXT, 1.2);
+        x += name_w + 6.0;
+        let logout_w = 88.0;
+        let logout = Rect::new(x, 8.0, logout_w, TOP_H - 16.0);
+        view.push_rect(logout, state.interact(WidgetId::ChromeLogout, BTN_DANGER));
+        view.push_label(
+            Rect::new(logout.x + 10.0, 14.0, logout_w - 20.0, 18.0),
+            "Logout",
+            TEXT,
+            1.1,
+        );
+        view.register_hit(WidgetId::ChromeLogout, logout);
+        x += logout_w + 12.0;
+    } else {
+        let login_w = 128.0;
+        let login = Rect::new(x, 8.0, login_w, TOP_H - 16.0);
+        view.push_rect(login, state.interact(WidgetId::ChromeLoginRegister, ACCENT));
+        view.push_label(
+            Rect::new(login.x + 8.0, 14.0, login_w - 16.0, 18.0),
+            "Login / Register",
+            TEXT,
+            1.0,
+        );
+        view.register_hit(WidgetId::ChromeLoginRegister, login);
+        x += login_w + 12.0;
+    }
+
+    for (name, id) in [
+        ("mic", WidgetId::Mic),
+        ("mic_off", WidgetId::MicOff),
+        ("volume_up", WidgetId::Volume),
+        ("hearing", WidgetId::Hearing),
+    ] {
+        let r = Rect::new(x, iy, icon, icon);
+        if state.hover == Some(id) || state.pressed == Some(id) {
+            view.push_rect(r, state.interact(id, ICON_HOT));
+        }
+        view.push_icon(r, name);
+        view.register_hit(id, r);
+        x += icon + 8.0;
+    }
+
+    let bar_x = x + 8.0;
+    let bar_w = 120.0_f32.min(w * 0.15);
+    view.push_rect(
+        Rect::new(bar_x, TOP_H * 0.35, bar_w, TOP_H * 0.3),
+        Color::rgba(0.15, 0.55, 0.25, 1.0),
+    );
+
+    let time_w = 110.0;
+    let fps_w = 90.0;
+    let sync_w = 100.0;
+    let close_w = 150.0;
+    let right = w - 12.0;
+    let close_x = right - close_w;
+    let sync_x = close_x - 12.0 - sync_w;
+    let fps_x = sync_x - 12.0 - fps_w;
+    let time_x = fps_x - 12.0 - time_w;
+
+    view.push_label(
+        Rect::new(time_x, 12.0, time_w, 20.0),
+        state.time_label.clone(),
+        TEXT,
+        2.0,
+    );
+    view.push_label(
+        Rect::new(fps_x, 12.0, fps_w, 20.0),
+        state.fps_label.clone(),
+        TEXT,
+        2.0,
+    );
+
+    let sync_r = Rect::new(sync_x, 8.0, sync_w, TOP_H - 16.0);
+    view.push_rect(sync_r, state.interact(WidgetId::SyncBadge, ACCENT));
+    view.push_icon(
+        Rect::new(sync_x + 6.0, iy, icon * 0.75, icon * 0.75),
+        "sync",
+    );
+    view.push_label(
+        Rect::new(sync_x + 28.0, 14.0, sync_w - 32.0, 18.0),
+        "Synced",
+        TEXT,
+        2.0,
+    );
+    view.register_hit(WidgetId::SyncBadge, sync_r);
+
+    let close_r = Rect::new(close_x, 8.0, close_w - 36.0, TOP_H - 16.0);
+    view.push_rect(close_r, state.interact(WidgetId::CloseSession, CLOSE_BTN));
+    view.push_label(
+        Rect::new(close_x + 8.0, 14.0, close_w - 50.0, 18.0),
+        "Close session",
+        MUTED,
+        1.0,
+    );
+    view.register_hit(WidgetId::CloseSession, close_r);
+
+    let x_r = Rect::new(w - 36.0, 8.0, 28.0, TOP_H - 16.0);
+    view.push_rect(x_r, state.interact(WidgetId::CloseSession, DANGER));
+    view.push_icon(Rect::new(w - 32.0, iy, icon * 0.7, icon * 0.7), "close");
+    view.register_hit(WidgetId::CloseSession, x_r);
+
+    let show_bottom_tabs = matches!(
+        state.shell,
+        OnboardingShell::Dash | OnboardingShell::MainHub
+    );
+    let by = if show_bottom_tabs { h - BOTTOM_H } else { h };
+
+    if show_bottom_tabs {
+        view.push_rect(Rect::new(0.0, by, w, BOTTOM_H), BAR);
+
+        let tab_w = 72.0;
+        let gap = 8.0;
+        let tabs_total = tab_w * 5.0 + gap * 4.0;
+        let tab0_x = (w - tabs_total) * 0.5;
+
+        let draw_tab = |view: &mut PageViewBuilder<'_>,
+                        x: f32,
+                        tab: DashTab,
+                        id: WidgetId,
+                        icon: &'static str,
+                        label: &str,
+                        active_color: Color| {
+            let r = Rect::new(x, by + 8.0, tab_w, BOTTOM_H - 16.0);
+            let hot = state.hover == Some(id) || state.pressed == Some(id);
+            // Always emit a hit-sized rect so AdaptedHit ⊆ paint (x00ff). Idle is
+            // fully transparent so we do not stack α on the bottom strip.
+            let base = if state.tab == tab {
+                active_color
+            } else if hot {
+                ICON_HOT
+            } else {
+                Color::rgba(0.0, 0.0, 0.0, 0.0)
+            };
+            let fill = if state.tab == tab || hot {
+                state.interact(id, base)
+            } else {
+                base
+            };
+            view.push_rect(r, fill);
+            view.push_icon(
+                Rect::new(x + (tab_w - 32.0) * 0.5, by + 12.0, 32.0, 32.0),
+                icon,
+            );
+            view.push_label(
+                Rect::new(x + 4.0, by + 46.0, tab_w - 8.0, 14.0),
+                label,
+                TEXT,
+                1.0,
+            );
+            view.register_hit(id, r);
+        };
+
+        draw_tab(
+            &mut view,
+            tab0_x,
+            DashTab::Home,
+            WidgetId::TabHome,
+            "home",
+            FacetId::Home.label(),
+            Color::rgba(0.18, 0.28, 0.42, 0.95),
+        );
+        draw_tab(
+            &mut view,
+            tab0_x + tab_w + gap,
+            DashTab::Inventory,
+            WidgetId::TabInventory,
+            "inventory_2",
+            FacetId::Inventory.label(),
+            Color::rgba(0.16, 0.30, 0.26, 0.95),
+        );
+        draw_tab(
+            &mut view,
+            tab0_x + (tab_w + gap) * 2.0,
+            DashTab::Room,
+            WidgetId::TabRoom,
+            "sync",
+            FacetId::Room.label(),
+            Color::rgba(0.16, 0.28, 0.30, 0.95),
+        );
+        draw_tab(
+            &mut view,
+            tab0_x + (tab_w + gap) * 3.0,
+            DashTab::Settings,
+            WidgetId::TabSettings,
+            "settings",
+            FacetId::Settings.label(),
+            Color::rgba(0.20, 0.22, 0.28, 0.95),
+        );
+        draw_tab(
+            &mut view,
+            tab0_x + (tab_w + gap) * 4.0,
+            DashTab::Exit,
+            WidgetId::TabExit,
+            "power",
+            FacetId::Exit.label(),
+            TAB_ON,
+        );
+    }
+
+    // Enter modal last: covers hub/session chrome until first frame or Cancel.
+    if state.session_enter_active {
+        push_session_enter_overlay(&mut view, state, w, h);
+    }
+}
+
+/// Modal covering Create/Join/Host until first host frame (or Cancel).
+fn push_session_enter_overlay(view: &mut PageViewBuilder<'_>, state: &DashState, w: f32, h: f32) {
+    view.push_rect(
+        Rect::new(0.0, 0.0, w, h),
+        Color::rgba(0.02, 0.03, 0.05, 0.88),
+    );
+    view.register_hit(WidgetId::SessionEnterBlocker, Rect::new(0.0, 0.0, w, h));
+
+    let pw = (w * 0.62).clamp(360.0, 640.0);
+    let ph = (h * 0.55).clamp(260.0, 420.0);
+    let px = (w - pw) * 0.5;
+    let py = (h - ph) * 0.42;
+    let panel = Rect::new(px, py, pw, ph);
+    view.push_rect(panel, Color::rgba(0.11, 0.12, 0.16, 1.0));
+
+    let pad = 20.0;
+    view.push_label(
+        Rect::new(px + pad, py + 16.0, pw - pad * 2.0, 24.0),
+        if state.session_enter_title.is_empty() {
+            "Entering world..."
+        } else {
+            state.session_enter_title.as_str()
+        },
+        TEXT,
+        1.6,
+    );
+    view.push_label(
+        Rect::new(px + pad, py + 44.0, pw - pad * 2.0, 16.0),
+        format!("room {}", state.home_room_id),
+        MUTED,
+        1.0,
+    );
+
+    let track = Rect::new(px + pad, py + 78.0, pw - pad * 2.0, 14.0);
+    view.push_rect(track, Color::rgba(0.08, 0.09, 0.12, 1.0));
+    let progress = state.session_enter_progress.clamp(0.0, 1.0);
+    if progress > 0.0 {
+        let fill_w = (track.w * progress).max(2.0);
+        view.push_rect(
+            Rect::new(track.x, track.y, fill_w, track.h),
+            Color::rgba(0.40, 0.55, 0.95, 1.0),
+        );
+    }
+    view.push_label(
+        Rect::new(px + pad, py + 98.0, pw - pad * 2.0, 14.0),
+        format!(
+            "{:.0}%",
+            state.session_enter_progress.clamp(0.0, 1.0) * 100.0
+        ),
+        MUTED,
+        0.95,
+    );
+
+    let log_top = py + 122.0;
+    let log_h = ph - 122.0 - 56.0;
+    view.push_rect(
+        Rect::new(px + pad, log_top, pw - pad * 2.0, log_h),
+        Color::rgba(0.07, 0.08, 0.10, 1.0),
+    );
+    let mut ly = log_top + 8.0;
+    let line_h = 16.0;
+    let max_lines = ((log_h - 12.0) / line_h).floor() as usize;
+    let start = state
+        .session_enter_logs
+        .len()
+        .saturating_sub(max_lines.max(1));
+    for line in state.session_enter_logs.iter().skip(start) {
+        view.push_label(
+            Rect::new(px + pad + 8.0, ly, pw - pad * 2.0 - 16.0, line_h),
+            line.clone(),
+            MUTED,
+            0.95,
+        );
+        ly += line_h;
+    }
+
+    let cancel = Rect::new(px + pad, py + ph - 44.0, 140.0, 32.0);
+    view.push_rect(
+        cancel,
+        state.interact(WidgetId::SessionEnterCancel, BTN_DANGER),
+    );
+    view.push_label(
+        Rect::new(cancel.x + 18.0, cancel.y + 8.0, 104.0, 16.0),
+        "Cancel",
+        TEXT,
+        1.1,
+    );
+    view.register_hit(WidgetId::SessionEnterCancel, cancel);
 }
 
 pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
@@ -3872,7 +3870,6 @@ fn build_home_create_body(
 
 #[cfg(test)]
 mod tests {
-    use super::super::layout::DrawCmd;
     use super::*;
 
     fn settings_view(state: &DashState) -> AdaptedLayout {
@@ -3914,7 +3911,6 @@ mod tests {
 
     #[test]
     fn open_exit_tab_has_exit_hits() {
-        let mut tree = LayoutTree::default();
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -3923,19 +3919,22 @@ mod tests {
             canvas_h: 540.0,
             ..Default::default()
         };
-        rebuild(&mut tree, &mut state);
+        let mut chrome = AdaptedLayout::default();
+        build_chrome_view(&mut chrome, &mut state);
         let view = exit_view(&state);
         assert!(view
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::ExitClientAndHost));
-        assert!(tree.hits.iter().any(|(id, _)| *id == WidgetId::TabHome));
-        assert!(tree.hit_test(100.0, 100.0).is_some() || tree.draws.len() > 5);
+        assert!(chrome
+            .hits
+            .iter()
+            .any(|hit| hit.widget == WidgetId::TabHome));
+        assert!(!chrome.paint.prims.is_empty());
     }
 
     #[test]
     fn open_home_tab_has_submit() {
-        let mut tree = LayoutTree::default();
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -3944,13 +3943,17 @@ mod tests {
             canvas_h: 540.0,
             ..Default::default()
         };
-        rebuild(&mut tree, &mut state);
+        let mut chrome = AdaptedLayout::default();
+        build_chrome_view(&mut chrome, &mut state);
         let view = home_view(&state, false);
         assert!(view
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::HomeSubmit));
-        assert!(tree.hits.iter().any(|(id, _)| *id == WidgetId::TabHome));
+        assert!(chrome
+            .hits
+            .iter()
+            .any(|hit| hit.widget == WidgetId::TabHome));
     }
 
     #[test]
@@ -4125,16 +4128,15 @@ mod tests {
 
     #[test]
     fn closed_has_no_hits() {
-        let mut tree = LayoutTree::default();
         let mut closed = DashState::default();
-        rebuild(&mut tree, &mut closed);
-        assert!(tree.hits.is_empty());
-        assert!(tree.draws.is_empty());
+        let mut chrome = AdaptedLayout::default();
+        build_chrome_view(&mut chrome, &mut closed);
+        assert!(chrome.hits.is_empty());
+        assert!(chrome.paint.prims.is_empty());
     }
 
     #[test]
     fn rebuild_heals_stale_room_tab_highlight() {
-        let mut tree = LayoutTree::default();
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -4143,33 +4145,35 @@ mod tests {
             canvas_h: 540.0,
             ..Default::default()
         };
-        rebuild(&mut tree, &mut state);
+        let mut chrome = AdaptedLayout::default();
+        build_chrome_view(&mut chrome, &mut state);
         assert_eq!(state.tab, DashTab::Home);
         assert_eq!(state.room_sub_tab, RoomSubTab::Settings);
-        let home_hit = tree
+        let home_hit = chrome
             .hits
             .iter()
-            .find(|(id, _)| *id == WidgetId::TabHome)
-            .map(|(_, r)| *r)
+            .find(|hit| hit.widget == WidgetId::TabHome)
+            .map(|hit| hit.rect)
             .expect("TabHome");
-        let room_hit = tree
+        let room_hit = chrome
             .hits
             .iter()
-            .find(|(id, _)| *id == WidgetId::TabRoom)
-            .map(|(_, r)| *r)
+            .find(|hit| hit.widget == WidgetId::TabRoom)
+            .map(|hit| hit.rect)
             .expect("TabRoom");
-        // Selected tabs get a background rect; healed Home should, stale Room must not.
+        let home_active = ui_color(Color::rgba(0.18, 0.28, 0.42, 0.95));
+        let room_active = ui_color(Color::rgba(0.16, 0.28, 0.30, 0.95));
+        // Idle tabs get a transparent hit-sized rect (hit=paint); active uses the tab tint.
         assert!(
-            tree.draws
-                .iter()
-                .any(|d| { matches!(d, DrawCmd::Rect { rect, .. } if *rect == home_hit) }),
+            chrome.paint.prims.iter().any(|p| {
+                p.kind == PaintKind::Rect && p.rect == home_hit && p.color == home_active
+            }),
             "Home tab should show active highlight after heal"
         );
         assert!(
-            !tree
-                .draws
-                .iter()
-                .any(|d| { matches!(d, DrawCmd::Rect { rect, .. } if *rect == room_hit) }),
+            !chrome.paint.prims.iter().any(|p| {
+                p.kind == PaintKind::Rect && p.rect == room_hit && p.color == room_active
+            }),
             "Room tab must not keep active highlight after heal"
         );
     }
