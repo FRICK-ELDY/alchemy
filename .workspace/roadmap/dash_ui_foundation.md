@@ -1,7 +1,7 @@
 # Alchemy Dash — UI 土台（Foundation）設計正本
 
 * **種別**: 体験本線 **U 帯の土台設計**（[dash_single_board_plan.md](dash_single_board_plan.md) の P1〜P6 を満たす具体設計）
-* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。[x00f8](slices/x00f8-ui-instanced-f2.md) **F2 done**。[x00f9](slices/x00f9-ui-text-f2.5.md) **F2.5 done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) **F3 done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) **F4.3 done**。**次 アダプタ削除（F4 完了）または F5**
+* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。[x00f8](slices/x00f8-ui-instanced-f2.md) **F2 done**。[x00f9](slices/x00f9-ui-text-f2.5.md) **F2.5 done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) **F3 done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) **F4.3 done**。[x00fe](slices/x00fe-ui-text-cjk-t2.md) **T2 done**。**次 アダプタ削除（F4 完了）または F5**
 * **前提**: [dash_single_board_plan.md](dash_single_board_plan.md)（P1〜P6・x00f6 の禁止パターン） · [Spatial Lens 設計](alchemy_zero_base_spatial_ui_lens_uix_architecture.md)（`GpuUiPrim` / `GpuPanelHeader` / LOD の契約）
 * **切り出した計画**: [user_font_plan.md](user_font_plan.md)（ユーザーフォント） · [web_surface_plan.md](web_surface_plan.md)（Web Surface）
 * **ライセンス**: 新設クレートは `client/` 配下の MPL-2.0（② 必須コア）
@@ -361,7 +361,7 @@ flowchart LR
 | 段階 | 内容 | 依存 |
 |:---|:---|:---|
 | T1 | advance・カーニング・日本語の禁則処理（行頭禁則 `、。）」` など / 行末禁則 `（「` など）・単語単位の簡易改行 | `ttf-parser`、MSDF 生成クレート（承認済み） |
-| T2 | 完全なシェーピング（リガチャ・複雑な文字体系）。Bidi は T2 でも保証しない | `rustybuzz` 想定（**人の承認が必要**） |
+| T2 | 完全なシェーピング（リガチャ・複雑な文字体系）。Bidi は T2 でも保証しない | [x00fe](slices/x00fe-ui-text-cjk-t2.md) **done**（`cosmic-text`+`etagere`・クライアント同梱 OFL） |
 
 ### 9.2 フォント
 

@@ -1012,6 +1012,10 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         // Pack Dash / Context into SpatialLensGpu (stage space · same as former textured quad).
         ui_upload_headers.clear();
         ui_upload_prims.clear();
+        // One Tier2 pin epoch per frame (before any Dash / Context pack).
+        if ui.state.open || context_radial.open {
+            dash_pack.begin_tier2_frame();
+        }
         let draw_ui_panels = if ui.state.open {
             ui.prepare_dash_frame();
             dash_pack.pack_dash(
@@ -1058,6 +1062,8 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             false
         };
         if draw_ui_panels && !ui_upload_headers.is_empty() {
+            let tier2_dirty = dash_pack.tier2.take_dirty();
+            spatial_lens_gpu.upload_tier2_dirty(bridge.queue(), &tier2_dirty);
             spatial_lens_gpu.upload(
                 bridge.device(),
                 bridge.queue(),

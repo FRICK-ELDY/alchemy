@@ -10,7 +10,8 @@
 //! - CPU paint skip on clean frames (partial; chrome / enter modal still LayoutTree)
 //! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
 //!   muted flat rect placeholders until a later icon path
-//! - CJK / mixed-script labels (any non-ASCII → one placeholder rect)
+//! - CJK / mixed-script labels → Tier2 atlas when [`pack_paint_to_gpu`] is given a
+//!   [`alchemy_ui_text::Tier2Atlas`] (x00fe); otherwise placeholder
 //! - PaintList `PrimRange` == GPU prim count (GlyphRun expands; see [`GpuPrimSpan`])
 //!
 //! # Hit input (F4)
@@ -34,6 +35,8 @@
 use alchemy_ui_core::{Color as UiColor, NodeKey, PaintKind, PaintList, PaintPrim, PrimRange};
 
 use crate::spatial_lens::glass::{MUTED, TEXT};
+use alchemy_ui_text::Tier2Atlas;
+
 use crate::spatial_lens::msdf::{
     flags_for_size, msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId,
     DASH_ADVANCE_SCALE,
@@ -201,10 +204,15 @@ pub fn append_adapted_layout(dst: &mut AdaptedLayout, src: &AdaptedLayout) {
 
 /// Pack adapted paint into `GpuUiPrim`s (board y-up). Fills `spans` with GPU ranges per paint node.
 ///
-/// - Label: **entire** string must be ASCII → MsdfGlyphs; else one placeholder rect
+/// - Label: **entire** string ASCII → Tier1 MsdfGlyphs; else if `tier2` is `Some`, Tier2
+///   dynamic atlas glyphs (x00fe); else one placeholder rect
 /// - Icon: [`map_dash_icon`] hit → MsdfGlyph with [`TEXT`]; else muted flat rect (PNG atlas not in S2)
 /// - `clip: None` → **full panel** scissor (CPU `font` / blit when clip is absent)
 /// - `clip: Some` → that canvas xywh, flipped to board minmax
+/// - Mixed labels (e.g. `"Hi日本語"`) intentionally use the **full** Tier2 raster path
+///   (not Tier1 MSDF for the ASCII half) so one atlas/shaper owns the run
+/// - Tier2 pin epoch: caller must have invoked [`Tier2Atlas::begin_frame`] **once this
+///   render frame** before any pack (see [`crate::system_ui::dash_panel::DashPanelPack`])
 pub fn pack_paint_to_gpu(
     adapted: &AdaptedLayout,
     panel_width_px: f32,
@@ -212,6 +220,7 @@ pub fn pack_paint_to_gpu(
     panel_index: u16,
     out: &mut Vec<GpuUiPrim>,
     spans: &mut Vec<GpuPrimSpan>,
+    mut tier2: Option<&mut Tier2Atlas>,
 ) {
     out.clear();
     spans.clear();
@@ -303,6 +312,39 @@ pub fn pack_paint_to_gpu(
                                 prim.color.packed(),
                                 prim.key.0,
                             ));
+                        }
+                    } else if let Some(atlas) = tier2.as_mut() {
+                        let scale = label.scale.max(1.0);
+                        let size_px = (12.0 * scale).max(8.0);
+                        let canvas_top = prim.rect[1];
+                        let origin_y = panel_h - canvas_top - size_px;
+                        let origin_x = prim.rect[0];
+                        let layout = atlas.layout_glyphs(&label.text, origin_x, origin_y, size_px);
+                        // Atlas pressure / pin: omit ⇒ whole-label placeholder (no partial text).
+                        if layout.omitted_glyphs || layout.quads.is_empty() {
+                            out.push(placeholder_rect(
+                                panel_index,
+                                board_rect,
+                                clip,
+                                prim.color.packed(),
+                                prim.key.0,
+                            ));
+                        } else {
+                            for q in layout.quads {
+                                out.push(GpuUiPrim {
+                                    rect: q.rect,
+                                    clip_rect: clip,
+                                    payload: msdf_glyph_payload(q.uv),
+                                    panel_and_kind: pack_panel_kind(
+                                        panel_index,
+                                        UiPrimKind::MsdfGlyph,
+                                        q.flags,
+                                    ),
+                                    color_rgba: prim.color.packed(),
+                                    border_rgba: 0,
+                                    binding_id: prim.key.0,
+                                });
+                            }
                         }
                     } else {
                         out.push(placeholder_rect(
@@ -466,7 +508,7 @@ mod tests {
         let panel_h = 540.0;
         let mut gpu = Vec::new();
         let mut spans = Vec::new();
-        pack_paint_to_gpu(&adapted, 960.0, panel_h, 0, &mut gpu, &mut spans);
+        pack_paint_to_gpu(&adapted, 960.0, panel_h, 0, &mut gpu, &mut spans, None);
 
         assert_eq!(spans.len(), 3);
         assert_eq!(spans[0].count, 1);
@@ -509,7 +551,7 @@ mod tests {
         let panel_h = 200.0;
         let mut gpu = Vec::new();
         let mut spans = Vec::new();
-        pack_paint_to_gpu(&adapted, 200.0, panel_h, 0, &mut gpu, &mut spans);
+        pack_paint_to_gpu(&adapted, 200.0, panel_h, 0, &mut gpu, &mut spans, None);
         // clip xywh (0,50,200,100) → flip y: y' = 200-50-100 = 50 → minmax [0,50,200,150]
         let expect = [0.0, 50.0, 200.0, 150.0];
         assert_eq!(gpu[0].clip_rect, expect);
@@ -530,17 +572,19 @@ mod tests {
         assert!(adapted.meta[0].clip.is_none());
         let mut gpu = Vec::new();
         let mut spans = Vec::new();
-        pack_paint_to_gpu(&adapted, 320.0, 200.0, 0, &mut gpu, &mut spans);
+        pack_paint_to_gpu(&adapted, 320.0, 200.0, 0, &mut gpu, &mut spans, None);
         // Full panel [0,0,320,200] → flip → minmax [0,0,320,200]
         assert_eq!(gpu[0].clip_rect, [0.0, 0.0, 320.0, 200.0]);
     }
 
     #[test]
-    fn non_ascii_and_mixed_labels_become_placeholder() {
-        for text in ["日本語", "Hi日本語", ""] {
+    fn non_ascii_labels_emit_tier2_glyphs() {
+        let mut atlas = Tier2Atlas::new();
+        atlas.begin_frame();
+        for text in ["日本語", "Hi日本語"] {
             let mut tree = LayoutTree::default();
             tree.push_label(
-                Rect::new(0.0, 0.0, 40.0, 16.0),
+                Rect::new(0.0, 0.0, 120.0, 16.0),
                 text,
                 Color::rgba(1.0, 1.0, 1.0, 1.0),
                 1.0,
@@ -549,11 +593,39 @@ mod tests {
             adapt_layout_tree(&tree, &mut adapted);
             let mut gpu = Vec::new();
             let mut spans = Vec::new();
-            pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans);
-            assert_eq!(gpu.len(), 1, "text={text:?}");
-            assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
-            assert_eq!(spans[0].count, 1);
+            pack_paint_to_gpu(
+                &adapted,
+                100.0,
+                100.0,
+                0,
+                &mut gpu,
+                &mut spans,
+                Some(&mut atlas),
+            );
+            assert!(gpu.len() >= 2, "text={text:?} len={}", gpu.len());
+            assert!(gpu
+                .iter()
+                .all(|p| unpack_kind(p.panel_and_kind) == UiPrimKind::MsdfGlyph));
+            assert!(gpu.iter().all(|p| (p.panel_and_kind >> 24) & 0x02 != 0));
         }
+    }
+
+    #[test]
+    fn empty_or_no_tier2_stays_placeholder() {
+        let mut tree = LayoutTree::default();
+        tree.push_label(
+            Rect::new(0.0, 0.0, 40.0, 16.0),
+            "日本語",
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+            1.0,
+        );
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans, None);
+        assert_eq!(gpu.len(), 1);
+        assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
     }
 
     #[test]
@@ -564,7 +636,7 @@ mod tests {
         adapt_layout_tree(&tree, &mut adapted);
         let mut gpu = Vec::new();
         let mut spans = Vec::new();
-        pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans);
+        pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans, None);
         assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
         assert_eq!(adapted.meta[0].icon, Some("mic"));
     }
@@ -582,7 +654,7 @@ mod tests {
         adapt_layout_tree(&tree, &mut adapted);
         let mut gpu = Vec::new();
         let mut spans = Vec::new();
-        pack_paint_to_gpu(&adapted, 50.0, 50.0, 0, &mut gpu, &mut spans);
+        pack_paint_to_gpu(&adapted, 50.0, 50.0, 0, &mut gpu, &mut spans, None);
         assert_eq!(gpu.len(), 1);
         assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
     }

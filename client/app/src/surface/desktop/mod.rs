@@ -167,6 +167,13 @@ impl DesktopGpu {
         let ch = UI_CANVAS_H as f32;
         let mut dash_screen_storage: Option<u32> = None;
 
+        // One Tier2 pin epoch per frame (before any Dash / Context pack).
+        let will_pack_ui =
+            ui.state.open || matches!((context_tree, context_board), (Some(_), Some(_)));
+        if will_pack_ui {
+            dash_pack.begin_tier2_frame();
+        }
+
         if ui.state.open {
             let panel_index = upload_headers.len() as u16;
             let prim_start = upload_prims.len() as u32;
@@ -230,6 +237,9 @@ impl DesktopGpu {
         );
 
         if !upload_headers.is_empty() {
+            let tier2_dirty = dash_pack.tier2.take_dirty();
+            self.spatial_lens
+                .upload_tier2_dirty(&self.scene.queue, &tier2_dirty);
             self.spatial_lens.upload(
                 &self.scene.device,
                 &self.scene.queue,
@@ -2146,8 +2156,8 @@ pub fn run(
         ui.state.shell = OnboardingShell::Dash;
         ui.state.tab = DashTab::Home;
         ui.state.worlds_in_room = true;
-        ui.state.home_status = "In room — use Session for Leave / Host Rescue".into();
-        ui.state.worlds_status = "In room — Leave or Host Rescue from Session".into();
+        ui.state.home_status = "In room - use Session for Leave / Host Rescue".into();
+        ui.state.worlds_status = "In room - Leave or Host Rescue from Session".into();
     } else {
         ui.state.open = true;
         ui.state.tab = DashTab::Home;
@@ -2155,7 +2165,8 @@ pub fn run(
             ui.state.home_logged_in_as = username;
             ui.state.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
-            ui.state.home_status = "Signed in — join a public session".into();
+            // ASCII hyphen (not em-dash) so this label stays on Tier1 MSDF until i18n lands.
+            ui.state.home_status = "Signed in - join a public session".into();
         } else if !prefs.operator_chosen {
             ui.state.shell = OnboardingShell::Step1Operator;
             ui.state.home_status = "Select a server operator".into();

@@ -12,7 +12,7 @@
 //! panels here — BTF color order is required for correct α; shell still runs after each
 //! panel so the depth buffer ends consistent.
 //!
-//! Non-guarantees: XR CompositionLayerQuad; multi-eye UBO split; CJK dynamic atlas;
+//! Non-guarantees: XR CompositionLayerQuad; multi-eye UBO split;
 //! CPU layout/paint skip on clean frames (still host-driven until F4 `view`).
 
 #![forbid(unsafe_code)]
@@ -20,6 +20,8 @@
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
+
+use alchemy_ui_text::{Tier2DirtyRect, TIER2_ATLAS_SIZE};
 
 use super::msdf::{bake_raster_atlas, bake_static_atlas, ATLAS_SIZE};
 use super::prim::{GpuPanelHeader, GpuUiPrim};
@@ -204,6 +206,8 @@ pub struct SpatialLensGpu {
     msdf_view: wgpu::TextureView,
     msdf_samp: wgpu::Sampler,
     raster_view: wgpu::TextureView,
+    tier2_tex: wgpu::Texture,
+    tier2_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     panel_cap: u64,
     prim_cap: u64,
@@ -285,6 +289,16 @@ impl SpatialLensGpu {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         multisampled: false,
@@ -419,6 +433,7 @@ impl SpatialLensGpu {
 
         let (msdf_view, msdf_samp) = create_msdf_atlas(device, queue);
         let raster_view = create_raster_atlas(device, queue);
+        let (tier2_tex, tier2_view) = create_tier2_atlas(device, queue);
 
         let panel_cap = 4u64;
         let prim_cap = 256u64;
@@ -442,6 +457,7 @@ impl SpatialLensGpu {
                 msdf_view: &msdf_view,
                 msdf_samp: &msdf_samp,
                 raster_view: &raster_view,
+                tier2_view: &tier2_view,
             },
         );
 
@@ -456,6 +472,8 @@ impl SpatialLensGpu {
             msdf_view,
             msdf_samp,
             raster_view,
+            tier2_tex,
+            tier2_view,
             bind_group,
             panel_cap,
             prim_cap,
@@ -588,10 +606,43 @@ impl SpatialLensGpu {
                     msdf_view: &self.msdf_view,
                     msdf_samp: &self.msdf_samp,
                     raster_view: &self.raster_view,
+                    tier2_view: &self.tier2_view,
                 },
             );
         }
         rebuilt
+    }
+
+    /// Upload Tier2 dirty patches (R8) from [`alchemy_ui_text::Tier2Atlas::take_dirty`].
+    pub fn upload_tier2_dirty(&self, queue: &wgpu::Queue, dirty: &[Tier2DirtyRect]) {
+        for d in dirty {
+            if d.w == 0 || d.h == 0 || d.bytes.len() < (d.w * d.h) as usize {
+                continue;
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.tier2_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: d.x,
+                        y: d.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &d.bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(d.w),
+                    rows_per_image: Some(d.h),
+                },
+                wgpu::Extent3d {
+                    width: d.w,
+                    height: d.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
     }
 
     pub fn draw(
@@ -839,10 +890,54 @@ fn create_raster_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Text
     )
 }
 
+fn create_tier2_atlas(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("spatial-lens-tier2-atlas"),
+        size: wgpu::Extent3d {
+            width: TIER2_ATLAS_SIZE,
+            height: TIER2_ATLAS_SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    // Clear to transparent coverage so unset texels do not flash.
+    let zeros = vec![0u8; (TIER2_ATLAS_SIZE * TIER2_ATLAS_SIZE) as usize];
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &zeros,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(TIER2_ATLAS_SIZE),
+            rows_per_image: Some(TIER2_ATLAS_SIZE),
+        },
+        wgpu::Extent3d {
+            width: TIER2_ATLAS_SIZE,
+            height: TIER2_ATLAS_SIZE,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
+}
+
 struct AtlasBind<'a> {
     msdf_view: &'a wgpu::TextureView,
     msdf_samp: &'a wgpu::Sampler,
     raster_view: &'a wgpu::TextureView,
+    tier2_view: &'a wgpu::TextureView,
 }
 
 fn make_bind_group(
@@ -884,6 +979,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: wgpu::BindingResource::TextureView(atlas.raster_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(atlas.tier2_view),
             },
         ],
     })
@@ -1069,6 +1168,8 @@ mod tests {
         assert!(instanced_prim_wgsl().contains("sample_msdf"));
         assert!(instanced_prim_wgsl().contains("msdf_atlas"));
         assert!(instanced_prim_wgsl().contains("raster_atlas"));
+        assert!(instanced_prim_wgsl().contains("tier2_atlas"));
+        assert!(instanced_prim_wgsl().contains("sample_tier2"));
         assert!(instanced_prim_wgsl().contains("sample_glyph_rect"));
         assert!(instanced_prim_wgsl().contains("@binding(3)"));
         assert!(instanced_prim_wgsl().contains("@binding(4)"));

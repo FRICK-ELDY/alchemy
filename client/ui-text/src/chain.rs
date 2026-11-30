@@ -4,7 +4,7 @@ use alchemy_ui_core::FontId;
 
 /// Bundled default (Source Sans 3 Regular). Theme `font_family` defaults here.
 pub const BUNDLED_DEFAULT: FontId = FontId(0);
-/// Reserved CJK fallback slot — empty in F2.5 (no glyphs; callers get missing).
+/// CJK fallback slot — Tier2 (`feature = "tier2"`) loads bundled Noto Sans JP (x00fe).
 pub const CJK_FALLBACK_RESERVED: FontId = FontId(1);
 
 /// Resolve order: preferred → bundled default → CJK reserved.
