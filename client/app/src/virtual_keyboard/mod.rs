@@ -1,14 +1,42 @@
 //! Official virtual keyboard — Active Focus text producer (x0101).
 //!
 //! Guarantees: QWERTY + digits emit [`KeyboardEvent`] only; no HomeField / auth knowledge;
-//! hit rects match paint key faces; pointer/hit uses a reused geometry cache (no per-frame alloc).
-//! Non-guarantees: OS/OpenXR system KB; CJK IME candidates; user-authored KB mount (Fc/U2);
-//! flick / thumb layouts; independent world-board spawn; WidgetId registration (KeyId path).
+//! hit rects match paint key faces; pointer/hit uses a reused geometry cache (no per-frame alloc);
+//! XR presents this as a **separate** head-locked board (not Dash chrome).
+//! Non-guarantees: Desktop on-screen KB; OS/OpenXR system KB; CJK IME candidates;
+//! user-authored KB mount (Fc/U2); flick / thumb layouts; WidgetId registration (KeyId path).
 
 #![forbid(unsafe_code)]
 
-use crate::system_ui::paint::{snap_xywh_pixels, AdaptedLayout, AdaptedViewBuilder};
+use glam::{Mat4, Quat, Vec3};
+
+use crate::system_ui::paint::{AdaptedLayout, AdaptedViewBuilder};
 use crate::system_ui::{Color, Rect};
+
+/// Dedicated KB canvas (independent of Dash 960×540).
+pub const KB_CANVAS_W: f32 = 960.0;
+pub const KB_CANVAS_H: f32 = 280.0;
+/// Board height in meters; width follows canvas aspect.
+pub const KB_BOARD_H_M: f32 = 0.32;
+/// Head-forward distance (m) — slightly closer than Dash (`QUAD_DISTANCE` 1.4).
+pub const KB_BOARD_DIST_M: f32 = 1.22;
+/// Offset down from head in head-local −Y (m), so the board sits under Dash.
+pub const KB_BOARD_DOWN_M: f32 = 0.50;
+
+/// World size matching [`KB_CANVAS_W`]×[`KB_CANVAS_H`].
+pub fn keyboard_board_size() -> (f32, f32) {
+    let h = KB_BOARD_H_M;
+    let w = h * (KB_CANVAS_W / KB_CANVAS_H.max(1.0));
+    (w, h)
+}
+
+/// Head-locked keyboard board pose (unscaled; meters in panel header dimensions).
+pub fn keyboard_board_world_matrix(head_pos: Vec3, head_orient: Quat) -> Mat4 {
+    let forward = head_orient * Vec3::NEG_Z;
+    let down = head_orient * Vec3::NEG_Y;
+    let center = head_pos + forward * KB_BOARD_DIST_M + down * KB_BOARD_DOWN_M;
+    Mat4::from_rotation_translation(head_orient, center)
+}
 
 /// Logical key identity (stable for hit / hover).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,12 +59,12 @@ pub enum KeyboardEvent {
     Hide,
 }
 
-/// Result of a pointer press against the keyboard dock.
+/// Result of a pointer press against the keyboard board.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PressResult {
-    /// Outside the keyboard band — Dash may handle the click.
+    /// Outside the board UV — caller may route to Dash.
     Miss,
-    /// Inside the band (key or backdrop). `None` = swallowed with no sink event.
+    /// Inside the board (key or backdrop). `None` = swallowed with no sink event.
     Consumed(Option<KeyboardEvent>),
 }
 
@@ -63,11 +91,8 @@ pub struct VirtualKeyboardState {
     pub hover: Option<KeyId>,
     pub canvas_w: f32,
     pub canvas_h: f32,
-    /// Reserved bottom band (tab bar). Keyboard sits above this.
-    /// SystemUi overwrites from `dash::BOTTOM_H` when tabs are shown.
-    pub bottom_reserved: f32,
     dirty: PaintDirty,
-    /// Dock band xywh (cached with hits).
+    /// Full-board band xywh (cached with hits).
     band: [f32; 4],
     /// Reused hit buffer — rebuilt only when layout inputs change.
     hits: Vec<KeyHit>,
@@ -80,10 +105,8 @@ impl Default for VirtualKeyboardState {
             visible: false,
             shift: false,
             hover: None,
-            canvas_w: 960.0,
-            canvas_h: 540.0,
-            // Must match `system_ui::dash::BOTTOM_H` until SystemUi syncs.
-            bottom_reserved: 72.0,
+            canvas_w: KB_CANVAS_W,
+            canvas_h: KB_CANVAS_H,
             dirty: PaintDirty::Clean,
             band: [0.0; 4],
             hits: Vec::with_capacity(48),
@@ -92,7 +115,6 @@ impl Default for VirtualKeyboardState {
     }
 }
 
-const KB_HEIGHT: f32 = 168.0;
 const KEY_GAP: f32 = 4.0;
 const ROW_GAP: f32 = 4.0;
 const SIDE_PAD: f32 = 8.0;
@@ -121,14 +143,6 @@ impl VirtualKeyboardState {
         if (self.canvas_w - w).abs() > f32::EPSILON || (self.canvas_h - h).abs() > f32::EPSILON {
             self.canvas_w = w;
             self.canvas_h = h;
-            self.invalidate_layout();
-            self.mark_full();
-        }
-    }
-
-    pub fn set_bottom_reserved(&mut self, bottom: f32) {
-        if (self.bottom_reserved - bottom).abs() > f32::EPSILON {
-            self.bottom_reserved = bottom;
             self.invalidate_layout();
             self.mark_full();
         }
@@ -173,7 +187,7 @@ impl VirtualKeyboardState {
             self.band = [0.0; 4];
             return;
         }
-        let (ox, oy, w, kb_h) = keyboard_origin(self.canvas_w, self.canvas_h, self.bottom_reserved);
+        let (ox, oy, w, kb_h) = (0.0, 0.0, self.canvas_w, self.canvas_h);
         self.band = [ox, oy, w, kb_h];
         let rows: &[&[char]] = &[ROW0, ROW1, ROW2, ROW3];
         let row_h = (kb_h - SIDE_PAD * 2.0 - ROW_GAP * 4.0) / 5.0;
@@ -230,7 +244,7 @@ impl VirtualKeyboardState {
         }
     }
 
-    /// True when `(px,py)` is inside the docked keyboard band (blocks Dash clicks beneath).
+    /// True when `(px,py)` is inside the keyboard board canvas.
     pub fn contains_pointer(&mut self, px: f32, py: f32) -> bool {
         if !self.visible {
             return false;
@@ -280,10 +294,14 @@ impl VirtualKeyboardState {
         PressResult::Consumed(ev)
     }
 
-    /// Desktop: snap hit cache with the same rule as [`snap_adapted_layout_pixels`] (x00fa).
+    /// Snap hit cache to the same pixel grid as paint (`snap_adapted_layout_pixels`).
     ///
-    /// Call **after** the keyboard `AdaptedLayout` paint has been snapped so hit=paint holds.
+    /// Test-only today: XR packs the KB as a separate board without Desktop pixel snap;
+    /// production Desktop does not show this KB (OS/IME). Kept for hit=paint contract tests
+    /// and a possible future Desktop on-screen board.
+    #[cfg(test)]
     pub fn snap_hits_pixels(&mut self) {
+        use crate::system_ui::paint::snap_xywh_pixels;
         if !self.visible {
             return;
         }
@@ -295,23 +313,7 @@ impl VirtualKeyboardState {
     }
 }
 
-fn keyboard_origin(canvas_w: f32, canvas_h: f32, bottom_reserved: f32) -> (f32, f32, f32, f32) {
-    let w = canvas_w;
-    let h = canvas_h;
-    let kb_h = KB_HEIGHT.min(h * 0.45);
-    let y1 = (h - bottom_reserved).max(kb_h);
-    let y0 = y1 - kb_h;
-    (0.0, y0, w, kb_h)
-}
-
-fn push_char_row_hits(
-    out: &mut Vec<KeyHit>,
-    ox: f32,
-    y: f32,
-    w: f32,
-    row_h: f32,
-    chars: &[char],
-) {
+fn push_char_row_hits(out: &mut Vec<KeyHit>, ox: f32, y: f32, w: f32, row_h: f32, chars: &[char]) {
     let n = chars.len().max(1) as f32;
     let inner_w = w - SIDE_PAD * 2.0;
     let gaps = KEY_GAP * (n - 1.0).max(0.0);
@@ -459,11 +461,8 @@ pub fn apply_keyboard_hover_colors(out: &mut AdaptedLayout, state: &VirtualKeybo
     }
     for (i, key) in state.hits.iter().enumerate() {
         let prim_idx = 1 + i * 2;
-        out.paint.prims[prim_idx].color = crate::system_ui::paint::to_ui_color(key_face_color(
-            key.id,
-            state.hover,
-            state.shift,
-        ));
+        out.paint.prims[prim_idx].color =
+            crate::system_ui::paint::to_ui_color(key_face_color(key.id, state.hover, state.shift));
     }
 }
 
@@ -497,13 +496,10 @@ pub fn build_keyboard_view(out: &mut AdaptedLayout, state: &mut VirtualKeyboardS
 }
 
 /// Key-face rects from the hit cache (excludes backdrop) for hit=paint tests.
+#[cfg(test)]
 pub fn key_face_rects(state: &mut VirtualKeyboardState) -> Vec<([f32; 4], KeyId)> {
     state.ensure_layout();
-    state
-        .hits
-        .iter()
-        .map(|k| (k.rect, k.id))
-        .collect()
+    state.hits.iter().map(|k| (k.rect, k.id)).collect()
 }
 
 #[cfg(test)]

@@ -33,6 +33,7 @@ pub struct DashQuadHit {
 }
 
 /// Intersect ray with the dash quad plane. Returns canvas pixel coords if hit (front face).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn ray_hit_dash_quad(
     head_pos: Vec3,
     head_orient: Quat,
@@ -133,6 +134,8 @@ pub fn ray_hit_dash_quad_meters(
 }
 
 /// Beam length for drawing: hit distance minus [`LASER_TIP_GAP`], or [`LASER_MAX_LENGTH`] on miss.
+/// Prefer [`laser_length_dash_and_keyboard`] when the official KB board may be visible.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn laser_length(
     head_pos: Vec3,
     head_orient: Quat,
@@ -140,10 +143,49 @@ pub fn laser_length(
     canvas_w: f32,
     canvas_h: f32,
 ) -> f32 {
-    ray_hit_dash_quad_full(head_pos, head_orient, ray, canvas_w, canvas_h)
-        .map(|h| (h.t - LASER_TIP_GAP).max(0.01))
-        .unwrap_or(LASER_MAX_LENGTH)
-        .clamp(0.01, LASER_MAX_LENGTH)
+    laser_length_dash_and_keyboard(head_pos, head_orient, ray, canvas_w, canvas_h, false)
+}
+
+/// Dash ± optional official keyboard board (closer hit wins · x0101).
+pub fn laser_length_dash_and_keyboard(
+    head_pos: Vec3,
+    head_orient: Quat,
+    ray: Ray,
+    canvas_w: f32,
+    canvas_h: f32,
+    keyboard_visible: bool,
+) -> f32 {
+    let dash_t =
+        ray_hit_dash_quad_full(head_pos, head_orient, ray, canvas_w, canvas_h).map(|h| h.t);
+    let kb_t = if keyboard_visible {
+        ray_hit_keyboard_board(head_pos, head_orient, ray).map(|h| h.t)
+    } else {
+        None
+    };
+    match (dash_t, kb_t) {
+        (Some(a), Some(b)) => (a.min(b) - LASER_TIP_GAP).max(0.01),
+        (Some(t), None) | (None, Some(t)) => (t - LASER_TIP_GAP).max(0.01),
+        (None, None) => LASER_MAX_LENGTH,
+    }
+    .clamp(0.01, LASER_MAX_LENGTH)
+}
+
+/// Ray vs official keyboard head-locked board (separate from Dash · x0101).
+pub fn ray_hit_keyboard_board(head_pos: Vec3, head_orient: Quat, ray: Ray) -> Option<DashQuadHit> {
+    use crate::virtual_keyboard::{
+        keyboard_board_size, keyboard_board_world_matrix, KB_CANVAS_H, KB_CANVAS_W,
+    };
+    let (width_m, height_m) = keyboard_board_size();
+    let header = GpuPanelHeader {
+        world_matrix: keyboard_board_world_matrix(head_pos, head_orient).to_cols_array_2d(),
+        dimensions: [KB_CANVAS_W, KB_CANVAS_H, width_m, height_m],
+        prim_start_index: 0,
+        prim_count: 0,
+        lod_level: 0,
+        _pad: 0,
+    };
+    let (t, px, py) = ray_dash_canvas_uv(ray, &header)?;
+    Some(DashQuadHit { t, px, py })
 }
 
 /// Beam length against grabbable box AABBs (dash closed / world pointer, x0010).

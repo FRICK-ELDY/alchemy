@@ -374,7 +374,7 @@ flowchart LR
 - フォーカスした 1 欄だけを編集バッファに昇格させる（Spatial Lens §5 危険③と同じ方式）
 - Desktop は winit の `Ime` イベント（Preedit / Commit）を使う。変換中の文字列は下線付きで表示する
 - 選択範囲とキャレットはコアの interaction 状態に持つ
-- XR / Desktop の公式仮想キーボードは [x0101](slices/x0101-ui-official-virtual-keyboard.md)（Active Focus への文字供給）。OS IME 候補ブリッジとユーザー自作 KB は後続
+- **VR のみ**: 公式仮想キーボードは Dash とは別の head-locked ボード（[x0101](slices/x0101-ui-official-virtual-keyboard.md)）。Desktop は OS/IME。OS IME 候補ブリッジとユーザー自作 KB は後続
 
 ```mermaid
 flowchart LR

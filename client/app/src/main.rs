@@ -23,7 +23,6 @@ mod assets_fetch;
 mod auth;
 mod bus;
 mod context_radial;
-mod virtual_keyboard;
 mod epoch_mirror;
 mod epoch_view;
 mod host_supervisor;
@@ -48,6 +47,7 @@ mod spatial_lens;
 mod surface;
 mod system_ui;
 mod turn;
+mod virtual_keyboard;
 mod world_api;
 mod world_hit;
 mod world_token;
@@ -187,6 +187,7 @@ fn main() -> Result<()> {
         look: Mutex::new(Default::default()),
         intent: Mutex::new(Default::default()),
         presentation: crate::surface::PresentationGate::default(),
+        xr_auth_handoff: Mutex::new(None),
         dash: Mutex::new(crate::system_ui::SharedDashStore::default()),
         inventory_peer_actions: Mutex::new(Vec::new()),
         inventory_mirror: Mutex::new(crate::system_ui::InventoryMirror::default()),
