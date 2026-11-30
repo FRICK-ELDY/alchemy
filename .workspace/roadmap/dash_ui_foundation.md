@@ -1,7 +1,7 @@
 # Alchemy Dash — UI 土台（Foundation）設計正本
 
 * **種別**: 体験本線 **U 帯の土台設計**（[dash_single_board_plan.md](dash_single_board_plan.md) の P1〜P6 を満たす具体設計）
-* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。[x00f8](slices/x00f8-ui-instanced-f2.md) **F2 done**。[x00f9](slices/x00f9-ui-text-f2.5.md) **F2.5 done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) **F3 done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) **F4.3 done**。[x00fe](slices/x00fe-ui-text-cjk-t2.md) **T2 done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) **F4 完了 done**。[x0100](slices/x0100-ui-context-radial-view.md) **radial view done**。**次 F5 または XR IME**
+* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。[x00f8](slices/x00f8-ui-instanced-f2.md) **F2 done**。[x00f9](slices/x00f9-ui-text-f2.5.md) **F2.5 done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) **F3 done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) **F4.3 done**。[x00fe](slices/x00fe-ui-text-cjk-t2.md) **T2 done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) **F4 完了 done**。[x0100](slices/x0100-ui-context-radial-view.md) **radial view done**。[x0101](slices/x0101-ui-official-virtual-keyboard.md) **公式仮想 KB done**。**次 XR IME または F5**
 * **前提**: [dash_single_board_plan.md](dash_single_board_plan.md)（P1〜P6・x00f6 の禁止パターン） · [Spatial Lens 設計](alchemy_zero_base_spatial_ui_lens_uix_architecture.md)（`GpuUiPrim` / `GpuPanelHeader` / LOD の契約）
 * **切り出した計画**: [user_font_plan.md](user_font_plan.md)（ユーザーフォント） · [web_surface_plan.md](web_surface_plan.md)（Web Surface）
 * **ライセンス**: 新設クレートは `client/` 配下の MPL-2.0（② 必須コア）
@@ -14,7 +14,7 @@
 |:---|:---|
 | Desktop と Native XR で同じ見た目・同じ操作感・同じレイアウト契約 | Web クライアント全体の動作（→ [web_surface_plan.md](web_surface_plan.md)） |
 | 描画経路が 1 本であること（P2） | ユーザーが持ち込んだフォントの扱い（→ [user_font_plan.md](user_font_plan.md)） |
-| dirty でないフレームの CPU コストとアロケーションがゼロ（P4） | 完全なシェーピング・Bidi・XR 仮想キーボード（T2 以降） |
+| dirty でないフレームの CPU コストとアロケーションがゼロ（P4） | 完全なシェーピング・Bidi・XR IME 候補ブリッジ・ユーザー自作 KB（Fc/U2） |
 | ヒット矩形と描画矩形が同じノードから出ること（P3） | Resonite 流のユーザー編集可能な Slot ツリー UIX（U2 の範囲） |
 | ui-core が wasm でビルドできること | |
 
@@ -374,7 +374,7 @@ flowchart LR
 - フォーカスした 1 欄だけを編集バッファに昇格させる（Spatial Lens §5 危険③と同じ方式）
 - Desktop は winit の `Ime` イベント（Preedit / Commit）を使う。変換中の文字列は下線付きで表示する
 - 選択範囲とキャレットはコアの interaction 状態に持つ
-- XR の仮想キーボードは T2 以降の独立項目
+- XR / Desktop の公式仮想キーボードは [x0101](slices/x0101-ui-official-virtual-keyboard.md)（Active Focus への文字供給）。OS IME 候補ブリッジとユーザー自作 KB は後続
 
 ```mermaid
 flowchart LR

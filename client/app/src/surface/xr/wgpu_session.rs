@@ -1025,8 +1025,8 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         }
         let draw_ui_panels = if ui.state.open {
             // prepare_dash_frame already ran above (hit + pack share chrome).
-            // Pack even if chrome is still empty — same as Desktop `dash_pack_mut` (x00ff).
-            let (chrome, page) = ui.dash_pack_ref();
+            // Pack even if chrome is still empty — XR uses shared refs (no Desktop pixel snap).
+            let (chrome, page, keyboard) = ui.dash_pack_ref();
             dash_pack.pack_dash(
                 chrome,
                 UI_CANVAS_W as f32,
@@ -1034,6 +1034,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 head_pos,
                 head_orient,
                 page,
+                keyboard,
                 0,
                 0,
             );

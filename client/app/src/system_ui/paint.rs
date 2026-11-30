@@ -537,8 +537,9 @@ pub fn flip_y(rect: [f32; 4], panel_h: f32) -> [f32; 4] {
     [rect[0], panel_h - rect[1] - rect[3], rect[2], rect[3]]
 }
 
+/// Snap one canvas xywh rect to the integer pixel grid (Desktop · x00fa / x0101).
 #[inline]
-fn snap_xywh(rect: &mut [f32; 4]) {
+pub fn snap_xywh_pixels(rect: &mut [f32; 4]) {
     let x0 = rect[0].round();
     let y0 = rect[1].round();
     let x1 = (rect[0] + rect[2]).round();
@@ -552,15 +553,15 @@ fn snap_xywh(rect: &mut [f32; 4]) {
 /// Align paint rects, clips, and hit rects to integer canvas pixels for Desktop.
 pub fn snap_adapted_layout_pixels(adapted: &mut AdaptedLayout) {
     for prim in &mut adapted.paint.prims {
-        snap_xywh(&mut prim.rect);
+        snap_xywh_pixels(&mut prim.rect);
     }
     for meta in &mut adapted.meta {
         if let Some(clip) = meta.clip.as_mut() {
-            snap_xywh(clip);
+            snap_xywh_pixels(clip);
         }
     }
     for hit in &mut adapted.hits {
-        snap_xywh(&mut hit.rect);
+        snap_xywh_pixels(&mut hit.rect);
     }
 }
 

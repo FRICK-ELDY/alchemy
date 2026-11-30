@@ -178,8 +178,7 @@ impl DesktopGpu {
         if ui.state.open {
             let panel_index = upload_headers.len() as u16;
             let prim_start = upload_prims.len() as u32;
-            let (chrome, page_overlay) = ui.dash_pack_mut();
-            dash_pack.pack_dash_screen(chrome, cw, ch, page_overlay, panel_index, prim_start);
+            ui.pack_dash_screen(dash_pack, cw, ch, panel_index, prim_start);
             if let Some(h) = dash_pack.header.take() {
                 dash_screen_storage = Some(upload_headers.len() as u32);
                 upload_headers.push(h);

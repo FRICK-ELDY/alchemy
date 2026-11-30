@@ -14,7 +14,7 @@
 //! - `bus::{wire, manifest, frame, presence, input, liveliness}` — Zenoh payload gates and threads
 //! - `mesh::empty_shell_mesh` — MainHub boot / Leave; `assets_fetch` — authenticated GET on remount
 //!
-//! Non-guarantees: Steal; XR login keyboard; email verify UI; Quest standalone; WSL HMD;
+//! Non-guarantees: Steal; XR IME candidate bridge; email verify UI; Quest standalone; WSL HMD;
 //! Quest/WebXR hotswitch; Virtual Desktop presence parity
 
 mod access_level;
@@ -23,6 +23,7 @@ mod assets_fetch;
 mod auth;
 mod bus;
 mod context_radial;
+mod virtual_keyboard;
 mod epoch_mirror;
 mod epoch_view;
 mod host_supervisor;

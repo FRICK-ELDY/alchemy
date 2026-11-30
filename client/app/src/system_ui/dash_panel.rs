@@ -156,7 +156,7 @@ impl DashPanelPack {
         self.tier2.begin_frame();
     }
 
-    /// Pack Dash chrome (+ optional page overlay) for a head-locked board (XR meters).
+    /// Pack Dash chrome (+ optional page / keyboard overlays) for a head-locked board (XR meters).
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash(
         &mut self,
@@ -166,6 +166,7 @@ impl DashPanelPack {
         head_pos: Vec3,
         head_orient: Quat,
         page: Option<&AdaptedLayout>,
+        keyboard: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
@@ -179,6 +180,7 @@ impl DashPanelPack {
             QUAD_HEIGHT,
             QUAD_DISTANCE,
             page,
+            keyboard,
             panel_index,
             prim_start,
         );
@@ -197,6 +199,7 @@ impl DashPanelPack {
         height_m: f32,
         distance_m: f32,
         page: Option<&AdaptedLayout>,
+        keyboard: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
@@ -208,6 +211,7 @@ impl DashPanelPack {
             height_m,
             dash_board_world_matrix_at(head_pos, head_orient, distance_m),
             page,
+            keyboard,
             panel_index,
             prim_start,
         );
@@ -215,9 +219,9 @@ impl DashPanelPack {
 
     /// Pack Desktop Dash for screen-space ortho (`world_matrix = I`, dims in canvas px).
     ///
-    /// Snaps **hit + draw** rects on chrome and optional page overlay **in place** so
+    /// Snaps **hit + draw** rects on chrome / page / keyboard **in place** so
     /// pointer and pixels share the grid (x00fa). Board flip of integer canvas rects stays
-    /// integer — no second GPU-side snap. Chrome/page are not cloned for snap; packing
+    /// integer — no second GPU-side snap. Layouts are not cloned for snap; packing
     /// still copies paint/meta (including label `String`s) into the scratch buffer via
     /// [`append_adapted_layout`].
     pub fn pack_dash_screen(
@@ -226,12 +230,16 @@ impl DashPanelPack {
         canvas_w: f32,
         canvas_h: f32,
         mut page: Option<&mut AdaptedLayout>,
+        mut keyboard: Option<&mut AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
         snap_adapted_layout_pixels(chrome);
         if let Some(ref mut o) = page {
             snap_adapted_layout_pixels(o);
+        }
+        if let Some(ref mut k) = keyboard {
+            snap_adapted_layout_pixels(k);
         }
         self.pack_adapted_with_pose(
             chrome,
@@ -241,6 +249,7 @@ impl DashPanelPack {
             canvas_h,
             Mat4::IDENTITY,
             page.as_deref(),
+            keyboard.as_deref(),
             panel_index,
             prim_start,
         );
@@ -282,6 +291,7 @@ impl DashPanelPack {
         height_m: f32,
         world_matrix: Mat4,
         page: Option<&AdaptedLayout>,
+        keyboard: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
     ) {
@@ -289,6 +299,9 @@ impl DashPanelPack {
         append_adapted_layout(&mut self.adapted, chrome);
         if let Some(page) = page {
             append_adapted_layout(&mut self.adapted, page);
+        }
+        if let Some(keyboard) = keyboard {
+            append_adapted_layout(&mut self.adapted, keyboard);
         }
         self.finish_pack(
             canvas_w,
@@ -377,6 +390,7 @@ mod tests {
             Vec3::ZERO,
             Quat::IDENTITY,
             None,
+            None,
             0,
             0,
         );
@@ -404,6 +418,7 @@ mod tests {
             DESKTOP_QUAD_HEIGHT,
             DESKTOP_QUAD_DISTANCE,
             None,
+            None,
             0,
             0,
         );
@@ -429,7 +444,15 @@ mod tests {
         let mut chrome = AdaptedLayout::default();
         adapt_layout_tree(&tree, &mut chrome);
         let mut pack = DashPanelPack::default();
-        pack.pack_dash_screen(&mut chrome, 960.0, 540.0, None::<&mut AdaptedLayout>, 0, 0);
+        pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+        );
         let h = pack.header.expect("header");
         assert_eq!(h.world_matrix, Mat4::IDENTITY.to_cols_array_2d());
         assert_eq!(h.dimensions, [960.0, 540.0, 960.0, 540.0]);
@@ -500,7 +523,15 @@ mod tests {
         });
 
         let mut pack = DashPanelPack::default();
-        pack.pack_dash_screen(&mut chrome, 960.0, 540.0, Some(&mut overlay), 0, 0);
+        pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            Some(&mut overlay),
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+        );
         assert!(pack.prims.len() >= 3, "base rect + two glyphs for OK");
         assert_eq!(pack.adapted.hits.len(), 1);
         // x0=10, y0=21, x1=round(40.6)=41 → w=31; y1=round(36.9)=37 → h=16

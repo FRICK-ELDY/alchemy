@@ -7,7 +7,7 @@
 * **拡張ギャップ（ヒッチ・IME）**: [memo/alchemy-expansion.md](memo/alchemy-expansion.md)（**E1 / E2** — 本線番号と非共有）
 * **アバター見た目・ダンス**: [memo/avatar-animation-ux.md](memo/avatar-animation-ux.md)（本線番号と非共有）
 * **既存 Facet 最小**: [slices/x000f-dash-facet-minimal.md](slices/x000f-dash-facet-minimal.md)（公式語彙のみ。**Fc 拡張は deferred** — §4.5）
-* **空きスライス ID**: **`x0101`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
+* **空きスライス ID**: **`x0102`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
 * **Dash 差し替え正本**: [dash_single_board_plan.md](dash_single_board_plan.md)（x00f6 Dual 撤回後の単一空間板）
 
 ### 番号規約
@@ -60,9 +60,9 @@
 | Inspector（x00bc / [x00f2](slices/x00f2-inspector-setfield-commit.md) / [x00f3](slices/x00f3-soft-lease-visibility.md) / [x00f4](slices/x00f4-drag-volatile-commit.md)） | Desktop POS 2D スクラブ → 多軸 1 Commit；SoftLease chrome | XR スクラブ・ネット揮発・Presence 名は非保証 |
 | XR レーザー | **L0+L1+L2 done**（Primary＋Settings＋XR smooth） | ShowInDesktop 可視化ビームは → L3；XR Stickiness は非保証 |
 | `InteractionLaserConfig` | Settings 露出＋`laser.json` 永続（[x00ee](slices/x00ee-laser-settings-l1.md)） | Desktop ビーム描画本体（→ L3） |
-| Dash | 共通インスタンス板（[x00f8](slices/x00f8-ui-instanced-f2.md)）＋ Desktop 画面空間（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)）＋ 全本文＋chrome/enter `view`（[x00fb](slices/x00fb-ui-settings-view-f4.md)–[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md)）＋ radial `view`（[x0100](slices/x0100-ui-context-radial-view.md) **done**） | F5 / XR IME |
+| Dash | 共通インスタンス板（[x00f8](slices/x00f8-ui-instanced-f2.md)）＋ Desktop 画面空間（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)）＋ 全本文＋chrome/enter `view`（[x00fb](slices/x00fb-ui-settings-view-f4.md)–[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md)）＋ radial `view`（[x0100](slices/x0100-ui-context-radial-view.md)）＋ 公式仮想 KB（[x0101](slices/x0101-ui-official-virtual-keyboard.md) **done**） | F5 / XR IME |
 | Facet | 公式 `FacetId` / Pinned Exit のみ（[x000f](slices/x000f-dash-facet-minimal.md)） | **Fc 拡張は deferred**（§4.5）。グリッド装着・ユーザー追加は当面やらない |
-| 文字 | DirectNumber ＋ [x00f9](slices/x00f9-ui-text-f2.5.md) T1 ＋ [x00fe](slices/x00fe-ui-text-cjk-t2.md) Tier2 CJK（クライアント同梱） | 文言カタログ・XR IME 完全ブリッジは未 |
+| 文字 | DirectNumber ＋ [x00f9](slices/x00f9-ui-text-f2.5.md) T1 ＋ [x00fe](slices/x00fe-ui-text-cjk-t2.md) Tier2 CJK（クライアント同梱）＋ 公式 KB 供給（[x0101](slices/x0101-ui-official-virtual-keyboard.md)） | 文言カタログ・XR IME 候補ブリッジは未 |
 
 **原則:** 新アルゴリズムより、**既存契約を Ring2→Ring3 / UI まで通す**。Phase 飛び越し禁止の精神は維持（品質本線の契約を壊さない）。
 
@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** Dash UI 土台 **F5** または **XR IME**。[x0100](slices/x0100-ui-context-radial-view.md) context_radial `view` **done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) F4 完了 **done**（chrome/enter `view`・`paint_adapter`→`paint`）。[x00fe](slices/x00fe-ui-text-cjk-t2.md) T2/E2-1 描画 **done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) F4.3 **done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) F4.2 **done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) F4.1 **done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) F3 **done**。[x00f9](slices/x00f9-ui-text-f2.5.md) F2.5 **done**。[x00f8](slices/x00f8-ui-instanced-f2.md) F2 **done**。[x00f7](slices/x00f7-ui-core-f1.md) F1 **done**。F0 / F1 / L0 / L1 / L2 / T1 / T2 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** **XR IME**（OS 候補ブリッジ）または **F5**。[x0101](slices/x0101-ui-official-virtual-keyboard.md) 公式仮想 KB **done**（Active Focus 文字供給）。[x0100](slices/x0100-ui-context-radial-view.md) context_radial `view` **done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) F4 完了 **done**。[x00fe](slices/x00fe-ui-text-cjk-t2.md) T2/E2-1 描画 **done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md)–[x00fb](slices/x00fb-ui-settings-view-f4.md) F4.x **done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md)–[x00f7](slices/x00f7-ui-core-f1.md) F1–F3 **done**。F0 / F1 / L0 / L1 / L2 / T1 / T2 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -177,7 +177,7 @@ Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 | **B / T1** | ASCII・数字・アイコン | Tier 1 Static MSDF Atlas → `MsdfGlyph` | **done**（[x00ed](slices/x00ed-static-msdf-t1.md)；疑似 MSDF R=G=B） |
 | **C / T2** | CJK・絵文字・ノード名・チャット | Tier 2 オンデマンド raster + LRU（表示中のみ） | **done**（[x00fe](slices/x00fe-ui-text-cjk-t2.md); `cosmic-text`+`etagere`・クライアント同梱 OFL） |
 | **文言カタログ** | 公式 UI 固定文言 | message id → ロケール解決 → **解決後 UTF-8 を MsdfGlyph へ** | client 正本なし（描画器の後でよい） |
-| **入力** | Active Focus 1 枠 / XR IME | 危険③ · E2-1 | Desktop IME 口は F3。XR OS IME 候補ブリッジは後続 |
+| **入力** | Active Focus 1 枠 / XR IME | 危険③ · E2-1 | Desktop IME 口は F3。公式仮想 KB 供給は [x0101](slices/x0101-ui-official-virtual-keyboard.md)。XR OS IME 候補ブリッジは後続 |
 
 **やらない:** 全漢字の事前ベイク。ライブ数値を String / カタログに載せる。
 
@@ -352,7 +352,8 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | **x00fe** | [ui-text-cjk-t2](slices/x00fe-ui-text-cjk-t2.md) | **T2 / E2-1 描画** | **done** — cosmic-text+etagere・クライアント同梱 Noto Sans JP |
 | **x00ff** | [ui-paint-adapter-removal-f4](slices/x00ff-ui-paint-adapter-removal-f4.md) | **foundation F4 完了** | **done** — chrome/enter `view`・`paint_adapter`→`paint` |
 | **x0100** | [ui-context-radial-view](slices/x0100-ui-context-radial-view.md) | **radial view** | **done** — context_radial `AdaptedLayout` 直構築 |
-| **x0101+** | （未定） | **F5** / **XR IME** | LOD1／OpenXR IME |
+| **x0101** | [ui-official-virtual-keyboard](slices/x0101-ui-official-virtual-keyboard.md) | **公式仮想 KB** | **done** — Active Focus 文字供給（QWERTY dock） |
+| **x0102+** | （未定） | **XR IME** / **F5** | OS 候補ブリッジ／LOD1 |
 
 ---
 
@@ -426,4 +427,5 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-11-30 | [x00fe](slices/x00fe-ui-text-cjk-t2.md) T2/E2-1 描画 **done**: 案A cosmic-text+etagere・クライアント同梱 OFL・Tier2 2048 R8。次 **F4 完了 / F5 / XR IME 後続** |
 | 2026-11-30 | [x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) foundation F4 完了 **done**: chrome/enter `view`・Dash pack から adapt 除去・`paint_adapter`→`paint`。次 **F5 / XR IME / radial view** |
 | 2026-11-30 | [x0100](slices/x0100-ui-context-radial-view.md) context_radial `view` **done**: `build_context_view`・`pack_board` Adapted 入力・本番 adapt 除去。次 **F5 / XR IME** |
+| 2026-11-30 | [x0101](slices/x0101-ui-official-virtual-keyboard.md) 公式仮想 KB **done**: Active Focus 文字供給・QWERTY dock・Hide でフォーカス解除。次 **XR IME** または **F5** |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |

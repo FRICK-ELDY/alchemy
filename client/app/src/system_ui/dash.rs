@@ -891,7 +891,8 @@ impl DashState {
 }
 
 const TOP_H: f32 = 44.0;
-const BOTTOM_H: f32 = 72.0;
+/// Bottom tab strip height (chrome). Shared with official KB dock (`virtual_keyboard`).
+pub(crate) const BOTTOM_H: f32 = 72.0;
 
 /// G0 glass tokens -> CPU Canvas transitional RGB/α (board path owns corner/glow).
 const fn glass_color(c: crate::spatial_lens::GlassColor) -> Color {
