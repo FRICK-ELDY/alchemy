@@ -33,6 +33,7 @@ defmodule World.Rooms.Lease do
   @type storage_error :: :storage_error
 
   @host_lease_ttl_default_seconds 300
+  @host_claim_ttl_default_seconds 900
 
   @doc "Public lease view for HTTP session summaries (expired → dormant projection)."
   @spec lease_view_public(Room.t()) :: Room.t()
@@ -54,38 +55,52 @@ defmodule World.Rooms.Lease do
   def get_session(_), do: {:error, :invalid_room_id}
 
   @doc """
-  x0080 / x00a1: whether `sub` may receive `role=host` Room Token.
+  x0080 / x00a1 / #308: whether `sub` may receive `role=host` Room Token.
 
   Allowed when:
-  - `state = active`, lease valid, and `sub == active_host_sub`, or
-  - session is dormant (or lease-expired), **no unexpired handover candidate**,
-    and `sub == owner_sub` (owner resume).
+  - live session (`state = active`, lease valid) and `sub == active_host_sub`, or
+  - claimed-but-not-live (`state = dormant`, `active_host_sub == sub`) after
+    takeover / accept, or
+  - unclaimed dormant (or lease-expired projection), **no unexpired handover candidate**,
+    `active_host_sub` empty, and `sub == owner_sub` (owner resume).
   Pending candidate blocks owner resume — use `accept_handover` or `handover(nil)` cancel.
+  Token success does **not** make Public `active`; first host mutating API does.
   """
   @spec authorize_host_role(Room.t(), owner_sub()) :: :ok | {:error, :forbidden_host}
   def authorize_host_role(%Room{} = room, sub) when is_binary(sub) and sub != "" do
     room = lease_view(room)
 
-    cond do
-      room.state == "active" and room.active_host_sub == sub ->
-        :ok
-
-      room.state == "dormant" and room.owner_sub == sub and is_nil(room.handover_candidate_sub) ->
-        :ok
-
-      true ->
-        {:error, :forbidden_host}
+    if host_role_allowed?(room, sub) do
+      :ok
+    else
+      {:error, :forbidden_host}
     end
   end
 
   def authorize_host_role(_, _), do: {:error, :forbidden_host}
 
-  @doc """
-  x0080 / x00a1: mark `sub` as active compute host and renew lease (Host Token / Start path).
+  defp host_role_allowed?(%Room{} = room, sub) do
+    live_host?(room, sub) or claimed_host?(room, sub) or owner_resume_host?(room, sub)
+  end
 
-  CAS: renew only if already `active_host_sub`, or claim only from dormant / lease-expired
-  **without** an unexpired handover candidate. Candidate must `accept_handover/2`;
-  owner cancels with `handover(nil)` before resume.
+  defp live_host?(%Room{} = room, sub),
+    do: room.state == "active" and room.active_host_sub == sub
+
+  defp claimed_host?(%Room{} = room, sub),
+    do: room.state == "dormant" and room.active_host_sub == sub
+
+  defp owner_resume_host?(%Room{} = room, sub) do
+    room.state == "dormant" and is_nil(room.active_host_sub) and room.owner_sub == sub and
+      is_nil(room.handover_candidate_sub)
+  end
+
+  @doc """
+  x0080 / x00a1 / #308: mark `sub` as live compute host and renew lease.
+
+  Called from host **mutating** HTTP (host_keys / scene write / seal / overlay), not from
+  Host Token issue. CAS: renew only if already live `active_host_sub`, or promote from
+  dormant / lease-expired **without** an unexpired handover candidate.
+  Candidate must `accept_handover/2` first; owner cancels with `handover(nil)` before resume.
   """
   @spec activate_as_host(room_id(), owner_sub()) ::
           {:ok, Room.t()}
@@ -100,33 +115,12 @@ defmodule World.Rooms.Lease do
     with :ok <- validate_room_id(room_id),
          {:ok, %Room{} = room} <- get_room(room_id),
          room = lease_view(room),
-         :ok <- maybe_accept_or_authorize_activate(room, sub),
-         :ok <- maybe_cas_handover_accept(room, room_id, sub) do
+         :ok <- authorize_host_role(room, sub) do
       cas_activate_host_token(room_id, sub)
     end
   end
 
   def activate_as_host(_, _), do: {:error, :invalid_room_id}
-
-  defp maybe_accept_or_authorize_activate(%Room{} = room, sub) do
-    if pending_handover_candidate?(room) and room.handover_candidate_sub == sub do
-      :ok
-    else
-      authorize_host_role(room, sub)
-    end
-  end
-
-  # Candidate Host Token path: accept first, then renew under active lease.
-  defp maybe_cas_handover_accept(%Room{} = room, room_id, sub) do
-    if pending_handover_candidate?(room) do
-      case cas_handover_accept(room_id, sub) do
-        {:ok, _} -> :ok
-        {:error, _} = err -> err
-      end
-    else
-      :ok
-    end
-  end
 
   defp pending_handover_candidate?(%Room{} = room) do
     is_binary(room.handover_candidate_sub) and room.handover_candidate_sub != "" and
@@ -149,27 +143,68 @@ defmodule World.Rooms.Lease do
   def activate_as_host_cas(_, _), do: {:error, :invalid_room_id}
 
   @doc """
-  x0080: renew lease when caller is the current active host (heartbeat / seal / host_keys).
+  x0080 / #308: renew live lease, or promote authorized dormant/claimed host to live
+  (heartbeat / seal / host_keys / scene write). Host Token issue does not call this.
   """
   @spec renew_host_lease(room_id(), owner_sub()) ::
           :ok
           | {:error,
-             :invalid_room_id | :not_found | :forbidden_host | :conflict | storage_error()}
+             :invalid_room_id
+             | :not_found
+             | :forbidden_host
+             | :conflict
+             | :invalid_revision
+             | storage_error()}
   def renew_host_lease(room_id, sub) when is_binary(room_id) and is_binary(sub) and sub != "" do
     with :ok <- validate_room_id(room_id),
          {:ok, %Room{}} <- get_room(room_id) do
-      # CAS-only: lost active_host (handover/takeover race) → :conflict, not authorize guess.
       case cas_renew_active_host(room_id, sub) do
-        {:ok, _} -> :ok
-        other -> other
+        {:ok, _} ->
+          :ok
+
+        {:error, :conflict} ->
+          renew_or_promote_after_conflict(room_id, sub)
+
+        other ->
+          other
       end
     end
   end
 
   def renew_host_lease(_, _), do: {:error, :invalid_room_id}
 
+  # Live under another host → :conflict (TOCTOU). Otherwise promote dormant/claim.
+  defp renew_or_promote_after_conflict(room_id, sub) do
+    with {:ok, %Room{} = room} <- get_room(room_id),
+         room = lease_view(room),
+         :ok <- reject_live_other_host(room, sub) do
+      activate_as_host_result(room_id, sub)
+    end
+  end
+
+  defp reject_live_other_host(%Room{state: "active", active_host_sub: other}, sub)
+       when is_binary(other) and other != sub,
+       do: {:error, :conflict}
+
+  defp reject_live_other_host(_, _), do: :ok
+
+  defp activate_as_host_result(room_id, sub) do
+    case activate_as_host(room_id, sub) do
+      {:ok, _} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
   @doc """
-  x0080: caller must be current `active_host_sub` (lease-valid) for host HTTP paths.
+  x0080 / #308: host **credential** gate for host HTTP (name kept for callers).
+
+  Passes when `sub` may act as compute host now:
+  - live (`state=active` + valid lease + `active_host_sub`), or
+  - claimed-not-live (dormant + unexpired claim deadline on `host_lease_expires_at`), or
+  - authorized to claim/resume (`authorize_host_role/2`, e.g. owner resume).
+
+  Does **not** mint a Public live lease by itself — mutating paths call `renew_host_lease/2`.
+  GET scene uses this gate without activating (Public stays empty until mutate).
   """
   @spec ensure_active_host(room_id(), owner_sub()) ::
           :ok | {:error, :not_found | :forbidden_host | :invalid_room_id | storage_error()}
@@ -178,10 +213,15 @@ defmodule World.Rooms.Lease do
          {:ok, %Room{} = room} <- get_room(room_id) do
       room = lease_view(room)
 
-      if room.state == "active" and room.active_host_sub == sub do
-        :ok
-      else
-        {:error, :forbidden_host}
+      cond do
+        room.state == "active" and room.active_host_sub == sub ->
+          :ok
+
+        room.state == "dormant" and room.active_host_sub == sub ->
+          :ok
+
+        true ->
+          authorize_host_role(room, sub)
       end
     end
   end
@@ -189,13 +229,15 @@ defmodule World.Rooms.Lease do
   def ensure_active_host(_, _), do: {:error, :invalid_room_id}
 
   @doc """
-  x0080 / x00a1: Graceful Handover stage A. Caller must be `active_host_sub` or `owner_sub`.
+  x0080 / x00a1 / #308: Graceful Handover stage A. Caller must be live/claimed
+  `active_host_sub` or `owner_sub`.
 
-  `target_sub` binary → record `handover_candidate_sub` and go **dormant** (no lease).
+  `target_sub` binary → record `handover_candidate_sub` and go **dormant** (no live lease).
   While a candidate is already pending, another `target_sub` **replaces** it (re-nominate;
   cancel via `nil` is not required first).
-  `nil` → dormant and clear candidate. Does not change `owner_sub`.
-  Lease is granted only via `accept_handover/2`.
+  `nil` → dormant and clear candidate / claim. Does not change `owner_sub`.
+  Live lease is granted only via host mutating proof (`activate_as_host` / renew) after
+  `accept_handover/2` claim (or owner resume / takeover claim).
   """
   @spec handover(room_id(), owner_sub(), owner_sub() | nil) ::
           {:ok, Room.t()}
@@ -225,8 +267,11 @@ defmodule World.Rooms.Lease do
   def handover(_, _, _), do: {:error, :invalid_target}
 
   @doc """
-  x00a1: Handover stage B — caller must equal unexpired `handover_candidate_sub`.
-  CAS sets active_host + lease, clears candidate and overlay.
+  x00a1 / #308: Handover stage B — caller must equal unexpired `handover_candidate_sub`.
+
+  CAS records claimed host (`active_host_sub`) while staying **dormant**. Sets
+  `host_lease_expires_at` as a **claim TTL** (`:host_claim_ttl_seconds`, default 900;
+  Public still requires `state=active`). Expired claims are projected clear on read and swept.
   """
   @spec accept_handover(room_id(), owner_sub()) ::
           {:ok, Room.t()}
@@ -265,8 +310,11 @@ defmodule World.Rooms.Lease do
   end
 
   @doc """
-  x0080 / x009e: Manual Takeover CAS — dormant or lease-expired, and caller is
-  `owner_sub` or listed in `eligible_host_subs`.
+  x0080 / x009e / #308: Manual Takeover CAS — unclaimed dormant or lease/claim-expired, and
+  caller is `owner_sub` or listed in `eligible_host_subs`.
+
+  Records claimed host while staying **dormant**, with `host_lease_expires_at` as claim TTL
+  (Public still requires `state=active`). Crash before first mutate → TTL / sweeper frees the claim.
   """
   @spec takeover(room_id(), owner_sub()) ::
           {:ok, Room.t()}
@@ -285,15 +333,16 @@ defmodule World.Rooms.Lease do
          :ok <- authorize_takeover_caller(room, caller_sub),
          :ok <- reject_pending_handover_steal(room) do
       now = DateTime.utc_now() |> DateTime.truncate(:second)
-      expires = DateTime.add(now, host_lease_ttl_seconds(), :second)
+      claim_expires = DateTime.add(now, host_claim_ttl_seconds(), :second)
 
       # Host identity change: clear overlay (bump revision) so prior host inventory
       # cannot leak into the new host's composed scene — even if sweeper has not run.
       # x00a1: refuse while unexpired candidate remains (SQL also gates).
+      # #308: claim + claim TTL — Public live only after host mutating API.
       sql = """
       UPDATE rooms
       SET active_host_sub = ?,
-          state = 'active',
+          state = 'dormant',
           host_lease_expires_at = ?,
           handover_candidate_sub = NULL,
           handover_candidate_expires_at = NULL,
@@ -301,9 +350,8 @@ defmodule World.Rooms.Lease do
           updated_at = CURRENT_TIMESTAMP
       WHERE room_id = ?
         AND (
-          state = 'dormant'
-          OR host_lease_expires_at IS NULL
-          OR host_lease_expires_at <= ?
+          (state = 'dormant' AND active_host_sub IS NULL)
+          OR (host_lease_expires_at IS NOT NULL AND host_lease_expires_at <= ?)
         )
         AND (
           handover_candidate_sub IS NULL
@@ -313,7 +361,7 @@ defmodule World.Rooms.Lease do
         AND #{overlay_clear_headroom_sql()}
       """
 
-      case World.Repo.query(sql, [caller_sub, expires, room_id, now, now]) do
+      case World.Repo.query(sql, [caller_sub, claim_expires, room_id, now, now]) do
         {:ok, %{num_rows: 1}} -> get_room(room_id)
         {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
         {:error, error} -> storage_error(error, :takeover)
@@ -336,8 +384,9 @@ defmodule World.Rooms.Lease do
   end
 
   @doc """
-  x0080 / x009e / x00a1: sweep lease-expired active sessions to dormant, and clear
-  expired handover candidates (durable counterpart to `lease_view` projection).
+  x0080 / x009e / x00a1 / #308: sweep lease-expired **active** sessions to dormant,
+  clear expired **claimed-dormant** host claims, and clear expired handover candidates
+  (durable counterpart to `lease_view` projection).
 
   Returns `{ok_count, err_count}`. `err_count` includes stride-ceiling skips
   (due but cannot clear overlay without GenRev regression) so zombies are visible
@@ -347,6 +396,7 @@ defmodule World.Rooms.Lease do
   def expire_due_host_leases do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
     _ = expire_due_handover_candidates(now)
+    {claim_cleared, claim_blocked} = expire_due_host_claims(now)
 
     sql = """
     UPDATE rooms
@@ -364,7 +414,7 @@ defmodule World.Rooms.Lease do
 
     case World.Repo.query(sql, [now]) do
       {:ok, %{num_rows: n}} when is_integer(n) ->
-        blocked = count_due_overlay_stride_blocked(now)
+        blocked = count_due_overlay_stride_blocked(now) + claim_blocked
 
         if blocked > 0 do
           Logger.warning(
@@ -372,14 +422,96 @@ defmodule World.Rooms.Lease do
           )
         end
 
-        {n, blocked}
+        {n + claim_cleared, blocked}
 
       {:ok, _} ->
-        {0, count_due_overlay_stride_blocked(now)}
+        {claim_cleared, count_due_overlay_stride_blocked(now) + claim_blocked}
 
       {:error, error} ->
         _ = storage_error(error, :expire_due_host_leases)
-        {0, 1}
+        {claim_cleared, 1 + claim_blocked}
+    end
+  end
+
+  # #308: free expired claims. Empty overlay → no revision bump; non-empty → clear+bump.
+  defp expire_due_host_claims(now) do
+    emptied = expire_due_host_claims_keep_overlay(now)
+    cleared = expire_due_host_claims_clear_overlay(now)
+    total = emptied + cleared
+
+    if total > 0 do
+      Logger.info("host claim sweep: expired=#{total}")
+    end
+
+    {total, count_due_claim_overlay_stride_blocked(now)}
+  end
+
+  defp expire_due_host_claims_keep_overlay(now) do
+    sql = """
+    UPDATE rooms
+    SET active_host_sub = NULL,
+        host_lease_expires_at = NULL,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE state = 'dormant'
+      AND active_host_sub IS NOT NULL
+      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
+      AND COALESCE(json_array_length(json_extract(session_overlay, '$.entries')), 0) = 0
+    """
+
+    case World.Repo.query(sql, [now]) do
+      {:ok, %{num_rows: n}} when is_integer(n) ->
+        n
+
+      {:ok, _} ->
+        0
+
+      {:error, error} ->
+        _ = storage_error(error, :expire_due_host_claims)
+        0
+    end
+  end
+
+  defp expire_due_host_claims_clear_overlay(now) do
+    sql = """
+    UPDATE rooms
+    SET active_host_sub = NULL,
+        host_lease_expires_at = NULL,
+        session_overlay = #{cleared_overlay_sql()},
+        updated_at = CURRENT_TIMESTAMP
+    WHERE state = 'dormant'
+      AND active_host_sub IS NOT NULL
+      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
+      AND COALESCE(json_array_length(json_extract(session_overlay, '$.entries')), 0) > 0
+      AND #{overlay_clear_headroom_sql()}
+    """
+
+    case World.Repo.query(sql, [now]) do
+      {:ok, %{num_rows: n}} when is_integer(n) ->
+        n
+
+      {:ok, _} ->
+        0
+
+      {:error, error} ->
+        _ = storage_error(error, :expire_due_host_claims)
+        0
+    end
+  end
+
+  defp count_due_claim_overlay_stride_blocked(now) do
+    sql = """
+    SELECT COUNT(*) AS c
+    FROM rooms
+    WHERE state = 'dormant'
+      AND active_host_sub IS NOT NULL
+      AND (host_lease_expires_at IS NULL OR host_lease_expires_at <= ?)
+      AND COALESCE(json_array_length(json_extract(session_overlay, '$.entries')), 0) > 0
+      AND NOT (#{overlay_clear_headroom_sql()})
+    """
+
+    case World.Repo.query(sql, [now]) do
+      {:ok, %{rows: [[c]]}} when is_integer(c) -> c
+      _ -> 0
     end
   end
 
@@ -427,19 +559,28 @@ defmodule World.Rooms.Lease do
 
     cond do
       room.state == "active" and room.active_host_sub == caller_sub -> :ok
+      # #308: claimed-not-live host may cancel / re-nominate before first mutate.
+      room.state == "dormant" and room.active_host_sub == caller_sub -> :ok
       room.owner_sub == caller_sub -> :ok
       true -> {:error, :forbidden_host}
     end
   end
 
-  # Read-only: expired lease looks dormant; expired handover candidate is cleared
-  # without writing (GET / Waiting poll safe). Durable candidate clear is sweeper.
+  # Read-only: expired live lease / claim TTL look unclaimed dormant; expired handover
+  # candidate cleared without writing (GET / Waiting poll safe). Durable clear is sweeper.
   defp lease_view(%Room{} = room) do
     room =
-      if room.state == "active" and not lease_valid?(room.host_lease_expires_at) do
-        %{room | state: "dormant", active_host_sub: nil, host_lease_expires_at: nil}
-      else
-        room
+      cond do
+        room.state == "active" and not lease_valid?(room.host_lease_expires_at) ->
+          %{room | state: "dormant", active_host_sub: nil, host_lease_expires_at: nil}
+
+        # #308: claimed-dormant with past/missing claim TTL → unclaimed for authorize / CTA.
+        room.state == "dormant" and is_binary(room.active_host_sub) and
+            not lease_valid?(room.host_lease_expires_at) ->
+          %{room | active_host_sub: nil, host_lease_expires_at: nil}
+
+        true ->
+          room
       end
 
     clear_expired_candidate_projection(room)
@@ -460,14 +601,60 @@ defmodule World.Rooms.Lease do
     end
   end
 
-  # Host Token path: renew self OR claim from dormant/expired only (never steal live host).
-  # Valid-lease self-renew keeps overlay; dormant/expired claim clears+bumps (x009e).
+  # Mutating activate path: renew self OR promote dormant/claim OR take expired other host.
+  # Self / unclaimed promote keeps overlay (no revision bump) so GET→mutate stays coherent (#308).
+  # Expired-other / host-change claim clears+bumps (x009e).
   # x00a1: claim SQL refuses unexpired handover_candidate (owner resume cannot wipe nominate).
   defp cas_activate_host_token(room_id, sub) do
     case cas_renew_active_host_while_lease_valid(room_id, sub) do
-      {:ok, _} = ok -> ok
-      {:error, :conflict} -> cas_claim_host_clearing_overlay(room_id, sub)
-      {:error, _} = err -> err
+      {:ok, _} = ok ->
+        ok
+
+      {:error, :conflict} ->
+        case cas_promote_self_or_unclaimed(room_id, sub) do
+          {:ok, _} = ok -> ok
+          {:error, :conflict} -> cas_claim_host_clearing_overlay(room_id, sub)
+          {:error, _} = err -> err
+        end
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  # #308: first live proof from durable dormant (unclaimed or unexpired self-claim) — keep overlay.
+  # Lease-expired `state=active` rows still go through clear-overlay claim (x009e session end).
+  defp cas_promote_self_or_unclaimed(room_id, sub) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    expires = DateTime.add(now, host_lease_ttl_seconds(), :second)
+
+    sql = """
+    UPDATE rooms
+    SET active_host_sub = ?,
+        state = 'active',
+        host_lease_expires_at = ?,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE room_id = ?
+      AND state = 'dormant'
+      AND (
+        active_host_sub IS NULL
+        OR (
+          active_host_sub = ?
+          AND host_lease_expires_at IS NOT NULL
+          AND host_lease_expires_at > ?
+        )
+      )
+      AND (
+        handover_candidate_sub IS NULL
+        OR handover_candidate_expires_at IS NULL
+        OR handover_candidate_expires_at <= ?
+      )
+    """
+
+    case World.Repo.query(sql, [sub, expires, room_id, sub, now, now]) do
+      {:ok, %{num_rows: 1}} -> get_room(room_id)
+      {:ok, %{num_rows: 0}} -> {:error, :conflict}
+      {:error, error} -> storage_error(error, :activate_as_host)
     end
   end
 
@@ -499,6 +686,7 @@ defmodule World.Rooms.Lease do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
     expires = DateTime.add(now, host_lease_ttl_seconds(), :second)
 
+    # #308: promote unclaimed / self-claim / lease-expired only — never steal a live claim.
     sql = """
     UPDATE rooms
     SET active_host_sub = ?,
@@ -509,6 +697,11 @@ defmodule World.Rooms.Lease do
         session_overlay = #{cleared_overlay_sql()},
         updated_at = CURRENT_TIMESTAMP
     WHERE room_id = ?
+      AND (
+        active_host_sub IS NULL
+        OR active_host_sub = ?
+        OR (host_lease_expires_at IS NOT NULL AND host_lease_expires_at <= ?)
+      )
       AND (
         state = 'dormant'
         OR host_lease_expires_at IS NULL
@@ -522,7 +715,7 @@ defmodule World.Rooms.Lease do
       AND #{overlay_clear_headroom_sql()}
     """
 
-    case World.Repo.query(sql, [sub, expires, room_id, now, now]) do
+    case World.Repo.query(sql, [sub, expires, room_id, sub, now, now, now]) do
       {:ok, %{num_rows: 1}} -> get_room(room_id)
       {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
       {:error, error} -> storage_error(error, :activate_as_host)
@@ -566,26 +759,35 @@ defmodule World.Rooms.Lease do
     WHERE room_id = ?
       AND (
         (state = 'active' AND active_host_sub = ?)
+        OR (state = 'dormant' AND active_host_sub = ?)
         OR owner_sub = ?
       )
       AND #{overlay_clear_headroom_sql()}
     """
 
-    case World.Repo.query(sql, [target_sub, cand_expires, room_id, caller_sub, caller_sub]) do
+    case World.Repo.query(sql, [
+           target_sub,
+           cand_expires,
+           room_id,
+           caller_sub,
+           caller_sub,
+           caller_sub
+         ]) do
       {:ok, %{num_rows: 1}} -> get_room(room_id)
       {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
       {:error, error} -> storage_error(error, :handover)
     end
   end
 
+  # #308: accept claims host credential — dormant + claim TTL (Public stays empty).
   defp cas_handover_accept(room_id, caller_sub) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
-    expires = DateTime.add(now, host_lease_ttl_seconds(), :second)
+    claim_expires = DateTime.add(now, host_claim_ttl_seconds(), :second)
 
     sql = """
     UPDATE rooms
     SET active_host_sub = ?,
-        state = 'active',
+        state = 'dormant',
         host_lease_expires_at = ?,
         handover_candidate_sub = NULL,
         handover_candidate_expires_at = NULL,
@@ -603,7 +805,7 @@ defmodule World.Rooms.Lease do
       AND #{overlay_clear_headroom_sql()}
     """
 
-    case World.Repo.query(sql, [caller_sub, expires, room_id, caller_sub, now, now]) do
+    case World.Repo.query(sql, [caller_sub, claim_expires, room_id, caller_sub, now, now]) do
       {:ok, %{num_rows: 1}} -> get_room(room_id)
       {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
       {:error, error} -> storage_error(error, :accept_handover)
@@ -623,12 +825,13 @@ defmodule World.Rooms.Lease do
     WHERE room_id = ?
       AND (
         (state = 'active' AND active_host_sub = ?)
+        OR (state = 'dormant' AND active_host_sub = ?)
         OR owner_sub = ?
       )
       AND #{overlay_clear_headroom_sql()}
     """
 
-    case World.Repo.query(sql, [room_id, caller_sub, caller_sub]) do
+    case World.Repo.query(sql, [room_id, caller_sub, caller_sub, caller_sub]) do
       {:ok, %{num_rows: 1}} -> get_room(room_id)
       {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
       {:error, error} -> storage_error(error, :handover)
@@ -639,6 +842,14 @@ defmodule World.Rooms.Lease do
     case Application.get_env(:world, :host_lease_ttl_seconds, @host_lease_ttl_default_seconds) do
       n when is_integer(n) and n > 0 -> n
       _ -> @host_lease_ttl_default_seconds
+    end
+  end
+
+  # #308: longer than live lease by default — cold host spawn must finish before claim frees.
+  defp host_claim_ttl_seconds do
+    case Application.get_env(:world, :host_claim_ttl_seconds, @host_claim_ttl_default_seconds) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> @host_claim_ttl_default_seconds
     end
   end
 

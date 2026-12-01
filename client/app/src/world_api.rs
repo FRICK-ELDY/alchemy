@@ -37,6 +37,35 @@ fn default_unknown_state() -> String {
     "unknown".into()
 }
 
+/// Waiting Takeover CTA: unclaimed dormant only (#308 — claimed-dormant is not free).
+pub fn waiting_can_takeover(summary: &RoomSummary) -> bool {
+    summary.state == "dormant"
+        && summary.handover_candidate_sub.is_none()
+        && summary.active_host_sub.is_none()
+}
+
+/// #308: local already holds claimed-dormant (accept/takeover done; not yet Public-live).
+pub fn waiting_claimed_by_local(summary: &RoomSummary, local_sub: &str) -> bool {
+    summary.state == "dormant"
+        && summary.active_host_sub.as_deref() == Some(local_sub)
+        && summary.handover_candidate_sub.is_none()
+}
+
+/// Waiting Host Rescue / auto-start: pending nominate **or** already claimed by local (#308).
+pub fn waiting_should_host(summary: &RoomSummary, local_sub: &str) -> bool {
+    if summary.state != "dormant" {
+        return false;
+    }
+    if summary
+        .handover_candidate_sub
+        .as_deref()
+        .is_some_and(|s| s == local_sub)
+    {
+        return true;
+    }
+    waiting_claimed_by_local(summary, local_sub)
+}
+
 #[derive(Debug, Deserialize)]
 struct RoomsListResponse {
     rooms: Vec<RoomSummary>,
@@ -278,5 +307,57 @@ mod tests {
         assert!(map_put_visibility_http_status(200).is_err());
         assert!(map_put_visibility_http_status(500).is_err());
         assert!(map_put_visibility_http_status(422).is_err());
+    }
+
+    fn summary(
+        state: &str,
+        active_host_sub: Option<&str>,
+        handover_candidate_sub: Option<&str>,
+    ) -> RoomSummary {
+        RoomSummary {
+            room_id: "r".into(),
+            visibility: "public".into(),
+            owner_sub: "owner".into(),
+            role_hint: "joinable".into(),
+            state: state.into(),
+            active_host_sub: active_host_sub.map(str::to_string),
+            handover_candidate_sub: handover_candidate_sub.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn waiting_can_takeover_requires_unclaimed_dormant() {
+        assert!(waiting_can_takeover(&summary("dormant", None, None)));
+        assert!(!waiting_can_takeover(&summary(
+            "dormant",
+            Some("claimer"),
+            None
+        )));
+        assert!(!waiting_can_takeover(&summary(
+            "dormant",
+            None,
+            Some("cand")
+        )));
+        assert!(!waiting_can_takeover(&summary("active", Some("h"), None)));
+    }
+
+    #[test]
+    fn waiting_should_host_covers_nominate_and_claim() {
+        let me = "me";
+        assert!(waiting_should_host(&summary("dormant", None, Some(me)), me));
+        assert!(waiting_claimed_by_local(
+            &summary("dormant", Some(me), None),
+            me
+        ));
+        assert!(waiting_should_host(&summary("dormant", Some(me), None), me));
+        assert!(!waiting_claimed_by_local(
+            &summary("dormant", None, Some(me)),
+            me
+        ));
+        assert!(!waiting_should_host(
+            &summary("dormant", Some("other"), None),
+            me
+        ));
+        assert!(!waiting_should_host(&summary("dormant", None, None), me));
     }
 }

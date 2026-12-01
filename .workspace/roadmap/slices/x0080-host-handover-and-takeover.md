@@ -39,16 +39,16 @@ Zenoh HandoverNotice ──hint only──► 指名先が world を確認して
 |:---|:---|
 | `owner_sub` | 永続オーナー（既存） |
 | `active_host_sub` | 現計算ホスト。無しは `null` |
-| `state` | `active` \| `dormant`（default `dormant`；初回 Host Token / Start で `active`） |
-| host lease | `active` 中の心跳期限（実装は DB 列またはメモリ台帳。TTL 超過で dormant） |
+| `state` | `active` \| `dormant`（default `dormant`；**#308**: 初回 host mutating / Start 証明で `active`。Host Token 発行のみでは `dormant` のまま） |
+| host lease | DB 列 `host_lease_expires_at`。`state=active` では心跳期限（TTL 超過 → dormant）。**#308**: `state=dormant` + `active_host_sub` ありでは **claim TTL**（同じ列；既定は live より長い `host_claim_ttl_seconds`）。Public は常に `active`+未期限切れのみ |
 
 ### API
 
 | 経路 | 認可 | 効果 |
 |:---|:---|:---|
-| `POST /api/v1/rooms/:id/handover` `{ target_sub }` | caller = `active_host_sub` または `owner_sub` | 指名 → `active`；`null` → dormant |
-| `POST /api/v1/rooms/:id/takeover` | Visibility ACL + CAS（dormant / lease 切れ） | `active_host_sub = caller`・`active` |
-| Host Token 発行 | 上記「保証する」の host 条件 | 不一致は 403 |
+| `POST /api/v1/rooms/:id/handover` `{ target_sub }` | caller = `active_host_sub` または `owner_sub` | 指名 → candidate + **dormant**（lease なし；x00a1）；`null` → dormant + claim/candidate クリア |
+| `POST /api/v1/rooms/:id/takeover` | Visibility ACL + CAS（unclaimed dormant / lease 切れ） | `active_host_sub = caller`・**dormant**（#308: lease / Public live は初回 host mutating） |
+| Host Token 発行 | 上記「保証する」の host 条件 | 不一致は 403。**#308**: 発行だけでは `active` にしない |
 | `GET /api/v1/rooms` | 既存 visibility | 要約に `state` / `active_host_sub`。稼働投影は `active` のみ（クエリで mine は dormant 可） |
 
 ### client

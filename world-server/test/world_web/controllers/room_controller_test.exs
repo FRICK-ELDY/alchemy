@@ -110,12 +110,16 @@ defmodule WorldWeb.RoomControllerTest do
     assert %{"error" => "missing_room_token"} = json_response(denied, 401)
   end
 
+  # #308: Host Token alone stays dormant; mutating proof (or direct activate) goes live.
   defp activate_host!(signer, sub, room_id) do
-    assert %{"role" => "host", "state" => "active"} =
+    assert %{"role" => "host", "state" => "dormant"} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, sub)
              |> post("/api/v1/rooms/#{room_id}/tokens", token_params(%{role: "host"}))
              |> json_response(200)
+
+    assert {:ok, %{state: "active", active_host_sub: ^sub}} =
+             World.Rooms.activate_as_host(room_id, sub)
   end
 
   test "lists visible rooms without secrets (x007c / x0080 active-only public)", %{
@@ -137,7 +141,7 @@ defmodule WorldWeb.RoomControllerTest do
              |> post("/api/v1/rooms", %{room_id: "cat-private", visibility: "private"})
              |> json_response(201)
 
-    # x0080: create leaves dormant — Public catalog empty until host activates.
+    # x0080 / #308: create + host token leave dormant — Public empty until host mutating proof.
     dormant_public =
       build_conn()
       |> TestAuthHelpers.put_auth(signer, guest)
@@ -145,6 +149,20 @@ defmodule WorldWeb.RoomControllerTest do
       |> json_response(200)
 
     refute "cat-public" in Enum.map(dormant_public["rooms"], & &1["room_id"])
+
+    assert %{"role" => "host", "state" => "dormant"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/cat-public/tokens", token_params(%{role: "host"}))
+             |> json_response(200)
+
+    token_only_public =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, guest)
+      |> get("/api/v1/rooms")
+      |> json_response(200)
+
+    refute "cat-public" in Enum.map(token_only_public["rooms"], & &1["room_id"])
 
     activate_host!(signer, owner, "cat-public")
     activate_host!(signer, owner, "cat-private")
@@ -765,14 +783,14 @@ defmodule WorldWeb.RoomControllerTest do
 
     assert %{"room_id" => "attest"} = json_response(conn, 201)
 
-    %{"token" => host_token} =
-      build_conn()
-      |> TestAuthHelpers.put_auth(signer, sub)
-      |> post(
-        "/api/v1/rooms/attest/tokens",
-        token_params(%{role: "host", session_pub: TestAuthHelpers.session_pub_b64(pub)})
-      )
-      |> json_response(200)
+    assert %{"token" => host_token, "state" => "dormant"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, sub)
+             |> post(
+               "/api/v1/rooms/attest/tokens",
+               token_params(%{role: "host", session_pub: TestAuthHelpers.session_pub_b64(pub)})
+             )
+             |> json_response(200)
 
     body =
       build_conn()
@@ -788,6 +806,9 @@ defmodule WorldWeb.RoomControllerTest do
     assert body["expires_in"] > 0
     assert body["room_id"] == "attest"
     assert body["host_generation"] == 1
+
+    # #308: first host_keys promotes dormant → live Public session.
+    assert {:ok, %{state: "active", active_host_sub: ^sub}} = World.Rooms.get("attest")
 
     # Same pub → same generation; different pub → bump (x003a).
     body2 =
@@ -1158,7 +1179,7 @@ defmodule WorldWeb.RoomControllerTest do
 
     assert body["room_id"] == "scene-room"
     assert body["owner_sub"] == sub
-    # x009e: host token activate bumps overlay once (dormant claim); packed stays monotonic.
+    # #308: Host Token + GET scene do not activate; revision stays at create baseline.
     assert {:ok, canon, overlay} = World.Rooms.unpack_revision(body["revision"])
     assert canon == 1
     assert overlay >= 0
@@ -1991,13 +2012,18 @@ defmodule WorldWeb.RoomControllerTest do
              |> post("/api/v1/rooms/ho-1/handover/accept", %{})
              |> json_response(403)
 
-    assert %{"state" => "active", "active_host_sub" => ^guest, "handover_candidate_sub" => nil} =
+    # #308: accept claims host credential only — still dormant until mutating proof.
+    assert %{
+             "state" => "dormant",
+             "active_host_sub" => ^guest,
+             "handover_candidate_sub" => nil
+           } =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, guest)
              |> post("/api/v1/rooms/ho-1/handover/accept", %{})
              |> json_response(200)
 
-    assert %{"role" => "host", "active_host_sub" => ^guest} =
+    assert %{"role" => "host", "state" => "dormant", "active_host_sub" => ^guest} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, guest)
              |> post("/api/v1/rooms/ho-1/tokens", token_params(%{role: "host"}))
@@ -2042,7 +2068,7 @@ defmodule WorldWeb.RoomControllerTest do
              |> post("/api/v1/rooms/#{room}/handover", %{target_sub: guest})
              |> json_response(200)
 
-    assert %{"state" => "active", "active_host_sub" => ^guest} =
+    assert %{"state" => "dormant", "active_host_sub" => ^guest} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, guest)
              |> post("/api/v1/rooms/#{room}/handover/accept", %{})
@@ -2125,7 +2151,7 @@ defmodule WorldWeb.RoomControllerTest do
     assert :ok = World.Rooms.set_editor_subs(room, owner, [editor])
     assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [editor])
 
-    assert %{"state" => "active", "active_host_sub" => ^editor} =
+    assert %{"state" => "dormant", "active_host_sub" => ^editor} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, editor)
              |> post("/api/v1/rooms/#{room}/takeover", %{})
@@ -2139,6 +2165,8 @@ defmodule WorldWeb.RoomControllerTest do
         token_params(%{role: "host", session_pub: TestAuthHelpers.session_pub_b64(pub)})
       )
       |> json_response(200)
+
+    assert {:ok, %{state: "active"}} = World.Rooms.activate_as_host(room, editor)
 
     scene =
       build_conn()
@@ -2239,7 +2267,7 @@ defmodule WorldWeb.RoomControllerTest do
 
     assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [guest])
 
-    assert %{"state" => "active", "active_host_sub" => ^guest} =
+    assert %{"state" => "dormant", "active_host_sub" => ^guest} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, guest)
              |> post("/api/v1/rooms/#{room}/takeover", %{})
@@ -2661,7 +2689,8 @@ defmodule WorldWeb.RoomControllerTest do
              |> put("/api/v1/rooms/to-1/eligible_hosts", %{subs: [guest_a, guest_b]})
              |> json_response(200)
 
-    assert %{"state" => "active", "active_host_sub" => ^guest_a} =
+    # #308: takeover claims credential only (dormant); second claim conflicts.
+    assert %{"state" => "dormant", "active_host_sub" => ^guest_a} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, guest_a)
              |> post("/api/v1/rooms/to-1/takeover", %{})

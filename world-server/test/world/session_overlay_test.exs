@@ -50,7 +50,9 @@ defmodule World.SessionOverlayTest do
     assert {:ok, _} = Rooms.set_eligible_host_subs(room_id, @owner, [@guest])
     assert {:ok, updated} = Rooms.takeover(room_id, @guest)
     assert updated.active_host_sub == @guest
-    assert updated.state == "active"
+    # #308: takeover claims dormant + claim TTL (not Public-live).
+    assert updated.state == "dormant"
+    assert match?(%DateTime{}, updated.host_lease_expires_at)
   end
 
   test "lease-expired takeover clears prior host overlay without sweeper" do

@@ -60,9 +60,11 @@ defmodule World.RoomsTest do
 
     assert {:error, :forbidden_host} = Rooms.accept_handover("ho-acc", other)
     assert {:ok, accepted} = Rooms.accept_handover("ho-acc", guest)
-    assert accepted.state == "active"
+    # #308: accept claims host + claim TTL; live Public lease from later activate / mutate.
+    assert accepted.state == "dormant"
     assert accepted.active_host_sub == guest
     assert accepted.handover_candidate_sub == nil
+    assert match?(%DateTime{}, accepted.host_lease_expires_at)
   end
 
   test "append_scene_entry rejects over entry budget (x00a2)" do
@@ -387,6 +389,61 @@ defmodule World.RoomsTest do
     assert {:ok, %Room{state: "dormant", active_host_sub: nil}} = Rooms.get("lease-1")
   end
 
+  test "claimed-dormant TTL frees stuck claim for takeover (#308)" do
+    guest_a = "c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1"
+    guest_b = "c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c2c2"
+    assert {:ok, "claim-ttl", _, _} = Rooms.create("claim-ttl", @owner)
+    assert {:ok, _} = Rooms.set_eligible_host_subs("claim-ttl", @owner, [guest_a, guest_b])
+
+    assert {:ok, claimed} = Rooms.takeover("claim-ttl", guest_a)
+    assert claimed.state == "dormant"
+    assert claimed.active_host_sub == guest_a
+    assert match?(%DateTime{}, claimed.host_lease_expires_at)
+
+    # #308: claim TTL (`host_claim_ttl_seconds`) is longer than live lease (300s).
+    claim_ttl = Application.fetch_env!(:world, :host_claim_ttl_seconds)
+    live_ttl = Application.fetch_env!(:world, :host_lease_ttl_seconds)
+    assert claim_ttl > live_ttl
+
+    remaining =
+      DateTime.diff(
+        claimed.host_lease_expires_at,
+        DateTime.utc_now() |> DateTime.truncate(:second)
+      )
+
+    assert remaining > live_ttl
+    assert remaining <= claim_ttl
+
+    # Before TTL: other eligible cannot steal; owner cannot resume activate.
+    assert {:error, :conflict} = Rooms.takeover("claim-ttl", guest_b)
+    assert {:error, :forbidden_host} = Rooms.activate_as_host("claim-ttl", @owner)
+
+    stale = DateTime.add(DateTime.utc_now(), -10, :second) |> DateTime.truncate(:second)
+
+    assert {:ok, %{num_rows: 1}} =
+             World.Repo.query(
+               """
+               UPDATE rooms
+               SET host_lease_expires_at = ?
+               WHERE room_id = ?
+               """,
+               [stale, "claim-ttl"]
+             )
+
+    # Read projection frees claim before durable sweep.
+    assert {:ok, projected} = Rooms.get_session("claim-ttl")
+    assert projected.state == "dormant"
+    assert is_nil(projected.active_host_sub)
+
+    assert {1, 0} = Rooms.expire_due_host_leases()
+
+    assert {:ok, %Room{state: "dormant", active_host_sub: nil, host_lease_expires_at: nil}} =
+             Rooms.get("claim-ttl")
+
+    assert {:ok, %Room{active_host_sub: ^guest_b, state: "dormant"}} =
+             Rooms.takeover("claim-ttl", guest_b)
+  end
+
   test "handover and takeover CAS (x0080 / x00a1)" do
     guest = "88888888-8888-8888-8888-888888888888"
     assert {:ok, "ht-1", _, _} = Rooms.create("ht-1", @owner)
@@ -405,12 +462,12 @@ defmodule World.RoomsTest do
     assert {:error, :conflict} = Rooms.takeover("ht-1", guest)
     assert {:error, :forbidden_host} = Rooms.activate_as_host("ht-1", @owner)
 
-    assert {:ok, %Room{active_host_sub: ^guest, state: "active", handover_candidate_sub: nil}} =
+    assert {:ok, %Room{active_host_sub: ^guest, state: "dormant", handover_candidate_sub: nil}} =
              Rooms.accept_handover("ht-1", guest)
 
     assert {:error, :conflict} = Rooms.takeover("ht-1", @owner)
     assert {:ok, _} = Rooms.handover("ht-1", guest, nil)
-    assert {:ok, %Room{active_host_sub: ^guest, state: "active"}} = Rooms.takeover("ht-1", guest)
+    assert {:ok, %Room{active_host_sub: ^guest, state: "dormant"}} = Rooms.takeover("ht-1", guest)
   end
 
   test "lease_view hides expired handover candidate (x00a1)" do
@@ -517,17 +574,17 @@ defmodule World.RoomsTest do
              )
   end
 
-  test "owner Host Token activate cannot overwrite live takeover host (x0080)" do
+  test "owner activate cannot overwrite claimed takeover host (x0080 / #308)" do
     guest = "98989898-9898-9898-9898-989898989898"
     assert {:ok, "race-1", _, _} = Rooms.create("race-1", @owner)
     assert {:ok, %Room{state: "dormant"}} = Rooms.get("race-1")
     assert {:ok, _} = Rooms.set_eligible_host_subs("race-1", @owner, [guest])
     assert {:ok, _} = Rooms.takeover("race-1", guest)
-    # Full path: authorize fails once takeover committed.
+    # Full path: authorize fails once takeover claim committed.
     assert {:error, :forbidden_host} = Rooms.activate_as_host("race-1", @owner)
-    # TOCTOU window after authorize-OK on dormant: CAS alone must not steal live host.
+    # TOCTOU window after authorize-OK on dormant: CAS alone must not steal claim.
     assert {:error, :conflict} = Rooms.activate_as_host_cas("race-1", @owner)
-    assert {:ok, %Room{active_host_sub: ^guest, state: "active"}} = Rooms.get("race-1")
+    assert {:ok, %Room{active_host_sub: ^guest, state: "dormant"}} = Rooms.get("race-1")
   end
 
   test "renew_host_lease CAS conflicts when active_host was stolen (x0080)" do

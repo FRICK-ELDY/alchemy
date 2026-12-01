@@ -24,16 +24,22 @@ defmodule World.Rooms do
   `room_key` via **epoch CAS** (lost concurrent rotate retries); previous key retained in
   `RoomKeyGrace` for ≈ Token TTL (memory-only). Periodic tick stamps null
   `room_key_rotated_at` without rotating (deploy baseline; avoids inserted_at stampede).
-  x0080: `active_host_sub` / `state` / host lease separate compute host from `owner_sub`;
-  Public catalog (`mine_only: false`) is `state = active` with unexpired lease only;
-  `mine=1` may include dormant definitions. Handover / takeover / lease sweep are world-authoritative.
+  x0080 / **#308**: `active_host_sub` / `state` / host lease separate compute host from
+  `owner_sub`; Public catalog (`mine_only: false`) is `state = active` with unexpired lease
+  only; `mine=1` may include dormant definitions. Host Token issue does **not** mint live lease —
+  first host mutating API (`renew_host_lease` / `activate_as_host`) does. Takeover / handover
+  accept claim `active_host_sub` while staying dormant with claim TTL on `host_lease_expires_at`
+  until that proof; expired claims are projected clear and swept. Handover / takeover /
+  lease+claim sweep remain world-authoritative.
   **x009e**: `session_overlay` holds active-host temporary entries (dormant clears);
   `composed_scene/1` merges canonical ∥ overlay; takeover requires owner ∪ `eligible_host_subs`.
   **x00a0 / x00d7**: owner `rotate_room_key/2` is HTTP-reachable; auth relation_changed rotates
   social-visibility rooms owned by `affected_owner_subs` (2hop upper bound; CAS) with
   durable outbox + `event_id` idempotent consume.
-  **x00a1**: handover nominates `handover_candidate_sub` and goes **dormant**; lease only after
-  `accept_handover/2`. Null target → dormant + clear candidate. Owner/active-host may
+  **x00a1 / #308**: handover nominates `handover_candidate_sub` and goes **dormant**; accept
+  claims host credential (still dormant + claim TTL on `host_lease_expires_at`);
+  live Public lease after host mutating proof.
+  Null target → dormant + clear candidate. Owner/active-host/claimed-host may
   **re-nominate** (`handover(other)`) to replace a pending candidate without cancel first.
   Unexpired pending candidate blocks owner Host Token claim and takeover (cancel via
   `handover(nil)` or wait for expiry). `lease_view` nulls expired candidates; sweeper

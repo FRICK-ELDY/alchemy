@@ -1346,14 +1346,10 @@ fn kick_waiting_host_session_poll(
         let Ok(summary) = world_api::get_room(&world_url, &access, room_id.as_ref()) else {
             return;
         };
-        // x00a1: nominated = candidate waiting to accept (dormant), not yet active_host.
-        // Takeover CTA only when dormant with **no** pending candidate (else server 409).
-        let nominated = summary
-            .handover_candidate_sub
-            .as_deref()
-            .is_some_and(|s| s == local_sub)
-            && summary.state == "dormant";
-        let can_takeover = summary.state == "dormant" && summary.handover_candidate_sub.is_none();
+        // x00a1 / #308: host CTA = pending nominate **or** already claimed by local.
+        // Takeover only when unclaimed dormant (no candidate, no active_host_sub).
+        let nominated = world_api::waiting_should_host(&summary, local_sub.as_str());
+        let can_takeover = world_api::waiting_can_takeover(&summary);
         let auto_start = nominated && server_operator && !session_enter_active;
         let _ = tx.send(WaitingSessionSnapshot {
             nominated,
@@ -1847,9 +1843,24 @@ fn start_worlds_host(
                     "Accepting handover…",
                     "POST /rooms/:id/handover/accept",
                 );
-                world_api::accept_handover(&world_url, &access, room_id.as_ref())
-                    .map(|_| ())
-                    .map_err(|e| format!("{e:#}"))
+                // #308: skip re-accept when claim TTL still holds (same helper as Waiting CTA).
+                let local_sub = shared_job
+                    .auth
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.local_sub.clone());
+                let already_claimed = local_sub.as_ref().is_some_and(|sub| {
+                    world_api::get_room(&world_url, &access, room_id.as_ref())
+                        .ok()
+                        .is_some_and(|s| world_api::waiting_claimed_by_local(&s, sub))
+                });
+                if already_claimed {
+                    Ok(())
+                } else {
+                    world_api::accept_handover(&world_url, &access, room_id.as_ref())
+                        .map(|_| ())
+                        .map_err(|e| format!("{e:#}"))
+                }
             }
         };
         let mut host_started = false;
