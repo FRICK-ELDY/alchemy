@@ -3,7 +3,7 @@ name = "zenoh-connect"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared Zenoh client open helpers (ZENOH_CONNECT + TLS / mTLS / Relay allocate)"
+description = "Shared Zenoh client open helpers (ZENOH_CONNECT + TLS / mTLS / Relay allocate) and env-bin argv gate (bin_argv, #324)"
 
 [lints]
 workspace = true

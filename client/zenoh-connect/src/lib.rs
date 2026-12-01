@@ -2,12 +2,14 @@
 //!
 //! Guarantees: `ZENOH_CONNECT` endpoint + optional `ZENOH_TLS_ROOT_CA` via JSON5 insert;
 //! optional mTLS client cert/key (`ZENOH_TLS_CONNECT_CERT` / `ZENOH_TLS_CONNECT_KEY`) when set;
-//! optional Relay allocate (`RELAY_ALLOCATE_URL`); world-issued mtls via `EphemeralMtlsIdentity`.
-//! Non-guarantees: endpoint validation beyond string insert.
+//! optional Relay allocate (`RELAY_ALLOCATE_URL`); world-issued mtls via `EphemeralMtlsIdentity`;
+//! shared env-bin argv gate (`bin_argv`, #324).
+//! Non-guarantees: endpoint validation beyond string insert; full CLI parsing.
 
 #![forbid(unsafe_code)]
 
 mod allocate;
+mod bin_argv;
 mod ephemeral;
 
 pub use allocate::{
@@ -15,6 +17,7 @@ pub use allocate::{
     mtls_env_ready, require_wire_cap, should_request_world_mtls, soft_ttl_secs_from_expires_at,
     AllocatedIdentity, WORLD_MTLS_SOFT_TTL_SECS,
 };
+pub use bin_argv::{classify_args, early_cli_or_exit, EarlyCli};
 pub use ephemeral::EphemeralMtlsIdentity;
 
 use anyhow::{anyhow, Result};
