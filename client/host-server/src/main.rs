@@ -87,9 +87,10 @@ use intent_rate::IntentRateLimiter;
 use network_worker::{spawn_network_worker, NetworkWorkerConfig};
 use presence::{lock_or_fatal, PresenceIntents, PRESENCE_SLOT_TTL};
 use room_token::{
-    default_auth_url, earliest_hard_expire, ensure_sealed_manifest, fetch_room_scene,
-    spawn_credential_worker, AuthBrokerInbox, CredentialWorkerConfig, HostCredentialChain,
-    HostPublishSnapshot, ManifestSealCache, RoomTokenVerifier, SharedHostHttpAuth,
+    default_auth_url, earliest_hard_expire, earliest_hard_expire_wall, ensure_sealed_manifest,
+    fetch_room_scene, spawn_credential_worker, AuthBrokerInbox, CredentialWorkerConfig,
+    HostCredentialChain, HostPublishSnapshot, ManifestSealCache, RoomTokenVerifier,
+    SharedHostHttpAuth,
 };
 use session::SessionTable;
 use sim::{LocoMode, PhysicsWorld, USER_ROOT_ENTITY_FIRST};
@@ -992,9 +993,14 @@ fn main() -> Result<()> {
 
     let hard_expire =
         earliest_hard_expire(&[creds.hard_expire_at(), Some(seal_cache.hard_expire_at)]);
+    let hard_expire_wall = earliest_hard_expire_wall(&[
+        creds.hard_expire_wall_at(),
+        Some(seal_cache.hard_expire_wall_at),
+    ]);
     let publish_snapshot = Arc::new(RwLock::new(HostPublishSnapshot::from_sealed(
         &manifest,
         hard_expire,
+        hard_expire_wall,
         0,
     )));
     // Snapshot + sim_state queryables are declared AFTER boot fetch (below) so

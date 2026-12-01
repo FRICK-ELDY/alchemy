@@ -150,7 +150,9 @@ fn scene_from_response(parsed: SceneResponseJson) -> RoomScene {
 /// Replace `shared` only when `incoming.revision` is **strictly greater**.
 ///
 /// Spawn / despawn workers complete HTTP out of order; physics must not let an older
-/// revision overwrite a newer shared scene (x007b). Equal revision is a no-op.
+/// revision overwrite a newer shared scene (x007b). Equal revision is a no-op — does **not**
+/// replace entries at the same revision (no blake3 / local-pollution self-heal; credential
+/// seal resync fail-closes when re-GET does not advance — issue #311).
 /// x0098: **never trust** `incoming.owner_sub` when shared already has one (append/delete
 /// or polluted scene JSON must not diverge from the ledger value seeded by GET).
 /// Only adopt incoming when shared has no owner yet (blank ignored).
