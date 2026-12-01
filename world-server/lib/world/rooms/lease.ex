@@ -27,6 +27,7 @@ defmodule World.Rooms.Lease do
     ]
 
   alias World.Rooms.Room
+  alias World.Rooms.RoomKey
 
   @type room_id :: String.t()
   @type owner_sub :: String.t()
@@ -272,9 +273,7 @@ defmodule World.Rooms.Lease do
 
   defp reject_denied_handover_target(%Room{} = room, target)
        when is_binary(target) and target != "" do
-    if World.Rooms.RoomKey.denied?(room, target),
-      do: {:error, :invalid_target},
-      else: :ok
+    if RoomKey.denied?(room, target), do: {:error, :invalid_target}, else: :ok
   end
 
   @doc """
@@ -309,7 +308,7 @@ defmodule World.Rooms.Lease do
 
     cond do
       # x0105: denied subs cannot accept handover (owner never denied).
-      World.Rooms.RoomKey.denied?(room, caller_sub) ->
+      RoomKey.denied?(room, caller_sub) ->
         {:error, :forbidden_host}
 
       room.handover_candidate_sub != caller_sub ->
@@ -393,7 +392,7 @@ defmodule World.Rooms.Lease do
   defp authorize_takeover_caller(%Room{} = room, sub) do
     cond do
       # x0105: denied before owner/eligible allow (owner never denied).
-      World.Rooms.RoomKey.denied?(room, sub) -> {:error, :forbidden_host}
+      RoomKey.denied?(room, sub) -> {:error, :forbidden_host}
       room.owner_sub == sub -> :ok
       sub in decode_editor_subs(room.eligible_host_subs) -> :ok
       true -> {:error, :forbidden_host}

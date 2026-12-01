@@ -92,24 +92,27 @@ defmodule World.Rooms.RoomKey do
     with {:ok, %Room{} = room} <- get_room(room_id),
          :ok <- owner_matches(room, owner_sub),
          :ok <- validate_kick_target(room.owner_sub, target_sub) do
-      current = decode_editor_subs(room.denied_subs)
-
-      if target_sub in current do
-        # Already denied: no rotate; still clear a matching pending handover candidate.
-        case clear_handover_candidate_if(room, target_sub) do
-          :ok -> {:ok, room.room_key_epoch, current}
-          {:error, _} = err -> err
-        end
-      else
-        case cas_deny_with_rotate(room, [target_sub], :merge, @rotate_cas_attempts) do
-          {:ok, epoch, denied} -> {:ok, epoch, denied}
-          {:error, _} = err -> err
-        end
-      end
+      finish_kick(room, target_sub)
     end
   end
 
   def kick_sub(_, _, _), do: {:error, :invalid_room_id}
+
+  defp finish_kick(%Room{} = room, target_sub) do
+    current = decode_editor_subs(room.denied_subs)
+
+    if target_sub in current do
+      idempotent_kick_result(room, current, target_sub)
+    else
+      cas_deny_with_rotate(room, [target_sub], :merge, @rotate_cas_attempts)
+    end
+  end
+
+  defp idempotent_kick_result(%Room{} = room, current, target_sub) do
+    with :ok <- clear_handover_candidate_if(room, target_sub) do
+      {:ok, room.room_key_epoch, current}
+    end
+  end
 
   defp validate_kick_target(owner_sub, target_sub) do
     cond do
@@ -154,51 +157,52 @@ defmodule World.Rooms.RoomKey do
     next = MapSet.new(cleaned)
 
     if MapSet.subset?(next, prev) do
-      case try_replace_denied_once(room, cleaned) do
-        {:ok, _} = ok ->
-          ok
-
-        :conflict ->
-          case get_room(room.room_id) do
-            {:ok, %Room{} = fresh} -> apply_set_denied(fresh, cleaned, attempts_left - 1)
-            other -> other
-          end
-
-        {:error, :invalid_denied} = err ->
-          err
-
-        {:error, error} ->
-          storage_error(error, :set_denied_subs)
-      end
+      shrink_denied_with_retry(room, cleaned, attempts_left)
     else
-      case cas_deny_with_rotate(room, cleaned, :replace, attempts_left) do
-        {:ok, _epoch, denied} -> {:ok, denied}
-        {:error, _} = err -> err
-      end
+      rotate_replace_denied(room, cleaned, attempts_left)
+    end
+  end
+
+  defp shrink_denied_with_retry(%Room{} = room, cleaned, attempts_left) do
+    case try_replace_denied_once(room, cleaned) do
+      {:ok, _} = ok -> ok
+      :conflict -> retry_set_denied_after_conflict(room.room_id, cleaned, attempts_left - 1)
+      {:error, :invalid_denied} = err -> err
+      {:error, error} -> storage_error(error, :set_denied_subs)
+    end
+  end
+
+  defp rotate_replace_denied(%Room{} = room, cleaned, attempts_left) do
+    case cas_deny_with_rotate(room, cleaned, :replace, attempts_left) do
+      {:ok, _epoch, denied} -> {:ok, denied}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp retry_set_denied_after_conflict(room_id, cleaned, attempts_left) do
+    case get_room(room_id) do
+      {:ok, %Room{} = fresh} -> apply_set_denied(fresh, cleaned, attempts_left)
+      other -> other
     end
   end
 
   # Shrink-only path: epoch CAS so a concurrent kick (epoch bump) forces re-read.
   defp try_replace_denied_once(%Room{} = room, cleaned) do
-    case encode_denied_subs(cleaned) do
-      {:ok, json} ->
-        expected_epoch = room.room_key_epoch
+    with {:ok, json} <- encode_denied_subs(cleaned) do
+      expected_epoch = room.room_key_epoch
 
-        sql = """
-        UPDATE rooms
-        SET denied_subs = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE room_id = ?
-          AND room_key_epoch = ?
-        """
+      sql = """
+      UPDATE rooms
+      SET denied_subs = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE room_id = ?
+        AND room_key_epoch = ?
+      """
 
-        case World.Repo.query(sql, [json, room.room_id, expected_epoch]) do
-          {:ok, %{num_rows: 1}} -> {:ok, cleaned}
-          {:ok, %{num_rows: 0}} -> :conflict
-          {:error, error} -> {:error, error}
-        end
-
-      {:error, :invalid_denied} = err ->
-        err
+      case World.Repo.query(sql, [json, room.room_id, expected_epoch]) do
+        {:ok, %{num_rows: 1}} -> {:ok, cleaned}
+        {:ok, %{num_rows: 0}} -> :conflict
+        {:error, error} -> {:error, error}
+      end
     end
   end
 
@@ -209,39 +213,48 @@ defmodule World.Rooms.RoomKey do
     {:error, :storage_error}
   end
 
-  defp cas_deny_with_rotate(%Room{} = room, adds_or_absolute, mode, attempts_left)
-       when mode in [:merge, :replace] do
-    # Concurrent kick may have already applied the same merge target(s) — stop without
-    # a second rotate (idempotent under race).
-    if mode == :merge and merge_already_applied?(room, adds_or_absolute) do
-      denied = decode_editor_subs(room.denied_subs)
-
-      case clear_handover_candidates_in(room, adds_or_absolute) do
-        :ok -> {:ok, room.room_key_epoch, denied}
-        {:error, _} = err -> err
-      end
+  defp cas_deny_with_rotate(%Room{} = room, adds_or_absolute, :merge, attempts_left) do
+    if merge_already_applied?(room, adds_or_absolute) do
+      finish_merge_already_applied(room, adds_or_absolute)
     else
-      write_list = deny_write_list(room, adds_or_absolute, mode)
+      rotate_deny_list(room, adds_or_absolute, :merge, attempts_left)
+    end
+  end
 
-      case try_deny_rotate_once(room, write_list) do
-        {:ok, epoch} ->
-          {:ok, epoch, write_list}
+  defp cas_deny_with_rotate(%Room{} = room, absolute, :replace, attempts_left) do
+    rotate_deny_list(room, absolute, :replace, attempts_left)
+  end
 
-        :conflict ->
-          case get_room(room.room_id) do
-            {:ok, %Room{} = fresh} ->
-              cas_deny_with_rotate(fresh, adds_or_absolute, mode, attempts_left - 1)
+  defp finish_merge_already_applied(%Room{} = room, adds) do
+    denied = decode_editor_subs(room.denied_subs)
 
-            other ->
-              other
-          end
+    with :ok <- clear_handover_candidates_in(room, adds) do
+      {:ok, room.room_key_epoch, denied}
+    end
+  end
 
-        {:error, :invalid_denied} = err ->
-          err
+  defp rotate_deny_list(%Room{} = room, adds_or_absolute, mode, attempts_left) do
+    write_list = deny_write_list(room, adds_or_absolute, mode)
 
-        {:error, error} ->
-          storage_error(error, :kick_sub)
-      end
+    case try_deny_rotate_once(room, write_list) do
+      {:ok, epoch} ->
+        {:ok, epoch, write_list}
+
+      :conflict ->
+        retry_deny_rotate_after_conflict(room.room_id, adds_or_absolute, mode, attempts_left - 1)
+
+      {:error, :invalid_denied} = err ->
+        err
+
+      {:error, error} ->
+        storage_error(error, :kick_sub)
+    end
+  end
+
+  defp retry_deny_rotate_after_conflict(room_id, adds_or_absolute, mode, attempts_left) do
+    case get_room(room_id) do
+      {:ok, %Room{} = fresh} -> cas_deny_with_rotate(fresh, adds_or_absolute, mode, attempts_left)
+      other -> other
     end
   end
 
@@ -257,57 +270,57 @@ defmodule World.Rooms.RoomKey do
   defp deny_write_list(_room, absolute, :replace), do: absolute
 
   defp try_deny_rotate_once(%Room{} = room, denied) do
-    case encode_denied_subs(denied) do
-      {:ok, json} ->
-        expected_epoch = room.room_key_epoch
-        new_key = generate_room_key_hex()
-        new_epoch = expected_epoch + 1
-        now = DateTime.utc_now() |> DateTime.truncate(:second)
-        prev_key = room.room_key
-        prev_epoch = room.room_key_epoch
+    with {:ok, json} <- encode_denied_subs(denied) do
+      exec_deny_rotate_sql(room, json)
+    end
+  end
 
-        # Clear pending handover when DB candidate ∈ deny list (json_each; not in-memory snap).
-        # expires_at is assigned **before** sub so left-to-right engines still see the original
-        # candidate when deciding whether to null expires.
-        sql = """
-        UPDATE rooms
-        SET denied_subs = ?, room_key = ?, room_key_epoch = ?, room_key_rotated_at = ?,
-            handover_candidate_expires_at = CASE
-              WHEN handover_candidate_sub IN (SELECT value FROM json_each(?)) THEN NULL
-              ELSE handover_candidate_expires_at
-            END,
-            handover_candidate_sub = CASE
-              WHEN handover_candidate_sub IN (SELECT value FROM json_each(?)) THEN NULL
-              ELSE handover_candidate_sub
-            END,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE room_id = ?
-          AND room_key_epoch = ?
-        """
+  defp exec_deny_rotate_sql(%Room{} = room, json) do
+    expected_epoch = room.room_key_epoch
+    new_key = generate_room_key_hex()
+    new_epoch = expected_epoch + 1
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    prev_key = room.room_key
+    prev_epoch = room.room_key_epoch
 
-        case World.Repo.query(sql, [
-               json,
-               new_key,
-               new_epoch,
-               now,
-               json,
-               json,
-               room.room_id,
-               expected_epoch
-             ]) do
-          {:ok, %{num_rows: 1}} ->
-            RoomKeyGrace.put(room.room_id, prev_key, prev_epoch)
-            {:ok, new_epoch}
+    # Clear pending handover when DB candidate ∈ deny list (json_each; not in-memory snap).
+    # expires_at is assigned **before** sub so left-to-right engines still see the original
+    # candidate when deciding whether to null expires.
+    sql = """
+    UPDATE rooms
+    SET denied_subs = ?, room_key = ?, room_key_epoch = ?, room_key_rotated_at = ?,
+        handover_candidate_expires_at = CASE
+          WHEN handover_candidate_sub IN (SELECT value FROM json_each(?)) THEN NULL
+          ELSE handover_candidate_expires_at
+        END,
+        handover_candidate_sub = CASE
+          WHEN handover_candidate_sub IN (SELECT value FROM json_each(?)) THEN NULL
+          ELSE handover_candidate_sub
+        END,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE room_id = ?
+      AND room_key_epoch = ?
+    """
 
-          {:ok, %{num_rows: 0}} ->
-            :conflict
+    case World.Repo.query(sql, [
+           json,
+           new_key,
+           new_epoch,
+           now,
+           json,
+           json,
+           room.room_id,
+           expected_epoch
+         ]) do
+      {:ok, %{num_rows: 1}} ->
+        RoomKeyGrace.put(room.room_id, prev_key, prev_epoch)
+        {:ok, new_epoch}
 
-          {:error, error} ->
-            {:error, error}
-        end
+      {:ok, %{num_rows: 0}} ->
+        :conflict
 
-      {:error, :invalid_denied} = err ->
-        err
+      {:error, error} ->
+        {:error, error}
     end
   end
 
@@ -319,28 +332,25 @@ defmodule World.Rooms.RoomKey do
   # Always compare DB column to target list — do not gate on in-memory candidate.
   defp clear_handover_candidates_in(%Room{} = room, targets) when is_list(targets) do
     targets = Enum.filter(targets, &(is_binary(&1) and &1 != ""))
+    do_clear_handover_candidates(room.room_id, targets)
+  end
 
-    if targets == [] do
-      :ok
-    else
-      case encode_denied_subs(targets) do
-        {:ok, json} ->
-          sql = """
-          UPDATE rooms
-          SET handover_candidate_sub = NULL,
-              handover_candidate_expires_at = NULL,
-              updated_at = CURRENT_TIMESTAMP
-          WHERE room_id = ?
-            AND handover_candidate_sub IN (SELECT value FROM json_each(?))
-          """
+  defp do_clear_handover_candidates(_room_id, []), do: :ok
 
-          case World.Repo.query(sql, [room.room_id, json]) do
-            {:ok, _} -> :ok
-            {:error, error} -> storage_error(error, :clear_handover_candidate)
-          end
+  defp do_clear_handover_candidates(room_id, targets) do
+    with {:ok, json} <- encode_denied_subs(targets) do
+      sql = """
+      UPDATE rooms
+      SET handover_candidate_sub = NULL,
+          handover_candidate_expires_at = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE room_id = ?
+        AND handover_candidate_sub IN (SELECT value FROM json_each(?))
+      """
 
-        {:error, :invalid_denied} = err ->
-          err
+      case World.Repo.query(sql, [room_id, json]) do
+        {:ok, _} -> :ok
+        {:error, error} -> storage_error(error, :clear_handover_candidate)
       end
     end
   end
