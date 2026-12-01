@@ -1,6 +1,6 @@
 # world-server（Slice B.5）
 
-短命 Room Token の発行と JWKS 配信。DB なし（部屋はプロセス内レジストリ）。  
+短命 Room Token の発行と JWKS 配信。部屋は AshSqlite（SQLite）で永続化（`World.Repo`）。  
 Room API は **auth-server の Bearer JWT 必須**（匿名は既定 OFF）。
 
 ## 起動
