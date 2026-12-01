@@ -2,7 +2,8 @@
 #
 #   mkdir -p secrets
 #   # generate RS256 PEM once (or copy existing priv/jwt_private.pem)
-#   cp .env.prod.example .env.prod   # fill SECRET_KEY_BASE, POSTGRES_PASSWORD
+#   cp .env.prod.example .env.prod   # fill SECRET_KEY_BASE, POSTGRES_PASSWORD,
+#                                   # AUTH_INTERNAL_TOKEN, WORLD_INTERNAL_URL
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod exec auth \
 #     bin/auth eval 'Auth.Release.migrate()'
@@ -37,6 +38,9 @@ services:
     # LAN direct access: PUBLISH_ADDR=0.0.0.0 docker compose ...
     ports:
       - "${PUBLISH_ADDR:-127.0.0.1}:4002:4002"
+    # Linux Engine: resolve host.docker.internal (same as world/assets prod compose).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       PHX_SERVER: "true"
       BIND_ALL: "true"
@@ -49,6 +53,8 @@ services:
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       # x003b: S2S token for world → auth `/internal/v1/access` (must match world).
       AUTH_INTERNAL_TOKEN: ${AUTH_INTERNAL_TOKEN:?set AUTH_INTERNAL_TOKEN in .env.prod}
+      # x00a0: auth → world `relation_changed` base URL (prod runtime.exs requires; no silent default).
+      WORLD_INTERNAL_URL: ${WORLD_INTERNAL_URL:?set WORLD_INTERNAL_URL in .env.prod}
     volumes:
       - ${JWT_PRIVATE_KEY_FILE:-./secrets/jwt_private.pem}:/run/secrets/jwt_private.pem:ro
     depends_on:

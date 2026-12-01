@@ -47,6 +47,7 @@ AUTH_FRONTEND_URL=http://127.0.0.1:4002
 PHX_HOST=127.0.0.1
 JWT_PRIVATE_KEY_FILE=${JWT_PEM}
 AUTH_INTERNAL_TOKEN=${AUTH_INTERNAL_TOKEN}
+WORLD_INTERNAL_URL=http://host.docker.internal:4003
 TRUSTED_PROXIES=127.0.0.1,::1
 EOF
 
@@ -80,6 +81,15 @@ world_cfg="$(docker compose -f "${WORLD_COMPOSE}" --env-file "${WORLD_ENV}" conf
 assets_cfg="$(docker compose -f "${ASSETS_COMPOSE}" --env-file "${ASSETS_ENV}" config)"
 echo "${auth_cfg}" | grep -q 'AUTH_INTERNAL_TOKEN' || {
   echo "smoke-prod-compose: FAILED — auth prod compose missing AUTH_INTERNAL_TOKEN" >&2
+  exit 1
+}
+echo "${auth_cfg}" | grep -q 'WORLD_INTERNAL_URL' || {
+  echo "smoke-prod-compose: FAILED — auth prod compose missing WORLD_INTERNAL_URL" >&2
+  exit 1
+}
+# compose config normalizes extra_hosts as host=gateway (not host:gateway).
+echo "${auth_cfg}" | grep -Eq 'host\.docker\.internal[=:]host-gateway' || {
+  echo "smoke-prod-compose: FAILED — auth prod compose missing extra_hosts host.docker.internal" >&2
   exit 1
 }
 echo "${world_cfg}" | grep -q 'AUTH_INTERNAL_TOKEN' || {
