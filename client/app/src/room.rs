@@ -229,10 +229,24 @@ pub fn join_room_with_access(
     access_token: &str,
     work_epoch: u64,
 ) -> Result<()> {
+    let room_id = shared.get_room_id();
+    let want_csr = zenoh_connect::should_request_world_mtls();
+    log::info!(
+        "join start room={} role=guest csr={}",
+        room_id.as_ref(),
+        want_csr
+    );
     let session = intent_session::IntentSession::new();
     let session_pub_b64 = session.session_pub_b64();
-    let (csr_pem, eph_key) = if zenoh_connect::should_request_world_mtls() {
+    let (csr_pem, eph_key) = if want_csr {
+        // CSR-only clock (#323): IntentSession keygen is excluded from this span.
+        let csr_t0 = Instant::now();
         let eph = zenoh_connect::EphemeralMtlsIdentity::generate().context("ephemeral mTLS CSR")?;
+        log::info!(
+            "join CSR done room={} elapsed_ms={}",
+            room_id.as_ref(),
+            csr_t0.elapsed().as_millis()
+        );
         (
             Some(eph.csr_pem.clone()),
             Some(eph.private_key_pem().to_string()),
@@ -243,7 +257,7 @@ pub fn join_room_with_access(
     let world_url = shared.get_world_url();
     let guest = world_token::fetch_room_token(
         &world_url,
-        shared.get_room_id().as_ref(),
+        room_id.as_ref(),
         access_token,
         &session_pub_b64,
         csr_pem.as_deref(),

@@ -13,6 +13,8 @@ defmodule World.Application do
     World.RoomParticipants.ensure_table!()
     World.SpawnTicket.ensure_consume_table!()
     Nonce.ensure_table!()
+    # #323: cache openssl detect + warm CLI before first CSR-bearing /tokens.
+    World.MtlsIssuer.warmup()
 
     children =
       [

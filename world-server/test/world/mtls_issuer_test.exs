@@ -43,6 +43,8 @@ defmodule World.MtlsIssuerTest do
       Application.delete_env(:world, :mtls_ca_cert_pem)
       Application.delete_env(:world, :mtls_ca_key_pem)
       Application.delete_env(:world, :mtls_work_dir)
+      Application.delete_env(:world, :openssl_bin)
+      MtlsIssuer.clear_detect_cache()
     end)
 
     Application.put_env(:world, :openssl_bin, openssl)
@@ -97,6 +99,20 @@ defmodule World.MtlsIssuerTest do
     Application.delete_env(:world, :mtls_ca_cert_path)
     Application.delete_env(:world, :mtls_ca_key_path)
     refute MtlsIssuer.configured?()
+  end
+
+  test "warmup then issue still signs", %{tmp: tmp, openssl: openssl} do
+    assert :ok = MtlsIssuer.warmup()
+    csr = make_csr(tmp, "/CN=warmup-ignored", openssl)
+
+    assert {:ok, %{client_cert_pem: cert}} = MtlsIssuer.issue(csr, "guest")
+    assert String.contains?(cert, "BEGIN CERTIFICATE")
+  end
+
+  test "openssl_bin uses :openssl_bin when set", %{openssl: openssl} do
+    Application.put_env(:world, :openssl_bin, openssl)
+    assert MtlsIssuer.openssl_bin() == openssl
+    assert :ok = MtlsIssuer.warmup()
   end
 
   test "sign failure removes temp CA copies when CA is inline PEM", %{tmp: tmp} do
