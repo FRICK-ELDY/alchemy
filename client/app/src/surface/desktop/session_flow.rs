@@ -113,9 +113,9 @@ pub(super) fn poll_auth_job(
                 }
                 ui.state
                     .apply_session_enter_progress(progress, &title, &log);
+                // Mirror folded enter title (not raw job text) so status stays Tier1 (#330).
                 if !title.is_empty() {
-                    ui.state.home_status = title.clone();
-                    ui.state.worlds_status = title;
+                    ui.state.mirror_session_enter_title_to_status();
                 }
                 ui.mark_dash_chrome_dirty();
                 ui.rebuild();
@@ -1085,8 +1085,9 @@ pub(super) fn tick_worlds_session_ui(
             if ui.state.worlds_waiting_host || ui.state.session_enter_active {
                 ui.state.worlds_waiting_host = false;
                 ui.state.worlds_host_disconnect = false;
-                ui.state.worlds_status = "Live — host frames arriving".into();
-                ui.state.home_status = "Live — host frames arriving".into();
+                // Last enter-time status write (modal still up) — fold then end (#330).
+                ui.state
+                    .set_enter_time_status("Live — host frames arriving");
                 if ui.state.session_enter_active {
                     let waited = ui
                         .state
@@ -1176,8 +1177,7 @@ fn begin_enter_ui(ui: &mut SystemUi, title: &str, first_log: &str) {
     if !first_log.is_empty() {
         ui.state.push_session_enter_log(first_log);
     }
-    ui.state.home_status = title.into();
-    ui.state.worlds_status = title.into();
+    ui.state.mirror_session_enter_title_to_status();
     ui.state.open = true;
     ui.state.tab = DashTab::Home;
     ui.state.shell = OnboardingShell::Dash;
@@ -1203,6 +1203,7 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
         if let Ok(guard) = shared.manifest_gen_rev.lock() {
             if let Some(gr) = *guard {
                 ui.state.session_enter_seen_manifest = true;
+                // Typographic punct OK here — fold runs in apply / status helper (#330).
                 ui.state.apply_session_enter_progress(
                     0.96,
                     "Manifest OK — waiting for Frame…",
@@ -1212,8 +1213,9 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
                     ),
                 );
                 ui.state.session_enter_last_detail_at = Some(now);
-                ui.state.home_status = "Manifest received — waiting for Frame…".into();
-                ui.state.worlds_status = ui.state.home_status.clone();
+                // Distinct from modal title; still enter-time status → fold (#330).
+                ui.state
+                    .set_enter_time_status("Manifest received — waiting for Frame…");
                 dirty = true;
             }
         }
@@ -1249,7 +1251,9 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
             .push_session_enter_log(format!("{elapsed}s — {phase}"));
         if !ui.state.session_enter_seen_manifest {
             ui.state.set_session_enter_progress(0.92);
-            ui.state.session_enter_title = "Waiting for Manifest…".into();
+            // Title only — do not mirror. Bus-bind / Manifest distinct status stays
+            // until set_enter_time_status or first Frame (#330).
+            ui.state.set_session_enter_title("Waiting for Manifest…");
         } else {
             ui.state.set_session_enter_progress(0.97);
         }
@@ -1485,6 +1489,7 @@ fn schedule_binding_room_bus(
         "Binding room bus…",
         "Opening Zenoh (mTLS reopen / liveliness / subscribers)",
     );
+    ui.state.mirror_session_enter_title_to_status();
     ui.state.open = true;
     ui.rebuild();
     *pending = Some(bind);
@@ -1502,9 +1507,10 @@ pub(super) fn complete_pending_room_bind(
         Ok(()) => match pending.success {
             PendingBindSuccess::StartGuestNotOwner { wanted } => {
                 ui.state.home_create_open = false;
-                ui.state.home_status =
-                    format!("Joined as guest (not owner) — waiting for host (wanted {wanted})");
-                ui.state.worlds_status = ui.state.home_status.clone();
+                // Enter modal still up until first Frame — fold enter-time status (#330).
+                ui.state.set_enter_time_status(format!(
+                    "Joined as guest (not owner) — waiting for host (wanted {wanted})"
+                ));
                 ui.state.worlds_waiting_host = true;
                 ui.state.worlds_host_disconnect = false;
                 ui.state.worlds_can_host_rescue = false;
@@ -1534,11 +1540,11 @@ pub(super) fn complete_pending_room_bind(
                 // is only needed so a non-owner compute host can re-bind as role=host.
                 if !shared_has_host_inventory_token(shared) {
                     status.push_str("; host Token missing (role=host Intent upgrade)");
+                    // Inventory is gated off during enter; leave raw (not #330 home/worlds).
                     ui.state.inventory_status = "host Token missing — owner take-out OK (guest session); non-owner host edit needs re-Host".into();
                     publish_inventory_mirror_from_ui(ui, shared);
                 }
-                ui.state.home_status = status.clone();
-                ui.state.worlds_status = status;
+                ui.state.set_enter_time_status(status);
                 ui.state.worlds_waiting_host = true;
                 ui.state.worlds_host_disconnect = false;
                 ui.state.worlds_can_host_rescue = true;
@@ -1561,8 +1567,7 @@ pub(super) fn complete_pending_room_bind(
                 enter_log_detail,
             } => {
                 ui.state.home_create_open = false;
-                ui.state.home_status = ok_status.clone();
-                ui.state.worlds_status = ok_status;
+                ui.state.set_enter_time_status(ok_status);
                 ui.state.worlds_host_disconnect = false;
                 ui.state.worlds_seen_frame_tick = None;
                 ui.state.worlds_last_frame_at = None;

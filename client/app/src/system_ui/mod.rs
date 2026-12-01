@@ -2840,6 +2840,110 @@ mod tests {
             .any(|l| l.contains("Manifest accepted")));
     }
 
+    fn assert_chrome_punct_folded(s: &str) {
+        assert!(
+            !s.contains('…') && !s.contains('—') && !s.contains('–'),
+            "typographic punct must be folded: {s:?}"
+        );
+    }
+
+    /// #330: typographic punct in enter title/logs folds; CJK remains.
+    #[test]
+    fn session_enter_folds_unicode_punct_to_ascii() {
+        assert_eq!(
+            super::dash::fold_chrome_ascii_punct("Waiting for Manifest…"),
+            "Waiting for Manifest..."
+        );
+        assert_eq!(
+            super::dash::fold_chrome_ascii_punct("2s — subscribed – ok"),
+            "2s - subscribed - ok"
+        );
+        // CJK preserved; only punct folds.
+        assert_eq!(
+            super::dash::fold_chrome_ascii_punct("待機中… — ホスト"),
+            "待機中... - ホスト"
+        );
+
+        let mut ui = SystemUi::new();
+        ui.state.begin_session_enter("Joining room…");
+        assert_eq!(ui.state.session_enter_title, "Joining room...");
+        assert_chrome_punct_folded(&ui.state.session_enter_title);
+
+        ui.state.set_session_enter_title("Waiting for Manifest…");
+        ui.state.set_session_enter_progress(0.92);
+        ui.state
+            .push_session_enter_log("4s — subscribed — waiting Manifest");
+        ui.state.apply_session_enter_progress(
+            0.96,
+            "Manifest OK — waiting for Frame…",
+            "Manifest accepted gen=1 rev=1 — waiting for first Frame",
+        );
+        assert_eq!(
+            ui.state.session_enter_title,
+            "Manifest OK - waiting for Frame..."
+        );
+        assert_chrome_punct_folded(&ui.state.session_enter_title);
+        for line in &ui.state.session_enter_logs {
+            assert_chrome_punct_folded(line);
+        }
+        assert!(ui
+            .state
+            .session_enter_logs
+            .iter()
+            .any(|l| l.contains("4s - subscribed - waiting Manifest")));
+        assert!(ui
+            .state
+            .session_enter_logs
+            .iter()
+            .any(|l| l.contains("Manifest accepted gen=1 rev=1 - waiting for first Frame")));
+
+        // CJK title path: punct folds, non-ASCII script kept (not a full-ASCII contract).
+        ui.state.set_session_enter_title("待機中… — ホスト");
+        ui.state.push_session_enter_log("ログ — 進行中…");
+        assert_eq!(ui.state.session_enter_title, "待機中... - ホスト");
+        assert_chrome_punct_folded(&ui.state.session_enter_title);
+        let last = ui.state.session_enter_logs.last().expect("cjk log");
+        assert_eq!(last, "ログ - 進行中...");
+        assert_chrome_punct_folded(last);
+    }
+
+    /// #330: enter-time home/worlds status follows folded title (begin / progress mirror).
+    #[test]
+    fn session_enter_mirrors_folded_title_to_status() {
+        let mut ui = SystemUi::new();
+        ui.state.begin_session_enter("Joining room…");
+        ui.state.mirror_session_enter_title_to_status();
+        assert_eq!(ui.state.home_status, "Joining room...");
+        assert_eq!(ui.state.worlds_status, "Joining room...");
+        assert_chrome_punct_folded(&ui.state.home_status);
+
+        ui.state
+            .apply_session_enter_progress(0.86, "Binding room bus…", "Opening Zenoh");
+        ui.state.mirror_session_enter_title_to_status();
+        assert_eq!(ui.state.session_enter_title, "Binding room bus...");
+        assert_eq!(ui.state.home_status, ui.state.session_enter_title);
+        assert_eq!(ui.state.worlds_status, ui.state.session_enter_title);
+
+        // Richer enter-time status (bus bind success) still folds; may differ from title.
+        ui.state.set_enter_time_status(
+            "Joined as guest (not owner) — waiting for host (wanted Public)",
+        );
+        assert_eq!(
+            ui.state.home_status,
+            "Joined as guest (not owner) - waiting for host (wanted Public)"
+        );
+        assert_eq!(ui.state.worlds_status, ui.state.home_status);
+        assert_chrome_punct_folded(&ui.state.home_status);
+
+        // Heartbeat updates modal title only — must not wipe distinct bind status.
+        let kept = ui.state.home_status.clone();
+        ui.state.set_session_enter_progress(0.92);
+        ui.state.set_session_enter_title("Waiting for Manifest…");
+        assert_eq!(ui.state.session_enter_title, "Waiting for Manifest...");
+        assert_eq!(ui.state.home_status, kept);
+        assert_eq!(ui.state.worlds_status, kept);
+    }
+
     #[test]
     fn session_shell_home_tab_does_not_escape_to_main_hub() {
         let mut ui = SystemUi::new();

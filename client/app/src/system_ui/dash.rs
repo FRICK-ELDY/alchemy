@@ -406,6 +406,22 @@ impl Default for SharedDashLogic {
     }
 }
 
+/// Fold typographic ellipsis / dashes to ASCII so enter chrome stays on Tier1 MSDF
+/// until i18n lands (issue #330): modal title/logs, title→status mirrors, and distinct
+/// enter-time `home_status` / `worlds_status` via [`DashState::set_enter_time_status`]
+/// (bus-bind / Manifest / Live). Leaves CJK and other non-ASCII alone.
+pub(crate) fn fold_chrome_ascii_punct(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '…' => out.push_str("..."),
+            '—' | '–' => out.push('-'),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Desktop authors `in_session` from `worlds_*` only. XR echoes `in_session_peer`
 /// so a CAS-miss adopt cannot re-latch Desktop after Leave.
 fn dash_in_session_for_store(s: &DashState) -> bool {
@@ -977,7 +993,7 @@ impl DashState {
     pub fn begin_session_enter(&mut self, title: &str) {
         self.session_enter_active = true;
         self.session_enter_progress = 0.05;
-        self.session_enter_title = title.to_string();
+        self.set_session_enter_title(title);
         self.session_enter_logs.clear();
         self.session_enter_wait_since = None;
         self.session_enter_seen_manifest = false;
@@ -988,9 +1004,37 @@ impl DashState {
         self.session_enter_progress = progress.clamp(0.0, 1.0);
     }
 
-    pub fn push_session_enter_log(&mut self, line: impl Into<String>) {
+    /// Set enter-modal title; folds typographic punct so English chrome stays Tier1 MSDF (#330).
+    pub fn set_session_enter_title(&mut self, title: impl AsRef<str>) {
+        self.session_enter_title = fold_chrome_ascii_punct(title.as_ref());
+    }
+
+    /// Copy folded [`Self::session_enter_title`] into home/worlds status.
+    ///
+    /// Use when status **is** the progress title (begin enter / EnterProgress / Binding).
+    /// After bus bind, prefer [`Self::set_enter_time_status`] for a distinct message and do
+    /// **not** re-mirror on heartbeat title ticks (#330).
+    pub fn mirror_session_enter_title_to_status(&mut self) {
+        if self.session_enter_title.is_empty() {
+            return;
+        }
+        self.home_status = self.session_enter_title.clone();
+        self.worlds_status = self.session_enter_title.clone();
+    }
+
+    /// Fold and set home/worlds status while the enter modal may still be up (#330).
+    ///
+    /// Distinct from the modal title (bus-bind / Manifest / Live transition). Survives
+    /// heartbeat `set_session_enter_title` until the next explicit status write.
+    pub fn set_enter_time_status(&mut self, status: impl AsRef<str>) {
+        let s = fold_chrome_ascii_punct(status.as_ref());
+        self.home_status = s.clone();
+        self.worlds_status = s;
+    }
+
+    pub fn push_session_enter_log(&mut self, line: impl AsRef<str>) {
         const MAX: usize = 14;
-        let mut s = line.into();
+        let mut s = fold_chrome_ascii_punct(line.as_ref());
         if s.chars().count() > 110 {
             s = s.chars().take(107).collect::<String>() + "...";
         }
@@ -1008,7 +1052,7 @@ impl DashState {
         if !self.session_enter_active {
             self.begin_session_enter(title);
         } else if !title.is_empty() {
-            self.session_enter_title = title.to_string();
+            self.set_session_enter_title(title);
         }
         self.set_session_enter_progress(progress);
         if !log.is_empty() {
