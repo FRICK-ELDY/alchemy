@@ -70,6 +70,23 @@ pub struct GuestToken {
     pub mtls: Option<WorldMtls>,
 }
 
+/// Returns `host[:port]` only (strips scheme, userinfo, path/query).
+fn token_log_host(base: &str) -> &str {
+    let rest = base
+        .strip_prefix("https://")
+        .or_else(|| base.strip_prefix("http://"))
+        .unwrap_or(base);
+    let authority = rest
+        .split('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("?");
+    match authority.rsplit_once('@') {
+        Some((_, host)) if !host.is_empty() => host,
+        _ => authority,
+    }
+}
+
 fn parse_room_key_b64(b64: &str) -> Result<[u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]> {
     alchemy_protocol::wire_aead::decode_room_key_b64(b64)
         .map_err(|e| anyhow::anyhow!("room_key from token: {e}"))
@@ -171,23 +188,40 @@ pub fn fetch_room_token(
     let base = world_url.trim_end_matches('/');
     let authz = format!("Bearer {auth_token}");
     let token_url = format!("{base}/api/v1/rooms/{room_id}/tokens");
+    let token_path = format!("/api/v1/rooms/{room_id}/tokens");
     let mut body = serde_json::json!({
         "role": role,
         "session_pub": session_pub_b64,
     });
+    let has_csr = csr_pem.is_some_and(|c| !c.is_empty());
     if let Some(csr) = csr_pem {
         if !csr.is_empty() {
             body["csr_pem"] = serde_json::Value::String(csr.to_string());
         }
     }
+    // Host only (no secrets): separates client pre-POST wait from world sign (#323).
+    let post_host = token_log_host(base);
+    log::info!("token POST start host={post_host} path={token_path} role={role} csr={has_csr}");
+    let post_t0 = std::time::Instant::now();
     let resp: TokenResponse = match token_agent()
         .post(&token_url)
         .set("content-type", "application/json")
         .set("authorization", &authz)
         .send_json(body)
     {
-        Ok(resp) => resp.into_json().context("parse token response")?,
+        Ok(resp) => {
+            // elapsed ≈ world sign + RTT (status/headers); body JSON/PEM parse is after.
+            log::info!(
+                "token POST done host={post_host} path={token_path} role={role} elapsed_ms={}",
+                post_t0.elapsed().as_millis()
+            );
+            resp.into_json().context("parse token response")?
+        }
         Err(ureq::Error::Status(409, resp)) if role == "host" => {
+            log::warn!(
+                "token POST fail host={post_host} path={token_path} role={role} status=409 elapsed_ms={}",
+                post_t0.elapsed().as_millis()
+            );
             let body = resp.into_string().unwrap_or_default();
             // x0080: access JWT still good — lost host claim race. Stop host; do not re-login.
             anyhow::bail!(
@@ -195,10 +229,18 @@ pub fn fetch_room_token(
             )
         }
         Err(ureq::Error::Status(code, resp)) => {
+            log::warn!(
+                "token POST fail host={post_host} path={token_path} role={role} status={code} elapsed_ms={}",
+                post_t0.elapsed().as_millis()
+            );
             let body = resp.into_string().unwrap_or_default();
             anyhow::bail!("issue {role} Room Token failed status={code} body={body}")
         }
         Err(err) => {
+            log::warn!(
+                "token POST fail host={post_host} path={token_path} role={role} elapsed_ms={}: {err:#}",
+                post_t0.elapsed().as_millis()
+            );
             return Err(err).with_context(|| {
                 format!("issue {role} Room Token (is host up and room created?)")
             });

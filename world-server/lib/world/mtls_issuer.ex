@@ -14,6 +14,10 @@ defmodule World.MtlsIssuer do
   @cn_guest "alchemy-guest"
   # Soft refresh SLA + certificate NotAfter (aligned with room_token_ttl_seconds).
   @default_ttl_seconds 300
+  @openssl_detected_key {__MODULE__, :openssl_detected}
+  # Per-probe cap for `openssl version` (detect candidate or warmup). Prevents unbounded
+  # hang (#323); wall-clock can still be ~(#candidates × this) + one warmup probe if CA set.
+  @warmup_timeout_ms 3_000
 
   @type role :: String.t()
 
@@ -22,6 +26,62 @@ defmodule World.MtlsIssuer do
   """
   def configured? do
     match?({:ok, _}, resolve_ca())
+  end
+
+  @doc """
+  Drop cached `detect_openssl/0` result (tests / OPENSSL_BIN retarget).
+  """
+  @spec clear_detect_cache() :: :ok
+  def clear_detect_cache do
+    :persistent_term.erase(@openssl_detected_key)
+    :ok
+  end
+
+  @doc """
+  Resolve openssl once and optionally warm the CLI when CA is configured.
+
+  Call from `World.Application.start/2` so Join `/tokens` does not pay cold
+  `detect_openssl` + first-process latency on the request path (#323).
+
+  Each `openssl version` probe is capped at `@warmup_timeout_ms` (not a single
+  3s budget for the whole warmup): a full detect miss can take roughly
+  `#candidates × timeout`, then CA-configured warmup may run one more probe.
+  """
+  @spec warmup() :: :ok
+  def warmup do
+    bin = openssl_bin()
+
+    if configured?() do
+      case openssl_version_bounded(bin) do
+        {:ok, out, 0} ->
+          Logger.info(
+            "mtls_issuer warmup openssl=#{bin} #{String.trim(String.slice(out, 0, 80))}"
+          )
+
+        {:ok, out, code} ->
+          Logger.warning(
+            "mtls_issuer warmup openssl version failed bin=#{bin} code=#{code}: #{String.slice(out, 0, 200)}"
+          )
+
+        {:error, :timeout} ->
+          Logger.warning(
+            "mtls_issuer warmup openssl version timed out after #{@warmup_timeout_ms}ms bin=#{bin}"
+          )
+
+        {:error, {:exit, reason}} ->
+          Logger.warning(
+            "mtls_issuer warmup openssl version exited bin=#{bin} reason=#{inspect(reason)}"
+          )
+      end
+    else
+      Logger.info("mtls_issuer warmup skipped sign probe (CA not configured); bin=#{bin}")
+    end
+
+    :ok
+  rescue
+    err ->
+      Logger.warning("mtls_issuer warmup failed: #{Exception.message(err)}")
+      :ok
   end
 
   @doc """
@@ -40,6 +100,7 @@ defmodule World.MtlsIssuer do
     ttl = Keyword.get(opts, :ttl_seconds, @default_ttl_seconds)
     cn = if(role == "host", do: @cn_host, else: @cn_guest)
     work = work_dir()
+    t0 = System.monotonic_time(:millisecond)
 
     with :ok <- File.mkdir_p(work),
          {:ok, ca_spec} <- resolve_ca(),
@@ -48,6 +109,9 @@ defmodule World.MtlsIssuer do
         with {:ok, paths} <- write_inputs(work, csr_pem),
              :ok <- run_sign(paths, ca_cert_path, ca_key_path, cn, ttl),
              {:ok, cert_pem} <- File.read(paths.cert) do
+          elapsed_ms = System.monotonic_time(:millisecond) - t0
+          Logger.info("mtls_issuer signed role=#{role} cn=#{cn} elapsed_ms=#{elapsed_ms}")
+
           now = DateTime.utc_now() |> DateTime.truncate(:second)
           expires_at = DateTime.add(now, ttl, :second)
 
@@ -59,10 +123,21 @@ defmodule World.MtlsIssuer do
            }}
         else
           {:error, reason} = err when is_atom(reason) ->
+            elapsed_ms = System.monotonic_time(:millisecond) - t0
+
+            Logger.warning(
+              "mtls_issuer failed reason=#{reason} role=#{role} cn=#{cn} elapsed_ms=#{elapsed_ms}"
+            )
+
             err
 
           {:error, reason} ->
-            Logger.warning("mtls_issuer failed: #{inspect(reason)}")
+            elapsed_ms = System.monotonic_time(:millisecond) - t0
+
+            Logger.warning(
+              "mtls_issuer failed reason=#{inspect(reason)} role=#{role} cn=#{cn} elapsed_ms=#{elapsed_ms}"
+            )
+
             {:error, :sign_failed}
         end
       after
@@ -80,12 +155,28 @@ defmodule World.MtlsIssuer do
       Path.join(System.tmp_dir!(), "alchemy-world-mtls")
   end
 
-  defp openssl_bin do
+  # Precedence: OPENSSL_BIN → :openssl_bin → cached detect (no per-request version probe).
+  # Test-only: assert which binary issue/warmup will use without spawning openssl.
+  @doc false
+  def openssl_bin do
     System.get_env("OPENSSL_BIN") ||
       Application.get_env(:world, :openssl_bin) ||
-      detect_openssl()
+      cached_detect_openssl()
   end
 
+  defp cached_detect_openssl do
+    case :persistent_term.get(@openssl_detected_key, :undefined) do
+      :undefined ->
+        bin = detect_openssl()
+        :persistent_term.put(@openssl_detected_key, bin)
+        bin
+
+      bin when is_binary(bin) ->
+        bin
+    end
+  end
+
+  # Each candidate uses openssl_version_bounded/1 (per-probe @warmup_timeout_ms).
   defp detect_openssl do
     [
       "openssl",
@@ -96,9 +187,35 @@ defmodule World.MtlsIssuer do
   end
 
   defp openssl_ok?(bin) do
-    match?({_, 0}, System.cmd(bin, ["version"], stderr_to_stdout: true))
-  rescue
-    _ -> false
+    match?({:ok, _out, 0}, openssl_version_bounded(bin))
+  end
+
+  defp openssl_version_bounded(bin) do
+    # Keep :enoent / raise inside the task so detect does not spam Task crash logs.
+    task =
+      Task.async(fn ->
+        try do
+          System.cmd(bin, ["version"], stderr_to_stdout: true)
+        rescue
+          _ -> {"", 1}
+        catch
+          :exit, reason -> {:cmd_exit, reason}
+        end
+      end)
+
+    case Task.yield(task, @warmup_timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {out, code}} when is_binary(out) and is_integer(code) ->
+        {:ok, out, code}
+
+      {:ok, {:cmd_exit, reason}} ->
+        {:error, {:exit, reason}}
+
+      {:exit, reason} ->
+        {:error, {:exit, reason}}
+
+      nil ->
+        {:error, :timeout}
+    end
   end
 
   # {:inline, cert_pem, key_pem} | {:paths, cert_path, key_path}
