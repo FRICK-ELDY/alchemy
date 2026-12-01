@@ -4,20 +4,21 @@
 //! Guarantees: AEAD `EditProposal` → session Ed25519 → Dual-auth / shared control rate /
 //! `control_seq`; **one structural op**, or **POS_* batch** (x00f4: 1..=3 same-entity
 //! unique axes in one proposal).
-//! Spawn/Despawn (x00b9): host-local id + pending ticket/despawn (no live overlay CAS);
-//! inbox enqueue only here; **tip + accept Commit after physics/local apply in HostLoop**
-//! (inbox closed / apply fail → reject `APPLY` + `release_reserved`, tip unchanged).
+//! Spawn/Despawn (#305): live **session overlay CAS** (SpawnTicket on append); canonical
+//! despawn stays host-local hide until Save; inbox enqueue only here; **tip + accept Commit
+//! after physics/local apply in HostLoop** (inbox closed / apply fail → reject `APPLY`, tip
+//! unchanged; best-effort overlay DELETE compensate on spawn inbox fail).
 //! Reparent/SetField: SoftLease gate (x00e2) then quarantine then optimistic
 //! [`LiveEditLedger`] → `scene_store` apply; SoftLease conflict → reject `SOFT_LEASE`
 //! with `lease_holder_actor_id` (x00f3); `TRASH_ENTITY_ID` as reparent parent →
 //! `NOT_FOUND` (despawn path only; x00e3); **tip + accept Commit after** FrameBridge
 //! queue **and** barrier — never rewind tip; queue/barrier/inbox fail → reject `APPLY`.
-//! Save (x00b7–x00b9): world packed CAS folds pending spawns/despawns + parent/SetField;
-//! install shared scene + `force_reseal` when packed revision advances; **tip unchanged**;
-//! accept Commit with current tip.
+//! Save (x00b7–x00b9): world packed CAS merges overlay→canonical + optional
+//! pending spawns/despawns + parent/SetField; install + `force_reseal` when revision advances;
+//! **tip unchanged**; accept Commit with current tip.
 //!
 //! Non-guarantees: arbitrary multi-op mixes; Undo UI; old inventory key removal; Spatial VCS;
-//! crash durability of unsaved pending; SoftLease ↔ physical grab;
+//! crash durability of unsaved overlay; SoftLease ↔ physical grab;
 //! **`control_seq` is committed before physics/apply** — later HostLoop `APPLY` reject
 //! still leaves seq advanced (same window as inventory HTTP-era; wider now that tip waits).
 
@@ -29,7 +30,6 @@ use alchemy_protocol::wire_crypto::{
 use alchemy_protocol::{
     decode_color_rgba, decode_f64, decode_flags, edit_reject, field_value_hash, is_pos_field_id,
     known_field_id, EditCommit, EditProposal, EditReparent, EditSetField, EditSpawn, Message,
-    SceneEntry,
 };
 use anyhow::{anyhow, Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,8 +39,8 @@ use std::thread;
 use zenoh::Wait;
 
 use crate::control_rate::SharedControlRate;
-use crate::inventory_despawn::ReadyDespawn;
-use crate::inventory_spawn::ReadySpawn;
+use crate::inventory_despawn::{prepare_despawn, DespawnPrepareError, ReadyDespawn};
+use crate::inventory_spawn::{compensate_overlay_spawn_delete, ReadySpawn};
 use alchemy_shared_sim::PropValue;
 
 use crate::live_edit::{
@@ -48,8 +48,9 @@ use crate::live_edit::{
 };
 use crate::room_aead::{self, SharedRoomAead};
 use crate::room_token::{
-    install_shared_scene_if_newer, save_overlay_to_canonical, RoomScene, SceneFieldPatch,
-    SceneParentPatch, SceneSaveError, SceneSavePatches, SceneSpawnPatch, SharedHostHttpAuth,
+    append_room_scene_entry, install_shared_scene_if_newer, save_overlay_to_canonical, RoomScene,
+    SceneFieldPatch, SceneParentPatch, SceneSaveError, SceneSavePatches, SceneSpawnPatch,
+    SharedHostHttpAuth,
 };
 use crate::session::SessionTable;
 use alchemy_shared_sim::actor_id_from_sub;
@@ -124,15 +125,21 @@ pub fn edit_listener(
                     &force_reseal,
                 ) {
                     Ok((None, Some(ReadyEdit::Spawn { mut ready, proposal }))) => {
-                        // Tip/Commit deferred to HostLoop after physics-ok (x00b9).
+                        // Tip/Commit deferred to HostLoop after physics-ok.
                         let entity_id = ready.entry.entity_id;
                         ready.edit_proposal = Some(proposal.clone());
                         if spawn_tx.send(ready).is_err() {
+                            compensate_overlay_spawn_delete(
+                                &world_url,
+                                &room_id,
+                                &http_auth,
+                                &shared_scene,
+                                &live_edit,
+                                None,
+                                entity_id,
+                            );
                             let tip = match live_edit.lock() {
-                                Ok(mut led) => {
-                                    led.release_reserved(entity_id);
-                                    led.tip
-                                }
+                                Ok(g) => g.tip,
                                 Err(_) => {
                                     log::error!(
                                         "LiveEditLedger poisoned on spawn inbox closed; aborting host"
@@ -149,12 +156,12 @@ pub fn edit_listener(
                                 reject_commit(&proposal, edit_reject::APPLY, tip),
                             );
                             log::warn!(
-                                "edit spawn inbox closed (reject APPLY + release_reserved; tip unchanged)"
+                                "edit spawn inbox closed (reject APPLY + overlay compensate DELETE; tip unchanged)"
                             );
                         }
                     }
                     Ok((None, Some(ReadyEdit::Despawn { mut ready, proposal }))) => {
-                        // Tip/Commit deferred to HostLoop after local apply-ok (x00b9).
+                        // Tip/Commit deferred to HostLoop after apply-ok (#305 overlay/canonical).
                         ready.edit_proposal = Some(proposal.clone());
                         if despawn_tx.send(ready).is_err() {
                             let tip = match live_edit.lock() {
@@ -365,8 +372,26 @@ fn process_proposal(
     };
 
     match op {
-        OpKind::Spawn(spawn) => apply_spawn(&proposal, &spawn, shared_scene, live_edit),
-        OpKind::Despawn(entity_id) => apply_despawn(&proposal, entity_id, shared_scene, live_edit),
+        OpKind::Spawn(spawn) => apply_spawn(
+            &proposal,
+            &spawn,
+            room_id,
+            world_url,
+            &auth.token,
+            &auth.pop_key,
+            shared_scene,
+            live_edit,
+        ),
+        OpKind::Despawn(entity_id) => apply_despawn(
+            &proposal,
+            entity_id,
+            room_id,
+            world_url,
+            &auth.token,
+            &auth.pop_key,
+            shared_scene,
+            live_edit,
+        ),
         OpKind::Reparent(r) => apply_reparent(&proposal, r, live_edit, actor_id),
         OpKind::SetField(f) => apply_set_field(&proposal, f, live_edit, actor_id),
         OpKind::SetFieldsPos(fields) => {
@@ -477,91 +502,113 @@ fn spawn_payload_ok(spawn: &EditSpawn) -> bool {
     pose.iter().all(|v| v.is_finite()) && spawn.sx > 0.0 && spawn.sy > 0.0 && spawn.sz > 0.0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_spawn(
     proposal: &EditProposal,
     spawn: &EditSpawn,
+    room_id: &str,
+    world_url: &str,
+    token: &str,
+    pop_key: &SigningKey,
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let blake3 = spawn.blake3.to_ascii_lowercase();
-    let entity_id = {
-        let scene = shared_scene
-            .read()
-            .map_err(|_| anyhow!("shared scene RwLock poisoned"))?;
-        let mut led = live_edit
-            .lock()
-            .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
-        led.alloc_entity_id(&scene.entries)
-    };
-    let mut entry = SceneEntry {
-        entity_id,
-        blake3,
-        x: spawn.x,
-        y: spawn.y,
-        z: spawn.z,
-        half_extent: 0.0,
-        flags: 0,
-        r: 0.85,
-        g: 0.85,
-        b: 0.9,
-        a: 1.0,
-        qx: spawn.qx,
-        qy: spawn.qy,
-        qz: spawn.qz,
-        qw: spawn.qw,
-        sx: spawn.sx,
-        sy: spawn.sy,
-        sz: spawn.sz,
-        parent_entity_id: 0,
-    };
-    alchemy_protocol::normalize_scene_entry_trs(&mut entry);
-    // Tip/Commit + ledger/pending after physics-ok in HostLoop (x00b9).
-    Ok((
-        None,
-        Some(ReadyEdit::Spawn {
-            ready: ReadySpawn {
-                entry,
-                spawn_ticket: spawn.spawn_ticket.clone(),
-                edit_proposal: None,
-            },
-            proposal: proposal.clone(),
-        }),
-    ))
+    match append_room_scene_entry(
+        world_url,
+        room_id,
+        token,
+        pop_key,
+        shared_scene,
+        &blake3,
+        &spawn.spawn_ticket,
+        spawn.x,
+        spawn.y,
+        spawn.z,
+        spawn.qx,
+        spawn.qy,
+        spawn.qz,
+        spawn.qw,
+        spawn.sx,
+        spawn.sy,
+        spawn.sz,
+    ) {
+        Ok((scene, entry)) => {
+            // Overlay CAS done — register before physics so despawn uses DELETE path.
+            {
+                let mut led = live_edit
+                    .lock()
+                    .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+                led.note_overlay_spawn(entry.entity_id);
+            }
+            Ok((
+                None,
+                Some(ReadyEdit::Spawn {
+                    ready: ReadySpawn {
+                        entry,
+                        scene,
+                        edit_proposal: None,
+                    },
+                    proposal: proposal.clone(),
+                }),
+            ))
+        }
+        Err(_err) => {
+            let tip = live_edit
+                .lock()
+                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
+                .tip;
+            // Payload already validated by spawn_payload_ok; remaining failures are world/CAS.
+            Ok((Some(reject_commit(proposal, edit_reject::WORLD, tip)), None))
+        }
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_despawn(
     proposal: &EditProposal,
     entity_id: u32,
+    room_id: &str,
+    world_url: &str,
+    token: &str,
+    pop_key: &SigningKey,
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
-    let tip = live_edit
-        .lock()
-        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
-        .tip;
-    let present = shared_scene
-        .read()
-        .map_err(|_| anyhow!("shared scene RwLock poisoned"))?
-        .entries
-        .iter()
-        .any(|e| e.entity_id == entity_id);
-    if !present {
-        return Ok((
-            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+    match prepare_despawn(
+        entity_id,
+        room_id,
+        world_url,
+        token,
+        pop_key,
+        shared_scene,
+        live_edit,
+    ) {
+        Ok(ready) => Ok((
             None,
-        ));
+            Some(ReadyEdit::Despawn {
+                ready,
+                proposal: proposal.clone(),
+            }),
+        )),
+        Err(DespawnPrepareError::NotPresent) => {
+            let tip = live_edit
+                .lock()
+                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
+                .tip;
+            Ok((
+                Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                None,
+            ))
+        }
+        Err(DespawnPrepareError::Other(_)) => {
+            let tip = live_edit
+                .lock()
+                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
+                .tip;
+            Ok((Some(reject_commit(proposal, edit_reject::WORLD, tip)), None))
+        }
     }
-    // Tip/Commit + ledger after local apply-ok in HostLoop (x00b9).
-    Ok((
-        None,
-        Some(ReadyEdit::Despawn {
-            ready: ReadyDespawn {
-                entity_id,
-                edit_proposal: None,
-            },
-            proposal: proposal.clone(),
-        }),
-    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -618,6 +665,7 @@ fn apply_save(
 }
 
 /// Diff live ledger against shared scene so empty Save stays idempotent (x00b8 / x00b9).
+/// Overlay CAS spawns are **not** listed in `spawns` (merged via overlay→canonical).
 fn save_patches_from_ledger(
     led: &crate::live_edit::LiveEditLedger,
     scene: &RoomScene,
