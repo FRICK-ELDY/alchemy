@@ -15,11 +15,13 @@
 | 保証する | 保証しない |
 |:---|:---|
 | XR テキストフォーカス中、Companion が `set_ime_allowed(true)` し OS IME をホスト | Desktop 画面上の仮想 KB |
-| 公式 KB の Char/Space/Backspace/Enter が OS IME へ注入され、Preedit/Commit が Active Focus に届く。Hide は IMM `CPS_CANCEL` のみ（`VK_ESCAPE` / Dash toggle しない） | かな配列・フリック・親指タイプ |
+| 公式 KB の Char/Space/Backspace/Enter/ImeToggle/ImeLang が OS IME へ注入され、Preedit/Commit が Active Focus に届く。Hide は IMM `CPS_CANCEL` のみ（`VK_ESCAPE` / Dash toggle しない） | かな配列・フリック・親指タイプ |
 | Preedit が XR フォーカス欄に見える（下線スタイルの完成は非保証） | キャレット矩形・選択範囲の完全 UI |
-| OS 候補を独立 head-locked strip に出し、ヒット＝描画、クリックで `NI_SELECTCANDIDATESTR` + `CPS_COMPLETE`→Commit 経路 | 全 IME / TSF 専用 UI の完全パリティ |
+| 候補 strip: IMM → TSF UI element → preedit フォールバックの順で非空を保証（変換中）。ヒット＝描画、クリックで `NI_SELECTCANDIDATESTR` + `CPS_COMPLETE`→Commit | 全 IME の候補ページング／読み仮名併記の完全パリティ |
+| ImeToggle = 現プロファイルの open/close（**OFF は Latin**: KeyEvent 受理、inject 前に強制オープンしない）；ImeLang = インストール済み入力言語（HKL）巡回；ラベルは `ImeFace` スナップショット駆動 | OS に無い言語パックの自動インストール；配列固有 UI（2벌식など） |
+| Companion フォーカス点滅中は候補ミラーを消さない | Solo Desktop のフォーカス喪失時クリア（従来どおり） |
 | hit = paint（候補セルごと）; 既存 `on_ime_*` / `on_text_input` をシンクに再利用 | F5 LOD1・文言カタログ・ユーザー自作 KB |
-| Windows `windows` クレート（IMM）のみ新規依存 | macOS/Linux XR IME |
+| Windows `windows` クレート（IMM + SendInput + TextServices/COM feature 拡張）のみ新規依存 | macOS/Linux XR IME |
 
 ---
 

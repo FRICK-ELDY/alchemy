@@ -46,10 +46,14 @@ keyring = "4"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
-# Human-approved (2026-12-01): MIT OR Apache-2.0; x0102 XR IME IMM + SendInput.
+# Human-approved (2026-12-01): MIT OR Apache-2.0; x0102 XR IME.
+# Features: IMM + SendInput (initial); Win32_System_Com + Win32_UI_TextServices
+# (follow-up: TSF candidate UI element + HKL face; same crate, no new dependency).
 windows = { version = "0.58", features = [
     "Win32_Foundation",
+    "Win32_System_Com",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_TextServices",
     "Win32_UI_WindowsAndMessaging",
 ] }

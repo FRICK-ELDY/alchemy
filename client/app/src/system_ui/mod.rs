@@ -721,7 +721,7 @@ impl SystemUi {
 
     /// Map keyboard producer events into Active Focus or OS IME inject queue (x0101 / x0102).
     ///
-    /// XR (`vr_keyboard_enabled`): Char/Space/Backspace/Enter → [`Self::pending_ime_injects`]
+    /// XR (`vr_keyboard_enabled`): Char/Space/Backspace/Enter/ImeToggle → [`Self::pending_ime_injects`]
     /// for Desktop Companion OS IME. Hide clears focus locally.
     fn apply_keyboard_event(&mut self, ev: KeyboardEvent) -> UiAction {
         if self.vr_keyboard_enabled {
@@ -742,6 +742,14 @@ impl SystemUi {
                 }
                 KeyboardEvent::Enter => {
                     self.pending_ime_injects.push(ImeKeyInject::Enter);
+                    UiAction::None
+                }
+                KeyboardEvent::ImeToggle => {
+                    self.pending_ime_injects.push(ImeKeyInject::ImeToggle);
+                    UiAction::None
+                }
+                KeyboardEvent::ImeCycleProfile => {
+                    self.pending_ime_injects.push(ImeKeyInject::ImeCycleProfile);
                     UiAction::None
                 }
                 KeyboardEvent::Hide => {
@@ -769,6 +777,8 @@ impl SystemUi {
                     UiAction::None
                 }
                 KeyboardEvent::Enter => self.on_home_enter(),
+                // Desktop uses OS IME chrome — no virtual toggle / lang sink.
+                KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => UiAction::None,
                 KeyboardEvent::Hide => {
                     self.state.home_focus = None;
                     self.state.custom_host_focus = false;
@@ -795,10 +805,15 @@ impl SystemUi {
         self.ime_snap_gen = snap.generation;
         let preedit_changed = self.ime_preedit != snap.preedit;
         self.ime_preedit = snap.preedit;
+        self.keyboard
+            .set_ime_chrome(snap.ime_open, snap.face.on_label());
         self.candidates
             .set_candidates(&snap.candidates, snap.selected);
         if self.candidates.needs_paint() {
             self.sync_candidates_view();
+        }
+        if self.keyboard.needs_paint() {
+            self.sync_keyboard_view();
         }
         // Always rebuild when preedit changes so cleared composition leaves the field paint.
         if preedit_changed {
@@ -813,6 +828,8 @@ impl SystemUi {
             preedit: self.ime_preedit.clone(),
             candidates: Vec::new(),
             selected: None,
+            ime_open: false,
+            face: crate::surface::ImeFace::default(),
             generation: 0,
         });
     }
@@ -3451,6 +3468,49 @@ mod tests {
             "Hide must cancel IME only — never Escape/Dash-toggle inject"
         );
         assert!(ui.state.open, "Hide must not close Dash");
+    }
+
+    #[test]
+    fn official_keyboard_ime_toggle_and_lang_queue_inject() {
+        use crate::surface::ImeKeyInject;
+        use crate::virtual_keyboard::KeyId;
+
+        let mut ui = focus_home_identifier_vr_kb();
+        assert_eq!(click_key(&mut ui, KeyId::ImeToggle), UiAction::None);
+        assert_eq!(click_key(&mut ui, KeyId::ImeLang), UiAction::None);
+        assert_eq!(
+            ui.drain_ime_injects(),
+            vec![ImeKeyInject::ImeToggle, ImeKeyInject::ImeCycleProfile]
+        );
+    }
+
+    #[test]
+    fn preedit_fallback_candidates_paint_strip() {
+        use crate::surface::{ImeFace, ImeSnapshot};
+
+        // Desktop publish path fills empty OS lists from preedit before XR pull.
+        let mut snap = ImeSnapshot {
+            preedit: "にほん".into(),
+            ime_open: true,
+            face: ImeFace::Japanese,
+            ..Default::default()
+        };
+        snap.ensure_visible_composition_candidates();
+        let mut ui = focus_home_identifier_vr_kb();
+        ui.keyboard
+            .set_ime_chrome(snap.ime_open, snap.face.on_label());
+        ui.candidates
+            .set_candidates(&snap.candidates, snap.selected);
+        ui.sync_candidates_view();
+        assert!(ui.keyboard.ime_on);
+        assert_eq!(ui.keyboard.ime_on_label, "あ");
+        assert!(ui.candidates.visible);
+        assert!(ui.candidates_overlay().is_some());
+        let faces = crate::ime_candidates::candidate_face_rects(&ui.candidates);
+        assert_eq!(
+            ui.on_candidates_click(faces[0].0[0] + 1.0, faces[0].0[1] + 1.0),
+            Some(0)
+        );
     }
 
     #[test]

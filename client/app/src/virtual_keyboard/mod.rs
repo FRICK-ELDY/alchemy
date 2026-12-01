@@ -1,9 +1,11 @@
-//! Official virtual keyboard — Active Focus text producer (x0101).
+//! Official virtual keyboard — Active Focus text producer (x0101 / x0102).
 //!
 //! Guarantees: QWERTY + digits emit [`KeyboardEvent`] only; no HomeField / auth knowledge;
 //! hit rects match paint key faces; pointer/hit uses a reused geometry cache (no per-frame alloc);
-//! XR presents this as a **separate** head-locked board (not Dash chrome).
-//! Non-guarantees: Desktop on-screen KB; OS/OpenXR system KB; CJK IME candidates;
+//! XR presents this as a **separate** head-locked board (not Dash chrome);
+//! [`KeyId::ImeToggle`] = open/close current OS IME profile; [`KeyId::ImeLang`] = cycle
+//! installed input languages. Toggle labels come from Desktop snapshot (script-agnostic).
+//! Non-guarantees: Desktop on-screen KB; OS/OpenXR system KB; CJK candidate chrome inside KB;
 //! user-authored KB mount (Fc/U2); flick / thumb layouts; WidgetId registration (KeyId path).
 
 #![forbid(unsafe_code)]
@@ -46,6 +48,10 @@ pub enum KeyId {
     Backspace,
     Enter,
     Shift,
+    /// Toggle open/close on the current OS IME profile.
+    ImeToggle,
+    /// Cycle installed OS input languages / layouts.
+    ImeLang,
     Hide,
 }
 
@@ -56,6 +62,10 @@ pub enum KeyboardEvent {
     Text(String),
     Backspace,
     Enter,
+    /// Ask Desktop Companion to toggle IMM open status (current profile).
+    ImeToggle,
+    /// Ask Desktop Companion to activate the next installed input language.
+    ImeCycleProfile,
     Hide,
 }
 
@@ -88,6 +98,10 @@ pub enum PaintDirty {
 pub struct VirtualKeyboardState {
     pub visible: bool,
     pub shift: bool,
+    /// IMM open — drives ImeToggle highlight from Desktop snapshot.
+    pub ime_on: bool,
+    /// Toggle ON label from Desktop face (`あ` / `한` / `中` / …). KB stores text only.
+    pub ime_on_label: &'static str,
     pub hover: Option<KeyId>,
     pub canvas_w: f32,
     pub canvas_h: f32,
@@ -104,6 +118,9 @@ impl Default for VirtualKeyboardState {
         Self {
             visible: false,
             shift: false,
+            ime_on: false,
+            // Neutral until Desktop publishes `ImeFace` (avoids Ja flash after Lang→Ko/Zh).
+            ime_on_label: "IME",
             hover: None,
             canvas_w: KB_CANVAS_W,
             canvas_h: KB_CANVAS_H,
@@ -133,6 +150,15 @@ impl VirtualKeyboardState {
                 self.shift = false;
             }
             self.invalidate_layout();
+            self.mark_full();
+        }
+    }
+
+    /// Sync IME chrome from Desktop snapshot (x0102). Color/label only — no layout change.
+    pub fn set_ime_chrome(&mut self, on: bool, on_label: &'static str) {
+        if self.ime_on != on || self.ime_on_label != on_label {
+            self.ime_on = on;
+            self.ime_on_label = on_label;
             self.mark_full();
         }
     }
@@ -197,15 +223,19 @@ impl VirtualKeyboardState {
             y += row_h + ROW_GAP;
         }
         let inner_w = w - SIDE_PAD * 2.0;
-        let gaps = KEY_GAP * 4.0;
-        let shift_w = inner_w * 0.14;
-        let bksp_w = inner_w * 0.14;
-        let enter_w = inner_w * 0.14;
-        let hide_w = inner_w * 0.12;
-        let space_w = inner_w - shift_w - bksp_w - enter_w - hide_w - gaps;
+        let gaps = KEY_GAP * 6.0;
+        let shift_w = inner_w * 0.11;
+        let ime_w = inner_w * 0.09;
+        let lang_w = inner_w * 0.09;
+        let bksp_w = inner_w * 0.11;
+        let enter_w = inner_w * 0.11;
+        let hide_w = inner_w * 0.09;
+        let space_w = inner_w - shift_w - ime_w - lang_w - bksp_w - enter_w - hide_w - gaps;
         let mut x = ox + SIDE_PAD;
         let action = [
             (KeyId::Shift, shift_w),
+            (KeyId::ImeToggle, ime_w),
+            (KeyId::ImeLang, lang_w),
             (KeyId::Space, space_w),
             (KeyId::Backspace, bksp_w),
             (KeyId::Enter, enter_w),
@@ -271,6 +301,8 @@ impl VirtualKeyboardState {
                 self.mark_full();
                 None
             }
+            KeyId::ImeToggle => Some(KeyboardEvent::ImeToggle),
+            KeyId::ImeLang => Some(KeyboardEvent::ImeCycleProfile),
             KeyId::Hide => {
                 self.set_visible(false);
                 Some(KeyboardEvent::Hide)
@@ -339,13 +371,16 @@ fn hit_test_cached(hits: &[KeyHit], px: f32, py: f32) -> Option<KeyId> {
         .map(|k| k.id)
 }
 
-fn key_label(id: KeyId, shift: bool) -> &'static str {
+fn key_label(id: KeyId, shift: bool, ime_on: bool, ime_on_label: &'static str) -> &'static str {
     match id {
         KeyId::Char(c) => char_label(c, shift),
         KeyId::Space => "Space",
         KeyId::Backspace => "Bksp",
         KeyId::Enter => "Enter",
         KeyId::Hide => "Hide",
+        KeyId::ImeLang => "Lang",
+        KeyId::ImeToggle if ime_on => ime_on_label,
+        KeyId::ImeToggle => "A",
         KeyId::Shift if shift => "SHIFT",
         KeyId::Shift => "Shift",
     }
@@ -435,10 +470,11 @@ fn char_label(c: char, shift: bool) -> &'static str {
     }
 }
 
-fn key_face_color(id: KeyId, hover: Option<KeyId>, shift: bool) -> Color {
+fn key_face_color(id: KeyId, hover: Option<KeyId>, shift: bool, ime_on: bool) -> Color {
     let hovered = hover == Some(id);
     let shifted = matches!(id, KeyId::Shift) && shift;
-    if hovered || shifted {
+    let ime_lit = matches!(id, KeyId::ImeToggle) && ime_on;
+    if hovered || shifted || ime_lit {
         Color::rgba(0.28, 0.52, 0.82, 0.96)
     } else {
         Color::rgba(0.16, 0.18, 0.24, 0.96)
@@ -461,8 +497,12 @@ pub fn apply_keyboard_hover_colors(out: &mut AdaptedLayout, state: &VirtualKeybo
     }
     for (i, key) in state.hits.iter().enumerate() {
         let prim_idx = 1 + i * 2;
-        out.paint.prims[prim_idx].color =
-            crate::system_ui::paint::to_ui_color(key_face_color(key.id, state.hover, state.shift));
+        out.paint.prims[prim_idx].color = crate::system_ui::paint::to_ui_color(key_face_color(
+            key.id,
+            state.hover,
+            state.shift,
+            state.ime_on,
+        ));
     }
 }
 
@@ -482,13 +522,13 @@ pub fn build_keyboard_view(out: &mut AdaptedLayout, state: &mut VirtualKeyboardS
     );
 
     for key in &state.hits {
-        let color = key_face_color(key.id, state.hover, state.shift);
+        let color = key_face_color(key.id, state.hover, state.shift, state.ime_on);
         let [x, y, kw, kh] = key.rect;
         view.push_rect(Rect::new(x, y, kw, kh), color);
         let text_h = (kh * 0.45).max(10.0);
         view.push_label(
             Rect::new(x + 2.0, y + (kh - text_h) * 0.5, kw - 4.0, text_h),
-            key_label(key.id, state.shift),
+            key_label(key.id, state.shift, state.ime_on, state.ime_on_label),
             Color::rgba(0.95, 0.96, 0.98, 1.0),
             1.6,
         );
@@ -619,5 +659,34 @@ mod tests {
         let mut layout = AdaptedLayout::default();
         build_keyboard_view(&mut layout, &mut kb);
         assert!(layout.paint.prims.is_empty());
+    }
+
+    #[test]
+    fn ime_toggle_emits_event_and_label_tracks_chrome() {
+        let mut kb = focused_kb();
+        let [x, y, w, h] = key_rect(&kb, KeyId::ImeToggle);
+        assert_eq!(
+            kb.press(x + w * 0.5, y + h * 0.5),
+            PressResult::Consumed(Some(KeyboardEvent::ImeToggle))
+        );
+        assert!(!kb.ime_on);
+        kb.set_ime_chrome(true, "한");
+        let mut layout = AdaptedLayout::default();
+        build_keyboard_view(&mut layout, &mut kb);
+        let has_han = layout
+            .meta
+            .iter()
+            .any(|m| m.label.as_ref().map(|l| l.text == "한").unwrap_or(false));
+        assert!(has_han, "IME-on face should follow Desktop chrome label");
+    }
+
+    #[test]
+    fn ime_lang_emits_cycle_profile() {
+        let mut kb = focused_kb();
+        let [x, y, w, h] = key_rect(&kb, KeyId::ImeLang);
+        assert_eq!(
+            kb.press(x + w * 0.5, y + h * 0.5),
+            PressResult::Consumed(Some(KeyboardEvent::ImeCycleProfile))
+        );
     }
 }
