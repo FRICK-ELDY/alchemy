@@ -125,6 +125,7 @@ fn spawn_input_gate(
     presence: Arc<Mutex<PresenceIntents>>,
     sessions: Arc<Mutex<SessionTable>>,
     rate_limiter: Arc<Mutex<IntentRateLimiter>>,
+    host_metrics: Arc<metrics::HostMetrics>,
 ) -> Result<()> {
     let subscriber = session
         .declare_subscriber(input_key_expr.clone())
@@ -138,22 +139,25 @@ fn spawn_input_gate(
             log::info!(
                 "subscribed to {input_key_expr} (AEAD + session Ed25519 + optional Room Token bind + is_finite)"
             );
-            let mut accepted: u64 = 0;
-            let mut leaves: u64 = 0;
-            let mut dropped_auth: u64 = 0;
-            let mut dropped_finite: u64 = 0;
-            let mut dropped_limits: u64 = 0;
-            let mut dropped_rate: u64 = 0;
-            let mut dropped_aead: u64 = 0;
-            let mut last_log = Instant::now();
+            // Gate counters live only on HostMetrics (`note_input_*`).
+            // Scrape mode: 5s `input gate:` delta here. TimingLog: no timer — `input_timing` owns it.
+            // Requires `maybe_spawn_from_env` before this thread starts so
+            // `duration_logger_active` is already set; otherwise both logs fire.
+            let mut gate_log = (!host_metrics.duration_logger_active()).then(|| {
+                (
+                    metrics::InputGateSnapshot::default(),
+                    Instant::now(),
+                )
+            });
             while let Ok(sample) = subscriber.recv() {
+                let sample_started = Instant::now();
                 // x003b: early drops must still reach the interval aggregate log below.
                 'sample: {
                 let bytes: ZBytes = sample.payload().clone();
                 // x0069: ciphertext ceiling before open; plaintext limits after.
                 if let Err(err) = wire_aead::check_aead_envelope_bytes(AeadKind::Input, bytes.len())
                 {
-                    dropped_limits += 1;
+                    host_metrics.note_input_dropped_limits();
                     log::warn!("drop InputEvent: {err}");
                     break 'sample;
                 }
@@ -163,20 +167,20 @@ fn spawn_input_gate(
                 ) {
                     Ok(pt) => pt,
                     Err(err) => {
-                        dropped_aead += 1;
+                        host_metrics.note_input_dropped_aead();
                         log::warn!("drop InputEvent: AEAD: {err}");
                         break 'sample;
                     }
                 };
                 if let Err(err) = check_payload_bytes(WireClass::Input, payload.len()) {
-                    dropped_limits += 1;
+                    host_metrics.note_input_dropped_limits();
                     log::warn!("drop InputEvent: {err}");
                     break 'sample;
                 }
                 match InputEvent::decode(payload.as_ref()) {
                     Ok(event) => {
                         if let Err(err) = check_input(&event) {
-                            dropped_limits += 1;
+                            host_metrics.note_input_dropped_limits();
                             log::warn!("drop InputEvent: {err}");
                             break 'sample;
                         }
@@ -188,7 +192,7 @@ fn spawn_input_gate(
                         // Steady: sessions (evaluate) → rates → sessions (commit).
                         // Leave/reclaim later: sessions then rates (never rates→sessions).
                         if let Err(err) = SessionTable::verify_intent_sig(&event) {
-                            dropped_auth += 1;
+                            host_metrics.note_input_dropped_auth();
                             log::warn!("drop InputEvent: session/auth: {err:#}");
                             break 'sample;
                         }
@@ -197,7 +201,7 @@ fn spawn_input_gate(
                             {
                                 let mut rates = lock_or_fatal(&rate_limiter, "intent_rate");
                                 if !rates.allow_bind(&event.session_pub, now) {
-                                    dropped_rate += 1;
+                                    host_metrics.note_input_dropped_rate();
                                     break 'sample;
                                 }
                             }
@@ -250,7 +254,7 @@ fn spawn_input_gate(
                                             lock_or_fatal(&rate_limiter, "intent_rate");
                                         if !rates.allow_steady(event.leave, &pending.sub, now)
                                         {
-                                            dropped_rate += 1;
+                                            host_metrics.note_input_dropped_rate();
                                             break 'sample;
                                         }
                                     }
@@ -267,7 +271,7 @@ fn spawn_input_gate(
                                 if event.leave {
                                     let mut guard = lock_or_fatal(&presence, "presence");
                                     if guard.reclaim_sub(&sub, "leave").is_some() {
-                                        leaves += 1;
+                                        host_metrics.note_input_leave();
                                     }
                                     drop(guard);
                                     let removed = {
@@ -278,7 +282,7 @@ fn spawn_input_gate(
                                     rates.forget_sub(&sub);
                                     rates.forget_session_pubs(&removed);
                                 } else if !input_event_is_finite(&event) {
-                                    dropped_finite += 1;
+                                    host_metrics.note_input_dropped_finite();
                                     log::warn!(
                                         "drop InputEvent: non-finite move_*=({:.3},{:.3},{:.3})",
                                         event.move_x,
@@ -309,10 +313,11 @@ fn spawn_input_gate(
                                             overlay.release_wx = event.release_wx;
                                             overlay.release_wy = event.release_wy;
                                             overlay.release_wz = event.release_wz;
-                                            accepted += 1;
+                                            host_metrics.note_input_accepted();
                                         }
                                         None => {
                                             guard.dropped_full += 1;
+                                            host_metrics.note_input_dropped_full();
                                             let max = guard.slot_count();
                                             log::warn!(
                                                 "drop InputEvent: presence full (max {max}); sub={sub}"
@@ -322,30 +327,41 @@ fn spawn_input_gate(
                                 }
                             }
                             Err(err) => {
-                                dropped_auth += 1;
+                                host_metrics.note_input_dropped_auth();
                                 log::warn!("drop InputEvent: session/auth: {err:#}");
                             }
                         }
                     }
                     Err(err) => {
-                        dropped_auth += 1;
+                        host_metrics.note_input_dropped_auth();
                         log::warn!("drop InputEvent: decode failed: {err}");
                     }
                 }
                 } // 'sample
-                if last_log.elapsed() >= Duration::from_secs(5) {
-                    let dropped_full = lock_or_fatal(&presence, "presence").dropped_full;
-                    log::info!(
-                        "input gate: accepted={accepted} leaves={leaves} dropped_auth={dropped_auth} dropped_non_finite={dropped_finite} dropped_limits={dropped_limits} dropped_aead={dropped_aead} dropped_rate={dropped_rate} dropped_full={dropped_full} (last ~5s)"
-                    );
-                    accepted = 0;
-                    leaves = 0;
-                    dropped_auth = 0;
-                    dropped_finite = 0;
-                    dropped_limits = 0;
-                    dropped_aead = 0;
-                    dropped_rate = 0;
-                    last_log = Instant::now();
+                let sample_us = sample_started.elapsed().as_micros() as u64;
+                host_metrics.observe_input_duration_us(sample_us);
+                if let Some((last_gate, last_log)) = gate_log.as_mut() {
+                    if last_log.elapsed() >= Duration::from_secs(5) {
+                        let totals = host_metrics.input_gate_snapshot();
+                        let delta = totals.saturating_delta(*last_gate);
+                        *last_gate = totals;
+                        log::info!(
+                            "input gate: accepted={} leaves={} dropped_auth={} dropped_non_finite={} dropped_limits={} dropped_aead={} dropped_rate={} dropped_full={} accepted_total={} dropped_aead_total={} dropped_auth_total={} dropped_full_total={} (last ~5s)",
+                            delta.accepted,
+                            delta.leaves,
+                            delta.dropped_auth,
+                            delta.dropped_finite,
+                            delta.dropped_limits,
+                            delta.dropped_aead,
+                            delta.dropped_rate,
+                            delta.dropped_full,
+                            totals.accepted,
+                            totals.dropped_aead,
+                            totals.dropped_auth,
+                            totals.dropped_full,
+                        );
+                        *last_log = Instant::now();
+                    }
                 }
             }
         })
@@ -799,6 +815,8 @@ fn main() -> Result<()> {
     let host_pub = public_key_bytes(&host_signing_key);
 
     let host_metrics = Arc::new(metrics::HostMetrics::default());
+    // Before `spawn_input_gate`: sets `duration_logger_active` so zenoh-input does not
+    // also emit 5s `input gate:` while TimingLog's `input_timing` owns that aggregate.
     metrics::maybe_spawn_from_env(Arc::clone(&host_metrics));
     let verifier = Arc::new(RoomTokenVerifier::new(&world_url, &room_id));
     verifier.set_metrics(Arc::clone(&host_metrics));
@@ -904,6 +922,7 @@ fn main() -> Result<()> {
         Arc::clone(&presence),
         Arc::clone(&sessions),
         Arc::clone(&intent_rates),
+        Arc::clone(&host_metrics),
     )?;
     spawn_liveliness_watcher(session.clone(), &room_id, &wire_cap, Arc::clone(&presence))?;
     host_control::spawn_listener(session.clone(), &room_id, &wire_cap)?;
@@ -1312,6 +1331,10 @@ fn main() -> Result<()> {
         host_metrics.set_tick_lateness_ms(late_ms);
         next_physics = scheduled + physics_period;
         host.tick(now);
+        // #321: wall time of one physics tick (excludes schedule sleep).
+        // Histogram is lock-free; window/log live off this thread (see metrics).
+        let tick_us = started.elapsed().as_micros() as u64;
+        host_metrics.observe_tick_duration_us(tick_us);
     }
     outbound.stop();
     Ok(())
