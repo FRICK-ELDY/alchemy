@@ -6,8 +6,10 @@
 //! Theme (x00ec / x00f7); Tier-1 font atlases via ui-text (x00ed → x00f9); Inspector POS scrub →
 //! SetField Commit (x00f2); SoftLease chrome (`LK` + holder · x00f3); multi-axis draft + 1 proposal
 //! (x00f4); AdaptedLayout view path (x0103 F5.1); distance LOD1 bake (x0104 F5.2).
-//! Non-guarantees: WorldRoot CRDT sync; Tear-Off; CJK atlas; CustomUIX flex; scene UI entities;
-//! background blur (G1); CPU layout/paint skip on clean frames (→ F4 `view`);
+//! Non-guarantees: WorldRoot CRDT sync; Tear-Off; CustomUIX flex; scene UI entities;
+//! background blur (G1); Context / KB / candidates still CPU-pack every draw (Dash clean-frame
+//! pack skip is in `system_ui::dash_panel` via `DashPackKey`, issue #316; Tier2 Dash/boards
+//! atlases are separate); sharing FontSystem across those atlases (future);
 //! FS Early-Z savings between translucent panels (BTF α 合成が優先; depth shell は最終深度封じ用);
 //! Zenoh volatile scrub; Grab release Commit; XR Personal Lens wiring.
 
@@ -29,7 +31,7 @@ pub use extract::{
     place_in_front_of_eye, row_is_live, scrub_selected_row, SpatialLensState,
 };
 pub use glass::GlassColor;
-pub use gpu::SpatialLensGpu;
+pub use gpu::{SpatialLensGpu, Tier2GpuSlot};
 pub use hit::{pick_panel, ray_dash_canvas_uv};
 pub use laser::{HandLaserState, InteractionLaserConfig, LaserFloatParam};
 pub use prim::{GpuPanelHeader, GpuUiPrim};

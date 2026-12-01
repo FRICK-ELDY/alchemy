@@ -15,11 +15,13 @@
 //! panel so the depth buffer ends consistent.
 //!
 //! Non-guarantees: XR CompositionLayerQuad; multi-eye UBO split;
-//! CPU layout/paint skip on clean frames (still host-driven until F4 `view`);
+//! Context / KB / candidates still CPU-pack every draw (Dash clean-frame pack skip is in
+//! [`crate::system_ui::dash_panel`] via [`crate::system_ui::DashPackKey`], issue #316);
 //! **live DirectNumber while LOD1** — bake freezes on enter / panel `dimensions` change only
 //! (stale numbers are correct; no per-frame rebake/mip hitch);
 //! **> [`BAKE_POOL`] concurrent LOD1 panels** — round-robin steal; stolen boards may flicker
-//! between bake plate and direct prims (not a hard capacity guarantee).
+//! between bake plate and direct prims (not a hard capacity guarantee);
+//! sharing one FontSystem / CPU pixel buffer across the two Tier2 atlases (future).
 
 #![forbid(unsafe_code)]
 
@@ -268,8 +270,12 @@ pub struct SpatialLensGpu {
     msdf_view: wgpu::TextureView,
     msdf_samp: wgpu::Sampler,
     raster_view: wgpu::TextureView,
+    /// Boards Tier2 (KB / candidates / Context) — WGSL `@binding(6)`.
     tier2_tex: wgpu::Texture,
     tier2_view: wgpu::TextureView,
+    /// Dash-only Tier2 — WGSL `@binding(7)` (issue #316 atlas split).
+    tier2_dash_tex: wgpu::Texture,
+    tier2_dash_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     /// Same atlas/panel/prim bindings as `bind_group`, but uniform = `bake_frame_buf`.
     bake_bind_group: wgpu::BindGroup,
@@ -373,6 +379,16 @@ impl SpatialLensGpu {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         multisampled: false,
@@ -696,7 +712,10 @@ impl SpatialLensGpu {
 
         let (msdf_view, msdf_samp) = create_msdf_atlas(device, queue);
         let raster_view = create_raster_atlas(device, queue);
-        let (tier2_tex, tier2_view) = create_tier2_atlas(device, queue);
+        let (tier2_tex, tier2_view) =
+            create_tier2_atlas(device, queue, "spatial-lens-tier2-boards-atlas");
+        let (tier2_dash_tex, tier2_dash_view) =
+            create_tier2_atlas(device, queue, "spatial-lens-tier2-dash-atlas");
 
         let panel_cap = 4u64;
         let prim_cap = 256u64;
@@ -715,6 +734,7 @@ impl SpatialLensGpu {
             msdf_samp: &msdf_samp,
             raster_view: &raster_view,
             tier2_view: &tier2_view,
+            tier2_dash_view: &tier2_dash_view,
         };
         let bind_group = make_bind_group(
             device,
@@ -752,6 +772,8 @@ impl SpatialLensGpu {
             raster_view,
             tier2_tex,
             tier2_view,
+            tier2_dash_tex,
+            tier2_dash_view,
             bind_group,
             bake_bind_group,
             bake_samp,
@@ -947,6 +969,7 @@ impl SpatialLensGpu {
                 msdf_samp: &self.msdf_samp,
                 raster_view: &self.raster_view,
                 tier2_view: &self.tier2_view,
+                tier2_dash_view: &self.tier2_dash_view,
             };
             self.bind_group = make_bind_group(
                 device,
@@ -973,14 +996,23 @@ impl SpatialLensGpu {
     }
 
     /// Upload Tier2 dirty patches (R8) from [`alchemy_ui_text::Tier2Atlas::take_dirty`].
-    pub fn upload_tier2_dirty(&self, queue: &wgpu::Queue, dirty: &[Tier2DirtyRect]) {
+    pub fn upload_tier2_dirty(
+        &self,
+        queue: &wgpu::Queue,
+        dirty: &[Tier2DirtyRect],
+        slot: Tier2GpuSlot,
+    ) {
+        let texture = match slot {
+            Tier2GpuSlot::Boards => &self.tier2_tex,
+            Tier2GpuSlot::Dash => &self.tier2_dash_tex,
+        };
         for d in dirty {
             if d.w == 0 || d.h == 0 || d.bytes.len() < (d.w * d.h) as usize {
                 continue;
             }
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.tier2_tex,
+                    texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d {
                         x: d.x,
@@ -1537,12 +1569,38 @@ fn create_raster_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Text
     )
 }
 
+/// Dash vs boards Tier2 atlas (CPU pack flags + GPU upload slot · issue #316).
+///
+/// | Variant | WGSL binding | Glyph flags |
+/// |:---|:---|:---|
+/// | [`Self::Boards`] | `@binding(6)` `tier2_atlas` | [`alchemy_ui_text::FLAG_TIER2_RASTER`] |
+/// | [`Self::Dash`] | `@binding(7)` `tier2_dash_atlas` | boards flags \| [`alchemy_ui_text::FLAG_TIER2_DASH`] |
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier2GpuSlot {
+    /// KB / candidates / Context.
+    Boards,
+    /// Dash chrome+page.
+    Dash,
+}
+
+impl Tier2GpuSlot {
+    /// Extra bits OR'd onto Tier2Atlas-emitted [`alchemy_ui_text::FLAG_TIER2_RASTER`].
+    #[inline]
+    pub fn flags_or(self) -> u8 {
+        match self {
+            Self::Boards => 0,
+            Self::Dash => alchemy_ui_text::FLAG_TIER2_DASH,
+        }
+    }
+}
+
 fn create_tier2_atlas(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    label: &str,
 ) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("spatial-lens-tier2-atlas"),
+        label: Some(label),
         size: wgpu::Extent3d {
             width: TIER2_ATLAS_SIZE,
             height: TIER2_ATLAS_SIZE,
@@ -1586,6 +1644,7 @@ struct AtlasBind<'a> {
     msdf_samp: &'a wgpu::Sampler,
     raster_view: &'a wgpu::TextureView,
     tier2_view: &'a wgpu::TextureView,
+    tier2_dash_view: &'a wgpu::TextureView,
 }
 
 fn make_bind_group(
@@ -1631,6 +1690,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 6,
                 resource: wgpu::BindingResource::TextureView(atlas.tier2_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(atlas.tier2_dash_view),
             },
         ],
     })
@@ -1972,11 +2035,15 @@ mod tests {
         assert!(instanced_prim_wgsl().contains("msdf_atlas"));
         assert!(instanced_prim_wgsl().contains("raster_atlas"));
         assert!(instanced_prim_wgsl().contains("tier2_atlas"));
+        assert!(instanced_prim_wgsl().contains("tier2_dash_atlas"));
         assert!(instanced_prim_wgsl().contains("sample_tier2"));
+        assert!(instanced_prim_wgsl().contains("sample_tier2_dash"));
         assert!(instanced_prim_wgsl().contains("sample_glyph_rect"));
         assert!(instanced_prim_wgsl().contains("@binding(3)"));
         assert!(instanced_prim_wgsl().contains("@binding(4)"));
         assert!(instanced_prim_wgsl().contains("@binding(5)"));
+        assert!(instanced_prim_wgsl().contains("@binding(6)"));
+        assert!(instanced_prim_wgsl().contains("@binding(7)"));
         assert!(instanced_prim_wgsl().contains("kind == 1u"));
         assert!(instanced_prim_wgsl().contains("direct_number_code_uv"));
         assert!(instanced_prim_wgsl().contains("DIRECT_NUMBER_UV"));

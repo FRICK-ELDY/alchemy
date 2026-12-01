@@ -34,7 +34,7 @@ pub use dash::{
     MainHubTab, OnboardingShell, RoomSubTab, SharedDashStore, SESSION_NAME_MAX,
 };
 #[allow(unused_imports)] // re-export for surfaces / tests
-pub use dash_panel::DashPanelPack;
+pub use dash_panel::{DashPackKey, DashPanelPack};
 pub use inventory_peer::{
     rematch_inventory_selection, rematch_scene_selection, InventoryMirror, InventoryPeerRequest,
 };
@@ -74,6 +74,8 @@ pub struct SystemUi {
     /// Bumped only when `build_page_view` runs (x00fb S2 / x00fc).
     #[cfg_attr(not(test), allow(dead_code))]
     page_view_epoch: u64,
+    /// Bumped whenever `build_chrome_view` runs (issue #316 pack cache).
+    chrome_view_epoch: u64,
     last_fps_instant: std::time::Instant,
     frames_in_window: u32,
     fps: f32,
@@ -108,6 +110,7 @@ impl SystemUi {
             candidates: CandidatesState::default(),
             vr_keyboard_enabled: false,
             page_view_epoch: 0,
+            chrome_view_epoch: 0,
             last_fps_instant: std::time::Instant::now(),
             frames_in_window: 0,
             fps: 0.0,
@@ -642,6 +645,7 @@ impl SystemUi {
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
         build_chrome_view(&mut self.chrome_view, &mut self.state);
+        self.chrome_view_epoch = self.chrome_view_epoch.saturating_add(1);
         // Enter modal lives at the end of chrome and must win paint+hit. Page overlay
         // is skipped while enter is active (x00fb / x00fc). Rebuild when forced, empty,
         // or kind changed so chrome-only ticks never keep a stale page body.
@@ -704,9 +708,28 @@ impl SystemUi {
         }
     }
 
+    /// Content key for Dash GPU pack reuse (issue #316).
+    pub fn dash_pack_key(
+        &self,
+        canvas_w: f32,
+        canvas_h: f32,
+        width_m: f32,
+        height_m: f32,
+    ) -> DashPackKey {
+        DashPackKey {
+            chrome_epoch: self.chrome_view_epoch,
+            page_epoch: self.page_view_epoch,
+            canvas_w,
+            canvas_h,
+            width_m,
+            height_m,
+        }
+    }
+
     /// Desktop screen pack: snaps chrome/page paint in place (x00fa). KB is XR-only.
     ///
     /// Prefer this over calling [`DashPanelPack::pack_dash_screen`] alone so hit=paint stays closed.
+    /// Clean frames reuse the previous GPU pack (issue #316).
     pub fn pack_dash_screen(
         &mut self,
         pack: &mut DashPanelPack,
@@ -714,9 +737,18 @@ impl SystemUi {
         canvas_h: f32,
         panel_index: u16,
         prim_start: u32,
-    ) {
+    ) -> bool {
+        let key = self.dash_pack_key(canvas_w, canvas_h, canvas_w, canvas_h);
         let (chrome, page) = self.dash_pack_mut();
-        pack.pack_dash_screen(chrome, canvas_w, canvas_h, page, panel_index, prim_start);
+        pack.pack_dash_screen(
+            chrome,
+            canvas_w,
+            canvas_h,
+            page,
+            panel_index,
+            prim_start,
+            key,
+        )
     }
 
     /// Map keyboard producer events into Active Focus or OS IME inject queue (x0101 / x0102).

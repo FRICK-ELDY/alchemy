@@ -184,16 +184,14 @@ impl DesktopGpu {
         let ch = UI_CANVAS_H as f32;
         let mut dash_screen_storage: Option<u32> = None;
 
-        // One Tier2 pin epoch per frame (before any Dash / Context pack).
-        let will_pack_ui =
-            ui.state.open || matches!((context_view, context_board), (Some(_), Some(_)));
-        if will_pack_ui {
-            dash_pack.begin_tier2_frame();
-        }
-
+        // Dash and boards Tier2 atlases are separate (issue #316); begin only the one packing.
         if ui.state.open {
+            let key = ui.dash_pack_key(cw, ch, cw, ch);
             let panel_index = upload_headers.len() as u16;
             let prim_start = upload_prims.len() as u32;
+            if !dash_pack.can_reuse_dash(key) {
+                dash_pack.begin_dash_tier2_frame();
+            }
             ui.pack_dash_screen(dash_pack, cw, ch, panel_index, prim_start);
             if let Some(h) = dash_pack.header.take() {
                 dash_screen_storage = Some(upload_headers.len() as u32);
@@ -201,6 +199,7 @@ impl DesktopGpu {
             }
             upload_prims.extend_from_slice(&dash_pack.prims);
         } else if let (Some(layout), Some((center, orient))) = (context_view, context_board) {
+            dash_pack.begin_boards_tier2_frame();
             let (bw, bh) = context_radial::context_board_size(cw, ch);
             let panel_index = upload_headers.len() as u16;
             let prim_start = upload_prims.len() as u32;
@@ -253,9 +252,18 @@ impl DesktopGpu {
         );
 
         if !upload_headers.is_empty() {
-            let tier2_dirty = dash_pack.tier2.take_dirty();
-            self.spatial_lens
-                .upload_tier2_dirty(&self.scene.queue, &tier2_dirty);
+            let dash_dirty = dash_pack.tier2_dash.take_dirty();
+            let boards_dirty = dash_pack.tier2_boards.take_dirty();
+            self.spatial_lens.upload_tier2_dirty(
+                &self.scene.queue,
+                &dash_dirty,
+                crate::spatial_lens::Tier2GpuSlot::Dash,
+            );
+            self.spatial_lens.upload_tier2_dirty(
+                &self.scene.queue,
+                &boards_dirty,
+                crate::spatial_lens::Tier2GpuSlot::Boards,
+            );
             self.spatial_lens.upload(
                 &self.scene.device,
                 &self.scene.queue,

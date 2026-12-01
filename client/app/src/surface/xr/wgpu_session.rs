@@ -36,7 +36,9 @@ use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialStat
 use crate::mesh::CpuMesh;
 use crate::scene::{create_depth_view, MoveIntent, SceneGpu, SharedState, BOX_HALF_EXTENT};
 use crate::spatial_lens::{HandLaserState, InteractionLaserConfig, SpatialLensGpu};
-use crate::system_ui::dash_panel::{context_board_world_matrix, DashPanelPack};
+use crate::system_ui::dash_panel::{
+    context_board_world_matrix, DashPanelPack, QUAD_HEIGHT, QUAD_WIDTH,
+};
 use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::{InventoryPeerRequest, SystemUi, UiAction};
 use crate::turn::{update_turn_yaw, TURN_DEADZONE};
@@ -1044,9 +1046,20 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         // Pack Dash / Context / official KB into SpatialLensGpu (stage space).
         ui_upload_headers.clear();
         ui_upload_prims.clear();
-        // One Tier2 pin epoch per frame (before any Dash / Context pack).
-        if ui.state.open || context_radial.open {
-            dash_pack.begin_tier2_frame();
+        let ui_cw = UI_CANVAS_W as f32;
+        let ui_ch = UI_CANVAS_H as f32;
+        let dash_key = ui.dash_pack_key(ui_cw, ui_ch, QUAD_WIDTH, QUAD_HEIGHT);
+        // Dash vs boards Tier2 atlases are separate — KB/Context begin_frame cannot
+        // unpin Dash CJK, so clean Dash frames keep pack skip (issue #316).
+        let boards_tier2 = ui.keyboard_overlay().is_some()
+            || ui.candidates_overlay().is_some()
+            || context_radial.open;
+        let reuse_dash = ui.state.open && dash_pack.can_reuse_dash(dash_key);
+        if ui.state.open && !reuse_dash {
+            dash_pack.begin_dash_tier2_frame();
+        }
+        if boards_tier2 {
+            dash_pack.begin_boards_tier2_frame();
         }
         let draw_ui_panels = if ui.state.open {
             // prepare_dash_frame already ran above (hit + pack share chrome).
@@ -1054,13 +1067,14 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             let (chrome, page) = ui.dash_pack_ref();
             dash_pack.pack_dash(
                 chrome,
-                UI_CANVAS_W as f32,
-                UI_CANVAS_H as f32,
+                ui_cw,
+                ui_ch,
                 head_pos,
                 head_orient,
                 page,
                 0,
                 0,
+                dash_key,
             );
             if let Some(h) = dash_pack.header.take() {
                 ui_upload_headers.push(h);
@@ -1140,8 +1154,18 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
             false
         };
         if draw_ui_panels && !ui_upload_headers.is_empty() {
-            let tier2_dirty = dash_pack.tier2.take_dirty();
-            spatial_lens_gpu.upload_tier2_dirty(bridge.queue(), &tier2_dirty);
+            let dash_dirty = dash_pack.tier2_dash.take_dirty();
+            let boards_dirty = dash_pack.tier2_boards.take_dirty();
+            spatial_lens_gpu.upload_tier2_dirty(
+                bridge.queue(),
+                &dash_dirty,
+                crate::spatial_lens::Tier2GpuSlot::Dash,
+            );
+            spatial_lens_gpu.upload_tier2_dirty(
+                bridge.queue(),
+                &boards_dirty,
+                crate::spatial_lens::Tier2GpuSlot::Boards,
+            );
             spatial_lens_gpu.upload(
                 bridge.device(),
                 bridge.queue(),

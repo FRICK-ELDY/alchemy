@@ -40,6 +40,6 @@ pub use line_break::{is_line_end_kinsoku, is_line_start_kinsoku, wrap_lines};
 pub use shaper::{flags_for_size, push_shaped_glyphs, DefaultShaper, GlyphQuad, ShapedGlyphBlit};
 #[cfg(feature = "tier2")]
 pub use tier2::{
-    Tier2Atlas, Tier2DirtyRect, Tier2GlyphQuad, Tier2Layout, FLAG_TIER2, FLAG_TIER2_RASTER,
-    TIER2_ATLAS_SIZE,
+    Tier2Atlas, Tier2DirtyRect, Tier2GlyphQuad, Tier2Layout, FLAG_TIER2, FLAG_TIER2_DASH,
+    FLAG_TIER2_DASH_RASTER, FLAG_TIER2_RASTER, TIER2_ATLAS_SIZE,
 };

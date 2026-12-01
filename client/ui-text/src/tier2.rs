@@ -3,9 +3,8 @@
 //! Guarantees: client-bundled OFL Noto Sans JP only (Latin covered by the same face);
 //! cosmic-text shaping (no fontconfig); etagere shelf pack; 2048² R8 LRU;
 //! **frame pin** — glyphs emitted after [`Self::begin_frame`] are never evicted until the
-//! **next** [`Self::begin_frame`]. Call `begin_frame` **once per render frame** at the
-//! surface (before any `pack_*`), not inside each pack — so multiple packs in one frame
-//! keep a shared pin epoch.
+//! **next** [`Self::begin_frame`] on **this** atlas. Call `begin_frame` once per render
+//! frame per atlas that will pack (Dash vs boards are separate instances — issue #316).
 //! Non-guarantees: Bidi; world-distributed TTF; wasm builds (feature-gated off);
 //! shape-result cache across identical labels (buffer is reused, text still reshaped).
 //! Under atlas pressure, ink glyphs may fail allocate; callers should treat
@@ -26,10 +25,17 @@ use crate::atlas::FLAG_RASTER;
 
 /// Tier2 atlas edge (Lens §5 危険①).
 pub const TIER2_ATLAS_SIZE: u32 = 2048;
-/// `GpuUiPrim` flags bit1 — sample `tier2_atlas`.
+/// `GpuUiPrim` flags bit1 — sample a Tier2 atlas (boards or dash).
 pub const FLAG_TIER2: u8 = 0x02;
-/// Combined flags for Tier2 grayscale glyphs.
+/// `GpuUiPrim` flags bit2 — with [`FLAG_TIER2`], sample the **Dash** Tier2 atlas
+/// (`tier2_dash_atlas`); clear ⇒ boards atlas (`tier2_atlas`).
+pub const FLAG_TIER2_DASH: u8 = 0x04;
+/// Combined flags for Tier2 grayscale glyphs on the **boards** atlas (KB / Context).
+/// [`Tier2Atlas::layout_glyphs`] always emits this; Dash packs then OR [`FLAG_TIER2_DASH`].
 pub const FLAG_TIER2_RASTER: u8 = FLAG_RASTER | FLAG_TIER2;
+/// Convenience = [`FLAG_TIER2_RASTER`] \| [`FLAG_TIER2_DASH`] for callers building flags
+/// from scratch. Hot path keeps atlas emission as [`FLAG_TIER2_RASTER`] and ORs the dash bit.
+pub const FLAG_TIER2_DASH_RASTER: u8 = FLAG_TIER2_RASTER | FLAG_TIER2_DASH;
 
 /// Match Tier1 `CELL_PAD` spirit; linear sampler bleed guard.
 const PAD: i32 = 2;
@@ -109,6 +115,9 @@ pub struct Tier2Atlas {
 }
 
 impl Tier2Atlas {
+    /// Allocate a full atlas (FontSystem + 2048² R8). Dash and boards each own one
+    /// instance today (issue #316 pin isolation); sharing FontSystem / pixel buffers
+    /// across instances is a future memory optimization (esp. XR).
     pub fn new() -> Self {
         let mut db = fontdb::Database::new();
         // Noto Sans JP includes Latin; avoid re-embedding Source Sans (T1 bake already has it).
