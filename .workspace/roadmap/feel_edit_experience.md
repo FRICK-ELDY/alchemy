@@ -7,7 +7,7 @@
 * **拡張ギャップ（ヒッチ・IME）**: [memo/alchemy-expansion.md](memo/alchemy-expansion.md)（**E1 / E2** — 本線番号と非共有）
 * **アバター見た目・ダンス**: [memo/avatar-animation-ux.md](memo/avatar-animation-ux.md)（本線番号と非共有）
 * **既存 Facet 最小**: [slices/x000f-dash-facet-minimal.md](slices/x000f-dash-facet-minimal.md)（公式語彙のみ。**Fc 拡張は deferred** — §4.5）
-* **空きスライス ID**: **`x0104`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
+* **空きスライス ID**: **`x0105`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
 * **Dash 差し替え正本**: [dash_single_board_plan.md](dash_single_board_plan.md)（x00f6 Dual 撤回後の単一空間板）
 
 ### 番号規約
@@ -60,7 +60,7 @@
 | Inspector（x00bc / [x00f2](slices/x00f2-inspector-setfield-commit.md) / [x00f3](slices/x00f3-soft-lease-visibility.md) / [x00f4](slices/x00f4-drag-volatile-commit.md)） | Desktop POS 2D スクラブ → 多軸 1 Commit；SoftLease chrome | XR スクラブ・ネット揮発・Presence 名は非保証 |
 | XR レーザー | **L0+L1+L2 done**（Primary＋Settings＋XR smooth） | ShowInDesktop 可視化ビームは → L3；XR Stickiness は非保証 |
 | `InteractionLaserConfig` | Settings 露出＋`laser.json` 永続（[x00ee](slices/x00ee-laser-settings-l1.md)） | Desktop ビーム描画本体（→ L3） |
-| Dash | 共通インスタンス板（[x00f8](slices/x00f8-ui-instanced-f2.md)）＋ Desktop 画面空間（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)）＋ 全本文＋chrome/enter `view`（[x00fb](slices/x00fb-ui-settings-view-f4.md)–[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md)）＋ radial `view`（[x0100](slices/x0100-ui-context-radial-view.md)）＋ VR 公式 KB（[x0101](slices/x0101-ui-official-virtual-keyboard.md)）＋ XR IME 候補（[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md)）＋ Lens AdaptedLayout（[x0103](slices/x0103-ui-spatial-lens-view-f5.md) **done**） | F5.2 LOD1 |
+| Dash | 共通インスタンス板（[x00f8](slices/x00f8-ui-instanced-f2.md)）＋ Desktop 画面空間（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)）＋ 全本文＋chrome/enter `view`（[x00fb](slices/x00fb-ui-settings-view-f4.md)–[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md)）＋ radial `view`（[x0100](slices/x0100-ui-context-radial-view.md)）＋ VR 公式 KB（[x0101](slices/x0101-ui-official-virtual-keyboard.md)）＋ XR IME 候補（[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md)）＋ Lens AdaptedLayout（[x0103](slices/x0103-ui-spatial-lens-view-f5.md) **done**）＋ LOD1 bake（[x0104](slices/x0104-ui-lod1-bake-f5.md) **done**） | foundation F5 done |
 | Facet | 公式 `FacetId` / Pinned Exit のみ（[x000f](slices/x000f-dash-facet-minimal.md)） | **Fc 拡張は deferred**（§4.5）。グリッド装着・ユーザー追加は当面やらない |
 | 文字 | DirectNumber ＋ [x00f9](slices/x00f9-ui-text-f2.5.md) T1 ＋ [x00fe](slices/x00fe-ui-text-cjk-t2.md) Tier2 CJK（クライアント同梱）＋ VR 公式 KB（[x0101](slices/x0101-ui-official-virtual-keyboard.md)）＋ XR IME 候補ブリッジ（[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md)） | 文言カタログ |
 
@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** **F5.2 LOD1**（未発行 · `x0104`）。[x0103](slices/x0103-ui-spatial-lens-view-f5.md) Spatial Lens AdaptedLayout **done**。[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md) XR IME OS 候補ブリッジ **done**。[x0101](slices/x0101-ui-official-virtual-keyboard.md) 公式仮想 KB **done**。[x0100](slices/x0100-ui-context-radial-view.md) context_radial `view` **done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) F4 完了 **done**。[x00fe](slices/x00fe-ui-text-cjk-t2.md) T2/E2-1 描画 **done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md)–[x00fb](slices/x00fb-ui-settings-view-f4.md) F4.x **done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md)–[x00f7](slices/x00f7-ui-core-f1.md) F1–F3 **done**。F0 / F1 / L0 / L1 / L2 / T1 / T2 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** 後続（未発行 · `x0105`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x0104](slices/x0104-ui-lod1-bake-f5.md) F5.2 LOD1 **done**。[x0103](slices/x0103-ui-spatial-lens-view-f5.md) F5.1 **done**。F1–F5 / L0–L2 / T1–T2 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -355,7 +355,8 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | **x0101** | [ui-official-virtual-keyboard](slices/x0101-ui-official-virtual-keyboard.md) | **公式仮想 KB** | **done** — VR 独立ボード・Active Focus 文字供給（Desktop は OS/IME） |
 | **x0102** | [ui-xr-ime-candidate-bridge](slices/x0102-ui-xr-ime-candidate-bridge.md) | **XR IME** | **done** — OS 候補 strip・VR KB→IME inject（Windows IMM） |
 | **x0103** | [ui-spatial-lens-view-f5](slices/x0103-ui-spatial-lens-view-f5.md) | **F5.1** | **done** — Lens → AdaptedLayout |
-| **x0104+** | （未定） | **F5.2** | LOD1 ベイク |
+| **x0104** | [ui-lod1-bake-f5](slices/x0104-ui-lod1-bake-f5.md) | **F5.2** | **done** — LOD1 ベイク |
+| **x0105+** | （未定） | 後続 | Inspector ネット揮発 / Grab 離し Commit / F2 AvatarRig 等 |
 
 ---
 
@@ -432,4 +433,6 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-11-30 | [x0101](slices/x0101-ui-official-virtual-keyboard.md) 公式仮想 KB **done**: VR 独立ボード・Active Focus 文字供給・Hide でフォーカス解除。次 **XR IME** または **F5** |
 | 2026-12-01 | [x0102](slices/x0102-ui-xr-ime-candidate-bridge.md) XR IME OS 候補ブリッジ **done**: Companion IMM・KB inject・Preedit/候補 strip。次 **F5** |
 | 2026-12-01 | [x0103](slices/x0103-ui-spatial-lens-view-f5.md) foundation F5.1 **done**: Lens `build_lens_view`→AdaptedLayout→pack・DirectNumber 維持。次 **F5.2 LOD1** |
+| 2026-12-01 | [x0104](slices/x0104-ui-lod1-bake-f5.md) foundation F5.2 **ready**: LOD1 bake・距離ヒステリシス |
+| 2026-12-01 | [x0104](slices/x0104-ui-lod1-bake-f5.md) foundation F5.2 **done**: LOD1 bake・mip・Desktop Lens 距離 LOD。次 後続（ネット揮発 / Grab 離し / F2 AvatarRig） |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |

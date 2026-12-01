@@ -1134,6 +1134,8 @@ impl App {
         let skip_pack = self.spatial_lens_fresh_pack;
         self.spatial_lens_fresh_pack = false;
         if !skip_pack {
+            let eye_pos = glam::Vec3::new(eye.x, eye.y, eye.z);
+            self.spatial_lens.refresh_lod(eye_pos);
             let _ = pack_personal_lens(
                 &mut self.spatial_lens,
                 &self.shared.epoch,
@@ -1864,6 +1866,7 @@ impl ApplicationHandler for App {
                                 self.shared.pending_local.clear(eid);
                             }
                             // SoftLease chrome before first pack (avoid 1–2 frame lag · x00f3).
+                            // `place_in_front_of_eye` already reset lod_level=0 — no refresh_lod.
                             self.refresh_soft_lease_chrome();
                             let _ = pack_personal_lens(
                                 &mut self.spatial_lens,

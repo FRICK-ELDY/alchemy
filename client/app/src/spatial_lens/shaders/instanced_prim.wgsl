@@ -1,6 +1,7 @@
 // Spatial Lens instanced prim (x00f8 S1 / foundation F2).
 // 1 prim = 1 quad. Layout matches GpuUiPrim / GpuPanelHeader.
 // Entry: vs_prim_quad / fs_prim · vs_panel_plate / fs_lod2 · vs_panel_plate / fs_depth_mask
+// LOD1 plate / mip blit live in lod1_plate.wgsl / mip_blit.wgsl (x0104).
 // Atlas layout must match alchemy_ui_text (512², cell 32, ASCII 0x20 base; MSDF + raster).
 // Board UV: bottom-left origin, y up. Output: premultiplied RGBA.
 

@@ -1,11 +1,13 @@
-//! Instanced Spatial Lens GPU (x00f8 S1–S4 / foundation F2).
+//! Instanced Spatial Lens GPU (x00f8 S1–S4 / foundation F2 / x0104 F5.2).
 //!
-//! Guarantees: naga-valid WGSL; 1 prim = 1 quad; LOD0 / LOD2;
+//! Guarantees: naga-valid WGSL; 1 prim = 1 quad; LOD0 / LOD1 bake / LOD2;
 //! per panel **color then depth shell**; **view-space Z back-to-front** (premul α, §3.1);
 //! upload headers/prims with **dirty gate** (unchanged → no `write_buffer`); prim
 //! **partial runs** when few slots change (headers are full-write only); Skip frames
 //! also skip CPU mirror re-`extend`; cached bind group; premul α without depth write
-//! on color pass; Tier-1 Static MSDF atlas bind.
+//! on color pass; Tier-1 Static MSDF atlas bind; LOD1 dirty-gated panel bake + mips.
+//! Bake uniforms live in a **dedicated** `bake_frame_buf` so display `frame_buf` writes
+//! cannot clobber bake `view_proj` before GPU execute (wgpu `write_buffer` is CPU-before-submit).
 //!
 //! Depth shell intent: seal panel depth for later world / opaque readers in the frame.
 //! Classic “draw near first → skip far FS” Early-Z does **not** apply between translucent
@@ -13,7 +15,11 @@
 //! panel so the depth buffer ends consistent.
 //!
 //! Non-guarantees: XR CompositionLayerQuad; multi-eye UBO split;
-//! CPU layout/paint skip on clean frames (still host-driven until F4 `view`).
+//! CPU layout/paint skip on clean frames (still host-driven until F4 `view`);
+//! **live DirectNumber while LOD1** — bake freezes on enter / panel `dimensions` change only
+//! (stale numbers are correct; no per-frame rebake/mip hitch);
+//! **> [`BAKE_POOL`] concurrent LOD1 panels** — round-robin steal; stolen boards may flicker
+//! between bake plate and direct prims (not a hard capacity guarantee).
 
 #![forbid(unsafe_code)]
 
@@ -25,19 +31,29 @@ use alchemy_ui_text::{Tier2DirtyRect, TIER2_ATLAS_SIZE};
 
 use super::msdf::{bake_raster_atlas, bake_static_atlas, ATLAS_SIZE};
 use super::prim::{GpuPanelHeader, GpuUiPrim};
-use super::shaders::instanced_prim_wgsl;
+use super::shaders::{instanced_prim_wgsl, lod1_plate_wgsl, mip_blit_wgsl};
 
 pub const VS_PRIM: &str = "vs_prim_quad";
 pub const FS_PRIM: &str = "fs_prim";
 pub const VS_PLATE: &str = "vs_panel_plate";
 pub const FS_LOD2: &str = "fs_lod2";
 pub const FS_DEPTH: &str = "fs_depth_mask";
+pub const VS_LOD1: &str = "vs_lod1_plate";
+pub const FS_LOD1: &str = "fs_lod1";
+pub const VS_MIP_BLIT: &str = "vs_fullscreen_blit";
+pub const FS_MIP_BLIT: &str = "fs_mip_blit";
 
 /// Logical frame uniform (mat4x4 + 4×u32). Dynamic-offset slots are 256B-aligned.
 const FRAME_UNIFORM_SIZE: u64 = 80;
 const FRAME_DYNAMIC_ALIGN: u64 = 256;
 /// Prefer full prim rewrite when dirty runs exceed this (few large writes beat many tiny ones).
 const MAX_PARTIAL_PRIM_RUNS: usize = 8;
+/// Concurrent LOD1 bake RT slots. Beyond this, steal round-robins (flicker possible).
+const BAKE_POOL: usize = 4;
+const BAKE_MAX_EDGE: u32 = 512;
+const BAKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Reject near-singular panel poses for bake (avoid NaN VP polluting the slot).
+const BAKE_INV_DET_EPS: f32 = 1e-8;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -58,14 +74,42 @@ struct PanelDraw {
     prim_count: u32,
     /// World translation of the panel (column 3 of `world_matrix`).
     world_pos: [f32; 3],
+    /// Assigned bake pool index when `lod_level == 1` and bake is valid.
+    bake_slot: Option<u8>,
 }
 
 impl PanelDraw {
     /// True when this panel emits color (and therefore a depth shell).
     #[inline]
     fn draws_color(self) -> bool {
-        self.lod_level >= 2 || self.prim_count > 0
+        if self.lod_level >= 2 {
+            true
+        } else if self.lod_level == 1 {
+            self.bake_slot.is_some() || self.prim_count > 0
+        } else {
+            self.prim_count > 0
+        }
     }
+}
+
+struct BakeSlot {
+    /// Keeps GPU allocation alive for views / bind groups.
+    #[allow(dead_code)]
+    texture: wgpu::Texture,
+    /// Full mip chain for LOD1 sampling.
+    sample_view: wgpu::TextureView,
+    /// Mip 0 render target.
+    mip0_view: wgpu::TextureView,
+    /// Per-mip views for downsample chain (len == mip_count).
+    mip_views: Vec<wgpu::TextureView>,
+    /// `mip_blit_bgs[i]` samples `mip_views[i]` when writing `mip_views[i+1]`.
+    mip_blit_bgs: Vec<wgpu::BindGroup>,
+    display_bind_group: wgpu::BindGroup,
+    #[allow(dead_code)]
+    size: u32,
+    assigned: Option<u32>,
+    valid: bool,
+    needs_bake: bool,
 }
 
 /// Parse + validate instanced prim WGSL (x00f8 S1).
@@ -75,6 +119,16 @@ pub fn validate_instanced_prim_wgsl() -> Result<(), String> {
         instanced_prim_wgsl(),
         &[VS_PRIM, FS_PRIM, VS_PLATE, FS_LOD2, FS_DEPTH],
     )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn validate_lod1_plate_wgsl() -> Result<(), String> {
+    validate_wgsl_entries(lod1_plate_wgsl(), &[VS_LOD1, FS_LOD1])
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn validate_mip_blit_wgsl() -> Result<(), String> {
+    validate_wgsl_entries(mip_blit_wgsl(), &[VS_MIP_BLIT, FS_MIP_BLIT])
 }
 
 /// What `upload` will transfer for the prim storage buffer (x00f8 S4).
@@ -197,10 +251,18 @@ fn validate_wgsl_entries(source: &str, entries: &[&str]) -> Result<(), String> {
 
 pub struct SpatialLensGpu {
     color_pipeline: wgpu::RenderPipeline,
+    /// Same shaders as color; RGBA8 target, no depth (LOD1 bake · x0104).
+    bake_pipeline: wgpu::RenderPipeline,
+    lod1_pipeline: wgpu::RenderPipeline,
     lod2_pipeline: wgpu::RenderPipeline,
     depth_pipeline: wgpu::RenderPipeline,
+    mip_blit_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
+    lod1_bgl: wgpu::BindGroupLayout,
+    mip_bgl: wgpu::BindGroupLayout,
     frame_buf: wgpu::Buffer,
+    /// LOD1 bake-only frame UBO (never overwritten by display VP · x0104).
+    bake_frame_buf: wgpu::Buffer,
     panel_buf: wgpu::Buffer,
     prim_buf: wgpu::Buffer,
     msdf_view: wgpu::TextureView,
@@ -209,6 +271,14 @@ pub struct SpatialLensGpu {
     tier2_tex: wgpu::Texture,
     tier2_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    /// Same atlas/panel/prim bindings as `bind_group`, but uniform = `bake_frame_buf`.
+    bake_bind_group: wgpu::BindGroup,
+    bake_samp: wgpu::Sampler,
+    bake_slots: Vec<BakeSlot>,
+    /// Round-robin index when steal is required (pool exhausted).
+    bake_steal_cursor: usize,
+    /// Last seen lod_level per storage index (bake enter detection).
+    last_lod_by_storage: Vec<u32>,
     panel_cap: u64,
     prim_cap: u64,
     frame_slot_cap: u64,
@@ -221,10 +291,14 @@ pub struct SpatialLensGpu {
     draw_order: Vec<usize>,
     /// Reused each `draw` (256B-aligned frame UBO staging).
     frame_staging: Vec<u8>,
+    /// Reused bake UBO staging (one slot per bake pool entry).
+    bake_frame_staging: Vec<u8>,
     /// Reused each `draw_with_overrides` (per-storage view_proj · x00fa).
     vp_by_storage: Vec<Mat4>,
     /// Reused each `draw_with_overrides` (screen-space sort flags).
     screen_by_storage: Vec<bool>,
+    /// Reused LOD1 panel indices (avoid per-frame alloc · x0104).
+    lod1_scratch: Vec<usize>,
 }
 
 impl SpatialLensGpu {
@@ -424,11 +498,200 @@ impl SpatialLensGpu {
             cache: None,
         });
 
+        let bake_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("spatial-lens-lod1-bake"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(VS_PRIM),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(FS_PRIM),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: BAKE_FORMAT,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let lod1_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("spatial-lens-lod1-plate"),
+            source: wgpu::ShaderSource::Wgsl(lod1_plate_wgsl().into()),
+        });
+        let lod1_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("spatial-lens-lod1-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(FRAME_UNIFORM_SIZE),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let lod1_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("spatial-lens-lod1-pl"),
+            bind_group_layouts: &[&lod1_bgl],
+            push_constant_ranges: &[],
+        });
+        let lod1_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("spatial-lens-lod1"),
+            layout: Some(&lod1_pl),
+            vertex: wgpu::VertexState {
+                module: &lod1_shader,
+                entry_point: Some(VS_LOD1),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &lod1_shader,
+                entry_point: Some(FS_LOD1),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let mip_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("spatial-lens-mip-blit"),
+            source: wgpu::ShaderSource::Wgsl(mip_blit_wgsl().into()),
+        });
+        let mip_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("spatial-lens-mip-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let mip_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("spatial-lens-mip-pl"),
+            bind_group_layouts: &[&mip_bgl],
+            push_constant_ranges: &[],
+        });
+        let mip_blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("spatial-lens-mip-blit"),
+            layout: Some(&mip_pl),
+            vertex: wgpu::VertexState {
+                module: &mip_shader,
+                entry_point: Some(VS_MIP_BLIT),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &mip_shader,
+                entry_point: Some(FS_MIP_BLIT),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: BAKE_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let bake_samp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("spatial-lens-bake-samp"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
         let frame_slot_cap = 4u64;
         let frame_buf = empty_uniform(
             device,
             "spatial-lens-frame",
             frame_slot_cap * FRAME_DYNAMIC_ALIGN,
+        );
+        let bake_frame_buf = empty_uniform(
+            device,
+            "spatial-lens-bake-frame",
+            BAKE_POOL as u64 * FRAME_DYNAMIC_ALIGN,
         );
 
         let (msdf_view, msdf_samp) = create_msdf_atlas(device, queue);
@@ -447,26 +710,41 @@ impl SpatialLensGpu {
             "spatial-lens-prims",
             prim_cap * std::mem::size_of::<GpuUiPrim>() as u64,
         );
+        let atlas = AtlasBind {
+            msdf_view: &msdf_view,
+            msdf_samp: &msdf_samp,
+            raster_view: &raster_view,
+            tier2_view: &tier2_view,
+        };
         let bind_group = make_bind_group(
             device,
             &bind_group_layout,
             &frame_buf,
             &panel_buf,
             &prim_buf,
-            AtlasBind {
-                msdf_view: &msdf_view,
-                msdf_samp: &msdf_samp,
-                raster_view: &raster_view,
-                tier2_view: &tier2_view,
-            },
+            atlas,
+        );
+        let bake_bind_group = make_bind_group(
+            device,
+            &bind_group_layout,
+            &bake_frame_buf,
+            &panel_buf,
+            &prim_buf,
+            atlas,
         );
 
-        Ok(Self {
+        let mut gpu = Self {
             color_pipeline,
+            bake_pipeline,
+            lod1_pipeline,
             lod2_pipeline,
             depth_pipeline,
+            mip_blit_pipeline,
             bind_group_layout,
+            lod1_bgl,
+            mip_bgl,
             frame_buf,
+            bake_frame_buf,
             panel_buf,
             prim_buf,
             msdf_view,
@@ -475,6 +753,11 @@ impl SpatialLensGpu {
             tier2_tex,
             tier2_view,
             bind_group,
+            bake_bind_group,
+            bake_samp,
+            bake_slots: Vec::new(),
+            bake_steal_cursor: 0,
+            last_lod_by_storage: Vec::new(),
             panel_cap,
             prim_cap,
             frame_slot_cap,
@@ -483,9 +766,17 @@ impl SpatialLensGpu {
             last_prims: Vec::new(),
             draw_order: Vec::new(),
             frame_staging: Vec::new(),
+            bake_frame_staging: vec![0u8; BAKE_POOL * FRAME_DYNAMIC_ALIGN as usize],
             vp_by_storage: Vec::new(),
             screen_by_storage: Vec::new(),
-        })
+            lod1_scratch: Vec::new(),
+        };
+        // Pre-allocate bake pool at max edge so first LOD1 frame avoids stall.
+        for _ in 0..BAKE_POOL {
+            let slot = gpu.create_bake_slot(device, BAKE_MAX_EDGE);
+            gpu.bake_slots.push(slot);
+        }
+        Ok(gpu)
     }
 
     /// Upload panel headers + prims with dirty gate / partial prim runs (x00f8 S4).
@@ -542,6 +833,27 @@ impl SpatialLensGpu {
             }
         }
 
+        let prims_dirty = !matches!(plan, PrimUploadPlan::Skip);
+
+        // LOD1 bake dirty **before** overwriting last_headers (need old dimensions).
+        // Policy: rebake on enter LOD1 or `dimensions` change only — NOT on prims_dirty
+        // (DirectNumber freeze; avoids mid-distance hitch · x0104 review).
+        if headers_changed {
+            self.last_lod_by_storage
+                .resize(headers.len().max(self.last_lod_by_storage.len()), 0);
+            for (i, h) in headers.iter().enumerate() {
+                let prev = self.last_lod_by_storage.get(i).copied().unwrap_or(0);
+                let old_dims = self.last_headers.get(i).map(|old| old.dimensions);
+                if lod1_should_rebake(prev, old_dims, h) {
+                    self.mark_bake_dirty(i as u32);
+                }
+                if h.lod_level != 1 {
+                    self.release_bake_for_panel(i as u32);
+                }
+                self.last_lod_by_storage[i] = h.lod_level;
+            }
+        }
+
         if headers_changed {
             self.last_headers.clear();
             self.last_headers.extend_from_slice(headers);
@@ -553,14 +865,48 @@ impl SpatialLensGpu {
                     lod_level: h.lod_level,
                     prim_count: h.prim_count,
                     world_pos: [t[0], t[1], t[2]],
+                    bake_slot: None,
                 }
             }));
+            self.sync_panel_bake_slots();
         }
-        if !matches!(plan, PrimUploadPlan::Skip) {
+        if prims_dirty {
             self.last_prims.clear();
             self.last_prims.extend_from_slice(prims);
         }
         report
+    }
+
+    fn mark_bake_dirty(&mut self, storage_index: u32) {
+        for slot in &mut self.bake_slots {
+            if slot.assigned == Some(storage_index) {
+                slot.needs_bake = true;
+                slot.valid = false;
+                return;
+            }
+        }
+        // No slot yet — allocate on draw; flag via unassigned needs handled in ensure_bake.
+    }
+
+    fn release_bake_for_panel(&mut self, storage_index: u32) {
+        for slot in &mut self.bake_slots {
+            if slot.assigned == Some(storage_index) {
+                slot.assigned = None;
+                slot.valid = false;
+                slot.needs_bake = false;
+            }
+        }
+    }
+
+    fn sync_panel_bake_slots(&mut self) {
+        for panel in &mut self.panels {
+            panel.bake_slot = self
+                .bake_slots
+                .iter()
+                .enumerate()
+                .find(|(_, s)| s.assigned == Some(panel.storage_index) && s.valid)
+                .map(|(i, _)| i as u8);
+        }
     }
 
     /// Returns `true` when storage / frame buffers were reallocated (forces full rewrite).
@@ -596,19 +942,32 @@ impl SpatialLensGpu {
             rebuilt = true;
         }
         if rebuilt {
+            let atlas = AtlasBind {
+                msdf_view: &self.msdf_view,
+                msdf_samp: &self.msdf_samp,
+                raster_view: &self.raster_view,
+                tier2_view: &self.tier2_view,
+            };
             self.bind_group = make_bind_group(
                 device,
                 &self.bind_group_layout,
                 &self.frame_buf,
                 &self.panel_buf,
                 &self.prim_buf,
-                AtlasBind {
-                    msdf_view: &self.msdf_view,
-                    msdf_samp: &self.msdf_samp,
-                    raster_view: &self.raster_view,
-                    tier2_view: &self.tier2_view,
-                },
+                atlas,
             );
+            self.bake_bind_group = make_bind_group(
+                device,
+                &self.bind_group_layout,
+                &self.bake_frame_buf,
+                &self.panel_buf,
+                &self.prim_buf,
+                atlas,
+            );
+            // LOD1 display BGs reference frame/panel buffers.
+            for i in 0..self.bake_slots.len() {
+                self.rebuild_bake_display_bg(device, i);
+            }
         }
         rebuilt
     }
@@ -712,6 +1071,21 @@ impl SpatialLensGpu {
             &self.screen_by_storage,
         );
 
+        // LOD1 bake passes before the composite pass (enter / dims dirty only · x0104).
+        self.lod1_scratch.clear();
+        for (i, p) in self.panels.iter().enumerate() {
+            if p.lod_level == 1 && p.prim_count > 0 {
+                self.lod1_scratch.push(i);
+            }
+        }
+        // Index list copied so bake can mutably borrow self.
+        let lod1_n = self.lod1_scratch.len();
+        for j in 0..lod1_n {
+            let pi = self.lod1_scratch[j];
+            self.ensure_and_bake_panel(encoder, queue, pi);
+        }
+        self.sync_panel_bake_slots();
+
         let staging_len = self.panels.len() * FRAME_DYNAMIC_ALIGN as usize;
         self.frame_staging.resize(staging_len, 0);
         // Slots are densely 0..n-1; each write overwrites the used 80B — no full clear.
@@ -763,22 +1137,295 @@ impl SpatialLensGpu {
                 continue;
             }
             let dyn_off = panel.storage_index * (FRAME_DYNAMIC_ALIGN as u32);
-            pass.set_bind_group(0, &self.bind_group, &[dyn_off]);
 
             if panel.lod_level >= 2 {
+                pass.set_bind_group(0, &self.bind_group, &[dyn_off]);
                 pass.set_pipeline(&self.lod2_pipeline);
                 pass.draw(0..6, 0..1);
+            } else if panel.lod_level == 1 {
+                if let Some(slot_i) = panel.bake_slot {
+                    let bg = &self.bake_slots[slot_i as usize].display_bind_group;
+                    pass.set_bind_group(0, bg, &[dyn_off]);
+                    pass.set_pipeline(&self.lod1_pipeline);
+                    pass.draw(0..6, 0..1);
+                } else if panel.prim_count > 0 {
+                    // Bake failed to assign — fall back to direct prims.
+                    pass.set_bind_group(0, &self.bind_group, &[dyn_off]);
+                    pass.set_pipeline(&self.color_pipeline);
+                    pass.draw(0..6, 0..panel.prim_count);
+                } else {
+                    continue;
+                }
             } else {
+                pass.set_bind_group(0, &self.bind_group, &[dyn_off]);
                 pass.set_pipeline(&self.color_pipeline);
                 pass.draw(0..6, 0..panel.prim_count);
             }
 
             // Seal this panel's depth before the next (nearer) panel's color. Does not buy
             // translucent FS Early-Z under BTF; it keeps the depth buffer consistent (§3.1).
+            pass.set_bind_group(0, &self.bind_group, &[dyn_off]);
             pass.set_pipeline(&self.depth_pipeline);
             pass.draw(0..6, 0..1);
         }
     }
+
+    fn create_bake_slot(&self, device: &wgpu::Device, size: u32) -> BakeSlot {
+        let size = size.max(1).next_power_of_two().clamp(1, BAKE_MAX_EDGE);
+        let mip_count = size.ilog2() + 1;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("spatial-lens-lod1-bake"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: BAKE_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let sample_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mip0_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("spatial-lens-bake-mip0"),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let mut mip_views = Vec::with_capacity(mip_count as usize);
+        for level in 0..mip_count {
+            mip_views.push(texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("spatial-lens-bake-mip"),
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            }));
+        }
+        let mut mip_blit_bgs = Vec::with_capacity(mip_count.saturating_sub(1) as usize);
+        for level in 0..mip_count.saturating_sub(1) {
+            mip_blit_bgs.push(make_mip_bind_group(
+                device,
+                &self.mip_bgl,
+                &mip_views[level as usize],
+                &self.bake_samp,
+            ));
+        }
+        let display_bind_group = make_lod1_bind_group(
+            device,
+            &self.lod1_bgl,
+            &self.frame_buf,
+            &self.panel_buf,
+            &sample_view,
+            &self.bake_samp,
+        );
+        BakeSlot {
+            texture,
+            sample_view,
+            mip0_view,
+            mip_views,
+            mip_blit_bgs,
+            display_bind_group,
+            size,
+            assigned: None,
+            valid: false,
+            needs_bake: false,
+        }
+    }
+
+    fn rebuild_bake_display_bg(&mut self, device: &wgpu::Device, slot_i: usize) {
+        let sample_view = self.bake_slots[slot_i].sample_view.clone();
+        self.bake_slots[slot_i].display_bind_group = make_lod1_bind_group(
+            device,
+            &self.lod1_bgl,
+            &self.frame_buf,
+            &self.panel_buf,
+            &sample_view,
+            &self.bake_samp,
+        );
+    }
+
+    fn alloc_bake_slot(&mut self, storage_index: u32) -> Option<usize> {
+        for (i, slot) in self.bake_slots.iter_mut().enumerate() {
+            if slot.assigned == Some(storage_index) {
+                return Some(i);
+            }
+        }
+        for (i, slot) in self.bake_slots.iter_mut().enumerate() {
+            if slot.assigned.is_none() {
+                slot.assigned = Some(storage_index);
+                slot.valid = false;
+                slot.needs_bake = true;
+                return Some(i);
+            }
+        }
+        // Pool exhausted: round-robin steal (avoid always thrashing slot 0).
+        if self.bake_slots.is_empty() {
+            return None;
+        }
+        let i = self.bake_steal_cursor % self.bake_slots.len();
+        self.bake_steal_cursor = self.bake_steal_cursor.wrapping_add(1);
+        let slot = &mut self.bake_slots[i];
+        slot.assigned = Some(storage_index);
+        slot.valid = false;
+        slot.needs_bake = true;
+        Some(i)
+    }
+
+    fn ensure_and_bake_panel(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        panel_i: usize,
+    ) {
+        let storage_index = self.panels[panel_i].storage_index;
+        let header = match self.last_headers.get(storage_index as usize) {
+            Some(h) => *h,
+            None => return,
+        };
+        let Some(slot_i) = self.alloc_bake_slot(storage_index) else {
+            return;
+        };
+        let needs = {
+            let slot = &self.bake_slots[slot_i];
+            !slot.valid || slot.needs_bake
+        };
+        if !needs {
+            return;
+        }
+        let prim_count = header.prim_count;
+        if prim_count == 0 {
+            return;
+        }
+
+        // Dedicated bake UBO slot (= pool index), never the display frame_buf.
+        let Some(bake_vp) = bake_view_proj(&header) else {
+            // Singular / non-finite pose — keep needs_bake, skip encode (direct fallback).
+            return;
+        };
+        let uniforms = FrameUniforms {
+            view_proj: bake_vp.to_cols_array_2d(),
+            panel_index: storage_index,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+        };
+        let dyn_off = bake_frame_dynamic_offset(slot_i);
+        let off = dyn_off as usize;
+        if self.bake_frame_staging.len() < off + FRAME_UNIFORM_SIZE as usize {
+            self.bake_frame_staging
+                .resize(BAKE_POOL * FRAME_DYNAMIC_ALIGN as usize, 0);
+        }
+        self.bake_frame_staging[off..off + FRAME_UNIFORM_SIZE as usize]
+            .copy_from_slice(bytemuck::bytes_of(&uniforms));
+        queue.write_buffer(
+            &self.bake_frame_buf,
+            off as u64,
+            &self.bake_frame_staging[off..off + FRAME_UNIFORM_SIZE as usize],
+        );
+        {
+            let mip0 = &self.bake_slots[slot_i].mip0_view;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("spatial-lens-lod1-bake"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: mip0,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.bake_pipeline);
+            pass.set_bind_group(0, &self.bake_bind_group, &[dyn_off]);
+            pass.draw(0..6, 0..prim_count);
+        }
+        self.generate_bake_mips(encoder, slot_i);
+        self.bake_slots[slot_i].valid = true;
+        self.bake_slots[slot_i].needs_bake = false;
+    }
+
+    fn generate_bake_mips(&self, encoder: &mut wgpu::CommandEncoder, slot_i: usize) {
+        let slot = &self.bake_slots[slot_i];
+        for level in 1..slot.mip_views.len() {
+            let bg = &slot.mip_blit_bgs[level - 1];
+            let dst = &slot.mip_views[level];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("spatial-lens-mip-blit"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: dst,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.mip_blit_pipeline);
+            pass.set_bind_group(0, bg, &[]);
+            pass.draw(0..6, 0..1);
+        }
+    }
+}
+
+/// True when LOD1 content must be rebaked (enter or `dimensions` change).
+///
+/// Intentionally **ignores** prim-only dirty (DirectNumber freeze). Callers must not
+/// OR this with `prims_dirty`.
+#[inline]
+fn lod1_should_rebake(
+    prev_lod: u32,
+    old_dimensions: Option<[f32; 4]>,
+    new_header: &GpuPanelHeader,
+) -> bool {
+    if new_header.lod_level != 1 {
+        return false;
+    }
+    let entered = prev_lod != 1;
+    let dims_changed = old_dimensions.is_some_and(|d| d != new_header.dimensions);
+    entered || dims_changed
+}
+
+/// Dynamic offset into `bake_frame_buf` for a pool slot (never `storage_index`).
+#[inline]
+fn bake_frame_dynamic_offset(slot_i: usize) -> u32 {
+    (slot_i as u32) * (FRAME_DYNAMIC_ALIGN as u32)
+}
+
+/// Panel-local ortho × inverse world — bake pass `view_proj` (independent of camera).
+///
+/// Guarantees: `bake_vp * world * board_local` maps panel meters into NDC for the RT.
+/// Must be written to `bake_frame_buf`, never display `frame_buf`.
+/// Returns `None` when `world_matrix` is singular / non-finite (skip bake; no NaN write).
+#[inline]
+fn bake_view_proj(header: &GpuPanelHeader) -> Option<Mat4> {
+    let world = Mat4::from_cols_array_2d(&header.world_matrix);
+    if !world.is_finite() {
+        return None;
+    }
+    let det = world.determinant();
+    if !det.is_finite() || det.abs() < BAKE_INV_DET_EPS {
+        return None;
+    }
+    let inv = world.inverse();
+    if !inv.is_finite() {
+        return None;
+    }
+    let w_m = header.dimensions[2].max(1e-4);
+    let h_m = header.dimensions[3].max(1e-4);
+    let ortho = Mat4::orthographic_rh(-0.5 * w_m, 0.5 * w_m, -0.5 * h_m, 0.5 * h_m, -1.0, 1.0);
+    let vp = ortho * inv;
+    if !vp.is_finite() {
+        return None;
+    }
+    Some(vp)
 }
 
 /// View-space Z of a world point (camera looks down −Z; more negative = farther).
@@ -933,6 +1580,7 @@ fn create_tier2_atlas(
     (texture, view)
 }
 
+#[derive(Clone, Copy)]
 struct AtlasBind<'a> {
     msdf_view: &'a wgpu::TextureView,
     msdf_samp: &'a wgpu::Sampler,
@@ -988,6 +1636,64 @@ fn make_bind_group(
     })
 }
 
+fn make_lod1_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    frame: &wgpu::Buffer,
+    panels: &wgpu::Buffer,
+    bake: &wgpu::TextureView,
+    samp: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("spatial-lens-lod1-bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: frame,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(FRAME_UNIFORM_SIZE),
+                }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: panels.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(bake),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(samp),
+            },
+        ],
+    })
+}
+
+fn make_mip_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    src: &wgpu::TextureView,
+    samp: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("spatial-lens-mip-bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(src),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(samp),
+            },
+        ],
+    })
+}
+
 fn empty_storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -1013,6 +1719,103 @@ mod tests {
     #[test]
     fn instanced_prim_wgsl_naga_validates() {
         validate_instanced_prim_wgsl().expect("instanced_prim.wgsl must parse under naga");
+    }
+
+    #[test]
+    fn lod1_and_mip_wgsl_naga_validate() {
+        validate_lod1_plate_wgsl().expect("lod1_plate.wgsl must parse under naga");
+        validate_mip_blit_wgsl().expect("mip_blit.wgsl must parse under naga");
+    }
+
+    #[test]
+    fn bake_view_proj_maps_panel_center_to_ndc_origin() {
+        // Panel at z=-5 facing +Z; board-local origin must land at NDC (0,0).
+        let mut h = GpuPanelHeader::default();
+        h.world_matrix = Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)).to_cols_array_2d();
+        h.dimensions = [420.0, 520.0, 0.84, 1.04];
+        let vp = bake_view_proj(&h).expect("finite pose");
+        let world = Mat4::from_cols_array_2d(&h.world_matrix);
+        let clip = vp * world * Vec3::ZERO.extend(1.0);
+        assert!(
+            clip.x.abs() < 1e-4 && clip.y.abs() < 1e-4,
+            "center clip={clip:?}"
+        );
+        // Corner of board local (+0.5w_m, +0.5h_m) → NDC (+1,+1) before perspective divide.
+        let corner = vp * world * Vec3::new(0.42, 0.52, 0.0).extend(1.0);
+        assert!((corner.x - 1.0).abs() < 1e-3 && (corner.y - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn bake_view_proj_rejects_singular_world() {
+        let mut h = GpuPanelHeader::default();
+        // Zero scale → singular.
+        h.world_matrix = Mat4::from_scale(Vec3::ZERO).to_cols_array_2d();
+        h.dimensions = [100.0, 100.0, 1.0, 1.0];
+        assert!(bake_view_proj(&h).is_none());
+        // NaN pose.
+        h.world_matrix[0][0] = f32::NAN;
+        assert!(bake_view_proj(&h).is_none());
+    }
+
+    #[test]
+    fn bake_view_proj_ignores_camera_translation() {
+        // Same panel geometry → same bake VP regardless of where a camera would be.
+        let mut h = GpuPanelHeader::default();
+        h.world_matrix = Mat4::from_translation(Vec3::new(1.0, 2.0, -3.0)).to_cols_array_2d();
+        h.dimensions = [100.0, 100.0, 1.0, 1.0];
+        let a = bake_view_proj(&h).expect("finite");
+        let b = bake_view_proj(&h).expect("finite");
+        assert_eq!(a, b);
+        let clip = a * Mat4::from_cols_array_2d(&h.world_matrix) * Vec3::ZERO.extend(1.0);
+        assert!(clip.x.abs() < 1e-4 && clip.y.abs() < 1e-4);
+    }
+
+    #[test]
+    fn bake_frame_offset_uses_pool_slot_not_storage_index() {
+        // bake_frame_buf is sized for BAKE_POOL slots; offsets must stay inside that,
+        // independent of panel storage_index (display frame_buf is a different buffer).
+        assert_eq!(BAKE_POOL, 4);
+        let bake_bytes = BAKE_POOL * FRAME_DYNAMIC_ALIGN as usize;
+        for slot_i in 0..BAKE_POOL {
+            let off = bake_frame_dynamic_offset(slot_i) as usize;
+            assert!(off + FRAME_UNIFORM_SIZE as usize <= bake_bytes);
+        }
+        // storage_index-style offset for a high panel index would miss the bake buffer.
+        let storage_style = 99u32 * (FRAME_DYNAMIC_ALIGN as u32);
+        assert!(
+            (storage_style as usize) >= bake_bytes,
+            "regression: using storage_index as bake offset would write past bake_frame_buf"
+        );
+        // Pool slot 0 must not collide with a high storage_index-style offset.
+        assert_ne!(bake_frame_dynamic_offset(0), storage_style);
+        assert_eq!(
+            bake_frame_dynamic_offset(3),
+            3 * (FRAME_DYNAMIC_ALIGN as u32)
+        );
+    }
+
+    #[test]
+    fn lod1_rebake_policy_enter_and_dims_only() {
+        let mut h = GpuPanelHeader {
+            lod_level: 1,
+            dimensions: [100.0, 100.0, 1.0, 1.0],
+            ..GpuPanelHeader::default()
+        };
+        // Enter LOD1 from 0.
+        assert!(lod1_should_rebake(0, Some([100.0, 100.0, 1.0, 1.0]), &h));
+        // Stay LOD1, same dims — no rebake (prims_dirty must not be OR'd here).
+        assert!(!lod1_should_rebake(1, Some([100.0, 100.0, 1.0, 1.0]), &h));
+        // Dimensions change while LOD1.
+        assert!(lod1_should_rebake(1, Some([200.0, 100.0, 1.0, 1.0]), &h));
+        // Leave / non-LOD1.
+        h.lod_level = 0;
+        assert!(!lod1_should_rebake(1, Some([100.0, 100.0, 1.0, 1.0]), &h));
+        h.lod_level = 2;
+        assert!(!lod1_should_rebake(1, Some([100.0, 100.0, 1.0, 1.0]), &h));
+        // First header at LOD1 with no prior dims still counts as enter.
+        h.lod_level = 1;
+        assert!(lod1_should_rebake(0, None, &h));
+        assert!(!lod1_should_rebake(1, None, &h)); // stay, no old dims → no dims_changed
     }
 
     #[test]
@@ -1262,6 +2065,7 @@ mod tests {
             lod_level: 0,
             prim_count: 0,
             world_pos: [0.0; 3],
+            bake_slot: None,
         };
         assert!(!empty.draws_color());
         let lod2 = PanelDraw {
@@ -1269,8 +2073,25 @@ mod tests {
             lod_level: 2,
             prim_count: 0,
             world_pos: [0.0; 3],
+            bake_slot: None,
         };
         assert!(lod2.draws_color());
+        let lod1_ready = PanelDraw {
+            storage_index: 2,
+            lod_level: 1,
+            prim_count: 0,
+            world_pos: [0.0; 3],
+            bake_slot: Some(0),
+        };
+        assert!(lod1_ready.draws_color());
+        let lod1_empty = PanelDraw {
+            storage_index: 3,
+            lod_level: 1,
+            prim_count: 0,
+            world_pos: [0.0; 3],
+            bake_slot: None,
+        };
+        assert!(!lod1_empty.draws_color());
     }
 
     #[test]
@@ -1283,19 +2104,22 @@ mod tests {
                 lod_level: 0,
                 prim_count: 1,
                 world_pos: [0.0, 0.0, -1.0], // near
+                bake_slot: None,
             },
             PanelDraw {
                 storage_index: 1,
                 lod_level: 0,
                 prim_count: 1,
                 world_pos: [5.0, 0.0, -10.0], // far, offset on X (euclidean would still work;
-                                              // view-Z is what we assert)
+                // view-Z is what we assert)
+                bake_slot: None,
             },
             PanelDraw {
                 storage_index: 2,
                 lod_level: 0,
                 prim_count: 1,
                 world_pos: [0.0, 0.0, -4.0], // mid
+                bake_slot: None,
             },
         ];
         let mut order = vec![0usize, 1, 2];
@@ -1325,12 +2149,14 @@ mod tests {
                 lod_level: 0,
                 prim_count: 1,
                 world_pos: [0.0, 0.0, -20.0],
+                bake_slot: None,
             },
             PanelDraw {
                 storage_index: 1,
                 lod_level: 0,
                 prim_count: 1,
                 world_pos: [0.0, 0.0, -1.0],
+                bake_slot: None,
             },
         ];
         let screen = [true, false];

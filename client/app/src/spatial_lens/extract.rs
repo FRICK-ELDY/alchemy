@@ -11,7 +11,7 @@
 //!
 //! Non-guarantees: CJK labels; Zenoh volatile scrub stream; Grab release pose Commit;
 //! WorldRoot sync; Lens-side collapse toggle (collapse set is shared with Settings; Lens MVP reads only);
-//! LOD1 bake (→ F5.2); true UiBuilder stack layout; AdaptedHit-driven Lens input.
+//! true UiBuilder stack layout; AdaptedHit-driven Lens input; XR Personal Lens wiring.
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +22,7 @@ use super::glass::{
     CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE, DANGER, MUTED, ROW_SELECT, SHELL_BORDER, SHELL_FILL,
     TEXT,
 };
+use super::lod::update_panel_lod;
 use super::msdf::{push_ascii_glyphs, AsciiGlyphBlit, MSDF_ADVANCE_SCALE};
 use super::prim::{
     pack_direct_number, pack_panel_kind, pack_rgba8, GpuPanelHeader, GpuUiPrim, UiPrimKind,
@@ -77,6 +78,8 @@ pub struct SpatialLensState {
     pub scrub: Option<InspectorScrub>,
     /// SoftLease hint for current selection (None = unlocked / unknown).
     pub soft_lease: Option<SoftLeaseChrome>,
+    /// Distance LOD hysteresis (x0104). Dash / head-lock boards do not use this.
+    pub lod_level: u32,
     /// Reused AdaptedLayout / GPU spans across packs (foundation P4 · x0103).
     pack_view: AdaptedLayout,
     pack_spans: Vec<GpuPrimSpan>,
@@ -97,9 +100,18 @@ impl Default for SpatialLensState {
             hovered_binding: 0,
             scrub: None,
             soft_lease: None,
+            lod_level: 0,
             pack_view: AdaptedLayout::default(),
             pack_spans: Vec::new(),
         }
+    }
+}
+
+impl SpatialLensState {
+    /// Refresh [`Self::lod_level`] from eye distance / facing (hysteresis · x0104).
+    #[inline]
+    pub fn refresh_lod(&mut self, eye: Vec3) {
+        self.lod_level = update_panel_lod(self.world_matrix, eye, self.lod_level);
     }
 }
 
@@ -246,6 +258,8 @@ pub fn place_in_front_of_eye(
     // Local −Z = look forward; local +Z faces the user (matches Dash `head_orient`).
     let rot = crate::world_hit::horizon_locked_orient(forward, yaw);
     state.world_matrix = Mat4::from_rotation_translation(rot, pos);
+    // Snap places the board at working distance — reset hysteresis (x0104).
+    state.lod_level = 0;
 }
 
 #[inline]
@@ -527,7 +541,7 @@ pub fn pack_personal_lens(
         ],
         prim_start_index: 0,
         prim_count: out_prims.len() as u32,
-        lod_level: 0,
+        lod_level: state.lod_level,
         _pad: 0,
     });
     row_count
