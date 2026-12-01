@@ -1,12 +1,17 @@
-//! Hierarchy / Inspector → GpuUiPrim packing (x00bb / x00bc / x00ed / x00f2 / x00f3 / x00f4).
+//! Hierarchy / Inspector → AdaptedLayout view → GpuUiPrim (x00bb–x00f4 / x0103 F5.1).
 //!
 //! Guarantees: viewport-window extract only; DirectNumber pose fields without String;
 //! short ASCII MsdfGlyph labels (Tier-1 Static MSDF); selected_row scrub when row is not live;
 //! scroll clamp to non-empty window; Inspector POS scrub draft preview (x00f2);
 //! SoftLease chrome (`LK` + holder; mine/other color · x00f3);
-//! multi-axis draft_xyz + 2D scrub (x00f4).
+//! multi-axis draft_xyz + 2D scrub (x00f4); paint keys carry `binding_id` for [`pick_panel`] (x0103).
+//!
+//! Paint contract types live in `system_ui::paint` (Dash + Lens consumer). Input remains
+//! `GpuUiPrim.binding_id` / [`crate::spatial_lens::hit`]; AdaptedHit is not wired for Lens.
+//!
 //! Non-guarantees: CJK labels; Zenoh volatile scrub stream; Grab release pose Commit;
-//! WorldRoot sync; Lens-side collapse toggle (collapse set is shared with Settings; Lens MVP reads only).
+//! WorldRoot sync; Lens-side collapse toggle (collapse set is shared with Settings; Lens MVP reads only);
+//! LOD1 bake (→ F5.2); true UiBuilder stack layout; AdaptedHit-driven Lens input.
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +28,10 @@ use super::prim::{
 };
 use crate::epoch_view::{hierarchy_panel_rows, EpochViewState, HierarchyRowView};
 use crate::scene::{CameraLook, EntityPose};
+use crate::system_ui::paint::{
+    pack_paint_to_gpu, AdaptedLayout, AdaptedViewBuilder, GpuPrimSpan, LabelText,
+};
+use crate::system_ui::{Color as LayoutColor, Rect as LayoutRect};
 
 /// Active Inspector POS scrub (drag → release Commit · x00f2 / x00f4). Local only.
 #[derive(Clone, Debug)]
@@ -51,7 +60,7 @@ pub struct SoftLeaseChrome {
 }
 
 /// Personal spatial lens runtime (local only).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct SpatialLensState {
     pub visible: bool,
     /// Panel world matrix. MVP: fixed after open; snapped in front of eye on toggle-on.
@@ -68,6 +77,9 @@ pub struct SpatialLensState {
     pub scrub: Option<InspectorScrub>,
     /// SoftLease hint for current selection (None = unlocked / unknown).
     pub soft_lease: Option<SoftLeaseChrome>,
+    /// Reused AdaptedLayout / GPU spans across packs (foundation P4 · x0103).
+    pack_view: AdaptedLayout,
+    pack_spans: Vec<GpuPrimSpan>,
 }
 
 impl Default for SpatialLensState {
@@ -85,6 +97,8 @@ impl Default for SpatialLensState {
             hovered_binding: 0,
             scrub: None,
             soft_lease: None,
+            pack_view: AdaptedLayout::default(),
+            pack_spans: Vec::new(),
         }
     }
 }
@@ -234,60 +248,26 @@ pub fn place_in_front_of_eye(
     state.world_matrix = Mat4::from_rotation_translation(rot, pos);
 }
 
-fn prim_box(
-    panel: u16,
-    rect: [f32; 4],
-    clip: [f32; 4],
-    color: u32,
-    border: u32,
-    binding: u32,
-    payload: [u32; 4],
-) -> GpuUiPrim {
-    GpuUiPrim {
-        rect,
-        clip_rect: clip,
-        payload,
-        panel_and_kind: pack_panel_kind(panel, UiPrimKind::RoundedBox, 0),
-        color_rgba: color,
-        border_rgba: border,
-        binding_id: binding,
-    }
+#[inline]
+fn layout_color(c: super::glass::GlassColor) -> LayoutColor {
+    LayoutColor::rgba(c.rgba[0], c.rgba[1], c.rgba[2], c.rgba[3])
 }
 
-fn prim_number(
-    panel: u16,
-    rect: [f32; 4],
-    clip: [f32; 4],
-    value: f64,
-    decimals: u8,
-    color: u32,
-    binding: u32,
-) -> GpuUiPrim {
-    GpuUiPrim {
-        rect,
-        clip_rect: clip,
-        payload: pack_direct_number(value, decimals),
-        panel_and_kind: pack_panel_kind(panel, UiPrimKind::DirectNumber, 0),
-        color_rgba: color,
-        border_rgba: pack_rgba8(0, 0, 0, 0),
-        binding_id: binding,
-    }
+#[inline]
+fn label_scale(size_px: f32) -> f32 {
+    (size_px / 12.0).max(1.0)
 }
 
-/// Pack Hierarchy window + optional Inspector into prims (panel 0).
+/// Build Personal Lens paint+hit in canvas y-down (Dash-parity · x0103).
 ///
 /// Clamps scroll inside the same walk: if the window is empty and scroll > 0,
-/// decrements and retries (no separate full-window clamp pass).
-///
-/// Returns how many hierarchy rows were emitted (for scroll UX).
-pub fn pack_personal_lens(
+/// decrements and retries. Returns how many hierarchy rows were emitted.
+pub fn build_lens_view(
+    out: &mut AdaptedLayout,
     state: &mut SpatialLensState,
     epoch: &EpochViewState,
-    out_headers: &mut Vec<GpuPanelHeader>,
-    out_prims: &mut Vec<GpuUiPrim>,
 ) -> usize {
-    out_headers.clear();
-    out_prims.clear();
+    out.clear();
     if !state.visible {
         return 0;
     }
@@ -301,65 +281,45 @@ pub fn pack_personal_lens(
     };
     let row_count = rows.len();
 
-    let clip = [0.0, 0.0, state.width_px, state.height_px];
     let border = SHELL_BORDER.packed();
-    let row_bg = CONTROL_IDLE.packed();
-    let row_sel = ROW_SELECT.packed();
-    let row_hov = CONTROL_HOT.packed();
-    let num_col = TEXT.packed();
-    // G0: active glow = laser/hover on this front-most board (Lens danger ②).
-    // Visible alone stays at idle (0.20); selection does not raise shell glow.
-    // Inset pad is always active-sized so hover does not jump the shell vs chrome/rows.
-    let shell_active = state.hovered_binding != 0;
-
-    out_prims.push(prim_box(
-        0,
-        shell_rect_inset(state.width_px, state.height_px),
-        clip,
-        SHELL_FILL.packed(),
-        border,
-        0,
-        shell_payload(shell_active),
-    ));
-
     let pad = content_pad();
     let chrome_h = 32.0;
-    // Vertical margins use the same `pad` as horizontal (shell inset safe).
-    let chrome_y = state.height_px - pad - chrome_h;
+    let w = state.width_px;
+    let h = state.height_px;
+    // G0: active glow = laser/hover on this front-most board (Lens danger ②).
+    let shell_active = state.hovered_binding != 0;
 
-    // Title chrome: "ID" + entity; SoftLease → tint + "LK" + holder (x00f3).
-    let (chrome_fill, chrome_border, lease_label_col) = match state.soft_lease {
-        Some(SoftLeaseChrome { is_mine: true, .. }) => {
-            (CHROME_FILL.packed(), ACCENT.packed(), ACCENT.packed())
-        }
-        Some(SoftLeaseChrome { is_mine: false, .. }) => {
-            (CONTROL_DANGER.packed(), DANGER.packed(), DANGER.packed())
-        }
-        None => (CHROME_FILL.packed(), border, MUTED.packed()),
+    let mut view = AdaptedViewBuilder::new(out);
+    let shell = shell_rect_inset(w, h);
+    view.push_rect_bound(
+        0,
+        LayoutRect::new(shell[0], shell[1], shell[2], shell[3]),
+        layout_color(SHELL_FILL),
+        Some(shell_payload(shell_active)),
+        Some(border),
+    );
+
+    let chrome_y = pad;
+    let (chrome_fill, chrome_border, lease_label) = match state.soft_lease {
+        Some(SoftLeaseChrome { is_mine: true, .. }) => (CHROME_FILL, ACCENT.packed(), ACCENT),
+        Some(SoftLeaseChrome { is_mine: false, .. }) => (CONTROL_DANGER, DANGER.packed(), DANGER),
+        None => (CHROME_FILL, border, MUTED),
     };
-    out_prims.push(prim_box(
+    let chrome_rect = LayoutRect::new(pad, chrome_y, w - 2.0 * pad, chrome_h);
+    view.push_rect_bound(
         0,
-        [pad, chrome_y, state.width_px - 2.0 * pad, chrome_h],
-        clip,
-        chrome_fill,
-        chrome_border,
+        chrome_rect,
+        layout_color(chrome_fill),
+        Some(control_payload()),
+        Some(chrome_border),
+    );
+    view.push_label_bound(
         0,
-        control_payload(),
-    ));
-    push_ascii_glyphs(
-        out_prims,
-        AsciiGlyphBlit {
-            panel: 0,
-            origin_x: pad + 8.0,
-            origin_y: chrome_y + 6.0,
-            size_px: 20.0,
-            tracking: MSDF_ADVANCE_SCALE,
-            clip,
-            color_rgba: num_col,
-            binding_id: 0,
-            text: "ID",
-            flags_override: None,
-        },
+        LayoutRect::new(pad + 8.0, chrome_y + 6.0, 32.0, 20.0),
+        LabelText::Static("ID"),
+        layout_color(TEXT),
+        label_scale(20.0),
+        Some(MSDF_ADVANCE_SCALE),
     );
     let title_val = state
         .selected_row
@@ -373,129 +333,91 @@ pub fn pack_personal_lens(
         })
         .map(f64::from)
         .unwrap_or(-1.0);
-    out_prims.push(prim_number(
+    view.push_direct_number(
         0,
-        [pad + 40.0, chrome_y + 4.0, 120.0, 24.0],
-        clip,
+        LayoutRect::new(pad + 40.0, chrome_y + 4.0, 120.0, 24.0),
+        layout_color(TEXT),
         title_val,
         0,
-        num_col,
-        0,
-    ));
+    );
     if let Some(lease) = state.soft_lease {
         let lk_x = pad + 170.0;
-        push_ascii_glyphs(
-            out_prims,
-            AsciiGlyphBlit {
-                panel: 0,
-                origin_x: lk_x,
-                origin_y: chrome_y + 6.0,
-                size_px: 20.0,
-                tracking: MSDF_ADVANCE_SCALE,
-                clip,
-                color_rgba: lease_label_col,
-                binding_id: 0,
-                text: "LK",
-                flags_override: None,
-            },
+        view.push_label_bound(
+            0,
+            LayoutRect::new(lk_x, chrome_y + 6.0, 32.0, 20.0),
+            LabelText::Static("LK"),
+            layout_color(lease_label),
+            label_scale(20.0),
+            Some(MSDF_ADVANCE_SCALE),
         );
         // Zero-String: DirectNumber is f64-scaled int; chrome shows **lower 32 bits only**.
         // Distinct FNV actor_ids that collide in the low 32 bits look identical here
         // (full u64 / Presence name is non-guarantee · x00f3).
         let holder_lo = (lease.holder_actor_id & 0xffff_ffff) as f64;
-        out_prims.push(prim_number(
+        view.push_direct_number(
             0,
-            [lk_x + 36.0, chrome_y + 4.0, 160.0, 24.0],
-            clip,
+            LayoutRect::new(lk_x + 36.0, chrome_y + 4.0, 160.0, 24.0),
+            layout_color(lease_label),
             holder_lo,
             0,
-            lease_label_col,
-            0,
-        ));
-    }
-
-    let mut y = chrome_y - pad - ROW_H;
-
-    for row in &rows {
-        let binding = hierarchy_binding(row.row_id);
-        let indent = pad + (row.depth as f32) * 14.0;
-        let mut fill = row_bg;
-        if state.selected_row == Some(row.row_id) {
-            fill = row_sel;
-        } else if state.hovered_binding == binding {
-            fill = row_hov;
-        }
-        out_prims.push(prim_box(
-            0,
-            [indent, y, state.width_px - indent - pad, ROW_H - 2.0],
-            clip,
-            fill,
-            border,
-            binding,
-            control_payload(),
-        ));
-        out_prims.push(prim_number(
-            0,
-            [indent + 8.0, y + 2.0, 100.0, ROW_H - 6.0],
-            clip,
-            f64::from(row.entity_id),
-            0,
-            num_col,
-            binding,
-        ));
-        y -= ROW_H;
-    }
-
-    y -= pad;
-    out_prims.push(prim_box(
-        0,
-        [pad, pad, state.width_px - 2.0 * pad, y.max(pad)],
-        clip,
-        CARD_FILL.packed(),
-        border,
-        0,
-        card_payload(),
-    ));
-
-    if let Some(row_id) = state.selected_row {
-        let draft = state.scrub.as_ref().filter(|s| s.row == row_id);
-        pack_inspector_fields(
-            epoch,
-            row_id,
-            &mut y,
-            clip,
-            state.width_px,
-            out_prims,
-            num_col,
-            draft,
         );
     }
 
-    out_headers.push(GpuPanelHeader {
-        world_matrix: state.world_matrix.to_cols_array_2d(),
-        dimensions: [
-            state.width_px,
-            state.height_px,
-            state.width_m,
-            state.height_m,
-        ],
-        prim_start_index: 0,
-        prim_count: out_prims.len() as u32,
-        lod_level: 0,
-        _pad: 0,
-    });
+    let mut y = chrome_y + chrome_h + pad;
+    for row in &rows {
+        let binding = hierarchy_binding(row.row_id);
+        let indent = pad + (row.depth as f32) * 14.0;
+        let fill = if state.selected_row == Some(row.row_id) {
+            ROW_SELECT
+        } else if state.hovered_binding == binding {
+            CONTROL_HOT
+        } else {
+            CONTROL_IDLE
+        };
+        let row_rect = LayoutRect::new(indent, y, w - indent - pad, ROW_H - 2.0);
+        view.push_rect_bound(
+            binding,
+            row_rect,
+            layout_color(fill),
+            Some(control_payload()),
+            Some(border),
+        );
+        view.push_direct_number(
+            binding,
+            LayoutRect::new(indent + 8.0, y + 2.0, 100.0, ROW_H - 6.0),
+            layout_color(TEXT),
+            f64::from(row.entity_id),
+            0,
+        );
+        y += ROW_H;
+    }
+
+    y += pad;
+    let card_bottom = h - pad;
+    let card_h = (card_bottom - y).max(pad);
+    view.push_rect_bound(
+        0,
+        LayoutRect::new(pad, y, w - 2.0 * pad, card_h),
+        layout_color(CARD_FILL),
+        Some(card_payload()),
+        Some(border),
+    );
+
+    if let Some(row_id) = state.selected_row {
+        let draft = state.scrub.as_ref().filter(|s| s.row == row_id);
+        push_inspector_fields(&mut view, epoch, row_id, y, w, h, draft);
+    }
+
     row_count
 }
 
-#[allow(clippy::too_many_arguments)] // layout + draft scrub; keep flat like other pack helpers
-fn pack_inspector_fields(
+fn push_inspector_fields(
+    view: &mut AdaptedViewBuilder<'_>,
     epoch: &EpochViewState,
     row_id: u32,
-    y_top: &mut f32,
-    clip: [f32; 4],
+    card_top: f32,
     width_px: f32,
-    out: &mut Vec<GpuUiPrim>,
-    num_col: u32,
+    height_px: f32,
     draft: Option<&InspectorScrub>,
 ) {
     let faces = epoch.snapshots.load_pair();
@@ -536,47 +458,82 @@ fn pack_inspector_fields(
         (INSPECT_FIELD_READY, "R", ready, 0),
     ];
     let pad = content_pad();
-    let mut y = (*y_top - pad).min(clip[3] - pad - 32.0);
+    // Place fields from just below card_top, growing downward (canvas y-down).
+    let mut y = (card_top + pad).min(height_px - pad - ROW_H);
     let label_w = 16.0;
     for (binding, label, value, dec) in fields {
-        y -= ROW_H;
-        if y < pad {
+        if y + ROW_H > height_px - pad {
             break;
         }
-        // Labels are decoration-only (hit goes to the DirectNumber field).
-        push_ascii_glyphs(
-            out,
-            AsciiGlyphBlit {
-                panel: 0,
-                origin_x: pad * 2.0,
-                origin_y: y + 4.0,
-                size_px: ROW_H - 8.0,
-                tracking: MSDF_ADVANCE_SCALE,
-                clip,
-                color_rgba: num_col,
-                binding_id: 0,
-                text: label,
-                flags_override: None,
-            },
-        );
-        out.push(prim_number(
+        // Labels are decoration-only (hit goes to the DirectNumber field / binding_id).
+        view.push_label_bound(
             0,
-            [
-                pad * 2.0 + label_w + 4.0,
-                y,
-                width_px - 4.0 * pad - label_w - 4.0,
-                ROW_H - 4.0,
-            ],
-            clip,
-            value,
-            dec,
-            num_col,
-            binding,
-        ));
+            LayoutRect::new(pad * 2.0, y + 4.0, label_w, ROW_H - 8.0),
+            LabelText::Static(label),
+            layout_color(TEXT),
+            label_scale(ROW_H - 8.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+        let field_rect = LayoutRect::new(
+            pad * 2.0 + label_w + 4.0,
+            y,
+            width_px - 4.0 * pad - label_w - 4.0,
+            ROW_H - 4.0,
+        );
+        view.push_direct_number(binding, field_rect, layout_color(TEXT), value, dec);
+        y += ROW_H;
     }
 }
 
-/// Demo prims for Uber-SDF pipeline tests (no Epoch).
+/// Pack Hierarchy window + optional Inspector into prims (panel 0).
+///
+/// Thin wrapper: [`build_lens_view`] → [`pack_paint_to_gpu`] (x0103).
+///
+/// Returns how many hierarchy rows were emitted (for scroll UX).
+pub fn pack_personal_lens(
+    state: &mut SpatialLensState,
+    epoch: &EpochViewState,
+    out_headers: &mut Vec<GpuPanelHeader>,
+    out_prims: &mut Vec<GpuUiPrim>,
+) -> usize {
+    out_headers.clear();
+    out_prims.clear();
+    if !state.visible {
+        return 0;
+    }
+
+    // Take view only while building (overlaps `&mut state`). Restore before pack so a
+    // pack panic does not drop the reused scratch buffers.
+    let mut view = std::mem::take(&mut state.pack_view);
+    let row_count = build_lens_view(&mut view, state, epoch);
+    state.pack_view = view;
+    pack_paint_to_gpu(
+        &state.pack_view,
+        state.width_px,
+        state.height_px,
+        0,
+        out_prims,
+        &mut state.pack_spans,
+        None,
+    );
+
+    out_headers.push(GpuPanelHeader {
+        world_matrix: state.world_matrix.to_cols_array_2d(),
+        dimensions: [
+            state.width_px,
+            state.height_px,
+            state.width_m,
+            state.height_m,
+        ],
+        prim_start_index: 0,
+        prim_count: out_prims.len() as u32,
+        lod_level: 0,
+        _pad: 0,
+    });
+    row_count
+}
+
+/// Demo prims for Uber-SDF pipeline tests (no Epoch). Keeps direct GpuUiPrim path.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn pack_demo_panel(
     tick: f64,
@@ -588,15 +545,16 @@ pub fn pack_demo_panel(
     let w = 320.0_f32;
     let h = 180.0_f32;
     let clip = [0.0, 0.0, w, h];
-    out_prims.push(prim_box(
-        0,
-        shell_rect_inset(w, h),
-        clip,
-        SHELL_FILL.packed(),
-        SHELL_BORDER.packed(),
-        0,
-        shell_payload(true),
-    ));
+    let shell = shell_rect_inset(w, h);
+    out_prims.push(GpuUiPrim {
+        rect: shell,
+        clip_rect: clip,
+        payload: shell_payload(true),
+        panel_and_kind: pack_panel_kind(0, UiPrimKind::RoundedBox, 0),
+        color_rgba: SHELL_FILL.packed(),
+        border_rgba: SHELL_BORDER.packed(),
+        binding_id: 0,
+    });
     push_ascii_glyphs(
         out_prims,
         AsciiGlyphBlit {
@@ -612,15 +570,15 @@ pub fn pack_demo_panel(
             flags_override: None,
         },
     );
-    out_prims.push(prim_number(
-        0,
-        [24.0, 80.0, 200.0, 36.0],
-        clip,
-        tick,
-        3,
-        TEXT.packed(),
-        1,
-    ));
+    out_prims.push(GpuUiPrim {
+        rect: [24.0, 80.0, 200.0, 36.0],
+        clip_rect: clip,
+        payload: pack_direct_number(tick, 3),
+        panel_and_kind: pack_panel_kind(0, UiPrimKind::DirectNumber, 0),
+        color_rgba: TEXT.packed(),
+        border_rgba: pack_rgba8(0, 0, 0, 0),
+        binding_id: 1,
+    });
     let m = Mat4::from_translation(Vec3::new(0.0, 1.4, -1.5));
     out_headers.push(GpuPanelHeader {
         world_matrix: m.to_cols_array_2d(),
@@ -637,6 +595,7 @@ mod tests {
     use super::*;
     use crate::epoch_view::{sync_topology_flat_roots, EpochViewState};
     use alchemy_shared_sim::tape::{EpochSheet, ReadinessMask, WorldTransformf64};
+    use alchemy_ui_core::PaintKind;
     use std::sync::Arc;
 
     fn epoch_with_one_row() -> EpochViewState {
@@ -681,6 +640,75 @@ mod tests {
     }
 
     #[test]
+    fn lens_view_binding_keys_match_direct_number_paint() {
+        // Production hit SSoT is GpuUiPrim.binding_id (pick_panel), not AdaptedHit.
+        let epoch = epoch_with_one_row();
+        let mut state = SpatialLensState {
+            visible: true,
+            selected_row: Some(0),
+            ..Default::default()
+        };
+        let mut view = AdaptedLayout::default();
+        let n = build_lens_view(&mut view, &mut state, &epoch);
+        assert_eq!(n, 1);
+        let pad = content_pad();
+        let chrome_h = 32.0;
+        assert_eq!(
+            view.paint
+                .prims
+                .iter()
+                .find(|p| {
+                    p.kind == PaintKind::Rect && p.rect[1] == pad && p.rect[3] == chrome_h
+                })
+                .map(|p| p.rect[1]),
+            Some(pad),
+            "chrome top = content pad (canvas y-down)"
+        );
+        let first_row_y = pad + chrome_h + pad;
+        assert!(
+            view.paint.prims.iter().any(|p| {
+                p.kind == PaintKind::Rect
+                    && p.key.0 == hierarchy_binding(0)
+                    && (p.rect[1] - first_row_y).abs() < 1e-3
+            }),
+            "hierarchy row Y should sit below chrome"
+        );
+        let mut spans = Vec::new();
+        let mut prims = Vec::new();
+        pack_paint_to_gpu(
+            &view,
+            state.width_px,
+            state.height_px,
+            0,
+            &mut prims,
+            &mut spans,
+            None,
+        );
+        for (prim, meta) in view.paint.prims.iter().zip(&view.meta) {
+            if prim.kind != PaintKind::DirectNumber {
+                continue;
+            }
+            assert!(meta.direct_number.is_some());
+            assert!(
+                prims
+                    .iter()
+                    .any(|g| { unpack_is_number(g) && g.binding_id == prim.key.0 }),
+                "DirectNumber key={} missing on GPU",
+                prim.key.0
+            );
+        }
+        let inspect_y0 = first_row_y + ROW_H + pad + pad;
+        assert!(
+            view.paint.prims.iter().any(|p| {
+                p.kind == PaintKind::DirectNumber
+                    && p.key.0 == INSPECT_FIELD_POS_X
+                    && (p.rect[1] - inspect_y0).abs() < 1e-3
+            }),
+            "Inspector X field Y regression"
+        );
+    }
+
+    #[test]
     fn pack_lens_shell_insets_for_glow_and_idle_until_hover() {
         use super::super::glass::{
             shell_board_inset_pad, shell_payload, shell_rect_inset, SHELL_FILL, SHELL_GLOW_ACTIVE,
@@ -708,10 +736,19 @@ mod tests {
         let expected_rect = shell_rect_inset(state.width_px, state.height_px);
         // Selection alone keeps idle glow; inset always active-sized (no hover jump).
         assert_eq!(shell.payload, shell_payload(false));
-        assert_eq!(shell.rect, expected_rect);
+        // Symmetric inset: canvas→board flip is nearly bit-identical; measured y drift ~3e-5.
+        const SHELL_EPS: f32 = 1e-4;
+        for i in 0..4 {
+            assert!(
+                (shell.rect[i] - expected_rect[i]).abs() < SHELL_EPS,
+                "shell.rect[{i}]={} expected={}",
+                shell.rect[i],
+                expected_rect[i]
+            );
+        }
         let pad = shell_board_inset_pad();
-        assert!((shell.rect[0] - pad).abs() < 1e-4);
-        assert!(shell.rect[0] + shell.rect[2] + pad <= state.width_px + 1e-3);
+        assert!((shell.rect[0] - pad).abs() < SHELL_EPS);
+        assert!(shell.rect[0] + shell.rect[2] + pad <= state.width_px + SHELL_EPS);
 
         state.hovered_binding = hierarchy_binding(0);
         pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
@@ -725,7 +762,12 @@ mod tests {
             .expect("shell RoundedBox active");
         assert_eq!(shell.payload, shell_payload(true));
         assert_eq!(f32::from_bits(shell.payload[2]), SHELL_GLOW_ACTIVE);
-        assert_eq!(shell.rect, expected_rect);
+        for i in 0..4 {
+            assert!(
+                (shell.rect[i] - expected_rect[i]).abs() < SHELL_EPS,
+                "active shell.rect[{i}] drift"
+            );
+        }
     }
 
     #[test]

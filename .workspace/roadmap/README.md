@@ -308,11 +308,12 @@ depends_on: [x0006]
 | x0100 | — | done | 体験本線: context_radial `view`（AdaptedLayout 直構築） | [x0100-ui-context-radial-view.md](slices/x0100-ui-context-radial-view.md) |
 | x0101 | — | done | 体験本線: 公式仮想キーボード（Active Focus 文字供給） | [x0101-ui-official-virtual-keyboard.md](slices/x0101-ui-official-virtual-keyboard.md) |
 | x0102 | — | done | 体験本線 E2-1: XR IME OS 候補ブリッジ | [x0102-ui-xr-ime-candidate-bridge.md](slices/x0102-ui-xr-ime-candidate-bridge.md) |
+| x0103 | — | done | 体験本線 foundation F5.1: Spatial Lens AdaptedLayout view | [x0103-ui-spatial-lens-view-f5.md](slices/x0103-ui-spatial-lens-view-f5.md) |
 
-**現在の次:** 体験本線 **F5**。[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md) XR IME 候補ブリッジ **done**。[x0101](slices/x0101-ui-official-virtual-keyboard.md) 公式仮想 KB **done**。[x0100](slices/x0100-ui-context-radial-view.md) radial `view` **done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) F4 完了 **done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** 体験本線 **F5.2 LOD1**（未発行 · `x0104`）。[x0103](slices/x0103-ui-spatial-lens-view-f5.md) Spatial Lens AdaptedLayout **done**。[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md) XR IME **done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。後続（未発行）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x0103`**。
+次の空き番号は **`x0104`**。
 
 ## 関連
 

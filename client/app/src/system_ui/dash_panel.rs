@@ -488,12 +488,11 @@ mod tests {
             count: 1,
         });
         overlay.meta.push(DrawMeta {
-            clip: None,
             label: Some(LabelRun {
-                text: "OK".into(),
+                text: crate::system_ui::paint::LabelText::Static("OK"),
                 scale: 1.0,
             }),
-            icon: None,
+            ..Default::default()
         });
         overlay.hits.push(AdaptedHit {
             widget: WidgetId::TabSettings,

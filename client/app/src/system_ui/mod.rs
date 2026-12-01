@@ -2048,9 +2048,11 @@ mod tests {
     fn chrome_label_contains(ui: &SystemUi, needle: &str) -> bool {
         ui.chrome_overlay()
             .map(|c| {
-                c.meta
-                    .iter()
-                    .any(|m| m.label.as_ref().is_some_and(|l| l.text.contains(needle)))
+                c.meta.iter().any(|m| {
+                    m.label
+                        .as_ref()
+                        .is_some_and(|l| l.text.as_str().contains(needle))
+                })
             })
             .unwrap_or(false)
     }
@@ -2156,7 +2158,11 @@ mod tests {
             .expect("step1 overlay")
             .meta
             .iter()
-            .any(|m| m.label.as_ref().is_some_and(|l| l.text.contains("STEP 1"))));
+            .any(|m| {
+                m.label
+                    .as_ref()
+                    .is_some_and(|l| l.text.as_str().contains("STEP 1"))
+            }));
     }
 
     #[test]
@@ -2821,7 +2827,7 @@ mod tests {
         assert!(room.meta.iter().any(|m| {
             m.label
                 .as_ref()
-                .is_some_and(|l| l.text.contains("Host this room now"))
+                .is_some_and(|l| l.text.as_str().contains("Host this room now"))
         }));
         assert!(page_has_hit(&ui, WidgetId::WorldsHostRescue));
     }
@@ -3525,7 +3531,7 @@ mod tests {
                     .map(|p| p.meta.iter().any(|m| {
                         m.label
                             .as_ref()
-                            .map(|l| l.text.contains('あ'))
+                            .map(|l| l.text.as_str().contains('あ'))
                             .unwrap_or(false)
                     }))
                     .unwrap_or(false),
