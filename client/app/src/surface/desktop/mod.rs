@@ -310,6 +310,8 @@ struct App {
     look_captured: bool,
     /// Once raw device motion arrives, skip CursorMoved look (avoid double sensitivity).
     device_look_active: bool,
+    /// CursorMoved Δ accumulated this frame; flushed only if DeviceEvent never arrives (#327).
+    pending_cursor_look: (f64, f64),
     /// Ignore one CursorMoved after warping to window center.
     skip_cursor_warp: bool,
     last_cursor: Option<(f64, f64)>,
@@ -1021,6 +1023,7 @@ impl App {
             self.look_captured = true;
             self.lmb_grab_armed = false;
             self.device_look_active = false;
+            self.pending_cursor_look = (0.0, 0.0);
             self.skip_cursor_warp = false;
             self.warp_cursor_center(true);
             log::info!(
@@ -1032,6 +1035,7 @@ impl App {
             self.look_captured = false;
             self.lmb_grab_armed = false;
             self.device_look_active = false;
+            self.pending_cursor_look = (0.0, 0.0);
             self.skip_cursor_warp = false;
             self.last_cursor = None;
             log::info!("mouse look capture off");
@@ -1068,12 +1072,25 @@ impl App {
             self.cursor = (x, y);
             return;
         }
+        // Accumulate only — DeviceEvent wins; batch-end flush in `about_to_wait` (#327).
         if let Some((lx, ly)) = self.last_cursor {
-            self.apply_look_delta(x - lx, y - ly);
+            self.pending_cursor_look.0 += x - lx;
+            self.pending_cursor_look.1 += y - ly;
         }
         self.last_cursor = Some((x, y));
         self.cursor = (x, y);
         self.warp_cursor_center(true);
+    }
+
+    /// Apply accumulated CursorMoved at batch end when DeviceEvent has not claimed look (#327).
+    /// Call only from `about_to_wait` — flushing mid-Redraw can race `CursorMoved → flush → Device`.
+    fn flush_pending_cursor_look(&mut self) {
+        let pending = std::mem::replace(&mut self.pending_cursor_look, (0.0, 0.0));
+        // Device owns look for this capture → discard pending (applied live on MouseMotion).
+        if !self.look_captured || self.device_look_active {
+            return;
+        }
+        self.apply_look_delta(pending.0, pending.1);
     }
 
     fn eye_and_look(&self) -> (EntityPose, CameraLook) {
@@ -1671,14 +1688,16 @@ impl ApplicationHandler for App {
     ) {
         if let DeviceEvent::MouseMotion { delta } = event {
             if self.context_radial.open && !self.ui.state.open {
-                // Look-captured: Device Δ only (set device_look_active so CursorMoved
-                // does not double-add). Uncaptured: ignore Device — absolute CursorMoved only.
+                // Look-captured: Device Δ only (discard pending CursorMoved so the same
+                // frame cannot double-add — #327). Uncaptured: ignore Device.
                 if self.look_captured {
                     self.device_look_active = true;
+                    self.pending_cursor_look = (0.0, 0.0);
                     self.apply_look_delta(delta.0, delta.1);
                 }
             } else if self.look_captured && !self.ui.state.open {
                 self.device_look_active = true;
+                self.pending_cursor_look = (0.0, 0.0);
                 self.apply_look_delta(delta.0, delta.1);
             }
         }
@@ -2176,6 +2195,12 @@ impl ApplicationHandler for App {
         self.poll_pending_room_bind();
         self.poll_mtls_reopen();
         self.apply_pending_world_mesh();
+        // Batch-end CursorMoved flush (Device already applied live). Mid-Redraw flush
+        // would allow CursorMoved → flush → DeviceEvent double-add (#327).
+        // Linux/WSL Confined may see ~1 poll-cycle look latency; intentional tradeoff.
+        if self.owns_input() {
+            self.flush_pending_cursor_look();
+        }
         // x0048: re-apply sticky asset failure after Login/Start/Join settle (skips "…").
         if self
             .shared
@@ -2390,6 +2415,7 @@ pub fn run(
         keys_down: HashSet::new(),
         look_captured: false,
         device_look_active: false,
+        pending_cursor_look: (0.0, 0.0),
         skip_cursor_warp: false,
         last_cursor: None,
         blank_cursor: None,

@@ -258,6 +258,13 @@ impl Default for CameraLook {
     }
 }
 
+/// Clear Desktop yaw/pitch on Leave so re-Join starts at default facing (#327).
+pub(crate) fn reset_camera_look(look: &Mutex<CameraLook>) {
+    if let Ok(mut guard) = look.lock() {
+        *guard = CameraLook::default();
+    }
+}
+
 /// Shared locomotion + Grab hold intent published on Zenoh (mode-agnostic).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MoveIntent {
@@ -1404,6 +1411,9 @@ impl SharedState {
                 ..Default::default()
             };
         }
+        // Client-local yaw/pitch must not survive Leave → re-Join (#327).
+        // Join/bind paths do not rewrite look (not on Zenoh); Leave clear is enough.
+        reset_camera_look(&self.look);
         if let Ok(mut cap) = self.wire_cap.lock() {
             *cap = None;
         }
@@ -2927,6 +2937,40 @@ mod eye_display_tests {
         assert!(
             freeze < eye,
             "begin_display_frame must precede user_root_pose (x0092 floor/Grab same snap)"
+        );
+    }
+
+    /// Leave helper must clear yaw/pitch so re-Join starts at default facing (#327).
+    #[test]
+    fn reset_camera_look_clears_yaw_pitch() {
+        use std::sync::Mutex;
+
+        use super::{reset_camera_look, CameraLook};
+
+        let look = Mutex::new(CameraLook {
+            yaw: 1.25,
+            pitch: -0.4,
+        });
+        reset_camera_look(&look);
+        let cleared = look.lock().expect("look lock");
+        assert_eq!(cleared.yaw, 0.0);
+        assert_eq!(cleared.pitch, 0.0);
+    }
+
+    /// Wiring: `leave_room_local` must call the helper (behavior covered above).
+    #[test]
+    fn leave_room_local_calls_reset_camera_look() {
+        let src = include_str!("scene.rs");
+        let leave = src
+            .find("pub fn leave_room_local(&self)")
+            .expect("leave_room_local");
+        let call = src[leave..]
+            .find("reset_camera_look(&self.look)")
+            .expect("reset_camera_look call inside leave_room_local");
+        let next_fn = src[leave + 1..].find("\n    pub fn ").unwrap_or(usize::MAX);
+        assert!(
+            call < next_fn,
+            "leave_room_local must call reset_camera_look(&self.look) (#327)"
         );
     }
 }
