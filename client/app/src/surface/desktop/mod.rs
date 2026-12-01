@@ -5,8 +5,9 @@
 //! system_ui `on_pointer` / click; winit IME Preedit/Commit receive hook;
 //! dash-closed LMB → cursor grab (`Confined` then `Locked`); mouse Δ → client-local
 //! `CameraLook`; WASD projected from current yaw; look-capture + aim-down then
-//! LMB/RMB/E hold → Grab via look-forward ray (x0013). Floor boxes need pitch down.
-//! Look is never on Zenoh.
+//! LMB/RMB/E hold → Grab via look-forward ray (x0013 / #307). Floor boxes need pitch down.
+//! Look yaw/pitch stay client-local (never on Zenoh); Desktop maps them into world
+//! `aim_*` so held objects follow gaze like XR controller aim.
 //! Auth login/register/logout and room start/join HTTP run on a worker thread; the UI
 //! thread only polls the outcome (x002e / P3-9 / x0037).
 //! x0053 Companion: F8 toggles VR↔Desktop present; Intent/Grab only while
@@ -92,6 +93,19 @@ use session_flow::{PendingRoomBind, RoomBindDefer, WaitingSessionSnapshot};
 const LOOK_SENSITIVITY: f32 = 0.0025;
 /// Match `SceneGpu::desktop_view_proj` pitch clamp (~±88°).
 const PITCH_LIMIT: f32 = 1.54;
+
+/// Desktop held Grab: entity id paired with camera-local attach (#307).
+///
+/// Distinct from host `ActiveGrab.offset` (`entity − aim`, world-fixed). Desktop
+/// stores look-local attach and maps it to world `aim_*` each Intent frame.
+#[derive(Clone, Copy, Debug)]
+struct DesktopHeldGrab {
+    entity_id: u32,
+    /// `inv(look) * (display − eye)` at begin; Intent aim = `eye + look * look_local`.
+    look_local: [f32; 3],
+    /// World rotation frozen at begin (Desktop does not yet rotate-follow).
+    world_rot: [f32; 4],
+}
 
 /// Field order = drop order (Rust: struct fields drop **first → last**, not reverse).
 /// So Device/`Instance` stay alive while Surface / Lens / depth views tear down.
@@ -293,13 +307,8 @@ struct App {
     last_cursor: Option<(f64, f64)>,
     /// 1×1 transparent cursor (WSL often ignores `set_cursor_visible(false)` alone).
     blank_cursor: Option<CustomCursor>,
-    /// Entity held by Desktop Grab (cleared on release or dash open).
-    held_grab: Option<u32>,
-    /// Aim-relative attach offset + rotation captured at Grab begin (host hold model).
-    /// Aim is eye **position** (matches host Intent aim); mouse look does not move the
-    /// predicted attach point until the eye translates.
-    grab_attach_offset: Option<[f32; 3]>,
-    grab_attach_rot: Option<[f32; 4]>,
+    /// Desktop Grab hold (entity + look-local attach; cleared on release / dash).
+    held_grab: Option<DesktopHeldGrab>,
     /// After host reject: block new Grab until the grab button is fully released.
     grab_needs_release: bool,
     /// RMB held.
@@ -409,13 +418,13 @@ impl App {
     }
 
     fn sync_context_radial_items(&mut self) {
-        let save_ok = self.held_grab.is_some_and(|eid| {
+        let save_ok = self.held_grab.is_some_and(|g| {
             !self.ui.state.inventory_blocked()
                 && self
                     .shared
                     .scene_meshes()
                     .iter()
-                    .any(|(id, b)| *id == eid && b.len() == 64)
+                    .any(|(id, b)| *id == g.entity_id && b.len() == 64)
         });
         self.context_radial
             .set_items(context_radial::build_items(save_ok));
@@ -543,7 +552,7 @@ impl App {
         }
         match ev {
             ContextEvent::Fired(ContextItemId::Save) => {
-                let eid = self.held_grab?;
+                let eid = self.held_grab?.entity_id;
                 Some(UiAction::GrabRadialSave(eid))
             }
             ContextEvent::None => None,
@@ -1028,8 +1037,8 @@ impl App {
     }
 
     fn aim_highlight(&self) -> Option<u32> {
-        if let Some(id) = self.held_grab {
-            return Some(id);
+        if let Some(g) = self.held_grab {
+            return Some(g.entity_id);
         }
         if !self.look_captured || self.ui.state.open {
             return None;
@@ -1079,8 +1088,6 @@ impl App {
 
     fn clear_grab_attach(&mut self) {
         self.held_grab = None;
-        self.grab_attach_offset = None;
-        self.grab_attach_rot = None;
         // Drop prediction override immediately (do not wait for next predict_held_grab(None)).
         self.shared.clear_held_grab_prediction();
     }
@@ -1401,13 +1408,9 @@ impl App {
             .lock()
             .ok()
             .is_some_and(|mut o| o.take_grab_rejected());
-        if just_rejected {
-            if self.held_grab.take().is_some() {
-                log::info!("desktop grab released (host reject)");
-            }
-            self.grab_attach_offset = None;
-            self.grab_attach_rot = None;
-            self.shared.clear_held_grab_prediction();
+        if just_rejected && self.held_grab.is_some() {
+            log::info!("desktop grab released (host reject)");
+            self.clear_grab_attach();
         }
         let button = self.grab_button_held();
         let may_start = desktop_grab_may_start(&mut self.grab_needs_release, button, just_rejected);
@@ -1439,8 +1442,9 @@ impl App {
                         );
                         return;
                     };
-                    // Host hold model: offset = display entity − aim (eye **position**).
-                    let offset = [display.x - eye.x, display.y - eye.y, display.z - eye.z];
+                    // Camera-local attach so later look maps into world aim (#307).
+                    // Host still uses aim + frozen offset; begin aim ≈ display → offset ≈ 0.
+                    let local = desktop_grab_local_offset(eye, look, display);
                     let rot = [display.qx, display.qy, display.qz, display.qw];
                     let pred = crate::owned_prediction::PredictionPose::xyz_quat(
                         display.x, display.y, display.z, rot[0], rot[1], rot[2], rot[3],
@@ -1448,9 +1452,11 @@ impl App {
                     // Only mirror Desktop held state when prediction begin succeeds
                     // (avoids Intent GRAB while grab_rejected made begin_held a no-op).
                     if self.shared.begin_held_grab(hit.entity_id, pred) {
-                        self.grab_attach_offset = Some(offset);
-                        self.grab_attach_rot = Some(rot);
-                        self.held_grab = Some(hit.entity_id);
+                        self.held_grab = Some(DesktopHeldGrab {
+                            entity_id: hit.entity_id,
+                            look_local: local,
+                            world_rot: rot,
+                        });
                         log::info!("desktop grab begin entity={}", hit.entity_id);
                     } else if self
                         .shared
@@ -1496,6 +1502,10 @@ impl App {
         // Context radial must not suppress locomotion (unlike Dash · x00ce).
         let dash_open = self.ui.state.open;
         let (eye, look) = self.eye_and_look();
+        // One look→aim map per frame for Intent + prediction (#307 review).
+        let held_world_aim = self
+            .held_grab
+            .map(|held| (held, desktop_grab_world_aim(eye, look, held.look_local)));
         let yaw = look.yaw;
         let forward_x = yaw.sin();
         let forward_z = -yaw.cos();
@@ -1554,38 +1564,25 @@ impl App {
             if self.keys_down.contains(&KeyCode::Space) {
                 buttons |= input_buttons::JUMP;
             }
-            if let Some(id) = self.held_grab {
+            if let Some((held, aim)) = held_world_aim {
                 buttons |= input_buttons::GRAB;
-                intent.grab_entity_id = id;
-                intent.aim_x = eye.x;
-                intent.aim_y = eye.y;
-                intent.aim_z = eye.z;
+                intent.grab_entity_id = held.entity_id;
+                intent.aim_x = aim[0];
+                intent.aim_y = aim[1];
+                intent.aim_z = aim[2];
             }
             intent.buttons = buttons;
         }
 
-        // x00ab: predict only (aim + attach offset). Reconcile runs on Applied Frame.
-        let _ = look; // aim uses eye; look reserved for future controller aim
-        let predicted_held = match (
-            self.held_grab,
-            self.grab_attach_offset,
-            self.grab_attach_rot,
-        ) {
-            (Some(_), Some(off), Some(rot)) => {
-                Some(crate::owned_prediction::PredictionPose::xyz_quat(
-                    eye.x + off[0],
-                    eye.y + off[1],
-                    eye.z + off[2],
-                    rot[0],
-                    rot[1],
-                    rot[2],
-                    rot[3],
-                ))
-            }
-            _ => None,
-        };
+        // x00ab: predict only (look-mapped aim). Reconcile runs on Applied Frame.
+        let predicted_held = held_world_aim.map(|(held, aim)| {
+            let rot = held.world_rot;
+            crate::owned_prediction::PredictionPose::xyz_quat(
+                aim[0], aim[1], aim[2], rot[0], rot[1], rot[2], rot[3],
+            )
+        });
         self.shared
-            .predict_held_grab(self.held_grab, predicted_held);
+            .predict_held_grab(held_world_aim.map(|(g, _)| g.entity_id), predicted_held);
 
         if let Ok(mut guard) = self.shared.intent.lock() {
             *guard = intent;
@@ -1606,6 +1603,19 @@ pub(crate) fn apply_mouse_look(
         yaw: look.yaw + (dx as f32) * sensitivity,
         pitch: (look.pitch - (dy as f32) * sensitivity).clamp(-pitch_limit, pitch_limit),
     }
+}
+
+/// Camera-local offset of `display` from `eye` under current Desktop look (#307).
+fn desktop_grab_local_offset(eye: EntityPose, look: CameraLook, display: EntityPose) -> [f32; 3] {
+    let world = glam::Vec3::new(display.x - eye.x, display.y - eye.y, display.z - eye.z);
+    let local = desktop_look_orient(look).inverse() * world;
+    [local.x, local.y, local.z]
+}
+
+/// World-space Grab aim from eye + camera-local attach (#307). Host hold = aim + offset.
+fn desktop_grab_world_aim(eye: EntityPose, look: CameraLook, local: [f32; 3]) -> [f32; 3] {
+    let world = desktop_look_orient(look) * glam::Vec3::from_array(local);
+    [eye.x + world.x, eye.y + world.y, eye.z + world.z]
 }
 
 impl ApplicationHandler for App {
@@ -2376,8 +2386,6 @@ pub fn run(
         last_cursor: None,
         blank_cursor: None,
         held_grab: None,
-        grab_attach_offset: None,
-        grab_attach_rot: None,
         grab_needs_release: false,
         grab_down: false,
         lmb_grab_armed: false,
@@ -2454,5 +2462,79 @@ mod tests {
             PITCH_LIMIT,
         );
         assert!((high.pitch - PITCH_LIMIT).abs() < 1e-5);
+    }
+
+    #[test]
+    fn desktop_grab_aim_follows_look_and_eye() {
+        let eye = EntityPose {
+            x: 0.0,
+            y: 1.6,
+            z: 0.0,
+            ..Default::default()
+        };
+        let display = EntityPose {
+            x: 0.0,
+            y: 0.25,
+            z: -2.5,
+            ..Default::default()
+        };
+        let look0 = CameraLook {
+            yaw: 0.0,
+            pitch: -0.5,
+        };
+        let local = desktop_grab_local_offset(eye, look0, display);
+        let aim0 = desktop_grab_world_aim(eye, look0, local);
+        assert!((aim0[0] - display.x).abs() < 1e-5);
+        assert!((aim0[1] - display.y).abs() < 1e-5);
+        assert!((aim0[2] - display.z).abs() < 1e-5);
+
+        // Gaze-only yaw: eye fixed, aim must leave the grab-begin world point.
+        let look_yaw = CameraLook {
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: look0.pitch,
+        };
+        let aim_yaw = desktop_grab_world_aim(eye, look_yaw, local);
+        let yaw_moved = (aim_yaw[0] - aim0[0]).hypot(aim_yaw[2] - aim0[2]);
+        assert!(
+            yaw_moved > 1.0,
+            "look-only yaw should swing held aim; moved={yaw_moved}"
+        );
+
+        // Gaze-only pitch: aim leaves begin point; distance from eye preserved.
+        let look_pitch = CameraLook {
+            yaw: look0.yaw,
+            pitch: 0.4,
+        };
+        let aim_pitch = desktop_grab_world_aim(eye, look_pitch, local);
+        let pitch_moved = (aim_pitch[0] - aim0[0])
+            .hypot(aim_pitch[1] - aim0[1])
+            .hypot(aim_pitch[2] - aim0[2]);
+        assert!(
+            pitch_moved > 0.5,
+            "look-only pitch should move held aim; moved={pitch_moved}"
+        );
+
+        let dist = |aim: [f32; 3]| (aim[0] - eye.x).hypot(aim[1] - eye.y).hypot(aim[2] - eye.z);
+        let d0 = dist(aim0);
+        assert!((d0 - dist(aim_yaw)).abs() < 1e-4);
+        assert!((d0 - dist(aim_pitch)).abs() < 1e-4);
+
+        // Restoring look0 returns aim to display.
+        let aim_back = desktop_grab_world_aim(eye, look0, local);
+        assert!((aim_back[0] - display.x).abs() < 1e-5);
+        assert!((aim_back[1] - display.y).abs() < 1e-5);
+        assert!((aim_back[2] - display.z).abs() < 1e-5);
+
+        // Eye translation with fixed look: aim translates by the same delta.
+        let eye2 = EntityPose {
+            x: eye.x + 3.0,
+            y: eye.y,
+            z: eye.z - 1.0,
+            ..eye
+        };
+        let aim_eye = desktop_grab_world_aim(eye2, look0, local);
+        assert!((aim_eye[0] - (aim0[0] + 3.0)).abs() < 1e-5);
+        assert!((aim_eye[1] - aim0[1]).abs() < 1e-5);
+        assert!((aim_eye[2] - (aim0[2] - 1.0)).abs() < 1e-5);
     }
 }
