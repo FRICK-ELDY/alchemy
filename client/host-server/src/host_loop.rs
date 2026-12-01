@@ -11,14 +11,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use host_server::intent_rate::IntentRateLimiter;
 use host_server::room_token::{
-    publish_allowed_at, remove_local_scene_entry, HostPublishSnapshot, RoomScene,
+    publish_allowed_at, HostPublishSnapshot, RoomScene, SharedHostHttpAuth,
 };
 use host_server::session::SessionTable;
 
 use alchemy_protocol::SimState;
 
 use crate::inventory_despawn::{self, DespawnInbox};
-use crate::inventory_spawn::{self, SpawnInbox};
+use crate::inventory_spawn::{self, enqueue_compensate_overlay_spawn_delete, SpawnInbox};
 use crate::network_worker::{
     FrameSample, ManifestJob, ManifestReason, OutboundHub, Pose, PresenceJob, PublishStats,
 };
@@ -229,6 +229,9 @@ pub(crate) struct HostLoop {
     live_awaiting_barrier: Vec<crate::live_edit::ReadyLiveEdit>,
     shared_scene: Arc<RwLock<RoomScene>>,
     force_reseal: Arc<AtomicBool>,
+    /// World base URL for rare overlay DELETE compensate after XPBD refuse.
+    world_url: String,
+    http_auth: SharedHostHttpAuth,
     dt: f32,
     physics_steps: u64,
     physics_steps_logged: u64,
@@ -273,6 +276,8 @@ pub(crate) struct HostLoopParts {
     pub live_commit: Option<crate::live_edit::LiveCommitPublisher>,
     pub shared_scene: Arc<RwLock<RoomScene>>,
     pub force_reseal: Arc<AtomicBool>,
+    pub world_url: String,
+    pub http_auth: SharedHostHttpAuth,
     pub dt: f32,
     pub manifest_bytes: Vec<u8>,
     pub manifest_revision: u64,
@@ -305,6 +310,8 @@ impl HostLoop {
             live_awaiting_barrier: Vec::new(),
             shared_scene: parts.shared_scene,
             force_reseal: parts.force_reseal,
+            world_url: parts.world_url,
+            http_auth: parts.http_auth,
             dt: parts.dt,
             physics_steps: parts.resume_sim_tick,
             physics_steps_logged: 0,
@@ -367,79 +374,84 @@ impl HostLoop {
             ];
             let entry_id = ready.entry.entity_id;
             let entry_blake3 = ready.entry.blake3.clone();
-            let pending_entry = ready.entry.clone();
-            let spawn_ticket = ready.spawn_ticket.clone();
+            let entry = ready.entry.clone();
             let edit_proposal = ready.edit_proposal.clone();
+            // overlay_entity_ids already set at CAS success (listener / edit-lane).
             match inventory_spawn::apply_ready_spawn(
                 ready,
                 &self.shared_scene,
                 &self.force_reseal,
-                |entry| self.physics.spawn_mesh_entry(entry),
+                |e| self.physics.spawn_mesh_entry(e),
             ) {
                 Ok(out) if out.scene_applied && out.physics_ok => {
-                    // Shared spawn inbox (inventory + edit-lane): ledger + pending after physics.
-                    let mut led = match self.live_edit.lock() {
-                        Ok(g) => g,
-                        Err(_) => {
-                            log::error!(
-                                "LiveEditLedger poisoned after spawn apply Ok; aborting host"
-                            );
-                            std::process::exit(78);
-                        }
-                    };
-                    if !led.note_spawn(entry_id, entry_flags, entry_color, entry_blake3) {
-                        // Fail-closed: physics/scene succeeded but SSoT seed refused
-                        // (e.g. entity_id == u32::MAX). Do not tip-bump / accept.
-                        // Same shape as the xpbd-refuse path below (despawn + scene
-                        // remove + reject); `force_reseal` was already set by
-                        // `apply_ready_spawn` and is left as-is.
-                        drop(led);
-                        let _ = self.physics.despawn_mesh_entity(entry_id);
-                        let _ = remove_local_scene_entry(&self.shared_scene, entry_id);
-                        self.reject_spawn_apply(entry_id, edit_proposal.as_ref());
-                        log::warn!(
-                            "spawn rolled back entity_id={} blake3={} (ledger note_spawn failed; reject APPLY if edit)",
-                            out.entity_id,
-                            &blake3[..8.min(blake3.len())]
-                        );
-                    } else {
-                        led.note_pending_spawn(crate::live_edit::PendingSpawn {
-                            entry: pending_entry,
-                            spawn_ticket,
-                        });
-                        // Tip⇔Commit 一体。publisher 欠落は miswire → fail-closed abort.
-                        if let Some(proposal) = edit_proposal.as_ref() {
-                            let tip = led.bump_tip();
-                            self.require_live_commit().publish_accept(proposal, tip, 0);
-                        }
-                        drop(led);
-                        log::info!(
-                            "spawn applied entity_id={} blake3={} (xpbd+local scene+reseal; x00b9)",
-                            out.entity_id,
-                            &blake3[..8.min(blake3.len())]
-                        );
-                    }
+                    self.finish_spawn_physics_ok(
+                        entry_id,
+                        entry_flags,
+                        entry_color,
+                        entry_blake3,
+                        &blake3,
+                        edit_proposal.as_ref(),
+                    );
                 }
                 Ok(out) if out.scene_applied => {
-                    let _ = remove_local_scene_entry(&self.shared_scene, entry_id);
+                    let _ = self.physics.despawn_mesh_entity(entry_id);
+                    self.spawn_compensate_overlay_async(entry_id);
                     self.reject_spawn_apply(entry_id, edit_proposal.as_ref());
                     log::warn!(
-                        "spawn rolled back entity_id={} blake3={} (xpbd refused; reject APPLY if edit)",
+                        "spawn rolled back entity_id={} blake3={} (xpbd refused; overlay compensate DELETE; reject APPLY if edit)",
                         out.entity_id,
                         &blake3[..8.min(blake3.len())]
                     );
                 }
                 Ok(out) => {
-                    self.reject_spawn_apply(entry_id, edit_proposal.as_ref());
-                    log::warn!(
-                        "spawn local scene rejected entity_id={} blake3={} (reject APPLY if edit)",
-                        out.entity_id,
-                        &blake3[..8.min(blake3.len())]
-                    );
+                    // Stale Ready scene: a newer install may already include this entity.
+                    let present = self
+                        .shared_scene
+                        .read()
+                        .map(|s| s.entries.iter().any(|e| e.entity_id == entry_id))
+                        .unwrap_or(false);
+                    match inventory_spawn::stale_spawn_followup(present) {
+                        inventory_spawn::StaleSpawnFollowup::PhysicsOnly => {
+                            let physics_ok = self.physics.spawn_mesh_entry(&entry);
+                            if physics_ok {
+                                self.finish_spawn_physics_ok(
+                                    entry_id,
+                                    entry_flags,
+                                    entry_color,
+                                    entry_blake3,
+                                    &blake3,
+                                    edit_proposal.as_ref(),
+                                );
+                                log::info!(
+                                    "spawn applied entity_id={} blake3={} (stale Ready; shared already had entry; xpbd only)",
+                                    out.entity_id,
+                                    &blake3[..8.min(blake3.len())]
+                                );
+                            } else {
+                                self.spawn_compensate_overlay_async(entry_id);
+                                self.reject_spawn_apply(entry_id, edit_proposal.as_ref());
+                                log::warn!(
+                                    "spawn rolled back entity_id={} blake3={} (stale Ready; xpbd refused; compensate DELETE)",
+                                    out.entity_id,
+                                    &blake3[..8.min(blake3.len())]
+                                );
+                            }
+                        }
+                        inventory_spawn::StaleSpawnFollowup::CompensateDelete => {
+                            self.spawn_compensate_overlay_async(entry_id);
+                            self.reject_spawn_apply(entry_id, edit_proposal.as_ref());
+                            log::warn!(
+                                "spawn stale Ready entity_id={} blake3={} not in shared; compensate DELETE",
+                                out.entity_id,
+                                &blake3[..8.min(blake3.len())]
+                            );
+                        }
+                    }
                 }
                 Err(err) => {
+                    self.spawn_compensate_overlay_async(entry_id);
                     self.reject_spawn_apply(entry_id, edit_proposal.as_ref());
-                    log::warn!("spawn apply failed: {err:#}");
+                    log::warn!("spawn apply failed (compensate DELETE): {err:#}");
                 }
             }
         }
@@ -454,58 +466,49 @@ impl HostLoop {
                 |id| self.physics.despawn_mesh_entity(id),
             ) {
                 Ok(out) if out.scene_applied => {
-                    // Local scene already dropped the row — fold into pending even if XPBD miss.
-                    let mut led = match self.live_edit.lock() {
-                        Ok(g) => g,
-                        Err(_) => {
-                            log::error!(
-                                "LiveEditLedger poisoned after despawn apply Ok; aborting host"
-                            );
-                            std::process::exit(78);
+                    self.finish_despawn_apply(
+                        entity_id,
+                        out.physics_ok,
+                        out.overlay_removed,
+                        edit_proposal.as_ref(),
+                    );
+                }
+                Ok(out) if out.overlay_removed => {
+                    // World DELETE already done; shared may be newer without this id.
+                    let still_present = self
+                        .shared_scene
+                        .read()
+                        .map(|s| s.entries.iter().any(|e| e.entity_id == entity_id))
+                        .unwrap_or(true);
+                    if still_present {
+                        // World already deleted; drop overlay membership to avoid
+                        // present∧!is_overlay CanonicalHide / Save despawns skew.
+                        if let Ok(mut led) = self.live_edit.lock() {
+                            led.clear_overlay_entity(entity_id);
                         }
-                    };
-                    // Logical trash + pending_despawns. Despawn Undo
-                    // (`note_despawn_undo`) is Intent-era non-guarantee — not
-                    // recorded here (no operator / barrier pair yet).
-                    let despawn_out = led.note_live_despawn(entity_id);
-                    match despawn_out {
-                        crate::live_edit::NoteLiveDespawn::Trashed { .. }
-                        | crate::live_edit::NoteLiveDespawn::SessionRecycled => {
-                            // Tip⇔Commit 一体。publisher 欠落は miswire → fail-closed abort.
-                            if let Some(proposal) = edit_proposal.as_ref() {
-                                let tip = led.bump_tip();
-                                self.require_live_commit().publish_accept(proposal, tip, 0);
-                            }
-                            drop(led);
-                            if out.physics_ok {
-                                log::info!(
-                                    "despawn applied entity_id={} (xpbd+local scene+reseal; x00b9)",
-                                    out.entity_id
-                                );
-                            } else {
-                                log::warn!(
-                                    "despawn entity_id={} local scene ok but xpbd miss; pending recorded",
-                                    out.entity_id
-                                );
-                            }
-                        }
-                        crate::live_edit::NoteLiveDespawn::Failed => {
-                            // Tip reject only — does **not** restore scene/physics
-                            // rows already dropped (non-guarantee SSoT skew; see
-                            // live_edit module docs). Sparse may remain live.
-                            drop(led);
-                            self.reject_edit_apply(edit_proposal.as_ref());
-                            log::error!(
-                                "despawn scene ok but live_edit trash failed entity_id={}; reject APPLY (no scene/physics compensate)",
-                                out.entity_id
-                            );
-                        }
+                        self.reject_edit_apply(edit_proposal.as_ref());
+                        log::warn!(
+                            "despawn overlay DELETE committed but shared still lists entity_id={}; cleared overlay id + reject APPLY (seal/shared skew until next successful install; see inventory_despawn Non-guarantees)",
+                            entity_id
+                        );
+                    } else {
+                        let physics_ok = self.physics.despawn_mesh_entity(entity_id);
+                        self.finish_despawn_apply(
+                            entity_id,
+                            physics_ok,
+                            true,
+                            edit_proposal.as_ref(),
+                        );
+                        log::info!(
+                            "despawn entity_id={} (stale install; shared already without row; xpbd+SessionRecycle)",
+                            entity_id
+                        );
                     }
                 }
                 Ok(out) => {
                     self.reject_edit_apply(edit_proposal.as_ref());
                     log::warn!(
-                        "despawn local scene miss entity_id={} (reject APPLY if edit)",
+                        "despawn stale revision skipped entity_id={} (reject APPLY if edit)",
                         out.entity_id
                     );
                 }
@@ -932,7 +935,108 @@ impl HostLoop {
         }
     }
 
-    /// Spawn apply failed: free reserved id + reject edit Commit if this was `…/edit`.
+    /// HTTP compensate off the physics tick via a single shared worker queue.
+    fn spawn_compensate_overlay_async(&self, entity_id: u32) {
+        enqueue_compensate_overlay_spawn_delete(
+            self.world_url.clone(),
+            self.room_id.clone(),
+            self.http_auth.clone(),
+            Arc::clone(&self.shared_scene),
+            Arc::clone(&self.live_edit),
+            Some(Arc::clone(&self.force_reseal)),
+            entity_id,
+        );
+    }
+
+    fn finish_spawn_physics_ok(
+        &mut self,
+        entry_id: u32,
+        entry_flags: u32,
+        entry_color: [f32; 4],
+        entry_blake3: String,
+        blake3: &str,
+        edit_proposal: Option<&alchemy_protocol::EditProposal>,
+    ) {
+        let mut led = match self.live_edit.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                log::error!("LiveEditLedger poisoned after spawn apply Ok; aborting host");
+                std::process::exit(78);
+            }
+        };
+        if !led.note_spawn(entry_id, entry_flags, entry_color, entry_blake3) {
+            drop(led);
+            let _ = self.physics.despawn_mesh_entity(entry_id);
+            self.spawn_compensate_overlay_async(entry_id);
+            self.reject_spawn_apply(entry_id, edit_proposal);
+            log::warn!(
+                "spawn rolled back entity_id={} blake3={} (ledger note_spawn failed; reject APPLY if edit)",
+                entry_id,
+                &blake3[..8.min(blake3.len())]
+            );
+            return;
+        }
+        // overlay_entity_ids already set at CAS.
+        if let Some(proposal) = edit_proposal {
+            let tip = led.bump_tip();
+            self.require_live_commit().publish_accept(proposal, tip, 0);
+        }
+        drop(led);
+        log::info!(
+            "spawn applied entity_id={} blake3={} (xpbd+overlay scene+reseal)",
+            entry_id,
+            &blake3[..8.min(blake3.len())]
+        );
+    }
+
+    fn finish_despawn_apply(
+        &self,
+        entity_id: u32,
+        physics_ok: bool,
+        overlay_removed: bool,
+        edit_proposal: Option<&alchemy_protocol::EditProposal>,
+    ) {
+        let mut led = match self.live_edit.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                log::error!("LiveEditLedger poisoned after despawn apply Ok; aborting host");
+                std::process::exit(78);
+            }
+        };
+        let despawn_out = led.note_live_despawn(entity_id);
+        match despawn_out {
+            crate::live_edit::NoteLiveDespawn::Trashed { .. }
+            | crate::live_edit::NoteLiveDespawn::SessionRecycled => {
+                if let Some(proposal) = edit_proposal {
+                    let tip = led.bump_tip();
+                    self.require_live_commit().publish_accept(proposal, tip, 0);
+                }
+                drop(led);
+                if physics_ok {
+                    if overlay_removed {
+                        log::info!(
+                            "despawn applied entity_id={entity_id} (xpbd+overlay DELETE+reseal)"
+                        );
+                    } else {
+                        log::info!(
+                            "despawn applied entity_id={entity_id} (xpbd hide; canonical pending Save)"
+                        );
+                    }
+                } else {
+                    log::warn!("despawn entity_id={entity_id} ledger ok but xpbd miss");
+                }
+            }
+            crate::live_edit::NoteLiveDespawn::Failed => {
+                drop(led);
+                self.reject_edit_apply(edit_proposal);
+                log::error!(
+                    "despawn apply ok but live_edit trash failed entity_id={entity_id}; reject APPLY"
+                );
+            }
+        }
+    }
+
+    /// Spawn apply failed: reject edit Commit if this was `…/edit` (tip unchanged).
     fn reject_spawn_apply(
         &self,
         entity_id: u32,
@@ -940,6 +1044,7 @@ impl HostLoop {
     ) {
         let tip = match self.live_edit.lock() {
             Ok(mut led) => {
+                // No-op when entity was world-allocated (overlay CAS); keeps freelist tidy if reserved.
                 led.release_reserved(entity_id);
                 led.tip
             }
@@ -1041,6 +1146,12 @@ mod tests {
                 owner_sub: None,
             })),
             force_reseal: Arc::new(AtomicBool::new(false)),
+            world_url: "http://127.0.0.1:9".into(),
+            http_auth: SharedHostHttpAuth::new(
+                "test-token".into(),
+                alchemy_protocol::wire_crypto::generate_signing_key(),
+                "test-sub".into(),
+            ),
             dt: 1.0 / PHYSICS_HZ as f32,
             manifest_bytes: vec![1, 2, 3],
             manifest_revision: 1,

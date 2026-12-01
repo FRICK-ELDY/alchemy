@@ -1,17 +1,18 @@
-//! Inventory scene despawn control plane (x007b / x0081 / x0098 / x00b9).
+//! Inventory scene despawn control plane (x007b / x0081 / x0098 / #305).
 //!
 //! Guarantees: Zenoh `…/inventory/despawn` is **Room AEAD**; session Ed25519 + SessionTable
 //! Dual auth (**`role=host` ∧ `sub` == host Token sub** **or** **`sub` == `owner_sub`**);
-//! **x00b9**: host-local hide / pending despawn (no live overlay CAS); physics applies local
-//! shared scene / re-seal and best-effort XPBD mesh remove. Persistence is explicit Save.
-//! Order: evaluate → rate → commit seq → local Ready (unbound / non-owner guest cannot burn
-//! shared rate).
+//! **overlay-sourced** ids use host Token + PoP + packed CAS `DELETE …/overlay/entries/:id`
+//! then physics install + reseal; **canonical-sourced** ids are physics-hidden only until
+//! explicit Save (`pending_despawns`) — shared composed / ManifestSeal are not mutated live.
+//! Order: evaluate → rate → commit seq → (overlay DELETE | canonical Ready).
 //!
 //! Non-guarantees: Invite / arbitrary-guest ACL; put-back coupling; Intent path;
-//! crash durability of unsaved pending; evaluate→rate→commit のあいだの host→guest 降格で
-//! rate のみ消費；`owner_sub` 未取得時の owner 経路;
-//! **`control_seq` は local apply 前に commit 済み** — inbox / physics 失敗でも seq は進む
-//! （edit lane と同契約）。
+//! **HTTP failure after `control_seq` commit** (seq stays advanced); evaluate→rate→commit
+//! のあいだの host→guest 降格で rate のみ消費；`owner_sub` 未取得時の owner 経路;
+//! overlay DELETE 成功後に shared install が stale で entity が共有面に残る場合、HostLoop は
+//! `clear_overlay_entity`＋reject し **world と ManifestSeal(shared) のずれは次の成功 install
+//! まで残りうる**.
 
 use alchemy_protocol::control_plane;
 use alchemy_protocol::inventory_despawn_key;
@@ -28,14 +29,27 @@ use std::thread;
 use zenoh::Wait;
 
 use crate::control_rate::SharedControlRate;
-use host_server::room_token::{remove_local_scene_entry, RoomScene, SharedHostHttpAuth};
+use crate::live_edit::SharedLiveEdit;
+use host_server::room_token::{
+    delete_room_scene_entry, install_shared_scene_if_newer, RoomScene, SharedHostHttpAuth,
+};
 use host_server::session::SessionTable;
 
-/// Ready for physics: host-local despawn; apply local scene + reseal + XPBD remove.
-/// `edit_proposal`: `Some` when from `…/edit` — tip/Commit deferred until apply-ok (x00b9).
+/// How live despawn was prepared before physics.
+#[derive(Debug, Clone)]
+pub enum DespawnPrepare {
+    /// Overlay DELETE succeeded; install this composed scene + reseal.
+    Overlay { scene: RoomScene },
+    /// Canonical row: hide in XPBD / ledger only (no shared_scene / reseal).
+    CanonicalHide,
+}
+
+/// Ready for physics: overlay install path or canonical hide.
+/// `edit_proposal`: `Some` when from `…/edit` — tip/Commit deferred until apply-ok.
 #[derive(Debug, Clone)]
 pub struct ReadyDespawn {
     pub entity_id: u32,
+    pub prepare: DespawnPrepare,
     pub edit_proposal: Option<EditProposal>,
 }
 
@@ -85,16 +99,18 @@ fn decode_b64(field: &str, value: &str) -> Result<Vec<u8>> {
         .with_context(|| format!("{field} base64url"))
 }
 
-/// Subscribe → AEAD open → session verify → host-local Ready → enqueue for physics.
+/// Subscribe → AEAD open → session verify → overlay DELETE or canonical Ready → enqueue.
 #[allow(clippy::too_many_arguments)] // wire + shared_scene wiring stays flat at the listener edge
 pub fn despawn_listener(
     session: zenoh::Session,
     room_id: &str,
     wire_cap: &str,
     room_aead: host_server::room_aead::SharedRoomAead,
+    world_url: String,
     sessions: Arc<Mutex<SessionTable>>,
     http_auth: SharedHostHttpAuth,
     shared_scene: Arc<RwLock<RoomScene>>,
+    live_edit: SharedLiveEdit,
     tx: Sender<ReadyDespawn>,
     control_rate: Arc<Mutex<SharedControlRate>>,
 ) -> Result<()> {
@@ -110,7 +126,7 @@ pub fn despawn_listener(
         .spawn(move || {
             let _session = session;
             log::info!(
-                "subscribed to {key} (x0081 inventory despawn, session sig; shared rate x00b2; x00b9 local)"
+                "subscribed to {key} (x0081 inventory despawn, session sig; shared rate x00b2; overlay/canonical split)"
             );
             while let Ok(sample) = subscriber.recv() {
                 let bytes = sample.payload().to_bytes();
@@ -118,9 +134,11 @@ pub fn despawn_listener(
                     bytes.as_ref(),
                     &room_aead,
                     &room_id,
+                    &world_url,
                     &sessions,
                     &http_auth,
                     &shared_scene,
+                    &live_edit,
                     &control_rate,
                 ) {
                     Ok(ready) => {
@@ -135,14 +153,16 @@ pub fn despawn_listener(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // HTTP CAS path needs auth + ledger beside rate
 fn process_sample(
     envelope: &[u8],
     room_aead: &host_server::room_aead::SharedRoomAead,
     room_id: &str,
+    world_url: &str,
     sessions: &Arc<Mutex<SessionTable>>,
     http_auth: &SharedHostHttpAuth,
     shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
     control_rate: &Arc<Mutex<SharedControlRate>>,
 ) -> Result<ReadyDespawn> {
     wire_aead::check_aead_envelope_bytes(AeadKind::InventoryDespawn, envelope.len())
@@ -211,32 +231,126 @@ fn process_sample(
         }
     }
 
-    // Presence check only — no world CAS (x00b9).
+    prepare_despawn(
+        parsed.entity_id,
+        room_id,
+        world_url,
+        &auth.token,
+        &auth.pop_key,
+        shared_scene,
+        live_edit,
+    )
+    .map_err(|e| anyhow!("{e}"))
+}
+
+/// Why [`prepare_despawn`] failed (edit lane maps to PAYLOAD vs WORLD).
+#[derive(Debug)]
+pub enum DespawnPrepareError {
+    /// entity_id missing from host shared composed scene.
+    NotPresent,
+    Other(anyhow::Error),
+}
+
+impl std::fmt::Display for DespawnPrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotPresent => write!(f, "entity_id not in live scene"),
+            Self::Other(err) => write!(f, "{err:#}"),
+        }
+    }
+}
+
+impl std::error::Error for DespawnPrepareError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Other(err) => Some(err.as_ref()),
+            Self::NotPresent => None,
+        }
+    }
+}
+
+/// Branch before HTTP: overlay CAS ids may despawn before shared install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DespawnIntent {
+    OverlayDelete,
+    CanonicalHide,
+}
+
+/// `is_overlay` wins over shared presence (CAS→physics gap).
+pub fn despawn_intent(
+    present_in_shared: bool,
+    is_overlay: bool,
+) -> std::result::Result<DespawnIntent, DespawnPrepareError> {
+    if is_overlay {
+        Ok(DespawnIntent::OverlayDelete)
+    } else if present_in_shared {
+        Ok(DespawnIntent::CanonicalHide)
+    } else {
+        Err(DespawnPrepareError::NotPresent)
+    }
+}
+
+/// Shared by inventory listener and `…/edit` despawn (overlay vs canonical).
+pub fn prepare_despawn(
+    entity_id: u32,
+    room_id: &str,
+    world_url: &str,
+    token: &str,
+    pop_key: &alchemy_protocol::wire_crypto::SigningKey,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+) -> std::result::Result<ReadyDespawn, DespawnPrepareError> {
     let present = shared_scene
         .read()
-        .map_err(|_| anyhow!("shared scene RwLock poisoned"))?
+        .map_err(|_| DespawnPrepareError::Other(anyhow!("shared scene RwLock poisoned")))?
         .entries
         .iter()
-        .any(|e| e.entity_id == parsed.entity_id);
-    if !present {
-        return Err(anyhow!("entity_id not in live scene"));
-    }
+        .any(|e| e.entity_id == entity_id);
+    let is_overlay = {
+        let led = live_edit
+            .lock()
+            .map_err(|_| DespawnPrepareError::Other(anyhow!("LiveEditLedger poisoned")))?;
+        led.is_overlay_entity(entity_id)
+    };
 
-    Ok(ReadyDespawn {
-        entity_id: parsed.entity_id,
-        edit_proposal: None,
-    })
+    match despawn_intent(present, is_overlay)? {
+        DespawnIntent::OverlayDelete => {
+            // Presence not required — CAS success may precede install.
+            let scene = delete_room_scene_entry(
+                world_url,
+                room_id,
+                token,
+                pop_key,
+                shared_scene,
+                entity_id,
+            )
+            .map_err(|e| DespawnPrepareError::Other(e.context("world overlay delete")))?;
+            Ok(ReadyDespawn {
+                entity_id,
+                prepare: DespawnPrepare::Overlay { scene },
+                edit_proposal: None,
+            })
+        }
+        DespawnIntent::CanonicalHide => Ok(ReadyDespawn {
+            entity_id,
+            prepare: DespawnPrepare::CanonicalHide,
+            edit_proposal: None,
+        }),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApplyOutcome {
     pub entity_id: u32,
+    /// Overlay: install succeeded. Canonical: always true when prepare reached physics.
     pub scene_applied: bool,
-    /// False when scene applied but XPBD/sim could not remove the mesh row.
+    /// False when scene path ok but XPBD/sim could not remove the mesh row.
     pub physics_ok: bool,
+    /// True when this despawn removed an overlay row (Save `despawns` not needed).
+    pub overlay_removed: bool,
 }
 
-/// Apply a ready despawn on the physics thread (no HTTP; x00b9 local scene).
+/// Apply a ready despawn on the physics thread (no HTTP).
 pub fn apply_ready_despawn(
     ready: ReadyDespawn,
     shared_scene: &Arc<RwLock<RoomScene>>,
@@ -244,21 +358,40 @@ pub fn apply_ready_despawn(
     remove_mesh: impl FnOnce(u32) -> bool,
 ) -> Result<ApplyOutcome> {
     let entity_id = ready.entity_id;
-    let scene_applied = remove_local_scene_entry(shared_scene, entity_id)?;
-    if !scene_applied {
-        return Ok(ApplyOutcome {
-            entity_id,
-            scene_applied: false,
-            physics_ok: false,
-        });
+    match ready.prepare {
+        DespawnPrepare::Overlay { scene } => {
+            let scene_applied = install_shared_scene_if_newer(shared_scene, scene)?;
+            if !scene_applied {
+                // World DELETE already committed at prepare. If shared is already newer
+                // without this id, HostLoop should still XPBD-remove + SessionRecycle.
+                // Non-guarantee: if shared still lists the id after a lost race, reject.
+                return Ok(ApplyOutcome {
+                    entity_id,
+                    scene_applied: false,
+                    physics_ok: false,
+                    overlay_removed: true,
+                });
+            }
+            force_reseal.store(true, Ordering::SeqCst);
+            let physics_ok = remove_mesh(entity_id);
+            Ok(ApplyOutcome {
+                entity_id,
+                scene_applied: true,
+                physics_ok,
+                overlay_removed: true,
+            })
+        }
+        DespawnPrepare::CanonicalHide => {
+            // Do not mutate shared_scene / reseal — seal body must stay world-composed.
+            let physics_ok = remove_mesh(entity_id);
+            Ok(ApplyOutcome {
+                entity_id,
+                scene_applied: true,
+                physics_ok,
+                overlay_removed: false,
+            })
+        }
     }
-    force_reseal.store(true, Ordering::SeqCst);
-    let physics_ok = remove_mesh(entity_id);
-    Ok(ApplyOutcome {
-        entity_id,
-        scene_applied: true,
-        physics_ok,
-    })
 }
 
 #[cfg(test)]
@@ -282,8 +415,33 @@ mod tests {
     }
 
     #[test]
-    fn apply_ready_despawn_local_remove_and_ok_on_physics_miss() {
-        let mut scene = empty_scene(1);
+    fn apply_overlay_despawn_installs_and_reseals() {
+        let shared = Arc::new(RwLock::new(empty_scene(5)));
+        let force = AtomicBool::new(false);
+        let ready = ReadyDespawn {
+            entity_id: 100,
+            prepare: DespawnPrepare::Overlay {
+                scene: empty_scene(6),
+            },
+            edit_proposal: None,
+        };
+        let mut physics_called = false;
+        let out = apply_ready_despawn(ready, &shared, &force, |_id| {
+            physics_called = true;
+            false
+        })
+        .unwrap();
+        assert!(out.scene_applied);
+        assert!(!out.physics_ok);
+        assert!(out.overlay_removed);
+        assert!(physics_called);
+        assert!(force.load(Ordering::SeqCst));
+        assert_eq!(shared.read().unwrap().revision, 6);
+    }
+
+    #[test]
+    fn apply_canonical_hide_skips_reseal_and_scene() {
+        let mut scene = empty_scene(5);
         scene.entries.push(alchemy_protocol::SceneEntry {
             entity_id: 100,
             blake3: "aa".repeat(32),
@@ -309,28 +467,27 @@ mod tests {
         let force = AtomicBool::new(false);
         let ready = ReadyDespawn {
             entity_id: 100,
+            prepare: DespawnPrepare::CanonicalHide,
             edit_proposal: None,
         };
-        let mut physics_called = false;
-        let out = apply_ready_despawn(ready, &shared, &force, |_id| {
-            physics_called = true;
-            false
-        })
-        .unwrap();
+        let out = apply_ready_despawn(ready, &shared, &force, |_| true).unwrap();
         assert!(out.scene_applied);
-        assert!(!out.physics_ok);
-        assert!(physics_called);
-        assert!(force.load(Ordering::SeqCst));
-        assert!(shared.read().unwrap().entries.is_empty());
-        assert_eq!(shared.read().unwrap().revision, 1);
+        assert!(out.physics_ok);
+        assert!(!out.overlay_removed);
+        assert!(!force.load(Ordering::SeqCst));
+        assert_eq!(shared.read().unwrap().entries.len(), 1);
+        assert_eq!(shared.read().unwrap().revision, 5);
     }
 
     #[test]
-    fn apply_ready_despawn_skips_missing_entity() {
+    fn apply_overlay_despawn_skips_stale_revision() {
         let shared = Arc::new(RwLock::new(empty_scene(5)));
         let force = AtomicBool::new(false);
         let ready = ReadyDespawn {
             entity_id: 100,
+            prepare: DespawnPrepare::Overlay {
+                scene: empty_scene(4),
+            },
             edit_proposal: None,
         };
         let mut physics_called = false;
@@ -343,6 +500,25 @@ mod tests {
         assert!(!out.physics_ok);
         assert!(!physics_called);
         assert!(!force.load(Ordering::SeqCst));
-        assert_eq!(shared.read().unwrap().revision, 5);
+    }
+
+    #[test]
+    fn despawn_intent_overlay_without_shared_presence() {
+        assert_eq!(
+            despawn_intent(false, true).unwrap(),
+            DespawnIntent::OverlayDelete
+        );
+        assert_eq!(
+            despawn_intent(true, true).unwrap(),
+            DespawnIntent::OverlayDelete
+        );
+        assert_eq!(
+            despawn_intent(true, false).unwrap(),
+            DespawnIntent::CanonicalHide
+        );
+        assert!(matches!(
+            despawn_intent(false, false),
+            Err(DespawnPrepareError::NotPresent)
+        ));
     }
 }

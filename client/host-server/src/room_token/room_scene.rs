@@ -253,8 +253,9 @@ fn cas_backoff(attempt: u32) {
     }
 }
 
-/// Append one mesh entry to world scene (x006d / x0082). Returns updated scene + new entry.
+/// Append one mesh entry to session overlay (x006d / x009e / #305). Returns composed scene + entry.
 ///
+/// Live Take out / EditSpawn share this CAS path so ManifestSeal matches world composed.
 /// Sends `expected_revision` from `shared_scene` and retries on `scene_revision_conflict` only.
 #[allow(clippy::too_many_arguments)] // world HTTP body fields (TRS) stay flat at the wire edge
 pub fn append_room_scene_entry(
@@ -616,8 +617,11 @@ pub struct SceneSpawnPatch {
     pub spawn_ticket: String,
 }
 
-/// Append/remove mesh rows on the host working-tree scene without world CAS (x00b9).
-/// Packed `revision` is unchanged; caller must `force_reseal` after apply.
+/// Append/remove mesh rows on the host working-tree without world CAS (unit tests only).
+///
+/// Live Take out / EditSpawn use [`append_room_scene_entry`] / overlay CAS instead
+/// (#305). Do **not** `force_reseal` after these helpers or ManifestSeal diverges from world.
+#[cfg(test)]
 pub fn append_local_scene_entry(
     shared: &Arc<RwLock<RoomScene>>,
     entry: alchemy_protocol::SceneEntry,
@@ -639,6 +643,7 @@ pub fn append_local_scene_entry(
     Ok(true)
 }
 
+#[cfg(test)]
 pub fn remove_local_scene_entry(shared: &Arc<RwLock<RoomScene>>, entity_id: u32) -> Result<bool> {
     let mut scene = shared
         .write()

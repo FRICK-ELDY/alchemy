@@ -52,8 +52,7 @@ use std::sync::{Arc, Mutex};
 use alchemy_protocol::wire_aead::AeadKind;
 use alchemy_protocol::wire_crypto::{sign_edit_commit, SigningKey};
 use alchemy_protocol::{
-    edit_field_id, scene_entry_is_user_root, user_root_entity_last, EditCommit, EditProposal,
-    EditReparent, EditSetField, Message, SceneEntry,
+    edit_field_id, EditCommit, EditProposal, EditReparent, EditSetField, Message, SceneEntry,
 };
 use alchemy_shared_sim::{
     fold_op_chain, is_trash_entity_id, ApplyOutcome, CrdtOp, OpTimestamp, PropValue, SceneStore,
@@ -69,7 +68,7 @@ use crate::room_aead::{self, SharedRoomAead};
 /// Host-sequenced local actor id for facade-applied ops (JWT `sub` → actor is host gate).
 const HOST_ACTOR_ID: u64 = 0;
 
-/// Session-local spawn awaiting explicit Save (x00b9); holds SpawnTicket for world verify.
+/// Session-local spawn awaiting explicit Save (x00b9 Save-body fold; rare after overlay CAS).
 #[derive(Clone, Debug)]
 pub struct PendingSpawn {
     pub entry: SceneEntry,
@@ -85,7 +84,7 @@ pub enum NoteLiveDespawn {
     /// **idempotent re-entry**, always `None` and **must not** be used as Undo
     /// `from_parent` — keep the first-trash value separately.
     Trashed { restore_parent: Option<u32> },
-    /// Unsaved session spawn cancelled → freelist hard remove.
+    /// Unsaved session / overlay spawn cancelled → freelist hard remove.
     SessionRecycled,
     /// Sparse still live; Save projection not claimed.
     Failed,
@@ -104,11 +103,16 @@ pub struct LiveEditLedger {
     /// Session sparse SSoT (parents / fields / entities).
     store: SceneStore,
     /// Unsaved session spawns (Save body `spawns`); ticket kept until Save or local despawn.
+    /// Live Take out uses overlay CAS instead — this map stays empty on the normal path.
     pub pending_spawns: HashMap<u32, PendingSpawn>,
+    /// Session overlay entity ids — registered at **overlay CAS success** (before physics).
+    /// Despawn → overlay DELETE + SessionRecycled; Save / successful compensate DELETE → cleared.
+    pub overlay_entity_ids: HashSet<u32>,
     /// Save-body `despawns` projection for canonical entities moved to trash
     /// (1b→1c bridge; live SSoT is TRASH MoveNode + [`TrashStore`]).
     pub pending_despawns: HashSet<u32>,
-    /// Recycled ids from cancelled session spawns only (not canonical pending_despawns).
+    /// Recycled ids from cancelled session / overlay spawns (bookkeeping; no re-alloc consumer
+    /// after live overlay CAS — world assigns entity ids).
     pub freelist: Vec<u32>,
     /// Allocated ids not yet in the store / scene (concurrent spawn race).
     pub reserved: HashSet<u32>,
@@ -638,12 +642,30 @@ impl LiveEditLedger {
             .unwrap_or(0)
     }
 
-    /// Record a physics-ok session spawn for later Save (x00b9).
+    /// Record a session spawn for Save body `spawns` (overlay live path skips; tests / fold residual).
+    #[allow(dead_code)]
     pub fn note_pending_spawn(&mut self, pending: PendingSpawn) {
         let eid = pending.entry.entity_id;
         self.reserved.remove(&eid);
         self.pending_despawns.remove(&eid);
         self.pending_spawns.insert(eid, pending);
+    }
+
+    /// Mark an overlay CAS success (before physics). Save merges overlay, not `spawns`.
+    pub fn note_overlay_spawn(&mut self, entity_id: u32) {
+        self.reserved.remove(&entity_id);
+        self.pending_despawns.remove(&entity_id);
+        self.pending_spawns.remove(&entity_id);
+        self.overlay_entity_ids.insert(entity_id);
+    }
+
+    pub fn is_overlay_entity(&self, entity_id: u32) -> bool {
+        self.overlay_entity_ids.contains(&entity_id)
+    }
+
+    /// Drop overlay membership after world DELETE compensate / failed spawn cleanup.
+    pub fn clear_overlay_entity(&mut self, entity_id: u32) {
+        self.overlay_entity_ids.remove(&entity_id);
     }
 
     /// Drop a reserved id when spawn never reaches physics-ok (x00b9); return to freelist.
@@ -653,7 +675,7 @@ impl LiveEditLedger {
         }
     }
 
-    /// Live despawn: session spawn cancel → freelist hard remove; canonical →
+    /// Live despawn: overlay / pending spawn cancel → freelist hard remove; canonical →
     /// trash MoveNode + Save `pending_despawns` projection.
     ///
     /// Already-trashed re-entry keeps `pending_despawns` (idempotent
@@ -662,7 +684,9 @@ impl LiveEditLedger {
     #[must_use = "outcome distinguishes trash / recycle / failure for tip Accept"]
     pub fn note_live_despawn(&mut self, entity_id: u32) -> NoteLiveDespawn {
         self.reserved.remove(&entity_id);
-        if self.pending_spawns.remove(&entity_id).is_some() {
+        let session_cancel = self.pending_spawns.remove(&entity_id).is_some()
+            || self.overlay_entity_ids.remove(&entity_id);
+        if session_cancel {
             self.freelist.push(entity_id);
             let _ = self.store.remove_node_sparse(entity_id);
             self.trash.forget(entity_id);
@@ -692,78 +716,16 @@ impl LiveEditLedger {
     /// Clear Save-folded pending after successful world Save.
     ///
     /// Hard-removes any still-trashed ids that were projected in `despawns`
-    /// (Save already deleted them from positive world).
+    /// (Save already deleted them from positive world). Overlay ids become
+    /// canonical via merge — drop the session set.
     pub fn clear_save_pending(&mut self) {
         self.pending_spawns.clear();
+        self.overlay_entity_ids.clear();
         for entity_id in self.pending_despawns.drain() {
             let _ = self.store.remove_node_sparse(entity_id);
             self.trash.forget(entity_id);
             self.soft_leases.clear(entity_id);
         }
-    }
-
-    /// Host-local entity id (scene max+1 / freelist; skip user_root + pending_despawns).
-    /// Never returns `u32::MAX` (sparse ABSENT) or [`TRASH_ENTITY_ID`].
-    ///
-    /// Id-space exhaustion panics (host abort). A `Result` / edit reject path is a
-    /// possible later refinement; not in this slice.
-    pub fn alloc_entity_id(&mut self, scene_entries: &[SceneEntry]) -> u32 {
-        while let Some(id) = self.freelist.pop() {
-            if Self::is_allocable_id(id)
-                && !self.id_in_use(id, scene_entries)
-                && !scene_entry_is_user_root(id)
-            {
-                self.reserved.insert(id);
-                return id;
-            }
-        }
-        let max_content = scene_entries
-            .iter()
-            .map(|e| e.entity_id)
-            .chain(self.store.entity_ids().iter().copied())
-            .chain(self.pending_despawns.iter().copied())
-            .chain(self.reserved.iter().copied())
-            .filter(|id| !scene_entry_is_user_root(*id) && Self::is_allocable_id(*id))
-            .max()
-            .unwrap_or(0);
-        let mut candidate = max_content.saturating_add(1).max(100);
-        let start = candidate;
-        loop {
-            if !Self::is_allocable_id(candidate) {
-                // Skip ABSENT + TRASH sentinels; wrap after ABSENT.
-                candidate = if candidate == u32::MAX {
-                    100
-                } else {
-                    candidate.saturating_add(1)
-                };
-            } else if scene_entry_is_user_root(candidate) {
-                candidate = user_root_entity_last().saturating_add(1);
-            } else if self.id_in_use(candidate, scene_entries) {
-                candidate = candidate.saturating_add(1);
-            } else {
-                self.reserved.insert(candidate);
-                return candidate;
-            }
-            // Full scan of the non-sentinel id space with no free slot.
-            if candidate == start {
-                panic!(
-                    "LiveEditLedger::alloc_entity_id: no free entity id (start={start}; store_len={})",
-                    self.store.len()
-                );
-            }
-        }
-    }
-
-    #[inline]
-    fn is_allocable_id(id: u32) -> bool {
-        id != u32::MAX && !is_trash_entity_id(id)
-    }
-
-    fn id_in_use(&self, id: u32, scene_entries: &[SceneEntry]) -> bool {
-        self.store.contains(id)
-            || self.pending_despawns.contains(&id)
-            || self.reserved.contains(&id)
-            || scene_entries.iter().any(|e| e.entity_id == id)
     }
 
     /// Restore store after a live op that never completed barrier (tip unchanged).
@@ -1354,6 +1316,14 @@ mod tests {
         assert!(!led.pending_despawns.contains(&200));
         assert!(led.freelist.contains(&200));
         assert!(!led.store().contains(200));
+        // Overlay session spawn cancel also recycles (no Save despawns).
+        assert!(led.note_spawn_with_parent(201, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+        led.note_overlay_spawn(201);
+        assert!(led.is_overlay_entity(201));
+        assert_eq!(led.note_live_despawn(201), NoteLiveDespawn::SessionRecycled);
+        assert!(!led.is_overlay_entity(201));
+        assert!(!led.pending_despawns.contains(&201));
+        assert!(led.freelist.contains(&201));
     }
 
     #[test]
