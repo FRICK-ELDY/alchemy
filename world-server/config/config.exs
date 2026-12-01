@@ -9,8 +9,11 @@ config :world,
   # x0071: structural Room quota per owner (rate limit is separate / temporal).
   max_rooms_per_owner: 32,
   room_token_ttl_seconds: 300,
-  # x0080: compute-host heartbeat budget while session is active.
+  # x0080: compute-host heartbeat budget while session is active (Public live).
   host_lease_ttl_seconds: 300,
+  # #308: claimed-dormant budget after takeover / handover accept (before first mutate).
+  # Longer than live lease so cold `cargo run` host spawn can finish without losing the claim.
+  host_claim_ttl_seconds: 900,
   # x0080: HostLeaseSweeper tick interval (ms). 0 disables periodic sweep.
   # Runtime override: HOST_LEASE_SWEEP_MS (see runtime.exs). ExUnit sets 0.
   host_lease_sweep_ms: 15_000,

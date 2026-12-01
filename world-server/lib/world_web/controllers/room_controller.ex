@@ -265,14 +265,15 @@ defmodule WorldWeb.RoomController do
   # x0066: optional csr_pem → mtls client cert (world-issued; CSR Subject ignored).
   # x0069: room_key (URL-safe base64 of 32B) for Zenoh payload AEAD — not in Allocation JWT.
   # x007e: room_key_epoch accompanies room_key (Allocation JWT still has neither).
-  # x0080: host role gated by active_host_sub / owner-resume; successful host issue activates lease.
+  # x0080 / #308: host role gated by active_host_sub / owner-resume / claim;
+  # Host Token issue does **not** activate lease — first host mutating API does.
   defp issue_token(conn, room_id, role, sub, session_pub, csr_pem) do
     relay_id = Application.fetch_env!(:world, :default_relay_id)
 
     with {:ok, room} <- Rooms.get(room_id),
          :ok <- RoomAccess.authorize(conn, room.owner_sub, sub, room.visibility),
          :ok <- authorize_role_cached(room, role, sub),
-         {:ok, room} <- maybe_activate_host(room, role, sub),
+         room = Rooms.lease_view_public(room),
          {:ok, room_key_b64} <- Rooms.room_key_for_token(room.room_key),
          {:ok, token, room_jti, ttl} <- Token.generate(room_id, role, sub, session_pub),
          {:ok, allocation_token, alloc_jti, _} <-
@@ -427,18 +428,12 @@ defmodule WorldWeb.RoomController do
     end
   end
 
-  # x0080: host role = active_host_sub (or owner resume from dormant), not owner alone.
+  # x0080: host role = active_host_sub / claimed host / owner resume from unclaimed dormant.
   defp authorize_role_cached(_room, "guest", _sub), do: :ok
 
   defp authorize_role_cached(%{} = room, "host", sub), do: Rooms.authorize_host_role(room, sub)
 
   defp authorize_role_cached(_room, _role, _sub), do: {:error, :invalid_role}
-
-  defp maybe_activate_host(room, "host", sub) do
-    Rooms.activate_as_host(room.room_id, sub)
-  end
-
-  defp maybe_activate_host(room, _role, _sub), do: {:ok, room}
 
   defp room_session_summary(room, viewer_sub) do
     role_hint = if room.owner_sub == viewer_sub, do: "owner", else: "joinable"
@@ -506,7 +501,7 @@ defmodule WorldWeb.RoomController do
   defp normalize_handover_error(other), do: other
 
   @doc """
-  x00a1: Handover stage B — candidate accept CAS → active_host + lease.
+  x00a1 / #308: Handover stage B — candidate accept CAS → claimed host (dormant + claim TTL).
   """
   def accept_handover(conn, %{"room_id" => room_id} = params) do
     with {:ok, caller_sub} <- resolve_sub(conn, params),
@@ -561,8 +556,9 @@ defmodule WorldWeb.RoomController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
-         :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
+         # #308: renew/activate before ensure — first host_keys promotes dormant → live.
          :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
+         :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          {:ok, host_pub} <- HostAttestation.decode_host_pub(Map.get(params, "host_pub")),
          {:ok, host_generation} <- Rooms.claim_host_generation(room_id, host_pub) do
       case HostAttestation.generate(room_id, host_pub, claims["sub"], host_generation) do
@@ -590,10 +586,10 @@ defmodule WorldWeb.RoomController do
   x0098: response includes `owner_sub` (Room row) so the compute host can authorize
   inventory control from a guest+session whose `sub` matches the owner.
 
-  Read path checks the ledger only — it does **not** call `renew_host_lease/2`
-  (unlike scene write / host_keys / manifest_seal). Heartbeat remains those
-  mutating paths (and Token / attestation traffic), so GET-only hosts can still
-  hit lease TTL.
+  Read path checks host credential only — it does **not** call `renew_host_lease/2`
+  (unlike scene write / host_keys / manifest_seal). #308: Token issue also does not
+  activate; heartbeat / Public live remain mutating paths, so GET-only hosts can
+  still miss lease / never appear in Public.
   """
   def show_scene(conn, %{"room_id" => room_id}) do
     with {:ok, bearer} <- fetch_bearer(conn),
@@ -633,9 +629,9 @@ defmodule WorldWeb.RoomController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
+         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          :ok <- Rooms.ensure_scene_writer(room_id, claims["sub"]),
-         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          {:ok, packed} <- ManifestSeal.parse_revision(Map.get(params, "expected_revision")),
          {:ok, canon_exp, overlay_exp} <- Rooms.unpack_revision(packed),
          {:ok, ticket_claims} <-
@@ -667,9 +663,9 @@ defmodule WorldWeb.RoomController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
+         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          :ok <- Rooms.ensure_scene_writer(room_id, claims["sub"]),
-         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          {:ok, packed} <- ManifestSeal.parse_revision(Map.get(params, "expected_revision")),
          {:ok, canon_exp, overlay_exp} <- Rooms.unpack_revision(packed),
          {:ok, claimed} <- authorize_save_spawns(spawns_raw, room_id),
@@ -702,9 +698,9 @@ defmodule WorldWeb.RoomController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
+         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          :ok <- Rooms.ensure_scene_writer(room_id, claims["sub"]),
-         :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
          {:ok, packed} <- ManifestSeal.parse_revision(Map.get(params, "expected_revision")),
          {:ok, canon_exp, overlay_exp} <- Rooms.unpack_revision(packed),
          {:ok, _raw} <- Rooms.delete_scene_entry(room_id, entity_id, canon_exp, overlay_exp),
@@ -726,8 +722,8 @@ defmodule WorldWeb.RoomController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
-         :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
+         :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          {:ok, packed} <- ManifestSeal.parse_revision(Map.get(params, "expected_revision")),
          {:ok, canon_exp, overlay_exp} <- Rooms.unpack_revision(packed),
          {:ok, ticket_claims} <-
@@ -751,8 +747,8 @@ defmodule WorldWeb.RoomController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
-         :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
+         :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          {:ok, packed} <- ManifestSeal.parse_revision(Map.get(params, "expected_revision")),
          {:ok, canon_exp, overlay_exp} <- Rooms.unpack_revision(packed),
          {:ok, scene} <-
@@ -786,8 +782,8 @@ defmodule WorldWeb.RoomController do
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_host_token(claims, room_id),
          :ok <- require_http_pop(conn, claims),
-         :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          :ok <- Rooms.renew_host_lease(room_id, claims["sub"]),
+         :ok <- Rooms.ensure_active_host(room_id, claims["sub"]),
          {:ok, host_attestation} <- require_host_attestation(params),
          {:ok, host_revision} <- ManifestSeal.parse_revision(Map.get(params, "revision")),
          {:ok, host_blake3} <- ManifestSeal.parse_blake3(Map.get(params, "manifest_blake3")),
