@@ -4,7 +4,8 @@
 //! unscaled pose + meter dimensions; Desktop **screen-space** pack (`world_matrix = I`);
 //! Desktop snaps **layout hit/draw edges** to the pixel grid (foundation F3).
 //! Dash chrome / page and Context radial are [`AdaptedLayout`] (x0100).
-//! Non-guarantees: CPU layout skip on clean frames (partial); PNG icons;
+//! Clean Dash frames reuse the previous GPU pack when [`DashPackKey`] matches (issue #316).
+//! Non-guarantees: PNG icons;
 //! **MSDF glyph sub-pixel positions** (character-edge integerization is out of scope).
 //! GPU transfer dirty/partial is in `SpatialLensGpu::upload` (x00f8 S4).
 
@@ -115,19 +116,54 @@ pub fn desktop_dash_pointer_from_cursor(
 
 use alchemy_ui_text::Tier2Atlas;
 
+use crate::spatial_lens::Tier2GpuSlot;
+
 use super::paint::{
     append_adapted_layout, pack_paint_to_gpu, snap_adapted_layout_pixels, AdaptedLayout,
     GpuPrimSpan,
 };
 
+/// Identity of a Dash chrome+page GPU pack (issue #316).
+///
+/// When this matches the previous successful Dash pack, CPU paint → prim conversion is
+/// skipped. `width_m` / `height_m` distinguish screen-space vs head-locked boards.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DashPackKey {
+    pub chrome_epoch: u64,
+    pub page_epoch: u64,
+    pub canvas_w: f32,
+    pub canvas_h: f32,
+    pub width_m: f32,
+    pub height_m: f32,
+}
+
+struct DashPackCache {
+    key: DashPackKey,
+    prims: Vec<GpuUiPrim>,
+    spans: Vec<GpuPrimSpan>,
+    panel_index: u16,
+    prim_start: u32,
+    dimensions: [f32; 4],
+}
+
 /// Scratch reused across frames (avoid per-frame alloc churn before S4 pools).
+///
+/// Two [`Tier2Atlas`] instances isolate Dash pin epochs from KB/Context (issue #316).
+/// Each `new()` duplicates FontSystem + 2048² CPU pixels; sharing those is future work.
 pub struct DashPanelPack {
     pub adapted: AdaptedLayout,
     pub prims: Vec<GpuUiPrim>,
     pub spans: Vec<GpuPrimSpan>,
     pub header: Option<GpuPanelHeader>,
-    /// Tier2 CJK atlas (x00fe); persists across packs for LRU.
-    pub tier2: Tier2Atlas,
+    /// Dash-only Tier2 CJK atlas (issue #316 split).
+    pub tier2_dash: Tier2Atlas,
+    /// KB / candidates / Context Tier2 atlas (shared pin epoch among boards).
+    pub tier2_boards: Tier2Atlas,
+    /// Retained Dash GPU pack; survives [`Self::clear`] / [`Self::pack_board`] (issue #316).
+    dash_cache: Option<DashPackCache>,
+    /// Set by the last Dash pack call (`true` = reused cache, no CPU paint).
+    #[cfg(test)]
+    last_dash_pack_skipped: bool,
 }
 
 impl Default for DashPanelPack {
@@ -137,7 +173,11 @@ impl Default for DashPanelPack {
             prims: Vec::new(),
             spans: Vec::new(),
             header: None,
-            tier2: Tier2Atlas::new(),
+            tier2_dash: Tier2Atlas::new(),
+            tier2_boards: Tier2Atlas::new(),
+            dash_cache: None,
+            #[cfg(test)]
+            last_dash_pack_skipped: false,
         }
     }
 }
@@ -148,16 +188,38 @@ impl DashPanelPack {
         self.prims.clear();
         self.spans.clear();
         self.header = None;
-        // Keep tier2 LRU warm across frames.
+        // Keep Tier2 LRU and dash_cache warm across frames / pack_board.
     }
 
-    /// Open a Tier2 pin epoch for this **render frame** (call once before any `pack_*`).
-    pub fn begin_tier2_frame(&mut self) {
-        self.tier2.begin_frame();
+    /// Open the Dash Tier2 pin epoch (call only when Dash will CPU-pack this frame).
+    pub fn begin_dash_tier2_frame(&mut self) {
+        self.tier2_dash.begin_frame();
+    }
+
+    /// Open the boards Tier2 pin epoch (KB / candidates / Context packs).
+    pub fn begin_boards_tier2_frame(&mut self) {
+        self.tier2_boards.begin_frame();
+    }
+
+    /// Whether the last Dash pack reused the GPU cache.
+    #[cfg(test)]
+    #[inline]
+    pub fn last_dash_pack_skipped(&self) -> bool {
+        self.last_dash_pack_skipped
+    }
+
+    /// Content key hits the retained Dash pack (prims may still need panel restamp).
+    #[inline]
+    pub fn can_reuse_dash(&self, key: DashPackKey) -> bool {
+        self.dash_cache
+            .as_ref()
+            .is_some_and(|c| c.key == key && !c.prims.is_empty())
     }
 
     /// Pack Dash chrome (+ optional page overlay) for a head-locked board (XR meters).
     /// Official KB packs via [`Self::pack_board`] (separate panel · x0101).
+    ///
+    /// Returns `true` when the previous pack was reused (issue #316).
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash(
         &mut self,
@@ -169,7 +231,8 @@ impl DashPanelPack {
         page: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
-    ) {
+        key: DashPackKey,
+    ) -> bool {
         self.pack_dash_meters(
             chrome,
             canvas_w,
@@ -182,10 +245,13 @@ impl DashPanelPack {
             page,
             panel_index,
             prim_start,
-        );
+            key,
+        )
     }
 
     /// Pack head-locked dash with explicit board meters (XR / spatial boards).
+    ///
+    /// Returns `true` when the previous pack was reused (issue #316).
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash_meters(
         &mut self,
@@ -200,27 +266,36 @@ impl DashPanelPack {
         page: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
-    ) {
+        key: DashPackKey,
+    ) -> bool {
+        let world = dash_board_world_matrix_at(head_pos, head_orient, distance_m);
+        if self.try_reuse_dash(key, panel_index, prim_start, world) {
+            return true;
+        }
         self.pack_adapted_with_pose(
             chrome,
             canvas_w,
             canvas_h,
             width_m,
             height_m,
-            dash_board_world_matrix_at(head_pos, head_orient, distance_m),
+            world,
             page,
             panel_index,
             prim_start,
+            key,
         );
+        false
     }
 
     /// Pack Desktop Dash for screen-space ortho (`world_matrix = I`, dims in canvas px).
     ///
     /// Snaps **hit + draw** rects on chrome / page **in place** so pointer and pixels
     /// share the grid (x00fa). Board flip of integer canvas rects stays integer — no
-    /// second GPU-side snap. Layouts are not cloned for snap; packing still copies
-    /// paint/meta (including label `String`s) into the scratch buffer via
-    /// [`append_adapted_layout`].
+    /// second GPU-side snap. Dirty frames still copy paint/meta via
+    /// [`append_adapted_layout`]; clean frames skip that path (issue #316).
+    ///
+    /// Returns `true` when the previous pack was reused.
+    #[allow(clippy::too_many_arguments)]
     pub fn pack_dash_screen(
         &mut self,
         chrome: &mut AdaptedLayout,
@@ -229,7 +304,11 @@ impl DashPanelPack {
         mut page: Option<&mut AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
-    ) {
+        key: DashPackKey,
+    ) -> bool {
+        if self.try_reuse_dash(key, panel_index, prim_start, Mat4::IDENTITY) {
+            return true;
+        }
         snap_adapted_layout_pixels(chrome);
         if let Some(ref mut o) = page {
             snap_adapted_layout_pixels(o);
@@ -244,10 +323,14 @@ impl DashPanelPack {
             page.as_deref(),
             panel_index,
             prim_start,
+            key,
         );
+        false
     }
 
     /// Pack an [`AdaptedLayout`] for an arbitrary world board (Context radial · x0100).
+    ///
+    /// Does **not** touch the Dash pack cache (KB / candidates / Context share this scratch).
     #[allow(clippy::too_many_arguments)]
     pub fn pack_board(
         &mut self,
@@ -270,7 +353,54 @@ impl DashPanelPack {
             world_matrix,
             panel_index,
             prim_start,
+            None,
+            Tier2GpuSlot::Boards,
         );
+    }
+
+    /// Restore cached Dash prims; restamp panel indices; refresh header pose.
+    fn try_reuse_dash(
+        &mut self,
+        key: DashPackKey,
+        panel_index: u16,
+        prim_start: u32,
+        world_matrix: Mat4,
+    ) -> bool {
+        let Some(cache) = self.dash_cache.as_mut() else {
+            #[cfg(test)]
+            {
+                self.last_dash_pack_skipped = false;
+            }
+            return false;
+        };
+        if cache.key != key || cache.prims.is_empty() {
+            #[cfg(test)]
+            {
+                self.last_dash_pack_skipped = false;
+            }
+            return false;
+        }
+        if cache.panel_index != panel_index {
+            restamp_panel_index(&mut cache.prims, cache.panel_index, panel_index);
+            cache.panel_index = panel_index;
+        }
+        cache.prim_start = prim_start;
+        self.prims.clone_from(&cache.prims);
+        self.spans.clone_from(&cache.spans);
+        let count = self.prims.len() as u32;
+        self.header = Some(GpuPanelHeader {
+            world_matrix: world_matrix.to_cols_array_2d(),
+            dimensions: cache.dimensions,
+            prim_start_index: prim_start,
+            prim_count: count,
+            lod_level: 0,
+            _pad: 0,
+        });
+        #[cfg(test)]
+        {
+            self.last_dash_pack_skipped = true;
+        }
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -285,6 +415,7 @@ impl DashPanelPack {
         page: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
+        key: DashPackKey,
     ) {
         self.clear();
         append_adapted_layout(&mut self.adapted, chrome);
@@ -299,6 +430,8 @@ impl DashPanelPack {
             world_matrix,
             panel_index,
             prim_start,
+            Some(key),
+            Tier2GpuSlot::Dash,
         );
     }
 
@@ -312,7 +445,13 @@ impl DashPanelPack {
         world_matrix: Mat4,
         panel_index: u16,
         prim_start: u32,
+        dash_key: Option<DashPackKey>,
+        atlas_kind: Tier2GpuSlot,
     ) {
+        let atlas = match atlas_kind {
+            Tier2GpuSlot::Dash => &mut self.tier2_dash,
+            Tier2GpuSlot::Boards => &mut self.tier2_boards,
+        };
         pack_paint_to_gpu(
             &self.adapted,
             canvas_w,
@@ -320,18 +459,50 @@ impl DashPanelPack {
             panel_index,
             &mut self.prims,
             &mut self.spans,
-            Some(&mut self.tier2),
+            Some((atlas, atlas_kind)),
         );
         let count = self.prims.len() as u32;
+        let dimensions = [canvas_w, canvas_h, width_m, height_m];
         self.header = Some(GpuPanelHeader {
             world_matrix: world_matrix.to_cols_array_2d(),
-            dimensions: [canvas_w, canvas_h, width_m, height_m],
+            dimensions,
             // GpuUiPrim has no buffer offset — header.prim_start_index places the span.
             prim_start_index: prim_start,
             prim_count: count,
             lod_level: 0,
             _pad: 0,
         });
+        if let Some(key) = dash_key {
+            let cache = self.dash_cache.get_or_insert_with(|| DashPackCache {
+                key,
+                prims: Vec::new(),
+                spans: Vec::new(),
+                panel_index,
+                prim_start,
+                dimensions,
+            });
+            cache.key = key;
+            cache.prims.clone_from(&self.prims);
+            cache.spans.clone_from(&self.spans);
+            cache.panel_index = panel_index;
+            cache.prim_start = prim_start;
+            cache.dimensions = dimensions;
+            #[cfg(test)]
+            {
+                self.last_dash_pack_skipped = false;
+            }
+        }
+    }
+}
+
+#[inline]
+fn restamp_panel_index(prims: &mut [GpuUiPrim], old: u16, new: u16) {
+    if old == new {
+        return;
+    }
+    for p in prims {
+        let kind_flags = p.panel_and_kind & !0xffff;
+        p.panel_and_kind = kind_flags | u32::from(new);
     }
 }
 
@@ -355,6 +526,7 @@ mod tests {
     use crate::system_ui::layout::{Color, LayoutTree, Rect, WidgetId};
     use crate::system_ui::paint::{adapt_layout_tree, AdaptedHit, DrawMeta};
     use alchemy_ui_core::{NodeKey, PaintKind, PaintPrim, PrimRange};
+    use alchemy_ui_text::{FLAG_TIER2, FLAG_TIER2_DASH};
 
     fn chrome_rect(rect: Rect, color: Color) -> AdaptedLayout {
         let mut tree = LayoutTree::default();
@@ -364,6 +536,17 @@ mod tests {
         chrome
     }
 
+    fn test_key(chrome_epoch: u64, w: f32, h: f32, width_m: f32, height_m: f32) -> DashPackKey {
+        DashPackKey {
+            chrome_epoch,
+            page_epoch: 0,
+            canvas_w: w,
+            canvas_h: h,
+            width_m,
+            height_m,
+        }
+    }
+
     #[test]
     fn pack_dash_emits_header_and_prims() {
         let chrome = chrome_rect(
@@ -371,7 +554,7 @@ mod tests {
             Color::rgba(0.1, 0.1, 0.1, 0.9),
         );
         let mut pack = DashPanelPack::default();
-        pack.pack_dash(
+        let skipped = pack.pack_dash(
             &chrome,
             960.0,
             540.0,
@@ -380,7 +563,9 @@ mod tests {
             None,
             0,
             0,
+            test_key(1, 960.0, 540.0, QUAD_WIDTH, QUAD_HEIGHT),
         );
+        assert!(!skipped);
         let h = pack.header.expect("header");
         assert_eq!(h.prim_count, 1);
         assert_eq!(h.dimensions[2], QUAD_WIDTH);
@@ -407,6 +592,7 @@ mod tests {
             None,
             0,
             0,
+            test_key(1, 960.0, 540.0, DESKTOP_QUAD_WIDTH, DESKTOP_QUAD_HEIGHT),
         );
         let h = pack.header.expect("header");
         assert_eq!(h.dimensions[2], DESKTOP_QUAD_WIDTH);
@@ -430,7 +616,15 @@ mod tests {
         let mut chrome = AdaptedLayout::default();
         adapt_layout_tree(&tree, &mut chrome);
         let mut pack = DashPanelPack::default();
-        pack.pack_dash_screen(&mut chrome, 960.0, 540.0, None::<&mut AdaptedLayout>, 0, 0);
+        pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+            test_key(1, 960.0, 540.0, 960.0, 540.0),
+        );
         let h = pack.header.expect("header");
         assert_eq!(h.world_matrix, Mat4::IDENTITY.to_cols_array_2d());
         assert_eq!(h.dimensions, [960.0, 540.0, 960.0, 540.0]);
@@ -500,12 +694,269 @@ mod tests {
         });
 
         let mut pack = DashPanelPack::default();
-        pack.pack_dash_screen(&mut chrome, 960.0, 540.0, Some(&mut overlay), 0, 0);
+        pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            Some(&mut overlay),
+            0,
+            0,
+            test_key(1, 960.0, 540.0, 960.0, 540.0),
+        );
         assert!(pack.prims.len() >= 3, "base rect + two glyphs for OK");
         assert_eq!(pack.adapted.hits.len(), 1);
         // x0=10, y0=21, x1=round(40.6)=41 → w=31; y1=round(36.9)=37 → h=16
         assert_eq!(overlay.paint.prims[0].rect, [10.0, 21.0, 31.0, 16.0]);
         assert_eq!(overlay.hits[0].rect, [10.0, 21.0, 31.0, 16.0]);
         assert_eq!(pack.adapted.hits[0].rect, overlay.hits[0].rect);
+    }
+
+    #[test]
+    fn pack_dash_screen_skips_when_key_unchanged() {
+        let mut chrome = chrome_rect(
+            Rect::new(0.0, 0.0, 100.0, 50.0),
+            Color::rgba(0.1, 0.1, 0.1, 0.9),
+        );
+        let key = test_key(3, 960.0, 540.0, 960.0, 540.0);
+        let mut pack = DashPanelPack::default();
+        assert!(!pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+            key,
+        ));
+        let first = pack.prims.clone();
+        assert!(!pack.last_dash_pack_skipped());
+
+        // Simulate pack_board clobbering the scratch buffer.
+        pack.clear();
+        assert!(pack.prims.is_empty());
+
+        assert!(pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+            key,
+        ));
+        assert!(pack.last_dash_pack_skipped());
+        assert_eq!(pack.prims, first);
+    }
+
+    #[test]
+    fn pack_dash_screen_reppacks_when_chrome_epoch_advances() {
+        let mut chrome = chrome_rect(
+            Rect::new(0.0, 0.0, 100.0, 50.0),
+            Color::rgba(0.1, 0.1, 0.1, 0.9),
+        );
+        let mut pack = DashPanelPack::default();
+        assert!(!pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+            test_key(1, 960.0, 540.0, 960.0, 540.0),
+        ));
+        assert!(!pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+            test_key(2, 960.0, 540.0, 960.0, 540.0),
+        ));
+        assert!(!pack.last_dash_pack_skipped());
+    }
+
+    #[test]
+    fn pack_dash_screen_restamps_panel_index_on_reuse() {
+        let mut chrome = chrome_rect(
+            Rect::new(0.0, 0.0, 100.0, 50.0),
+            Color::rgba(0.1, 0.1, 0.1, 0.9),
+        );
+        let key = test_key(1, 960.0, 540.0, 960.0, 540.0);
+        let mut pack = DashPanelPack::default();
+        assert!(!pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+            key,
+        ));
+        assert_eq!(pack.prims[0].panel_and_kind & 0xffff, 0);
+
+        assert!(pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            2,
+            10,
+            key,
+        ));
+        assert!(pack.last_dash_pack_skipped());
+        assert_eq!(pack.prims[0].panel_and_kind & 0xffff, 2);
+        let h = pack.header.expect("header");
+        assert_eq!(h.prim_start_index, 10);
+        assert_eq!(h.prim_count, pack.prims.len() as u32);
+    }
+
+    #[test]
+    fn pack_dash_reuse_updates_world_matrix() {
+        let chrome = chrome_rect(
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+        );
+        let key = test_key(1, 960.0, 540.0, QUAD_WIDTH, QUAD_HEIGHT);
+        let mut pack = DashPanelPack::default();
+        assert!(!pack.pack_dash(
+            &chrome,
+            960.0,
+            540.0,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            None,
+            0,
+            0,
+            key,
+        ));
+        let first_z = pack.header.as_ref().unwrap().world_matrix[3][2];
+
+        assert!(pack.pack_dash(
+            &chrome,
+            960.0,
+            540.0,
+            Vec3::new(0.0, 0.0, 1.0),
+            Quat::IDENTITY,
+            None,
+            0,
+            0,
+            key,
+        ));
+        let second_z = pack.header.as_ref().unwrap().world_matrix[3][2];
+        assert!((second_z - first_z - 1.0).abs() < 1e-4);
+    }
+
+    fn chrome_with_cjk_label() -> AdaptedLayout {
+        use crate::spatial_lens::glass::TEXT;
+        use crate::system_ui::paint::{DrawMeta, LabelRun, LabelText};
+
+        let mut chrome = chrome_rect(
+            Rect::new(0.0, 0.0, 100.0, 50.0),
+            Color::rgba(0.1, 0.1, 0.1, 0.9),
+        );
+        chrome.paint.prims.push(PaintPrim {
+            key: NodeKey::new(1),
+            kind: PaintKind::GlyphRun,
+            rect: [8.0, 8.0, 80.0, 16.0],
+            color: TEXT,
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        chrome.paint.ranges.push(PrimRange {
+            key: NodeKey::new(1),
+            start: 1,
+            count: 1,
+        });
+        chrome.meta.push(DrawMeta {
+            label: Some(LabelRun {
+                text: LabelText::Static("日本語"),
+                scale: 1.0,
+            }),
+            ..Default::default()
+        });
+        chrome
+    }
+
+    #[test]
+    fn cjk_dash_reuse_survives_boards_begin_frame() {
+        let mut chrome = chrome_with_cjk_label();
+        let key = test_key(1, 960.0, 540.0, 960.0, 540.0);
+        let mut pack = DashPanelPack::default();
+        pack.begin_dash_tier2_frame();
+        assert!(!pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+            key,
+        ));
+        let dash_prims = pack.prims.clone();
+        assert!(dash_prims.iter().any(|p| {
+            let flags = ((p.panel_and_kind >> 24) & 0xff) as u8;
+            flags & FLAG_TIER2 != 0 && flags & FLAG_TIER2_DASH != 0
+        }));
+
+        // Boards pack opens its own pin epoch — must not force Dash re-pack.
+        pack.begin_boards_tier2_frame();
+        let board = chrome_rect(
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+            Color::rgba(0.2, 0.2, 0.2, 1.0),
+        );
+        pack.pack_board(&board, 320.0, 180.0, 0.4, 0.2, Mat4::IDENTITY, 1, 0);
+
+        assert!(pack.can_reuse_dash(key));
+        assert!(pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            None::<&mut AdaptedLayout>,
+            0,
+            0,
+            key,
+        ));
+        assert!(pack.last_dash_pack_skipped());
+        assert_eq!(pack.prims, dash_prims);
+    }
+
+    #[test]
+    fn pack_board_glyphs_use_boards_atlas_flag() {
+        use crate::spatial_lens::glass::TEXT;
+        use crate::system_ui::paint::{DrawMeta, LabelRun, LabelText};
+
+        let mut board = AdaptedLayout::default();
+        board.paint.prims.push(PaintPrim {
+            key: NodeKey::new(0),
+            kind: PaintKind::GlyphRun,
+            rect: [0.0, 0.0, 80.0, 16.0],
+            color: TEXT,
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        board.paint.ranges.push(PrimRange {
+            key: NodeKey::new(0),
+            start: 0,
+            count: 1,
+        });
+        board.meta.push(DrawMeta {
+            label: Some(LabelRun {
+                text: LabelText::Static("候補"),
+                scale: 1.0,
+            }),
+            ..Default::default()
+        });
+
+        let mut pack = DashPanelPack::default();
+        pack.begin_boards_tier2_frame();
+        pack.pack_board(&board, 320.0, 180.0, 0.4, 0.2, Mat4::IDENTITY, 0, 0);
+        assert!(!pack.prims.is_empty());
+        assert!(pack.prims.iter().all(|p| {
+            let flags = ((p.panel_and_kind >> 24) & 0xff) as u8;
+            flags & FLAG_TIER2 != 0 && flags & FLAG_TIER2_DASH == 0
+        }));
     }
 }

@@ -10,10 +10,13 @@
 //! glass payload sidecars (x0103). [`adapt_layout_tree`] remains for tests / LayoutTree fixtures.
 //!
 //! Non-guarantees:
-//! - CPU paint skip on clean frames (partial)
 //! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
 //!   muted flat rect placeholders until a later icon path
 //! - PaintList `PrimRange` == GPU prim count (GlyphRun expands; see [`GpuPrimSpan`])
+//!
+//! Dash chrome+page GPU pack skips CPU paint on clean frames via [`crate::system_ui::DashPackKey`]
+//! (issue #316). Dash and boards use separate Tier2 atlases so KB/Context `begin_frame`
+//! cannot unpin Dash CJK. Context / KB / candidates still pack every time they draw.
 //!
 //! # Hit input (F4 / x00ff)
 //! Dash chrome / enter / page: [`AdaptedHit`] on [`AdaptedLayout`]. [`SystemUi`] merges page
@@ -32,6 +35,8 @@ use alchemy_ui_core::{Color as UiColor, NodeKey, PaintKind, PaintList, PaintPrim
 
 use crate::spatial_lens::glass::{MUTED, TEXT};
 use alchemy_ui_text::Tier2Atlas;
+
+use crate::spatial_lens::Tier2GpuSlot;
 
 use crate::spatial_lens::msdf::{
     flags_for_size, msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId,
@@ -494,8 +499,8 @@ pub fn append_adapted_layout(dst: &mut AdaptedLayout, src: &AdaptedLayout) {
 /// - `clip: Some` → that canvas xywh, flipped to board minmax
 /// - Mixed labels (e.g. `"Hi日本語"`) intentionally use the **full** Tier2 raster path
 ///   (not Tier1 MSDF for the ASCII half) so one atlas/shaper owns the run
-/// - Tier2 pin epoch: caller must have invoked [`Tier2Atlas::begin_frame`] **once this
-///   render frame** before any pack (see [`crate::system_ui::dash_panel::DashPanelPack`])
+/// - Tier2 pin epoch: caller must have invoked [`Tier2Atlas::begin_frame`] on **that**
+///   atlas once this render frame before packing it
 pub fn pack_paint_to_gpu(
     adapted: &AdaptedLayout,
     panel_width_px: f32,
@@ -503,7 +508,7 @@ pub fn pack_paint_to_gpu(
     panel_index: u16,
     out: &mut Vec<GpuUiPrim>,
     spans: &mut Vec<GpuPrimSpan>,
-    mut tier2: Option<&mut Tier2Atlas>,
+    mut tier2: Option<(&mut Tier2Atlas, Tier2GpuSlot)>,
 ) {
     out.clear();
     spans.clear();
@@ -622,7 +627,7 @@ pub fn pack_paint_to_gpu(
                                 prim.key.0,
                             ));
                         }
-                    } else if let Some(atlas) = tier2.as_mut() {
+                    } else if let Some((atlas, which)) = tier2.as_mut() {
                         let scale = label.scale.max(1.0);
                         let size_px = (12.0 * scale).max(8.0);
                         let canvas_top = prim.rect[1];
@@ -630,6 +635,7 @@ pub fn pack_paint_to_gpu(
                         let origin_x = prim.rect[0];
                         let layout =
                             atlas.layout_glyphs(label.text.as_str(), origin_x, origin_y, size_px);
+                        let flags_or = which.flags_or();
                         // Atlas pressure / pin: omit ⇒ whole-label placeholder (no partial text).
                         if layout.omitted_glyphs || layout.quads.is_empty() {
                             out.push(placeholder_rect(
@@ -648,7 +654,7 @@ pub fn pack_paint_to_gpu(
                                     panel_and_kind: pack_panel_kind(
                                         panel_index,
                                         UiPrimKind::MsdfGlyph,
-                                        q.flags,
+                                        q.flags | flags_or,
                                     ),
                                     color_rgba: prim.color.packed(),
                                     border_rgba: 0,
@@ -911,14 +917,46 @@ mod tests {
                 0,
                 &mut gpu,
                 &mut spans,
-                Some(&mut atlas),
+                Some((&mut atlas, Tier2GpuSlot::Boards)),
             );
             assert!(gpu.len() >= 2, "text={text:?} len={}", gpu.len());
             assert!(gpu
                 .iter()
                 .all(|p| unpack_kind(p.panel_and_kind) == UiPrimKind::MsdfGlyph));
             assert!(gpu.iter().all(|p| (p.panel_and_kind >> 24) & 0x02 != 0));
+            assert!(gpu.iter().all(|p| (p.panel_and_kind >> 24) & 0x04 == 0));
         }
+    }
+
+    #[test]
+    fn dash_tier2_sets_dash_atlas_flag() {
+        let mut atlas = Tier2Atlas::new();
+        atlas.begin_frame();
+        let mut tree = LayoutTree::default();
+        tree.push_label(
+            Rect::new(0.0, 0.0, 120.0, 16.0),
+            "日本語",
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+            1.0,
+        );
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(
+            &adapted,
+            100.0,
+            100.0,
+            0,
+            &mut gpu,
+            &mut spans,
+            Some((&mut atlas, Tier2GpuSlot::Dash)),
+        );
+        assert!(!gpu.is_empty());
+        assert!(gpu.iter().all(|p| {
+            let flags = (p.panel_and_kind >> 24) & 0xff;
+            flags & 0x02 != 0 && flags & 0x04 != 0
+        }));
     }
 
     #[test]
