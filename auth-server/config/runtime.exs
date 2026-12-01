@@ -42,10 +42,20 @@ if System.get_env("PHX_SERVER") do
   config :auth, AuthWeb.Endpoint, server: true
 end
 
-# Non-prod: optional override of dev/test default. Prod: required below.
+# Non-prod: optional override of config/*.exs defaults. Prod: required below.
 if config_env() != :prod do
   if token = System.get_env("AUTH_INTERNAL_TOKEN") do
     config :auth, :internal_token, token
+  end
+end
+
+# Dev-only: optional WORLD_INTERNAL_URL override (keep :test on test.exs sink).
+# Blank / whitespace-only values are ignored so they do not wipe the :4003 default.
+if config_env() == :dev do
+  url = System.get_env("WORLD_INTERNAL_URL", "") |> String.trim()
+
+  if url != "" do
+    config :auth, :world_internal_url, url
   end
 end
 
