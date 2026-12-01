@@ -1487,10 +1487,13 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                     | UiAction::WorldsJoinGuest
                     | UiAction::WorldsHostRoom
                     | UiAction::WorldsHostRescue
-                    | UiAction::WorldsTakeover => {
+                    | UiAction::WorldsTakeover
+                    | UiAction::RoomKick => {
                         ui.state.home_status =
-                                "Worlds / Start/Join HTTP is Desktop-only this Slice (use silent login or Desktop)".into();
+                                "Worlds / Start/Join / Kick HTTP is Desktop-only this Slice (use silent login or Desktop)".into();
                         ui.state.worlds_status = ui.state.home_status.clone();
+                        ui.state.room_kick_status =
+                            "Kick HTTP is Desktop-only this Slice".into();
                         ui.mark_dash_form_dirty();
                         ui.rebuild();
                     }

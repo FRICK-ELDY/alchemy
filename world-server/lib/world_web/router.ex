@@ -26,10 +26,13 @@ defmodule WorldWeb.Router do
     post "/rooms/:room_id/tokens", RoomController, :create_token
     put "/rooms/:room_id/visibility", RoomController, :update_visibility
     put "/rooms/:room_id/eligible_hosts", RoomController, :update_eligible_hosts
+    # x0105: owner kick deny-list
+    put "/rooms/:room_id/denied", RoomController, :update_denied
+    post "/rooms/:room_id/kick", RoomController, :kick
     post "/rooms/:room_id/handover", RoomController, :handover
     post "/rooms/:room_id/handover/accept", RoomController, :accept_handover
     post "/rooms/:room_id/takeover", RoomController, :takeover
-    # x00a0: owner kick / manual Room key revoke
+    # x00a0: owner manual Room key revoke (no deny-list)
     post "/rooms/:room_id/room_key/rotate", RoomController, :rotate_room_key
   end
 

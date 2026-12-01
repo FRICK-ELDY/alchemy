@@ -1159,6 +1159,27 @@ impl SystemUi {
             WidgetId::InventoryPutBack => UiAction::InventoryPutBack,
             WidgetId::InventoryDespawn => UiAction::InventoryDespawn,
             WidgetId::RoomSaveChanges => UiAction::RoomSaveChanges,
+            WidgetId::RoomKickSubField => {
+                if self.state.room_kick_ui_enabled() {
+                    self.state.home_focus = Some(HomeField::KickSub);
+                    self.state.custom_host_focus = false;
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                }
+                UiAction::None
+            }
+            WidgetId::RoomKickSubmit => {
+                if !self.state.room_kick_ui_enabled() {
+                    return UiAction::None;
+                }
+                if self.state.room_kick_sub.trim().is_empty() {
+                    self.state.room_kick_status = "Enter a target sub to kick".into();
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                    return UiAction::None;
+                }
+                UiAction::RoomKick
+            }
             WidgetId::InventoryRow0
             | WidgetId::InventoryRow1
             | WidgetId::InventoryRow2
@@ -1793,6 +1814,15 @@ impl SystemUi {
         if self.allows_settings_room_edit() {
             return true;
         }
+        // x0105: Room → Users kick sub field (same gate as Kick button).
+        if self.state.shell == OnboardingShell::Dash
+            && self.state.tab == DashTab::Room
+            && self.state.room_sub_tab == RoomSubTab::Users
+            && self.state.home_focus == Some(HomeField::KickSub)
+            && self.state.room_kick_ui_enabled()
+        {
+            return true;
+        }
         if self.state.tab != DashTab::Home {
             return false;
         }
@@ -1872,6 +1902,13 @@ impl SystemUi {
         }
         // RoomId must not be edited from Home (invisible) even if focus leaked.
         if self.state.home_focus == Some(HomeField::RoomId) && !self.allows_settings_room_edit() {
+            return;
+        }
+        if self.state.home_focus == Some(HomeField::KickSub)
+            && !(self.state.shell == OnboardingShell::Dash
+                && self.state.tab == DashTab::Room
+                && self.state.room_sub_tab == RoomSubTab::Users)
+        {
             return;
         }
         self.state.home_backspace();
@@ -2020,6 +2057,8 @@ pub enum UiAction {
     WorldsRejoin,
     /// Room -> Session: merge session_overlay into canonical (x00b7).
     RoomSaveChanges,
+    /// Room -> Users: owner kick (x0105).
+    RoomKick,
     /// Hierarchy scroll / row select: surface pull_hierarchy + pull_epoch_xray -> rebuild.
     HierarchyRelayout,
     /// Toggle collapse for `row_id` on EpochViewState, then same as HierarchyRelayout.

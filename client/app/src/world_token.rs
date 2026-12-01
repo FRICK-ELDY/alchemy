@@ -228,6 +228,20 @@ pub fn fetch_room_token(
                 "host_claim_conflict (409): stop hosting / wait for takeover; body={body}"
             )
         }
+        Err(ureq::Error::Status(403, resp)) => {
+            log::warn!(
+                "token POST fail host={post_host} path={token_path} role={role} status=403 elapsed_ms={}",
+                post_t0.elapsed().as_millis()
+            );
+            let body = resp.into_string().unwrap_or_default();
+            // x0105: kick deny-list — owner kicked this sub; rejoin will not get a new Token.
+            if body.contains("sub_denied") {
+                anyhow::bail!(
+                    "room access denied (sub_denied): you were kicked from this room; body={body}"
+                );
+            }
+            anyhow::bail!("issue {role} Room Token failed status=403 body={body}")
+        }
         Err(ureq::Error::Status(code, resp)) => {
             log::warn!(
                 "token POST fail host={post_host} path={token_path} role={role} status={code} elapsed_ms={}",

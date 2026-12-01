@@ -34,6 +34,10 @@ pub enum WidgetId {
     RoomSubPermissions,
     /// Room → Session: overlay→canonical Save (x00b7).
     RoomSaveChanges,
+    /// Room → Users: kick target sub field (x0105).
+    RoomKickSubField,
+    /// Room → Users: submit kick (x0105).
+    RoomKickSubmit,
     /// Worlds catalog (x007c).
     TabWorlds,
     InventoryRefresh,

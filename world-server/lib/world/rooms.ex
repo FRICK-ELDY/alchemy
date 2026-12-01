@@ -36,6 +36,10 @@ defmodule World.Rooms do
   **x00a0 / x00d7**: owner `rotate_room_key/2` is HTTP-reachable; auth relation_changed rotates
   social-visibility rooms owned by `affected_owner_subs` (2hop upper bound; CAS) with
   durable outbox + `event_id` idempotent consume.
+  **x0105**: `denied_subs` + `kick_sub/3` (deny+rotate 1 CAS; already-denied idempotent;
+  clears matching `handover_candidate`) / `set_denied_subs/3` (absolute replace; add→rotate,
+  shrink→epoch-CAS). Token / takeover / handover accept **and nominate** reject denied
+  (`denied?/2`; owner never denied).
   **x00a1 / #308**: handover nominates `handover_candidate_sub` and goes **dormant**; accept
   claims host credential (still dormant + claim TTL on `host_lease_expires_at`);
   live Public lease after host mutating proof.
@@ -339,6 +343,48 @@ defmodule World.Rooms do
     end
   end
 
+  @doc """
+  Decoded `denied_subs` list from the JSON text column (x0105).
+  """
+  @spec denied_subs(Room.t() | term()) :: [owner_sub()]
+  def denied_subs(%Room{denied_subs: raw}), do: decode_editor_subs(raw)
+  def denied_subs(_), do: []
+
+  @doc """
+  x0105: whether `sub` is denied for this room (owner never denied).
+  """
+  @spec denied?(Room.t(), owner_sub()) :: boolean()
+  defdelegate denied?(room, sub), to: RoomKey
+
+  @doc """
+  x0105: owner kick — deny target + rotate key in one CAS.
+  Returns `{:ok, epoch, denied_subs}`. Already-denied is idempotent (no rotate).
+  Clears `handover_candidate` when the DB candidate is the kick target (deny-list bind).
+  """
+  @spec kick_sub(room_id(), owner_sub(), owner_sub()) ::
+          {:ok, non_neg_integer(), [owner_sub()]}
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :forbidden_host
+             | :invalid_target
+             | :invalid_denied
+             | storage_error()}
+  defdelegate kick_sub(room_id, owner_sub, target_sub), to: RoomKey
+
+  @doc """
+  x0105: owner replaces `denied_subs` (undeny / bulk). Adds rotate in same CAS.
+  """
+  @spec set_denied_subs(room_id(), owner_sub(), [owner_sub()]) ::
+          {:ok, [owner_sub()]}
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :forbidden_host
+             | :invalid_denied
+             | storage_error()}
+  defdelegate set_denied_subs(room_id, owner_sub, subs), to: RoomKey
+
   @doc "Return visibility for an existing room (x0034)."
   @spec visibility(room_id()) ::
           {:ok, String.t()} | {:error, :invalid_room_id | :not_found | storage_error()}
@@ -534,7 +580,8 @@ defmodule World.Rooms do
       room_key_rotated_at: now,
       editor_subs: "[]",
       session_overlay: empty_overlay(),
-      eligible_host_subs: "[]"
+      eligible_host_subs: "[]",
+      denied_subs: "[]"
     }
   end
 

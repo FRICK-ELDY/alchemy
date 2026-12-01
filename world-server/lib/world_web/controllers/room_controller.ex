@@ -102,7 +102,9 @@ defmodule WorldWeb.RoomController do
     :lan_required,
     :auth_unavailable,
     :invalid_role,
-    :storage_error
+    :storage_error,
+    # x0105: kick deny-list
+    :sub_denied
   ]
 
   # x007c: catalog of rooms visible to the caller (no secrets).
@@ -272,6 +274,7 @@ defmodule WorldWeb.RoomController do
 
     with {:ok, room} <- Rooms.get(room_id),
          :ok <- RoomAccess.authorize(conn, room.owner_sub, sub, room.visibility),
+         :ok <- reject_denied_sub(room, sub),
          :ok <- authorize_role_cached(room, role, sub),
          room = Rooms.lease_view_public(room),
          {:ok, room_key_b64} <- Rooms.room_key_for_token(room.room_key),
@@ -356,7 +359,8 @@ defmodule WorldWeb.RoomController do
               :invalid_role,
               :invalid_room_id,
               :invalid_args,
-              :invalid_allocation_args
+              :invalid_allocation_args,
+              :sub_denied
             ],
        do: false
 
@@ -451,7 +455,7 @@ defmodule WorldWeb.RoomController do
   end
 
   @doc """
-  x00a0: Owner Room key rotate (kick / manual revoke entry).
+  x00a0: Owner Room key rotate (manual revoke without deny-list).
   """
   def rotate_room_key(conn, %{"room_id" => room_id} = params) do
     with {:ok, sub} <- resolve_sub(conn, params),
@@ -462,6 +466,54 @@ defmodule WorldWeb.RoomController do
          {:ok, epoch} <- rotated_epoch(room_id, rotated) do
       json(conn, %{room_id: room_id, room_key_epoch: epoch})
     end
+  end
+
+  @doc """
+  x0105: Owner kick — add `sub` to `denied_subs` + rotate key in one CAS.
+  Body `%{"sub" => target_sub}`.
+  """
+  def kick(conn, %{"room_id" => room_id} = params) do
+    target = Map.get(params, "sub")
+
+    with {:ok, owner_sub} <- resolve_sub(conn, params),
+         :ok <- require_kick_target(target),
+         {:ok, epoch, denied} <-
+           room_id
+           |> Rooms.kick_sub(owner_sub, target)
+           |> normalize_kick_error() do
+      json(conn, %{
+        room_id: room_id,
+        room_key_epoch: epoch,
+        denied_subs: denied
+      })
+    end
+  end
+
+  defp require_kick_target(sub) when is_binary(sub) and sub != "", do: :ok
+  defp require_kick_target(_), do: {:error, :invalid_target}
+
+  defp normalize_kick_error({:ok, epoch, denied}), do: {:ok, epoch, denied}
+  defp normalize_kick_error({:error, :forbidden_host}), do: {:error, :owner_only}
+  defp normalize_kick_error({:error, :not_found}), do: {:error, :room_not_found}
+  defp normalize_kick_error(other), do: other
+
+  @doc """
+  x0105: owner replaces `denied_subs`. Body `%{"subs" => [sub…]}`.
+  """
+  def update_denied(conn, %{"room_id" => room_id} = params) do
+    subs = Map.get(params, "subs", [])
+
+    with {:ok, sub} <- resolve_sub(conn, params),
+         {:ok, stored_subs} when is_list(stored_subs) <-
+           room_id
+           |> Rooms.set_denied_subs(sub, subs)
+           |> normalize_owner_error() do
+      json(conn, %{room_id: room_id, denied_subs: stored_subs})
+    end
+  end
+
+  defp reject_denied_sub(room, sub) do
+    if Rooms.denied?(room, sub), do: {:error, :sub_denied}, else: :ok
   end
 
   defp rotated_epoch(_room_id, epoch) when is_integer(epoch), do: {:ok, epoch}

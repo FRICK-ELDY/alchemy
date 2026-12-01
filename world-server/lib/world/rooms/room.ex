@@ -5,10 +5,10 @@ defmodule World.Rooms.Room do
   Guarantees: `room_id` + `owner_sub` + DemoScene `scene` + `visibility` + `wire_cap` (x004e) +
   `room_key` (x0069) + `room_key_epoch` (x007e) + host session (`active_host_sub` / `state` /
   `host_lease_expires_at` · x0080) + `editor_subs` (x009d) + `session_overlay` /
-  `eligible_host_subs` (x009e) + handover candidate (x00a1) survive restart.
+  `eligible_host_subs` (x009e) + handover candidate (x00a1) + `denied_subs` (x0105) survive restart.
   Non-guarantees: Presence / physics pose; UGC edit history; previous-epoch key durability
   (grace is memory-only via `RoomKeyGrace`); seamless sim handoff of poses; Dash Permissions UI;
-  overlay→canonical Save/merge.
+  overlay→canonical Save/merge; Moderator role; already-issued Room Token JWT immediate revoke.
   """
 
   use Ash.Resource,
@@ -128,6 +128,13 @@ defmodule World.Rooms.Room do
       default "[]"
     end
 
+    # x0105: kick deny-list. Token issue / takeover / handover accept reject these subs.
+    attribute :denied_subs, :string do
+      allow_nil? false
+      public? true
+      default "[]"
+    end
+
     # x00a1: nominated host candidate (dormant until accept).
     attribute :handover_candidate_sub, :string do
       allow_nil? true
@@ -162,7 +169,8 @@ defmodule World.Rooms.Room do
         :room_key_rotated_at,
         :editor_subs,
         :session_overlay,
-        :eligible_host_subs
+        :eligible_host_subs,
+        :denied_subs
       ]
     end
 

@@ -103,6 +103,8 @@ pub enum HomeField {
     SessionName,
     /// Settings advanced: fixed `ROOM_ID` for debug Join/Start (x007c Phase 4).
     RoomId,
+    /// Room → Users: kick target sub (x0105).
+    KickSub,
 }
 
 #[derive(Clone, Debug)]
@@ -232,6 +234,10 @@ pub struct DashState {
     pub room_save_enabled: bool,
     /// Save Changes status line (saving / saved / forbidden / conflict). Desktop->XR chrome.
     pub room_save_status: String,
+    /// Room → Users kick target sub (x0105; local; not chrome-synced).
+    pub room_kick_sub: String,
+    /// Kick status line (local).
+    pub room_kick_status: String,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.
     pub settings_scroll: f32,
     /// MainHub Organizing body scroll offset (px); same continuous model as Settings.
@@ -322,6 +328,8 @@ impl Default for DashState {
             room_sub_tab: RoomSubTab::Settings,
             room_save_enabled: false,
             room_save_status: String::new(),
+            room_kick_sub: String::new(),
+            room_kick_status: String::new(),
             worlds_key_stale: false,
             session_enter_active: false,
             session_enter_progress: 0.0,
@@ -823,10 +831,11 @@ impl DashState {
             HomeField::Birthday => &mut self.home_birthday,
             HomeField::SessionName => &mut self.home_session_name,
             HomeField::RoomId => &mut self.home_room_id,
+            HomeField::KickSub => &mut self.room_kick_sub,
         };
         let max = match field {
             HomeField::SessionName => SESSION_NAME_MAX,
-            HomeField::RoomId => HOME_ACCOUNT_FIELD_MAX,
+            HomeField::RoomId | HomeField::KickSub => HOME_ACCOUNT_FIELD_MAX,
             _ => HOME_ACCOUNT_FIELD_MAX,
         };
         for ch in text.chars() {
@@ -856,8 +865,28 @@ impl DashState {
             HomeField::Birthday => &mut self.home_birthday,
             HomeField::SessionName => &mut self.home_session_name,
             HomeField::RoomId => &mut self.home_room_id,
+            HomeField::KickSub => &mut self.room_kick_sub,
         };
         target.pop();
+    }
+
+    /// x0105: Kick control — in-room owner (catalog `role_hint`) + Desktop session actions.
+    /// Catalog miss (Advanced ROOM_ID) leaves enablement to the server (`owner_only`).
+    pub fn room_kick_ui_enabled(&self) -> bool {
+        if self.home_logged_in_as.is_none()
+            || !self.worlds_in_room
+            || !self.home_session_actions_enabled
+        {
+            return false;
+        }
+        match self
+            .worlds_rooms
+            .iter()
+            .find(|(id, ..)| id == &self.home_room_id)
+        {
+            Some((_, _, role_hint, _)) => role_hint == "owner",
+            None => true,
+        }
     }
 
     /// Defense in depth for hub / create / RoomId (SystemUi still gates Settings tab).
@@ -866,12 +895,15 @@ impl DashState {
             return false;
         };
         if self.home_logged_in_as.is_none() {
-            return !matches!(field, HomeField::SessionName | HomeField::RoomId);
+            return !matches!(
+                field,
+                HomeField::SessionName | HomeField::RoomId | HomeField::KickSub
+            );
         }
         match field {
             HomeField::SessionName => self.home_create_open,
-            // RoomId: DashState cannot see tab; SystemUi must already restrict to Settings.
-            HomeField::RoomId => !self.home_create_open,
+            // RoomId / KickSub: DashState cannot see tab; SystemUi gates the tab.
+            HomeField::RoomId | HomeField::KickSub => !self.home_create_open,
             // Logged-in hub has no account fields.
             HomeField::Identifier
             | HomeField::Password
@@ -941,6 +973,7 @@ fn field_value(state: &DashState, field: HomeField) -> String {
         HomeField::Birthday => state.home_birthday.clone(),
         HomeField::SessionName => state.home_session_name.clone(),
         HomeField::RoomId => state.home_room_id.clone(),
+        HomeField::KickSub => state.room_kick_sub.clone(),
     }
 }
 
@@ -1679,11 +1712,63 @@ fn build_room_view_inner(
         }
         RoomSubTab::Users => {
             view.push_label(
-                Rect::new(cx, body_y, cw, 40.0),
-                "Users - participant list and moderation coming later.",
+                Rect::new(cx, body_y, cw, 28.0),
+                "Kick (owner) - enter target sub, then Kick. Participant list later.",
                 MUTED,
+                1.0,
+            );
+            let field = Rect::new(cx, body_y + 36.0, (cw - 120.0).max(160.0), 36.0);
+            let kick_btn = Rect::new(field.x + field.w + 12.0, body_y + 36.0, 100.0, 36.0);
+            let kick_ok = state.room_kick_ui_enabled();
+            let focused = kick_ok && state.home_focus == Some(HomeField::KickSub);
+            view.push_rect(
+                field,
+                if focused {
+                    ACCENT
+                } else if kick_ok {
+                    state.interact(WidgetId::RoomKickSubField, BTN)
+                } else {
+                    BTN
+                },
+            );
+            let field_label = if state.room_kick_sub.is_empty() {
+                "target sub (click + type)".into()
+            } else {
+                state.room_kick_sub.clone()
+            };
+            view.push_label(
+                Rect::new(field.x + 12.0, field.y + 8.0, field.w - 24.0, 20.0),
+                field_label,
+                if kick_ok { TEXT } else { MUTED },
                 1.1,
             );
+            if kick_ok {
+                view.register_hit(WidgetId::RoomKickSubField, field);
+                view.push_rect(kick_btn, state.interact(WidgetId::RoomKickSubmit, ACCENT));
+                view.push_label(
+                    Rect::new(kick_btn.x + 16.0, kick_btn.y + 8.0, kick_btn.w - 32.0, 20.0),
+                    "Kick",
+                    TEXT,
+                    1.2,
+                );
+                view.register_hit(WidgetId::RoomKickSubmit, kick_btn);
+            } else {
+                view.push_rect(kick_btn, BTN);
+                view.push_label(
+                    Rect::new(kick_btn.x + 16.0, kick_btn.y + 8.0, kick_btn.w - 32.0, 20.0),
+                    "Kick",
+                    MUTED,
+                    1.2,
+                );
+            }
+            if !state.room_kick_status.is_empty() {
+                view.push_label(
+                    Rect::new(cx, body_y + 84.0, cw, 28.0),
+                    &state.room_kick_status,
+                    MUTED,
+                    1.0,
+                );
+            }
         }
         RoomSubTab::Permissions => {
             view.push_label(

@@ -178,6 +178,14 @@ defmodule World.Rooms.Internal do
     end
   end
 
+  # x0105: same JSON shape as editor/eligible; distinct error atom for HTTP.
+  def encode_denied_subs(subs) when is_list(subs) do
+    case encode_editor_subs(subs) do
+      {:ok, _} = ok -> ok
+      {:error, :invalid_editors} -> {:error, :invalid_denied}
+    end
+  end
+
   def map_create_error(error) do
     if unique_violation?(error) do
       {:error, :already_exists}

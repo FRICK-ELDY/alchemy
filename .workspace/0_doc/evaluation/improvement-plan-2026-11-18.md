@@ -37,7 +37,7 @@
 | ID | 項目 | 根拠 | 作業イメージ | 完了条件 |
 |:---|:---|:---|:---|:---|
 | P1-1 | 既定 Epoch 経路の clone/確保削減 | -2 | `clone_from`/swap・scratch 再利用。カウンタアロケータを Epoch 経路にも。MVCC default 切替はベンチ条件付き | tick あたり確保回数の上限テスト。p95 予算を文書化 |
-| P1-2 | kick 拒否リスト | -1 | Room に `denied_subs`。Token 発行・takeover・handover accept で拒否。deny+rotate を 1 CAS。client 導線 | public 部屋で kick 後に新 Token が 403 |
+| P1-2 | kick 拒否リスト | -1 | Room に `denied_subs`。Token 発行・takeover・handover accept で拒否。deny+rotate を 1 CAS。client 導線 | **完了（x0105）** — public で kick 後に新 Token が 403 |
 | P1-3 | cell 配信の回復 | -1 | 占有セルの低頻度キーフレーム、またはセル連番→欠番で snapshot。client は Moore 外の古 entity を prune | soft-put 失敗・remove 欠落の回帰 |
 | P1-4 | 新ワイヤ経路の E2E | -1 | e2e-probe が Moore cell 購読。否定系: guest cell put 不達、guest `sim_state` 購読拒否、SpawnTicket 二重使用 403 | WAN E2E が既定本線を検査。ACL キー一覧と検査項目の突合 |
 
