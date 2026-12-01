@@ -609,7 +609,7 @@ mod tests {
         let label_before = layout.meta[2]
             .label
             .as_ref()
-            .map(|l| l.text.clone())
+            .map(|l| l.text.as_str().to_owned())
             .expect("first key label");
         let [x, y, w, h] = key_rect(&kb, KeyId::Char('a'));
         assert!(kb.set_pointer(x + w * 0.5, y + h * 0.5));
@@ -673,10 +673,12 @@ mod tests {
         kb.set_ime_chrome(true, "한");
         let mut layout = AdaptedLayout::default();
         build_keyboard_view(&mut layout, &mut kb);
-        let has_han = layout
-            .meta
-            .iter()
-            .any(|m| m.label.as_ref().map(|l| l.text == "한").unwrap_or(false));
+        let has_han = layout.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .map(|l| l.text.as_str() == "한")
+                .unwrap_or(false)
+        });
         assert!(has_han, "IME-on face should follow Desktop chrome label");
     }
 

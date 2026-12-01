@@ -6,7 +6,8 @@
 //! [`append_adapted_layout`] to compose chrome + page (x00ff).
 //!
 //! Dash chrome / enter / page and Context radial build [`AdaptedLayout`] directly via
-//! [`AdaptedViewBuilder`] (x0100). [`adapt_layout_tree`] remains for tests / LayoutTree fixtures.
+//! [`AdaptedViewBuilder`] (x0100). Spatial Lens uses the same path with DirectNumber /
+//! glass payload sidecars (x0103). [`adapt_layout_tree`] remains for tests / LayoutTree fixtures.
 //!
 //! Non-guarantees:
 //! - CPU paint skip on clean frames (partial)
@@ -36,26 +37,60 @@ use crate::spatial_lens::msdf::{
     flags_for_size, msdf_glyph_payload, push_ascii_glyphs, uv_for_icon, AsciiGlyphBlit, IconId,
     DASH_ADVANCE_SCALE,
 };
-use crate::spatial_lens::prim::{pack_panel_kind, rounded_box_payload, GpuUiPrim, UiPrimKind};
+use crate::spatial_lens::prim::{
+    pack_direct_number, pack_panel_kind, rounded_box_payload, GpuUiPrim, UiPrimKind,
+};
 
 use super::layout::{Color, Rect, WidgetId};
 #[cfg(test)]
 use super::layout::{DrawCmd, LayoutTree};
 
 /// Per-draw sidecar, **index-aligned** with [`PaintList::prims`] / draw order (`NodeKey.0`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DrawMeta {
     /// Optional scissor in canvas xywh (from `DrawCmd::Label` / `Icon`).
     /// `None` → full panel at pack time (matches CPU blit when clip is absent).
     pub clip: Option<[f32; 4]>,
     pub label: Option<LabelRun>,
     pub icon: Option<&'static str>,
+    /// When set, pack emits [`UiPrimKind::DirectNumber`] (Spatial Lens · x0103).
+    pub direct_number: Option<DirectNumberRun>,
+    /// Override RoundedBox payload (`radius` / `border_t` / `glow`); `None` → paint radius/border.
+    pub rounded_payload: Option<[u32; 4]>,
+    /// GPU `border_rgba`; `None` → 0.
+    pub border_rgba: Option<u32>,
+    /// Glyph advance scale; `None` → [`DASH_ADVANCE_SCALE`].
+    pub advance_scale: Option<f32>,
+}
+
+/// Label payload: static literals avoid per-frame `String` alloc (Lens · x0103).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LabelText {
+    Static(&'static str),
+    Owned(String),
+}
+
+impl LabelText {
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Static(s) => s,
+            Self::Owned(s) => s.as_str(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LabelRun {
-    pub text: String,
+    pub text: LabelText,
     pub scale: f32,
+}
+
+/// Zero-String numeric field sidecar (x0103).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectNumberRun {
+    pub value: f64,
+    pub decimals: u8,
 }
 
 /// Hit target in canvas xywh. Dash chrome / enter / page views use this for input.
@@ -136,8 +171,7 @@ impl<'a> AdaptedViewBuilder<'a> {
         });
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
-            label: None,
-            icon: None,
+            ..Default::default()
         });
         self.out.paint.ranges.push(PrimRange {
             key,
@@ -147,10 +181,9 @@ impl<'a> AdaptedViewBuilder<'a> {
     }
 
     pub fn push_label(&mut self, rect: Rect, text: impl Into<String>, color: Color, scale: f32) {
-        let rect = if self.clip.is_some() && self.clip_rect(rect).is_none() {
-            return;
-        } else {
-            rect
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
         };
         let key = self.next_key();
         let start = self.out.paint.prims.len() as u32;
@@ -166,10 +199,10 @@ impl<'a> AdaptedViewBuilder<'a> {
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             label: Some(LabelRun {
-                text: text.into(),
+                text: LabelText::Owned(text.into()),
                 scale,
             }),
-            icon: None,
+            ..Default::default()
         });
         self.out.paint.ranges.push(PrimRange {
             key,
@@ -179,10 +212,9 @@ impl<'a> AdaptedViewBuilder<'a> {
     }
 
     pub fn push_icon(&mut self, rect: Rect, name: &'static str) {
-        let rect = if self.clip.is_some() && self.clip_rect(rect).is_none() {
-            return;
-        } else {
-            rect
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
         };
         let key = self.next_key();
         let start = self.out.paint.prims.len() as u32;
@@ -197,8 +229,123 @@ impl<'a> AdaptedViewBuilder<'a> {
         });
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
-            label: None,
             icon: Some(name),
+            ..Default::default()
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    /// Rect with explicit binding key + optional glass payload / border (Spatial Lens · x0103).
+    pub fn push_rect_bound(
+        &mut self,
+        binding: u32,
+        rect: Rect,
+        color: Color,
+        rounded_payload: Option<[u32; 4]>,
+        border_rgba: Option<u32>,
+    ) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        let key = NodeKey::new(binding);
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::Rect,
+            rect: rect_xywh(rect),
+            color: to_ui_color(color),
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            rounded_payload,
+            border_rgba,
+            ..Default::default()
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    /// DirectNumber field with binding key (Spatial Lens · x0103).
+    ///
+    /// Invariant: [`PaintKind::DirectNumber`] iff `meta.direct_number` is `Some`.
+    pub fn push_direct_number(
+        &mut self,
+        binding: u32,
+        rect: Rect,
+        color: Color,
+        value: f64,
+        decimals: u8,
+    ) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        let key = NodeKey::new(binding);
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::DirectNumber,
+            rect: rect_xywh(rect),
+            color: to_ui_color(color),
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            direct_number: Some(DirectNumberRun { value, decimals }),
+            ..Default::default()
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    /// ASCII label with binding key and optional Lens advance scale (decoration · x0103).
+    ///
+    /// Prefer [`LabelText::Static`] for fixed glyphs so packs do not allocate per frame.
+    pub fn push_label_bound(
+        &mut self,
+        binding: u32,
+        rect: Rect,
+        text: LabelText,
+        color: Color,
+        scale: f32,
+        advance_scale: Option<f32>,
+    ) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        let key = NodeKey::new(binding);
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::GlyphRun,
+            rect: rect_xywh(rect),
+            color: to_ui_color(color),
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            label: Some(LabelRun { text, scale }),
+            advance_scale,
+            ..Default::default()
         });
         self.out.paint.ranges.push(PrimRange {
             key,
@@ -252,11 +399,7 @@ pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
                     border_dp: 0.0,
                     interactive_control: false,
                 });
-                out.meta.push(DrawMeta {
-                    clip: None,
-                    label: None,
-                    icon: None,
-                });
+                out.meta.push(DrawMeta::default());
             }
             DrawCmd::Label {
                 rect,
@@ -277,10 +420,10 @@ pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
                 out.meta.push(DrawMeta {
                     clip: clip.map(rect_xywh),
                     label: Some(LabelRun {
-                        text: text.clone(),
+                        text: LabelText::Owned(text.clone()),
                         scale: *scale,
                     }),
-                    icon: None,
+                    ..Default::default()
                 });
             }
             DrawCmd::Icon { rect, name, clip } => {
@@ -296,8 +439,8 @@ pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
                 });
                 out.meta.push(DrawMeta {
                     clip: clip.map(rect_xywh),
-                    label: None,
                     icon: Some(*name),
+                    ..Default::default()
                 });
             }
         }
@@ -380,14 +523,39 @@ pub fn pack_paint_to_gpu(
         let gpu_start = out.len() as u32;
 
         match prim.kind {
-            PaintKind::Rect => {
+            PaintKind::DirectNumber => {
+                let Some(dn) = meta.direct_number else {
+                    debug_assert!(
+                        false,
+                        "PaintKind::DirectNumber requires meta.direct_number; skipping"
+                    );
+                    continue;
+                };
                 out.push(GpuUiPrim {
                     rect: board_rect,
                     clip_rect: clip,
-                    payload: rounded_box_payload(prim.radius_dp, prim.border_dp, 0.0),
+                    payload: pack_direct_number(dn.value, dn.decimals),
+                    panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::DirectNumber, 0),
+                    color_rgba: prim.color.packed(),
+                    border_rgba: meta.border_rgba.unwrap_or(0),
+                    binding_id: prim.key.0,
+                });
+            }
+            PaintKind::Rect => {
+                debug_assert!(
+                    meta.direct_number.is_none(),
+                    "Rect paint must not carry direct_number sidecar"
+                );
+                let payload = meta
+                    .rounded_payload
+                    .unwrap_or_else(|| rounded_box_payload(prim.radius_dp, prim.border_dp, 0.0));
+                out.push(GpuUiPrim {
+                    rect: board_rect,
+                    clip_rect: clip,
+                    payload,
                     panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::RoundedBox, 0),
                     color_rgba: prim.color.packed(),
-                    border_rgba: 0,
+                    border_rgba: meta.border_rgba.unwrap_or(0),
                     binding_id: prim.key.0,
                 });
             }
@@ -422,13 +590,14 @@ pub fn pack_paint_to_gpu(
                         ));
                     }
                 } else if let Some(label) = &meta.label {
-                    if label_is_tier1_ascii(&label.text) {
+                    if label_is_tier1_ascii(label.text.as_str()) {
                         let scale = label.scale.max(1.0);
                         // x00f9: em size; layout quad = bearing + plane_* (pen uses advance).
                         let size_px = (12.0 * scale).max(8.0);
                         let canvas_top = prim.rect[1];
                         let origin_y = panel_h - canvas_top - size_px;
                         let origin_x = prim.rect[0];
+                        let tracking = meta.advance_scale.unwrap_or(DASH_ADVANCE_SCALE);
                         let n = push_ascii_glyphs(
                             out,
                             AsciiGlyphBlit {
@@ -436,11 +605,11 @@ pub fn pack_paint_to_gpu(
                                 origin_x,
                                 origin_y,
                                 size_px,
-                                tracking: DASH_ADVANCE_SCALE,
+                                tracking,
                                 clip,
                                 color_rgba: prim.color.packed(),
                                 binding_id: prim.key.0,
-                                text: &label.text,
+                                text: label.text.as_str(),
                                 flags_override: None,
                             },
                         );
@@ -459,7 +628,8 @@ pub fn pack_paint_to_gpu(
                         let canvas_top = prim.rect[1];
                         let origin_y = panel_h - canvas_top - size_px;
                         let origin_x = prim.rect[0];
-                        let layout = atlas.layout_glyphs(&label.text, origin_x, origin_y, size_px);
+                        let layout =
+                            atlas.layout_glyphs(label.text.as_str(), origin_x, origin_y, size_px);
                         // Atlas pressure / pin: omit ⇒ whole-label placeholder (no partial text).
                         if layout.omitted_glyphs || layout.quads.is_empty() {
                             out.push(placeholder_rect(
@@ -635,7 +805,7 @@ mod tests {
         assert!(lines[1].starts_with("GlyphRun key=1 "));
         assert!(lines[2].starts_with("GlyphRun key=2 "), "icon is GlyphRun");
         assert_eq!(adapted.meta.len(), 3);
-        assert_eq!(adapted.meta[1].label.as_ref().unwrap().text, "Hi");
+        assert_eq!(adapted.meta[1].label.as_ref().unwrap().text.as_str(), "Hi");
         assert_eq!(adapted.meta[2].icon, Some("close"));
         assert_eq!(adapted.hits.len(), 1);
         assert_eq!(adapted.hits[0].widget, WidgetId::CloseSession);
@@ -854,8 +1024,7 @@ mod tests {
         });
         adapted.meta.push(DrawMeta {
             clip: Some([1.2, 2.7, 30.1, 40.6]),
-            label: None,
-            icon: None,
+            ..Default::default()
         });
         adapted.hits.push(AdaptedHit {
             widget: WidgetId::TabHome,

@@ -1,7 +1,7 @@
 # Alchemy Dash — UI 土台（Foundation）設計正本
 
 * **種別**: 体験本線 **U 帯の土台設計**（[dash_single_board_plan.md](dash_single_board_plan.md) の P1〜P6 を満たす具体設計）
-* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。[x00f8](slices/x00f8-ui-instanced-f2.md) **F2 done**。[x00f9](slices/x00f9-ui-text-f2.5.md) **F2.5 done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) **F3 done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) **F4.3 done**。[x00fe](slices/x00fe-ui-text-cjk-t2.md) **T2 done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) **F4 完了 done**。[x0100](slices/x0100-ui-context-radial-view.md) **radial view done**。[x0101](slices/x0101-ui-official-virtual-keyboard.md) **公式仮想 KB done**。[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md) **XR IME done**。**次 F5**
+* **状態**: F0 設計正本。[x00f7](slices/x00f7-ui-core-f1.md) **F1 done**。[x00f8](slices/x00f8-ui-instanced-f2.md) **F2 done**。[x00f9](slices/x00f9-ui-text-f2.5.md) **F2.5 done**。[x00fa](slices/x00fa-ui-desktop-hit-f3.md) **F3 done**。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) **F4.3 done**。[x00fe](slices/x00fe-ui-text-cjk-t2.md) **T2 done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) **F4 完了 done**。[x0100](slices/x0100-ui-context-radial-view.md) **radial view done**。[x0101](slices/x0101-ui-official-virtual-keyboard.md) **公式仮想 KB done**。[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md) **XR IME done**。[x0103](slices/x0103-ui-spatial-lens-view-f5.md) **F5.1 done**。**次 F5.2 LOD1**
 * **前提**: [dash_single_board_plan.md](dash_single_board_plan.md)（P1〜P6・x00f6 の禁止パターン） · [Spatial Lens 設計](alchemy_zero_base_spatial_ui_lens_uix_architecture.md)（`GpuUiPrim` / `GpuPanelHeader` / LOD の契約）
 * **切り出した計画**: [user_font_plan.md](user_font_plan.md)（ユーザーフォント） · [web_surface_plan.md](web_surface_plan.md)（Web Surface）
 * **ライセンス**: 新設クレートは `client/` 配下の MPL-2.0（② 必須コア）
@@ -330,13 +330,15 @@ flowchart LR
 - **F1**: `glass.rs` の色・半径・LOD2 の値を Theme に吸収する。`glass.rs` はトークンを持たなくなる
 - **F2**: 1 prim = 1 quad のインスタンス描画を Dash と Spatial Lens の共通パイプラインにし、`fs_uber_sdf` の prim ループを廃止する（**done** · x00f8）。`GpuUiPrim` のデータ形は変えないので、`extract.rs` はそのまま動く
 - **F3**: レーザーヒットの `spatial_lens/hit.rs`（OBB → UV）を Dash の入力と共有する（**done** · x00fa）。Desktop は画面空間正射影＋IME 受け口
-- **F5**: `extract.rs` のレイアウトを `UiBuilder` に移し、LOD1 を追加する
+- **F5.1** ([x0103](slices/x0103-ui-spatial-lens-view-f5.md) **done**): `extract.rs` を Dash と同型の `AdaptedLayout` view へ（真の `UiBuilder` スタックは非保証）
+- **F5.2**: LOD1（中距離パネルテクスチャベイク）を追加する
 
 ```mermaid
 flowchart LR
     F1["F1: glass.rs のトークンを Theme へ"] --> F2["F2: 共通 instanced pipeline, prim ループ廃止"]
     F2 --> F3["F3: hit.rs を Dash と共有"]
-    F3 --> F5["F5: extract.rs を UiBuilder へ, LOD1"]
+    F3 --> F51["F5.1: extract を AdaptedLayout へ"]
+    F51 --> F52["F5.2: LOD1"]
 ```
 
 ---
@@ -448,7 +450,8 @@ Quest 級の GPU は目標値として扱い、ビルドができた時点で計
 | **F2.5** | `ui-text` の T1、同梱の既定フォント（MSDF とラスタ）、フォントチェーンの口 — [x00f9](slices/x00f9-ui-text-f2.5.md) **done** | 5x7 ビットマップの廃止 | U-R3 |
 | **F3** | Desktop の画面空間描画（画素一致）、`hit.rs` の共有、Desktop の IME の受け口 — [x00fa](slices/x00fa-ui-desktop-hit-f3.md) **done** | Desktop と XR で入力契約が同じ | U-R1 |
 | **F4** | ページを `view` に書き直す（Settings から）→ アダプタの削除。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) **F4.3 done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) **F4 完了 done** | ヒット = 描画矩形のテスト・性能予算を満たす | U-R4 |
-| **F5** | `extract.rs` を UiBuilder に移す、LOD1、ワールド内パネル | Spatial Lens も同じ API | U-R5 相当 |
+| **F5.1** | `extract.rs` → AdaptedLayout（[x0103](slices/x0103-ui-spatial-lens-view-f5.md) **done**） | Spatial Lens も Dash と同型 view/pack | U-R5 前半 |
+| **F5.2** | LOD1、ワールド内パネル仕上げ | 中距離ベイク 1 quad | U-R5 後半 |
 
 別計画: [user_font_plan.md](user_font_plan.md)、[web_surface_plan.md](web_surface_plan.md)、T2（`rustybuzz`・XR 仮想キーボード、人の承認が必要）。
 

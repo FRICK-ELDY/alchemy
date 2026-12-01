@@ -30,6 +30,8 @@ pub enum PaintKind {
     Rect,
     /// Glyph run placeholder — atlas UV filled by ui-text later.
     GlyphRun,
+    /// Zero-String numeric field; host sidecar supplies value (x0103).
+    DirectNumber,
 }
 
 /// Half-open prim span for one node: indices `[start, start + count)`.

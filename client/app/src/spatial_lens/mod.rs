@@ -5,11 +5,11 @@
 //! Hierarchy/Inspector extract from Epoch; panel OBB→UV hit + Stickiness; G0 glass via ui-core
 //! Theme (x00ec / x00f7); Tier-1 font atlases via ui-text (x00ed → x00f9); Inspector POS scrub →
 //! SetField Commit (x00f2); SoftLease chrome (`LK` + holder · x00f3); multi-axis draft + 1 proposal
-//! (x00f4).
+//! (x00f4); AdaptedLayout view path (x0103 F5.1).
 //! Non-guarantees: WorldRoot CRDT sync; Tear-Off; CJK atlas; CustomUIX flex; scene UI entities;
 //! background blur (G1); CPU layout/paint skip on clean frames (→ F4 `view`);
 //! FS Early-Z savings between translucent panels (BTF α 合成が優先; depth shell は最終深度封じ用);
-//! Zenoh volatile scrub; Grab release Commit.
+//! Zenoh volatile scrub; Grab release Commit; LOD1 bake (→ F5.2).
 
 #![forbid(unsafe_code)]
 
