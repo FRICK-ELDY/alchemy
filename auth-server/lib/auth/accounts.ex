@@ -54,26 +54,33 @@ defmodule Auth.Accounts do
           {:ok, session()} | {:error, :invalid_credentials} | {:error, Ash.Error.t()}
   def login(identifier, password, remember_me? \\ false)
       when is_binary(identifier) and is_binary(password) do
-    case get_by_identifier(identifier) do
-      {:ok, user} ->
-        pw_verified = Password.verify(password, user.password_hash)
+    # Ash :ci_string (trim?: true, allow_empty?: false) turns blank/whitespace into
+    # Required → Ash.Error.Invalid (not NotFound); treat as auth failure.
+    if String.trim(identifier) == "" do
+      Password.no_user_verify()
+      {:error, :invalid_credentials}
+    else
+      case get_by_identifier(identifier) do
+        {:ok, user} ->
+          pw_verified = Password.verify(password, user.password_hash)
 
-        if pw_verified and user.status == :active do
-          case issue_session(user, remember_me?) do
-            {:ok, session} -> {:ok, session}
-            _ -> {:error, :invalid_credentials}
+          if pw_verified and user.status == :active do
+            case issue_session(user, remember_me?) do
+              {:ok, session} -> {:ok, session}
+              _ -> {:error, :invalid_credentials}
+            end
+          else
+            {:error, :invalid_credentials}
           end
-        else
-          {:error, :invalid_credentials}
-        end
 
-      {:error, error} ->
-        if Auth.AshErrors.not_found?(error) do
-          Password.no_user_verify()
-          {:error, :invalid_credentials}
-        else
-          {:error, error}
-        end
+        {:error, error} ->
+          if Auth.AshErrors.not_found?(error) do
+            Password.no_user_verify()
+            {:error, :invalid_credentials}
+          else
+            {:error, error}
+          end
+      end
     end
   end
 

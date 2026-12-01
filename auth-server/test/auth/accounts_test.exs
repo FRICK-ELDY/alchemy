@@ -117,6 +117,11 @@ defmodule Auth.AccountsTest do
       assert {:error, :invalid_credentials} = Accounts.login("missing_user", default_password())
     end
 
+    test "rejects blank identifier" do
+      assert {:error, :invalid_credentials} = Accounts.login("", default_password())
+      assert {:error, :invalid_credentials} = Accounts.login("   ", default_password())
+    end
+
     test "rejects suspended user", %{user: user} do
       {:ok, _} =
         user
