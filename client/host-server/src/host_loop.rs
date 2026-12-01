@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use host_server::intent_rate::IntentRateLimiter;
 use host_server::room_token::{
-    publish_allowed_at, HostPublishSnapshot, RoomScene, SharedHostHttpAuth,
+    publish_allowed_dual, HostPublishSnapshot, RoomScene, SharedHostHttpAuth,
 };
 use host_server::session::SessionTable;
 
@@ -48,7 +48,14 @@ pub(crate) fn read_publish_gate(
     match snapshot.read() {
         Ok(guard) => PublishGateView {
             // Physics evaluates hard expiry itself so HTTP-bound worker cannot lag the gate.
-            publish_allowed: publish_allowed_at(now, guard.hard_expire_at, guard.publish_allowed),
+            // Wall clock covers VM pause where Instant freezes (issue #311).
+            publish_allowed: publish_allowed_dual(
+                now,
+                guard.hard_expire_at,
+                std::time::SystemTime::now(),
+                guard.hard_expire_wall_at,
+                guard.publish_allowed,
+            ),
             host_generation: guard.host_generation,
         },
         Err(_) => {
@@ -1129,6 +1136,7 @@ mod tests {
             publish_snapshot: Arc::new(RwLock::new(HostPublishSnapshot {
                 publish_allowed,
                 hard_expire_at: None,
+                hard_expire_wall_at: None,
                 host_generation: 1,
                 manifest_bytes: vec![1, 2, 3],
                 manifest_revision: 1,

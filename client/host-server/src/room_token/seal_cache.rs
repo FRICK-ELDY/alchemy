@@ -1,14 +1,101 @@
 //! World ManifestSeal fetch + cache for unchanged-body republish (x0026 / x0039).
 //!
 //! Guarantees: seal request carries canonical blake3 + `host_attestation` (world rejects mismatch);
-//! empty seal / zero TTL responses are errors.
+//! empty seal / zero TTL responses are errors; HTTP failures are classified so the credential
+//! worker can resync scene on `revision_mismatch` / `blake3_mismatch` (issue #311).
 //! Non-guarantees: Manifest construction (see `credential_worker`).
 
 use super::http::{credential_agent, is_blake3_hex};
-use super::timing::{hard_expire_or_hint, refresh_deadline, BYPASS_ROOM_TOKEN_TTL_HINT};
+use super::timing::{
+    hard_expire_or_hint, hard_expire_wall_or_hint, refresh_deadline, refresh_deadline_wall_or_hint,
+    BYPASS_ROOM_TOKEN_TTL_HINT,
+};
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
-use std::time::{Duration, Instant};
+use std::fmt;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Classified ManifestSeal HTTP failure (issue #311 path a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestSealFailure {
+    RevisionMismatch,
+    Blake3Mismatch,
+    HostLeaseConflict,
+    Other,
+}
+
+impl ManifestSealFailure {
+    /// Scene revision / body drifted from world composed scene — resync then reseal.
+    pub fn is_scene_stale(self) -> bool {
+        matches!(self, Self::RevisionMismatch | Self::Blake3Mismatch)
+    }
+}
+
+/// Typed ManifestSeal request error (kept in anyhow chain for downcast).
+#[derive(Debug)]
+pub struct ManifestSealRequestError {
+    pub kind: ManifestSealFailure,
+    pub status: u16,
+    pub body: String,
+}
+
+impl fmt::Display for ManifestSealRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            ManifestSealFailure::HostLeaseConflict => write!(
+                f,
+                "host_lease_conflict ({}): stop hosting / wait for takeover; body={}",
+                self.status, self.body
+            ),
+            ManifestSealFailure::RevisionMismatch
+            | ManifestSealFailure::Blake3Mismatch
+            | ManifestSealFailure::Other => {
+                write!(
+                    f,
+                    "manifest_seal failed status={} body={}",
+                    self.status, self.body
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ManifestSealRequestError {}
+
+#[derive(Debug, Deserialize)]
+struct SealErrorJson {
+    error: String,
+}
+
+/// Classify seal HTTP status + body (pure; unit-tested).
+pub fn classify_manifest_seal_failure(status: u16, body: &str) -> ManifestSealFailure {
+    if status == 409 {
+        return ManifestSealFailure::HostLeaseConflict;
+    }
+    let err = serde_json::from_str::<SealErrorJson>(body)
+        .ok()
+        .map(|e| e.error);
+    match (status, err.as_deref()) {
+        (422, Some("revision_mismatch")) => ManifestSealFailure::RevisionMismatch,
+        (422, Some("manifest_blake3_mismatch")) | (422, Some("blake3_mismatch")) => {
+            ManifestSealFailure::Blake3Mismatch
+        }
+        _ => ManifestSealFailure::Other,
+    }
+}
+
+/// Walk anyhow chain for [`ManifestSealRequestError`] only (typed; no message substring).
+///
+/// Aligns with [`super::credential_chain::is_invalid_auth_token_error`]: string-only errors
+/// classify as [`ManifestSealFailure::Other`] so path-a resync cannot spuriously fire.
+pub fn seal_failure_kind(err: &anyhow::Error) -> ManifestSealFailure {
+    for cause in err.chain() {
+        if let Some(e) = cause.downcast_ref::<ManifestSealRequestError>() {
+            return e.kind;
+        }
+    }
+    ManifestSealFailure::Other
+}
 
 /// Ask world to seal a Manifest body hash; returns ManifestSeal JWT + TTL (x0026 / x0039).
 ///
@@ -69,16 +156,15 @@ pub fn fetch_manifest_seal(
             }
             Ok((parsed.seal, parsed.expires_in))
         }
-        Err(ureq::Error::Status(409, resp)) => {
-            let body = resp.into_string().unwrap_or_default();
-            // x0080: Room Token may still verify — lost compute-host race.
-            Err(anyhow!(
-                "host_lease_conflict (409): stop hosting / wait for takeover; body={body}"
-            ))
-        }
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            Err(anyhow!("manifest_seal failed status={code} body={body}"))
+            let kind = classify_manifest_seal_failure(code, &body);
+            Err(ManifestSealRequestError {
+                kind,
+                status: code,
+                body,
+            }
+            .into())
         }
         Err(err) => Err(anyhow!("manifest_seal request failed: {err:#}")),
     }
@@ -90,7 +176,9 @@ pub struct ManifestSealCache {
     pub body_blake3: String,
     pub revision: u64,
     pub refresh_at: Instant,
+    pub refresh_wall_at: SystemTime,
     pub hard_expire_at: Instant,
+    pub hard_expire_wall_at: SystemTime,
 }
 
 impl ManifestSealCache {
@@ -109,7 +197,9 @@ impl ManifestSealCache {
     ) -> Result<bool> {
         let body_changed =
             self.body_blake3 != body_blake3 || self.revision != revision || self.seal.is_empty();
-        let due = Instant::now() >= self.refresh_at;
+        let now_mono = Instant::now();
+        let now_wall = SystemTime::now();
+        let due = now_mono >= self.refresh_at || now_wall >= self.refresh_wall_at;
         if !body_changed && !due {
             return Ok(false);
         }
@@ -129,18 +219,80 @@ impl ManifestSealCache {
         self.revision = revision;
         self.refresh_at = refresh_deadline(ttl)
             .unwrap_or_else(|| Instant::now() + Duration::from_secs(BYPASS_ROOM_TOKEN_TTL_HINT));
+        self.refresh_wall_at = refresh_deadline_wall_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
         self.hard_expire_at = hard_expire_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
+        self.hard_expire_wall_at = hard_expire_wall_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
         log::info!("refreshed ManifestSeal (ttl={ttl}s revision={revision})");
         Ok(changed)
     }
 
     pub fn empty() -> Self {
+        let now_wall = SystemTime::now();
         Self {
             seal: String::new(),
             body_blake3: String::new(),
             revision: 0,
             refresh_at: Instant::now(),
+            refresh_wall_at: now_wall,
             hard_expire_at: Instant::now(),
+            hard_expire_wall_at: now_wall,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_revision_mismatch_422() {
+        assert_eq!(
+            classify_manifest_seal_failure(422, r#"{"error":"revision_mismatch"}"#),
+            ManifestSealFailure::RevisionMismatch
+        );
+    }
+
+    #[test]
+    fn classify_blake3_mismatch_422() {
+        assert_eq!(
+            classify_manifest_seal_failure(422, r#"{"error":"manifest_blake3_mismatch"}"#),
+            ManifestSealFailure::Blake3Mismatch
+        );
+        assert!(ManifestSealFailure::Blake3Mismatch.is_scene_stale());
+        assert!(ManifestSealFailure::RevisionMismatch.is_scene_stale());
+        assert!(!ManifestSealFailure::HostLeaseConflict.is_scene_stale());
+    }
+
+    #[test]
+    fn classify_409_host_lease_conflict() {
+        assert_eq!(
+            classify_manifest_seal_failure(409, r#"{"error":"host_lease_conflict"}"#),
+            ManifestSealFailure::HostLeaseConflict
+        );
+    }
+
+    #[test]
+    fn seal_failure_kind_from_typed_error() {
+        let err: anyhow::Error = ManifestSealRequestError {
+            kind: ManifestSealFailure::RevisionMismatch,
+            status: 422,
+            body: r#"{"error":"revision_mismatch"}"#.into(),
+        }
+        .into();
+        let wrapped = err.context("ensure ManifestSeal");
+        assert_eq!(
+            seal_failure_kind(&wrapped),
+            ManifestSealFailure::RevisionMismatch
+        );
+    }
+
+    #[test]
+    fn seal_failure_kind_ignores_string_only_messages() {
+        // Typed-only: message substrings must not classify (parity with AuthRejectedError).
+        let rev =
+            anyhow!("manifest_seal failed status=422 body={{\"error\":\"revision_mismatch\"}}");
+        assert_eq!(seal_failure_kind(&rev), ManifestSealFailure::Other);
+        let blake = anyhow!("ensure ManifestSeal: body={{\"error\":\"manifest_blake3_mismatch\"}}");
+        assert_eq!(seal_failure_kind(&blake), ManifestSealFailure::Other);
     }
 }

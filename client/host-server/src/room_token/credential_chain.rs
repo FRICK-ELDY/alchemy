@@ -6,14 +6,17 @@
 
 use super::http::credential_agent;
 use super::timing::{
-    earliest_hard_expire, hard_expire_deadline, hard_expire_or_hint, refresh_deadline,
-    BYPASS_ROOM_TOKEN_TTL_HINT,
+    deadline_due, earliest_hard_expire, earliest_hard_expire_wall, hard_expire_deadline,
+    hard_expire_deadline_wall, hard_expire_or_hint, hard_expire_wall_or_hint,
+    optional_deadline_due, refresh_deadline, refresh_deadline_or_hint, refresh_deadline_wall,
+    refresh_deadline_wall_or_hint, BYPASS_ROOM_TOKEN_TTL_HINT,
 };
 use super::verify::RoomTokenVerifier;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use serde::Deserialize;
-use std::time::{Duration, Instant};
+use std::fmt;
+use std::time::{Instant, SystemTime};
 
 const DEFAULT_AUTH_URL: &str = "http://127.0.0.1:4002";
 
@@ -460,9 +463,9 @@ pub fn fetch_host_token(
         }
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            return Err(anyhow!(
-                "create room failed status={code} body={body}; host must own the room"
-            ));
+            return Err(auth_rejected_or_anyhow("create_room", code, body, |body| {
+                anyhow!("create room failed status={code} body={body}; host must own the room")
+            }));
         }
         Err(err) => {
             return Err(anyhow!("create room request failed: {err:#}"));
@@ -544,8 +547,11 @@ pub fn fetch_host_token(
         }
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            Err(anyhow!(
-                "issue host Room Token failed status={code} body={body}"
+            Err(auth_rejected_or_anyhow(
+                "issue_host_token",
+                code,
+                body,
+                |body| anyhow!("issue host Room Token failed status={code} body={body}"),
             ))
         }
         Err(err) => Err(anyhow!("issue host Room Token request failed: {err:#}")),
@@ -562,16 +568,42 @@ pub struct CredentialRefreshPlan {
     pub refresh_attest: bool,
 }
 
-/// Decide which layers of the credential chain are due.
+/// Soft-refresh deadlines for auth / host Token / attestation (Instant + optional wall).
+#[derive(Debug, Clone, Copy)]
+pub struct CredentialSoftDeadlines {
+    pub auth_mono: Option<Instant>,
+    pub auth_wall: Option<SystemTime>,
+    pub host_mono: Instant,
+    pub host_wall: Option<SystemTime>,
+    pub attest_mono: Instant,
+    pub attest_wall: Option<SystemTime>,
+}
+
+impl CredentialSoftDeadlines {
+    pub fn from_chain(creds: &HostCredentialChain) -> Self {
+        Self {
+            auth_mono: creds.auth_refresh_at,
+            auth_wall: creds.auth_refresh_wall_at,
+            host_mono: creds.host_refresh_at,
+            host_wall: Some(creds.host_refresh_wall_at),
+            attest_mono: creds.attest_refresh_at,
+            attest_wall: Some(creds.attest_refresh_wall_at),
+        }
+    }
+}
+
+/// Decide which layers of the credential chain are soft-due.
+///
+/// A layer is due when **either** Instant or wall clock says so (issue #311 path b: VM pause
+/// can freeze Instant while JWT wall expiry advances).
 pub fn plan_credential_refresh(
-    now: Instant,
-    auth_refresh_at: Option<Instant>,
-    host_refresh_at: Instant,
-    attest_refresh_at: Instant,
+    now_mono: Instant,
+    now_wall: SystemTime,
+    soft: CredentialSoftDeadlines,
 ) -> Option<CredentialRefreshPlan> {
-    let need_auth = auth_refresh_at.is_some_and(|t| now >= t);
-    let need_host = now >= host_refresh_at;
-    let need_attest = now >= attest_refresh_at;
+    let need_auth = optional_deadline_due(now_mono, soft.auth_mono, now_wall, soft.auth_wall);
+    let need_host = deadline_due(now_mono, soft.host_mono, now_wall, soft.host_wall);
+    let need_attest = deadline_due(now_mono, soft.attest_mono, now_wall, soft.attest_wall);
     if !need_auth && !need_host && !need_attest {
         return None;
     }
@@ -582,24 +614,94 @@ pub fn plan_credential_refresh(
     })
 }
 
+/// Auth Bearer rejected by world (`401` + `invalid_auth_token`) — typed for path-b retry.
+#[derive(Debug)]
+pub struct AuthRejectedError {
+    pub status: u16,
+    pub body: String,
+    /// `"create_room"` or `"issue_host_token"`.
+    pub stage: &'static str,
+}
+
+impl fmt::Display for AuthRejectedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} failed status={} body={}",
+            self.stage, self.status, self.body
+        )
+    }
+}
+
+impl std::error::Error for AuthRejectedError {}
+
+#[derive(Debug, Deserialize)]
+struct HttpErrorJson {
+    error: String,
+}
+
+/// Pure: world JSON body carries `error: "invalid_auth_token"`.
+pub fn body_is_invalid_auth_token(body: &str) -> bool {
+    serde_json::from_str::<HttpErrorJson>(body)
+        .map(|e| e.error == "invalid_auth_token")
+        .unwrap_or(false)
+}
+
+/// True when an HTTP error indicates the auth Bearer was rejected (wall-expired JWT).
+///
+/// Prefers typed [`AuthRejectedError`] in the anyhow chain (no message substring matching).
+pub fn is_invalid_auth_token_error(err: &anyhow::Error) -> bool {
+    for cause in err.chain() {
+        if let Some(e) = cause.downcast_ref::<AuthRejectedError>() {
+            return e.status == 401 && body_is_invalid_auth_token(&e.body);
+        }
+    }
+    false
+}
+
+fn auth_rejected_or_anyhow(
+    stage: &'static str,
+    code: u16,
+    body: String,
+    fallback: impl FnOnce(String) -> anyhow::Error,
+) -> anyhow::Error {
+    if code == 401 && body_is_invalid_auth_token(&body) {
+        AuthRejectedError {
+            status: code,
+            body,
+            stage,
+        }
+        .into()
+    } else {
+        fallback(body)
+    }
+}
+
 /// Long-running host credentials: auth JWT → host Room Token → HostAttestation (x0025).
 pub struct HostCredentialChain {
     pub auth: HostAuthSession,
     pub auth_refresh_at: Option<Instant>,
+    /// Wall soft-due for auth JWT (`None` when ParentBroker / `expires_in=0`).
+    pub auth_refresh_wall_at: Option<SystemTime>,
     /// Full auth JWT expiry; `None` when `expires_in=0` (static `ALCHEMY_AUTH_TOKEN`).
     pub auth_hard_expire_at: Option<Instant>,
+    pub auth_hard_expire_wall_at: Option<SystemTime>,
     pub host_token: String,
     /// Ed25519 secret for host Token `cnf.spk` HTTP PoP (x0081).
     pub pop_key: alchemy_protocol::wire_crypto::SigningKey,
     /// Host Token `sub` (active compute host / owner-resume).
     pub host_sub: String,
     pub host_refresh_at: Instant,
+    pub host_refresh_wall_at: SystemTime,
     pub host_hard_expire_at: Instant,
+    pub host_hard_expire_wall_at: SystemTime,
     pub host_attestation: String,
     /// World-assigned generation from last host_keys (x003a). Always >= 1 after bootstrap.
     pub host_generation: u64,
     pub attest_refresh_at: Instant,
+    pub attest_refresh_wall_at: SystemTime,
     pub attest_hard_expire_at: Instant,
+    pub attest_hard_expire_wall_at: SystemTime,
     /// Zenoh key channel secret (x004e); stable for room lifetime.
     pub wire_cap: String,
     /// Room AEAD key (x0069); rotates with `room_key_epoch` (x007e).
@@ -624,13 +726,15 @@ impl HostCredentialChain {
     ) -> Result<Self> {
         let auth = fetch_auth_session(auth_url).context("fetch auth session")?;
         // ParentBroker: parent owns soft refresh via AUTH_PUSH; host only tracks hard expiry.
-        let auth_refresh_at = match auth.source {
-            AuthCredentialSource::ParentBroker => None,
-            AuthCredentialSource::PasswordSession | AuthCredentialSource::StaticEnv => {
-                refresh_deadline(auth.expires_in)
-            }
+        let (auth_refresh_at, auth_refresh_wall_at) = match auth.source {
+            AuthCredentialSource::ParentBroker => (None, None),
+            AuthCredentialSource::PasswordSession | AuthCredentialSource::StaticEnv => (
+                refresh_deadline(auth.expires_in),
+                refresh_deadline_wall(auth.expires_in),
+            ),
         };
         let auth_hard_expire_at = hard_expire_deadline(auth.expires_in);
+        let auth_hard_expire_wall_at = hard_expire_deadline_wall(auth.expires_in);
         let (csr_pem, eph_key) = if zenoh_connect::should_request_world_mtls() {
             let eph = zenoh_connect::EphemeralMtlsIdentity::generate()
                 .context("ephemeral mTLS CSR (host)")?;
@@ -680,20 +784,37 @@ impl HostCredentialChain {
         Ok(Self {
             auth,
             auth_refresh_at,
+            auth_refresh_wall_at,
             auth_hard_expire_at,
+            auth_hard_expire_wall_at,
             host_token: bundle.token,
             pop_key: bundle.pop_key,
             host_sub: claims.sub,
-            host_refresh_at: refresh_deadline(bundle.expires_in).unwrap_or_else(|| {
-                Instant::now() + Duration::from_secs(BYPASS_ROOM_TOKEN_TTL_HINT)
-            }),
+            host_refresh_at: refresh_deadline_or_hint(
+                bundle.expires_in,
+                BYPASS_ROOM_TOKEN_TTL_HINT,
+            ),
+            host_refresh_wall_at: refresh_deadline_wall_or_hint(
+                bundle.expires_in,
+                BYPASS_ROOM_TOKEN_TTL_HINT,
+            ),
             host_hard_expire_at: hard_expire_or_hint(bundle.expires_in, BYPASS_ROOM_TOKEN_TTL_HINT),
+            host_hard_expire_wall_at: hard_expire_wall_or_hint(
+                bundle.expires_in,
+                BYPASS_ROOM_TOKEN_TTL_HINT,
+            ),
             host_attestation,
             host_generation,
-            attest_refresh_at: refresh_deadline(attest_ttl).unwrap_or_else(|| {
-                Instant::now() + Duration::from_secs(BYPASS_ROOM_TOKEN_TTL_HINT)
-            }),
+            attest_refresh_at: refresh_deadline_or_hint(attest_ttl, BYPASS_ROOM_TOKEN_TTL_HINT),
+            attest_refresh_wall_at: refresh_deadline_wall_or_hint(
+                attest_ttl,
+                BYPASS_ROOM_TOKEN_TTL_HINT,
+            ),
             attest_hard_expire_at: hard_expire_or_hint(attest_ttl, BYPASS_ROOM_TOKEN_TTL_HINT),
+            attest_hard_expire_wall_at: hard_expire_wall_or_hint(
+                attest_ttl,
+                BYPASS_ROOM_TOKEN_TTL_HINT,
+            ),
             wire_cap: bundle.wire_cap,
             room_key: bundle.room_key,
             room_key_epoch: bundle.room_key_epoch,
@@ -709,6 +830,15 @@ impl HostCredentialChain {
             self.auth_hard_expire_at,
             Some(self.host_hard_expire_at),
             Some(self.attest_hard_expire_at),
+        ])
+    }
+
+    /// Earliest wall-clock hard expiry across auth / host token / attestation.
+    pub fn hard_expire_wall_at(&self) -> Option<SystemTime> {
+        earliest_hard_expire_wall(&[
+            self.auth_hard_expire_wall_at,
+            Some(self.host_hard_expire_wall_at),
+            Some(self.attest_hard_expire_wall_at),
         ])
     }
 
@@ -737,9 +867,12 @@ impl HostCredentialChain {
         self.auth.refresh_token = None;
         self.auth.expires_in = push.expires_in;
         self.auth_refresh_at = None;
+        self.auth_refresh_wall_at = None;
         self.auth_hard_expire_at = hard_expire_deadline(self.auth.expires_in);
+        self.auth_hard_expire_wall_at = hard_expire_deadline_wall(self.auth.expires_in);
         // Soft-due host Token soon so the new Bearer is used before the old JWT dies.
         self.host_refresh_at = Instant::now();
+        self.host_refresh_wall_at = SystemTime::now();
         log::info!(
             "applied parent AUTH_PUSH (expires_in={}s, access_changed={changed})",
             self.auth.expires_in
@@ -762,7 +895,22 @@ impl HostCredentialChain {
             self.refresh_auth(auth_url)?;
         }
         if plan.refresh_host {
-            self.refresh_host_token(world_url, room_id, verifier)?;
+            match self.refresh_host_token(world_url, room_id, verifier) {
+                Ok(()) => {}
+                Err(err)
+                    if !plan.refresh_auth
+                        && self.auth.source != AuthCredentialSource::ParentBroker
+                        && is_invalid_auth_token_error(&err) =>
+                {
+                    // Issue #311 path b: Instant soft TTL still green but wall JWT expired.
+                    log::warn!(
+                        "host Token refresh saw invalid_auth_token; forcing auth refresh then retry once: {err:#}"
+                    );
+                    self.refresh_auth(auth_url)?;
+                    self.refresh_host_token(world_url, room_id, verifier)?;
+                }
+                Err(err) => return Err(err),
+            }
         }
         if plan.refresh_attest {
             self.refresh_attestation(world_url, room_id, host_pub)?;
@@ -782,7 +930,9 @@ impl HostCredentialChain {
             match refresh_auth_session(auth_url, &rt) {
                 Ok(sess) => {
                     self.auth_refresh_at = refresh_deadline(sess.expires_in);
+                    self.auth_refresh_wall_at = refresh_deadline_wall(sess.expires_in);
                     self.auth_hard_expire_at = hard_expire_deadline(sess.expires_in);
+                    self.auth_hard_expire_wall_at = hard_expire_deadline_wall(sess.expires_in);
                     self.auth = sess;
                     log::info!("refreshed auth JWT via refresh_token");
                     return Ok(());
@@ -791,14 +941,17 @@ impl HostCredentialChain {
             }
         }
         let sess = fetch_auth_session(auth_url).context("re-login auth session")?;
-        let auth_refresh_at = match sess.source {
-            AuthCredentialSource::ParentBroker => None,
-            AuthCredentialSource::PasswordSession | AuthCredentialSource::StaticEnv => {
-                refresh_deadline(sess.expires_in)
-            }
+        let (auth_refresh_at, auth_refresh_wall_at) = match sess.source {
+            AuthCredentialSource::ParentBroker => (None, None),
+            AuthCredentialSource::PasswordSession | AuthCredentialSource::StaticEnv => (
+                refresh_deadline(sess.expires_in),
+                refresh_deadline_wall(sess.expires_in),
+            ),
         };
         self.auth_refresh_at = auth_refresh_at;
+        self.auth_refresh_wall_at = auth_refresh_wall_at;
         self.auth_hard_expire_at = hard_expire_deadline(sess.expires_in);
+        self.auth_hard_expire_wall_at = hard_expire_deadline_wall(sess.expires_in);
         self.auth = sess;
         log::info!("refreshed auth JWT via login / ALCHEMY_AUTH_TOKEN");
         Ok(())
@@ -861,9 +1014,10 @@ impl HostCredentialChain {
         self.room_key_prev = bundle.room_key_prev;
         self.allocation_token = bundle.allocation_token.clone();
         let ttl = bundle.expires_in;
-        self.host_refresh_at = refresh_deadline(ttl)
-            .unwrap_or_else(|| Instant::now() + Duration::from_secs(BYPASS_ROOM_TOKEN_TTL_HINT));
+        self.host_refresh_at = refresh_deadline_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
+        self.host_refresh_wall_at = refresh_deadline_wall_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
         self.host_hard_expire_at = hard_expire_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
+        self.host_hard_expire_wall_at = hard_expire_wall_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
         // Refresh mTLS PEM files (x0068 NotAfter ≈ soft TTL). Host does not mid-flight
         // reopen Zenoh; established TLS usually continues. Crash/restart or transport
         // reconnect uses these files — keep Token refresh healthy on WAN.
@@ -909,9 +1063,11 @@ impl HostCredentialChain {
         .context("refresh HostAttestation")?;
         self.host_attestation = attestation;
         self.host_generation = generation;
-        self.attest_refresh_at = refresh_deadline(ttl)
-            .unwrap_or_else(|| Instant::now() + Duration::from_secs(BYPASS_ROOM_TOKEN_TTL_HINT));
+        self.attest_refresh_at = refresh_deadline_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
+        self.attest_refresh_wall_at =
+            refresh_deadline_wall_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
         self.attest_hard_expire_at = hard_expire_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
+        self.attest_hard_expire_wall_at = hard_expire_wall_or_hint(ttl, BYPASS_ROOM_TOKEN_TTL_HINT);
         log::info!("refreshed HostAttestation (ttl={ttl}s generation={generation})");
         Ok(())
     }
@@ -1082,21 +1238,54 @@ mod tests {
         assert!(room_token_env_bypass_from(Some("".into()), true).is_none());
     }
 
+    use std::time::Duration;
+
+    fn soft(
+        auth_mono: Option<Instant>,
+        auth_wall: Option<SystemTime>,
+        host_mono: Instant,
+        host_wall: Option<SystemTime>,
+        attest_mono: Instant,
+        attest_wall: Option<SystemTime>,
+    ) -> CredentialSoftDeadlines {
+        CredentialSoftDeadlines {
+            auth_mono,
+            auth_wall,
+            host_mono,
+            host_wall,
+            attest_mono,
+            attest_wall,
+        }
+    }
+
     #[test]
     fn plan_refresh_none_when_nothing_due() {
         let now = Instant::now();
+        let wall = SystemTime::now();
         assert!(plan_credential_refresh(
             now,
-            Some(now + Duration::from_secs(10)),
-            now + Duration::from_secs(10),
-            now + Duration::from_secs(10),
+            wall,
+            soft(
+                Some(now + Duration::from_secs(10)),
+                Some(wall + Duration::from_secs(10)),
+                now + Duration::from_secs(10),
+                Some(wall + Duration::from_secs(10)),
+                now + Duration::from_secs(10),
+                Some(wall + Duration::from_secs(10)),
+            ),
         )
         .is_none());
         assert!(plan_credential_refresh(
             now,
-            None,
-            now + Duration::from_secs(10),
-            now + Duration::from_secs(10),
+            wall,
+            soft(
+                None,
+                None,
+                now + Duration::from_secs(10),
+                Some(wall + Duration::from_secs(10)),
+                now + Duration::from_secs(10),
+                Some(wall + Duration::from_secs(10)),
+            ),
         )
         .is_none());
     }
@@ -1104,11 +1293,18 @@ mod tests {
     #[test]
     fn plan_refresh_auth_due_implies_host_not_attest() {
         let now = Instant::now();
+        let wall = SystemTime::now();
         let plan = plan_credential_refresh(
             now,
-            Some(now - Duration::from_secs(1)),
-            now + Duration::from_secs(60),
-            now + Duration::from_secs(60),
+            wall,
+            soft(
+                Some(now - Duration::from_secs(1)),
+                None,
+                now + Duration::from_secs(60),
+                None,
+                now + Duration::from_secs(60),
+                None,
+            ),
         )
         .expect("due");
         assert_eq!(
@@ -1124,11 +1320,18 @@ mod tests {
     #[test]
     fn plan_refresh_host_only_skips_attest() {
         let now = Instant::now();
+        let wall = SystemTime::now();
         let plan = plan_credential_refresh(
             now,
-            Some(now + Duration::from_secs(60)),
-            now - Duration::from_secs(1),
-            now + Duration::from_secs(60),
+            wall,
+            soft(
+                Some(now + Duration::from_secs(60)),
+                None,
+                now - Duration::from_secs(1),
+                None,
+                now + Duration::from_secs(60),
+                None,
+            ),
         )
         .expect("due");
         assert_eq!(
@@ -1144,11 +1347,18 @@ mod tests {
     #[test]
     fn plan_refresh_attest_only() {
         let now = Instant::now();
+        let wall = SystemTime::now();
         let plan = plan_credential_refresh(
             now,
-            None,
-            now + Duration::from_secs(60),
-            now - Duration::from_secs(1),
+            wall,
+            soft(
+                None,
+                None,
+                now + Duration::from_secs(60),
+                None,
+                now - Duration::from_secs(1),
+                None,
+            ),
         )
         .expect("due");
         assert_eq!(
@@ -1164,7 +1374,9 @@ mod tests {
     #[test]
     fn plan_refresh_all_layers_when_all_due() {
         let now = Instant::now();
-        let plan = plan_credential_refresh(now, Some(now), now, now).expect("due");
+        let wall = SystemTime::now();
+        let plan = plan_credential_refresh(now, wall, soft(Some(now), None, now, None, now, None))
+            .expect("due");
         assert_eq!(
             plan,
             CredentialRefreshPlan {
@@ -1175,8 +1387,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn plan_refresh_auth_due_when_wall_passes_mono_future() {
+        // Issue #311 path b: Instant still inside soft TTL, wall JWT soft-due.
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let plan = plan_credential_refresh(
+            now,
+            wall,
+            soft(
+                Some(now + Duration::from_secs(3600)),
+                Some(wall - Duration::from_secs(1)),
+                now + Duration::from_secs(3600),
+                Some(wall + Duration::from_secs(3600)),
+                now + Duration::from_secs(3600),
+                Some(wall + Duration::from_secs(3600)),
+            ),
+        )
+        .expect("wall auth due");
+        assert!(plan.refresh_auth);
+        assert!(plan.refresh_host);
+        assert!(!plan.refresh_attest);
+    }
+
+    #[test]
+    fn invalid_auth_token_error_detects_typed_401() {
+        assert!(body_is_invalid_auth_token(
+            r#"{"error":"invalid_auth_token"}"#
+        ));
+        assert!(!body_is_invalid_auth_token(r#"{"error":"room_exists"}"#));
+        assert!(!body_is_invalid_auth_token("not-json"));
+
+        let err: anyhow::Error = AuthRejectedError {
+            status: 401,
+            body: r#"{"error":"invalid_auth_token"}"#.into(),
+            stage: "create_room",
+        }
+        .into();
+        let wrapped = err.context("refresh host Room Token");
+        assert!(is_invalid_auth_token_error(&wrapped));
+
+        // String-only messages must not trigger path-b retry (typed only).
+        let plain =
+            anyhow!("create room failed status=401 body={{\"error\":\"invalid_auth_token\"}}");
+        assert!(!is_invalid_auth_token_error(&plain));
+
+        let wrong_status: anyhow::Error = AuthRejectedError {
+            status: 403,
+            body: r#"{"error":"invalid_auth_token"}"#.into(),
+            stage: "issue_host_token",
+        }
+        .into();
+        assert!(!is_invalid_auth_token_error(&wrong_status));
+    }
+
     fn test_chain(source: AuthCredentialSource) -> HostCredentialChain {
         let pop = alchemy_protocol::wire_crypto::generate_signing_key();
+        let wall_soft = SystemTime::now() + Duration::from_secs(120);
+        let wall_hard = SystemTime::now() + Duration::from_secs(300);
         HostCredentialChain {
             auth: HostAuthSession {
                 access_token: "old".into(),
@@ -1185,16 +1453,22 @@ mod tests {
                 source,
             },
             auth_refresh_at: None,
+            auth_refresh_wall_at: None,
             auth_hard_expire_at: hard_expire_deadline(60),
+            auth_hard_expire_wall_at: hard_expire_deadline_wall(60),
             host_token: "host".into(),
             pop_key: pop.clone(),
             host_sub: "sub".into(),
             host_refresh_at: Instant::now() + Duration::from_secs(120),
+            host_refresh_wall_at: wall_soft,
             host_hard_expire_at: Instant::now() + Duration::from_secs(300),
+            host_hard_expire_wall_at: wall_hard,
             host_attestation: "att".into(),
             host_generation: 1,
             attest_refresh_at: Instant::now() + Duration::from_secs(120),
+            attest_refresh_wall_at: wall_soft,
             attest_hard_expire_at: Instant::now() + Duration::from_secs(300),
+            attest_hard_expire_wall_at: wall_hard,
             wire_cap: "cap".into(),
             room_key: [0u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN],
             room_key_epoch: 0,
@@ -1263,13 +1537,9 @@ mod tests {
             })
             .unwrap();
         let now = Instant::now();
-        let plan = plan_credential_refresh(
-            now,
-            chain.auth_refresh_at,
-            chain.host_refresh_at,
-            chain.attest_refresh_at,
-        )
-        .expect("host soft-due after push");
+        let wall = SystemTime::now();
+        let plan = plan_credential_refresh(now, wall, CredentialSoftDeadlines::from_chain(&chain))
+            .expect("host soft-due after push");
         assert!(!plan.refresh_auth);
         assert!(plan.refresh_host);
         assert_eq!(chain.auth.access_token, "brokered.jwt");
