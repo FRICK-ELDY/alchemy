@@ -510,6 +510,12 @@ fn bind_room_after_join_inner(
             shared.get_zenoh_connect()
         );
     }
+    // Manifest GET / Presence need JWKS before the bus can Accept (#306). Boot soft-fail can
+    // leave the cache empty; refresh here so cold-join GET is not discarded into the 5s put wait.
+    // Failure is warn-only: bus still starts; fetch_manifest skips GET when cache stays empty.
+    if let Err(err) = shared.world_jwks.refresh() {
+        log::warn!("JWKS refresh before room bus: {err:#}");
+    }
     let bus = {
         let session = zenoh
             .as_ref()
@@ -540,11 +546,6 @@ fn bind_room_after_join_inner(
     // wire key; retain_previous=true here only dual-declared the same jti and risked Delete.
     // Room Token refresh rebind (input publisher) is the sole retain_previous=true path.
     declare_room_alive(shared, session, false).context("liveliness after join")?;
-    // Manifest / Presence need JWKS; boot soft-fail can leave the cache empty for tens of
-    // seconds (Frames dropped, Presence reclaim invisible → no Intent rebind).
-    if let Err(err) = shared.world_jwks.refresh() {
-        log::warn!("JWKS refresh after room bind: {err:#}");
-    }
     Ok(())
 }
 

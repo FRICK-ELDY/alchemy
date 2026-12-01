@@ -140,6 +140,29 @@ impl WorldJwks {
             .expect("spawn world-jwks-refresh");
     }
 
+    /// True when decode can succeed without HTTP: non-empty and not hard-stale (x0044 / #306).
+    ///
+    /// Soft-stale still returns true (SWR). On hard-stale this is **intentionally impure**: same
+    /// side effects as [`Self::decode_claims`] (metrics `inc_jwks_hard_stale` +
+    /// [`Self::kick_refresh_hard_stale`] with cooldown) so cold-join Manifest GET skips the short
+    /// query budget **and** still arms background refresh instead of waiting for a later decode.
+    pub fn has_usable_keys(&self) -> bool {
+        let Ok(cache) = self.cache.read() else {
+            return false;
+        };
+        if cache.keys.is_empty() {
+            return false;
+        }
+        if cache.fetched_at.elapsed() > JWKS_HARD_TTL {
+            drop(cache);
+            // Parity with decode_claims hard-stale branch (not a pure predicate).
+            self.with_metrics(|m| m.inc_jwks_hard_stale());
+            self.kick_refresh_hard_stale();
+            return false;
+        }
+        true
+    }
+
     /// Fetch JWKS over HTTP (startup / background only — not from `decode_claims`).
     pub fn refresh(&self) -> Result<()> {
         let agent = ureq::AgentBuilder::new().timeout(JWKS_HTTP_TIMEOUT).build();
@@ -382,6 +405,19 @@ mod tests {
         assert!(jwks
             .decode_claims::<TinyClaims>(&token, &validation)
             .is_ok());
+    }
+
+    #[test]
+    fn has_usable_keys_false_when_empty_or_hard_stale() {
+        let jwks = WorldJwks::new("http://127.0.0.1:9");
+        assert!(!jwks.has_usable_keys());
+
+        let (jwks, _, _) = test_rsa_jwt();
+        assert!(jwks.has_usable_keys());
+        jwks.set_fetched_at_age_for_test(Duration::from_secs(61));
+        assert!(jwks.has_usable_keys(), "soft-stale still usable (SWR)");
+        jwks.set_fetched_at_age_for_test(Duration::from_secs(301));
+        assert!(!jwks.has_usable_keys(), "hard-stale must skip Manifest GET");
     }
 
     #[test]
