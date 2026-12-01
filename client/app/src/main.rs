@@ -69,7 +69,31 @@ pub use room::{bind_room_after_join, close_zenoh, join_room_with_access, leave_r
 
 const DEFAULT_ROOM_ID: &str = "local";
 
+const USAGE: &str = "\
+Alchemy client — desktop / XR client.
+
+Usage:
+  client [-h|--help]
+
+Options:
+  -h, --help    Print this help and exit (no network, no login)
+
+Configuration is via environment variables (other CLI flags are not supported):
+  ROOM_ID                 Room id (default: local)
+  AUTH_URL                Auth server base URL
+  WORLD_URL               World server base URL
+  ASSETS_URL              Assets server base URL
+  ZENOH_CONNECT           Zenoh connect endpoint
+  AUTH_USER               Silent login username (CI / smoke)
+  AUTH_PASSWORD           Silent login password (required with AUTH_USER in release)
+  ALCHEMY_AUTH_TOKEN      Bearer access token (skips password login)
+  ALCHEMY_FORCE_DESKTOP   If set, force Desktop surface (skip OpenXR)
+  RUST_LOG                Log filter (default: info)
+";
+
 fn main() -> Result<()> {
+    zenoh_connect::early_cli_or_exit(USAGE);
+
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let prefs = operator_prefs::load();

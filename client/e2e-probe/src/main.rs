@@ -39,6 +39,68 @@ const DEFAULT_AUTH_USER: &str = "alice";
 const DEFAULT_AUTH_PASSWORD: &str = "Password1";
 const DEFAULT_TIMEOUT_SECS: u64 = 45;
 
+/// Defaults in this text must match `DEFAULT_*` above (`concat!` cannot use const items).
+/// Drift is caught by `usage_defaults_match_consts` below.
+const USAGE: &str = "\
+Alchemy e2e-probe — hermetic E2E probe (no GUI).
+
+Usage:
+  e2e-probe [-h|--help]
+
+Options:
+  -h, --help    Print this help and exit (no network, no login)
+
+Requires a running auth/world/assets/zenoh stack (e.g. docker-compose.e2e.yml).
+Configuration is via environment variables (other CLI flags are not supported):
+  AUTH_URL            Auth base URL (default: http://127.0.0.1:4102)
+  WORLD_URL           World base URL (default: http://127.0.0.1:4103)
+  ASSETS_URL          Assets base URL (default: http://127.0.0.1:4104)
+  ZENOH_CONNECT       Zenoh connect endpoint (default: tcp/127.0.0.1:7547)
+  ROOM_ID             Room id (default: local)
+  AUTH_USER           Login username (default: alice)
+  AUTH_PASSWORD       Login password (default: set; see source)
+  E2E_TIMEOUT_SECS    Overall timeout seconds (default: 45)
+  RUST_LOG            Log filter (default: info)
+";
+
+#[cfg(test)]
+mod usage_sync_tests {
+    use super::*;
+
+    #[test]
+    fn usage_defaults_match_consts() {
+        assert!(
+            USAGE.contains(DEFAULT_AUTH_URL),
+            "USAGE AUTH_URL default drifted from DEFAULT_AUTH_URL"
+        );
+        assert!(
+            USAGE.contains(DEFAULT_WORLD_URL),
+            "USAGE WORLD_URL default drifted from DEFAULT_WORLD_URL"
+        );
+        assert!(
+            USAGE.contains(DEFAULT_ASSETS_URL),
+            "USAGE ASSETS_URL default drifted from DEFAULT_ASSETS_URL"
+        );
+        assert!(
+            USAGE.contains(DEFAULT_ZENOH_CONNECT),
+            "USAGE ZENOH_CONNECT default drifted from DEFAULT_ZENOH_CONNECT"
+        );
+        assert!(
+            USAGE.contains(DEFAULT_ROOM_ID),
+            "USAGE ROOM_ID default drifted from DEFAULT_ROOM_ID"
+        );
+        assert!(
+            USAGE.contains(DEFAULT_AUTH_USER),
+            "USAGE AUTH_USER default drifted from DEFAULT_AUTH_USER"
+        );
+        let timeout = DEFAULT_TIMEOUT_SECS.to_string();
+        assert!(
+            USAGE.contains(&timeout),
+            "USAGE E2E_TIMEOUT_SECS default drifted from DEFAULT_TIMEOUT_SECS"
+        );
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct AuthSession {
     access_token: String,
@@ -407,6 +469,8 @@ fn frame_has_user_root(frame: &RenderFrame) -> bool {
 }
 
 fn main() -> Result<()> {
+    zenoh_connect::early_cli_or_exit(USAGE);
+
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let auth_url = env_or("AUTH_URL", DEFAULT_AUTH_URL);
