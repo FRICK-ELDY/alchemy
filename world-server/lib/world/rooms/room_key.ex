@@ -137,26 +137,20 @@ defmodule World.Rooms.RoomKey do
     end
   end
 
-  defp accumulate_relation_rotate(room, acc) do
-    case maybe_relation_rotate_test_inject(acc) do
-      {:halt, _} = halt -> halt
-      :cont -> do_accumulate_relation_rotate(room, acc)
-    end
-  end
-
-  # Compiled only under MIX_ENV=test — absent from prod/dev beams (no runtime get_env).
+  # Test inject is compiled only under MIX_ENV=test — absent from prod/dev beams.
   if Mix.env() == :test do
-    defp maybe_relation_rotate_test_inject(acc) do
+    defp accumulate_relation_rotate(room, acc) do
       case Application.get_env(:world, :relation_rotate_fail_after) do
         n when is_integer(n) and n >= 0 and length(acc) >= n ->
           {:halt, {:error, :storage_error}}
 
         _ ->
-          :cont
+          do_accumulate_relation_rotate(room, acc)
       end
     end
   else
-    defp maybe_relation_rotate_test_inject(_acc), do: :cont
+    defp accumulate_relation_rotate(room, acc),
+      do: do_accumulate_relation_rotate(room, acc)
   end
 
   defp do_accumulate_relation_rotate(room, acc) do
