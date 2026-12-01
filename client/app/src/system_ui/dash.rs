@@ -1111,9 +1111,9 @@ impl DashState {
         }
     }
 
-    /// Live session for Save Changes hit (x00b7).
+    /// Live session gate for Save Changes (x00b7).
     /// Same Live gate as Inventory: Desktop `inventory_live_allowed`, XR `inventory_live_peer`
-    /// (Waiting / KeyStale / Entering stay non-hittable on both surfaces).
+    /// (Waiting / KeyStale / Entering are not Live on either surface).
     pub fn room_save_live(&self) -> bool {
         if self.home_session_actions_enabled {
             self.inventory_live_allowed()
@@ -1122,14 +1122,22 @@ impl DashState {
         }
     }
 
-    /// True while a Save put is in flight (debounce - x00b7).
+    /// True while a Save put is in flight (`saving*` prefix; hit debounce - x00b7).
+    /// Narrower than paint progress: bind-wait statuses are progress-colored but not busy.
     pub fn room_save_busy(&self) -> bool {
         self.room_save_status.starts_with("saving")
     }
 
-    /// Soft-enabled Save hit target (Live + host Token soft gate + not busy).
-    pub fn room_save_hittable(&self) -> bool {
+    /// Soft-armed Save appearance: Live + host Token soft gate + not busy.
+    /// Final authorization still belongs to world (`active_host ∩ scene_writer`).
+    pub fn room_save_soft_enabled(&self) -> bool {
         self.room_save_live() && self.room_save_enabled && !self.room_save_busy()
+    }
+
+    /// Whether Save Changes registers a hit target (#329).
+    /// Live + not busy: soft-disabled guests can click for a reason; not-Live stays non-hit.
+    pub fn room_save_hit_enabled(&self) -> bool {
+        self.room_save_live() && !self.room_save_busy()
     }
 
     /// Value written to SharedDashLogic.in_session for Desktop↔XR chrome sync.
@@ -1547,14 +1555,15 @@ fn build_session_shell_view(
     }
 
     // Save Changes: overlay->canonical (x00b7). Desktop + XR (chrome-synced soft enable).
+    // Soft-disabled (Live, no host Token) still hits so click can show why (#329).
     let save = Rect::new(cx, y + 8.0, 180.0, 36.0);
-    let can_save = state.room_save_hittable();
-    let save_bg = if can_save {
+    let soft_enabled = state.room_save_soft_enabled();
+    let save_bg = if soft_enabled {
         state.interact(WidgetId::RoomSaveChanges, ACCENT)
     } else {
         Color::rgba(0.18, 0.18, 0.20, 0.85)
     };
-    let save_fg = if can_save { TEXT } else { MUTED };
+    let save_fg = if soft_enabled { TEXT } else { MUTED };
     view.push_rect(save, save_bg);
     view.push_label(
         Rect::new(save.x + 12.0, save.y + 10.0, 156.0, 16.0),
@@ -1562,7 +1571,7 @@ fn build_session_shell_view(
         save_fg,
         1.1,
     );
-    if can_save {
+    if state.room_save_hit_enabled() {
         view.register_hit(WidgetId::RoomSaveChanges, save);
     }
     let help = if !state.room_save_status.is_empty() {
@@ -1574,7 +1583,37 @@ fn build_session_shell_view(
     } else {
         "Save Changes - merge session overlay into the room scene."
     };
-    view.push_label(Rect::new(cx, save.y + 42.0, cw, 32.0), help, MUTED, 1.0);
+    let (help_color, help_scale) = room_save_status_paint(&state.room_save_status);
+    view.push_label(
+        Rect::new(cx, save.y + 42.0, cw, 32.0),
+        help,
+        help_color,
+        help_scale,
+    );
+}
+
+/// Soft-gate status while Intent bind is pending (Inventory / Room Save share this copy).
+/// Room Save progress paint matches this constant exactly — not free-text English probes.
+pub const INTENT_BIND_PENDING_STATUS: &str = "Intent bind in progress — wait a moment";
+
+/// Status line paint for Save Changes (#329): MUTED help / green saved / yellow progress / orange fail.
+fn room_save_status_paint(status: &str) -> (Color, f32) {
+    if status.is_empty() {
+        (MUTED, 1.0)
+    } else if status == "saved" {
+        (Color::rgba(0.55, 0.85, 0.55, 1.0), 1.1)
+    } else if room_save_status_is_progress(status) {
+        (Color::rgba(0.95, 0.75, 0.35, 1.0), 1.1)
+    } else {
+        (Color::rgba(0.95, 0.55, 0.35, 1.0), 1.1)
+    }
+}
+
+/// Paint-time progress (wider than [`DashState::room_save_busy`]).
+/// `busy` = put in flight only (`saving*`, hit debounce). Progress paint also includes
+/// soft-gate wait via [`INTENT_BIND_PENDING_STATUS`] exact match.
+fn room_save_status_is_progress(status: &str) -> bool {
+    status.starts_with("saving") || status == INTENT_BIND_PENDING_STATUS
 }
 
 /// Room tab body: Settings / Users / Permissions sub-menus (x00b6).
@@ -4388,7 +4427,7 @@ mod tests {
 
     #[test]
     fn xr_apply_chrome_echoes_room_save_enable_and_status() {
-        // x00b7: Desktop soft-enable / status must reach XR so Save is hittable.
+        // x00b7: Desktop soft-enable + status must reach XR for armed look / feedback.
         let logic = SharedDashLogic {
             open: true,
             tab: DashTab::Room,
@@ -4414,6 +4453,98 @@ mod tests {
         assert!(xr.inventory_live_peer);
         assert!(xr.room_save_enabled);
         assert_eq!(xr.room_save_status, "saved");
-        assert!(xr.room_save_hittable());
+        assert!(xr.room_save_soft_enabled());
+        assert!(xr.room_save_hit_enabled());
+    }
+
+    fn room_view(state: &DashState) -> AdaptedLayout {
+        let mut view = AdaptedLayout::default();
+        build_room_view(&mut view, state);
+        view
+    }
+
+    fn has_room_save_hit(view: &AdaptedLayout) -> bool {
+        view.hits
+            .iter()
+            .any(|hit| hit.widget == WidgetId::RoomSaveChanges)
+    }
+
+    #[test]
+    fn room_save_soft_disabled_still_registers_hit() {
+        // #329: Live soft-disable keeps muted look but hit remains so click can show a reason.
+        let state = DashState {
+            open: true,
+            shell: OnboardingShell::Dash,
+            tab: DashTab::Room,
+            room_sub_tab: RoomSubTab::Settings,
+            canvas_w: 960.0,
+            canvas_h: 540.0,
+            worlds_in_room: true,
+            room_save_enabled: false,
+            room_save_status: String::new(),
+            home_session_actions_enabled: true,
+            ..Default::default()
+        };
+        assert!(state.room_save_live());
+        assert!(!state.room_save_soft_enabled());
+        assert!(state.room_save_hit_enabled());
+        assert!(has_room_save_hit(&room_view(&state)));
+    }
+
+    #[test]
+    fn room_save_busy_does_not_register_hit() {
+        // #329: in-flight Save stays non-hit (debounce).
+        let state = DashState {
+            open: true,
+            shell: OnboardingShell::Dash,
+            tab: DashTab::Room,
+            room_sub_tab: RoomSubTab::Settings,
+            canvas_w: 960.0,
+            canvas_h: 540.0,
+            worlds_in_room: true,
+            room_save_enabled: true,
+            room_save_status: "saving…".into(),
+            home_session_actions_enabled: true,
+            ..Default::default()
+        };
+        assert!(state.room_save_busy());
+        assert!(!state.room_save_soft_enabled());
+        assert!(!state.room_save_hit_enabled());
+        assert!(!has_room_save_hit(&room_view(&state)));
+    }
+
+    #[test]
+    fn room_save_not_live_does_not_register_hit() {
+        // #329: Waiting / not-Live stays non-hit; only Live soft-disable gets click-reason.
+        let state = DashState {
+            open: true,
+            shell: OnboardingShell::Dash,
+            tab: DashTab::Room,
+            room_sub_tab: RoomSubTab::Settings,
+            canvas_w: 960.0,
+            canvas_h: 540.0,
+            worlds_in_room: true,
+            worlds_waiting_host: true,
+            room_save_enabled: false,
+            room_save_status: String::new(),
+            home_session_actions_enabled: true,
+            ..Default::default()
+        };
+        assert!(!state.room_save_live());
+        assert!(!state.room_save_soft_enabled());
+        assert!(!state.room_save_hit_enabled());
+        assert!(!has_room_save_hit(&room_view(&state)));
+    }
+
+    #[test]
+    fn room_save_status_progress_classified_separately_from_fail() {
+        assert!(room_save_status_is_progress(INTENT_BIND_PENDING_STATUS));
+        assert!(room_save_status_is_progress("saving…"));
+        // Free-text "in progress" must not classify as progress (avoid English coupling).
+        assert!(!room_save_status_is_progress("upload in progress somehow"));
+        assert!(!room_save_status_is_progress(
+            "active host Token required to Save (scene writer enforced by world)"
+        ));
+        assert!(!room_save_status_is_progress("saved"));
     }
 }
