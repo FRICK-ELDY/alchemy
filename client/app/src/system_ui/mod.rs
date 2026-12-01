@@ -1993,18 +1993,63 @@ pub enum UiAction {
     HierarchyCollapseToggle(u32),
 }
 
-fn chrono_lite_now() -> String {
+/// Format wall-clock components as zero-padded `HH:MM:SS`.
+fn format_hms(h: u32, m: u32, s: u32) -> String {
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// UTC `HH:MM:SS` from UNIX epoch (fallback when OS local time is unavailable).
+#[cfg(not(windows))]
+fn chrono_lite_now_utc() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // Local offset is not applied (UTC) - good enough for Slice E stub clock.
     let s = secs % 86400;
-    let h = s / 3600;
-    let m = (s % 3600) / 60;
-    let sec = s % 60;
-    format!("{h:02}:{m:02}:{sec:02}")
+    format_hms((s / 3600) as u32, ((s % 3600) / 60) as u32, (s % 60) as u32)
+}
+
+/// Local wall clock for chrome (`time_label`). OS TZ / DST via platform APIs.
+fn chrono_lite_now() -> String {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        // SAFETY: GetLocalTime returns a populated SYSTEMTIME by value.
+        let st = unsafe { GetLocalTime() };
+        format_hms(
+            u32::from(st.wHour),
+            u32::from(st.wMinute),
+            u32::from(st.wSecond),
+        )
+    }
+    #[cfg(unix)]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        // Desktop targets use 64-bit time_t; on 32-bit time_t this overflows (Y2038).
+        let Ok(secs): Result<libc::time_t, _> = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            .try_into()
+        else {
+            // Same path as localtime_r failure — avoid a saturated local wall clock.
+            return chrono_lite_now_utc();
+        };
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+        // SAFETY: localtime_r writes a valid tm on success; null means failure → UTC fallback.
+        let ptr = unsafe { libc::localtime_r(&secs, tm.as_mut_ptr()) };
+        if ptr.is_null() {
+            return chrono_lite_now_utc();
+        }
+        // SAFETY: localtime_r initialized tm when it returned non-null.
+        let tm = unsafe { tm.assume_init() };
+        format_hms(tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        chrono_lite_now_utc()
+    }
 }
 
 #[cfg(test)]
@@ -2554,6 +2599,30 @@ mod tests {
             );
         }
         assert!(ui.settings_overlay().is_none());
+    }
+
+    #[test]
+    fn format_hms_zero_pads_boundaries() {
+        assert_eq!(format_hms(0, 0, 0), "00:00:00");
+        assert_eq!(format_hms(23, 59, 59), "23:59:59");
+        assert_eq!(format_hms(7, 5, 9), "07:05:09");
+    }
+
+    #[test]
+    fn chrono_lite_now_matches_hh_mm_ss() {
+        let label = chrono_lite_now();
+        assert_eq!(label.len(), 8, "expected HH:MM:SS, got {label}");
+        let bytes = label.as_bytes();
+        assert_eq!(bytes[2], b':');
+        assert_eq!(bytes[5], b':');
+        assert!(bytes[0].is_ascii_digit() && bytes[1].is_ascii_digit());
+        assert!(bytes[3].is_ascii_digit() && bytes[4].is_ascii_digit());
+        assert!(bytes[6].is_ascii_digit() && bytes[7].is_ascii_digit());
+        let h: u32 = label[0..2].parse().unwrap();
+        let m: u32 = label[3..5].parse().unwrap();
+        let s: u32 = label[6..8].parse().unwrap();
+        // POSIX tm_sec may be 60 during a leap second.
+        assert!(h <= 23 && m <= 59 && s <= 60, "out of range: {label}");
     }
 
     #[test]
