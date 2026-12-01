@@ -338,7 +338,8 @@ fn fetch_snapshot_interest(
     let mut applied = false;
     let mut dropped_limits: u64 = 0;
     let mut dropped_aead: u64 = 0;
-    match session.get(&key).wait() {
+    // Cap get so cold-join Manifest→snapshot (and gap) cannot stall threads on Zenoh's 10s default.
+    match session.get(&key).timeout(SNAPSHOT_GET_TIMEOUT).wait() {
         Ok(receiver) => {
             while let Ok(reply) = receiver.recv() {
                 match reply.result() {
@@ -386,6 +387,8 @@ fn fetch_snapshot_interest(
                                             *slot = Some(next);
                                         }
                                     }
+                                    // One success is enough (storage + queryable may both reply).
+                                    break;
                                 }
                             }
                             Err(err) => log::warn!("snapshot decode failed: {err}"),
@@ -401,10 +404,18 @@ fn fetch_snapshot_interest(
         log::info!("snapshot gate: dropped_limits={dropped_limits} dropped_aead={dropped_aead}");
     }
     if !applied {
-        log::warn!("snapshot not applied yet; will retry on next Manifest or frame gap");
+        // Do not blame "timeout" alone — reply_err / AEAD / decode / apply drop share this path.
+        // `SNAPSHOT_GET_TIMEOUT` is only the get budget (Zenoh default 10s is not used).
+        log::warn!(
+            "snapshot not applied yet (get_budget={}ms dropped_aead={dropped_aead} dropped_limits={dropped_limits}); will retry on next Manifest or frame gap",
+            SNAPSHOT_GET_TIMEOUT.as_millis()
+        );
     }
     applied
 }
+
+/// Cap snapshot get (Zenoh default query timeout is 10s; #306 cold-join / gap bound).
+const SNAPSHOT_GET_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Minimum spacing between gap-triggered snapshot gets (x0024). Applied **before**
 /// `fetch_snapshot` so success and failure share the same 500ms wait (load shed;

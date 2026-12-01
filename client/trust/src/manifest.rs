@@ -354,6 +354,86 @@ mod tests {
         (jwks, encoding)
     }
 
+    /// #306 cold-join GET: empty watermarks + valid seal/attest → Accept sets `host_pub`.
+    #[test]
+    fn cold_join_accept_sets_host_pub_from_empty_watermarks() {
+        let (jwks, encoding) = test_rsa_jwks();
+        let seal = ManifestSealVerifier::new(Arc::clone(&jwks), "local");
+        let attest = HostAttestationVerifier::new(jwks, "local");
+        let host_pub = [3u8; 32];
+        let mut wm = TrustWatermarks::default();
+        assert!(wm.host_pub.is_none());
+
+        let host_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(host_pub);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("t".into());
+        let attest_jwt = encode(
+            &header,
+            &AttestClaims {
+                typ: "host_attestation",
+                sub: "s",
+                room_id: "local",
+                host_pub: host_b64,
+                host_generation: 1,
+                exp: now + 600,
+                iss: "alchemy-world",
+                aud: "alchemy-host-attestation",
+            },
+            &encoding,
+        )
+        .expect("attest jwt");
+        let mut manifest = SceneManifest {
+            room_id: "local".into(),
+            revision: 1,
+            entries: vec![],
+            locomotion: None,
+            protocol_pin: PROTOCOL_PIN.into(),
+            host_pub: host_pub.to_vec(),
+            host_attestation: attest_jwt,
+            world_seal: String::new(),
+            host_generation: 1,
+        };
+        let body_hex = manifest_seal_blake3_hex(&manifest);
+        manifest.world_seal = encode(
+            &header,
+            &SealClaims {
+                typ: "manifest_seal",
+                sub: "s",
+                room_id: "local",
+                revision: 1,
+                host_generation: 1,
+                manifest_blake3: body_hex,
+                exp: now + 600,
+                iss: "alchemy-world",
+                aud: "alchemy-manifest-seal",
+            },
+            &encoding,
+        )
+        .expect("seal jwt");
+
+        let bytes = manifest.encode_to_vec();
+        match process_manifest_plaintext(&bytes, "local", &mut wm, &seal, &attest) {
+            TrustOutcome::Accept {
+                generation_changed, ..
+            } => {
+                assert!(!generation_changed);
+                assert_eq!(wm.host_pub.as_deref(), Some(host_pub.as_slice()));
+                assert_eq!(
+                    wm.manifest_gen_rev,
+                    Some(GenRev {
+                        host_generation: 1,
+                        revision: 1
+                    })
+                );
+            }
+            other => panic!("expected Accept for cold-join Manifest, got {other:?}"),
+        }
+    }
+
     /// Valid seal+attest but revision regression → GenRev Discard; joined watermarks frozen.
     #[test]
     fn joined_gen_rev_regression_discards_without_mutating_watermarks() {

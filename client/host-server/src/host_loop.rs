@@ -65,6 +65,45 @@ pub(crate) fn read_publish_gate(
     }
 }
 
+/// Manifest GET (`…/manifest` queryable) gate — same fail-closed shape as snapshot (#306).
+///
+/// `None` = reply with sealed `manifest_bytes`. `Some(msg)` = `reply_err(msg)`.
+pub(crate) fn manifest_query_reply_err(
+    publish_allowed: bool,
+    manifest_bytes: &[u8],
+) -> Option<&'static str> {
+    if !publish_allowed {
+        Some("manifest unavailable (credential hard expiry)")
+    } else if manifest_bytes.is_empty() {
+        Some("manifest not ready")
+    } else {
+        None
+    }
+}
+
+/// One locked read: publish gate + Manifest body for GET reply (#306; avoid gate/bytes TOCTOU).
+pub(crate) fn read_manifest_query_snapshot(
+    snapshot: &RwLock<HostPublishSnapshot>,
+    now: Instant,
+) -> (bool, Vec<u8>) {
+    match snapshot.read() {
+        Ok(guard) => {
+            let publish_allowed = publish_allowed_dual(
+                now,
+                guard.hard_expire_at,
+                std::time::SystemTime::now(),
+                guard.hard_expire_wall_at,
+                guard.publish_allowed,
+            );
+            (publish_allowed, guard.manifest_bytes.clone())
+        }
+        Err(_) => {
+            log::error!("publish snapshot RwLock poisoned; aborting host-server");
+            std::process::exit(78);
+        }
+    }
+}
+
 /// One locked read: `(epoch, revision, bytes)` when worker advanced past `current_epoch`.
 fn take_manifest_if_newer(
     snapshot: &RwLock<HostPublishSnapshot>,
@@ -1120,6 +1159,48 @@ mod tests {
     use super::*;
     use crate::sim::{demo_entries_for_test, LocoMode};
     use alchemy_protocol::DEFAULT_MOVE_SPEED;
+
+    #[test]
+    fn manifest_query_reply_err_gate_and_empty() {
+        assert_eq!(
+            manifest_query_reply_err(false, b"sealed"),
+            Some("manifest unavailable (credential hard expiry)")
+        );
+        assert_eq!(
+            manifest_query_reply_err(true, b""),
+            Some("manifest not ready")
+        );
+        assert_eq!(manifest_query_reply_err(true, b"sealed"), None);
+    }
+
+    #[test]
+    fn read_manifest_query_snapshot_atomic_gate_and_bytes() {
+        let snap = RwLock::new(HostPublishSnapshot {
+            publish_allowed: true,
+            hard_expire_at: None,
+            hard_expire_wall_at: None,
+            host_generation: 1,
+            manifest_bytes: b"body".to_vec(),
+            manifest_revision: 1,
+            manifest_epoch: 0,
+        });
+        let (allowed, bytes) = read_manifest_query_snapshot(&snap, Instant::now());
+        assert!(allowed);
+        assert_eq!(bytes, b"body");
+
+        {
+            let mut g = snap.write().unwrap();
+            g.publish_allowed = false;
+            g.manifest_bytes = b"stale".to_vec();
+        }
+        let (allowed, bytes) = read_manifest_query_snapshot(&snap, Instant::now());
+        assert!(!allowed);
+        assert_eq!(bytes, b"stale");
+        assert_eq!(
+            manifest_query_reply_err(allowed, &bytes),
+            Some("manifest unavailable (credential hard expiry)")
+        );
+    }
 
     fn test_loop(publish_allowed: bool) -> HostLoop {
         let entries = demo_entries_for_test();

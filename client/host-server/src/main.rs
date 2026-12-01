@@ -7,11 +7,12 @@
 //! - SceneManifest from world DemoScene + attestation + seal; Frames / Presence signed (x0027)
 //! - x003d: credential / ManifestSeal HTTP on a background worker; physics evaluates
 //!   hard expiry each tick. Transient refresh failure keeps last good creds; hard expiry
-//!   stops Manifest/Presence/Frame/**snapshot queryable** without exiting the process.
+//!   stops Manifest/Presence/Frame/**snapshot+manifest queryables** without exiting the process.
 //!   Resume synthesizes wire `removes` + full upserts from the last `last_sent` view
 //! - x0042: Zenoh Frame/Manifest/Presence `put().wait()` on `zenoh-publish`; physics
 //!   submits wire-agnostic pose samples / jobs (encode+sign stay in the worker)
 //! - `…/snapshot` queryable for late join (refused while gated); pure pose deltas
+//! - `…/manifest` queryable for cold join host_pub (#306; same AEAD as put; refused while gated / empty)
 //! - `…/sim_state` queryable for planned handover (x00b0; Room AEAD + host sig; refused while gated)
 //! - `ALCHEMY_HOST_BOOT_MODE=cold|planned_handover|crash_promote` (default cold)
 //! - Empty deltas: **no publish and no `net_tick` advance**; snapshot tick = last published (x0024)
@@ -82,7 +83,10 @@ use alchemy_protocol::{
 };
 use anyhow::{Context, Result};
 use finite::{input_event_is_finite, sanitize_release_velocity};
-use host_loop::{read_publish_gate, HostLoop, HostLoopParts, NET_HZ, PHYSICS_HZ};
+use host_loop::{
+    manifest_query_reply_err, read_manifest_query_snapshot, read_publish_gate, HostLoop,
+    HostLoopParts, NET_HZ, PHYSICS_HZ,
+};
 use intent_rate::IntentRateLimiter;
 use network_worker::{spawn_network_worker, NetworkWorkerConfig};
 use presence::{lock_or_fatal, PresenceIntents, PRESENCE_SLOT_TTL};
@@ -346,6 +350,59 @@ fn spawn_input_gate(
             }
         })
         .context("spawn input thread")?;
+    Ok(())
+}
+
+fn spawn_manifest_queryable(
+    session: zenoh::Session,
+    manifest_key_expr: String,
+    publish_snapshot: Arc<RwLock<HostPublishSnapshot>>,
+    room_id: String,
+    room_aead: room_aead::SharedRoomAead,
+) -> Result<()> {
+    let queryable = session
+        .declare_queryable(manifest_key_expr.clone())
+        .wait()
+        .map_err(|e| anyhow::anyhow!("declare_queryable manifest failed: {e}"))?;
+
+    thread::Builder::new()
+        .name("zenoh-manifest-q".into())
+        .spawn(move || {
+            log::info!("queryable ready on {manifest_key_expr}");
+            while let Ok(query) = queryable.recv() {
+                // x003d / #306: hard-expiry fail-closed includes Manifest GET.
+                // Single read so gate + bytes cannot split across hard-expiry.
+                let (publish_allowed, bytes) =
+                    read_manifest_query_snapshot(&publish_snapshot, Instant::now());
+                if let Some(err) = manifest_query_reply_err(publish_allowed, &bytes) {
+                    if let Err(reply_err) = query.reply_err(err).wait() {
+                        log::warn!("manifest reply_err failed: {reply_err}");
+                    }
+                    continue;
+                }
+                let key = manifest_key_expr.clone();
+                let env = match room_aead::seal_shared(
+                    &room_aead,
+                    &room_id,
+                    AeadKind::Manifest,
+                    &bytes,
+                ) {
+                    Ok(env) => env,
+                    Err(err) => {
+                        log::warn!("manifest AEAD seal failed: {err}");
+                        if let Err(reply_err) = query.reply_err("manifest AEAD seal failed").wait()
+                        {
+                            log::warn!("manifest reply_err failed: {reply_err}");
+                        }
+                        continue;
+                    }
+                };
+                if let Err(err) = query.reply(key, env).wait() {
+                    log::warn!("manifest reply failed: {err}");
+                }
+            }
+        })
+        .context("spawn manifest queryable thread")?;
     Ok(())
 }
 
@@ -1003,7 +1060,7 @@ fn main() -> Result<()> {
         hard_expire_wall,
         0,
     )));
-    // Snapshot + sim_state queryables are declared AFTER boot fetch (below) so
+    // Snapshot / Manifest / sim_state queryables are declared AFTER boot fetch (below) so
     // planned/crash get cannot race our own not-ready replies against the old host.
     // Ops: until that declare, late-join / concurrent promote gets no local answer
     // (window is intentional; only the previous host should serve during fetch).
@@ -1180,6 +1237,14 @@ fn main() -> Result<()> {
         room_id.clone(),
         Arc::clone(&room_aead),
         Arc::clone(&live_edit),
+    )?;
+    // #306: cold-join GET on the same …/manifest key (put path stays latest).
+    spawn_manifest_queryable(
+        session.clone(),
+        manifest_key(&room_id, &wire_cap),
+        Arc::clone(&publish_snapshot),
+        room_id.clone(),
+        Arc::clone(&room_aead),
     )?;
     spawn_sim_state_queryable(
         session.clone(),
