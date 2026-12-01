@@ -5,11 +5,18 @@ defmodule AlchemyAuthClient.Jwks do
   Start with `otp_app:` and usually `name:` (e.g. `World.Auth.Jwks`).
   Reads `:auth_jwks_url` and `:auth_jwks_fetch_on_start` from that OTP app.
 
-  Guarantees (x008c): fetch **failures** stamp the same cooldown as successes;
+  Guarantees (x008c / #310): fetch **failures** stamp the same cooldown as successes;
   `signer_for_kid` miss path replies from cache only (no GenServer-blocking HTTP);
-  in-flight refreshes coalesce. Non-guarantees: host-style soft/hard TTL schedule;
-  auth revocation lists; same HTTP request succeeding after a mid-request key rotate
-  (caller may retry on `:unknown_kid` / `:empty_jwks`).
+  in-flight refreshes coalesce; after a fetch attempt leaves the signer cache
+  **empty**, a background timer retries with exponential backoff (cap 30s) so auth
+  coming up later is picked up without demand-driven traffic.
+
+  Non-guarantees: host-style soft/hard TTL schedule; auth revocation lists; same
+  HTTP request succeeding after a mid-request key rotate (caller may retry on
+  `:unknown_kid` / `:empty_jwks`); accepting JWTs while the cache is empty
+  (fail-closed); proactive empty retry **before** any fetch has been attempted
+  when `:auth_jwks_fetch_on_start` is false (first miss / `refresh` starts the
+  cycle; any fetch that leaves the cache empty schedules the timer).
   """
 
   use GenServer
@@ -20,6 +27,8 @@ defmodule AlchemyAuthClient.Jwks do
 
   # Min interval between outbound JWKS fetches (success or failure; x001f / x008c).
   @fetch_cooldown_ms 1_000
+  # Cap for empty-cache proactive retry backoff (#310).
+  @empty_retry_max_ms 30_000
 
   @doc """
   Starts the JWKS cache.
@@ -28,17 +37,24 @@ defmodule AlchemyAuthClient.Jwks do
   - `:otp_app` (required) — application holding `:auth_jwks_url`
   - `:name` — GenServer name (default `__MODULE__`)
   - `:fetch_cooldown_ms` — storm / failure guard (default #{@fetch_cooldown_ms})
+  - `:empty_retry_max_ms` — empty-cache backoff cap (default #{@empty_retry_max_ms})
   - `:now_ms` — `(() -> integer)` monotonic clock for tests (default `System.monotonic_time/1`)
   """
   def start_link(opts) do
     otp_app = Keyword.fetch!(opts, :otp_app)
     name = Keyword.get(opts, :name, __MODULE__)
     cooldown = Keyword.get(opts, :fetch_cooldown_ms, @fetch_cooldown_ms)
+    empty_max = Keyword.get(opts, :empty_retry_max_ms, @empty_retry_max_ms)
     now_ms = Keyword.get(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
 
     GenServer.start_link(
       __MODULE__,
-      %{otp_app: otp_app, fetch_cooldown_ms: cooldown, now_ms: now_ms},
+      %{
+        otp_app: otp_app,
+        fetch_cooldown_ms: cooldown,
+        empty_retry_max_ms: empty_max,
+        now_ms: now_ms
+      },
       name: name
     )
   end
@@ -69,14 +85,28 @@ defmodule AlchemyAuthClient.Jwks do
     GenServer.call(server, :await_idle, timeout_ms + 1_000)
   end
 
+  @doc false
+  @spec empty_retry_delay_ms(server()) :: pos_integer()
+  def empty_retry_delay_ms(server \\ __MODULE__),
+    do: GenServer.call(server, :empty_retry_delay_ms)
+
   @spec fetch_cooldown_ms() :: pos_integer()
   def fetch_cooldown_ms, do: @fetch_cooldown_ms
 
+  @spec empty_retry_max_ms() :: pos_integer()
+  def empty_retry_max_ms, do: @empty_retry_max_ms
+
   @impl true
-  def init(%{otp_app: otp_app, fetch_cooldown_ms: cooldown, now_ms: now_ms}) do
+  def init(%{
+        otp_app: otp_app,
+        fetch_cooldown_ms: cooldown,
+        empty_retry_max_ms: empty_max,
+        now_ms: now_ms
+      }) do
     state = %{
       otp_app: otp_app,
       fetch_cooldown_ms: cooldown,
+      empty_retry_max_ms: empty_max,
       now_ms: now_ms,
       jwks: %{"keys" => []},
       signers_by_kid: %{},
@@ -84,7 +114,10 @@ defmodule AlchemyAuthClient.Jwks do
       # nil = never attempted (do not use 0; injected clocks often start at 0).
       last_fetch_ms: nil,
       refresh_job: nil,
-      idle_waiters: []
+      idle_waiters: [],
+      # `{timer_ref, msg_ref}` | nil — msg_ref ignores stale deliver-after-cancel.
+      empty_retry_timer: nil,
+      empty_retry_delay_ms: cooldown
     }
 
     {:ok, state, {:continue, :initial_fetch}}
@@ -92,6 +125,7 @@ defmodule AlchemyAuthClient.Jwks do
 
   @impl true
   def terminate(_reason, state) do
+    _ = cancel_empty_retry_timer(state)
     _ = abandon_refresh_job(state)
     :ok
   end
@@ -101,21 +135,13 @@ defmodule AlchemyAuthClient.Jwks do
     if Application.get_env(state.otp_app, :auth_jwks_fetch_on_start, true) do
       case do_fetch(state.otp_app) do
         {:ok, jwks, signers} ->
-          now = state.now_ms.()
-
-          {:noreply,
-           %{
-             state
-             | jwks: jwks,
-               signers_by_kid: signers,
-               fetched_at: div(now, 1000),
-               last_fetch_ms: now
-           }}
+          {:noreply, apply_success(state, jwks, signers)}
 
         {:error, reason} ->
           Logger.warning("auth JWKS initial fetch failed: #{inspect(reason)}")
           # Stamp failure so miss storms do not immediately re-HTTP (x008c).
-          {:noreply, %{state | last_fetch_ms: state.now_ms.()}}
+          state = %{state | last_fetch_ms: state.now_ms.()}
+          {:noreply, schedule_empty_retry_after_failure(state)}
       end
     else
       {:noreply, state}
@@ -124,6 +150,9 @@ defmodule AlchemyAuthClient.Jwks do
 
   @impl true
   def handle_call(:jwks, _from, state), do: {:reply, state.jwks, state}
+
+  def handle_call(:empty_retry_delay_ms, _from, state),
+    do: {:reply, state.empty_retry_delay_ms, state}
 
   def handle_call({:signer_for_kid, kid}, _from, state) do
     case Map.fetch(state.signers_by_kid, kid) do
@@ -144,37 +173,19 @@ defmodule AlchemyAuthClient.Jwks do
 
     case do_fetch(state.otp_app) do
       {:ok, jwks, signers} ->
-        now = state.now_ms.()
-
-        state = %{
-          state
-          | jwks: jwks,
-            signers_by_kid: signers,
-            fetched_at: div(now, 1000),
-            last_fetch_ms: now
-        }
-
+        state = apply_success(state, jwks, signers)
         {:reply, :ok, reply_idle_waiters(state)}
 
       {:error, reason} ->
-        now = state.now_ms.()
-        state = reply_idle_waiters(%{state | last_fetch_ms: now})
-        {:reply, {:error, reason}, state}
+        state = %{state | last_fetch_ms: state.now_ms.()}
+        state = schedule_empty_retry_after_failure(state)
+        {:reply, {:error, reason}, reply_idle_waiters(state)}
     end
   end
 
   def handle_call({:install_test, jwks, signers}, _from, state) do
-    now = state.now_ms.()
     state = abandon_refresh_job(state)
-
-    state = %{
-      state
-      | jwks: jwks,
-        signers_by_kid: signers,
-        fetched_at: div(now, 1000),
-        last_fetch_ms: now
-    }
-
+    state = apply_success(state, jwks, signers)
     {:reply, :ok, reply_idle_waiters(state)}
   end
 
@@ -188,6 +199,13 @@ defmodule AlchemyAuthClient.Jwks do
   end
 
   @impl true
+  def handle_info({:retry_empty_fetch, msg_ref}, %{empty_retry_timer: {_t, msg_ref}} = state) do
+    state = %{state | empty_retry_timer: nil}
+    {:noreply, handle_empty_retry(state)}
+  end
+
+  def handle_info({:retry_empty_fetch, _stale}, state), do: {:noreply, state}
+
   def handle_info({:jwks_fetch_result, ref, result}, %{refresh_job: %{ref: ref}} = state) do
     Process.demonitor(state.refresh_job.mon, [:flush])
     state = apply_fetch_result(result, %{state | refresh_job: nil})
@@ -218,10 +236,31 @@ defmodule AlchemyAuthClient.Jwks do
           last_fetch_ms: now
       })
 
-    {:noreply, state}
+    {:noreply, schedule_empty_retry_after_failure(state)}
   end
 
   def handle_info({:DOWN, _mon, :process, _pid, _reason}, state), do: {:noreply, state}
+
+  defp handle_empty_retry(state) do
+    if not cache_empty?(state) do
+      clear_empty_retry(state)
+    else
+      state = maybe_kick_refresh(state)
+
+      cond do
+        state.refresh_job != nil ->
+          # Fetch in flight; apply_fetch_result will schedule or clear.
+          state
+
+        cache_empty?(state) ->
+          # Still empty and not kicked (cooldown) — keep trying without bumping delay.
+          reschedule_empty_retry_for_cooldown(state)
+
+        true ->
+          state
+      end
+    end
+  end
 
   defp maybe_kick_refresh(state) do
     now = state.now_ms.()
@@ -266,20 +305,85 @@ defmodule AlchemyAuthClient.Jwks do
   end
 
   defp apply_fetch_result({:ok, jwks, signers}, state) do
+    apply_success(state, jwks, signers)
+  end
+
+  defp apply_fetch_result({:error, reason}, state) do
+    Logger.warning("auth JWKS fetch failed: #{inspect(reason)}")
+    state = %{state | last_fetch_ms: state.now_ms.()}
+    schedule_empty_retry_after_failure(state)
+  end
+
+  defp apply_success(state, jwks, signers) do
     now = state.now_ms.()
 
-    %{
+    state = %{
       state
       | jwks: jwks,
         signers_by_kid: signers,
         fetched_at: div(now, 1000),
         last_fetch_ms: now
     }
+
+    if cache_empty?(state) do
+      # 200 with no usable RSA keys — keep probing (#310 fail-closed).
+      schedule_empty_retry_after_failure(state)
+    else
+      clear_empty_retry(state)
+    end
   end
 
-  defp apply_fetch_result({:error, reason}, state) do
-    Logger.warning("auth JWKS fetch failed: #{inspect(reason)}")
-    %{state | last_fetch_ms: state.now_ms.()}
+  defp cache_empty?(state), do: state.signers_by_kid == %{}
+
+  defp schedule_empty_retry_after_failure(state) do
+    if cache_empty?(state) do
+      state = cancel_empty_retry_timer(state)
+      delay = state.empty_retry_delay_ms
+      msg_ref = make_ref()
+      timer_ref = Process.send_after(self(), {:retry_empty_fetch, msg_ref}, delay)
+      next = min(delay * 2, state.empty_retry_max_ms)
+
+      %{
+        state
+        | empty_retry_timer: {timer_ref, msg_ref},
+          empty_retry_delay_ms: next
+      }
+    else
+      clear_empty_retry(state)
+    end
+  end
+
+  defp reschedule_empty_retry_for_cooldown(state) do
+    state = cancel_empty_retry_timer(state)
+    # Wait only the remaining cooldown (same clock as cooled?/1). Do not bump delay.
+    delay = cooldown_remaining_ms(state)
+    msg_ref = make_ref()
+    timer_ref = Process.send_after(self(), {:retry_empty_fetch, msg_ref}, delay)
+    %{state | empty_retry_timer: {timer_ref, msg_ref}}
+  end
+
+  defp cooldown_remaining_ms(%{last_fetch_ms: nil} = state), do: state.fetch_cooldown_ms
+
+  defp cooldown_remaining_ms(state) do
+    rem = state.fetch_cooldown_ms - (state.now_ms.() - state.last_fetch_ms)
+
+    cond do
+      rem <= 0 -> 1
+      rem > state.fetch_cooldown_ms -> state.fetch_cooldown_ms
+      true -> rem
+    end
+  end
+
+  defp clear_empty_retry(state) do
+    state = cancel_empty_retry_timer(state)
+    %{state | empty_retry_delay_ms: state.fetch_cooldown_ms}
+  end
+
+  defp cancel_empty_retry_timer(%{empty_retry_timer: nil} = state), do: state
+
+  defp cancel_empty_retry_timer(%{empty_retry_timer: {timer_ref, _msg_ref}} = state) do
+    _ = Process.cancel_timer(timer_ref)
+    %{state | empty_retry_timer: nil}
   end
 
   defp reply_idle_waiters(%{idle_waiters: []} = state), do: state
