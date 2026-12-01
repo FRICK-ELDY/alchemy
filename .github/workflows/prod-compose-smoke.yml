@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: prod compose config (x003b S2S)
+      - name: prod compose config (x003b / x00a0 S2S)
         run: bash .scripts/smoke-prod-compose.sh
 
   # Optional full boot — release images are slow; PR default stays config-only.
