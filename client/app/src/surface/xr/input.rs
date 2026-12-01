@@ -24,6 +24,65 @@ pub const LASER_TIP_GAP: f32 = 0.02;
 /// Half-extent of the unit laser box on X/Y before scale (meters at length=1 → scaled by radius).
 pub const LASER_RADIUS: f32 = 0.004;
 
+/// Which head-locked / Dash board won the nearest-ray pick (x0102).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiBoardHitKind {
+    Candidates,
+    Keyboard,
+    Dash,
+}
+
+/// Nearest UI board under a ray (candidate / KB / Dash).
+#[derive(Clone, Copy, Debug)]
+pub struct NearestUiBoardHit {
+    pub kind: UiBoardHitKind,
+    pub hit: DashQuadHit,
+}
+
+/// Pick nearest among optional candidate / keyboard / Dash hits.
+pub fn nearest_ui_board_hit(
+    cand: Option<DashQuadHit>,
+    kb: Option<DashQuadHit>,
+    dash: Option<DashQuadHit>,
+) -> Option<NearestUiBoardHit> {
+    let mut best: Option<NearestUiBoardHit> = None;
+    for (kind, hit) in [
+        (UiBoardHitKind::Candidates, cand),
+        (UiBoardHitKind::Keyboard, kb),
+        (UiBoardHitKind::Dash, dash),
+    ] {
+        let Some(hit) = hit else { continue };
+        if best.map(|b| hit.t < b.hit.t).unwrap_or(true) {
+            best = Some(NearestUiBoardHit { kind, hit });
+        }
+    }
+    best
+}
+
+/// Ray-pick Dash / official KB / candidate strip (shared by pointer + click · x0102).
+pub fn pick_open_dash_ui_board(
+    head_pos: Vec3,
+    head_orient: Quat,
+    ray: Ray,
+    canvas_w: f32,
+    canvas_h: f32,
+    keyboard_visible: bool,
+    candidates_visible: bool,
+) -> Option<NearestUiBoardHit> {
+    let kb = if keyboard_visible {
+        ray_hit_keyboard_board(head_pos, head_orient, ray)
+    } else {
+        None
+    };
+    let cand = if candidates_visible {
+        ray_hit_candidates_board(head_pos, head_orient, ray)
+    } else {
+        None
+    };
+    let dash = ray_hit_dash_quad_full(head_pos, head_orient, ray, canvas_w, canvas_h);
+    nearest_ui_board_hit(cand, kb, dash)
+}
+
 /// Plane hit of aim ray vs dash quad. `t` is ray distance; `(px,py)` are canvas pixels if in bounds.
 #[derive(Clone, Copy, Debug)]
 pub struct DashQuadHit {
@@ -155,6 +214,27 @@ pub fn laser_length_dash_and_keyboard(
     canvas_h: f32,
     keyboard_visible: bool,
 ) -> f32 {
+    laser_length_dash_keyboard_candidates(
+        head_pos,
+        head_orient,
+        ray,
+        canvas_w,
+        canvas_h,
+        keyboard_visible,
+        false,
+    )
+}
+
+/// Beam length vs Dash + official KB + IME candidate strip (x0101 / x0102).
+pub fn laser_length_dash_keyboard_candidates(
+    head_pos: Vec3,
+    head_orient: Quat,
+    ray: Ray,
+    canvas_w: f32,
+    canvas_h: f32,
+    keyboard_visible: bool,
+    candidates_visible: bool,
+) -> f32 {
     let dash_t =
         ray_hit_dash_quad_full(head_pos, head_orient, ray, canvas_w, canvas_h).map(|h| h.t);
     let kb_t = if keyboard_visible {
@@ -162,12 +242,19 @@ pub fn laser_length_dash_and_keyboard(
     } else {
         None
     };
-    match (dash_t, kb_t) {
-        (Some(a), Some(b)) => (a.min(b) - LASER_TIP_GAP).max(0.01),
-        (Some(t), None) | (None, Some(t)) => (t - LASER_TIP_GAP).max(0.01),
-        (None, None) => LASER_MAX_LENGTH,
-    }
-    .clamp(0.01, LASER_MAX_LENGTH)
+    let cand_t = if candidates_visible {
+        ray_hit_candidates_board(head_pos, head_orient, ray).map(|h| h.t)
+    } else {
+        None
+    };
+    let nearest = [dash_t, kb_t, cand_t]
+        .into_iter()
+        .flatten()
+        .reduce(f32::min);
+    nearest
+        .map(|t| (t - LASER_TIP_GAP).max(0.01))
+        .unwrap_or(LASER_MAX_LENGTH)
+        .clamp(0.01, LASER_MAX_LENGTH)
 }
 
 /// Ray vs official keyboard head-locked board (separate from Dash · x0101).
@@ -179,6 +266,28 @@ pub fn ray_hit_keyboard_board(head_pos: Vec3, head_orient: Quat, ray: Ray) -> Op
     let header = GpuPanelHeader {
         world_matrix: keyboard_board_world_matrix(head_pos, head_orient).to_cols_array_2d(),
         dimensions: [KB_CANVAS_W, KB_CANVAS_H, width_m, height_m],
+        prim_start_index: 0,
+        prim_count: 0,
+        lod_level: 0,
+        _pad: 0,
+    };
+    let (t, px, py) = ray_dash_canvas_uv(ray, &header)?;
+    Some(DashQuadHit { t, px, py })
+}
+
+/// Ray vs OS IME candidate strip (x0102).
+pub fn ray_hit_candidates_board(
+    head_pos: Vec3,
+    head_orient: Quat,
+    ray: Ray,
+) -> Option<DashQuadHit> {
+    use crate::ime_candidates::{
+        candidates_board_size, candidates_board_world_matrix, CAND_CANVAS_H, CAND_CANVAS_W,
+    };
+    let (width_m, height_m) = candidates_board_size();
+    let header = GpuPanelHeader {
+        world_matrix: candidates_board_world_matrix(head_pos, head_orient).to_cols_array_2d(),
+        dimensions: [CAND_CANVAS_W, CAND_CANVAS_H, width_m, height_m],
         prim_start_index: 0,
         prim_count: 0,
         lod_level: 0,

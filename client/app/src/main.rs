@@ -14,8 +14,8 @@
 //! - `bus::{wire, manifest, frame, presence, input, liveliness}` — Zenoh payload gates and threads
 //! - `mesh::empty_shell_mesh` — MainHub boot / Leave; `assets_fetch` — authenticated GET on remount
 //!
-//! Non-guarantees: Steal; XR IME candidate bridge; email verify UI; Quest standalone; WSL HMD;
-//! Quest/WebXR hotswitch; Virtual Desktop presence parity
+//! Non-guarantees: Steal; email verify UI; Quest standalone; WSL HMD;
+//! Quest/WebXR hotswitch; Virtual Desktop presence parity; macOS/Linux XR IME
 
 mod access_level;
 mod asset_decode_budget;
@@ -26,6 +26,7 @@ mod context_radial;
 mod epoch_mirror;
 mod epoch_view;
 mod host_supervisor;
+mod ime_candidates;
 mod intent_session;
 mod inventory;
 mod jwt_sub;
@@ -188,6 +189,7 @@ fn main() -> Result<()> {
         intent: Mutex::new(Default::default()),
         presentation: crate::surface::PresentationGate::default(),
         xr_auth_handoff: Mutex::new(None),
+        ime_bridge: crate::surface::ImeBridge::default(),
         dash: Mutex::new(crate::system_ui::SharedDashStore::default()),
         inventory_peer_actions: Mutex::new(Vec::new()),
         inventory_mirror: Mutex::new(crate::system_ui::InventoryMirror::default()),

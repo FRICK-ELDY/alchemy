@@ -134,6 +134,8 @@ pub struct DashState {
     /// Home / account shell (x0018).
     pub home_mode: HomeMode,
     pub home_focus: Option<HomeField>,
+    /// IME composition suffix for focused field paint (x0102). Not in SharedDashLogic.
+    pub ime_preedit_paint: String,
     pub home_identifier: String,
     pub home_password: String,
     pub home_username: String,
@@ -272,6 +274,7 @@ impl Default for DashState {
             pressed: None,
             home_mode: HomeMode::Login,
             home_focus: Some(HomeField::Identifier),
+            ime_preedit_paint: String::new(),
             home_identifier: String::new(),
             home_password: String::new(),
             home_username: String::new(),
@@ -1848,6 +1851,9 @@ fn build_step1_operator_view_inner(
             let fc = if focused { FIELD_FOCUS } else { FIELD };
             view.push_rect(field, state.interact(WidgetId::OperatorCustomHost, fc));
             let mut shown = state.custom_host.clone();
+            if focused && !state.ime_preedit_paint.is_empty() {
+                shown.push_str(&state.ime_preedit_paint);
+            }
             if shown.is_empty() {
                 shown = if focused {
                     "_".into()
@@ -2392,6 +2398,9 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
         let base = if focused { FIELD_FOCUS } else { FIELD };
         self.push_rect(r, state.interact(id, base));
         let mut shown = field_value(state, field);
+        if focused && !state.ime_preedit_paint.is_empty() {
+            shown.push_str(&state.ime_preedit_paint);
+        }
         if shown.is_empty() {
             shown = if focused { "_".into() } else { String::new() };
         } else if focused {

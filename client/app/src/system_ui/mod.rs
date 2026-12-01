@@ -13,10 +13,12 @@
 //! x00fa F3: Desktop IME Preedit/Commit receive hook (`ime_preedit`; underline paint → later).
 //! x00ff / x0100: Dash chrome / enter / page and Context radial are [`AdaptedLayout`].
 //! x0101: official virtual keyboard docks on Dash and feeds Active Focus text sink.
+//! x0102: XR KB → SharedState ImeBridge (OS IME); preedit + candidate strip paint.
 //! Non-guarantees: OpenXR types inside this module, user Facet rearrange, Vault layout
-//! persist, WorldRoot, XR IME candidate bridge, auth/world HTTP (surface modules), final UI art,
+//! persist, WorldRoot, auth/world HTTP (surface modules), final UI art,
 //! Uber-SDF Spatial Lens panels, Federation directory / friends active-session list (future);
-//! IME preedit underline / caret rect (T2 polish); user-authored KB mount (Fc/U2).
+//! IME preedit underline / caret rect polish; user-authored KB mount (Fc/U2);
+//! macOS/Linux XR IME / TSF-only parity.
 
 mod dash;
 pub mod dash_panel;
@@ -40,8 +42,10 @@ pub use layout::{Color, Rect, WidgetId};
 
 use std::sync::Mutex;
 
+use crate::ime_candidates::{build_candidates_view, CandidatesState};
 use crate::operator_prefs::OperatorKind;
 use crate::scene::SharedState;
+use crate::surface::{ImeKeyInject, ImeSnapshot};
 use crate::virtual_keyboard::{
     apply_keyboard_hover_colors, build_keyboard_view, KeyboardEvent, PaintDirty, PressResult,
     VirtualKeyboardState,
@@ -61,6 +65,9 @@ pub struct SystemUi {
     /// Official virtual keyboard board paint (x0101). Empty when hidden.
     keyboard_view: AdaptedLayout,
     pub(crate) keyboard: VirtualKeyboardState,
+    /// XR OS IME candidate strip paint (x0102). Empty when no candidates.
+    candidates_view: AdaptedLayout,
+    pub(crate) candidates: CandidatesState,
     /// XR-only: show official KB board while a text field has focus.
     /// Desktop keeps `false` (OS/IME owns typing).
     pub vr_keyboard_enabled: bool,
@@ -80,8 +87,12 @@ pub struct SystemUi {
     dash_form_dirty: bool,
     /// Last applied [`crate::scene::SharedState::inventory_mirror`] revision (XR).
     inventory_mirror_rev: u64,
-    /// Desktop IME composition buffer (x00fa). Not painted as underline yet.
+    /// Desktop IME composition buffer (x00fa). Painted as field suffix (x0102).
     ime_preedit: String,
+    /// Last applied [`ImeSnapshot::generation`] (XR pull).
+    ime_snap_gen: u64,
+    /// Pending XR KB → Desktop OS IME injects (drained by surface · x0102).
+    pending_ime_injects: Vec<ImeKeyInject>,
 }
 
 impl SystemUi {
@@ -93,6 +104,8 @@ impl SystemUi {
             page_view_kind: None,
             keyboard_view: AdaptedLayout::default(),
             keyboard: VirtualKeyboardState::default(),
+            candidates_view: AdaptedLayout::default(),
+            candidates: CandidatesState::default(),
             vr_keyboard_enabled: false,
             page_view_epoch: 0,
             last_fps_instant: std::time::Instant::now(),
@@ -104,6 +117,8 @@ impl SystemUi {
             dash_form_dirty: false,
             inventory_mirror_rev: 0,
             ime_preedit: String::new(),
+            ime_snap_gen: 0,
+            pending_ime_injects: Vec::new(),
         }
     }
 
@@ -567,6 +582,10 @@ impl SystemUi {
     pub fn clear_pointer(&mut self) {
         let had_widget = self.state.hover.is_some() || self.state.pressed.is_some();
         let kb_cleared = self.keyboard.clear_pointer();
+        let cand_cleared = self.candidates.clear_pointer();
+        if cand_cleared {
+            build_candidates_view(&mut self.candidates_view, &mut self.candidates);
+        }
         if had_widget {
             self.state.hover = None;
             self.state.pressed = None;
@@ -636,6 +655,7 @@ impl SystemUi {
                     || self.page_view.paint.prims.is_empty()
                     || self.page_view_kind != Some(kind) =>
             {
+                self.state.ime_preedit_paint = self.ime_preedit.clone();
                 build_page_view(&mut self.page_view, &self.state, kind);
                 self.page_view_kind = Some(kind);
                 self.page_view_epoch = self.page_view_epoch.saturating_add(1);
@@ -647,6 +667,7 @@ impl SystemUi {
             self.mark_dash_chrome_dirty();
         }
         self.sync_keyboard_from_focus();
+        self.sync_candidates_view();
     }
 
     /// Show/hide official KB board from Active Focus (XR only · x0101).
@@ -698,28 +719,119 @@ impl SystemUi {
         pack.pack_dash_screen(chrome, canvas_w, canvas_h, page, panel_index, prim_start);
     }
 
-    /// Map keyboard producer events into the existing text sink (x0101).
+    /// Map keyboard producer events into Active Focus or OS IME inject queue (x0101 / x0102).
+    ///
+    /// XR (`vr_keyboard_enabled`): Char/Space/Backspace/Enter/ImeToggle → [`Self::pending_ime_injects`]
+    /// for Desktop Companion OS IME. Hide clears focus locally.
     fn apply_keyboard_event(&mut self, ev: KeyboardEvent) -> UiAction {
-        match ev {
-            KeyboardEvent::Text(text) => {
-                self.on_text_input(&text);
-                UiAction::None
+        if self.vr_keyboard_enabled {
+            match ev {
+                KeyboardEvent::Text(text) => {
+                    for ch in text.chars() {
+                        if ch == ' ' {
+                            self.pending_ime_injects.push(ImeKeyInject::Space);
+                        } else {
+                            self.pending_ime_injects.push(ImeKeyInject::Char(ch));
+                        }
+                    }
+                    UiAction::None
+                }
+                KeyboardEvent::Backspace => {
+                    self.pending_ime_injects.push(ImeKeyInject::Backspace);
+                    UiAction::None
+                }
+                KeyboardEvent::Enter => {
+                    self.pending_ime_injects.push(ImeKeyInject::Enter);
+                    UiAction::None
+                }
+                KeyboardEvent::ImeToggle => {
+                    self.pending_ime_injects.push(ImeKeyInject::ImeToggle);
+                    UiAction::None
+                }
+                KeyboardEvent::ImeCycleProfile => {
+                    self.pending_ime_injects.push(ImeKeyInject::ImeCycleProfile);
+                    UiAction::None
+                }
+                KeyboardEvent::Hide => {
+                    // IMM cancel only — never VK_ESCAPE (would toggle Dash closed).
+                    self.pending_ime_injects
+                        .push(ImeKeyInject::CancelComposition);
+                    self.state.home_focus = None;
+                    self.state.custom_host_focus = false;
+                    self.ime_preedit.clear();
+                    self.candidates.clear();
+                    self.candidates_view.clear();
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                    UiAction::None
+                }
             }
-            KeyboardEvent::Backspace => {
-                self.on_home_backspace();
-                UiAction::None
-            }
-            KeyboardEvent::Enter => self.on_home_enter(),
-            KeyboardEvent::Hide => {
-                // Clear focus so the board stays hidden until the field is touched again.
-                self.state.home_focus = None;
-                self.state.custom_host_focus = false;
-                self.ime_preedit.clear();
-                self.mark_dash_form_dirty();
-                self.rebuild();
-                UiAction::None
+        } else {
+            match ev {
+                KeyboardEvent::Text(text) => {
+                    self.on_text_input(&text);
+                    UiAction::None
+                }
+                KeyboardEvent::Backspace => {
+                    self.on_home_backspace();
+                    UiAction::None
+                }
+                KeyboardEvent::Enter => self.on_home_enter(),
+                // Desktop uses OS IME chrome — no virtual toggle / lang sink.
+                KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => UiAction::None,
+                KeyboardEvent::Hide => {
+                    self.state.home_focus = None;
+                    self.state.custom_host_focus = false;
+                    self.ime_preedit.clear();
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                    UiAction::None
+                }
             }
         }
+    }
+
+    /// Drain XR KB → OS IME injects for SharedState (x0102).
+    pub fn drain_ime_injects(&mut self) -> Vec<ImeKeyInject> {
+        std::mem::take(&mut self.pending_ime_injects)
+    }
+
+    /// Apply Desktop-published composition snapshot (XR · x0102).
+    pub fn pull_ime_snapshot(&mut self, shared: &SharedState) -> bool {
+        let snap = shared.ime_bridge.snapshot();
+        if snap.generation == self.ime_snap_gen {
+            return false;
+        }
+        self.ime_snap_gen = snap.generation;
+        let preedit_changed = self.ime_preedit != snap.preedit;
+        self.ime_preedit = snap.preedit;
+        self.keyboard
+            .set_ime_chrome(snap.ime_open, snap.face.on_label());
+        self.candidates
+            .set_candidates(&snap.candidates, snap.selected);
+        if self.candidates.needs_paint() {
+            self.sync_candidates_view();
+        }
+        if self.keyboard.needs_paint() {
+            self.sync_keyboard_view();
+        }
+        // Always rebuild when preedit changes so cleared composition leaves the field paint.
+        if preedit_changed {
+            self.rebuild();
+        }
+        true
+    }
+
+    /// Publish local preedit (+ empty candidates) for Solo Desktop without IMM (x0102).
+    pub fn publish_ime_preedit_to_bridge(&self, shared: &SharedState) {
+        shared.ime_bridge.publish_snapshot(ImeSnapshot {
+            preedit: self.ime_preedit.clone(),
+            candidates: Vec::new(),
+            selected: None,
+            ime_open: false,
+            face: crate::surface::ImeFace::default(),
+            generation: 0,
+        });
     }
 
     pub fn page_overlay(&self) -> Option<&AdaptedLayout> {
@@ -729,6 +841,51 @@ impl SystemUi {
     /// Official virtual keyboard paint (XR board · x0101). `None` when hidden / empty.
     pub fn keyboard_overlay(&self) -> Option<&AdaptedLayout> {
         (!self.keyboard_view.paint.prims.is_empty()).then_some(&self.keyboard_view)
+    }
+
+    /// OS IME candidate strip paint (XR board · x0102). `None` when empty.
+    pub fn candidates_overlay(&self) -> Option<&AdaptedLayout> {
+        (!self.candidates_view.paint.prims.is_empty()).then_some(&self.candidates_view)
+    }
+
+    pub(crate) fn sync_candidates_view(&mut self) {
+        if !self.vr_keyboard_enabled || !self.accepts_text_input() {
+            self.candidates.clear();
+            self.candidates_view.clear();
+            return;
+        }
+        if self.candidates.needs_paint() || self.candidates_view.paint.prims.is_empty() {
+            let _ = self.candidates.take_dirty();
+            build_candidates_view(&mut self.candidates_view, &mut self.candidates);
+        }
+    }
+
+    /// XR: pointer on the candidate strip board.
+    pub fn on_candidates_pointer(&mut self, px: f32, py: f32) {
+        if !self.candidates.visible {
+            return;
+        }
+        if self.candidates.set_pointer(px, py) {
+            build_candidates_view(&mut self.candidates_view, &mut self.candidates);
+        }
+        if self.state.hover.is_some() || self.state.pressed.is_some() {
+            self.state.hover = None;
+            self.state.pressed = None;
+            if self.state.open {
+                self.rebuild();
+            }
+        }
+    }
+
+    pub fn clear_candidates_pointer(&mut self) {
+        if self.candidates.clear_pointer() {
+            build_candidates_view(&mut self.candidates_view, &mut self.candidates);
+        }
+    }
+
+    /// XR: click a candidate cell → request Desktop select (returns index).
+    pub fn on_candidates_click(&mut self, px: f32, py: f32) -> Option<u32> {
+        self.candidates.press(px, py)
     }
 
     /// Chrome (± enter) for pack / tests (x00ff).
@@ -1636,13 +1793,17 @@ impl SystemUi {
         }
         if self.ime_preedit != text {
             self.ime_preedit = text.to_string();
+            self.rebuild();
         }
     }
 
     /// winit `Ime::Commit` — clear preedit and append to the focused field.
     pub fn on_ime_commit(&mut self, text: &str) {
         self.ime_preedit.clear();
+        self.candidates.clear();
+        self.candidates_view.clear();
         if text.is_empty() {
+            self.rebuild();
             return;
         }
         self.on_text_input(text);
@@ -1650,7 +1811,16 @@ impl SystemUi {
 
     /// winit `Ime::Disabled` / focus lost — drop composition without committing.
     pub fn on_ime_disabled(&mut self) {
+        let had_paint = !self.ime_preedit.is_empty()
+            || !self.state.ime_preedit_paint.is_empty()
+            || self.candidates.visible;
         self.ime_preedit.clear();
+        self.state.ime_preedit_paint.clear();
+        self.candidates.clear();
+        self.candidates_view.clear();
+        if had_paint {
+            self.rebuild();
+        }
     }
 
     /// Desktop text into focused Home / onboarding field (ignored when not editable).
@@ -3225,7 +3395,8 @@ mod tests {
     }
 
     #[test]
-    fn official_keyboard_types_into_home_field() {
+    fn official_keyboard_xr_queues_ime_inject_not_direct_write() {
+        use crate::surface::ImeKeyInject;
         use crate::virtual_keyboard::KeyId;
 
         let mut ui = focus_home_identifier_vr_kb();
@@ -3233,14 +3404,16 @@ mod tests {
         assert!(ui.keyboard_overlay().is_some());
         assert_eq!(click_key(&mut ui, KeyId::Char('a')), UiAction::None);
         assert!(
-            ui.state.home_identifier.contains('a'),
-            "got {:?}",
+            ui.state.home_identifier.is_empty(),
+            "XR KB must not direct-write; got {:?}",
             ui.state.home_identifier
         );
+        assert_eq!(ui.drain_ime_injects(), vec![ImeKeyInject::Char('a')]);
     }
 
     #[test]
     fn official_keyboard_shift_uppercase_and_hit_paint() {
+        use crate::surface::ImeKeyInject;
         use crate::virtual_keyboard::{key_face_rects, KeyId};
 
         let mut ui = focus_home_identifier_vr_kb();
@@ -3263,38 +3436,160 @@ mod tests {
         }
         assert_eq!(click_key(&mut ui, KeyId::Shift), UiAction::None);
         assert_eq!(click_key(&mut ui, KeyId::Char('a')), UiAction::None);
-        assert!(
-            ui.state.home_identifier.contains('A'),
-            "got {:?}",
-            ui.state.home_identifier
-        );
+        assert_eq!(ui.drain_ime_injects(), vec![ImeKeyInject::Char('A')]);
+        assert!(ui.state.home_identifier.is_empty());
     }
 
     #[test]
     fn official_keyboard_backspace_enter_hide_sink() {
+        use crate::surface::ImeKeyInject;
         use crate::virtual_keyboard::KeyId;
 
         let mut ui = focus_home_identifier_vr_kb();
         assert_eq!(click_key(&mut ui, KeyId::Char('a')), UiAction::None);
-        assert!(ui.state.home_identifier.contains('a'));
         assert_eq!(click_key(&mut ui, KeyId::Backspace), UiAction::None);
-        assert!(
-            !ui.state.home_identifier.contains('a'),
-            "backspace should clear typed char; got {:?}",
-            ui.state.home_identifier
+        assert_eq!(
+            ui.drain_ime_injects(),
+            vec![ImeKeyInject::Char('a'), ImeKeyInject::Backspace]
         );
 
-        // Enter == on_home_enter on the same signed-out Login Home state.
         let mut via_key = focus_home_identifier_vr_kb();
-        let mut via_api = focus_home_identifier_vr_kb();
-        assert_eq!(via_api.state.home_mode, HomeMode::Login);
-        assert_eq!(via_api.on_home_enter(), UiAction::AuthLogin);
-        assert_eq!(click_key(&mut via_key, KeyId::Enter), UiAction::AuthLogin);
+        assert_eq!(click_key(&mut via_key, KeyId::Enter), UiAction::None);
+        assert_eq!(via_key.drain_ime_injects(), vec![ImeKeyInject::Enter]);
 
         let mut ui = focus_home_identifier_vr_kb();
         assert_eq!(click_key(&mut ui, KeyId::Hide), UiAction::None);
         assert!(ui.state.home_focus.is_none());
         assert!(!ui.accepts_text_input());
         assert!(ui.keyboard_overlay().is_none());
+        assert_eq!(
+            ui.drain_ime_injects(),
+            vec![ImeKeyInject::CancelComposition],
+            "Hide must cancel IME only — never Escape/Dash-toggle inject"
+        );
+        assert!(ui.state.open, "Hide must not close Dash");
+    }
+
+    #[test]
+    fn official_keyboard_ime_toggle_and_lang_queue_inject() {
+        use crate::surface::ImeKeyInject;
+        use crate::virtual_keyboard::KeyId;
+
+        let mut ui = focus_home_identifier_vr_kb();
+        assert_eq!(click_key(&mut ui, KeyId::ImeToggle), UiAction::None);
+        assert_eq!(click_key(&mut ui, KeyId::ImeLang), UiAction::None);
+        assert_eq!(
+            ui.drain_ime_injects(),
+            vec![ImeKeyInject::ImeToggle, ImeKeyInject::ImeCycleProfile]
+        );
+    }
+
+    #[test]
+    fn preedit_fallback_candidates_paint_strip() {
+        use crate::surface::{ImeFace, ImeSnapshot};
+
+        // Desktop publish path fills empty OS lists from preedit before XR pull.
+        let mut snap = ImeSnapshot {
+            preedit: "にほん".into(),
+            ime_open: true,
+            face: ImeFace::Japanese,
+            ..Default::default()
+        };
+        snap.ensure_visible_composition_candidates();
+        let mut ui = focus_home_identifier_vr_kb();
+        ui.keyboard
+            .set_ime_chrome(snap.ime_open, snap.face.on_label());
+        ui.candidates
+            .set_candidates(&snap.candidates, snap.selected);
+        ui.sync_candidates_view();
+        assert!(ui.keyboard.ime_on);
+        assert_eq!(ui.keyboard.ime_on_label, "あ");
+        assert!(ui.candidates.visible);
+        assert!(ui.candidates_overlay().is_some());
+        let faces = crate::ime_candidates::candidate_face_rects(&ui.candidates);
+        assert_eq!(
+            ui.on_candidates_click(faces[0].0[0] + 1.0, faces[0].0[1] + 1.0),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn ime_preedit_paints_into_focused_field() {
+        let mut ui = focus_home_identifier();
+        ui.on_ime_preedit("あ", Some((0, 1)));
+        assert_eq!(ui.ime_preedit(), "あ");
+        assert!(
+            ui.state.ime_preedit_paint == "あ"
+                || ui
+                    .page_overlay()
+                    .map(|p| p.meta.iter().any(|m| {
+                        m.label
+                            .as_ref()
+                            .map(|l| l.text.contains('あ'))
+                            .unwrap_or(false)
+                    }))
+                    .unwrap_or(false),
+            "preedit should be visible on focused field paint"
+        );
+    }
+
+    #[test]
+    fn on_ime_disabled_clears_preedit_paint() {
+        let mut ui = focus_home_identifier();
+        ui.on_ime_preedit("あ", Some((0, 1)));
+        assert!(!ui.ime_preedit().is_empty());
+        assert_eq!(ui.state.ime_preedit_paint, "あ");
+        ui.on_ime_disabled();
+        assert!(ui.ime_preedit().is_empty());
+        assert!(
+            ui.state.ime_preedit_paint.is_empty(),
+            "Disabled must clear field paint suffix"
+        );
+    }
+
+    #[test]
+    fn candidate_click_forwards_os_index_to_bridge() {
+        use crate::surface::ImeBridge;
+
+        // Contract: XR click index is forwarded as-is for Desktop select+CPS_COMPLETE.
+        let mut ui = focus_home_identifier_vr_kb();
+        ui.candidates
+            .set_candidates(&["亜".into(), "阿".into(), String::new()], Some(0));
+        ui.sync_candidates_view();
+        let faces = crate::ime_candidates::candidate_face_rects(&ui.candidates);
+        let idx = ui
+            .on_candidates_click(faces[1].0[0] + 1.0, faces[1].0[1] + 1.0)
+            .expect("candidate 1");
+        assert_eq!(idx, 1);
+        let bridge = ImeBridge::default();
+        bridge.request_candidate_select(idx);
+        assert_eq!(bridge.take_candidate_select(), Some(1));
+    }
+
+    #[test]
+    fn candidates_click_returns_index_and_hit_paint() {
+        use crate::ime_candidates::candidate_face_rects;
+
+        let mut ui = focus_home_identifier_vr_kb();
+        ui.candidates
+            .set_candidates(&["亜".into(), "阿".into()], Some(0));
+        ui.sync_candidates_view();
+        assert!(ui.candidates_overlay().is_some());
+        let faces = candidate_face_rects(&ui.candidates);
+        let paint: Vec<[f32; 4]> = ui
+            .candidates_overlay()
+            .unwrap()
+            .paint
+            .prims
+            .iter()
+            .map(|p| p.rect)
+            .collect();
+        for (rect, _) in &faces {
+            assert!(paint.iter().any(|p| p == rect));
+        }
+        assert_eq!(
+            ui.on_candidates_click(faces[1].0[0] + 1.0, faces[1].0[1] + 1.0),
+            Some(1)
+        );
     }
 }

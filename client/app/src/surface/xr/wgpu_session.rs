@@ -23,9 +23,9 @@ use alchemy_protocol::{input_buttons, DEFAULT_MOVE_SPEED};
 use super::super::hotswitch::{HotswitchConfig, HotswitchController};
 use super::input::{
     aim_orient_from_smoothed_dir, classify_context_board_ray, freeze_context_board,
-    laser_length_context_board, laser_length_dash_and_keyboard, laser_length_world, laser_model,
-    openxr_pose_to_isometry, pose_to_ray, ray_hit_dash_quad_full, ray_hit_keyboard_board,
-    ContextBoardRayHit, Ray,
+    laser_length_context_board, laser_length_dash_keyboard_candidates, laser_length_world,
+    laser_model, openxr_pose_to_isometry, pick_open_dash_ui_board, pose_to_ray, ContextBoardRayHit,
+    Ray, UiBoardHitKind,
 };
 use super::loco::{combine_turn_axes, intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
 use super::math::{projection_from_fov_default, view_from_pose};
@@ -410,6 +410,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
 
         hotswitch.tick(&shared.presentation, Instant::now());
         ui.pull_dash_logic(&shared);
+        let _ = ui.pull_ime_snapshot(&shared);
         // x00d5: KeyStale overlay — Desktop publishes via shared; XR reads atomic.
         let _ = shared.poll_pending_room_aead_grace();
         let stale = shared.key_stale();
@@ -974,13 +975,14 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 laser_aim.map(|(aim_pos, aim_orient)| {
                     let stage_ray = pose_to_ray(aim_pos, aim_orient);
                     let len = if ui.state.open {
-                        laser_length_dash_and_keyboard(
+                        laser_length_dash_keyboard_candidates(
                             head_pos,
                             head_orient,
                             stage_ray,
                             UI_CANVAS_W as f32,
                             UI_CANVAS_H as f32,
                             ui.keyboard.visible,
+                            ui.candidates.visible,
                         )
                     } else if let (true, Some((c, o))) = (context_radial.open, context_board) {
                         laser_length_context_board(c, o, stage_ray)
@@ -1003,38 +1005,40 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         if ui.state.open {
             if let Some((aim_pos, aim_orient)) = smooth_aim_pose {
                 let ray = pose_to_ray(aim_pos, aim_orient);
-                let kb_hit = if ui.keyboard.visible {
-                    ray_hit_keyboard_board(head_pos, head_orient, ray)
-                } else {
-                    None
-                };
-                let dash_hit = ray_hit_dash_quad_full(
+                match pick_open_dash_ui_board(
                     head_pos,
                     head_orient,
                     ray,
                     UI_CANVAS_W as f32,
                     UI_CANVAS_H as f32,
-                );
-                match (kb_hit, dash_hit) {
-                    (Some(kb), Some(dash)) if kb.t <= dash.t => {
-                        ui.on_keyboard_pointer(kb.px, kb.py);
-                    }
-                    (Some(kb), None) => {
-                        ui.on_keyboard_pointer(kb.px, kb.py);
-                    }
-                    (_, Some(dash)) => {
+                    ui.keyboard.visible,
+                    ui.candidates.visible,
+                ) {
+                    Some(n) if n.kind == UiBoardHitKind::Candidates => {
                         ui.clear_keyboard_pointer();
-                        ui.on_pointer(dash.px, dash.py, select_down_for_ui);
+                        ui.on_candidates_pointer(n.hit.px, n.hit.py);
                     }
-                    (None, None) => {
+                    Some(n) if n.kind == UiBoardHitKind::Keyboard => {
+                        ui.clear_candidates_pointer();
+                        ui.on_keyboard_pointer(n.hit.px, n.hit.py);
+                    }
+                    Some(n) if n.kind == UiBoardHitKind::Dash => {
+                        ui.clear_keyboard_pointer();
+                        ui.clear_candidates_pointer();
+                        ui.on_pointer(n.hit.px, n.hit.py, select_down_for_ui);
+                    }
+                    _ => {
                         ui.clear_pointer();
+                        ui.clear_candidates_pointer();
                     }
                 }
             } else {
                 ui.clear_pointer();
+                ui.clear_candidates_pointer();
             }
         } else {
             ui.clear_pointer();
+            ui.clear_candidates_pointer();
         }
 
         // Pack Dash / Context / official KB into SpatialLensGpu (stage space).
@@ -1076,6 +1080,29 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                     bh,
                     keyboard_board_world_matrix(head_pos, head_orient),
                     1,
+                    prim_start,
+                );
+                if let Some(h) = dash_pack.header.take() {
+                    ui_upload_headers.push(h);
+                }
+                ui_upload_prims.extend_from_slice(&dash_pack.prims);
+            }
+            if let Some(cand) = ui.candidates_overlay() {
+                use crate::ime_candidates::{
+                    candidates_board_size, candidates_board_world_matrix, CAND_CANVAS_H,
+                    CAND_CANVAS_W,
+                };
+                let (bw, bh) = candidates_board_size();
+                let prim_start = ui_upload_prims.len() as u32;
+                let panel_index = ui_upload_headers.len() as u16;
+                dash_pack.pack_board(
+                    cand,
+                    CAND_CANVAS_W,
+                    CAND_CANVAS_H,
+                    bw,
+                    bh,
+                    candidates_board_world_matrix(head_pos, head_orient),
+                    panel_index,
                     prim_start,
                 );
                 if let Some(h) = dash_pack.header.take() {
@@ -1299,23 +1326,31 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         if select_down_for_ui && !select_was_down {
             if let Some((aim_pos, aim_orient)) = smooth_aim_pose {
                 let ray = pose_to_ray(aim_pos, aim_orient);
-                let kb_hit = if ui.keyboard.visible {
-                    ray_hit_keyboard_board(head_pos, head_orient, ray)
-                } else {
-                    None
-                };
-                let dash_hit = ray_hit_dash_quad_full(
+                let action = match pick_open_dash_ui_board(
                     head_pos,
                     head_orient,
                     ray,
                     UI_CANVAS_W as f32,
                     UI_CANVAS_H as f32,
-                );
-                let action = match (kb_hit, dash_hit) {
-                    (Some(kb), Some(dash)) if kb.t <= dash.t => ui.on_keyboard_click(kb.px, kb.py),
-                    (Some(kb), None) => ui.on_keyboard_click(kb.px, kb.py),
-                    (_, Some(dash)) => ui.on_click(dash.px, dash.py),
-                    (None, None) => UiAction::None,
+                    ui.keyboard.visible,
+                    ui.candidates.visible,
+                ) {
+                    Some(n) if n.kind == UiBoardHitKind::Candidates => {
+                        if let Some(idx) = ui.on_candidates_click(n.hit.px, n.hit.py) {
+                            shared.ime_bridge.request_candidate_select(idx);
+                        }
+                        UiAction::None
+                    }
+                    Some(n) if n.kind == UiBoardHitKind::Keyboard => {
+                        let action = ui.on_keyboard_click(n.hit.px, n.hit.py);
+                        for inj in ui.drain_ime_injects() {
+                            shared.ime_bridge.push_inject(inj);
+                        }
+                        ui.push_dash_logic(&shared);
+                        action
+                    }
+                    Some(n) if n.kind == UiBoardHitKind::Dash => ui.on_click(n.hit.px, n.hit.py),
+                    _ => UiAction::None,
                 };
                 match action {
                     UiAction::ExitClientOnly | UiAction::ExitClientAndHost => {

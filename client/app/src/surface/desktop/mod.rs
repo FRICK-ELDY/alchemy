@@ -28,6 +28,8 @@
 //! yields no `DeviceEvent::MouseMotion`, so look appears dead.
 
 mod hotswitch_flow;
+#[cfg(windows)]
+mod ime_bridge_win;
 mod inventory_flow;
 mod job;
 mod session_flow;
@@ -597,12 +599,141 @@ impl App {
         }
         if let Some(window) = self.window.as_ref() {
             window.set_ime_allowed(want);
+            // Companion: keep OS focus so XR-injected keys reach IME (x0102 · best-effort).
+            if want && self.role == DesktopRole::Companion {
+                window.focus_window();
+            }
         }
         // Update latch even if window is not ready yet so a later window matches `want`.
         self.ime_allowed_latched = want;
         if !want {
             self.ime_suppress_key_text = None;
+            self.shared.ime_bridge.clear_snapshot();
         }
+    }
+
+    /// Drain XR KB injects + candidate select; publish IMM/TSF snapshot (x0102).
+    fn poll_ime_bridge(&mut self) {
+        #[cfg(windows)]
+        {
+            use crate::surface::ImeKeyInject;
+            let injects = self.shared.ime_bridge.drain_injects();
+            let hwnd = self
+                .window
+                .as_ref()
+                .and_then(|w| ime_bridge_win::hwnd_from_window(w));
+            let needs_focus_for_inject = injects.iter().any(|k| {
+                !matches!(
+                    k,
+                    ImeKeyInject::CancelComposition
+                        | ImeKeyInject::ImeToggle
+                        | ImeKeyInject::ImeCycleProfile
+                )
+            });
+            let needs_focus_for_profile = injects
+                .iter()
+                .any(|k| matches!(k, ImeKeyInject::ImeToggle | ImeKeyInject::ImeCycleProfile));
+            let select_idx = self.shared.ime_bridge.take_candidate_select();
+            // Typing injects and candidate select+Commit need HWND focus so winit gets Ime::*.
+            // Toggle / Lang cycle also need focus so IMM / HKL stick to the composition window.
+            // CancelComposition alone uses ImmNotifyIME and does not require focus.
+            // Best-effort: Windows focus activation is asynchronous — rare Commit delay/drop
+            // after focus_window() + immediate SendInput / ImmNotifyIME is accepted.
+            if (needs_focus_for_inject || needs_focus_for_profile || select_idx.is_some())
+                && self.window.is_some()
+            {
+                if let Some(window) = self.window.as_ref() {
+                    window.focus_window();
+                }
+            }
+            if needs_focus_for_inject {
+                if let Some(hwnd) = hwnd {
+                    // Reinforce native mode only when already open. Never force-open here —
+                    // ImeToggle OFF must stick so XR Latin arrives via KeyEvent.
+                    ime_bridge_win::reinforce_native_if_open(hwnd);
+                }
+            }
+            let mut did_mutate = false;
+            if !injects.is_empty() {
+                for key in &injects {
+                    match key {
+                        ImeKeyInject::CancelComposition => {
+                            if let Some(hwnd) = hwnd {
+                                ime_bridge_win::cancel_composition(hwnd);
+                            }
+                            self.ui.on_ime_disabled();
+                            self.shared.ime_bridge.clear_snapshot();
+                            did_mutate = true;
+                        }
+                        ImeKeyInject::ImeToggle => {
+                            if let Some(hwnd) = hwnd {
+                                let now_open = ime_bridge_win::toggle_ime_open(hwnd);
+                                if !now_open {
+                                    // Closing cancels OS composition; drop UI preedit /
+                                    // candidates before publish so Latin KeyEvent is not
+                                    // blocked by stale `ime_preedit`, and the strip cannot
+                                    // resurrect via ensure_visible_composition_candidates.
+                                    self.ui.on_ime_disabled();
+                                }
+                            }
+                            did_mutate = true;
+                        }
+                        ImeKeyInject::ImeCycleProfile => {
+                            if let Some(hwnd) = hwnd {
+                                // cycle_input_profile cancels composition first.
+                                ime_bridge_win::cycle_input_profile(hwnd);
+                                self.ui.on_ime_disabled();
+                            }
+                            did_mutate = true;
+                        }
+                        other => {
+                            ime_bridge_win::inject_key(other);
+                            did_mutate = true;
+                        }
+                    }
+                }
+            }
+            if let Some(idx) = select_idx {
+                if let Some(hwnd) = hwnd {
+                    // Select + CPS_COMPLETE → expect subsequent Ime::Commit on this window.
+                    ime_bridge_win::select_candidate(hwnd, idx);
+                    did_mutate = true;
+                }
+            }
+            // Refresh after injects; while IME open or composing, also poll so TSF/IMM
+            // candidates appear without a Preedit string change. Idle + IME-off skips COM.
+            let refresh_while_composing = self.role == DesktopRole::Companion
+                && self.ui.wants_ime()
+                && (self.shared.ime_bridge.ime_open() || !self.ui.ime_preedit().is_empty());
+            if did_mutate || refresh_while_composing {
+                self.publish_ime_snapshot_from_ui();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            use crate::surface::ImeKeyInject;
+            for key in self.shared.ime_bridge.drain_injects() {
+                if matches!(key, ImeKeyInject::CancelComposition) {
+                    self.ui.on_ime_disabled();
+                    self.shared.ime_bridge.clear_snapshot();
+                }
+            }
+            let _ = self.shared.ime_bridge.take_candidate_select();
+        }
+    }
+
+    fn publish_ime_snapshot_from_ui(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Some(window) = self.window.as_ref() {
+                if let Some(hwnd) = ime_bridge_win::hwnd_from_window(window) {
+                    let snap = ime_bridge_win::read_ime_snapshot(hwnd, self.ui.ime_preedit());
+                    self.shared.ime_bridge.publish_snapshot(snap);
+                    return;
+                }
+            }
+        }
+        self.ui.publish_ime_preedit_to_bridge(&self.shared);
     }
 
     fn ime_commit_echo_window() -> std::time::Duration {
@@ -1545,7 +1676,13 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.set_look_capture(false);
-                self.ui.on_ime_disabled();
+                // Companion + active text focus: focus flickers during SendInput / HMD
+                // overlay. Keep preedit + candidate strip so XR does not lose the band.
+                // Solo / no-focus: clear as before (stale composition must not linger).
+                if !(self.role == DesktopRole::Companion && self.ui.wants_ime()) {
+                    self.ui.on_ime_disabled();
+                    self.shared.ime_bridge.clear_snapshot();
+                }
                 self.sync_ime_allowed();
             }
             WindowEvent::Ime(ime) => match ime {
@@ -1554,6 +1691,8 @@ impl ApplicationHandler for App {
                 }
                 Ime::Preedit(text, cursor) => {
                     self.ui.on_ime_preedit(&text, cursor);
+                    self.publish_ime_snapshot_from_ui();
+                    self.ui.push_dash_logic(&self.shared);
                 }
                 Ime::Commit(text) => {
                     // One-shot echo arm for the next matching KeyEvent (cleared on take or
@@ -1561,10 +1700,14 @@ impl ApplicationHandler for App {
                     // and may be dropped — accepted · x00fa.
                     self.note_ime_commit_echo(&text);
                     self.ui.on_ime_commit(&text);
+                    self.shared.ime_bridge.clear_snapshot();
+                    self.ui.push_dash_logic(&self.shared);
                 }
                 Ime::Disabled => {
                     self.ui.on_ime_disabled();
                     self.ime_suppress_key_text = None;
+                    self.shared.ime_bridge.clear_snapshot();
+                    self.ui.push_dash_logic(&self.shared);
                 }
             },
             WindowEvent::Resized(size) => {
@@ -1849,11 +1992,18 @@ impl ApplicationHandler for App {
                             && text != "\n"
                         {
                             // Composing → skip. Commit echo → skip. Non-ASCII+IME → Commit SoT.
-                            // ASCII KeyEvent inserts without noting (repeated letters must work).
+                            // Companion + IMM **open**: XR VK romanji must not ASCII-dump via
+                            // KeyEvent (Preedit/Commit are SSoT). Companion + IMM **closed**:
+                            // accept ASCII KeyEvent (ImeToggle OFF = Latin). Solo unchanged.
                             if !self.ui.ime_preedit().is_empty() {
                                 // skip
                             } else if self.take_ime_commit_echo(text) {
                                 // One-shot: consume Commit echo suppress (cleared here).
+                            } else if self.role == DesktopRole::Companion
+                                && self.ime_allowed_latched
+                                && self.shared.ime_bridge.ime_open()
+                            {
+                                // skip — wait for Ime::Preedit / Ime::Commit
                             } else if self.ime_allowed_latched && !text.is_ascii() {
                                 // skip — wait for Ime::Commit
                             } else {
@@ -1893,6 +2043,7 @@ impl ApplicationHandler for App {
                 self.poll_auth_job();
                 // LoginOk / RegisterOk clear editable focus without a key/pointer event.
                 self.sync_ime_allowed();
+                self.poll_ime_bridge();
                 self.drain_inventory_peer_actions(event_loop);
                 self.poll_mtls_reopen();
                 // Freeze display α/PrevCurr before Grab + GPU sync (x0091 同一 α).
@@ -1988,6 +2139,8 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // XR injects may arrive between redraws — keep OS IME fed (x0102).
+        self.poll_ime_bridge();
         self.poll_presentation_requests();
         if self.shared.presentation.exit_requested() {
             crate::laser_prefs::flush_blocking();
