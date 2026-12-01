@@ -1492,8 +1492,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                         ui.state.home_status =
                                 "Worlds / Start/Join / Kick HTTP is Desktop-only this Slice (use silent login or Desktop)".into();
                         ui.state.worlds_status = ui.state.home_status.clone();
-                        ui.state.room_kick_status =
-                            "Kick HTTP is Desktop-only this Slice".into();
+                        ui.state.room_kick_status = "Kick HTTP is Desktop-only this Slice".into();
                         ui.mark_dash_form_dirty();
                         ui.rebuild();
                     }
