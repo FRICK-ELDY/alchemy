@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::scene::SharedState;
 use crate::system_ui::{
     rematch_scene_selection, DashTab, InventoryPeerRequest, SystemUi, UiAction,
+    INTENT_BIND_PENDING_STATUS,
 };
 
 use super::job::{arm_auth_job, spawn_auth_http, AuthJobOutcome};
@@ -699,7 +700,7 @@ fn inventory_control_gate_status(
     match (access.as_ref(), intent_bind_pending) {
         (None, _) => return Some("sign in required"),
         (Some(_), None) => return Some("Intent session required (join/bind first)"),
-        (Some(_), Some(true)) => return Some("Intent bind in progress — wait a moment"),
+        (Some(_), Some(true)) => return Some(INTENT_BIND_PENDING_STATUS),
         _ => {}
     }
     let host_role = host_room_token.as_deref().is_some_and(|t| {
@@ -728,7 +729,7 @@ fn room_save_gate_status(
     match (access.as_ref(), intent_bind_pending) {
         (None, _) => return Some("sign in required"),
         (Some(_), None) => return Some("Intent session required (join/bind first)"),
-        (Some(_), Some(true)) => return Some("Intent bind in progress — wait a moment"),
+        (Some(_), Some(true)) => return Some(INTENT_BIND_PENDING_STATUS),
         _ => {}
     }
     let host_role = host_room_token.as_deref().is_some_and(|t| {
