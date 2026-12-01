@@ -128,6 +128,19 @@ defmodule AuthWeb.AuthControllerTest do
       assert %{"errors" => %{"detail" => "Invalid username/email or password"}} =
                json_response(conn, 401)
     end
+
+    test "returns 401 for blank identifier", %{conn: conn} do
+      for identifier <- ["", "   "] do
+        conn =
+          post(conn, ~p"/api/v1/auth/login", %{
+            "identifier" => identifier,
+            "password" => default_password()
+          })
+
+        assert %{"errors" => %{"detail" => "Invalid username/email or password"}} =
+                 json_response(conn, 401)
+      end
+    end
   end
 
   describe "POST /api/v1/auth/refresh" do
