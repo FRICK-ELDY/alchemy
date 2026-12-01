@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Slice D: host runs Rapier 60Hz + publishes 30Hz deltas; Manifest still present.
+# host-server: XPBD 60Hz (x0093 wire authority) + 30Hz deltas; SceneManifest publish.
 # Requires: auth-server, world-server, zenohd on :7447.
+# Filename is historical (Rapier era); checks match current XPBD banners.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT/client"
@@ -13,7 +14,8 @@ RUST_LOG=info timeout 8 cargo run -q -p host-server >"$LOG" 2>&1
 set -e
 
 ok=1
-if ! grep -qE "host-server (Slice D|x0009|x0010|x0011) starting" "$LOG"; then
+# Pinned to the banner host currently emits (`main.rs`); bump when that string changes.
+if ! grep -q "host-server x004e starting" "$LOG"; then
   echo "smoke-rapier-host: missing host-server start banner"
   ok=0
 fi
@@ -21,12 +23,9 @@ if ! grep -q "physics_hz=60" "$LOG" || ! grep -q "net_hz=30" "$LOG"; then
   echo "smoke-rapier-host: missing dual-tick banner"
   ok=0
 fi
-if ! grep -q "Rapier world ready" "$LOG"; then
-  echo "smoke-rapier-host: missing Rapier ready log"
-  ok=0
-fi
-if ! grep -qE "grabbable boxes 10\.\.(18|.*) count=9" "$LOG"; then
-  echo "smoke-rapier-host: missing grabbable boxes banner (x0010)"
+# DemoScene is 3x3 grabbable boxes (world DemoScene / x0010); reject empty scene.
+if ! grep -qE "XPBD world ready .*boxes=9 grabbable=9([^0-9]|$)" "$LOG"; then
+  echo "smoke-rapier-host: missing XPBD ready log (expected DemoScene boxes=9 grabbable=9)"
   ok=0
 fi
 if ! grep -q "published SceneManifest revision=" "$LOG"; then

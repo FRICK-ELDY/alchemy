@@ -114,7 +114,7 @@ make smoke-assets                      # または bash .scripts/smoke-assets.sh
 bash .scripts/smoke-assets-glb.sh      # Coin GLB → CAS
 make smoke-assets-r2                   # x001c/x001d: CAS=s3 + 302 presign（R2 env 要）
 bash .scripts/smoke-manifest-delta.sh  # Manifest + デルタ（zenohd 必須）
-bash .scripts/smoke-rapier-host.sh     # host 60Hz / net 30Hz（zenohd 必須・スクリプト名は歴史的）
+bash .scripts/smoke-rapier-host.sh     # XPBD 60Hz / net 30Hz（zenohd 必須・ファイル名は歴史的）
 bash .scripts/smoke-system-ui.sh       # system_ui unit + host-server check
 bash .scripts/smoke-openxr.sh          # OpenXR モジュール unit + Desktop フォールバック compile
 bash .scripts/smoke-client-auth.sh      # x0018 Home units + login→logout HTTP
