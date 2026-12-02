@@ -22,7 +22,7 @@
 |:---|:---|
 | API | `POST /api/v1/rooms/:id/scene/save` `{ expected_revision }` |
 | 認可 | host Token + PoP + active_host + scene writer |
-| マージ | `canon.entries ++ overlay.entries`（`entity_id` 維持）、canon rev+1、overlay clear + overlay rev+1 |
+| マージ | `canon.entries ++ overlay.entries`（`entity_id` 維持）、canon rev+1、overlay clear + overlay rev → **0**（x0109；旧: rev+1） |
 | ワイヤ | `EditSave` op · `PROTOCOL_PIN` = `alchemy-protocol/0.24.0-x00b7` |
 | tip | Save 成功でも `live_scene_rev` は据え置き |
 

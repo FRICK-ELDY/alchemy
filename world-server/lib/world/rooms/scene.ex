@@ -4,7 +4,11 @@ defmodule World.Rooms.Scene do
 
   Guarantees: `append_scene_entry/4` / `delete_scene_entry/4` / overlay mutators /
   `save_overlay_to_canonical/3,4` are **atomic packed CAS** (`expected_canonical` +
-  `expected_overlay` + revision bump) with SceneBudget enforcement (x00a2).
+  `expected_overlay`) with SceneBudget enforcement (x00a2). Overlay-only mutators
+  bump overlay revision; **canonical advance** (save / scene CAS) resets overlay
+  revision to **0** (x0109; save also clears entries). Empty overlay + empty patches
+  Save stays idempotent (x00b7) — stride-ceiling recovery then needs scene CAS or a
+  non-empty Save, not an empty Save short-circuit.
   **Canonical writer authorization is the caller's responsibility** (`World.Rooms.ensure_active_host/2`
   and `World.Rooms.ensure_scene_writer/2`); nothing here checks the caller identity.
 
@@ -19,9 +23,7 @@ defmodule World.Rooms.Scene do
       map_read_error: 2,
       validate_room_id: 1,
       storage_error: 2,
-      empty_overlay: 0,
-      cleared_overlay_sql: 0,
-      overlay_clear_headroom_sql: 0
+      empty_overlay: 0
     ]
 
   alias World.Rooms.Room
@@ -32,10 +34,11 @@ defmodule World.Rooms.Scene do
   @revision_stride World.Rooms.Internal.revision_stride()
 
   @doc """
-  x009e: pack canonical + overlay revisions for host-facing scene JSON.
+  x009e / x0109: pack canonical + overlay revisions for host-facing scene JSON.
 
-  Each component must be `< 1_000_000` (stride). Clear/bump never decreases packed
-  revision so client GenRev watermarks stay monotonic within a `host_generation`.
+  Each component must be `< 1_000_000` (stride). Host-clear bump and canonical
+  advance (overlay → 0) never decrease packed revision so client GenRev
+  watermarks stay monotonic within a `host_generation`.
   """
   @spec pack_revision(non_neg_integer(), non_neg_integer()) ::
           {:ok, non_neg_integer()} | {:error, :invalid_revision}
@@ -218,14 +221,17 @@ defmodule World.Rooms.Scene do
   def delete_overlay_entry(_, _, _, _), do: {:error, :invalid_room_id}
 
   @doc """
-  x00b7: merge `session_overlay` entries into canonical `scene` and clear overlay.
+  x00b7 / x0109: merge `session_overlay` entries into canonical `scene` and clear
+  overlay (`empty_overlay`: rev → **0**, entries `[]`).
 
   **Auth:** not checked here. Callers must authorize active_host + scene writer
   (HTTP: `ensure_active_host` + `ensure_scene_writer`).
 
-  Keeps overlay `entity_id`s. Empty overlay **and** empty patches is idempotent
-  (returns composed, no rev bump). Non-empty `parents` / `fields` always CAS-write
-  (x00b8). Atomic packed CAS updates both columns. Returns **composed** scene.
+  Keeps overlay `entity_id`s on merge. Empty overlay **and** empty patches is
+  idempotent (returns composed, no CAS / no rev change — x00b7). Non-empty
+  `parents` / `fields` always CAS-write (x00b8). Successful CAS advances
+  canonical and resets overlay revision to 0 (not bump). Returns **composed**
+  scene.
   """
   @spec save_overlay_to_canonical(room_id(), non_neg_integer(), non_neg_integer()) ::
           {:ok, map()}
@@ -297,6 +303,9 @@ defmodule World.Rooms.Scene do
 
   def save_overlay_to_canonical(_, _, _, _), do: {:error, :invalid_room_id}
 
+  # x00b7: empty overlay + empty patches → no CAS (rev 不変). x0109: that short-circuit
+  # also skips overlay rev→0, so stride-ceiling recovery with empty overlay needs scene
+  # CAS or a non-empty Save — not this path.
   defp maybe_commit_save_canonical(room_id, room, overlay, normalized, canon_exp, overlay_exp) do
     overlay_entries = scene_entries(overlay)
 
@@ -324,8 +333,8 @@ defmodule World.Rooms.Scene do
     %{parents: parents, fields: fields, spawns: spawns, despawns: despawns} = patches
     %{canon: canon_exp, overlay: overlay_exp} = expected
 
+    # x0109: overlay resets to 0 on canonical advance — only canon needs headroom.
     with :ok <- ensure_revision_headroom(canon_exp),
-         :ok <- ensure_revision_headroom(overlay_exp),
          {:ok, merged} <- build_merged_canonical_scene(scene, overlay_entries, canon_exp),
          # x00b9: despawn before spawn so same-blake3 replace in one Save works.
          {:ok, after_despawns} <- apply_save_despawns(scene_entries(merged), despawns),
@@ -878,16 +887,20 @@ defmodule World.Rooms.Scene do
 
   # Optimistic packed CAS: both canonical and overlay revisions must match (x009e).
   # x00a2: SceneBudget on next canonical body + composed (canon∥overlay) entry cap.
+  # x0109: canonical advance resets overlay revision to 0 via json_set (entries kept)
+  # so packed GenRev stays monotonic (`pack(c+1,0) > pack(c,o)`) and stride ceiling
+  # can recover without rewriting the whole overlay blob.
   defp cas_set_scene(room_id, expected_canon, expected_overlay, next_scene)
        when is_binary(room_id) and is_integer(expected_canon) and is_integer(expected_overlay) and
               is_map(next_scene) do
     with {:ok, %Room{} = room} <- fetch_room(room_id, :cas_set_scene),
          {:ok, overlay} <- require_overlay(room.session_overlay),
          :ok <- World.SceneBudget.ensure_composed(next_scene, overlay),
-         {:ok, encoded} <- World.SceneBudget.encode_checked(next_scene) do
+         {:ok, encoded_scene} <- World.SceneBudget.encode_checked(next_scene) do
       sql = """
       UPDATE rooms
       SET scene = ?,
+          session_overlay = json_set(session_overlay, '$.revision', 0),
           updated_at = CURRENT_TIMESTAMP
       WHERE room_id = ?
         AND CAST(json_extract(scene, '$.revision') AS INTEGER) = ?
@@ -900,7 +913,7 @@ defmodule World.Rooms.Scene do
       # the early `scene_revision/1` check — host may 409-retry once, then hit
       # `:invalid_scene_revision` (500) on the next fetch. Acceptable; not treated as 404.
       cas_packed_update_result(
-        World.Repo.query(sql, [encoded, room_id, expected_canon, expected_overlay]),
+        World.Repo.query(sql, [encoded_scene, room_id, expected_canon, expected_overlay]),
         room_id,
         :cas_set_scene
       )
@@ -930,27 +943,33 @@ defmodule World.Rooms.Scene do
     end
   end
 
-  # x00b7: canonical merge + overlay clear in one packed CAS.
+  # x00b7 / x0109: canonical merge + overlay clear (rev → 0) in one packed CAS.
   defp cas_set_scene_and_cleared_overlay(room_id, expected_canon, expected_overlay, next_scene)
        when is_binary(room_id) and is_integer(expected_canon) and is_integer(expected_overlay) and
               is_map(next_scene) do
-    empty_overlay = %{"revision" => expected_overlay + 1, "entries" => []}
+    cleared = empty_overlay()
 
-    with :ok <- World.SceneBudget.ensure_composed(next_scene, empty_overlay),
-         {:ok, encoded_scene} <- World.SceneBudget.encode_checked(next_scene) do
+    with :ok <- World.SceneBudget.ensure_composed(next_scene, cleared),
+         {:ok, encoded_scene} <- World.SceneBudget.encode_checked(next_scene),
+         {:ok, encoded_overlay} <- World.SceneBudget.encode_checked(cleared) do
       sql = """
       UPDATE rooms
       SET scene = ?,
-          session_overlay = #{cleared_overlay_sql()},
+          session_overlay = ?,
           updated_at = CURRENT_TIMESTAMP
       WHERE room_id = ?
         AND CAST(json_extract(scene, '$.revision') AS INTEGER) = ?
         AND CAST(json_extract(session_overlay, '$.revision') AS INTEGER) = ?
-        AND #{overlay_clear_headroom_sql()}
       """
 
       cas_packed_update_result(
-        World.Repo.query(sql, [encoded_scene, room_id, expected_canon, expected_overlay]),
+        World.Repo.query(sql, [
+          encoded_scene,
+          encoded_overlay,
+          room_id,
+          expected_canon,
+          expected_overlay
+        ]),
         room_id,
         :cas_set_scene_and_cleared_overlay
       )
