@@ -1,6 +1,8 @@
 defmodule World.SpawnTicketTest do
   use World.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias World.RoomParticipants
   alias World.SpawnTicket
   alias World.TestSpawnTicketHelpers
@@ -51,6 +53,29 @@ defmodule World.SpawnTicketTest do
 
     assert {:error, :spawn_ticket_invalid} =
              SpawnTicket.authorize_and_claim(ticket, "room-b", blake3)
+  end
+
+  test "invalid ticket logs reason and assets_jwks_url (#357)", %{signer: signer} do
+    sub = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    blake3 = String.duplicate("dd", 32)
+    RoomParticipants.note("room-log", sub, System.system_time(:second) + 300)
+
+    ticket =
+      TestSpawnTicketHelpers.spawn_ticket(signer,
+        sub: sub,
+        room_id: "room-log",
+        blake3s: [blake3]
+      )
+
+    log =
+      capture_log(fn ->
+        assert {:error, :spawn_ticket_invalid} =
+                 SpawnTicket.authorize_and_claim(ticket, "other-room", blake3)
+      end)
+
+    assert log =~ "spawn_ticket_invalid"
+    assert log =~ "reason=:room_mismatch"
+    assert log =~ "assets_jwks_url="
   end
 
   test "blake3 not in ticket is invalid", %{signer: signer} do

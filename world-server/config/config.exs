@@ -31,6 +31,8 @@ config :world,
   # Must match alchemy-protocol `PROTOCOL_PIN` (ManifestSeal hash input · x0039 / x004e).
   protocol_pin: "alchemy-protocol/0.25.0-x00f3",
   # x00b5 SpawnTicket: verify assets-issued JWTs (JWKS fetch; issuer must match assets).
+  # Local single-stack default (:4004). Multi-env / non-default ports MUST set ASSETS_JWKS_URL
+  # (runtime.exs); prod requires it. Silent cross-env trust is #357.
   assets_jwks_url: "http://127.0.0.1:4004/.well-known/jwks.json",
   assets_jwks_fetch_on_start: false,
   assets_jwt_issuer: "alchemy-assets",

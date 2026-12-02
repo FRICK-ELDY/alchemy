@@ -54,6 +54,7 @@ EOF
 cat >"${WORLD_ENV}" <<EOF
 SECRET_KEY_BASE=${SECRET_KEY_BASE}
 AUTH_JWKS_URL=http://host.docker.internal:4002/.well-known/jwks.json
+ASSETS_JWKS_URL=http://host.docker.internal:4004/.well-known/jwks.json
 AUTH_INTERNAL_URL=http://host.docker.internal:4002
 AUTH_INTERNAL_TOKEN=${AUTH_INTERNAL_TOKEN}
 EOF
@@ -98,6 +99,10 @@ echo "${world_cfg}" | grep -q 'AUTH_INTERNAL_TOKEN' || {
 }
 echo "${world_cfg}" | grep -q 'AUTH_INTERNAL_URL' || {
   echo "smoke-prod-compose: FAILED — world prod compose missing AUTH_INTERNAL_URL" >&2
+  exit 1
+}
+echo "${world_cfg}" | grep -q 'ASSETS_JWKS_URL' || {
+  echo "smoke-prod-compose: FAILED — world prod compose missing ASSETS_JWKS_URL" >&2
   exit 1
 }
 

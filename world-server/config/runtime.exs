@@ -60,16 +60,43 @@ if url = System.get_env("AUTH_JWKS_URL") do
 end
 
 # x00b5 SpawnTicket verification against assets JWKS.
-if url = System.get_env("ASSETS_JWKS_URL") do
-  config :world, assets_jwks_url: url
-end
+# test では compose / シェルの ASSETS_JWKS_* を無視（WORLD_DATABASE_PATH と同型・#357）。
+# Explicit ASSETS_JWKS_URL enables boot-time fetch by default so a wrong host fails loudly.
+# Opt out with ASSETS_JWKS_FETCH_ON_START=false; force with =true even when URL is unset (dev default).
+if config_env() != :test do
+  case System.get_env("ASSETS_JWKS_URL") do
+    url when is_binary(url) ->
+      trimmed = String.trim(url)
 
-if System.get_env("ASSETS_JWKS_FETCH_ON_START") in ~w(true 1) do
-  config :world, assets_jwks_fetch_on_start: true
-end
+      if trimmed != "" do
+        config :world, assets_jwks_url: trimmed
 
-if iss = System.get_env("ASSETS_JWT_ISSUER") do
-  config :world, assets_jwt_issuer: iss
+        case System.get_env("ASSETS_JWKS_FETCH_ON_START") do
+          v when v in ~w(false 0) ->
+            config :world, assets_jwks_fetch_on_start: false
+
+          _ ->
+            config :world, assets_jwks_fetch_on_start: true
+        end
+      else
+        if System.get_env("ASSETS_JWKS_FETCH_ON_START") in ~w(true 1) do
+          config :world, assets_jwks_fetch_on_start: true
+        end
+      end
+
+    _ ->
+      if System.get_env("ASSETS_JWKS_FETCH_ON_START") in ~w(true 1) do
+        config :world, assets_jwks_fetch_on_start: true
+      end
+  end
+
+  if iss = System.get_env("ASSETS_JWT_ISSUER") do
+    trimmed = String.trim(iss)
+
+    if trimmed != "" do
+      config :world, assets_jwt_issuer: trimmed
+    end
+  end
 end
 
 # x0066: client CA for ephemeral mTLS (PEM inline or file paths). Never log these.
@@ -173,6 +200,28 @@ if config_env() == :prod do
       Required for world → auth S2S (fail-closed; no default secret).
       """
 
+  # #357: never bake loopback :4004 into prod — multi-env would silently trust the wrong assets.
+  assets_jwks_url =
+    case System.get_env("ASSETS_JWKS_URL") do
+      url when is_binary(url) ->
+        trimmed = String.trim(url)
+
+        if trimmed != "" do
+          trimmed
+        else
+          raise """
+          environment variable ASSETS_JWKS_URL is empty.
+          Required for SpawnTicket verification (fail-closed; no prod default to :4004).
+          """
+        end
+
+      _ ->
+        raise """
+        environment variable ASSETS_JWKS_URL is missing.
+        Required for SpawnTicket verification (fail-closed; no prod default to :4004).
+        """
+    end
+
   config :world, WorldWeb.Endpoint,
     http: [ip: {0, 0, 0, 0}, port: port],
     secret_key_base: secret_key_base
@@ -183,6 +232,9 @@ if config_env() == :prod do
 
   config :world,
     auth_internal_token: internal_token,
+    assets_jwks_url: assets_jwks_url,
+    assets_jwks_fetch_on_start:
+      System.get_env("ASSETS_JWKS_FETCH_ON_START", "true") not in ~w(false 0),
     room_token_generate_key_on_startup:
       System.get_env("ROOM_TOKEN_GENERATE_KEY", "false") in ~w(true 1),
     allow_anon_tokens: System.get_env("WORLD_ALLOW_ANON_TOKENS", "false") in ~w(true 1)
