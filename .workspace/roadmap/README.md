@@ -311,11 +311,12 @@ depends_on: [x0006]
 | x0103 | — | done | 体験本線 foundation F5.1: Spatial Lens AdaptedLayout view | [x0103-ui-spatial-lens-view-f5.md](slices/x0103-ui-spatial-lens-view-f5.md) |
 | x0104 | — | done | 体験本線 foundation F5.2: Spatial UI LOD1 bake | [x0104-ui-lod1-bake-f5.md](slices/x0104-ui-lod1-bake-f5.md) |
 | x0105 | — | done | kick 拒否リスト（P1-2） | [x0105-kick-deny-list.md](slices/x0105-kick-deny-list.md) |
+| x0106 | — | done | 既定 Epoch 経路の clone/確保削減（P1-1） | [x0106-epoch-clone-reduction.md](slices/x0106-epoch-clone-reduction.md) |
 
-**現在の次:** 体験本線後続（未発行 · `x0106`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x0105](slices/x0105-kick-deny-list.md) kick deny（improvement-plan **P1-2**）**done**。[x0104](slices/x0104-ui-lod1-bake-f5.md) F5.2 LOD1 **done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** 体験本線後続（未発行 · `x0107`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x0106](slices/x0106-epoch-clone-reduction.md) Epoch clone 削減（improvement-plan **P1-1**）**done**。[x0105](slices/x0105-kick-deny-list.md) kick deny（**P1-2**）**done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x0106`**。
+次の空き番号は **`x0107`**。
 
 ## 関連
 

@@ -51,13 +51,13 @@ pub mod topology;
 pub mod xpbd;
 
 pub use bridge::{
-    epoch_sheet_from_sim_face, publish_arena_then_rotate, seed_arena_from_sheet,
-    stamp_teleport_flags_from_arena_work, sync_dirty_sheet_to_arena_work, EpochFaces,
-    EpochSnapshotPair, FrameBridge,
+    epoch_sheet_from_sim_face, publish_arena_then_rotate, publish_arena_then_rotate_recycle,
+    seed_arena_from_sheet, stamp_teleport_flags_from_arena_work, sync_dirty_sheet_to_arena_work,
+    EpochFaces, EpochSnapshotPair, FrameBridge,
 };
 pub use tape::{
-    ColliderShape, EpochSheet, NodeHandle, PendingPatch, ReadinessMask, WorldTransformf64,
-    XpbdConstraintRow,
+    vec_clone_from_tracked, ColliderShape, EpochHotGrowCounter, EpochSheet, NodeHandle,
+    PendingPatch, ReadinessMask, WorldTransformf64, XpbdConstraintRow,
 };
 pub use topology::{
     propagate_world_transforms, recompute_local_from_world, resolve_hierarchy_depth_bucket,

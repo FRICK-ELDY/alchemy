@@ -2,16 +2,24 @@
 //!
 //! Guarantees: position-based constraints (no force blow-up); Grab via GRABBED bit;
 //! sleeping / dirty bitsets for sparse work; finite gate on writes;
-//! with `bounds: Some`, LBVH **rebuild on substep 0** then **refit** (x00d8).
+//! with `bounds: Some`, LBVH **rebuild on substep 0** then **refit** (x00d8);
+//! hot-path sheet/scratch Vec reuse via [`EpochHotGrowCounter`] (x0106) — capacity-stable
+//! ticks record **0** backing grows for the **counted** set: sheet `clone_columns_from`,
+//! `active_rows` / constraint / color / overlap / sub_prev / x_before / grab rows / topo
+//! color batch buffers. LBVH `nodes`/radix/level scratch is **out of scope** (x00d8 reuse;
+//! not fed into `hot_grows`).
 //! Non-guarantees: full-body IK UX; Zenoh delta publish; Dual-AST Kernel;
-//! Grab-vs-contact priority under heavy overlap (sensor exclusion is best-effort).
+//! Grab-vs-contact priority under heavy overlap (sensor exclusion is best-effort);
+//! GlobalAlloc / full-heap zero; client ingest clones; LBVH tree buffer grows.
 //!
 //! Safety: `#![forbid(unsafe_code)]`.
 
 #![forbid(unsafe_code)]
 
-use crate::spatial::{collect_overlap_pairs, FlatLbvh};
-use crate::tape::{ColliderShape, EpochSheet, ReadinessMask, XpbdConstraintRow};
+use crate::spatial::FlatLbvh;
+use crate::tape::{
+    ColliderShape, EpochHotGrowCounter, EpochSheet, ReadinessMask, XpbdConstraintRow,
+};
 use crate::topology::FlatTopology;
 
 /// Dual-buffered simulation state.
@@ -22,10 +30,20 @@ pub struct XpbdWorld {
     pub gravity: [f64; 3],
     pub substeps: u32,
     pub sleep_epsilon: f32,
+    /// Hot-path Vec backing grows this tick (x0106).
+    pub hot_grows: EpochHotGrowCounter,
     /// Reused across substeps (not part of the published face).
     constraint_scratch: Vec<XpbdConstraintRow>,
     sub_prev_scratch: Vec<[f64; 3]>,
     x_before_scratch: Vec<[f64; 3]>,
+    /// Reused active-row index list (predict / sleep).
+    active_rows_scratch: Vec<u32>,
+    /// Constraint coloring: per-node epoch stamp (replaces per-batch HashSet).
+    color_mark: Vec<u32>,
+    color_epoch: u32,
+    color_remaining: Vec<XpbdConstraintRow>,
+    color_batch_scratch: Vec<XpbdConstraintRow>,
+    color_rest_scratch: Vec<XpbdConstraintRow>,
     /// Flat LBVH scratch: rebuild once per tick, refit on later substeps (x00d8).
     lbvh_scratch: FlatLbvh,
 }
@@ -38,16 +56,32 @@ impl XpbdWorld {
             gravity: [0.0, -9.81, 0.0],
             substeps: 4,
             sleep_epsilon: 1e-4,
+            hot_grows: EpochHotGrowCounter::default(),
             constraint_scratch: Vec::new(),
             sub_prev_scratch: Vec::with_capacity(capacity),
             x_before_scratch: Vec::with_capacity(capacity),
+            active_rows_scratch: Vec::with_capacity(capacity),
+            color_mark: Vec::new(),
+            color_epoch: 0,
+            color_remaining: Vec::new(),
+            color_batch_scratch: Vec::new(),
+            color_rest_scratch: Vec::new(),
             lbvh_scratch: FlatLbvh::default(),
         }
     }
 
     /// Mirror curr into prev after a committed tick (call after solve).
+    ///
+    /// Uses [`EpochSheet::clone_columns_from`] so Prev Vec capacity is reused (x0106).
     pub fn commit_prev_from_curr(&mut self) {
-        self.prev = self.curr.clone();
+        // Split borrows: clone into prev from curr while counting on hot_grows.
+        let XpbdWorld {
+            prev,
+            curr,
+            hot_grows,
+            ..
+        } = self;
+        prev.clone_columns_from(curr, hot_grows);
     }
 
     /// Test access to LBVH scratch counters / tree (x00d8).
@@ -57,14 +91,26 @@ impl XpbdWorld {
     }
 }
 
+fn refill_active_rows(world: &mut XpbdWorld) {
+    let before_cap = world.active_rows_scratch.capacity();
+    world.active_rows_scratch.clear();
+    world
+        .active_rows_scratch
+        .extend(world.curr.iter_active_rows());
+    if world.active_rows_scratch.capacity() > before_cap {
+        world.hot_grows.record_grow();
+    }
+}
+
 /// Inertial predict: Curr = Curr + (Curr - sub_prev_scratch) + g * dt².
 ///
 /// Reads [`XpbdWorld::sub_prev_scratch`] (position at start of this substep).
 pub fn predict_integrate(world: &mut XpbdWorld, dt: f64) {
     let dt2 = dt * dt;
-    let rows: Vec<u32> = world.curr.iter_active_rows().collect();
+    refill_active_rows(world);
     let g = world.gravity;
-    for row in rows {
+    for i in 0..world.active_rows_scratch.len() {
+        let row = world.active_rows_scratch[i];
         let idx = row as usize;
         if idx >= world.curr.len() || idx >= world.sub_prev_scratch.len() {
             continue;
@@ -102,32 +148,89 @@ pub fn predict_integrate(world: &mut XpbdWorld, dt: f64) {
 }
 
 /// Graph-color constraints so each batch has disjoint node endpoints.
-pub fn color_constraints(constraints: &[XpbdConstraintRow], topo: &mut FlatTopology) {
-    let mut remaining: Vec<XpbdConstraintRow> = constraints.to_vec();
+///
+/// Uses epoch-stamped marks on [`XpbdWorld`] (no per-batch `HashSet`) (x0106).
+pub fn color_constraints(
+    world: &mut XpbdWorld,
+    constraints: &[XpbdConstraintRow],
+    topo: &mut FlatTopology,
+) {
+    let mut max_node = 0u32;
+    for c in constraints {
+        max_node = max_node.max(c.node_a);
+        if c.node_b != u32::MAX {
+            max_node = max_node.max(c.node_b);
+        }
+    }
+    let need = (max_node as usize).saturating_add(1);
+    if world.color_mark.len() < need {
+        world
+            .hot_grows
+            .note_reserve(world.color_mark.capacity(), need);
+        world.color_mark.resize(need, 0);
+    }
+
+    world
+        .hot_grows
+        .note_reserve(world.color_remaining.capacity(), constraints.len());
+    world.color_remaining.clear();
+    world.color_remaining.extend_from_slice(constraints);
+
     topo.constraint_color_batches.clear();
     topo.color_batch_offsets.clear();
-    topo.color_batch_offsets.push(0);
-    while !remaining.is_empty() {
-        let mut used = std::collections::HashSet::new();
-        let mut batch = Vec::new();
-        let mut rest = Vec::new();
-        for c in remaining {
-            let conflict =
-                used.contains(&c.node_a) || (c.node_b != u32::MAX && used.contains(&c.node_b));
+    {
+        let off_before = topo.color_batch_offsets.capacity();
+        topo.color_batch_offsets.push(0);
+        world
+            .hot_grows
+            .note_capacity_change(off_before, topo.color_batch_offsets.capacity());
+    }
+
+    while !world.color_remaining.is_empty() {
+        world.color_epoch = world.color_epoch.wrapping_add(1);
+        if world.color_epoch == 0 {
+            world.color_mark.fill(0);
+            world.color_epoch = 1;
+        }
+        let epoch = world.color_epoch;
+        world.color_batch_scratch.clear();
+        world.color_rest_scratch.clear();
+        // Count actual capacity growth after pushes (not speculative n_rem — avoids
+        // false positives when one side stays within capacity).
+        let batch_before = world.color_batch_scratch.capacity();
+        let rest_before = world.color_rest_scratch.capacity();
+        for &c in &world.color_remaining {
+            let conflict = world.color_mark[c.node_a as usize] == epoch
+                || (c.node_b != u32::MAX && world.color_mark[c.node_b as usize] == epoch);
             if conflict {
-                rest.push(c);
+                world.color_rest_scratch.push(c);
             } else {
-                used.insert(c.node_a);
+                world.color_mark[c.node_a as usize] = epoch;
                 if c.node_b != u32::MAX {
-                    used.insert(c.node_b);
+                    world.color_mark[c.node_b as usize] = epoch;
                 }
-                batch.push(c);
+                world.color_batch_scratch.push(c);
             }
         }
-        topo.constraint_color_batches.extend(batch);
+        world
+            .hot_grows
+            .note_capacity_change(batch_before, world.color_batch_scratch.capacity());
+        world
+            .hot_grows
+            .note_capacity_change(rest_before, world.color_rest_scratch.capacity());
+        let before_cap = topo.constraint_color_batches.capacity();
+        topo.constraint_color_batches
+            .extend_from_slice(&world.color_batch_scratch);
+        world
+            .hot_grows
+            .note_capacity_change(before_cap, topo.constraint_color_batches.capacity());
+        let off_before = topo.color_batch_offsets.capacity();
         topo.color_batch_offsets
             .push(topo.constraint_color_batches.len() as u32);
-        remaining = rest;
+        world
+            .hot_grows
+            .note_capacity_change(off_before, topo.color_batch_offsets.capacity());
+        std::mem::swap(&mut world.color_remaining, &mut world.color_rest_scratch);
     }
 }
 
@@ -267,15 +370,21 @@ fn solve_one(
 }
 
 /// Build Grab constraints for rows with GRABBED bit (extends `out`).
-pub fn grab_constraint_rows_into(sheet: &EpochSheet, out: &mut Vec<XpbdConstraintRow>) {
+pub fn grab_constraint_rows_into(
+    sheet: &EpochSheet,
+    out: &mut Vec<XpbdConstraintRow>,
+    grows: &mut EpochHotGrowCounter,
+) {
     for row in sheet.iter_active_rows() {
         let idx = row as usize;
         if sheet.readiness[idx].contains(ReadinessMask::GRABBED) {
+            let before = out.capacity();
             out.push(XpbdConstraintRow {
                 node_a: row,
                 node_b: u32::MAX,
                 ..Default::default()
             });
+            grows.note_capacity_change(before, out.capacity());
         }
     }
 }
@@ -289,10 +398,12 @@ pub fn grab_constraint_rows_into(sheet: &EpochSheet, out: &mut Vec<XpbdConstrain
 /// do **not** emit contacts — they must not shove dynamics on proximity.
 pub fn contact_constraints_from_lbvh_into(
     sheet: &EpochSheet,
-    lbvh: &FlatLbvh,
+    lbvh: &mut FlatLbvh,
     out: &mut Vec<XpbdConstraintRow>,
+    grows: &mut EpochHotGrowCounter,
 ) {
-    for (a, b) in collect_overlap_pairs(lbvh) {
+    lbvh.collect_overlap_pairs_into(grows);
+    for &(a, b) in lbvh.overlap_pairs() {
         if !row_emits_body_contact(sheet, a) || !row_emits_body_contact(sheet, b) {
             continue;
         }
@@ -300,6 +411,7 @@ pub fn contact_constraints_from_lbvh_into(
         let ib = b as usize;
         let ra = collider_radius_estimate(&sheet.colliders[ia]);
         let rb = collider_radius_estimate(&sheet.colliders[ib]);
+        let before_cap = out.capacity();
         out.push(XpbdConstraintRow {
             node_a: a,
             node_b: b,
@@ -307,6 +419,9 @@ pub fn contact_constraints_from_lbvh_into(
             flags: XpbdConstraintRow::FLAG_INEQUALITY,
             ..Default::default()
         });
+        if out.capacity() > before_cap {
+            grows.record_grow();
+        }
     }
 }
 
@@ -343,8 +458,9 @@ fn collider_radius_estimate(shape: &ColliderShape) -> f32 {
 pub fn update_sleeping(world: &mut XpbdWorld) {
     let n = world.curr.len().min(world.prev.len());
     let eps2 = (world.sleep_epsilon as f64) * (world.sleep_epsilon as f64);
-    let rows: Vec<u32> = world.curr.iter_active_rows().collect();
-    for row in rows {
+    refill_active_rows(world);
+    for i in 0..world.active_rows_scratch.len() {
+        let row = world.active_rows_scratch[i];
         let idx = row as usize;
         if idx >= n {
             continue;
@@ -427,48 +543,79 @@ pub fn step(
     // Substep Verlet x_old — starts as frame Prev (usually == Curr after sync).
     // Frame `world.prev` stays start-of-tick for Ring3 publish.
     let n = world.curr.len();
-    world.sub_prev_scratch.clear();
-    world.sub_prev_scratch.reserve(n);
-    for i in 0..n {
-        let p = if i < world.prev.len() {
-            world.prev.world_transforms[i].position
-        } else {
-            world.curr.world_transforms[i].position
-        };
-        world.sub_prev_scratch.push(p);
+    {
+        let before = world.sub_prev_scratch.capacity();
+        world.hot_grows.note_reserve(before, n);
+        world.sub_prev_scratch.resize(n, [0.0; 3]);
+        for i in 0..n {
+            world.sub_prev_scratch[i] = if i < world.prev.len() {
+                world.prev.world_transforms[i].position
+            } else {
+                world.curr.world_transforms[i].position
+            };
+        }
     }
-    world.x_before_scratch.clear();
-    world.x_before_scratch.resize(n, [0.0; 3]);
+    {
+        let before = world.x_before_scratch.capacity();
+        world.hot_grows.note_reserve(before, n);
+        world.x_before_scratch.resize(n, [0.0; 3]);
+    }
     for substep_i in 0..world.substeps.max(1) {
         let n = world.curr.len();
         if world.x_before_scratch.len() < n {
+            world
+                .hot_grows
+                .note_reserve(world.x_before_scratch.capacity(), n);
             world.x_before_scratch.resize(n, [0.0; 3]);
         }
-        while world.sub_prev_scratch.len() < n {
-            let i = world.sub_prev_scratch.len();
+        if world.sub_prev_scratch.len() < n {
             world
-                .sub_prev_scratch
-                .push(world.curr.world_transforms[i].position);
+                .hot_grows
+                .note_reserve(world.sub_prev_scratch.capacity(), n);
+            let start = world.sub_prev_scratch.len();
+            world.sub_prev_scratch.resize(n, [0.0; 3]);
+            for i in start..n {
+                world.sub_prev_scratch[i] = world.curr.world_transforms[i].position;
+            }
         }
         for (i, xf) in world.curr.world_transforms.iter().enumerate() {
             world.x_before_scratch[i] = xf.position;
         }
         predict_integrate(world, sub_dt);
-        world.constraint_scratch.clear();
-        world.constraint_scratch.extend_from_slice(user_constraints);
-        grab_constraint_rows_into(&world.curr, &mut world.constraint_scratch);
+        {
+            let before = world.constraint_scratch.capacity();
+            world.constraint_scratch.clear();
+            world.constraint_scratch.extend_from_slice(user_constraints);
+            if world.constraint_scratch.capacity() > before {
+                world.hot_grows.record_grow();
+            }
+        }
+        {
+            let XpbdWorld {
+                curr,
+                constraint_scratch,
+                hot_grows,
+                ..
+            } = world;
+            grab_constraint_rows_into(curr, constraint_scratch, hot_grows);
+        }
         if let Some(b) = bounds {
             if substep_i == 0 || !world.lbvh_scratch.refit_from_sheet(&world.curr) {
                 world.lbvh_scratch.rebuild_from_sheet(&world.curr, b);
             }
-            contact_constraints_from_lbvh_into(
-                &world.curr,
-                &world.lbvh_scratch,
-                &mut world.constraint_scratch,
-            );
+            let XpbdWorld {
+                curr,
+                lbvh_scratch,
+                constraint_scratch,
+                hot_grows,
+                ..
+            } = world;
+            contact_constraints_from_lbvh_into(curr, lbvh_scratch, constraint_scratch, hot_grows);
         }
+        // color_constraints borrows world scratches + constraint_scratch contents.
+        // Split: take constraints list, color, put back.
         let constraints = std::mem::take(&mut world.constraint_scratch);
-        color_constraints(&constraints, topo);
+        color_constraints(world, &constraints, topo);
         world.constraint_scratch = constraints;
         solve_distance_batches(&mut world.curr, topo, grab_targets, sub_dt);
         // Classic Verlet: x_old ← pre-predict Curr (not post-solve).
@@ -646,7 +793,7 @@ mod tests {
             target_distance: 1.0,
             ..Default::default()
         }];
-        color_constraints(&constraints, &mut topo);
+        color_constraints(&mut world, &constraints, &mut topo);
         assert!(validate_color_batches(&topo));
         for _ in 0..20 {
             solve_distance_batches(&mut world.curr, &topo, &[], 1.0 / 60.0);
@@ -661,6 +808,7 @@ mod tests {
 
     #[test]
     fn coloring_chain_and_star_disjoint() {
+        let mut world = XpbdWorld::new(4);
         let mut topo = FlatTopology::default();
         // chain 0-1, 1-2, 2-3
         let chain = [
@@ -680,10 +828,11 @@ mod tests {
                 ..Default::default()
             },
         ];
-        color_constraints(&chain, &mut topo);
+        color_constraints(&mut world, &chain, &mut topo);
         assert!(validate_color_batches(&topo));
         // star: 0-1, 0-2, 0-3 → each own color
         color_constraints(
+            &mut world,
             &[
                 XpbdConstraintRow {
                     node_a: 0,
@@ -717,8 +866,8 @@ mod tests {
         world.prev = world.curr.clone();
         let mut topo = FlatTopology::default();
         let mut grabs = Vec::new();
-        grab_constraint_rows_into(&world.curr, &mut grabs);
-        color_constraints(&grabs, &mut topo);
+        grab_constraint_rows_into(&world.curr, &mut grabs, &mut world.hot_grows);
+        color_constraints(&mut world, &grabs, &mut topo);
         solve_distance_batches(
             &mut world.curr,
             &topo,
@@ -760,11 +909,16 @@ mod tests {
             world.curr.readiness[ball as usize].with_bits(ReadinessMask::COLLIDER);
         sync_prev_capacity(&mut world);
         world.prev = world.curr.clone();
-        let tree = FlatLbvh::build_from_sheet(&world.curr, SceneBounds::default());
+        let mut tree = FlatLbvh::build_from_sheet(&world.curr, SceneBounds::default());
         let mut topo = FlatTopology::default();
         let mut contacts = Vec::new();
-        contact_constraints_from_lbvh_into(&world.curr, &tree, &mut contacts);
-        color_constraints(&contacts, &mut topo);
+        contact_constraints_from_lbvh_into(
+            &world.curr,
+            &mut tree,
+            &mut contacts,
+            &mut world.hot_grows,
+        );
+        color_constraints(&mut world, &contacts, &mut topo);
         for _ in 0..30 {
             solve_distance_batches(&mut world.curr, &topo, &[], 1.0 / 60.0);
         }
@@ -791,7 +945,7 @@ mod tests {
             flags: XpbdConstraintRow::FLAG_INEQUALITY,
             ..Default::default()
         }];
-        color_constraints(&constraints, &mut topo);
+        color_constraints(&mut world, &constraints, &mut topo);
         for _ in 0..20 {
             solve_distance_batches(&mut world.curr, &topo, &[], 1.0 / 60.0);
         }
@@ -870,9 +1024,14 @@ mod tests {
             min: [-10.0, -10.0, -10.0],
             max: [10.0, 10.0, 10.0],
         };
-        let tree = FlatLbvh::build_from_sheet(&world.curr, bounds);
+        let mut tree = FlatLbvh::build_from_sheet(&world.curr, bounds);
         let mut contacts = Vec::new();
-        contact_constraints_from_lbvh_into(&world.curr, &tree, &mut contacts);
+        contact_constraints_from_lbvh_into(
+            &world.curr,
+            &mut tree,
+            &mut contacts,
+            &mut world.hot_grows,
+        );
         assert!(
             !contacts.is_empty(),
             "overlapping spheres must produce LBVH contact rows"
@@ -961,9 +1120,10 @@ mod tests {
             h.row_id
         };
         let _ = (sensor, dyn_row);
-        let tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
+        let mut tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
         let mut contacts = Vec::new();
-        contact_constraints_from_lbvh_into(&sheet, &tree, &mut contacts);
+        let mut grows = EpochHotGrowCounter::default();
+        contact_constraints_from_lbvh_into(&sheet, &mut tree, &mut contacts, &mut grows);
         assert!(
             contacts.is_empty(),
             "sensor SPHERE must not emit body contact, got {}",
@@ -1007,9 +1167,10 @@ mod tests {
             h.row_id
         };
         let _ = (wall, dyn_row);
-        let tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
+        let mut tree = FlatLbvh::build_from_sheet(&sheet, SceneBounds::default());
         let mut contacts = Vec::new();
-        contact_constraints_from_lbvh_into(&sheet, &tree, &mut contacts);
+        let mut grows = EpochHotGrowCounter::default();
+        contact_constraints_from_lbvh_into(&sheet, &mut tree, &mut contacts, &mut grows);
         assert_eq!(
             contacts.len(),
             1,
@@ -1031,6 +1192,7 @@ mod tests {
         let mut th = FlatTopology::default();
         let mut ts = FlatTopology::default();
         color_constraints(
+            &mut hard,
             &[XpbdConstraintRow {
                 node_a: 0,
                 node_b: 1,
@@ -1041,6 +1203,7 @@ mod tests {
             &mut th,
         );
         color_constraints(
+            &mut soft,
             &[XpbdConstraintRow {
                 node_a: 0,
                 node_b: 1,
@@ -1083,5 +1246,132 @@ mod tests {
         let deltas = extract_dirty_deltas(&world.curr);
         assert_eq!(deltas.len(), 1);
         assert_eq!(deltas[0].row_id, row);
+    }
+
+    #[test]
+    fn epoch_xpbd_1k_entities_500_ticks_hot_grow_bounded() {
+        // x0106: after warmup, capacity-stable Epoch XPBD records 0 counted Vec grows/tick.
+        // Spacing 0.15 < 2r=0.3 so neighbors overlap; static floor feeds contacts /
+        // color batches / overlap scratch (not sheet-only).
+        let mut world = XpbdWorld::new(1100);
+        world.gravity = [0.0, -9.81, 0.0];
+        world.substeps = 4;
+        const RADIUS: f32 = 0.15;
+        const SPACING: f64 = 0.15;
+        let floor = {
+            let h = world.curr.alloc_row();
+            let mut xf = WorldTransformf64::identity_at([0.0, -1.0, 0.0]);
+            xf.inv_mass = 0.0;
+            world.curr.set_transform(h.row_id, xf).unwrap();
+            world.curr.colliders[h.row_id as usize] = ColliderShape {
+                shape_type: ColliderShape::BOX,
+                extents: [20.0, 1.0, 20.0],
+            };
+            world.curr.readiness[h.row_id as usize] = ReadinessMask(
+                ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
+            );
+            h.row_id
+        };
+        let _ = floor;
+        for i in 0..1000 {
+            let x = (i % 32) as f64 * SPACING - 2.4;
+            let z = (i / 32) as f64 * SPACING - 2.4;
+            let row = dynamic_at(&mut world.curr, [x, 1.5 + (i % 7) as f64 * 0.01, z]);
+            world.curr.colliders[row as usize] = ColliderShape {
+                shape_type: ColliderShape::SPHERE,
+                extents: [RADIUS, 0.0, 0.0],
+            };
+            world.curr.readiness[row as usize] =
+                world.curr.readiness[row as usize].with_bits(ReadinessMask::COLLIDER);
+        }
+        sync_prev_capacity(&mut world);
+        world.commit_prev_from_curr();
+
+        let mut topo = FlatTopology::default();
+        let bounds = SceneBounds {
+            min: [-20.0, -5.0, -20.0],
+            max: [20.0, 20.0, 20.0],
+        };
+        let dt = 1.0 / 60.0;
+
+        // First tick: dense overlapping spawn must hit contact → color → overlap scratch.
+        world.hot_grows.begin_tick();
+        step(&mut world, &mut topo, &[], &[], Some(bounds), dt);
+        world.commit_prev_from_curr();
+        assert!(
+            !topo.constraint_color_batches.is_empty(),
+            "overlapping spawn + floor must emit colored contacts (got 0 batches)"
+        );
+
+        // Warm remaining capacity after contact path is live.
+        for _ in 0..31 {
+            world.hot_grows.begin_tick();
+            step(&mut world, &mut topo, &[], &[], Some(bounds), dt);
+            world.commit_prev_from_curr();
+        }
+
+        for tick in 1u32..=500 {
+            world.hot_grows.begin_tick();
+            step(&mut world, &mut topo, &[], &[], Some(bounds), dt);
+            world.commit_prev_from_curr();
+            assert_eq!(
+                world.hot_grows.tick_grows(),
+                0,
+                "tick {tick} hot grows {}",
+                world.hot_grows.tick_grows()
+            );
+        }
+    }
+
+    /// Wall-clock probe for SceneBudget ceiling (x0106). Not a CI SLA.
+    ///
+    /// Documented p95 budget is **16.6 ms** (aspirational / architecture). The assert
+    /// below uses a loose **500 ms** ceiling only to catch pathological O(n²)-class
+    /// regressions in ignored local runs — it does **not** enforce the p95 budget.
+    #[test]
+    #[ignore]
+    fn epoch_step_timing_1024_4096() {
+        for n in [1024usize, 4096usize] {
+            let mut world = XpbdWorld::new(n);
+            world.gravity = [0.0, -9.81, 0.0];
+            world.substeps = 4;
+            // Spacing 0.2 < 2r=0.4 so neighbors overlap (contact/color path exercised).
+            for i in 0..n {
+                let x = (i % 64) as f64 * 0.2 - 6.4;
+                let z = (i / 64) as f64 * 0.2 - 6.4;
+                let row = dynamic_at(&mut world.curr, [x, 1.0, z]);
+                world.curr.colliders[row as usize] = ColliderShape {
+                    shape_type: ColliderShape::SPHERE,
+                    extents: [0.2, 0.0, 0.0],
+                };
+                world.curr.readiness[row as usize] =
+                    world.curr.readiness[row as usize].with_bits(ReadinessMask::COLLIDER);
+            }
+            sync_prev_capacity(&mut world);
+            world.commit_prev_from_curr();
+            let mut topo = FlatTopology::default();
+            let bounds = SceneBounds::default();
+            let dt = 1.0 / 60.0;
+            for _ in 0..4 {
+                step(&mut world, &mut topo, &[], &[], Some(bounds), dt);
+                world.commit_prev_from_curr();
+            }
+            let t0 = std::time::Instant::now();
+            const ITERS: u32 = 30;
+            for _ in 0..ITERS {
+                step(&mut world, &mut topo, &[], &[], Some(bounds), dt);
+                world.commit_prev_from_curr();
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(ITERS);
+            eprintln!(
+                "epoch_step n={n} mean_ms={ms:.3} (aspirational p95=16.6ms; assert ceiling=500ms)"
+            );
+            // 500ms ≠ p95 budget: aspirational 16.6ms is documentation-only; this
+            // enforce is only a pathological-regression tripwire for ignored runs.
+            assert!(
+                ms < 500.0,
+                "n={n} mean_ms={ms} (pathological ceiling 500ms; aspirational p95 16.6ms)"
+            );
+        }
     }
 }

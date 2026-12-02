@@ -2,7 +2,8 @@
 //!
 //! Guarantees: `row_id` never moves after alloc; `ReadinessMask` gates readiness;
 //! hierarchical bitset skips empty 64-row blocks; `is_finite` rejects NaN/Inf writes;
-//! `PendingPatch` applies field diffs without full-sheet copy.
+//! `PendingPatch` applies field diffs without full-sheet copy;
+//! [`EpochSheet::clone_columns_from`] reuses Vec capacity with [`EpochHotGrowCounter`] (x0106).
 //! Non-guarantees: CRDT / Zenoh / Hydration wiring; Rapier interop.
 //!
 //! Safety: this module forbids `unsafe` (`#![forbid(unsafe_code)]`). Memory reinterpret
@@ -197,6 +198,61 @@ pub enum PendingPatch {
     },
 }
 
+/// Counts Vec backing growth on the Epoch hot path (x0106; MVCC `tick_page_allocs` analogue).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EpochHotGrowCounter {
+    tick_grows: u32,
+    total_grows: u64,
+}
+
+impl EpochHotGrowCounter {
+    pub fn begin_tick(&mut self) {
+        self.tick_grows = 0;
+    }
+
+    pub fn tick_grows(&self) -> u32 {
+        self.tick_grows
+    }
+
+    pub fn total_grows(&self) -> u64 {
+        self.total_grows
+    }
+
+    #[inline]
+    pub fn record_grow(&mut self) {
+        self.tick_grows = self.tick_grows.saturating_add(1);
+        self.total_grows = self.total_grows.saturating_add(1);
+    }
+
+    /// Record one grow when `capacity` cannot hold `need` elements.
+    #[inline]
+    pub fn note_reserve(&mut self, capacity: usize, need: usize) {
+        if capacity < need {
+            self.record_grow();
+        }
+    }
+
+    /// Record a grow if `capacity_after > capacity_before` (e.g. after `Vec::push`).
+    #[inline]
+    pub fn note_capacity_change(&mut self, capacity_before: usize, capacity_after: usize) {
+        if capacity_after > capacity_before {
+            self.record_grow();
+        }
+    }
+}
+
+/// Clear+extend `dst` from `src`, recording a grow when capacity must expand.
+#[inline]
+pub fn vec_clone_from_tracked<T: Clone>(
+    dst: &mut Vec<T>,
+    src: &[T],
+    grows: &mut EpochHotGrowCounter,
+) {
+    grows.note_reserve(dst.capacity(), src.len());
+    dst.clear();
+    dst.extend(src.iter().cloned());
+}
+
 /// One epoch of SoA columns. `row_id` is stable from alloc until freelist reuse.
 #[derive(Clone, Debug, Default)]
 pub struct EpochSheet {
@@ -305,6 +361,32 @@ impl EpochSheet {
             self.ensure_summary_capacity(self.readiness.len());
             self.set_active(row_id, false);
         }
+    }
+
+    /// Full-sheet copy that reuses this sheet's Vec capacities (x0106).
+    ///
+    /// Records one grow per column whose capacity cannot hold `src`'s length.
+    /// Prefer this over `Clone` on the hot path (`commit_prev_from_curr`, tick-start,
+    /// publish scratch).
+    pub fn clone_columns_from(&mut self, src: &EpochSheet, grows: &mut EpochHotGrowCounter) {
+        self.epoch_id = src.epoch_id;
+        vec_clone_from_tracked(
+            &mut self.active_summary_words,
+            &src.active_summary_words,
+            grows,
+        );
+        vec_clone_from_tracked(&mut self.readiness, &src.readiness, grows);
+        vec_clone_from_tracked(&mut self.world_transforms, &src.world_transforms, grows);
+        vec_clone_from_tracked(&mut self.colliders, &src.colliders, grows);
+        vec_clone_from_tracked(&mut self.asset_atoms, &src.asset_atoms, grows);
+        vec_clone_from_tracked(&mut self.owner_scope, &src.owner_scope, grows);
+        vec_clone_from_tracked(
+            &mut self.dirty_summary_words,
+            &src.dirty_summary_words,
+            grows,
+        );
+        vec_clone_from_tracked(&mut self.generations, &src.generations, grows);
+        vec_clone_from_tracked(&mut self.free_list, &src.free_list, grows);
     }
 
     /// Copy one row (including generation) from `src` into this sheet.
@@ -634,6 +716,22 @@ mod tests {
         let _ = bytemuck::bytes_of(&WorldTransformf64::default());
         let _ = bytemuck::bytes_of(&ColliderShape::default());
         let _ = bytemuck::bytes_of(&XpbdConstraintRow::default());
+    }
+
+    #[test]
+    fn clone_columns_from_reuses_capacity_after_warmup() {
+        let mut src = EpochSheet::with_capacity(8);
+        let _ = src.alloc_row();
+        let _ = src.alloc_row();
+        let mut dst = EpochSheet::with_capacity(8);
+        let mut grows = EpochHotGrowCounter::default();
+        dst.clone_columns_from(&src, &mut grows);
+        // First copy may grow summary/free_list columns depending on with_capacity layout.
+        grows.begin_tick();
+        dst.clone_columns_from(&src, &mut grows);
+        assert_eq!(grows.tick_grows(), 0);
+        assert_eq!(dst.len(), src.len());
+        assert_eq!(dst.epoch_id, src.epoch_id);
     }
 
     #[test]
