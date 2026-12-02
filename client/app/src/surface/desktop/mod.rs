@@ -771,6 +771,7 @@ impl App {
     }
 
     /// Surface SendInput discard without clobbering auth/join progress `home_status`.
+    #[cfg(windows)]
     fn notify_ime_inject_discarded(&mut self, no_hwnd: bool) {
         let status = &self.ui.state.home_status;
         // Progress strings in session_flow use `…` / `...` — leave them alone.

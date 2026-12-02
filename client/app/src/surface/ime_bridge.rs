@@ -78,6 +78,10 @@ impl ImeSnapshot {
 ///
 /// `our` / `foreground` are platform handles (Win32 `HWND` as `isize`). Missing or
 /// zero ⇒ deny. Equality is the only accept path — no focus steal is implied.
+///
+/// Used by the Windows IME bridge; kept unconditional so Linux CI can unit-test the
+/// pure gate without compiling `ime_bridge_win`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn foreground_allows_inject(our: Option<isize>, foreground: Option<isize>) -> bool {
     match (our, foreground) {
         (Some(o), Some(f)) if o != 0 && f != 0 => o == f,
