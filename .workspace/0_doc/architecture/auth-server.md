@@ -41,10 +41,12 @@
 | POST | `/api/v1/social/friend-requests/:user_id/reject` | Bearer | 当事者 |
 | DELETE | `/api/v1/social/friends/:user_id` | Bearer | unfriend |
 
-### World notify outbox（x00a0 / **x00d7**）
+### World notify outbox（x00a0 / **x00d7** / **x0111**）
 
 - Social revoke 成功時: mutation 前に影響 owner（`{a,b} ∪ friends ∪ followees`）を計算し、同一 TX で `relation_outbox` INSERT
 - Dispatcher（本番 HTTP・Endpoint より前に起動）が `FOR UPDATE SKIP LOCKED` で claim（`attempts` +1 + lease）し、`POST {WORLD_INTERNAL_URL}/internal/v1/relation_changed` を 2xx まで再送（body: `event_id` / `sub_a` / `sub_b` / `reason` / `affected_owner_subs`）
+- 周期 `:drain` タイマーは常に 1 本。social 後の `kick/0` は別メッセージで即時 drain し、新しいポーリング連鎖を増やさない（x0111）
+- loopback Prometheus に `relation_outbox` の pending / oldest next_attempt age / max attempts を出す（drain 後更新）
 - `delivered` 行は保持期限あり（既定 7 日で purge・無期限監査ログではない）
 - テスト stub は commit 後同期配送し `delivered` にする
 
