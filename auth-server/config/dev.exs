@@ -76,33 +76,34 @@ config :phoenix, :plug_init_mode, :runtime
 # Disable swoosh api client as it is only required for production adapters.
 config :swoosh, :api_client, false
 
+# Long windows stay loose for local DX; short windows match prod floor (x010f / #363).
 config :auth, Auth.RateLimit,
   limits: %{
     login: %{
-      ip: %{limit: 300, period_ms: 60_000},
-      identifier: %{limit: 300, period_ms: 60_000}
+      ip: %{limit: 300, period_ms: 60_000, short: %{limit: 8, period_ms: 10_000}},
+      identifier: %{limit: 300, period_ms: 60_000, short: %{limit: 3, period_ms: 10_000}}
     },
     register: %{
-      ip: %{limit: 300, period_ms: 3_600_000},
-      email: %{limit: 300, period_ms: 3_600_000}
+      ip: %{limit: 300, period_ms: 3_600_000, short: %{limit: 5, period_ms: 10_000}},
+      email: %{limit: 300, period_ms: 3_600_000, short: %{limit: 2, period_ms: 10_000}}
     },
     refresh: %{
-      ip: %{limit: 300, period_ms: 60_000},
-      token: %{limit: 300, period_ms: 60_000}
+      ip: %{limit: 300, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}},
+      token: %{limit: 300, period_ms: 60_000, short: %{limit: 5, period_ms: 10_000}}
     },
     resend_verification: %{
-      ip: %{limit: 300, period_ms: 3_600_000},
-      email: %{limit: 300, period_ms: 3_600_000}
+      ip: %{limit: 300, period_ms: 3_600_000, short: %{limit: 5, period_ms: 10_000}},
+      email: %{limit: 300, period_ms: 3_600_000, short: %{limit: 2, period_ms: 10_000}}
     },
     forgot_password: %{
-      ip: %{limit: 300, period_ms: 3_600_000},
-      email: %{limit: 300, period_ms: 3_600_000}
+      ip: %{limit: 300, period_ms: 3_600_000, short: %{limit: 5, period_ms: 10_000}},
+      email: %{limit: 300, period_ms: 3_600_000, short: %{limit: 2, period_ms: 10_000}}
     },
     reset_password: %{
-      ip: %{limit: 300, period_ms: 3_600_000}
+      ip: %{limit: 300, period_ms: 3_600_000, short: %{limit: 8, period_ms: 10_000}}
     },
     verify_email: %{
-      ip: %{limit: 300, period_ms: 3_600_000}
+      ip: %{limit: 300, period_ms: 3_600_000, short: %{limit: 10, period_ms: 10_000}}
     },
     social_mutate: %{
       ip: %{limit: 300, period_ms: 60_000},

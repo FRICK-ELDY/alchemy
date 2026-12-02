@@ -9,6 +9,7 @@ defmodule WorldWeb.Plugs.RateLimit do
     （IP + Bearer claims の `room_id|jti`。path の room_id は使わない）
   - `host_scene` は GET scene / scene entries / **scene/save** / overlay entries を **同一窓**で数える
     （P2-1: save 専用 `:host_save` は設けない。x0084 の「サブリソース別上限は保証しない」）
+  - x010f: `room_token` / `room_catalog` は軸ごとに任意 `:short`（短窓→長窓）。Issue #363 のバースト 429
   """
 
   import Plug.Conn
@@ -54,6 +55,22 @@ defmodule WorldWeb.Plugs.RateLimit do
   defp check_rate_limit(action, axis, key, limits) do
     limit_config = Map.fetch!(limits, axis)
 
+    case Map.get(limit_config, :short) do
+      %{limit: _, period_ms: short_period_ms} = short_cfg ->
+        case RateLimit.hit(bucket(action, axis, :short), key, short_cfg) do
+          {:error, :rate_limited} ->
+            {:rate_limited, short_period_ms}
+
+          :ok ->
+            hit_long_window(action, axis, key, limit_config)
+        end
+
+      _ ->
+        hit_long_window(action, axis, key, limit_config)
+    end
+  end
+
+  defp hit_long_window(action, axis, key, limit_config) do
     case RateLimit.hit(bucket(action, axis), key, limit_config) do
       :ok -> :ok
       {:error, :rate_limited} -> {:rate_limited, limit_config.period_ms}
@@ -229,6 +246,11 @@ defmodule WorldWeb.Plugs.RateLimit do
   defp bucket(:host_scene, :jti), do: :host_scene_jti
   defp bucket(:place_read, :ip), do: :place_read_ip
   defp bucket(:place_read, :jti), do: :place_read_jti
+
+  defp bucket(:room_token, :ip, :short), do: :room_token_ip_short
+  defp bucket(:room_token, :user, :short), do: :room_token_user_short
+  defp bucket(:room_catalog, :ip, :short), do: :room_catalog_ip_short
+  defp bucket(:room_catalog, :user, :short), do: :room_catalog_user_short
 
   defp limits_for(action) do
     Application.get_env(:world, RateLimit, [])

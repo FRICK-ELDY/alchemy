@@ -55,6 +55,7 @@ config :world,
   # OSS default: no-op Spot-Check. Proprietary heuristics inject here.
   audit_engine: World.Verifier.NoopAuditEngine
 
+# x010f: room_token / room_catalog carry optional `:short` (10s floor) for burst 429 (#363).
 config :world, World.RateLimit,
   enabled: true,
   limits: %{
@@ -63,17 +64,17 @@ config :world, World.RateLimit,
       user: %{limit: 10, period_ms: 60_000}
     },
     room_token: %{
-      ip: %{limit: 60, period_ms: 60_000},
-      user: %{limit: 30, period_ms: 60_000}
+      ip: %{limit: 60, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}},
+      user: %{limit: 30, period_ms: 60_000, short: %{limit: 8, period_ms: 10_000}}
     },
     room_visibility: %{
       ip: %{limit: 60, period_ms: 60_000},
       user: %{limit: 30, period_ms: 60_000}
     },
-    # x00d2: catalog list/show (ACL-heavy reads).
+    # x00d2 / x010f: catalog list/show (ACL-heavy reads) + short burst floor.
     room_catalog: %{
-      ip: %{limit: 120, period_ms: 60_000},
-      user: %{limit: 60, period_ms: 60_000}
+      ip: %{limit: 120, period_ms: 60_000, short: %{limit: 20, period_ms: 10_000}},
+      user: %{limit: 60, period_ms: 60_000, short: %{limit: 12, period_ms: 10_000}}
     },
     # x00d2: lightweight epoch probe (Room Token; polled ≈15s).
     room_key_epoch: %{
