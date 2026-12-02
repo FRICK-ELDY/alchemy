@@ -3024,7 +3024,10 @@ mod tests {
             ui.state.home_birthday.is_empty(),
             "Birthday must not prefill 2000-01-01 (#362)"
         );
-        assert_eq!(ui.state.home_focus, None, "Step1 default must not arm Identifier");
+        assert_eq!(
+            ui.state.home_focus, None,
+            "Step1 default must not arm Identifier"
+        );
     }
 
     #[test]
