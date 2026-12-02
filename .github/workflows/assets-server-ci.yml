@@ -52,17 +52,16 @@ jobs:
           otp-version: "28"
           elixir-version: "1.19"
 
-      # x010b: cache Hex fetch only. `_build` is always wiped by `mix clean --deps` below.
       - name: Cache deps
         uses: actions/cache@v4
         with:
-          path: assets-server/deps
+          path: |
+            assets-server/deps
+            assets-server/_build
           key: ${{ runner.os }}-assets-mix-${{ hashFiles('assets-server/mix.lock', 'shared/alchemy_auth_client/mix.lock', 'shared/alchemy_auth_client/lib/**/*.ex', 'shared/alchemy_auth_client/mix.exs', 'shared/alchemy_client_ip/mix.lock', 'shared/alchemy_client_ip/lib/**/*.ex', 'shared/alchemy_client_ip/mix.exs', 'shared/alchemy_rate_limit/mix.lock', 'shared/alchemy_rate_limit/lib/**/*.ex', 'shared/alchemy_rate_limit/mix.exs') }}
           restore-keys: |
             ${{ runner.os }}-assets-mix-
 
-      # x010b: drop stale dep .app / test-support beams before deps.get / -Werror
-      - run: mix clean --deps
       - run: mix deps.get
       - run: mix hex.audit
       - run: mix format --check-formatted

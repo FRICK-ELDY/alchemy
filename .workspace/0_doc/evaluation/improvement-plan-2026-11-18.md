@@ -47,9 +47,9 @@
 
 | ID | 項目 | 根拠 | 作業イメージ |
 |:---|:---|:---|:---|
-| P2-1 | `scene/save` を rate limit 対象へ | -1 | **完了** — `:host_scene` 共有（`:host_save` なし）。連打 429 否定系 |
+| P2-1 | `scene/save` を rate limit 対象へ | -1 | `:host_scene` または `:host_save`。連打 429 の否定系 |
 | P2-2 | overlay revision を canonical 更新時に 0 へ | -1 | **完了（x0109）** — save/scene CAS で overlay リセット。packed 単調は維持。上限境界テスト |
-| P2-3 | assets CI volume の状態依存を潰す | -1 | **完了（x010b）** — named CI volumes + 先頭 `mix clean --deps`（匿名 `_build` 不採用） |
+| P2-3 | assets CI volume の状態依存を潰す | -1 | 匿名 volume、または `-Werror` 前に `mix clean` / test-support 清掃 |
 | P2-4 | dash / sim / network_worker 分割 | -2 帯 | タブ単位・純関数の cell 差分計画・`publish/{room,cell,lod}` |
 | P2-5 | `smoke-rapier-host.sh` 削除または現行バナーへ | -2 帯 | **完了** — スクリプト削除。README は `make ci-e2e` / `cargo test -p host-server` |
 | P2-6 | trust-boundary に edit / sim_state / SpawnTicket / VCS 行 | -2 帯 | **完了（x010a）** — 4 行追記 + スライス完了条件に「trust-boundary 該当行」常設 |
@@ -83,7 +83,7 @@
 | P1-4 handover accept | **完了**（x00a1） |
 | P1-5 SceneBudget | **完了**（x00a2） |
 | P1-6 refresh OS vault | **完了**（x00cf） |
-| P2-1〜P2-8 | **大半完了**。残件は dash / sim / network_worker 分割（今回 P2-4） |
+| P2-1〜P2-8 | **大半完了**。dash 分割・CI volume・docs smoke に残件 → 今回 P2 |
 
 ---
 
