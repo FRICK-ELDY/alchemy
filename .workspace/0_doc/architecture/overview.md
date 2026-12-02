@@ -114,7 +114,7 @@ flowchart TB
  - 空間台帳 (Scene Manifest: 誰が何をスポーン・着用可能か) の署名発行<br/> - ※独自UDP (Network.UDP) と空間用Phoenix Channelは廃止し Zenoh に一本化<br/>・apps/contents:<br/> - 空間オーディオの『指揮者(Conductor)』として非同期コマンド発行<br/> - 旧v1第一級コンテンツ3本 (CanvasTest/BulletHell3D/FormulaTest) を検証用Manifestとして保持"]:::elixir
 
 
-                    VerifierApp["world-server: apps/verifier (ゼロトラスト改ざん監査 ＆ スマート死活監視移譲)<br/>・【Untrustedホスト監査】ローカルhost-serverのRenderFrameを抜き打ち監査(Spot-Check)。<br/> 不正ワープや未許可アセット混入検知時は Room Token を即時失効しホスト権限を剥奪<br/>・【見る権利と着る権利の分離】表示は全員即時OK、着用・配置時のみ<br/> Origin Cert ➔ License Token ➔ 着用者JWT sub の署名チェーンを検証<br/>・【スマートホスト移譲】client_info の『引き受けON/OFF』と『PC性能(CPU/RAM/Ping)』を監視。<br/> ホスト終了/突然死時は『①予備ヘッドレスB/C』➔『②最高性能PCゲスト』へ0秒で昇格指令<br/>・【オープンリレーSLA監視】公認リレー屋のPing・稼働率(98%+)を検査し、障害時は公式リレーへ自動切替"]:::guard
+                    VerifierApp["world-server: apps/verifier (ゼロトラスト改ざん監査 ＆ スマート死活監視移譲)<br/>・【Untrustedホスト監査】ローカルhost-serverのRenderFrameを抜き打ち監査(Spot-Check)。<br/> 不正ワープや未許可アセット混入検知時は Room Token を即時失効しホスト権限を剥奪<br/>・【見る権利と着る権利の分離】表示は全員即時OK、着用・配置時のみ<br/> Origin Cert ➔ License Token ➔ 着用者JWT sub の署名チェーンを検証<br/>・【スマートホスト移譲】client_info の『引き受けON/OFF』と『PC性能(CPU/RAM/Ping)』を監視。<br/> 計画的退場は新ホストを先に立てて sim_state 引き継ぎ、突然死は lease 失効後に『①予備ヘッドレスB/C』➔『②最高性能PCゲスト』へ昇格<br/> (いずれも world が generation+1 を証明。参加者は再入室・ローディングなし。0秒移譲はしない)<br/>・【オープンリレーSLA監視】公認リレー屋のPing・稼働率(98%+)を検査し、障害時は公式リレーへ自動切替"]:::guard
                 end
 
                 subgraph OptionalProfile["【オプション拡張基盤 (Optional Profile — 個人運営ではOFF可能 / 外部サービスと連合可能)】"]
@@ -138,7 +138,7 @@ flowchart TB
 
             %% --- CT4: 常設・貸し出しヘッドレスプール ---
             subgraph CT4_HeadlessPool["CT 4: 常設・貸し出し host-server プール (Ubuntu LXC / 8Core / 16GB)"]
-                CloudHosts["運営側 host-server インスタンス A / B / C (100% Pure Rust 冗長構成)<br/>・重たいワールドの貸し出し、24時間常設パブリック部屋、Quest単体主催時に稼働<br/>・【0人部屋オートスリープ (Wake-on-Join)】:<br/> 参加者0人でTick一時停止(CPU消費 0%) ➔ 1人目のRoom Token発行で0.01秒起床<br/>・ヘッドレスAが落ちても予備B・Cがスナップショットを引き継ぎ無停止フェイルオーバー"]:::host
+                CloudHosts["運営側 host-server インスタンス A / B / C (100% Pure Rust 冗長構成)<br/>・重たいワールドの貸し出し、24時間常設パブリック部屋、Quest単体主催時に稼働<br/>・【0人部屋オートスリープ (Wake-on-Join)】:<br/> 参加者0人でTick一時停止(CPU消費 0%) ➔ 1人目のRoom Token発行で0.01秒起床<br/>・ヘッドレスAが落ちても予備B・Cがスナップショットを引き継ぎ継続<br/> (world 証明の generation+1。検知待ちの一時停止は許容、参加者の再入室・ローディングなし)"]:::host
             end
 
             Cloudflared --> AuthServer & AssetsServer & WorldServer & MarketServer
@@ -216,7 +216,7 @@ flowchart TB
         subgraph RoomParticipants["ワールド参加者 (例：登録メンバー10人 ＋ 外部ゲスト5人 ＝ 15人集会でもリレー負荷は数Mbps)"]
             direction LR
 
-            TrustedMembers["自サーバー登録メンバー / 相互フレンド (Trusted Peers — 9人)<br/>・既定は client のみ。ホストを引き受けるときだけ子プロセス host-server を起動<br/>・【1対1 ダイレクトP2P (QUIC Hole Punching)】:<br/> 信頼関係がある仲間同士は、音声(Opus)・フルトラ表情・P2Pキャッシュを<br/> リレーを通さず1対1で直接送受信 (※他人の通信の中継＝サブリレー化は絶対しない)<br/>・【スマートホスト昇格待機】:<br/> client_info で『ホスト引き受けON』かつ高スペックなメンバーBは、<br/> ホストAが終了/突然死した瞬間に直前の受信フレームから0秒で新ホストへ自動昇格"]:::member
+            TrustedMembers["自サーバー登録メンバー / 相互フレンド (Trusted Peers — 9人)<br/>・既定は client のみ。ホストを引き受けるときだけ子プロセス host-server を起動<br/>・【1対1 ダイレクトP2P (QUIC Hole Punching)】:<br/> 信頼関係がある仲間同士は、音声(Opus)・フルトラ表情・P2Pキャッシュを<br/> リレーを通さず1対1で直接送受信 (※他人の通信の中継＝サブリレー化は絶対しない)<br/>・【スマートホスト昇格待機】:<br/> client_info で『ホスト引き受けON』かつ高スペックなメンバーBは、<br/> ホストAの計画的退場時は sim_state を引き継いで新ホストへ昇格、<br/> 突然死時は lease 失効後に受信スナップショットから昇格 (いずれも world 証明後)<br/> 参加者は世界を表示したまま再入室・ローディングなしで継続"]:::member
 
             ExternalGuests["外部ゲストアカウント (Untrusted / 非フレンド — 5人)<br/>・client (または Webブラウザ / Quest単体)<br/>・【IP秘匿リレー経由】:<br/> 見知らぬゲストに対してはお互いの拠点IPアドレスを隠すため、<br/> ダイレクトP2Pは使わず必ず『relay-server (ConoHa VPS / 公認リレー屋)』を経由<br/>・入室した瞬間に有料アバター含む全員の姿を R2 / リレーキャッシュから表示"]:::guest
         end
@@ -261,7 +261,7 @@ flowchart TB
 
     %% 6. 入力・監査・スマート死活監視フェイルオーバー
     TrustedMembers & ExternalGuests ===>|"⑬ 移動・空間編集入力 (with Room Token)"| OfficialVPS & ThirdPartyRelay ===>|"入力転送"| LocalHostEngine & CloudHosts
-    VerifierApp -.->|"⑭ ホスト終了/突然死(または改ざん剥奪)検知 ➔ 予備ヘッドレスB/C または 引き受けONの最高性能メンバーBへ0秒移行指令"| CloudHosts & TrustedMembers
+    VerifierApp -.->|"⑭ ホスト終了/突然死(または改ざん剥奪)検知 ➔ 予備ヘッドレスB/C または 引き受けONの最高性能メンバーBへ移行指令 (world 証明の generation+1・再入室/ローディングなし)"| CloudHosts & TrustedMembers
 
     %% 7. 共通クレート層の参照リンク
     ProtocolCrate -.-> WorldServer & CloudHosts & LocalHostProcess & ClientProcess & RoomParticipants
