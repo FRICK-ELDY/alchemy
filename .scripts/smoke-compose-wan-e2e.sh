@@ -263,4 +263,4 @@ fi
 echo "smoke-compose-wan-e2e: ACL×E2E coverage check (x0108) …"
 bash "${ROOT}/.scripts/check-wan-acl-e2e-coverage.sh"
 
-echo "smoke-compose-wan-e2e: ok (host Accept/Frame + no-cert + guest sim/cell put peer-undelivered + sim_state sub deny + old epoch + wildcard unreadable; x0108)"
+echo "smoke-compose-wan-e2e: ok (host Accept/Frame + no-cert + guest sim/cell put peer-undelivered + sim_state no-recv + old epoch + wildcard unreadable; x0108)"

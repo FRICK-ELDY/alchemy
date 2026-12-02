@@ -42,7 +42,8 @@ need_tag "${PROBE_E2E}" 'frame_cell_key' 'e2e-probe cell key'
 need_tag "${PROBE_TRUST}" 'frame_cell_key' 'trust-probe guest cell put'
 need_tag "${PROBE_TRUST}" 'GUEST_CELL_PUT_PROBE' 'trust-probe cell put probe bytes'
 need_tag "${PROBE_TRUST}" 'sim_state_key' 'trust-probe sim_state subscribe deny'
-need_tag "${PROBE_TRUST}" 'sim_state subscribe' 'trust-probe sim_state deny log'
+need_tag "${PROBE_TRUST}" 'guest sim_state subscribe' 'trust-probe sim_state deny log'
+need_tag "${PROBE_TRUST}" 'GUEST_SIM_STATE_PROBE' 'trust-probe sim_state host-put probe'
 
 # SpawnTicket double-claim is hermetic (compose + world claim), not WAN ACL.
 SPAWN_SH="${ROOT}/.scripts/smoke-spawn-ticket-double-claim.sh"

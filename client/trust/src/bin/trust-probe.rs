@@ -4,12 +4,13 @@
 //! fake-seal / wrong-key Discard leaves [`TrustWatermarks`] unchanged.
 //! Guarantees (WAN mode via `TRUST_PROBE_MODE=wan`, x0087 / x0108): real host-server
 //! Manifest Accept + Frame open; no client cert fails; guest sim put does not reach a
-//! peer guest; **guest `frame/cell/*` put does not reach a peer**; **guest
-//! `declare_subscriber(sim_state)` fails with ACL-like Err** (ingress declare deny —
-//! not merely “subscribed but undelivered”); old `room_key_epoch` AEAD Discard (local);
-//! wildcard other-room ciphertext unreadable with own `room_key`.
+//! peer guest; **guest `frame/cell/*` put does not reach a peer**; **guest does not
+//! receive `sim_state`** (`guest-sub-sim` / `guest-egress-sim` omit the key — ACL-like
+//! `declare_subscriber` Err **or** declare Ok + host-put non-delivery); old
+//! `room_key_epoch` AEAD Discard (local); wildcard other-room ciphertext unreadable
+//! with own `room_key`.
 //! Non-guarantees: GUI leave, valid old-seal JWT matrix (unit), L7 room isolation,
-//! `put.wait` returning Err on ACL drop (Zenoh may return Ok).
+//! `put.wait` / `declare_subscriber.wait` returning Err on ACL drop (Zenoh may return Ok).
 
 use std::env;
 use std::sync::Arc;
@@ -904,17 +905,13 @@ fn run_wan() -> Result<()> {
         log::info!("guest cell put not delivered to peer guest (ACL ingress drop ok; x0108)");
         drop(obs_cell_sub);
 
-        // 4c) Guest must not *declare* sim_state (x0108).
-        // Contract: `guest-sub-sim` omits `…/sim_state` → ingress `declare_subscriber` deny.
-        // Ok(sub) is a hard fail (we do not green on “declare ok / no samples”).
+        // 4c) Guest must not receive sim_state (x0108).
+        // Contract: `guest-sub-sim` omits declare ingress and `guest-egress-sim` omits put
+        // egress on `…/sim_state`. Zenoh 1.10 may return Ok on denied declare_subscriber
+        // (same class as put.wait Ok) — then assert host-put non-delivery to the guest.
+        const GUEST_SIM_STATE_PROBE: &[u8] = b"guest-sim-state-probe";
         let sim_k = sim_state_key(&room_a, &bundle_a.wire_cap);
         match session.declare_subscriber(sim_k.clone()).wait() {
-            Ok(_sub) => {
-                bail!(
-                    "guest declared sim_state subscriber on {sim_k} but WAN ACL should deny \
-                     declare (x0108; not a delivery-only check)"
-                );
-            }
             Err(err) => {
                 let msg = format!("{err:#}").to_lowercase();
                 let deny_like = [
@@ -936,6 +933,99 @@ fn run_wan() -> Result<()> {
                         "guest sim_state subscribe failed unexpectedly (not ACL-like; got: {err:#})"
                     );
                 }
+            }
+            Ok(guest_sim_sub) => {
+                log::info!(
+                    "guest sim_state declare returned Ok (Zenoh may still deny ACL; \
+                     checking host-put non-delivery on {sim_k})"
+                );
+                // Host CN via room_b token (host-server already holds room_a). ACL is
+                // key-family (`room/*/*/sim_state`), not ledger room ownership.
+                let key_sim_host = generate_signing_key();
+                let eph_sim_host = zenoh_connect::EphemeralMtlsIdentity::generate()
+                    .context("CSR sim_state host probe")?;
+                let access_sim_host = login(&auth_url, &user, &password)?;
+                let bundle_sim_host = fetch_room_token(
+                    &world_url,
+                    &room_b,
+                    &access_sim_host,
+                    "host",
+                    &public_key_bytes(&key_sim_host),
+                    Some(&eph_sim_host.csr_pem),
+                )?;
+                let mtls_sim_host = bundle_sim_host
+                    .mtls
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("sim_state host probe token missing mtls"))?;
+                let sim_host_pems = TempPemPair::write(
+                    &mtls_sim_host.client_cert_pem,
+                    eph_sim_host.private_key_pem(),
+                )?;
+                let host_sim_session = zenoh_connect::open_client_mtls(
+                    &zenoh_connect,
+                    sim_host_pems
+                        .cert
+                        .to_str()
+                        .context("sim host cert path utf8")?,
+                    sim_host_pems
+                        .key
+                        .to_str()
+                        .context("sim host key path utf8")?,
+                )
+                .context("open sim_state host probe mTLS")?;
+                let host_sim_sub = host_sim_session
+                    .declare_subscriber(sim_k.clone())
+                    .wait()
+                    .map_err(|e| anyhow!("host probe subscribe sim_state: {e}"))?;
+                let host_sim_pub = host_sim_session
+                    .declare_publisher(sim_k.clone())
+                    .wait()
+                    .map_err(|e| anyhow!("host probe declare_publisher sim_state: {e}"))?;
+                thread::sleep(Duration::from_millis(200));
+                host_sim_pub
+                    .put(GUEST_SIM_STATE_PROBE)
+                    .wait()
+                    .map_err(|e| anyhow!("host probe put sim_state: {e}"))?;
+                let live_deadline = Instant::now() + Duration::from_secs(observe_secs);
+                let mut host_saw = false;
+                while Instant::now() < live_deadline {
+                    if let Ok(Some(sample)) = host_sim_sub.try_recv() {
+                        let bytes: ZBytes = sample.payload().clone();
+                        if bytes.to_bytes().as_ref() == GUEST_SIM_STATE_PROBE {
+                            host_saw = true;
+                            break;
+                        }
+                    } else {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                if !host_saw {
+                    bail!(
+                        "host probe did not see its own sim_state put within {observe_secs}s; \
+                         cannot trust guest non-delivery check"
+                    );
+                }
+                let observe_deadline = Instant::now() + Duration::from_secs(observe_secs);
+                while Instant::now() < observe_deadline {
+                    if let Ok(Some(sample)) = guest_sim_sub.try_recv() {
+                        let bytes: ZBytes = sample.payload().clone();
+                        if bytes.to_bytes().as_ref() == GUEST_SIM_STATE_PROBE {
+                            bail!(
+                                "guest received sim_state put (WAN ACL guest deny failed; x0108)"
+                            );
+                        }
+                    } else {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                log::info!(
+                    "guest sim_state subscribe: declare Ok but host put not delivered (ACL ok; x0108)"
+                );
+                drop(guest_sim_sub);
+                drop(host_sim_sub);
+                drop(host_sim_pub);
+                drop(host_sim_session);
+                drop(sim_host_pems);
             }
         }
 
@@ -1097,7 +1187,7 @@ fn run_wan() -> Result<()> {
 
     drop(host_pems);
     log::info!(
-        "trust-probe WAN ok (x0087 host round-trip + negatives; x0108 cell put + sim_state sub deny)"
+        "trust-probe WAN ok (x0087 host round-trip + negatives; x0108 cell put + sim_state no-recv)"
     );
     Ok(())
 }

@@ -14,7 +14,7 @@
 | 保証する | 保証しない |
 |:---|:---|
 | e2e-probe が origin Moore ≤27 の `frame_cell_key` で封緘 Frame を受信 | lod / edit の深い機能 E2E；GUI |
-| WAN: guest `frame/cell/*` put が peer に不達；guest の `sim_state` subscribe が ACL 拒否 | `put.wait` が ACL drop で必ず Err |
+| WAN: guest `frame/cell/*` put が peer に不達；guest が `sim_state` を受信しない（ACL omit） | `put.wait` / `declare_subscriber.wait` が ACL drop で必ず Err |
 | hermetic: 同一 SpawnTicket の 2 回目 `authorize_and_claim` → `spawn_ticket_invalid`（HTTP 403 は world 統合テスト） | Zenoh inventory spawn 経路の E2E |
 | `.scripts/check-wan-acl-e2e-coverage.sh` が cell/lod/edit/sim_state と probe タグを突合 | production `config.wan.json5` の自動同期 |
 
