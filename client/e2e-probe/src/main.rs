@@ -567,54 +567,48 @@ fn main() -> Result<()> {
     let mut cell_frames = 0u32;
 
     while Instant::now() < deadline {
-        match subscriber.try_recv() {
-            Ok(Some(sample)) => {
+        if let Ok(Some(sample)) = subscriber.try_recv() {
+            let bytes: ZBytes = sample.payload().clone();
+            match open_zenoh_sample(&room_id, &room_key, AeadKind::Frame, &bytes) {
+                Ok(payload) => match RenderFrame::decode(payload.as_ref()) {
+                    Ok(frame) => {
+                        frames += 1;
+                        if frame.host_sig.len() == 64 {
+                            saw_host_sig = true;
+                        }
+                        if !frame.upserts.is_empty() {
+                            saw_upserts = true;
+                        }
+                        if frame_has_user_root(&frame) {
+                            saw_user_root = true;
+                        }
+                    }
+                    Err(err) => log::warn!("RenderFrame decode failed: {err}"),
+                },
+                Err(err) => log::warn!("RenderFrame AEAD open failed: {err}"),
+            }
+        }
+
+        for (_cell_k, cell_sub) in &cell_subs {
+            if let Ok(Some(sample)) = cell_sub.try_recv() {
                 let bytes: ZBytes = sample.payload().clone();
                 match open_zenoh_sample(&room_id, &room_key, AeadKind::Frame, &bytes) {
                     Ok(payload) => match RenderFrame::decode(payload.as_ref()) {
                         Ok(frame) => {
-                            frames += 1;
-                            if frame.host_sig.len() == 64 {
-                                saw_host_sig = true;
-                            }
-                            if !frame.upserts.is_empty() {
-                                saw_upserts = true;
-                            }
-                            if frame_has_user_root(&frame) {
-                                saw_user_root = true;
+                            cell_frames += 1;
+                            // Require a non-empty cell payload: host dirty/keyframe
+                            // cell frames always carry upserts and/or removes. Empty
+                            // sig-only samples are not treated as mainline delivery.
+                            if frame.host_sig.len() == 64
+                                && (!frame.upserts.is_empty() || !frame.removes.is_empty())
+                            {
+                                saw_cell_frame = true;
                             }
                         }
-                        Err(err) => log::warn!("RenderFrame decode failed: {err}"),
+                        Err(err) => log::warn!("cell RenderFrame decode failed: {err}"),
                     },
-                    Err(err) => log::warn!("RenderFrame AEAD open failed: {err}"),
+                    Err(err) => log::warn!("cell RenderFrame AEAD open failed: {err}"),
                 }
-            }
-            Ok(None) | Err(_) => {}
-        }
-
-        for (_cell_k, cell_sub) in &cell_subs {
-            match cell_sub.try_recv() {
-                Ok(Some(sample)) => {
-                    let bytes: ZBytes = sample.payload().clone();
-                    match open_zenoh_sample(&room_id, &room_key, AeadKind::Frame, &bytes) {
-                        Ok(payload) => match RenderFrame::decode(payload.as_ref()) {
-                            Ok(frame) => {
-                                cell_frames += 1;
-                                // Require a non-empty cell payload: host dirty/keyframe
-                                // cell frames always carry upserts and/or removes. Empty
-                                // sig-only samples are not treated as mainline delivery.
-                                if frame.host_sig.len() == 64
-                                    && (!frame.upserts.is_empty() || !frame.removes.is_empty())
-                                {
-                                    saw_cell_frame = true;
-                                }
-                            }
-                            Err(err) => log::warn!("cell RenderFrame decode failed: {err}"),
-                        },
-                        Err(err) => log::warn!("cell RenderFrame AEAD open failed: {err}"),
-                    }
-                }
-                Ok(None) | Err(_) => {}
             }
         }
 
