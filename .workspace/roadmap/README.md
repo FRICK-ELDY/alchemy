@@ -317,11 +317,12 @@ depends_on: [x0006]
 | x0109 | — | done | overlay revision を canonical 更新時に 0 へ（P2-2） | [x0109-overlay-rev-canonical-reset.md](slices/x0109-overlay-rev-canonical-reset.md) |
 | x010a | — | done | trust-boundary に edit / sim_state / SpawnTicket / VCS 行（P2-6） | [x010a-trust-boundary-edit-sim-spawn-vcs.md](slices/x010a-trust-boundary-edit-sim-spawn-vcs.md) |
 | x010b | — | done | assets CI `_build` の状態依存を潰す（P2-3） | [x010b-assets-ci-build-hermetic.md](slices/x010b-assets-ci-build-hermetic.md) |
+| x010c | — | done | dash / sim / network_worker 分割（P2-4） | [x010c-dash-sim-network-split.md](slices/x010c-dash-sim-network-split.md) |
 
-**現在の次:** 体験本線後続（未発行 · `x010c`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x010b](slices/x010b-assets-ci-build-hermetic.md) assets CI hermetic `_build`（**P2-3**）**done**。[x010a](slices/x010a-trust-boundary-edit-sim-spawn-vcs.md) trust-boundary 追記（**P2-6**）**done**。[x0109](slices/x0109-overlay-rev-canonical-reset.md) overlay rev reset（**P2-2**）**done**。[x0108](slices/x0108-new-wire-e2e.md) 新ワイヤ E2E（**P1-4**）**done**。[x0107](slices/x0107-cell-delivery-recovery.md) cell 配信回復（**P1-3**）**done**。[x0106](slices/x0106-epoch-clone-reduction.md) Epoch clone 削減（**P1-1**）**done**。[x0105](slices/x0105-kick-deny-list.md) kick deny（**P1-2**）**done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** 体験本線後続（未発行 · `x010d`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x010c](slices/x010c-dash-sim-network-split.md) dash / sim / network_worker 分割（**P2-4**）**done**。[x010b](slices/x010b-assets-ci-build-hermetic.md) assets CI hermetic `_build`（**P2-3**）**done**。[x010a](slices/x010a-trust-boundary-edit-sim-spawn-vcs.md) trust-boundary 追記（**P2-6**）**done**。[x0109](slices/x0109-overlay-rev-canonical-reset.md) overlay rev reset（**P2-2**）**done**。[x0108](slices/x0108-new-wire-e2e.md) 新ワイヤ E2E（**P1-4**）**done**。[x0107](slices/x0107-cell-delivery-recovery.md) cell 配信回復（**P1-3**）**done**。[x0106](slices/x0106-epoch-clone-reduction.md) Epoch clone 削減（**P1-1**）**done**。[x0105](slices/x0105-kick-deny-list.md) kick deny（**P1-2**）**done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x010c`**。
+次の空き番号は **`x010d`**。
 
 ## 関連
 
