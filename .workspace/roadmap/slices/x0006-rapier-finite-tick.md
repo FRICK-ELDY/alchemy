@@ -22,7 +22,7 @@ SceneManifest / assets 経路は C-C のまま（GLB は host 非経由）。
 | 0 | host: `is_finite` サニタイズ（座標・速度系入力）。非 finite は drop + ログ | done |
 | 1 | host: Rapier3d 最小ワールド（床 + 動く剛体 1）。内部 60Hz step | done |
 | 2 | host: 物理 pose → 既存デルタ Publish（静止スリープ維持）。デモ円軌道を撤去 | done |
-| 3 | smoke-rapier-host + unit tests + docs | done |
+| 3 | unit tests + docs（旧 smoke-rapier-host は P2-5 で削除 → `make ci-e2e` / `cargo test -p host-server`） | done |
 
 ## 保証する / しない
 
@@ -50,9 +50,9 @@ cd assets-server && docker compose up -d && cd ..
 cd world-server && docker compose up -d && cd ..
 bash .scripts/smoke-assets-glb.sh
 zenohd -c relay-server/config.json5
-bash .scripts/smoke-rapier-host.sh
+# host dual-tick / XPBD: make ci-e2e · cargo test -p host-server（旧 smoke-rapier-host.sh は P2-5 で削除）
 cd client
-cargo run -p host-server   # 60Hz Rapier → 30Hz デルタ + Manifest
+cargo run -p host-server   # 60Hz physics → 30Hz デルタ + Manifest
 cargo run -p client        # C-C 経路のまま pose 追従
 ```
 

@@ -114,7 +114,6 @@ make smoke-assets                      # または bash .scripts/smoke-assets.sh
 bash .scripts/smoke-assets-glb.sh      # Coin GLB → CAS
 make smoke-assets-r2                   # x001c/x001d: CAS=s3 + 302 presign（R2 env 要）
 bash .scripts/smoke-manifest-delta.sh  # Manifest + デルタ（zenohd 必須）
-bash .scripts/smoke-rapier-host.sh     # XPBD 60Hz / net 30Hz（zenohd 必須・ファイル名は歴史的）
 bash .scripts/smoke-system-ui.sh       # system_ui unit + host-server check
 bash .scripts/smoke-openxr.sh          # OpenXR モジュール unit + Desktop フォールバック compile
 bash .scripts/smoke-client-auth.sh      # x0018 Home units + login→logout HTTP
@@ -123,7 +122,8 @@ bash .scripts/smoke-zenoh-wan.sh        # x001b/x0022 WAN: ZENOH_CONNECT=tls/…
 make ci-e2e                             # x001f hermetic: compose 縦 login→token→input→frame
 #   前提: docker compose -f docker-compose.e2e.yml up -d --build
 #   または COMPOSE_UP=1 make ci-e2e
-# Noclip / presence / Leave の単体は cargo test（旧 banner-grep smoke は x0089 で削除）
+# host dual-tick / XPBD・Noclip / presence / Leave の単体は make ci-e2e と cargo test -p host-server
+# （旧 banner-grep smoke は x0089 / P2-5 で削除）
 # 3 client（同マシン）: AUTH_USER は login のみ → 各窓で MainHub。
 #   1人が Host a room（Create / Host this room）、他は Join a host（Join as guest）。同一 ROOM_ID。
 #   ALCHEMY_FORCE_DESKTOP=1 AUTH_USER=alice cargo run -p client

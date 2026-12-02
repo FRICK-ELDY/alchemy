@@ -65,6 +65,6 @@ cargo run -p client
 - `client/app/src/scene.rs` — `MoveIntent` 拡張
 - `client/app/src/surface/xr/vk_loop.rs` — held entity + world aim
 - `client/host-server/src/sim.rs` — grab begin/hold/release
-- smoke: `bash .scripts/smoke-rapier-host.sh`
+- 回帰: `make ci-e2e` · `cargo test -p host-server`（旧 `smoke-rapier-host.sh` は P2-5 で削除）
 
 ← [目次](../README.md)

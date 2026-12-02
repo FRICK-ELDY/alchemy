@@ -1411,16 +1411,22 @@ pub(super) fn room_kick(ui: &mut SystemUi, shared: &SharedState) {
     let target = ui.state.room_kick_sub.trim().to_string();
     if target.is_empty() {
         ui.state.room_kick_status = "Enter a target sub to kick".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
         return;
     }
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let Some(access) = access else {
         ui.state.room_kick_status = "Kick failed: not signed in".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
         return;
     };
     let room_id = shared.get_room_id();
     if room_id.is_empty() {
         ui.state.room_kick_status = "Kick failed: not in a room".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
         return;
     }
     let world_url = shared.get_world_url();
@@ -1433,7 +1439,9 @@ pub(super) fn room_kick(ui: &mut SystemUi, shared: &SharedState) {
     match rx.recv_timeout(std::time::Duration::from_secs(5)) {
         Ok(Ok(())) => {
             ui.state.room_kick_status = format!("Kicked {target} (key rotated; Rejoin if needed)");
-            ui.state.worlds_key_stale = true;
+            // Drive Rejoin via shared; tick_worlds_session_ui mirrors key_stale() each frame.
+            // Do not set worlds_key_stale here — that would hide the false→true transition.
+            shared.set_key_stale(true);
             ui.state.room_kick_sub.clear();
         }
         Ok(Err(err)) => {
@@ -1443,6 +1451,8 @@ pub(super) fn room_kick(ui: &mut SystemUi, shared: &SharedState) {
             ui.state.room_kick_status = "Kick timed out (5s)".into();
         }
     }
+    ui.mark_dash_form_dirty();
+    ui.rebuild();
 }
 
 /// x0080 / x00a1: nominate a Presence peer as **candidate** (no lease) or dormant.
