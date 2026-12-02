@@ -699,7 +699,9 @@ impl LiveEditLedger {
             return true;
         }
         let ts = self.next_ts();
-        self.store.preflight_move_to_trash_sparse(entity_id, ts).is_ok()
+        self.store
+            .preflight_move_to_trash_sparse(entity_id, ts)
+            .is_ok()
     }
 
     /// Live despawn: overlay / pending spawn cancel → freelist hard remove; canonical →
@@ -1633,8 +1635,7 @@ mod tests {
             led.contains_entity(1)
         ));
         assert!(!LiveEditLedger::despawn_failed_needs_physics_restore(
-            true,
-            false
+            true, false
         ));
     }
 }

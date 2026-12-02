@@ -283,7 +283,11 @@ impl SceneStore {
             return Err(ApplyOutcome::RejectedStale);
         }
 
-        for (child, n) in self.nodes.iter().filter(|(_, n)| n.parent == Some(entity_id)) {
+        for (child, n) in self
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.parent == Some(entity_id))
+        {
             if ts <= n.parent_ts {
                 return Err(ApplyOutcome::RejectedStale);
             }
@@ -1146,10 +1150,7 @@ mod tests {
             "ts must beat parent_ts"
         );
         assert!(store.is_live(1), "failed preflight must not mutate");
-        assert_eq!(
-            store.preflight_move_to_trash_sparse(1, ts(2, 1)),
-            Ok(None)
-        );
+        assert_eq!(store.preflight_move_to_trash_sparse(1, ts(2, 1)), Ok(None));
         assert!(store.is_live(1));
     }
 
