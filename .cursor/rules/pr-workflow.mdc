@@ -1,0 +1,39 @@
+---
+description: 実装完了後のレビュー→PR→CI回収パイプライン。「〜を実装して」「PRまで」「出荷」時に従う。
+alwaysApply: false
+---
+
+# PR Workflow（実装→レビュー→PR→CI）
+
+「〜を実装して」等の出荷トリガーでは、提案で止めず **Ready for review の PR 作成と CI 緑まで**行う。
+詳細手順は [`.cursor/skills/ship-feature/SKILL.md`](../skills/ship-feature/SKILL.md)。
+
+## 出荷トリガーで許可されること
+
+- 機能ブランチ作成・commit・`git push -u`・`gh pr create`（**Draft にしない**）
+- CI 失敗時の修正コミットと再 push
+
+通常の「commit / push は明示依頼時のみ」より、このトリガーが優先する。
+
+## パイプライン（要約）
+
+1. 実装（`implementation.mdc`）＋必要なら `mix format`
+2. **レビューループ**（最大 **10** 回）
+   - `Task` でレビュー専用サブエージェントを起動し [`code-review.mdc`](code-review.mdc) に従わせる
+   - 親は指摘に従って修正する（レビュー側に修正コードを書かせない）
+   - **🔴 ゼロ**で次へ。**🟡 は任意**（直しても無視しても可）
+3. ブランチ → commit → push → **Ready** の `gh pr create`
+4. CI 監視 → 失敗ならログを読んで修正 → push（guardrails 遵守）
+5. ユーザーに **PR URL** と最終状態を返す
+
+## 終了 / 停止
+
+| 終了 | 停止して人に返す |
+|:---|:---|
+| 🔴 ゼロかつ required CI green、PR URL 提示 | guardrails 該当、新規依存追加、セキュリティ判断、レビュー 10 回超過、CI が本変更外で解けない |
+
+## 禁止
+
+- Draft のまま残す／自動 merge／main への force-push
+- CI・テストを緩めて緑にする（`guardrails.mdc`）
+- レビューを親エージェント自身だけで済ませる（自己レビュー禁止）

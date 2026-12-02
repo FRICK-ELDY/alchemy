@@ -139,5 +139,6 @@ mix format
 
 ### PR 作成
 
-`pr-workflow` ルールに従ってPRを作成し、
-新しいチャットで `code-review` ルールを使ってレビューを依頼する。
+出荷トリガー（「〜を実装して」等）では [`pr-workflow.mdc`](pr-workflow.mdc) に従い、
+レビュー（`Task` + [`code-review.mdc`](code-review.mdc)）→ Ready PR → CI 回収まで完了させる。
+詳細は [`.cursor/skills/ship-feature/SKILL.md`](../skills/ship-feature/SKILL.md)。
