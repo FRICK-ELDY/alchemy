@@ -246,8 +246,8 @@ Sim Arena は GPU の 120fps 補間（`Prev` と `Published` の同時読取）�
 | `actor_id` 強制上書き | **1b（必須）** | 申告値を信用せず Room Token `sub` から導出（現行 Intent/edit ゲートと同型） |
 | ManifestSeal 照合 | **1b（必須・host）** | アセット参照 SetProperty / Spawn は seal 済みハッシュのみ（現行 x0039）。**ゲスト描画直前の二重破棄は本線後続**（現行 Frame 経路には無い。将来の防御強化） |
 | lamport ドリフトゲート | **1b（必須）** | 未来時計の LWW 乗っ取り遮断（`max_lamport + DRIFT` 超過は Reject。梯子登りクランプ禁止） |
-| **`op_chain_hash`** | **1c（枠のみ・DoD 外）** | 連鎖ハッシュ更新口と `World.Verifier` Behaviour への将来入力。Phase 1a/1b Green に必須としない |
-| Spot-Check 統計 | **本線外** | Proprietary。OSS は Noop 注入点のみ |
+| **`op_chain_hash`** | **1c（枠のみ・DoD 外）** | 永続化整合 + 通報時の証拠チェーン。波及検証（`World.Verifier.verify_ripple/3`）の任意入力。Phase 1a/1b Green に必須としない |
+| Frame Spot-Check | **追わない（B 案）** | ライブ計算正当性は保証しない。OSS の `RippleEngine` はルーム外波及用。統計ヒューリスティックを Frame 検疫に配線しない |
 
 ---
 

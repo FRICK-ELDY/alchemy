@@ -65,7 +65,7 @@ Avatar sync LOD: §6（x00c7）
 | | Zenoh Moore `|` union 配送（x00c5 で declare OK・配送ゼロを観測；本線は per-key ≤27） |
 | | 音声・メッシュ・アニメ・描画 LOD の本仕様化（別予算・非保証） |
 | | lod 専用 snapshot · presence への粗位置混載 |
-| | verifier Spot-Check / billing / market（独立） |
+| | Verifier 波及検証（B 案・Frame Spot-Check は追わない） / billing / market（独立） |
 
 保証表の追随は [x00be](slices/x00be-spatial-interest-cell-frame-foundation.md)〜[x00c7](slices/x00c7-avatar-sync-lod-mid-band.md)（VR delivery + Avatar sync LOD 中距離）。[protocol.md](../0_doc/architecture/protocol.md) · [client.md](../0_doc/architecture/client.md) · [peer-delivery.md](../../protocol/peer-delivery.md)。dual-publish 縮小・CCU 天井拡大・描画 LOD は後続。
 

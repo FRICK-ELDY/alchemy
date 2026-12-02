@@ -2,7 +2,7 @@
 
 * **種別**: `memo/` 作業メモ。正本ではない
 * **日付**: 2026-12-02
-* **関連**: [`world-server/lib/world/verifier.ex`](../../../world-server/lib/world/verifier.ex) · [`verifier/audit_engine.ex`](../../../world-server/lib/world/verifier/audit_engine.ex) · [`scene_store_sim_arena.md`](../scene_store_sim_arena.md) §5 · [`slices/x00e5-op-chain-room-snapshot.md`](../slices/x00e5-op-chain-room-snapshot.md) · [`slices/x0105-kick-deny-list.md`](../slices/x0105-kick-deny-list.md) · [`trust-boundary.md`](../../0_doc/architecture/trust-boundary.md) · [`.cursor/rules/license-and-boundaries.mdc`](../../../.cursor/rules/license-and-boundaries.mdc)
+* **関連**: [`world-server/lib/world/verifier.ex`](../../../world-server/lib/world/verifier.ex) · [`verifier/ripple_engine.ex`](../../../world-server/lib/world/verifier/ripple_engine.ex) · [`scene_store_sim_arena.md`](../scene_store_sim_arena.md) §5 · [`slices/x0112-verifier-ripple-b-plan.md`](../slices/x0112-verifier-ripple-b-plan.md) · [`slices/x00e5-op-chain-room-snapshot.md`](../slices/x00e5-op-chain-room-snapshot.md) · [`slices/x0105-kick-deny-list.md`](../slices/x0105-kick-deny-list.md) · [`trust-boundary.md`](../../0_doc/architecture/trust-boundary.md) · [`.cursor/rules/license-and-boundaries.mdc`](../../../.cursor/rules/license-and-boundaries.mdc)
 * **目的**: 「world-server が host の計算正当性を検疫する」構想を不可能と判断した理由、採用した線引き（B 案）、悪意ある host / 参加者を前提にした回避手段を残す
 
 ---
@@ -111,12 +111,12 @@ host == owner なら両方同一人物。owner でない host に `denied_subs` 
 
 ## 6. 未決事項
 
-1. `World.Verifier.AuditEngine` Behaviour を削除するか、「波及操作の検証」へ意味を変えて残すか（`spot_check/4` の名前と形のままだと誤った期待が残る）
-2. ③ Proprietary「Spot-Check 詳細」を `LICENSE` / `README.md` / `license-and-boundaries.mdc` から外すか（商用範囲の判断。技術メモとは別に決める）
-3. `op_chain_hash`（x00e5）の役割を「Verifier 入力」→「永続化整合 + 通報時の証拠チェーン」へ書き換え（`scene_store_sim_arena.md` §5 の該当行含む）
+1. ~~`World.Verifier.AuditEngine` / `spot_check/4` の扱い~~ → **x0112**: `RippleEngine` / `verify_ripple/3` に改名・再定義。Frame Spot-Check は追わない
+2. ~~③ Proprietary「Spot-Check 詳細」表記~~ → **x0112**: `LICENSE` / `README` / `license-and-boundaries` から Frame Spot-Check 約束を外し、pgvector + 任意 `RippleEngine` 注入に整理
+3. ~~`op_chain_hash` の役割書き換え~~ → **x0112**: `scene_store_sim_arena.md` §5 を「永続化整合 + 通報証拠」へ更新
 4. 公開・常設ルームの host 選択（公式 host / 認証済み host）を誰が担うか
 5. 通報導線: client が受信した署名済みフレームを証拠として提出できる形にするか
-6. `trust-boundary.md` に本メモの三層・脅威表を正本として反映する（スライス化時）
+6. ~~`trust-boundary.md` 三層表~~ → **x0112**: B 案の三層を正本へ反映（kick / outbox 行の追記は P1-4 / 別スライス）
 
 ---
 

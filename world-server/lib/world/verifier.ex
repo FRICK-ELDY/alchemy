@@ -1,23 +1,27 @@
 defmodule World.Verifier do
   @moduledoc """
-  Host audit façade for Spot-Check injection.
+  Façade for **ripple** (room-external) operation verification.
 
-  Guarantees: resolves `:world, :audit_engine` (default `NoopAuditEngine`) so
-  proprietary engines can be injected without editing this OSS tree.
-  Non-guarantees: no Spot-Check orchestration caller is wired yet — signature /
-  liveliness / failover paths do not invoke `spot_check/4` today; this module
-  is the reserved injection point for a future auditor. Detailed heuristics
-  stay behind `World.Verifier.AuditEngine` in private plugins.
+  Guarantees: resolves `:world, :ripple_engine` (default `NoopRippleEngine`) so
+  proprietary engines can inject without editing this OSS tree. Schema /
+  ManifestSeal / size / `op_chain_hash` gates on Save and related HTTP paths
+  remain the primary OSS defenses; this Behaviour is the reserved extension
+  hook beside them.
+  Non-guarantees: **live host computation correctness** — Frame Spot-Check is
+  not pursued (plan B). No production caller invokes `verify_ripple/3` yet
+  (injection point only). Signature / liveliness / failover paths do not imply
+  physical re-simulation. Detailed heuristics stay behind
+  `World.Verifier.RippleEngine` in private plugins when needed.
   """
 
-  @spec spot_check(String.t(), String.t(), binary(), map()) :: World.Verifier.AuditEngine.result()
-  def spot_check(room_id, host_sub, frame_bytes, context \\ %{})
-      when is_binary(room_id) and is_binary(host_sub) and is_binary(frame_bytes) and
-             is_map(context) do
-    engine().spot_check(room_id, host_sub, frame_bytes, context)
+  @spec verify_ripple(String.t(), World.Verifier.RippleEngine.kind(), map()) ::
+          World.Verifier.RippleEngine.result()
+  def verify_ripple(room_id, kind, context \\ %{})
+      when is_binary(room_id) and is_atom(kind) and is_map(context) do
+    engine().verify_ripple(room_id, kind, context)
   end
 
   defp engine do
-    Application.get_env(:world, :audit_engine, World.Verifier.NoopAuditEngine)
+    Application.get_env(:world, :ripple_engine, World.Verifier.NoopRippleEngine)
   end
 end

@@ -110,11 +110,11 @@ flowchart TB
 
                     AssetsServer["assets-server (Elixir / Ash + Git型 Spatial VCS + 容量管理)<br/>・Quota Enforcer (プラン別容量上限ゲート):<br/> $0: 1GB ｜ $1: 5GB ｜ $5: 25GB ｜ $10: 50GB ｜ $20: 100GB + グループ共有Vault 50GB<br/> (※マーケット購入品はリンク保持のみで容量消費0 / 改変Commit差分のみ計上)<br/>・インベントリ階層整理 ＆ WorldManifest / AlchemyPrefab 管理<br/>・Git操作: Commit / Branch / Tag / Diff / Fork<br/>・原産地証明 (Origin Cert: origin_id + 作者sub + CommitHash + 親ID) 電子署名<br/>・アップロード検疫: クライアントビルド済みGLB/KTX2の軽量ヘッダ検査<br/>・3D特徴量検疫 (pgvector): ボーン構造/UV形状/画像pHash類似度で頂点ずらし盗品を自動隔離"]:::vcs
 
-                    WorldServer["world-server (100% Pure Elixir Umbrella — NIF完全廃止・案内所・門番・監査)<br/>・apps/core & network:<br/> - World一覧配信 ＆ S2S HTTPS による他運営者との連合リスト交換<br/> - /.well-known/alchemy-node-info.json (機能ディスカバリ配信)<br/> - alchemy:// ディープリンク解決 (URL 1つで特定座標へ直ワープ)<br/> - 7段階公開範囲 (LAN/Private/Friends/Friends+/Followers/Followers+/Public) ＆ 短命 Room Token 発行<br/>
+                    WorldServer["world-server (100% Pure Elixir Umbrella — NIF完全廃止・案内所・門番・波及検証)<br/>・apps/core & network:<br/> - World一覧配信 ＆ S2S HTTPS による他運営者との連合リスト交換<br/> - /.well-known/alchemy-node-info.json (機能ディスカバリ配信)<br/> - alchemy:// ディープリンク解決 (URL 1つで特定座標へ直ワープ)<br/> - 7段階公開範囲 (LAN/Private/Friends/Friends+/Followers/Followers+/Public) ＆ 短命 Room Token 発行<br/>
  - 空間台帳 (Scene Manifest: 誰が何をスポーン・着用可能か) の署名発行<br/> - ※独自UDP (Network.UDP) と空間用Phoenix Channelは廃止し Zenoh に一本化<br/>・apps/contents:<br/> - 空間オーディオの『指揮者(Conductor)』として非同期コマンド発行<br/> - 旧v1第一級コンテンツ3本 (CanvasTest/BulletHell3D/FormulaTest) を検証用Manifestとして保持"]:::elixir
 
 
-                    VerifierApp["world-server: apps/verifier (ゼロトラスト改ざん監査 ＆ スマート死活監視移譲)<br/>・【Untrustedホスト監査】ローカルhost-serverのRenderFrameを抜き打ち監査(Spot-Check)。<br/> 不正ワープや未許可アセット混入検知時は Room Token を即時失効しホスト権限を剥奪<br/>・【見る権利と着る権利の分離】表示は全員即時OK、着用・配置時のみ<br/> Origin Cert ➔ License Token ➔ 着用者JWT sub の署名チェーンを検証<br/>・【スマートホスト移譲】client_info の『引き受けON/OFF』と『PC性能(CPU/RAM/Ping)』を監視。<br/> 計画的退場は新ホストを先に立てて sim_state 引き継ぎ、突然死は lease 失効後に『①予備ヘッドレスB/C』➔『②最高性能PCゲスト』へ昇格<br/> (いずれも world が generation+1 を証明。参加者は再入室・ローディングなし。0秒移譲はしない)<br/>・【オープンリレーSLA監視】公認リレー屋のPing・稼働率(98%+)を検査し、障害時は公式リレーへ自動切替"]:::guard
+                    VerifierApp["world-server: Verifier（波及検証フック ＆ スマート死活監視移譲）<br/>・【B案】ライブ Frame / XPBD の物理的正しさは保証しない（Frame Spot-Check は追わない）。host 署名は出所追跡まで<br/>・【波及】Save / RoomSnapshot / 所有権・付与などルーム外へ効く操作は world が schema・ManifestSeal・サイズ・op_chain 等で検証（RippleEngine 注入点）<br/>・【見る権利と着る権利の分離】表示は全員即時OK、着用・配置時のみ<br/> Origin Cert ➔ License Token ➔ 着用者JWT sub の署名チェーンを検証<br/>・【スマートホスト移譲】client_info の『引き受けON/OFF』と『PC性能(CPU/RAM/Ping)』を監視。<br/> 計画的退場は新ホストを先に立てて sim_state 引き継ぎ、突然死は lease 失効後に『①予備ヘッドレスB/C』➔『②最高性能PCゲスト』へ昇格<br/> (いずれも world が generation+1 を証明。参加者は再入室・ローディングなし。0秒移譲はしない)<br/>・【オープンリレーSLA監視】公認リレー屋のPing・稼働率(98%+)を検査し、障害時は公式リレーへ自動切替"]:::guard
                 end
 
                 subgraph OptionalProfile["【オプション拡張基盤 (Optional Profile — 個人運営ではOFF可能 / 外部サービスと連合可能)】"]
@@ -143,7 +143,7 @@ flowchart TB
 
             Cloudflared --> AuthServer & AssetsServer & WorldServer & MarketServer
             AuthServer & AssetsServer & WorldServer & MarketServer --> UnifiedDB
-            WorldServer & VerifierApp <===>|"監査・死活監視・起動制御"| HomeZenoh
+            WorldServer & VerifierApp <===>|"波及検証・死活監視・起動制御"| HomeZenoh
             CloudHosts <===>|"30Hz(可変) RenderFrame"| HomeZenoh
         end
 
@@ -198,7 +198,7 @@ flowchart TB
 
         %% --- 子プロセス：ローカル host-server（ホスト時のみ） ---
         subgraph LocalHostProcess["子プロセス：ローカル host-server (ホスト開始時のみ・Pure Rust ヘッドレス)"]
-            LocalHostEngine["ローカル空間計算ホスト (Untrusted — verifier 監査対象)<br/>・Room Token / is_finite() / 60Hz 物理 / 30Hz 可変デルタ RenderFrame<br/>・音声・フルトラ・アセット本体は通さない"]:::host
+            LocalHostEngine["ローカル空間計算ホスト (Untrusted — ライブ正しさは保証しない／B案)<br/>・Room Token / is_finite() / 60Hz 物理 / 30Hz 可変デルタ RenderFrame<br/>・署名は出所追跡まで。Frame Spot-Check は追わない<br/>・音声・フルトラ・アセット本体は通さない"]:::host
         end
 
         OSCDevices ===>|"標準 OSC (UDP)"| ClientBootAndOSC
@@ -233,7 +233,7 @@ flowchart TB
     end
 
     %% ====================================================================================
-    %% 全体通信・決済・監査・同期フロー結線
+    %% 全体通信・決済・波及検証・同期フロー結線
     %% ====================================================================================
     %% 1. 決済・サブスク70:30分配・リレーチケット交付
     StripeMoR <===>|"① コイン購入決済 / Webhook通知"| BillingServer
@@ -253,15 +253,15 @@ flowchart TB
     %% 4. Zenoh 空間物理同期 (60Hz内部計算 ➔ 30Hz可変デルタ RenderFrame 配信)
     LocalHostEngine ===>|"⑧ 30Hz(20/30/60Hz可変) デルタ RenderFrame(binary64) を1回だけPublish"| HomeZenoh
     HomeZenoh <===>|"⑨ ブリッジ接続 (拠点から外向き接続)"| OfficialVPS & ThirdPartyRelay
-    OfficialVPS & ThirdPartyRelay ===>|"⑩ 全参加者へ一斉配信 (Fan-out) ＆ verifier が抜き打ち監査"| TrustedMembers & ExternalGuests & VerifierApp
+    OfficialVPS & ThirdPartyRelay ===>|"⑩ 全参加者へ一斉配信 (Fan-out)。ライブ正しさは host 信頼（verifier は Frame 抜き打ちしない）"| TrustedMembers & ExternalGuests & VerifierApp
 
     %% 5. 音声 (Zenoh Audio Streaming)・フルトラ表情・キャッシュのハイブリッド経路 (host-server バイパス)
     ClientAVEngine <===>|"⑪ 仲間内(登録メンバー/フレンド)は1対1ダイレクトP2Pで音声・表情・キャッシュを直接交換 (リレー負荷 0)"| TrustedMembers
     ExternalGuests <===>|"⑫ 外部ゲスト分の音声(Opus over QUIC)・表情・入力のみリレーがIP秘匿中継"| OfficialVPS & ThirdPartyRelay
 
-    %% 6. 入力・監査・スマート死活監視フェイルオーバー
+    %% 6. 入力・死活監視・スマートフェイルオーバー
     TrustedMembers & ExternalGuests ===>|"⑬ 移動・空間編集入力 (with Room Token)"| OfficialVPS & ThirdPartyRelay ===>|"入力転送"| LocalHostEngine & CloudHosts
-    VerifierApp -.->|"⑭ ホスト終了/突然死(または改ざん剥奪)検知 ➔ 予備ヘッドレスB/C または 引き受けONの最高性能メンバーBへ移行指令 (world 証明の generation+1・再入室/ローディングなし)"| CloudHosts & TrustedMembers
+    VerifierApp -.->|"⑭ ホスト終了/突然死（lease 失効）検知 ➔ 予備ヘッドレスB/C または 引き受けONの最高性能メンバーBへ移行指令 (world 証明の generation+1・再入室/ローディングなし)。ライブ改ざんの自動剥奪はしない"| CloudHosts & TrustedMembers
 
     %% 7. 共通クレート層の参照リンク
     ProtocolCrate -.-> WorldServer & CloudHosts & LocalHostProcess & ClientProcess & RoomParticipants

@@ -21,12 +21,15 @@ directory or submodule for the exact terms and copyright that apply:
      `shared/alchemy_auth_client/`, `shared/alchemy_client_ip/`
    - Licensed under the Mozilla Public License, Version 2.0 (MPL-2.0).
 
-3. Quarantine & Anti-Cheat Heuristics (`Proprietary`)
-   - Components: 3D Perceptual Hash / pgvector Quarantine Workers,
-     Detailed Spot-Check Verifier Heuristics (maintained in separate private repositories).
+3. Quarantine & Optional Heuristics (`Proprietary`)
+   - Components: 3D Perceptual Hash / pgvector Quarantine Workers
+     (maintained in separate private repositories). Optional proprietary
+     modules may also inject behind `World.Verifier.RippleEngine`.
+   - Frame-unit Spot-Check of host computation is **not pursued** (plan B:
+     live trusts the host; world verifies room-external ripple ops).
    - All rights reserved. Not licensed under an open-source license.
    - OSS trees keep only abstract Behaviours / injection points
-     (`Assets.Quarantine.Worker`, `World.Verifier.AuditEngine`).
+     (`Assets.Quarantine.Worker`, `World.Verifier.RippleEngine`).
 
 4. Commercial Marketplace & Billing Extensions (`BSL-1.1`)
    - Components: `market-server/`, `BillingProvider`
