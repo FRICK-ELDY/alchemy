@@ -1048,8 +1048,8 @@ fn run_wan() -> Result<()> {
         let edit_k = edit_key(&room_a, &bundle_a.wire_cap);
 
         let key_lod_host = generate_signing_key();
-        let eph_lod_host = zenoh_connect::EphemeralMtlsIdentity::generate()
-            .context("CSR lod/edit host probe")?;
+        let eph_lod_host =
+            zenoh_connect::EphemeralMtlsIdentity::generate().context("CSR lod/edit host probe")?;
         let access_lod_host = login(&auth_url, &user, &password)?;
         let bundle_lod_host = fetch_room_token(
             &world_url,
