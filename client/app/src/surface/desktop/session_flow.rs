@@ -404,6 +404,12 @@ pub(super) fn auth_register(
         ui.rebuild();
         return;
     }
+    if birthday.trim().is_empty() {
+        ui.state.home_status = "Enter birthday as YYYY-MM-DD".into();
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    }
     let auth_url = shared.get_auth_url();
     let shared_job = Arc::clone(shared);
     ui.state.home_status = "Creating account…".into();
