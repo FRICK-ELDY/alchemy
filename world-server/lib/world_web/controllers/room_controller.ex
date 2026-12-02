@@ -998,6 +998,10 @@ defmodule WorldWeb.RoomController do
   defp normalize_room_token_error(:forbidden_host, _log_ctx, _extra),
     do: {:error, :host_role_forbidden}
 
+  # x010e: kick deny-list on host mutating / ensure paths (renew before clear races).
+  defp normalize_room_token_error(:sub_denied, _log_ctx, _extra),
+    do: {:error, :sub_denied}
+
   # Lease renew CAS lost (handover / takeover raced) — Token may still verify.
   defp normalize_room_token_error(:conflict, _log_ctx, _extra),
     do: {:error, :host_lease_conflict}

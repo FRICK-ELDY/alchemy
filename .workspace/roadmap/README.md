@@ -15,7 +15,7 @@
 | **見出し** | `# xNNNN — …` | `# x0007 — system_ui ダッシュ` |
 
 - ID は **発行後に変えない**（並べ替え・参照の安定性）。例外: **非 hex 採番の訂正のみ**（例: 誤 `x00ag` → 正 [`x00b0`](slices/x00b0-phase3-sim-state.md)；`0-9a-f` 外の桁は ID として無効）
-- 次の空き番号は目次の最大 ID + 1（いまは次 = **`x010c`**）
+- 次の空き番号は目次の最大 ID + 1（いまは次 = **`x010f`**）
 - 旧 A〜E 表記は互換のための別名。新規文書・ブランチ・コミットでは **`xNNNN` を使う**
 
 ### タグ（front matter / ファイル先頭メタ）
@@ -318,11 +318,13 @@ depends_on: [x0006]
 | x010a | — | done | trust-boundary に edit / sim_state / SpawnTicket / VCS 行（P2-6） | [x010a-trust-boundary-edit-sim-spawn-vcs.md](slices/x010a-trust-boundary-edit-sim-spawn-vcs.md) |
 | x010b | — | done | assets CI `_build` の状態依存を潰す（P2-3） | [x010b-assets-ci-build-hermetic.md](slices/x010b-assets-ci-build-hermetic.md) |
 | x010c | — | done | dash / sim / network_worker 分割（P2-4） | [x010c-dash-sim-network-split.md](slices/x010c-dash-sim-network-split.md) |
+| x010d | — | done | XR キーボード前景確認 + 秘密欄直接入力（P0-1 · 2026-12-02） | PR #379（slice ファイル未作成） |
+| x010e | — | done | kick × active-host 原子 revoke（P0-2 · 2026-12-02） | [x010e-kick-active-host-revoke.md](slices/x010e-kick-active-host-revoke.md) |
 
-**現在の次:** 体験本線後続（未発行 · `x010d`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x010c](slices/x010c-dash-sim-network-split.md) dash / sim / network_worker 分割（**P2-4**）**done**。[x010b](slices/x010b-assets-ci-build-hermetic.md) assets CI hermetic `_build`（**P2-3**）**done**。[x010a](slices/x010a-trust-boundary-edit-sim-spawn-vcs.md) trust-boundary 追記（**P2-6**）**done**。[x0109](slices/x0109-overlay-rev-canonical-reset.md) overlay rev reset（**P2-2**）**done**。[x0108](slices/x0108-new-wire-e2e.md) 新ワイヤ E2E（**P1-4**）**done**。[x0107](slices/x0107-cell-delivery-recovery.md) cell 配信回復（**P1-3**）**done**。[x0106](slices/x0106-epoch-clone-reduction.md) Epoch clone 削減（**P1-1**）**done**。[x0105](slices/x0105-kick-deny-list.md) kick deny（**P1-2**）**done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** 体験本線後続（未発行 · `x010f`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x010e](slices/x010e-kick-active-host-revoke.md) kick × active-host revoke（**P0-2**）**done**。[x010d] XR キーボード前景（**P0-1** · PR #379）**done**。[x010c](slices/x010c-dash-sim-network-split.md) dash / sim / network_worker 分割（**P2-4**）**done**。[x010b](slices/x010b-assets-ci-build-hermetic.md) assets CI hermetic `_build`（**P2-3**）**done**。[x010a](slices/x010a-trust-boundary-edit-sim-spawn-vcs.md) trust-boundary 追記（**P2-6**）**done**。[x0109](slices/x0109-overlay-rev-canonical-reset.md) overlay rev reset（**P2-2**）**done**。[x0108](slices/x0108-new-wire-e2e.md) 新ワイヤ E2E（**P1-4**）**done**。[x0107](slices/x0107-cell-delivery-recovery.md) cell 配信回復（**P1-3**）**done**。[x0106](slices/x0106-epoch-clone-reduction.md) Epoch clone 削減（**P1-1**）**done**。[x0105](slices/x0105-kick-deny-list.md) kick deny（**P1-2**）**done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x010d`**。
+次の空き番号は **`x010f`**。
 
 ## 関連
 

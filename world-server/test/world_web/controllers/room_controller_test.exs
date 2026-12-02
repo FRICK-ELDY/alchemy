@@ -3005,6 +3005,110 @@ defmodule WorldWeb.RoomControllerTest do
     _ = signer
   end
 
+  test "kick active host clears lease; renew 403; owner takeover ok (x010e)", %{
+    conn: conn,
+    signer: signer
+  } do
+    owner = "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5"
+    host = "d5d5d5d5-d5d5-d5d5-d5d5-d5d5d5d5d5d5"
+    room = "kick-active-host"
+    {pub, priv} = TestAuthHelpers.session_keypair()
+    host_pub = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
+
+    assert %{"room_id" => ^room} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
+             |> json_response(201)
+
+    assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [host])
+
+    assert %{"state" => "dormant", "active_host_sub" => ^host} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, host)
+             |> post("/api/v1/rooms/#{room}/takeover", %{})
+             |> json_response(200)
+
+    %{"token" => host_token} =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, host)
+      |> post(
+        "/api/v1/rooms/#{room}/tokens",
+        token_params(%{role: "host", session_pub: TestAuthHelpers.session_pub_b64(pub)})
+      )
+      |> json_response(200)
+
+    assert {:ok, %{state: "active", active_host_sub: ^host}} =
+             World.Rooms.activate_as_host(room, host)
+
+    assert %{"denied_subs" => [^host], "room_key_epoch" => 1} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/kick", %{sub: host})
+             |> json_response(200)
+
+    assert {:ok, after_kick} = World.Rooms.get(room)
+    assert after_kick.active_host_sub == nil
+    assert after_kick.state == "dormant"
+    assert after_kick.host_lease_expires_at == nil
+
+    # Stale host Token must not renew lease / host_keys after kick.
+    assert {:error, :sub_denied} = World.Rooms.renew_host_lease(room, host)
+    assert {:error, :sub_denied} = World.Rooms.ensure_active_host(room, host)
+
+    assert %{"error" => "sub_denied"} =
+             build_conn()
+             |> TestAuthHelpers.post_host_json(
+               host_token,
+               priv,
+               "/api/v1/rooms/#{room}/host_keys",
+               %{host_pub: host_pub}
+             )
+             |> json_response(403)
+
+    # Owner can claim immediately (room unclaimed dormant).
+    assert %{"state" => "dormant", "active_host_sub" => ^owner} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/takeover", %{})
+             |> json_response(200)
+  end
+
+  test "kick claimed-dormant host clears claim so owner can takeover (x010e)", %{
+    conn: conn,
+    signer: signer
+  } do
+    owner = "c6c6c6c6-c6c6-c6c6-c6c6-c6c6c6c6c6c6"
+    host = "d6d6d6d6-d6d6-d6d6-d6d6-d6d6d6d6d6d6"
+    room = "kick-claimed-host"
+
+    assert %{"room_id" => ^room} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
+             |> json_response(201)
+
+    assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [host])
+
+    assert %{"state" => "dormant", "active_host_sub" => ^host} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, host)
+             |> post("/api/v1/rooms/#{room}/takeover", %{})
+             |> json_response(200)
+
+    assert {:ok, 1, [^host]} = World.Rooms.kick_sub(room, owner, host)
+    assert {:ok, cleared} = World.Rooms.get(room)
+    assert cleared.active_host_sub == nil
+    assert cleared.state == "dormant"
+    assert cleared.host_lease_expires_at == nil
+
+    assert %{"state" => "dormant", "active_host_sub" => ^owner} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/takeover", %{})
+             |> json_response(200)
+  end
+
   test "scene append over entry budget returns 413 (x00a2)", %{
     conn: conn,
     signer: signer,
