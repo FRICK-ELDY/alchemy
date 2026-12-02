@@ -46,5 +46,5 @@
 - **本番 despawn Undo**: HostLoop は `note_despawn_undo` を呼ばない（Intent 未配線の非保証）。
 - **idempotent trash**: 既 trashed への再 `note_live_despawn` は `Trashed` のまま `pending_despawns` を維持。
 - **re-seed**: trashed 行は `seed_node` 拒否。host は forget + hard remove してから seed（`clear_trashed_for_reseed`）。GC 済みで `pending_despawns` だけ残っている ID も投影を落とす。
-- **HostLoop**: `note_live_despawn` が `Failed` のとき tip Accept せず `reject_edit_apply`。scene/physics 行の巻き戻しは**非保証**（sparse live のままずれうる）。
+- **HostLoop**: `note_live_despawn` が `Failed` のとき tip Accept せず `reject_edit_apply`。~~scene/physics 行の巻き戻しは非保証~~ → **x0110** で CanonicalHide sparse-first / Overlay Failed 時 XPBD 補償（存在集合一致）。
 - **idempotent `note_despawn` 戻り値**: 再入場の `Some(None)` は restore parent ではない。Undo `from_parent` は初回 trash 時のみ使う。

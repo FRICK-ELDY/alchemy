@@ -505,62 +505,100 @@ impl HostLoop {
         if let Some(ready) = self.despawn_inbox.try_recv() {
             let entity_id = ready.entity_id;
             let edit_proposal = ready.edit_proposal.clone();
-            match inventory_despawn::apply_ready_despawn(
-                ready,
-                &self.shared_scene,
-                &self.force_reseal,
-                |id| self.physics.despawn_mesh_entity(id),
-            ) {
-                Ok(out) if out.scene_applied => {
-                    self.finish_despawn_apply(
-                        entity_id,
-                        out.physics_ok,
-                        out.overlay_removed,
-                        edit_proposal.as_ref(),
-                    );
-                }
-                Ok(out) if out.overlay_removed => {
-                    // World DELETE already done; shared may be newer without this id.
-                    let still_present = self
-                        .shared_scene
-                        .read()
-                        .map(|s| s.entries.iter().any(|e| e.entity_id == entity_id))
-                        .unwrap_or(true);
-                    if still_present {
-                        // World already deleted; drop overlay membership to avoid
-                        // present∧!is_overlay CanonicalHide / Save despawns skew.
-                        if let Ok(mut led) = self.live_edit.lock() {
-                            led.clear_overlay_entity(entity_id);
+            match &ready.prepare {
+                // x0110: sparse-first (Reparent 同型). Failed → tip reject、XPBD 未着手で
+                // SceneStore ↔ EpochSheet 存在集合が一致したまま。
+                inventory_despawn::DespawnPrepare::CanonicalHide => {
+                    let despawn_out = match self.live_edit.lock() {
+                        Ok(mut led) => led.note_live_despawn(entity_id),
+                        Err(_) => {
+                            log::error!(
+                                "LiveEditLedger poisoned on canonical despawn; aborting host"
+                            );
+                            std::process::exit(78);
                         }
-                        self.reject_edit_apply(edit_proposal.as_ref());
-                        log::warn!(
-                            "despawn overlay DELETE committed but shared still lists entity_id={}; cleared overlay id + reject APPLY (seal/shared skew until next successful install; see inventory_despawn Non-guarantees)",
-                            entity_id
-                        );
-                    } else {
-                        let physics_ok = self.physics.despawn_mesh_entity(entity_id);
-                        self.finish_despawn_apply(
-                            entity_id,
-                            physics_ok,
-                            true,
-                            edit_proposal.as_ref(),
-                        );
-                        log::info!(
-                            "despawn entity_id={} (stale install; shared already without row; xpbd+SessionRecycle)",
-                            entity_id
-                        );
+                    };
+                    match despawn_out {
+                        crate::live_edit::NoteLiveDespawn::Failed => {
+                            self.reject_edit_apply(edit_proposal.as_ref());
+                            log::warn!(
+                                "despawn canonical sparse Failed entity_id={entity_id}; no XPBD (existence unchanged)"
+                            );
+                        }
+                        crate::live_edit::NoteLiveDespawn::Trashed { .. }
+                        | crate::live_edit::NoteLiveDespawn::SessionRecycled => {
+                            let physics_ok = self.physics.despawn_mesh_entity(entity_id);
+                            self.finish_despawn_accept(
+                                entity_id,
+                                physics_ok,
+                                false,
+                                edit_proposal.as_ref(),
+                            );
+                        }
                     }
                 }
-                Ok(out) => {
-                    self.reject_edit_apply(edit_proposal.as_ref());
-                    log::warn!(
-                        "despawn stale revision skipped entity_id={} (reject APPLY if edit)",
-                        out.entity_id
-                    );
-                }
-                Err(err) => {
-                    self.reject_edit_apply(edit_proposal.as_ref());
-                    log::warn!("despawn apply failed entity_id={entity_id}: {err:#}");
+                inventory_despawn::DespawnPrepare::Overlay { .. } => {
+                    let compensate_entry = ready.compensate_entry.clone();
+                    match inventory_despawn::apply_ready_despawn(
+                        ready,
+                        &self.shared_scene,
+                        &self.force_reseal,
+                        |id| self.physics.despawn_mesh_entity(id),
+                    ) {
+                        Ok(out) if out.scene_applied => {
+                            self.finish_despawn_apply(
+                                entity_id,
+                                out.physics_ok,
+                                out.overlay_removed,
+                                edit_proposal.as_ref(),
+                                compensate_entry.as_ref(),
+                            );
+                        }
+                        Ok(out) if out.overlay_removed => {
+                            // World DELETE already done; shared may be newer without this id.
+                            let still_present = self
+                                .shared_scene
+                                .read()
+                                .map(|s| s.entries.iter().any(|e| e.entity_id == entity_id))
+                                .unwrap_or(true);
+                            if still_present {
+                                // World already deleted; drop overlay membership to avoid
+                                // present∧!is_overlay CanonicalHide / Save despawns skew.
+                                if let Ok(mut led) = self.live_edit.lock() {
+                                    led.clear_overlay_entity(entity_id);
+                                }
+                                self.reject_edit_apply(edit_proposal.as_ref());
+                                log::warn!(
+                                    "despawn overlay DELETE committed but shared still lists entity_id={}; cleared overlay id + reject APPLY (seal/shared skew until next successful install; see inventory_despawn Non-guarantees)",
+                                    entity_id
+                                );
+                            } else {
+                                let physics_ok = self.physics.despawn_mesh_entity(entity_id);
+                                self.finish_despawn_apply(
+                                    entity_id,
+                                    physics_ok,
+                                    true,
+                                    edit_proposal.as_ref(),
+                                    compensate_entry.as_ref(),
+                                );
+                                log::info!(
+                                    "despawn entity_id={} (stale install; shared already without row; xpbd+SessionRecycle)",
+                                    entity_id
+                                );
+                            }
+                        }
+                        Ok(out) => {
+                            self.reject_edit_apply(edit_proposal.as_ref());
+                            log::warn!(
+                                "despawn stale revision skipped entity_id={} (reject APPLY if edit)",
+                                out.entity_id
+                            );
+                        }
+                        Err(err) => {
+                            self.reject_edit_apply(edit_proposal.as_ref());
+                            log::warn!("despawn apply failed entity_id={entity_id}: {err:#}");
+                        }
+                    }
                 }
             }
         }
@@ -1035,12 +1073,44 @@ impl HostLoop {
         );
     }
 
-    fn finish_despawn_apply(
+    /// Tip Accept + log after sparse despawn already succeeded (canonical sparse-first).
+    fn finish_despawn_accept(
         &self,
         entity_id: u32,
         physics_ok: bool,
         overlay_removed: bool,
         edit_proposal: Option<&alchemy_protocol::EditProposal>,
+    ) {
+        if let Some(proposal) = edit_proposal {
+            let tip = match self.live_edit.lock() {
+                Ok(mut led) => led.bump_tip(),
+                Err(_) => {
+                    log::error!("LiveEditLedger poisoned on despawn accept; aborting host");
+                    std::process::exit(78);
+                }
+            };
+            self.require_live_commit().publish_accept(proposal, tip, 0);
+        }
+        if physics_ok {
+            if overlay_removed {
+                log::info!("despawn applied entity_id={entity_id} (xpbd+overlay DELETE+reseal)");
+            } else {
+                log::info!(
+                    "despawn applied entity_id={entity_id} (xpbd hide; canonical pending Save)"
+                );
+            }
+        } else {
+            log::warn!("despawn entity_id={entity_id} ledger ok but xpbd miss");
+        }
+    }
+
+    fn finish_despawn_apply(
+        &mut self,
+        entity_id: u32,
+        physics_ok: bool,
+        overlay_removed: bool,
+        edit_proposal: Option<&alchemy_protocol::EditProposal>,
+        compensate_entry: Option<&alchemy_protocol::SceneEntry>,
     ) {
         let mut led = match self.live_edit.lock() {
             Ok(g) => g,
@@ -1073,7 +1143,35 @@ impl HostLoop {
                 }
             }
             crate::live_edit::NoteLiveDespawn::Failed => {
+                // x0110 overlay path: tip reject + restore XPBD from prepare snapshot
+                // (shared may already lack the row after overlay DELETE / install).
+                let sparse_live = led.contains_entity(entity_id);
+                let needs_restore =
+                    crate::live_edit::LiveEditLedger::despawn_failed_needs_physics_restore(
+                        physics_ok,
+                        sparse_live,
+                    );
                 drop(led);
+                if needs_restore {
+                    match compensate_entry {
+                        Some(entry) => {
+                            if self.physics.spawn_mesh_entry(entry) {
+                                log::warn!(
+                                    "despawn Failed: restored XPBD mesh entity_id={entity_id} (sparse still live)"
+                                );
+                            } else {
+                                log::error!(
+                                    "despawn Failed: XPBD restore refused entity_id={entity_id}; existence may skew"
+                                );
+                            }
+                        }
+                        None => {
+                            log::error!(
+                                "despawn Failed: sparse live but no compensate SceneEntry entity_id={entity_id}; cannot restore XPBD"
+                            );
+                        }
+                    }
+                }
                 self.reject_edit_apply(edit_proposal);
                 log::error!(
                     "despawn apply ok but live_edit trash failed entity_id={entity_id}; reject APPLY"

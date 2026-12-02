@@ -248,16 +248,13 @@ impl SceneStore {
     /// (this node's live parent, else world root), then MoveNode under
     /// [`TRASH_ENTITY_ID`].
     ///
-    /// Child 退避 is **all-or-nothing**: preflight then apply; any failure rolls
-    /// children back to `entity_id` (direct parent_ts restore — not a CRDT op).
-    /// Already-trashed → [`ApplyOutcome::RejectedStale`] (no `Ok(TRASH)` misuse).
+    /// Read-only gate for [`Self::move_to_trash_sparse`] (x0110).
     ///
-    /// Does **not** enqueue [`SimPatch`] (facade / FrameBridge dense free).
-    ///
-    /// Returns the parent to restore on Undo (`None` = world root). Dangling /
-    /// trashed recorded parents collapse to `None` so Undo never targets a hole.
-    pub fn move_to_trash_sparse(
-        &mut self,
+    /// Same reject set as the mutating path's preflight (id / drift / missing /
+    /// already-trashed / stale parent_ts / child evacuate cycle·depth). Does
+    /// **not** mutate. On `Ok`, returns the Undo restore parent (`None` = root).
+    pub fn preflight_move_to_trash_sparse(
+        &self,
         entity_id: EntityId,
         ts: OpTimestamp,
     ) -> Result<Option<EntityId>, ApplyOutcome> {
@@ -279,30 +276,45 @@ impl SceneStore {
             _ => None,
         };
 
-        let snapshots: Vec<(EntityId, Option<EntityId>, OpTimestamp)> = self
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.parent == Some(entity_id))
-            .map(|(id, n)| (id, n.parent, n.parent_ts))
-            .collect();
-
-        // Preflight: one ts must beat every touched parent_ts; evacuate dest ok.
-        {
-            let Some(rec) = self.nodes.get(entity_id) else {
-                return Err(ApplyOutcome::RejectedMissing);
-            };
-            if ts <= rec.parent_ts {
-                return Err(ApplyOutcome::RejectedStale);
-            }
+        let Some(rec) = self.nodes.get(entity_id) else {
+            return Err(ApplyOutcome::RejectedMissing);
+        };
+        if ts <= rec.parent_ts {
+            return Err(ApplyOutcome::RejectedStale);
         }
-        for &(child, _, child_ts) in &snapshots {
-            if ts <= child_ts {
+
+        for (child, n) in self.nodes.iter().filter(|(_, n)| n.parent == Some(entity_id)) {
+            if ts <= n.parent_ts {
                 return Err(ApplyOutcome::RejectedStale);
             }
             if let Some(p) = restore_parent {
                 self.cycle_check(child, p)?;
             }
         }
+        Ok(restore_parent)
+    }
+
+    /// Child 退避 is **all-or-nothing**: preflight then apply; any failure rolls
+    /// children back to `entity_id` (direct parent_ts restore — not a CRDT op).
+    /// Already-trashed → [`ApplyOutcome::RejectedStale`] (no `Ok(TRASH)` misuse).
+    ///
+    /// Does **not** enqueue [`SimPatch`] (facade / FrameBridge dense free).
+    ///
+    /// Returns the parent to restore on Undo (`None` = world root). Dangling /
+    /// trashed recorded parents collapse to `None` so Undo never targets a hole.
+    pub fn move_to_trash_sparse(
+        &mut self,
+        entity_id: EntityId,
+        ts: OpTimestamp,
+    ) -> Result<Option<EntityId>, ApplyOutcome> {
+        let restore_parent = self.preflight_move_to_trash_sparse(entity_id, ts)?;
+
+        let snapshots: Vec<(EntityId, Option<EntityId>, OpTimestamp)> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.parent == Some(entity_id))
+            .map(|(id, n)| (id, n.parent, n.parent_ts))
+            .collect();
 
         let lamport_before = self.max_lamport;
         for &(child, _, _) in &snapshots {
@@ -1117,6 +1129,28 @@ mod tests {
         assert_eq!(store.parent(3), Some(1));
         assert!(store.is_live(3));
         assert!(store.pending_patches().is_empty());
+    }
+
+    #[test]
+    fn preflight_move_to_trash_sparse_rejects_without_mutate() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 1, 1, None);
+        assert_eq!(
+            store.preflight_move_to_trash_sparse(99, ts(2, 1)),
+            Err(ApplyOutcome::RejectedMissing)
+        );
+        assert!(store.is_live(1));
+        assert_eq!(
+            store.preflight_move_to_trash_sparse(1, ts(1, 1)),
+            Err(ApplyOutcome::RejectedStale),
+            "ts must beat parent_ts"
+        );
+        assert!(store.is_live(1), "failed preflight must not mutate");
+        assert_eq!(
+            store.preflight_move_to_trash_sparse(1, ts(2, 1)),
+            Ok(None)
+        );
+        assert!(store.is_live(1));
     }
 
     #[test]
