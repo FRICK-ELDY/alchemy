@@ -16,7 +16,7 @@
 | ローカル `run_assets_docker` は先頭で `mix clean --deps` し、持ち越し `_build` の stale dep `.app` / test-support beam で `deps.get` や `-Werror` が落ちない | Elixir 1.19 credo 型検査クラッシュの根治 |
 | CI 用 named volume `alchemy-ci-assets-{deps,build}` は開発用 `assets_{deps,build}` と分離（x00d1）。匿名 `_build` は不採用（`compose run --rm` は匿名 volume を消さず dangling が増える） | beam の実行間キャッシュ（毎回 `clean --deps` のため再コンパイルする。Hex 取得キャッシュは `deps` volume に残る） |
 | Git Bash でも `-v …:/app/{deps,_build}` の宛先が Windows パスへ化けない（`MSYS_NO_PATHCONV=1`） | PowerShell 直叩きの compose 引数互換（正本入口は `ci.sh` / Git Bash） |
-| GHA assets も先頭で `mix clean --deps`（ローカルと同型）。`actions/cache` は **`deps` のみ**（`_build` は clean で無効のため載せない） | cache キー設計の完全一致；`deps` cache の無効化 |
+| GHA assets も先頭で `mix clean --deps`（ローカルと同型）。`actions/cache` は **`deps` のみ**。key/restore-keys は `…-deps-x010b-`（旧 `…-assets-mix-` の deps+_build アーカイブを拾わない） | 旧 key アーカイブの削除；`deps` cache の無効化 |
 | | `ci-assets-local.sh` のステップ列が `ci.sh` と同一であること（揃えるのは volume / clean / CAS / MSYS のみ） |
 
 ---
@@ -27,7 +27,7 @@
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
 | 1 | `ci.sh` / `ci-assets-local.sh`: named CI volumes + `mix clean --deps` + `MSYS_NO_PATHCONV` | **done** |
-| 2 | GHA assets: `mix clean --deps` + cache path を `deps` のみ | **done** |
+| 2 | GHA assets: `mix clean --deps` + cache path/`key` を deps-only（`…-deps-x010b-`） | **done** |
 | 3 | improvement-plan P2-3 closed + ci.md 更新 | **done** |
 
 ## 完了条件
