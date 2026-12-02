@@ -314,11 +314,12 @@ depends_on: [x0006]
 | x0106 | — | done | 既定 Epoch 経路の clone/確保削減（P1-1） | [x0106-epoch-clone-reduction.md](slices/x0106-epoch-clone-reduction.md) |
 | x0107 | — | done | cell 配信の回復（P1-3: ≤1Hz キーフレーム + 定期 prune） | [x0107-cell-delivery-recovery.md](slices/x0107-cell-delivery-recovery.md) |
 | x0108 | — | done | 新ワイヤ経路の E2E（P1-4: Moore cell + ACL 否定系） | [x0108-new-wire-e2e.md](slices/x0108-new-wire-e2e.md) |
+| x0109 | — | done | overlay revision を canonical 更新時に 0 へ（P2-2） | [x0109-overlay-rev-canonical-reset.md](slices/x0109-overlay-rev-canonical-reset.md) |
 
-**現在の次:** 体験本線後続（未発行 · `x0109`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x0108](slices/x0108-new-wire-e2e.md) 新ワイヤ E2E（**P1-4**）**done**。[x0107](slices/x0107-cell-delivery-recovery.md) cell 配信回復（**P1-3**）**done**。[x0106](slices/x0106-epoch-clone-reduction.md) Epoch clone 削減（**P1-1**）**done**。[x0105](slices/x0105-kick-deny-list.md) kick deny（**P1-2**）**done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** 体験本線後続（未発行 · `x010a`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x0109](slices/x0109-overlay-rev-canonical-reset.md) overlay rev reset（**P2-2**）**done**。[x0108](slices/x0108-new-wire-e2e.md) 新ワイヤ E2E（**P1-4**）**done**。[x0107](slices/x0107-cell-delivery-recovery.md) cell 配信回復（**P1-3**）**done**。[x0106](slices/x0106-epoch-clone-reduction.md) Epoch clone 削減（**P1-1**）**done**。[x0105](slices/x0105-kick-deny-list.md) kick deny（**P1-2**）**done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x0109`**。
+次の空き番号は **`x010a`**。
 
 ## 関連
 

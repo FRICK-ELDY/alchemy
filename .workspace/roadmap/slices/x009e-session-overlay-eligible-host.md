@@ -20,7 +20,7 @@
 
 ### packed revision
 
-`revision = canonical_revision * 1_000_000 + overlay_revision`（各成分 < 1e6）。host は GET / mutation 応答の `revision` をそのまま CAS に使う。clear 時は revision を 0 に戻さず **bump** する（同一 `host_generation` での GenRev RejectRegression を避ける）。stride 直前の clear は **fail-closed**（`:invalid_revision`；CAS 競合の `:conflict` と区別）。compose は壊れた / overflow revision も `:invalid_revision`。lease sweeper は stride ブロックを `err_count` に計上。
+`revision = canonical_revision * 1_000_000 + overlay_revision`（各成分 < 1e6）。host は GET / mutation 応答の `revision` をそのまま CAS に使う。**host clear**（dormant / takeover / lease expire / nominate）時は revision を 0 に戻さず **bump** する（canonical 不変のため同一 `host_generation` での GenRev RejectRegression を避ける）。**canonical 更新**（save / scene CAS）では overlay rev → **0**（[x0109](x0109-overlay-rev-canonical-reset.md)；`pack(c+1, 0)` で単調）。stride 直前の host clear は **fail-closed**（`:invalid_revision`；CAS 競合の `:conflict` と区別）。compose は壊れた / overflow revision も `:invalid_revision`。lease sweeper は stride ブロックを `err_count` に計上。
 
 ---
 
