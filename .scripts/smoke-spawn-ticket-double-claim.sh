@@ -60,9 +60,15 @@ TICKET="$("${PY}" -c 'import json,sys; print(json.load(sys.stdin)["spawn_ticket"
 [[ -n "${TICKET}" ]] || die "empty spawn_ticket"
 
 echo "smoke-spawn-ticket-double-claim: world double claim …"
+# Hermetic claim in a second BEAM (ETS local to this mix run). Compose world already
+# holds :4003 via `mix phx.server` (PHX_SERVER + BIND_ALL → Endpoint server: true);
+# unset those so Application.start does not bind again (:eaddrinuse).
+# ASSETS_JWKS_URL: compose sets assets DNS; override keeps claim verify working if env is stale.
 # Escape for Elixir string literals (ticket is JWT; blake3/sub/room are hex/uuid).
-ELIXIR_OUT="$(docker compose -f "${COMPOSE_FILE}" exec -T world \
-  mix run -e "
+ELIXIR_OUT="$(docker compose -f "${COMPOSE_FILE}" exec -T \
+  -e ASSETS_JWKS_URL="${ASSETS_JWKS_URL:-http://assets:4004/.well-known/jwks.json}" \
+  world \
+  env -u PHX_SERVER -u BIND_ALL mix run -e "
 room = \"${ROOM_ID}\"
 sub = \"${SUB}\"
 blake3 = \"${BLAKE3}\"
