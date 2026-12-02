@@ -12,7 +12,7 @@
 ```mermaid
 flowchart TB
   subgraph untrusted [Untrusted bus]
-    ZenohBus["Zenoh keys\nmanifest / frame / presence\ninput / alive / snapshot / host_control"]
+    ZenohBus["Zenoh keys\nmanifest / frame / presence\ninput / edit / sim_state\nalive / snapshot / host_control"]
     HttpEdge["HTTPS edge\nauth / world / assets"]
   end
 
@@ -24,8 +24,9 @@ flowchart TB
     Assets["assets-server\nBearer + Quota + CAS"]
   end
 
-  ZenohBus -->|"fake input"| Host
-  ZenohBus -->|"fake frame/presence/manifest"| Client
+  ZenohBus -->|"fake input / EditProposal"| Host
+  ZenohBus -->|"fake frame/presence/manifest/EditCommit"| Client
+  ZenohBus -->|"fake sim_state"| Host
   ZenohBus -->|"fake host_control"| Host
   HttpEdge --> Auth
   HttpEdge --> World
@@ -48,6 +49,8 @@ flowchart TB
 | `…/manifest` | 改ざん配置・偽 host_pub・旧 seal replay・同一 gen 鍵すり替え・巨大 payload・**他 room 平文読取** | **WAN:** mTLS + role CN キー族 ACL（guest は sim **put ingress** deny・**put egress** allow；x0067）+ **Room 鍵 AEAD**（x0069；`wire_cap` はルーティングのみ）；`world_seal` + HostAttestation + **`(generation, revision)` 単調ゲート** + **同一 gen 内 `host_pub` 固定**（x0026 / x003a）；失敗は **discard**（x0038）；**decode 上限**（x003b） | UGC 編集 ACL；完全な handoff UX；二重 host の generation フリップフロップ；LAN tcp（ACL オフ）；トピック名秘匿 |
 | `…/alive` | 偽 Delete で退室 | host: liveliness を検証済み jti に紐付け（x0022） | WAN liveliness ACL |
 | `…/snapshot` | 偽全置換・巨大 payload・他 room 平文盗聴 | **Room 鍵 AEAD**（x0069）+ client: Frame と同じ host_sig / finite + **decode 上限**（x003b）で適用 | queryable 認証の別チャネル；`wire_cap` 秘匿 |
+| `…/edit` | 偽 tip / overlay・spawn 状態・Save UI；鍵漏洩時の ciphertext 注入・DoS | **WAN ACL:** guest の `…/edit` put ingress 可（Proposal/Commit をキー族で区別しない）。**host:** `EditProposal` のみ受理（開封前封筒上限 Input 級 32 KiB + Room AEAD kind + session Ed25519 + Dual-auth（host sub または `owner_sub`）+ 単調 `control_seq` + SharedControlRate 8/10s・**x00b2**）；正当な `EditCommit` 公開者は host；Spawn は SpawnTicket（**x00b5**）・live/overlay は **x00b3** 以降；Save は world HTTP（**x00b7**）；reject 時 tip **非巻戻し**。**client:** 改ざん `EditCommit` は AEAD kind + `host_sig` で discard | put 到達＝accept；ACL による Commit 種別拒否；apply 失敗後の `control_seq` 進行；`editor_subs` の制御面許可；router QoS；overlay クラッシュ永続 |
+| `…/sim_state` | 計画 handover 時の偽 full physics 植え付け | **WAN:** host のみ（guest put/sub deny・**x0108** 否定系）；queryable + Room AEAD `SimState`（x00b0）；**1 MiB** + decode_limits；`protocol_pin` / `room_id` / `host_sig`；quarantine；client 未購読 | 連続 query レート；crash 完全復元・`drot`；鍵漏洩下の秘匿；旧 `host_pub` 自動調達 |
 | `…/host_control` | 遠隔プロセス停止 | **既定オフ**（x001e）。ローカル停止は client `HostSupervisor` の localhost IPC | WAN 上の無認証 Zenoh control |
 
 キー式の一覧は [relay-server.md](relay-server.md) の MVP 表および protocol の `*_key` ヘルパ。
@@ -60,8 +63,9 @@ flowchart TB
 | world host-token HTTP | 漏えい Token 連打で seal Port / scene DB 増幅 | 操作別 IP + `room_id\|jti` rate limit（x0084；PoP は x0081） | 検証前 jti の真正性 alone |
 | auth `/internal/*` | S2S 門番の公網露出 | Tunnel ingress 404（x0043・`/dev/*` と同型）；LAN は `x-alchemy-internal-token` | Cloudflare Access |
 | world Room Token / scene / seal | 不正入室・偽 scene；takeover host による canonical 改ざん | Bearer + host role（x0021）+ **cnf.spk PoP**（x0081）+ **PoP nonce 一回限り**（x00d4；`{jti,nonce}` ETS・`exp=pop_ts+skew`）+ owner 系 + visibility ACL（x0034–x0036）+ **canonical scene は owner ∪ editor_subs**（x009d）+ **session_overlay**（x009e；host 交代/dormant で破棄+rev bump・atomic packed CAS）+ **takeover = owner ∪ eligible_host_subs**（x009e） | Group ACL / Dash Permissions UI；overlay→canonical Save；署名 HostDelegation JWT；session 秘密鍵+Token 漏洩；world 再起動後の ETS 揮発；downstream 失敗時の nonce 解放 |
-
-| assets GET/PUT | 容量食い・他人 blob 読み・（将来）所有権ロンダリング / Rug Pull / SSRF 等 | Bearer + Quota 原子更新（x002d）；BlobGrant 台帳（x004f）。GET は常時 Grant または PlaceRead（x006b/x006c・[assets-server.md](assets-server.md)）。詳細は [assets-threat-model.md](assets-threat-model.md) | PoP・Immutable Tag・access→Grant 本移設等（[assets-server-draft.md](assets-server-draft.md) / 脅威モデル目標列） |
+| assets GET/PUT | 容量食い・他人 blob 読み・Rug Pull / SSRF 等 | Bearer + Quota 原子更新（x002d）；BlobGrant 台帳（x004f）。GET は常時 Grant または PlaceRead（x006b/x006c・[assets-server.md](assets-server.md)）。**配置経路の所有権ロンダリングは下の SpawnTicket 行で閉じる**（x00b5）。詳細は [assets-threat-model.md](assets-threat-model.md) | PoP・Immutable Tag・access→Grant 本移設等（[assets-server-draft.md](assets-server-draft.md) / 脅威モデル目標列）；CAS 層 alone での配置バインド |
+| SpawnTicket（assets 発行 → world 消費） | hash のみで scene/overlay に他人 blob を置き PlaceRead 経由で読む（所有権ロンダリング） | **assets:** Grant 済み blake3 の RS256（`aud=alchemy-world-spawn`・TTL 60s・`jti`；`POST …/spawn_tickets`・`drive/take_out`）+ IP×sub RL（**x00d9**）。**world:** assets JWKS；`room_id`/blake3∈リスト；チケット `sub` が参加者；`(jti,blake3)` ETS 1 回；**`:scene_revision_conflict` のみ** claim 解放（x00b5；overlay/scene entries・save `spawns`） | world 再起動後の ETS；チケット `sub`≠Room Token bearer 一致；既存 canonical 遡及；host 改造 |
+| assets VCS push | 他人 repo への履歴注入；Grant 無し blob 参照；巨大/多量 object で Port・DB 飽和 | Bearer `…/vcs/…/negotiate` → blobs → `…/push`；**`owner_sub` のみ**（x00cc）；Port 検証；joining≤256・objects≤512・1 MiB/object・FF 有界；child Grant+CAS；ref CAS；IP×sub RL + 同一 sub 同時 push 1（**x00d9** PushGate） | fork/PR・clone/fetch；販売 Tag 不変；クラスタ横断 RL |
 
 ## ホスト端末プロセス境界
 
@@ -98,3 +102,12 @@ flowchart TB
 | x0070 | headless trust consumer + WAN 否定系 E2E（偽 seal で watermark 不変；wildcard でも他室平文不可） |
 | x0087 | 実 host WAN 一往復（CSR→credential worker→sealed Frame Accept；no-cert / guest sim put 非配送 / 旧 epoch は local `process_manifest_bytes`） |
 | x0088 | Relay Agent allocate: 検証済み sub + peer IP 短長窓 throughput（429 + Retry-After；openssl 前） |
+| x00b0 | `…/sim_state` queryable（計画 handover；guest ACL deny） |
+| x00b2 | `…/edit` 提案＋確定レーン（Dual-auth / control_seq / tip 非巻戻し） |
+| x00b3 | edit live ops bridge（overlay / tip 契約の後続） |
+| x00b5 | SpawnTicket（assets 発行・world `(jti,blake3)` 1 回消費） |
+| x00b7 | overlay→canonical Save（edit Save の world HTTP 門番） |
+| x00cc | assets VCS push（owner-only・Port 検証・件数上限） |
+| x00d9 | assets HTTP RL（blob_put / vcs / spawn_ticket）+ VCS PushGate |
+| x0108 | 新ワイヤ E2E（guest cell put 不達・guest `sim_state` 非受信・SpawnTicket 二重 claim） |
+| x010a | trust-boundary に edit / sim_state / SpawnTicket / VCS 行＋スライス完了条件常設 |

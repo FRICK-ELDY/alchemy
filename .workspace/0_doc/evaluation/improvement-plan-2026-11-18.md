@@ -52,7 +52,7 @@
 | P2-3 | assets CI volume の状態依存を潰す | -1 | 匿名 volume、または `-Werror` 前に `mix clean` / test-support 清掃 |
 | P2-4 | dash / sim / network_worker 分割 | -2 帯 | タブ単位・純関数の cell 差分計画・`publish/{room,cell,lod}` |
 | P2-5 | `smoke-rapier-host.sh` 削除または現行バナーへ | -2 帯 | README を `make ci-e2e` 等に置換 |
-| P2-6 | trust-boundary に edit / sim_state / SpawnTicket / VCS 行 | -2 帯 | スライス完了条件に「trust-boundary 該当行」を入れる |
+| P2-6 | trust-boundary に edit / sim_state / SpawnTicket / VCS 行 | -2 帯 | **完了（x010a）** — 4 行追記 + スライス完了条件に「trust-boundary 該当行」常設 |
 
 ---
 
@@ -101,5 +101,6 @@
 
 - **新しい保証は否定系（単体＋可能な範囲で E2E）で確認**
 - **保証表・trust-boundary・非保証欄とコードが一致**
+- **新しい Zenoh キー族・HTTP 門番・IPC を足す／変えるとき、完了条件に trust-boundary.md の該当行**（追記または現状防御・非保証の更新）を含める
 - **「closed」は既定で走る経路について言う**（証明専用 backend だけの閉鎖にしない）
 - **規模 CCU 宣言は [`spatial_interest.md`](../../roadmap/spatial_interest.md) のゲートに従う**
