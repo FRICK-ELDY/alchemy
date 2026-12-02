@@ -37,6 +37,8 @@ defmodule WorldWeb.FallbackController do
     handover_forbidden: {:forbidden, "handover_forbidden"},
     handover_accept_forbidden: {:forbidden, "handover_accept_forbidden"},
     takeover_forbidden: {:forbidden, "takeover_forbidden"},
+    # x0105: kick deny-list blocks Token issue (and related paths)
+    sub_denied: {:forbidden, "sub_denied"},
     lan_required: {:forbidden, "lan_required"},
     spawn_ticket_required: {:forbidden, "spawn_ticket_required"},
     spawn_ticket_invalid: {:forbidden, "spawn_ticket_invalid"},
@@ -67,6 +69,7 @@ defmodule WorldWeb.FallbackController do
     invalid_visibility: {:unprocessable_entity, "invalid_visibility"},
     missing_owner: {:unprocessable_entity, "missing_owner"},
     invalid_eligible: {:unprocessable_entity, "invalid_eligible"},
+    invalid_denied: {:unprocessable_entity, "invalid_denied"},
     invalid_session_pub: {:unprocessable_entity, "invalid_session_pub"},
     invalid_role: {:unprocessable_entity, "invalid_role"},
     invalid_allocation_args: {:unprocessable_entity, "invalid_allocation_args"},

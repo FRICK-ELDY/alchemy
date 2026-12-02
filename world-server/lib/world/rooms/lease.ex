@@ -27,6 +27,7 @@ defmodule World.Rooms.Lease do
     ]
 
   alias World.Rooms.Room
+  alias World.Rooms.RoomKey
 
   @type room_id :: String.t()
   @type owner_sub :: String.t()
@@ -256,7 +257,8 @@ defmodule World.Rooms.Lease do
              (is_nil(target_sub) or (is_binary(target_sub) and target_sub != "")) do
     with :ok <- validate_room_id(room_id),
          {:ok, %Room{} = room} <- get_room(room_id),
-         :ok <- authorize_handover_caller(room, caller_sub) do
+         :ok <- authorize_handover_caller(room, caller_sub),
+         :ok <- reject_denied_handover_target(room, target_sub) do
       case target_sub do
         nil -> cas_write_dormant(room_id, caller_sub)
         target -> cas_handover_nominate(room_id, caller_sub, target)
@@ -265,6 +267,14 @@ defmodule World.Rooms.Lease do
   end
 
   def handover(_, _, _), do: {:error, :invalid_target}
+
+  # x0105: do not nominate a denied sub (accept would always fail).
+  defp reject_denied_handover_target(_room, nil), do: :ok
+
+  defp reject_denied_handover_target(%Room{} = room, target)
+       when is_binary(target) and target != "" do
+    if RoomKey.denied?(room, target), do: {:error, :invalid_target}, else: :ok
+  end
 
   @doc """
   x00a1 / #308: Handover stage B — caller must equal unexpired `handover_candidate_sub`.
@@ -297,6 +307,10 @@ defmodule World.Rooms.Lease do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     cond do
+      # x0105: denied subs cannot accept handover (owner never denied).
+      RoomKey.denied?(room, caller_sub) ->
+        {:error, :forbidden_host}
+
       room.handover_candidate_sub != caller_sub ->
         {:error, :forbidden_host}
 
@@ -377,6 +391,8 @@ defmodule World.Rooms.Lease do
 
   defp authorize_takeover_caller(%Room{} = room, sub) do
     cond do
+      # x0105: denied before owner/eligible allow (owner never denied).
+      RoomKey.denied?(room, sub) -> {:error, :forbidden_host}
       room.owner_sub == sub -> :ok
       sub in decode_editor_subs(room.eligible_host_subs) -> :ok
       true -> {:error, :forbidden_host}

@@ -259,6 +259,27 @@ pub fn accept_handover(world_url: &str, access_token: &str, room_id: &str) -> Re
     }
 }
 
+/// x0105: owner kick — add `sub` to denied_subs + rotate key in one CAS.
+pub fn kick_member(world_url: &str, access_token: &str, room_id: &str, sub: &str) -> Result<()> {
+    let base = world_url.trim_end_matches('/');
+    let authz = format!("Bearer {access_token}");
+    let url = format!("{base}/api/v1/rooms/{room_id}/kick");
+    let body = serde_json::json!({ "sub": sub });
+
+    match ureq::post(&url)
+        .set("content-type", "application/json")
+        .set("authorization", &authz)
+        .send_json(body)
+    {
+        Ok(_resp) => Ok(()),
+        Err(ureq::Error::Status(code, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            bail!("kick failed status={code} body={body}")
+        }
+        Err(err) => Err(err).context("kick request failed"),
+    }
+}
+
 /// Manual Takeover CAS while dormant / lease-expired (x0080).
 pub fn takeover(world_url: &str, access_token: &str, room_id: &str) -> Result<RoomSummary> {
     let base = world_url.trim_end_matches('/');

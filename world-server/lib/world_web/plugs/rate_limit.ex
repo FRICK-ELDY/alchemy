@@ -97,12 +97,19 @@ defmodule WorldWeb.Plugs.RateLimit do
   defp action_for(%{method: "POST", path_info: ["api", "v1", "rooms", _room_id, "takeover"]}),
     do: :room_visibility
 
-  # x00a0: owner Room key rotate (kick / manual revoke).
+  # x00a0: owner Room key rotate (manual revoke).
   defp action_for(%{
          method: "POST",
          path_info: ["api", "v1", "rooms", _room_id, "room_key", "rotate"]
        }),
        do: :room_visibility
+
+  # x0105: owner kick / denied list — same budget as visibility.
+  defp action_for(%{method: "POST", path_info: ["api", "v1", "rooms", _room_id, "kick"]}),
+    do: :room_visibility
+
+  defp action_for(%{method: "PUT", path_info: ["api", "v1", "rooms", _room_id, "denied"]}),
+    do: :room_visibility
 
   # x0084: host-token / PlaceRead scope (operation-separated).
   defp action_for(%{method: "POST", path_info: ["api", "v1", "rooms", _room_id, "host_keys"]}),

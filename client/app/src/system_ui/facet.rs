@@ -139,6 +139,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::RoomSubUsers
         | WidgetId::RoomSubPermissions
         | WidgetId::RoomSaveChanges
+        | WidgetId::RoomKickSubField
+        | WidgetId::RoomKickSubmit
         | WidgetId::WorldsLeave
         | WidgetId::WorldsRejoin
         | WidgetId::WorldsHostRescue

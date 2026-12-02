@@ -1,14 +1,20 @@
 defmodule World.Rooms.RoomKey do
   @moduledoc """
-  Room key rotation (x007e / x00a0 / **x00d7**; x00d6 split from `World.Rooms`).
+  Room key rotation (x007e / x00a0 / **x00d7** / **x0105**; x00d6 split from `World.Rooms`).
 
   Guarantees: rotate / visibility-narrow / periodic due rotate bump `room_key_epoch` via epoch CAS
   (lost races retry) and park the previous key in `RoomKeyGrace`. Relation revoke rotates
   `needs_social?` rooms owned by `affected_owner_subs` (2hop upper bound from auth) with
   optional `event_id` idempotency via `World.RelationEvents`.
+  **x0105**: `kick_sub/3` adds target to `denied_subs` + rotates in **one** epoch CAS
+  (already-denied / concurrent same-target merge is idempotent — no second rotate);
+  clears `handover_candidate` when DB candidate is in the deny set (bind deny list, not a
+  stale in-memory cand). `set_denied_subs/3` is absolute replace (adds → same CAS rotate;
+  shrink-only → **epoch-CAS** column update).
 
   Non-guarantees: owner/auth policy beyond `owner_matches/2` on `rotate_room_key/2`; visibility
-  parsing (`World.Rooms.set_visibility/3` orchestrates and calls `narrow_visibility_with_rotate/2`).
+  parsing (`World.Rooms.set_visibility/3` orchestrates and calls `narrow_visibility_with_rotate/2`);
+  already-issued Room Token JWT immediate revoke.
 
   Callers should use the `World.Rooms` facade; this module is the implementation unit.
   """
@@ -18,7 +24,14 @@ defmodule World.Rooms.RoomKey do
   import Ecto.Query, only: [from: 2]
 
   import World.Rooms.Internal,
-    only: [get_room: 1, owner_matches: 2, set_visibility_only: 2, storage_error: 2]
+    only: [
+      decode_editor_subs: 1,
+      encode_denied_subs: 1,
+      get_room: 1,
+      owner_matches: 2,
+      set_visibility_only: 2,
+      storage_error: 2
+    ]
 
   alias World.RelationEvents
   alias World.Rooms.Room
@@ -48,6 +61,299 @@ defmodule World.Rooms.RoomKey do
   end
 
   def rotate_room_key(_, _), do: {:error, :invalid_room_id}
+
+  @doc """
+  x0105: whether `sub` is on the room deny-list. Owner is never denied (even if listed).
+  """
+  @spec denied?(Room.t(), owner_sub()) :: boolean()
+  def denied?(%Room{owner_sub: owner} = room, sub)
+      when is_binary(sub) and sub != "" and is_binary(owner) do
+    owner != sub and sub in decode_editor_subs(room.denied_subs)
+  end
+
+  def denied?(_, _), do: false
+
+  @doc """
+  x0105: owner kick — append `target_sub` to `denied_subs` and rotate key in **one** epoch CAS.
+
+  Already-denied targets are **idempotent**: returns current epoch + list without rotating.
+  """
+  @spec kick_sub(room_id(), owner_sub(), owner_sub()) ::
+          {:ok, non_neg_integer(), [owner_sub()]}
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :forbidden_host
+             | :invalid_target
+             | :invalid_denied
+             | storage_error()}
+  def kick_sub(room_id, owner_sub, target_sub)
+      when is_binary(room_id) and is_binary(owner_sub) and is_binary(target_sub) do
+    with {:ok, %Room{} = room} <- get_room(room_id),
+         :ok <- owner_matches(room, owner_sub),
+         :ok <- validate_kick_target(room.owner_sub, target_sub) do
+      finish_kick(room, target_sub)
+    end
+  end
+
+  def kick_sub(_, _, _), do: {:error, :invalid_room_id}
+
+  defp finish_kick(%Room{} = room, target_sub) do
+    current = decode_editor_subs(room.denied_subs)
+
+    if target_sub in current do
+      idempotent_kick_result(room, current, target_sub)
+    else
+      cas_deny_with_rotate(room, [target_sub], :merge, @rotate_cas_attempts)
+    end
+  end
+
+  defp idempotent_kick_result(%Room{} = room, current, target_sub) do
+    with :ok <- clear_handover_candidate_if(room, target_sub) do
+      {:ok, room.room_key_epoch, current}
+    end
+  end
+
+  defp validate_kick_target(owner_sub, target_sub) do
+    cond do
+      target_sub == "" -> {:error, :invalid_target}
+      target_sub == owner_sub -> {:error, :invalid_target}
+      true -> :ok
+    end
+  end
+
+  @doc """
+  x0105: owner **replaces** `denied_subs`. New additions rotate in the same CAS; shrink-only
+  updates the column without bumping epoch (still epoch-CAS so concurrent kick cannot be
+  silently overwritten). Owner is stripped from the list.
+  """
+  @spec set_denied_subs(room_id(), owner_sub(), [owner_sub()]) ::
+          {:ok, [owner_sub()]}
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :forbidden_host
+             | :invalid_denied
+             | storage_error()}
+  def set_denied_subs(room_id, owner_sub, subs)
+      when is_binary(room_id) and is_binary(owner_sub) and is_list(subs) do
+    with {:ok, %Room{} = room} <- get_room(room_id),
+         :ok <- owner_matches(room, owner_sub),
+         cleaned <- Enum.reject(Enum.uniq(subs), &(&1 == room.owner_sub or &1 == "")),
+         {:ok, _json} <- encode_denied_subs(cleaned) do
+      apply_set_denied(room, cleaned, @rotate_cas_attempts)
+    end
+  end
+
+  def set_denied_subs(_, _, _), do: {:error, :invalid_denied}
+
+  defp apply_set_denied(_room, _cleaned, 0) do
+    Logger.error("World.Rooms.set_denied_subs CAS exhausted")
+    {:error, :storage_error}
+  end
+
+  defp apply_set_denied(%Room{} = room, cleaned, attempts_left) do
+    prev = MapSet.new(decode_editor_subs(room.denied_subs))
+    next = MapSet.new(cleaned)
+
+    if MapSet.subset?(next, prev) do
+      shrink_denied_with_retry(room, cleaned, attempts_left)
+    else
+      rotate_replace_denied(room, cleaned, attempts_left)
+    end
+  end
+
+  defp shrink_denied_with_retry(%Room{} = room, cleaned, attempts_left) do
+    case try_replace_denied_once(room, cleaned) do
+      {:ok, _} = ok -> ok
+      :conflict -> retry_set_denied_after_conflict(room.room_id, cleaned, attempts_left - 1)
+      {:error, :invalid_denied} = err -> err
+      {:error, error} -> storage_error(error, :set_denied_subs)
+    end
+  end
+
+  defp rotate_replace_denied(%Room{} = room, cleaned, attempts_left) do
+    case cas_deny_with_rotate(room, cleaned, :replace, attempts_left) do
+      {:ok, _epoch, denied} -> {:ok, denied}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp retry_set_denied_after_conflict(room_id, cleaned, attempts_left) do
+    case get_room(room_id) do
+      {:ok, %Room{} = fresh} -> apply_set_denied(fresh, cleaned, attempts_left)
+      other -> other
+    end
+  end
+
+  # Shrink-only path: epoch CAS so a concurrent kick (epoch bump) forces re-read.
+  defp try_replace_denied_once(%Room{} = room, cleaned) do
+    with {:ok, json} <- encode_denied_subs(cleaned) do
+      expected_epoch = room.room_key_epoch
+
+      sql = """
+      UPDATE rooms
+      SET denied_subs = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE room_id = ?
+        AND room_key_epoch = ?
+      """
+
+      case World.Repo.query(sql, [json, room.room_id, expected_epoch]) do
+        {:ok, %{num_rows: 1}} -> {:ok, cleaned}
+        {:ok, %{num_rows: 0}} -> :conflict
+        {:error, error} -> {:error, error}
+      end
+    end
+  end
+
+  # `:merge` — kick: write `fresh.denied ∪ adds`; conflict retries with same adds.
+  # `:replace` — set_denied: write absolute `denied`; conflict retries with same absolute list.
+  defp cas_deny_with_rotate(_room, _adds_or_absolute, _mode, 0) do
+    Logger.error("World.Rooms.kick_sub / set_denied_subs CAS exhausted")
+    {:error, :storage_error}
+  end
+
+  defp cas_deny_with_rotate(%Room{} = room, adds_or_absolute, :merge, attempts_left) do
+    if merge_already_applied?(room, adds_or_absolute) do
+      finish_merge_already_applied(room, adds_or_absolute)
+    else
+      rotate_deny_list(room, adds_or_absolute, :merge, attempts_left)
+    end
+  end
+
+  defp cas_deny_with_rotate(%Room{} = room, absolute, :replace, attempts_left) do
+    rotate_deny_list(room, absolute, :replace, attempts_left)
+  end
+
+  defp finish_merge_already_applied(%Room{} = room, adds) do
+    denied = decode_editor_subs(room.denied_subs)
+
+    with :ok <- clear_handover_candidates_in(room, adds) do
+      {:ok, room.room_key_epoch, denied}
+    end
+  end
+
+  defp rotate_deny_list(%Room{} = room, adds_or_absolute, mode, attempts_left) do
+    write_list = deny_write_list(room, adds_or_absolute, mode)
+
+    case try_deny_rotate_once(room, write_list) do
+      {:ok, epoch} ->
+        {:ok, epoch, write_list}
+
+      :conflict ->
+        retry_deny_rotate_after_conflict(room.room_id, adds_or_absolute, mode, attempts_left - 1)
+
+      {:error, :invalid_denied} = err ->
+        err
+
+      {:error, error} ->
+        storage_error(error, :kick_sub)
+    end
+  end
+
+  defp retry_deny_rotate_after_conflict(room_id, adds_or_absolute, mode, attempts_left) do
+    case get_room(room_id) do
+      {:ok, %Room{} = fresh} -> cas_deny_with_rotate(fresh, adds_or_absolute, mode, attempts_left)
+      other -> other
+    end
+  end
+
+  defp merge_already_applied?(%Room{} = room, adds) when is_list(adds) do
+    current = MapSet.new(decode_editor_subs(room.denied_subs))
+    Enum.all?(adds, &MapSet.member?(current, &1))
+  end
+
+  defp deny_write_list(%Room{} = room, adds, :merge) do
+    Enum.uniq(decode_editor_subs(room.denied_subs) ++ adds)
+  end
+
+  defp deny_write_list(_room, absolute, :replace), do: absolute
+
+  defp try_deny_rotate_once(%Room{} = room, denied) do
+    with {:ok, json} <- encode_denied_subs(denied) do
+      exec_deny_rotate_sql(room, json)
+    end
+  end
+
+  defp exec_deny_rotate_sql(%Room{} = room, json) do
+    expected_epoch = room.room_key_epoch
+    new_key = generate_room_key_hex()
+    new_epoch = expected_epoch + 1
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    prev_key = room.room_key
+    prev_epoch = room.room_key_epoch
+
+    # Clear pending handover when DB candidate ∈ deny list (json_each; not in-memory snap).
+    # expires_at is assigned **before** sub so left-to-right engines still see the original
+    # candidate when deciding whether to null expires.
+    sql = """
+    UPDATE rooms
+    SET denied_subs = ?, room_key = ?, room_key_epoch = ?, room_key_rotated_at = ?,
+        handover_candidate_expires_at = CASE
+          WHEN handover_candidate_sub IN (SELECT value FROM json_each(?)) THEN NULL
+          ELSE handover_candidate_expires_at
+        END,
+        handover_candidate_sub = CASE
+          WHEN handover_candidate_sub IN (SELECT value FROM json_each(?)) THEN NULL
+          ELSE handover_candidate_sub
+        END,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE room_id = ?
+      AND room_key_epoch = ?
+    """
+
+    case World.Repo.query(sql, [
+           json,
+           new_key,
+           new_epoch,
+           now,
+           json,
+           json,
+           room.room_id,
+           expected_epoch
+         ]) do
+      {:ok, %{num_rows: 1}} ->
+        RoomKeyGrace.put(room.room_id, prev_key, prev_epoch)
+        {:ok, new_epoch}
+
+      {:ok, %{num_rows: 0}} ->
+        :conflict
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp clear_handover_candidate_if(%Room{} = room, target_sub)
+       when is_binary(target_sub) and target_sub != "" do
+    clear_handover_candidates_in(room, [target_sub])
+  end
+
+  # Always compare DB column to target list — do not gate on in-memory candidate.
+  defp clear_handover_candidates_in(%Room{} = room, targets) when is_list(targets) do
+    targets = Enum.filter(targets, &(is_binary(&1) and &1 != ""))
+    do_clear_handover_candidates(room.room_id, targets)
+  end
+
+  defp do_clear_handover_candidates(_room_id, []), do: :ok
+
+  defp do_clear_handover_candidates(room_id, targets) do
+    with {:ok, json} <- encode_denied_subs(targets) do
+      sql = """
+      UPDATE rooms
+      SET handover_candidate_sub = NULL,
+          handover_candidate_expires_at = NULL,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE room_id = ?
+        AND handover_candidate_sub IN (SELECT value FROM json_each(?))
+      """
+
+      case World.Repo.query(sql, [room_id, json]) do
+        {:ok, _} -> :ok
+        {:error, error} -> storage_error(error, :clear_handover_candidate)
+      end
+    end
+  end
 
   @doc """
   x00a0 / x00d7: after auth friendship/follow revoke, rotate social-visibility rooms owned by

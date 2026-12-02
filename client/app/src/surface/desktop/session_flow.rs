@@ -1406,6 +1406,45 @@ fn apply_waiting_host_session_poll(
     }
 }
 
+/// x0105: owner kick from Room → Users (deny + rotate). Marks key stale so Rejoin refreshes Token.
+pub(super) fn room_kick(ui: &mut SystemUi, shared: &SharedState) {
+    let target = ui.state.room_kick_sub.trim().to_string();
+    if target.is_empty() {
+        ui.state.room_kick_status = "Enter a target sub to kick".into();
+        return;
+    }
+    let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
+    let Some(access) = access else {
+        ui.state.room_kick_status = "Kick failed: not signed in".into();
+        return;
+    };
+    let room_id = shared.get_room_id();
+    if room_id.is_empty() {
+        ui.state.room_kick_status = "Kick failed: not in a room".into();
+        return;
+    }
+    let world_url = shared.get_world_url();
+    let (tx, rx) = mpsc::channel();
+    let target_job = target.clone();
+    std::thread::spawn(move || {
+        let result = world_api::kick_member(&world_url, &access, room_id.as_ref(), &target_job);
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(Ok(())) => {
+            ui.state.room_kick_status = format!("Kicked {target} (key rotated; Rejoin if needed)");
+            ui.state.worlds_key_stale = true;
+            ui.state.room_kick_sub.clear();
+        }
+        Ok(Err(err)) => {
+            ui.state.room_kick_status = format!("Kick failed: {err:#}");
+        }
+        Err(_) => {
+            ui.state.room_kick_status = "Kick timed out (5s)".into();
+        }
+    }
+}
+
 /// x0080 / x00a1: nominate a Presence peer as **candidate** (no lease) or dormant.
 /// Candidate must `accept_handover` before becoming active_host.
 /// Runs ureq off this thread but waits up to 3s so stop-host does not race the CAS.

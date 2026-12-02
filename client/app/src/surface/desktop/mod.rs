@@ -2318,6 +2318,7 @@ fn handle_ui_action(
         }
         UiAction::InventoryDespawn => inventory_flow::inventory_despawn(ui, shared, zenoh),
         UiAction::RoomSaveChanges => inventory_flow::room_save_changes(ui, shared, zenoh),
+        UiAction::RoomKick => session_flow::room_kick(ui, shared),
         UiAction::HierarchyCollapseToggle(row) => {
             ui.apply_hierarchy_collapse_toggle(shared, row);
         }

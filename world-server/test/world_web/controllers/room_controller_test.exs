@@ -2780,6 +2780,231 @@ defmodule WorldWeb.RoomControllerTest do
     assert new_key != old_key
   end
 
+  test "public kick denies new Token; takeover/accept; undeny restores (x0105)", %{
+    conn: conn,
+    signer: signer
+  } do
+    owner = "c0c0c0c0-c0c0-c0c0-c0c0-c0c0c0c0c0c0"
+    guest = "d0d0d0d0-d0d0-d0d0-d0d0-d0d0d0d0d0d0"
+    room = "kick-deny-http"
+
+    assert %{"room_id" => ^room} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
+             |> json_response(201)
+
+    assert %{"token" => _ok} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, guest)
+             |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "guest"}))
+             |> json_response(200)
+
+    assert %{"room_key_epoch" => 1, "denied_subs" => [^guest]} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/kick", %{sub: guest})
+             |> json_response(200)
+
+    assert %{"error" => "sub_denied"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, guest)
+             |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "guest"}))
+             |> json_response(403)
+
+    # Owner can still mint Token after kick.
+    assert %{"room_key_epoch" => 1} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "host"}))
+             |> json_response(200)
+
+    # Re-kick already-denied: idempotent (no further epoch bump).
+    assert %{"room_key_epoch" => 1, "denied_subs" => [^guest]} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/kick", %{sub: guest})
+             |> json_response(200)
+
+    assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [guest])
+
+    assert %{"error" => "takeover_forbidden"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, guest)
+             |> post("/api/v1/rooms/#{room}/takeover", %{})
+             |> json_response(403)
+
+    # Denied sub cannot be nominated for handover (x0105).
+    assert %{"error" => "invalid_target"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/handover", %{target_sub: guest})
+             |> json_response(422)
+
+    assert %{"error" => "owner_only"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, guest)
+             |> post("/api/v1/rooms/#{room}/kick", %{sub: owner})
+             |> json_response(403)
+
+    assert %{"error" => "invalid_target"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/kick", %{sub: owner})
+             |> json_response(422)
+
+    # host role Token issue is also sub_denied.
+    assert %{"error" => "sub_denied"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, guest)
+             |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "host"}))
+             |> json_response(403)
+
+    # Undeny via PUT (shrink-only) restores Token issue without requiring another rotate.
+    assert %{"denied_subs" => []} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> put("/api/v1/rooms/#{room}/denied", %{subs: []})
+             |> json_response(200)
+
+    assert %{"token" => _restored, "room_key_epoch" => 1} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, guest)
+             |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "guest"}))
+             |> json_response(200)
+
+    other = "e0e0e0e0-e0e0-e0e0-e0e0-e0e0e0e0e0e0"
+
+    # PUT that adds a new deny rotates in the same request.
+    assert %{"denied_subs" => [^other]} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> put("/api/v1/rooms/#{room}/denied", %{subs: [other]})
+             |> json_response(200)
+
+    assert {:ok, %{room_key_epoch: 2}} = World.Rooms.get(room)
+
+    assert %{"error" => "sub_denied"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, other)
+             |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "guest"}))
+             |> json_response(403)
+  end
+
+  test "set_denied replace does not resurrect removed sub after concurrent kick merge (x0105)", %{
+    signer: signer
+  } do
+    owner = "f1f1f1f1-f1f1-f1f1-f1f1-f1f1f1f1f1f1"
+    a = "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1"
+    b = "b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1"
+    room = "kick-deny-replace"
+
+    assert {:ok, ^room, _, _} = World.Rooms.create(room, owner, "public")
+    assert {:ok, 1, [^a]} = World.Rooms.kick_sub(room, owner, a)
+
+    # Absolute replace to [b] must not keep `a` via merge-on-conflict.
+    assert {:ok, [^b]} = World.Rooms.set_denied_subs(room, owner, [b])
+    assert {:ok, room_row} = World.Rooms.get(room)
+    assert World.Rooms.denied_subs(room_row) == [b]
+    assert room_row.room_key_epoch == 2
+    _ = signer
+  end
+
+  test "kick clears matching handover candidate (x0105)", %{conn: conn, signer: signer} do
+    owner = "c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c2c2"
+    guest = "d2d2d2d2-d2d2-d2d2-d2d2-d2d2d2d2d2d2"
+    room = "kick-clear-cand"
+
+    assert %{"room_id" => ^room} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
+             |> json_response(201)
+
+    # Nominate before deny so kick must clear the candidate.
+    assert %{"handover_candidate_sub" => ^guest} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/handover", %{target_sub: guest})
+             |> json_response(200)
+
+    assert %{"denied_subs" => [^guest], "room_key_epoch" => 1} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/kick", %{sub: guest})
+             |> json_response(200)
+
+    assert {:ok, cleared} = World.Rooms.get(room)
+    assert cleared.handover_candidate_sub == nil
+    assert cleared.handover_candidate_expires_at == nil
+  end
+
+  test "idempotent kick clears DB candidate without relying on in-memory cand (x0105)", %{
+    signer: signer
+  } do
+    owner = "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"
+    guest = "d3d3d3d3-d3d3-d3d3-d3d3-d3d3d3d3d3d3"
+    room = "kick-clear-stale"
+
+    assert {:ok, ^room, _, _} = World.Rooms.create(room, owner, "public")
+    assert {:ok, 1, [^guest]} = World.Rooms.kick_sub(room, owner, guest)
+
+    # Stuck / raced candidate row while already denied (nominate API would 422).
+    expires =
+      DateTime.utc_now() |> DateTime.add(600, :second) |> DateTime.truncate(:second)
+
+    assert {:ok, _} =
+             World.Repo.query(
+               """
+               UPDATE rooms
+               SET handover_candidate_sub = ?,
+                   handover_candidate_expires_at = ?,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE room_id = ?
+               """,
+               [guest, expires, room]
+             )
+
+    # Idempotent re-kick: clear path must UPDATE by deny target vs DB column.
+    assert {:ok, 1, [^guest]} = World.Rooms.kick_sub(room, owner, guest)
+    assert {:ok, cleared} = World.Rooms.get(room)
+    assert cleared.handover_candidate_sub == nil
+    assert cleared.handover_candidate_expires_at == nil
+    _ = signer
+  end
+
+  test "set_denied rotate clears candidate via deny-list bind not snap cand (x0105)", %{
+    signer: signer
+  } do
+    owner = "c4c4c4c4-c4c4-c4c4-c4c4-c4c4c4c4c4c4"
+    guest = "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4"
+    room = "kick-clear-race"
+
+    assert {:ok, ^room, _, _} = World.Rooms.create(room, owner, "public")
+
+    expires =
+      DateTime.utc_now() |> DateTime.add(600, :second) |> DateTime.truncate(:second)
+
+    # Candidate present only in DB before rotate CAS (json_each(denied) must clear it).
+    assert {:ok, _} =
+             World.Repo.query(
+               """
+               UPDATE rooms
+               SET handover_candidate_sub = ?,
+                   handover_candidate_expires_at = ?,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE room_id = ?
+               """,
+               [guest, expires, room]
+             )
+
+    assert {:ok, [^guest]} = World.Rooms.set_denied_subs(room, owner, [guest])
+    assert {:ok, cleared} = World.Rooms.get(room)
+    assert cleared.handover_candidate_sub == nil
+    assert cleared.handover_candidate_expires_at == nil
+    _ = signer
+  end
+
   test "scene append over entry budget returns 413 (x00a2)", %{
     conn: conn,
     signer: signer,

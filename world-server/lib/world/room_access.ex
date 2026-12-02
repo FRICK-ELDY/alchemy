@@ -7,7 +7,8 @@ defmodule World.RoomAccess do
   Social levels query auth S2S.
 
   Non-guarantees: already-issued Room Tokens are not revoked on unfollow /
-  unfriend / visibility change; they remain valid until TTL expires.
+  unfriend / visibility change / kick; they remain valid until TTL expires.
+  Kick deny-list (`denied_subs` · x0105) blocks **new** Token issue (see `Rooms.denied?/2`).
   """
 
   alias World.{AuthAccess, Visibility}
