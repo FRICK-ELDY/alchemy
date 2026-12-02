@@ -14,12 +14,19 @@
 //!   JoinAssist / 5s republish. Zenoh's 10s `queries_default_timeout` is **not** used — GET is
 //!   capped at [`MANIFEST_GET_TIMEOUT`] (≤500ms) before put fallback; Accept also stops replies.
 //!   Follow-on snapshot get uses the same short timeout so cold-join stays bounded.
+//! - Vacant EntityPose TRS seed from Manifest only while Frame/snapshot pose authority is absent
+//!   (`last_frame_tick` is `None`), **or** on the Accept that advances `host_generation`
+//!   (`force_vacant_trs_seed`) so Intent RTT inside `reset_for_host_generation` cannot let a
+//!   racing Frame suppress author-TRS bootstrap. After ordinary pose authority, Vacant entries
+//!   stay empty so AOI-pruned entities do not resurrect at author TRS on Manifest republish (#356).
+//!   Occupied entries still take tint only (x002c).
 //!
 //! Non-guarantees: assets download / GPU upload (see `assets_fetch` / `SceneGpu::replace_world_mesh`);
 //! reliable delivery of Manifest puts alone; remount channel Full eventually recovers on a later put
 //! with a different hex (same hex retries after Full because `last_blake3_hex` was not updated);
 //! GET success while host credential-gated or queryable not yet declared; GET retries;
-//! zero-block put drain (GET/snapshot still run serially for ≤ timeout before the recv loop).
+//! zero-block put drain (GET/snapshot still run serially for ≤ timeout before the recv loop);
+//! mid-session Vacant seed for brand-new scene ids (live pose arrives via Frame / Interest snapshot).
 
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -30,7 +37,9 @@ use alchemy_client_trust::{
     TrustOutcome, TrustWatermarks,
 };
 use alchemy_protocol::wire_aead::AeadKind;
-use alchemy_protocol::{manifest_key, scene_entry_quat_xyzw, scene_entry_scale, SceneManifest};
+use alchemy_protocol::{
+    manifest_key, scene_entry_quat_xyzw, scene_entry_scale, SceneEntry, SceneManifest,
+};
 use alchemy_shared_sim::{scene_entry_color_rgba, ManifestIndex};
 use anyhow::{Context, Result};
 use zenoh::bytes::ZBytes;
@@ -39,7 +48,7 @@ use zenoh::Wait;
 use super::frame::fetch_snapshot;
 use super::wire::open_zenoh_payload;
 use super::GATE_LOG_INTERVAL;
-use crate::scene::{EntityPose, SharedState};
+use crate::scene::{EntityPose, SharedState, WorldView};
 
 #[derive(Default)]
 struct ManifestGateCounters {
@@ -238,42 +247,9 @@ fn apply_accepted_manifest(
         .collect();
     shared.set_scene_meshes(scene_meshes);
     if let Ok(mut world) = shared.world.lock() {
-        for entry in &manifest.entries {
-            let (r, g, b, a) = scene_entry_color_rgba(entry);
-            match world.entities.entry(entry.entity_id) {
-                std::collections::hash_map::Entry::Vacant(v) => {
-                    let [qx, qy, qz, qw] = scene_entry_quat_xyzw(entry);
-                    let [sx, sy, sz] = scene_entry_scale(entry);
-                    v.insert(EntityPose {
-                        x: entry.x as f32,
-                        y: entry.y as f32,
-                        z: entry.z as f32,
-                        qx: qx as f32,
-                        qy: qy as f32,
-                        qz: qz as f32,
-                        qw: qw as f32,
-                        sx: sx as f32,
-                        sy: sy as f32,
-                        sz: sz as f32,
-                        r,
-                        g,
-                        b,
-                        a,
-                    });
-                }
-                std::collections::hash_map::Entry::Occupied(mut o) => {
-                    // Frame owns pose (quat/scale); Manifest revises tint only
-                    // — no TRS reseed on revision (x002c).
-                    if entry.a > 0.0 {
-                        let p = o.get_mut();
-                        p.r = r;
-                        p.g = g;
-                        p.b = b;
-                        p.a = a;
-                    }
-                }
-            }
-        }
+        // `generation_changed` forces Vacant seed even if a Frame Applied during the unlocked
+        // Intent window inside `reset_for_host_generation` (last_frame_tick may already be Some).
+        apply_manifest_entity_poses(&mut world, &manifest.entries, generation_changed);
     }
     shared.apply_manifest_defs(index.grabbable, index.half_extents, mesh_id);
     let msg = match &mesh_blake3 {
@@ -312,6 +288,63 @@ fn apply_accepted_manifest(
         manifest.entries.len(),
         *snapshot_ok
     );
+}
+
+/// Apply Manifest entry TRS / tint into `world.entities` (x002c / #356).
+///
+/// Vacant seed uses author TRS when:
+/// - Frame/snapshot pose authority is absent (`last_frame_tick` is `None` — cold join), or
+/// - `force_vacant_trs_seed` (the Accept that advanced `host_generation`), so a Frame that
+///   Applied during `reset_for_host_generation`'s unlocked Intent window cannot suppress
+///   bootstrap for ids not yet in the Frame.
+///
+/// Otherwise Vacant ids stay empty: AOI prune intentionally removed them, and Interest
+/// enter / snapshot reintroduce live poses — not author TRS ghosts (#356).
+fn apply_manifest_entity_poses(
+    world: &mut WorldView,
+    entries: &[SceneEntry],
+    force_vacant_trs_seed: bool,
+) {
+    let seed_vacant = force_vacant_trs_seed || world.last_frame_tick.is_none();
+    for entry in entries {
+        let (r, g, b, a) = scene_entry_color_rgba(entry);
+        match world.entities.entry(entry.entity_id) {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                if !seed_vacant {
+                    continue;
+                }
+                let [qx, qy, qz, qw] = scene_entry_quat_xyzw(entry);
+                let [sx, sy, sz] = scene_entry_scale(entry);
+                v.insert(EntityPose {
+                    x: entry.x as f32,
+                    y: entry.y as f32,
+                    z: entry.z as f32,
+                    qx: qx as f32,
+                    qy: qy as f32,
+                    qz: qz as f32,
+                    qw: qw as f32,
+                    sx: sx as f32,
+                    sy: sy as f32,
+                    sz: sz as f32,
+                    r,
+                    g,
+                    b,
+                    a,
+                });
+            }
+            std::collections::hash_map::Entry::Occupied(mut o) => {
+                // Frame owns pose (quat/scale); Manifest revises tint only
+                // — no TRS reseed on revision (x002c).
+                if entry.a > 0.0 {
+                    let p = o.get_mut();
+                    p.r = r;
+                    p.g = g;
+                    p.b = b;
+                    p.a = a;
+                }
+            }
+        }
+    }
 }
 
 /// Cap cold-join Manifest GET so missing queryable (old host / boot) cannot stall put drain
@@ -489,5 +522,84 @@ mod tests {
         // Zenoh queries_default_timeout is 10s; cold GET must stay well under republish (5s).
         assert!(MANIFEST_GET_TIMEOUT < Duration::from_secs(5));
         assert_eq!(MANIFEST_GET_TIMEOUT, Duration::from_millis(500));
+    }
+
+    fn author_coin_entry() -> SceneEntry {
+        SceneEntry {
+            entity_id: 1,
+            x: 0.0,
+            y: 5.0,
+            z: 0.0,
+            a: 1.0,
+            r: 1.0,
+            g: 0.8,
+            b: 0.2,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn vacant_seeds_author_trs_before_pose_authority() {
+        let mut world = WorldView::default();
+        assert!(world.last_frame_tick.is_none());
+        apply_manifest_entity_poses(&mut world, &[author_coin_entry()], false);
+        let pose = world.entities.get(&1).expect("cold Vacant must seed");
+        assert_eq!((pose.x, pose.y, pose.z), (0.0, 5.0, 0.0));
+    }
+
+    #[test]
+    fn vacant_skips_author_trs_after_aoi_prune_when_pose_authority() {
+        // #356: AOI prune cleared the live far pose; Manifest author TRS must not ghost-insert.
+        let mut world = WorldView {
+            last_frame_tick: Some(42),
+            ..Default::default()
+        };
+        assert!(world.entities.is_empty());
+        apply_manifest_entity_poses(&mut world, &[author_coin_entry()], false);
+        assert!(
+            !world.entities.contains_key(&1),
+            "pose authority established → Vacant must stay empty"
+        );
+    }
+
+    #[test]
+    fn host_generation_force_seeds_vacant_despite_raced_frame_tick() {
+        // generation Accept: Intent RTT unlocked world; Frame may set last_frame_tick before
+        // Manifest pose apply — still seed Vacant ids missing from that Frame.
+        let mut world = WorldView {
+            last_frame_tick: Some(99),
+            ..Default::default()
+        };
+        apply_manifest_entity_poses(&mut world, &[author_coin_entry()], true);
+        let pose = world
+            .entities
+            .get(&1)
+            .expect("force_vacant_trs_seed must bootstrap Vacant");
+        assert_eq!((pose.x, pose.y, pose.z), (0.0, 5.0, 0.0));
+    }
+
+    #[test]
+    fn occupied_tint_only_keeps_live_pose() {
+        let mut world = WorldView {
+            last_frame_tick: Some(7),
+            ..Default::default()
+        };
+        world.entities.insert(
+            1,
+            EntityPose {
+                x: 105.19,
+                y: 0.25,
+                z: 52.60,
+                r: 0.1,
+                g: 0.1,
+                b: 0.1,
+                a: 1.0,
+                ..Default::default()
+            },
+        );
+        apply_manifest_entity_poses(&mut world, &[author_coin_entry()], false);
+        let pose = world.entities.get(&1).expect("Occupied stays");
+        assert_eq!((pose.x, pose.y, pose.z), (105.19, 0.25, 52.60));
+        assert_eq!((pose.r, pose.g, pose.b, pose.a), (1.0, 0.8, 0.2, 1.0));
     }
 }
