@@ -7,6 +7,8 @@ defmodule WorldWeb.Plugs.RateLimit do
   - x00d2 epoch probe — `room_key_epoch`（IP + Bearer `room_id|jti`）
   - x0084 host-token scope — `host_seal` / `host_scene` / `place_read`
     （IP + Bearer claims の `room_id|jti`。path の room_id は使わない）
+  - `host_scene` は GET scene / scene entries / **scene/save** / overlay entries を **同一窓**で数える
+    （P2-1: save 専用 `:host_save` は設けない。x0084 の「サブリソース別上限は保証しない」）
   """
 
   import Plug.Conn
@@ -127,6 +129,13 @@ defmodule WorldWeb.Plugs.RateLimit do
   defp action_for(%{
          method: "POST",
          path_info: ["api", "v1", "rooms", _room_id, "scene", "entries"]
+       }),
+       do: :host_scene
+
+  # P2-1: scene/save shares :host_scene (no separate :host_save bucket).
+  defp action_for(%{
+         method: "POST",
+         path_info: ["api", "v1", "rooms", _room_id, "scene", "save"]
        }),
        do: :host_scene
 

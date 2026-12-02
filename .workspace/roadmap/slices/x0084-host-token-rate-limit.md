@@ -14,7 +14,7 @@
 | 保証する | 保証しない |
 |:---|:---|
 | host-token scope（下記）は操作別バケットで IP + **Bearer claims** の `room_id\|jti` 固定窓 429 | auth-JWT scope の再設計；Allocation / Relay の RL |
-| `host_seal`（`host_keys` + `manifest_seal`）/ `host_scene` / `place_read`（発行 + hashes）で **action 別** 上限分離 | 操作内のさらに細かいサブリソース別上限 |
+| `host_seal`（`host_keys` + `manifest_seal`）/ `host_scene`（`GET scene` · entries · **`scene/save`** · overlay）/ `place_read`（発行 + hashes）で **action 別** 上限分離。`scene/save` は最重でも **`:host_scene` 共有**（`:host_save` は設けない） | 操作内のさらに細かいサブリソース別上限（save 単独窓含む） |
 | jti 軸キーは **claims の `room_id` + `jti`**（path の room_id 回転では分割されない） | path と claims の room 不一致時の早期 403 前コスト（PoP 検証前に RL は数える） |
 | `place_read` 家族の **共有床は IP**。発行（Room Token `jti`）と hashes（PlaceRead JWT `jti`）の **jti 軸は連動しない**（別 Bearer） | 発行→PlaceRead への jti 相関・単一 Token 予算 |
 | Bearer 欠落・peek 失敗時も **IP 軸は適用** | JWT 署名検証前の jti 真正性；PoP 検証コストの完全排除 |
@@ -27,7 +27,7 @@
 | action | ルート | 軸 |
 |:---|:---|:---|
 | `host_seal` | `POST …/host_keys` · `POST …/manifest_seal` | IP · claims `room_id\|jti` |
-| `host_scene` | `GET …/scene` · `POST …/scene/entries` · `DELETE …/scene/entries/:id` | 同上 |
+| `host_scene` | `GET …/scene` · `POST …/scene/entries` · `POST …/scene/save` · `DELETE …/scene/entries/:id` · overlay entries | 同上 |
 | `place_read` | `POST …/place_read` · `GET …/place_hashes` | IP 共有；jti は各 Bearer ごと |
 
 - 既存 `WorldWeb.Plugs.RateLimit` + `World.RateLimit`（`AlchemyRateLimit`）を拡張。router の host-token scope に同じ plug を載せる

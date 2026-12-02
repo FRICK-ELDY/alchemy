@@ -343,6 +343,29 @@ defmodule WorldWeb.Plugs.RateLimitTest do
     assert json_response(scene, 200)
   end
 
+  test "returns 429 when scene/save jti limit is exceeded (P2-1)", %{signer: signer} do
+    put_limits(@host_token_strict_limits)
+    sub = "84848484-8484-8484-8484-848484848408"
+    room = "rl-scene-save"
+    {host_token, priv} = create_room_and_host_token(signer, sub, room)
+    RateLimit.reset()
+
+    save_path = "/api/v1/rooms/#{room}/scene/save"
+    body = %{expected_revision: 0}
+
+    for _ <- 1..2 do
+      c = TestAuthHelpers.post_host_json(build_conn(), host_token, priv, save_path, body)
+      # Fresh room: first save may 200; wrong expected_revision → 409. Still counts jti.
+      assert c.status in [200, 409]
+      refute c.status == 429
+    end
+
+    overflow = TestAuthHelpers.post_host_json(build_conn(), host_token, priv, save_path, body)
+
+    assert %{"errors" => %{"detail" => "Too Many Requests"}} = json_response(overflow, 429)
+    assert Plug.Conn.get_resp_header(overflow, "retry-after") != []
+  end
+
   test "returns 429 when place_read jti limit is exceeded (x0084)", %{signer: signer} do
     put_limits(@host_token_strict_limits)
     sub = "84848484-8484-8484-8484-848484848403"
