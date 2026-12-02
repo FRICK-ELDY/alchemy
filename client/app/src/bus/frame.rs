@@ -20,6 +20,9 @@
 //!   pending** (enter need already satisfied). **exit** prune runs in the same world lock as
 //!   snapshot replace. Fan-in uses `try_send` (full → drop + count) so snapshot `get` cannot
 //!   stall Zenoh callbacks. `…/frame/cell/*` is not the default path (debug/ACL helper only)
+//! - **x0107**: host ≤1Hz cell keyframes recover missed soft-puts; client runs **periodic**
+//!   Moore(+lod) exterior prune (AOI-invariant far ghosts) on
+//!   [`AOI_PERIODIC_PRUNE_INTERVAL`]
 //! - x00c2/x00c3: host may soft-put old-cell removes and new-cell upserts on the **same**
 //!   `net_tick`. Client merges same-tick cell samples (cross-cell upsert guard; within-frame
 //!   remove wins). Room same-tick override remains for the Room opt-out path / unit tests
@@ -36,11 +39,9 @@
 //!
 //! Non-guarantees: retransmission of missed deltas, reliable-delivery ACK channel, Manifest trust
 //! (see `bus::manifest`; `host_pub` is read, not established here); host dual-publish stop;
-//! Presence-unset follow; recovery when host cell soft-put fails (default Room frame is not
+//! Presence-unset follow; keyframe-interval-sub soft-put recovery (host ≤1Hz; Room frame not
 //! subscribed to backfill); AOI-exterior continuous visibility; Moore `|` union delivery;
-//! `FRAME_TICK_GAP_RESYNC` relaxation; **AOI-invariant far ghosts** when a host cell remove is
-//! missed (no periodic prune — cleared on next enter / gap→snapshot only); lod snapshot;
-//! avatar mesh / bones on lod
+//! `FRAME_TICK_GAP_RESYNC` relaxation; lod snapshot; avatar mesh / bones on lod
 //! Hot-path note: receive budget is Moore-bounded (≤27 cell + ≤27 lod keys). Snapshot / gap /
 //! enter authority remains Room `…/snapshot`.
 
@@ -421,6 +422,17 @@ const SNAPSHOT_GET_TIMEOUT: Duration = Duration::from_millis(500);
 /// `fetch_snapshot` so success and failure share the same 500ms wait (load shed;
 /// see `protocol/peer-delivery.md`). Manifest path can still retry independently.
 const SNAPSHOT_GAP_RESYNC_COOLDOWN: Duration = Duration::from_millis(500);
+
+/// How often Interest thread prunes Moore(+lod) exterior entities while AOI is stable (x0107).
+pub(crate) const AOI_PERIODIC_PRUNE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Whether a periodic AOI prune may run (x0107).
+pub(crate) fn aoi_periodic_prune_due(last_prune_at: Option<Instant>, now: Instant) -> bool {
+    match last_prune_at {
+        None => true,
+        Some(t) => now.saturating_duration_since(t) >= AOI_PERIODIC_PRUNE_INTERVAL,
+    }
+}
 
 /// Poll interval for wire-position interest center checks (x00c1).
 const CELL_INTEREST_POLL: Duration = Duration::from_millis(250);
@@ -1230,6 +1242,7 @@ pub(crate) fn spawn_cell_interest_subscriber(
             // Deadline so busy cell traffic cannot starve interest follow (x00c1 / x00c6).
             let mut next_eval_at = Instant::now() + CELL_INTEREST_POLL;
             let mut primed_pose = false;
+            let mut last_aoi_prune_at: Option<Instant> = None;
 
             // Drain backlog without blocking (critical after sync snapshot get).
             loop {
@@ -1275,6 +1288,13 @@ pub(crate) fn spawn_cell_interest_subscriber(
                 gates.dropped_lod_backpressure +=
                     lod_dropped_backpressure.swap(0, Ordering::Relaxed);
                 maybe_log_frame_gate(THREAD_NAME, &mut last_gate_log, &mut gates);
+
+                // x0107: AOI-invariant far-ghost sweep (independent of center motion).
+                let now_prune = Instant::now();
+                if primed_pose && aoi_periodic_prune_due(last_aoi_prune_at, now_prune) {
+                    prune_shared_outside_moore(&shared, &near_cells, Some(&lod_cells));
+                    last_aoi_prune_at = Some(now_prune);
+                }
 
                 // Pending enter may become due while idle / under frame traffic.
                 match enter_snapshot_action(
@@ -1384,6 +1404,7 @@ pub(crate) fn spawn_cell_interest_subscriber(
                     enter_snapshot_pending = true;
                     // Exit prune immediately so join far-ghosts do not linger until snapshot.
                     prune_shared_outside_moore(&shared, &near_cells, Some(&lod_cells));
+                    last_aoi_prune_at = Some(Instant::now());
                     continue;
                 }
 
@@ -1905,6 +1926,50 @@ mod tests {
         assert!(world.entities.contains_key(&1));
         assert!(!world.entities.contains_key(&2));
         assert!(world.entities.contains_key(&99));
+    }
+
+    /// x0107: periodic prune due gate + AOI-invariant exterior removal.
+    #[test]
+    fn aoi_periodic_prune_clears_far_ghost_when_due() {
+        let t0 = Instant::now();
+        assert!(aoi_periodic_prune_due(None, t0));
+        assert!(!aoi_periodic_prune_due(Some(t0), t0));
+        assert!(!aoi_periodic_prune_due(
+            Some(t0),
+            t0 + AOI_PERIODIC_PRUNE_INTERVAL - Duration::from_millis(1)
+        ));
+        assert!(aoi_periodic_prune_due(
+            Some(t0),
+            t0 + AOI_PERIODIC_PRUNE_INTERVAL
+        ));
+
+        let mut world = WorldView {
+            last_frame_tick: Some(1),
+            last_frame_from_room: false,
+            cell_tick_upsert_guard: Default::default(),
+            entities: [
+                (
+                    1,
+                    EntityPose {
+                        x: 1.0,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    2,
+                    EntityPose {
+                        x: 500.0,
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+        };
+        let near = moore_cell_set(CellId([0, 0, 0]));
+        // Same prune used by the Interest-thread periodic sweep (AOI unchanged).
+        prune_entities_outside_moore(&mut world, &near, None, LOCAL_USER_ROOT_UNSET);
+        assert!(world.entities.contains_key(&1));
+        assert!(!world.entities.contains_key(&2));
     }
 
     /// x00c7c: near prune keeps mid-band remote user_root still inside lod Moore.

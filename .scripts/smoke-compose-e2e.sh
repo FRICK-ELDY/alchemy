@@ -129,6 +129,9 @@ if [[ ! -f "${HOST_READY_FILE}" ]]; then
   exit 1
 fi
 
+echo "smoke-compose-e2e: ACL×E2E coverage check (x0108) …"
+bash "${ROOT}/.scripts/check-wan-acl-e2e-coverage.sh"
+
 echo "smoke-compose-e2e: running e2e-probe …"
 export ASSETS_URL E2E_TIMEOUT_SECS
 if ! (
@@ -138,6 +141,13 @@ if ! (
   echo "smoke-compose-e2e: FAILED — e2e-probe" >&2
   echo "---- host-server log ----" >&2
   cat "${HOST_LOG}" >&2 || true
+  exit 1
+fi
+
+echo "smoke-compose-e2e: SpawnTicket double-claim (x0108) …"
+export AUTH_URL ASSETS_URL ROOM_ID AUTH_USER AUTH_PASSWORD COMPOSE_FILE
+if ! bash "${ROOT}/.scripts/smoke-spawn-ticket-double-claim.sh"; then
+  echo "smoke-compose-e2e: FAILED — SpawnTicket double-claim" >&2
   exit 1
 fi
 
@@ -153,4 +163,4 @@ if ! (
   exit 1
 fi
 
-echo "smoke-compose-e2e: ok (login→token→input→frame + trust-probe)"
+echo "smoke-compose-e2e: ok (login→token→input→frame+moore-cell + spawn-ticket + trust-probe; x0108)"

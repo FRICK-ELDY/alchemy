@@ -1,7 +1,9 @@
-//! x001f / x0023 / x0038 / x003a / x0046 / x0069 hermetic E2E probe — no GUI.
+//! x001f / x0023 / x0038 / x003a / x0046 / x0069 / x0108 hermetic E2E probe — no GUI.
 //!
 //! Guarantees: against a running auth/world/assets/zenohd (+ host-server), asserts
 //! login → Room Token → signed InputEvent put → RenderFrame with upserts + user_root;
+//! **x0108**: Moore `…/frame/cell/{cx}_{cy}_{cz}` (origin ≤27) delivers a sealed Frame
+//! (default client mainline; Room `…/frame` kept for compatibility asserts);
 //! adversarial suite does not stop host Frame publish (x0038 / x003a / x0046 / x0069).
 //!
 //! Manifest dual-wall (x0069): probe **subscribes** `…/manifest` as a verifying guest and
@@ -21,8 +23,9 @@ use alchemy_protocol::wire_crypto::{
     generate_signing_key, public_key_bytes, sign_input, SigningKey,
 };
 use alchemy_protocol::{
-    frame_key, input_key, manifest_key, snapshot_key, user_root_entity_last, validate_room_id,
-    InputEvent, Message, RenderFrame, SceneManifest, PROTOCOL_PIN, USER_ROOT_ENTITY_FIRST,
+    frame_cell_key, frame_key, input_key, manifest_key, moore_neighborhood_cells, snapshot_key,
+    user_root_entity_last, validate_room_id, InputEvent, Message, RenderFrame, SceneManifest,
+    PROTOCOL_PIN, USER_ROOT_ENTITY_FIRST,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
@@ -528,6 +531,22 @@ fn main() -> Result<()> {
         .map_err(|e| anyhow!("declare_subscriber frame: {e}"))?;
     log::info!("subscribed {frame_k}");
 
+    // x0108: default client mainline is Moore cell keys — assert sealed Frame on cell path.
+    let moore = moore_neighborhood_cells(0, 0, 0);
+    let mut cell_subs = Vec::with_capacity(moore.len());
+    for [cx, cy, cz] in moore {
+        let cell_k = frame_cell_key(&room_id, &wire_cap, cx, cy, cz);
+        let sub = session
+            .declare_subscriber(cell_k.clone())
+            .wait()
+            .map_err(|e| anyhow!("declare_subscriber cell {cell_k}: {e}"))?;
+        cell_subs.push((cell_k, sub));
+    }
+    log::info!(
+        "subscribed Moore cell keys around 0_0_0 (n={}; x0108)",
+        cell_subs.len()
+    );
+
     thread::sleep(Duration::from_millis(200));
 
     let mut intent_seq = 1u64;
@@ -543,7 +562,9 @@ fn main() -> Result<()> {
     let mut saw_upserts = false;
     let mut saw_user_root = false;
     let mut saw_host_sig = false;
+    let mut saw_cell_frame = false;
     let mut frames = 0u32;
+    let mut cell_frames = 0u32;
 
     while Instant::now() < deadline {
         match subscriber.try_recv() {
@@ -562,31 +583,58 @@ fn main() -> Result<()> {
                             if frame_has_user_root(&frame) {
                                 saw_user_root = true;
                             }
-                            if saw_upserts && saw_user_root && saw_host_sig {
-                                break;
-                            }
                         }
                         Err(err) => log::warn!("RenderFrame decode failed: {err}"),
                     },
                     Err(err) => log::warn!("RenderFrame AEAD open failed: {err}"),
                 }
             }
-            Ok(None) | Err(_) => {
-                // Re-put while waiting so a missed first input still assigns presence.
-                if !saw_user_root {
-                    intent_seq += 1;
-                    // Keep Token on retries until presence assigns (bind may have been missed).
-                    let _ = put_input(
-                        &session,
-                        &input_k,
-                        &room_id,
-                        &room_key,
-                        &move_input(&session_key, Some(&room_token), intent_seq),
-                    );
+            Ok(None) | Err(_) => {}
+        }
+
+        for (_cell_k, cell_sub) in &cell_subs {
+            match cell_sub.try_recv() {
+                Ok(Some(sample)) => {
+                    let bytes: ZBytes = sample.payload().clone();
+                    match open_zenoh_sample(&room_id, &room_key, AeadKind::Frame, &bytes) {
+                        Ok(payload) => match RenderFrame::decode(payload.as_ref()) {
+                            Ok(frame) => {
+                                cell_frames += 1;
+                                // Require a non-empty cell payload: host dirty/keyframe
+                                // cell frames always carry upserts and/or removes. Empty
+                                // sig-only samples are not treated as mainline delivery.
+                                if frame.host_sig.len() == 64
+                                    && (!frame.upserts.is_empty() || !frame.removes.is_empty())
+                                {
+                                    saw_cell_frame = true;
+                                }
+                            }
+                            Err(err) => log::warn!("cell RenderFrame decode failed: {err}"),
+                        },
+                        Err(err) => log::warn!("cell RenderFrame AEAD open failed: {err}"),
+                    }
                 }
-                thread::sleep(Duration::from_millis(50));
+                Ok(None) | Err(_) => {}
             }
         }
+
+        if saw_upserts && saw_user_root && saw_host_sig && saw_cell_frame {
+            break;
+        }
+
+        // Re-put while waiting so a missed first input still assigns presence.
+        if !saw_user_root {
+            intent_seq += 1;
+            // Keep Token on retries until presence assigns (bind may have been missed).
+            let _ = put_input(
+                &session,
+                &input_k,
+                &room_id,
+                &room_key,
+                &move_input(&session_key, Some(&room_token), intent_seq),
+            );
+        }
+        thread::sleep(Duration::from_millis(50));
     }
 
     if !saw_upserts {
@@ -609,6 +657,14 @@ fn main() -> Result<()> {
         );
     }
     log::info!("user_root upsert after valid input ok");
+
+    if !saw_cell_frame {
+        bail!(
+            "timeout waiting for sealed Moore cell Frame (cell_frames={cell_frames}; \
+             ACL/host dual-publish cell path broken? x0108)"
+        );
+    }
+    log::info!("Moore cell sealed Frame ok (cell_frames={cell_frames}; x0108)");
 
     // Snapshot queryable should return a signed full pose set (x0023).
     let snap_k = snapshot_key(&room_id, &wire_cap);
@@ -853,7 +909,7 @@ fn main() -> Result<()> {
     log::info!("Case A3 ok (AEAD discard + host Frame continues)");
 
     println!(
-        "e2e-probe: ok (login→token→input→frame+user_root; adversarial: Manifest Case A/B + oversize)"
+        "e2e-probe: ok (login→token→input→frame+user_root+moore-cell; adversarial: Manifest Case A/B + oversize; x0108)"
     );
     Ok(())
 }

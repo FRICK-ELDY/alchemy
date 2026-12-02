@@ -1,6 +1,6 @@
 # Alchemy — 配信の空間インデックス（Spatial Interest）正本
 
-* **種別**: 規模本線の仕様正本。実装第一波は [x00be](slices/x00be-spatial-interest-cell-frame-foundation.md)（キー契約 + ACL + dual-publish）。第二波は [x00bf](slices/x00bf-client-near-cell-frame-sub.md)（client 近傍セル opt-in 併読）。第三波は [x00c0](slices/x00c0-host-cell-dirty-filter.md)（host セル別 dirty / 複数セル soft-put）。第四波は [x00c1](slices/x00c1-client-cell-follow-resub.md)（自位置追従の cell 購読切替）。第五波は [x00c2](slices/x00c2-cell-exit-remove.md)（セル退出 remove）。第六波は [x00c3](slices/x00c3-multi-cell-same-tick-merge.md)（多 cell 同一 tick 合流）。第七波は [x00c4](slices/x00c4-opt-in-cell-frame-mainline.md)（opt-in cell 本線・Room frame 非購読）。第八波は [x00c5](slices/x00c5-default-cell-frame-mainline.md)（既定 cell 本線・`ALCHEMY_ROOM_FRAME` オプトアウト）。第九波は [x00c6](slices/x00c6-spatial-interest-vr-delivery-contract.md)（VR delivery 契約: Moore per-key · Interest enter 収束 · 自アバター応答）。第十波は [x00c7](slices/x00c7-avatar-sync-lod-mid-band.md)（Avatar sync LOD: 中距離 `frame/lod` · 粗い格子）
+* **種別**: 規模本線の仕様正本。実装第一波は [x00be](slices/x00be-spatial-interest-cell-frame-foundation.md)（キー契約 + ACL + dual-publish）。第二波は [x00bf](slices/x00bf-client-near-cell-frame-sub.md)（client 近傍セル opt-in 併読）。第三波は [x00c0](slices/x00c0-host-cell-dirty-filter.md)（host セル別 dirty / 複数セル soft-put）。第四波は [x00c1](slices/x00c1-client-cell-follow-resub.md)（自位置追従の cell 購読切替）。第五波は [x00c2](slices/x00c2-cell-exit-remove.md)（セル退出 remove）。第六波は [x00c3](slices/x00c3-multi-cell-same-tick-merge.md)（多 cell 同一 tick 合流）。第七波は [x00c4](slices/x00c4-opt-in-cell-frame-mainline.md)（opt-in cell 本線・Room frame 非購読）。第八波は [x00c5](slices/x00c5-default-cell-frame-mainline.md)（既定 cell 本線・`ALCHEMY_ROOM_FRAME` オプトアウト）。第九波は [x00c6](slices/x00c6-spatial-interest-vr-delivery-contract.md)（VR delivery 契約: Moore per-key · Interest enter 収束 · 自アバター応答）。第十波は [x00c7](slices/x00c7-avatar-sync-lod-mid-band.md)（Avatar sync LOD: 中距離 `frame/lod` · 粗い格子）。第十一波は [x0107](slices/x0107-cell-delivery-recovery.md)（≤1Hz cell キーフレーム + AOI 定期 prune）· [x0108](slices/x0108-new-wire-e2e.md)（新ワイヤ E2E）
 * **改善計画上の位置**: [improvement-plan-2026-11-12.md](../0_doc/evaluation/improvement-plan-2026-11-12.md) **P3-7**
 * **品質本線（同期・状態）**: [scene_store_sim_arena.md](scene_store_sim_arena.md)（Scene Store × Sim Arena；密デルタは dirty + x0024）
 * **現行配送契約**: [protocol/peer-delivery.md](../../protocol/peer-delivery.md)（x0024）· [architecture/client.md](../0_doc/architecture/client.md) · [architecture/protocol.md](../0_doc/architecture/protocol.md)
@@ -146,13 +146,13 @@ Moore near cells (≤27) ──delta apply──┘
 * **購読形（採用）**: cell キーごと **最大 27 subscriber**。中心ヒステリシスで差分 resub（x00c1 の追跡を購読に戻す）。
 * Zenoh `|` union は x00c5 で declare OK・配送ゼロが再現済みのため**本線にしない**。per-key Green 後の任意最適化候補に留める。
 * `frame_cell_wildcard_key`（`…/frame/cell/*`）は **debug / 計測専用**。既定本線に使わない。
-* Host は現行どおり dirty セルへ soft-put（到達非保証）。Room `…/frame` は dual-publish の tick 正本として当面維持（client 既定は非購読のまま可）。
+* Host は現行どおり dirty セルへ soft-put（到達非保証）。加えて **x0107**: 占有セルへ ≤1Hz のキーフレーム（occupied roster + exit removes；成功 put 時のみ名簿更新）。empty-delta の空 Room put はキーフレーム運搬のみで、**attempt** gate（≤1Hz）は試行時に進む（全 soft-put 失敗でも物理 Hz Room 連発なし）。Room `…/frame` は dual-publish の tick 正本として当面維持（client 既定は非購読のまま可）。
 
 ### 5.2 Interest enter / exit（見え始め・見え終わり）
 
 * **Enter（保証）**: Moore 集合に新しい cell が 1 つでも入ったとき、rate-limited で Room `…/snapshot` を get し entity 表を置換収束する。**cooldown 中の enter は捨てない**（`enter_snapshot_pending` で遅延し、cooldown 明けに必ず 1 回撮る）。静止物もこれで「また見える」。cell 別 snapshot キーは作らない。
-* **Exit（保証）**: snapshot 置換は Interest prune と**同一 world lock**；AOI 変更時（center 変化）も明示 prune で現行 Moore 外の遠方ゴーストを残さない。
-* **保証しない**: AOI 外に居る間の連続可視・軌跡の完全再生。**AOI 不変時**に host cell remove が欠落した遠方ゴーストが、次の enter / gap→snapshot まで残ること（定期 prune はしない；受信予算優先）。
+* **Exit（保証）**: snapshot 置換は Interest prune と**同一 world lock**；AOI 変更時（center 変化）も明示 prune で現行 Moore 外の遠方ゴーストを残さない。**x0107**: AOI 不変時も Interest スレッドが低頻度で Moore(+lod) 外を prune し、欠落 remove の遠方ゴーストを残さない。
+* **保証しない**: AOI 外に居る間の連続可視・軌跡の完全再生。キーフレーム間隔未満の soft-put 欠落の即時修復；cell put の確実到達。
 
 ### 5.3 Tick / 欠落（multi-cell）
 
