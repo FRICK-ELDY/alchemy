@@ -7,6 +7,18 @@
 目的: **未認証の publisher が各経路に到達したとき、誰が何を防ぐか**を一箇所に固定する。  
 「保証しない」一覧の繰り返しではなく、**脅威 → 防御責任 → 非保証**の対応表とする。
 
+方針メモ: [host-verifier-abandon-redesign.md](../../roadmap/memo/host-verifier-abandon-redesign.md)（B 案）。
+
+## 三層の保証（B 案）
+
+前提: 悪意ある host・悪意ある参加者は常に居るものとして設計する。境界は「永続か否か」ではなく **ルーム外へ波及するか**。
+
+| 層 | 保証する | 保証しない |
+|:---|:---|:---|
+| **host（ライブ）** | 署名 + `host_sub` による出所追跡（否認不能） | **ライブ Frame / XPBD の物理的正しさ・host メモリ改ざんの検出**（Frame Spot-Check は追わない） |
+| **world-server（波及）** | Save / RoomSnapshot / 所有権・付与などを **既存 HTTP 門番**（schema・finite・ManifestSeal・サイズ・`op_chain_hash` 等）で検証。`World.Verifier.verify_ripple/3` は拡張注入点（既定 Noop・**呼び出し元は未配線**） | 公開ルームで任意 host が誠実であること・ライブ改ざんの自動 BAN・`verify_ripple` 本配線そのもの |
+| **client（自衛）** | 悪意 host でもクラッシュしない（decode 上限・generation/revision ゲート）・自分のアカウントと資産を失わない | host 経由で届く他者表現の真正性 |
+
 ## 信頼境界の図
 
 ```mermaid
