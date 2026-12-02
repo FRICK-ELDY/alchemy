@@ -10,6 +10,9 @@ defmodule AuthWeb.Plugs.RateLimit do
   - `reset_password`: IP
   - `verify_email`: IP
   - `social_mutate`: IP and authenticated user (Follow / Friendship mutates · x0043)
+
+  x010f: credential routes may set optional `:short` on each axis (`%{limit, period_ms}`).
+  When present, the short window is consumed before the long window (burst 429).
   """
 
   import Plug.Conn
@@ -82,6 +85,22 @@ defmodule AuthWeb.Plugs.RateLimit do
   defp check_rate_limit(action, axis, key, limits) do
     limit_config = Map.fetch!(limits, axis)
 
+    case Map.get(limit_config, :short) do
+      %{limit: _, period_ms: short_period_ms} = short_cfg ->
+        case RateLimit.hit(bucket(action, axis, :short), key, short_cfg) do
+          {:error, :rate_limited} ->
+            {:rate_limited, short_period_ms}
+
+          :ok ->
+            hit_long_window(action, axis, key, limit_config)
+        end
+
+      _ ->
+        hit_long_window(action, axis, key, limit_config)
+    end
+  end
+
+  defp hit_long_window(action, axis, key, limit_config) do
     case RateLimit.hit(bucket(action, axis), key, limit_config) do
       :ok -> :ok
       {:error, :rate_limited} -> {:rate_limited, limit_config.period_ms}
@@ -211,6 +230,19 @@ defmodule AuthWeb.Plugs.RateLimit do
   defp bucket(:verify_email, :ip), do: :verify_email_ip
   defp bucket(:social_mutate, :ip), do: :social_mutate_ip
   defp bucket(:social_mutate, :user), do: :social_mutate_user
+
+  defp bucket(:login, :ip, :short), do: :login_ip_short
+  defp bucket(:login, :identifier, :short), do: :login_identifier_short
+  defp bucket(:register, :ip, :short), do: :register_ip_short
+  defp bucket(:register, :email, :short), do: :register_email_short
+  defp bucket(:refresh, :ip, :short), do: :refresh_ip_short
+  defp bucket(:refresh, :token, :short), do: :refresh_token_short
+  defp bucket(:resend_verification, :ip, :short), do: :resend_verification_ip_short
+  defp bucket(:resend_verification, :email, :short), do: :resend_verification_email_short
+  defp bucket(:forgot_password, :ip, :short), do: :forgot_password_ip_short
+  defp bucket(:forgot_password, :email, :short), do: :forgot_password_email_short
+  defp bucket(:reset_password, :ip, :short), do: :reset_password_ip_short
+  defp bucket(:verify_email, :ip, :short), do: :verify_email_ip_short
 
   defp limits_for(action) do
     Application.get_env(:auth, RateLimit, [])

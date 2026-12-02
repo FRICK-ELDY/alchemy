@@ -199,6 +199,25 @@ if config_env() == :prod do
     config :world, max_rooms_per_owner: String.to_integer(max_rooms)
   end
 
+  # x010f: long + optional short (burst) for token / catalog.
+  rate_limit_axis = fn long_limit_env,
+                       long_period_env,
+                       long_limit,
+                       long_period,
+                       short_limit_env,
+                       short_period_env,
+                       short_limit,
+                       short_period ->
+    %{
+      limit: rate_limit_env_integer.(long_limit_env, long_limit),
+      period_ms: rate_limit_env_integer.(long_period_env, long_period),
+      short: %{
+        limit: rate_limit_env_integer.(short_limit_env, short_limit),
+        period_ms: rate_limit_env_integer.(short_period_env, short_period)
+      }
+    }
+  end
+
   config :world, World.RateLimit,
     limits: %{
       room_create: %{
@@ -213,14 +232,28 @@ if config_env() == :prod do
         }
       },
       room_token: %{
-        ip: %{
-          limit: rate_limit_env_integer.("WORLD_RATE_LIMIT_ROOM_TOKEN_IP_LIMIT", 60),
-          period_ms: rate_limit_env_integer.("WORLD_RATE_LIMIT_ROOM_TOKEN_IP_PERIOD_MS", 60_000)
-        },
-        user: %{
-          limit: rate_limit_env_integer.("WORLD_RATE_LIMIT_ROOM_TOKEN_USER_LIMIT", 30),
-          period_ms: rate_limit_env_integer.("WORLD_RATE_LIMIT_ROOM_TOKEN_USER_PERIOD_MS", 60_000)
-        }
+        ip:
+          rate_limit_axis.(
+            "WORLD_RATE_LIMIT_ROOM_TOKEN_IP_LIMIT",
+            "WORLD_RATE_LIMIT_ROOM_TOKEN_IP_PERIOD_MS",
+            60,
+            60_000,
+            "WORLD_RATE_LIMIT_ROOM_TOKEN_IP_SHORT_LIMIT",
+            "WORLD_RATE_LIMIT_ROOM_TOKEN_IP_SHORT_PERIOD_MS",
+            15,
+            10_000
+          ),
+        user:
+          rate_limit_axis.(
+            "WORLD_RATE_LIMIT_ROOM_TOKEN_USER_LIMIT",
+            "WORLD_RATE_LIMIT_ROOM_TOKEN_USER_PERIOD_MS",
+            30,
+            60_000,
+            "WORLD_RATE_LIMIT_ROOM_TOKEN_USER_SHORT_LIMIT",
+            "WORLD_RATE_LIMIT_ROOM_TOKEN_USER_SHORT_PERIOD_MS",
+            8,
+            10_000
+          )
       },
       room_visibility: %{
         ip: %{
@@ -234,17 +267,30 @@ if config_env() == :prod do
             rate_limit_env_integer.("WORLD_RATE_LIMIT_ROOM_VISIBILITY_USER_PERIOD_MS", 60_000)
         }
       },
-      # x00d2: catalog list/show
+      # x00d2 / x010f: catalog list/show + short burst floor
       room_catalog: %{
-        ip: %{
-          limit: rate_limit_env_integer.("WORLD_RATE_LIMIT_ROOM_CATALOG_IP_LIMIT", 120),
-          period_ms: rate_limit_env_integer.("WORLD_RATE_LIMIT_ROOM_CATALOG_IP_PERIOD_MS", 60_000)
-        },
-        user: %{
-          limit: rate_limit_env_integer.("WORLD_RATE_LIMIT_ROOM_CATALOG_USER_LIMIT", 60),
-          period_ms:
-            rate_limit_env_integer.("WORLD_RATE_LIMIT_ROOM_CATALOG_USER_PERIOD_MS", 60_000)
-        }
+        ip:
+          rate_limit_axis.(
+            "WORLD_RATE_LIMIT_ROOM_CATALOG_IP_LIMIT",
+            "WORLD_RATE_LIMIT_ROOM_CATALOG_IP_PERIOD_MS",
+            120,
+            60_000,
+            "WORLD_RATE_LIMIT_ROOM_CATALOG_IP_SHORT_LIMIT",
+            "WORLD_RATE_LIMIT_ROOM_CATALOG_IP_SHORT_PERIOD_MS",
+            20,
+            10_000
+          ),
+        user:
+          rate_limit_axis.(
+            "WORLD_RATE_LIMIT_ROOM_CATALOG_USER_LIMIT",
+            "WORLD_RATE_LIMIT_ROOM_CATALOG_USER_PERIOD_MS",
+            60,
+            60_000,
+            "WORLD_RATE_LIMIT_ROOM_CATALOG_USER_SHORT_LIMIT",
+            "WORLD_RATE_LIMIT_ROOM_CATALOG_USER_SHORT_PERIOD_MS",
+            12,
+            10_000
+          )
       },
       # x00d2: lightweight epoch probe
       room_key_epoch: %{

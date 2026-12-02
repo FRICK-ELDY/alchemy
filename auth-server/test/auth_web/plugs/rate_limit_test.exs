@@ -123,6 +123,53 @@ defmodule AuthWeb.Plugs.RateLimitTest do
       assert json_response(conn, 429)
     end
 
+    test "returns 429 when the short window is exceeded (x010f)", %{conn: conn} do
+      previous = Application.get_env(:auth, RateLimit)
+
+      short_limits = %{
+        login: %{
+          ip: %{
+            limit: 10_000,
+            period_ms: 60_000,
+            short: %{limit: 2, period_ms: 10_000}
+          },
+          identifier: %{
+            limit: 10_000,
+            period_ms: 60_000,
+            short: %{limit: 2, period_ms: 10_000}
+          }
+        },
+        register: @strict_limits.register,
+        refresh: @strict_limits.refresh,
+        social_mutate: @strict_limits.social_mutate
+      }
+
+      Application.put_env(:auth, RateLimit, Keyword.put(previous || [], :limits, short_limits))
+      RateLimit.reset()
+
+      client_ip = unique_client_ip()
+      conn = with_ip(conn, client_ip)
+
+      for _ <- 1..2 do
+        response =
+          post(conn, ~p"/api/v1/auth/login", %{
+            "identifier" => "rate@example.com",
+            "password" => "Wrong-password1"
+          })
+
+        assert json_response(response, 401)
+      end
+
+      response =
+        post(conn, ~p"/api/v1/auth/login", %{
+          "identifier" => "rate@example.com",
+          "password" => "Wrong-password1"
+        })
+
+      assert %{"errors" => %{"detail" => "Too many requests"}} = json_response(response, 429)
+      assert get_resp_header(response, "retry-after") != []
+    end
+
     test "allows successful login below the limit", %{conn: conn} do
       conn =
         with_ip(conn, "10.20.30.50")

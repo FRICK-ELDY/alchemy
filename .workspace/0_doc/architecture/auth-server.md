@@ -20,6 +20,7 @@
 | S2S `GET /internal/v1/access`（visibility 判定・x0034/x0035）。**公網 Tunnel では `/internal/*` を 404**（x0043・LAN S2S は対象外） | Room の `visibility` 永続（world） |
 | prod は `AUTH_INTERNAL_TOKEN` 必須（未設定は起動失敗） | 既定 `"dev-internal-token"` を prod に残すこと |
 | Social mutate は IP + user の rate limit（x0043・429） | アクション別細粒度バケット |
+| 資格情報 HTTP（login / register / refresh / forgot / resend / reset / verify）は軸ごと短窓→長窓（x010f・429 + `retry-after`） | `/me`・logout・Social の短窓；分散共有カウンタ |
 | `GET /health` は liveness；`GET /ready` は Repo + Token.Keys（x008b・未認証）。e2e compose は auth のみ `/ready` healthcheck（world/assets の compose healthcheck は後回し） | メール送信経路・外部 IdP の疎通；`/ready` の公網レート制限 |
 
 

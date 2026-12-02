@@ -35,34 +35,36 @@ config :auth,
 # internal_token: set in dev/test only; prod requires AUTH_INTERNAL_TOKEN (runtime.exs).
 config :auth, :trusted_proxies, []
 
+# x010f: credential routes carry optional `:short` (10s floor) under each axis.
+# Long windows stay capacity planning; short windows catch sub-second bursts (#363).
 config :auth, Auth.RateLimit,
   enabled: true,
   limits: %{
     login: %{
-      ip: %{limit: 30, period_ms: 60_000},
-      identifier: %{limit: 10, period_ms: 60_000}
+      ip: %{limit: 30, period_ms: 60_000, short: %{limit: 8, period_ms: 10_000}},
+      identifier: %{limit: 10, period_ms: 60_000, short: %{limit: 3, period_ms: 10_000}}
     },
     register: %{
-      ip: %{limit: 10, period_ms: 3_600_000},
-      email: %{limit: 5, period_ms: 3_600_000}
+      ip: %{limit: 10, period_ms: 3_600_000, short: %{limit: 5, period_ms: 10_000}},
+      email: %{limit: 5, period_ms: 3_600_000, short: %{limit: 2, period_ms: 10_000}}
     },
     refresh: %{
-      ip: %{limit: 60, period_ms: 60_000},
-      token: %{limit: 20, period_ms: 60_000}
+      ip: %{limit: 60, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}},
+      token: %{limit: 20, period_ms: 60_000, short: %{limit: 5, period_ms: 10_000}}
     },
     resend_verification: %{
-      ip: %{limit: 10, period_ms: 3_600_000},
-      email: %{limit: 5, period_ms: 3_600_000}
+      ip: %{limit: 10, period_ms: 3_600_000, short: %{limit: 5, period_ms: 10_000}},
+      email: %{limit: 5, period_ms: 3_600_000, short: %{limit: 2, period_ms: 10_000}}
     },
     forgot_password: %{
-      ip: %{limit: 10, period_ms: 3_600_000},
-      email: %{limit: 5, period_ms: 3_600_000}
+      ip: %{limit: 10, period_ms: 3_600_000, short: %{limit: 5, period_ms: 10_000}},
+      email: %{limit: 5, period_ms: 3_600_000, short: %{limit: 2, period_ms: 10_000}}
     },
     reset_password: %{
-      ip: %{limit: 20, period_ms: 3_600_000}
+      ip: %{limit: 20, period_ms: 3_600_000, short: %{limit: 8, period_ms: 10_000}}
     },
     verify_email: %{
-      ip: %{limit: 30, period_ms: 3_600_000}
+      ip: %{limit: 30, period_ms: 3_600_000, short: %{limit: 10, period_ms: 10_000}}
     },
     social_mutate: %{
       ip: %{limit: 60, period_ms: 60_000},

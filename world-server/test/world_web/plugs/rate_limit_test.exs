@@ -481,4 +481,94 @@ defmodule WorldWeb.Plugs.RateLimitTest do
 
     assert %{"errors" => %{"detail" => "Too Many Requests"}} = json_response(overflow, 429)
   end
+
+  test "returns 429 when room_token short window is exceeded (x010f)", %{signer: signer} do
+    short = %{limit: 2, period_ms: 10_000}
+    long = @high
+
+    put_limits(%{
+      room_create: %{ip: long, user: long},
+      room_token: %{
+        ip: Map.put(long, :short, short),
+        user: Map.put(long, :short, short)
+      },
+      room_visibility: %{ip: long, user: long},
+      room_catalog: %{ip: long, user: long},
+      room_key_epoch: %{ip: long, jti: long},
+      host_seal: %{ip: long, jti: long},
+      host_scene: %{ip: long, jti: long},
+      place_read: %{ip: long, jti: long}
+    })
+
+    sub = "66666666-6666-6666-6666-666666666666"
+    room = "rl-token-short"
+
+    assert %{"room_id" => ^room} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, sub)
+             |> post("/api/v1/rooms", %{room_id: room})
+             |> json_response(201)
+
+    RateLimit.reset()
+    session_pub = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+    for _ <- 1..2 do
+      c =
+        build_conn()
+        |> TestAuthHelpers.put_auth(signer, sub)
+        |> post("/api/v1/rooms/#{room}/tokens", %{role: "guest", session_pub: session_pub})
+
+      assert json_response(c, 200)
+    end
+
+    overflow =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, sub)
+      |> post("/api/v1/rooms/#{room}/tokens", %{role: "guest", session_pub: session_pub})
+
+    assert %{"errors" => %{"detail" => "Too Many Requests"}} = json_response(overflow, 429)
+    assert Plug.Conn.get_resp_header(overflow, "retry-after") != []
+  end
+
+  test "returns 429 when room_catalog short window is exceeded (x010f)", %{
+    conn: conn,
+    signer: signer
+  } do
+    short = %{limit: 2, period_ms: 10_000}
+    long = @high
+
+    put_limits(%{
+      room_create: %{ip: long, user: long},
+      room_token: %{ip: long, user: long},
+      room_visibility: %{ip: long, user: long},
+      room_catalog: %{
+        ip: Map.put(long, :short, short),
+        user: Map.put(long, :short, short)
+      },
+      room_key_epoch: %{ip: long, jti: long},
+      host_seal: %{ip: long, jti: long},
+      host_scene: %{ip: long, jti: long},
+      place_read: %{ip: long, jti: long}
+    })
+
+    sub = "77777777-7777-7777-7777-777777777778"
+
+    for _ <- 1..2 do
+      c =
+        conn
+        |> TestAuthHelpers.put_auth(signer, sub)
+        |> get("/api/v1/rooms")
+
+      assert c.status in [200, 401, 403]
+      refute c.status == 429
+    end
+
+    overflow =
+      conn
+      |> TestAuthHelpers.put_auth(signer, sub)
+      |> get("/api/v1/rooms")
+
+    assert %{"errors" => %{"detail" => "Too Many Requests"}} = json_response(overflow, 429)
+    assert Plug.Conn.get_resp_header(overflow, "retry-after") != []
+  end
 end

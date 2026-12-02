@@ -3,6 +3,7 @@ import Config
 config :world, auth_internal_token: "dev-internal-token"
 config :world, max_rooms_per_owner: 100
 
+# Long windows stay loose for local/e2e DX; short floors match prod (x010f / #363).
 config :world, World.RateLimit,
   limits: %{
     room_create: %{
@@ -10,16 +11,16 @@ config :world, World.RateLimit,
       user: %{limit: 300, period_ms: 60_000}
     },
     room_token: %{
-      ip: %{limit: 300, period_ms: 60_000},
-      user: %{limit: 300, period_ms: 60_000}
+      ip: %{limit: 300, period_ms: 60_000, short: %{limit: 15, period_ms: 10_000}},
+      user: %{limit: 300, period_ms: 60_000, short: %{limit: 8, period_ms: 10_000}}
     },
     room_visibility: %{
       ip: %{limit: 300, period_ms: 60_000},
       user: %{limit: 300, period_ms: 60_000}
     },
     room_catalog: %{
-      ip: %{limit: 300, period_ms: 60_000},
-      user: %{limit: 300, period_ms: 60_000}
+      ip: %{limit: 300, period_ms: 60_000, short: %{limit: 20, period_ms: 10_000}},
+      user: %{limit: 300, period_ms: 60_000, short: %{limit: 12, period_ms: 10_000}}
     },
     room_key_epoch: %{
       ip: %{limit: 300, period_ms: 60_000},

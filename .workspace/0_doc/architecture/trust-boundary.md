@@ -59,8 +59,9 @@ flowchart TB
 
 | 経路 | 偽 / 不正リクエストの被害 | 現状の防御 | 保証しない |
 |:---|:---|:---|:---|
-| auth `/api/*` | 資格情報窃取・なりすまし JWT | TLS（Tunnel prod）+ 認証フロー；release シード fail-closed（x001e）；Social mutate rate limit（x0043） | `/dev/*` を公網に出すこと |
+| auth `/api/*` | 資格情報窃取・なりすまし JWT | TLS（Tunnel prod）+ 認証フロー；release シード fail-closed（x001e）；Social mutate rate limit（x0043）；資格情報 HTTP 短長窓（x010f） | `/dev/*` を公網に出すこと |
 | world host-token HTTP | 漏えい Token 連打で seal Port / scene DB 増幅 | 操作別 IP + `room_id\|jti` rate limit（x0084；PoP は x0081） | 検証前 jti の真正性 alone |
+| world guest token / catalog | 短時間連打で token 発行・ACL 一覧を増幅 | `room_token` / `room_catalog` 短長窓（x010f；IP+user） | create / visibility / host-token 短窓 |
 | auth `/internal/*` | S2S 門番の公網露出 | Tunnel ingress 404（x0043・`/dev/*` と同型）；LAN は `x-alchemy-internal-token` | Cloudflare Access |
 | world Room Token / scene / seal | 不正入室・偽 scene；takeover host による canonical 改ざん | Bearer + host role（x0021）+ **cnf.spk PoP**（x0081）+ **PoP nonce 一回限り**（x00d4；`{jti,nonce}` ETS・`exp=pop_ts+skew`）+ owner 系 + visibility ACL（x0034–x0036）+ **canonical scene は owner ∪ editor_subs**（x009d）+ **session_overlay**（x009e；host 交代/dormant で破棄+rev bump・atomic packed CAS）+ **takeover = owner ∪ eligible_host_subs**（x009e） | Group ACL / Dash Permissions UI；overlay→canonical Save；署名 HostDelegation JWT；session 秘密鍵+Token 漏洩；world 再起動後の ETS 揮発；downstream 失敗時の nonce 解放 |
 | assets GET/PUT | 容量食い・他人 blob 読み・Rug Pull / SSRF 等 | Bearer + Quota 原子更新（x002d）；BlobGrant 台帳（x004f）。GET は常時 Grant または PlaceRead（x006b/x006c・[assets-server.md](assets-server.md)）。**配置経路の所有権ロンダリングは下の SpawnTicket 行で閉じる**（x00b5）。詳細は [assets-threat-model.md](assets-threat-model.md) | PoP・Immutable Tag・access→Grant 本移設等（[assets-server-draft.md](assets-server-draft.md) / 脅威モデル目標列）；CAS 層 alone での配置バインド |
@@ -102,6 +103,7 @@ flowchart TB
 | x0070 | headless trust consumer + WAN 否定系 E2E（偽 seal で watermark 不変；wildcard でも他室平文不可） |
 | x0087 | 実 host WAN 一往復（CSR→credential worker→sealed Frame Accept；no-cert / guest sim put 非配送 / 旧 epoch は local `process_manifest_bytes`） |
 | x0088 | Relay Agent allocate: 検証済み sub + peer IP 短長窓 throughput（429 + Retry-After；openssl 前） |
+| x010f | auth 資格情報 HTTP + world `room_token` / `room_catalog` 短長窓（429 + `retry-after`；#363） |
 | x00b0 | `…/sim_state` queryable（計画 handover；guest ACL deny） |
 | x00b2 | `…/edit` 提案＋確定レーン（Dual-auth / control_seq / tip 非巻戻し） |
 | x00b3 | edit live ops bridge（overlay / tip 契約の後続） |

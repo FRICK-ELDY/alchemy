@@ -28,7 +28,8 @@ defmodule AlchemyRateLimit do
 
   Optional:
 
-  - `:buckets` — keyword list `bucket => {action, axis}` for cleanup / telemetry labels
+  - `:buckets` — keyword list `bucket => {action, axis}` or
+    `bucket => {action, axis, :short}` (x010f short window) for cleanup / telemetry labels
   - `:log_event` — string for structured log `event` field (default `"rate_limit.throttle"`)
   """
   def start_link(opts) do
@@ -165,7 +166,8 @@ defmodule AlchemyRateLimit do
 
   defp bucket_parts(buckets, bucket) do
     case Keyword.fetch(buckets, bucket) do
-      {:ok, parts} -> parts
+      {:ok, {action, axis}} -> {action, axis}
+      {:ok, {action, axis, :short}} -> {action, :"#{axis}_short"}
       :error -> {:unknown, bucket}
     end
   end
@@ -185,8 +187,8 @@ defmodule AlchemyRateLimit do
       limits =
         Application.get_env(state.otp_app, state.config_key, []) |> Keyword.get(:limits, %{})
 
-      for {bucket, {action, axis}} <- state.buckets do
-        case get_in(limits, [action, axis, :period_ms]) do
+      for {bucket, parts} <- state.buckets do
+        case period_ms_for(limits, parts) do
           period_ms when is_integer(period_ms) and period_ms > 0 ->
             cutoff_window = div(now, period_ms) - 2
 
@@ -199,5 +201,15 @@ defmodule AlchemyRateLimit do
         end
       end
     end
+  end
+
+  # Long window: `{action, axis}` → `limits[action][axis].period_ms`
+  # Short window (x010f): `{action, axis, :short}` → `limits[action][axis].short.period_ms`
+  defp period_ms_for(limits, {action, axis}) do
+    get_in(limits, [action, axis, :period_ms])
+  end
+
+  defp period_ms_for(limits, {action, axis, :short}) do
+    get_in(limits, [action, axis, :short, :period_ms])
   end
 end

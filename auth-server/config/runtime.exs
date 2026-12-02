@@ -175,76 +175,171 @@ if config_env() == :prod do
     end
   end
 
+  # x010f: long + optional short (burst) windows; short defaults match config.exs.
+  rate_limit_axis = fn long_limit_env,
+                       long_period_env,
+                       long_limit,
+                       long_period,
+                       short_limit_env,
+                       short_period_env,
+                       short_limit,
+                       short_period ->
+    %{
+      limit: rate_limit_env_integer.(long_limit_env, long_limit),
+      period_ms: rate_limit_env_integer.(long_period_env, long_period),
+      short: %{
+        limit: rate_limit_env_integer.(short_limit_env, short_limit),
+        period_ms: rate_limit_env_integer.(short_period_env, short_period)
+      }
+    }
+  end
+
   rate_limit_limits = %{
     login: %{
-      ip: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_LOGIN_IP_LIMIT", 30),
-        period_ms: rate_limit_env_integer.("AUTH_RATE_LIMIT_LOGIN_IP_PERIOD_MS", 60_000)
-      },
-      identifier: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_LOGIN_IDENTIFIER_LIMIT", 10),
-        period_ms: rate_limit_env_integer.("AUTH_RATE_LIMIT_LOGIN_IDENTIFIER_PERIOD_MS", 60_000)
-      }
+      ip:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_LOGIN_IP_LIMIT",
+          "AUTH_RATE_LIMIT_LOGIN_IP_PERIOD_MS",
+          30,
+          60_000,
+          "AUTH_RATE_LIMIT_LOGIN_IP_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_LOGIN_IP_SHORT_PERIOD_MS",
+          8,
+          10_000
+        ),
+      identifier:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_LOGIN_IDENTIFIER_LIMIT",
+          "AUTH_RATE_LIMIT_LOGIN_IDENTIFIER_PERIOD_MS",
+          10,
+          60_000,
+          "AUTH_RATE_LIMIT_LOGIN_IDENTIFIER_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_LOGIN_IDENTIFIER_SHORT_PERIOD_MS",
+          3,
+          10_000
+        )
     },
     register: %{
-      ip: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_REGISTER_IP_LIMIT", 10),
-        period_ms: rate_limit_env_integer.("AUTH_RATE_LIMIT_REGISTER_IP_PERIOD_MS", 3_600_000)
-      },
-      email: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_REGISTER_EMAIL_LIMIT", 5),
-        period_ms: rate_limit_env_integer.("AUTH_RATE_LIMIT_REGISTER_EMAIL_PERIOD_MS", 3_600_000)
-      }
+      ip:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_REGISTER_IP_LIMIT",
+          "AUTH_RATE_LIMIT_REGISTER_IP_PERIOD_MS",
+          10,
+          3_600_000,
+          "AUTH_RATE_LIMIT_REGISTER_IP_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_REGISTER_IP_SHORT_PERIOD_MS",
+          5,
+          10_000
+        ),
+      email:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_REGISTER_EMAIL_LIMIT",
+          "AUTH_RATE_LIMIT_REGISTER_EMAIL_PERIOD_MS",
+          5,
+          3_600_000,
+          "AUTH_RATE_LIMIT_REGISTER_EMAIL_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_REGISTER_EMAIL_SHORT_PERIOD_MS",
+          2,
+          10_000
+        )
     },
     refresh: %{
-      ip: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_REFRESH_IP_LIMIT", 60),
-        period_ms: rate_limit_env_integer.("AUTH_RATE_LIMIT_REFRESH_IP_PERIOD_MS", 60_000)
-      },
-      token: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_REFRESH_TOKEN_LIMIT", 20),
-        period_ms: rate_limit_env_integer.("AUTH_RATE_LIMIT_REFRESH_TOKEN_PERIOD_MS", 60_000)
-      }
+      ip:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_REFRESH_IP_LIMIT",
+          "AUTH_RATE_LIMIT_REFRESH_IP_PERIOD_MS",
+          60,
+          60_000,
+          "AUTH_RATE_LIMIT_REFRESH_IP_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_REFRESH_IP_SHORT_PERIOD_MS",
+          15,
+          10_000
+        ),
+      token:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_REFRESH_TOKEN_LIMIT",
+          "AUTH_RATE_LIMIT_REFRESH_TOKEN_PERIOD_MS",
+          20,
+          60_000,
+          "AUTH_RATE_LIMIT_REFRESH_TOKEN_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_REFRESH_TOKEN_SHORT_PERIOD_MS",
+          5,
+          10_000
+        )
     },
     resend_verification: %{
-      ip: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_RESEND_VERIFICATION_IP_LIMIT", 10),
-        period_ms:
-          rate_limit_env_integer.("AUTH_RATE_LIMIT_RESEND_VERIFICATION_IP_PERIOD_MS", 3_600_000)
-      },
-      email: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_RESEND_VERIFICATION_EMAIL_LIMIT", 5),
-        period_ms:
-          rate_limit_env_integer.(
-            "AUTH_RATE_LIMIT_RESEND_VERIFICATION_EMAIL_PERIOD_MS",
-            3_600_000
-          )
-      }
+      ip:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_RESEND_VERIFICATION_IP_LIMIT",
+          "AUTH_RATE_LIMIT_RESEND_VERIFICATION_IP_PERIOD_MS",
+          10,
+          3_600_000,
+          "AUTH_RATE_LIMIT_RESEND_VERIFICATION_IP_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_RESEND_VERIFICATION_IP_SHORT_PERIOD_MS",
+          5,
+          10_000
+        ),
+      email:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_RESEND_VERIFICATION_EMAIL_LIMIT",
+          "AUTH_RATE_LIMIT_RESEND_VERIFICATION_EMAIL_PERIOD_MS",
+          5,
+          3_600_000,
+          "AUTH_RATE_LIMIT_RESEND_VERIFICATION_EMAIL_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_RESEND_VERIFICATION_EMAIL_SHORT_PERIOD_MS",
+          2,
+          10_000
+        )
     },
     forgot_password: %{
-      ip: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_FORGOT_PASSWORD_IP_LIMIT", 10),
-        period_ms:
-          rate_limit_env_integer.("AUTH_RATE_LIMIT_FORGOT_PASSWORD_IP_PERIOD_MS", 3_600_000)
-      },
-      email: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_FORGOT_PASSWORD_EMAIL_LIMIT", 5),
-        period_ms:
-          rate_limit_env_integer.("AUTH_RATE_LIMIT_FORGOT_PASSWORD_EMAIL_PERIOD_MS", 3_600_000)
-      }
+      ip:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_FORGOT_PASSWORD_IP_LIMIT",
+          "AUTH_RATE_LIMIT_FORGOT_PASSWORD_IP_PERIOD_MS",
+          10,
+          3_600_000,
+          "AUTH_RATE_LIMIT_FORGOT_PASSWORD_IP_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_FORGOT_PASSWORD_IP_SHORT_PERIOD_MS",
+          5,
+          10_000
+        ),
+      email:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_FORGOT_PASSWORD_EMAIL_LIMIT",
+          "AUTH_RATE_LIMIT_FORGOT_PASSWORD_EMAIL_PERIOD_MS",
+          5,
+          3_600_000,
+          "AUTH_RATE_LIMIT_FORGOT_PASSWORD_EMAIL_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_FORGOT_PASSWORD_EMAIL_SHORT_PERIOD_MS",
+          2,
+          10_000
+        )
     },
     reset_password: %{
-      ip: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_RESET_PASSWORD_IP_LIMIT", 20),
-        period_ms:
-          rate_limit_env_integer.("AUTH_RATE_LIMIT_RESET_PASSWORD_IP_PERIOD_MS", 3_600_000)
-      }
+      ip:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_RESET_PASSWORD_IP_LIMIT",
+          "AUTH_RATE_LIMIT_RESET_PASSWORD_IP_PERIOD_MS",
+          20,
+          3_600_000,
+          "AUTH_RATE_LIMIT_RESET_PASSWORD_IP_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_RESET_PASSWORD_IP_SHORT_PERIOD_MS",
+          8,
+          10_000
+        )
     },
     verify_email: %{
-      ip: %{
-        limit: rate_limit_env_integer.("AUTH_RATE_LIMIT_VERIFY_EMAIL_IP_LIMIT", 30),
-        period_ms: rate_limit_env_integer.("AUTH_RATE_LIMIT_VERIFY_EMAIL_IP_PERIOD_MS", 3_600_000)
-      }
+      ip:
+        rate_limit_axis.(
+          "AUTH_RATE_LIMIT_VERIFY_EMAIL_IP_LIMIT",
+          "AUTH_RATE_LIMIT_VERIFY_EMAIL_IP_PERIOD_MS",
+          30,
+          3_600_000,
+          "AUTH_RATE_LIMIT_VERIFY_EMAIL_IP_SHORT_LIMIT",
+          "AUTH_RATE_LIMIT_VERIFY_EMAIL_IP_SHORT_PERIOD_MS",
+          10,
+          10_000
+        )
     },
     social_mutate: %{
       ip: %{
