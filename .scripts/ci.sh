@@ -237,15 +237,22 @@ run_assets_docker() {
     return
   fi
   step "docker compose build assets" docker compose -f "$compose" build assets
-  # x00d1 / P2-6: isolate CI deps/_build from the named volumes used by a local
+  # x00d1: isolate CI deps/_build from the named volumes used by a local
   # `docker compose up` assets container (shared volumes caused credo compile flakes).
+  # x010b / P2-3: named alchemy-ci-assets-{deps,build}. `mix clean --deps` first
+  # so stale `_build/**/dep.app` (lock bump) and test-support beams cannot make
+  # deps.get / -Werror fail. Hex fetch cache stays in the deps volume; beams are
+  # rebuilt each run (intentional wall-clock tradeoff vs dangling anonymous volumes:
+  # compose `run --rm` does not remove anonymous volumes, unlike `docker run --rm`).
+  # MSYS_NO_PATHCONV=1: Git Bash must not rewrite `/app/deps` and `/app/_build`
+  # in -v destinations (otherwise host bind `.:/app` deps leak through).
   # x001e: force local CAS so developer assets-server/.env (R2) cannot affect mix test
-  step "assets mix checks (Docker)" docker compose -f "$compose" run --rm --entrypoint "" \
+  step "assets mix checks (Docker)" env MSYS_NO_PATHCONV=1 docker compose -f "$compose" run --rm --entrypoint "" \
     -v alchemy-ci-assets-deps:/app/deps \
     -v alchemy-ci-assets-build:/app/_build \
     -e MIX_ENV=test \
     -e ASSETS_CAS_BACKEND=local \
-    assets sh -c 'mix deps.get && mix hex.audit && mix format --check-formatted && mix compile --warnings-as-errors && mix credo --strict && mix test'
+    assets sh -c 'mix clean --deps && mix deps.get && mix hex.audit && mix format --check-formatted && mix compile --warnings-as-errors && mix credo --strict && mix test'
 }
 
 echo "Alchemy local CI (target=${TARGET})"
