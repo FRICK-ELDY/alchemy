@@ -1,0 +1,195 @@
+//! Per-slot Grab: apply / release, pass / place held, Grab target collection.
+
+use super::*;
+
+impl PhysicsWorld {
+    #[allow(dead_code)]
+    pub fn pass_held(&mut self, from_slot: usize, to_slot: usize) -> bool {
+        if from_slot >= self.slot_count || to_slot >= self.slot_count || from_slot == to_slot {
+            return false;
+        }
+        let Some(g) = self.grabs[from_slot] else {
+            return false;
+        };
+        if self.grabs[to_slot].is_some() {
+            return false;
+        }
+        let (fx, fy, fz) = self.user_root_translation(from_slot);
+        let (tx, ty, tz) = self.user_root_translation(to_slot);
+        if !crate::finite::within_grab_start_distance((fx, fy, fz), (tx, ty, tz)) {
+            return false;
+        }
+        let held_id = self.boxes.entity_ids[g.index];
+        let holder_to = Self::user_root_entity_id(to_slot);
+        let (bx, by, bz) = self.box_pose(g.index).0;
+        let raw = [bx - tx, by - ty, bz - tz];
+        let (ox, oy, oz) = crate::finite::clamp_hold_offset(raw[0], raw[1], raw[2]);
+        let new_g = ActiveGrab {
+            index: g.index,
+            offset: [ox, oy, oz],
+        };
+        if self.slots.attach_held(holder_to, held_id).is_err() {
+            return false;
+        }
+        self.grabs[from_slot] = None;
+        self.grab_aims[to_slot] = [tx, ty, tz];
+        self.grabs[to_slot] = Some(new_g);
+        self.set_grabbed_bit(held_id, true);
+        true
+    }
+
+    #[allow(dead_code)]
+    pub fn place_held(&mut self, slot: usize) -> bool {
+        if slot >= self.slot_count || self.grabs[slot].is_none() {
+            return false;
+        }
+        self.release_grab(slot);
+        true
+    }
+
+    pub(super) fn box_held_by_other(&self, slot: usize, box_index: usize) -> bool {
+        self.grabs[..self.slot_count]
+            .iter()
+            .enumerate()
+            .any(|(s, g)| s != slot && g.map(|ag| ag.index == box_index).unwrap_or(false))
+    }
+
+    pub fn apply_grab(
+        &mut self,
+        slot: usize,
+        want_grab: bool,
+        entity_id: u32,
+        aim: (f32, f32, f32),
+    ) {
+        if slot >= self.user_root_slot_count() {
+            return;
+        }
+        if !want_grab {
+            self.release_grab(slot);
+            return;
+        }
+        let (ux, uy, uz) = self.user_root_translation(slot);
+        let (ax, ay, az) = crate::finite::clamp_hold_aim((ux, uy, uz), aim);
+        self.grab_aims[slot] = [ax, ay, az];
+        if self.grabs[slot].is_some() {
+            return;
+        }
+        let Some(index) = self.entity_index(entity_id) else {
+            return;
+        };
+        if self.box_held_by_other(slot, index) {
+            return;
+        }
+        let (tx, ty, tz) = self.box_pose(index).0;
+        if !crate::finite::within_grab_start_distance((ux, uy, uz), (tx, ty, tz)) {
+            return;
+        }
+        let raw = [tx - ax, ty - ay, tz - az];
+        let (ox, oy, oz) = crate::finite::clamp_hold_offset(raw[0], raw[1], raw[2]);
+        let held_id = self.boxes.entity_ids[index];
+        let holder = Self::user_root_entity_id(slot);
+        if self.slots.attach_held(holder, held_id).is_err() {
+            return;
+        }
+        self.grabs[slot] = Some(ActiveGrab {
+            index,
+            offset: [ox, oy, oz],
+        });
+        self.set_grabbed_bit(held_id, true);
+    }
+
+    pub(super) fn set_grabbed_bit(&mut self, held_id: u32, grabbed: bool) {
+        let Some(handle) = self.entity_rows.get(&held_id).copied() else {
+            return;
+        };
+        let idx = handle.row_id as usize;
+        let mask = self.world.curr.readiness[idx];
+        self.world.curr.readiness[idx] = if grabbed {
+            mask.with_bits(ReadinessMask::GRABBED)
+                .without_bits(ReadinessMask::SLEEPING)
+        } else {
+            mask.without_bits(ReadinessMask::GRABBED)
+        };
+    }
+
+    pub(super) fn release_grab(&mut self, slot: usize) {
+        let Some(g) = self.grabs[slot].take() else {
+            return;
+        };
+        let held_id = self.boxes.entity_ids[g.index];
+        self.slots.clear_held(held_id);
+        self.set_grabbed_bit(held_id, false);
+        if let Some(handle) = self.entity_rows.get(&held_id).copied() {
+            let idx = handle.row_id as usize;
+            // Drop from rest (no throw impulse — non-guarantee).
+            self.world.curr.world_transforms[idx].frame_delta_xyz = [0.0, 0.0, 0.0];
+        }
+        // Align with Intent/spawn/`release_slot`: mask/delta change is outside XPBD displace.
+        self.publish_dirty = true;
+    }
+
+    pub fn release_slot(&mut self, slot: usize) {
+        if slot >= self.user_root_slot_count() {
+            return;
+        }
+        self.release_grab(slot);
+        let (sx, sy, sz) = self.user_root_spawns[slot];
+        let rot = self.user_root_quats[slot];
+        let Some(handle) = self.user_root_rows[slot] else {
+            return;
+        };
+        let scale = self.scale_for(Self::user_root_entity_id(slot));
+        let xf = xf_at([sx as f64, sy as f64, sz as f64], rot, scale, 0.0);
+        let _ = self.world.curr.set_transform(handle.row_id, xf);
+        let idx = handle.row_id as usize;
+        if idx < self.world.prev.len() {
+            self.world.prev.world_transforms[idx] = xf;
+        }
+        self.publish_dirty = true;
+    }
+
+    pub fn grab_entity_id(&self, slot: usize) -> Option<u32> {
+        if slot >= self.slot_count {
+            return None;
+        }
+        self.grabs[slot].map(|ag| self.boxes.entity_ids[ag.index])
+    }
+
+    /// Box SoA index held by `slot`, if any (wire holder fill · x00af).
+    pub fn grabbed_box_index(&self, slot: usize) -> Option<usize> {
+        if slot >= self.slot_count {
+            return None;
+        }
+        self.grabs[slot].map(|ag| ag.index)
+    }
+
+    pub(super) fn has_active_grab(&self) -> bool {
+        self.grabs[..self.slot_count].iter().any(|g| g.is_some())
+    }
+
+    pub(super) fn collect_grab_targets_into(&mut self) {
+        self.grab_targets_scratch.clear();
+        for slot in 0..self.slot_count {
+            let Some(g) = self.grabs[slot] else {
+                continue;
+            };
+            let held_id = self.boxes.entity_ids[g.index];
+            let Some(handle) = self.entity_rows.get(&held_id) else {
+                continue;
+            };
+            let aim = self.grab_aims[slot];
+            let before = self.grab_targets_scratch.capacity();
+            self.grab_targets_scratch.push((
+                handle.row_id,
+                [
+                    (aim[0] + g.offset[0]) as f64,
+                    (aim[1] + g.offset[1]) as f64,
+                    (aim[2] + g.offset[2]) as f64,
+                ],
+            ));
+            if self.grab_targets_scratch.capacity() > before {
+                self.world.hot_grows.record_grow();
+            }
+        }
+    }
+}

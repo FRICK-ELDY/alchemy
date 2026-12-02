@@ -1,0 +1,1126 @@
+//! Epoch / Arena sim path: construction, `step_dt`, FrameBridge barrier, hierarchy, ground / sanitize / frame delta.
+
+use super::*;
+
+pub(super) fn parse_blake3_hex32(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, chunk) in hex.as_bytes().chunks(2).enumerate() {
+        let hi = from_hex_nibble(chunk[0])?;
+        let lo = from_hex_nibble(chunk[1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+pub(super) fn from_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Pre-patch snapshot of `asset_atoms` for live `SetAssetAtom` (only patch kind live queues).
+pub(super) fn backup_live_asset_atoms(
+    sheet: &EpochSheet,
+    patches: &[PendingPatch],
+) -> Vec<(u32, [u8; 32])> {
+    let mut out = Vec::new();
+    for patch in patches {
+        if let PendingPatch::SetAssetAtom { row_id, .. } = *patch {
+            let idx = row_id as usize;
+            if idx < sheet.asset_atoms.len() {
+                out.push((row_id, sheet.asset_atoms[idx]));
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn restore_live_asset_atoms(
+    sheet: &mut EpochSheet,
+    backup: &[(u32, [u8; 32])],
+    epoch_before: u64,
+) {
+    for &(row_id, atom) in backup {
+        let idx = row_id as usize;
+        if idx < sheet.asset_atoms.len() {
+            sheet.asset_atoms[idx] = atom;
+        }
+        sheet.clear_dirty_row(row_id);
+    }
+    // `apply_patches` bumps epoch even when some patches Err — rewind with the atoms.
+    sheet.epoch_id = epoch_before;
+}
+
+pub(super) fn entry_quat_xyzw(entry: &SceneEntry) -> [f32; 4] {
+    let [qx, qy, qz, qw] = scene_entry_quat_xyzw(entry);
+    [qx as f32, qy as f32, qz as f32, qw as f32]
+}
+
+/// Bake FlatTopology from SceneEntry.parent_entity_id (x00b8 creative boot).
+pub(super) fn seed_topo_from_scene_parents(
+    entity_rows: &HashMap<u32, NodeHandle>,
+    entries: &[SceneEntry],
+    sheet_len: usize,
+) -> FlatTopology {
+    if sheet_len == 0 {
+        return FlatTopology::default();
+    }
+    let mut parents = vec![u32::MAX; sheet_len];
+    for entry in entries {
+        let Some(child) = entity_rows.get(&entry.entity_id) else {
+            continue;
+        };
+        let idx = child.row_id as usize;
+        if idx >= parents.len() {
+            continue;
+        }
+        parents[idx] = if entry.parent_entity_id == 0 {
+            u32::MAX
+        } else if let Some(parent) = entity_rows.get(&entry.parent_entity_id) {
+            parent.row_id
+        } else {
+            u32::MAX
+        };
+    }
+    match FlatTopology::from_parents(parents) {
+        Ok(topo) => topo,
+        Err(err) => {
+            log::warn!("scene parent topo bake failed: {err:?}; using flat roots");
+            FlatTopology::flat_roots(sheet_len)
+        }
+    }
+}
+
+pub(super) fn entry_scale_f32(entry: &SceneEntry) -> [f32; 3] {
+    let [sx, sy, sz] = scene_entry_scale(entry);
+    [sx as f32, sy as f32, sz as f32]
+}
+
+pub(super) fn boxed_zero_entity_of() -> Box<[u32; ENTITIES_PER_PAGE]> {
+    vec![0u32; ENTITIES_PER_PAGE]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("len == ENTITIES_PER_PAGE"))
+}
+
+pub(super) fn xf_at(
+    pos: [f64; 3],
+    rot: [f32; 4],
+    scale: [f32; 3],
+    inv_mass: f64,
+) -> WorldTransformf64 {
+    WorldTransformf64 {
+        position: pos,
+        inv_mass,
+        rotation: rot,
+        scale,
+        frame_delta_xyz: [0.0, 0.0, 0.0],
+        flags: 0,
+        _pad0: 0,
+        _pad1: [0; 4],
+    }
+}
+
+pub(super) fn support_half_y(shape: &ColliderShape) -> f64 {
+    match shape.shape_type {
+        ColliderShape::SPHERE => shape.extents[0] as f64,
+        ColliderShape::CAPSULE => (shape.extents[0] + shape.extents[1]) as f64,
+        ColliderShape::BOX => shape.extents[1] as f64,
+        _ => shape.extents[0] as f64,
+    }
+}
+
+pub(super) fn alloc_dynamic_sphere(
+    world: &mut XpbdWorld,
+    pos: [f64; 3],
+    rot: [f32; 4],
+    scale: [f32; 3],
+    entity_id: u32,
+    radius: f32,
+    mesh: bool,
+) -> NodeHandle {
+    let handle = world.curr.alloc_row();
+    let xf = xf_at(pos, rot, scale, 1.0);
+    let _ = world.curr.set_transform(handle.row_id, xf);
+    world.curr.colliders[handle.row_id as usize] = ColliderShape {
+        shape_type: ColliderShape::SPHERE,
+        extents: [radius, 0.0, 0.0],
+    };
+    let mut mask = ReadinessMask(
+        ReadinessMask::ALLOCATED
+            | ReadinessMask::TRANSFORM
+            | ReadinessMask::COLLIDER
+            | ReadinessMask::DYNAMIC,
+    );
+    if mesh {
+        mask = mask.with_bits(ReadinessMask::MESH);
+    }
+    world.curr.readiness[handle.row_id as usize] = mask;
+    world.curr.owner_scope[handle.row_id as usize] = entity_id;
+    handle
+}
+
+pub(super) fn user_root_slot_of(entity_id: u32) -> Option<usize> {
+    if entity_id >= USER_ROOT_ENTITY_FIRST
+        && entity_id < USER_ROOT_ENTITY_FIRST + USER_ROOT_SLOTS_MAX as u32
+    {
+        Some((entity_id - USER_ROOT_ENTITY_FIRST) as usize)
+    } else {
+        None
+    }
+}
+
+impl PhysicsWorld {
+    /// Build physics from world-authored Manifest entries (x0027 / x004d / x0093).
+    /// Uses [`SimBackendKind::EpochXpbd`] (tests / callers that do not select a backend).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn from_entries(entries: &[SceneEntry], loco_mode: LocoMode, move_speed: f32) -> Self {
+        Self::from_entries_with_backend(entries, loco_mode, move_speed, SimBackendKind::EpochXpbd)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Like [`Self::from_entries`], with explicit [`SimBackendKind`] (x00ad).
+    ///
+    /// Failures (capacity / invalid Manifest roots) are `Err` — same class as bad
+    /// `ALCHEMY_SIM_BACKEND` (startup failure, not silent fallback).
+    pub fn from_entries_with_backend(
+        entries: &[SceneEntry],
+        loco_mode: LocoMode,
+        move_speed: f32,
+        backend: SimBackendKind,
+    ) -> Result<Self, String> {
+        let slots = user_root_slots_from_entries(entries).map_err(|e| e.to_string())?;
+
+        let mut colors = HashMap::new();
+        let mut scene_flags: HashMap<u32, u32> = HashMap::new();
+        let mut scales: HashMap<u32, [f32; 3]> = HashMap::new();
+        let mut boxes = CuboidBoxes::empty();
+        let mut meshes: Vec<u32> = Vec::new();
+        let mut user_root_spawns = [(0.0_f32, 1.6_f32, 6.0_f32); USER_ROOT_SLOTS_MAX];
+        let mut user_root_quats = [[0.0_f32, 0.0, 0.0, 1.0]; USER_ROOT_SLOTS_MAX];
+        let mut roots_seen = [false; USER_ROOT_SLOTS_MAX];
+
+        let mut world = XpbdWorld::new(entries.len() + 8);
+        world.gravity = [0.0, DEMO_GRAVITY_Y, 0.0];
+        world.substeps = 4;
+        let mut entity_rows = HashMap::new();
+
+        for entry in entries {
+            colors.insert(entry.entity_id, scene_entry_color_rgba(entry));
+            scene_flags.insert(entry.entity_id, entry.flags);
+            scales.insert(entry.entity_id, entry_scale_f32(entry));
+            let rot = entry_quat_xyzw(entry);
+            let scale = entry_scale_f32(entry);
+            let pos = [entry.x, entry.y, entry.z];
+
+            match classify_scene_entry(entry) {
+                EntityKind::UserRoot => {
+                    let slot = (entry.entity_id - USER_ROOT_ENTITY_FIRST) as usize;
+                    if slot < slots {
+                        user_root_spawns[slot] = (entry.x as f32, entry.y as f32, entry.z as f32);
+                        user_root_quats[slot] = rot;
+                        roots_seen[slot] = true;
+                    }
+                }
+                EntityKind::Mesh => {
+                    if entry.half_extent > 0.0 {
+                        log::warn!(
+                            "scene entry {} has blake3 + half_extent; mesh wins (box ignored)",
+                            entry.entity_id
+                        );
+                    }
+                    if meshes.contains(&entry.entity_id) {
+                        log::warn!(
+                            "duplicate mesh entity_id {}; skipping collider",
+                            entry.entity_id
+                        );
+                        continue;
+                    }
+                    let handle = alloc_dynamic_sphere(
+                        &mut world,
+                        pos,
+                        rot,
+                        scale,
+                        entry.entity_id,
+                        PHYS_BALL_RADIUS,
+                        true,
+                    );
+                    entity_rows.insert(entry.entity_id, handle);
+                    meshes.push(entry.entity_id);
+                }
+                EntityKind::Box => {
+                    let he = entry.half_extent;
+                    let can_grab = scene_entry_grabbable(entry.flags);
+                    let handle = world.curr.alloc_row();
+                    let inv_mass = if can_grab { 1.0 } else { 0.0 };
+                    let xf = xf_at(pos, rot, scale, inv_mass);
+                    let _ = world.curr.set_transform(handle.row_id, xf);
+                    world.curr.colliders[handle.row_id as usize] = ColliderShape {
+                        shape_type: ColliderShape::BOX,
+                        extents: [he, he, he],
+                    };
+                    let mut mask = ReadinessMask(
+                        ReadinessMask::ALLOCATED
+                            | ReadinessMask::TRANSFORM
+                            | ReadinessMask::COLLIDER,
+                    );
+                    if can_grab {
+                        mask = mask.with_bits(ReadinessMask::DYNAMIC);
+                    }
+                    world.curr.readiness[handle.row_id as usize] = mask;
+                    world.curr.owner_scope[handle.row_id as usize] = entry.entity_id;
+                    entity_rows.insert(entry.entity_id, handle);
+                    boxes.entity_ids.push(entry.entity_id);
+                    boxes.grabbable.push(can_grab);
+                    boxes.half_extents.push(he);
+                }
+                EntityKind::Ignored => {}
+            }
+        }
+
+        let mut user_root_rows = [None; USER_ROOT_SLOTS_MAX];
+        for slot in 0..slots {
+            let (ux, uy, uz) = user_root_spawns[slot];
+            let rot = user_root_quats[slot];
+            let id = USER_ROOT_ENTITY_FIRST + slot as u32;
+            let handle = world.curr.alloc_row();
+            let scale = scales.get(&id).copied().unwrap_or([1.0, 1.0, 1.0]);
+            let xf = xf_at([ux as f64, uy as f64, uz as f64], rot, scale, 0.0);
+            let _ = world.curr.set_transform(handle.row_id, xf);
+            world.curr.colliders[handle.row_id as usize] = ColliderShape {
+                shape_type: ColliderShape::SPHERE,
+                extents: [USER_ROOT_SENSOR_RADIUS, 0.0, 0.0],
+            };
+            world.curr.readiness[handle.row_id as usize] = ReadinessMask(
+                ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
+            );
+            world.curr.owner_scope[handle.row_id as usize] = id;
+            entity_rows.insert(id, handle);
+            user_root_rows[slot] = Some(handle);
+            scales.entry(id).or_insert([1.0, 1.0, 1.0]);
+            if !roots_seen[slot] {
+                colors.insert(id, user_root_color(slot));
+            }
+        }
+
+        xpbd::sync_prev_capacity(&mut world);
+        world.prev = world.curr.clone();
+        // Initial horizontal kick via frame_delta (survives commit; x0093 Verlet handoff).
+        for &id in &meshes {
+            if let Some(h) = entity_rows.get(&id) {
+                let i = h.row_id as usize;
+                world.curr.world_transforms[i].frame_delta_xyz =
+                    [0.1 * DEFAULT_DT as f32, 0.0, 0.05 * DEFAULT_DT as f32];
+                world.prev.world_transforms[i].frame_delta_xyz =
+                    world.curr.world_transforms[i].frame_delta_xyz;
+            }
+        }
+
+        let speed = if move_speed > 0.0 {
+            move_speed
+        } else {
+            DEFAULT_MOVE_SPEED
+        };
+
+        let snapshots = EpochSnapshotPair::new(world.prev.clone(), world.curr.clone());
+        let scene_bounds = SceneBounds::default();
+        let mvcc = match backend {
+            SimBackendKind::EpochXpbd => None,
+            SimBackendKind::MvccXpbd => {
+                if world.curr.len() > ENTITIES_PER_PAGE {
+                    return Err(format!(
+                        "mvcc_xpbd requires sheet len ≤ {ENTITIES_PER_PAGE}, got {}",
+                        world.curr.len()
+                    ));
+                }
+                let mut adapter = PageXpbdAdapter::new(scene_bounds);
+                adapter.set_gravity(world.gravity);
+                adapter.set_substeps(world.substeps);
+                // Page / entity_of allocated first so `Box::new(HostMvccState { … })`
+                // does not also keep a by-value ~79KiB page in that temporary.
+                let page = HotPhysicsPage::zeroed_boxed();
+                let entity_of = boxed_zero_entity_of();
+                Some(Box::new(HostMvccState {
+                    adapter,
+                    page,
+                    // Single live page: capacity 1 (not snapshot cap 64).
+                    wire_dirty: WireDirtyAccumulator::from_arena_capacity(1),
+                    entity_of,
+                    delta_scratch: Vec::with_capacity(64),
+                }))
+            }
+        };
+        // Creative hierarchy from SceneEntry.parent_entity_id (x00b8); fall back to flat roots.
+        let topo = seed_topo_from_scene_parents(&entity_rows, entries, world.curr.len());
+
+        let host_cap = world.curr.len().max(8);
+        let mut arena = Box::new(SimArena::with_slots(world.curr.len()));
+        seed_arena_from_sheet(&mut arena, &world.curr);
+
+        let mut host = Self {
+            world,
+            topo,
+            frame_bridge: FrameBridge::default(),
+            snapshots,
+            entity_rows,
+            meshes,
+            user_root_rows,
+            user_root_spawns,
+            user_root_quats,
+            slot_count: slots,
+            scales,
+            boxes,
+            colors,
+            scene_flags,
+            pending_colors: Vec::new(),
+            pending_flags: Vec::new(),
+            pending_pos: Vec::new(),
+            pending_teleport_rows: Vec::new(),
+            local_transforms: Vec::new(),
+            enabled_rising_scratch: Vec::new(),
+            dirty_rows_scratch: Vec::new(),
+            dirty_mask_scratch: Vec::new(),
+            hierarchy_teleport_scratch: Vec::new(),
+            loco_mode,
+            move_speed: speed,
+            grabs: [None; USER_ROOT_SLOTS_MAX],
+            grab_aims: [[0.0; 3]; USER_ROOT_SLOTS_MAX],
+            slots: SlotGraph::new(),
+            publish_dirty: true,
+            ground_scratch: HashSet::new(),
+            sanitize_scratch: HashSet::new(),
+            active_row_scratch: Vec::new(),
+            tick_start_scratch: EpochSheet::with_capacity(host_cap),
+            publish_prev_scratch: EpochSheet::with_capacity(host_cap),
+            publish_curr_scratch: EpochSheet::with_capacity(host_cap),
+            grab_targets_scratch: Vec::with_capacity(USER_ROOT_SLOTS_MAX),
+            publish_recycle_misses: 0,
+            backend,
+            scene_bounds,
+            mvcc,
+            arena,
+            barrier_ticks: 0,
+            publishes: 0,
+        };
+        // x00ef: seed locals from boot topo + world (roots local==world; children A).
+        host.refresh_locals_preserve_world();
+        // Initial Ring3 faces: seed already matched curr on all Arena faces; publish
+        // owned sheets then rotate so leave-clear / dirty rings start from a clean barrier.
+        publish_arena_then_rotate(
+            &mut host.arena,
+            &host.snapshots,
+            host.world.prev.clone(),
+            host.world.curr.clone(),
+        );
+        host.publishes = 1;
+        host.barrier_ticks = 1;
+        Ok(host)
+    }
+
+    /// Grow/shrink `topo.parent_of` to sheet length **without wiping** existing parents.
+    /// New rows become world roots (`u32::MAX`). Never replaces the whole vec with `flat_roots`
+    /// when length already differs after spawn (that discarded creative Reparents).
+    pub(super) fn ensure_topo_len(&mut self) {
+        let n = self.world.curr.len();
+        let cur = self.topo.parent_of.len();
+        if cur == n {
+            self.ensure_locals_len(n);
+            return;
+        }
+        if cur == 0 {
+            self.topo = FlatTopology::flat_roots(n);
+            self.ensure_locals_len(n);
+            return;
+        }
+        if cur < n {
+            self.topo.parent_of.resize(n, u32::MAX);
+            if let Err(e) = self.topo.rebuild() {
+                log::warn!("topo rebuild after grow failed: {e:?}");
+            }
+            self.ensure_locals_len(n);
+            return;
+        }
+        // Sheet shorter (tombstones / freelist): truncate only; keep remaining links.
+        self.topo.parent_of.truncate(n);
+        if let Err(e) = self.topo.rebuild() {
+            log::warn!("topo rebuild after shrink failed: {e:?}");
+        }
+        self.ensure_locals_len(n);
+    }
+
+    /// Keep `local_transforms` parallel to sheet length (x00ef). New rows copy world.
+    pub(super) fn ensure_locals_len(&mut self, n: usize) {
+        let cur = self.local_transforms.len();
+        if cur < n {
+            self.local_transforms.reserve(n - cur);
+            for i in cur..n {
+                let xf = if i < self.world.curr.world_transforms.len() {
+                    self.world.curr.world_transforms[i]
+                } else {
+                    WorldTransformf64::identity_at([0.0, 0.0, 0.0])
+                };
+                self.local_transforms.push(xf);
+            }
+        } else if cur > n {
+            self.local_transforms.truncate(n);
+        }
+    }
+
+    /// Contract A: keep current world poses, rebuild locals from `topo` (x00ef).
+    pub(super) fn refresh_locals_preserve_world(&mut self) {
+        let n = self.world.curr.len().min(self.topo.parent_of.len());
+        self.ensure_locals_len(n);
+        for i in 0..n {
+            let world = self.world.curr.world_transforms[i];
+            let parent = self.topo.parent_of[i];
+            if parent == u32::MAX {
+                self.local_transforms[i] = world;
+            } else if (parent as usize) < self.world.curr.world_transforms.len() {
+                let (local, needs_tp) = recompute_local_from_world(
+                    &self.world.curr.world_transforms[parent as usize],
+                    &world,
+                );
+                self.local_transforms[i] = local;
+                if needs_tp {
+                    self.queue_teleport_row(i as u32);
+                }
+            } else {
+                self.local_transforms[i] = world;
+            }
+        }
+    }
+
+    /// Ring2 Step 3 (x00ef): one depth-bucket pass —
+    /// finalize ancestors → dirty parented invert against **finalized** parent →
+    /// compose pos/scale. Avoids G-move + idle-P + dirty-C absolute drift.
+    pub(super) fn step3_hierarchy_resolve(&mut self) {
+        let n = self.world.curr.len();
+        if n == 0 || self.topo.parent_of.len() != n {
+            return;
+        }
+        self.ensure_locals_len(n);
+        self.dirty_rows_scratch.clear();
+        self.dirty_rows_scratch
+            .extend(self.world.curr.iter_dirty_rows());
+        self.dirty_mask_scratch.clear();
+        self.dirty_mask_scratch.resize(n, false);
+        for &row in &self.dirty_rows_scratch {
+            let i = row as usize;
+            if i < n {
+                self.dirty_mask_scratch[i] = true;
+            }
+        }
+        if let Err(e) = resolve_hierarchy_depth_bucket(
+            &self.topo,
+            &mut self.local_transforms,
+            &mut self.world.curr,
+            &self.dirty_mask_scratch,
+            &mut self.hierarchy_teleport_scratch,
+        ) {
+            log::warn!("depth-bucket hierarchy resolve failed: {e:?}");
+            return;
+        }
+        // Index loop keeps `hierarchy_teleport_scratch` capacity (avoid per-tick realloc).
+        for i in 0..self.hierarchy_teleport_scratch.len() {
+            let row = self.hierarchy_teleport_scratch[i];
+            self.queue_teleport_row(row);
+        }
+        self.hierarchy_teleport_scratch.clear();
+    }
+
+    /// Queue a creative reparent for the next tick boundary (entity ids → rows).
+    ///
+    /// Merges into `pending_parents` when already dirty so same-tick drains do not
+    /// overwrite earlier queues from a stale live topo.
+    pub fn queue_live_reparent(
+        &mut self,
+        child_entity: u32,
+        new_parent_entity: u32,
+    ) -> Result<(), &'static str> {
+        self.ensure_topo_len();
+        let child_row = self
+            .entity_rows
+            .get(&child_entity)
+            .map(|h| h.row_id)
+            .ok_or("child missing")?;
+        let parent_row = if new_parent_entity == 0 {
+            u32::MAX
+        } else {
+            self.entity_rows
+                .get(&new_parent_entity)
+                .map(|h| h.row_id)
+                .ok_or("parent missing")?
+        };
+        let mut parents = self
+            .frame_bridge
+            .pending_parents
+            .clone()
+            .unwrap_or_else(|| self.topo.parent_of.clone());
+        if parents.is_empty() {
+            parents = vec![u32::MAX; self.world.curr.len()];
+        }
+        let idx = child_row as usize;
+        if idx >= parents.len() {
+            return Err("child row oob");
+        }
+        parents[idx] = parent_row;
+        self.frame_bridge.queue_reparent(parents);
+        // GPU snap after sync+Carry-Over (x00eb); barrier only queues topo.
+        self.queue_teleport_row(child_row);
+        Ok(())
+    }
+
+    /// Deduped enqueue for Arena `write_teleport` after sheet→Arena sync (x00eb).
+    pub(super) fn queue_teleport_row(&mut self, row: u32) {
+        if !self.pending_teleport_rows.contains(&row) {
+            self.pending_teleport_rows.push(row);
+        }
+    }
+
+    /// Queue SetField for the next tick boundary.
+    ///
+    /// FLAGS updates [`Self::scene_flags`] (SceneEntry vocabulary) — **never**
+    /// [`PendingPatch::SetReadiness`] (that would clobber ALLOCATED/DYNAMIC).
+    /// COLOR is tape-external (`colors` HashMap) but still deferred to the barrier
+    /// so it shares the same tick-boundary contract as FLAGS/BLAKE3/Reparent.
+    /// POS_* verifies `expected_hash` against the current Epoch axis (x00f2).
+    pub fn queue_live_set_field(
+        &mut self,
+        entity_id: u32,
+        field_id: u32,
+        value: &[u8],
+        expected_hash: &[u8],
+    ) -> Result<(), &'static str> {
+        let handle = self.entity_rows.get(&entity_id).ok_or("entity missing")?;
+        let row_id = handle.row_id;
+        match field_id {
+            alchemy_protocol::edit_field_id::FLAGS => {
+                // SceneEntry.flags vocabulary only. Cuboid `boxes.grabbable` is updated
+                // at the barrier; mesh grabability is not driven from this path.
+                let flags = alchemy_protocol::decode_flags(value).ok_or("bad flags")?;
+                self.pending_flags.push((entity_id, flags));
+            }
+            alchemy_protocol::edit_field_id::COLOR_RGBA => {
+                let rgba = alchemy_protocol::decode_color_rgba(value).ok_or("bad color")?;
+                self.pending_colors.push((entity_id, rgba));
+            }
+            alchemy_protocol::edit_field_id::BLAKE3 => {
+                let hex = std::str::from_utf8(value).map_err(|_| "bad blake3 utf8")?;
+                let atom = parse_blake3_hex32(hex).ok_or("bad blake3 hex")?;
+                // Live compensation only covers SetAssetAtom — do not queue other kinds here.
+                self.frame_bridge.queue_patch(PendingPatch::SetAssetAtom {
+                    row_id,
+                    blake3: atom,
+                });
+            }
+            alchemy_protocol::edit_field_id::POS_X
+            | alchemy_protocol::edit_field_id::POS_Y
+            | alchemy_protocol::edit_field_id::POS_Z => {
+                // Single-axis path; multi-axis SoftLease batches use
+                // [`Self::queue_live_set_field_ops`] (verify-all-then-queue · x00f4).
+                let prepared = self.prepare_pos_queue(entity_id, field_id, value, expected_hash)?;
+                self.pending_pos.push(prepared);
+            }
+            _ => return Err("unknown field"),
+        }
+        Ok(())
+    }
+
+    /// Queue one Ready's SetField ops atomically (x00f4).
+    ///
+    /// POS_* ops are **verify-all-then-push**: on any stale/decode error, nothing from
+    /// this call is appended to `pending_pos` (no half-applied multi-axis batch).
+    /// Non-POS ops (len 1) use the single-field path.
+    pub fn queue_live_set_field_ops(
+        &mut self,
+        ops: &[alchemy_protocol::EditSetField],
+    ) -> Result<(), &'static str> {
+        if ops.is_empty() {
+            return Err("empty set_field ops");
+        }
+        let all_pos = ops
+            .iter()
+            .all(|op| alchemy_protocol::is_pos_field_id(op.field_id));
+        if all_pos {
+            let mut prepared = Vec::with_capacity(ops.len());
+            for op in ops {
+                prepared.push(self.prepare_pos_queue(
+                    op.entity_id,
+                    op.field_id,
+                    &op.value,
+                    &op.expected_value_hash,
+                )?);
+            }
+            self.pending_pos.extend(prepared);
+            return Ok(());
+        }
+        if ops.len() != 1 {
+            return Err("non-pos multi set_field");
+        }
+        let op = &ops[0];
+        self.queue_live_set_field(
+            op.entity_id,
+            op.field_id,
+            &op.value,
+            &op.expected_value_hash,
+        )
+    }
+
+    /// Validate one POS axis against Curr without mutating `pending_pos`.
+    pub(super) fn prepare_pos_queue(
+        &self,
+        entity_id: u32,
+        field_id: u32,
+        value: &[u8],
+        expected_hash: &[u8],
+    ) -> Result<(u32, u8, f64), &'static str> {
+        let handle = self.entity_rows.get(&entity_id).ok_or("entity missing")?;
+        let axis = alchemy_protocol::pos_field_axis(field_id).ok_or("bad pos field")?;
+        let row = handle.row_id as usize;
+        if row >= self.world.curr.world_transforms.len() {
+            return Err("pos row oob");
+        }
+        let cur = self.world.curr.world_transforms[row].position[axis];
+        let cur_hash = alchemy_protocol::hash_f64(cur);
+        if expected_hash != cur_hash.as_slice() {
+            return Err("stale pose");
+        }
+        let new_v = alchemy_protocol::decode_f64(value).ok_or("bad pos")?;
+        Ok((entity_id, axis as u8, new_v))
+    }
+
+    /// Apply pending live edits at the tick boundary with **physical + Commit** atomicity:
+    /// patches (with atom backup) → reparent bake → FLAGS/COLOR.
+    ///
+    /// On any failure: restore mutated physics (asset atoms / dirty / epoch; topo via bake
+    /// backup), abandon remaining pending, return `Err` **without** setting `publish_dirty`.
+    /// Caller rolls back ledger mirrors + reject `APPLY` (tip unchanged).
+    /// FLAGS/COLOR apply only on the success path (never half-applied).
+    pub fn apply_frame_bridge_barrier(&mut self) -> Result<(), &'static str> {
+        self.ensure_topo_len();
+
+        // 1) Patches first so a later reparent failure can restore atoms without leaving
+        //    bake-success + reject (the prior middle state).
+        let patches = std::mem::take(&mut self.frame_bridge.pending);
+        if patches
+            .iter()
+            .any(|p| !matches!(p, PendingPatch::SetAssetAtom { .. }))
+        {
+            self.abandon_live_pending();
+            log::error!("live barrier saw non-SetAssetAtom patch; abandoned pending");
+            return Err("unsupported live patch kind");
+        }
+        let epoch_before = self.world.curr.epoch_id;
+        let atom_backup = backup_live_asset_atoms(&self.world.curr, &patches);
+        let mut touched = false;
+        if !patches.is_empty() {
+            let errs = self.world.curr.apply_patches(&patches);
+            if !errs.is_empty() {
+                restore_live_asset_atoms(&mut self.world.curr, &atom_backup, epoch_before);
+                self.abandon_live_pending();
+                log::warn!(
+                    "live FrameBridge patches failed ({} err(s)); restored atoms/dirty/epoch, barrier Err",
+                    errs.len()
+                );
+                for (i, e) in errs.iter().take(4) {
+                    log::warn!("  patch[{i}]: {e:?}");
+                }
+                return Err("patch apply failed");
+            }
+            touched = true;
+        }
+
+        // 2) Reparent bake (FrameBridge restores topo on bake Err; we still abandon pending).
+        let mut reparented = false;
+        if self.frame_bridge.parents_dirty {
+            match self.frame_bridge.apply_reparent(&mut self.topo) {
+                Ok(()) => {
+                    self.frame_bridge.parents_dirty = false;
+                    touched = true;
+                    reparented = true;
+                }
+                Err(_) => {
+                    restore_live_asset_atoms(&mut self.world.curr, &atom_backup, epoch_before);
+                    self.abandon_live_pending();
+                    log::warn!(
+                        "live reparent topology bake failed; restored atoms/dirty/epoch + abandoned pending"
+                    );
+                    return Err("reparent bake failed");
+                }
+            }
+        }
+        // x00ef F0-2 contract A: world poses stay; rebuild locals under new parents.
+        if reparented {
+            self.refresh_locals_preserve_world();
+        }
+
+        // 3) Tape-external mirrors — only after patches + reparent both succeeded.
+        let flags = std::mem::take(&mut self.pending_flags);
+        if !flags.is_empty() {
+            touched = true;
+        }
+        for (entity_id, flags) in flags {
+            self.scene_flags.insert(entity_id, flags);
+            if let Some(idx) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
+                if let Some(slot) = self.boxes.grabbable.get_mut(idx) {
+                    *slot = scene_entry_grabbable(flags);
+                }
+            }
+        }
+        let colors = std::mem::take(&mut self.pending_colors);
+        if !colors.is_empty() {
+            touched = true;
+        }
+        for (entity_id, rgba) in colors {
+            self.colors
+                .insert(entity_id, (rgba[0], rgba[1], rgba[2], rgba[3]));
+        }
+        // `publish_dirty` only after the whole barrier succeeds (never on fail paths).
+        // POS_* is applied **after** XPBD (see [`Self::apply_pending_inspector_pos`]) so
+        // gravity / Verlet cannot overwrite the Inspector Commit in the same tick (x00f2).
+        if touched {
+            self.publish_dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Apply Inspector POS SetField after physics so Commit wins the tick (x00f2).
+    pub(super) fn apply_pending_inspector_pos(&mut self) {
+        let poses = std::mem::take(&mut self.pending_pos);
+        if poses.is_empty() {
+            return;
+        }
+        self.ensure_locals_len(self.world.curr.len());
+        for (entity_id, axis, v) in poses {
+            let Some(handle) = self.entity_rows.get(&entity_id) else {
+                continue;
+            };
+            let row = handle.row_id as usize;
+            if row >= self.world.curr.world_transforms.len() || axis > 2 {
+                continue;
+            }
+            self.world.curr.world_transforms[row].position[axis as usize] = v;
+            self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
+            if row < self.world.prev.world_transforms.len() {
+                self.world.prev.world_transforms[row].position =
+                    self.world.curr.world_transforms[row].position;
+            }
+            let world_xf = self.world.curr.world_transforms[row];
+            let parent = self.topo.parent_of.get(row).copied().unwrap_or(u32::MAX);
+            if parent == u32::MAX {
+                self.local_transforms[row] = world_xf;
+            } else if (parent as usize) < self.world.curr.world_transforms.len() {
+                let (local, _needs_tp) = recompute_local_from_world(
+                    &self.world.curr.world_transforms[parent as usize],
+                    &world_xf,
+                );
+                self.local_transforms[row] = local;
+            } else {
+                self.local_transforms[row] = world_xf;
+            }
+            self.world.curr.mark_dirty(handle.row_id);
+            self.queue_teleport_row(handle.row_id);
+            self.publish_dirty = true;
+        }
+    }
+
+    pub(super) fn abandon_live_pending(&mut self) {
+        self.frame_bridge.pending_parents = None;
+        self.frame_bridge.parents_dirty = false;
+        self.frame_bridge.pending.clear();
+        self.pending_flags.clear();
+        self.pending_colors.clear();
+        self.pending_pos.clear();
+        self.pending_teleport_rows.clear();
+    }
+
+    /// Returns `Err` when the FrameBridge reparent barrier fail-closed (physics still stepped).
+    pub fn step_dt(&mut self, dt: f32) -> Result<(), &'static str> {
+        let dt = if dt.is_finite() && dt > 0.0 {
+            f64::from(dt)
+        } else {
+            DEFAULT_DT
+        };
+
+        let barrier = self.apply_frame_bridge_barrier();
+
+        self.world.hot_grows.begin_tick();
+        self.collect_grab_targets_into();
+        xpbd::sync_prev_capacity(&mut self.world);
+        // x0106: reuse tick-start scratch instead of full `curr.clone()`.
+        {
+            let grows = &mut self.world.hot_grows;
+            self.tick_start_scratch
+                .clone_columns_from(&self.world.curr, grows);
+        }
+        match self.backend {
+            SimBackendKind::EpochXpbd => {
+                // Host barrier: restore Verlet prev from frame_delta (epoch path only).
+                // mvcc_xpbd rebuilds Prev inside PageXpbdAdapter::pull_page — do not dual-apply.
+                self.apply_frame_delta_to_prev();
+                // x00ad: body-body LBVH contacts on (x0093 had bounds: None).
+                xpbd::step(
+                    &mut self.world,
+                    &mut self.topo,
+                    &[],
+                    &self.grab_targets_scratch,
+                    Some(self.scene_bounds),
+                    dt,
+                );
+            }
+            SimBackendKind::MvccXpbd => {
+                // Take/restore avoids split-borrow with page mut (no clone).
+                let grabs = std::mem::take(&mut self.grab_targets_scratch);
+                self.step_mvcc_page(&grabs, dt);
+                self.grab_targets_scratch = grabs;
+            }
+        }
+        self.resolve_ground_plane();
+        self.sanitize_non_finite_dynamics();
+        // Re-run sleep against tick-start pose (step's update_sleeping saw Verlet prev).
+        self.copy_positions_into_prev_from_tick_start();
+        xpbd::update_sleeping(&mut self.world);
+        // x00f2: Inspector POS Commit after XPBD so the scrub value is not gravity-eaten.
+        self.apply_pending_inspector_pos();
+        // x00ef Step 3: depth-ordered ancestor finalize + dirty invert + compose.
+        // frame_delta is written **after** so parent-follow displacement is included.
+        self.step3_hierarchy_resolve();
+        self.write_frame_deltas_from_tick_start();
+        // x00f0 Step 1: enabled 0→1 (after delta write so zero sticks; TELEPORT after Carry-Over).
+        self.enabled_rising_scratch.clear();
+        self.arena
+            .take_enabled_rising_edges_into(&mut self.enabled_rising_scratch);
+        for &slot in &self.enabled_rising_scratch {
+            let i = slot as usize;
+            if i < self.world.curr.world_transforms.len() {
+                self.world.curr.world_transforms[i].frame_delta_xyz = [0.0, 0.0, 0.0];
+                if i < self.world.prev.world_transforms.len() {
+                    self.world.prev.world_transforms[i].position =
+                        self.world.curr.world_transforms[i].position;
+                }
+                self.world.curr.mark_dirty(slot);
+            }
+        }
+        let enabled_rising_nonempty = !self.enabled_rising_scratch.is_empty();
+        // Include `publish_dirty`: Intent/kinematic edits happen before `step_dt`, so
+        // start==curr would otherwise skip and leave snapshot consumers on a stale face.
+        let moved = self.publish_dirty
+            || self.poses_differ_from_tick_start()
+            || !self.ground_scratch.is_empty()
+            || !self.sanitize_scratch.is_empty()
+            || self.has_active_grab()
+            || enabled_rising_nonempty;
+        if moved {
+            // x00dc: Carry-Over → sync sheet dirty into Arena Work → publish **sheet**
+            // SSoT (start / curr) as-is → rotate. Arena f32 poses are never overlaid onto
+            // Ring3 (keeps f64 sheet / live `epoch_id` aligned). x00eb stamps teleport
+            // **flags only** onto a publish clone (live curr stays clean).
+            // MvccXpbd page→sheet marks dirty on pose change so this Arena sync stays fed.
+            //
+            // Idle (`moved == false`) skips carry/rotate entirely: Arena dirty window and
+            // TELEPORT Published lifetime advance on **publish count**, not every sim tick.
+            // Intentional — matches the pre-x00dc skip-publish policy for Ring3 faces.
+            self.arena.carry_over();
+            // Grow Arena to sheet first — pending rows from same-tick spawn+reparent
+            // are past the pre-sync slot_count and would be silently dropped (x00eb review).
+            sync_dirty_sheet_to_arena_work(&mut self.arena, &self.world.curr);
+            // After Carry-Over cleared Work TELEPORT: re-assert snap for queued reparents
+            // and enabled rising edges (x00eb / x00f0).
+            for row in std::mem::take(&mut self.pending_teleport_rows) {
+                if (row as usize) < self.arena.slot_count() {
+                    self.arena.write_teleport(row, true);
+                } else {
+                    log::warn!(
+                        "pending_teleport_rows row {row} oob after sync (arena={}); drop",
+                        self.arena.slot_count()
+                    );
+                }
+            }
+            for &slot in &self.enabled_rising_scratch {
+                if (slot as usize) < self.arena.slot_count() {
+                    self.arena.write_teleport(slot, true);
+                }
+            }
+            // x0106: fill publish scratches (capacity reuse) then Arc-recycle prior faces.
+            {
+                let grows = &mut self.world.hot_grows;
+                self.publish_prev_scratch
+                    .clone_columns_from(&self.tick_start_scratch, grows);
+                self.publish_curr_scratch
+                    .clone_columns_from(&self.world.curr, grows);
+            }
+            stamp_teleport_flags_from_arena_work(&mut self.publish_curr_scratch, &self.arena);
+            let prev_pub = std::mem::take(&mut self.publish_prev_scratch);
+            let curr_pub = std::mem::take(&mut self.publish_curr_scratch);
+            let misses = publish_arena_then_rotate_recycle(
+                &mut self.arena,
+                &self.snapshots,
+                prev_pub,
+                curr_pub,
+                &mut self.publish_prev_scratch,
+                &mut self.publish_curr_scratch,
+            );
+            self.publish_recycle_misses = self
+                .publish_recycle_misses
+                .saturating_add(u64::from(misses));
+            self.publishes = self.publishes.wrapping_add(1);
+            self.publish_dirty = false;
+        }
+        // Intent / ground / sanitize dirties land on the sheet after page step — OR in (x00b1).
+        self.absorb_sheet_dirty_into_wire();
+        self.world.curr.clear_dirty();
+        self.world.commit_prev_from_curr();
+        self.barrier_ticks = self.barrier_ticks.wrapping_add(1);
+        barrier
+    }
+
+    /// Restore Verlet `prev` from last tick's **frame** displacement.
+    ///
+    /// `xpbd::step` runs `substeps` Verlet iterations; each uses `(curr - sub_prev)` as the
+    /// *substep* step. `frame_delta_xyz` is the full-frame displacement (`end - start`), so we
+    /// seed `prev = curr - delta / substeps`. Seeding `curr - delta` makes every substep re-add
+    /// the full frame step → exact `× substeps` velocity blow-up per tick (coin → Inf, Frames
+    /// dropped, loco appears frozen).
+    pub(super) fn apply_frame_delta_to_prev(&mut self) {
+        let n = self.world.curr.len().min(self.world.prev.len());
+        let sub = self.world.substeps.max(1) as f32;
+        let inv_sub = 1.0 / sub;
+        for i in 0..n {
+            let d = self.world.curr.world_transforms[i].frame_delta_xyz;
+            let c = self.world.curr.world_transforms[i].position;
+            self.world.prev.world_transforms[i].position = [
+                c[0] - (d[0] * inv_sub) as f64,
+                c[1] - (d[1] * inv_sub) as f64,
+                c[2] - (d[2] * inv_sub) as f64,
+            ];
+        }
+    }
+
+    pub(super) fn copy_positions_into_prev_from_tick_start(&mut self) {
+        let n = self.world.prev.len().min(self.tick_start_scratch.len());
+        for i in 0..n {
+            self.world.prev.world_transforms[i].position =
+                self.tick_start_scratch.world_transforms[i].position;
+        }
+    }
+
+    pub(super) fn poses_differ_from_tick_start(&self) -> bool {
+        let n = self.world.curr.len().min(self.tick_start_scratch.len());
+        for i in 0..n {
+            let a = &self.tick_start_scratch.world_transforms[i].position;
+            let b = &self.world.curr.world_transforms[i].position;
+            let dx = a[0] - b[0];
+            let dy = a[1] - b[1];
+            let dz = a[2] - b[2];
+            if dx * dx + dy * dy + dz * dz > 1e-20 {
+                return true;
+            }
+            if self.tick_start_scratch.world_transforms[i].rotation
+                != self.world.curr.world_transforms[i].rotation
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Write Verlet handoff deltas. Grounded rows get **vertical delta = 0** (instant kill).
+    /// Sanitized rows get **full delta = 0** (must not use `end(origin) - start(pre-explode)`).
+    pub(super) fn write_frame_deltas_from_tick_start(&mut self) {
+        let n = self.world.curr.len().min(self.tick_start_scratch.len());
+        for i in 0..n {
+            let mask = self.world.curr.readiness[i];
+            if mask.contains(ReadinessMask::TOMBSTONE)
+                || !mask.is_ready(ReadinessMask::DYNAMIC)
+                || mask.contains(ReadinessMask::GRABBED)
+                || self.world.curr.world_transforms[i].inv_mass == 0.0
+                || self.sanitize_scratch.contains(&(i as u32))
+            {
+                self.world.curr.world_transforms[i].frame_delta_xyz = [0.0, 0.0, 0.0];
+                continue;
+            }
+            let s = self.tick_start_scratch.world_transforms[i].position;
+            let e = self.world.curr.world_transforms[i].position;
+            let mut dy = (e[1] - s[1]) as f32;
+            if self.ground_scratch.contains(&(i as u32)) {
+                dy = 0.0;
+            }
+            self.world.curr.world_transforms[i].frame_delta_xyz =
+                [(e[0] - s[0]) as f32, dy, (e[2] - s[2]) as f32];
+        }
+    }
+
+    /// Freeze non-finite DYNAMIC rows at ground support.
+    ///
+    /// Marks [`Self::sanitize_scratch`] so [`Self::write_frame_deltas_from_tick_start`] keeps delta at 0
+    /// (otherwise `end(origin) - start(pre-explode)` re-fuels the next tick).
+    pub(super) fn sanitize_non_finite_dynamics(&mut self) {
+        self.sanitize_scratch.clear();
+        self.active_row_scratch.clear();
+        self.active_row_scratch
+            .extend(self.world.curr.iter_active_rows());
+        for &row in &self.active_row_scratch {
+            let idx = row as usize;
+            let mask = self.world.curr.readiness[idx];
+            if !mask.is_ready(ReadinessMask::DYNAMIC) || mask.contains(ReadinessMask::GRABBED) {
+                continue;
+            }
+            let xf = &self.world.curr.world_transforms[idx];
+            if xf.is_finite() {
+                continue;
+            }
+            let entity_id = self.world.curr.owner_scope[idx];
+            log::warn!(
+                "sanitize non-finite DYNAMIC row={row} entity_id={entity_id} pos={:?} delta={:?}",
+                xf.position,
+                xf.frame_delta_xyz
+            );
+            let support = support_half_y(&self.world.curr.colliders[idx]);
+            let mut fixed = *xf;
+            fixed.position = [0.0, GROUND_Y + support, 0.0];
+            fixed.frame_delta_xyz = [0.0, 0.0, 0.0];
+            if !fixed.rotation.iter().all(|v| v.is_finite()) {
+                fixed.rotation = [0.0, 0.0, 0.0, 1.0];
+            }
+            if !fixed.scale.iter().all(|v| v.is_finite()) || fixed.scale.contains(&0.0) {
+                fixed.scale = [1.0, 1.0, 1.0];
+            }
+            let _ = self.world.curr.set_transform(row, fixed);
+            self.sanitize_scratch.insert(row);
+            self.publish_dirty = true;
+        }
+    }
+
+    /// Fills [`Self::ground_scratch`] with rows that contacted the ground this tick
+    /// (vertical `frame_delta` → 0 in [`Self::write_frame_deltas_from_tick_start`]).
+    pub(super) fn resolve_ground_plane(&mut self) {
+        self.ground_scratch.clear();
+        self.active_row_scratch.clear();
+        self.active_row_scratch
+            .extend(self.world.curr.iter_active_rows());
+        for &row in &self.active_row_scratch {
+            let idx = row as usize;
+            let mask = self.world.curr.readiness[idx];
+            if !mask.is_ready(ReadinessMask::DYNAMIC) || mask.contains(ReadinessMask::GRABBED) {
+                continue;
+            }
+            if self.world.curr.world_transforms[idx].inv_mass == 0.0 {
+                continue;
+            }
+            let support = support_half_y(&self.world.curr.colliders[idx]);
+            let min_y = GROUND_Y + support;
+            let y = self.world.curr.world_transforms[idx].position[1];
+            if y < min_y {
+                self.world.curr.world_transforms[idx].position[1] = min_y;
+                self.ground_scratch.insert(row);
+                self.world.curr.mark_dirty(row);
+            }
+        }
+    }
+}

@@ -1,0 +1,603 @@
+//! Step1 operator / Federation stub / MainHub (Participation | Organizing) views.
+
+use super::*;
+
+const OFFICIAL_CARD: Color = Color::rgba(0.12, 0.28, 0.22, 1.0);
+const FED_CARD: Color = Color::rgba(0.22, 0.14, 0.32, 1.0);
+const CUSTOM_CARD: Color = Color::rgba(0.12, 0.22, 0.32, 1.0);
+const SELECT_RING: Color = Color::rgba(0.45, 0.85, 0.95, 1.0);
+
+pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashState) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let ch = body.h;
+    let mut view = PageViewBuilder::new(out);
+    build_step1_operator_view_inner(&mut view, state, cx, cy0, cw, ch);
+}
+
+fn build_step1_operator_view_inner(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    cy0: f32,
+    cw: f32,
+    ch: f32,
+) {
+    view.push_label(
+        Rect::new(cx, cy0, cw, 28.0),
+        "SELECT SERVER OPERATOR",
+        TEXT,
+        2.5,
+    );
+
+    let gap = 16.0;
+    let card_w = ((cw - gap * 2.0) / 3.0).max(120.0);
+    let card_h = (ch - 100.0).clamp(180.0, 280.0);
+    let card_y = cy0 + 48.0;
+    let cards = [
+        (
+            WidgetId::OperatorOfficial,
+            OperatorKind::Official,
+            "OFFICIAL SERVER",
+            "Pre-configured & Recommended",
+            OFFICIAL_CARD,
+        ),
+        (
+            WidgetId::OperatorFederation,
+            OperatorKind::Federation,
+            "COMMUNITY FEDERATION",
+            "Connect with Federated Worlds",
+            FED_CARD,
+        ),
+        (
+            WidgetId::OperatorCustom,
+            OperatorKind::Custom,
+            "CUSTOM URL",
+            "Self-Hosted or Localhost",
+            CUSTOM_CARD,
+        ),
+    ];
+    for (i, (id, kind, title, sub, base)) in cards.iter().enumerate() {
+        let x = cx + i as f32 * (card_w + gap);
+        let r = Rect::new(x, card_y, card_w, card_h);
+        let selected = state.operator == *kind;
+        if selected {
+            view.push_rect(
+                Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0),
+                SELECT_RING,
+            );
+        }
+        view.push_rect(r, state.interact(*id, *base));
+        view.push_label(
+            Rect::new(x + 12.0, card_y + 24.0, card_w - 24.0, 40.0),
+            *title,
+            TEXT,
+            1.4,
+        );
+        view.push_label(
+            Rect::new(x + 12.0, card_y + card_h - 40.0, card_w - 24.0, 28.0),
+            *sub,
+            MUTED,
+            1.0,
+        );
+        view.register_hit(*id, r);
+
+        if *kind == OperatorKind::Custom {
+            let field = Rect::new(x + 12.0, card_y + 90.0, card_w - 24.0, 36.0);
+            let focused = state.custom_host_focus;
+            let fc = if focused { FIELD_FOCUS } else { FIELD };
+            view.push_rect(field, state.interact(WidgetId::OperatorCustomHost, fc));
+            let mut shown = state.custom_host.clone();
+            if focused && !state.ime_preedit_paint.is_empty() {
+                shown.push_str(&state.ime_preedit_paint);
+            }
+            if shown.is_empty() {
+                shown = if focused {
+                    "_".into()
+                } else {
+                    CUSTOM_DEFAULT_HOST.into()
+                };
+            } else if focused {
+                shown.push('_');
+            }
+            view.push_label(
+                Rect::new(field.x + 8.0, field.y + 8.0, field.w - 16.0, 20.0),
+                &shown,
+                TEXT,
+                1.2,
+            );
+            view.register_hit(WidgetId::OperatorCustomHost, field);
+        }
+    }
+}
+
+pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashState) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let ch = body.h;
+    let mut view = PageViewBuilder::new(out);
+    build_federation_stub_view_inner(&mut view, state, cx, cy0, cw, ch);
+}
+
+fn build_federation_stub_view_inner(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    cy0: f32,
+    cw: f32,
+    ch: f32,
+) {
+    view.push_label(
+        Rect::new(cx, cy0, cw, 22.0),
+        "STEP 1 / 3 - COMMUNITY FEDERATION",
+        MUTED,
+        1.2,
+    );
+    view.push_label(
+        Rect::new(cx, cy0 + 36.0, cw, 24.0),
+        "Federation directory (stub)",
+        TEXT,
+        2.0,
+    );
+    let panel = Rect::new(cx, cy0 + 72.0, cw * 0.62, ch - 140.0);
+    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.18, 1.0));
+    view.push_label(
+        Rect::new(panel.x + 16.0, panel.y + 16.0, panel.w - 32.0, 20.0),
+        "Search or enter URL... (unavailable)",
+        MUTED,
+        1.0,
+    );
+    view.push_label(
+        Rect::new(panel.x + 16.0, panel.y + 56.0, panel.w - 32.0, 60.0),
+        "No federation hubs listed yet.\nComing soon.",
+        TEXT,
+        1.3,
+    );
+    let detail = Rect::new(cx + cw * 0.66, cy0 + 72.0, cw * 0.34, ch - 140.0);
+    view.push_rect(detail, Color::rgba(0.10, 0.11, 0.15, 1.0));
+    view.push_label(
+        Rect::new(detail.x + 12.0, detail.y + 16.0, detail.w - 24.0, 40.0),
+        "alchemy-node-info.json\n(stub)",
+        MUTED,
+        1.0,
+    );
+    view.push_label(
+        Rect::new(
+            detail.x + 12.0,
+            detail.y + detail.h - 80.0,
+            detail.w - 24.0,
+            40.0,
+        ),
+        "CONNECT disabled",
+        MUTED,
+        1.2,
+    );
+    let back = Rect::new(cx + cw - 140.0, cy0 + ch - 52.0, 120.0, 40.0);
+    view.push_rect(back, state.interact(WidgetId::FederationStubBack, BTN));
+    view.push_label(
+        Rect::new(back.x + 28.0, back.y + 10.0, 80.0, 20.0),
+        "BACK",
+        TEXT,
+        1.5,
+    );
+    view.register_hit(WidgetId::FederationStubBack, back);
+}
+
+const MAIN_PUBLIC_ROW_IDS: [WidgetId; 8] = [
+    WidgetId::MainPublicRow0,
+    WidgetId::MainPublicRow1,
+    WidgetId::MainPublicRow2,
+    WidgetId::MainPublicRow3,
+    WidgetId::MainPublicRow4,
+    WidgetId::MainPublicRow5,
+    WidgetId::MainPublicRow6,
+    WidgetId::MainPublicRow7,
+];
+
+const MAIN_MY_WORLD_ROW_IDS: [WidgetId; 8] = [
+    WidgetId::MainMyWorldRow0,
+    WidgetId::MainMyWorldRow1,
+    WidgetId::MainMyWorldRow2,
+    WidgetId::MainMyWorldRow3,
+    WidgetId::MainMyWorldRow4,
+    WidgetId::MainMyWorldRow5,
+    WidgetId::MainMyWorldRow6,
+    WidgetId::MainMyWorldRow7,
+];
+
+pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
+    let body = page_body_rect(state);
+    let cx = body.x;
+    let cy0 = body.y;
+    let cw = body.w;
+    let ch = body.h;
+    let mut view = PageViewBuilder::new(out);
+    build_main_hub_view_inner(&mut view, state, cx, cy0, cw, ch);
+}
+
+fn build_main_hub_view_inner(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    cy0: f32,
+    cw: f32,
+    ch: f32,
+) {
+    view.push_label(Rect::new(cx, cy0, cw, 18.0), &state.home_status, MUTED, 1.0);
+
+    let tab_y = cy0 + 28.0;
+    let tab_h = 36.0;
+    let tab_w = (cw * 0.5 - 6.0).max(120.0);
+    let part = Rect::new(cx, tab_y, tab_w, tab_h);
+    let org = Rect::new(cx + tab_w + 12.0, tab_y, tab_w, tab_h);
+    let part_c = if state.main_hub_tab == MainHubTab::Participation {
+        ACCENT
+    } else {
+        BTN
+    };
+    let org_c = if !state.server_operator {
+        Color::rgba(0.22, 0.23, 0.26, 1.0)
+    } else if state.main_hub_tab == MainHubTab::Organizing {
+        ACCENT
+    } else {
+        BTN
+    };
+    view.push_rect(part, state.interact(WidgetId::MainTabParticipation, part_c));
+    view.push_label(
+        Rect::new(part.x + 12.0, part.y + 10.0, part.w - 24.0, 16.0),
+        "Participation",
+        TEXT,
+        1.3,
+    );
+    view.register_hit(WidgetId::MainTabParticipation, part);
+    view.push_rect(
+        org,
+        if state.server_operator {
+            state.interact(WidgetId::MainTabOrganizing, org_c)
+        } else {
+            org_c
+        },
+    );
+    view.push_label(
+        Rect::new(org.x + 12.0, org.y + 10.0, org.w - 24.0, 16.0),
+        if state.server_operator {
+            "Organizing"
+        } else {
+            "Organizing (Settings)"
+        },
+        if state.server_operator { TEXT } else { MUTED },
+        1.3,
+    );
+    // Always hittable so off-state can show the Settings tip.
+    view.register_hit(WidgetId::MainTabOrganizing, org);
+
+    let body_y = tab_y + tab_h + 16.0;
+    let body_h = (ch - (body_y - cy0)).max(80.0);
+    // Gate body even if chrome sync / create-back left Organizing while flag is OFF.
+    let hub_tab = if state.server_operator {
+        state.main_hub_tab
+    } else {
+        MainHubTab::Participation
+    };
+    match hub_tab {
+        MainHubTab::Participation => {
+            build_main_hub_participation_view(view, state, cx, body_y, cw, body_h);
+        }
+        MainHubTab::Organizing => {
+            build_main_hub_organizing_view(view, state, cx, body_y, cw, body_h);
+        }
+    }
+}
+
+fn build_main_hub_participation_view(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    y0: f32,
+    cw: f32,
+    _ch: f32,
+) {
+    let mut y = y0;
+    view.push_label(
+        Rect::new(cx, y, cw, 18.0),
+        "Friends & Following - Active sessions",
+        TEXT,
+        1.4,
+    );
+    y += 24.0;
+    // Compact stub so Public sessions keeps more rows at 960×540.
+    view.push_rect(
+        Rect::new(cx, y, cw, 32.0),
+        Color::rgba(0.10, 0.11, 0.14, 1.0),
+    );
+    view.push_label(
+        Rect::new(cx + 12.0, y + 8.0, cw - 24.0, 16.0),
+        "Friends coming soon.",
+        MUTED,
+        1.0,
+    );
+    y += 40.0;
+
+    view.push_label(
+        Rect::new(cx, y, cw * 0.55, 18.0),
+        "Public sessions",
+        TEXT,
+        1.4,
+    );
+    let refresh = Rect::new(cx + cw - 100.0, y - 4.0, 100.0, 28.0);
+    view.push_rect(refresh, state.interact(WidgetId::MainHubRefresh, BTN));
+    view.push_label(
+        Rect::new(refresh.x + 16.0, refresh.y + 6.0, 68.0, 16.0),
+        "Refresh",
+        TEXT,
+        1.1,
+    );
+    view.register_hit(WidgetId::MainHubRefresh, refresh);
+    y += 28.0;
+
+    let list_h = state.worlds_catalog_list_h();
+    let list = Rect::new(cx, y, cw, list_h);
+    view.push_rect(list, Color::rgba(0.10, 0.11, 0.14, 1.0));
+
+    // Catalog API already returns visible/joinable rooms only (x007c).
+    let page_label;
+    if state.worlds_rooms.is_empty() {
+        page_label = None;
+        let empty_hint = if state.server_operator {
+            "No public sessions yet. Refresh, or create one under Organizing."
+        } else {
+            "No public sessions yet. Refresh, or enable Server Operator in Settings to create."
+        };
+        view.push_label(
+            Rect::new(cx + 12.0, y + 20.0, cw - 24.0, 40.0),
+            empty_hint,
+            MUTED,
+            1.1,
+        );
+    } else {
+        let row_h = 36.0;
+        let gap = 4.0;
+        let visible = DashState::worlds_catalog_visible_rows(list_h);
+        let max_scroll = state.worlds_rooms.len().saturating_sub(visible);
+        let start = state.worlds_catalog_scroll.min(max_scroll);
+        let end = (start + visible).min(state.worlds_rooms.len());
+        view.with_clip(list, |view| {
+            for (vis_i, &id) in MAIN_PUBLIC_ROW_IDS.iter().enumerate().take(visible) {
+                let room_i = start + vis_i;
+                let Some((room_id, visibility, _role, _owner)) = state.worlds_rooms.get(room_i)
+                else {
+                    break;
+                };
+                let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
+                let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
+                let selected = state.worlds_selected.as_deref() == Some(room_id.as_str());
+                let base = if selected { ACCENT } else { BTN };
+                view.push_rect(r, state.interact(id, base));
+                view.push_label(
+                    Rect::new(r.x + 8.0, r.y + 10.0, r.w - 16.0, 16.0),
+                    format!("{room_id} - {visibility}"),
+                    TEXT,
+                    1.1,
+                );
+                view.register_hit(id, r);
+            }
+        });
+        page_label = if max_scroll > 0 {
+            Some(format!(
+                "{start}-{end}/{n}",
+                start = start + 1,
+                n = state.worlds_rooms.len()
+            ))
+        } else {
+            None
+        };
+    }
+
+    let join_y = y + list_h + 8.0;
+    let join = Rect::new(cx, join_y, cw.min(280.0), 36.0);
+    let join_enabled = state
+        .worlds_selected
+        .as_ref()
+        .is_some_and(|sel| state.worlds_rooms.iter().any(|(id, ..)| id == sel));
+    let join_c = if join_enabled { ACCENT } else { BTN };
+    view.push_rect(join, state.interact(WidgetId::MainHubJoin, join_c));
+    view.push_label(
+        Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 16.0),
+        "Join",
+        TEXT,
+        1.3,
+    );
+    if join_enabled {
+        view.register_hit(WidgetId::MainHubJoin, join);
+    }
+    if let Some(page) = page_label.as_ref() {
+        let page_w = 88.0;
+        view.push_label(
+            Rect::new(cx + cw - page_w, join_y + 10.0, page_w, 16.0),
+            page,
+            MUTED,
+            0.9,
+        );
+    }
+    if !state.worlds_status.is_empty() {
+        let status_w = if page_label.is_some() {
+            (cw - join.w - 12.0 - 96.0).max(40.0)
+        } else {
+            (cw - join.w - 12.0).max(40.0)
+        };
+        view.push_label(
+            Rect::new(cx + join.w + 12.0, join_y + 10.0, status_w, 16.0),
+            &state.worlds_status,
+            MUTED,
+            1.0,
+        );
+    }
+}
+
+fn build_main_hub_organizing_view(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    y0: f32,
+    cw: f32,
+    ch: f32,
+) {
+    let body = Rect::new(cx, y0, cw, ch);
+    view.push_rect(body, Color::rgba(0.12, 0.13, 0.16, 1.0));
+
+    let content_h = organizing_content_height(state);
+    let max_body_scroll = (content_h - ch).max(0.0);
+    let scroll = state.organizing_scroll.clamp(0.0, max_body_scroll);
+    let mut y = y0 - scroll;
+
+    // Primary overflow mask: scissor body like Settings (Host / Create stay reachable).
+    view.with_clip(body, |view| {
+        view.push_label(Rect::new(cx, y, cw, 18.0), "Popular worlds", TEXT, 1.4);
+        y += 24.0;
+        view.push_rect(
+            Rect::new(cx, y, cw, 56.0),
+            Color::rgba(0.10, 0.11, 0.14, 1.0),
+        );
+        view.push_label(
+            Rect::new(cx + 12.0, y + 12.0, cw - 24.0, 16.0),
+            "Popular catalog is not connected yet.",
+            MUTED,
+            1.1,
+        );
+        view.push_label(
+            Rect::new(cx + 12.0, y + 32.0, cw - 24.0, 16.0),
+            "Coming soon - templates to host from will appear here.",
+            MUTED,
+            1.0,
+        );
+        y += 68.0;
+
+        view.push_label(Rect::new(cx, y, cw * 0.55, 18.0), "My worlds", TEXT, 1.4);
+        let refresh = Rect::new(cx + cw - 100.0, y - 4.0, 100.0, 28.0);
+        view.push_rect(refresh, state.interact(WidgetId::MainHubRefresh, BTN));
+        view.push_label(
+            Rect::new(refresh.x + 16.0, refresh.y + 6.0, 68.0, 16.0),
+            "Refresh",
+            TEXT,
+            1.1,
+        );
+        view.register_hit(WidgetId::MainHubRefresh, refresh);
+        y += 28.0;
+
+        let row_h = 32.0;
+        let gap = 4.0;
+        let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
+        debug_assert_eq!(visible, MAIN_MY_WORLD_ROW_IDS.len());
+        let max_scroll = state.worlds_rooms.len().saturating_sub(visible);
+        let start = state.worlds_catalog_scroll.min(max_scroll);
+        let shown = state.worlds_rooms.len().min(visible).max(1);
+        let list_h = 8.0 + shown as f32 * (row_h + gap) + 4.0;
+        let list = Rect::new(cx, y, cw, list_h);
+        view.push_rect(list, Color::rgba(0.10, 0.11, 0.14, 1.0));
+        if state.worlds_rooms.is_empty() {
+            view.push_label(
+                Rect::new(cx + 12.0, y + 20.0, cw - 24.0, 40.0),
+                "No owned worlds yet. Create one below, or Refresh after Hosting.",
+                MUTED,
+                1.1,
+            );
+        } else {
+            for (vis_i, &id) in MAIN_MY_WORLD_ROW_IDS.iter().enumerate().take(visible) {
+                let room_i = start + vis_i;
+                let Some((room_id, visibility, _role, _owner)) = state.worlds_rooms.get(room_i)
+                else {
+                    break;
+                };
+                let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
+                let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
+                let selected = state.worlds_selected.as_deref() == Some(room_id.as_str());
+                let base = if selected { ACCENT } else { BTN };
+                view.push_rect(r, state.interact(id, base));
+                view.push_label(
+                    Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, 16.0),
+                    format!("{room_id} - {visibility}"),
+                    TEXT,
+                    1.0,
+                );
+                view.register_hit(id, r);
+            }
+            if max_scroll > 0 {
+                view.push_label(
+                    Rect::new(cx + 12.0, y + list_h - 18.0, cw - 24.0, 14.0),
+                    format!(
+                        "{}-{} / {} (row scroll)",
+                        start + 1,
+                        (start + visible).min(state.worlds_rooms.len()),
+                        state.worlds_rooms.len()
+                    ),
+                    MUTED,
+                    0.9,
+                );
+            }
+        }
+        y += list_h + 8.0;
+
+        let host = Rect::new(cx, y, cw.min(280.0), 36.0);
+        // tuple: (room_id, visibility, role_hint, owner_sub)
+        let host_enabled = state.worlds_selected.as_ref().is_some_and(|sel| {
+            state
+                .worlds_rooms
+                .iter()
+                .any(|(id, _, role, _)| id == sel && role == "owner")
+        });
+        let host_c = if host_enabled { ACCENT } else { BTN };
+        view.push_rect(host, state.interact(WidgetId::WorldsHostRoom, host_c));
+        view.push_label(
+            Rect::new(host.x + 12.0, host.y + 10.0, host.w - 24.0, 16.0),
+            "Host this room",
+            TEXT,
+            1.3,
+        );
+        if host_enabled {
+            view.register_hit(WidgetId::WorldsHostRoom, host);
+        }
+        y += 48.0;
+
+        let create = Rect::new(cx, y, cw.min(320.0), 44.0);
+        view.push_rect(create, state.interact(WidgetId::MainHubCreateWorld, ACCENT));
+        view.push_label(
+            Rect::new(create.x + 14.0, create.y + 8.0, create.w - 28.0, 16.0),
+            "Create new world",
+            TEXT,
+            1.4,
+        );
+        view.push_label(
+            Rect::new(create.x + 14.0, create.y + 26.0, create.w - 28.0, 14.0),
+            "Grid space and templates",
+            MUTED,
+            1.0,
+        );
+        view.register_hit(WidgetId::MainHubCreateWorld, create);
+    });
+
+    // Scroll affordance (wheel on Desktop; buttons for XR / no-wheel).
+    if max_body_scroll > 1.0 {
+        let up = Rect::new(cx + cw - 44.0, y0 + 8.0, 36.0, 28.0);
+        let down = Rect::new(cx + cw - 44.0, y0 + ch - 36.0, 36.0, 28.0);
+        view.push_rect(up, state.interact(WidgetId::OrganizingScrollUp, BTN));
+        view.push_label(
+            Rect::new(up.x + 10.0, up.y + 6.0, 16.0, 16.0),
+            "^",
+            TEXT,
+            1.2,
+        );
+        view.register_hit(WidgetId::OrganizingScrollUp, up);
+        view.push_rect(down, state.interact(WidgetId::OrganizingScrollDown, BTN));
+        view.push_label(
+            Rect::new(down.x + 10.0, down.y + 6.0, 16.0, 16.0),
+            "v",
+            TEXT,
+            1.2,
+        );
+        view.register_hit(WidgetId::OrganizingScrollDown, down);
+    }
+}

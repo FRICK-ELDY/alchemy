@@ -50,7 +50,7 @@
 | P2-1 | `scene/save` を rate limit 対象へ | -1 | **完了** — `:host_scene` 共有（`:host_save` なし）。連打 429 否定系 |
 | P2-2 | overlay revision を canonical 更新時に 0 へ | -1 | **完了（x0109）** — save/scene CAS で overlay リセット。packed 単調は維持。上限境界テスト |
 | P2-3 | assets CI volume の状態依存を潰す | -1 | **完了（x010b）** — named CI volumes + 先頭 `mix clean --deps`（匿名 `_build` 不採用） |
-| P2-4 | dash / sim / network_worker 分割 | -2 帯 | タブ単位・純関数の cell 差分計画・`publish/{room,cell,lod}` |
+| P2-4 | dash / sim / network_worker 分割 | -2 帯 | **完了（x010c）** — タブ単位 dash・`sim/{epoch,mvcc,grab,resume}`・`publish/{room,cell,lod}` + `plan_cell_roster_diff` |
 | P2-5 | `smoke-rapier-host.sh` 削除または現行バナーへ | -2 帯 | **完了** — スクリプト削除。README は `make ci-e2e` / `cargo test -p host-server` |
 | P2-6 | trust-boundary に edit / sim_state / SpawnTicket / VCS 行 | -2 帯 | **完了（x010a）** — 4 行追記 + スライス完了条件に「trust-boundary 該当行」常設 |
 
@@ -83,7 +83,7 @@
 | P1-4 handover accept | **完了**（x00a1） |
 | P1-5 SceneBudget | **完了**（x00a2） |
 | P1-6 refresh OS vault | **完了**（x00cf） |
-| P2-1〜P2-8 | **大半完了**。残件は dash / sim / network_worker 分割（今回 P2-4） |
+| P2-1〜P2-6（本版） | **完了**（P2-4 は [x010c](../../roadmap/slices/x010c-dash-sim-network-split.md)）。前回計画の P2-7/8 は [x00d3](../../roadmap/slices/x00d3-relay-agent-ureq-jwks.md) / [x00d6](../../roadmap/slices/x00d6-rooms-fallback-split.md) で closed |
 
 ---
 
