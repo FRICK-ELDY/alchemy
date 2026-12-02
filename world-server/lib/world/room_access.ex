@@ -9,6 +9,7 @@ defmodule World.RoomAccess do
   Non-guarantees: already-issued Room Tokens are not revoked on unfollow /
   unfriend / visibility change / kick; they remain valid until TTL expires.
   Kick deny-list (`denied_subs` · x0105) blocks **new** Token issue (see `Rooms.denied?/2`).
+  **x010e**: host mutating paths re-check deny even with a still-valid JWT.
   """
 
   alias World.{AuthAccess, Visibility}

@@ -1,11 +1,14 @@
 defmodule World.Rooms.Lease do
   @moduledoc """
-  Host lease, handover, takeover and `host_generation` claim (x0080 / x00a1 / x009e; x00d6 split
-  from `World.Rooms`).
+  Host lease, handover, takeover and `host_generation` claim (x0080 / x00a1 / x009e / **x010e**;
+  x00d6 split from `World.Rooms`).
 
   Guarantees: lease transitions are SQL CAS on `rooms`; expired leases project as dormant on read
   (`lease_view_public/1`) and are durably cleared by `expire_due_host_leases/0`; overlay clear on
   host change fails closed at the revision stride.
+  **x010e**: `renew_host_lease/2`, `ensure_active_host/2`, and `authorize_host_role/2` reject
+  `denied_subs` (`:sub_denied`) so a kicked former host cannot keep heartbeat / host-token
+  mutating paths alive after deny+rotate cleared the claim.
 
   Non-guarantees: scene mutation semantics, Room key rotation, catalog listing.
 
@@ -67,14 +70,16 @@ defmodule World.Rooms.Lease do
   Pending candidate blocks owner resume — use `accept_handover` or `handover(nil)` cancel.
   Token success does **not** make Public `active`; first host mutating API does.
   """
-  @spec authorize_host_role(Room.t(), owner_sub()) :: :ok | {:error, :forbidden_host}
+  @spec authorize_host_role(Room.t(), owner_sub()) ::
+          :ok | {:error, :forbidden_host | :sub_denied}
   def authorize_host_role(%Room{} = room, sub) when is_binary(sub) and sub != "" do
     room = lease_view(room)
 
-    if host_role_allowed?(room, sub) do
-      :ok
-    else
-      {:error, :forbidden_host}
+    cond do
+      # x010e: deny-list before live/claimed/resume allow (owner never denied).
+      RoomKey.denied?(room, sub) -> {:error, :sub_denied}
+      host_role_allowed?(room, sub) -> :ok
+      true -> {:error, :forbidden_host}
     end
   end
 
@@ -109,6 +114,7 @@ defmodule World.Rooms.Lease do
              :invalid_room_id
              | :not_found
              | :forbidden_host
+             | :sub_denied
              | :conflict
              | :invalid_revision
              | storage_error()}
@@ -153,12 +159,14 @@ defmodule World.Rooms.Lease do
              :invalid_room_id
              | :not_found
              | :forbidden_host
+             | :sub_denied
              | :conflict
              | :invalid_revision
              | storage_error()}
   def renew_host_lease(room_id, sub) when is_binary(room_id) and is_binary(sub) and sub != "" do
     with :ok <- validate_room_id(room_id),
-         {:ok, %Room{}} <- get_room(room_id) do
+         {:ok, %Room{} = room} <- get_room(room_id),
+         :ok <- reject_denied_host(room, sub) do
       case cas_renew_active_host(room_id, sub) do
         {:ok, _} ->
           :ok
@@ -173,6 +181,11 @@ defmodule World.Rooms.Lease do
   end
 
   def renew_host_lease(_, _), do: {:error, :invalid_room_id}
+
+  # x010e: kicked hosts must not renew/promote even if a stale claim row remains.
+  defp reject_denied_host(%Room{} = room, sub) do
+    if RoomKey.denied?(room, sub), do: {:error, :sub_denied}, else: :ok
+  end
 
   # Live under another host → :conflict (TOCTOU). Otherwise promote dormant/claim.
   defp renew_or_promote_after_conflict(room_id, sub) do
@@ -208,10 +221,13 @@ defmodule World.Rooms.Lease do
   GET scene uses this gate without activating (Public stays empty until mutate).
   """
   @spec ensure_active_host(room_id(), owner_sub()) ::
-          :ok | {:error, :not_found | :forbidden_host | :invalid_room_id | storage_error()}
+          :ok
+          | {:error,
+             :not_found | :forbidden_host | :sub_denied | :invalid_room_id | storage_error()}
   def ensure_active_host(room_id, sub) when is_binary(room_id) and is_binary(sub) do
     with :ok <- validate_room_id(room_id),
-         {:ok, %Room{} = room} <- get_room(room_id) do
+         {:ok, %Room{} = room} <- get_room(room_id),
+         :ok <- reject_denied_host(room, sub) do
       room = lease_view(room)
 
       cond do
@@ -353,6 +369,7 @@ defmodule World.Rooms.Lease do
       # cannot leak into the new host's composed scene — even if sweeper has not run.
       # x00a1: refuse while unexpired candidate remains (SQL also gates).
       # #308: claim + claim TTL — Public live only after host mutating API.
+      # x010e: SQL also refuses denied callers (closes read→kick→claim race).
       sql = """
       UPDATE rooms
       SET active_host_sub = ?,
@@ -372,10 +389,13 @@ defmodule World.Rooms.Lease do
           OR handover_candidate_expires_at IS NULL
           OR handover_candidate_expires_at <= ?
         )
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(COALESCE(denied_subs, '[]')) WHERE value = ?
+        )
         AND #{overlay_clear_headroom_sql()}
       """
 
-      case World.Repo.query(sql, [caller_sub, claim_expires, room_id, now, now]) do
+      case World.Repo.query(sql, [caller_sub, claim_expires, room_id, now, now, caller_sub]) do
         {:ok, %{num_rows: 1}} -> get_room(room_id)
         {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
         {:error, error} -> storage_error(error, :takeover)
@@ -640,6 +660,7 @@ defmodule World.Rooms.Lease do
 
   # #308: first live proof from durable dormant (unclaimed or unexpired self-claim) — keep overlay.
   # Lease-expired `state=active` rows still go through clear-overlay claim (x009e session end).
+  # x010e: refuse denied callers at SQL (kick race after authorize_host_role).
   defp cas_promote_self_or_unclaimed(room_id, sub) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
     expires = DateTime.add(now, host_lease_ttl_seconds(), :second)
@@ -665,9 +686,12 @@ defmodule World.Rooms.Lease do
         OR handover_candidate_expires_at IS NULL
         OR handover_candidate_expires_at <= ?
       )
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(COALESCE(denied_subs, '[]')) WHERE value = ?
+      )
     """
 
-    case World.Repo.query(sql, [sub, expires, room_id, sub, now, now]) do
+    case World.Repo.query(sql, [sub, expires, room_id, sub, now, now, sub]) do
       {:ok, %{num_rows: 1}} -> get_room(room_id)
       {:ok, %{num_rows: 0}} -> {:error, :conflict}
       {:error, error} -> storage_error(error, :activate_as_host)
@@ -703,6 +727,7 @@ defmodule World.Rooms.Lease do
     expires = DateTime.add(now, host_lease_ttl_seconds(), :second)
 
     # #308: promote unclaimed / self-claim / lease-expired only — never steal a live claim.
+    # x010e: refuse denied callers at SQL.
     sql = """
     UPDATE rooms
     SET active_host_sub = ?,
@@ -728,10 +753,13 @@ defmodule World.Rooms.Lease do
         OR handover_candidate_expires_at IS NULL
         OR handover_candidate_expires_at <= ?
       )
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(COALESCE(denied_subs, '[]')) WHERE value = ?
+      )
       AND #{overlay_clear_headroom_sql()}
     """
 
-    case World.Repo.query(sql, [sub, expires, room_id, sub, now, now, now]) do
+    case World.Repo.query(sql, [sub, expires, room_id, sub, now, now, now, sub]) do
       {:ok, %{num_rows: 1}} -> get_room(room_id)
       {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
       {:error, error} -> storage_error(error, :activate_as_host)
@@ -796,6 +824,7 @@ defmodule World.Rooms.Lease do
   end
 
   # #308: accept claims host credential — dormant + claim TTL (Public stays empty).
+  # x010e: refuse if caller landed on denied_subs between authorize and CAS.
   defp cas_handover_accept(room_id, caller_sub) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
     claim_expires = DateTime.add(now, host_claim_ttl_seconds(), :second)
@@ -818,10 +847,21 @@ defmodule World.Rooms.Lease do
         OR host_lease_expires_at IS NULL
         OR host_lease_expires_at <= ?
       )
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(COALESCE(denied_subs, '[]')) WHERE value = ?
+      )
       AND #{overlay_clear_headroom_sql()}
     """
 
-    case World.Repo.query(sql, [caller_sub, claim_expires, room_id, caller_sub, now, now]) do
+    case World.Repo.query(sql, [
+           caller_sub,
+           claim_expires,
+           room_id,
+           caller_sub,
+           now,
+           now,
+           caller_sub
+         ]) do
       {:ok, %{num_rows: 1}} -> get_room(room_id)
       {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
       {:error, error} -> storage_error(error, :accept_handover)

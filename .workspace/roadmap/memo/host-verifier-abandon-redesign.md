@@ -88,7 +88,7 @@ host == owner なら両方同一人物。owner でない host に `denied_subs` 
 | 悪意ある host | ユーザーが離脱する | client（host 非協力でも Leave 完了） | 保証の明文化が必要 |
 | 悪意ある参加者（セッション内） | host がセッションから外す | active host | 未実装 |
 | 悪意ある参加者（再入室） | owner が kick（拒否リスト + 鍵更新） | owner（world-server 検証） | x0105 done |
-| 悪意ある host（owner 以外） | owner が kick して host を降ろす | owner | lease / claim の即時解除が未実装 |
+| 悪意ある host（owner 以外） | owner が kick して host を降ろす | owner | **x010e** done（deny+rotate と同 CAS で lease/claim/overlay クリア） |
 | 嫌がらせ（音声・アバター） | 各自がミュート・ブロック | client | 未実装 |
 
 ### 5.3 「離れれば回避できる」を成立させる client 条件

@@ -1,6 +1,6 @@
 defmodule World.Rooms.RoomKey do
   @moduledoc """
-  Room key rotation (x007e / x00a0 / **x00d7** / **x0105**; x00d6 split from `World.Rooms`).
+  Room key rotation (x007e / x00a0 / **x00d7** / **x0105** / **x010e**; x00d6 split from `World.Rooms`).
 
   Guarantees: rotate / visibility-narrow / periodic due rotate bump `room_key_epoch` via epoch CAS
   (lost races retry) and park the previous key in `RoomKeyGrace`. Relation revoke rotates
@@ -11,10 +11,13 @@ defmodule World.Rooms.RoomKey do
   clears `handover_candidate` when DB candidate is in the deny set (bind deny list, not a
   stale in-memory cand). `set_denied_subs/3` is absolute replace (adds → same CAS rotate;
   shrink-only → **epoch-CAS** column update).
+  **x010e**: same deny+rotate CAS (and idempotent already-denied paths) revoke
+  `active_host_sub` when it is in the written deny list — dormant + lease/claim clear +
+  overlay clear (stride headroom fail-closed → `:invalid_revision`).
 
   Non-guarantees: owner/auth policy beyond `owner_matches/2` on `rotate_room_key/2`; visibility
   parsing (`World.Rooms.set_visibility/3` orchestrates and calls `narrow_visibility_with_rotate/2`);
-  already-issued Room Token JWT immediate revoke.
+  already-issued Room Token JWT immediate revoke (host mutating paths re-check `denied?/2`).
 
   Callers should use the `World.Rooms` facade; this module is the implementation unit.
   """
@@ -25,9 +28,12 @@ defmodule World.Rooms.RoomKey do
 
   import World.Rooms.Internal,
     only: [
+      cleared_overlay_sql: 0,
       decode_editor_subs: 1,
       encode_denied_subs: 1,
       get_room: 1,
+      overlay_clear_headroom_sql: 0,
+      overlay_lacks_clear_headroom?: 1,
       owner_matches: 2,
       set_visibility_only: 2,
       storage_error: 2
@@ -74,9 +80,12 @@ defmodule World.Rooms.RoomKey do
   def denied?(_, _), do: false
 
   @doc """
-  x0105: owner kick — append `target_sub` to `denied_subs` and rotate key in **one** epoch CAS.
+  x0105 / **x010e**: owner kick — append `target_sub` to `denied_subs` and rotate key in
+  **one** epoch CAS. When `target_sub` is the current `active_host_sub` (live or claimed),
+  the same CAS clears host lease/claim, goes dormant, and clears session overlay.
 
-  Already-denied targets are **idempotent**: returns current epoch + list without rotating.
+  Already-denied targets are **idempotent**: returns current epoch + list without rotating,
+  but still clears a leftover active-host claim / handover candidate for the target.
   """
   @spec kick_sub(room_id(), owner_sub(), owner_sub()) ::
           {:ok, non_neg_integer(), [owner_sub()]}
@@ -86,6 +95,7 @@ defmodule World.Rooms.RoomKey do
              | :forbidden_host
              | :invalid_target
              | :invalid_denied
+             | :invalid_revision
              | storage_error()}
   def kick_sub(room_id, owner_sub, target_sub)
       when is_binary(room_id) and is_binary(owner_sub) and is_binary(target_sub) do
@@ -109,7 +119,8 @@ defmodule World.Rooms.RoomKey do
   end
 
   defp idempotent_kick_result(%Room{} = room, current, target_sub) do
-    with :ok <- clear_handover_candidate_if(room, target_sub) do
+    with :ok <- clear_handover_candidate_if(room, target_sub),
+         :ok <- clear_active_host_if_target(room.room_id, target_sub) do
       {:ok, room.room_key_epoch, current}
     end
   end
@@ -134,6 +145,7 @@ defmodule World.Rooms.RoomKey do
              | :not_found
              | :forbidden_host
              | :invalid_denied
+             | :invalid_revision
              | storage_error()}
   def set_denied_subs(room_id, owner_sub, subs)
       when is_binary(room_id) and is_binary(owner_sub) and is_list(subs) do
@@ -228,7 +240,8 @@ defmodule World.Rooms.RoomKey do
   defp finish_merge_already_applied(%Room{} = room, adds) do
     denied = decode_editor_subs(room.denied_subs)
 
-    with :ok <- clear_handover_candidates_in(room, adds) do
+    with :ok <- clear_handover_candidates_in(room, adds),
+         :ok <- clear_active_hosts_in(room.room_id, adds) do
       {:ok, room.room_key_epoch, denied}
     end
   end
@@ -244,6 +257,9 @@ defmodule World.Rooms.RoomKey do
         retry_deny_rotate_after_conflict(room.room_id, adds_or_absolute, mode, attempts_left - 1)
 
       {:error, :invalid_denied} = err ->
+        err
+
+      {:error, :invalid_revision} = err ->
         err
 
       {:error, error} ->
@@ -286,6 +302,8 @@ defmodule World.Rooms.RoomKey do
     # Clear pending handover when DB candidate ∈ deny list (json_each; not in-memory snap).
     # expires_at is assigned **before** sub so left-to-right engines still see the original
     # candidate when deciding whether to null expires.
+    # x010e: when active_host_sub ∈ deny list, same CAS goes dormant + clears lease/claim
+    # and overlay (RHS sees pre-UPDATE column values). Headroom gate fail-closes.
     sql = """
     UPDATE rooms
     SET denied_subs = ?, room_key = ?, room_key_epoch = ?, room_key_rotated_at = ?,
@@ -297,9 +315,31 @@ defmodule World.Rooms.RoomKey do
           WHEN handover_candidate_sub IN (SELECT value FROM json_each(?)) THEN NULL
           ELSE handover_candidate_sub
         END,
+        host_lease_expires_at = CASE
+          WHEN active_host_sub IN (SELECT value FROM json_each(?)) THEN NULL
+          ELSE host_lease_expires_at
+        END,
+        state = CASE
+          WHEN active_host_sub IN (SELECT value FROM json_each(?)) THEN 'dormant'
+          ELSE state
+        END,
+        session_overlay = CASE
+          WHEN active_host_sub IN (SELECT value FROM json_each(?))
+            THEN #{cleared_overlay_sql()}
+          ELSE session_overlay
+        END,
+        active_host_sub = CASE
+          WHEN active_host_sub IN (SELECT value FROM json_each(?)) THEN NULL
+          ELSE active_host_sub
+        END,
         updated_at = CURRENT_TIMESTAMP
     WHERE room_id = ?
       AND room_key_epoch = ?
+      AND (
+        active_host_sub IS NULL
+        OR active_host_sub NOT IN (SELECT value FROM json_each(?))
+        OR #{overlay_clear_headroom_sql()}
+      )
     """
 
     case World.Repo.query(sql, [
@@ -309,18 +349,55 @@ defmodule World.Rooms.RoomKey do
            now,
            json,
            json,
+           json,
+           json,
+           json,
+           json,
            room.room_id,
-           expected_epoch
+           expected_epoch,
+           json
          ]) do
       {:ok, %{num_rows: 1}} ->
         RoomKeyGrace.put(room.room_id, prev_key, prev_epoch)
         {:ok, new_epoch}
 
       {:ok, %{num_rows: 0}} ->
-        :conflict
+        deny_rotate_miss(room, json)
 
       {:error, error} ->
         {:error, error}
+    end
+  end
+
+  # Epoch race → :conflict (retry). Active-host overlay stride ceiling → :invalid_revision.
+  defp deny_rotate_miss(%Room{} = room, denied_json) when is_binary(denied_json) do
+    case get_room(room.room_id) do
+      {:ok, %Room{} = fresh} ->
+        cond do
+          fresh.room_key_epoch != room.room_key_epoch ->
+            :conflict
+
+          active_host_in_denied_json?(fresh, denied_json) and
+              overlay_lacks_clear_headroom?(fresh) ->
+            {:error, :invalid_revision}
+
+          true ->
+            :conflict
+        end
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp active_host_in_denied_json?(%Room{active_host_sub: sub}, _json)
+       when not is_binary(sub) or sub == "",
+       do: false
+
+  defp active_host_in_denied_json?(%Room{active_host_sub: sub}, json) do
+    case Jason.decode(json) do
+      {:ok, list} when is_list(list) -> sub in list
+      _ -> false
     end
   end
 
@@ -352,6 +429,77 @@ defmodule World.Rooms.RoomKey do
         {:ok, _} -> :ok
         {:error, error} -> storage_error(error, :clear_handover_candidate)
       end
+    end
+  end
+
+  # x010e: idempotent kick / already-applied merge — clear leftover active-host claim.
+  defp clear_active_host_if_target(room_id, target_sub)
+       when is_binary(room_id) and is_binary(target_sub) and target_sub != "" do
+    clear_active_hosts_in(room_id, [target_sub])
+  end
+
+  defp clear_active_hosts_in(_room_id, []), do: :ok
+
+  defp clear_active_hosts_in(room_id, targets) when is_list(targets) do
+    targets = Enum.filter(targets, &(is_binary(&1) and &1 != ""))
+
+    case targets do
+      [] -> :ok
+      list -> do_clear_active_hosts(room_id, list)
+    end
+  end
+
+  defp do_clear_active_hosts(room_id, targets) do
+    with {:ok, json} <- encode_denied_subs(targets) do
+      # Only clear if the host is still on the durable deny list (TOCTOU vs shrink).
+      sql = """
+      UPDATE rooms
+      SET active_host_sub = NULL,
+          state = 'dormant',
+          host_lease_expires_at = NULL,
+          session_overlay = #{cleared_overlay_sql()},
+          updated_at = CURRENT_TIMESTAMP
+      WHERE room_id = ?
+        AND active_host_sub IN (SELECT value FROM json_each(?))
+        AND active_host_sub IN (
+          SELECT value FROM json_each(COALESCE(denied_subs, '[]'))
+        )
+        AND #{overlay_clear_headroom_sql()}
+      """
+
+      case World.Repo.query(sql, [room_id, json]) do
+        {:ok, %{num_rows: n}} when n in [0, 1] ->
+          maybe_active_host_clear_miss(room_id, json, n)
+
+        {:ok, _} ->
+          :ok
+
+        {:error, error} ->
+          storage_error(error, :clear_active_host)
+      end
+    end
+  end
+
+  defp maybe_active_host_clear_miss(_room_id, _json, 1), do: :ok
+
+  defp maybe_active_host_clear_miss(room_id, target_json, 0) do
+    case get_room(room_id) do
+      {:ok, %Room{} = room} ->
+        # Require durable deny still lists the host (same as clear UPDATE WHERE).
+        still_denied_host? =
+          is_binary(room.active_host_sub) and room.active_host_sub != "" and
+            room.active_host_sub in decode_editor_subs(room.denied_subs) and
+            active_host_in_denied_json?(room, target_json)
+
+        if still_denied_host? and overlay_lacks_clear_headroom?(room) do
+          {:error, :invalid_revision}
+        else
+          # Cleared, undenied via shrink race, or host changed — ok for kick path.
+          :ok
+        end
+
+      {:error, _} = err ->
+        err
     end
   end
 

@@ -16,7 +16,7 @@
 | Room 行 `denied_subs`（JSON sub 配列）。`POST …/kick` は owner のみ・`:room_visibility` RL。新規 deny は +rotate + rotate を **1 CAS**（既 deny は idempotent） | Moderator ロール；既発行 Room Token JWT の即時失効（TTL；新 epoch AEAD は閉じる） |
 | `POST …/tokens`・takeover・handover accept で `denied_subs` 内の sub を 403（`sub_denied` / 既存 `*_forbidden`）。handover **nominate** も denied を `invalid_target` で拒否 | presence 実リスト UI；mute；Editors / Eligible 一括 Permissions UI |
 | `PUT …/denied` は **絶対置換**（conflict 再試行でも merge しない）。追加があれば同 CAS で rotate、縮小のみは epoch-CAS 列更新 | auth-server 側の部屋 kick |
-| 既 deny の再 kick は idempotent（epoch 据え置き）。並行 kick の conflict 再試行でも同一 add が既に入っていれば再 rotate しない | 対象が `active_host_sub` でも lease / claim の即時クリア（再入室ブロック＋鍵回転のみ；後続 Slice） |
+| 既 deny の再 kick は idempotent（epoch 据え置き）。並行 kick の conflict 再試行でも同一 add が既に入っていれば再 rotate しない | （旧）active host lease 即時クリア → **[x010e](x010e-kick-active-host-revoke.md) で閉じた** |
 | kick 成功（または既 deny の idempotent 経路）で対象が `handover_candidate` なら候補をクリア | `eligible_host_subs` / `editor_subs` からの kick 対象除去（リスト上は残りうる；認可は denied 優先） |
 | 否定系: public で kick 後、対象の新 Token が 403 | フル Users 参加者一覧 |
 

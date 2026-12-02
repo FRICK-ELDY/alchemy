@@ -36,10 +36,13 @@ defmodule World.Rooms do
   **x00a0 / x00d7**: owner `rotate_room_key/2` is HTTP-reachable; auth relation_changed rotates
   social-visibility rooms owned by `affected_owner_subs` (2hop upper bound; CAS) with
   durable outbox + `event_id` idempotent consume.
-  **x0105**: `denied_subs` + `kick_sub/3` (deny+rotate 1 CAS; already-denied idempotent;
-  clears matching `handover_candidate`) / `set_denied_subs/3` (absolute replace; add→rotate,
-  shrink→epoch-CAS). Token / takeover / handover accept **and nominate** reject denied
-  (`denied?/2`; owner never denied).
+  **x0105 / x010e**: `denied_subs` + `kick_sub/3` (deny+rotate 1 CAS; already-denied
+  idempotent; clears matching `handover_candidate`; **x010e** same CAS clears
+  `active_host_sub` lease/claim + overlay when target is active/claimed host) /
+  `set_denied_subs/3` (absolute replace; add→rotate+host revoke, shrink→epoch-CAS).
+  Token / takeover / handover accept **and nominate** reject denied (`denied?/2`; owner
+  never denied). `renew_host_lease/2` / `ensure_active_host/2` / `authorize_host_role/2`
+  also reject denied (`:sub_denied`).
   **x00a1 / #308**: handover nominates `handover_candidate_sub` and goes **dormant**; accept
   claims host credential (still dormant + claim TTL on `host_lease_expires_at`);
   live Public lease after host mutating proof.
