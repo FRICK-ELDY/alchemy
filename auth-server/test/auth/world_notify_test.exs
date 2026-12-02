@@ -1,7 +1,9 @@
 defmodule Auth.WorldNotifyTest do
   use Auth.DataCase, async: false
 
+  alias Auth.Metrics
   alias Auth.WorldNotify
+  alias Auth.WorldNotify.Dispatcher
   alias Auth.WorldNotify.Outbox
 
   defmodule WorldStubPlug do
@@ -208,5 +210,64 @@ defmodule Auth.WorldNotifyTest do
 
     assert Outbox.purge_delivered(7) >= 1
     assert Outbox.get(row.id) == nil
+  end
+
+  test "kick 100 times keeps a single drain timer (x0111 / P0-4)" do
+    pid = start_supervised!({Dispatcher, interval_ms: 60_000})
+    state0 = :sys.get_state(pid)
+    assert is_reference(state0.timer_ref)
+    ref0 = state0.timer_ref
+    assert is_integer(Process.read_timer(ref0))
+
+    for _ <- 1..100, do: Dispatcher.kick()
+    # Drain all :kick messages before inspecting timer state.
+    state = :sys.get_state(pid)
+
+    assert state.timer_ref == ref0
+    assert is_integer(Process.read_timer(state.timer_ref))
+
+    {:messages, msgs} = Process.info(pid, :messages)
+    assert Enum.count(msgs, &(&1 == :drain)) == 0
+    assert Enum.count(msgs, &(&1 == :kick)) == 0
+  end
+
+  test "lag_stats and empty drain refresh outbox gauges (x0111)" do
+    Metrics.ensure_table()
+
+    assert %{pending: 0, oldest_next_attempt_age_seconds: 0, max_attempts: 0} =
+             Outbox.lag_stats()
+
+    overdue = DateTime.add(DateTime.utc_now(), -90, :second)
+
+    row =
+      Outbox.insert!(
+        "33333333-3333-3333-3333-333333333333",
+        "44444444-4444-4444-4444-444444444444",
+        "unfollow",
+        ["33333333-3333-3333-3333-333333333333"]
+      )
+
+    row
+    |> Ecto.Changeset.change(%{next_attempt_at: overdue, attempts: 3})
+    |> Auth.Repo.update!()
+
+    stats = Outbox.lag_stats()
+    assert stats.pending == 1
+    assert stats.max_attempts == 3
+    assert stats.oldest_next_attempt_age_seconds >= 90
+
+    # Seed stale gauges, then an empty drain (no due rows after mark) must overwrite them.
+    _ = Outbox.mark_delivered(Outbox.get(row.id))
+    Metrics.put(:relation_outbox_pending, 99)
+    Metrics.put(:relation_outbox_max_attempts, 99)
+
+    assert Dispatcher.drain_now() == 0
+    assert Metrics.get(:relation_outbox_pending) == 0
+    assert Metrics.get(:relation_outbox_max_attempts) == 0
+
+    text = Metrics.render()
+    assert text =~ "alchemy_auth_relation_outbox_pending 0"
+    assert text =~ "alchemy_auth_relation_outbox_max_attempts 0"
+    assert text =~ "alchemy_auth_relation_outbox_oldest_next_attempt_age_seconds"
   end
 end

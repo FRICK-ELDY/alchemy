@@ -1,9 +1,12 @@
 defmodule Auth.WorldNotify.Dispatcher do
   @moduledoc """
-  Polls `relation_outbox` and delivers pending rows to world (x00d7).
+  Polls `relation_outbox` and delivers pending rows to world (x00d7 / **x0111**).
 
   Guarantees: 2xx marks delivered; non-2xx / transport errors schedule backoff retry;
-  due rows are claimed with `FOR UPDATE SKIP LOCKED`; delivered rows are purged by age.
+  due rows are claimed with `FOR UPDATE SKIP LOCKED`; delivered rows are purged by age;
+  at most one interval `:drain` timer (`timer_ref` in state); social `kick/0` uses a
+  distinct `:kick` message that does **not** start a new poll chain; lag gauges are
+  refreshed after each drain for loopback Prometheus.
   Non-guarantees: cross-node lease beyond Postgres row locks; at-most-once before world
   `relation_events` record (after record, world returns already_applied).
   """
@@ -12,6 +15,7 @@ defmodule Auth.WorldNotify.Dispatcher do
 
   require Logger
 
+  alias Auth.Metrics
   alias Auth.WorldNotify
   alias Auth.WorldNotify.Outbox
 
@@ -24,12 +28,12 @@ defmodule Auth.WorldNotify.Dispatcher do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
-  @doc "Wake the poller immediately (after social TX commit)."
+  @doc "Wake the poller immediately (after social TX commit). Does not spawn a timer chain."
   @spec kick() :: :ok
   def kick do
     case Process.whereis(__MODULE__) do
       nil -> :ok
-      pid -> send(pid, :drain)
+      pid -> send(pid, :kick)
     end
 
     :ok
@@ -47,8 +51,8 @@ defmodule Auth.WorldNotify.Dispatcher do
   @impl true
   def init(opts) do
     interval = Keyword.get(opts, :interval_ms, @default_interval_ms)
-    schedule(interval)
-    {:ok, %{interval_ms: interval, drains: 0}}
+    state = schedule(%{interval_ms: interval, drains: 0, timer_ref: nil})
+    {:ok, state}
   end
 
   @impl true
@@ -61,12 +65,33 @@ defmodule Auth.WorldNotify.Dispatcher do
   def handle_info(:drain, state) do
     _ = do_drain()
     state = maybe_purge(%{state | drains: state.drains + 1})
-    schedule(state.interval_ms)
-    {:noreply, state}
+    {:noreply, schedule(state)}
   end
 
-  defp schedule(interval_ms) do
-    Process.send_after(self(), :drain, interval_ms)
+  def handle_info(:kick, state) do
+    _ = do_drain()
+    # Kick must not call schedule/1 — that was the timer-proliferation bug (P0-4).
+    {:noreply, maybe_purge(%{state | drains: state.drains + 1})}
+  end
+
+  defp schedule(%{interval_ms: interval_ms, timer_ref: prev} = state) do
+    if is_reference(prev) do
+      # false ⇒ already delivered; drop a queued :drain so we never stack chains.
+      if Process.cancel_timer(prev) == false do
+        flush_drain_messages()
+      end
+    end
+
+    ref = Process.send_after(self(), :drain, interval_ms)
+    %{state | timer_ref: ref}
+  end
+
+  defp flush_drain_messages do
+    receive do
+      :drain -> flush_drain_messages()
+    after
+      0 -> :ok
+    end
   end
 
   defp maybe_purge(%{drains: drains} = state) when rem(drains, @purge_every_drains) == 0 do
@@ -82,13 +107,30 @@ defmodule Auth.WorldNotify.Dispatcher do
   defp maybe_purge(state), do: state
 
   defp do_drain do
-    Outbox.claim_due()
-    |> Enum.reduce(0, fn row, acc ->
-      case deliver_one(row) do
-        :ok -> acc + 1
-        :error -> acc
-      end
-    end)
+    count =
+      Outbox.claim_due()
+      |> Enum.reduce(0, fn row, acc ->
+        case deliver_one(row) do
+          :ok -> acc + 1
+          :error -> acc
+        end
+      end)
+
+    refresh_lag_metrics()
+    count
+  end
+
+  defp refresh_lag_metrics do
+    stats = Outbox.lag_stats()
+    Metrics.put(:relation_outbox_pending, stats.pending)
+
+    Metrics.put(
+      :relation_outbox_oldest_next_attempt_age_seconds,
+      stats.oldest_next_attempt_age_seconds
+    )
+
+    Metrics.put(:relation_outbox_max_attempts, stats.max_attempts)
+    :ok
   end
 
   defp deliver_one(%Outbox{} = row) do

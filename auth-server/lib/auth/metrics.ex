@@ -1,18 +1,28 @@
 defmodule Auth.Metrics do
   @moduledoc """
-  Minimal login counters for localhost Prometheus text (x007a / P2-12).
+  Minimal login counters + relation outbox lag gauges for localhost Prometheus text
+  (x007a / P2-12 / **x0111**).
 
-  Guarantees: ETS counters + dedicated loopback Bandit (`AUTH_METRICS_ADDR` or
+  Guarantees: ETS counters + gauges + dedicated loopback Bandit (`AUTH_METRICS_ADDR` or
   `AUTH_METRICS=1` → `127.0.0.1:9104`). Non-guarantees: OTLP / PromEx / public
-  scrape / mounting `/metrics` on the Phoenix endpoint.
+  scrape / mounting `/metrics` on the Phoenix endpoint; outbox gauges are only as fresh
+  as the last Dispatcher drain.
   """
 
   @table :auth_metrics
 
-  @keys [
+  @counter_keys [
     :login_total,
     :login_errors_total
   ]
+
+  @gauge_keys [
+    :relation_outbox_pending,
+    :relation_outbox_oldest_next_attempt_age_seconds,
+    :relation_outbox_max_attempts
+  ]
+
+  @keys @counter_keys ++ @gauge_keys
 
   @spec ensure_table() :: :ok
   def ensure_table do
@@ -89,9 +99,18 @@ defmodule Auth.Metrics do
   defp normalize_metrics_host(host), do: host
 
   @spec inc(atom()) :: non_neg_integer()
-  def inc(key) when key in @keys do
+  def inc(key) when key in @counter_keys do
     ensure_table()
     :ets.update_counter(@table, key, {2, 1}, {key, 0})
+  end
+
+  @doc "Set a gauge (x0111 outbox lag)."
+  @spec put(atom(), non_neg_integer()) :: non_neg_integer()
+  def put(key, value)
+      when key in @gauge_keys and is_integer(value) and value >= 0 do
+    ensure_table()
+    true = :ets.insert(@table, {key, value})
+    value
   end
 
   @spec get(atom()) :: non_neg_integer()
@@ -128,7 +147,16 @@ defmodule Auth.Metrics do
       "alchemy_auth_login_total #{get(:login_total)}\n",
       "# HELP alchemy_auth_login_errors_total Login failures\n",
       "# TYPE alchemy_auth_login_errors_total counter\n",
-      "alchemy_auth_login_errors_total #{get(:login_errors_total)}\n"
+      "alchemy_auth_login_errors_total #{get(:login_errors_total)}\n",
+      "# HELP alchemy_auth_relation_outbox_pending Pending relation_outbox rows\n",
+      "# TYPE alchemy_auth_relation_outbox_pending gauge\n",
+      "alchemy_auth_relation_outbox_pending #{get(:relation_outbox_pending)}\n",
+      "# HELP alchemy_auth_relation_outbox_oldest_next_attempt_age_seconds Seconds past the oldest pending next_attempt_at (0 while leased/backoff; pair with max_attempts)\n",
+      "# TYPE alchemy_auth_relation_outbox_oldest_next_attempt_age_seconds gauge\n",
+      "alchemy_auth_relation_outbox_oldest_next_attempt_age_seconds #{get(:relation_outbox_oldest_next_attempt_age_seconds)}\n",
+      "# HELP alchemy_auth_relation_outbox_max_attempts Max attempts among pending outbox rows\n",
+      "# TYPE alchemy_auth_relation_outbox_max_attempts gauge\n",
+      "alchemy_auth_relation_outbox_max_attempts #{get(:relation_outbox_max_attempts)}\n"
     ]
     |> IO.iodata_to_binary()
   end

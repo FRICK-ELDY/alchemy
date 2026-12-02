@@ -5,7 +5,8 @@ defmodule Auth.WorldNotify.Outbox do
   Guarantees: rows inserted in the same `Repo.transaction` as social graph mutate;
   pending rows are delivered until world returns 2xx; `claim_due/1` uses
   `FOR UPDATE SKIP LOCKED` so concurrent drains do not double-claim;
-  delivered rows older than retention are purged (not an unbounded audit log).
+  delivered rows older than retention are purged (not an unbounded audit log);
+  `lag_stats/0` exposes pending count / oldest next_attempt age / max attempts (x0111).
   Non-guarantees: exact-once beyond world `event_id` idempotency; ordering across pairs.
   """
 
@@ -175,5 +176,50 @@ defmodule Auth.WorldNotify.Outbox do
       reason: row.reason,
       affected_owner_subs: Enum.map(row.affected_owner_subs, &to_string/1)
     }
+  end
+
+  @doc """
+  Pending backlog snapshot for loopback Prometheus (x0111).
+
+  `oldest_next_attempt_age_seconds` is `max(0, now - min(next_attempt_at))` among
+  pending rows (0 when empty, or when the query fails — fail-soft like `claim_due/1`).
+  """
+  @spec lag_stats() :: %{
+          pending: non_neg_integer(),
+          oldest_next_attempt_age_seconds: non_neg_integer(),
+          max_attempts: non_neg_integer()
+        }
+  def lag_stats do
+    now = DateTime.utc_now()
+
+    empty = %{pending: 0, oldest_next_attempt_age_seconds: 0, max_attempts: 0}
+
+    try do
+      {pending, oldest, max_attempts} =
+        from(r in __MODULE__,
+          where: r.status == "pending",
+          select: {count(r.id), min(r.next_attempt_at), max(r.attempts)}
+        )
+        |> Repo.one()
+
+      pending = pending || 0
+      max_attempts = max_attempts || 0
+
+      age =
+        case oldest do
+          %DateTime{} = dt -> max(0, DateTime.diff(now, dt, :second))
+          _ -> 0
+        end
+
+      %{
+        pending: pending,
+        oldest_next_attempt_age_seconds: age,
+        max_attempts: max_attempts
+      }
+    rescue
+      e ->
+        Logger.warning("WorldNotify.Outbox.lag_stats failed: #{Exception.message(e)}")
+        empty
+    end
   end
 end
