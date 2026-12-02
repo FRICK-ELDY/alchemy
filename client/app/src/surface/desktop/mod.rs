@@ -46,7 +46,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{DeviceEvent, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Cursor, CursorGrabMode, CustomCursor, Window, WindowId};
 
 use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialState};
@@ -306,6 +306,8 @@ struct App {
     cursor: (f64, f64),
     primary_down: bool,
     keys_down: HashSet<KeyCode>,
+    /// Latest `ModifiersChanged` (Ctrl/Cmd+A and shortcut gating · #362).
+    modifiers: ModifiersState,
     /// True while cursor grab is active.
     look_captured: bool,
     /// Once raw device motion arrives, skip CursorMoved look (avoid double sensitivity).
@@ -1930,13 +1932,32 @@ impl ApplicationHandler for App {
                 }
                 self.rebuild_intent();
             }
+            WindowEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods.state();
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
+                // Ctrl/Cmd chords (without Alt) are shortcuts; AltGr = Ctrl+Alt keeps text (#362).
+                let shortcut_chord = (self.modifiers.control_key() || self.modifiers.super_key())
+                    && !self.modifiers.alt_key();
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if pressed {
                         self.keys_down.insert(code);
                     } else {
                         self.keys_down.remove(&code);
+                    }
+                    if pressed && shortcut_chord {
+                        let dash_text = self.ui.state.open
+                            && matches!(
+                                self.ui.state.shell,
+                                OnboardingShell::Step1Operator
+                                    | OnboardingShell::Step2Auth
+                                    | OnboardingShell::Dash
+                            )
+                            && matches!(self.ui.state.tab, DashTab::Home | DashTab::Settings);
+                        if dash_text && code == KeyCode::KeyA {
+                            self.ui.on_select_all();
+                        }
                     }
                     if pressed && !event.repeat && code == KeyCode::F8 {
                         self.toggle_hotswitch_manual();
@@ -2078,6 +2099,7 @@ impl ApplicationHandler for App {
                         let dash_text = self.ui.state.open
                             && matches!(self.ui.state.tab, DashTab::Home | DashTab::Settings);
                         if dash_text
+                            && !shortcut_chord
                             && text != "\u{8}"
                             && text != "\t"
                             && text != "\r"
@@ -2466,6 +2488,7 @@ pub fn run(
         cursor: (0.0, 0.0),
         primary_down: false,
         keys_down: HashSet::new(),
+        modifiers: ModifiersState::default(),
         look_captured: false,
         device_look_active: false,
         pending_cursor_look: (0.0, 0.0),

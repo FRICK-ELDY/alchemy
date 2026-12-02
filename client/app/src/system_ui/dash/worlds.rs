@@ -87,7 +87,14 @@ fn build_step1_operator_view_inner(
         if *kind == OperatorKind::Custom {
             let field = Rect::new(x + 12.0, card_y + 90.0, card_w - 24.0, 36.0);
             let focused = state.custom_host_focus;
-            let fc = if focused { FIELD_FOCUS } else { FIELD };
+            let selected = focused && state.field_select_all;
+            let fc = if selected {
+                ACCENT
+            } else if focused {
+                FIELD_FOCUS
+            } else {
+                FIELD
+            };
             view.push_rect(field, state.interact(WidgetId::OperatorCustomHost, fc));
             let mut shown = state.custom_host.clone();
             if focused && !state.ime_preedit_paint.is_empty() {
@@ -99,7 +106,7 @@ fn build_step1_operator_view_inner(
                 } else {
                     CUSTOM_DEFAULT_HOST.into()
                 };
-            } else if focused {
+            } else if focused && !selected {
                 shown.push('_');
             }
             view.push_label(

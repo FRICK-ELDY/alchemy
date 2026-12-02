@@ -303,7 +303,7 @@ impl SystemUi {
         self.state.custom_host_focus = false;
         self.state.shell = OnboardingShell::Step2Auth;
         self.state.tab = DashTab::Home;
-        self.state.home_focus = Some(HomeField::Identifier);
+        self.state.focus_home_field(HomeField::Identifier);
         self.state.home_status = "Sign in to continue".into();
         self.mark_dash_logic_dirty();
         self.rebuild();
@@ -805,6 +805,7 @@ impl SystemUi {
                         .push(ImeKeyInject::CancelComposition);
                     self.state.home_focus = None;
                     self.state.custom_host_focus = false;
+                    self.state.field_select_all = false;
                     self.ime_preedit.clear();
                     self.candidates.clear();
                     self.candidates_view.clear();
@@ -834,6 +835,7 @@ impl SystemUi {
                     }
                     self.state.home_focus = None;
                     self.state.custom_host_focus = false;
+                    self.state.field_select_all = false;
                     self.ime_preedit.clear();
                     self.candidates.clear();
                     self.candidates_view.clear();
@@ -1164,7 +1166,8 @@ impl SystemUi {
                 self.state.home_create_open = true;
                 self.state.tab = DashTab::Home;
                 self.state.shell = OnboardingShell::Dash;
-                self.state.home_focus = Some(crate::system_ui::HomeField::SessionName);
+                self.state
+                    .focus_home_field(crate::system_ui::HomeField::SessionName);
                 self.state.home_status = if self.state.home_session_actions_enabled {
                     format!(
                         "New room_id={} - pick access, then Start (DemoScene)",
@@ -1246,8 +1249,7 @@ impl SystemUi {
             WidgetId::RoomSaveChanges => UiAction::RoomSaveChanges,
             WidgetId::RoomKickSubField => {
                 if self.state.room_kick_ui_enabled() {
-                    self.state.home_focus = Some(HomeField::KickSub);
-                    self.state.custom_host_focus = false;
+                    self.state.focus_home_field(HomeField::KickSub);
                     self.mark_dash_form_dirty();
                     self.rebuild();
                 }
@@ -1356,6 +1358,8 @@ impl SystemUi {
             WidgetId::OperatorFederation => {
                 self.state.operator = OperatorKind::Federation;
                 self.state.custom_host_focus = false;
+                self.state.home_focus = None;
+                self.state.field_select_all = false;
                 self.state.shell = OnboardingShell::Step1FederationStub;
                 self.mark_dash_logic_dirty();
                 self.rebuild();
@@ -1368,7 +1372,12 @@ impl SystemUi {
             WidgetId::OperatorCustomHost => {
                 // Edit host without leaving Step1; Enter advances (on_home_enter).
                 self.state.operator = OperatorKind::Custom;
+                let newly_focused = !self.state.custom_host_focus;
                 self.state.custom_host_focus = true;
+                // Do not leave Step2 Identifier focus armed on Step1 (#362 leak).
+                self.state.home_focus = None;
+                // Mirror focus_home_field: arm on enter, disarm on re-click.
+                self.state.field_select_all = newly_focused;
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -1378,13 +1387,19 @@ impl SystemUi {
             WidgetId::FederationStubBack => {
                 self.state.shell = OnboardingShell::Step1Operator;
                 self.state.operator = OperatorKind::Official;
+                self.state.home_focus = None;
+                self.state.custom_host_focus = false;
+                self.state.field_select_all = false;
                 self.mark_dash_logic_dirty();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::Step2Back => {
                 self.state.shell = OnboardingShell::Step1Operator;
+                // Account fields are gone; only Custom URL may accept text (#362).
+                self.state.home_focus = None;
                 self.state.custom_host_focus = self.state.operator == OperatorKind::Custom;
+                self.state.field_select_all = self.state.custom_host_focus;
                 self.mark_dash_logic_dirty();
                 self.rebuild();
                 UiAction::None
@@ -1615,14 +1630,14 @@ impl SystemUi {
                 UiAction::ServerOperatorChanged
             }
             WidgetId::HomeFieldIdentifier => {
-                self.state.home_focus = Some(HomeField::Identifier);
+                self.state.focus_home_field(HomeField::Identifier);
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::HomeFieldPassword => {
                 let prev_focus = self.state.home_focus;
-                self.state.home_focus = Some(HomeField::Password);
+                self.state.focus_home_field(HomeField::Password);
                 // Only on transition — re-click must not re-queue CancelComposition.
                 self.maybe_enter_secret_focus(prev_focus);
                 self.mark_dash_form_dirty();
@@ -1630,19 +1645,19 @@ impl SystemUi {
                 UiAction::None
             }
             WidgetId::HomeFieldUsername => {
-                self.state.home_focus = Some(HomeField::Username);
+                self.state.focus_home_field(HomeField::Username);
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::HomeFieldEmail => {
-                self.state.home_focus = Some(HomeField::Email);
+                self.state.focus_home_field(HomeField::Email);
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
             }
             WidgetId::HomeFieldBirthday => {
-                self.state.home_focus = Some(HomeField::Birthday);
+                self.state.focus_home_field(HomeField::Birthday);
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -1661,7 +1676,7 @@ impl SystemUi {
             }
             WidgetId::HomeModeLogin => {
                 self.state.home_mode = HomeMode::Login;
-                self.state.home_focus = Some(HomeField::Identifier);
+                self.state.focus_home_field(HomeField::Identifier);
                 // Do not carry Register checkbox across mode switches.
                 self.state.home_tos_agreed = false;
                 self.mark_dash_form_dirty();
@@ -1670,7 +1685,7 @@ impl SystemUi {
             }
             WidgetId::HomeModeRegister => {
                 self.state.home_mode = HomeMode::Register;
-                self.state.home_focus = Some(HomeField::Username);
+                self.state.focus_home_field(HomeField::Username);
                 self.state.home_tos_agreed = false;
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -1685,7 +1700,7 @@ impl SystemUi {
                 self.state.home_create_open = false;
                 self.state.home_mode = HomeMode::Login;
                 self.state.tab = DashTab::Home;
-                self.state.home_focus = Some(HomeField::Identifier);
+                self.state.focus_home_field(HomeField::Identifier);
                 if self.state.shell == OnboardingShell::Step1Operator
                     || self.state.shell == OnboardingShell::Step1FederationStub
                 {
@@ -1720,12 +1735,16 @@ impl SystemUi {
             WidgetId::HomeLogout | WidgetId::ChromeLogout => {
                 self.state.home_create_open = false;
                 self.state.shell = OnboardingShell::Step1Operator;
+                self.state.home_focus = None;
+                self.state.custom_host_focus = false;
+                self.state.field_select_all = false;
                 self.mark_dash_logic_dirty();
                 UiAction::AuthLogout
             }
             WidgetId::HomeCreateBack => {
                 self.state.home_create_open = false;
                 self.state.home_focus = None;
+                self.state.field_select_all = false;
                 self.state.tab = DashTab::Home;
                 self.state.shell = OnboardingShell::MainHub;
                 self.state.main_hub_tab = if self.state.server_operator {
@@ -1744,7 +1763,7 @@ impl SystemUi {
                 UiAction::None
             }
             WidgetId::HomeCreateName => {
-                self.state.home_focus = Some(HomeField::SessionName);
+                self.state.focus_home_field(HomeField::SessionName);
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -1790,7 +1809,7 @@ impl SystemUi {
             }
             WidgetId::SettingsRoomId => {
                 if self.state.home_logged_in_as.is_some() {
-                    self.state.home_focus = Some(HomeField::RoomId);
+                    self.state.focus_home_field(HomeField::RoomId);
                 } else {
                     self.clear_settings_room_focus();
                 }
@@ -1871,6 +1890,7 @@ impl SystemUi {
     fn clear_settings_room_focus(&mut self) {
         if self.state.home_focus == Some(HomeField::RoomId) {
             self.state.home_focus = None;
+            self.state.field_select_all = false;
             self.mark_dash_form_dirty();
         }
     }
@@ -1890,8 +1910,8 @@ impl SystemUi {
             return false;
         }
         if self.state.shell == OnboardingShell::Step1Operator {
-            // Custom URL field uses `custom_host_focus`; Step2 advance may leave `home_focus`.
-            return self.state.custom_host_focus || self.state.home_focus.is_some();
+            // Step1 only edits CUSTOM URL. Stale `home_focus` must not accept text (#362).
+            return self.state.custom_host_focus;
         }
         if matches!(self.state.shell, OnboardingShell::Step2Auth) {
             return self.state.home_focus.is_some();
@@ -1996,6 +2016,17 @@ impl SystemUi {
         self.rebuild();
     }
 
+    /// Ctrl/Cmd+A — select the active editable field for replace-on-type (#362).
+    pub fn on_select_all(&mut self) {
+        if !self.accepts_text_input() {
+            return;
+        }
+        if self.state.select_all_focused_field() {
+            self.mark_dash_form_dirty();
+            self.rebuild();
+        }
+    }
+
     pub fn on_home_backspace(&mut self) {
         if !self.accepts_text_input() {
             return;
@@ -2055,7 +2086,7 @@ impl SystemUi {
             self.mark_dash_logic_dirty();
             self.state.shell = OnboardingShell::Step2Auth;
             self.state.tab = DashTab::Home;
-            self.state.home_focus = Some(HomeField::Identifier);
+            self.state.focus_home_field(HomeField::Identifier);
             self.state.home_status = "Sign in to continue".into();
             self.rebuild();
             return UiAction::ApplyOperatorEndpoints;
@@ -2356,6 +2387,8 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::HomeSubmit));
+        ui.state.focus_home_field(HomeField::Identifier);
+        // Transition selects all on an empty field; typing still appends after clear.
         ui.state.append_home_text("alice");
         assert_eq!(ui.state.home_identifier, "alice");
     }
@@ -2909,6 +2942,92 @@ mod tests {
         assert_eq!(ui.state.custom_host, "localhost:4000");
         ui.on_ime_commit(":1");
         assert_eq!(ui.state.custom_host, "localhost:4000:1");
+    }
+
+    #[test]
+    fn step1_stale_home_focus_does_not_accept_or_pollute_identifier() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.custom_host_focus = false;
+        ui.state.home_focus = Some(HomeField::Identifier);
+        ui.state.home_identifier.clear();
+        assert!(
+            !ui.accepts_text_input(),
+            "Step1 must not accept text via stale home_focus (#362)"
+        );
+        ui.on_text_input("should-not-leak");
+        assert!(
+            ui.state.home_identifier.is_empty(),
+            "CUSTOM URL typing must not land in Username/Identifier on Step1"
+        );
+    }
+
+    #[test]
+    fn select_all_then_type_replaces_field_contents() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step2Auth;
+        ui.state.home_mode = HomeMode::Register;
+        ui.state.focus_home_field(HomeField::Birthday);
+        ui.state.home_birthday = "2000-01-01".into();
+        // Focus transition arms select-all; clear it to exercise Ctrl/Cmd+A alone.
+        ui.state.field_select_all = false;
+        assert!(ui.accepts_text_input());
+        ui.on_select_all();
+        assert!(
+            ui.state.field_select_all,
+            "Ctrl/Cmd+A must arm select-all from a non-selected field"
+        );
+        ui.on_text_input("1999-12-31");
+        assert_eq!(ui.state.home_birthday, "1999-12-31");
+        assert!(!ui.state.field_select_all);
+    }
+
+    #[test]
+    fn reclick_same_field_does_not_rearm_select_all() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step2Auth;
+        ui.state.home_mode = HomeMode::Login;
+        ui.state.focus_home_field(HomeField::Identifier);
+        assert!(ui.state.field_select_all);
+        ui.state.home_identifier = "alice".into();
+        // Transition left select-all armed; re-click must disarm it.
+        ui.state.focus_home_field(HomeField::Identifier);
+        assert!(
+            !ui.state.field_select_all,
+            "re-click must clear select-all so next key appends"
+        );
+        ui.on_text_input("2");
+        assert_eq!(ui.state.home_identifier, "alice2");
+    }
+
+    #[test]
+    fn empty_text_does_not_consume_select_all() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step2Auth;
+        ui.state.focus_home_field(HomeField::Identifier);
+        ui.state.home_identifier = "keep".into();
+        assert!(ui.state.field_select_all);
+        ui.on_text_input("");
+        assert!(ui.state.field_select_all);
+        assert_eq!(ui.state.home_identifier, "keep");
+    }
+
+    #[test]
+    fn default_birthday_starts_empty_for_easy_overwrite() {
+        let ui = SystemUi::new();
+        assert!(
+            ui.state.home_birthday.is_empty(),
+            "Birthday must not prefill 2000-01-01 (#362)"
+        );
+        assert_eq!(
+            ui.state.home_focus, None,
+            "Step1 default must not arm Identifier"
+        );
     }
 
     #[test]

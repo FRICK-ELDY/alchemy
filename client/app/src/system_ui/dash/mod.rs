@@ -165,6 +165,9 @@ pub struct DashState {
     pub home_focus: Option<HomeField>,
     /// IME composition suffix for focused field paint (x0102). Not in SharedDashLogic.
     pub ime_preedit_paint: String,
+    /// Full selection of the active editable field (Ctrl/Cmd+A or focus grab · #362).
+    /// Not in SharedDashLogic — local paint / replace semantics only.
+    pub field_select_all: bool,
     pub home_identifier: String,
     pub home_password: String,
     pub home_username: String,
@@ -306,13 +309,16 @@ impl Default for DashState {
             hover: None,
             pressed: None,
             home_mode: HomeMode::Login,
-            home_focus: Some(HomeField::Identifier),
+            // Step1 has no account fields; Identifier focus waits for Step2 (#362).
+            home_focus: None,
             ime_preedit_paint: String::new(),
+            field_select_all: false,
             home_identifier: String::new(),
             home_password: String::new(),
             home_username: String::new(),
             home_email: String::new(),
-            home_birthday: "2000-01-01".into(),
+            // Empty + placeholder; select-all on focus replaces without backspacing (#362).
+            home_birthday: String::new(),
             home_remember_me: true,
             home_tos_agreed: false,
             home_status: "Sign in to create or join a world".into(),
@@ -694,6 +700,8 @@ impl SharedDashLogic {
         }
         if s.home_focus != self.home_focus {
             s.home_focus = self.home_focus;
+            // Selection is local-only; drop it when peer focus moves (#362).
+            s.field_select_all = false;
             changed = true;
         }
         if s.home_identifier != self.home_identifier {
@@ -754,6 +762,7 @@ impl SharedDashLogic {
         }
         if s.custom_host_focus != self.custom_host_focus {
             s.custom_host_focus = self.custom_host_focus;
+            s.field_select_all = false;
             changed = true;
         }
         changed
@@ -835,8 +844,36 @@ impl DashState {
         self.refresh_hotswitch_label();
     }
 
-    pub fn append_home_text(&mut self, text: &str) {
+    /// Mark the active editable field as fully selected (replace on next edit · #362).
+    pub fn select_all_focused_field(&mut self) -> bool {
         if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
+            self.field_select_all = true;
+            return true;
+        }
+        if self.home_field_edit_allowed() && self.home_focus.is_some() {
+            self.field_select_all = true;
+            return true;
+        }
+        false
+    }
+
+    /// Focus an account / hub field. Select-all only on focus *transition* (#362).
+    /// Re-clicking the same field clears selection so the next key appends.
+    pub fn focus_home_field(&mut self, field: HomeField) {
+        let same_field = self.home_focus == Some(field) && !self.custom_host_focus;
+        self.home_focus = Some(field);
+        self.custom_host_focus = false;
+        self.field_select_all = !same_field;
+    }
+
+    pub fn append_home_text(&mut self, text: &str) {
+        let has_insert = text.chars().any(|ch| !ch.is_control());
+        if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
+            // Empty Commit must not wipe a select-all selection.
+            if self.field_select_all && has_insert {
+                self.custom_host.clear();
+                self.field_select_all = false;
+            }
             for ch in text.chars() {
                 if !ch.is_control() && self.custom_host.chars().count() < HOME_ACCOUNT_FIELD_MAX {
                     self.custom_host.push(ch);
@@ -860,6 +897,10 @@ impl DashState {
             HomeField::RoomId => &mut self.home_room_id,
             HomeField::KickSub => &mut self.room_kick_sub,
         };
+        if self.field_select_all && has_insert {
+            target.clear();
+            self.field_select_all = false;
+        }
         let max = match field {
             HomeField::SessionName => SESSION_NAME_MAX,
             HomeField::RoomId | HomeField::KickSub => HOME_ACCOUNT_FIELD_MAX,
@@ -875,7 +916,12 @@ impl DashState {
 
     pub fn home_backspace(&mut self) {
         if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
-            self.custom_host.pop();
+            if self.field_select_all {
+                self.custom_host.clear();
+                self.field_select_all = false;
+            } else {
+                self.custom_host.pop();
+            }
             return;
         }
         if !self.home_field_edit_allowed() {
@@ -894,7 +940,12 @@ impl DashState {
             HomeField::RoomId => &mut self.home_room_id,
             HomeField::KickSub => &mut self.room_kick_sub,
         };
-        target.pop();
+        if self.field_select_all {
+            target.clear();
+            self.field_select_all = false;
+        } else {
+            target.pop();
+        }
     }
 
     /// x0105: Kick control — in-room owner (catalog `role_hint`) + Desktop session actions.
@@ -943,7 +994,7 @@ impl DashState {
     pub fn cycle_home_focus(&mut self) {
         if self.home_logged_in_as.is_some() {
             if self.home_create_open {
-                self.home_focus = Some(HomeField::SessionName);
+                self.focus_home_field(HomeField::SessionName);
             }
             // Hub: no focus cycle (would walk invisible login fields).
             return;
@@ -965,6 +1016,9 @@ impl DashState {
             }
         };
         self.home_focus = next;
+        self.custom_host_focus = false;
+        // Tab into a field selects contents so typing replaces (#362).
+        self.field_select_all = next.is_some();
     }
 }
 
@@ -1382,21 +1436,36 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
         self.push_label(Rect::new(x, y, w, 16.0), label, MUTED, 1.0);
         let r = Rect::new(x, y + 16.0, w, h);
         let focused = state.home_focus == Some(field);
-        let base = if focused { FIELD_FOCUS } else { FIELD };
+        let selected = focused && state.field_select_all;
+        let base = if selected {
+            ACCENT
+        } else if focused {
+            FIELD_FOCUS
+        } else {
+            FIELD
+        };
         self.push_rect(r, state.interact(id, base));
         let mut shown = field_value(state, field);
         if focused && !state.ime_preedit_paint.is_empty() {
             shown.push_str(&state.ime_preedit_paint);
         }
+        let placeholder = matches!(field, HomeField::Birthday) && shown.is_empty() && !focused;
         if shown.is_empty() {
-            shown = if focused { "_".into() } else { String::new() };
-        } else if focused {
+            shown = if focused {
+                "_".into()
+            } else if matches!(field, HomeField::Birthday) {
+                "YYYY-MM-DD".into()
+            } else {
+                String::new()
+            };
+        } else if focused && !selected {
             shown.push('_');
         }
+        let color = if placeholder { MUTED } else { TEXT };
         self.push_label(
             Rect::new(x + 10.0, y + 26.0, w - 20.0, 20.0),
             &shown,
-            TEXT,
+            color,
             1.5,
         );
         self.register_hit(id, r);
