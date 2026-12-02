@@ -70,7 +70,7 @@ cargo run -p client
 - `client/app/src/scene.rs` — Desktop 立方体描画
 - `client/app/src/surface/xr/input.rs` — AABB レイヒット
 - `client/app/src/surface/xr/vk_loop.rs` — ボックス + ダッシュ閉レーザー
-- smoke: `bash .scripts/smoke-rapier-host.sh`（boxes ready 行）
+- 回帰: `make ci-e2e` · `cargo test -p host-server`（旧 `smoke-rapier-host.sh` は P2-5 で削除）
 - 後続: Grab hold → x0011
 
 ← [目次](../README.md)

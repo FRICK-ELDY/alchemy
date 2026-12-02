@@ -51,7 +51,7 @@
 | P2-2 | overlay revision を canonical 更新時に 0 へ | -1 | **完了（x0109）** — save/scene CAS で overlay リセット。packed 単調は維持。上限境界テスト |
 | P2-3 | assets CI volume の状態依存を潰す | -1 | 匿名 volume、または `-Werror` 前に `mix clean` / test-support 清掃 |
 | P2-4 | dash / sim / network_worker 分割 | -2 帯 | タブ単位・純関数の cell 差分計画・`publish/{room,cell,lod}` |
-| P2-5 | `smoke-rapier-host.sh` 削除または現行バナーへ | -2 帯 | README を `make ci-e2e` 等に置換 |
+| P2-5 | `smoke-rapier-host.sh` 削除または現行バナーへ | -2 帯 | **完了** — スクリプト削除。README は `make ci-e2e` / `cargo test -p host-server` |
 | P2-6 | trust-boundary に edit / sim_state / SpawnTicket / VCS 行 | -2 帯 | **完了（x010a）** — 4 行追記 + スライス完了条件に「trust-boundary 該当行」常設 |
 
 ---

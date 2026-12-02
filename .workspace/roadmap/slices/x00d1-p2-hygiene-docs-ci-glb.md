@@ -43,6 +43,6 @@
 - P2-2 catalog / epoch（→ x00d2）
 - ~~P2-4 KeyStale~~ → [x00d5](x00d5-keystale-seamless-rejoin.md) / ~~P2-7 ureq~~ → [x00d3](x00d3-relay-agent-ureq-jwks.md) / ~~P2-8 Rooms 分割~~ → [x00d6](x00d6-rooms-fallback-split.md)
 - ~~PoP nonce~~ → [x00d4](x00d4-pop-nonce.md)
-- `smoke-rapier-host.sh` ファイル名変更（README 説明のみ現行化）
+- ~~`smoke-rapier-host.sh` ファイル名変更~~ → P2-5 でスクリプト削除（README は `make ci-e2e` / `cargo test -p host-server`）
 
 ← [目次](../README.md) · [improvement-plan](../../0_doc/evaluation/improvement-plan-2026-11-12.md) · [x00d0](x00d0-desktop-event-command-split.md)
