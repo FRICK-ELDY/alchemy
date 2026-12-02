@@ -3,9 +3,10 @@ description: 実装完了後のレビュー→PR→CI回収パイプライン。
 alwaysApply: false
 ---
 
-# PR Workflow（実装→レビュー→PR→CI）
+# PR Workflow（Plan合意→実装→レビュー→PR→CI）
 
 「〜を実装して」等の出荷トリガーでは、提案で止めず **Ready for review の PR 作成と CI 緑まで**行う。
+ただし完了条件（スコープ・保証/非保証）が未合意なら **Plan に切り替え、合意後にのみ**進む。roadmap 等に完了条件があり分岐が1つなら Phase 0 を省略してよい。
 詳細手順は [`.cursor/skills/ship-feature/SKILL.md`](../skills/ship-feature/SKILL.md)。
 
 ## 出荷トリガーで許可されること
@@ -17,6 +18,7 @@ alwaysApply: false
 
 ## パイプライン（要約）
 
+0. **Plan 合意**（未合意なら停止。省略可の条件は上文）
 1. 実装（`implementation.mdc`）＋必要なら `mix format`
 2. **レビューループ**（最大 **10** 回）
    - `Task` でレビュー専用サブエージェントを起動し [`code-review.mdc`](code-review.mdc) に従わせる
@@ -30,7 +32,7 @@ alwaysApply: false
 
 | 終了 | 停止して人に返す |
 |:---|:---|
-| 🔴 ゼロかつ required CI green、PR URL 提示 | guardrails 該当、新規依存追加、セキュリティ判断、レビュー 10 回超過、CI が本変更外で解けない |
+| 🔴 ゼロかつ required CI green、PR URL 提示 | Plan 未合意、guardrails 該当、新規依存追加、セキュリティ判断、レビュー 10 回超過、CI が本変更外で解けない |
 
 ## 禁止
 

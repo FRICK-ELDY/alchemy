@@ -6,7 +6,7 @@ description: >-
   ship a change, open a pull request after coding, or follow pr-workflow.
 ---
 
-# Ship Feature（実装→レビュー→Ready PR→CI）
+# Ship Feature（Plan合意→実装→レビュー→Ready PR→CI）
 
 正本契約: [`.cursor/rules/pr-workflow.mdc`](../../rules/pr-workflow.mdc)
 
@@ -15,9 +15,14 @@ description: >-
 次のいずれかを出荷指示とみなす（追加の「commit して」「PR して」は不要）:
 
 - 「〜を実装して」「〜を直して」「〜を追加して」かつ完了物がコード変更
-- 「PR まで」「出荷」「pr-workflow で」
+- 「PR まで」「出荷」「pr-workflow で」「これで実装して」「合意どおり出荷」
 
 Ask モードや「方針だけ」「レビューだけ」は出荷しない。
+
+## Phase 0 — Plan 合意
+
+完了条件（スコープ・保証/非保証）が未合意なら実装・PR に進まず Plan へ切り替える。
+roadmap / improvement-plan 等に完了条件があり分岐が1つで、出荷トリガーが出ているときだけ省略可。
 
 ## Phase 1 — 実装
 
