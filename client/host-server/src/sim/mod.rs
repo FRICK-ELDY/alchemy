@@ -1628,6 +1628,74 @@ mod tests {
         assert!(!world.despawn_mesh_entity(100));
     }
 
+    /// x0110: overlay Failed 補償 — XPBD 除去後に sparse が live のままなら mesh を戻し、
+    /// SceneStore live 集合と EpochSheet（mesh ids）の存在が一致する。
+    #[test]
+    fn despawn_failed_physics_restore_aligns_store_and_sheet_existence() {
+        use crate::live_edit::LiveEditLedger;
+        use std::collections::HashSet;
+
+        let mut led = LiveEditLedger::default();
+        assert!(led.note_spawn_with_parent(100, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+
+        let entry = SceneEntry {
+            entity_id: 100,
+            blake3: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            half_extent: 0.0,
+            flags: 0,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 1.0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
+            parent_entity_id: 0,
+        };
+        let mut world = PhysicsWorld::from_entries(
+            &demo_entries_for_test(),
+            LocoMode::Noclip,
+            DEFAULT_MOVE_SPEED,
+        );
+        assert!(world.spawn_mesh_entry(&entry));
+        // prepare snapshots compensate_entry before overlay DELETE; shared then drops the row.
+        let compensate_entry = entry.clone();
+        assert!(world.despawn_mesh_entity(100), "simulate apply XPBD remove");
+        assert!(!world.mesh_entity_ids().any(|id| id == 100));
+
+        // Sparse still live (Failed race) → restore from snapshot (not shared).
+        assert!(led.contains_entity(100));
+        assert!(LiveEditLedger::despawn_failed_needs_physics_restore(
+            true,
+            led.contains_entity(100)
+        ));
+        assert!(world.spawn_mesh_entry(&compensate_entry));
+
+        let store_live: HashSet<u32> = led
+            .entity_ids()
+            .iter()
+            .copied()
+            .filter(|&id| led.contains_entity(id))
+            .collect();
+        let sheet_ids: HashSet<u32> = world.mesh_entity_ids().collect();
+        assert!(
+            store_live.contains(&100) && sheet_ids.contains(&100),
+            "after Failed compensate, entity must exist in both SceneStore and EpochSheet meshes"
+        );
+        assert_eq!(
+            store_live.contains(&100),
+            sheet_ids.contains(&100),
+            "existence bit for entity 100 must match"
+        );
+    }
+
     #[test]
     fn grab_hold_far_aim_does_not_teleport_beyond_budget() {
         let mut world = test_world();

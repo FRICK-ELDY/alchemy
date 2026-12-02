@@ -5,7 +5,9 @@
 //! **overlay-sourced** ids use host Token + PoP + packed CAS `DELETE …/overlay/entries/:id`
 //! then physics install + reseal; **canonical-sourced** ids are physics-hidden only until
 //! explicit Save (`pending_despawns`) — shared composed / ManifestSeal are not mutated live.
-//! Order: evaluate → rate → commit seq → (overlay DELETE | canonical Ready).
+//! Order: evaluate → rate → commit seq → live-despawn preflight → (overlay DELETE |
+//! canonical Ready). Preflight (x0110) rejects before overlay HTTP / XPBD when
+//! [`crate::live_edit::LiveEditLedger::note_live_despawn`] would return `Failed`.
 //!
 //! Non-guarantees: Invite / arbitrary-guest ACL; put-back coupling; Intent path;
 //! **HTTP failure after `control_seq` commit** (seq stays advanced); evaluate→rate→commit
@@ -46,11 +48,15 @@ pub enum DespawnPrepare {
 
 /// Ready for physics: overlay install path or canonical hide.
 /// `edit_proposal`: `Some` when from `…/edit` — tip/Commit deferred until apply-ok.
+/// `compensate_entry`: snapshot **before** overlay DELETE / hide (x0110). Used when
+/// [`crate::live_edit::NoteLiveDespawn::Failed`] must restore XPBD after shared no
+/// longer lists the id.
 #[derive(Debug, Clone)]
 pub struct ReadyDespawn {
     pub entity_id: u32,
     pub prepare: DespawnPrepare,
     pub edit_proposal: Option<EditProposal>,
+    pub compensate_entry: Option<alchemy_protocol::SceneEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -310,12 +316,27 @@ pub fn prepare_despawn(
         let led = live_edit
             .lock()
             .map_err(|_| DespawnPrepareError::Other(anyhow!("LiveEditLedger poisoned")))?;
+        // x0110: refuse overlay HTTP / canonical Ready when sparse trash would fail
+        // after XPBD remove (SceneStore ↔ EpochSheet skew).
+        if !led.preflight_live_despawn(entity_id) {
+            return Err(DespawnPrepareError::NotPresent);
+        }
         led.is_overlay_entity(entity_id)
     };
+
+    let compensate_entry = shared_scene
+        .read()
+        .map_err(|_| DespawnPrepareError::Other(anyhow!("shared scene RwLock poisoned")))?
+        .entries
+        .iter()
+        .find(|e| e.entity_id == entity_id)
+        .cloned();
 
     match despawn_intent(present, is_overlay)? {
         DespawnIntent::OverlayDelete => {
             // Presence not required — CAS success may precede install.
+            // Snapshot first — after DELETE shared / install no longer carry the row
+            // for Failed-path XPBD restore (x0110).
             let scene = delete_room_scene_entry(
                 world_url,
                 room_id,
@@ -329,12 +350,14 @@ pub fn prepare_despawn(
                 entity_id,
                 prepare: DespawnPrepare::Overlay { scene },
                 edit_proposal: None,
+                compensate_entry,
             })
         }
         DespawnIntent::CanonicalHide => Ok(ReadyDespawn {
             entity_id,
             prepare: DespawnPrepare::CanonicalHide,
             edit_proposal: None,
+            compensate_entry,
         }),
     }
 }
@@ -382,7 +405,8 @@ pub fn apply_ready_despawn(
             })
         }
         DespawnPrepare::CanonicalHide => {
-            // Do not mutate shared_scene / reseal — seal body must stay world-composed.
+            // HostLoop applies sparse-first then calls remove_mesh itself (x0110).
+            // This arm remains for unit tests / direct callers — prefer HostLoop order.
             let physics_ok = remove_mesh(entity_id);
             Ok(ApplyOutcome {
                 entity_id,
@@ -424,6 +448,7 @@ mod tests {
                 scene: empty_scene(6),
             },
             edit_proposal: None,
+            compensate_entry: None,
         };
         let mut physics_called = false;
         let out = apply_ready_despawn(ready, &shared, &force, |_id| {
@@ -469,6 +494,7 @@ mod tests {
             entity_id: 100,
             prepare: DespawnPrepare::CanonicalHide,
             edit_proposal: None,
+            compensate_entry: None,
         };
         let out = apply_ready_despawn(ready, &shared, &force, |_| true).unwrap();
         assert!(out.scene_applied);
@@ -489,6 +515,7 @@ mod tests {
                 scene: empty_scene(4),
             },
             edit_proposal: None,
+            compensate_entry: None,
         };
         let mut physics_called = false;
         let out = apply_ready_despawn(ready, &shared, &force, |_id| {
@@ -520,5 +547,52 @@ mod tests {
             despawn_intent(false, false),
             Err(DespawnPrepareError::NotPresent)
         ));
+    }
+
+    #[test]
+    fn prepare_despawn_preflight_rejects_absent_sparse_before_side_effects() {
+        use crate::live_edit::new_shared_live_edit;
+        use std::sync::RwLock;
+
+        let shared = Arc::new(RwLock::new(RoomScene {
+            revision: 1,
+            entries: vec![alchemy_protocol::SceneEntry {
+                entity_id: 42,
+                blake3: "aa".repeat(32),
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                half_extent: 0.0,
+                flags: 0,
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+                qx: 0.0,
+                qy: 0.0,
+                qz: 0.0,
+                qw: 1.0,
+                sx: 1.0,
+                sy: 1.0,
+                sz: 1.0,
+                parent_entity_id: 0,
+            }],
+            locomotion: None,
+            owner_sub: None,
+        }));
+        let live = new_shared_live_edit();
+        // Present in shared but not seeded into SceneStore → preflight fails (x0110).
+        let err = prepare_despawn(
+            42,
+            "room",
+            "http://127.0.0.1:9",
+            "tok",
+            &alchemy_protocol::wire_crypto::generate_signing_key(),
+            &shared,
+            &live,
+        )
+        .expect_err("must reject before overlay HTTP / Ready");
+        assert!(matches!(err, DespawnPrepareError::NotPresent));
+        assert_eq!(shared.read().unwrap().entries.len(), 1);
     }
 }

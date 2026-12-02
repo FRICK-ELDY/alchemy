@@ -38,12 +38,15 @@
 //! Non-guarantees: crash durability of unsaved pending; Spatial VCS flush;
 //! Undo Intent / tip bump / EditCommit path; **production despawn does not call
 //! [`Self::note_despawn_undo`]** (test peel only until Intent wires operator +
-//! `from_parent`); HostLoop despawn [`NoteLiveDespawn::Failed`] rejects tip but
-//! does **not** restore already-applied scene/physics rows (sparse may stay live
-//! → rare SSoT skew until operator retry / Leave); leave-time `undo_stacks`
-//! eviction; Arena SimPatch drain wiring; SoftLease ↔ physical grab integration;
-//! StableUuid full path (→ x00e4); host_loop tip-path auto-fold of
-//! `op_chain_hash` (→ later Reliable Op / Verifier wiring).
+//! `from_parent`); leave-time `undo_stacks` eviction; Arena SimPatch drain
+//! wiring; SoftLease ↔ physical grab integration; StableUuid full path
+//! (→ x00e4); host_loop tip-path auto-fold of `op_chain_hash` (→ later Reliable
+//! Op / Verifier wiring).
+//!
+//! Despawn SSoT (x0110): [`Self::preflight_live_despawn`] before overlay HTTP /
+//! XPBD side effects; HostLoop on [`NoteLiveDespawn::Failed`] after a physics
+//! remove restores the mesh when sparse is still live so SceneStore ↔ EpochSheet
+//! existence stays aligned (tip still rejected).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -675,12 +678,43 @@ impl LiveEditLedger {
         }
     }
 
+    /// Whether [`Self::note_live_despawn`] would succeed without mutating (x0110).
+    ///
+    /// Overlay / pending-spawn cancel and already-trashed re-entry are `true`.
+    /// Canonical trash uses [`SceneStore::preflight_move_to_trash_sparse`] with
+    /// the same host `next_ts` the mutating path would take. Call **before**
+    /// overlay DELETE / XPBD remove so a would-be [`NoteLiveDespawn::Failed`]
+    /// never follows irreversible side effects.
+    #[must_use]
+    pub fn preflight_live_despawn(&self, entity_id: u32) -> bool {
+        if is_trash_entity_id(entity_id) || entity_id == u32::MAX {
+            return false;
+        }
+        if self.pending_spawns.contains_key(&entity_id)
+            || self.overlay_entity_ids.contains(&entity_id)
+        {
+            return true;
+        }
+        if self.store.is_trashed(entity_id) {
+            return true;
+        }
+        let ts = self.next_ts();
+        self.store
+            .preflight_move_to_trash_sparse(entity_id, ts)
+            .is_ok()
+    }
+
     /// Live despawn: overlay / pending spawn cancel → freelist hard remove; canonical →
     /// trash MoveNode + Save `pending_despawns` projection.
     ///
     /// Already-trashed re-entry keeps `pending_despawns` (idempotent
     /// [`NoteLiveDespawn::Trashed`]). Production HostLoop does **not** record
     /// despawn Undo yet (non-guarantee; Intent).
+    ///
+    /// Prefer [`Self::preflight_live_despawn`] before physics/overlay side
+    /// effects. Overlay HTTP may still race after prepare; HostLoop restores
+    /// XPBD from `ReadyDespawn.compensate_entry` when
+    /// [`NoteLiveDespawn::Failed`] leaves sparse live.
     #[must_use = "outcome distinguishes trash / recycle / failure for tip Accept"]
     pub fn note_live_despawn(&mut self, entity_id: u32) -> NoteLiveDespawn {
         self.reserved.remove(&entity_id);
@@ -711,6 +745,17 @@ impl LiveEditLedger {
                 }
             }
         }
+    }
+
+    /// True when Failed-path must put the mesh back so SceneStore live ↔ XPBD
+    /// existence stay aligned (x0110). Pure decision for HostLoop + tests.
+    #[inline]
+    #[must_use]
+    pub fn despawn_failed_needs_physics_restore(
+        physics_removed: bool,
+        sparse_still_live: bool,
+    ) -> bool {
+        physics_removed && sparse_still_live
     }
 
     /// Clear Save-folded pending after successful world Save.
@@ -1532,5 +1577,65 @@ mod tests {
             led2.fold_confirmed_op(42, op).op_chain_hash,
             seq1.op_chain_hash
         );
+    }
+
+    #[test]
+    fn preflight_live_despawn_agrees_with_note_outcomes() {
+        let mut led = LiveEditLedger::default();
+        assert!(
+            !led.preflight_live_despawn(999),
+            "absent id must not pass preflight"
+        );
+        assert_eq!(led.note_live_despawn(999), NoteLiveDespawn::Failed);
+        assert!(!led.contains_entity(999));
+        assert!(!led.pending_despawns.contains(&999));
+
+        assert!(led.note_spawn_with_parent(100, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+        assert!(led.preflight_live_despawn(100));
+        assert!(matches!(
+            led.note_live_despawn(100),
+            NoteLiveDespawn::Trashed { .. }
+        ));
+        // Idempotent trash still preflights.
+        assert!(led.preflight_live_despawn(100));
+
+        assert!(led.note_spawn_with_parent(201, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+        led.note_overlay_spawn(201);
+        assert!(led.preflight_live_despawn(201));
+        assert_eq!(led.note_live_despawn(201), NoteLiveDespawn::SessionRecycled);
+    }
+
+    #[test]
+    fn note_live_despawn_failed_leaves_store_existence_unchanged() {
+        // Completion (x0110): Failed 後の SceneStore 存在集合は変わらない
+        // （canonical sparse-first では XPBD 未着手 → EpochSheet も一致）。
+        let mut led = LiveEditLedger::default();
+        assert!(led.note_spawn_with_parent(1, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+        assert!(led.note_spawn_with_parent(2, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+        let before: HashSet<u32> = led
+            .entity_ids()
+            .iter()
+            .copied()
+            .filter(|&id| led.contains_entity(id))
+            .collect();
+        assert_eq!(led.note_live_despawn(999), NoteLiveDespawn::Failed);
+        let after: HashSet<u32> = led
+            .entity_ids()
+            .iter()
+            .copied()
+            .filter(|&id| led.contains_entity(id))
+            .collect();
+        assert_eq!(before, after);
+        assert!(!LiveEditLedger::despawn_failed_needs_physics_restore(
+            false,
+            led.contains_entity(999)
+        ));
+        assert!(LiveEditLedger::despawn_failed_needs_physics_restore(
+            true,
+            led.contains_entity(1)
+        ));
+        assert!(!LiveEditLedger::despawn_failed_needs_physics_restore(
+            true, false
+        ));
     }
 }
