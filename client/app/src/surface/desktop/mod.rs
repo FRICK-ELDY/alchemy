@@ -610,7 +610,7 @@ impl App {
         )
     }
 
-    /// Sync winit IME allow with focus (input + async LoginOk/Redraw · x00fa).
+    /// Sync winit IME allow with focus (input + async LoginOk/Redraw · x00fa / P0-1).
     fn sync_ime_allowed(&mut self) {
         let want = self.ui.wants_ime();
         if want == self.ime_allowed_latched {
@@ -628,15 +628,28 @@ impl App {
         if !want {
             self.ime_suppress_key_text = None;
             self.shared.ime_bridge.clear_snapshot();
+            // Secret focus / blur: Imm-cancel immediately so Solo Desktop does not wait
+            // for XR drain; late Commit is still dropped by SystemUi secret gate.
+            #[cfg(windows)]
+            if let Some(hwnd) = self
+                .window
+                .as_ref()
+                .and_then(|w| ime_bridge_win::hwnd_from_window(w))
+            {
+                ime_bridge_win::cancel_composition(hwnd);
+            }
+            self.ui.on_ime_disabled();
         }
     }
 
-    /// Drain XR KB injects + candidate select; publish IMM/TSF snapshot (x0102).
+    /// Drain XR KB injects + candidate select; publish IMM/TSF snapshot (x0102 / P0-1).
     fn poll_ime_bridge(&mut self) {
         #[cfg(windows)]
         {
             use crate::surface::ImeKeyInject;
-            let injects = self.shared.ime_bridge.drain_injects();
+            // Shared queue (XR) + local SystemUi queue (Desktop Tab/click → secret).
+            let mut injects = self.shared.ime_bridge.drain_injects();
+            injects.extend(self.ui.drain_ime_injects());
             let hwnd = self
                 .window
                 .as_ref()
@@ -653,11 +666,12 @@ impl App {
                 .iter()
                 .any(|k| matches!(k, ImeKeyInject::ImeToggle | ImeKeyInject::ImeCycleProfile));
             let select_idx = self.shared.ime_bridge.take_candidate_select();
-            // Typing injects and candidate select+Commit need HWND focus so winit gets Ime::*.
-            // Toggle / Lang cycle also need focus so IMM / HKL stick to the composition window.
-            // CancelComposition alone uses ImmNotifyIME and does not require focus.
-            // Best-effort: Windows focus activation is asynchronous — rare Commit delay/drop
-            // after focus_window() + immediate SendInput / ImmNotifyIME is accepted.
+            // Typing injects need HWND focus so winit gets Ime::*. Toggle / Lang cycle
+            // also need focus so IMM / HKL stick to the composition window.
+            // CancelComposition / select_candidate use ImmNotifyIME(hwnd) — HWND-bound,
+            // intentionally **outside** the SendInput foreground gate (P0-1).
+            // focus_window is async: leading keys after steal may fail-closed discard
+            // until FG actually matches (accepted; credentials must not leak).
             if (needs_focus_for_inject || needs_focus_for_profile || select_idx.is_some())
                 && self.window.is_some()
             {
@@ -673,6 +687,8 @@ impl App {
                 }
             }
             let mut did_mutate = false;
+            let mut discarded_no_hwnd = false;
+            let mut discarded_not_foreground = false;
             if !injects.is_empty() {
                 for key in &injects {
                     match key {
@@ -706,15 +722,26 @@ impl App {
                             did_mutate = true;
                         }
                         other => {
-                            ime_bridge_win::inject_key(other);
-                            did_mutate = true;
+                            if let Some(hwnd) = hwnd {
+                                if ime_bridge_win::inject_key(hwnd, other) {
+                                    did_mutate = true;
+                                } else {
+                                    discarded_not_foreground = true;
+                                }
+                            } else {
+                                discarded_no_hwnd = true;
+                            }
                         }
                     }
                 }
             }
+            if discarded_no_hwnd || discarded_not_foreground {
+                self.notify_ime_inject_discarded(discarded_no_hwnd);
+            }
             if let Some(idx) = select_idx {
                 if let Some(hwnd) = hwnd {
-                    // Select + CPS_COMPLETE → expect subsequent Ime::Commit on this window.
+                    // HWND-targeted ImmNotifyIME — not SendInput; FG gate does not apply.
+                    // Resulting Ime::Commit is still dropped if focus is secret (P0-1).
                     ime_bridge_win::select_candidate(hwnd, idx);
                     did_mutate = true;
                 }
@@ -731,7 +758,9 @@ impl App {
         #[cfg(not(windows))]
         {
             use crate::surface::ImeKeyInject;
-            for key in self.shared.ime_bridge.drain_injects() {
+            let mut injects = self.shared.ime_bridge.drain_injects();
+            injects.extend(self.ui.drain_ime_injects());
+            for key in injects {
                 if matches!(key, ImeKeyInject::CancelComposition) {
                     self.ui.on_ime_disabled();
                     self.shared.ime_bridge.clear_snapshot();
@@ -739,6 +768,29 @@ impl App {
             }
             let _ = self.shared.ime_bridge.take_candidate_select();
         }
+    }
+
+    /// Surface SendInput discard without clobbering auth/join progress `home_status`.
+    #[cfg(windows)]
+    fn notify_ime_inject_discarded(&mut self, no_hwnd: bool) {
+        let status = &self.ui.state.home_status;
+        // Progress strings in session_flow use `…` / `...` — leave them alone.
+        if status.contains('…') || status.contains("...") {
+            return;
+        }
+        let msg = if no_hwnd {
+            "Desktop window unavailable for typing"
+        } else {
+            // Fail-closed after async focus_window: leading keys may drop until FG matches.
+            "Bring the Desktop window to the foreground to type"
+        };
+        if self.ui.state.home_status == msg {
+            return;
+        }
+        self.ui.state.home_status = msg.into();
+        self.ui.mark_dash_form_dirty();
+        self.ui.rebuild();
+        self.ui.push_dash_logic(&self.shared);
     }
 
     fn publish_ime_snapshot_from_ui(&mut self) {

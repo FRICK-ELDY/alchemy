@@ -14,6 +14,8 @@
 //! x00ff / x0100: Dash chrome / enter / page and Context radial are [`AdaptedLayout`].
 //! x0101: official virtual keyboard docks on Dash and feeds Active Focus text sink.
 //! x0102: XR KB → SharedState ImeBridge (OS IME); preedit + candidate strip paint.
+//! P0-1: secret fields ([`HomeField::is_secret`]) bypass IME / SendInput and write via
+//! [`Self::on_text_input`]; Desktop SendInput is gated by foreground HWND match.
 //! Non-guarantees: OpenXR types inside this module, user Facet rearrange, Vault layout
 //! persist, WorldRoot, auth/world HTTP (surface modules), final UI art,
 //! Uber-SDF Spatial Lens panels, Federation directory / friends active-session list (future);
@@ -46,7 +48,7 @@ use std::sync::Mutex;
 use crate::ime_candidates::{build_candidates_view, CandidatesState};
 use crate::operator_prefs::OperatorKind;
 use crate::scene::SharedState;
-use crate::surface::{ImeKeyInject, ImeSnapshot};
+use crate::surface::{ImeFace, ImeKeyInject, ImeSnapshot};
 use crate::virtual_keyboard::{
     apply_keyboard_hover_colors, build_keyboard_view, KeyboardEvent, PaintDirty, PressResult,
     VirtualKeyboardState,
@@ -335,16 +337,22 @@ impl SystemUi {
                 self.mark_dash_chrome_dirty();
             }
         }
+        let mut entered_secret = false;
         if !self.dash_form_dirty && store.revision != self.dash_logic_rev {
+            let prev_focus = self.state.home_focus;
             changed |= store.logic.apply_form_to(&mut self.state);
             self.dash_logic_rev = store.revision;
+            // Peer Tab/click → Password: cancel composition on this surface too (P0-1).
+            let before = self.pending_ime_injects.len();
+            self.maybe_enter_secret_focus(prev_focus);
+            entered_secret = self.pending_ime_injects.len() > before;
         }
         drop(store);
-        if changed {
+        if changed || entered_secret {
             self.state.refresh_hotswitch_label();
             self.rebuild();
         }
-        changed
+        changed || entered_secret
     }
 
     pub fn pull_dash_logic(&mut self, shared: &SharedState) -> bool {
@@ -362,12 +370,16 @@ impl SystemUi {
         let Ok(store) = dash.lock() else {
             return false;
         };
+        let prev_focus = self.state.home_focus;
         let changed = store.logic.apply_form_to(&mut self.state);
         self.dash_logic_rev = store.revision;
         // Drop local form-dirty: state now matches store (XR SoT for this request).
         self.dash_form_dirty = false;
         drop(store);
-        if changed {
+        let before = self.pending_ime_injects.len();
+        self.maybe_enter_secret_focus(prev_focus);
+        let entered_secret = self.pending_ime_injects.len() > before;
+        if changed || entered_secret {
             self.state.refresh_hotswitch_label();
             self.rebuild();
         }
@@ -752,12 +764,14 @@ impl SystemUi {
         )
     }
 
-    /// Map keyboard producer events into Active Focus or OS IME inject queue (x0101 / x0102).
+    /// Map keyboard producer events into Active Focus or OS IME inject queue (x0101 / x0102 / P0-1).
     ///
-    /// XR (`vr_keyboard_enabled`): Char/Space/Backspace/Enter/ImeToggle → [`Self::pending_ime_injects`]
-    /// for Desktop Companion OS IME. Hide clears focus locally.
+    /// XR (`vr_keyboard_enabled`): non-secret Char/Space/Backspace/Enter/ImeToggle →
+    /// [`Self::pending_ime_injects`] for Desktop Companion OS IME. Secret fields
+    /// ([`HomeField::is_secret`]) write via [`Self::on_text_input`] and never queue
+    /// SendInput. Hide clears focus locally.
     fn apply_keyboard_event(&mut self, ev: KeyboardEvent) -> UiAction {
-        if self.vr_keyboard_enabled {
+        if self.vr_keyboard_enabled && !self.focus_is_secret() {
             match ev {
                 KeyboardEvent::Text(text) => {
                     for ch in text.chars() {
@@ -810,12 +824,19 @@ impl SystemUi {
                     UiAction::None
                 }
                 KeyboardEvent::Enter => self.on_home_enter(),
-                // Desktop uses OS IME chrome — no virtual toggle / lang sink.
+                // Desktop / secret fields: no OS IME toggle / lang sink.
                 KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => UiAction::None,
                 KeyboardEvent::Hide => {
+                    if self.vr_keyboard_enabled {
+                        // Drop leftover OS composition from a prior non-secret field.
+                        self.pending_ime_injects
+                            .push(ImeKeyInject::CancelComposition);
+                    }
                     self.state.home_focus = None;
                     self.state.custom_host_focus = false;
                     self.ime_preedit.clear();
+                    self.candidates.clear();
+                    self.candidates_view.clear();
                     self.mark_dash_form_dirty();
                     self.rebuild();
                     UiAction::None
@@ -824,18 +845,82 @@ impl SystemUi {
         }
     }
 
+    /// True when Active Focus is a secret field (password) — no IME / SendInput (P0-1).
+    pub fn focus_is_secret(&self) -> bool {
+        self.state.home_focus.is_some_and(HomeField::is_secret)
+    }
+
+    /// Drop local composition paint (preedit / candidates / suffix).
+    fn clear_ime_paint(&mut self) {
+        self.ime_preedit.clear();
+        self.state.ime_preedit_paint.clear();
+        self.candidates.clear();
+        self.candidates_view.clear();
+    }
+
+    /// Enter secret focus: queue OS cancel + clear local IME paint (P0-1).
+    ///
+    /// Shared by Password click, Tab cycle, and peer focus pull. Desktop poll merges
+    /// [`Self::pending_ime_injects`] so Solo (no XR) still Imm-cancels. XR must
+    /// [`Self::flush_ime_injects_to_bridge`] promptly (not only on KB hit).
+    fn enter_secret_focus(&mut self) {
+        self.pending_ime_injects
+            .push(ImeKeyInject::CancelComposition);
+        self.clear_ime_paint();
+    }
+
+    /// If `home_focus` just became secret, run [`Self::enter_secret_focus`].
+    fn maybe_enter_secret_focus(&mut self, prev_focus: Option<HomeField>) {
+        let now_secret = self.focus_is_secret();
+        let was_secret = prev_focus.is_some_and(HomeField::is_secret);
+        if now_secret && !was_secret {
+            self.enter_secret_focus();
+        }
+    }
+
     /// Drain XR KB → OS IME injects for SharedState (x0102).
     pub fn drain_ime_injects(&mut self) -> Vec<ImeKeyInject> {
         std::mem::take(&mut self.pending_ime_injects)
     }
 
-    /// Apply Desktop-published composition snapshot (XR · x0102).
+    /// Push pending injects to the Desktop bridge immediately (x0102 / P0-1).
+    ///
+    /// Password click / peer pull queue `CancelComposition` without a KB hit — XR must
+    /// flush here so a later keystroke cannot deliver a stale cancel into a resumed IME.
+    pub fn flush_ime_injects_to_bridge(&mut self, shared: &SharedState) {
+        for inj in self.drain_ime_injects() {
+            shared.ime_bridge.push_inject(inj);
+        }
+    }
+
+    /// Apply Desktop-published composition snapshot (XR · x0102 / P0-1).
     pub fn pull_ime_snapshot(&mut self, shared: &SharedState) -> bool {
-        let snap = shared.ime_bridge.snapshot();
+        self.apply_ime_snapshot(shared.ime_bridge.snapshot())
+    }
+
+    /// Generation-gated IME snapshot apply (testable without full SharedState).
+    fn apply_ime_snapshot(&mut self, snap: ImeSnapshot) -> bool {
         if snap.generation == self.ime_snap_gen {
             return false;
         }
         self.ime_snap_gen = snap.generation;
+        // Secret fields never mirror OS composition (late Commit race after Cancel).
+        if self.focus_is_secret() {
+            let had_paint = !self.ime_preedit.is_empty()
+                || !self.state.ime_preedit_paint.is_empty()
+                || self.candidates.visible
+                || self.keyboard.ime_on;
+            self.clear_ime_paint();
+            self.keyboard.set_ime_chrome(false, ImeFace::off_label());
+            if self.keyboard.needs_paint() {
+                self.sync_keyboard_view();
+            }
+            self.sync_candidates_view();
+            if had_paint {
+                self.rebuild();
+            }
+            return true;
+        }
         let preedit_changed = self.ime_preedit != snap.preedit;
         self.ime_preedit = snap.preedit;
         self.keyboard
@@ -882,7 +967,7 @@ impl SystemUi {
     }
 
     pub(crate) fn sync_candidates_view(&mut self) {
-        if !self.vr_keyboard_enabled || !self.accepts_text_input() {
+        if !self.vr_keyboard_enabled || !self.accepts_text_input() || self.focus_is_secret() {
             self.candidates.clear();
             self.candidates_view.clear();
             return;
@@ -1536,7 +1621,10 @@ impl SystemUi {
                 UiAction::None
             }
             WidgetId::HomeFieldPassword => {
+                let prev_focus = self.state.home_focus;
                 self.state.home_focus = Some(HomeField::Password);
+                // Only on transition — re-click must not re-queue CancelComposition.
+                self.maybe_enter_secret_focus(prev_focus);
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -1838,9 +1926,11 @@ impl SystemUi {
         self.state.home_focus.is_some()
     }
 
-    /// True when Desktop should `set_ime_allowed(true)` (any focus path · x00fa).
+    /// True when Desktop should `set_ime_allowed(true)` (any focus path · x00fa / P0-1).
+    ///
+    /// Secret fields stay IME-off so credentials never enter OS composition / SendInput.
     pub fn wants_ime(&self) -> bool {
-        self.accepts_text_input()
+        self.accepts_text_input() && !self.focus_is_secret()
     }
 
     /// Current IME preedit string (empty when idle). Underline paint is non-guarantee.
@@ -1849,9 +1939,17 @@ impl SystemUi {
     }
 
     /// winit `Ime::Preedit` — keep composition text; `_cursor` reserved for caret.
+    ///
+    /// Secret focus rejects composition entirely (late Preedit after Cancel · P0-1).
     pub fn on_ime_preedit(&mut self, text: &str, _cursor: Option<(usize, usize)>) {
-        if !self.accepts_text_input() {
-            self.ime_preedit.clear();
+        if !self.accepts_text_input() || self.focus_is_secret() {
+            let had_paint = !self.ime_preedit.is_empty()
+                || !self.state.ime_preedit_paint.is_empty()
+                || self.candidates.visible;
+            self.clear_ime_paint();
+            if had_paint {
+                self.rebuild();
+            }
             return;
         }
         if self.ime_preedit != text {
@@ -1861,11 +1959,13 @@ impl SystemUi {
     }
 
     /// winit `Ime::Commit` — clear preedit and append to the focused field.
+    ///
+    /// Secret focus drops Commit without writing (race after Cancel / Tab · P0-1).
     pub fn on_ime_commit(&mut self, text: &str) {
         self.ime_preedit.clear();
         self.candidates.clear();
         self.candidates_view.clear();
-        if text.is_empty() {
+        if text.is_empty() || !self.accepts_text_input() || self.focus_is_secret() {
             self.rebuild();
             return;
         }
@@ -1928,7 +2028,10 @@ impl SystemUi {
             return;
         }
         // Hub: cycle is a no-op (see DashState::cycle_home_focus).
+        let prev_focus = self.state.home_focus;
         self.state.cycle_home_focus();
+        // Tab → Password must cancel composition just like Password click (P0-1).
+        self.maybe_enter_secret_focus(prev_focus);
         self.mark_dash_form_dirty();
         self.rebuild();
     }
@@ -3652,6 +3755,8 @@ mod tests {
 
         let mut ui = focus_home_identifier_vr_kb();
         assert!(ui.accepts_text_input());
+        assert!(ui.wants_ime());
+        assert!(!ui.focus_is_secret());
         assert!(ui.keyboard_overlay().is_some());
         assert_eq!(click_key(&mut ui, KeyId::Char('a')), UiAction::None);
         assert!(
@@ -3660,6 +3765,189 @@ mod tests {
             ui.state.home_identifier
         );
         assert_eq!(ui.drain_ime_injects(), vec![ImeKeyInject::Char('a')]);
+    }
+
+    fn focus_home_password_vr_kb() -> SystemUi {
+        let mut ui = focus_home_identifier_vr_kb();
+        ui.state.home_focus = Some(HomeField::Password);
+        ui.rebuild();
+        ui
+    }
+
+    #[test]
+    fn official_keyboard_xr_password_bypasses_ime_inject() {
+        use crate::virtual_keyboard::KeyId;
+
+        let mut ui = focus_home_password_vr_kb();
+        assert!(ui.accepts_text_input());
+        assert!(ui.focus_is_secret());
+        assert!(
+            !ui.wants_ime(),
+            "secret focus must keep Desktop IME allowed=false"
+        );
+        assert_eq!(click_key(&mut ui, KeyId::Char('s')), UiAction::None);
+        assert_eq!(click_key(&mut ui, KeyId::Char('e')), UiAction::None);
+        assert_eq!(ui.state.home_password, "se");
+        assert!(
+            ui.drain_ime_injects().is_empty(),
+            "password must never enter pending_ime_injects / SendInput"
+        );
+        assert_eq!(click_key(&mut ui, KeyId::Backspace), UiAction::None);
+        assert_eq!(ui.state.home_password, "s");
+        assert!(ui.drain_ime_injects().is_empty());
+        // IME chrome keys are no-ops on secret fields (still no inject queue).
+        assert_eq!(click_key(&mut ui, KeyId::ImeToggle), UiAction::None);
+        assert_eq!(click_key(&mut ui, KeyId::ImeLang), UiAction::None);
+        assert!(ui.drain_ime_injects().is_empty());
+    }
+
+    #[test]
+    fn focusing_password_cancels_prior_ime_composition() {
+        use crate::surface::ImeKeyInject;
+
+        let mut ui = focus_home_identifier_vr_kb();
+        ui.ime_preedit = "にほん".into();
+        let hit = ui
+            .page_overlay()
+            .expect("home page")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::HomeFieldPassword)
+            .cloned()
+            .expect("password field hit");
+        let [x, y, _, _] = hit.rect;
+        let _ = ui.on_click(x + 1.0, y + 1.0);
+        assert!(ui.ime_preedit.is_empty());
+        assert!(ui.focus_is_secret());
+        let injects = ui.drain_ime_injects();
+        assert_eq!(
+            injects,
+            vec![ImeKeyInject::CancelComposition],
+            "entering password must cancel leftover OS composition only"
+        );
+    }
+
+    #[test]
+    fn wants_ime_false_while_password_focused() {
+        let mut ui = focus_home_identifier();
+        assert!(ui.wants_ime());
+        ui.state.home_focus = Some(HomeField::Password);
+        assert!(ui.accepts_text_input());
+        assert!(
+            !ui.wants_ime(),
+            "password must keep set_ime_allowed(false) on Desktop"
+        );
+        ui.on_text_input("secret");
+        assert_eq!(ui.state.home_password, "secret");
+    }
+
+    #[test]
+    fn ime_commit_and_preedit_rejected_on_secret_focus() {
+        let mut ui = focus_home_identifier();
+        ui.on_ime_preedit("に", Some((0, 1)));
+        assert_eq!(ui.ime_preedit(), "に");
+        assert_eq!(ui.state.ime_preedit_paint, "に");
+        ui.state.home_focus = Some(HomeField::Password);
+        // Late Preedit / Commit after focus move must not touch home_password.
+        ui.on_ime_preedit("にほん", Some((0, 3)));
+        assert!(ui.ime_preedit().is_empty());
+        assert!(
+            ui.state.ime_preedit_paint.is_empty(),
+            "secret Preedit reject must clear field paint suffix"
+        );
+        ui.on_ime_commit("日本");
+        assert!(
+            ui.state.home_password.is_empty(),
+            "OS IME Commit must not write secret fields; got {:?}",
+            ui.state.home_password
+        );
+    }
+
+    #[test]
+    fn password_reclick_does_not_requeue_cancel() {
+        let mut ui = focus_home_identifier();
+        let hit = ui
+            .page_overlay()
+            .expect("home page")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::HomeFieldPassword)
+            .cloned()
+            .expect("password field hit");
+        let [x, y, _, _] = hit.rect;
+        let _ = ui.on_click(x + 1.0, y + 1.0);
+        assert_eq!(ui.drain_ime_injects().len(), 1);
+        let _ = ui.on_click(x + 1.0, y + 1.0);
+        assert!(
+            ui.drain_ime_injects().is_empty(),
+            "already-secret re-click must not re-queue CancelComposition"
+        );
+    }
+
+    #[test]
+    fn tab_into_password_cancels_composition_like_click() {
+        use crate::surface::ImeKeyInject;
+
+        let mut ui = focus_home_identifier();
+        ui.ime_preedit = "にほん".into();
+        ui.state.home_mode = HomeMode::Login;
+        ui.on_home_tab_key();
+        assert_eq!(ui.state.home_focus, Some(HomeField::Password));
+        assert!(ui.ime_preedit.is_empty());
+        assert_eq!(
+            ui.drain_ime_injects(),
+            vec![ImeKeyInject::CancelComposition],
+            "Tab → Password must cancel OS composition (not click-only)"
+        );
+    }
+
+    #[test]
+    fn desktop_password_click_cancels_without_vr_keyboard() {
+        use crate::surface::ImeKeyInject;
+
+        let mut ui = focus_home_identifier();
+        assert!(!ui.vr_keyboard_enabled);
+        ui.ime_preedit = "あ".into();
+        let hit = ui
+            .page_overlay()
+            .expect("home page")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::HomeFieldPassword)
+            .cloned()
+            .expect("password field hit");
+        let [x, y, _, _] = hit.rect;
+        let _ = ui.on_click(x + 1.0, y + 1.0);
+        assert!(ui.focus_is_secret());
+        assert!(ui.ime_preedit.is_empty());
+        assert_eq!(
+            ui.drain_ime_injects(),
+            vec![ImeKeyInject::CancelComposition],
+            "Desktop Solo password click must cancel composition too"
+        );
+    }
+
+    #[test]
+    fn ime_snapshot_ignored_while_secret_focused() {
+        use crate::surface::{ImeFace, ImeSnapshot};
+
+        let mut ui = focus_home_password_vr_kb();
+        ui.ime_preedit = "stale".into();
+        ui.keyboard.set_ime_chrome(true, "あ");
+        assert!(ui.apply_ime_snapshot(ImeSnapshot {
+            generation: 1,
+            preedit: "にほん".into(),
+            candidates: vec!["日本".into()],
+            selected: Some(0),
+            ime_open: true,
+            face: ImeFace::Japanese,
+        }));
+        assert!(
+            ui.ime_preedit().is_empty(),
+            "secret focus must not adopt OS preedit"
+        );
+        assert!(!ui.candidates.visible);
+        assert!(!ui.keyboard.ime_on);
     }
 
     #[test]

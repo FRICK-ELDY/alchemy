@@ -1,9 +1,11 @@
-//! XR ↔ Desktop OS IME bridge (x0102).
+//! XR ↔ Desktop OS IME bridge (x0102 / P0-1).
 //!
 //! Guarantees: generation-tagged snapshot (preedit + candidates + IME open + face);
-//! XR key inject queue; one-shot candidate select. Desktop owns OS IME / IMM/TSF /
-//! input-language (HKL) cycle; XR never calls Win32.
-//! Non-guarantees: full TSF chrome parity; macOS/Linux XR IME; logging composition text.
+//! XR key inject queue; one-shot candidate select; [`foreground_allows_inject`] denies
+//! SendInput when companion HWND ≠ OS foreground (opaque handle compare). Desktop owns
+//! OS IME / IMM/TSF / input-language (HKL) cycle; XR never calls Win32.
+//! Non-guarantees: full TSF chrome parity; macOS/Linux XR IME; logging composition text;
+//! focus acquisition itself (`focus_window` remains best-effort).
 //!
 //! Language model: [`ImeKeyInject::ImeToggle`] = open/close **current** profile;
 //! [`ImeKeyInject::ImeCycleProfile`] = next installed OS input language. Face labels
@@ -69,6 +71,21 @@ impl ImeSnapshot {
         }
         self.candidates = vec![self.preedit.clone()];
         self.selected = Some(0);
+    }
+}
+
+/// Whether SendInput may target the companion window given opaque HWND values.
+///
+/// `our` / `foreground` are platform handles (Win32 `HWND` as `isize`). Missing or
+/// zero ⇒ deny. Equality is the only accept path — no focus steal is implied.
+///
+/// Used by the Windows IME bridge; kept unconditional so Linux CI can unit-test the
+/// pure gate without compiling `ime_bridge_win`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn foreground_allows_inject(our: Option<isize>, foreground: Option<isize>) -> bool {
+    match (our, foreground) {
+        (Some(o), Some(f)) if o != 0 && f != 0 => o == f,
+        _ => false,
     }
 }
 
@@ -165,6 +182,25 @@ impl ImeBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_allows_inject_only_when_handles_match() {
+        assert!(foreground_allows_inject(Some(0x1000), Some(0x1000)));
+        assert!(!foreground_allows_inject(Some(0x1000), Some(0x2000)));
+        assert!(
+            !foreground_allows_inject(Some(0x1000), None),
+            "missing foreground must deny inject"
+        );
+        assert!(
+            !foreground_allows_inject(None, Some(0x1000)),
+            "missing companion hwnd must deny inject"
+        );
+        assert!(
+            !foreground_allows_inject(Some(0), Some(0)),
+            "zero handles must deny inject"
+        );
+        assert!(!foreground_allows_inject(None, None));
+    }
 
     #[test]
     fn snapshot_generation_monotonic() {

@@ -412,6 +412,8 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
 
         hotswitch.tick(&shared.presentation, Instant::now());
         ui.pull_dash_logic(&shared);
+        // Peer Tab/click → Password queues CancelComposition without a KB hit (P0-1).
+        ui.flush_ime_injects_to_bridge(&shared);
         let _ = ui.pull_ime_snapshot(&shared);
         // x00d5: KeyStale overlay — Desktop publishes via shared; XR reads atomic.
         let _ = shared.poll_pending_room_aead_grace();
@@ -1367,13 +1369,16 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                     }
                     Some(n) if n.kind == UiBoardHitKind::Keyboard => {
                         let action = ui.on_keyboard_click(n.hit.px, n.hit.py);
-                        for inj in ui.drain_ime_injects() {
-                            shared.ime_bridge.push_inject(inj);
-                        }
+                        ui.flush_ime_injects_to_bridge(&shared);
                         ui.push_dash_logic(&shared);
                         action
                     }
-                    Some(n) if n.kind == UiBoardHitKind::Dash => ui.on_click(n.hit.px, n.hit.py),
+                    Some(n) if n.kind == UiBoardHitKind::Dash => {
+                        // Password click queues CancelComposition — flush now, not on next KB.
+                        let action = ui.on_click(n.hit.px, n.hit.py);
+                        ui.flush_ime_injects_to_bridge(&shared);
+                        action
+                    }
                     _ => UiAction::None,
                 };
                 match action {

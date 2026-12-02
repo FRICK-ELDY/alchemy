@@ -127,6 +127,13 @@ pub enum HomeField {
     KickSub,
 }
 
+impl HomeField {
+    /// Secret fields never route through OS IME / SendInput (P0-1).
+    pub const fn is_secret(self) -> bool {
+        matches!(self, Self::Password)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DashState {
     pub open: bool,

@@ -1,12 +1,17 @@
-//! Windows IMM + TSF + SendInput helpers for XR IME bridge (x0102).
+//! Windows IMM + TSF + SendInput helpers for XR IME bridge (x0102 / P0-1).
 //!
 //! Guarantees: best-effort candidates via ImmGetCandidateListW then TSF
 //! `ITfCandidateListUIElement`; preedit fallback filled by [`ImeSnapshot::ensure_visible_composition_candidates`];
-//! key inject via SendInput **VK** (not UNICODE — UNICODE bypasses IME);
+//! key inject via SendInput **VK** (not UNICODE — UNICODE bypasses IME) **only when**
+//! [`companion_is_foreground`] (GetForegroundWindow == companion HWND);
 //! [`reinforce_native_if_open`] before Char injects when already open (never force-open);
-//! IME open toggle / HKL cycle; composition cancel / candidate select+complete via ImmNotifyIME;
+//! IME open toggle / HKL cycle; composition cancel / candidate select+complete via
+//! ImmNotifyIME (**HWND-targeted** — intentionally outside the SendInput FG gate; late
+//! Commit into a secret field is dropped by SystemUi);
 //! empty OS lists on failure (fail-open).
-//! Non-guarantees: full TSF chrome parity; focus steals; logging composition text.
+//! Non-guarantees: full TSF chrome parity; focus acquisition (`focus_window` best-effort —
+//! leading keys after steal may fail-closed discard until FG matches);
+//! logging composition text.
 
 #![cfg(windows)]
 
@@ -29,10 +34,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::TextServices::{
     CLSID_TF_ThreadMgr, ITfCandidateListUIElement, ITfThreadMgr, ITfUIElement, ITfUIElementMgr,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
-use crate::surface::ime_bridge::{ImeFace, ImeKeyInject, ImeSnapshot};
+use crate::surface::ime_bridge::{foreground_allows_inject, ImeFace, ImeKeyInject, ImeSnapshot};
 
 /// Resolve companion HWND from a winit window.
 pub fn hwnd_from_window(window: &Window) -> Option<HWND> {
@@ -41,6 +47,18 @@ pub fn hwnd_from_window(window: &Window) -> Option<HWND> {
         RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
         _ => None,
     }
+}
+
+fn hwnd_raw(hwnd: HWND) -> Option<isize> {
+    let p = hwnd.0 as isize;
+    (p != 0).then_some(p)
+}
+
+/// True when `hwnd` is the current OS foreground window (SendInput destination).
+pub fn companion_is_foreground(hwnd: HWND) -> bool {
+    // SAFETY: GetForegroundWindow is a read-only query of the active top-level HWND.
+    let fg = unsafe { GetForegroundWindow() };
+    foreground_allows_inject(hwnd_raw(hwnd), hwnd_raw(fg))
 }
 
 /// If IME is already open, reinforce native conversion mode (no force-open).
@@ -331,14 +349,18 @@ pub fn cancel_composition(hwnd: HWND) {
     }
 }
 
-/// Inject a logical key into the focused companion window via SendInput.
+/// Inject a logical key via SendInput **only if** `hwnd` is the OS foreground.
 ///
-/// ASCII letters/digits use **VK** so Japanese IME can compose. `KEYEVENTF_UNICODE`
-/// bypasses IME and would insert literal `nihon`.
+/// Returns `false` when the companion is not foreground — caller must discard the
+/// key and notify the user (P0-1). ASCII letters/digits use **VK** so Japanese IME
+/// can compose. `KEYEVENTF_UNICODE` bypasses IME and would insert literal `nihon`.
 ///
 /// HWND-bound injects (`ImeToggle` / `ImeCycleProfile` / `CancelComposition`) are
 /// handled by the Desktop poll loop — not here.
-pub fn inject_key(key: &ImeKeyInject) {
+pub fn inject_key(hwnd: HWND, key: &ImeKeyInject) -> bool {
+    if !companion_is_foreground(hwnd) {
+        return false;
+    }
     match key {
         ImeKeyInject::Char(c) => inject_char_for_ime(*c),
         ImeKeyInject::Space => inject_vk(VK_SPACE, false),
@@ -353,6 +375,7 @@ pub fn inject_key(key: &ImeKeyInject) {
             );
         }
     }
+    true
 }
 
 fn inject_char_for_ime(c: char) {
