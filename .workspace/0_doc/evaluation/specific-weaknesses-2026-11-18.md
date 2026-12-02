@@ -38,10 +38,9 @@
   > 採用: **-2**
   > 対象ファイル: `client/shared-sim/src/spatial.rs`, `client/shared-sim/src/xpbd.rs`, `client/host-server/src/sim.rs`
 
-- **MVCC page 経路を追加しても、既定 host は全 EpochSheet clone を継続する** `-2`（GPT -2 / Opus -1）
-  > 既定 `EpochXpbd` は tick あたり sheet clone 3 回 + 一時 `Vec` / `HashSet`。page-alloc ≤2 は MVCC 経路のみ。本番経路と証明経路が別。
-  > 採用: **-2**（GPT 厳しめ）
-  > 対象ファイル: `client/host-server/src/sim.rs`, `client/host-server/src/sim_backend.rs`, `client/shared-sim/src/xpbd.rs`
+- ~~**MVCC page 経路を追加しても、既定 host は全 EpochSheet clone を継続する** `-2`~~ → **closed（x0106）**
+  > 既定 `EpochXpbd` は `clone_columns_from` + Arc recycle + XPBD scratch；grow ≤0/tick（1k×500）。page-alloc ≤2 は MVCC のまま別カウンタ。
+  > 対象ファイル: `client/host-server/src/sim.rs`, `client/shared-sim/src/{tape,xpbd,spatial,bridge}.rs`
 
 ### assets — 流量
 

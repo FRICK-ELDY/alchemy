@@ -74,6 +74,38 @@ impl EpochSnapshotPair {
         self.publish_arcs(Arc::new(prev), Arc::new(curr), 0);
     }
 
+    /// Publish owned sheets and recycle unique prior faces into `recycle_*` (x0106).
+    ///
+    /// When Ring3 still holds the previous `Arc`, recycle is a no-op and callers
+    /// re-grow scratch on the next `clone_columns_from` (counted by hot grows).
+    /// Returns how many faces failed to recycle (`0..=2`) for host observability.
+    pub fn publish_recycling(
+        &self,
+        prev: EpochSheet,
+        curr: EpochSheet,
+        recycle_prev: &mut EpochSheet,
+        recycle_curr: &mut EpochSheet,
+    ) -> u32 {
+        let new_faces = Arc::new(EpochFaces {
+            prev: Arc::new(prev),
+            curr: Arc::new(curr),
+            published_at_ns: 0,
+        });
+        let old = self.faces.swap(new_faces);
+        let mut misses = 2u32;
+        if let Ok(faces) = Arc::try_unwrap(old) {
+            if let Ok(p) = Arc::try_unwrap(faces.prev) {
+                *recycle_prev = p;
+                misses = misses.saturating_sub(1);
+            }
+            if let Ok(c) = Arc::try_unwrap(faces.curr) {
+                *recycle_curr = c;
+                misses = misses.saturating_sub(1);
+            }
+        }
+        misses
+    }
+
     /// Publish existing Arcs (pointer share; callers own clone policy).
     pub fn publish_arcs(&self, prev: Arc<EpochSheet>, curr: Arc<EpochSheet>, published_at_ns: u64) {
         self.faces.store(Arc::new(EpochFaces {
@@ -153,6 +185,7 @@ impl FrameBridge {
         // Dirty contract: consumers (`extract_dirty_deltas`, GPU dirty pack) must read the
         // *published* Arc (`load_curr()`), not live `world.curr` after this point — we clear
         // live dirty so the next tick stays sparse. Published clones keep this tick's bits.
+        // Legacy path: full Clone. Host authoritative barrier uses recycle in `step_dt` (x0106).
         snapshots.publish(world.prev.clone(), world.curr.clone());
         world.curr.clear_dirty();
         world.commit_prev_from_curr();
@@ -285,6 +318,22 @@ pub fn publish_arena_then_rotate(
 ) {
     snapshots.publish(prev_sheet, curr_sheet);
     arena.rotate_faces();
+}
+
+/// Like [`publish_arena_then_rotate`], but recycles unique prior faces into scratches (x0106).
+///
+/// Returns recycle-miss count from [`EpochSnapshotPair::publish_recycling`] (`0..=2`).
+pub fn publish_arena_then_rotate_recycle(
+    arena: &mut SimArena,
+    snapshots: &EpochSnapshotPair,
+    prev_sheet: EpochSheet,
+    curr_sheet: EpochSheet,
+    recycle_prev: &mut EpochSheet,
+    recycle_curr: &mut EpochSheet,
+) -> u32 {
+    let misses = snapshots.publish_recycling(prev_sheet, curr_sheet, recycle_prev, recycle_curr);
+    arena.rotate_faces();
+    misses
 }
 
 /// Sync dirty Epoch rows into Arena Work via `write_*` (host / bridge writers).

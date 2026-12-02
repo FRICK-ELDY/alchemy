@@ -9,13 +9,16 @@
 //! `#[ignore]` timing tests, not CI SLA.
 //! Non-guarantees: concave mesh GJK/EPA; asset-compiler SDF generation; exact OBB;
 //! Morton order freshness across ticks (depends on per-tick rebuild); Karras parallel build;
-//! Epoch sheet clone reduction (P1-1).
+//! GlobalAlloc / full-heap zero; LBVH `nodes`/radix/level scratch grows (x0106
+//! `hot_grows` counts overlap-pair scratch only — not rebuild buffers).
 //!
 //! Safety: `#![forbid(unsafe_code)]`.
 
 #![forbid(unsafe_code)]
 
-use crate::tape::{ColliderShape, EpochSheet, ReadinessMask, WorldTransformf64};
+use crate::tape::{
+    ColliderShape, EpochHotGrowCounter, EpochSheet, ReadinessMask, WorldTransformf64,
+};
 
 /// Axis-aligned bounds in world space (f32 for LBVH nodes).
 #[derive(Clone, Copy, Debug, Default)]
@@ -202,6 +205,8 @@ pub struct FlatLbvh {
     scratch_radix_keys: Vec<u64>,
     scratch_radix_tmp_keys: Vec<u64>,
     scratch_radix_tmp_pairs: Vec<(u32, u32)>,
+    /// Overlap-pair scratch reused by [`Self::collect_overlap_pairs_into`] (x0106).
+    scratch_overlap_pairs: Vec<(u32, u32)>,
     /// Test-only call counters (x00d8 regression for rebuild-once / refit-rest).
     #[cfg(test)]
     pub test_rebuild_calls: u32,
@@ -217,6 +222,24 @@ impl FlatLbvh {
         let mut tree = Self::default();
         tree.rebuild_from_sheet(sheet, bounds);
         tree
+    }
+
+    /// Fill [`Self::scratch_overlap_pairs`], reusing capacity (x0106).
+    pub fn collect_overlap_pairs_into(&mut self, grows: &mut EpochHotGrowCounter) {
+        let before = self.scratch_overlap_pairs.capacity();
+        self.scratch_overlap_pairs.clear();
+        if let Some(root) = self.root {
+            let mut pairs = std::mem::take(&mut self.scratch_overlap_pairs);
+            collect_self_overlaps(self, root, &mut pairs);
+            if pairs.capacity() > before {
+                grows.record_grow();
+            }
+            self.scratch_overlap_pairs = pairs;
+        }
+    }
+
+    pub fn overlap_pairs(&self) -> &[(u32, u32)] {
+        &self.scratch_overlap_pairs
     }
 
     /// Full O(n) rebuild: Morton codes + radix sort + bottom-up pairwise merge.
@@ -651,7 +674,8 @@ pub fn raycast(
     best
 }
 
-/// Collect overlapping leaf pairs via LBVH traversal (not leaf O(n²)).
+/// Collect overlapping leaf pairs into a new `Vec` (tests / one-shot callers).
+/// Hot path should use [`FlatLbvh::collect_overlap_pairs_into`] (x0106).
 pub fn collect_overlap_pairs(lbvh: &FlatLbvh) -> Vec<(u32, u32)> {
     let mut pairs = Vec::new();
     let Some(root) = lbvh.root else {

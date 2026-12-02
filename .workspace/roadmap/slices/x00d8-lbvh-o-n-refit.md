@@ -16,7 +16,7 @@
 | `FlatLbvh::rebuild_from_sheet` は Morton + radix + 葉 AABB **添字引き**で構築 O(n) | Karras 並列構築；正確 OBB |
 | `xpbd::step(..., bounds: Some)` は **substep 0 = rebuild**、以降は **refit**（葉数 / readiness 不一致時は同サブステップで rebuild）。`refit_from_sheet` が `false` のとき木は**未変更**（検証完了後にのみ葉 AABB を書く）。現行の本番呼び出しは `xpbd::step` のみ | フレーム跨ぎの Morton 順最適性（毎 tick 先頭 rebuild に依存）；`refit` 戻り値を無視した外部呼び出し |
 | SceneBudget **entries ≤ 4096**（x00a2）を host LBVH 計測天井とする。権威 tick **60 Hz / 16.6 ms** 内で LBVH は **1 rebuild + (substeps−1) refit** | CI 上の厳密 wall-clock SLA；構築 < 0.2 ms の Enforce（設計目標・`#[ignore]` 計測） |
-| `lbvh_build_timing_1024_4096`（`#[ignore]`）で n=1024/4096 の rebuild/refit を計測可能 | Epoch sheet clone / 確保削減（P1-1） |
+| `lbvh_build_timing_1024_4096`（`#[ignore]`）で n=1024/4096 の rebuild/refit を計測可能 | GlobalAlloc / 全ヒープゼロ（sheet/scratch grows は x0106） |
 
 ---
 

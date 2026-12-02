@@ -20,7 +20,12 @@
 //! exact OBB box-box (sphere approx via LBVH); production default `mvcc_xpbd`;
 //! `mvcc_xpbd` cell_origin always 0（近傍デモ向け；遠方は f32 量子化）;
 //! sheet↔page 毎 tick 往復の zero-alloc;
-//! Epoch 二重管理の完全解消（page-only 権威）; `drot` 復元（予約 0）.
+//! Epoch 二重管理の完全解消（page-only 権威）; `drot` 復元（予約 0）;
+//! GlobalAlloc / full-heap zero（x0106 は sheet/scratch grow カウンタ）.
+//! **x0106**: 既定 Epoch 経路は `clone_columns_from` + publish Arc recycle + XPBD scratch
+//! 再利用。容量安定後 **計測対象** `hot_grows` ≤ 0/tick（1k×500；LBVH nodes/radix は対象外）。
+//! aspirational p95 は SceneBudget 4096 / 60 Hz / 16.6 ms（`#[ignore]` 計測・CI SLA 非保証）。
+//! recycle 失敗は `publish_recycle_misses` 累積（メトリクス export 未配線）.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,11 +49,11 @@ use alchemy_shared_sim::sim_pages::{
 use alchemy_shared_sim::spatial::SceneBounds;
 use alchemy_shared_sim::xpbd::{self, XpbdWorld};
 use alchemy_shared_sim::{
-    classify_scene_entry, publish_arena_then_rotate, recompute_local_from_world,
-    resolve_hierarchy_depth_bucket, scene_entry_color_rgba, seed_arena_from_sheet,
-    stamp_teleport_flags_from_arena_work, sync_dirty_sheet_to_arena_work, ColliderShape,
-    EntityKind, EpochSheet, EpochSnapshotPair, FlatTopology, FrameBridge, NodeHandle, PendingPatch,
-    ReadinessMask, SlotGraph, WorldTransformf64, PHYS_BALL_RADIUS,
+    classify_scene_entry, publish_arena_then_rotate, publish_arena_then_rotate_recycle,
+    recompute_local_from_world, resolve_hierarchy_depth_bucket, scene_entry_color_rgba,
+    seed_arena_from_sheet, stamp_teleport_flags_from_arena_work, sync_dirty_sheet_to_arena_work,
+    ColliderShape, EntityKind, EpochSheet, EpochSnapshotPair, FlatTopology, FrameBridge,
+    NodeHandle, PendingPatch, ReadinessMask, SlotGraph, WorldTransformf64, PHYS_BALL_RADIUS,
 };
 
 use crate::network_worker::Pose;
@@ -172,6 +177,15 @@ pub struct PhysicsWorld {
     /// Rows reset by [`Self::sanitize_non_finite_dynamics`] this tick (force delta = 0).
     sanitize_scratch: HashSet<u32>,
     active_row_scratch: Vec<u32>,
+    /// Tick-start Curr snapshot (x0106; replaces per-tick `curr.clone()`).
+    tick_start_scratch: EpochSheet,
+    /// Publish face scratches + Arc recycle targets (x0106).
+    publish_prev_scratch: EpochSheet,
+    publish_curr_scratch: EpochSheet,
+    /// Reused Grab target list (x0106).
+    grab_targets_scratch: Vec<(u32, [f64; 3])>,
+    /// Lifetime count of publish faces that failed Arc recycle (x0106 observability).
+    pub publish_recycle_misses: u64,
     backend: SimBackendKind,
     scene_bounds: SceneBounds,
     /// `Option<Box<_>>` (not `Option<HostMvccState>`): [`HotPhysicsPage`] is ~79KiB.
@@ -503,6 +517,7 @@ impl PhysicsWorld {
         // Creative hierarchy from SceneEntry.parent_entity_id (x00b8); fall back to flat roots.
         let topo = seed_topo_from_scene_parents(&entity_rows, entries, world.curr.len());
 
+        let host_cap = world.curr.len().max(8);
         let mut arena = Box::new(SimArena::with_slots(world.curr.len()));
         seed_arena_from_sheet(&mut arena, &world.curr);
 
@@ -539,6 +554,11 @@ impl PhysicsWorld {
             ground_scratch: HashSet::new(),
             sanitize_scratch: HashSet::new(),
             active_row_scratch: Vec::new(),
+            tick_start_scratch: EpochSheet::with_capacity(host_cap),
+            publish_prev_scratch: EpochSheet::with_capacity(host_cap),
+            publish_curr_scratch: EpochSheet::with_capacity(host_cap),
+            grab_targets_scratch: Vec::with_capacity(USER_ROOT_SLOTS_MAX),
+            publish_recycle_misses: 0,
             backend,
             scene_bounds,
             mvcc,
@@ -1493,9 +1513,15 @@ impl PhysicsWorld {
 
         let barrier = self.apply_frame_bridge_barrier();
 
-        let grab_targets = self.collect_grab_targets();
+        self.world.hot_grows.begin_tick();
+        self.collect_grab_targets_into();
         xpbd::sync_prev_capacity(&mut self.world);
-        let start = self.world.curr.clone();
+        // x0106: reuse tick-start scratch instead of full `curr.clone()`.
+        {
+            let grows = &mut self.world.hot_grows;
+            self.tick_start_scratch
+                .clone_columns_from(&self.world.curr, grows);
+        }
         match self.backend {
             SimBackendKind::EpochXpbd => {
                 // Host barrier: restore Verlet prev from frame_delta (epoch path only).
@@ -1506,26 +1532,29 @@ impl PhysicsWorld {
                     &mut self.world,
                     &mut self.topo,
                     &[],
-                    &grab_targets,
+                    &self.grab_targets_scratch,
                     Some(self.scene_bounds),
                     dt,
                 );
             }
             SimBackendKind::MvccXpbd => {
-                self.step_mvcc_page(&grab_targets, dt);
+                // Take/restore avoids split-borrow with page mut (no clone).
+                let grabs = std::mem::take(&mut self.grab_targets_scratch);
+                self.step_mvcc_page(&grabs, dt);
+                self.grab_targets_scratch = grabs;
             }
         }
         self.resolve_ground_plane();
         self.sanitize_non_finite_dynamics();
         // Re-run sleep against tick-start pose (step's update_sleeping saw Verlet prev).
-        self.copy_positions_into_prev(&start);
+        self.copy_positions_into_prev_from_tick_start();
         xpbd::update_sleeping(&mut self.world);
         // x00f2: Inspector POS Commit after XPBD so the scrub value is not gravity-eaten.
         self.apply_pending_inspector_pos();
         // x00ef Step 3: depth-ordered ancestor finalize + dirty invert + compose.
         // frame_delta is written **after** so parent-follow displacement is included.
         self.step3_hierarchy_resolve();
-        self.write_frame_deltas_from(&start);
+        self.write_frame_deltas_from_tick_start();
         // x00f0 Step 1: enabled 0→1 (after delta write so zero sticks; TELEPORT after Carry-Over).
         self.enabled_rising_scratch.clear();
         self.arena
@@ -1545,7 +1574,7 @@ impl PhysicsWorld {
         // Include `publish_dirty`: Intent/kinematic edits happen before `step_dt`, so
         // start==curr would otherwise skip and leave snapshot consumers on a stale face.
         let moved = self.publish_dirty
-            || self.poses_differ(&start)
+            || self.poses_differ_from_tick_start()
             || !self.ground_scratch.is_empty()
             || !self.sanitize_scratch.is_empty()
             || self.has_active_grab()
@@ -1581,9 +1610,28 @@ impl PhysicsWorld {
                     self.arena.write_teleport(slot, true);
                 }
             }
-            let mut curr_pub = self.world.curr.clone();
-            stamp_teleport_flags_from_arena_work(&mut curr_pub, &self.arena);
-            publish_arena_then_rotate(&mut self.arena, &self.snapshots, start, curr_pub);
+            // x0106: fill publish scratches (capacity reuse) then Arc-recycle prior faces.
+            {
+                let grows = &mut self.world.hot_grows;
+                self.publish_prev_scratch
+                    .clone_columns_from(&self.tick_start_scratch, grows);
+                self.publish_curr_scratch
+                    .clone_columns_from(&self.world.curr, grows);
+            }
+            stamp_teleport_flags_from_arena_work(&mut self.publish_curr_scratch, &self.arena);
+            let prev_pub = std::mem::take(&mut self.publish_prev_scratch);
+            let curr_pub = std::mem::take(&mut self.publish_curr_scratch);
+            let misses = publish_arena_then_rotate_recycle(
+                &mut self.arena,
+                &self.snapshots,
+                prev_pub,
+                curr_pub,
+                &mut self.publish_prev_scratch,
+                &mut self.publish_curr_scratch,
+            );
+            self.publish_recycle_misses = self
+                .publish_recycle_misses
+                .saturating_add(u64::from(misses));
             self.publishes = self.publishes.wrapping_add(1);
             self.publish_dirty = false;
         }
@@ -1817,10 +1865,11 @@ impl PhysicsWorld {
         }
     }
 
-    fn copy_positions_into_prev(&mut self, src: &alchemy_shared_sim::EpochSheet) {
-        let n = self.world.prev.len().min(src.len());
+    fn copy_positions_into_prev_from_tick_start(&mut self) {
+        let n = self.world.prev.len().min(self.tick_start_scratch.len());
         for i in 0..n {
-            self.world.prev.world_transforms[i].position = src.world_transforms[i].position;
+            self.world.prev.world_transforms[i].position =
+                self.tick_start_scratch.world_transforms[i].position;
         }
     }
 
@@ -1828,10 +1877,10 @@ impl PhysicsWorld {
         self.grabs[..self.slot_count].iter().any(|g| g.is_some())
     }
 
-    fn poses_differ(&self, start: &alchemy_shared_sim::EpochSheet) -> bool {
-        let n = self.world.curr.len().min(start.len());
+    fn poses_differ_from_tick_start(&self) -> bool {
+        let n = self.world.curr.len().min(self.tick_start_scratch.len());
         for i in 0..n {
-            let a = &start.world_transforms[i].position;
+            let a = &self.tick_start_scratch.world_transforms[i].position;
             let b = &self.world.curr.world_transforms[i].position;
             let dx = a[0] - b[0];
             let dy = a[1] - b[1];
@@ -1839,7 +1888,9 @@ impl PhysicsWorld {
             if dx * dx + dy * dy + dz * dz > 1e-20 {
                 return true;
             }
-            if start.world_transforms[i].rotation != self.world.curr.world_transforms[i].rotation {
+            if self.tick_start_scratch.world_transforms[i].rotation
+                != self.world.curr.world_transforms[i].rotation
+            {
                 return true;
             }
         }
@@ -1848,8 +1899,8 @@ impl PhysicsWorld {
 
     /// Write Verlet handoff deltas. Grounded rows get **vertical delta = 0** (instant kill).
     /// Sanitized rows get **full delta = 0** (must not use `end(origin) - start(pre-explode)`).
-    fn write_frame_deltas_from(&mut self, start: &alchemy_shared_sim::EpochSheet) {
-        let n = self.world.curr.len().min(start.len());
+    fn write_frame_deltas_from_tick_start(&mut self) {
+        let n = self.world.curr.len().min(self.tick_start_scratch.len());
         for i in 0..n {
             let mask = self.world.curr.readiness[i];
             if mask.contains(ReadinessMask::TOMBSTONE)
@@ -1861,7 +1912,7 @@ impl PhysicsWorld {
                 self.world.curr.world_transforms[i].frame_delta_xyz = [0.0, 0.0, 0.0];
                 continue;
             }
-            let s = start.world_transforms[i].position;
+            let s = self.tick_start_scratch.world_transforms[i].position;
             let e = self.world.curr.world_transforms[i].position;
             let mut dy = (e[1] - s[1]) as f32;
             if self.ground_scratch.contains(&(i as u32)) {
@@ -1872,8 +1923,8 @@ impl PhysicsWorld {
         }
     }
 
-    fn collect_grab_targets(&self) -> Vec<(u32, [f64; 3])> {
-        let mut out = Vec::new();
+    fn collect_grab_targets_into(&mut self) {
+        self.grab_targets_scratch.clear();
         for slot in 0..self.slot_count {
             let Some(g) = self.grabs[slot] else {
                 continue;
@@ -1883,7 +1934,8 @@ impl PhysicsWorld {
                 continue;
             };
             let aim = self.grab_aims[slot];
-            out.push((
+            let before = self.grab_targets_scratch.capacity();
+            self.grab_targets_scratch.push((
                 handle.row_id,
                 [
                     (aim[0] + g.offset[0]) as f64,
@@ -1891,13 +1943,15 @@ impl PhysicsWorld {
                     (aim[2] + g.offset[2]) as f64,
                 ],
             ));
+            if self.grab_targets_scratch.capacity() > before {
+                self.world.hot_grows.record_grow();
+            }
         }
-        out
     }
 
     /// Freeze non-finite DYNAMIC rows at ground support.
     ///
-    /// Marks [`Self::sanitize_scratch`] so [`Self::write_frame_deltas_from`] keeps delta at 0
+    /// Marks [`Self::sanitize_scratch`] so [`Self::write_frame_deltas_from_tick_start`] keeps delta at 0
     /// (otherwise `end(origin) - start(pre-explode)` re-fuels the next tick).
     fn sanitize_non_finite_dynamics(&mut self) {
         self.sanitize_scratch.clear();
@@ -1937,7 +1991,7 @@ impl PhysicsWorld {
     }
 
     /// Fills [`Self::ground_scratch`] with rows that contacted the ground this tick
-    /// (vertical `frame_delta` → 0 in [`Self::write_frame_deltas_from`]).
+    /// (vertical `frame_delta` → 0 in [`Self::write_frame_deltas_from_tick_start`]).
     fn resolve_ground_plane(&mut self) {
         self.ground_scratch.clear();
         self.active_row_scratch.clear();
@@ -2330,6 +2384,61 @@ mod tests {
             std::mem::size_of::<PhysicsWorld>(),
             PHYSICS_WORLD_STACK_BUDGET,
         );
+    }
+
+    #[test]
+    fn epoch_step_dt_hot_grow_bounded_after_warmup() {
+        // x0106: host EpochXpbd `step_dt` (publish + commit) records 0 counted Vec grows/tick
+        // after capacity warmup. Do not retain Ring3 Arc faces across ticks so recycle works.
+        let mut world = test_world();
+        assert_eq!(world.backend, SimBackendKind::EpochXpbd);
+        for _ in 0..32 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        let misses_before = world.publish_recycle_misses;
+        for tick in 1u32..=500 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+            assert_eq!(
+                world.world.hot_grows.tick_grows(),
+                0,
+                "tick {tick} hot grows {}",
+                world.world.hot_grows.tick_grows()
+            );
+        }
+        // No external Ring3 holders in this fixture → recycle should succeed after warmup.
+        assert_eq!(
+            world.publish_recycle_misses, misses_before,
+            "unexpected recycle misses under non-holding test"
+        );
+    }
+
+    #[test]
+    fn publish_recycle_misses_when_ring3_holds_curr() {
+        // Positive: retaining `load_curr()` keeps the Curr Arc alive → recycle miss ≥1.
+        // Force `publish_dirty` each tick so idle `moved==false` cannot skip publish.
+        let mut world = test_world();
+        for _ in 0..8 {
+            world.publish_dirty = true;
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        let held = world.snapshots().load_curr();
+        let misses_before = world.publish_recycle_misses;
+        let publishes_before = world.publishes;
+        for _ in 0..5 {
+            world.publish_dirty = true;
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+        assert!(
+            world.publishes > publishes_before,
+            "forced publish_dirty must advance publishes: before={publishes_before} after={}",
+            world.publishes
+        );
+        assert!(
+            world.publish_recycle_misses > misses_before,
+            "holding load_curr must increase recycle misses: before={misses_before} after={}",
+            world.publish_recycle_misses
+        );
+        drop(held);
     }
 
     #[test]
