@@ -2026,12 +2026,7 @@ mod tests {
     fn merge_keyframe_ids_after_dirty_upserts_and_removes() {
         let mut last = HashMap::new();
         last.insert([0, 0, 0], HashSet::from([1u32, 2]));
-        merge_keyframe_ids_after_dirty(
-            &mut last,
-            [0, 0, 0],
-            &[entity_at(3, 0.0, 0.0, 0.0)],
-            &[1],
-        );
+        merge_keyframe_ids_after_dirty(&mut last, [0, 0, 0], &[entity_at(3, 0.0, 0.0, 0.0)], &[1]);
         let set = last.get(&[0, 0, 0]).expect("cell kept");
         assert!(set.contains(&2));
         assert!(set.contains(&3));
@@ -2044,16 +2039,19 @@ mod tests {
     fn empty_delta_keyframe_planned_when_gate_open_and_occupied() {
         // Pure planning: empty dirty + occupied last_sent ⇒ keyframe puts non-empty.
         let mut last_sent = HashMap::new();
-        last_sent.insert(7, Pose {
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
-            qw: 1.0,
-            sx: 1.0,
-            sy: 1.0,
-            sz: 1.0,
-            ..Pose::default()
-        });
+        last_sent.insert(
+            7,
+            Pose {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                qw: 1.0,
+                sx: 1.0,
+                sy: 1.0,
+                sz: 1.0,
+                ..Pose::default()
+            },
+        );
         let kf_entities = collect_keyframe_entities(&last_sent);
         let puts = plan_cell_keyframe_puts(&kf_entities, &HashMap::new());
         assert!(!puts.is_empty());

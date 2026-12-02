@@ -901,9 +901,7 @@ fn run_wan() -> Result<()> {
                 thread::sleep(Duration::from_millis(50));
             }
         }
-        log::info!(
-            "guest cell put not delivered to peer guest (ACL ingress drop ok; x0108)"
-        );
+        log::info!("guest cell put not delivered to peer guest (ACL ingress drop ok; x0108)");
         drop(obs_cell_sub);
 
         // 4c) Guest must not *declare* sim_state (x0108).
