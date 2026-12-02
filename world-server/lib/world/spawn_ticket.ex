@@ -66,9 +66,12 @@ defmodule World.SpawnTicket do
       {:error, :spawn_ticket_required} ->
         {:error, :spawn_ticket_required}
 
-      {:error, _reason} ->
-        # Do not log reason codes (enumeration / slice: keep details suppressed).
-        Logger.debug("spawn_ticket_invalid")
+      {:error, reason} ->
+        # HTTP stays opaque (`spawn_ticket_invalid`); ops need reason + JWKS target (#357).
+        Logger.warning(
+          "spawn_ticket_invalid reason=#{inspect(reason)} assets_jwks_url=#{inspect(Application.get_env(:world, :assets_jwks_url))}"
+        )
+
         {:error, :spawn_ticket_invalid}
     end
   end

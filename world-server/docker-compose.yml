@@ -17,6 +17,8 @@ services:
       ROOM_TOKEN_GENERATE_KEY: "true"
       WORLD_ALLOW_ANON_TOKENS: "false"
       AUTH_JWKS_URL: http://host.docker.internal:4002/.well-known/jwks.json
+      # #357: SpawnTicket JWKS — must match the assets instance this world trusts.
+      ASSETS_JWKS_URL: ${ASSETS_JWKS_URL:-http://host.docker.internal:4004/.well-known/jwks.json}
       AUTH_INTERNAL_URL: http://host.docker.internal:4002
       AUTH_INTERNAL_TOKEN: dev-internal-token
       # Container loopback is not the host zenohd (client/host use 127.0.0.1 on the host).

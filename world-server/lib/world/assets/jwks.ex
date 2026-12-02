@@ -52,14 +52,19 @@ defmodule World.Assets.Jwks do
 
   @impl true
   def handle_continue(:initial_fetch, state) do
-    if Application.get_env(:world, :assets_jwks_fetch_on_start, false) and
-         is_binary(Application.get_env(:world, :assets_jwks_url)) do
+    url = Application.get_env(:world, :assets_jwks_url)
+    log_configured_url(url)
+
+    if Application.get_env(:world, :assets_jwks_fetch_on_start, false) and is_binary(url) do
       case do_fetch() do
         {:ok, jwks, signers} ->
           {:noreply, %{state | jwks: jwks, signers_by_kid: signers, last_fetch_ms: now_ms()}}
 
         {:error, reason} ->
-          Logger.warning("assets JWKS initial fetch failed: #{inspect(reason)}")
+          Logger.warning(
+            "assets JWKS initial fetch failed url=#{inspect(url)} reason=#{inspect(reason)}"
+          )
+
           {:noreply, state}
       end
     else
@@ -97,6 +102,7 @@ defmodule World.Assets.Jwks do
   defp refresh_and_lookup(kid, state) do
     now = now_ms()
     has_keys = state.signers_by_kid != %{}
+    url = Application.get_env(:world, :assets_jwks_url)
 
     if has_keys and now - state.last_fetch_ms < @fetch_cooldown_ms do
       {:reply, lookup(state.signers_by_kid, kid), state}
@@ -106,10 +112,18 @@ defmodule World.Assets.Jwks do
           state = %{state | jwks: jwks, signers_by_kid: signers, last_fetch_ms: now}
           {:reply, lookup(signers, kid), state}
 
-        {:error, _} when state.signers_by_kid == %{} ->
+        {:error, reason} when state.signers_by_kid == %{} ->
+          Logger.warning(
+            "assets JWKS empty after fetch url=#{inspect(url)} reason=#{inspect(reason)}"
+          )
+
           {:reply, {:error, :empty_jwks}, state}
 
-        {:error, _} ->
+        {:error, reason} ->
+          Logger.warning(
+            "assets JWKS refresh failed url=#{inspect(url)} kid=#{inspect(kid)} reason=#{inspect(reason)}"
+          )
+
           {:reply, {:error, :unknown_kid}, state}
       end
     end
@@ -138,6 +152,29 @@ defmodule World.Assets.Jwks do
 
       _ ->
         {:error, :assets_jwks_unconfigured}
+    end
+  end
+
+  # Local single-stack default is loopback :4004. Multi-env (e.g. test :4104 beside prod)
+  # must set ASSETS_JWKS_URL — otherwise world silently trusts the wrong assets (#357).
+  defp log_configured_url(url) when is_binary(url) and url != "" do
+    if loopback_assets_port_4004?(url) do
+      Logger.warning(
+        "assets JWKS using loopback :4004 url=#{inspect(url)}; set ASSETS_JWKS_URL when assets is not on that port"
+      )
+    else
+      Logger.info("assets JWKS url=#{inspect(url)}")
+    end
+  end
+
+  defp log_configured_url(_) do
+    Logger.warning("assets JWKS url is unset")
+  end
+
+  defp loopback_assets_port_4004?(url) do
+    case URI.parse(url) do
+      %URI{host: host, port: 4004} when host in ["127.0.0.1", "localhost", "::1"] -> true
+      _ -> false
     end
   end
 

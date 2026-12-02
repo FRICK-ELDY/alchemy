@@ -34,6 +34,8 @@ jobs:
       MIX_ENV: test
       # x003b: pollution path must be ignored by runtime.exs in test.
       WORLD_DATABASE_PATH: /tmp/alchemy-world-test-must-ignore.db
+      # #357: pollution JWKS URL must be ignored by runtime.exs in test.
+      ASSETS_JWKS_URL: http://127.0.0.1:4004/.well-known/jwks.json
       MANIFEST_SEAL_HASH_BIN: ${{ github.workspace }}/protocol/target/release/manifest-seal-hash
 
     steps:

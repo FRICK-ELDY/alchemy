@@ -12,7 +12,10 @@ docker compose up -d
 # http://localhost:4003/health   # liveness
 # http://localhost:4003/ready    # Repo + Keys + seal Port pool (x008b / x008d)
 # AUTH_JWKS_URL → host.docker.internal:4002
+# ASSETS_JWKS_URL → host.docker.internal:4004  (SpawnTicket; multi-env は必須)
 ```
+
+SpawnTicket 検証は `ASSETS_JWKS_URL` が指す assets の JWKS のみを信頼する。ポートをずらした環境（例: テスト `:4104`）では必ずその URL を設定すること（未設定の `:4004` 既定に依存しない）。
 
 ## 例
 
