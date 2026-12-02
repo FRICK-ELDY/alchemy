@@ -27,13 +27,24 @@
 //! (`last_lod_put_at`) and `last_lod_ids` advance only when at least one lod put
 //! reaches the wire. Lod seal/put / LRU are isolated from cell stats and never
 //! fail-close Room.
+//! x0107: after Room success (including empty-delta keyframe Room puts), occupied
+//! cells from `last_sent` are soft-put at ≤1 Hz as an **occupied roster** plus
+//! **exit removes** vs `last_keyframe_ids`. **Attempt** gate (`last_cell_keyframe_attempt_at`)
+//! advances whenever a keyframe batch is tried (empty-delta Room put included) so a
+//! total soft-put failure cannot Room-flood at physics Hz. `last_keyframe_ids` advances
+//! on **successful keyframe cell put** and on **successful dirty cell soft-put**
+//! (`merge_keyframe_ids_after_dirty`; keeps exit-remove / empty-cell roster coherent).
+//! `last_cell_keyframe_at` advances only when ≥1 keyframe cell put reaches the wire.
+//! Empty-delta Room put is **keyframe carriage** only (≤1 Hz attempt); not a free
+//! empty-tick publisher. Same-tick dirty cell puts skip a keyframe for those cells
+//! (retry on the next attempt window if dirty failed).
 //! Non-guarantees: rkyv/bytemuck wire; Prometheus; backpressure that stalls physics;
 //! draining pending jobs / joining the worker on `stop()` (process exit may drop
 //! in-flight puts); Manifest logical (non-bytes) jobs — sealed bytes pass through;
 //! zero-alloc encode/AEAD/Zenoh; pooling of `removes` / upsert `Entity` vecs;
 //! zero-clone cell upsert packing (cell path still clones `Entity` for sign/seal);
 //! cell / lod put reachability (x00c5 client default is cell mainline); same-tick multi-cell merge;
-//! lod snapshot; world mesh / Grab on lod keys.
+//! keyframe-interval-sub recovery; lod snapshot; world mesh / Grab on lod keys.
 
 use alchemy_protocol::frame_cell_key;
 use alchemy_protocol::frame_lod_key;
@@ -60,6 +71,9 @@ pub const LOD_PUBLISHER_CACHE_MAX: usize = 64;
 
 /// Minimum wall interval between lod soft-put batches (≤5 Hz · x00c7).
 pub const LOD_MIN_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Minimum wall interval between cell keyframe soft-put batches (≤1 Hz · x0107).
+pub const CELL_KEYFRAME_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 use crate::pose_delta;
 use crate::wire_tick;
@@ -732,6 +746,16 @@ pub fn lod_rate_gate_open(last_lod_put_at: Option<Instant>, now: Instant) -> boo
     }
 }
 
+/// Whether a cell keyframe soft-put batch may be **attempted** (x0107 · ≤1 Hz).
+///
+/// `last_attempt_at` is the last try time (success or fail), not the last success.
+pub fn cell_keyframe_rate_gate_open(last_attempt_at: Option<Instant>, now: Instant) -> bool {
+    match last_attempt_at {
+        None => true,
+        Some(t) => now.saturating_duration_since(t) >= CELL_KEYFRAME_MIN_INTERVAL,
+    }
+}
+
 /// Bucket `user_root` entities by LodCell for mid-band soft-put (x00c7).
 ///
 /// Guarantees: non-user_root ids are dropped; LodCell uses fine [`CellId`] then
@@ -813,6 +837,104 @@ pub fn apply_last_lod_ids(
         return;
     }
     last_lod_ids.insert(lod_cell, upsert_ids.iter().copied().collect());
+}
+
+/// Collect all live entities from `last_sent` for cell keyframe roster (x0107).
+fn collect_keyframe_entities(last_sent: &HashMap<u32, Pose>) -> Vec<Entity> {
+    let mut out = Vec::with_capacity(last_sent.len());
+    for (&id, pose) in last_sent {
+        out.push(to_entity(id, *pose));
+    }
+    out
+}
+
+/// Bucket all entities by fine [`CellId`] for cell keyframe soft-put (x0107).
+///
+/// Guarantees: empty input → empty map. Non-guarantees: stable map iteration order.
+pub fn bucket_entities_by_cell(entities: &[Entity]) -> HashMap<[i32; 3], Vec<Entity>> {
+    let mut buckets: HashMap<[i32; 3], Vec<Entity>> = HashMap::new();
+    for e in entities {
+        let cell = CellId::from_world_f64(e.x, e.y, e.z).0;
+        buckets.entry(cell).or_default().push(*e);
+    }
+    buckets
+}
+
+/// Plan cell keyframe soft-puts: current occupied roster + exit removes (x0107).
+///
+/// Same contract as [`plan_lod_soft_puts`] but for fine cells and all entity kinds.
+/// Guarantees: cells that become empty emit remove-only puts; ids that left a cell
+/// appear in that cell's `removes`. Non-guarantees: stable output order.
+pub fn plan_cell_keyframe_puts(
+    current_entities: &[Entity],
+    last_keyframe_ids: &HashMap<[i32; 3], HashSet<u32>>,
+) -> Vec<([i32; 3], Vec<Entity>, Vec<u32>)> {
+    let current_buckets = bucket_entities_by_cell(current_entities);
+    let mut current_ids: HashMap<[i32; 3], HashSet<u32>> = HashMap::new();
+    for (cell, ents) in &current_buckets {
+        current_ids.insert(*cell, ents.iter().map(|e| e.id).collect());
+    }
+    let mut cells: HashSet<[i32; 3]> = current_buckets.keys().copied().collect();
+    cells.extend(last_keyframe_ids.keys().copied());
+    let mut out = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let upserts = current_buckets.get(&cell).cloned().unwrap_or_default();
+        let curr = current_ids.get(&cell);
+        let mut removes = Vec::new();
+        if let Some(prev) = last_keyframe_ids.get(&cell) {
+            for &id in prev {
+                if !curr.is_some_and(|c| c.contains(&id)) {
+                    removes.push(id);
+                }
+            }
+        }
+        removes.sort_unstable();
+        if upserts.is_empty() && removes.is_empty() {
+            continue;
+        }
+        out.push((cell, upserts, removes));
+    }
+    out
+}
+
+/// Apply a successful cell keyframe soft-put into the last-published id map (x0107).
+///
+/// `upsert_ids` is the full occupied roster for this cell (empty → cell cleared).
+pub fn apply_last_keyframe_ids(
+    last_keyframe_ids: &mut HashMap<[i32; 3], HashSet<u32>>,
+    cell: [i32; 3],
+    upsert_ids: &[u32],
+) {
+    if upsert_ids.is_empty() {
+        last_keyframe_ids.remove(&cell);
+        return;
+    }
+    last_keyframe_ids.insert(cell, upsert_ids.iter().copied().collect());
+}
+
+/// Merge a successful **dirty** cell soft-put into the keyframe roster map (x0107).
+///
+/// Guarantees: removes are applied then upsert ids inserted; empty set clears the cell
+/// (exit-remove / vacated-cell roster coherence for the next keyframe plan).
+/// Non-guarantees: suppressing full-roster keyframe upserts — [`plan_cell_keyframe_puts`]
+/// still emits the occupied roster every attempt; dirty upserts alone do not invent
+/// unseen ids already live in the cell but never rostered.
+pub fn merge_keyframe_ids_after_dirty(
+    last_keyframe_ids: &mut HashMap<[i32; 3], HashSet<u32>>,
+    cell: [i32; 3],
+    upserts: &[Entity],
+    removes: &[u32],
+) {
+    let set = last_keyframe_ids.entry(cell).or_default();
+    for &id in removes {
+        set.remove(&id);
+    }
+    for e in upserts {
+        set.insert(e.id);
+    }
+    if set.is_empty() {
+        last_keyframe_ids.remove(&cell);
+    }
 }
 
 /// Index dirty upserts by delivery cell (`CellId` / `CELL_SIZE_M=64` center origin · x00c0).
@@ -1063,6 +1185,13 @@ struct WorkerState {
     last_lod_put_at: Option<Instant>,
     /// Last successfully published user_root ids per LodCell (roster / exit removes · x00c7).
     last_lod_ids: HashMap<[i32; 3], HashSet<u32>>,
+    /// Wall clock of last **attempted** cell keyframe batch (x0107 ≤1 Hz; success or fail).
+    /// Empty-delta Room carriage uses this so soft-put total failure cannot flood Room.
+    last_cell_keyframe_attempt_at: Option<Instant>,
+    /// Wall clock of last **successful** cell keyframe soft-put batch (x0107).
+    last_cell_keyframe_at: Option<Instant>,
+    /// Last successfully keyframed entity ids per fine cell (roster / exit removes · x0107).
+    last_keyframe_ids: HashMap<[i32; 3], HashSet<u32>>,
     /// Removes / catch-up deferred while `publish_allowed == false` (or mid-net
     /// during an in-flight catch-up). Applied on the next allowed Frame.
     deferred_removes: Vec<u32>,
@@ -1101,12 +1230,12 @@ impl WorkerState {
         scene_rev: u64,
         cell_upserts: Vec<Entity>,
         cell_removes: Vec<u32>,
-    ) {
+    ) -> bool {
         if cell_upserts.is_empty() && cell_removes.is_empty() {
-            return;
+            return false;
         }
         let Some(cell_pub) = cell_pubs.publisher_for(cell, stats) else {
-            return;
+            return false;
         };
         let mut cell_frame = RenderFrame {
             tick,
@@ -1127,12 +1256,14 @@ impl WorkerState {
             cell_frame.encode_to_vec(),
         ) else {
             stats.cell_publish_failures.fetch_add(1, Ordering::Relaxed);
-            return;
+            return false;
         };
         if put_soft("frame_cell", cell_pub, cell_env) {
             stats.cell_publishes.fetch_add(1, Ordering::Relaxed);
+            true
         } else {
             stats.cell_publish_failures.fetch_add(1, Ordering::Relaxed);
+            false
         }
     }
 
@@ -1308,8 +1439,11 @@ impl WorkerState {
 
         // Cell path after Room success (x00c2): same order as `materialize_cell_soft_puts`.
         // `acked_intent_seq` stays on Room only.
+        let mut dirty_cells: HashSet<[i32; 3]> = HashSet::new();
         for (cell, cell_upserts, cell_removes) in cell_soft_puts {
-            Self::soft_put_cell_frame(
+            dirty_cells.insert(cell);
+            // Clone: soft_put consumes the vecs; merge still needs the dirty delta.
+            if Self::soft_put_cell_frame(
                 cell_pubs,
                 key,
                 room_id,
@@ -1320,13 +1454,75 @@ impl WorkerState {
                 host_time_ms,
                 sim_tick,
                 scene_rev,
-                cell_upserts,
-                cell_removes,
-            );
+                cell_upserts.clone(),
+                cell_removes.clone(),
+            ) {
+                // Keep exit-remove / empty-cell roster coherent after dirty success
+                // (full-roster keyframe upserts still re-emit on the next attempt).
+                merge_keyframe_ids_after_dirty(
+                    &mut self.last_keyframe_ids,
+                    cell,
+                    &cell_upserts,
+                    &cell_removes,
+                );
+            }
+        }
+
+        let now = Instant::now();
+
+        // Cell keyframe after Room success (x0107): occupied roster ≤1 Hz + exit removes.
+        // Attempt gate always advances when we try (Room flood guard on empty-delta).
+        // Roster also advances on dirty soft-put success (above); keyframe success below.
+        // Skip cells already dirty-put this tick (retry next attempt window if dirty failed).
+        if cell_keyframe_rate_gate_open(self.last_cell_keyframe_attempt_at, now) {
+            // `last_sent` still holds ids listed in `frame.removes` until handle_frame
+            // returns — filter them out so the keyframe roster matches post-put live set.
+            let removed: HashSet<u32> = frame.removes.iter().copied().collect();
+            let kf_entities: Vec<Entity> = collect_keyframe_entities(&self.last_sent)
+                .into_iter()
+                .filter(|e| !removed.contains(&e.id))
+                .collect();
+            let kf_puts = plan_cell_keyframe_puts(&kf_entities, &self.last_keyframe_ids);
+            if kf_puts.is_empty() {
+                // Empty Room carriage with vacant plan (should be rare): still stamp
+                // attempt so empty-delta cannot Room-flood next physics tick.
+                if frame.upserts.is_empty() && frame.removes.is_empty() {
+                    self.last_cell_keyframe_attempt_at = Some(now);
+                }
+            } else {
+                // Stamp attempt even if every soft-put fails (≤1 Hz empty-delta Room cap).
+                self.last_cell_keyframe_attempt_at = Some(now);
+                let mut any_ok = false;
+                for (cell, cell_upserts, cell_removes) in kf_puts {
+                    if dirty_cells.contains(&cell) {
+                        continue;
+                    }
+                    let upsert_ids: Vec<u32> = cell_upserts.iter().map(|e| e.id).collect();
+                    if Self::soft_put_cell_frame(
+                        cell_pubs,
+                        key,
+                        room_id,
+                        room_aead,
+                        stats,
+                        cell,
+                        tick,
+                        host_time_ms,
+                        sim_tick,
+                        scene_rev,
+                        cell_upserts,
+                        cell_removes,
+                    ) {
+                        apply_last_keyframe_ids(&mut self.last_keyframe_ids, cell, &upsert_ids);
+                        any_ok = true;
+                    }
+                }
+                if any_ok {
+                    self.last_cell_keyframe_at = Some(now);
+                }
+            }
         }
 
         // Mid-band lod after Room success (x00c7): occupied roster ≤5 Hz + exit removes.
-        let now = Instant::now();
         if lod_rate_gate_open(self.last_lod_put_at, now) {
             let lod_puts = plan_lod_soft_puts(&lod_entities, &self.last_lod_ids);
             if !lod_puts.is_empty() {
@@ -1509,6 +1705,41 @@ impl WorkerState {
             stats.empty_delta_frames.fetch_add(1, Ordering::Relaxed);
             // Bits were detached at pack — restore so a later net tick can send them.
             queue_dirty_inflight_restore(stats, dirty_inflight_mask);
+            // x0107: empty-delta Room put is keyframe carriage only (≤1 Hz **attempt**).
+            // Cheap occupancy check avoids a double `plan_cell_keyframe_puts` here;
+            // `put_signed_frame` plans once and stamps `last_cell_keyframe_attempt_at`
+            // even when every cell soft-put fails (no physics-Hz Room flood).
+            let now = Instant::now();
+            if self.last_published_tick.is_some()
+                && cell_keyframe_rate_gate_open(self.last_cell_keyframe_attempt_at, now)
+                && (!self.last_sent.is_empty() || !self.last_keyframe_ids.is_empty())
+            {
+                Self::refresh_snapshot_cache(
+                    cache,
+                    self.net_tick,
+                    host_time_ms,
+                    sim_tick,
+                    &acked_intent_seq,
+                    poses,
+                    scene_rev,
+                );
+                self.put_signed_frame(
+                    frame_pub,
+                    cell_pubs,
+                    lod_pubs,
+                    key,
+                    room_id,
+                    room_aead,
+                    stats,
+                    vec![],
+                    vec![],
+                    host_time_ms,
+                    sim_tick,
+                    acked_intent_seq,
+                    scene_rev,
+                );
+                return;
+            }
             if let Some(tick) = wire_tick::snapshot_tick_on_empty_hold(self.last_published_tick) {
                 Self::refresh_snapshot_cache(
                     cache,
@@ -1620,11 +1851,14 @@ pub fn spawn_network_worker(config: NetworkWorkerConfig) -> Result<NetworkWorker
                 last_published_tick: None,
                 last_lod_put_at: None,
                 last_lod_ids: HashMap::new(),
+                last_cell_keyframe_attempt_at: None,
+                last_cell_keyframe_at: None,
+                last_keyframe_ids: HashMap::new(),
                 deferred_removes: Vec::new(),
                 deferred_catchup: false,
             };
             log::info!(
-                "network worker ready (Zenoh put off physics thread; AEAD on; cell dirty filter x00c0; cell exit remove x00c2; lod roster+exit soft-put x00c7)"
+                "network worker ready (Zenoh put off physics thread; AEAD on; cell dirty filter x00c0; cell exit remove x00c2; lod roster+exit soft-put x00c7; cell keyframe ≤1Hz attempt-gated x0107)"
             );
             while let Some((frame, presence, manifest)) = hub_w.take_batch() {
                 if let Some(job) = manifest {
@@ -1715,6 +1949,113 @@ mod tests {
             t0 + LOD_MIN_INTERVAL - Duration::from_millis(1)
         ));
         assert!(lod_rate_gate_open(Some(t0), t0 + LOD_MIN_INTERVAL));
+    }
+
+    #[test]
+    fn cell_keyframe_rate_gate_respects_min_interval() {
+        let t0 = Instant::now();
+        assert!(cell_keyframe_rate_gate_open(None, t0));
+        assert!(!cell_keyframe_rate_gate_open(Some(t0), t0));
+        assert!(!cell_keyframe_rate_gate_open(
+            Some(t0),
+            t0 + CELL_KEYFRAME_MIN_INTERVAL - Duration::from_millis(1)
+        ));
+        assert!(cell_keyframe_rate_gate_open(
+            Some(t0),
+            t0 + CELL_KEYFRAME_MIN_INTERVAL
+        ));
+    }
+
+    #[test]
+    fn plan_cell_keyframe_puts_resends_roster_and_exit_removes() {
+        let a = entity_at(1, 0.0, 0.0, 0.0);
+        let mut last = HashMap::new();
+        last.insert([0, 0, 0], HashSet::from([1u32]));
+        last.insert([1, 0, 0], HashSet::from([2u32]));
+        // A stays at origin; B gone → cell [1,0,0] remove-only; origin roster re-sent.
+        let puts = plan_cell_keyframe_puts(&[a], &last);
+        let origin = puts.iter().find(|(c, _, _)| *c == [0, 0, 0]).unwrap();
+        assert_eq!(origin.1.len(), 1);
+        assert_eq!(origin.1[0].id, 1);
+        assert!(origin.2.is_empty());
+        let far = puts.iter().find(|(c, _, _)| *c == [1, 0, 0]).unwrap();
+        assert!(far.1.is_empty());
+        assert_eq!(far.2, vec![2]);
+    }
+
+    #[test]
+    fn plan_cell_keyframe_puts_full_roster_when_unchanged_and_empty_when_vacant() {
+        let a = entity_at(1, 0.0, 0.0, 0.0);
+        let mut last = HashMap::new();
+        last.insert([0, 0, 0], HashSet::from([1u32]));
+        // Same roster as last keyframe → still emits occupied upserts (full keyframe).
+        let puts = plan_cell_keyframe_puts(&[a], &last);
+        assert_eq!(puts.len(), 1);
+        assert_eq!(puts[0].0, [0, 0, 0]);
+        assert_eq!(puts[0].1.len(), 1);
+        assert!(puts[0].2.is_empty());
+
+        // No live entities and no prior → nothing to put (empty-delta should skip Room).
+        let empty = plan_cell_keyframe_puts(&[], &HashMap::new());
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn empty_delta_keyframe_attempt_gate_blocks_flood_after_try() {
+        // Attempt stamp (not only success) must close the ≤1 Hz gate so empty-delta
+        // Room carriage cannot re-enter every physics tick after total soft-put failure.
+        let t0 = Instant::now();
+        assert!(cell_keyframe_rate_gate_open(None, t0));
+        assert!(!cell_keyframe_rate_gate_open(Some(t0), t0));
+        assert!(cell_keyframe_rate_gate_open(
+            Some(t0),
+            t0 + CELL_KEYFRAME_MIN_INTERVAL
+        ));
+    }
+
+    #[test]
+    fn apply_last_keyframe_ids_clears_empty_cell() {
+        let mut last = HashMap::new();
+        apply_last_keyframe_ids(&mut last, [0, 0, 0], &[1, 2]);
+        assert_eq!(last.get(&[0, 0, 0]).map(|s| s.len()), Some(2));
+        apply_last_keyframe_ids(&mut last, [0, 0, 0], &[]);
+        assert!(!last.contains_key(&[0, 0, 0]));
+    }
+
+    #[test]
+    fn merge_keyframe_ids_after_dirty_upserts_and_removes() {
+        let mut last = HashMap::new();
+        last.insert([0, 0, 0], HashSet::from([1u32, 2]));
+        merge_keyframe_ids_after_dirty(&mut last, [0, 0, 0], &[entity_at(3, 0.0, 0.0, 0.0)], &[1]);
+        let set = last.get(&[0, 0, 0]).expect("cell kept");
+        assert!(set.contains(&2));
+        assert!(set.contains(&3));
+        assert!(!set.contains(&1));
+        merge_keyframe_ids_after_dirty(&mut last, [0, 0, 0], &[], &[2, 3]);
+        assert!(!last.contains_key(&[0, 0, 0]));
+    }
+
+    #[test]
+    fn empty_delta_keyframe_planned_when_gate_open_and_occupied() {
+        // Pure planning: empty dirty + occupied last_sent ⇒ keyframe puts non-empty.
+        let mut last_sent = HashMap::new();
+        last_sent.insert(
+            7,
+            Pose {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                qw: 1.0,
+                sx: 1.0,
+                sy: 1.0,
+                sz: 1.0,
+                ..Pose::default()
+            },
+        );
+        let kf_entities = collect_keyframe_entities(&last_sent);
+        let puts = plan_cell_keyframe_puts(&kf_entities, &HashMap::new());
+        assert!(!puts.is_empty());
+        assert!(cell_keyframe_rate_gate_open(None, Instant::now()));
     }
 
     #[test]
@@ -2516,6 +2857,9 @@ mod tests {
             last_published_tick: None,
             last_lod_put_at: None,
             last_lod_ids: HashMap::new(),
+            last_cell_keyframe_attempt_at: None,
+            last_cell_keyframe_at: None,
+            last_keyframe_ids: HashMap::new(),
             deferred_removes: Vec::new(),
             deferred_catchup: false,
         };
