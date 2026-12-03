@@ -40,7 +40,7 @@
 |:---|:---|:---|:---|:---|
 | P1-1 | overview / Verifier を B 案へ | -2 | Spot-Check 文言削除または「追わない」。`AuditEngine` を波及検証名へ。trust-boundary 三層表 | overview とコードの保証文が「ライブ正当性を保証しない」で一致 |
 | P1-2 | lod / edit runtime E2E + ACL CI 配線 | -1 | trust-probe に lod 正系/否定系・guest edit 到達/偽 Commit 破棄。`check-wan-acl-e2e-coverage.sh` を e2e workflow から呼ぶ | CI で突合が走らないと赤。lod/edit に `need_tag` |
-| P1-3 | auth / world CI 専用 volume | -1 | assets と同様 `alchemy-ci-{auth,world}-{deps,build}` + `mix clean --deps` | `ci.sh all` を開発コンテナ並走でも初回緑 |
+| P1-3 | auth / world CI 専用 volume | -1 | assets と同様 `alchemy-ci-{auth,world}-{deps,build}` + `mix clean --deps` | **完了（x0114）** — `ci.sh all` を開発コンテナ並走でも初回緑 |
 | P1-4 | trust-boundary に kick / outbox 行 | -1 | world: deny+rotate・lease 非即時解除。auth: relation outbox | x010a 完了条件と同型の行がある |
 
 ---

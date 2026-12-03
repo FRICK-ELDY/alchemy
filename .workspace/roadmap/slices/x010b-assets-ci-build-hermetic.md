@@ -44,7 +44,7 @@
 
 ## やらない
 
-- auth / world CI の同型変更（本件の減点対象外）
+- auth / world CI の同型変更（本件の減点対象外 → 後続 [x0114](x0114-auth-world-ci-volumes.md) で実施）
 - GitHub Actions の `deps` cache 無効化（`_build` を cache しないことはやる）
 - 匿名 `_build` + `docker volume prune` 運用手順の常設
 
