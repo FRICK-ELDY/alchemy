@@ -401,6 +401,9 @@ impl PhysicsWorld {
             publish_curr_scratch: EpochSheet::with_capacity(host_cap),
             grab_targets_scratch: Vec::with_capacity(USER_ROOT_SLOTS_MAX),
             publish_recycle_misses: 0,
+            last_sheet_arena_sync_ran: false,
+            last_sheet_arena_sync_us: 0,
+            last_sheet_arena_sync_rows: 0,
             backend,
             scene_bounds,
             mvcc,
@@ -916,6 +919,10 @@ impl PhysicsWorld {
             || !self.sanitize_scratch.is_empty()
             || self.has_active_grab()
             || enabled_rising_nonempty;
+        // x0116: reset per-tick Sheet→Arena sync observability (idle → ran=false / 0).
+        self.last_sheet_arena_sync_ran = false;
+        self.last_sheet_arena_sync_us = 0;
+        self.last_sheet_arena_sync_rows = 0;
         if moved {
             // x00dc: Carry-Over → sync sheet dirty into Arena Work → publish **sheet**
             // SSoT (start / curr) as-is → rotate. Arena f32 poses are never overlaid onto
@@ -929,7 +936,12 @@ impl PhysicsWorld {
             self.arena.carry_over();
             // Grow Arena to sheet first — pending rows from same-tick spawn+reparent
             // are past the pre-sync slot_count and would be silently dropped (x00eb review).
-            sync_dirty_sheet_to_arena_work(&mut self.arena, &self.world.curr);
+            // x0116: time + row count are HostMetrics-separate from full-tick #321.
+            let sync_started = Instant::now();
+            let sync_rows = sync_dirty_sheet_to_arena_work(&mut self.arena, &self.world.curr);
+            self.last_sheet_arena_sync_ran = true;
+            self.last_sheet_arena_sync_us = sync_started.elapsed().as_micros() as u64;
+            self.last_sheet_arena_sync_rows = sync_rows;
             // After Carry-Over cleared Work TELEPORT: re-assert snap for queued reparents
             // and enabled rising edges (x00eb / x00f0).
             for row in std::mem::take(&mut self.pending_teleport_rows) {

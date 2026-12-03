@@ -342,10 +342,13 @@ pub fn publish_arena_then_rotate_recycle(
 /// TELEPORT clear stay on the dirty window. This keeps Arena aligned for Carry-Over;
 /// it does **not** feed Ring3 (see [`publish_arena_then_rotate`]). f64→f32 is
 /// intentional for Arena columns only.
-pub fn sync_dirty_sheet_to_arena_work(arena: &mut SimArena, sheet: &EpochSheet) {
+///
+/// Returns the number of dirty rows written (x0116 observability).
+pub fn sync_dirty_sheet_to_arena_work(arena: &mut SimArena, sheet: &EpochSheet) -> u32 {
     if arena.slot_count() < sheet.len() {
         arena.resize(sheet.len());
     }
+    let mut written = 0u32;
     for row in sheet.iter_dirty_rows() {
         let i = row as usize;
         if i >= sheet.world_transforms.len() || i >= arena.slot_count() {
@@ -365,7 +368,9 @@ pub fn sync_dirty_sheet_to_arena_work(arena: &mut SimArena, sheet: &EpochSheet) 
             xf.rotation[2],
             xf.rotation[3],
         );
+        written = written.saturating_add(1);
     }
+    written
 }
 
 /// Seed every allocated sheet row onto all Arena faces (host bootstrap; not a tick writer).
@@ -782,7 +787,8 @@ mod tests {
         sheet
             .set_transform(a.row_id, WorldTransformf64::identity_at([7.0, 8.0, 9.0]))
             .unwrap();
-        sync_dirty_sheet_to_arena_work(&mut arena, &sheet);
+        let rows = sync_dirty_sheet_to_arena_work(&mut arena, &sheet);
+        assert_eq!(rows, 1, "one dirty row must be reported");
         assert_eq!(arena.work().pos(a.row_id), [7.0, 8.0, 9.0]);
         assert_eq!(arena.this_tick_dirty(), &[a.row_id]);
     }

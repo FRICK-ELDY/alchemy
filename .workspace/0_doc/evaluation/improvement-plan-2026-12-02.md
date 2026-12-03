@@ -47,11 +47,11 @@
 
 ## P2 — 移行期・分割
 
-| ID | 項目 | 根拠 | 作業イメージ |
-|:---|:---|:---|:---|
-| P2-1 | EpochSheet 引退条件 / sim_pages 削除期日 / SimArena Ring3 化スライス | -1 | `scene_store_sim_arena.md` に期日。Sheet→Arena 写しコストを別カウンタ |
-| P2-2 | system_ui / desktop の入力経路切り出し、dash/network 次段分割 | -1 | `keyboard_sink` / `ime` / `focus`、network subscription/coordinator |
-| P2-3 | overlay empty 短絡でも stride 天井回復できる経路の確認 | residual | empty+empty 短絡で rev が残る境界（検証メモ） |
+| ID | 項目 | 根拠 | 作業イメージ | 完了条件 |
+|:---|:---|:---|:---|:---|
+| P2-1 | EpochSheet 引退条件 / sim_pages 削除期日 / SimArena Ring3 化スライス | -1 | `scene_store_sim_arena.md` に期日。Sheet→Arena 写しコストを別カウンタ | **完了（x0116）** — §9 期日・引退条件・x0117–x0119 planned + `alchemy_host_sheet_arena_sync_*` |
+| P2-2 | system_ui / desktop の入力経路切り出し、dash/network 次段分割 | -1 | `keyboard_sink` / `ime` / `focus`、network subscription/coordinator | |
+| P2-3 | overlay empty 短絡でも stride 天井回復できる経路の確認 | residual | empty+empty 短絡で rev が残る境界（検証メモ） | |
 
 ---
 
