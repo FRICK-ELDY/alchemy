@@ -1,6 +1,6 @@
 # XR Emulator（たたき台）
 
-> **ステータス**: draft（P0 = [x0120](../../roadmap/slices/x0120-xr-frame-core.md) active · P1 = [x0121](../../roadmap/slices/x0121-xr-emulator.md) · P2 = [x0122](../../roadmap/slices/x0122-xr-emulator-script.md)）  
+> **ステータス**: draft（P0–P2 = [x0120](../../roadmap/slices/x0120-xr-frame-core.md) / [x0121](../../roadmap/slices/x0121-xr-emulator.md) / [x0122](../../roadmap/slices/x0122-xr-emulator-script.md) **done**）  
 > **対象**: [`client/`](../../../client/)（MPL-2.0）  
 > **関連**: [client.md](client.md)（x0053 hotswitch / OpenXR バインド）
 
@@ -291,4 +291,4 @@ P0 は「挙動不変」が完了条件。以下を P0 の PR 本文に貼り、
 
 ## 未決事項
 
-なし（P0 着手可能）。
+なし（P0–P2 = x0120 / x0121 / x0122 **done**）。

@@ -1,6 +1,6 @@
 # x0120 — XR FrameCore 切り出し（エミュレータ P0）
 
-> **ID:** `x0120` · **slug:** `xr-frame-core` · **status:** `active` · **area:** `[client, docs]` · **surface:** `[vr]` · **depends_on:** `[x0053, x00f5]`  
+> **ID:** `x0120` · **slug:** `xr-frame-core` · **status:** `done` · **area:** `[client, docs]` · **surface:** `[vr]` · **depends_on:** `[x0053, x00f5]`  
 > **優先度:** XR Emulator 本線 **P0**（挙動不変リファクタ）
 
 体感 1 文: OpenXR I/O とフレームロジックを分離し、合成入力で XR 操作ロジックを Linux CI でも回帰できるようにする（見た目は変えない）。
