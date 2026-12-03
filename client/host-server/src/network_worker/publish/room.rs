@@ -2,7 +2,10 @@
 //!
 //! Guarantees: Room `put` / AEAD seal failure → `process::exit(78)` ([`put_or_die`] /
 //! [`seal_or_die`]); cell / lod soft-puts run only **after** Room put succeeded, via
-//! [`super::cell`] / [`super::lod`]. Non-guarantees: soft-put reachability.
+//! [`super::cell`] / [`super::lod`]; `…/snapshot` cache upserts are the full
+//! [`WorkerState`] `last_sent` roster (minus this tick's published `removes`), never the
+//! dirty-only Frame sample (#359). Non-guarantees: soft-put reachability; snapshot vs
+//! physics atomicity across ticks; wire format / Prometheus (see [`super`] index).
 //!
 //! `WorkerState` here: `handle_manifest` / `handle_presence` / `handle_frame` /
 //! `put_signed_frame` (Room put → then cell dirty → cell keyframe → lod; see
@@ -54,6 +57,44 @@ pub fn catchup_after_publish_gate(
         last_sent.insert(id, pose);
     }
     upserts
+}
+
+/// Full late-join roster for `…/snapshot` cache (#359).
+///
+/// Builds from `last_sent` (complete last-published map), not the Frame sample's
+/// dirty-only `poses`. `removes` are excluded because `handle_frame` applies them to
+/// `last_sent` only after the cache refresh + Room put.
+pub(in crate::network_worker) fn snapshot_roster_from_last_sent(
+    last_sent: &HashMap<u32, Pose>,
+    removes: &[u32],
+) -> Vec<Entity> {
+    last_sent
+        .iter()
+        .filter(|(id, _)| !removes.contains(id))
+        .map(|(&id, &pose)| to_entity(id, pose))
+        .collect()
+}
+
+/// Gated / pre-publish warm of snapshot upserts (#359).
+///
+/// `last_sent` wins when non-empty. An empty map may be seeded only from a **full**
+/// sample; dirty-authored subsets leave upserts empty so the queryable stays
+/// "not ready" instead of advertising a partial roster.
+fn warm_snapshot_upserts(
+    last_sent: &HashMap<u32, Pose>,
+    poses: &[(u32, Pose)],
+    dirty_authored: bool,
+) -> Vec<Entity> {
+    if !last_sent.is_empty() {
+        snapshot_roster_from_last_sent(last_sent, &[])
+    } else if dirty_authored {
+        Vec::new()
+    } else {
+        poses
+            .iter()
+            .map(|(id, pose)| to_entity(*id, *pose))
+            .collect()
+    }
 }
 
 fn put_or_die(label: &str, pub_: &zenoh::pubsub::Publisher<'_>, bytes: Vec<u8>) {
@@ -157,13 +198,15 @@ impl WorkerState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn refresh_snapshot_cache(
+        &self,
         cache: &Mutex<RenderFrame>,
         tick: u64,
         host_time_ms: u64,
         sim_tick: u64,
         acked_intent_seq: &[u64],
-        poses: &[(u32, Pose)],
+        removes: &[u32],
         scene_rev: u64,
     ) {
         let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -173,10 +216,8 @@ impl WorkerState {
         cache.redundancy = 0;
         cache.acked_intent_seq = acked_intent_seq.to_vec();
         cache.scene_rev = scene_rev;
-        cache.upserts = poses
-            .iter()
-            .map(|(id, pose)| to_entity(*id, *pose))
-            .collect();
+        // #359: dirty-authored Frame samples are a subset; late join needs the full roster.
+        cache.upserts = snapshot_roster_from_last_sent(&self.last_sent, removes);
         cache.removes.clear();
         cache.host_sig.clear();
     }
@@ -342,13 +383,14 @@ impl WorkerState {
             self.defer_until_allowed(removes, resume_catchup);
             queue_dirty_inflight_restore(stats, dirty_inflight_mask);
             if let Some(tick) = wire_tick::snapshot_tick_on_empty_hold(self.last_published_tick) {
-                Self::refresh_snapshot_cache(
+                // Gated: deferred removes stay in last_sent until publish resumes.
+                self.refresh_snapshot_cache(
                     cache,
                     tick,
                     host_time_ms,
                     sim_tick,
                     &acked_intent_seq,
-                    poses,
+                    &[],
                     scene_rev,
                 );
             } else {
@@ -358,10 +400,7 @@ impl WorkerState {
                 c.sim_tick = sim_tick;
                 c.acked_intent_seq = acked_intent_seq;
                 c.scene_rev = scene_rev;
-                c.upserts = poses
-                    .iter()
-                    .map(|(id, pose)| to_entity(*id, *pose))
-                    .collect();
+                c.upserts = warm_snapshot_upserts(&self.last_sent, poses, dirty_authored);
                 c.removes.clear();
                 c.host_sig.clear();
             }
@@ -406,13 +445,13 @@ impl WorkerState {
                 && cell_keyframe_rate_gate_open(self.last_cell_keyframe_attempt_at, now)
                 && (!self.last_sent.is_empty() || !self.last_keyframe_ids.is_empty())
             {
-                Self::refresh_snapshot_cache(
+                self.refresh_snapshot_cache(
                     cache,
                     self.net_tick,
                     host_time_ms,
                     sim_tick,
                     &acked_intent_seq,
-                    poses,
+                    &removes,
                     scene_rev,
                 );
                 self.put_signed_frame(
@@ -433,26 +472,26 @@ impl WorkerState {
                 return;
             }
             if let Some(tick) = wire_tick::snapshot_tick_on_empty_hold(self.last_published_tick) {
-                Self::refresh_snapshot_cache(
+                self.refresh_snapshot_cache(
                     cache,
                     tick,
                     host_time_ms,
                     sim_tick,
                     &acked_intent_seq,
-                    poses,
+                    &removes,
                     scene_rev,
                 );
             }
             return;
         }
 
-        Self::refresh_snapshot_cache(
+        self.refresh_snapshot_cache(
             cache,
             self.net_tick,
             host_time_ms,
             sim_tick,
             &acked_intent_seq,
-            poses,
+            &removes,
             scene_rev,
         );
         let remove_ids = removes.clone();
@@ -508,5 +547,64 @@ impl PoseScratchReturn<'_> {
 impl Drop for PoseScratchReturn<'_> {
     fn drop(&mut self) {
         self.hub.release_poses(std::mem::take(&mut self.poses));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pose_at_x(x: f64) -> Pose {
+        Pose {
+            x,
+            ..Pose::default()
+        }
+    }
+
+    /// #359: snapshot roster must keep the full last_sent map, not a dirty subset.
+    #[test]
+    fn snapshot_roster_keeps_full_last_sent_minus_removes() {
+        let mut last_sent = HashMap::new();
+        last_sent.insert(1, pose_at_x(1.0));
+        last_sent.insert(2, pose_at_x(2.0));
+        last_sent.insert(9, pose_at_x(9.0));
+        // Dirty sample this tick would only carry ids 1 and 9 — roster must still be 3−1.
+        let mut ids: Vec<u32> = snapshot_roster_from_last_sent(&last_sent, &[2])
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 9]);
+        assert_eq!(
+            snapshot_roster_from_last_sent(&last_sent, &[]).len(),
+            3,
+            "empty removes → full roster"
+        );
+        assert!(snapshot_roster_from_last_sent(&HashMap::new(), &[1]).is_empty());
+    }
+
+    /// #359: gated warm path must not seed snapshot from a dirty-only sample.
+    #[test]
+    fn gated_warm_upserts_skip_dirty_when_last_sent_empty() {
+        let last_sent = HashMap::new();
+        let poses = [(1, pose_at_x(1.0)), (9, pose_at_x(9.0))];
+        assert!(
+            warm_snapshot_upserts(&last_sent, &poses, true).is_empty(),
+            "dirty + empty last_sent → not-ready, not a 2-entity snapshot"
+        );
+        assert_eq!(
+            warm_snapshot_upserts(&last_sent, &poses, false).len(),
+            2,
+            "full sample may warm when last_sent is empty"
+        );
+        let mut last_sent = HashMap::new();
+        last_sent.insert(1, pose_at_x(1.0));
+        last_sent.insert(2, pose_at_x(2.0));
+        last_sent.insert(3, pose_at_x(3.0));
+        assert_eq!(
+            warm_snapshot_upserts(&last_sent, &poses, true).len(),
+            3,
+            "non-empty last_sent wins over dirty sample"
+        );
     }
 }

@@ -11,7 +11,8 @@
 //!   Resume synthesizes wire `removes` + full upserts from the last `last_sent` view
 //! - x0042: Zenoh Frame/Manifest/Presence `put().wait()` on `zenoh-publish`; physics
 //!   submits wire-agnostic pose samples / jobs (encode+sign stay in the worker)
-//! - `…/snapshot` queryable for late join (refused while gated); pure pose deltas
+//! - `…/snapshot` queryable for late join (refused while gated); cache = full `last_sent`
+//!   roster (#359), not dirty-only Frame samples; pure pose deltas on `…/frame`
 //! - `…/manifest` queryable for cold join host_pub (#306; same AEAD as put; refused while gated / empty)
 //! - `…/sim_state` queryable for planned handover (x00b0; Room AEAD + host sig; refused while gated)
 //! - `ALCHEMY_HOST_BOOT_MODE=cold|planned_handover|crash_promote` (default cold)

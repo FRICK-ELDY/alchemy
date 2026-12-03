@@ -13,6 +13,9 @@
 //! severity as former main-loop `?`, without returning to physics).
 //! x00c0 / x00c2 / x00c7 / x0107: cell / lod soft-puts after Room success (see [`publish`]).
 //! **x011a:** types → [`types`], spawn/WorkerState → [`coordinator`]; publish family unchanged.
+//! #359: `snapshot_cache` upserts track the full `last_sent` roster (minus this tick's
+//! published removes), not the dirty-only Frame sample — late-join `…/snapshot` GET must
+//! not shrink to the current dirty subset.
 //! Non-guarantees: rkyv/bytemuck wire; Prometheus; backpressure that stalls physics;
 //! draining pending jobs / joining the worker on `stop()` (process exit may drop
 //! in-flight puts); Manifest logical (non-bytes) jobs — sealed bytes pass through;
