@@ -1,6 +1,6 @@
 # x0121 — XR Emulator 起動・対話入力（P1）
 
-> **ID:** `x0121` · **slug:** `xr-emulator` · **status:** `planned` · **area:** `[client, docs, ci]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0120]`  
+> **ID:** `x0121` · **slug:** `xr-emulator` · **status:** `active` · **area:** `[client, docs, ci]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0120]`  
 > **優先度:** XR Emulator 本線 **P1**
 
 体感 1 文: Linux で `client --xremulator` を起動すると OpenXR 無しで XR 操作（Dash / レーザー / Grab / 移動）を Desktop companion 上で再現できる。
@@ -25,11 +25,11 @@
 
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
-| 0 | Slice（本ファイル） | **planned** |
-| 1 | feature / CLI / `choose` / `run_xr_with_companion` 配線 | planned |
-| 2 | `EmuBackend` + GPU handoff + blit | planned |
-| 3 | `EmuInputState` 対話入力 | planned |
-| 4 | CI feature 二重 check | planned |
+| 0 | Slice（本ファイル） | **done** |
+| 1 | feature / CLI / `choose` / `run_xr_with_companion` 配線 | **done** |
+| 2 | `EmuBackend` + GPU handoff + blit | **done** |
+| 3 | `EmuInputState` 対話入力 | **done** |
+| 4 | CI feature 二重 check | **done** |
 
 ## 完了条件
 

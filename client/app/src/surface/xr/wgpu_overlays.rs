@@ -109,12 +109,13 @@ pub struct XrOverlays {
     tex_pipeline: wgpu::RenderPipeline,
     flat_pipeline: wgpu::RenderPipeline,
     tex_bgl: wgpu::BindGroupLayout,
+    flat_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white_tex: wgpu::Texture,
     white_view: wgpu::TextureView,
     laser_mesh: GpuMesh,
-    laser_uniform: wgpu::Buffer,
-    laser_bg: wgpu::BindGroup,
+    /// Owned UBO/BG for in-flight `draw_solid` commands (cleared after submit).
+    solid_keep: std::sync::Mutex<Vec<(wgpu::Buffer, wgpu::BindGroup)>>,
 }
 
 impl XrOverlays {
@@ -279,20 +280,6 @@ impl XrOverlays {
             create_rgba_texture(&device, &queue, &[255, 255, 255, 255], 1, 1);
 
         let laser_mesh = upload_pos_mesh(&device, &laser_beam_submesh())?;
-        let laser_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("xr-laser-ubo"),
-            size: std::mem::size_of::<OverlayUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let laser_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("xr-laser-bg"),
-            layout: &flat_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: laser_uniform.as_entire_binding(),
-            }],
-        });
 
         Ok(Self {
             device,
@@ -300,13 +287,20 @@ impl XrOverlays {
             tex_pipeline,
             flat_pipeline,
             tex_bgl,
+            flat_bgl,
             sampler,
             white_tex,
             white_view,
             laser_mesh,
-            laser_uniform,
-            laser_bg,
+            solid_keep: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    /// Drop ephemeral solid UBO/BG after the encoder that used them has been submitted.
+    pub fn recycle_solid_scratch(&self) {
+        if let Ok(mut slot) = self.solid_keep.lock() {
+            slot.clear();
+        }
     }
 
     pub fn upload_controller(&self, mesh: &CpuTexturedMesh) -> Result<GpuController> {
@@ -402,18 +396,60 @@ impl XrOverlays {
         view_proj: Mat4,
         model: Mat4,
     ) {
-        let mut pass = begin_load_pass(encoder, color_view, depth_view, "xr-overlay-laser");
-        pass.set_pipeline(&self.flat_pipeline);
-        write_uniforms(
-            &self.queue,
-            &self.laser_uniform,
-            view_proj * model,
+        self.draw_solid(
+            encoder,
+            color_view,
+            depth_view,
+            view_proj,
+            model,
             LASER_COLOR,
         );
-        pass.set_bind_group(0, &self.laser_bg, &[]);
-        pass.set_vertex_buffer(0, self.laser_mesh.vbo.slice(..));
-        pass.set_index_buffer(self.laser_mesh.ibo.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.laser_mesh.index_count, 0, 0..1);
+    }
+
+    /// Flat-shaded proxy mesh (laser unit box). Used by XR laser + emulator hand proxies.
+    ///
+    /// Each call creates a fresh uniform buffer so multiple solids in one encoder keep
+    /// distinct transforms/colors. Call [`Self::recycle_solid_scratch`] after submit.
+    pub fn draw_solid(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        view_proj: Mat4,
+        model: Mat4,
+        color: [f32; 4],
+    ) {
+        use wgpu::util::DeviceExt;
+        let u = OverlayUniforms {
+            mvp: (view_proj * model).to_cols_array_2d(),
+            color,
+        };
+        let uniform = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("xr-overlay-solid-ubo"),
+                contents: bytemuck::bytes_of(&u),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("xr-overlay-solid-bg"),
+            layout: &self.flat_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+        {
+            let mut pass = begin_load_pass(encoder, color_view, depth_view, "xr-overlay-solid");
+            pass.set_pipeline(&self.flat_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.set_vertex_buffer(0, self.laser_mesh.vbo.slice(..));
+            pass.set_index_buffer(self.laser_mesh.ibo.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.laser_mesh.index_count, 0, 0..1);
+        }
+        if let Ok(mut slot) = self.solid_keep.lock() {
+            slot.push((uniform, bg));
+        }
     }
 }
 

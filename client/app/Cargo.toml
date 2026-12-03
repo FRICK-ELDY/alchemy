@@ -12,6 +12,11 @@ workspace = true
 name = "client"
 path = "src/main.rs"
 
+[features]
+default = []
+# Tester / Linux bot path: OpenXR-free XR session + Desktop companion (x0121).
+xr-emulator = []
+
 [dependencies]
 alchemy-protocol = { workspace = true }
 alchemy-shared-sim = { workspace = true }

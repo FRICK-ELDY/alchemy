@@ -22,11 +22,11 @@ pub(crate) mod core;
 pub(crate) mod input;
 mod loader;
 mod loco;
-mod math;
+pub(crate) mod math;
 mod render_model;
 pub(crate) mod sample;
 mod wgpu_interop;
-mod wgpu_overlays;
+pub(crate) mod wgpu_overlays;
 mod wgpu_session;
 
 use anyhow::{bail, Context, Result};

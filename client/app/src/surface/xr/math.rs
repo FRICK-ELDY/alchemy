@@ -1,10 +1,10 @@
 //! Stereo view / projection helpers for XR wgpu (x0051).
 //!
 //! Guarantees: FOV→matrix for **wgpu** NDC (Y-up, matches SceneGpu / `perspective_rh`);
-//! `openxr` types stay in `surface/xr` (not `scene`).
+//! glam helpers usable without OpenXR types (x0121 emulator); `openxr` wrappers stay here.
 //! Non-guarantees: raw Vulkan Y-down FOV formula (removed with ash graphics, x0052); multiview.
 
-use glam::{Mat4, Vec4};
+use glam::{Mat4, Quat, Vec3, Vec4};
 use openxr as xr;
 
 use super::input::openxr_pose_to_isometry;
@@ -12,20 +12,32 @@ use super::input::openxr_pose_to_isometry;
 const DEFAULT_NEAR: f32 = 0.05;
 const DEFAULT_FAR: f32 = 100.0;
 
-/// View matrix from an OpenXR pose (world/stage → eye).
-pub fn view_from_pose(pose: xr::Posef) -> Mat4 {
-    let (pos, ori) = openxr_pose_to_isometry(pose);
+/// View matrix from stage-space pose (world/stage → eye).
+pub fn view_from_isometry(pos: Vec3, ori: Quat) -> Mat4 {
     Mat4::from_rotation_translation(ori, pos).inverse()
 }
 
-/// Projection from OpenXR FOV (near/far meters) for wgpu clip space.
+/// View matrix from an OpenXR pose (world/stage → eye).
+pub fn view_from_pose(pose: xr::Posef) -> Mat4 {
+    let (pos, ori) = openxr_pose_to_isometry(pose);
+    view_from_isometry(pos, ori)
+}
+
+/// Projection from half-angles (radians: left, right, up, down) for wgpu clip space.
 ///
 /// wgpu / SceneGpu NDC Y-up → `(tan_up − tan_down)` (Vulkan Y-down was the old ash path).
-pub fn projection_from_fov(fov: xr::Fovf, near: f32, far: f32) -> Mat4 {
-    let tan_left = fov.angle_left.tan();
-    let tan_right = fov.angle_right.tan();
-    let tan_up = fov.angle_up.tan();
-    let tan_down = fov.angle_down.tan();
+pub fn projection_from_fov_angles(
+    angle_left: f32,
+    angle_right: f32,
+    angle_up: f32,
+    angle_down: f32,
+    near: f32,
+    far: f32,
+) -> Mat4 {
+    let tan_left = angle_left.tan();
+    let tan_right = angle_right.tan();
+    let tan_up = angle_up.tan();
+    let tan_down = angle_down.tan();
     let tan_width = tan_right - tan_left;
     // wgpu NDC Y grows upward (OpenXR view Y also up) → (up − down).
     let tan_height = tan_up - tan_down;
@@ -42,9 +54,34 @@ pub fn projection_from_fov(fov: xr::Fovf, near: f32, far: f32) -> Mat4 {
     )
 }
 
+/// Projection from OpenXR FOV (near/far meters) for wgpu clip space.
+pub fn projection_from_fov(fov: xr::Fovf, near: f32, far: f32) -> Mat4 {
+    projection_from_fov_angles(
+        fov.angle_left,
+        fov.angle_right,
+        fov.angle_up,
+        fov.angle_down,
+        near,
+        far,
+    )
+}
+
 /// Default near/far used by the XR wgpu session.
 pub fn projection_from_fov_default(fov: xr::Fovf) -> Mat4 {
     projection_from_fov(fov, DEFAULT_NEAR, DEFAULT_FAR)
+}
+
+/// Default near/far from half-angles (emulator / glam path).
+#[cfg_attr(not(feature = "xr-emulator"), allow(dead_code))]
+pub fn projection_from_fov_angles_default(angles: [f32; 4]) -> Mat4 {
+    projection_from_fov_angles(
+        angles[0],
+        angles[1],
+        angles[2],
+        angles[3],
+        DEFAULT_NEAR,
+        DEFAULT_FAR,
+    )
 }
 
 #[cfg(test)]
@@ -101,5 +138,22 @@ mod tests {
         let v = view_from_pose(pose);
         let p = v.transform_point3(glam::Vec3::new(1.0, 2.0, 3.0));
         assert!(p.length() < 1e-4, "expected origin, got {p:?}");
+    }
+
+    #[test]
+    fn glam_angles_match_openxr_wrapper() {
+        let fov = symmetric_fov();
+        let a = projection_from_fov(fov, 0.05, 100.0);
+        let b = projection_from_fov_angles(
+            fov.angle_left,
+            fov.angle_right,
+            fov.angle_up,
+            fov.angle_down,
+            0.05,
+            100.0,
+        );
+        for (x, y) in a.to_cols_array().iter().zip(b.to_cols_array().iter()) {
+            assert!((x - y).abs() < 1e-6);
+        }
     }
 }

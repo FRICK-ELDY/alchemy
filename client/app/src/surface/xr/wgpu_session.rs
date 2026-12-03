@@ -481,6 +481,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 );
             }
             bridge.queue().submit(Some(encoder.finish()));
+            overlays.recycle_solid_scratch();
         }
 
         let _ = bridge.device().poll(wgpu::Maintain::Wait);
