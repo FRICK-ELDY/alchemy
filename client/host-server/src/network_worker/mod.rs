@@ -38,6 +38,9 @@
 //! Empty-delta Room put is **keyframe carriage** only (≤1 Hz attempt); not a free
 //! empty-tick publisher. Same-tick dirty cell puts skip a keyframe for those cells
 //! (retry on the next attempt window if dirty failed).
+//! #359: `snapshot_cache` upserts track the full `last_sent` roster (minus this tick's
+//! published removes), not the dirty-only Frame sample — late-join `…/snapshot` GET must
+//! not shrink to the current dirty subset.
 //! Non-guarantees: rkyv/bytemuck wire; Prometheus; backpressure that stalls physics;
 //! draining pending jobs / joining the worker on `stop()` (process exit may drop
 //! in-flight puts); Manifest logical (non-bytes) jobs — sealed bytes pass through;
