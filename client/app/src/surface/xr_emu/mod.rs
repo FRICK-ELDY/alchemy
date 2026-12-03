@@ -1,14 +1,18 @@
-//! XR emulator session: OpenXR-free XR path for Linux testers (x0121).
+//! XR emulator session: OpenXR-free XR path for Linux testers (x0121 / x0122).
 //!
 //! Guarantees: no OpenXR loader; Desktop device shared (plan A); same
-//! `XrFrameCore` logic as the real headset path; F8 uses PresentationGate.
-//! Non-guarantees: HMD performance; conformance; script capture (→ x0122).
+//! `XrFrameCore` logic as the real headset path; F8 uses PresentationGate;
+//! JSONL script + fixed dt → deterministic input series; capture PNG; synthetic
+//! presence can drive x0053 auto when the script includes `presence` events.
+//! Non-guarantees: HMD performance; conformance; E2E network determinism.
 
 mod backend;
 mod blit;
+mod capture;
 mod frame_slot;
 mod handoff;
 mod input;
+mod script;
 
 pub use blit::EmuBlitPipeline;
 pub use frame_slot::EmuFrameSlot;
@@ -17,6 +21,7 @@ pub use input::EmuInputState;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use glam::Mat4;
@@ -24,6 +29,7 @@ use glam::Mat4;
 use crate::mesh::CpuMesh;
 use crate::scene::{SceneGpu, SharedState};
 use crate::spatial_lens::SpatialLensGpu;
+use crate::surface::hotswitch::{HotswitchConfig, HotswitchController};
 use crate::surface::xr::backend::XrBackend;
 use crate::surface::xr::core::XrFrameCore;
 use crate::surface::xr::math::{projection_from_fov_angles_default, view_from_isometry};
@@ -32,6 +38,7 @@ use crate::surface::xr::wgpu_overlays::XrOverlays;
 
 use backend::EmuBackend;
 use frame_slot::EmuFrameSlot as FrameSlot;
+use script::ScriptPlayer;
 
 const WORLD_CLEAR: wgpu::Color = wgpu::Color {
     r: 0.05,
@@ -47,6 +54,10 @@ pub struct EmuShared {
     pub handoff: EmuGpuHandoff,
     pub input: Arc<Mutex<EmuInputState>>,
     pub frames: Mutex<Option<Arc<EmuFrameSlot>>>,
+    /// When true, Desktop must not forward keyboard/mouse into `input` (script owns it).
+    pub script_active: AtomicBool,
+    /// Capture tags queued by F9 / script (`dash_open`, `f9`, …).
+    pub capture_requests: Mutex<Vec<String>>,
 }
 
 impl EmuShared {
@@ -55,7 +66,22 @@ impl EmuShared {
             handoff: EmuGpuHandoff::new(),
             input: Arc::new(Mutex::new(EmuInputState::default())),
             frames: Mutex::new(None),
+            script_active: AtomicBool::new(false),
+            capture_requests: Mutex::new(Vec::new()),
         })
+    }
+
+    pub fn request_capture(&self, tag: impl Into<String>) {
+        if let Ok(mut q) = self.capture_requests.lock() {
+            q.push(tag.into());
+        }
+    }
+
+    fn take_capture_requests(&self) -> Vec<String> {
+        self.capture_requests
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
     }
 }
 
@@ -90,6 +116,28 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
     let running = Arc::new(AtomicBool::new(true));
     let _ = install_ctrlc(Arc::clone(&running));
 
+    let mut script = ScriptPlayer::from_env().context("load ALCHEMY_XR_EMU_SCRIPT")?;
+    if script.is_some() {
+        emu.script_active.store(true, Ordering::SeqCst);
+    }
+    let capture_dir = capture::capture_dir_from_env();
+    if script.is_some() && capture_dir.is_none() {
+        log::warn!(
+            "xr-emu: script loaded but ALCHEMY_XR_EMU_CAPTURE_DIR unset — capture lines will be skipped"
+        );
+    }
+
+    let clock_origin = Instant::now();
+    let mut hotswitch = if script.as_ref().is_some_and(|s| s.has_presence_events()) {
+        // Enable x0053 auto path for synthetic presence (seed "HMD on" so grace won't suppress).
+        shared.presentation.set_hotswitch_auto(true);
+        let mut ctrl = HotswitchController::new(true, HotswitchConfig::default());
+        ctrl.on_presence(true, clock_origin);
+        Some(ctrl)
+    } else {
+        None
+    };
+
     let offer = emu
         .handoff
         .wait_or_exit(&shared)
@@ -118,11 +166,12 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
     let mut spatial_lens_gpu = SpatialLensGpu::new(&offer.device, &offer.queue, offer.format)?;
     let mut frame_core = XrFrameCore::new(&shared);
     let mut backend = EmuBackend::new(Arc::clone(&emu.input));
+    backend.set_script_clock(script.is_some());
     let mut sample = XrInputSample::default();
 
     shared.presentation.mark_xr_started();
     log::info!(
-        "XR emulator READY — SceneGpu dual-eye + overlays ({eye_w}x{eye_h}); F8 toggles Desktop"
+        "XR emulator READY — SceneGpu dual-eye + overlays ({eye_w}x{eye_h}); F8 toggles Desktop; F9 captures"
     );
 
     while running.load(Ordering::Relaxed) && !shared.presentation.exit_requested() {
@@ -133,10 +182,35 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         }
 
         frame_core.pre_frame(&shared);
+        let dt = backend.dt_and_pace();
+
+        let mut frame_captures = Vec::new();
+        if let Some(player) = script.as_mut() {
+            if let Ok(mut state) = emu.input.lock() {
+                let effects = player.tick(&mut state, dt);
+                frame_captures.extend(effects.captures);
+                if let (Some(ctrl), Some(present)) = (hotswitch.as_mut(), effects.presence) {
+                    let at = Duration::from_secs_f64(effects.at_ms.max(0.0) / 1000.0);
+                    ctrl.on_presence(present, clock_origin + at);
+                }
+            }
+            if player.finished() && emu.script_active.load(Ordering::SeqCst) {
+                emu.script_active.store(false, Ordering::SeqCst);
+                log::info!("xr-emu: script finished — interactive emu input re-enabled");
+            }
+        }
+        if let Some(ctrl) = hotswitch.as_mut() {
+            let now = if let Some(player) = script.as_ref() {
+                clock_origin + Duration::from_secs_f64(player.virtual_ms() / 1000.0)
+            } else {
+                Instant::now()
+            };
+            ctrl.tick(&shared.presentation, now);
+        }
+
         let vr_active = shared.presentation.vr_active();
         frame_core.apply_vr_active_edge(&shared, vr_active);
         backend.vr_active = vr_active;
-        let dt = backend.dt_and_pace();
 
         if !backend.begin_frame(&mut sample) {
             break;
@@ -145,6 +219,15 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         if !vr_active || !sample.should_render {
             frame_core.on_empty_compositor_frame(&shared, sample.should_render);
             backend.end_frame(false);
+            frame_captures.extend(emu.take_capture_requests());
+            flush_captures(
+                &offer.device,
+                &offer.queue,
+                &frames,
+                offer.format,
+                capture_dir.as_deref(),
+                &frame_captures,
+            );
             continue;
         }
 
@@ -260,11 +343,57 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         // Publish only after SBS submit so Desktop never samples an in-flight copy.
         frames.publish(write.idx);
         backend.end_frame(true);
+
+        frame_captures.extend(emu.take_capture_requests());
+        flush_captures(
+            &offer.device,
+            &offer.queue,
+            &frames,
+            offer.format,
+            capture_dir.as_deref(),
+            &frame_captures,
+        );
     }
 
     backend.request_exit();
     crate::laser_prefs::flush_blocking();
     Ok(())
+}
+
+fn flush_captures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frames: &FrameSlot,
+    format: wgpu::TextureFormat,
+    capture_dir: Option<&std::path::Path>,
+    tags: &[String],
+) {
+    if tags.is_empty() {
+        return;
+    }
+    let Some(dir) = capture_dir else {
+        log::warn!("xr-emu: capture {tags:?} skipped (set ALCHEMY_XR_EMU_CAPTURE_DIR)");
+        return;
+    };
+    let Some((left, right)) = frames.latest_eye_textures() else {
+        log::warn!("xr-emu: capture requested but no published frame yet");
+        return;
+    };
+    let (ew, eh) = frames.eye_size();
+    for tag in tags {
+        let eyes = capture::EyeCapture {
+            device,
+            queue,
+            left,
+            right,
+            eye_w: ew,
+            eye_h: eh,
+            format,
+        };
+        if let Err(err) = capture::capture_eyes_to_dir(eyes, dir, tag) {
+            log::warn!("xr-emu: capture {tag:?} failed: {err:#}");
+        }
+    }
 }
 
 fn install_ctrlc(running: Arc<AtomicBool>) -> Result<()> {

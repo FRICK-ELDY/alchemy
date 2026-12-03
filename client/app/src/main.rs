@@ -92,6 +92,8 @@ Configuration is via environment variables:
   ALCHEMY_FORCE_DESKTOP   If set, force Desktop surface (skip OpenXR)
   ALCHEMY_XR_EMULATOR     If 1, same as --xremulator (CLI is canonical)
   ALCHEMY_XR_EMU_EYE      Emulator eye size WxH (default 960x1080)
+  ALCHEMY_XR_EMU_SCRIPT   JSONL input script (fixed dt; x0122)
+  ALCHEMY_XR_EMU_CAPTURE_DIR  Directory for capture / F9 stereo PNGs
   RUST_LOG                Log filter (default: info)
 ";
 

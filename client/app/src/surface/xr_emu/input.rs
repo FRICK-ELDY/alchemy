@@ -1,8 +1,9 @@
 //! Interactive emulator input (keyboard / mouse → `XrInputSample`).
 //!
-//! Guarantees: Desktop forwards events only while `!owns_input` ∧ emulator;
-//! F8 stays on Desktop; hands follow head yaw/pitch with local offsets.
-//! Non-guarantees: script playback (→ x0122); OpenXR conformance.
+//! Guarantees: Desktop forwards events only while `!owns_input` ∧ emulator ∧
+//! no script; F8 stays on Desktop; hands follow head yaw/pitch with local
+//! offsets. Script playback (x0122) mutates the same state on a virtual clock.
+//! Non-guarantees: OpenXR conformance; E2E determinism with live mouse.
 
 use glam::{Quat, Vec2, Vec3};
 use winit::event::MouseButton;
@@ -44,7 +45,7 @@ impl EmuTarget {
     }
 }
 
-/// Mutable input state written by Desktop, sampled by `EmuBackend`.
+/// Mutable input state written by Desktop / script, sampled by `EmuBackend`.
 #[derive(Debug)]
 pub struct EmuInputState {
     pub target: EmuTarget,
@@ -54,15 +55,21 @@ pub struct EmuInputState {
     pub hand_yaw: [f32; 2],
     pub hand_pitch: [f32; 2],
     pub hand_offset: [Vec3; 2],
+    /// When set (script `stick`), overrides keyboard-derived sticks.
+    pub script_stick: Option<[Vec2; 2]>,
     key_w: bool,
     key_a: bool,
     key_s: bool,
     key_d: bool,
     key_q: bool,
     key_e: bool,
-    menu: bool,
-    context: [bool; 2],
-    select: bool,
+    pub menu: bool,
+    pub context: [bool; 2],
+    pub select: bool,
+    /// Per-hand values from script (`trigger` / `grab` actions).
+    trigger: [f32; 2],
+    grab: [f32; 2],
+    /// Interactive mouse: applied to the *current* target hand at `fill_sample` time.
     trigger_down: bool,
     grab_down: bool,
 }
@@ -77,6 +84,7 @@ impl Default for EmuInputState {
             hand_yaw: [0.0, 0.0],
             hand_pitch: [0.0, 0.0],
             hand_offset: [DEFAULT_HAND_OFFSET_LEFT, DEFAULT_HAND_OFFSET_RIGHT],
+            script_stick: None,
             key_w: false,
             key_a: false,
             key_s: false,
@@ -86,6 +94,8 @@ impl Default for EmuInputState {
             menu: false,
             context: [false, false],
             select: false,
+            trigger: [0.0, 0.0],
+            grab: [0.0, 0.0],
             trigger_down: false,
             grab_down: false,
         }
@@ -145,6 +155,18 @@ impl EmuInputState {
         }
     }
 
+    pub fn set_trigger(&mut self, hand: usize, value: f32) {
+        if let Some(slot) = self.trigger.get_mut(hand) {
+            *slot = value.clamp(0.0, 1.0);
+        }
+    }
+
+    pub fn set_grab(&mut self, hand: usize, value: f32) {
+        if let Some(slot) = self.grab.get_mut(hand) {
+            *slot = value.clamp(0.0, 1.0);
+        }
+    }
+
     /// Clear held keys/buttons on Desktop↔emulator ownership edges (avoid sticky Intent).
     pub fn clear_held_controls(&mut self) {
         self.key_w = false;
@@ -156,8 +178,11 @@ impl EmuInputState {
         self.menu = false;
         self.context = [false, false];
         self.select = false;
+        self.trigger = [0.0, 0.0];
+        self.grab = [0.0, 0.0];
         self.trigger_down = false;
         self.grab_down = false;
+        self.script_stick = None;
     }
 
     fn reset_hand(&mut self, hand: usize) {
@@ -184,31 +209,36 @@ impl EmuInputState {
         sample.context = self.context;
         sample.select = self.select;
 
-        let trigger_hand = self.target.hand_index().unwrap_or(1);
-        sample.trigger = [0.0, 0.0];
-        sample.grab = [0.0, 0.0];
+        sample.trigger = self.trigger;
+        sample.grab = self.grab;
+        // Interactive mouse overlays the active hand (head → right), matching x0121.
+        let mouse_hand = self.target.hand_index().unwrap_or(1);
         if self.trigger_down {
-            sample.trigger[trigger_hand] = 1.0;
+            sample.trigger[mouse_hand] = 1.0;
         }
         if self.grab_down {
-            sample.grab[trigger_hand] = 1.0;
+            sample.grab[mouse_hand] = 1.0;
         }
 
-        // XR sticks: Y → aim move, X → comfort turn (see loco). WASD Y tracks the
-        // active hand; A/D and Q/E feed turn on left/right X without mixing into move.
-        let move_y = (self.key_w as i32 - self.key_s as i32) as f32;
-        let strafe_turn_x = (self.key_d as i32 - self.key_a as i32) as f32;
-        let qe_turn_x = (self.key_e as i32 - self.key_q as i32) as f32;
-        sample.stick = [Vec2::ZERO, Vec2::ZERO];
-        match self.target {
-            EmuTarget::Right => {
-                // Draft: WASD → right stick while aiming the right hand (Y = move).
-                sample.stick[1] = Vec2::new(qe_turn_x, move_y);
-                sample.stick[0] = Vec2::new(strafe_turn_x, 0.0);
-            }
-            _ => {
-                sample.stick[0] = Vec2::new(strafe_turn_x, move_y);
-                sample.stick[1] = Vec2::new(qe_turn_x, 0.0);
+        if let Some(sticks) = self.script_stick {
+            sample.stick = sticks;
+        } else {
+            // XR sticks: Y → aim move, X → comfort turn (see loco). WASD Y tracks the
+            // active hand; A/D and Q/E feed turn on left/right X without mixing into move.
+            let move_y = (self.key_w as i32 - self.key_s as i32) as f32;
+            let strafe_turn_x = (self.key_d as i32 - self.key_a as i32) as f32;
+            let qe_turn_x = (self.key_e as i32 - self.key_q as i32) as f32;
+            sample.stick = [Vec2::ZERO, Vec2::ZERO];
+            match self.target {
+                EmuTarget::Right => {
+                    // Draft: WASD → right stick while aiming the right hand (Y = move).
+                    sample.stick[1] = Vec2::new(qe_turn_x, move_y);
+                    sample.stick[0] = Vec2::new(strafe_turn_x, 0.0);
+                }
+                _ => {
+                    sample.stick[0] = Vec2::new(strafe_turn_x, move_y);
+                    sample.stick[1] = Vec2::new(qe_turn_x, 0.0);
+                }
             }
         }
 

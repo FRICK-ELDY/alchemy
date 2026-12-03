@@ -468,7 +468,11 @@ impl App {
 
     #[cfg(feature = "xr-emulator")]
     fn forward_emu_input(&self) -> bool {
-        self.emu.is_some() && !self.owns_input()
+        let Some(emu) = self.emu.as_ref() else {
+            return false;
+        };
+        // Script playback owns input (x0122); F8 / F9 still handled above this path.
+        !self.owns_input() && !emu.script_active.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn refresh_window_title(&self) {
@@ -760,9 +764,14 @@ impl App {
         self.shared.clear_move_intent();
         #[cfg(feature = "xr-emulator")]
         if let Some(emu) = self.emu.as_ref() {
-            // Drop sticky W/LMB/etc. across F8 so release on the other side cannot miss.
-            if let Ok(mut input) = emu.input.lock() {
-                input.clear_held_controls();
+            // Script owns the sample series (x0122) — do not wipe mid-playback on
+            // presence / F8 ownership edges (would break determinism).
+            let script = emu.script_active.load(std::sync::atomic::Ordering::SeqCst);
+            if !script {
+                if let Ok(mut input) = emu.input.lock() {
+                    // Drop sticky W/LMB/etc. across F8 so release on the other side cannot miss.
+                    input.clear_held_controls();
+                }
             }
         }
         if owns {
@@ -1929,6 +1938,16 @@ impl ApplicationHandler for App {
                     if pressed && !event.repeat && code == KeyCode::F8 {
                         self.toggle_hotswitch_manual();
                         return;
+                    }
+                    #[cfg(feature = "xr-emulator")]
+                    if pressed && !event.repeat && code == KeyCode::F9 {
+                        if let Some(emu) = self.emu.as_ref() {
+                            if self.shared.presentation.xr_session_started() {
+                                emu.request_capture("f9");
+                                log::info!("xr-emu: F9 capture requested");
+                            }
+                            return;
+                        }
                     }
                     #[cfg(feature = "xr-emulator")]
                     if self.forward_emu_input() {

@@ -1,7 +1,7 @@
 //! Presentation surface selection: Desktop (winit) vs OpenXR vs XR emulator.
 //!
 //! Guarantees: `ALCHEMY_FORCE_DESKTOP=1` → Desktop; runtime missing → Desktop;
-//! `--xremulator` / `ALCHEMY_XR_EMULATOR` → emulator without OpenXR probe (x0121,
+//! `--xremulator` / `ALCHEMY_XR_EMULATOR` → emulator without OpenXR probe (x0121/x0122,
 //! feature-gated); OpenXR boot runs XR session + Desktop companion (x0053
 //! hotswitch / F8); before XR READY, Desktop owns input (no boot dead zone);
 //! OpenXR **init** failure demotes to Desktop Solo-like (process stays up);

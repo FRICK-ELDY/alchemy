@@ -132,6 +132,21 @@ impl EmuFrameSlot {
         }
         self.slots.get(idx as usize).map(|s| &s.sbs_view)
     }
+
+    pub fn eye_size(&self) -> (u32, u32) {
+        (self.eye_w, self.eye_h)
+    }
+
+    /// Latest published left/right color textures (for PNG capture readback).
+    pub fn latest_eye_textures(&self) -> Option<(&wgpu::Texture, &wgpu::Texture)> {
+        let idx = self.latest.load(Ordering::Acquire);
+        if idx == SLOT_NONE {
+            return None;
+        }
+        self.slots
+            .get(idx as usize)
+            .map(|s| (&s.left_color, &s.right_color))
+    }
 }
 
 impl EmuSlot {
