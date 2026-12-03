@@ -1,6 +1,6 @@
-# x0114 — trust-boundary に kick / outbox 行（P1-4）
+# x0115 — trust-boundary に kick / outbox 行（P1-4）
 
-> **ID:** `x0114` · **slug:** `trust-boundary-kick-outbox` · **status:** `done` · **area:** `[docs]` · **depends_on:** `[x0105, x010e, x00d7, x0111, x010a]`  
+> **ID:** `x0115` · **slug:** `trust-boundary-kick-outbox` · **status:** `done` · **area:** `[docs]` · **depends_on:** `[x0105, x010e, x00d7, x0111, x010a]`  
 > **優先度:** improvement-plan 2026-12-02 **P1-4**
 
 目標: 横断正本 [trust-boundary.md](../../0_doc/architecture/trust-boundary.md) に world kick / `denied_subs` と auth `relation_outbox` の行を現行防御どおり追記する（x010a と同型）。
@@ -29,8 +29,8 @@
 ## 完了条件
 
 1. [trust-boundary.md](../../0_doc/architecture/trust-boundary.md) に world kick / `denied_subs` 行と auth `relation_outbox` 行がある（x010a と同型の表行）。
-2. 参照スライスに x0105 / x010e / x00d7 / x0111 / x0114 が載る。
-3. improvement-plan P1-4 が **完了（x0114）** 表記。
+2. 参照スライスに x0105 / x010e / x00d7 / x0111 / x0115 が載る。
+3. improvement-plan P1-4 が **完了（x0115）** 表記。
 
 ## やらない
 

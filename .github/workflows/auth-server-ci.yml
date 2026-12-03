@@ -53,16 +53,18 @@ jobs:
           otp-version: "28"
           elixir-version: "1.19"
 
+      # x0114: cache Hex fetch only. `_build` is always wiped by `mix clean --deps` below.
+      # Key prefix `…-deps-x0114-` (not `…-auth-mix-`) so old deps+_build archives never restore.
       - name: Cache deps
         uses: actions/cache@v4
         with:
-          path: |
-            auth-server/deps
-            auth-server/_build
-          key: ${{ runner.os }}-auth-mix-${{ hashFiles('auth-server/mix.lock', 'shared/alchemy_client_ip/mix.lock', 'shared/alchemy_client_ip/lib/**/*.ex', 'shared/alchemy_client_ip/mix.exs', 'shared/alchemy_rate_limit/mix.lock', 'shared/alchemy_rate_limit/lib/**/*.ex', 'shared/alchemy_rate_limit/mix.exs') }}
+          path: auth-server/deps
+          key: ${{ runner.os }}-auth-mix-deps-x0114-${{ hashFiles('auth-server/mix.lock', 'shared/alchemy_client_ip/mix.lock', 'shared/alchemy_client_ip/lib/**/*.ex', 'shared/alchemy_client_ip/mix.exs', 'shared/alchemy_rate_limit/mix.lock', 'shared/alchemy_rate_limit/lib/**/*.ex', 'shared/alchemy_rate_limit/mix.exs') }}
           restore-keys: |
-            ${{ runner.os }}-auth-mix-
+            ${{ runner.os }}-auth-mix-deps-x0114-
 
+      # x0114: drop stale dep .app / test-support beams before deps.get / -Werror
+      - run: mix clean --deps
       - run: mix deps.get
       - run: mix hex.audit
       - run: mix format --check-formatted

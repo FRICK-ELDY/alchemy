@@ -8,8 +8,8 @@ make ci-rust
 make ci-relay      # x0068 alchemy-relay-agent（client workspace 外）
 make ci-protocol
 make ci-fuzz       # x004c cargo-fuzz smoke（Linux/macOS + nightly；Windows は SKIP）
-make ci-auth
-make ci-world
+make ci-auth       # x0114: CI named alchemy-ci-auth-{deps,build} + mix clean --deps（開発用 auth_* と分離）
+make ci-world      # x0114: CI named alchemy-ci-world-{deps,build} + mix clean --deps（開発用 world_* と分離）
 make ci-assets     # x00d1/x010b: CI named alchemy-ci-assets-{deps,build} + mix clean --deps before deps.get/-Werror
 make ci-shared     # x0089 shared/alchemy_*（Docker 既定・deps/_build は named volume；SHARED_CI_HOST=1 でホスト mix）
 

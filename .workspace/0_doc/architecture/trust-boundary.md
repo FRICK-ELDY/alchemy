@@ -131,4 +131,4 @@ flowchart TB
 | x010a | trust-boundary に edit / sim_state / SpawnTicket / VCS 行＋スライス完了条件常設 |
 | x010e | kick × active-host 原子 revoke（lease/claim/overlay 同 CAS・renew deny） |
 | x0111 | Dispatcher タイマー 1 本化 + relation_outbox 滞留メトリクス |
-| x0114 | trust-boundary に kick / `denied_subs` / relation_outbox 行 |
+| x0115 | trust-boundary に kick / `denied_subs` / relation_outbox 行 |

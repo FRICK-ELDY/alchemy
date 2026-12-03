@@ -116,7 +116,7 @@ host == owner なら両方同一人物。owner でない host に `denied_subs` 
 3. ~~`op_chain_hash` の役割書き換え~~ → **x0112**: `scene_store_sim_arena.md` §5 を「永続化整合 + 通報証拠」へ更新
 4. 公開・常設ルームの host 選択（公式 host / 認証済み host）を誰が担うか
 5. 通報導線: client が受信した署名済みフレームを証拠として提出できる形にするか
-6. ~~`trust-boundary.md` 三層表~~ → **x0112**: B 案の三層を正本へ反映。~~kick / outbox 行~~ → **x0114**（P1-4）
+6. ~~`trust-boundary.md` 三層表~~ → **x0112**: B 案の三層を正本へ反映。~~kick / outbox 行~~ → **x0115**（P1-4）
 
 ---
 
