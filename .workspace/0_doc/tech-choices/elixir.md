@@ -35,6 +35,7 @@
 | `argon2_elixir` | `~> 4.0` | パスワードハッシュ（メモリハード） |
 | `remote_ip` | `~> 1.2` | 信頼プロキシ配下のクライアント IP（レート制限） |
 | `swoosh` | `~> 1.16` | メール（パスワード再設定等） |
+| `gen_smtp` | `~> 1.2` | Swoosh SMTP アダプタ用（`:mimemail` 含む。prod `MAIL_PROVIDER=smtp`） |
 | `phoenix_live_dashboard` | `~> 0.8.3` | 運用ダッシュボード |
 | `gettext` / `dns_cluster` | `~> 1.0` / `~> 0.2.0` | i18n・クラスタ名解決（Phoenix 生成物の延長） |
 
