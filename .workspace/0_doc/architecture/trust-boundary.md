@@ -79,6 +79,8 @@ flowchart TB
 | assets GET/PUT | 容量食い・他人 blob 読み・Rug Pull / SSRF 等 | Bearer + Quota 原子更新（x002d）；BlobGrant 台帳（x004f）。GET は常時 Grant または PlaceRead（x006b/x006c・[assets-server.md](assets-server.md)）。**配置経路の所有権ロンダリングは下の SpawnTicket 行で閉じる**（x00b5）。詳細は [assets-threat-model.md](assets-threat-model.md) | PoP・Immutable Tag・access→Grant 本移設等（[assets-server-draft.md](assets-server-draft.md) / 脅威モデル目標列）；CAS 層 alone での配置バインド |
 | SpawnTicket（assets 発行 → world 消費） | hash のみで scene/overlay に他人 blob を置き PlaceRead 経由で読む（所有権ロンダリング） | **assets:** Grant 済み blake3 の RS256（`aud=alchemy-world-spawn`・TTL 60s・`jti`；`POST …/spawn_tickets`・`drive/take_out`）+ IP×sub RL（**x00d9**）。**world:** assets JWKS；`room_id`/blake3∈リスト；チケット `sub` が参加者；`(jti,blake3)` ETS 1 回；**`:scene_revision_conflict` のみ** claim 解放（x00b5；overlay/scene entries・save `spawns`） | world 再起動後の ETS；チケット `sub`≠Room Token bearer 一致；既存 canonical 遡及；host 改造 |
 | assets VCS push | 他人 repo への履歴注入；Grant 無し blob 参照；巨大/多量 object で Port・DB 飽和 | Bearer `…/vcs/…/negotiate` → blobs → `…/push`；**`owner_sub` のみ**（x00cc）；Port 検証；joining≤256・objects≤512・1 MiB/object・FF 有界；child Grant+CAS；ref CAS；IP×sub RL + 同一 sub 同時 push 1（**x00d9** PushGate） | fork/PR・clone/fetch；販売 Tag 不変；クラスタ横断 RL |
+| world kick / `denied_subs` | 追い出し後の再 Token・takeover；委譲 host の lease/heartbeat 継続 | **owner** `POST …/kick`（または `PUT …/denied` 追加）: `denied_subs` + `room_key_epoch` を **1 CAS**（既 deny は idempotent・再 rotate しない・**x0105**）。対象が `active_host_sub`（live/claimed）なら同 CAS で dormant・lease/claim/overlay clear（**x010e**）。Token 発行・takeover / handover accept・nominate・`renew_host_lease` / `ensure_active_host` / `authorize_host_role` / host-token 門番は deny で 403 `sub_denied`（または conflict） | 既発行 Room Token JWT の**即時**失効（TTL；新 epoch AEAD は閉じ、host mutating は deny 再確認で止める）；shrink-only `PUT …/denied` での leftover claim 掃除；Moderator ロール；presence 実リスト UI；active host のセッション追い出し（P3）；`eligible_host_subs` / `editor_subs` からの kick 対象除去 |
+| auth `relation_outbox` | social revoke 後も旧鍵で social 可視 Room を復号し続ける | 全 `unfollow` / `unfriend` 成功が同一 TX で `relation_outbox` を残し、2hop `affected_owner_subs` を載せて world `relation_changed` へ **2xx まで再送**（claim + SKIP LOCKED・**x00d7**）。world は rotate **成功後**に `event_id` を record（冪等）。周期 `:drain` は `timer_ref` **1 本**；social 後の `kick/0` は `:kick` で即時 drain しポーリング連鎖を増やさない（**x0111**）。loopback に pending / oldest age / max attempts | 既発行 Room Token JWT の即時失効（TTL；**新 epoch 平文は旧鍵で読めない**）；影響集合の厳密最小性（過回転可）；record **前**の並行配送による過回転；クロスノードの単一タイマー；`delivered` の無期限保管（既定 7 日 purge）；push ヒント無しの Token 再取得以外の即時配信 |
 
 ## ホスト端末プロセス境界
 
@@ -122,6 +124,11 @@ flowchart TB
 | x00b5 | SpawnTicket（assets 発行・world `(jti,blake3)` 1 回消費） |
 | x00b7 | overlay→canonical Save（edit Save の world HTTP 門番） |
 | x00cc | assets VCS push（owner-only・Port 検証・件数上限） |
+| x00d7 | social revoke → durable `relation_outbox` + world `event_id` 冪等 |
 | x00d9 | assets HTTP RL（blob_put / vcs / spawn_ticket）+ VCS PushGate |
+| x0105 | kick 拒否リスト（deny+rotate 1 CAS・Token/takeover ゲート） |
 | x0108 | 新ワイヤ E2E（guest cell put 不達・guest `sim_state` 非受信・SpawnTicket 二重 claim） |
 | x010a | trust-boundary に edit / sim_state / SpawnTicket / VCS 行＋スライス完了条件常設 |
+| x010e | kick × active-host 原子 revoke（lease/claim/overlay 同 CAS・renew deny） |
+| x0111 | Dispatcher タイマー 1 本化 + relation_outbox 滞留メトリクス |
+| x0115 | trust-boundary に kick / `denied_subs` / relation_outbox 行 |

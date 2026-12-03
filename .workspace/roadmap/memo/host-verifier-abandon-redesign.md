@@ -116,7 +116,7 @@ host == owner なら両方同一人物。owner でない host に `denied_subs` 
 3. ~~`op_chain_hash` の役割書き換え~~ → **x0112**: `scene_store_sim_arena.md` §5 を「永続化整合 + 通報証拠」へ更新
 4. 公開・常設ルームの host 選択（公式 host / 認証済み host）を誰が担うか
 5. 通報導線: client が受信した署名済みフレームを証拠として提出できる形にするか
-6. ~~`trust-boundary.md` 三層表~~ → **x0112**: B 案の三層を正本へ反映（kick / outbox 行の追記は P1-4 / 別スライス）
+6. ~~`trust-boundary.md` 三層表~~ → **x0112**: B 案の三層を正本へ反映。~~kick / outbox 行~~ → **x0115**（P1-4）
 
 ---
 
@@ -125,7 +125,7 @@ host == owner なら両方同一人物。owner でない host に `denied_subs` 
 1. **参加者一覧からの kick**（現状は `sub` 手入力。`dash/room.rs` に「Participant list later.」）
 2. **client 側のミュート・ブロック**（host / owner に依存しない自衛）
 3. active host によるセッション追い出し
-4. owner kick 対象が `active_host_sub` のときの lease / claim 即時解除
+4. ~~owner kick 対象が `active_host_sub` のときの lease / claim 即時解除~~ → **x010e** done
 5. Leave・システム UI 非偽装の保証を client 保証表に明文化
 
 ---
