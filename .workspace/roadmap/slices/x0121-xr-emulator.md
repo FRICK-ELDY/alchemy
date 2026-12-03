@@ -1,6 +1,6 @@
 # x0121 — XR Emulator 起動・対話入力（P1）
 
-> **ID:** `x0121` · **slug:** `xr-emulator` · **status:** `active` · **area:** `[client, docs, ci]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0120]`  
+> **ID:** `x0121` · **slug:** `xr-emulator` · **status:** `done` · **area:** `[client, docs, ci]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0120]`  
 > **優先度:** XR Emulator 本線 **P1**
 
 体感 1 文: Linux で `client --xremulator` を起動すると OpenXR 無しで XR 操作（Dash / レーザー / Grab / 移動）を Desktop companion 上で再現できる。

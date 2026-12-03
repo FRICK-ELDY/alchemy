@@ -333,14 +333,14 @@ depends_on: [x0006]
 | x0119 | — | planned | EpochSheet 引退 + sim_pages 削除（移行 · 2027-03-31） | [x0119-epoch-sheet-retire-sim-pages-delete.md](slices/x0119-epoch-sheet-retire-sim-pages-delete.md) |
 | x011a | — | done | system_ui/desktop 入力経路切り出し + dash/network 次段分割（P2-2 · 2026-12-02） | [x011a-input-dash-network-split.md](slices/x011a-input-dash-network-split.md) |
 | x011b | — | done | empty overlay × stride 天井でも scene CAS / 非空 Save で回復（P2-3 · 2026-12-02） | [x011b-overlay-empty-ceiling-recovery.md](slices/x011b-overlay-empty-ceiling-recovery.md) |
-| x0120 | — | active | XR FrameCore 切り出し（エミュレータ P0・挙動不変） | [x0120-xr-frame-core.md](slices/x0120-xr-frame-core.md) |
-| x0121 | — | planned | XR Emulator 起動・対話入力（P1） | [x0121-xr-emulator.md](slices/x0121-xr-emulator.md) |
-| x0122 | — | active | XR Emulator スクリプト再生・キャプチャ（P2） | [x0122-xr-emulator-script.md](slices/x0122-xr-emulator-script.md) |
+| x0120 | — | done | XR FrameCore 切り出し（エミュレータ P0・挙動不変） | [x0120-xr-frame-core.md](slices/x0120-xr-frame-core.md) |
+| x0121 | — | done | XR Emulator 起動・対話入力（P1） | [x0121-xr-emulator.md](slices/x0121-xr-emulator.md) |
+| x0122 | — | done | XR Emulator スクリプト再生・キャプチャ（P2） | [x0122-xr-emulator-script.md](slices/x0122-xr-emulator-script.md) |
 | x0123 | — | done | PCVR XR Organizing: Create→Start + Host Rescue（Desktop 委譲） | [x0123-xr-pcvr-organizing-host.md](slices/x0123-xr-pcvr-organizing-host.md) |
 | x0124 | — | planned | PCVR XR Worlds HTTP 全般委譲（Refresh/Join/Kick/Takeover） | [x0124-xr-pcvr-worlds-http.md](slices/x0124-xr-pcvr-worlds-http.md) |
 | x0125 | — | done | PCVR XR Session Enter オーバーレイ同期（Start ロード） | [x0125-xr-session-enter-overlay.md](slices/x0125-xr-session-enter-overlay.md) |
 
-**現在の次:** **[x0120](slices/x0120-xr-frame-core.md)** XR FrameCore（エミュレータ P0）。後続 [x0121](slices/x0121-xr-emulator.md) / [x0122](slices/x0122-xr-emulator-script.md)。体験本線後続: [x0124](slices/x0124-xr-pcvr-worlds-http.md) Worlds HTTP 全般委譲（x0123/x0125 **done**）。他候補: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** **[x0124](slices/x0124-xr-pcvr-worlds-http.md)** Worlds HTTP 全般委譲（x0123/x0125 **done**）。XR Emulator P0–P2（[x0120](slices/x0120-xr-frame-core.md) / [x0121](slices/x0121-xr-emulator.md) / [x0122](slices/x0122-xr-emulator-script.md)）は **done**。他候補: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
 次の空き番号は **`x0126`**。
