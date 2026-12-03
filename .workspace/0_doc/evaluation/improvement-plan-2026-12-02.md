@@ -41,7 +41,7 @@
 | P1-1 | overview / Verifier を B 案へ | -2 | Spot-Check 文言削除または「追わない」。`AuditEngine` を波及検証名へ。trust-boundary 三層表 | overview とコードの保証文が「ライブ正当性を保証しない」で一致 |
 | P1-2 | lod / edit runtime E2E + ACL CI 配線 | -1 | trust-probe に lod 正系/否定系・guest edit 到達/偽 Commit 破棄。`check-wan-acl-e2e-coverage.sh` を e2e workflow から呼ぶ | CI で突合が走らないと赤。lod/edit に `need_tag` |
 | P1-3 | auth / world CI 専用 volume | -1 | assets と同様 `alchemy-ci-{auth,world}-{deps,build}` + `mix clean --deps` | `ci.sh all` を開発コンテナ並走でも初回緑 |
-| P1-4 | trust-boundary に kick / outbox 行 | -1 | world: deny+rotate・lease 非即時解除。auth: relation outbox | x010a 完了条件と同型の行がある |
+| P1-4 | trust-boundary に kick / outbox 行 | -1 | world: deny+rotate（x0105）・active-host revoke（x010e）。auth: relation outbox（x00d7）+ Dispatcher 1 本（x0111） | **完了（x0114）** — x010a と同型の kick / outbox 行 |
 
 ---
 
@@ -81,7 +81,7 @@
 | P1-2 kick deny | **完了**（x0105）。active host は本版 P0-2 |
 | P1-3 cell 回復 | **完了**（x0107） |
 | P1-4 新ワイヤ E2E | **部分完了** — 本版 P1-2 |
-| P2-1〜P2-6 | **完了**（scene/save・overlay・assets CI・分割・smoke・trust 4行）。分割残・trust 追随は本版 P1-4 / P2-2 |
+| P2-1〜P2-6 | **完了**（scene/save・overlay・assets CI・分割・smoke・trust 4行）。分割残は本版 P2-2。trust kick/outbox 追随は **P1-4 / x0114 完了** |
 
 ---
 
