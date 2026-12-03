@@ -192,6 +192,7 @@ fn main() -> Result<()> {
         last_edit_scene_rev: Mutex::new(None),
         pending_save_op_id: Mutex::new(None),
         room_save_status: Mutex::new(None),
+        inventory_spawn_batch: Mutex::new(scene::InventorySpawnBatch::default()),
         soft_lease_hints: Mutex::new(crate::soft_lease_hint::SoftLeaseHintTable::default()),
         last_world_seal: Mutex::new(None),
         presence_gen_rev: Mutex::new(None),

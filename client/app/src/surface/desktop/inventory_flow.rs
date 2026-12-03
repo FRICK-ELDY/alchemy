@@ -1,9 +1,10 @@
-//! Desktop Inventory / put-back / take-out / Room Save flows (x006e / x007f / x0098 / x00b7).
+//! Desktop Inventory / put-back / take-out / Room Save flows (x006e / x007f / x0098 / x00b7 / #355).
 //!
 //! Guarantees: XR peer requests map onto the same Desktop `UiAction` paths; soft UI gates
 //! fail closed on missing access / Intent session; every terminal put-back publishes
 //! `Some(ok)` to the inventory mirror; take-out spawn puts are paced to the host
-//! `SpawnRate` on the auth worker.
+//! `SpawnRate` on the auth worker; put `op_id`s register as pending until `EditCommit`
+//! updates Inventory status; Manifest-driven scene mesh rows refresh on the Inventory tab.
 //! Non-guarantee: soft gates are UX only — the compute host / world stay the authority
 //! (unknown catalog owner passes through to the host Dual check).
 
@@ -267,12 +268,19 @@ pub(super) fn apply_inventory_job_outcome(
 ) {
     match outcome {
         AuthJobOutcome::InventoryTakeOutProgress { status } => {
-            ui.state.inventory_status = status;
-            publish_inventory_mirror_from_ui(ui, shared);
-            ui.rebuild();
+            // Don't clobber a reject / final placed already shown via EditCommit (#355).
+            if !inventory_status_is_spawn_terminal(&ui.state.inventory_status) {
+                ui.state.inventory_status = status;
+                publish_inventory_mirror_from_ui(ui, shared);
+                ui.rebuild();
+            }
         }
         AuthJobOutcome::InventoryTakeOutDone { status } => {
-            ui.state.inventory_status = status;
+            // Redraw may sync a specific EditCommit reject/placed before Done is polled.
+            // Keep any terminal already on screen (including sticky first-reject) (#355).
+            if !inventory_status_is_spawn_terminal(&ui.state.inventory_status) {
+                ui.state.inventory_status = status;
+            }
             publish_inventory_mirror_from_ui(ui, shared);
             ui.rebuild();
         }
@@ -743,6 +751,7 @@ fn room_save_gate_status(
 }
 
 /// Soft Save enable + consume `EditCommit` status from SharedState (x00b7).
+/// Also folds Take out spawn status + Inventory scene mesh rows (#355).
 /// Marks chrome dirty so XR echoes enable/status via SharedDashLogic.
 pub(super) fn sync_room_save_ui(ui: &mut SystemUi, shared: &SharedState) -> bool {
     let mut dirty = false;
@@ -769,6 +778,21 @@ pub(super) fn sync_room_save_ui(ui: &mut SystemUi, shared: &SharedState) -> bool
                 dirty = true;
             }
         }
+    }
+    if let Ok(mut batch) = shared.inventory_spawn_batch.lock() {
+        if let Some(status) = batch.status.take() {
+            // First terminal on screen wins for the batch (Done/Progress share this rule) (#355).
+            if inventory_status_is_spawn_terminal(&ui.state.inventory_status) {
+                // drop — including a later `placed` after sticky reject was synced
+            } else if ui.state.inventory_status != status {
+                ui.state.inventory_status = status;
+                publish_inventory_mirror_from_ui(ui, shared);
+                dirty = true;
+            }
+        }
+    }
+    if ui.state.tab == DashTab::Inventory && ui.sync_inventory_scene_meshes(shared) {
+        dirty = true;
     }
     if dirty {
         ui.mark_dash_chrome_dirty();
@@ -825,16 +849,23 @@ fn run_paced_inventory_take_out(
     if total == 0 {
         return "take_out returned 0 blobs".into();
     }
+    // Open batch only once puts begin; capture generation for stale-worker guards (#355).
+    let batch_gen = match begin_spawn_take_out_batch(shared) {
+        Some(g) => g,
+        None => return "spawn put failed: inventory_spawn_batch lock".into(),
+    };
     let gap_ms = HOST_SPAWN_WINDOW_MS / u64::from(HOST_SPAWN_MAX_PER_WINDOW);
     let gap = std::time::Duration::from_millis(gap_ms);
     let mut spawned = 0usize;
     for (i, blob) in blobs.iter().enumerate() {
         if !shared.auth_work_is_current(epoch) {
+            abandon_spawn_take_out_batch(shared, batch_gen);
             return format!("spawn put aborted {spawned}/{total} (left/logout)");
         }
         if i > 0 {
             std::thread::sleep(gap);
             if !shared.auth_work_is_current(epoch) {
+                abandon_spawn_take_out_batch(shared, batch_gen);
                 return format!("spawn put aborted {spawned}/{total} (left/logout)");
             }
         }
@@ -857,9 +888,11 @@ fn run_paced_inventory_take_out(
         };
         let proposal = {
             let Ok(mut gate) = shared.intent_session.lock() else {
+                abandon_spawn_take_out_batch(shared, batch_gen);
                 return format!("spawn put {spawned}/{total} then failed: intent_session lock");
             };
             let Some(intent) = gate.as_mut() else {
+                abandon_spawn_take_out_batch(shared, batch_gen);
                 return format!(
                     "spawn put {spawned}/{total} then failed: no Intent session (bind first)"
                 );
@@ -879,6 +912,13 @@ fn run_paced_inventory_take_out(
                 &spawn_ticket,
             )
         };
+        let op_id = proposal.op_id;
+        // Register before put so a fast EditCommit cannot miss the pending set (#355).
+        if let Ok(mut batch) = shared.inventory_spawn_batch.lock() {
+            if batch.generation == batch_gen && !batch.abandoned {
+                batch.pending_op_ids.insert(op_id);
+            }
+        }
         match crate::inventory::publish_edit_proposal(
             session,
             room_id,
@@ -900,16 +940,99 @@ fn run_paced_inventory_take_out(
             Err(err) => {
                 // Leave/close often races the put; prefer abort copy when epoch already bumped.
                 if !shared.auth_work_is_current(epoch) {
+                    abandon_spawn_take_out_batch(shared, batch_gen);
                     return format!("spawn put aborted {spawned}/{total} (left/logout)");
                 }
                 log::warn!("inventory spawn: {err:#}");
-                return format!("spawn put {spawned}/{total} then failed: {err:#}");
+                let msg = format!("spawn put {spawned}/{total} then failed: {err:#}");
+                abandon_spawn_take_out_batch(shared, batch_gen);
+                return msg;
             }
         }
     }
-    format!(
-        "spawn put {spawned}/{total} (paced ≤{HOST_SPAWN_MAX_PER_WINDOW}/{HOST_SPAWN_WINDOW_MS}ms; host may still reject)"
-    )
+    take_out_put_done_status(shared, batch_gen, spawned, total)
+}
+
+fn begin_spawn_take_out_batch(shared: &SharedState) -> Option<u64> {
+    let mut batch = shared.inventory_spawn_batch.lock().ok()?;
+    let generation = batch.generation.wrapping_add(1);
+    *batch = crate::scene::InventorySpawnBatch {
+        generation,
+        puts_active: true,
+        ..crate::scene::InventorySpawnBatch::default()
+    };
+    Some(generation)
+}
+
+/// Abandon only this worker's generation so a newer Take out is not clobbered (#355).
+fn abandon_spawn_take_out_batch(shared: &SharedState, batch_gen: u64) {
+    let Ok(mut batch) = shared.inventory_spawn_batch.lock() else {
+        return;
+    };
+    if batch.generation != batch_gen {
+        return;
+    }
+    batch.pending_op_ids.clear();
+    batch.puts_active = false;
+    batch.abandoned = true;
+    batch.status = None;
+}
+
+/// Close the put batch, then prefer an already-arrived EditCommit status (#355).
+///
+/// Does **not** write waiting strings back into the batch status — sync may already
+/// have taken a reject into the UI; regenerating waiting would regress it.
+fn take_out_put_done_status(
+    shared: &SharedState,
+    batch_gen: u64,
+    spawned: usize,
+    total: usize,
+) -> String {
+    let Ok(mut batch) = shared.inventory_spawn_batch.lock() else {
+        return format!("spawn put {spawned}/{total} — waiting for host…");
+    };
+    if batch.generation != batch_gen || batch.abandoned {
+        return format!("spawn put aborted {spawned}/{total} (left/logout)");
+    }
+    batch.puts_active = false;
+
+    if batch.had_reject {
+        return batch
+            .status
+            .clone()
+            .filter(|s| spawn_status_is_reject(s))
+            .unwrap_or_else(|| "spawn rejected by world".into());
+    }
+
+    if let Some(ref status) = batch.status {
+        if spawn_status_is_reject(status) {
+            return status.clone();
+        }
+        if status == "placed" {
+            return status.clone();
+        }
+    }
+
+    if batch.pending_op_ids.is_empty() && spawned == total && total > 0 {
+        batch.status = Some("placed".into());
+        return "placed".into();
+    }
+
+    format!("spawn put {spawned}/{total} — waiting for host…")
+}
+
+fn spawn_status_is_reject(status: &str) -> bool {
+    status.starts_with("spawn forbidden")
+        || status.starts_with("spawn conflict")
+        || status.starts_with("spawn rejected")
+        || status.starts_with("spawn rate")
+        || status.starts_with("spawn apply")
+        || status.starts_with("invalid spawn")
+        || status.starts_with("spawn signature")
+}
+
+fn inventory_status_is_spawn_terminal(status: &str) -> bool {
+    status == "placed" || spawn_status_is_reject(status)
 }
 
 #[cfg(test)]

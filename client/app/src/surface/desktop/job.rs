@@ -95,8 +95,18 @@ pub(super) fn discard_auth_job(
 ) {
     shared.bump_auth_work_epoch();
     *auth_job = None;
+    if let Ok(mut batch) = shared.inventory_spawn_batch.lock() {
+        let generation = batch.generation.wrapping_add(1);
+        *batch = crate::scene::InventorySpawnBatch {
+            generation,
+            abandoned: true,
+            ..crate::scene::InventorySpawnBatch::default()
+        };
+    }
     let sticky = ui.state.inventory_status.starts_with("take_out")
-        || ui.state.inventory_status.starts_with("spawn put");
+        || ui.state.inventory_status.starts_with("spawn put")
+        || ui.state.inventory_status.starts_with("placed —")
+        || ui.state.inventory_status.starts_with("spawn accepted");
     if sticky {
         ui.state.inventory_status = "take_out cancelled".into();
         ui.state.inventory_take_out_override = None;

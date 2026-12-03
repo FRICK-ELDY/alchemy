@@ -1,9 +1,10 @@
-//! EditCommit subscriber (x00b2 / x00b3 / x00f3 SoftLease hint).
+//! EditCommit subscriber (x00b2 / x00b3 / x00f3 SoftLease hint / #355 Take out status).
 //!
 //! Guarantees: AEAD open as `EditCommit` → decode → **`host_pub` required** (fail-closed,
 //! same as Frame/Presence) → verify `host_sig` → update live tip watermark on accept.
 //! On accept tip gap (`scene_rev > last+1`) → `fetch_snapshot` and adopt snapshot `scene_rev`.
 //! SoftLease holder from Commit → [`crate::soft_lease_hint::SoftLeaseHintTable`] (x00f3).
+//! Matching pending Take out `op_id` → [`SharedState::inventory_spawn_batch`] (#355).
 //!
 //! Non-guarantees: Undo UI; predictive local apply of Reparent/SetField; full offline VCS.
 
@@ -95,6 +96,7 @@ pub fn spawn_edit_commit_subscriber(
                         *slot = Some(next);
                     }
                     note_save_commit(&shared, &commit, true);
+                    note_spawn_commit(&shared, &commit, true);
                     note_soft_lease_hint(&shared, &commit);
                     log::info!(
                         "EditCommit accepted op_id={} scene_rev={} lease_holder={}",
@@ -114,6 +116,7 @@ pub fn spawn_edit_commit_subscriber(
                         _ => "other",
                     };
                     note_save_commit(&shared, &commit, false);
+                    note_spawn_commit(&shared, &commit, false);
                     note_soft_lease_hint(&shared, &commit);
                     log::info!(
                         "EditCommit rejected op_id={} reason={} scene_rev={} lease_holder={} hint={hint}",
@@ -186,9 +189,63 @@ fn note_save_commit(shared: &SharedState, commit: &EditCommit, accepted: bool) {
     }
 }
 
+/// Inventory-facing short status for a Take out / spawn reject reason (#355).
+pub(crate) fn spawn_reject_status(reason: u32) -> String {
+    match reason {
+        alchemy_protocol::edit_reject::AUTH => "spawn forbidden (403)".into(),
+        alchemy_protocol::edit_reject::RATE => "spawn rate limited".into(),
+        alchemy_protocol::edit_reject::STALE_PRECONDITION => "spawn conflict (409)".into(),
+        alchemy_protocol::edit_reject::WORLD => "spawn rejected by world".into(),
+        alchemy_protocol::edit_reject::APPLY => "spawn apply failed — retry".into(),
+        alchemy_protocol::edit_reject::PAYLOAD => "invalid spawn payload".into(),
+        alchemy_protocol::edit_reject::SIG => "spawn signature rejected".into(),
+        other => format!("spawn rejected (reason={other})"),
+    }
+}
+
+/// If `commit.op_id` is a pending Take out spawn, publish Inventory status (#355).
+///
+/// Accept with remaining pending → `placed — N pending`; last accept after puts
+/// finish → `placed`. While paced puts are still open, never claim final `placed`
+/// even if the pending set is momentarily empty.
+/// Reject clears that op and surfaces a short reason (other pending may still settle).
+fn note_spawn_commit(shared: &SharedState, commit: &EditCommit, accepted: bool) {
+    let Ok(mut batch) = shared.inventory_spawn_batch.lock() else {
+        return;
+    };
+    if batch.abandoned {
+        return;
+    }
+    if !batch.pending_op_ids.remove(&commit.op_id) {
+        return;
+    }
+    let remaining = batch.pending_op_ids.len();
+
+    if !accepted {
+        if !batch.had_reject {
+            batch.had_reject = true;
+            batch.status = Some(spawn_reject_status(commit.reject_reason));
+        }
+        return;
+    }
+
+    // Keep the first reject visible for the batch (#355).
+    if batch.had_reject {
+        return;
+    }
+
+    batch.status = Some(if remaining == 0 && !batch.puts_active {
+        "placed".to_string()
+    } else if remaining == 0 {
+        "spawn accepted — putting more…".to_string()
+    } else {
+        format!("placed — {remaining} pending")
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::edit_scene_rev_gap_from_prev;
+    use super::{edit_scene_rev_gap_from_prev, spawn_reject_status};
     use std::sync::Mutex;
 
     #[test]
@@ -206,5 +263,21 @@ mod tests {
         let mut g = slot.lock().unwrap();
         *g = Some(g.unwrap().max(tip));
         assert_eq!(*g, Some(5));
+    }
+
+    #[test]
+    fn spawn_reject_status_maps_403_409_world() {
+        assert_eq!(
+            spawn_reject_status(alchemy_protocol::edit_reject::AUTH),
+            "spawn forbidden (403)"
+        );
+        assert_eq!(
+            spawn_reject_status(alchemy_protocol::edit_reject::STALE_PRECONDITION),
+            "spawn conflict (409)"
+        );
+        assert_eq!(
+            spawn_reject_status(alchemy_protocol::edit_reject::WORLD),
+            "spawn rejected by world"
+        );
     }
 }
