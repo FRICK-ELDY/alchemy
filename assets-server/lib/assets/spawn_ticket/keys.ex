@@ -2,11 +2,18 @@ defmodule Assets.SpawnTicket.Keys do
   @moduledoc """
   RS256 signing key for SpawnTicket JWTs + JWKS publication (x00b5).
 
-  Guarantees: key material separate from Origin Cert (`Assets.Vcs.Cert`); public JWKS only.
+  Guarantees:
+  - key material separate from Origin Cert (`Assets.Vcs.Cert`); public JWKS only
+  - relative `spawn_ticket_private_key_path` is rooted at the Mix project root
+    (cwd-independent and survives `mix clean` / Windows priv copy; #365)
+  - production must supply an absolute `SPAWN_TICKET_PRIVATE_KEY_PATH` (see `runtime.exs`)
+
   Non-guarantees: automated rotation / revocation lists.
   """
 
   use GenServer
+
+  require Logger
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -21,6 +28,35 @@ defmodule Assets.SpawnTicket.Keys do
   @spec signer_for_kid(String.t()) :: {:ok, Joken.Signer.t()} | {:error, :unknown_kid}
   def signer_for_kid(kid) when is_binary(kid),
     do: GenServer.call(__MODULE__, {:signer_for_kid, kid})
+
+  @doc """
+  Resolve configured path to an absolute filesystem path.
+
+  Relative paths expand against the Mix project root (source tree `priv/…`), not
+  cwd and not `_build/.../lib/assets` (Windows Mix copies priv into `_build`).
+  Absolute paths are returned unchanged. Production must configure an absolute
+  path via `SPAWN_TICKET_PRIVATE_KEY_PATH`.
+  """
+  @spec resolve_key_path!(Path.t()) :: String.t()
+  def resolve_key_path!(path) when is_binary(path) do
+    case Path.type(path) do
+      :absolute ->
+        path
+
+      _relative ->
+        Path.expand(path, project_root!())
+    end
+  end
+
+  defp project_root! do
+    if Code.ensure_loaded?(Mix.Project) and function_exported?(Mix.Project, :project_file, 0) and
+         is_binary(Mix.Project.project_file()) do
+      Path.dirname(Mix.Project.project_file())
+    else
+      raise ArgumentError,
+            "SpawnTicket relative key path requires Mix project root; set an absolute SPAWN_TICKET_PRIVATE_KEY_PATH"
+    end
+  end
 
   @impl true
   def init(_opts), do: {:ok, nil, {:continue, :load_keys}}
@@ -47,9 +83,14 @@ defmodule Assets.SpawnTicket.Keys do
   end
 
   defp load_key_state! do
-    path = Application.fetch_env!(:assets, :spawn_ticket_private_key_path)
-    pem = load_or_generate_private_key!(path)
+    configured = Application.fetch_env!(:assets, :spawn_ticket_private_key_path)
+    path = resolve_key_path!(configured)
+    {pem, source} = load_or_generate_private_key!(path)
     entry = build_key_entry(pem)
+
+    Logger.info(
+      "spawn_ticket_key source=#{source} configured=#{configured} resolved=#{path} kid=#{entry.kid}"
+    )
 
     %{
       active_signer: entry.signer,
@@ -77,10 +118,10 @@ defmodule Assets.SpawnTicket.Keys do
 
   defp load_or_generate_private_key!(path) do
     if File.exists?(path) do
-      File.read!(path)
+      {File.read!(path), :existing}
     else
       if Application.get_env(:assets, :spawn_ticket_generate_key_on_startup, false) do
-        generate_and_write_key_pair!(path)
+        {generate_and_write_key_pair!(path), :generated}
       else
         raise ArgumentError,
               "SpawnTicket private key not found at #{path}. Key generation is disabled."
@@ -89,6 +130,8 @@ defmodule Assets.SpawnTicket.Keys do
   end
 
   defp generate_and_write_key_pair!(private_path) do
+    Logger.info("spawn_ticket_key generating path=#{private_path}")
+
     jwk = JOSE.JWK.generate_key({:rsa, 2048})
     {_type, private_pem} = JOSE.JWK.to_pem(jwk)
     {_type, public_pem} = JOSE.JWK.to_pem(JOSE.JWK.to_public(jwk))

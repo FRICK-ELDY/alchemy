@@ -44,6 +44,9 @@ config :assets,
   # x00ca Origin Cert v2 Ed25519 kid (keys injected at runtime / test).
   cert_signing_kid: "default",
   # x00b5 SpawnTicket (RS256; separate from Origin Cert Ed25519).
+  # Dev/test default: relative path → Mix project root (source priv/, #365).
+  # Production: runtime.exs requires absolute SPAWN_TICKET_PRIVATE_KEY_PATH
+  # and disables generate_key_on_startup unless SPAWN_TICKET_GENERATE_KEY=true.
   spawn_ticket_issuer: "alchemy-assets",
   spawn_ticket_ttl_seconds: 60,
   spawn_ticket_max_blake3s: 32,
