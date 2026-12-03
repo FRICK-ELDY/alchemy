@@ -22,7 +22,7 @@
 //!   stall Zenoh callbacks. `…/frame/cell/*` is not the default path (debug/ACL helper only)
 //! - **x0107**: host ≤1Hz cell keyframes recover missed soft-puts; client runs **periodic**
 //!   Moore(+lod) exterior prune (AOI-invariant far ghosts) on
-//!   [`AOI_PERIODIC_PRUNE_INTERVAL`]
+//!   [`subscription::AOI_PERIODIC_PRUNE_INTERVAL`]
 //! - x00c2/x00c3: host may soft-put old-cell removes and new-cell upserts on the **same**
 //!   `net_tick`. Client merges same-tick cell samples (cross-cell upsert guard; within-frame
 //!   remove wins). Room same-tick override remains for the Room opt-out path / unit tests
@@ -47,12 +47,13 @@
 
 mod subscription;
 
+#[cfg(test)]
+pub(crate) use subscription::AOI_PERIODIC_PRUNE_INTERVAL;
 pub(crate) use subscription::{
     aoi_periodic_prune_due, lod_center_from_fine, maybe_advance_interest_center, moore_cell_set,
     moore_lod_set, prune_entities_outside_moore, prune_shared_lod_outside,
     prune_shared_outside_moore, snapshot_world_poses_for_epoch, sync_moore_cell_subscribers,
-    sync_moore_lod_subscribers, wire_user_root_xyz, AOI_PERIODIC_PRUNE_INTERVAL,
-    CELL_INTEREST_POLL,
+    sync_moore_lod_subscribers, wire_user_root_xyz, CELL_INTEREST_POLL,
 };
 
 use std::collections::{HashMap, HashSet};
