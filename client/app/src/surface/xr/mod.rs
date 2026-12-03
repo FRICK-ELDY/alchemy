@@ -17,11 +17,14 @@
 //! PBR maps, SteamVR rendermodels path loading; multiview; Bevy;
 //! Virtual Desktop / broken near-sensor auto (F8 still works).
 
+pub(crate) mod backend;
+pub(crate) mod core;
 pub(crate) mod input;
 mod loader;
 mod loco;
 mod math;
 mod render_model;
+pub(crate) mod sample;
 mod wgpu_interop;
 mod wgpu_overlays;
 mod wgpu_session;

@@ -2954,9 +2954,10 @@ mod eye_display_tests {
     }
 
     /// XR / Desktop contract: freeze before reading eye (regression lock on source order).
+    /// x0120: display freeze lives in `XrFrameCore::step` (not OpenXR I/O).
     #[test]
     fn xr_session_freezes_before_user_root_pose() {
-        let src = include_str!("surface/xr/wgpu_session.rs");
+        let src = include_str!("surface/xr/core.rs");
         let freeze = src
             .find("shared.begin_display_frame();")
             .expect("begin_display_frame call");
