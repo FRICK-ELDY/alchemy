@@ -14,6 +14,9 @@ x-assets-environment: &assets-environment
   SECRET_KEY_BASE: ${SECRET_KEY_BASE:?set SECRET_KEY_BASE in .env.prod}
   DATABASE_PATH: /data/assets_prod.sqlite3
   ASSETS_CAS_PATH: /data/cas
+  # #365: absolute secrets path required in prod; generate only when explicitly set.
+  SPAWN_TICKET_PRIVATE_KEY_PATH: ${SPAWN_TICKET_PRIVATE_KEY_PATH:?set SPAWN_TICKET_PRIVATE_KEY_PATH in .env.prod}
+  SPAWN_TICKET_GENERATE_KEY: ${SPAWN_TICKET_GENERATE_KEY:-false}
   ASSETS_CAS_BACKEND: ${ASSETS_CAS_BACKEND:-local}
   AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://host.docker.internal:4002/.well-known/jwks.json}
   ASSETS_S3_BUCKET: ${ASSETS_S3_BUCKET:-}

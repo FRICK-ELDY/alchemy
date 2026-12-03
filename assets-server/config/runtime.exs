@@ -108,12 +108,26 @@ if config_env() != :test do
   end
 
   # x00b5 SpawnTicket signing key (separate from Origin Cert).
-  if key_path = System.get_env("SPAWN_TICKET_PRIVATE_KEY_PATH") do
-    config :assets, spawn_ticket_private_key_path: key_path
-  end
+  # Prod requirements live in the `:prod` block below (#365).
+  if config_env() != :prod do
+    case System.get_env("SPAWN_TICKET_PRIVATE_KEY_PATH") do
+      path when is_binary(path) and path != "" ->
+        config :assets, spawn_ticket_private_key_path: path
 
-  if System.get_env("SPAWN_TICKET_GENERATE_KEY") in ~w(true 1) do
-    config :assets, spawn_ticket_generate_key_on_startup: true
+      _ ->
+        :ok
+    end
+
+    case System.get_env("SPAWN_TICKET_GENERATE_KEY") do
+      value when value in ~w(true 1) ->
+        config :assets, spawn_ticket_generate_key_on_startup: true
+
+      value when value in ~w(false 0) ->
+        config :assets, spawn_ticket_generate_key_on_startup: false
+
+      _ ->
+        :ok
+    end
   end
 
   if iss = System.get_env("SPAWN_TICKET_ISSUER") do
@@ -265,9 +279,28 @@ if config_env() == :prod do
     System.get_env("DATABASE_PATH") ||
       raise "environment variable DATABASE_PATH is missing."
 
+  # #365: never fall back to a cwd-relative default in production.
+  spawn_ticket_key_path =
+    case System.get_env("SPAWN_TICKET_PRIVATE_KEY_PATH") do
+      path when is_binary(path) and path != "" ->
+        path
+
+      _ ->
+        raise "environment variable SPAWN_TICKET_PRIVATE_KEY_PATH is missing (absolute path required)."
+    end
+
+  if Path.type(spawn_ticket_key_path) != :absolute do
+    raise "SPAWN_TICKET_PRIVATE_KEY_PATH must be an absolute path (got: #{inspect(spawn_ticket_key_path)})"
+  end
+
   config :assets, AssetsWeb.Endpoint,
     http: [ip: {0, 0, 0, 0}, port: port],
     secret_key_base: secret_key_base
 
   config :assets, Assets.Repo, database: database, pool_size: 5
+
+  config :assets,
+    spawn_ticket_private_key_path: spawn_ticket_key_path,
+    spawn_ticket_generate_key_on_startup:
+      System.get_env("SPAWN_TICKET_GENERATE_KEY") in ~w(true 1)
 end

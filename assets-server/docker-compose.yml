@@ -15,6 +15,9 @@ services:
       PORT: "4004"
       DATABASE_PATH: /app/priv/assets_dev.sqlite3
       ASSETS_CAS_PATH: /app/priv/cas
+      # #365: absolute path so cwd cannot relocate the signing key.
+      SPAWN_TICKET_PRIVATE_KEY_PATH: /app/priv/spawn_ticket_private.pem
+      SPAWN_TICKET_GENERATE_KEY: "true"
       AUTH_JWKS_URL: http://host.docker.internal:4002/.well-known/jwks.json
       # PlaceRead (x006b): container loopback is not the host world — use gateway.
       WORLD_BASE_URL: http://host.docker.internal:4003

@@ -130,6 +130,8 @@ services:
       PORT: "4004"
       DATABASE_PATH: /app/priv/assets_dev.sqlite3
       ASSETS_CAS_PATH: /app/priv/cas
+      SPAWN_TICKET_PRIVATE_KEY_PATH: /app/priv/spawn_ticket_private.pem
+      SPAWN_TICKET_GENERATE_KEY: "true"
       AUTH_JWKS_URL: http://auth:4002/.well-known/jwks.json
       ASSETS_CAS_BACKEND: local
     volumes:
