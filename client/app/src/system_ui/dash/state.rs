@@ -3,8 +3,8 @@
 //! Guarantees: public state shape and chrome/form CAS helpers match pre-split.
 //! Non-guarantees: UI art; further field renaming.
 
-use super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
 use super::super::layout::{Color, Rect, WidgetId};
+use super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
 use crate::access_level::AccessLevel;
 use crate::operator_prefs::{OperatorKind, CUSTOM_DEFAULT_HOST};
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};

@@ -19,7 +19,9 @@ pub enum KeyboardSinkPlan {
     /// IME chrome keys ignored (Desktop / secret).
     Ignore,
     /// Clear focus; optionally queue CancelComposition first.
-    Hide { cancel_ime: bool },
+    Hide {
+        cancel_ime: bool,
+    },
 }
 
 /// Route a keyboard producer event given XR KB arming and secret focus (P0-1).

@@ -51,7 +51,8 @@ pub(crate) use subscription::{
     aoi_periodic_prune_due, lod_center_from_fine, maybe_advance_interest_center, moore_cell_set,
     moore_lod_set, prune_entities_outside_moore, prune_shared_lod_outside,
     prune_shared_outside_moore, snapshot_world_poses_for_epoch, sync_moore_cell_subscribers,
-    sync_moore_lod_subscribers, wire_user_root_xyz, AOI_PERIODIC_PRUNE_INTERVAL, CELL_INTEREST_POLL,
+    sync_moore_lod_subscribers, wire_user_root_xyz, AOI_PERIODIC_PRUNE_INTERVAL,
+    CELL_INTEREST_POLL,
 };
 
 use std::collections::{HashMap, HashSet};

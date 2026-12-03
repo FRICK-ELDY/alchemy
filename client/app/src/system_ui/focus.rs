@@ -89,7 +89,10 @@ mod tests {
         assert!(accepts_text_input(&s));
         assert!(wants_ime(&s));
         assert!(!focus_is_secret(s.home_focus));
-        assert!(secret_focus_entered(s.home_focus, Some(HomeField::Password)));
+        assert!(secret_focus_entered(
+            s.home_focus,
+            Some(HomeField::Password)
+        ));
         s.home_focus = Some(HomeField::Password);
         assert!(focus_is_secret(s.home_focus));
         assert!(accepts_text_input(&s));

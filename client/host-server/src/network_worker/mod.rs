@@ -42,15 +42,15 @@ pub use publish::{
     plan_lod_soft_puts, CellSoftPut, CELL_KEYFRAME_MIN_INTERVAL, CELL_PUBLISHER_CACHE_MAX,
     LOD_MIN_INTERVAL, LOD_PUBLISHER_CACHE_MAX,
 };
-#[allow(unused_imports)]
-pub use types::{
-    FrameSample, ManifestJob, ManifestReason, NetworkWorkerConfig, NetworkWorkerHandles, Pose,
-    PresenceJob, PublishStats, PublishStatsWindow,
-};
 #[cfg(test)]
 use publish::{
     apply_last_wire_cell, bucket_upserts_by_cell, collect_keyframe_entities,
     lru_evicts_before_insert, pick_lru_victim,
+};
+#[allow(unused_imports)]
+pub use types::{
+    FrameSample, ManifestJob, ManifestReason, NetworkWorkerConfig, NetworkWorkerHandles, Pose,
+    PresenceJob, PublishStats, PublishStatsWindow,
 };
 
 #[cfg(test)]

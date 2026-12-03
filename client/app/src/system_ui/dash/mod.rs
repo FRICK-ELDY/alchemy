@@ -22,18 +22,18 @@ mod settings;
 mod state;
 mod worlds;
 
+pub(crate) use self::chrome::build_chrome_view;
+pub(crate) use self::home::{build_exit_view, build_home_view};
+pub(crate) use self::inventory::build_inventory_view;
+#[cfg(test)]
+pub(crate) use self::state::fold_chrome_ascii_punct;
+#[cfg(test)]
+pub use self::state::interact_color;
 pub use self::state::{
     access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge, DashState,
     DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab, SharedDashLogic,
     SharedDashStore, SESSION_NAME_MAX,
 };
-#[cfg(test)]
-pub use self::state::interact_color;
-#[cfg(test)]
-pub(crate) use self::state::fold_chrome_ascii_punct;
-pub(crate) use self::chrome::build_chrome_view;
-pub(crate) use self::home::{build_exit_view, build_home_view};
-pub(crate) use self::inventory::build_inventory_view;
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
 // be re-exported further; `allow` documents the intentional parent-namespace bridge.
@@ -90,7 +90,6 @@ fn field_value(state: &DashState, field: HomeField) -> String {
         HomeField::KickSub => state.room_kick_sub.clone(),
     }
 }
-
 
 // Chrome / enter live in build_chrome_view (x00ff) via AdaptedViewBuilder (paint · x0100).
 type PageViewBuilder<'a> = AdaptedViewBuilder<'a>;
