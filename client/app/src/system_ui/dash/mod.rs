@@ -818,12 +818,7 @@ mod tests {
             ..Default::default()
         };
         assert!(session_shell_unchanged_on_xr_write(
-            &mut store,
-            &xr,
-            true,
-            true,
-            true,
-            true
+            &mut store, &xr, true, true, true, true
         ));
     }
 

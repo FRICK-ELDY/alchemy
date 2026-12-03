@@ -1164,7 +1164,8 @@ impl XrFrameCore {
             | UiAction::WorldsTakeover
             | UiAction::RoomKick => {
                 self.ui.state.home_status =
-                    "Worlds / Join / Kick HTTP is Desktop-only this Slice (use Desktop; → x0124)".into();
+                    "Worlds / Join / Kick HTTP is Desktop-only this Slice (use Desktop; → x0124)"
+                        .into();
                 self.ui.state.worlds_status = self.ui.state.home_status.clone();
                 self.ui.state.room_kick_status = "Kick HTTP is Desktop-only this Slice".into();
                 self.ui.mark_dash_form_dirty();
