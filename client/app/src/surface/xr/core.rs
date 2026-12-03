@@ -1089,6 +1089,7 @@ impl XrFrameCore {
             }
             UiAction::AuthLogout => {
                 shared.presentation.request_leave();
+                self.ui.state.end_session_enter();
                 self.ui.state.worlds_waiting_host = false;
                 self.ui.state.worlds_host_disconnect = false;
                 self.ui.state.worlds_can_host_rescue = false;
@@ -1118,6 +1119,7 @@ impl XrFrameCore {
             }
             UiAction::WorldsLeave => {
                 shared.presentation.request_session_leave();
+                self.ui.state.end_session_enter();
                 self.ui.state.worlds_waiting_host = false;
                 self.ui.state.worlds_host_disconnect = false;
                 self.ui.state.worlds_in_room = false;
