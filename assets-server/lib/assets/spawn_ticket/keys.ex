@@ -49,14 +49,12 @@ defmodule Assets.SpawnTicket.Keys do
   end
 
   defp project_root! do
-    cond do
-      Code.ensure_loaded?(Mix.Project) and function_exported?(Mix.Project, :project_file, 0) and
-          is_binary(Mix.Project.project_file()) ->
-        Path.dirname(Mix.Project.project_file())
-
-      true ->
-        raise ArgumentError,
-              "SpawnTicket relative key path requires Mix project root; set an absolute SPAWN_TICKET_PRIVATE_KEY_PATH"
+    if Code.ensure_loaded?(Mix.Project) and function_exported?(Mix.Project, :project_file, 0) and
+         is_binary(Mix.Project.project_file()) do
+      Path.dirname(Mix.Project.project_file())
+    else
+      raise ArgumentError,
+            "SpawnTicket relative key path requires Mix project root; set an absolute SPAWN_TICKET_PRIVATE_KEY_PATH"
     end
   end
 
