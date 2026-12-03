@@ -135,10 +135,13 @@ pub enum WidgetId {
     HierarchyRow5,
     HierarchyRow6,
     HierarchyRow7,
-    /// Onboarding Step1 (operator select).
+    /// Onboarding Step1 (connection list): FRICK public Connect.
     OperatorOfficial,
+    /// Browse federation footer (Coming soon).
     OperatorFederation,
+    /// Direct connect Connect button.
     OperatorCustom,
+    /// Direct connect host / Auth URL field.
     OperatorCustomHost,
     Step1Next,
     Step1Back,

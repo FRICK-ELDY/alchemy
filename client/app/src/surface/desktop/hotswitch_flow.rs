@@ -94,9 +94,9 @@ pub(super) fn poll_presentation_requests(
         ui.state.home_create_open = false;
         ui.state.shell = OnboardingShell::Step1Operator;
         ui.state.home_status = if had_zenoh {
-            "Signed out — Leave sent; select a server operator".into()
+            "Signed out — Leave sent; choose where to connect".into()
         } else {
-            "Signed out — local only; select a server operator".into()
+            "Signed out — local only; choose where to connect".into()
         };
         ui.state.open = true;
         ui.state.tab = DashTab::Home;

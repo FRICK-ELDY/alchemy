@@ -1,11 +1,12 @@
-//! Step1 operator / Federation stub / MainHub (Participation | Organizing) views.
+//! Step1 connection list / Federation stub / MainHub (Participation | Organizing) views.
 
 use super::*;
 
-const OFFICIAL_CARD: Color = Color::rgba(0.12, 0.28, 0.22, 1.0);
-const FED_CARD: Color = Color::rgba(0.22, 0.14, 0.32, 1.0);
-const CUSTOM_CARD: Color = Color::rgba(0.12, 0.22, 0.32, 1.0);
 const SELECT_RING: Color = Color::rgba(0.45, 0.85, 0.95, 1.0);
+const LIST_ROW: Color = Color::rgba(0.12, 0.22, 0.28, 1.0);
+const DIRECT_PANEL: Color = Color::rgba(0.12, 0.16, 0.22, 1.0);
+const STEP1_CONNECT_W: f32 = 108.0;
+const STEP1_GAP: f32 = 12.0;
 
 pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashState) {
     let body = page_body_rect(state);
@@ -27,97 +28,161 @@ fn build_step1_operator_view_inner(
 ) {
     view.push_label(
         Rect::new(cx, cy0, cw, 28.0),
-        "SELECT SERVER OPERATOR",
+        "Choose where to connect",
         TEXT,
         2.5,
     );
+    view.push_label(
+        Rect::new(cx, cy0 + 32.0, cw, 20.0),
+        "You can change this later in Settings.",
+        MUTED,
+        1.1,
+    );
 
-    let gap = 16.0;
-    let card_w = ((cw - gap * 2.0) / 3.0).max(120.0);
-    let card_h = (ch - 100.0).clamp(180.0, 280.0);
-    let card_y = cy0 + 48.0;
-    let cards = [
-        (
-            WidgetId::OperatorOfficial,
-            OperatorKind::Official,
-            "OFFICIAL SERVER",
-            "Pre-configured & Recommended",
-            OFFICIAL_CARD,
-        ),
-        (
-            WidgetId::OperatorFederation,
-            OperatorKind::Federation,
-            "COMMUNITY FEDERATION",
-            "Connect with Federated Worlds",
-            FED_CARD,
-        ),
-        (
-            WidgetId::OperatorCustom,
-            OperatorKind::Custom,
-            "CUSTOM URL",
-            "Self-Hosted or Localhost",
-            CUSTOM_CARD,
-        ),
-    ];
-    for (i, (id, kind, title, sub, base)) in cards.iter().enumerate() {
-        let x = cx + i as f32 * (card_w + gap);
-        let r = Rect::new(x, card_y, card_w, card_h);
-        let selected = state.operator == *kind;
-        if selected {
-            view.push_rect(
-                Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0),
-                SELECT_RING,
-            );
-        }
-        view.push_rect(r, state.interact(*id, *base));
-        view.push_label(
-            Rect::new(x + 12.0, card_y + 24.0, card_w - 24.0, 40.0),
-            *title,
-            TEXT,
-            1.4,
-        );
-        view.push_label(
-            Rect::new(x + 12.0, card_y + card_h - 40.0, card_w - 24.0, 28.0),
-            *sub,
-            MUTED,
-            1.0,
-        );
-        view.register_hit(*id, r);
+    let mut y = cy0 + 64.0;
 
-        if *kind == OperatorKind::Custom {
-            let field = Rect::new(x + 12.0, card_y + 90.0, card_w - 24.0, 36.0);
-            let focused = state.custom_host_focus;
-            let selected = focused && state.field_select_all;
-            let fc = if selected {
-                ACCENT
-            } else if focused {
-                FIELD_FOCUS
-            } else {
-                FIELD
-            };
-            view.push_rect(field, state.interact(WidgetId::OperatorCustomHost, fc));
-            let mut shown = state.custom_host.clone();
-            if focused && !state.ime_preedit_paint.is_empty() {
-                shown.push_str(&state.ime_preedit_paint);
-            }
-            if shown.is_empty() {
-                shown = if focused {
-                    "_".into()
-                } else {
-                    CUSTOM_DEFAULT_HOST.into()
-                };
-            } else if focused && !selected {
-                shown.push('_');
-            }
-            view.push_label(
-                Rect::new(field.x + 8.0, field.y + 8.0, field.w - 16.0, 20.0),
-                &shown,
-                TEXT,
-                1.2,
-            );
-            view.register_hit(WidgetId::OperatorCustomHost, field);
-        }
+    view.push_label(
+        Rect::new(cx, y, cw, 18.0),
+        "Create a new connection",
+        TEXT,
+        1.3,
+    );
+    y += 26.0;
+
+    let direct = Rect::new(cx, y, cw, 56.0);
+    let direct_selected = state.operator == OperatorKind::Custom;
+    if direct_selected {
+        view.push_rect(
+            Rect::new(
+                direct.x - 3.0,
+                direct.y - 3.0,
+                direct.w + 6.0,
+                direct.h + 6.0,
+            ),
+            SELECT_RING,
+        );
     }
+    view.push_rect(direct, DIRECT_PANEL);
+
+    let field = Rect::new(
+        cx + 12.0,
+        y + 10.0,
+        (cw - 24.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0),
+        36.0,
+    );
+    let connect_custom = Rect::new(
+        field.x + field.w + STEP1_GAP,
+        y + 10.0,
+        STEP1_CONNECT_W,
+        36.0,
+    );
+    let focused = state.custom_host_focus;
+    let field_selected = focused && state.field_select_all;
+    let fc = if field_selected {
+        ACCENT
+    } else if focused {
+        FIELD_FOCUS
+    } else {
+        FIELD
+    };
+    view.push_rect(field, state.interact(WidgetId::OperatorCustomHost, fc));
+    let mut shown = state.custom_host.clone();
+    if focused && !state.ime_preedit_paint.is_empty() {
+        shown.push_str(&state.ime_preedit_paint);
+    }
+    if shown.is_empty() {
+        shown = if focused {
+            "_".into()
+        } else {
+            CUSTOM_DEFAULT_HOST.into()
+        };
+    } else if focused && !field_selected {
+        shown.push('_');
+    }
+    view.push_label(
+        Rect::new(field.x + 8.0, field.y + 8.0, field.w - 16.0, 20.0),
+        &shown,
+        TEXT,
+        1.2,
+    );
+    view.register_hit(WidgetId::OperatorCustomHost, field);
+
+    view.push_rect(
+        connect_custom,
+        state.interact(WidgetId::OperatorCustom, ACCENT),
+    );
+    view.push_label(
+        Rect::new(
+            connect_custom.x + 16.0,
+            connect_custom.y + 8.0,
+            connect_custom.w - 32.0,
+            20.0,
+        ),
+        "Connect",
+        TEXT,
+        1.3,
+    );
+    view.register_hit(WidgetId::OperatorCustom, connect_custom);
+    y += 72.0;
+
+    view.push_label(Rect::new(cx, y, cw, 18.0), "Connections", TEXT, 1.3);
+    y += 26.0;
+
+    let row_h = 64.0;
+    let row = Rect::new(cx, y, cw, row_h);
+    let label_w = (cw - 32.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0);
+    let frick_selected = state.operator == OperatorKind::Official;
+    if frick_selected {
+        view.push_rect(
+            Rect::new(row.x - 3.0, row.y - 3.0, row.w + 6.0, row.h + 6.0),
+            SELECT_RING,
+        );
+    }
+    view.push_rect(row, LIST_ROW);
+    view.push_label(
+        Rect::new(cx + 16.0, y + 12.0, label_w, 22.0),
+        FRICK_PUBLIC_DISPLAY_NAME,
+        TEXT,
+        1.5,
+    );
+    view.push_label(
+        Rect::new(cx + 16.0, y + 36.0, label_w, 18.0),
+        FRICK_PUBLIC_DISPLAY_HOST,
+        MUTED,
+        1.1,
+    );
+    let connect_frick = Rect::new(
+        cx + cw - 12.0 - STEP1_CONNECT_W,
+        y + (row_h - 36.0) * 0.5,
+        STEP1_CONNECT_W,
+        36.0,
+    );
+    view.push_rect(
+        connect_frick,
+        state.interact(WidgetId::OperatorOfficial, ACCENT),
+    );
+    view.push_label(
+        Rect::new(
+            connect_frick.x + 16.0,
+            connect_frick.y + 8.0,
+            connect_frick.w - 32.0,
+            20.0,
+        ),
+        "Connect",
+        TEXT,
+        1.3,
+    );
+    view.register_hit(WidgetId::OperatorOfficial, connect_frick);
+
+    let browse = Rect::new(cx, cy0 + ch - 40.0, cw.min(360.0), 32.0);
+    view.push_rect(browse, state.interact(WidgetId::OperatorFederation, BTN));
+    view.push_label(
+        Rect::new(browse.x + 12.0, browse.y + 8.0, browse.w - 24.0, 16.0),
+        "Browse federation (Coming soon)",
+        MUTED,
+        1.1,
+    );
+    view.register_hit(WidgetId::OperatorFederation, browse);
 }
 
 pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashState) {
@@ -140,13 +205,13 @@ fn build_federation_stub_view_inner(
 ) {
     view.push_label(
         Rect::new(cx, cy0, cw, 22.0),
-        "STEP 1 / 3 - COMMUNITY FEDERATION",
+        "Browse federation",
         MUTED,
         1.2,
     );
     view.push_label(
         Rect::new(cx, cy0 + 36.0, cw, 24.0),
-        "Federation directory (stub)",
+        "Federation directory (Coming soon)",
         TEXT,
         2.0,
     );
