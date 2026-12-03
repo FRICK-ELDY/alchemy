@@ -545,7 +545,11 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     Ok(())
 }
 
-fn locate_aim(aim: &xr::Space, stage: &xr::Space, time: xr::Time) -> Option<(glam::Vec3, glam::Quat)> {
+fn locate_aim(
+    aim: &xr::Space,
+    stage: &xr::Space,
+    time: xr::Time,
+) -> Option<(glam::Vec3, glam::Quat)> {
     let Ok(l) = aim.locate(stage, time) else {
         return None;
     };
@@ -559,7 +563,6 @@ fn locate_aim(aim: &xr::Space, stage: &xr::Space, time: xr::Time) -> Option<(gla
         None
     }
 }
-
 
 #[allow(clippy::too_many_arguments)] // OpenXR profile bindings need each Action handle.
 fn suggest_bindings(

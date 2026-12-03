@@ -164,7 +164,6 @@ pub struct XrFrameDraw {
     pub smooth_aim: Option<(Vec3, Quat)>,
 }
 
-
 /// One XR session's backend-agnostic frame logic.
 pub struct XrFrameCore {
     pub ui: SystemUi,
@@ -332,7 +331,8 @@ impl XrFrameCore {
                     self.context_board = None;
                     self.context_leave_miss = 0;
                 }
-                self.context_radial.set_status("Save timed out (Desktop busy?)");
+                self.context_radial
+                    .set_status("Save timed out (Desktop busy?)");
                 self.context_save_owner = None;
             }
         }
@@ -519,9 +519,9 @@ impl XrFrameCore {
         let aim_left_pose = input.aim[0];
         let aim_right_pose = input.aim[1];
         let laser_cfg = self.ui.state.laser;
-        let mut smooth_left =
-            self.laser
-                .smooth_hand(HandSide::Left, aim_left_pose, &laser_cfg, dt);
+        let mut smooth_left = self
+            .laser
+            .smooth_hand(HandSide::Left, aim_left_pose, &laser_cfg, dt);
         let mut smooth_right =
             self.laser
                 .smooth_hand(HandSide::Right, aim_right_pose, &laser_cfg, dt);
