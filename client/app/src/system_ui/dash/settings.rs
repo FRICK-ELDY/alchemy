@@ -383,10 +383,12 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
         let btn_y = adv_y + 108.0;
         let join = Rect::new(cx + 24.0, btn_y, 160.0, 40.0);
         let start = Rect::new(cx + 200.0, btn_y, 180.0, 40.0);
-        let advanced_session_ok = state.home_logged_in_as.is_some()
-            && state.home_session_actions_enabled
-            && !state.session_shell_active();
-        if advanced_session_ok {
+        // Join stays Desktop-owned HTTP until x0124. Start is PCVR-delegable (x0123).
+        let signed_in = state.home_logged_in_as.is_some();
+        let not_in_session = !state.session_shell_active();
+        let join_ok = signed_in && state.home_session_actions_enabled && not_in_session;
+        let start_ok = signed_in && not_in_session;
+        if join_ok {
             view.push_rect(join, state.interact(WidgetId::SettingsJoinRoom, BTN));
             view.push_label(
                 Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 20.0),
@@ -395,6 +397,23 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
                 1.3,
             );
             view.register_hit(WidgetId::SettingsJoinRoom, join);
+        } else {
+            let join_l = if state.session_shell_active() {
+                "Join (Leave first)"
+            } else if state.home_logged_in_as.is_none() {
+                "Join (sign in)"
+            } else {
+                "Join (Desktop)"
+            };
+            view.push_rect(join, BTN);
+            view.push_label(
+                Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 20.0),
+                join_l,
+                MUTED,
+                1.2,
+            );
+        }
+        if start_ok {
             view.push_rect(
                 start,
                 state.interact(WidgetId::SettingsStartSession, ACCENT),
@@ -407,20 +426,11 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
             );
             view.register_hit(WidgetId::SettingsStartSession, start);
         } else {
-            let (join_l, start_l) = if state.session_shell_active() {
-                ("Join (Leave first)", "Start (Leave first)")
-            } else if state.home_logged_in_as.is_none() {
-                ("Join (sign in)", "Start (sign in)")
+            let start_l = if state.session_shell_active() {
+                "Start (Leave first)"
             } else {
-                ("Join (Desktop)", "Start (Desktop)")
+                "Start (sign in)"
             };
-            view.push_rect(join, BTN);
-            view.push_label(
-                Rect::new(join.x + 12.0, join.y + 10.0, join.w - 24.0, 20.0),
-                join_l,
-                MUTED,
-                1.2,
-            );
             view.push_rect(start, BTN);
             view.push_label(
                 Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 20.0),

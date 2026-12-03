@@ -369,8 +369,10 @@ impl Default for DashState {
 ///
 /// Not shared (per-surface): `time_label` / `fps_label` / `canvas_*` / `hover` /
 /// `pressed` / `home_session_actions_enabled` / `hotswitch_available` /
-/// derived `hotswitch_label` / `home_password` / `worlds_*` / `in_session_peer` /
-/// `inventory_live_peer`.
+/// derived `hotswitch_label` / `home_password` / catalog `worlds_*` rows /
+/// `in_session_peer` / `inventory_live_peer` / poll timers / enter modal logs.
+/// Session-shell flags below (`worlds_waiting_host` …) **are** chrome-synced
+/// (Desktop authors; XR latches into local `worlds_*` - x0123).
 /// Hotswitch auto/suppressed SoT is [`crate::surface::PresentationGate`], not here.
 /// Room Save soft-enable + status are chrome-synced (Desktop authors - x00b7).
 #[derive(Clone, Debug)]
@@ -411,6 +413,20 @@ pub struct SharedDashLogic {
     pub room_save_enabled: bool,
     /// Desktop Save status line. XR echoes into `room_save_status` (x00b7).
     pub room_save_status: String,
+    /// Desktop Waiting-for-host (x0123). XR latches into local `worlds_waiting_host`.
+    pub worlds_waiting_host: bool,
+    /// Desktop Host Rescue eligibility (x0123). XR latches into local `worlds_can_host_rescue`.
+    pub worlds_can_host_rescue: bool,
+    /// Desktop Takeover eligibility (x0123 UI sync; execute → x0124).
+    pub worlds_can_takeover: bool,
+    /// Desktop nominated-host flag (x0123). XR latches into local `worlds_nominated_host`.
+    pub worlds_nominated_host: bool,
+    /// Desktop KeyStale shell (x0123). XR latches into local `worlds_key_stale`.
+    pub worlds_key_stale: bool,
+    /// Desktop host-disconnect Waiting copy (x0123).
+    pub worlds_host_disconnect: bool,
+    /// Desktop joined-room shell (x0123). XR latches into local `worlds_in_room`.
+    pub worlds_in_room: bool,
 }
 
 impl Default for SharedDashLogic {
@@ -454,6 +470,21 @@ fn dash_inventory_live_for_store(s: &DashState) -> bool {
     }
 }
 
+/// Desktop authors session-shell worlds_* into SharedDash; XR ignores them for chrome_eq
+/// so a chrome push cannot force a revision bump / clobber (x0123).
+fn session_shell_worlds_eq(logic: &SharedDashLogic, s: &DashState) -> bool {
+    if !s.home_session_actions_enabled {
+        return true;
+    }
+    logic.worlds_waiting_host == s.worlds_waiting_host
+        && logic.worlds_can_host_rescue == s.worlds_can_host_rescue
+        && logic.worlds_can_takeover == s.worlds_can_takeover
+        && logic.worlds_nominated_host == s.worlds_nominated_host
+        && logic.worlds_key_stale == s.worlds_key_stale
+        && logic.worlds_host_disconnect == s.worlds_host_disconnect
+        && logic.worlds_in_room == s.worlds_in_room
+}
+
 impl SharedDashLogic {
     pub fn from_state(s: &DashState) -> Self {
         Self {
@@ -489,6 +520,42 @@ impl SharedDashLogic {
             inventory_live: dash_inventory_live_for_store(s),
             room_save_enabled: s.room_save_enabled,
             room_save_status: s.room_save_status.clone(),
+            // Desktop SoT only; XR from_state must not seed false over a live store.
+            worlds_waiting_host: if s.home_session_actions_enabled {
+                s.worlds_waiting_host
+            } else {
+                false
+            },
+            worlds_can_host_rescue: if s.home_session_actions_enabled {
+                s.worlds_can_host_rescue
+            } else {
+                false
+            },
+            worlds_can_takeover: if s.home_session_actions_enabled {
+                s.worlds_can_takeover
+            } else {
+                false
+            },
+            worlds_nominated_host: if s.home_session_actions_enabled {
+                s.worlds_nominated_host
+            } else {
+                false
+            },
+            worlds_key_stale: if s.home_session_actions_enabled {
+                s.worlds_key_stale
+            } else {
+                false
+            },
+            worlds_host_disconnect: if s.home_session_actions_enabled {
+                s.worlds_host_disconnect
+            } else {
+                false
+            },
+            worlds_in_room: if s.home_session_actions_enabled {
+                s.worlds_in_room
+            } else {
+                false
+            },
         }
     }
 
@@ -508,6 +575,7 @@ impl SharedDashLogic {
             && self.inventory_live == dash_inventory_live_for_store(s)
             && self.room_save_enabled == s.room_save_enabled
             && self.room_save_status == s.room_save_status
+            && session_shell_worlds_eq(self, s)
     }
 
     pub fn form_eq(&self, s: &DashState) -> bool {
@@ -547,6 +615,17 @@ impl SharedDashLogic {
         self.inventory_live = dash_inventory_live_for_store(s);
         self.room_save_enabled = s.room_save_enabled;
         self.room_save_status = s.room_save_status.clone();
+        // Desktop authors session-shell worlds_* SoT. XR only latches on apply and must
+        // not clobber the store when pushing unrelated chrome (x0123).
+        if s.home_session_actions_enabled {
+            self.worlds_waiting_host = s.worlds_waiting_host;
+            self.worlds_can_host_rescue = s.worlds_can_host_rescue;
+            self.worlds_can_takeover = s.worlds_can_takeover;
+            self.worlds_nominated_host = s.worlds_nominated_host;
+            self.worlds_key_stale = s.worlds_key_stale;
+            self.worlds_host_disconnect = s.worlds_host_disconnect;
+            self.worlds_in_room = s.worlds_in_room;
+        }
     }
 
     /// Write form fields only (push path - does not touch chrome / password).
@@ -578,8 +657,9 @@ impl SharedDashLogic {
             s.open = self.open;
         }
         // Session flags before tab gates: XR must see peer `in_session` /
-        // `inventory_live` in the same chrome update as `tab=Room|Inventory`
-        // (x007f / x00b6). Desktop never latches peer bits into `*_peer`.
+        // `inventory_live` / session-shell worlds_* in the same chrome update as
+        // `tab=Room|Inventory` (x007f / x00b6 / x0123). Desktop never latches
+        // peer bits into `*_peer` or local `worlds_*` shell flags.
         if s.home_session_actions_enabled {
             if s.in_session_peer {
                 s.in_session_peer = false;
@@ -589,7 +669,7 @@ impl SharedDashLogic {
                 s.inventory_live_peer = false;
                 changed = true;
             }
-            // Desktop owns room_save_*; peer chrome must not overwrite.
+            // Desktop owns room_save_* and worlds_* shell; peer chrome must not overwrite.
         } else {
             if s.in_session_peer != self.in_session {
                 s.in_session_peer = self.in_session;
@@ -605,6 +685,34 @@ impl SharedDashLogic {
             }
             if s.room_save_status != self.room_save_status {
                 s.room_save_status = self.room_save_status.clone();
+                changed = true;
+            }
+            if s.worlds_waiting_host != self.worlds_waiting_host {
+                s.worlds_waiting_host = self.worlds_waiting_host;
+                changed = true;
+            }
+            if s.worlds_can_host_rescue != self.worlds_can_host_rescue {
+                s.worlds_can_host_rescue = self.worlds_can_host_rescue;
+                changed = true;
+            }
+            if s.worlds_can_takeover != self.worlds_can_takeover {
+                s.worlds_can_takeover = self.worlds_can_takeover;
+                changed = true;
+            }
+            if s.worlds_nominated_host != self.worlds_nominated_host {
+                s.worlds_nominated_host = self.worlds_nominated_host;
+                changed = true;
+            }
+            if s.worlds_key_stale != self.worlds_key_stale {
+                s.worlds_key_stale = self.worlds_key_stale;
+                changed = true;
+            }
+            if s.worlds_host_disconnect != self.worlds_host_disconnect {
+                s.worlds_host_disconnect = self.worlds_host_disconnect;
+                changed = true;
+            }
+            if s.worlds_in_room != self.worlds_in_room {
+                s.worlds_in_room = self.worlds_in_room;
                 changed = true;
             }
         }

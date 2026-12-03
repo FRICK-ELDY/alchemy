@@ -199,7 +199,9 @@ pub struct XrFrameCore {
 impl XrFrameCore {
     pub fn new(shared: &SharedState) -> Self {
         let mut ui = SystemUi::new();
-        ui.state.home_session_actions_enabled = true;
+        // false: Desktop authors session shell / Inventory Live peers (x007f / x0123).
+        // Start/HostRescue still emit UiAction; this surface delegates via PresentationGate.
+        ui.state.home_session_actions_enabled = false;
         ui.vr_keyboard_enabled = true;
         ui.state.home_room_id = shared.get_room_id().to_string();
         ui.state.hotswitch_available = false;
@@ -1136,16 +1138,34 @@ impl XrFrameCore {
                 self.ui.mark_dash_form_dirty();
                 self.ui.rebuild();
             }
-            UiAction::StartSession
-            | UiAction::JoinRoom
+            UiAction::StartSession => {
+                // x0123: PCVR companion owns HTTP/Zenoh/HostSupervisor — pull form on Desktop.
+                self.ui.push_dash_logic(shared);
+                shared.presentation.request_start_session();
+                self.ui.state.home_status =
+                    "Starting session… (Desktop owns host HTTP/Zenoh)".into();
+                self.ui.mark_dash_form_dirty();
+                self.ui.rebuild();
+            }
+            UiAction::WorldsHostRescue => {
+                // x0123: push chrome so Desktop sees server_operator; rescue eligibility stays Desktop-local.
+                self.ui.push_dash_logic(shared);
+                shared.presentation.request_host_rescue();
+                self.ui.state.worlds_status =
+                    "Hosting… (Desktop owns Host Rescue HTTP/Zenoh)".into();
+                self.ui.state.home_status = self.ui.state.worlds_status.clone();
+                self.ui.mark_dash_form_dirty();
+                self.ui.rebuild();
+            }
+            UiAction::JoinRoom
             | UiAction::WorldsRefresh
             | UiAction::WorldsJoinGuest
             | UiAction::WorldsHostRoom
-            | UiAction::WorldsHostRescue
             | UiAction::WorldsTakeover
             | UiAction::RoomKick => {
                 self.ui.state.home_status =
-                    "Worlds / Start/Join / Kick HTTP is Desktop-only this Slice (use silent login or Desktop)".into();
+                    "Worlds / Join / Kick HTTP is Desktop-only this Slice (use Desktop; → x0124)"
+                        .into();
                 self.ui.state.worlds_status = self.ui.state.home_status.clone();
                 self.ui.state.room_kick_status = "Kick HTTP is Desktop-only this Slice".into();
                 self.ui.mark_dash_form_dirty();

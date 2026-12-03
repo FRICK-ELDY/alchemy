@@ -21,7 +21,7 @@ use super::job::{discard_auth_job, AuthJobOutcome};
 use super::session_flow::{
     apply_operator_endpoints, auth_login, auth_register, clear_worlds_catalog,
     clear_worlds_session_shell, exit_stop_supervised_host, maybe_handover_before_leave,
-    worlds_leave, worlds_rejoin, RoomBindDefer,
+    start_session, worlds_host_rescue, worlds_leave, worlds_rejoin, RoomBindDefer,
 };
 use super::support::stop_supervised_host;
 
@@ -123,10 +123,11 @@ pub(super) fn poll_presentation_requests(
     }
 }
 
-/// XR Step1 endpoints / Login / Register after SharedDashStore pull (Redraw only).
+/// XR Step1 / Login / Register / StartSession / HostRescue (Redraw only · x0123).
 ///
-/// Must not run from `about_to_wait`: `take_*` would consume flags against stale
-/// `ui.state.operator` / `custom_host` (or empty password without handoff).
+/// StartSession pulls SharedDash **form** before take (create fields). HostRescue
+/// uses Desktop-local `worlds_*` eligibility; XR should have pushed chrome
+/// (`server_operator`) before setting the flag. Must not run from `about_to_wait`.
 pub(super) fn poll_presentation_auth_requests(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
@@ -144,6 +145,22 @@ pub(super) fn poll_presentation_auth_requests(
             apply_operator_endpoints(ui, shared, zenoh);
             log::info!("hotswitch: Desktop applied operator endpoints for XR Step1");
         }
+    }
+    if shared.presentation.start_session_requested() {
+        if !ui.force_pull_dash_form(&shared.dash) {
+            log::warn!("hotswitch: defer StartSession — dash lock failed (flag kept)");
+        } else if shared.presentation.take_start_session_requested() {
+            // Form pull covers create fields; chrome (server_operator) via prior XR push.
+            let _ = ui.pull_dash_store(&shared.dash);
+            start_session(ui, shared, zenoh, auth_job);
+            log::info!("hotswitch: Desktop start_session for XR Create/Start");
+        }
+    }
+    if shared.presentation.take_host_rescue_requested() {
+        // Eligibility is Desktop-local; adopt peer chrome for server_operator if present.
+        let _ = ui.pull_dash_store(&shared.dash);
+        worlds_host_rescue(ui, shared, zenoh, auth_job);
+        log::info!("hotswitch: Desktop worlds_host_rescue for XR Host Rescue");
     }
     if shared.presentation.take_auth_login_requested() {
         let handoff = shared

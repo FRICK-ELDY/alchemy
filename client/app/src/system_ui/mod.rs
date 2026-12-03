@@ -1133,14 +1133,10 @@ impl SystemUi {
                 self.state.shell = OnboardingShell::Dash;
                 self.state
                     .focus_home_field(crate::system_ui::HomeField::SessionName);
-                self.state.home_status = if self.state.home_session_actions_enabled {
-                    format!(
-                        "New room_id={} - pick access, then Start (DemoScene)",
-                        self.state.home_room_id
-                    )
-                } else {
-                    "Create panel (browse only) - Start HTTP is Desktop-only".into()
-                };
+                self.state.home_status = format!(
+                    "New room_id={} - pick access, then Start (DemoScene)",
+                    self.state.home_room_id
+                );
                 self.mark_dash_chrome_dirty();
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -1747,13 +1743,9 @@ impl SystemUi {
                     self.mark_dash_form_dirty();
                     self.rebuild();
                     UiAction::None
-                } else if self.state.home_session_actions_enabled {
-                    UiAction::StartSession
                 } else {
-                    self.state.home_status = "Start session HTTP is Desktop-only this Slice".into();
-                    self.mark_dash_form_dirty();
-                    self.rebuild();
-                    UiAction::None
+                    // Desktop runs HTTP; XR (home_session_actions_enabled=false) delegates (x0123).
+                    UiAction::StartSession
                 }
             }
             WidgetId::HomeJoinRoom | WidgetId::SettingsJoinRoom => {
@@ -2035,12 +2027,8 @@ impl SystemUi {
                     self.rebuild();
                     return UiAction::None;
                 }
-                if self.state.home_session_actions_enabled {
-                    return UiAction::StartSession;
-                }
-                self.state.home_status = "Start session HTTP is Desktop-only this Slice".into();
-                self.mark_dash_form_dirty();
-                self.rebuild();
+                // Desktop runs HTTP; XR delegates via PresentationGate (x0123).
+                return UiAction::StartSession;
             }
             return UiAction::None;
         }

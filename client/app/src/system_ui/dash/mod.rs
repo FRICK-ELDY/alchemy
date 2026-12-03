@@ -365,7 +365,8 @@ mod tests {
     }
 
     #[test]
-    fn settings_advanced_omits_join_start_hits_when_desktop_actions_disabled() {
+    fn settings_advanced_omits_join_but_keeps_start_when_desktop_actions_disabled() {
+        // x0123: Start is PCVR-delegable; Join stays Desktop-only until x0124.
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -386,7 +387,7 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::SettingsJoinRoom));
-        assert!(!view
+        assert!(view
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::SettingsStartSession));
@@ -443,7 +444,8 @@ mod tests {
     }
 
     #[test]
-    fn create_panel_xr_omits_start_hit() {
+    fn create_panel_xr_keeps_start_hit() {
+        // x0123: XR still registers Start; surface delegates HTTP to Desktop.
         let state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -456,7 +458,7 @@ mod tests {
             ..Default::default()
         };
         let view = home_view(&state, false);
-        assert!(!view
+        assert!(view
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::HomeStartSession));
@@ -737,6 +739,103 @@ mod tests {
         logic.apply_chrome_to(&mut xr);
         assert!(xr.in_session_peer);
         assert_eq!(xr.tab, DashTab::Room);
+    }
+
+    #[test]
+    fn xr_apply_chrome_latches_session_shell_worlds_flags() {
+        // x0123: Desktop authors Waiting / Host Rescue eligibility; XR Room CTA reads local worlds_*.
+        let logic = SharedDashLogic {
+            open: true,
+            tab: DashTab::Room,
+            shell: OnboardingShell::Dash,
+            in_session: true,
+            inventory_live: false,
+            worlds_waiting_host: true,
+            worlds_can_host_rescue: true,
+            worlds_can_takeover: false,
+            worlds_nominated_host: false,
+            worlds_key_stale: false,
+            worlds_host_disconnect: true,
+            worlds_in_room: true,
+            ..Default::default()
+        };
+        let mut xr = DashState {
+            open: true,
+            tab: DashTab::Home,
+            shell: OnboardingShell::Dash,
+            home_session_actions_enabled: false,
+            worlds_waiting_host: false,
+            worlds_can_host_rescue: false,
+            worlds_in_room: false,
+            ..Default::default()
+        };
+        logic.apply_chrome_to(&mut xr);
+        assert!(xr.worlds_waiting_host);
+        assert!(xr.worlds_can_host_rescue);
+        assert!(xr.worlds_host_disconnect);
+        assert!(xr.worlds_in_room);
+        assert!(!xr.worlds_can_takeover);
+        assert!(!xr.worlds_key_stale);
+    }
+
+    #[test]
+    fn desktop_apply_chrome_does_not_latch_session_shell_worlds_flags() {
+        let logic = SharedDashLogic {
+            worlds_waiting_host: true,
+            worlds_can_host_rescue: true,
+            worlds_in_room: true,
+            ..Default::default()
+        };
+        let mut desktop = DashState {
+            home_session_actions_enabled: true,
+            worlds_waiting_host: false,
+            worlds_can_host_rescue: false,
+            worlds_in_room: false,
+            ..Default::default()
+        };
+        logic.apply_chrome_to(&mut desktop);
+        assert!(!desktop.worlds_waiting_host);
+        assert!(!desktop.worlds_can_host_rescue);
+        assert!(!desktop.worlds_in_room);
+    }
+
+    #[test]
+    fn xr_chrome_push_does_not_clobber_desktop_session_shell_worlds() {
+        // Production XR uses home_session_actions_enabled=false (peer latch path).
+        let mut store = SharedDashLogic {
+            worlds_waiting_host: true,
+            worlds_can_host_rescue: true,
+            worlds_in_room: true,
+            worlds_nominated_host: true,
+            ..Default::default()
+        };
+        let xr = DashState {
+            home_session_actions_enabled: false,
+            worlds_waiting_host: false,
+            worlds_can_host_rescue: false,
+            worlds_in_room: false,
+            open: true,
+            ..Default::default()
+        };
+        assert!(session_shell_unchanged_on_xr_write(
+            &mut store, &xr, true, true, true, true
+        ));
+    }
+
+    fn session_shell_unchanged_on_xr_write(
+        store: &mut SharedDashLogic,
+        xr: &DashState,
+        waiting: bool,
+        rescue: bool,
+        in_room: bool,
+        nominated: bool,
+    ) -> bool {
+        store.write_chrome_from(xr);
+        store.worlds_waiting_host == waiting
+            && store.worlds_can_host_rescue == rescue
+            && store.worlds_in_room == in_room
+            && store.worlds_nominated_host == nominated
+            && store.chrome_eq(xr)
     }
 
     #[test]
