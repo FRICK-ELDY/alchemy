@@ -198,13 +198,14 @@ impl WorkerState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn refresh_snapshot_cache(
+        &self,
         cache: &Mutex<RenderFrame>,
         tick: u64,
         host_time_ms: u64,
         sim_tick: u64,
         acked_intent_seq: &[u64],
-        last_sent: &HashMap<u32, Pose>,
         removes: &[u32],
         scene_rev: u64,
     ) {
@@ -216,7 +217,7 @@ impl WorkerState {
         cache.acked_intent_seq = acked_intent_seq.to_vec();
         cache.scene_rev = scene_rev;
         // #359: dirty-authored Frame samples are a subset; late join needs the full roster.
-        cache.upserts = snapshot_roster_from_last_sent(last_sent, removes);
+        cache.upserts = snapshot_roster_from_last_sent(&self.last_sent, removes);
         cache.removes.clear();
         cache.host_sig.clear();
     }
@@ -383,13 +384,12 @@ impl WorkerState {
             queue_dirty_inflight_restore(stats, dirty_inflight_mask);
             if let Some(tick) = wire_tick::snapshot_tick_on_empty_hold(self.last_published_tick) {
                 // Gated: deferred removes stay in last_sent until publish resumes.
-                Self::refresh_snapshot_cache(
+                self.refresh_snapshot_cache(
                     cache,
                     tick,
                     host_time_ms,
                     sim_tick,
                     &acked_intent_seq,
-                    &self.last_sent,
                     &[],
                     scene_rev,
                 );
@@ -445,13 +445,12 @@ impl WorkerState {
                 && cell_keyframe_rate_gate_open(self.last_cell_keyframe_attempt_at, now)
                 && (!self.last_sent.is_empty() || !self.last_keyframe_ids.is_empty())
             {
-                Self::refresh_snapshot_cache(
+                self.refresh_snapshot_cache(
                     cache,
                     self.net_tick,
                     host_time_ms,
                     sim_tick,
                     &acked_intent_seq,
-                    &self.last_sent,
                     &removes,
                     scene_rev,
                 );
@@ -473,13 +472,12 @@ impl WorkerState {
                 return;
             }
             if let Some(tick) = wire_tick::snapshot_tick_on_empty_hold(self.last_published_tick) {
-                Self::refresh_snapshot_cache(
+                self.refresh_snapshot_cache(
                     cache,
                     tick,
                     host_time_ms,
                     sim_tick,
                     &acked_intent_seq,
-                    &self.last_sent,
                     &removes,
                     scene_rev,
                 );
@@ -487,13 +485,12 @@ impl WorkerState {
             return;
         }
 
-        Self::refresh_snapshot_cache(
+        self.refresh_snapshot_cache(
             cache,
             self.net_tick,
             host_time_ms,
             sim_tick,
             &acked_intent_seq,
-            &self.last_sent,
             &removes,
             scene_rev,
         );
