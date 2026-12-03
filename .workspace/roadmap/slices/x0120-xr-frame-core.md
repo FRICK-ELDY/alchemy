@@ -27,7 +27,7 @@
 | 0 | Slice + 目次 + draft 採番 | **done** |
 | 1 | `XrInputSample` / `XrFrameCore` / `XrBackend` 骨格 | **done** |
 | 2 | `wgpu_session` をサンプル → step → 提出に再配線 | **done** |
-| 3 | ユニットテスト + Ready PR（実機チェックリスト） | active |
+| 3 | ユニットテスト + Ready PR（実機チェックリスト） | **done**（実機 14 項は PR #403 マージ前ゲート） |
 
 ## 完了条件
 
