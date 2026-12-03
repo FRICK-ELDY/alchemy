@@ -1,5 +1,5 @@
 defmodule World.SessionOverlayTest do
-  @moduledoc "x009e / x0109: session_overlay compose / dormant clear / eligible takeover / canonical overlay reset"
+  @moduledoc "x009e / x0109 / x011b: session_overlay compose / dormant clear / eligible takeover / canonical overlay reset / empty-ceiling recovery"
   use World.DataCase, async: false
 
   alias World.Rooms
@@ -578,5 +578,99 @@ defmodule World.SessionOverlayTest do
     # Overlay entry was not saved to canonical — dormant clear drops it.
     refute Enum.any?(after_dormant["entries"], fn e -> e["blake3"] == @blake3 end)
     assert Enum.any?(after_dormant["entries"], fn e -> e["blake3"] == scene_blake3 end)
+  end
+
+  test "empty overlay at stride ceiling: empty Save stays stuck; scene CAS unlocks (x011b)" do
+    scene_blake3 = String.duplicate("ee", 32)
+
+    assert {:ok, room_id, _, _} = Rooms.create("ov-empty-ceil-scene", @owner)
+    assert {:ok, _} = Rooms.activate_as_host(room_id, @owner)
+    assert {:ok, composed0} = Rooms.composed_scene(room_id)
+    assert {:ok, canon0, _} = Rooms.unpack_revision(composed0["revision"])
+
+    ceiling = %{"revision" => 999_999, "entries" => []}
+
+    assert {:ok, _} =
+             World.Repo.query("UPDATE rooms SET session_overlay = ? WHERE room_id = ?", [
+               Jason.encode!(ceiling),
+               room_id
+             ])
+
+    assert {:ok, at_ceiling} = Rooms.composed_scene(room_id)
+    assert {:ok, ^canon0, 999_999} = Rooms.unpack_revision(at_ceiling["revision"])
+    packed_ceiling = at_ceiling["revision"]
+    assert {:error, :invalid_revision} = Rooms.handover(room_id, @owner, nil)
+
+    assert {:ok, stuck} = Rooms.save_overlay_to_canonical(room_id, canon0, 999_999)
+    assert stuck["revision"] == packed_ceiling
+    assert {:ok, ^canon0, 999_999} = Rooms.unpack_revision(stuck["revision"])
+    assert {:error, :invalid_revision} = Rooms.handover(room_id, @owner, nil)
+
+    assert {:ok, _} =
+             Rooms.append_scene_entry(room_id, %{"blake3" => scene_blake3}, canon0, 999_999)
+
+    assert {:ok, composed1} = Rooms.composed_scene(room_id)
+    assert {:ok, canon1, 0} = Rooms.unpack_revision(composed1["revision"])
+    assert canon1 == canon0 + 1
+    assert composed1["revision"] > packed_ceiling
+    assert Enum.any?(composed1["entries"], fn e -> e["blake3"] == scene_blake3 end)
+
+    assert {:ok, _} = Rooms.handover(room_id, @owner, nil)
+    assert {:ok, after_dormant} = Rooms.composed_scene(room_id)
+    assert Enum.any?(after_dormant["entries"], fn e -> e["blake3"] == scene_blake3 end)
+  end
+
+  test "empty overlay at stride ceiling: non-empty Save resets rev and unlocks dormant (x011b)" do
+    assert {:ok, room_id, _, _} = Rooms.create("ov-empty-ceil-save", @owner)
+    assert {:ok, _} = Rooms.activate_as_host(room_id, @owner)
+    assert {:ok, composed0} = Rooms.composed_scene(room_id)
+    assert {:ok, canon0, _} = Rooms.unpack_revision(composed0["revision"])
+
+    [a, b | _] = composed0["entries"]
+    a_id = a["entity_id"]
+    b_id = b["entity_id"]
+
+    ceiling = %{"revision" => 999_999, "entries" => []}
+
+    assert {:ok, _} =
+             World.Repo.query("UPDATE rooms SET session_overlay = ? WHERE room_id = ?", [
+               Jason.encode!(ceiling),
+               room_id
+             ])
+
+    assert {:ok, at_ceiling} = Rooms.composed_scene(room_id)
+    assert {:ok, ^canon0, 999_999} = Rooms.unpack_revision(at_ceiling["revision"])
+    packed_ceiling = at_ceiling["revision"]
+
+    assert {:error, :invalid_revision} = Rooms.handover(room_id, @owner, nil)
+
+    assert {:ok, after_save} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, 999_999, %{
+               "parents" => [%{"entity_id" => a_id, "parent_entity_id" => b_id}],
+               "fields" => [
+                 %{
+                   "entity_id" => a_id,
+                   "r" => 0.25,
+                   "g" => 0.5,
+                   "b" => 0.75,
+                   "a" => 1.0,
+                   "flags" => 1
+                 }
+               ]
+             })
+
+    assert {:ok, canon1, 0} = Rooms.unpack_revision(after_save["revision"])
+    assert canon1 == canon0 + 1
+    assert after_save["revision"] > packed_ceiling
+
+    entry = Enum.find(after_save["entries"], &(&1["entity_id"] == a_id))
+    assert entry["parent_entity_id"] == b_id
+    assert entry["r"] == 0.25
+
+    assert {:ok, _} = Rooms.handover(room_id, @owner, nil)
+    assert {:ok, after_dormant} = Rooms.composed_scene(room_id)
+    kept = Enum.find(after_dormant["entries"], &(&1["entity_id"] == a_id))
+    assert kept["parent_entity_id"] == b_id
+    assert kept["r"] == 0.25
   end
 end
