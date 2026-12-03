@@ -78,9 +78,16 @@ run_auth_docker() {
   fi
   step "docker compose up postgres" docker compose -f "$compose" up -d postgres
   step "docker compose build auth" docker compose -f "$compose" build auth
-  step "auth mix checks (Docker)" docker compose -f "$compose" run --rm --entrypoint "" \
+  # x0114 / P1-3: named alchemy-ci-auth-{deps,build} (not compose auth_{deps,build}).
+  # Same hermetic pattern as assets (x00d1 / x010b): isolate from a long-lived
+  # `docker compose up` auth container, then `mix clean --deps` so stale `_build`
+  # cannot flake deps.get / -Werror under concurrent volume use.
+  # MSYS_NO_PATHCONV=1: Git Bash must not rewrite `/app/deps` and `/app/_build`.
+  step "auth mix checks (Docker)" env MSYS_NO_PATHCONV=1 docker compose -f "$compose" run --rm --entrypoint "" \
+    -v alchemy-ci-auth-deps:/app/deps \
+    -v alchemy-ci-auth-build:/app/_build \
     -e MIX_ENV=test -e PGHOST=postgres -e PGPORT=5432 \
-    auth sh -c 'mix deps.get && mix hex.audit && mix format --check-formatted && mix compile --warnings-as-errors && mix credo --strict && mix ecto.create && mix ecto.migrate && mix test'
+    auth sh -c 'mix clean --deps && mix deps.get && mix hex.audit && mix format --check-formatted && mix compile --warnings-as-errors && mix credo --strict && mix ecto.create && mix ecto.migrate && mix test'
 }
 
 run_auth_host() {
@@ -124,11 +131,16 @@ run_world_docker() {
   # x003b: force MIX_ENV=test; runtime.exs ignores WORLD_DATABASE_PATH in test
   # (assets CAS isolation と同型). Non-empty pollution path proves isolation test.
   # #357: same for ASSETS_JWKS_URL (compose may also inject host.docker.internal:4004).
-  step "world mix checks (Docker)" docker compose -f "$compose" run --rm --entrypoint "" \
+  # x0114 / P1-3: named alchemy-ci-world-{deps,build} (not compose world_{deps,build}).
+  # Same hermetic pattern as assets (x00d1 / x010b) / auth above.
+  # MSYS_NO_PATHCONV=1: Git Bash must not rewrite `/app/deps` and `/app/_build`.
+  step "world mix checks (Docker)" env MSYS_NO_PATHCONV=1 docker compose -f "$compose" run --rm --entrypoint "" \
+    -v alchemy-ci-world-deps:/app/deps \
+    -v alchemy-ci-world-build:/app/_build \
     -e MIX_ENV=test \
     -e WORLD_DATABASE_PATH=/tmp/alchemy-world-test-must-ignore.db \
     -e ASSETS_JWKS_URL=http://127.0.0.1:4004/.well-known/jwks.json \
-    world sh -c 'mix deps.get && mix hex.audit && mix format --check-formatted && mix compile --warnings-as-errors && mix credo --strict && mix test'
+    world sh -c 'mix clean --deps && mix deps.get && mix hex.audit && mix format --check-formatted && mix compile --warnings-as-errors && mix credo --strict && mix test'
 }
 
 run_prod_compose_config() {
