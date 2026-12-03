@@ -1014,9 +1014,22 @@ impl App {
         }
     }
 
+    /// Esc open and programmatic Dash open (`Host connection lost`, enter modal, …)
+    /// share this path so OS cursor UV can hit Leave / Join (#364).
+    fn release_look_for_dash(&mut self) {
+        self.set_look_capture(false);
+        self.clear_grab_attach();
+        self.grab_down = false;
+        self.ui.clear_pointer();
+    }
+
     /// Re-assert hide + soft-confine. WSL Confined often reports Ok but still leaks.
     fn maintain_look_capture(&mut self) {
+        // `dash_requires_look_release`: open + captured → release (Host lost etc. · #364).
         if self.ui.state.open {
+            if self.look_captured {
+                self.release_look_for_dash();
+            }
             return;
         }
         // Context open without look-capture: keep OS cursor hidden (board crosshair only).
@@ -1452,6 +1465,12 @@ impl App {
             }
         }
     }
+}
+
+/// Dash chrome needs a free OS cursor; look-capture must not stick after
+/// programmatic `open = true` (Host lost, enter modal, …) — #364.
+fn dash_requires_look_release(dash_open: bool, look_captured: bool) -> bool {
+    dash_open && look_captured
 }
 
 /// Desktop UI latch (x00ab): after reject, block new Grab until the button is released.
@@ -2026,10 +2045,7 @@ impl ApplicationHandler for App {
                         } else {
                             self.ui.toggle();
                             if self.ui.state.open {
-                                self.set_look_capture(false);
-                                self.clear_grab_attach();
-                                self.grab_down = false;
-                                self.ui.clear_pointer();
+                                self.release_look_for_dash();
                             } else {
                                 self.ui.on_ime_disabled();
                             }
@@ -2537,6 +2553,14 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dash_open_with_look_capture_requires_release() {
+        assert!(dash_requires_look_release(true, true));
+        assert!(!dash_requires_look_release(true, false));
+        assert!(!dash_requires_look_release(false, true));
+        assert!(!dash_requires_look_release(false, false));
+    }
 
     #[test]
     fn desktop_grab_may_start_blocks_until_release() {
