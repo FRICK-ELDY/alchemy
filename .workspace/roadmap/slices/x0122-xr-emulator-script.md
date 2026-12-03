@@ -1,6 +1,6 @@
 # x0122 — XR Emulator スクリプト再生・キャプチャ（P2）
 
-> **ID:** `x0122` · **slug:** `xr-emulator-script` · **status:** `planned` · **area:** `[client, docs]` · **surface:** `[vr]` · **depends_on:** `[x0121]`  
+> **ID:** `x0122` · **slug:** `xr-emulator-script` · **status:** `active` · **area:** `[client, docs]` · **surface:** `[vr]` · **depends_on:** `[x0121]`  
 > **優先度:** XR Emulator 本線 **P2**
 
 体感 1 文: JSONL スクリプトを固定 dt で再生すると同一入力系列になり、キャプチャ PNG と合成 presence で bot 向け回帰ができる。
@@ -23,10 +23,10 @@
 
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
-| 0 | Slice（本ファイル） | **planned** |
-| 1 | スクリプトパーサ + 仮想時計 | planned |
-| 2 | キャプチャ PNG | planned |
-| 3 | 合成 presence | planned |
+| 0 | Slice（本ファイル） | **done** |
+| 1 | スクリプトパーサ + 仮想時計 | **done** |
+| 2 | キャプチャ PNG | **done** |
+| 3 | 合成 presence | **done** |
 
 ## 完了条件
 

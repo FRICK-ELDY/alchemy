@@ -335,7 +335,7 @@ depends_on: [x0006]
 | x011b | — | done | empty overlay × stride 天井でも scene CAS / 非空 Save で回復（P2-3 · 2026-12-02） | [x011b-overlay-empty-ceiling-recovery.md](slices/x011b-overlay-empty-ceiling-recovery.md) |
 | x0120 | — | active | XR FrameCore 切り出し（エミュレータ P0・挙動不変） | [x0120-xr-frame-core.md](slices/x0120-xr-frame-core.md) |
 | x0121 | — | planned | XR Emulator 起動・対話入力（P1） | [x0121-xr-emulator.md](slices/x0121-xr-emulator.md) |
-| x0122 | — | planned | XR Emulator スクリプト再生・キャプチャ（P2） | [x0122-xr-emulator-script.md](slices/x0122-xr-emulator-script.md) |
+| x0122 | — | active | XR Emulator スクリプト再生・キャプチャ（P2） | [x0122-xr-emulator-script.md](slices/x0122-xr-emulator-script.md) |
 
 **現在の次:** **[x0120](slices/x0120-xr-frame-core.md)** XR FrameCore（エミュレータ P0）。後続 [x0121](slices/x0121-xr-emulator.md) / [x0122](slices/x0122-xr-emulator-script.md)。体験本線後続候補: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
