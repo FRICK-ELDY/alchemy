@@ -1,4 +1,4 @@
-//! Zenoh publish worker (x0042 / P1-3 remainder · x0095 pose scratch).
+//! Zenoh publish worker (x0042 / P1-3 remainder · x0095 pose scratch · x011a split).
 //!
 //! Guarantees: Frame / Manifest / Presence `put().wait()` run only on `zenoh-publish`;
 //! Frame channel payload is wire-agnostic poses (+ removes / gate flags); encode+sign
@@ -11,33 +11,8 @@
 //! release) so the steady path does not `Vec::with_capacity` each net tick.
 //! `put` failure on Room `…/frame` is fail-closed via `process::exit(78)` (same
 //! severity as former main-loop `?`, without returning to physics).
-//! x00c0: after a successful Room frame put, dirty upserts are bucketed by
-//! [`alchemy_shared_sim::sim_pages::CellId`] and each non-empty cell is soft-put as a
-//! **separately sealed** `…/frame/cell/{cx}_{cy}_{cz}` frame (same `net_tick`).
-//! x00c2: `last_wire_cell` tracks the last published delivery cell per entity; on
-//! cell-boundary cross or Room `removes` / `removes_only`, the **old cell** also
-//! receives a soft-put with cell-scoped `removes` (remove-only cells included).
-//! Room still carries full `removes` + `acked_intent_seq` (fail-closed). Cell
-//! seal/put failure and LRU eviction are logged + counted and do **not** kill the
-//! Room path.
-//! x00c7b: after Room success, occupied `user_root` poses from `last_sent` are
-//! bucketed by LodCell (`cell_to_lod_cell` / stride=3) and soft-put to
-//! `…/frame/lod/{lx}_{ly}_{lz}` at ≤5 Hz (wall ≈200 ms) as an **occupied roster**
-//! plus **exit removes** vs `last_lod_ids` (empty LodCell → remove-only). Rate gate
-//! (`last_lod_put_at`) and `last_lod_ids` advance only when at least one lod put
-//! reaches the wire. Lod seal/put / LRU are isolated from cell stats and never
-//! fail-close Room.
-//! x0107: after Room success (including empty-delta keyframe Room puts), occupied
-//! cells from `last_sent` are soft-put at ≤1 Hz as an **occupied roster** plus
-//! **exit removes** vs `last_keyframe_ids`. **Attempt** gate (`last_cell_keyframe_attempt_at`)
-//! advances whenever a keyframe batch is tried (empty-delta Room put included) so a
-//! total soft-put failure cannot Room-flood at physics Hz. `last_keyframe_ids` advances
-//! on **successful keyframe cell put** and on **successful dirty cell soft-put**
-//! (`merge_keyframe_ids_after_dirty`; keeps exit-remove / empty-cell roster coherent).
-//! `last_cell_keyframe_at` advances only when ≥1 keyframe cell put reaches the wire.
-//! Empty-delta Room put is **keyframe carriage** only (≤1 Hz attempt); not a free
-//! empty-tick publisher. Same-tick dirty cell puts skip a keyframe for those cells
-//! (retry on the next attempt window if dirty failed).
+//! x00c0 / x00c2 / x00c7 / x0107: cell / lod soft-puts after Room success (see [`publish`]).
+//! **x011a:** types → [`types`], spawn/WorkerState → [`coordinator`]; publish family unchanged.
 //! #359: `snapshot_cache` upserts track the full `last_sent` roster (minus this tick's
 //! published removes), not the dirty-only Frame sample — late-join `…/snapshot` GET must
 //! not shrink to the current dirty subset.
@@ -50,11 +25,17 @@
 //! keyframe-interval-sub recovery; lod snapshot; world mesh / Grab on lod keys.
 
 mod coalesce;
+mod coordinator;
 mod publish;
+mod types;
 
 // Public surface kept for tests / external refs; the bin crate does not use every item.
 #[allow(unused_imports)]
 pub use coalesce::{coalesce_frame, OutboundHub, PoseScratchPool};
+#[allow(unused_imports)]
+pub use coordinator::spawn_network_worker;
+#[allow(unused_imports)]
+pub(crate) use coordinator::{pose_changed, to_entity, WorkerState};
 #[allow(unused_imports)]
 pub use publish::{
     apply_last_keyframe_ids, apply_last_lod_ids, bucket_cell_exit_removes, bucket_entities_by_cell,
@@ -69,294 +50,22 @@ use publish::{
     apply_last_wire_cell, bucket_upserts_by_cell, collect_keyframe_entities,
     lru_evicts_before_insert, pick_lru_victim,
 };
-
-use alchemy_protocol::wire_crypto::SigningKey;
-use alchemy_protocol::{Entity, PresenceState, RenderFrame};
-use alchemy_shared_sim::sim_pages::BITMASK_WORDS;
-use anyhow::{Context, Result};
-use publish::{CellPublisherCache, LodPublisherCache};
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Instant;
-
-use crate::pose_delta;
-
-/// Host pose sample shared across physics → network (not a wire type).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Pose {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-    pub qx: f64,
-    pub qy: f64,
-    pub qz: f64,
-    pub qw: f64,
-    pub sx: f64,
-    pub sy: f64,
-    pub sz: f64,
-    pub r: f32,
-    pub g: f32,
-    pub b: f32,
-    pub a: f32,
-    /// Wire `Entity.holder` (0 = none, 1..=32 = slot+1 · x00af).
-    pub holder: u32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum ManifestReason {
-    Epoch,
-    Republish,
-    JoinAssist,
-}
-
-#[derive(Clone, Debug)]
-pub struct ManifestJob {
-    pub bytes: Vec<u8>,
-    pub revision: u64,
-    pub epoch: u64,
-    pub reason: ManifestReason,
-}
-
-#[derive(Clone, Debug)]
-pub struct PresenceJob {
-    pub state: PresenceState,
-    /// True when this is a late-joiner republish (same revision cadence).
-    pub republish: bool,
-}
-
-/// Wire-agnostic Frame sample produced by physics.
-///
-/// Not `Clone`: `poses` may be a pooled scratch (x0095). Cloning would bypass the
-/// recycle contract and allocate a duplicate `Vec`.
-#[derive(Debug, Default)]
-pub struct FrameSample {
-    /// Full live pose set (empty for mid-net remove-only flush; not pooled).
-    pub poses: Vec<(u32, Pose)>,
-    pub removes: Vec<u32>,
-    pub resume_catchup: bool,
-    pub publish_allowed: bool,
-    /// Mid-net reclaim flush (no pose delta this physics step).
-    pub removes_only: bool,
-    pub host_time_ms: u64,
-    /// Physics tick at sample time (`RenderFrame.sim_tick` · x00af).
-    pub sim_tick: u64,
-    /// Per user_root slot last applied Intent seq (`RenderFrame.acked_intent_seq`).
-    pub acked_intent_seq: Vec<u64>,
-    /// When true, `poses` is the dirty set (x00b1): skip `last_sent` pose_changed filter.
-    pub dirty_authored: bool,
-    /// Bits detached from acc at pack (x00b1): restore on empty/fail, discard on success.
-    pub dirty_inflight_mask: Option<[u64; BITMASK_WORDS]>,
-    /// Host live_scene_rev tip (x00b3); stamped onto `RenderFrame.scene_rev`.
-    pub scene_rev: u64,
-}
-
-/// Counters shared with the physics 1s log.
-#[derive(Default)]
-pub struct PublishStats {
-    pub publishes: AtomicU64,
-    pub upsert_entities: AtomicU64,
-    pub empty_delta_frames: AtomicU64,
-    pub coalesce_frames: AtomicU64,
-    pub net_tick: AtomicU64,
-    /// Successful soft-puts to `…/frame/cell/…` (x00c0 multi-cell).
-    pub cell_publishes: AtomicU64,
-    /// Soft-fail count for cell put (Room path still advanced).
-    pub cell_publish_failures: AtomicU64,
-    /// LRU evictions when publisher cache is at [`CELL_PUBLISHER_CACHE_MAX`] (x00c0).
-    pub cell_publish_skips: AtomicU64,
-    /// Successful soft-puts to `…/frame/lod/…` (x00c7).
-    pub lod_publishes: AtomicU64,
-    /// Soft-fail count for lod put / declare (Room path still advanced).
-    pub lod_publish_failures: AtomicU64,
-    /// LRU evictions when lod publisher cache is at [`LOD_PUBLISHER_CACHE_MAX`] (x00c7).
-    pub lod_publish_skips: AtomicU64,
-    /// In-flight dirty masks to OR back on the physics thread after empty/fail put (x00b1).
-    pub wire_dirty_restores: Mutex<Vec<[u64; BITMASK_WORDS]>>,
-}
-
-/// 1s window snapshot from [`PublishStats::snapshot_and_reset`] (x00c0 multi-cell · x00c7 lod).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PublishStatsWindow {
-    pub publishes: u64,
-    pub upsert_entities: u64,
-    pub empty_delta_frames: u64,
-    pub coalesce_frames: u64,
-    /// Cumulative net tick (not window-reset).
-    pub net_tick: u64,
-    pub cell_ok: u64,
-    pub cell_fail: u64,
-    pub cell_skip: u64,
-    pub lod_ok: u64,
-    pub lod_fail: u64,
-    pub lod_skip: u64,
-}
-
-impl PublishStats {
-    pub fn snapshot_and_reset(&self) -> PublishStatsWindow {
-        PublishStatsWindow {
-            publishes: self.publishes.swap(0, Ordering::Relaxed),
-            upsert_entities: self.upsert_entities.swap(0, Ordering::Relaxed),
-            empty_delta_frames: self.empty_delta_frames.swap(0, Ordering::Relaxed),
-            coalesce_frames: self.coalesce_frames.swap(0, Ordering::Relaxed),
-            net_tick: self.net_tick.load(Ordering::Relaxed),
-            cell_ok: self.cell_publishes.swap(0, Ordering::Relaxed),
-            cell_fail: self.cell_publish_failures.swap(0, Ordering::Relaxed),
-            cell_skip: self.cell_publish_skips.swap(0, Ordering::Relaxed),
-            lod_ok: self.lod_publishes.swap(0, Ordering::Relaxed),
-            lod_fail: self.lod_publish_failures.swap(0, Ordering::Relaxed),
-            lod_skip: self.lod_publish_skips.swap(0, Ordering::Relaxed),
-        }
-    }
-}
-
-pub struct NetworkWorkerHandles {
-    pub hub: Arc<OutboundHub>,
-    pub stats: Arc<PublishStats>,
-}
-
-pub struct NetworkWorkerConfig {
-    pub manifest_pub: zenoh::pubsub::Publisher<'static>,
-    pub presence_pub: zenoh::pubsub::Publisher<'static>,
-    pub frame_pub: zenoh::pubsub::Publisher<'static>,
-    /// Zenoh session for on-demand cell publishers (x00c0).
-    pub session: zenoh::Session,
-    /// Room wire_cap for [`frame_cell_key`].
-    pub wire_cap: String,
-    pub snapshot_cache: Arc<Mutex<RenderFrame>>,
-    pub host_key: SigningKey,
-    /// Room id for AEAD AAD (x0069).
-    pub room_id: String,
-    /// Shared Room AEAD keys (current + prev grace · x007e).
-    pub room_aead: host_server::room_aead::SharedRoomAead,
-}
-
-fn to_entity(id: u32, pose: Pose) -> Entity {
-    let mut e = alchemy_protocol::entity_trs(
-        id,
-        pose.x,
-        pose.y,
-        pose.z,
-        [pose.qx, pose.qy, pose.qz, pose.qw],
-        [pose.sx, pose.sy, pose.sz],
-        pose.r,
-        pose.g,
-        pose.b,
-        pose.a,
-    );
-    e.holder = pose.holder;
-    e
-}
-
-fn pose_changed(prev: Pose, next: Pose) -> bool {
-    pose_delta::translation_changed([prev.x, prev.y, prev.z], [next.x, next.y, next.z])
-        || pose_delta::orientation_changed(
-            [prev.qx, prev.qy, prev.qz, prev.qw],
-            [next.qx, next.qy, next.qz, next.qw],
-        )
-        || pose_delta::scale_changed([prev.sx, prev.sy, prev.sz], [next.sx, next.sy, next.sz])
-        || prev.holder != next.holder
-}
-
-struct WorkerState {
-    last_sent: HashMap<u32, Pose>,
-    /// Last successfully published delivery cell per entity (x00c2 cell-exit removes).
-    last_wire_cell: HashMap<u32, [i32; 3]>,
-    net_tick: u64,
-    last_published_tick: Option<u64>,
-    /// Wall clock of last **successful** lod soft-put batch (x00c7 ≤5 Hz).
-    last_lod_put_at: Option<Instant>,
-    /// Last successfully published user_root ids per LodCell (roster / exit removes · x00c7).
-    last_lod_ids: HashMap<[i32; 3], HashSet<u32>>,
-    /// Wall clock of last **attempted** cell keyframe batch (x0107 ≤1 Hz; success or fail).
-    /// Empty-delta Room carriage uses this so soft-put total failure cannot flood Room.
-    last_cell_keyframe_attempt_at: Option<Instant>,
-    /// Wall clock of last **successful** cell keyframe soft-put batch (x0107).
-    last_cell_keyframe_at: Option<Instant>,
-    /// Last successfully keyframed entity ids per fine cell (roster / exit removes · x0107).
-    last_keyframe_ids: HashMap<[i32; 3], HashSet<u32>>,
-    /// Removes / catch-up deferred while `publish_allowed == false` (or mid-net
-    /// during an in-flight catch-up). Applied on the next allowed Frame.
-    deferred_removes: Vec<u32>,
-    deferred_catchup: bool,
-}
-
-/// Spawn `zenoh-publish`. Returns hub/stats for the physics loop.
-pub fn spawn_network_worker(config: NetworkWorkerConfig) -> Result<NetworkWorkerHandles> {
-    let hub = Arc::new(OutboundHub::new());
-    let stats = Arc::new(PublishStats::default());
-
-    let hub_w = Arc::clone(&hub);
-    let stats_w = Arc::clone(&stats);
-
-    thread::Builder::new()
-        .name("zenoh-publish".into())
-        .spawn(move || {
-            let NetworkWorkerConfig {
-                manifest_pub,
-                presence_pub,
-                frame_pub,
-                session,
-                wire_cap,
-                snapshot_cache,
-                host_key,
-                room_id,
-                room_aead,
-            } = config;
-            let mut cell_pubs =
-                CellPublisherCache::new(session.clone(), room_id.clone(), wire_cap.clone());
-            let mut lod_pubs = LodPublisherCache::new(session, room_id.clone(), wire_cap);
-            let mut state = WorkerState {
-                last_sent: HashMap::new(),
-                last_wire_cell: HashMap::new(),
-                net_tick: 0,
-                last_published_tick: None,
-                last_lod_put_at: None,
-                last_lod_ids: HashMap::new(),
-                last_cell_keyframe_attempt_at: None,
-                last_cell_keyframe_at: None,
-                last_keyframe_ids: HashMap::new(),
-                deferred_removes: Vec::new(),
-                deferred_catchup: false,
-            };
-            log::info!(
-                "network worker ready (Zenoh put off physics thread; AEAD on; cell dirty filter x00c0; cell exit remove x00c2; lod roster+exit soft-put x00c7; cell keyframe ≤1Hz attempt-gated x0107)"
-            );
-            while let Some((frame, presence, manifest)) = hub_w.take_batch() {
-                if let Some(job) = manifest {
-                    state.handle_manifest(&manifest_pub, &room_id, &room_aead, job);
-                }
-                if let Some(job) = presence {
-                    state.handle_presence(&presence_pub, &host_key, &room_id, &room_aead, job);
-                }
-                if let Some(sample) = frame {
-                    state.handle_frame(
-                        &frame_pub,
-                        &mut cell_pubs,
-                        &mut lod_pubs,
-                        &host_key,
-                        &room_id,
-                        &room_aead,
-                        &snapshot_cache,
-                        &stats_w,
-                        sample,
-                        &hub_w,
-                    );
-                }
-            }
-            log::info!("network worker stopped");
-        })
-        .context("spawn zenoh-publish")?;
-
-    Ok(NetworkWorkerHandles { hub, stats })
-}
+#[allow(unused_imports)]
+pub use types::{
+    FrameSample, ManifestJob, ManifestReason, NetworkWorkerConfig, NetworkWorkerHandles, Pose,
+    PresenceJob, PublishStats, PublishStatsWindow,
+};
 
 #[cfg(test)]
 mod tests {
     use super::coalesce::{POSE_SCRATCH_CAPACITY, POSE_SCRATCH_POOLED};
+    use super::publish::CellPublisherCache;
     use super::*;
-    use std::time::Duration;
+    use alchemy_protocol::{Entity, PresenceState};
+    use alchemy_shared_sim::sim_pages::BITMASK_WORDS;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
 
     /// x00c0: 1s window swaps cell soft-put / skip counters with Room delta stats.
     #[test]

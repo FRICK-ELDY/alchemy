@@ -25,7 +25,10 @@
 mod dash;
 pub mod dash_panel;
 pub mod facet;
+mod focus;
+mod ime;
 mod inventory_peer;
+mod keyboard_sink;
 mod layout;
 pub mod paint;
 
@@ -48,7 +51,7 @@ use std::sync::Mutex;
 use crate::ime_candidates::{build_candidates_view, CandidatesState};
 use crate::operator_prefs::OperatorKind;
 use crate::scene::SharedState;
-use crate::surface::{ImeFace, ImeKeyInject, ImeSnapshot};
+use crate::surface::{ImeKeyInject, ImeSnapshot};
 use crate::virtual_keyboard::{
     apply_keyboard_hover_colors, build_keyboard_view, KeyboardEvent, PaintDirty, PressResult,
     VirtualKeyboardState,
@@ -766,90 +769,46 @@ impl SystemUi {
 
     /// Map keyboard producer events into Active Focus or OS IME inject queue (x0101 / x0102 / P0-1).
     ///
-    /// XR (`vr_keyboard_enabled`): non-secret Char/Space/Backspace/Enter/ImeToggle →
-    /// [`Self::pending_ime_injects`] for Desktop Companion OS IME. Secret fields
-    /// ([`HomeField::is_secret`]) write via [`Self::on_text_input`] and never queue
-    /// SendInput. Hide clears focus locally.
+    /// Routing is [`keyboard_sink::plan_keyboard_event`]; this method only applies the plan.
     fn apply_keyboard_event(&mut self, ev: KeyboardEvent) -> UiAction {
-        if self.vr_keyboard_enabled && !self.focus_is_secret() {
-            match ev {
-                KeyboardEvent::Text(text) => {
-                    for ch in text.chars() {
-                        if ch == ' ' {
-                            self.pending_ime_injects.push(ImeKeyInject::Space);
-                        } else {
-                            self.pending_ime_injects.push(ImeKeyInject::Char(ch));
-                        }
-                    }
-                    UiAction::None
-                }
-                KeyboardEvent::Backspace => {
-                    self.pending_ime_injects.push(ImeKeyInject::Backspace);
-                    UiAction::None
-                }
-                KeyboardEvent::Enter => {
-                    self.pending_ime_injects.push(ImeKeyInject::Enter);
-                    UiAction::None
-                }
-                KeyboardEvent::ImeToggle => {
-                    self.pending_ime_injects.push(ImeKeyInject::ImeToggle);
-                    UiAction::None
-                }
-                KeyboardEvent::ImeCycleProfile => {
-                    self.pending_ime_injects.push(ImeKeyInject::ImeCycleProfile);
-                    UiAction::None
-                }
-                KeyboardEvent::Hide => {
+        use keyboard_sink::{plan_keyboard_event, KeyboardSinkPlan};
+        match plan_keyboard_event(ev, self.vr_keyboard_enabled, self.focus_is_secret()) {
+            KeyboardSinkPlan::ImeInjects(injects) => {
+                self.pending_ime_injects.extend(injects);
+                UiAction::None
+            }
+            KeyboardSinkPlan::DirectText(text) => {
+                self.on_text_input(&text);
+                UiAction::None
+            }
+            KeyboardSinkPlan::DirectBackspace => {
+                self.on_home_backspace();
+                UiAction::None
+            }
+            KeyboardSinkPlan::DirectEnter => self.on_home_enter(),
+            KeyboardSinkPlan::Ignore => UiAction::None,
+            KeyboardSinkPlan::Hide { cancel_ime } => {
+                if cancel_ime {
                     // IMM cancel only — never VK_ESCAPE (would toggle Dash closed).
                     self.pending_ime_injects
                         .push(ImeKeyInject::CancelComposition);
-                    self.state.home_focus = None;
-                    self.state.custom_host_focus = false;
-                    self.state.field_select_all = false;
-                    self.ime_preedit.clear();
-                    self.candidates.clear();
-                    self.candidates_view.clear();
-                    self.mark_dash_form_dirty();
-                    self.rebuild();
-                    UiAction::None
                 }
-            }
-        } else {
-            match ev {
-                KeyboardEvent::Text(text) => {
-                    self.on_text_input(&text);
-                    UiAction::None
-                }
-                KeyboardEvent::Backspace => {
-                    self.on_home_backspace();
-                    UiAction::None
-                }
-                KeyboardEvent::Enter => self.on_home_enter(),
-                // Desktop / secret fields: no OS IME toggle / lang sink.
-                KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => UiAction::None,
-                KeyboardEvent::Hide => {
-                    if self.vr_keyboard_enabled {
-                        // Drop leftover OS composition from a prior non-secret field.
-                        self.pending_ime_injects
-                            .push(ImeKeyInject::CancelComposition);
-                    }
-                    self.state.home_focus = None;
-                    self.state.custom_host_focus = false;
-                    self.state.field_select_all = false;
-                    self.ime_preedit.clear();
-                    self.candidates.clear();
-                    self.candidates_view.clear();
-                    self.mark_dash_form_dirty();
-                    self.rebuild();
-                    UiAction::None
-                }
+                self.state.home_focus = None;
+                self.state.custom_host_focus = false;
+                self.state.field_select_all = false;
+                self.ime_preedit.clear();
+                self.candidates.clear();
+                self.candidates_view.clear();
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
             }
         }
     }
 
     /// True when Active Focus is a secret field (password) — no IME / SendInput (P0-1).
     pub fn focus_is_secret(&self) -> bool {
-        self.state.home_focus.is_some_and(HomeField::is_secret)
+        focus::focus_is_secret(self.state.home_focus)
     }
 
     /// Drop local composition paint (preedit / candidates / suffix).
@@ -873,9 +832,7 @@ impl SystemUi {
 
     /// If `home_focus` just became secret, run [`Self::enter_secret_focus`].
     fn maybe_enter_secret_focus(&mut self, prev_focus: Option<HomeField>) {
-        let now_secret = self.focus_is_secret();
-        let was_secret = prev_focus.is_some_and(HomeField::is_secret);
-        if now_secret && !was_secret {
+        if focus::secret_focus_entered(prev_focus, self.state.home_focus) {
             self.enter_secret_focus();
         }
     }
@@ -902,44 +859,52 @@ impl SystemUi {
 
     /// Generation-gated IME snapshot apply (testable without full SharedState).
     fn apply_ime_snapshot(&mut self, snap: ImeSnapshot) -> bool {
-        if snap.generation == self.ime_snap_gen {
-            return false;
-        }
-        self.ime_snap_gen = snap.generation;
-        // Secret fields never mirror OS composition (late Commit race after Cancel).
-        if self.focus_is_secret() {
-            let had_paint = !self.ime_preedit.is_empty()
-                || !self.state.ime_preedit_paint.is_empty()
-                || self.candidates.visible
-                || self.keyboard.ime_on;
-            self.clear_ime_paint();
-            self.keyboard.set_ime_chrome(false, ImeFace::off_label());
-            if self.keyboard.needs_paint() {
-                self.sync_keyboard_view();
+        use ime::ImeSnapshotApply;
+        let plan = ime::plan_ime_snapshot_apply(
+            &snap,
+            self.ime_snap_gen,
+            self.focus_is_secret(),
+            &self.ime_preedit,
+            self.state.ime_preedit_paint.is_empty(),
+            self.candidates.visible,
+            self.keyboard.ime_on,
+        );
+        match plan {
+            ImeSnapshotApply::Unchanged => false,
+            ImeSnapshotApply::ClearedForSecret { had_paint } => {
+                self.ime_snap_gen = snap.generation;
+                self.clear_ime_paint();
+                self.keyboard
+                    .set_ime_chrome(false, ime::ime_off_face_label());
+                if self.keyboard.needs_paint() {
+                    self.sync_keyboard_view();
+                }
+                self.sync_candidates_view();
+                if had_paint {
+                    self.rebuild();
+                }
+                true
             }
-            self.sync_candidates_view();
-            if had_paint {
-                self.rebuild();
+            ImeSnapshotApply::Applied { preedit_changed } => {
+                self.ime_snap_gen = snap.generation;
+                self.ime_preedit = snap.preedit;
+                self.keyboard
+                    .set_ime_chrome(snap.ime_open, snap.face.on_label());
+                self.candidates
+                    .set_candidates(&snap.candidates, snap.selected);
+                if self.candidates.needs_paint() {
+                    self.sync_candidates_view();
+                }
+                if self.keyboard.needs_paint() {
+                    self.sync_keyboard_view();
+                }
+                // Always rebuild when preedit changes so cleared composition leaves the field paint.
+                if preedit_changed {
+                    self.rebuild();
+                }
+                true
             }
-            return true;
         }
-        let preedit_changed = self.ime_preedit != snap.preedit;
-        self.ime_preedit = snap.preedit;
-        self.keyboard
-            .set_ime_chrome(snap.ime_open, snap.face.on_label());
-        self.candidates
-            .set_candidates(&snap.candidates, snap.selected);
-        if self.candidates.needs_paint() {
-            self.sync_candidates_view();
-        }
-        if self.keyboard.needs_paint() {
-            self.sync_keyboard_view();
-        }
-        // Always rebuild when preedit changes so cleared composition leaves the field paint.
-        if preedit_changed {
-            self.rebuild();
-        }
-        true
     }
 
     /// Publish local preedit (+ empty candidates) for Solo Desktop without IMM (x0102).
@@ -1906,51 +1871,14 @@ impl SystemUi {
     ///
     /// [`wants_ime`] and [`on_text_input`] both use this so IME allow and accept stay aligned.
     pub fn accepts_text_input(&self) -> bool {
-        if !self.state.open {
-            return false;
-        }
-        if self.state.shell == OnboardingShell::Step1Operator {
-            // Step1 only edits CUSTOM URL. Stale `home_focus` must not accept text (#362).
-            return self.state.custom_host_focus;
-        }
-        if matches!(self.state.shell, OnboardingShell::Step2Auth) {
-            return self.state.home_focus.is_some();
-        }
-        if self.state.shell != OnboardingShell::Dash {
-            return false;
-        }
-        if self.allows_settings_room_edit() {
-            return true;
-        }
-        // x0105: Room → Users kick sub field (same gate as Kick button).
-        if self.state.shell == OnboardingShell::Dash
-            && self.state.tab == DashTab::Room
-            && self.state.room_sub_tab == RoomSubTab::Users
-            && self.state.home_focus == Some(HomeField::KickSub)
-            && self.state.room_kick_ui_enabled()
-        {
-            return true;
-        }
-        if self.state.tab != DashTab::Home {
-            return false;
-        }
-        if self.state.home_logged_in_as.is_some() && !self.state.home_create_open {
-            return false;
-        }
-        if self.state.home_logged_in_as.is_some()
-            && self.state.home_create_open
-            && self.state.home_focus != Some(HomeField::SessionName)
-        {
-            return false;
-        }
-        self.state.home_focus.is_some()
+        focus::accepts_text_input(&self.state)
     }
 
     /// True when Desktop should `set_ime_allowed(true)` (any focus path · x00fa / P0-1).
     ///
     /// Secret fields stay IME-off so credentials never enter OS composition / SendInput.
     pub fn wants_ime(&self) -> bool {
-        self.accepts_text_input() && !self.focus_is_secret()
+        focus::wants_ime(&self.state)
     }
 
     /// Current IME preedit string (empty when idle). Underline paint is non-guarantee.
