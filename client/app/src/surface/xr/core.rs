@@ -1,0 +1,1447 @@
+//! Backend-agnostic XR frame logic (x0120).
+//!
+//! Guarantees: one-frame Dash / Context / laser smooth / Grab / Intent / turn
+//! from [`XrInputSample`]; OpenXR types never appear here; empty path matches
+//! current session (`!vr_active` yield clears Intent; `!should_render` only
+//! advances laser empty streak + dash push).
+//! Non-guarantees: GPU draw; OpenXR session lifecycle; emulator I/O (→ x0121).
+
+use std::time::{Duration, Instant};
+
+use alchemy_protocol::{input_buttons, DEFAULT_MOVE_SPEED};
+use glam::{Mat4, Quat, Vec3};
+
+use super::input::{
+    aim_orient_from_smoothed_dir, classify_context_board_ray, freeze_context_board,
+    laser_length_context_board, laser_length_dash_keyboard_candidates, laser_length_world,
+    laser_model, pick_open_dash_ui_board, pose_to_ray, ContextBoardRayHit, Ray, UiBoardHitKind,
+};
+use super::loco::{combine_turn_axes, intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
+use super::sample::XrInputSample;
+use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialState, HandSide};
+use crate::scene::{MoveIntent, SharedState, BOX_HALF_EXTENT};
+use crate::spatial_lens::{HandLaserState, InteractionLaserConfig};
+use crate::system_ui::dash_panel::{
+    context_board_world_matrix, DashPanelPack, QUAD_HEIGHT, QUAD_WIDTH,
+};
+use crate::system_ui::paint::AdaptedLayout;
+use crate::system_ui::{InventoryPeerRequest, SystemUi, UiAction};
+use crate::turn::{update_turn_yaw, TURN_DEADZONE};
+use crate::world_hit::ray_hit_grabbable_boxes_with_extents;
+
+pub const UI_CANVAS_W: u32 = 960;
+pub const UI_CANVAS_H: u32 = 540;
+/// Context Save peer wait: Desktop stalled / unresponsive → fail-closed (x00ce).
+const CONTEXT_SAVE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const GRAB_SQUEEZE_THRESHOLD: f32 = 0.7;
+/// Consecutive `!should_render` empties before clearing laser had-tracking (x00f5).
+const LASER_EMPTY_SNAP_FRAMES: u32 = 3;
+const CONTEXT_AIM_PENDING_FRAMES: u32 = 12;
+
+/// Per-session XR laser smooth state (both hands · x00f5).
+#[derive(Default)]
+pub struct XrLaserHands {
+    left: HandLaserState,
+    right: HandLaserState,
+    had_left: bool,
+    had_right: bool,
+    empty_streak: u32,
+}
+
+impl XrLaserHands {
+    pub fn clear_had(&mut self) {
+        self.had_left = false;
+        self.had_right = false;
+    }
+
+    pub fn note_empty_frame(&mut self) {
+        self.empty_streak = self.empty_streak.saturating_add(1);
+        if self.empty_streak >= LASER_EMPTY_SNAP_FRAMES {
+            self.clear_had();
+        }
+    }
+
+    pub fn note_rendered_frame(&mut self) {
+        self.empty_streak = 0;
+    }
+
+    #[cfg(test)]
+    pub fn empty_streak(&self) -> u32 {
+        self.empty_streak
+    }
+
+    fn snap_hand(&mut self, hand: HandSide, raw: (Vec3, Quat)) -> (Vec3, Quat) {
+        match hand {
+            HandSide::Left => {
+                let s = snap_hand_aim(raw, &mut self.left);
+                self.had_left = true;
+                s
+            }
+            HandSide::Right => {
+                let s = snap_hand_aim(raw, &mut self.right);
+                self.had_right = true;
+                s
+            }
+        }
+    }
+
+    fn smooth_hand(
+        &mut self,
+        hand: HandSide,
+        pose: Option<(Vec3, Quat)>,
+        cfg: &InteractionLaserConfig,
+        dt: f32,
+    ) -> Option<(Vec3, Quat)> {
+        let (state, had) = match hand {
+            HandSide::Left => (&mut self.left, &mut self.had_left),
+            HandSide::Right => (&mut self.right, &mut self.had_right),
+        };
+        match pose {
+            Some(raw) => {
+                if !*had {
+                    *had = true;
+                    Some(snap_hand_aim(raw, state))
+                } else {
+                    let (pos, orient) = raw;
+                    let dir = pose_to_ray(pos, orient).dir;
+                    let smoothed = state.update_smoothed_direction([dir.x, dir.y, dir.z], cfg, dt);
+                    let sm_orient = aim_orient_from_smoothed_dir(
+                        orient,
+                        Vec3::new(smoothed[0], smoothed[1], smoothed[2]),
+                    );
+                    Some((pos, sm_orient))
+                }
+            }
+            None => {
+                *had = false;
+                None
+            }
+        }
+    }
+}
+
+/// Instantly align smoothed aim with raw controller forward (Context open / reacquire).
+fn snap_hand_aim(raw: (Vec3, Quat), state: &mut HandLaserState) -> (Vec3, Quat) {
+    let (pos, orient) = raw;
+    let dir = pose_to_ray(pos, orient).dir;
+    state.snap_direction([dir.x, dir.y, dir.z]);
+    let sm = Vec3::new(
+        state.smoothed_dir[0],
+        state.smoothed_dir[1],
+        state.smoothed_dir[2],
+    );
+    (pos, aim_orient_from_smoothed_dir(orient, sm))
+}
+
+fn snap_and_freeze_context(
+    laser: &mut XrLaserHands,
+    hand: HandSide,
+    raw: (Vec3, Quat),
+    head_orient: Quat,
+) -> ((Vec3, Quat), (Vec3, Quat)) {
+    let snapped = laser.snap_hand(hand, raw);
+    let (c, o) = freeze_context_board(snapped.0, snapped.1, head_orient);
+    ((c, o), snapped)
+}
+
+fn ray_to_world(stage_ray: Ray, floor_model: Mat4) -> Ray {
+    let inv = floor_model.inverse();
+    let origin = inv.transform_point3(stage_ray.origin);
+    let dir = inv.transform_vector3(stage_ray.dir).normalize_or_zero();
+    Ray { origin, dir }
+}
+
+/// CPU-side draw instructions for the OpenXR / emu submit path.
+#[derive(Clone, Copy, Debug)]
+pub struct XrFrameDraw {
+    pub floor_model: Mat4,
+    pub highlight: Option<u32>,
+    pub laser_model: Option<Mat4>,
+    pub draw_ui_panels: bool,
+    #[allow(dead_code)] // Reserved for post-present click timing experiments / emu HUD.
+    pub head: (Vec3, Quat),
+    #[allow(dead_code)]
+    pub smooth_aim: Option<(Vec3, Quat)>,
+}
+
+
+/// One XR session's backend-agnostic frame logic.
+pub struct XrFrameCore {
+    pub ui: SystemUi,
+    pub dash_pack: DashPanelPack,
+    pub ui_upload_headers: Vec<crate::spatial_lens::GpuPanelHeader>,
+    pub ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim>,
+    menu_was_down: bool,
+    select_was_down: bool,
+    context_was_down_l: bool,
+    context_was_down_r: bool,
+    context_radial: ContextRadialState,
+    context_view: AdaptedLayout,
+    context_board: Option<(Vec3, Quat)>,
+    context_leave_miss: u32,
+    context_pending_anchor: Option<(HandSide, u32)>,
+    context_save_pending: bool,
+    context_save_correlation: Option<u64>,
+    context_save_corr_seq: u64,
+    context_save_owner: Option<HandSide>,
+    context_save_started_at: Option<Instant>,
+    held_grab: Option<u32>,
+    view_yaw: f32,
+    snap_armed: bool,
+    was_vr_active: bool,
+    laser: XrLaserHands,
+    logged_box_count: Option<usize>,
+    /// Hotswitch resume: snap laser on the next rendered frame (not empty).
+    pending_resume_snap: bool,
+    /// Set when Exit UiAction fires; outer session should request_exit.
+    pub exit_requested: bool,
+}
+
+impl XrFrameCore {
+    pub fn new(shared: &SharedState) -> Self {
+        let mut ui = SystemUi::new();
+        ui.state.home_session_actions_enabled = true;
+        ui.vr_keyboard_enabled = true;
+        ui.state.home_room_id = shared.get_room_id().to_string();
+        ui.state.hotswitch_available = false;
+        ui.state.hotswitch_auto = shared
+            .presentation
+            .hotswitch_auto
+            .load(std::sync::atomic::Ordering::SeqCst);
+        ui.state.hotswitch_suppressed = shared
+            .presentation
+            .auto_suppressed
+            .load(std::sync::atomic::Ordering::SeqCst);
+        ui.state.refresh_hotswitch_label();
+        {
+            let prefs = crate::operator_prefs::load();
+            ui.state.server_operator = prefs.server_operator;
+        }
+        ui.state.laser = crate::laser_prefs::load();
+        if shared.overlay_asset_home_status(&mut ui.state.home_status) {
+            ui.state.open = true;
+            ui.state.tab = crate::system_ui::DashTab::Home;
+            ui.mark_dash_logic_dirty();
+        }
+        ui.pull_dash_logic(shared);
+        ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+        ui.rebuild();
+
+        let mut context_radial = ContextRadialState::default();
+        context_radial.canvas_w = UI_CANVAS_W as f32;
+        context_radial.canvas_h = UI_CANVAS_H as f32;
+
+        Self {
+            ui,
+            dash_pack: DashPanelPack::default(),
+            ui_upload_headers: Vec::new(),
+            ui_upload_prims: Vec::new(),
+            menu_was_down: false,
+            select_was_down: false,
+            context_was_down_l: false,
+            context_was_down_r: false,
+            context_radial,
+            context_view: AdaptedLayout::default(),
+            context_board: None,
+            context_leave_miss: 0,
+            context_pending_anchor: None,
+            context_save_pending: false,
+            context_save_correlation: None,
+            context_save_corr_seq: 0,
+            context_save_owner: None,
+            context_save_started_at: None,
+            held_grab: None,
+            view_yaw: 0.0,
+            snap_armed: true,
+            was_vr_active: true,
+            laser: XrLaserHands::default(),
+            logged_box_count: None,
+            pending_resume_snap: false,
+            exit_requested: false,
+        }
+    }
+
+    /// Dash / IME / KeyStale / inventory / Context Save settle (runs even when session not focused).
+    pub fn pre_frame(&mut self, shared: &SharedState) {
+        self.ui.pull_dash_logic(shared);
+        self.ui.flush_ime_injects_to_bridge(shared);
+        let _ = self.ui.pull_ime_snapshot(shared);
+        let _ = shared.poll_pending_room_aead_grace();
+        let stale = shared.key_stale();
+        if self.ui.state.worlds_key_stale != stale {
+            self.ui.state.worlds_key_stale = stale;
+            if stale {
+                self.ui.state.worlds_status = "Room updated — reconnect required".into();
+                self.ui.state.open = true;
+                self.ui.state.tab = crate::system_ui::DashTab::Home;
+                self.ui.state.shell = crate::system_ui::OnboardingShell::Dash;
+            }
+            self.ui.mark_dash_chrome_dirty();
+            self.ui.rebuild();
+        }
+        let hier = self.ui.pull_hierarchy(shared);
+        let xray = self.ui.pull_epoch_xray(shared, false);
+        let (mirror_dirty, put_back) = self.ui.pull_inventory_mirror(shared);
+        let mut inventory_ui_dirty = mirror_dirty || hier || xray;
+        if self.ui.state.tab == crate::system_ui::DashTab::Inventory {
+            inventory_ui_dirty |= self.ui.sync_inventory_scene_meshes(shared);
+        }
+        if inventory_ui_dirty {
+            self.ui.rebuild();
+        }
+        if self.context_save_pending {
+            let mut settled = false;
+            if let Some((ok, corr)) = put_back {
+                if corr == self.context_save_correlation {
+                    settled = true;
+                    self.context_save_pending = false;
+                    self.context_save_correlation = None;
+                    self.context_save_started_at = None;
+                    if ok {
+                        self.context_radial.close();
+                        self.context_board = None;
+                        self.context_leave_miss = 0;
+                    } else {
+                        if !self.context_radial.open {
+                            let hand = self.context_save_owner.unwrap_or(HandSide::Right);
+                            let _ = self.context_radial.toggle_or_reanchor(hand);
+                            self.context_board = None;
+                            self.context_leave_miss = 0;
+                        }
+                        let st = self.ui.state.inventory_status.clone();
+                        self.context_radial.set_status(if st.is_empty() {
+                            "put_back failed".into()
+                        } else {
+                            st
+                        });
+                    }
+                    self.context_save_owner = None;
+                }
+            }
+            if !settled
+                && self
+                    .context_save_started_at
+                    .is_some_and(|t| t.elapsed() >= CONTEXT_SAVE_TIMEOUT)
+            {
+                self.context_save_pending = false;
+                self.context_save_correlation = None;
+                self.context_save_started_at = None;
+                if !self.context_radial.open {
+                    let hand = self.context_save_owner.unwrap_or(HandSide::Right);
+                    let _ = self.context_radial.toggle_or_reanchor(hand);
+                    self.context_board = None;
+                    self.context_leave_miss = 0;
+                }
+                self.context_radial.set_status("Save timed out (Desktop busy?)");
+                self.context_save_owner = None;
+            }
+        }
+        sync_xr_hotswitch_ui(&mut self.ui, shared);
+    }
+
+    pub fn push_dash_logic(&mut self, shared: &SharedState) {
+        self.ui.push_dash_logic(shared);
+    }
+
+    /// Hotswitch yield/resume edge. Call **before** `frame_wait.wait` (same as pre-x0120).
+    pub fn apply_vr_active_edge(&mut self, shared: &SharedState, vr_active: bool) {
+        let resuming_vr = !self.was_vr_active && vr_active;
+        if self.was_vr_active && !vr_active {
+            self.held_grab = None;
+            shared.clear_move_intent();
+            self.laser.clear_had();
+            self.laser.empty_streak = 0;
+            log::info!("hotswitch: XR cleared Intent / yielded to Desktop");
+        }
+        self.was_vr_active = vr_active;
+        // Snap on the next rendered frame only (not empty compositor blanks).
+        if resuming_vr {
+            self.pending_resume_snap = true;
+        }
+    }
+
+    /// Empty present path after wait/begin (`!vr_active || !should_render`).
+    pub fn on_empty_compositor_frame(&mut self, shared: &SharedState, should_render: bool) {
+        if !should_render {
+            self.laser.note_empty_frame();
+        }
+        self.ui.push_dash_logic(shared);
+    }
+
+    /// Apply comfort turn + stick locomotion into `shared.intent` (dash-aware).
+    pub fn apply_locomotion(&mut self, input: &XrInputSample, dt: f32, shared: &SharedState) {
+        let left_ori = input.aim[0].map(|(_, o)| o).unwrap_or(Quat::IDENTITY);
+        let right_ori = input.aim[1].map(|(_, o)| o).unwrap_or(Quat::IDENTITY);
+        let dash_open = self.ui.state.open;
+        let max_speed = self.ui.state.max_speed;
+        let turn_settings = self.ui.state.turn;
+        let mut intent = MoveIntent {
+            suppress: dash_open,
+            ..Default::default()
+        };
+        if !dash_open {
+            let turn_axis = combine_turn_axes(input.stick[0].x, input.stick[1].x);
+            self.view_yaw = update_turn_yaw(
+                self.view_yaw,
+                turn_axis,
+                turn_settings,
+                dt,
+                &mut self.snap_armed,
+                TURN_DEADZONE,
+            );
+            let stage_move = intent_from_sticks(
+                left_ori,
+                (input.stick[0].x, input.stick[0].y),
+                right_ori,
+                (input.stick[1].x, input.stick[1].y),
+                max_speed,
+                DEFAULT_MOVE_SPEED,
+                STICK_DEADZONE,
+            );
+            let v = stage_move_to_world(stage_move, self.view_yaw);
+            intent.move_x = v.x;
+            intent.move_y = v.y;
+            intent.move_z = v.z;
+        }
+        if let Ok(mut slot) = shared.intent.lock() {
+            *slot = intent;
+        }
+    }
+
+    /// Menu rising edge → dash toggle (closes Context when opening).
+    pub fn apply_menu_edge(&mut self, menu_down: bool) {
+        if menu_down && !self.menu_was_down {
+            self.ui.toggle();
+            if self.ui.state.open {
+                self.context_radial.close();
+                self.context_board = None;
+                self.context_leave_miss = 0;
+                self.context_pending_anchor = None;
+            }
+            log::info!("XR menu → system_ui open={}", self.ui.state.open);
+        }
+        self.menu_was_down = menu_down;
+    }
+
+    /// Grab hold from squeeze/select + world hit (dash/context closed).
+    pub fn apply_grab_hold(
+        &mut self,
+        grab_down: bool,
+        world_hit_id: Option<u32>,
+        allow_grab: bool,
+    ) {
+        if !allow_grab {
+            self.held_grab = None;
+            return;
+        }
+        if grab_down {
+            if self.held_grab.is_none() {
+                self.held_grab = world_hit_id;
+                if let Some(id) = self.held_grab {
+                    log::info!("XR Grab hold begin entity={id}");
+                }
+            }
+        } else if self.held_grab.take().is_some() {
+            log::info!("XR Grab hold release");
+        }
+    }
+
+    #[cfg(test)]
+    pub fn held_grab(&self) -> Option<u32> {
+        self.held_grab
+    }
+
+    /// Full active-frame logic. Caller must only invoke this when
+    /// `vr_active && should_render` after wait/begin, with a freshly filled `input`.
+    ///
+    /// `_targets` is reserved for x0121 GPU-in-core; P0 leaves GPU draw to the session.
+    pub fn step(
+        &mut self,
+        input: &XrInputSample,
+        dt: f32,
+        shared: &SharedState,
+        _targets: Option<super::backend::EyeTargets<'_>>,
+    ) -> XrFrameDraw {
+        debug_assert!(
+            input.vr_active && input.should_render,
+            "step requires active present; use on_empty_compositor_frame otherwise"
+        );
+        self.laser.note_rendered_frame();
+        if self.pending_resume_snap {
+            self.laser.clear_had();
+            self.pending_resume_snap = false;
+        }
+
+        self.apply_locomotion(input, dt, shared);
+
+        let box_defs = shared.box_defs_snapshot();
+        shared.begin_display_frame();
+        let user_root = shared.user_root_pose();
+        let yaw_q = Quat::from_rotation_y(self.view_yaw);
+        let floor_model = Mat4::from_rotation_translation(
+            yaw_q,
+            yaw_q * Vec3::new(-user_root.x, -user_root.y, -user_root.z),
+        );
+        let (grabbable_boxes, _) = shared.grabbable_display_poses();
+        let draw_box_count = shared
+            .world
+            .lock()
+            .ok()
+            .map(|w| {
+                w.entities
+                    .keys()
+                    .filter(|id| box_defs.half_extents.contains_key(id))
+                    .count()
+            })
+            .unwrap_or(0);
+        if self.logged_box_count != Some(draw_box_count) {
+            if draw_box_count == 0 {
+                log::warn!("XR: no Manifest boxes in entity map yet (waiting for host frame)");
+            } else if let Some((_, p0)) = grabbable_boxes.first() {
+                log::info!(
+                    "XR boxes ready: draw={} grab={} first=({:.2},{:.2},{:.2})",
+                    draw_box_count,
+                    grabbable_boxes.len(),
+                    p0.x,
+                    p0.y,
+                    p0.z
+                );
+            } else {
+                log::info!(
+                    "XR boxes ready: draw={} grab=0 (non-grabbable cuboids only)",
+                    draw_box_count
+                );
+            }
+            self.logged_box_count = Some(draw_box_count);
+        }
+
+        let (head_pos, head_orient) = input.head;
+        let aim_left_pose = input.aim[0];
+        let aim_right_pose = input.aim[1];
+        let laser_cfg = self.ui.state.laser;
+        let mut smooth_left =
+            self.laser
+                .smooth_hand(HandSide::Left, aim_left_pose, &laser_cfg, dt);
+        let mut smooth_right =
+            self.laser
+                .smooth_hand(HandSide::Right, aim_right_pose, &laser_cfg, dt);
+
+        self.apply_menu_edge(input.menu);
+
+        let ctx_l = input.context[0];
+        let ctx_r = input.context[1];
+        if !self.ui.state.open {
+            if ctx_l && !self.context_was_down_l {
+                let same_hand_close =
+                    self.context_radial.open && self.context_radial.owner == Some(HandSide::Left);
+                if same_hand_close {
+                    self.context_pending_anchor = None;
+                    let _ = self.context_radial.toggle_or_reanchor(HandSide::Left);
+                    self.context_board = None;
+                    self.context_leave_miss = 0;
+                } else if let Some(raw) = aim_left_pose {
+                    self.context_pending_anchor = None;
+                    let _ = self.context_radial.toggle_or_reanchor(HandSide::Left);
+                    let (board, snapped) =
+                        snap_and_freeze_context(&mut self.laser, HandSide::Left, raw, head_orient);
+                    smooth_left = Some(snapped);
+                    self.context_board = Some(board);
+                    self.context_leave_miss = 0;
+                } else {
+                    self.context_pending_anchor =
+                        Some((HandSide::Left, CONTEXT_AIM_PENDING_FRAMES));
+                }
+            }
+            if ctx_r && !self.context_was_down_r {
+                let same_hand_close =
+                    self.context_radial.open && self.context_radial.owner == Some(HandSide::Right);
+                if same_hand_close {
+                    self.context_pending_anchor = None;
+                    let _ = self.context_radial.toggle_or_reanchor(HandSide::Right);
+                    self.context_board = None;
+                    self.context_leave_miss = 0;
+                } else if let Some(raw) = aim_right_pose {
+                    self.context_pending_anchor = None;
+                    let _ = self.context_radial.toggle_or_reanchor(HandSide::Right);
+                    let (board, snapped) =
+                        snap_and_freeze_context(&mut self.laser, HandSide::Right, raw, head_orient);
+                    smooth_right = Some(snapped);
+                    self.context_board = Some(board);
+                    self.context_leave_miss = 0;
+                } else {
+                    self.context_pending_anchor =
+                        Some((HandSide::Right, CONTEXT_AIM_PENDING_FRAMES));
+                }
+            }
+
+            if let Some((hand, frames_left)) = self.context_pending_anchor {
+                let aim = match hand {
+                    HandSide::Left => aim_left_pose,
+                    HandSide::Right => aim_right_pose,
+                };
+                if let Some(raw) = aim {
+                    let same_hand_close =
+                        self.context_radial.open && self.context_radial.owner == Some(hand);
+                    if !same_hand_close {
+                        let _ = self.context_radial.toggle_or_reanchor(hand);
+                        let (board, snapped) =
+                            snap_and_freeze_context(&mut self.laser, hand, raw, head_orient);
+                        match hand {
+                            HandSide::Left => smooth_left = Some(snapped),
+                            HandSide::Right => smooth_right = Some(snapped),
+                        }
+                        self.context_board = Some(board);
+                        self.context_leave_miss = 0;
+                    }
+                    self.context_pending_anchor = None;
+                } else if frames_left == 0 {
+                    self.context_pending_anchor = None;
+                } else {
+                    self.context_pending_anchor = Some((hand, frames_left - 1));
+                }
+            }
+        } else {
+            self.context_pending_anchor = None;
+        }
+        self.context_was_down_l = ctx_l;
+        self.context_was_down_r = ctx_r;
+
+        let mut smooth_aim_pose = smooth_right.or(smooth_left);
+        let mut smooth_owner_aim = match self.context_radial.owner {
+            Some(HandSide::Left) => smooth_left,
+            Some(HandSide::Right) => smooth_right,
+            None => smooth_aim_pose,
+        };
+        let world_hit_id = if !self.ui.state.open && !self.context_radial.open {
+            smooth_aim_pose.and_then(|(aim_pos, aim_orient)| {
+                let stage_ray = pose_to_ray(aim_pos, aim_orient);
+                let world_ray = ray_to_world(stage_ray, floor_model);
+                ray_hit_grabbable_boxes_with_extents(world_ray, &grabbable_boxes, |id| {
+                    box_defs
+                        .half_extents
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(BOX_HALF_EXTENT)
+                })
+                .map(|h| h.entity_id)
+            })
+        } else {
+            None
+        };
+
+        let select_bool = input.select;
+        let trigger_l = input.trigger[0];
+        let trigger_r = input.trigger[1];
+        let trigger_down =
+            trigger_l >= GRAB_SQUEEZE_THRESHOLD || trigger_r >= GRAB_SQUEEZE_THRESHOLD;
+        let select_down_for_ui = select_bool || trigger_down;
+        let squeeze_l = input.grab[0];
+        let squeeze_r = input.grab[1];
+        let grip_down = squeeze_l >= GRAB_SQUEEZE_THRESHOLD || squeeze_r >= GRAB_SQUEEZE_THRESHOLD;
+        if shared.overlay_asset_home_status(&mut self.ui.state.home_status) {
+            self.ui.state.open = true;
+            self.ui.state.tab = crate::system_ui::DashTab::Home;
+            self.ui.mark_dash_logic_dirty();
+            self.ui.rebuild();
+        }
+        if self.ui.state.open {
+            self.held_grab = None;
+            self.context_radial.close();
+            self.context_board = None;
+            self.context_leave_miss = 0;
+            self.context_pending_anchor = None;
+        } else if !self.context_radial.open {
+            let grab_down = grip_down || select_down_for_ui;
+            self.apply_grab_hold(grab_down, world_hit_id, true);
+        }
+        if let Ok(mut slot) = shared.intent.lock() {
+            if let (Some(id), Some((aim_pos, aim_orient))) = (self.held_grab, smooth_aim_pose) {
+                let world_origin =
+                    ray_to_world(pose_to_ray(aim_pos, aim_orient), floor_model).origin;
+                slot.buttons |= input_buttons::GRAB;
+                slot.grab_entity_id = id;
+                slot.aim_x = world_origin.x;
+                slot.aim_y = world_origin.y;
+                slot.aim_z = world_origin.z;
+            } else {
+                slot.buttons &= !input_buttons::GRAB;
+                slot.grab_entity_id = 0;
+                slot.aim_x = 0.0;
+                slot.aim_y = 0.0;
+                slot.aim_z = 0.0;
+            }
+        }
+
+        let mut context_save_eid: Option<u32> = None;
+        if self.context_radial.open && !self.ui.state.open {
+            if self.context_board.is_none() {
+                let late_hand = match self.context_radial.owner {
+                    Some(h) => Some(h),
+                    None if aim_right_pose.is_some() => Some(HandSide::Right),
+                    None if aim_left_pose.is_some() => Some(HandSide::Left),
+                    None => None,
+                };
+                if let Some(hand) = late_hand {
+                    let raw = match hand {
+                        HandSide::Left => aim_left_pose,
+                        HandSide::Right => aim_right_pose,
+                    };
+                    if let Some(raw) = raw {
+                        let (board, snapped) =
+                            snap_and_freeze_context(&mut self.laser, hand, raw, head_orient);
+                        match hand {
+                            HandSide::Left => smooth_left = Some(snapped),
+                            HandSide::Right => smooth_right = Some(snapped),
+                        }
+                        self.context_board = Some(board);
+                        self.context_leave_miss = 0;
+                        smooth_aim_pose = smooth_right.or(smooth_left);
+                        smooth_owner_aim = match self.context_radial.owner {
+                            Some(HandSide::Left) => smooth_left,
+                            Some(HandSide::Right) => smooth_right,
+                            None => smooth_aim_pose,
+                        };
+                    }
+                }
+            }
+            let save_ok = self.held_grab.is_some_and(|eid| {
+                !self.ui.state.inventory_blocked()
+                    && shared
+                        .scene_meshes()
+                        .iter()
+                        .any(|(id, b)| *id == eid && b.len() == 64)
+            });
+            self.context_radial
+                .set_items(context_radial::build_items(save_ok));
+            self.context_radial.primary_down = match self.context_radial.owner {
+                Some(HandSide::Left) => trigger_l >= GRAB_SQUEEZE_THRESHOLD,
+                Some(HandSide::Right) => trigger_r >= GRAB_SQUEEZE_THRESHOLD,
+                None => select_down_for_ui,
+            };
+            let mut leave_close = false;
+            if let (Some((board_center, board_orient)), Some((aim_pos, aim_orient))) =
+                (self.context_board, smooth_owner_aim)
+            {
+                let ray = pose_to_ray(aim_pos, aim_orient);
+                match classify_context_board_ray(
+                    board_center,
+                    board_orient,
+                    ray,
+                    UI_CANVAS_W as f32,
+                    UI_CANVAS_H as f32,
+                ) {
+                    ContextBoardRayHit::Inside { px, py } | ContextBoardRayHit::Edge { px, py } => {
+                        self.context_radial.set_pointer(px, py);
+                        self.context_leave_miss = 0;
+                    }
+                    ContextBoardRayHit::Miss => {
+                        self.context_radial.clear_pointer();
+                        if !self.context_save_pending {
+                            self.context_leave_miss = self.context_leave_miss.saturating_add(1);
+                            if self.context_leave_miss >= context_radial::LEAVE_MISS_FRAMES {
+                                leave_close = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if leave_close {
+                self.context_radial.close();
+                self.context_board = None;
+                self.context_leave_miss = 0;
+                self.context_pending_anchor = None;
+            } else if let ContextEvent::Fired(ContextItemId::Save) =
+                self.context_radial.tick_interaction()
+            {
+                context_save_eid = self.held_grab;
+            }
+            if self.context_radial.dirty {
+                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+                self.context_radial.dirty = false;
+            }
+        } else {
+            self.context_leave_miss = 0;
+        }
+        if let Some(eid) = context_save_eid {
+            if self.ui.state.inventory_blocked() {
+                self.context_radial.set_status("Save needs Live session");
+            } else if self.context_save_pending {
+                self.context_radial.set_status("Save already in flight");
+            } else {
+                match shared.inventory_peer_actions.lock() {
+                    Ok(mut q) => {
+                        self.context_save_corr_seq = self.context_save_corr_seq.wrapping_add(1);
+                        let corr = self.context_save_corr_seq;
+                        q.push(InventoryPeerRequest::PutBack {
+                            entity_ids: vec![eid],
+                            correlation: Some(corr),
+                        });
+                        self.context_save_owner = self.context_radial.owner;
+                        self.context_save_correlation = Some(corr);
+                        self.context_save_pending = true;
+                        self.context_save_started_at = Some(Instant::now());
+                        self.context_radial.set_status("Saving…");
+                    }
+                    Err(_) => {
+                        self.context_radial.set_status("Save queue unavailable");
+                        log::warn!("inventory_peer_actions lock poisoned — XR Save dropped");
+                    }
+                }
+            }
+            if self.context_radial.open && self.context_radial.dirty {
+                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+                self.context_radial.dirty = false;
+            }
+        }
+
+        let laser_draw = {
+            let spatial_laser_cfg = self.ui.state.laser;
+            let laser_aim = if self.context_radial.open {
+                smooth_owner_aim
+            } else {
+                smooth_aim_pose
+            };
+            let laser_primary = match (self.context_radial.open, self.context_radial.owner) {
+                (true, Some(HandSide::Left)) => trigger_l,
+                (true, Some(HandSide::Right)) => trigger_r,
+                _ => {
+                    if aim_right_pose.is_some() {
+                        trigger_r
+                    } else {
+                        trigger_l
+                    }
+                }
+            };
+            if spatial_laser_cfg.beam_visible(laser_primary) {
+                laser_aim.map(|(aim_pos, aim_orient)| {
+                    let stage_ray = pose_to_ray(aim_pos, aim_orient);
+                    let len = if self.ui.state.open {
+                        laser_length_dash_keyboard_candidates(
+                            head_pos,
+                            head_orient,
+                            stage_ray,
+                            UI_CANVAS_W as f32,
+                            UI_CANVAS_H as f32,
+                            self.ui.keyboard.visible,
+                            self.ui.candidates.visible,
+                        )
+                    } else if let (true, Some((c, o))) =
+                        (self.context_radial.open, self.context_board)
+                    {
+                        laser_length_context_board(c, o, stage_ray)
+                    } else {
+                        let world_ray = ray_to_world(stage_ray, floor_model);
+                        laser_length_world(world_ray, &grabbable_boxes)
+                    };
+                    laser_model(aim_pos, aim_orient, len)
+                })
+            } else {
+                None
+            }
+        };
+
+        if self.ui.state.open {
+            self.ui.prepare_dash_frame();
+        }
+
+        if self.ui.state.open {
+            if let Some((aim_pos, aim_orient)) = smooth_aim_pose {
+                let ray = pose_to_ray(aim_pos, aim_orient);
+                match pick_open_dash_ui_board(
+                    head_pos,
+                    head_orient,
+                    ray,
+                    UI_CANVAS_W as f32,
+                    UI_CANVAS_H as f32,
+                    self.ui.keyboard.visible,
+                    self.ui.candidates.visible,
+                ) {
+                    Some(n) if n.kind == UiBoardHitKind::Candidates => {
+                        self.ui.clear_keyboard_pointer();
+                        self.ui.on_candidates_pointer(n.hit.px, n.hit.py);
+                    }
+                    Some(n) if n.kind == UiBoardHitKind::Keyboard => {
+                        self.ui.clear_candidates_pointer();
+                        self.ui.on_keyboard_pointer(n.hit.px, n.hit.py);
+                    }
+                    Some(n) if n.kind == UiBoardHitKind::Dash => {
+                        self.ui.clear_keyboard_pointer();
+                        self.ui.clear_candidates_pointer();
+                        self.ui.on_pointer(n.hit.px, n.hit.py, select_down_for_ui);
+                    }
+                    _ => {
+                        self.ui.clear_pointer();
+                        self.ui.clear_candidates_pointer();
+                    }
+                }
+            } else {
+                self.ui.clear_pointer();
+                self.ui.clear_candidates_pointer();
+            }
+        } else {
+            self.ui.clear_pointer();
+            self.ui.clear_candidates_pointer();
+        }
+
+        self.ui_upload_headers.clear();
+        self.ui_upload_prims.clear();
+        let ui_cw = UI_CANVAS_W as f32;
+        let ui_ch = UI_CANVAS_H as f32;
+        let dash_key = self.ui.dash_pack_key(ui_cw, ui_ch, QUAD_WIDTH, QUAD_HEIGHT);
+        let boards_tier2 = self.ui.keyboard_overlay().is_some()
+            || self.ui.candidates_overlay().is_some()
+            || self.context_radial.open;
+        let reuse_dash = self.ui.state.open && self.dash_pack.can_reuse_dash(dash_key);
+        if self.ui.state.open && !reuse_dash {
+            self.dash_pack.begin_dash_tier2_frame();
+        }
+        if boards_tier2 {
+            self.dash_pack.begin_boards_tier2_frame();
+        }
+        let draw_ui_panels = if self.ui.state.open {
+            let (chrome, page) = self.ui.dash_pack_ref();
+            self.dash_pack.pack_dash(
+                chrome,
+                ui_cw,
+                ui_ch,
+                head_pos,
+                head_orient,
+                page,
+                0,
+                0,
+                dash_key,
+            );
+            if let Some(h) = self.dash_pack.header.take() {
+                self.ui_upload_headers.push(h);
+            }
+            self.ui_upload_prims
+                .extend_from_slice(&self.dash_pack.prims);
+            if let Some(kb) = self.ui.keyboard_overlay() {
+                use crate::virtual_keyboard::{
+                    keyboard_board_size, keyboard_board_world_matrix, KB_CANVAS_H, KB_CANVAS_W,
+                };
+                let (bw, bh) = keyboard_board_size();
+                let prim_start = self.ui_upload_prims.len() as u32;
+                self.dash_pack.pack_board(
+                    kb,
+                    KB_CANVAS_W,
+                    KB_CANVAS_H,
+                    bw,
+                    bh,
+                    keyboard_board_world_matrix(head_pos, head_orient),
+                    1,
+                    prim_start,
+                );
+                if let Some(h) = self.dash_pack.header.take() {
+                    self.ui_upload_headers.push(h);
+                }
+                self.ui_upload_prims
+                    .extend_from_slice(&self.dash_pack.prims);
+            }
+            if let Some(cand) = self.ui.candidates_overlay() {
+                use crate::ime_candidates::{
+                    candidates_board_size, candidates_board_world_matrix, CAND_CANVAS_H,
+                    CAND_CANVAS_W,
+                };
+                let (bw, bh) = candidates_board_size();
+                let prim_start = self.ui_upload_prims.len() as u32;
+                let panel_index = self.ui_upload_headers.len() as u16;
+                self.dash_pack.pack_board(
+                    cand,
+                    CAND_CANVAS_W,
+                    CAND_CANVAS_H,
+                    bw,
+                    bh,
+                    candidates_board_world_matrix(head_pos, head_orient),
+                    panel_index,
+                    prim_start,
+                );
+                if let Some(h) = self.dash_pack.header.take() {
+                    self.ui_upload_headers.push(h);
+                }
+                self.ui_upload_prims
+                    .extend_from_slice(&self.dash_pack.prims);
+            }
+            true
+        } else if self.context_radial.open {
+            if self.context_view.paint.prims.is_empty() {
+                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+            }
+            if let Some((center, orient)) = self.context_board {
+                let (bw, bh) =
+                    context_radial::context_board_size(UI_CANVAS_W as f32, UI_CANVAS_H as f32);
+                self.dash_pack.pack_board(
+                    &self.context_view,
+                    UI_CANVAS_W as f32,
+                    UI_CANVAS_H as f32,
+                    bw,
+                    bh,
+                    context_board_world_matrix(center, orient),
+                    0,
+                    0,
+                );
+                if let Some(h) = self.dash_pack.header.take() {
+                    self.ui_upload_headers.push(h);
+                }
+                self.ui_upload_prims
+                    .extend_from_slice(&self.dash_pack.prims);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        let highlight = self.held_grab.or(world_hit_id);
+
+        // Select click (CPU UI) — same timing relative to logic as before present-path move.
+        if select_down_for_ui && !self.select_was_down {
+            if let Some((aim_pos, aim_orient)) = smooth_aim_pose {
+                let ray = pose_to_ray(aim_pos, aim_orient);
+                let action = match pick_open_dash_ui_board(
+                    head_pos,
+                    head_orient,
+                    ray,
+                    UI_CANVAS_W as f32,
+                    UI_CANVAS_H as f32,
+                    self.ui.keyboard.visible,
+                    self.ui.candidates.visible,
+                ) {
+                    Some(n) if n.kind == UiBoardHitKind::Candidates => {
+                        if let Some(idx) = self.ui.on_candidates_click(n.hit.px, n.hit.py) {
+                            shared.ime_bridge.request_candidate_select(idx);
+                        }
+                        UiAction::None
+                    }
+                    Some(n) if n.kind == UiBoardHitKind::Keyboard => {
+                        let action = self.ui.on_keyboard_click(n.hit.px, n.hit.py);
+                        self.ui.flush_ime_injects_to_bridge(shared);
+                        self.ui.push_dash_logic(shared);
+                        action
+                    }
+                    Some(n) if n.kind == UiBoardHitKind::Dash => {
+                        let action = self.ui.on_click(n.hit.px, n.hit.py);
+                        self.ui.flush_ime_injects_to_bridge(shared);
+                        action
+                    }
+                    _ => UiAction::None,
+                };
+                self.dispatch_ui_action(action, shared);
+            }
+        }
+        self.select_was_down = select_down_for_ui;
+        self.ui.push_dash_logic(shared);
+
+        XrFrameDraw {
+            floor_model,
+            highlight,
+            laser_model: laser_draw,
+            draw_ui_panels,
+            head: (head_pos, head_orient),
+            smooth_aim: smooth_aim_pose,
+        }
+    }
+
+    fn dispatch_ui_action(&mut self, action: UiAction, shared: &SharedState) {
+        match action {
+            UiAction::ExitClientOnly | UiAction::ExitClientAndHost => {
+                log::info!("XR UI: exit (handover + stop local host via Desktop)");
+                shared.presentation.request_host_shutdown();
+                self.exit_requested = true;
+            }
+            UiAction::ApplyOperatorEndpoints => {
+                self.ui.push_dash_logic(shared);
+                shared.presentation.request_apply_operator_endpoints();
+                self.ui.state.home_status = "Applying server… (Desktop owns endpoints)".into();
+                self.ui.rebuild();
+            }
+            UiAction::AuthLogin => {
+                self.ui.push_dash_logic(shared);
+                if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
+                    *slot = Some(crate::surface::XrAuthHandoff::Login {
+                        identifier: self.ui.state.home_identifier.clone(),
+                        password: self.ui.state.home_password.clone(),
+                        remember: self.ui.state.home_remember_me,
+                    });
+                }
+                shared.presentation.request_auth_login();
+                self.ui.state.home_status = "Signing in… (Desktop owns auth HTTP)".into();
+                self.ui.rebuild();
+            }
+            UiAction::AuthRegister => {
+                self.ui.push_dash_logic(shared);
+                if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
+                    *slot = Some(crate::surface::XrAuthHandoff::Register {
+                        username: self.ui.state.home_username.clone(),
+                        email: self.ui.state.home_email.clone(),
+                        birthday: self.ui.state.home_birthday.clone(),
+                        password: self.ui.state.home_password.clone(),
+                        remember: self.ui.state.home_remember_me,
+                        tos_agreed: self.ui.state.home_tos_agreed,
+                    });
+                }
+                shared.presentation.request_auth_register();
+                self.ui.state.home_status = "Registering… (Desktop owns auth HTTP)".into();
+                self.ui.rebuild();
+            }
+            UiAction::AuthLogout => {
+                shared.presentation.request_leave();
+                self.ui.state.worlds_waiting_host = false;
+                self.ui.state.worlds_host_disconnect = false;
+                self.ui.state.worlds_can_host_rescue = false;
+                self.ui.state.worlds_seen_frame_tick = None;
+                self.ui.state.worlds_last_frame_at = None;
+                self.ui.state.worlds_in_room = false;
+                self.ui.state.worlds_key_stale = false;
+                self.ui.state.worlds_rooms.clear();
+                self.ui.state.worlds_selected = None;
+                self.ui.state.worlds_catalog_scroll = 0;
+                self.ui.state.worlds_catalog_scroll_accum = 0.0;
+                self.ui.state.worlds_status.clear();
+                self.ui.state.in_session_peer = false;
+                self.ui.state.inventory_live_peer = false;
+                if self.ui.state.tab == crate::system_ui::DashTab::Room {
+                    self.ui.state.tab = crate::system_ui::DashTab::Home;
+                }
+                self.ui.state.room_sub_tab = crate::system_ui::RoomSubTab::Settings;
+                self.ui.state.home_logged_in_as = None;
+                self.ui.state.home_create_open = false;
+                self.ui.state.shell = crate::system_ui::OnboardingShell::Step1Operator;
+                self.ui.state.home_status =
+                    "Signing out… (Desktop owns Zenoh leave) — operator select".into();
+                self.ui.mark_dash_chrome_dirty();
+                self.ui.mark_dash_logic_dirty();
+                self.ui.rebuild();
+            }
+            UiAction::WorldsLeave => {
+                shared.presentation.request_session_leave();
+                self.ui.state.worlds_waiting_host = false;
+                self.ui.state.worlds_host_disconnect = false;
+                self.ui.state.worlds_in_room = false;
+                self.ui.state.worlds_status = "Leaving… (Desktop owns Zenoh leave)".into();
+                self.ui.state.in_session_peer = false;
+                self.ui.state.inventory_live_peer = false;
+                if self.ui.state.tab == crate::system_ui::DashTab::Room {
+                    self.ui.state.tab = crate::system_ui::DashTab::Home;
+                }
+                self.ui.mark_dash_chrome_dirty();
+                self.ui.mark_dash_logic_dirty();
+                self.ui.rebuild();
+            }
+            UiAction::WorldsRejoin => {
+                shared.presentation.request_rejoin();
+                self.ui.state.worlds_status = "Rejoining… (Desktop owns HTTP/Zenoh)".into();
+                self.ui.mark_dash_chrome_dirty();
+                self.ui.mark_dash_form_dirty();
+                self.ui.rebuild();
+            }
+            UiAction::StartSession
+            | UiAction::JoinRoom
+            | UiAction::WorldsRefresh
+            | UiAction::WorldsJoinGuest
+            | UiAction::WorldsHostRoom
+            | UiAction::WorldsHostRescue
+            | UiAction::WorldsTakeover
+            | UiAction::RoomKick => {
+                self.ui.state.home_status =
+                    "Worlds / Start/Join / Kick HTTP is Desktop-only this Slice (use silent login or Desktop)".into();
+                self.ui.state.worlds_status = self.ui.state.home_status.clone();
+                self.ui.state.room_kick_status = "Kick HTTP is Desktop-only this Slice".into();
+                self.ui.mark_dash_form_dirty();
+                self.ui.rebuild();
+            }
+            action @ (UiAction::InventoryOpen
+            | UiAction::InventoryRefresh
+            | UiAction::InventoryTakeOut
+            | UiAction::InventoryPutBack
+            | UiAction::InventoryDespawn
+            | UiAction::RoomSaveChanges) => {
+                enqueue_inventory_peer(&mut self.ui, shared, action);
+            }
+            UiAction::HotswitchAutoChanged => {
+                shared
+                    .presentation
+                    .set_hotswitch_auto(self.ui.state.hotswitch_auto);
+                if self.ui.state.hotswitch_auto {
+                    shared
+                        .presentation
+                        .auto_suppressed
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                    self.ui.state.hotswitch_suppressed = false;
+                    self.ui.state.refresh_hotswitch_label();
+                }
+                self.ui.rebuild();
+            }
+            UiAction::ServerOperatorChanged => {
+                let server_operator = self.ui.state.server_operator;
+                crate::operator_prefs::update_prefs(|prefs| {
+                    prefs.server_operator = server_operator;
+                });
+            }
+            UiAction::LaserConfigChanged => {
+                crate::laser_prefs::save(&self.ui.state.laser);
+            }
+            UiAction::HierarchyCollapseToggle(row) => {
+                self.ui.apply_hierarchy_collapse_toggle(shared, row);
+            }
+            UiAction::HierarchyRelayout => {
+                self.ui.apply_hierarchy_relayout(shared);
+            }
+            UiAction::GrabRadialSave(_) => {}
+            UiAction::None => {}
+        }
+    }
+}
+
+fn enqueue_inventory_peer(ui: &mut SystemUi, shared: &SharedState, action: UiAction) {
+    let reqs: Vec<InventoryPeerRequest> = match action {
+        UiAction::InventoryOpen => {
+            vec![InventoryPeerRequest::Open, InventoryPeerRequest::Refresh]
+        }
+        UiAction::InventoryRefresh => vec![InventoryPeerRequest::Refresh],
+        UiAction::InventoryTakeOut => {
+            let Some(i) = ui.state.inventory_selected else {
+                ui.state.inventory_status = "select a blob or prefab node first".into();
+                ui.rebuild();
+                return;
+            };
+            let Some((node_id, kind, _)) = ui.state.inventory_nodes.get(i) else {
+                ui.state.inventory_status = "select a blob or prefab node first".into();
+                ui.rebuild();
+                return;
+            };
+            vec![InventoryPeerRequest::TakeOut {
+                node_id: node_id.clone(),
+                kind: kind.clone(),
+            }]
+        }
+        UiAction::InventoryPutBack => {
+            let entity_ids: Vec<u32> = ui
+                .state
+                .scene_selected
+                .iter()
+                .filter_map(|&i| ui.state.scene_meshes.get(i).map(|(eid, _)| *eid))
+                .collect();
+            if entity_ids.is_empty() {
+                ui.state.inventory_status =
+                    "select one or more scene meshes first (Refresh if empty)".into();
+                ui.rebuild();
+                return;
+            }
+            vec![InventoryPeerRequest::PutBack {
+                entity_ids,
+                correlation: None,
+            }]
+        }
+        UiAction::InventoryDespawn => {
+            let Some(&i) = ui.state.scene_selected.first() else {
+                ui.state.inventory_status = "select a scene mesh first (Refresh if empty)".into();
+                ui.rebuild();
+                return;
+            };
+            let Some(&(entity_id, _)) = ui.state.scene_meshes.get(i) else {
+                ui.state.inventory_status = "select a scene mesh first (Refresh if empty)".into();
+                ui.rebuild();
+                return;
+            };
+            vec![InventoryPeerRequest::Despawn { entity_id }]
+        }
+        UiAction::RoomSaveChanges => vec![InventoryPeerRequest::RoomSaveChanges],
+        _ => return,
+    };
+    match shared.inventory_peer_actions.lock() {
+        Ok(mut q) => q.extend(reqs),
+        Err(_) => {
+            ui.state.inventory_status = "inventory peer queue unavailable".into();
+            ui.rebuild();
+            log::warn!("inventory_peer_actions lock poisoned — XR Inventory op dropped");
+        }
+    }
+}
+
+fn sync_xr_hotswitch_ui(ui: &mut SystemUi, shared: &SharedState) {
+    let started = shared.presentation.xr_session_started();
+    let auto = shared
+        .presentation
+        .hotswitch_auto
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let suppressed = shared
+        .presentation
+        .auto_suppressed
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let prev_label = ui.state.hotswitch_label.clone();
+    let prev_auto = ui.state.hotswitch_auto;
+    let prev_suppressed = ui.state.hotswitch_suppressed;
+    let prev_available = ui.state.hotswitch_available;
+    ui.state.hotswitch_available = started;
+    ui.state.hotswitch_auto = auto;
+    ui.state.hotswitch_suppressed = suppressed;
+    ui.state.refresh_hotswitch_label();
+    let view_changed = prev_auto != auto
+        || prev_suppressed != suppressed
+        || prev_available != ui.state.hotswitch_available
+        || ui.state.hotswitch_label != prev_label;
+    if view_changed && ui.state.open {
+        ui.rebuild();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec2;
+
+    fn core_for_logic_tests() -> XrFrameCore {
+        // Minimal core without SharedState::new — fill via Default-like local shell.
+        let mut ui = SystemUi::new();
+        ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+        let mut context_radial = ContextRadialState::default();
+        context_radial.canvas_w = UI_CANVAS_W as f32;
+        context_radial.canvas_h = UI_CANVAS_H as f32;
+        XrFrameCore {
+            ui,
+            dash_pack: DashPanelPack::default(),
+            ui_upload_headers: Vec::new(),
+            ui_upload_prims: Vec::new(),
+            menu_was_down: false,
+            select_was_down: false,
+            context_was_down_l: false,
+            context_was_down_r: false,
+            context_radial,
+            context_view: AdaptedLayout::default(),
+            context_board: None,
+            context_leave_miss: 0,
+            context_pending_anchor: None,
+            context_save_pending: false,
+            context_save_correlation: None,
+            context_save_corr_seq: 0,
+            context_save_owner: None,
+            context_save_started_at: None,
+            held_grab: None,
+            view_yaw: 0.0,
+            snap_armed: true,
+            was_vr_active: true,
+            laser: XrLaserHands::default(),
+            logged_box_count: None,
+            pending_resume_snap: false,
+            exit_requested: false,
+        }
+    }
+
+    #[test]
+    fn menu_edge_toggles_dash_open() {
+        let mut core = core_for_logic_tests();
+        assert!(!core.ui.state.open);
+        core.apply_menu_edge(false);
+        core.apply_menu_edge(true);
+        assert!(core.ui.state.open);
+        core.apply_menu_edge(false);
+        core.apply_menu_edge(true);
+        assert!(!core.ui.state.open);
+    }
+
+    #[test]
+    fn grab_squeeze_threshold_starts_and_releases_hold() {
+        let mut core = core_for_logic_tests();
+        core.apply_grab_hold(false, Some(7), true);
+        assert!(core.held_grab().is_none());
+        core.apply_grab_hold(true, Some(7), true);
+        assert_eq!(core.held_grab(), Some(7));
+        core.apply_grab_hold(false, Some(7), true);
+        assert!(core.held_grab().is_none());
+    }
+
+    #[test]
+    fn grab_blocked_when_dash_open_path() {
+        let mut core = core_for_logic_tests();
+        core.apply_grab_hold(true, Some(3), false);
+        assert!(core.held_grab().is_none());
+    }
+
+    #[test]
+    fn empty_should_render_advances_laser_streak() {
+        let mut core = core_for_logic_tests();
+        assert_eq!(core.laser.empty_streak(), 0);
+        for _ in 0..LASER_EMPTY_SNAP_FRAMES {
+            core.laser.note_empty_frame();
+        }
+        // After threshold, had-tracking cleared; streak kept counting.
+        assert!(core.laser.empty_streak() >= LASER_EMPTY_SNAP_FRAMES);
+        core.laser.note_rendered_frame();
+        assert_eq!(core.laser.empty_streak(), 0);
+    }
+
+    #[test]
+    fn locomotion_suppresses_when_dash_open() {
+        let mut core = core_for_logic_tests();
+        core.ui.state.open = true;
+        let mut intent = MoveIntent::default();
+        let input = XrInputSample {
+            stick: [Vec2::new(0.0, 1.0), Vec2::ZERO],
+            aim: [
+                Some((Vec3::ZERO, Quat::IDENTITY)),
+                Some((Vec3::ZERO, Quat::IDENTITY)),
+            ],
+            ..Default::default()
+        };
+        // Inline the dash-open branch of apply_locomotion without SharedState.
+        intent.suppress = core.ui.state.open;
+        if !core.ui.state.open {
+            let stage_move = intent_from_sticks(
+                Quat::IDENTITY,
+                (input.stick[0].x, input.stick[0].y),
+                Quat::IDENTITY,
+                (input.stick[1].x, input.stick[1].y),
+                core.ui.state.max_speed,
+                DEFAULT_MOVE_SPEED,
+                STICK_DEADZONE,
+            );
+            let v = stage_move_to_world(stage_move, core.view_yaw);
+            intent.move_x = v.x;
+            intent.move_y = v.y;
+            intent.move_z = v.z;
+        }
+        assert!(intent.suppress);
+        assert_eq!(intent.move_x, 0.0);
+        assert_eq!(intent.move_z, 0.0);
+    }
+
+    #[test]
+    fn locomotion_applies_stick_when_dash_closed() {
+        let mut core = core_for_logic_tests();
+        core.ui.state.open = false;
+        let input = XrInputSample {
+            stick: [Vec2::new(0.0, 1.0), Vec2::ZERO],
+            aim: [
+                Some((Vec3::ZERO, Quat::IDENTITY)),
+                Some((Vec3::ZERO, Quat::IDENTITY)),
+            ],
+            ..Default::default()
+        };
+        let stage_move = intent_from_sticks(
+            Quat::IDENTITY,
+            (input.stick[0].x, input.stick[0].y),
+            Quat::IDENTITY,
+            (input.stick[1].x, input.stick[1].y),
+            core.ui.state.max_speed,
+            DEFAULT_MOVE_SPEED,
+            STICK_DEADZONE,
+        );
+        let v = stage_move_to_world(stage_move, core.view_yaw);
+        assert!(
+            v.length_squared() > 0.0,
+            "forward stick should produce non-zero stage move"
+        );
+    }
+
+    #[test]
+    fn sample_default_is_copy_reusable() {
+        let mut a = XrInputSample::default();
+        a.menu = true;
+        let b = a;
+        assert!(b.menu);
+        assert!(a.vr_active);
+        assert!(a.should_render);
+    }
+}

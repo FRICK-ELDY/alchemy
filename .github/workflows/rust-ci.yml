@@ -87,7 +87,7 @@ jobs:
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - run: cargo build --workspace
 
-  # client のウィンドウ／GPU 依存テストは現状なし。
+  # client/app: GPU 無しユニットテストあり（x0120 XrFrameCore 等）。ウィンドウ／描画スモークは無し。
   rust-test:
     name: "Rust — test workspace"
     runs-on: ubuntu-latest
