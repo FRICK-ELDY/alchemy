@@ -157,6 +157,10 @@ wait_http "${WORLD_URL}/health" "world"
 wait_http "${ASSETS_URL}/health" "assets"
 wait_tcp "127.0.0.1" "7547"
 
+# x0113: fail-fast before long host/probe build if ACL×probe tags drift.
+echo "smoke-compose-wan-e2e: ACL×E2E coverage check (x0108/x0113) …"
+bash "${ROOT}/.scripts/check-wan-acl-e2e-coverage.sh"
+
 export AUTH_URL WORLD_URL ASSETS_URL ZENOH_CONNECT ROOM_ID ROOM_ID_B AUTH_USER AUTH_PASSWORD
 export E2E_TIMEOUT_SECS ZENOH_TLS_ROOT_CA="${E2E_TLS_DIR}/ca-cert.pem"
 
@@ -260,7 +264,4 @@ if [[ "${PROBE_RC}" -ne 0 ]]; then
   exit 1
 fi
 
-echo "smoke-compose-wan-e2e: ACL×E2E coverage check (x0108) …"
-bash "${ROOT}/.scripts/check-wan-acl-e2e-coverage.sh"
-
-echo "smoke-compose-wan-e2e: ok (host Accept/Frame + no-cert + guest sim/cell put peer-undelivered + sim_state no-recv + old epoch + wildcard unreadable; x0108)"
+echo "smoke-compose-wan-e2e: ok (host Accept/Frame + no-cert + guest sim/cell put peer-undelivered + sim_state no-recv + lod delivery/non-delivery + EditProposal reach + fake EditCommit discard + old epoch + wildcard unreadable; x0108/x0113)"

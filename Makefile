@@ -1,7 +1,7 @@
 # Entry points (macOS / Linux / WSL / Git Bash).
 # pack-windows / publish-windows: native Windows Git Bash or windows-latest only.
 .PHONY: ci ci-rust ci-relay ci-protocol ci-auth ci-world ci-assets ci-shared ci-e2e ci-prod-compose \
-	ci-fuzz \
+	ci-fuzz check-wan-acl-e2e \
 	smoke-assets smoke-assets-r2 smoke-compose-e2e \
 	smoke-prod-compose pack-windows publish-windows help
 
@@ -18,6 +18,7 @@ help:
 	@echo "  make ci-shared         # x0089 shared/alchemy_* format/compile/test (Docker default)"
 	@echo "  make ci-prod-compose   # x003b prod compose config (S2S env)"
 	@echo "  make ci-e2e            # x001f hermetic compose E2E (stack must be up, or COMPOSE_UP=1)"
+	@echo "  make check-wan-acl-e2e # x0108/x0113 ACL key_expr × probe tag gate (no compose)"
 	@echo "  make smoke-assets      # local CAS API smoke (auth+assets up)"
 	@echo "  make smoke-assets-r2   # x001c/x001d R2 CAS + 302 presign smoke (BACKEND=s3)"
 	@echo "  make smoke-compose-e2e # alias of ci-e2e"
@@ -68,6 +69,9 @@ ci-e2e smoke-compose-e2e:
 
 ci-e2e-wan smoke-compose-wan-e2e:
 	./.scripts/smoke-compose-wan-e2e.sh
+
+check-wan-acl-e2e:
+	./.scripts/check-wan-acl-e2e-coverage.sh
 
 smoke-prod-compose:
 	./.scripts/smoke-prod-compose.sh

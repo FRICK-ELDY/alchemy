@@ -8,6 +8,8 @@ on:
       - "docker-compose.e2e.wan.yml"
       - ".scripts/smoke-compose-e2e.sh"
       - ".scripts/smoke-compose-wan-e2e.sh"
+      - ".scripts/check-wan-acl-e2e-coverage.sh"
+      - ".scripts/smoke-spawn-ticket-double-claim.sh"
       - "Makefile"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
@@ -34,6 +36,8 @@ on:
       - "docker-compose.e2e.wan.yml"
       - ".scripts/smoke-compose-e2e.sh"
       - ".scripts/smoke-compose-wan-e2e.sh"
+      - ".scripts/check-wan-acl-e2e-coverage.sh"
+      - ".scripts/smoke-spawn-ticket-double-claim.sh"
       - "Makefile"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
@@ -67,6 +71,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      # x0113: fail-fast if ACL×probe tags drift (also run inside smoke scripts).
+      - name: ACL×E2E coverage gate
+        run: bash .scripts/check-wan-acl-e2e-coverage.sh
 
       - name: Install system packages
         run: |
@@ -106,6 +114,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      # x0113: fail-fast if ACL×probe tags drift (also run inside smoke scripts).
+      - name: ACL×E2E coverage gate
+        run: bash .scripts/check-wan-acl-e2e-coverage.sh
 
       - name: Install system packages
         run: |

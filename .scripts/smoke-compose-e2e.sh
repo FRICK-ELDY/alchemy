@@ -92,6 +92,10 @@ wait_http "${WORLD_URL}/health" "world"
 wait_http "${ASSETS_URL}/health" "assets"
 wait_tcp "${ZENOH_CONNECT}"
 
+# x0113: fail-fast before long host/probe build if ACL×probe tags drift.
+echo "smoke-compose-e2e: ACL×E2E coverage check (x0108/x0113) …"
+bash "${ROOT}/.scripts/check-wan-acl-e2e-coverage.sh"
+
 echo "smoke-compose-e2e: building host-server + e2e-probe + trust-probe …"
 (
   cd "${ROOT}/client"
@@ -128,9 +132,6 @@ if [[ ! -f "${HOST_READY_FILE}" ]]; then
   cat "${HOST_LOG}" >&2 || true
   exit 1
 fi
-
-echo "smoke-compose-e2e: ACL×E2E coverage check (x0108) …"
-bash "${ROOT}/.scripts/check-wan-acl-e2e-coverage.sh"
 
 echo "smoke-compose-e2e: running e2e-probe …"
 export ASSETS_URL E2E_TIMEOUT_SECS
