@@ -1,11 +1,14 @@
-//! Minimal localhost Prometheus text metrics (x0049 / P3-4; tick/input duration #321).
+//! Minimal localhost Prometheus text metrics (x0049 / P3-4; tick/input duration #321;
+//! Sheet→Arena sync x0116).
 //!
 //! Guarantees: optional `ALCHEMY_METRICS_ADDR` (loopback only) serves `GET /metrics`;
 //! tick lateness + JWKS gauges/counters; fixed-bucket tick / zenoh-input duration
-//! histograms and rolling-window p50/p99 gauges; zenoh-input gate counters
+//! histograms and rolling-window p50/p99 gauges; Sheet→Arena sync duration histogram +
+//! rows counter (separate from full-tick #321); zenoh-input gate counters
 //! (`alchemy_host_input_{accepted,leaves,dropped_*}_total`) with fixed low-cardinality
 //! names. When scrape is off (or bind/parse fails), a side thread emits `tick_timing` /
-//! self-contained `input_timing` info logs (gate deltas + duration percentiles).
+//! self-contained `input_timing` info logs (gate deltas + duration percentiles;
+//! `tick_timing` includes sheet→arena sync window when samples exist).
 //! Non-guarantees: OTLP; public scrape; PromQL histogram_quantile accuracy beyond
 //! fixed buckets; `sub`/`room_id` labels; window samples skipped under scrape contention
 //! (`try_lock`). When scrape is enabled (bind ok), no `tick_timing` / `input_timing`
@@ -31,8 +34,15 @@ pub const TICK_DURATION_BUCKET_LE_US: &[u64] = &[
 pub const INPUT_DURATION_BUCKET_LE_US: &[u64] =
     &[50, 100, 250, 500, 1_000, 2_000, 5_000, 10_000, 20_000];
 
+/// Inclusive upper bounds (µs) for Sheet→Arena sync; finer than full-tick buckets (x0116).
+pub const SHEET_ARENA_SYNC_DURATION_BUCKET_LE_US: &[u64] =
+    &[10, 25, 50, 100, 250, 500, 1_000, 2_000, 4_000, 8_000];
+
 /// Tick rolling window: 256 samples ≈ 4.3s wall at 60Hz (when every observe lands).
 const TICK_WINDOW_CAP: usize = 256;
+
+/// Sheet→Arena sync rolling window (samples only when sync ran; same depth as tick).
+const SHEET_ARENA_SYNC_WINDOW_CAP: usize = 256;
 
 /// Input rolling window: same depth in *samples*, not wall time — at high input rates
 /// this may cover only hundreds of ms; do not read it as a multi-second window.
@@ -238,6 +248,9 @@ pub struct HostMetrics {
     jwks_hard_stale_total: AtomicU64,
     tick_duration: UsHistogram,
     tick_window: Mutex<DurationWindow>,
+    sheet_arena_sync_duration: UsHistogram,
+    sheet_arena_sync_window: Mutex<DurationWindow>,
+    sheet_arena_sync_rows_total: AtomicU64,
     input_duration: UsHistogram,
     input_window: Mutex<DurationWindow>,
     input_accepted: AtomicU64,
@@ -261,6 +274,9 @@ impl Default for HostMetrics {
             jwks_hard_stale_total: AtomicU64::new(0),
             tick_duration: UsHistogram::new(TICK_DURATION_BUCKET_LE_US),
             tick_window: Mutex::new(DurationWindow::new(TICK_WINDOW_CAP)),
+            sheet_arena_sync_duration: UsHistogram::new(SHEET_ARENA_SYNC_DURATION_BUCKET_LE_US),
+            sheet_arena_sync_window: Mutex::new(DurationWindow::new(SHEET_ARENA_SYNC_WINDOW_CAP)),
+            sheet_arena_sync_rows_total: AtomicU64::new(0),
             input_duration: UsHistogram::new(INPUT_DURATION_BUCKET_LE_US),
             input_window: Mutex::new(DurationWindow::new(INPUT_WINDOW_CAP)),
             input_accepted: AtomicU64::new(0),
@@ -302,6 +318,29 @@ impl HostMetrics {
         if let Ok(mut w) = self.tick_window.try_lock() {
             w.push(us);
         }
+    }
+
+    /// Record one Sheet→Arena sync wall time (µs) and dirty rows copied (x0116).
+    ///
+    /// Call only when sync ran on the publish path (idle skip must not observe). Separate
+    /// from [`Self::observe_tick_duration_us`]. Histogram + rows counter are lock-free;
+    /// window uses `try_lock` (may skip).
+    pub fn observe_sheet_arena_sync(&self, duration_us: u64, rows: u32) {
+        self.sheet_arena_sync_duration.observe(duration_us);
+        self.sheet_arena_sync_rows_total
+            .fetch_add(u64::from(rows), Ordering::Relaxed);
+        if let Ok(mut w) = self.sheet_arena_sync_window.try_lock() {
+            w.push(duration_us);
+        }
+    }
+
+    pub fn sheet_arena_sync_window_percentiles(&self) -> Option<DurationPercentiles> {
+        window_percentiles(&self.sheet_arena_sync_window)
+    }
+
+    #[cfg(test)]
+    pub fn sheet_arena_sync_rows_total(&self) -> u64 {
+        self.sheet_arena_sync_rows_total.load(Ordering::Relaxed)
     }
 
     /// Record one zenoh-input sample wall time (µs), including early drops.
@@ -460,6 +499,25 @@ impl HostMetrics {
             "physics tick duration",
             self.tick_window_percentiles(),
         );
+        self.sheet_arena_sync_duration.render(
+            "alchemy_host_sheet_arena_sync_duration_us",
+            "Sheet→Arena sync wall time (microseconds); separate from full tick (x0116)",
+            &mut out,
+        );
+        Self::render_window_gauges(
+            &mut out,
+            "alchemy_host_sheet_arena_sync_duration",
+            "Sheet→Arena sync duration",
+            self.sheet_arena_sync_window_percentiles(),
+        );
+        out.push_str(
+            "# HELP alchemy_host_sheet_arena_sync_rows_total Dirty rows copied Sheet→Arena (x0116)\n",
+        );
+        out.push_str("# TYPE alchemy_host_sheet_arena_sync_rows_total counter\n");
+        out.push_str(&format!(
+            "alchemy_host_sheet_arena_sync_rows_total {}\n",
+            self.sheet_arena_sync_rows_total.load(Ordering::Relaxed)
+        ));
         self.input_duration.render(
             "alchemy_host_input_duration_us",
             "zenoh-input per-sample wall time (microseconds), including early drops",
@@ -652,12 +710,25 @@ fn spawn_duration_timing_logger(metrics: Arc<HostMetrics>) {
                 }
                 if Instant::now() >= next_tick {
                     if let Some(p) = metrics.tick_window_percentiles() {
+                        let sync = metrics
+                            .sheet_arena_sync_window_percentiles()
+                            .map(|s| {
+                                format!(
+                                    " sheet_arena_sync_samples={} sheet_arena_sync_p50_us={} sheet_arena_sync_p99_us={} sheet_arena_sync_max_us={}",
+                                    s.count, s.p50, s.p99, s.max
+                                )
+                            })
+                            .unwrap_or_default();
+                        let sync_rows = metrics
+                            .sheet_arena_sync_rows_total
+                            .load(Ordering::Relaxed);
                         log::info!(
-                            "tick_timing: samples={} p50_us={} p99_us={} max_us={}",
+                            "tick_timing: samples={} p50_us={} p99_us={} max_us={} sheet_arena_sync_rows_total={}{sync}",
                             p.count,
                             p.p50,
                             p.p99,
-                            p.max
+                            p.max,
+                            sync_rows,
                         );
                     }
                     next_tick += tick_period;
@@ -777,6 +848,8 @@ mod tests {
         m.inc_jwks_hard_stale();
         m.observe_tick_duration_us(1_500);
         m.observe_tick_duration_us(40_000);
+        m.observe_sheet_arena_sync(80, 3);
+        m.observe_sheet_arena_sync(120, 5);
         m.observe_input_duration_us(80);
         let text = m.render_prometheus();
         assert!(text.contains(&format!(
@@ -813,6 +886,17 @@ mod tests {
             "alchemy_host_tick_duration_window_p99_us {}\n",
             p.p99
         )));
+        assert!(text.contains("alchemy_host_sheet_arena_sync_duration_us_bucket{le=\"100\"} 1\n"));
+        assert!(text.contains("alchemy_host_sheet_arena_sync_duration_us_bucket{le=\"+Inf\"} 2\n"));
+        assert!(text.contains("alchemy_host_sheet_arena_sync_duration_us_sum 200\n"));
+        assert!(text.contains("alchemy_host_sheet_arena_sync_rows_total 8\n"));
+        assert_eq!(m.sheet_arena_sync_rows_total(), 8);
+        let sync_p = m
+            .sheet_arena_sync_window_percentiles()
+            .expect("sheet arena sync window");
+        assert_eq!(sync_p.count, 2);
+        assert_eq!(sync_p.p50, 80);
+        assert_eq!(sync_p.max, 120);
         assert!(text.contains("alchemy_host_input_duration_us_bucket{le=\"100\"} 1\n"));
         assert!(text.contains("alchemy_host_input_duration_us_sum 80\n"));
         assert!(text.contains("alchemy_host_input_duration_us_count 1\n"));

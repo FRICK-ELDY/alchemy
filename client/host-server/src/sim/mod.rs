@@ -26,8 +26,11 @@
 //! 再利用。容量安定後 **計測対象** `hot_grows` ≤ 0/tick（1k×500；LBVH nodes/radix は対象外）。
 //! aspirational p95 は SceneBudget 4096 / 60 Hz / 16.6 ms（`#[ignore]` 計測・CI SLA 非保証）。
 //! recycle 失敗は `publish_recycle_misses` 累積（メトリクス export 未配線）.
+//! **x0116**: Sheet→Arena 写しは `last_sheet_arena_sync_*` + HostMetrics
+//! `alchemy_host_sheet_arena_sync_*`（全 tick 壁時計とは別）。
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 #[cfg(test)]
 use alchemy_protocol::Message;
@@ -193,6 +196,13 @@ pub struct PhysicsWorld {
     grab_targets_scratch: Vec<(u32, [f64; 3])>,
     /// Lifetime count of publish faces that failed Arc recycle (x0106 observability).
     pub publish_recycle_misses: u64,
+    /// Last tick: `sync_dirty_sheet_to_arena_work` ran on the publish path (x0116).
+    /// Lifetime rows SSoT is HostMetrics `alchemy_host_sheet_arena_sync_rows_total` only.
+    pub(crate) last_sheet_arena_sync_ran: bool,
+    /// Last tick wall time of Sheet→Arena sync (µs); 0 when skipped (x0116).
+    pub(crate) last_sheet_arena_sync_us: u64,
+    /// Last tick dirty rows written by Sheet→Arena sync; 0 when skipped (x0116).
+    pub(crate) last_sheet_arena_sync_rows: u32,
     backend: SimBackendKind,
     scene_bounds: SceneBounds,
     /// `Option<Box<_>>` (not `Option<HostMvccState>`): [`HotPhysicsPage`] is ~79KiB.
@@ -578,6 +588,35 @@ mod tests {
             world.publish_recycle_misses
         );
         drop(held);
+    }
+
+    #[test]
+    fn sheet_arena_sync_observability_updates_on_publish() {
+        // x0116: publish path records sync ran; idle skip (moved==false) clears ran/us/rows.
+        let mut world = test_world();
+        world.publish_dirty = true;
+        let _ = world.step_dt(DEFAULT_DT as f32);
+        assert!(
+            world.last_sheet_arena_sync_ran,
+            "forced publish must run Sheet→Arena sync"
+        );
+        // Empty active set → poses cannot differ / no grab / no ground → idle skip.
+        world.world.curr.clear_dirty();
+        for r in &mut world.world.curr.readiness {
+            *r = ReadinessMask(0);
+        }
+        world.publish_dirty = false;
+        let _ = world.step_dt(DEFAULT_DT as f32);
+        assert!(
+            !world.last_sheet_arena_sync_ran,
+            "idle tick must not mark Sheet→Arena sync as ran"
+        );
+        assert_eq!(world.last_sheet_arena_sync_us, 0);
+        assert_eq!(world.last_sheet_arena_sync_rows, 0);
+        // Positive path again: force publish and expect ran.
+        world.publish_dirty = true;
+        let _ = world.step_dt(DEFAULT_DT as f32);
+        assert!(world.last_sheet_arena_sync_ran);
     }
 
     #[test]

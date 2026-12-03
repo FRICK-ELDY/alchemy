@@ -1335,6 +1335,11 @@ fn main() -> Result<()> {
         // Histogram is lock-free; window/log live off this thread (see metrics).
         let tick_us = started.elapsed().as_micros() as u64;
         host_metrics.observe_tick_duration_us(tick_us);
+        // x0116: Sheet→Arena sync cost — separate from full-tick duration above.
+        let (sync_ran, sync_us, sync_rows) = host.last_sheet_arena_sync();
+        if sync_ran {
+            host_metrics.observe_sheet_arena_sync(sync_us, sync_rows);
+        }
     }
     outbound.stop();
     Ok(())

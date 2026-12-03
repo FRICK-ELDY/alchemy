@@ -402,8 +402,12 @@ pub struct NetTransformDelta {
 | [x00e7](slices/x00e7-mvcc-rename-sim-pages.md) | 改称 | mvcc-rename-sim-pages | done | `mvcc/` → `sim_pages/` |
 | [x00e8](slices/x00e8-avatar-rig-buffer-xpbd.md) | 2 | avatar-rig-buffer-xpbd | done | AvatarRigBuffer XPBD |
 | [x00e9](slices/x00e9-rigid-solver-boundary.md) | 3 | rigid-solver-boundary | done | RigidSolver 境界のみ |
+| [x0116](slices/x0116-sheet-arena-sync-metrics.md) | 移行 | sheet-arena-sync-metrics | done | 引退条件・期日・写しコスト別カウンタ（P2-1） |
+| [x0117](slices/x0117-arena-work-write-ssot.md) | 移行 | arena-work-write-ssot | planned | Arena Work 書き正本化 |
+| [x0118](slices/x0118-arena-ring3-published-read.md) | 移行 | arena-ring3-published-read | planned | Ring3 が Arena Published を読む |
+| [x0119](slices/x0119-epoch-sheet-retire-sim-pages-delete.md) | 移行 | epoch-sheet-retire-sim-pages-delete | planned | EpochSheet 引退 + `sim_pages` 削除 |
 
-**次の着手:** 品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) **done** でクローズ（本正本の実装キューはここで終了）。体験本線の「現在の次」（**L2**・Fc deferred 等）は [README.md](README.md) / [feel_edit_experience.md](feel_edit_experience.md) に委譲。剛体ソルバ本体・rapier/AVBD は別決（人承認）。
+**次の着手:** 品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) **done** でクローズ。**移行キュー**は §9 / [x0116](slices/x0116-sheet-arena-sync-metrics.md) **done** のうえ、[x0117](slices/x0117-arena-work-write-ssot.md) を **2027-01-31** 以降に開放。体験本線の「現在の次」（**L2**・Fc deferred 等）は [README.md](README.md) / [feel_edit_experience.md](feel_edit_experience.md) に委譲。剛体ソルバ本体・rapier/AVBD は別決（人承認）。
 
 ### Phase 1a（最小垂直切片・最優先）：Sim Arena 3 面 ＋ Carry-Over ＋ 既存出版
 * **目的**: 先祖返りゼロと Arena バリア（Carry-Over → publish → rotate）を、既存 `EpochSnapshotPair`（arc-swap）上で閉じる。**Phase 1a の Ring3 SSoT は host の f64 Epoch sheet（`start` / `world.curr`）**；Arena は Carry-Over / TELEPORT 寿命の補助（面を sheet に overlay しない）。物理・CRDT・SoftLease・3層 UUID は入れない。
@@ -437,9 +441,43 @@ pub struct NetTransformDelta {
 4. **セキュリティ境界を壊さない**。
 5. **Phase 飛び越し禁止**。着手は **1a → 1b → 1c**。Rapier 未採択。
 6. **SSoT 並存禁止**: 疎状態の正は `shared-sim::scene_store`。host `LiveEditLedger` は facade のみ。物理掴みの正は `holder_slot`（SoftLease と二重化しない）。
-7. **`sim_pages`**（旧 `mvcc/`；[x00e7](slices/x00e7-mvcc-rename-sim-pages.md) **done**）。実行面目標は `sim_arena`。
+7. **`sim_pages`**（旧 `mvcc/`；[x00e7](slices/x00e7-mvcc-rename-sim-pages.md) **done**）。実行面目標は `sim_arena`。削除期日は §9。
 8. **規模 KPI を品質本線で宣言しない**。
 9. **実装前に現状調査**し、変更ファイル一覧と当該スライスの DoD を提示してからコード生成。
+
+---
+
+## 9. 移行期クローズ（P2-1 / x0116）
+
+Phase 1–3 枠クローズ後も、既定 host tick は **EpochSheet（f64・Ring3 正本）→ `sync_dirty_sheet_to_arena_work` → SimArena（補助）→ sheet as-is 出版** の二重化が走る。並走を常態化させないため、引退条件・削除期日・Ring3 化スライスをここに固定する。
+
+### 9.1 期日
+
+| 項目 | 期日 / 条件 |
+|:---|:---|
+| Ring3 化着手（[x0117](slices/x0117-arena-work-write-ssot.md) 開放） | **2027-01-31** 以降（移行専用キュー） |
+| EpochSheet 引退 | **条件ゲート**（§9.2）。目標レビュー **2027-03-31** |
+| `sim_pages` 削除 | **2027-03-31** に delete-or-reaffirm。既定 path 参照ゼロかつ [x0118](slices/x0118-arena-ring3-published-read.md) 完了、または明示延期を本節に書く |
+
+写しコストは全 tick 壁時計（#321）と**別**に測る（[x0116](slices/x0116-sheet-arena-sync-metrics.md) · `alchemy_host_sheet_arena_sync_*`）。
+
+### 9.2 EpochSheet 引退条件（すべて満たすまで引退しない）
+
+1. Ring3（GPU / 30Hz dirty）が Arena `Published`（または同等の実行面 SSoT）を読み、sheet Arc が Ring3 正本でない
+2. 既定 `EpochXpbd` で `sync_dirty_sheet_to_arena_work` が毎 publish 必須ではない（Work への直接書きが正）
+3. 先祖返りゼロ・TELEPORT snap の既存否定系が Arena 正本経路でも緑
+4. `holder_slot` / grab 物理権威が二重化していない
+
+### 9.3 Ring3 化スライス列
+
+| ID | status | 内容 |
+|:---|:---|:---|
+| [x0116](slices/x0116-sheet-arena-sync-metrics.md) | **done** | 本節の期日固定 + Sheet→Arena 写しコスト別カウンタ |
+| [x0117](slices/x0117-arena-work-write-ssot.md) | planned | XPBD/hierarchy が Work を書き、sheet は投影または段階 dual-write |
+| [x0118](slices/x0118-arena-ring3-published-read.md) | planned | `EpochSnapshotPair` / dirty 配送が Arena Published 由来 |
+| [x0119](slices/x0119-epoch-sheet-retire-sim-pages-delete.md) | planned | §9.2 達成後の sheet 縮小/削除と `sim_pages` 削除 |
+
+**保証しない**: 本節はカレンダーとゲートの宣言であり、x0117–x0119 の実装本体は含まない。
 
 ---
 
