@@ -553,14 +553,33 @@ fn apply_spawn(
                 }),
             ))
         }
-        Err(_err) => {
+        Err(err) => {
+            // Keep world HTTP status / body in host logs (#355); wire still carries a code only.
+            log::warn!("EditSpawn world append failed: {err:#}");
             let tip = live_edit
                 .lock()
                 .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
                 .tip;
             // Payload already validated by spawn_payload_ok; remaining failures are world/CAS.
-            Ok((Some(reject_commit(proposal, edit_reject::WORLD, tip)), None))
+            let reason = spawn_world_reject_reason(&err);
+            Ok((Some(reject_commit(proposal, reason, tip)), None))
         }
+    }
+}
+
+/// Map world overlay-append failures to EditReject codes clients can phrase (#355).
+///
+/// Guarantees: `scene_writer_forbidden` / `status=403` → AUTH; CAS exhausted /
+/// `status=409` → STALE_PRECONDITION; else WORLD. Non-guarantees: exact world error
+/// string on the wire (Commit has no detail field).
+fn spawn_world_reject_reason(err: &anyhow::Error) -> u32 {
+    let msg = format!("{err:#}");
+    if msg.contains("scene_writer_forbidden") || msg.contains("status=403") {
+        edit_reject::AUTH
+    } else if msg.contains("CAS exhausted") || msg.contains("status=409") {
+        edit_reject::STALE_PRECONDITION
+    } else {
+        edit_reject::WORLD
     }
 }
 
@@ -601,7 +620,8 @@ fn apply_despawn(
                 None,
             ))
         }
-        Err(DespawnPrepareError::Other(_)) => {
+        Err(DespawnPrepareError::Other(err)) => {
+            log::warn!("EditDespawn world delete failed: {err:#}");
             let tip = live_edit
                 .lock()
                 .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
@@ -1130,6 +1150,34 @@ mod tests {
         generate_signing_key, public_key_bytes, sign_edit_proposal,
     };
     use alchemy_protocol::{edit_op::Op, EditDespawn, EditOp, EditSpawn};
+
+    #[test]
+    fn spawn_world_reject_reason_maps_403_409() {
+        assert_eq!(
+            spawn_world_reject_reason(&anyhow!(
+                "overlay append failed status=403 body=spawn_ticket_invalid"
+            )),
+            edit_reject::AUTH
+        );
+        assert_eq!(
+            spawn_world_reject_reason(&anyhow!("overlay append failed status=409 body=other")),
+            edit_reject::STALE_PRECONDITION
+        );
+        assert_eq!(
+            spawn_world_reject_reason(&anyhow!("scene_writer_forbidden")),
+            edit_reject::AUTH
+        );
+        assert_eq!(
+            spawn_world_reject_reason(&anyhow!("scene append CAS exhausted after 3 attempts")),
+            edit_reject::STALE_PRECONDITION
+        );
+        assert_eq!(
+            spawn_world_reject_reason(&anyhow!(
+                "overlay append request failed: connection refused"
+            )),
+            edit_reject::WORLD
+        );
+    }
 
     #[test]
     fn reject_commit_preserves_op_id() {

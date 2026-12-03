@@ -370,6 +370,24 @@ pub enum AssetStatusUpdate {
     Set(String),
 }
 
+/// In-flight Inventory Take out spawn batch (#355).
+///
+/// Guarantees: pending op_ids, put-loop open flag, sticky reject, and status share one
+/// mutex so EditCommit / put Done / abandon cannot TOCTOU each other.
+/// Non-guarantees: wire reject detail beyond `EditReject` codes.
+#[derive(Debug, Default)]
+pub struct InventorySpawnBatch {
+    /// Monotonic id for the open batch; stale workers must not touch a newer one.
+    pub generation: u64,
+    pub pending_op_ids: HashSet<u64>,
+    /// True while paced puts are still in progress.
+    pub puts_active: bool,
+    /// True after abandon/put-fail/discard — further commits must not write status.
+    pub abandoned: bool,
+    pub had_reject: bool,
+    pub status: Option<String>,
+}
+
 pub struct SharedState {
     /// Local camera / aim follows this host entity (`LOCAL_USER_ROOT_UNSET` until Presence).
     pub local_user_root: AtomicU32,
@@ -430,6 +448,8 @@ pub struct SharedState {
     pub pending_save_op_id: Mutex<Option<u64>>,
     /// Latest Save status for Dash (`saved` / `forbidden` / `conflict` / …).
     pub room_save_status: Mutex<Option<String>>,
+    /// Take out spawn batch: pending op_ids + status under one lock (#355).
+    pub inventory_spawn_batch: Mutex<InventorySpawnBatch>,
     /// Last accepted Manifest `world_seal` for PlaceRead issuance (x006c).
     pub last_world_seal: Mutex<Option<String>>,
     /// Last accepted Presence watermark (x003a); generation must match Manifest.
@@ -1483,6 +1503,15 @@ impl SharedState {
         }
         if let Ok(mut save_st) = self.room_save_status.lock() {
             *save_st = None;
+        }
+        if let Ok(mut batch) = self.inventory_spawn_batch.lock() {
+            // Keep generation monotonic so a stale Take out worker cannot ABA (#355).
+            let generation = batch.generation.wrapping_add(1);
+            *batch = InventorySpawnBatch {
+                generation,
+                abandoned: true,
+                ..InventorySpawnBatch::default()
+            };
         }
         if let Ok(mut seal) = self.last_world_seal.lock() {
             *seal = None;
