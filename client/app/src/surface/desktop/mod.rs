@@ -1025,11 +1025,11 @@ impl App {
 
     /// Re-assert hide + soft-confine. WSL Confined often reports Ok but still leaks.
     fn maintain_look_capture(&mut self) {
-        // `dash_requires_look_release`: open + captured → release (Host lost etc. · #364).
+        // Host lost / enter modal set `open` without Esc — release like Esc (#364).
+        if dash_requires_look_release(self.ui.state.open, self.look_captured) {
+            self.release_look_for_dash();
+        }
         if self.ui.state.open {
-            if self.look_captured {
-                self.release_look_for_dash();
-            }
             return;
         }
         // Context open without look-capture: keep OS cursor hidden (board crosshair only).
