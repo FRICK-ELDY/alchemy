@@ -69,6 +69,33 @@ pub use room::{bind_room_after_join, close_zenoh, join_room_with_access, leave_r
 
 const DEFAULT_ROOM_ID: &str = "local";
 
+#[cfg(feature = "xr-emulator")]
+const USAGE: &str = "\
+Alchemy client — desktop / XR client.
+
+Usage:
+  client [-h|--help] [--xremulator]
+
+Options:
+  -h, --help       Print this help and exit (no network, no login)
+  --xremulator     OpenXR-free XR emulator + Desktop companion (x0121)
+
+Configuration is via environment variables:
+  ROOM_ID                 Room id (default: local)
+  AUTH_URL                Auth server base URL
+  WORLD_URL               World server base URL
+  ASSETS_URL              Assets server base URL
+  ZENOH_CONNECT           Zenoh connect endpoint
+  AUTH_USER               Silent login username (CI / smoke)
+  AUTH_PASSWORD           Silent login password (required with AUTH_USER in release)
+  ALCHEMY_AUTH_TOKEN      Bearer access token (skips password login)
+  ALCHEMY_FORCE_DESKTOP   If set, force Desktop surface (skip OpenXR)
+  ALCHEMY_XR_EMULATOR     If 1, same as --xremulator (CLI is canonical)
+  ALCHEMY_XR_EMU_EYE      Emulator eye size WxH (default 960x1080)
+  RUST_LOG                Log filter (default: info)
+";
+
+#[cfg(not(feature = "xr-emulator"))]
 const USAGE: &str = "\
 Alchemy client — desktop / XR client.
 
@@ -92,7 +119,18 @@ Configuration is via environment variables (other CLI flags are not supported):
 ";
 
 fn main() -> Result<()> {
-    zenoh_connect::early_cli_or_exit(USAGE);
+    // Recognize --xremulator so feature-disabled builds can exit with a dedicated message.
+    zenoh_connect::early_cli_or_exit_allowing(USAGE, &["--xremulator"]);
+    if std::env::args().skip(1).any(|a| a == "--xremulator") {
+        #[cfg(not(feature = "xr-emulator"))]
+        {
+            eprintln!(
+                "error: --xremulator requires a build with --features xr-emulator\n\
+                 This binary was compiled without the xr-emulator feature."
+            );
+            std::process::exit(2);
+        }
+    }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 

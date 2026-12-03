@@ -121,12 +121,36 @@ struct DesktopGpu {
     _instance: wgpu::Instance,
     /// Device/queue owner — declared last so it drops last.
     scene: SceneGpu,
+    #[cfg(feature = "xr-emulator")]
+    emu_blit: Option<crate::surface::xr_emu::EmuBlitPipeline>,
 }
 
 impl DesktopGpu {
-    async fn new(window: Arc<Window>, mesh: &CpuMesh, shared: Arc<SharedState>) -> Result<Self> {
+    async fn new(
+        window: Arc<Window>,
+        mesh: &CpuMesh,
+        shared: Arc<SharedState>,
+        #[cfg(feature = "xr-emulator")] emu: Option<&crate::surface::xr_emu::EmuShared>,
+    ) -> Result<Self> {
         let (instance, surface, _adapter, device, queue, config, format) =
             create_wgpu_for_window(Arc::clone(&window)).await?;
+        #[cfg(feature = "xr-emulator")]
+        let emu_blit = if emu.is_some() {
+            if let Some(shared_emu) = emu {
+                shared_emu
+                    .handoff
+                    .publish(crate::surface::xr_emu::EmuGpuOffer {
+                        device: device.clone(),
+                        queue: queue.clone(),
+                        format,
+                    });
+            }
+            Some(crate::surface::xr_emu::EmuBlitPipeline::new(
+                &device, format,
+            )?)
+        } else {
+            None
+        };
         let depth_view = create_depth_view(&device, config.width, config.height);
         let scene = SceneGpu::from_device(device, queue, format, mesh, shared)?;
         let spatial_lens = SpatialLensGpu::new(&scene.device, &scene.queue, scene.surface_format)?;
@@ -137,6 +161,8 @@ impl DesktopGpu {
             config,
             _instance: instance,
             scene,
+            #[cfg(feature = "xr-emulator")]
+            emu_blit,
         })
     }
 
@@ -163,7 +189,30 @@ impl DesktopGpu {
         context_board: Option<(glam::Vec3, glam::Quat)>,
         upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
         upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
+        #[cfg(feature = "xr-emulator")] emu_sbs: Option<&wgpu::TextureView>,
     ) -> Result<()> {
+        let frame = self
+            .surface
+            .get_current_texture()
+            .context("get_current_texture")?;
+        let frame_view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        #[cfg(feature = "xr-emulator")]
+        if let (Some(blit), Some(src)) = (self.emu_blit.as_ref(), emu_sbs) {
+            let mut encoder =
+                self.scene
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("emu-blit-encoder"),
+                    });
+            blit.blit(&self.scene.device, &mut encoder, src, &frame_view);
+            self.scene.queue.submit(Some(encoder.finish()));
+            frame.present();
+            return Ok(());
+        }
+
         self.scene.maybe_log_pose();
         let eye = self.scene.user_root_pose();
         let look = self.scene.look();
@@ -220,14 +269,6 @@ impl DesktopGpu {
             }
             upload_prims.extend_from_slice(&dash_pack.prims);
         }
-
-        let frame = self
-            .surface
-            .get_current_texture()
-            .context("get_current_texture")?;
-        let frame_view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
 
         let mut encoder =
             self.scene
@@ -305,6 +346,8 @@ struct App {
     ui: SystemUi,
     zenoh: Option<zenoh::Session>,
     role: DesktopRole,
+    #[cfg(feature = "xr-emulator")]
+    emu: Option<Arc<crate::surface::xr_emu::EmuShared>>,
     cursor: (f64, f64),
     primary_down: bool,
     keys_down: HashSet<KeyCode>,
@@ -382,6 +425,10 @@ impl App {
     }
 
     fn window_title(&self) -> &'static str {
+        #[cfg(feature = "xr-emulator")]
+        let emu = self.emu.is_some();
+        #[cfg(not(feature = "xr-emulator"))]
+        let emu = false;
         match self.role {
             DesktopRole::Solo => "Alchemy Client — Desktop",
             DesktopRole::Companion if !self.shared.presentation.xr_session_live() => {
@@ -389,13 +436,39 @@ impl App {
                 "Alchemy Client — Desktop"
             }
             DesktopRole::Companion if !self.shared.presentation.xr_session_started() => {
-                "Alchemy Client — Desktop (XR starting…)"
+                if emu {
+                    "Alchemy Client — Desktop (XR Emulator starting…)"
+                } else {
+                    "Alchemy Client — Desktop (XR starting…)"
+                }
             }
             DesktopRole::Companion if self.shared.presentation.vr_active() => {
-                "Alchemy Client — VR active (F8 → Desktop)"
+                if emu {
+                    "Alchemy Client — XR Emulator (F8 → Desktop)"
+                } else {
+                    "Alchemy Client — VR active (F8 → Desktop)"
+                }
             }
-            DesktopRole::Companion => "Alchemy Client — Desktop (F8 → VR)",
+            DesktopRole::Companion => {
+                if emu {
+                    "Alchemy Client — Desktop (F8 → XR Emulator)"
+                } else {
+                    "Alchemy Client — Desktop (F8 → VR)"
+                }
+            }
         }
+    }
+
+    #[cfg(feature = "xr-emulator")]
+    fn emu_presenting(&self) -> bool {
+        self.emu.is_some()
+            && self.shared.presentation.xr_session_started()
+            && self.shared.presentation.vr_active()
+    }
+
+    #[cfg(feature = "xr-emulator")]
+    fn forward_emu_input(&self) -> bool {
+        self.emu.is_some() && !self.owns_input()
     }
 
     fn refresh_window_title(&self) {
@@ -680,16 +753,36 @@ impl App {
         self.last_owns_input = owns;
         self.refresh_window_title();
         // Ownership edge: drop look / Grab and zero shared Intent (no ghost WASD/stick).
-        self.set_look_capture(false);
         self.clear_grab_attach();
         self.grab_down = false;
         self.keys_down.clear();
         self.ui.clear_pointer();
         self.shared.clear_move_intent();
+        #[cfg(feature = "xr-emulator")]
+        if let Some(emu) = self.emu.as_ref() {
+            // Drop sticky W/LMB/etc. across F8 so release on the other side cannot miss.
+            if let Ok(mut input) = emu.input.lock() {
+                input.clear_held_controls();
+            }
+        }
         if owns {
+            self.set_look_capture(false);
             log::info!("hotswitch: Desktop took input ownership");
         } else {
-            log::info!("hotswitch: Desktop cleared Intent / yielded to VR");
+            #[cfg(feature = "xr-emulator")]
+            if self.emu.is_some() {
+                // Emulator owns look immediately after READY / F8 back to XR.
+                self.set_look_capture(true);
+                log::info!("hotswitch: Desktop yielded to XR Emulator (look capture on)");
+            } else {
+                self.set_look_capture(false);
+                log::info!("hotswitch: Desktop cleared Intent / yielded to VR");
+            }
+            #[cfg(not(feature = "xr-emulator"))]
+            {
+                self.set_look_capture(false);
+                log::info!("hotswitch: Desktop cleared Intent / yielded to VR");
+            }
         }
     }
 
@@ -960,6 +1053,15 @@ impl App {
         let pending = std::mem::replace(&mut self.pending_cursor_look, (0.0, 0.0));
         // Device owns look for this capture → discard pending (applied live on MouseMotion).
         if !self.look_captured || self.device_look_active {
+            return;
+        }
+        #[cfg(feature = "xr-emulator")]
+        if self.forward_emu_input() {
+            if let Some(emu) = self.emu.as_ref() {
+                if let Ok(mut input) = emu.input.lock() {
+                    input.on_mouse_delta(pending.0, pending.1);
+                }
+            }
             return;
         }
         self.apply_look_delta(pending.0, pending.1);
@@ -1538,6 +1640,15 @@ impl ApplicationHandler for App {
             .with_title(self.window_title())
             .with_inner_size(LogicalSize::new(960.0, 540.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        #[cfg(feature = "xr-emulator")]
+        let gpu = pollster::block_on(DesktopGpu::new(
+            Arc::clone(&window),
+            &self.mesh,
+            Arc::clone(&self.shared),
+            self.emu.as_deref(),
+        ))
+        .expect("init gpu");
+        #[cfg(not(feature = "xr-emulator"))]
         let gpu = pollster::block_on(DesktopGpu::new(
             Arc::clone(&window),
             &self.mesh,
@@ -1565,6 +1676,17 @@ impl ApplicationHandler for App {
         event: DeviceEvent,
     ) {
         if let DeviceEvent::MouseMotion { delta } = event {
+            #[cfg(feature = "xr-emulator")]
+            if self.forward_emu_input() && self.look_captured {
+                self.device_look_active = true;
+                self.pending_cursor_look = (0.0, 0.0);
+                if let Some(emu) = self.emu.as_ref() {
+                    if let Ok(mut input) = emu.input.lock() {
+                        input.on_mouse_delta(delta.0, delta.1);
+                    }
+                }
+                return;
+            }
             if self.context_radial.open && !self.ui.state.open {
                 // Look-captured: Device Δ only (discard pending CursorMoved so the same
                 // frame cannot double-add — #327). Uncaptured: ignore Device.
@@ -1701,6 +1823,15 @@ impl ApplicationHandler for App {
             } => {
                 let pressed = state == ElementState::Pressed;
                 self.primary_down = pressed;
+                #[cfg(feature = "xr-emulator")]
+                if self.forward_emu_input() {
+                    if let Some(emu) = self.emu.as_ref() {
+                        if let Ok(mut input) = emu.input.lock() {
+                            input.on_mouse_button(MouseButton::Left, pressed);
+                        }
+                    }
+                    return;
+                }
                 if self.ui.state.open {
                     if let Some((px, py)) = self.dash_pointer_from_cursor() {
                         self.ui.on_pointer(px, py, self.primary_down);
@@ -1751,6 +1882,18 @@ impl ApplicationHandler for App {
                 button: MouseButton::Right,
                 ..
             } => {
+                #[cfg(feature = "xr-emulator")]
+                if self.forward_emu_input() {
+                    if let Some(emu) = self.emu.as_ref() {
+                        if let Ok(mut input) = emu.input.lock() {
+                            input.on_mouse_button(
+                                MouseButton::Right,
+                                state == ElementState::Pressed,
+                            );
+                        }
+                    }
+                    return;
+                }
                 if self.owns_input() {
                     self.grab_down = state == ElementState::Pressed;
                 }
@@ -1785,6 +1928,21 @@ impl ApplicationHandler for App {
                     }
                     if pressed && !event.repeat && code == KeyCode::F8 {
                         self.toggle_hotswitch_manual();
+                        return;
+                    }
+                    #[cfg(feature = "xr-emulator")]
+                    if self.forward_emu_input() {
+                        // Skip OS key-repeat for edge toggles (Tab / 1 / 2); holds still update.
+                        let edge_only =
+                            matches!(code, KeyCode::Tab | KeyCode::Digit1 | KeyCode::Digit2);
+                        if !(edge_only && event.repeat) {
+                            if let Some(emu) = self.emu.as_ref() {
+                                if let Ok(mut input) = emu.input.lock() {
+                                    input.on_key(code, pressed);
+                                }
+                            }
+                        }
+                        return;
                     }
                     if pressed && !event.repeat && code == KeyCode::KeyI && !self.ui.state.open {
                         self.spatial_lens.visible = !self.spatial_lens.visible;
@@ -1988,8 +2146,19 @@ impl ApplicationHandler for App {
                 if self.owns_input() {
                     self.maintain_look_capture();
                     self.rebuild_intent();
-                } else if self.look_captured {
-                    self.set_look_capture(false);
+                } else {
+                    #[cfg(feature = "xr-emulator")]
+                    if self.forward_emu_input() {
+                        if !self.look_captured {
+                            self.set_look_capture(true);
+                        }
+                    } else if self.look_captured {
+                        self.set_look_capture(false);
+                    }
+                    #[cfg(not(feature = "xr-emulator"))]
+                    if self.look_captured {
+                        self.set_look_capture(false);
+                    }
                 }
                 if let Some(action) = self.tick_context_radial(true) {
                     match action {
@@ -2009,6 +2178,7 @@ impl ApplicationHandler for App {
                     }
                 }
                 // Mirror while VR-active is intentional (non-guarantee GPU cost).
+                // Emulator path blits SBS instead of world mirror.
                 let highlight = if self.owns_input() {
                     self.aim_highlight()
                 } else {
@@ -2020,7 +2190,19 @@ impl ApplicationHandler for App {
                     None
                 };
                 let context_board = self.context_board;
+                #[cfg(feature = "xr-emulator")]
+                let emu_sbs_holder: Option<
+                    Arc<crate::surface::xr_emu::EmuFrameSlot>,
+                > = if self.emu_presenting() {
+                    self.emu
+                        .as_ref()
+                        .and_then(|e| e.frames.lock().ok().and_then(|g| g.clone()))
+                } else {
+                    None
+                };
                 let rendered = if let Some(gpu) = self.gpu.as_mut() {
+                    #[cfg(feature = "xr-emulator")]
+                    let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
                     match gpu.render(
                         &mut self.ui,
                         highlight,
@@ -2032,6 +2214,8 @@ impl ApplicationHandler for App {
                         context_board,
                         &mut self.ui_upload_headers,
                         &mut self.ui_upload_prims,
+                        #[cfg(feature = "xr-emulator")]
+                        emu_sbs,
                     ) {
                         Ok(()) => true,
                         Err(err) => {
@@ -2093,7 +2277,12 @@ impl ApplicationHandler for App {
         // Batch-end CursorMoved flush (Device already applied live). Mid-Redraw flush
         // would allow CursorMoved → flush → DeviceEvent double-add (#327).
         // Linux/WSL Confined may see ~1 poll-cycle look latency; intentional tradeoff.
-        if self.owns_input() {
+        // Emulator owns look while `!owns_input` — still flush into EmuInputState (x0121).
+        #[cfg(feature = "xr-emulator")]
+        let flush_look = self.owns_input() || self.forward_emu_input();
+        #[cfg(not(feature = "xr-emulator"))]
+        let flush_look = self.owns_input();
+        if flush_look {
             self.flush_pending_cursor_look();
         }
         // x0048: re-apply sticky asset failure after Login/Start/Join settle (skips "…").
@@ -2229,6 +2418,7 @@ pub fn run(
     shared: Arc<SharedState>,
     zenoh: Option<zenoh::Session>,
     role: DesktopRole,
+    #[cfg(feature = "xr-emulator")] emu: Option<Arc<crate::surface::xr_emu::EmuShared>>,
 ) -> Result<()> {
     // Dev target/: refresh sibling host-server.exe off the UI/Auth path when stale.
     host_supervisor::spawn_warm_dev_host_bin();
@@ -2306,6 +2496,8 @@ pub fn run(
         ui,
         zenoh,
         role,
+        #[cfg(feature = "xr-emulator")]
+        emu,
         cursor: (0.0, 0.0),
         primary_down: false,
         keys_down: HashSet::new(),

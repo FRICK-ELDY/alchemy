@@ -47,6 +47,9 @@ jobs:
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace -- -D warnings
+      # x0121: xr-emulator feature path (default OFF) must also stay clean.
+      - run: cargo clippy -p client --features xr-emulator -- -D warnings
+      - run: cargo check -p client --features xr-emulator
 
   rust-deny:
     name: "Rust — cargo deny"

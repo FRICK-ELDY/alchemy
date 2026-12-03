@@ -17,7 +17,9 @@ pub use allocate::{
     mtls_env_ready, require_wire_cap, should_request_world_mtls, soft_ttl_secs_from_expires_at,
     AllocatedIdentity, WORLD_MTLS_SOFT_TTL_SECS,
 };
-pub use bin_argv::{classify_args, early_cli_or_exit, EarlyCli};
+pub use bin_argv::{
+    classify_args, classify_args_allowing, early_cli_or_exit, early_cli_or_exit_allowing, EarlyCli,
+};
 pub use ephemeral::EphemeralMtlsIdentity;
 
 use anyhow::{anyhow, Result};
