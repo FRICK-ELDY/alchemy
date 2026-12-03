@@ -324,11 +324,12 @@ depends_on: [x0006]
 | x0110 | — | done | despawn preflight / 補償（P0-3 · 2026-12-02） | [x0110-despawn-preflight-compensate.md](slices/x0110-despawn-preflight-compensate.md) |
 | x0111 | — | done | Dispatcher タイマー 1 本化 + outbox 滞留メトリクス（P0-4 · 2026-12-02） | [x0111-dispatcher-single-timer.md](slices/x0111-dispatcher-single-timer.md) |
 | x0112 | — | done | Verifier を波及検証（B 案）へ（P1-1 · 2026-12-02） | [x0112-verifier-ripple-b-plan.md](slices/x0112-verifier-ripple-b-plan.md) |
+| x0113 | — | done | lod / edit runtime E2E + ACL CI 配線（P1-2 · 2026-12-02） | [x0113-lod-edit-e2e-acl-ci.md](slices/x0113-lod-edit-e2e-acl-ci.md) |
 
-**現在の次:** 体験本線後続（未発行 · `x0113`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x0112](slices/x0112-verifier-ripple-b-plan.md) Verifier 波及検証 B 案（**P1-1**）**done**。[x0111](slices/x0111-dispatcher-single-timer.md) Dispatcher タイマー 1 本化（**P0-4**）**done**。[x0110](slices/x0110-despawn-preflight-compensate.md) despawn preflight/補償（**P0-3**）**done**。[x010f](slices/x010f-auth-http-burst-rate-limit.md) auth/world HTTP 短長窓（**#363**）**done**。[x010e](slices/x010e-kick-active-host-revoke.md) kick × active-host revoke（**P0-2**）**done**。[x010d] XR キーボード前景（**P0-1** · PR #379）**done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** 体験本線後続（未発行 · `x0114`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x0113](slices/x0113-lod-edit-e2e-acl-ci.md) lod/edit E2E + ACL CI（**P1-2**）**done**。[x0112](slices/x0112-verifier-ripple-b-plan.md) Verifier 波及検証 B 案（**P1-1**）**done**。[x0111](slices/x0111-dispatcher-single-timer.md) Dispatcher タイマー 1 本化（**P0-4**）**done**。[x0110](slices/x0110-despawn-preflight-compensate.md) despawn preflight/補償（**P0-3**）**done**。[x010f](slices/x010f-auth-http-burst-rate-limit.md) auth/world HTTP 短長窓（**#363**）**done**。[x010e](slices/x010e-kick-active-host-revoke.md) kick × active-host revoke（**P0-2**）**done**。[x010d] XR キーボード前景（**P0-1** · PR #379）**done**。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x0113`**。
+次の空き番号は **`x0114`**。
 
 ## 関連
 
