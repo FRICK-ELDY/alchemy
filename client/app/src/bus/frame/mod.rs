@@ -45,9 +45,18 @@
 //! Hot-path note: receive budget is Moore-bounded (≤27 cell + ≤27 lod keys). Snapshot / gap /
 //! enter authority remains Room `…/snapshot`.
 
+mod subscription;
+
+pub(crate) use subscription::{
+    aoi_periodic_prune_due, lod_center_from_fine, maybe_advance_interest_center, moore_cell_set,
+    moore_lod_set, prune_entities_outside_moore, prune_shared_lod_outside,
+    prune_shared_outside_moore, snapshot_world_poses_for_epoch, sync_moore_cell_subscribers,
+    sync_moore_lod_subscribers, wire_user_root_xyz, AOI_PERIODIC_PRUNE_INTERVAL, CELL_INTEREST_POLL,
+};
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -56,11 +65,10 @@ use alchemy_protocol::decode_limits::{check_frame, check_payload_bytes, WireClas
 use alchemy_protocol::wire_aead::AeadKind;
 use alchemy_protocol::wire_crypto::{frame_entities_finite, verify_frame};
 use alchemy_protocol::{
-    cell_to_lod_cell, decide_cell_frame_tick, decide_room_frame_tick, frame_cell_key,
-    frame_lod_key, moore_neighborhood_cells, scene_entry_is_user_root, snapshot_key,
+    decide_cell_frame_tick, decide_room_frame_tick, scene_entry_is_user_root, snapshot_key,
     FrameTickDecision, Message, RenderFrame, FRAME_TICK_GAP_RESYNC, MOORE_NEIGHBORHOOD_LEN,
 };
-use alchemy_shared_sim::sim_pages::{CellId, EntityDirectory};
+use alchemy_shared_sim::sim_pages::CellId;
 use anyhow::{Context, Result};
 use zenoh::bytes::ZBytes;
 use zenoh::Wait;
@@ -423,178 +431,6 @@ const SNAPSHOT_GET_TIMEOUT: Duration = Duration::from_millis(500);
 /// see `protocol/peer-delivery.md`). Manifest path can still retry independently.
 const SNAPSHOT_GAP_RESYNC_COOLDOWN: Duration = Duration::from_millis(500);
 
-/// How often Interest thread prunes Moore(+lod) exterior entities while AOI is stable (x0107).
-pub(crate) const AOI_PERIODIC_PRUNE_INTERVAL: Duration = Duration::from_secs(5);
-
-/// Whether a periodic AOI prune may run (x0107).
-pub(crate) fn aoi_periodic_prune_due(last_prune_at: Option<Instant>, now: Instant) -> bool {
-    match last_prune_at {
-        None => true,
-        Some(t) => now.saturating_duration_since(t) >= AOI_PERIODIC_PRUNE_INTERVAL,
-    }
-}
-
-/// Poll interval for wire-position interest center checks (x00c1).
-const CELL_INTEREST_POLL: Duration = Duration::from_millis(250);
-
-/// Wire xyz for interest when Presence has assigned `local_user_root` and the entity exists.
-fn wire_user_root_xyz(shared: &SharedState) -> Option<[f64; 3]> {
-    let id = shared.local_user_root();
-    if id == LOCAL_USER_ROOT_UNSET {
-        return None;
-    }
-    let world = shared.world.lock().ok()?;
-    let p = world.entities.get(&id)?;
-    Some([f64::from(p.x), f64::from(p.y), f64::from(p.z)])
-}
-
-/// Advance interest center only after hysteresis trips; then snap to world `CellId` (x00c1).
-fn maybe_advance_interest_center(current: CellId, xyz: [f64; 3]) -> CellId {
-    let origin = current.origin_f64();
-    let local = [
-        (xyz[0] - origin[0]) as f32,
-        (xyz[1] - origin[1]) as f32,
-        (xyz[2] - origin[2]) as f32,
-    ];
-    match EntityDirectory::should_cross_cell(current, local) {
-        Some(_) => CellId::from_world_f64(xyz[0], xyz[1], xyz[2]),
-        None => current,
-    }
-}
-
-/// Moore neighborhood as a set (x00c6 Interest).
-fn moore_cell_set(center: CellId) -> HashSet<[i32; 3]> {
-    moore_neighborhood_cells(center.0[0], center.0[1], center.0[2])
-        .into_iter()
-        .collect()
-}
-
-/// LodCell derived from a fine interest center (x00c7).
-fn lod_center_from_fine(center: CellId) -> [i32; 3] {
-    cell_to_lod_cell(center.0[0], center.0[1], center.0[2])
-}
-
-/// Lod Moore neighborhood as a set (x00c7 mid-band).
-fn moore_lod_set(lod_center: [i32; 3]) -> HashSet<[i32; 3]> {
-    moore_neighborhood_cells(lod_center[0], lod_center[1], lod_center[2])
-        .into_iter()
-        .collect()
-}
-
-/// Drop entity poses outside near Interest; keep local root and mid-band remote roots in lod.
-///
-/// x00c6 exit + x00c7c: world/static outside near are removed; remote `user_root` still inside
-/// `lod` Moore survive so mid-band sync is not wiped by near prune.
-fn prune_entities_outside_moore(
-    world: &mut scene::WorldView,
-    near: &HashSet<[i32; 3]>,
-    lod: Option<&HashSet<[i32; 3]>>,
-    keep_id: u32,
-) {
-    world.entities.retain(|id, pose| {
-        if keep_id != LOCAL_USER_ROOT_UNSET && *id == keep_id {
-            return true;
-        }
-        let fine =
-            CellId::from_world_f64(f64::from(pose.x), f64::from(pose.y), f64::from(pose.z)).0;
-        if near.contains(&fine) {
-            return true;
-        }
-        if let Some(lod) = lod {
-            if scene_entry_is_user_root(*id) {
-                let lc = cell_to_lod_cell(fine[0], fine[1], fine[2]);
-                return lod.contains(&lc);
-            }
-        }
-        false
-    });
-}
-
-fn snapshot_world_poses_for_epoch(
-    world: &scene::WorldView,
-) -> HashMap<u32, crate::epoch_mirror::KinematicPose> {
-    world
-        .entities
-        .iter()
-        .map(|(&id, p)| {
-            (
-                id,
-                crate::epoch_mirror::KinematicPose {
-                    x: p.x,
-                    y: p.y,
-                    z: p.z,
-                    qx: p.qx,
-                    qy: p.qy,
-                    qz: p.qz,
-                    qw: p.qw,
-                    sx: p.sx,
-                    sy: p.sy,
-                    sz: p.sz,
-                },
-            )
-        })
-        .collect()
-}
-
-fn prune_shared_outside_moore(
-    shared: &SharedState,
-    near: &HashSet<[i32; 3]>,
-    lod: Option<&HashSet<[i32; 3]>>,
-) {
-    let keep = shared.local_user_root();
-    let (poses, tick) = {
-        let Ok(mut world) = shared.world.lock() else {
-            return;
-        };
-        prune_entities_outside_moore(&mut world, near, lod, keep);
-        let tick = world.last_frame_tick.unwrap_or(0);
-        (snapshot_world_poses_for_epoch(&world), tick)
-    };
-    // Pose-only: AOI prune must not advance near jitter (host_time_ms=0 would collapse α).
-    crate::epoch_mirror::ingest_applied_world_poses(&shared.epoch, &poses, tick);
-}
-
-/// Drop remote `user_root` poses whose LodCell is outside mid-band Interest (x00c7c exit).
-fn prune_lod_user_roots_outside(
-    world: &mut scene::WorldView,
-    lod: &HashSet<[i32; 3]>,
-    near: &HashSet<[i32; 3]>,
-    keep_id: u32,
-) {
-    world.entities.retain(|id, pose| {
-        if keep_id != LOCAL_USER_ROOT_UNSET && *id == keep_id {
-            return true;
-        }
-        if !scene_entry_is_user_root(*id) {
-            return true;
-        }
-        let fine =
-            CellId::from_world_f64(f64::from(pose.x), f64::from(pose.y), f64::from(pose.z)).0;
-        if near.contains(&fine) {
-            return true;
-        }
-        let lc = cell_to_lod_cell(fine[0], fine[1], fine[2]);
-        lod.contains(&lc)
-    });
-}
-
-fn prune_shared_lod_outside(
-    shared: &SharedState,
-    lod: &HashSet<[i32; 3]>,
-    near: &HashSet<[i32; 3]>,
-) {
-    let keep = shared.local_user_root();
-    let (poses, tick) = {
-        let Ok(mut world) = shared.world.lock() else {
-            return;
-        };
-        prune_lod_user_roots_outside(&mut world, lod, near, keep);
-        let tick = world.last_frame_tick.unwrap_or(0);
-        (snapshot_world_poses_for_epoch(&world), tick)
-    };
-    crate::epoch_mirror::ingest_applied_world_poses(&shared.epoch, &poses, tick);
-}
-
 fn entity_pose_unchanged(existing: &EntityPose, e: &alchemy_protocol::Entity) -> bool {
     existing.x == e.x as f32
         && existing.y == e.y as f32
@@ -791,85 +627,6 @@ fn enter_snapshot_action(pending: bool, now: Instant, cooldown_until: Instant) -
     } else {
         EnterSnapAction::FetchNow
     }
-}
-
-/// Fan-in Moore cell subscribers into one channel (per-key ≤27; not `|` union). x00c6a.
-///
-/// Callbacks use [`SyncSender::try_send`] so a blocked consumer (e.g. synchronous snapshot
-/// `get`) cannot stall Zenoh; full channel → drop + `dropped_backpressure` count.
-///
-/// Tuning note: under `FRAME_TICK_GAP_RESYNC=1`, sustained Full drops can cascade into
-/// NeedResync. Prefer raising capacity / tightening drain before widening the gap constant.
-fn sync_moore_cell_subscribers(
-    session: &zenoh::Session,
-    room_id: &str,
-    wire_cap: &str,
-    center: CellId,
-    tx: &SyncSender<ZBytes>,
-    dropped_backpressure: &Arc<AtomicU64>,
-    subs: &mut HashMap<[i32; 3], zenoh::pubsub::Subscriber<()>>,
-) -> Result<()> {
-    let wanted = moore_cell_set(center);
-    debug_assert!(wanted.len() <= MOORE_NEIGHBORHOOD_LEN);
-    // Declare missing first so a mid-failure still leaves a superset (safer than holes).
-    for cell in &wanted {
-        if subs.contains_key(cell) {
-            continue;
-        }
-        let key = frame_cell_key(room_id, wire_cap, cell[0], cell[1], cell[2]);
-        let tx = tx.clone();
-        let dropped_backpressure = Arc::clone(dropped_backpressure);
-        let sub = session
-            .declare_subscriber(key.clone())
-            .callback(move |sample| match tx.try_send(sample.payload().clone()) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    dropped_backpressure.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(TrySendError::Disconnected(_)) => {}
-            })
-            .wait()
-            .map_err(|e| anyhow::anyhow!("declare_subscriber cell {key}: {e}"))?;
-        subs.insert(*cell, sub);
-    }
-    subs.retain(|cell, _| wanted.contains(cell));
-    Ok(())
-}
-
-/// Fan-in LodCell Moore subscribers (per-key ≤27 · x00c7c). Separate channel from near cell.
-fn sync_moore_lod_subscribers(
-    session: &zenoh::Session,
-    room_id: &str,
-    wire_cap: &str,
-    lod_center: [i32; 3],
-    tx: &SyncSender<ZBytes>,
-    dropped_backpressure: &Arc<AtomicU64>,
-    subs: &mut HashMap<[i32; 3], zenoh::pubsub::Subscriber<()>>,
-) -> Result<()> {
-    let wanted = moore_lod_set(lod_center);
-    debug_assert!(wanted.len() <= MOORE_NEIGHBORHOOD_LEN);
-    for cell in &wanted {
-        if subs.contains_key(cell) {
-            continue;
-        }
-        let key = frame_lod_key(room_id, wire_cap, cell[0], cell[1], cell[2]);
-        let tx = tx.clone();
-        let dropped_backpressure = Arc::clone(dropped_backpressure);
-        let sub = session
-            .declare_subscriber(key.clone())
-            .callback(move |sample| match tx.try_send(sample.payload().clone()) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    dropped_backpressure.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(TrySendError::Disconnected(_)) => {}
-            })
-            .wait()
-            .map_err(|e| anyhow::anyhow!("declare_subscriber lod {key}: {e}"))?;
-        subs.insert(*cell, sub);
-    }
-    subs.retain(|cell, _| wanted.contains(cell));
-    Ok(())
 }
 
 /// Decode + verify a lod sample (no world mutation · x00c7c).

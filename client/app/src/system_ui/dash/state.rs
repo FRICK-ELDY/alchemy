@@ -1,0 +1,1340 @@
+//! Dash enums / DashState / SharedDash* (x011a · x010c next unit).
+//!
+//! Guarantees: public state shape and chrome/form CAS helpers match pre-split.
+//! Non-guarantees: UI art; further field renaming.
+
+use super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
+use super::super::layout::{Color, Rect, WidgetId};
+use crate::access_level::AccessLevel;
+use crate::operator_prefs::{OperatorKind, CUSTOM_DEFAULT_HOST};
+use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
+use crate::turn::{TurnSettings, DEFAULT_SMOOTH_TURN_DEG_PER_SEC, DEFAULT_SNAP_DEGREES};
+/// Full-screen onboarding / hub phases (before or instead of classic Dash tabs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnboardingShell {
+    Step1Operator,
+    Step1FederationStub,
+    Step2Auth,
+    MainHub,
+    /// Classic Home / Settings / Exit after Host a room / Settings.
+    Dash,
+}
+
+/// MainHub intent tabs: join sessions vs create/host worlds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MainHubTab {
+    #[default]
+    Participation,
+    Organizing,
+}
+
+/// Session display-name cap (input + status; keep in sync with desktop join status).
+pub const SESSION_NAME_MAX: usize = 48;
+
+/// New `room_id` for Create -> Start (16 lowercase hex, same shape as world-server
+/// `Rooms.random_room_id/0`). Charset `[A-Za-z0-9_-]+`, max 64 bytes.
+///
+/// Not CSPRNG: time+seq mix is enough to avoid accidental reuse across Create opens;
+/// collision/prediction risk is negligible for local room ids (no secrecy).
+pub fn fresh_create_room_id() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    // Mix time + a process-local counter so rapid Create opens do not collide.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mixed = nanos
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(u128::from(seq) << 48);
+    format!("{:016x}", mixed as u64)
+}
+/// Login / register field cap (identifier, password, email, ...).
+const HOME_ACCOUNT_FIELD_MAX: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DashTab {
+    /// Account shell (login / register / logout).
+    Home,
+    /// Pinned Exit Facet body.
+    Exit,
+    /// Official Settings Facet body.
+    Settings,
+    /// Inventory take-out (x006d).
+    Inventory,
+    /// In-room Room tab (x00b6).
+    Room,
+    /// Legacy / Join waiting shell carrier (no bottom tab; catalog is MainHub).
+    Worlds,
+}
+
+/// Room tab sub-menus (Resonite Session-like; x00b6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RoomSubTab {
+    #[default]
+    Settings,
+    Users,
+    Permissions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeMode {
+    Login,
+    Register,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeField {
+    Identifier,
+    Password,
+    Username,
+    Email,
+    Birthday,
+    /// Create-world session display name (x0037).
+    SessionName,
+    /// Settings advanced: fixed `ROOM_ID` for debug Join/Start (x007c Phase 4).
+    RoomId,
+    /// Room → Users: kick target sub (x0105).
+    KickSub,
+}
+
+impl HomeField {
+    /// Secret fields never route through OS IME / SendInput (P0-1).
+    pub const fn is_secret(self) -> bool {
+        matches!(self, Self::Password)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DashState {
+    pub open: bool,
+    pub tab: DashTab,
+    pub time_label: String,
+    pub fps_label: String,
+    pub canvas_w: f32,
+    pub canvas_h: f32,
+    /// Personal max move speed (m/s). Displayed in Settings; edit via virtual keyboard later.
+    pub max_speed: f32,
+    pub max_speed_label: String,
+    pub turn: TurnSettings,
+    pub turn_mode_label: String,
+    pub snap_degrees_label: String,
+    pub smooth_turn_label: String,
+    /// Interaction laser knobs (x00ee); prefs-backed, chrome-synced Desktop↔XR.
+    pub laser: InteractionLaserConfig,
+    /// XR companion present (x0053); when false, hotswitch row is muted.
+    pub hotswitch_available: bool,
+    pub hotswitch_auto: bool,
+    pub hotswitch_suppressed: bool,
+    pub hotswitch_label: String,
+    /// Front-most hit under pointer / laser (Button hover).
+    pub hover: Option<WidgetId>,
+    /// Hit while primary is down (Button press).
+    pub pressed: Option<WidgetId>,
+    /// Home / account shell (x0018).
+    pub home_mode: HomeMode,
+    pub home_focus: Option<HomeField>,
+    /// IME composition suffix for focused field paint (x0102). Not in SharedDashLogic.
+    pub ime_preedit_paint: String,
+    /// Full selection of the active editable field (Ctrl/Cmd+A or focus grab · #362).
+    /// Not in SharedDashLogic — local paint / replace semantics only.
+    pub field_select_all: bool,
+    pub home_identifier: String,
+    pub home_password: String,
+    pub home_username: String,
+    pub home_email: String,
+    pub home_birthday: String,
+    pub home_remember_me: bool,
+    /// Register: ToS checkbox (must be true to submit; x P3 hygiene).
+    pub home_tos_agreed: bool,
+    pub home_status: String,
+    pub home_logged_in_as: Option<String>,
+    /// When true, Home shows create-world placeholder panel (x0037).
+    pub home_create_open: bool,
+    pub home_session_name: String,
+    pub home_access_level: AccessLevel,
+    /// Zenoh / world `room_id` (from env); shown read-only on create panel.
+    pub home_room_id: String,
+    /// When false (XR), Start/Join hits are omitted - Desktop HTTP only (x0037).
+    pub home_session_actions_enabled: bool,
+    /// Onboarding / main-hub shell (Step1-3).
+    pub shell: OnboardingShell,
+    /// MainHub: Participation (default) vs Organizing.
+    /// Not in [`SharedDashLogic`] - Desktop↔XR do not sync this sub-tab (same as `worlds_*`).
+    pub main_hub_tab: MainHubTab,
+    pub operator: OperatorKind,
+    pub custom_host: String,
+    /// Focus for Step1 custom host field.
+    pub custom_host_focus: bool,
+    /// Local host / Organizing gate (Settings). Distinct from Step1 [`OperatorKind`].
+    pub server_operator: bool,
+    /// Inventory Drive rows (x006d); filled by surface after refresh.
+    pub inventory_nodes: Vec<(String, String, String)>, // node_id, kind, name
+    pub inventory_selected: Option<usize>,
+    /// One-shot take-out target (XR peer / lag); not mirrored.
+    /// Consumed at InventoryTakeOut entry (discarded on busy/blocked - XR re-fires).
+    pub inventory_take_out_override: Option<(String, String)>,
+    /// Peer/Context Save PutBack correlation; consumed on put_back mirror publish (x00ce).
+    pub inventory_put_back_correlation: Option<u64>,
+    /// Scene mesh rows for put-back (x006e); `(entity_id, blake3)`.
+    pub scene_meshes: Vec<(u32, String)>,
+    /// Multi-select indices into `scene_meshes` (x007f put-back). Despawn uses first.
+    pub scene_selected: Vec<usize>,
+    pub inventory_status: String,
+    /// Worlds catalog rows (x007c): room_id, visibility, role_hint, owner_sub.
+    pub worlds_rooms: Vec<(String, String, String, String)>,
+    /// Selected catalog room_id (stable across Refresh reorder).
+    pub worlds_selected: Option<String>,
+    pub worlds_mine_only: bool,
+    /// Participation catalog: first visible room index (windowed list).
+    pub worlds_catalog_scroll: usize,
+    /// Trackpad/wheel pixel accumulator before stepping one catalog row.
+    pub worlds_catalog_scroll_accum: f32,
+    pub worlds_status: String,
+    /// Desktop-authored in-session flag mirrored via SharedDashLogic (XR Inventory gate).
+    pub in_session_peer: bool,
+    /// Desktop-authored Live flag (Inventory allowed - x007f); XR echoes via SharedDashLogic.
+    pub inventory_live_peer: bool,
+    /// In-room shell: waiting for host frames after Join (x007c).
+    pub worlds_waiting_host: bool,
+    /// Waiting overlay may show Host Rescue only when viewer owns the room (x007c).
+    pub worlds_can_host_rescue: bool,
+    /// Waiting overlay may show Takeover when session is dormant / lease-expired (x0080).
+    pub worlds_can_takeover: bool,
+    /// Local sub is handover candidate (x00a1; accept then auto-host when Server Operator ON).
+    pub worlds_nominated_host: bool,
+    /// Last Waiting host-session poll (x0080 nomination / takeover CTA).
+    pub worlds_session_poll_at: Option<std::time::Instant>,
+    /// Live -> WaitingHost after frames stall (distinct copy from first join wait).
+    pub worlds_host_disconnect: bool,
+    /// Last observed `last_frame_tick` used for first-Frame Live transition.
+    pub worlds_seen_frame_tick: Option<u64>,
+    /// Wall time of last *new* frame tick (enter UX). Stall uses SharedState host-alive.
+    pub worlds_last_frame_at: Option<std::time::Instant>,
+    /// True after successful Join/Host until Leave/Logout (gates stall UX).
+    pub worlds_in_room: bool,
+    /// Room key epoch advanced on Token refresh - Rejoin / Leave required (x007e).
+    pub worlds_key_stale: bool,
+    /// Create / Join / Host: modal until first host frame (or Cancel).
+    pub session_enter_active: bool,
+    /// 0.0..=1.0 enter progress (discrete steps from auth worker).
+    pub session_enter_progress: f32,
+    pub session_enter_title: String,
+    /// Newest last; capped in [`DashState::push_session_enter_log`].
+    pub session_enter_logs: Vec<String>,
+    /// Wall time when post-join Frame wait began (heartbeat elapsed).
+    pub session_enter_wait_since: Option<std::time::Instant>,
+    /// True after Manifest watermark observed during enter wait.
+    pub session_enter_seen_manifest: bool,
+    /// Last enter-wait detail / heartbeat log.
+    pub session_enter_last_detail_at: Option<std::time::Instant>,
+    /// Room tab sub-menu (local; not mirrored Desktop↔XR - x00b6).
+    pub room_sub_tab: RoomSubTab,
+    /// Soft UI: active host Token present (Desktop authors; XR echoes via chrome - x00b7).
+    /// World still enforces `active_host ∩ scene_writer`.
+    pub room_save_enabled: bool,
+    /// Save Changes status line (saving / saved / forbidden / conflict). Desktop->XR chrome.
+    pub room_save_status: String,
+    /// Room → Users kick target sub (x0105; local; not chrome-synced).
+    pub room_kick_sub: String,
+    /// Kick status line (local).
+    pub room_kick_status: String,
+    /// Settings body scroll offset (px); content above bottom tabs is clipped.
+    pub settings_scroll: f32,
+    /// MainHub Organizing body scroll offset (px); same continuous model as Settings.
+    pub organizing_scroll: f32,
+    /// Tape / Bitmask X-Ray panel text (local; not mirrored Desktop↔XR).
+    pub epoch_xray_text: String,
+    /// Last X-Ray structure key used for Layout dirty (pose excluded).
+    pub epoch_xray_structure: crate::epoch_view::XrayStructureKey,
+    /// Hierarchy virtual lens rows (x0094; local; not mirrored Desktop↔XR).
+    pub hierarchy_rows: Vec<crate::epoch_view::HierarchyRowView>,
+    /// Window start into the virtual Hierarchy list.
+    pub hierarchy_scroll: usize,
+    /// Selected Hierarchy `row_id` (drives X-Ray). Collapse set lives on EpochViewState.
+    pub hierarchy_selected: Option<u32>,
+}
+
+impl Default for DashState {
+    fn default() -> Self {
+        let max_speed = alchemy_protocol::DEFAULT_MOVE_SPEED;
+        let turn = TurnSettings::default();
+        Self {
+            open: false,
+            tab: DashTab::Home,
+            time_label: "00:00:00".into(),
+            fps_label: "0 FPS".into(),
+            canvas_w: 960.0,
+            canvas_h: 540.0,
+            max_speed,
+            max_speed_label: format!("Max speed: {max_speed:.1} m/s"),
+            turn,
+            turn_mode_label: format!("Turn: {} (tap to toggle)", turn.mode.label()),
+            snap_degrees_label: format!("Snap angle: {DEFAULT_SNAP_DEGREES:.0} deg"),
+            smooth_turn_label: format!("Smooth rate: {DEFAULT_SMOOTH_TURN_DEG_PER_SEC:.0} deg/s"),
+            laser: InteractionLaserConfig::default(),
+            hotswitch_available: false,
+            hotswitch_auto: true,
+            hotswitch_suppressed: false,
+            hotswitch_label: "VR hotswitch: Desktop-only".into(),
+            hover: None,
+            pressed: None,
+            home_mode: HomeMode::Login,
+            // Step1 has no account fields; Identifier focus waits for Step2 (#362).
+            home_focus: None,
+            ime_preedit_paint: String::new(),
+            field_select_all: false,
+            home_identifier: String::new(),
+            home_password: String::new(),
+            home_username: String::new(),
+            home_email: String::new(),
+            // Empty + placeholder; select-all on focus replaces without backspacing (#362).
+            home_birthday: String::new(),
+            home_remember_me: true,
+            home_tos_agreed: false,
+            home_status: "Sign in to create or join a world".into(),
+            home_logged_in_as: None,
+            home_create_open: false,
+            home_session_name: "FRICK World".into(),
+            home_access_level: AccessLevel::Public,
+            home_room_id: "local".into(),
+            home_session_actions_enabled: true,
+            shell: OnboardingShell::Step1Operator,
+            main_hub_tab: MainHubTab::Participation,
+            operator: OperatorKind::Official,
+            custom_host: CUSTOM_DEFAULT_HOST.into(),
+            custom_host_focus: false,
+            server_operator: false,
+            inventory_nodes: Vec::new(),
+            inventory_selected: None,
+            inventory_take_out_override: None,
+            inventory_put_back_correlation: None,
+            scene_meshes: Vec::new(),
+            scene_selected: Vec::new(),
+            inventory_status: String::new(),
+            worlds_rooms: Vec::new(),
+            worlds_selected: None,
+            worlds_mine_only: false,
+            worlds_catalog_scroll: 0,
+            worlds_catalog_scroll_accum: 0.0,
+            worlds_status: String::new(),
+            in_session_peer: false,
+            inventory_live_peer: false,
+            worlds_waiting_host: false,
+            worlds_can_host_rescue: false,
+            worlds_can_takeover: false,
+            worlds_nominated_host: false,
+            worlds_session_poll_at: None,
+            worlds_host_disconnect: false,
+            worlds_seen_frame_tick: None,
+            worlds_last_frame_at: None,
+            worlds_in_room: false,
+            room_sub_tab: RoomSubTab::Settings,
+            room_save_enabled: false,
+            room_save_status: String::new(),
+            room_kick_sub: String::new(),
+            room_kick_status: String::new(),
+            worlds_key_stale: false,
+            session_enter_active: false,
+            session_enter_progress: 0.0,
+            session_enter_title: String::new(),
+            session_enter_logs: Vec::new(),
+            session_enter_wait_since: None,
+            session_enter_seen_manifest: false,
+            session_enter_last_detail_at: None,
+            settings_scroll: 0.0,
+            organizing_scroll: 0.0,
+            epoch_xray_text: String::new(),
+            epoch_xray_structure: crate::epoch_view::XrayStructureKey::default(),
+            hierarchy_rows: Vec::new(),
+            hierarchy_scroll: 0,
+            hierarchy_selected: None,
+        }
+    }
+}
+
+/// Logical dash fields shared Desktop ↔ XR (x0053).
+///
+/// Conflict policy:
+/// - **Chrome** (`open` / `tab` / `shell` / Settings / `in_session`): own
+///   `chrome_revision`. Pull while not chrome-dirty (form-dirty OK). Push is CAS
+///   on `chrome_revision` and writes chrome fields only.
+/// - **`in_session`**: Desktop authors from `worlds_*` only; XR echoes into
+///   `in_session_peer`. Desktop never latches peer `in_session` into
+///   `in_session_peer`. CAS miss with `store.in_session != local` restores
+///   Desktop shell/tab/open landing and retries push (Leave false / Join true).
+/// - **Form** (Home / onboarding strings): own `revision`. Pull blocked while
+///   form-dirty; push writes form fields only (never clobbers peer chrome).
+///
+/// Not shared (per-surface): `time_label` / `fps_label` / `canvas_*` / `hover` /
+/// `pressed` / `home_session_actions_enabled` / `hotswitch_available` /
+/// derived `hotswitch_label` / `home_password` / `worlds_*` / `in_session_peer` /
+/// `inventory_live_peer`.
+/// Hotswitch auto/suppressed SoT is [`crate::surface::PresentationGate`], not here.
+/// Room Save soft-enable + status are chrome-synced (Desktop authors - x00b7).
+#[derive(Clone, Debug)]
+pub struct SharedDashLogic {
+    pub open: bool,
+    pub tab: DashTab,
+    pub shell: OnboardingShell,
+    pub max_speed: f32,
+    pub max_speed_label: String,
+    pub turn: TurnSettings,
+    pub turn_mode_label: String,
+    pub snap_degrees_label: String,
+    pub smooth_turn_label: String,
+    pub laser: InteractionLaserConfig,
+    pub home_mode: HomeMode,
+    pub home_focus: Option<HomeField>,
+    pub home_identifier: String,
+    pub home_username: String,
+    pub home_email: String,
+    pub home_birthday: String,
+    pub home_remember_me: bool,
+    pub home_tos_agreed: bool,
+    pub home_status: String,
+    pub home_logged_in_as: Option<String>,
+    pub home_create_open: bool,
+    pub home_session_name: String,
+    pub home_access_level: AccessLevel,
+    pub home_room_id: String,
+    pub operator: OperatorKind,
+    pub custom_host: String,
+    pub custom_host_focus: bool,
+    pub server_operator: bool,
+    /// Desktop session shell active - XR uses this to block Inventory without local worlds_*.
+    pub in_session: bool,
+    /// Desktop Live (Inventory allowed - x007f). XR echoes into `inventory_live_peer`.
+    pub inventory_live: bool,
+    /// Desktop soft Save enable (host Token). XR echoes into `room_save_enabled` (x00b7).
+    pub room_save_enabled: bool,
+    /// Desktop Save status line. XR echoes into `room_save_status` (x00b7).
+    pub room_save_status: String,
+}
+
+impl Default for SharedDashLogic {
+    fn default() -> Self {
+        Self::from_state(&DashState::default())
+    }
+}
+
+/// Fold typographic ellipsis / dashes to ASCII so enter chrome stays on Tier1 MSDF
+/// until i18n lands (issue #330): modal title/logs, title→status mirrors, and distinct
+/// enter-time `home_status` / `worlds_status` via [`DashState::set_enter_time_status`]
+/// (bus-bind / Manifest / Live). Leaves CJK and other non-ASCII alone.
+pub(crate) fn fold_chrome_ascii_punct(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '…' => out.push_str("..."),
+            '—' | '–' => out.push('-'),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Desktop authors `in_session` from `worlds_*` only. XR echoes `in_session_peer`
+/// so a CAS-miss adopt cannot re-latch Desktop after Leave.
+fn dash_in_session_for_store(s: &DashState) -> bool {
+    if s.home_session_actions_enabled {
+        s.session_shell_active()
+    } else {
+        s.in_session_peer
+    }
+}
+
+/// Live-only Inventory gate (x007f): in-room, not waiting / KeyStale / entering.
+fn dash_inventory_live_for_store(s: &DashState) -> bool {
+    if s.home_session_actions_enabled {
+        s.inventory_live_allowed()
+    } else {
+        s.inventory_live_peer
+    }
+}
+
+impl SharedDashLogic {
+    pub fn from_state(s: &DashState) -> Self {
+        Self {
+            open: s.open,
+            tab: s.tab,
+            shell: s.shell,
+            max_speed: s.max_speed,
+            max_speed_label: s.max_speed_label.clone(),
+            turn: s.turn,
+            turn_mode_label: s.turn_mode_label.clone(),
+            snap_degrees_label: s.snap_degrees_label.clone(),
+            smooth_turn_label: s.smooth_turn_label.clone(),
+            laser: s.laser,
+            home_mode: s.home_mode,
+            home_focus: s.home_focus,
+            home_identifier: s.home_identifier.clone(),
+            home_username: s.home_username.clone(),
+            home_email: s.home_email.clone(),
+            home_birthday: s.home_birthday.clone(),
+            home_remember_me: s.home_remember_me,
+            home_tos_agreed: s.home_tos_agreed,
+            home_status: s.home_status.clone(),
+            home_logged_in_as: s.home_logged_in_as.clone(),
+            home_create_open: s.home_create_open,
+            home_session_name: s.home_session_name.clone(),
+            home_access_level: s.home_access_level,
+            home_room_id: s.home_room_id.clone(),
+            operator: s.operator,
+            custom_host: s.custom_host.clone(),
+            custom_host_focus: s.custom_host_focus,
+            server_operator: s.server_operator,
+            in_session: dash_in_session_for_store(s),
+            inventory_live: dash_inventory_live_for_store(s),
+            room_save_enabled: s.room_save_enabled,
+            room_save_status: s.room_save_status.clone(),
+        }
+    }
+
+    pub fn chrome_eq(&self, s: &DashState) -> bool {
+        self.open == s.open
+            && self.tab == s.tab
+            && self.shell == s.shell
+            && self.max_speed == s.max_speed
+            && self.max_speed_label == s.max_speed_label
+            && self.turn == s.turn
+            && self.turn_mode_label == s.turn_mode_label
+            && self.snap_degrees_label == s.snap_degrees_label
+            && self.smooth_turn_label == s.smooth_turn_label
+            && self.laser == s.laser
+            && self.server_operator == s.server_operator
+            && self.in_session == dash_in_session_for_store(s)
+            && self.inventory_live == dash_inventory_live_for_store(s)
+            && self.room_save_enabled == s.room_save_enabled
+            && self.room_save_status == s.room_save_status
+    }
+
+    pub fn form_eq(&self, s: &DashState) -> bool {
+        self.home_mode == s.home_mode
+            && self.home_focus == s.home_focus
+            && self.home_identifier == s.home_identifier
+            && self.home_username == s.home_username
+            && self.home_email == s.home_email
+            && self.home_birthday == s.home_birthday
+            && self.home_remember_me == s.home_remember_me
+            && self.home_tos_agreed == s.home_tos_agreed
+            && self.home_status == s.home_status
+            && self.home_logged_in_as == s.home_logged_in_as
+            && self.home_create_open == s.home_create_open
+            && self.home_session_name == s.home_session_name
+            && self.home_access_level == s.home_access_level
+            && self.home_room_id == s.home_room_id
+            && self.operator == s.operator
+            && self.custom_host == s.custom_host
+            && self.custom_host_focus == s.custom_host_focus
+    }
+
+    /// Write chrome fields only (push path - does not touch form).
+    pub fn write_chrome_from(&mut self, s: &DashState) {
+        self.open = s.open;
+        self.tab = s.tab;
+        self.shell = s.shell;
+        self.max_speed = s.max_speed;
+        self.max_speed_label = s.max_speed_label.clone();
+        self.turn = s.turn;
+        self.turn_mode_label = s.turn_mode_label.clone();
+        self.snap_degrees_label = s.snap_degrees_label.clone();
+        self.smooth_turn_label = s.smooth_turn_label.clone();
+        self.laser = s.laser;
+        self.server_operator = s.server_operator;
+        self.in_session = dash_in_session_for_store(s);
+        self.inventory_live = dash_inventory_live_for_store(s);
+        self.room_save_enabled = s.room_save_enabled;
+        self.room_save_status = s.room_save_status.clone();
+    }
+
+    /// Write form fields only (push path - does not touch chrome / password).
+    pub fn write_form_from(&mut self, s: &DashState) {
+        self.home_mode = s.home_mode;
+        self.home_focus = s.home_focus;
+        self.home_identifier = s.home_identifier.clone();
+        self.home_username = s.home_username.clone();
+        self.home_email = s.home_email.clone();
+        self.home_birthday = s.home_birthday.clone();
+        self.home_remember_me = s.home_remember_me;
+        self.home_tos_agreed = s.home_tos_agreed;
+        self.home_status = s.home_status.clone();
+        self.home_logged_in_as = s.home_logged_in_as.clone();
+        self.home_create_open = s.home_create_open;
+        self.home_session_name = s.home_session_name.clone();
+        self.home_access_level = s.home_access_level;
+        self.home_room_id = s.home_room_id.clone();
+        self.operator = s.operator;
+        self.custom_host = s.custom_host.clone();
+        self.custom_host_focus = s.custom_host_focus;
+    }
+
+    /// Apply Esc/Menu chrome + Settings. Clears hover when layout identity changes.
+    pub fn apply_chrome_to(&self, s: &mut DashState) -> bool {
+        let layout_changed = s.open != self.open || s.tab != self.tab || s.shell != self.shell;
+        let mut changed = layout_changed;
+        if s.open != self.open {
+            s.open = self.open;
+        }
+        // Session flags before tab gates: XR must see peer `in_session` /
+        // `inventory_live` in the same chrome update as `tab=Room|Inventory`
+        // (x007f / x00b6). Desktop never latches peer bits into `*_peer`.
+        if s.home_session_actions_enabled {
+            if s.in_session_peer {
+                s.in_session_peer = false;
+                changed = true;
+            }
+            if s.inventory_live_peer {
+                s.inventory_live_peer = false;
+                changed = true;
+            }
+            // Desktop owns room_save_*; peer chrome must not overwrite.
+        } else {
+            if s.in_session_peer != self.in_session {
+                s.in_session_peer = self.in_session;
+                changed = true;
+            }
+            if s.inventory_live_peer != self.inventory_live {
+                s.inventory_live_peer = self.inventory_live;
+                changed = true;
+            }
+            if s.room_save_enabled != self.room_save_enabled {
+                s.room_save_enabled = self.room_save_enabled;
+                changed = true;
+            }
+            if s.room_save_status != self.room_save_status {
+                s.room_save_status = self.room_save_status.clone();
+                changed = true;
+            }
+        }
+        // Live Inventory (x007f): peer Inventory tab is allowed when not blocked.
+        // Room (x00b6): peer Room tab only when in-session.
+        let peer_inventory = self.tab == DashTab::Inventory;
+        let peer_room = self.tab == DashTab::Room;
+        if s.tab != self.tab {
+            if s.inventory_blocked() && peer_inventory {
+                // keep local tab (Home/Settings/Exit) while Waiting / KeyStale / etc.
+            } else if !s.room_tab_allowed() && peer_room {
+                // keep local tab while not in a room.
+            } else {
+                s.tab = self.tab;
+            }
+        }
+        if s.shell != self.shell {
+            s.shell = self.shell;
+        }
+        if s.max_speed != self.max_speed {
+            s.max_speed = self.max_speed;
+            changed = true;
+        }
+        if s.max_speed_label != self.max_speed_label {
+            s.max_speed_label = self.max_speed_label.clone();
+            changed = true;
+        }
+        if s.turn != self.turn {
+            s.turn = self.turn;
+            changed = true;
+        }
+        if s.turn_mode_label != self.turn_mode_label {
+            s.turn_mode_label = self.turn_mode_label.clone();
+            changed = true;
+        }
+        if s.snap_degrees_label != self.snap_degrees_label {
+            s.snap_degrees_label = self.snap_degrees_label.clone();
+            changed = true;
+        }
+        if s.smooth_turn_label != self.smooth_turn_label {
+            s.smooth_turn_label = self.smooth_turn_label.clone();
+            changed = true;
+        }
+        if s.laser != self.laser {
+            s.laser = self.laser;
+            changed = true;
+        }
+        if s.server_operator != self.server_operator {
+            s.server_operator = self.server_operator;
+            changed = true;
+        }
+        if layout_changed || !s.open {
+            s.hover = None;
+            s.pressed = None;
+        }
+        changed
+    }
+
+    /// Apply Home / onboarding form fields (not password).
+    pub fn apply_form_to(&self, s: &mut DashState) -> bool {
+        let mut changed = false;
+        if s.home_mode != self.home_mode {
+            s.home_mode = self.home_mode;
+            changed = true;
+        }
+        if s.home_focus != self.home_focus {
+            s.home_focus = self.home_focus;
+            // Selection is local-only; drop it when peer focus moves (#362).
+            s.field_select_all = false;
+            changed = true;
+        }
+        if s.home_identifier != self.home_identifier {
+            s.home_identifier = self.home_identifier.clone();
+            changed = true;
+        }
+        if s.home_username != self.home_username {
+            s.home_username = self.home_username.clone();
+            changed = true;
+        }
+        if s.home_email != self.home_email {
+            s.home_email = self.home_email.clone();
+            changed = true;
+        }
+        if s.home_birthday != self.home_birthday {
+            s.home_birthday = self.home_birthday.clone();
+            changed = true;
+        }
+        if s.home_remember_me != self.home_remember_me {
+            s.home_remember_me = self.home_remember_me;
+            changed = true;
+        }
+        if s.home_tos_agreed != self.home_tos_agreed {
+            s.home_tos_agreed = self.home_tos_agreed;
+            changed = true;
+        }
+        if s.home_status != self.home_status {
+            s.home_status = self.home_status.clone();
+            changed = true;
+        }
+        if s.home_logged_in_as != self.home_logged_in_as {
+            s.home_logged_in_as = self.home_logged_in_as.clone();
+            changed = true;
+        }
+        if s.home_create_open != self.home_create_open {
+            s.home_create_open = self.home_create_open;
+            changed = true;
+        }
+        if s.home_session_name != self.home_session_name {
+            s.home_session_name = self.home_session_name.clone();
+            changed = true;
+        }
+        if s.home_access_level != self.home_access_level {
+            s.home_access_level = self.home_access_level;
+            changed = true;
+        }
+        if s.home_room_id != self.home_room_id {
+            s.home_room_id = self.home_room_id.clone();
+            changed = true;
+        }
+        if s.operator != self.operator {
+            s.operator = self.operator;
+            changed = true;
+        }
+        if s.custom_host != self.custom_host {
+            s.custom_host = self.custom_host.clone();
+            changed = true;
+        }
+        if s.custom_host_focus != self.custom_host_focus {
+            s.custom_host_focus = self.custom_host_focus;
+            s.field_select_all = false;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Full apply (chrome + form). Per-surface fields untouched.
+    pub fn apply_to(&self, s: &mut DashState) {
+        self.apply_chrome_to(s);
+        self.apply_form_to(s);
+    }
+}
+
+/// Revisioned store for [`SharedDashLogic`] inside `SharedState`.
+#[derive(Clone, Debug, Default)]
+pub struct SharedDashStore {
+    /// Form-field revision. Pull skipped while local form-dirty; push bumps only
+    /// when form content actually changes (`form_eq` short-circuit).
+    pub revision: u64,
+    /// Chrome / Settings revision. Pull skipped while local chrome-dirty; push
+    /// is CAS on this value and writes chrome fields only.
+    pub chrome_revision: u64,
+    pub logic: SharedDashLogic,
+}
+
+/// Button / hit target color: press darkens, hover lightens.
+pub fn interact_color(base: Color, hovered: bool, pressed: bool) -> Color {
+    if pressed {
+        Color::rgba(
+            (base.r * 0.72).clamp(0.0, 1.0),
+            (base.g * 0.72).clamp(0.0, 1.0),
+            (base.b * 0.72).clamp(0.0, 1.0),
+            base.a,
+        )
+    } else if hovered {
+        Color::rgba(
+            (base.r + 0.18).min(1.0),
+            (base.g + 0.18).min(1.0),
+            (base.b + 0.22).min(1.0),
+            base.a,
+        )
+    } else {
+        base
+    }
+}
+
+impl DashState {
+    pub(crate) fn interact(&self, id: WidgetId, base: Color) -> Color {
+        interact_color(base, self.hover == Some(id), self.pressed == Some(id))
+    }
+
+    pub fn refresh_turn_labels(&mut self) {
+        self.turn_mode_label = format!("Turn: {} (tap to toggle)", self.turn.mode.label());
+        self.snap_degrees_label = format!("Snap angle: {:.0} deg", self.turn.snap_degrees);
+        self.smooth_turn_label = format!("Smooth rate: {:.0} deg/s", self.turn.smooth_deg_per_sec);
+    }
+
+    pub fn toggle_turn_mode(&mut self) {
+        self.turn.mode = self.turn.mode.toggle();
+        self.refresh_turn_labels();
+    }
+
+    pub fn refresh_hotswitch_label(&mut self) {
+        self.hotswitch_label = if !self.hotswitch_available {
+            "VR hotswitch: Desktop-only (needs OpenXR)".into()
+        } else if self.hotswitch_suppressed {
+            "VR hotswitch auto: suppressed (F8 still works)".into()
+        } else if self.hotswitch_auto {
+            "VR hotswitch auto: ON (F8 manual)".into()
+        } else {
+            "VR hotswitch auto: OFF (F8 manual)".into()
+        };
+    }
+
+    pub fn toggle_hotswitch_auto(&mut self) {
+        if !self.hotswitch_available {
+            return;
+        }
+        self.hotswitch_auto = !self.hotswitch_auto;
+        self.refresh_hotswitch_label();
+    }
+
+    /// Mark the active editable field as fully selected (replace on next edit · #362).
+    pub fn select_all_focused_field(&mut self) -> bool {
+        if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
+            self.field_select_all = true;
+            return true;
+        }
+        if self.home_field_edit_allowed() && self.home_focus.is_some() {
+            self.field_select_all = true;
+            return true;
+        }
+        false
+    }
+
+    /// Focus an account / hub field. Select-all only on focus *transition* (#362).
+    /// Re-clicking the same field clears selection so the next key appends.
+    pub fn focus_home_field(&mut self, field: HomeField) {
+        let same_field = self.home_focus == Some(field) && !self.custom_host_focus;
+        self.home_focus = Some(field);
+        self.custom_host_focus = false;
+        self.field_select_all = !same_field;
+    }
+
+    pub fn append_home_text(&mut self, text: &str) {
+        let has_insert = text.chars().any(|ch| !ch.is_control());
+        if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
+            // Empty Commit must not wipe a select-all selection.
+            if self.field_select_all && has_insert {
+                self.custom_host.clear();
+                self.field_select_all = false;
+            }
+            for ch in text.chars() {
+                if !ch.is_control() && self.custom_host.chars().count() < HOME_ACCOUNT_FIELD_MAX {
+                    self.custom_host.push(ch);
+                }
+            }
+            return;
+        }
+        if !self.home_field_edit_allowed() {
+            return;
+        }
+        let Some(field) = self.home_focus else {
+            return;
+        };
+        let target = match field {
+            HomeField::Identifier => &mut self.home_identifier,
+            HomeField::Password => &mut self.home_password,
+            HomeField::Username => &mut self.home_username,
+            HomeField::Email => &mut self.home_email,
+            HomeField::Birthday => &mut self.home_birthday,
+            HomeField::SessionName => &mut self.home_session_name,
+            HomeField::RoomId => &mut self.home_room_id,
+            HomeField::KickSub => &mut self.room_kick_sub,
+        };
+        if self.field_select_all && has_insert {
+            target.clear();
+            self.field_select_all = false;
+        }
+        let max = match field {
+            HomeField::SessionName => SESSION_NAME_MAX,
+            HomeField::RoomId | HomeField::KickSub => HOME_ACCOUNT_FIELD_MAX,
+            _ => HOME_ACCOUNT_FIELD_MAX,
+        };
+        for ch in text.chars() {
+            // Count Unicode scalars (same unit as desktop `.chars().take(SESSION_NAME_MAX)`).
+            if !ch.is_control() && target.chars().count() < max {
+                target.push(ch);
+            }
+        }
+    }
+
+    pub fn home_backspace(&mut self) {
+        if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
+            if self.field_select_all {
+                self.custom_host.clear();
+                self.field_select_all = false;
+            } else {
+                self.custom_host.pop();
+            }
+            return;
+        }
+        if !self.home_field_edit_allowed() {
+            return;
+        }
+        let Some(field) = self.home_focus else {
+            return;
+        };
+        let target = match field {
+            HomeField::Identifier => &mut self.home_identifier,
+            HomeField::Password => &mut self.home_password,
+            HomeField::Username => &mut self.home_username,
+            HomeField::Email => &mut self.home_email,
+            HomeField::Birthday => &mut self.home_birthday,
+            HomeField::SessionName => &mut self.home_session_name,
+            HomeField::RoomId => &mut self.home_room_id,
+            HomeField::KickSub => &mut self.room_kick_sub,
+        };
+        if self.field_select_all {
+            target.clear();
+            self.field_select_all = false;
+        } else {
+            target.pop();
+        }
+    }
+
+    /// x0105: Kick control — in-room owner (catalog `role_hint`) + Desktop session actions.
+    /// Catalog miss (Advanced ROOM_ID) leaves enablement to the server (`owner_only`).
+    pub fn room_kick_ui_enabled(&self) -> bool {
+        if self.home_logged_in_as.is_none()
+            || !self.worlds_in_room
+            || !self.home_session_actions_enabled
+        {
+            return false;
+        }
+        match self
+            .worlds_rooms
+            .iter()
+            .find(|(id, ..)| id == &self.home_room_id)
+        {
+            Some((_, _, role_hint, _)) => role_hint == "owner",
+            None => true,
+        }
+    }
+
+    /// Defense in depth for hub / create / RoomId (SystemUi still gates Settings tab).
+    fn home_field_edit_allowed(&self) -> bool {
+        let Some(field) = self.home_focus else {
+            return false;
+        };
+        if self.home_logged_in_as.is_none() {
+            return !matches!(
+                field,
+                HomeField::SessionName | HomeField::RoomId | HomeField::KickSub
+            );
+        }
+        match field {
+            HomeField::SessionName => self.home_create_open,
+            // RoomId / KickSub: DashState cannot see tab; SystemUi gates the tab.
+            HomeField::RoomId | HomeField::KickSub => !self.home_create_open,
+            // Logged-in hub has no account fields.
+            HomeField::Identifier
+            | HomeField::Password
+            | HomeField::Username
+            | HomeField::Email
+            | HomeField::Birthday => false,
+        }
+    }
+
+    pub fn cycle_home_focus(&mut self) {
+        if self.home_logged_in_as.is_some() {
+            if self.home_create_open {
+                self.focus_home_field(HomeField::SessionName);
+            }
+            // Hub: no focus cycle (would walk invisible login fields).
+            return;
+        }
+        let fields: &[HomeField] = match self.home_mode {
+            HomeMode::Login => &[HomeField::Identifier, HomeField::Password],
+            HomeMode::Register => &[
+                HomeField::Username,
+                HomeField::Email,
+                HomeField::Password,
+                HomeField::Birthday,
+            ],
+        };
+        let next = match self.home_focus {
+            None => fields.first().copied(),
+            Some(cur) => {
+                let i = fields.iter().position(|f| *f == cur).unwrap_or(0);
+                Some(fields[(i + 1) % fields.len()])
+            }
+        };
+        self.home_focus = next;
+        self.custom_host_focus = false;
+        // Tab into a field selects contents so typing replaces (#362).
+        self.field_select_all = next.is_some();
+    }
+}
+
+impl DashState {
+    /// True while Join/Host has an active room session (Waiting / Live / KeyStale / Entering).
+    pub fn session_shell_active(&self) -> bool {
+        self.session_enter_active
+            || self.worlds_in_room
+            || self.worlds_waiting_host
+            || self.worlds_key_stale
+    }
+
+    /// Open the enter modal (Create / Join / Host until first frame or Cancel).
+    pub fn begin_session_enter(&mut self, title: &str) {
+        self.session_enter_active = true;
+        self.session_enter_progress = 0.05;
+        self.set_session_enter_title(title);
+        self.session_enter_logs.clear();
+        self.session_enter_wait_since = None;
+        self.session_enter_seen_manifest = false;
+        self.session_enter_last_detail_at = None;
+    }
+
+    pub fn set_session_enter_progress(&mut self, progress: f32) {
+        self.session_enter_progress = progress.clamp(0.0, 1.0);
+    }
+
+    /// Set enter-modal title; folds typographic punct so English chrome stays Tier1 MSDF (#330).
+    pub fn set_session_enter_title(&mut self, title: impl AsRef<str>) {
+        self.session_enter_title = fold_chrome_ascii_punct(title.as_ref());
+    }
+
+    /// Copy folded [`Self::session_enter_title`] into home/worlds status.
+    ///
+    /// Use when status **is** the progress title (begin enter / EnterProgress / Binding).
+    /// After bus bind, prefer [`Self::set_enter_time_status`] for a distinct message and do
+    /// **not** re-mirror on heartbeat title ticks (#330).
+    pub fn mirror_session_enter_title_to_status(&mut self) {
+        if self.session_enter_title.is_empty() {
+            return;
+        }
+        self.home_status = self.session_enter_title.clone();
+        self.worlds_status = self.session_enter_title.clone();
+    }
+
+    /// Fold and set home/worlds status while the enter modal may still be up (#330).
+    ///
+    /// Distinct from the modal title (bus-bind / Manifest / Live transition). Survives
+    /// heartbeat `set_session_enter_title` until the next explicit status write.
+    pub fn set_enter_time_status(&mut self, status: impl AsRef<str>) {
+        let s = fold_chrome_ascii_punct(status.as_ref());
+        self.home_status = s.clone();
+        self.worlds_status = s;
+    }
+
+    pub fn push_session_enter_log(&mut self, line: impl AsRef<str>) {
+        const MAX: usize = 14;
+        let mut s = fold_chrome_ascii_punct(line.as_ref());
+        if s.chars().count() > 110 {
+            s = s.chars().take(107).collect::<String>() + "...";
+        }
+        if s.is_empty() {
+            return;
+        }
+        self.session_enter_logs.push(s);
+        if self.session_enter_logs.len() > MAX {
+            let drop_n = self.session_enter_logs.len() - MAX;
+            self.session_enter_logs.drain(0..drop_n);
+        }
+    }
+
+    pub fn apply_session_enter_progress(&mut self, progress: f32, title: &str, log: &str) {
+        if !self.session_enter_active {
+            self.begin_session_enter(title);
+        } else if !title.is_empty() {
+            self.set_session_enter_title(title);
+        }
+        self.set_session_enter_progress(progress);
+        if !log.is_empty() {
+            self.push_session_enter_log(log);
+        }
+    }
+
+    /// Mark post-join wait (bus bound; listening for Manifest then Frame).
+    pub fn mark_session_enter_bus_bound(&mut self) {
+        let now = std::time::Instant::now();
+        self.session_enter_wait_since = Some(now);
+        self.session_enter_seen_manifest = false;
+        self.session_enter_last_detail_at = Some(now);
+        self.apply_session_enter_progress(
+            0.90,
+            "Waiting for host publish...",
+            "Room bus bound - listening for Manifest then Frame",
+        );
+    }
+
+    pub fn end_session_enter(&mut self) {
+        self.session_enter_active = false;
+        self.session_enter_progress = 0.0;
+        self.session_enter_title.clear();
+        self.session_enter_logs.clear();
+        self.session_enter_wait_since = None;
+        self.session_enter_seen_manifest = false;
+        self.session_enter_last_detail_at = None;
+    }
+
+    /// Live session allows Inventory (x007f). Waiting / KeyStale / Entering stay blocked.
+    pub fn inventory_live_allowed(&self) -> bool {
+        self.worlds_in_room
+            && !self.worlds_waiting_host
+            && !self.worlds_key_stale
+            && !self.session_enter_active
+    }
+
+    /// Inventory blocked outside Live while a session shell is active.
+    /// Desktop: local `worlds_*`. XR: Desktop-authored flags via `*_peer`.
+    pub fn inventory_blocked(&self) -> bool {
+        if self.home_session_actions_enabled {
+            self.session_shell_active() && !self.inventory_live_allowed()
+        } else {
+            self.in_session_peer && !self.inventory_live_peer
+        }
+    }
+
+    /// Room tab allowed while in a room session (Waiting / Live / KeyStale / Entering - x00b6).
+    /// Desktop: local `worlds_*`. XR: Desktop-authored `in_session` via `in_session_peer`.
+    pub fn room_tab_allowed(&self) -> bool {
+        if self.home_session_actions_enabled {
+            self.session_shell_active()
+        } else {
+            self.in_session_peer
+        }
+    }
+
+    /// Live session gate for Save Changes (x00b7).
+    /// Same Live gate as Inventory: Desktop `inventory_live_allowed`, XR `inventory_live_peer`
+    /// (Waiting / KeyStale / Entering are not Live on either surface).
+    pub fn room_save_live(&self) -> bool {
+        if self.home_session_actions_enabled {
+            self.inventory_live_allowed()
+        } else {
+            self.inventory_live_peer
+        }
+    }
+
+    /// True while a Save put is in flight (`saving*` prefix; hit debounce - x00b7).
+    /// Narrower than paint progress: bind-wait statuses are progress-colored but not busy.
+    pub fn room_save_busy(&self) -> bool {
+        self.room_save_status.starts_with("saving")
+    }
+
+    /// Soft-armed Save appearance: Live + host Token soft gate + not busy.
+    /// Final authorization still belongs to world (`active_host ∩ scene_writer`).
+    pub fn room_save_soft_enabled(&self) -> bool {
+        self.room_save_live() && self.room_save_enabled && !self.room_save_busy()
+    }
+
+    /// Whether Save Changes registers a hit target (#329).
+    /// Live + not busy: soft-disabled guests can click for a reason; not-Live stays non-hit.
+    pub fn room_save_hit_enabled(&self) -> bool {
+        self.room_save_live() && !self.room_save_busy()
+    }
+
+    /// Value written to SharedDashLogic.in_session for Desktop↔XR chrome sync.
+    pub fn in_session_for_store(&self) -> bool {
+        dash_in_session_for_store(self)
+    }
+
+    /// Center page-body panel (Settings / Home / Exit). Same geometry as `rebuild` center.
+    pub fn settings_panel_rect(&self) -> Rect {
+        page_body_rect(self)
+    }
+
+    /// Max Settings scroll for current canvas / bottom-tab chrome.
+    pub fn settings_max_scroll(&self) -> f32 {
+        let panel_h = self.settings_panel_rect().h;
+        (settings_content_height(self) - panel_h).max(0.0)
+    }
+
+    /// Clamp `settings_scroll` after resize / content-height changes.
+    pub fn clamp_settings_scroll(&mut self) {
+        let max = self.settings_max_scroll();
+        self.settings_scroll = self.settings_scroll.clamp(0.0, max);
+    }
+
+    /// `delta_y` > 0 scrolls content up (reveal lower widgets). Clamped.
+    pub fn scroll_settings_by(&mut self, delta_y: f32) {
+        self.clamp_settings_scroll();
+        let max = self.settings_max_scroll();
+        self.settings_scroll = (self.settings_scroll + delta_y).clamp(0.0, max);
+    }
+
+    /// Organizing body panel (MainHub tabs + status reserved above `body_y`).
+    pub fn organizing_body_rect(&self) -> Rect {
+        let panel = self.settings_panel_rect();
+        // Match `build_main_hub_view`: status 18 + gap -> tabs 36 + gap 16.
+        let body_y = panel.y + 28.0 + 36.0 + 16.0;
+        let body_h = (panel.y + panel.h - body_y).max(80.0);
+        Rect::new(panel.x, body_y, panel.w, body_h)
+    }
+
+    pub fn organizing_max_scroll(&self) -> f32 {
+        let body_h = self.organizing_body_rect().h;
+        (organizing_content_height(self) - body_h).max(0.0)
+    }
+
+    pub fn clamp_organizing_scroll(&mut self) {
+        let max = self.organizing_max_scroll();
+        self.organizing_scroll = self.organizing_scroll.clamp(0.0, max);
+    }
+
+    /// `delta_y` > 0 scrolls Organizing content up (reveal Host / Create). Clamped.
+    pub fn scroll_organizing_by(&mut self, delta_y: f32) {
+        self.clamp_organizing_scroll();
+        let max = self.organizing_max_scroll();
+        self.organizing_scroll = (self.organizing_scroll + delta_y).clamp(0.0, max);
+    }
+
+    /// How many Participation rows fit in `list_h` (matches `build_main_hub_participation_view`).
+    pub fn worlds_catalog_visible_rows(list_h: f32) -> usize {
+        const ROW_H: f32 = 36.0;
+        const GAP: f32 = 4.0;
+        (((list_h - 16.0) / (ROW_H + GAP)).floor() as usize).clamp(1, 8)
+    }
+
+    pub fn worlds_catalog_max_scroll(&self, list_h: f32) -> usize {
+        let visible = Self::worlds_catalog_visible_rows(list_h);
+        self.worlds_rooms.len().saturating_sub(visible)
+    }
+
+    /// Friends stub + Public header height above the catalog list (single source for layout/scroll).
+    pub const WORLDS_CATALOG_HEADER_H: f32 = 24.0 + 40.0 + 28.0; // title + friends + public header
+    /// Join bar reserve below the catalog list.
+    pub const WORLDS_CATALOG_JOIN_RESERVE: f32 = 52.0;
+
+    /// Participation catalog list height (same offsets as `build_main_hub_participation_view`).
+    pub fn worlds_catalog_list_h(&self) -> f32 {
+        let panel_h = self.settings_panel_rect().h;
+        let body_h = (panel_h - 80.0).max(80.0);
+        (body_h - Self::WORLDS_CATALOG_HEADER_H - Self::WORLDS_CATALOG_JOIN_RESERVE).max(72.0)
+    }
+
+    pub fn worlds_catalog_list_rect(&self) -> Rect {
+        let panel = self.settings_panel_rect();
+        let body_y = panel.y + 80.0;
+        let list_y = body_y + Self::WORLDS_CATALOG_HEADER_H;
+        Rect::new(panel.x, list_y, panel.w, self.worlds_catalog_list_h())
+    }
+
+    /// Organizing "My worlds" window size (matches `MAIN_MY_WORLD_ROW_IDS`).
+    pub const WORLDS_ORGANIZING_VISIBLE_ROWS: usize = 8;
+
+    pub fn worlds_organizing_max_scroll(&self) -> usize {
+        self.worlds_rooms
+            .len()
+            .saturating_sub(Self::WORLDS_ORGANIZING_VISIBLE_ROWS)
+    }
+
+    /// Active catalog max scroll for the current MainHub tab.
+    pub fn worlds_active_catalog_max_scroll(&self) -> usize {
+        if self.main_hub_tab == MainHubTab::Organizing && self.server_operator {
+            self.worlds_organizing_max_scroll()
+        } else {
+            self.worlds_catalog_max_scroll(self.worlds_catalog_list_h())
+        }
+    }
+
+    pub fn clamp_worlds_catalog_scroll(&mut self) {
+        let max = self.worlds_active_catalog_max_scroll();
+        if self.worlds_catalog_scroll > max {
+            self.worlds_catalog_scroll = max;
+        }
+    }
+
+    /// Scroll catalog by room rows (`delta_rows` > 0 -> later rooms).
+    pub fn scroll_worlds_catalog_by(&mut self, delta_rows: i32) {
+        let max = self.worlds_active_catalog_max_scroll() as i32;
+        let next = (self.worlds_catalog_scroll as i32 + delta_rows).clamp(0, max);
+        self.worlds_catalog_scroll = next as usize;
+    }
+
+    /// Accumulate wheel/trackpad pixels; step one row per ~40px.
+    pub fn scroll_worlds_catalog_pixels(&mut self, delta_y: f32) -> bool {
+        const STEP_PX: f32 = 40.0;
+        self.worlds_catalog_scroll_accum += delta_y;
+        let mut stepped = false;
+        while self.worlds_catalog_scroll_accum >= STEP_PX {
+            self.worlds_catalog_scroll_accum -= STEP_PX;
+            let before = self.worlds_catalog_scroll;
+            self.scroll_worlds_catalog_by(1);
+            stepped |= self.worlds_catalog_scroll != before;
+            if self.worlds_catalog_scroll == before {
+                self.worlds_catalog_scroll_accum = 0.0;
+                break;
+            }
+        }
+        while self.worlds_catalog_scroll_accum <= -STEP_PX {
+            self.worlds_catalog_scroll_accum += STEP_PX;
+            let before = self.worlds_catalog_scroll;
+            self.scroll_worlds_catalog_by(-1);
+            stepped |= self.worlds_catalog_scroll != before;
+            if self.worlds_catalog_scroll == before {
+                self.worlds_catalog_scroll_accum = 0.0;
+                break;
+            }
+        }
+        stepped
+    }
+}
+
+/// Map Settings Laser ± WidgetIds to `(param, direction)`.
+pub fn laser_float_nudge(id: WidgetId) -> Option<(LaserFloatParam, i8)> {
+    match id {
+        WidgetId::LaserSmoothDec => Some((LaserFloatParam::SmoothSpeed, -1)),
+        WidgetId::LaserSmoothInc => Some((LaserFloatParam::SmoothSpeed, 1)),
+        WidgetId::LaserModStartDec => Some((LaserFloatParam::ModulateStartAngle, -1)),
+        WidgetId::LaserModStartInc => Some((LaserFloatParam::ModulateStartAngle, 1)),
+        WidgetId::LaserModEndDec => Some((LaserFloatParam::ModulateEndAngle, -1)),
+        WidgetId::LaserModEndInc => Some((LaserFloatParam::ModulateEndAngle, 1)),
+        WidgetId::LaserModExpDec => Some((LaserFloatParam::ModulateExponent, -1)),
+        WidgetId::LaserModExpInc => Some((LaserFloatParam::ModulateExponent, 1)),
+        WidgetId::LaserModMulDec => Some((LaserFloatParam::ModulateSpeedMultiplier, -1)),
+        WidgetId::LaserModMulInc => Some((LaserFloatParam::ModulateSpeedMultiplier, 1)),
+        WidgetId::LaserStickDec => Some((LaserFloatParam::Stickiness, -1)),
+        WidgetId::LaserStickInc => Some((LaserFloatParam::Stickiness, 1)),
+        WidgetId::LaserPrimaryMinDec => Some((LaserFloatParam::ShowPrimaryMin, -1)),
+        WidgetId::LaserPrimaryMinInc => Some((LaserFloatParam::ShowPrimaryMin, 1)),
+        _ => None,
+    }
+}
+pub fn access_widget(level: AccessLevel) -> WidgetId {
+    match level {
+        AccessLevel::Private => WidgetId::HomeAccessPrivate,
+        AccessLevel::Lan => WidgetId::HomeAccessLan,
+        AccessLevel::Friends => WidgetId::HomeAccessFriends,
+        AccessLevel::FriendsPlus => WidgetId::HomeAccessFriendsPlus,
+        AccessLevel::Followers => WidgetId::HomeAccessFollowers,
+        AccessLevel::FollowersPlus => WidgetId::HomeAccessFollowersPlus,
+        AccessLevel::Public => WidgetId::HomeAccessPublic,
+    }
+}
+
+pub fn access_level_from_widget(id: WidgetId) -> Option<AccessLevel> {
+    AccessLevel::ALL
+        .into_iter()
+        .find(|level| access_widget(*level) == id)
+}
