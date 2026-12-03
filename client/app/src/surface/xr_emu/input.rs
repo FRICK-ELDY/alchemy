@@ -9,6 +9,7 @@ use glam::{Quat, Vec2, Vec3};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
+use crate::scene::CameraLook;
 use crate::surface::xr::sample::{XrEyeView, XrInputSample};
 
 const DEFAULT_HEAD_Y: f32 = 1.6;
@@ -107,20 +108,34 @@ impl EmuInputState {
         if dx == 0.0 && dy == 0.0 {
             return;
         }
-        let dyaw = (dx as f32) * LOOK_SENSITIVITY;
-        let dpitch = -(dy as f32) * LOOK_SENSITIVITY;
+        // Same yaw/pitch signs as Desktop `CameraLook::apply_mouse_delta`.
         match self.target {
             EmuTarget::Head => {
-                self.head_yaw += dyaw;
-                self.head_pitch = (self.head_pitch + dpitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                let next = CameraLook {
+                    yaw: self.head_yaw,
+                    pitch: self.head_pitch,
+                }
+                .apply_mouse_delta(dx, dy, LOOK_SENSITIVITY, PITCH_LIMIT);
+                self.head_yaw = next.yaw;
+                self.head_pitch = next.pitch;
             }
             EmuTarget::Right => {
-                self.hand_yaw[1] += dyaw;
-                self.hand_pitch[1] = (self.hand_pitch[1] + dpitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                let next = CameraLook {
+                    yaw: self.hand_yaw[1],
+                    pitch: self.hand_pitch[1],
+                }
+                .apply_mouse_delta(dx, dy, LOOK_SENSITIVITY, PITCH_LIMIT);
+                self.hand_yaw[1] = next.yaw;
+                self.hand_pitch[1] = next.pitch;
             }
             EmuTarget::Left => {
-                self.hand_yaw[0] += dyaw;
-                self.hand_pitch[0] = (self.hand_pitch[0] + dpitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                let next = CameraLook {
+                    yaw: self.hand_yaw[0],
+                    pitch: self.hand_pitch[0],
+                }
+                .apply_mouse_delta(dx, dy, LOOK_SENSITIVITY, PITCH_LIMIT);
+                self.hand_yaw[0] = next.yaw;
+                self.hand_pitch[0] = next.pitch;
             }
         }
     }
@@ -263,8 +278,12 @@ impl EmuInputState {
     }
 }
 
+/// OpenXR pose quat from Desktop-convention yaw/pitch (local −Z forward).
+///
+/// `CameraLook` stores +yaw → turn toward +X; glam `from_rotation_y(+θ)` alone
+/// would turn toward −X, so Y is negated here.
 fn yaw_pitch_quat(yaw: f32, pitch: f32) -> Quat {
-    Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch)
+    Quat::from_rotation_y(-yaw) * Quat::from_rotation_x(pitch)
 }
 
 #[cfg(test)]
@@ -292,5 +311,49 @@ mod tests {
         assert!(sample.aim[1].is_some());
         let dx = (sample.eyes[1].pose.0.x - sample.eyes[0].pose.0.x).abs();
         assert!((dx - IPD).abs() < 1e-4, "ipd={dx}");
+    }
+
+    #[test]
+    fn mouse_right_turns_view_toward_positive_x() {
+        let mut s = EmuInputState::default();
+        s.on_mouse_delta(100.0, 0.0);
+        assert!(
+            s.head_yaw > 0.0,
+            "Desktop convention: +dx → +yaw; yaw={}",
+            s.head_yaw
+        );
+        let fwd = yaw_pitch_quat(s.head_yaw, s.head_pitch) * Vec3::NEG_Z;
+        assert!(
+            fwd.x > 0.0,
+            "mouse right should turn toward +X; fwd={fwd:?}"
+        );
+    }
+
+    #[test]
+    fn mouse_right_on_right_hand_aims_toward_positive_x() {
+        let mut s = EmuInputState::default();
+        s.target = EmuTarget::Right;
+        s.on_mouse_delta(100.0, 0.0);
+        assert!(
+            s.hand_yaw[1] > 0.0,
+            "right-hand +dx → +hand_yaw; yaw={}",
+            s.hand_yaw[1]
+        );
+        let mut sample = XrInputSample::default();
+        s.fill_sample(&mut sample, true);
+        let (_pos, ori) = sample.aim[1].expect("right aim");
+        let fwd = ori * Vec3::NEG_Z;
+        assert!(
+            fwd.x > 0.0,
+            "right-hand mouse right should aim toward +X; fwd={fwd:?}"
+        );
+    }
+
+    #[test]
+    fn mouse_up_raises_pitch() {
+        let mut s = EmuInputState::default();
+        // winit dy is positive downward; mouse up → negative dy → look up (+pitch).
+        s.on_mouse_delta(0.0, -50.0);
+        assert!(s.head_pitch > 0.0, "pitch={}", s.head_pitch);
     }
 }

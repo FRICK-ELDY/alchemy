@@ -242,7 +242,10 @@ impl EntityPose {
     }
 }
 
-/// Desktop look (client-local). Position comes from host user_root.
+/// Client-local yaw/pitch look (Desktop mouse-look; XR emulator head/hand).
+///
+/// Convention: positive yaw turns toward +X when facing −Z (`sin(yaw)` forward X);
+/// positive pitch looks up. Position comes from host user_root on Desktop.
 #[derive(Clone, Copy, Debug)]
 pub struct CameraLook {
     pub yaw: f32,
@@ -254,6 +257,23 @@ impl Default for CameraLook {
         Self {
             yaw: 0.0,
             pitch: 0.0,
+        }
+    }
+}
+
+impl CameraLook {
+    /// Apply raw mouse delta. `dx` right / `dy` down in pixels.
+    /// Positive `dx` increases yaw (turn right toward +X when looking down −Z).
+    pub(crate) fn apply_mouse_delta(
+        self,
+        dx: f64,
+        dy: f64,
+        sensitivity: f32,
+        pitch_limit: f32,
+    ) -> Self {
+        Self {
+            yaw: self.yaw + (dx as f32) * sensitivity,
+            pitch: (self.pitch - (dy as f32) * sensitivity).clamp(-pitch_limit, pitch_limit),
         }
     }
 }
