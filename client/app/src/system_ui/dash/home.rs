@@ -423,24 +423,15 @@ fn build_home_create_body(
 
     let start_y = body_y + body_h - start_h - 8.0;
     let start = Rect::new(left_x + 12.0, start_y, left_w - 24.0, start_h);
-    if state.home_session_actions_enabled {
-        view.push_rect(start, state.interact(WidgetId::HomeStartSession, ACCENT));
-        view.push_label(
-            Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 22.0),
-            "Start session",
-            TEXT,
-            1.5,
-        );
-        view.register_hit(WidgetId::HomeStartSession, start);
-    } else {
-        view.push_rect(start, BTN);
-        view.push_label(
-            Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 22.0),
-            "Start (Desktop)",
-            MUTED,
-            1.5,
-        );
-    }
+    // x0123: XR (home_session_actions_enabled=false) still hits Start; surface delegates to Desktop.
+    view.push_rect(start, state.interact(WidgetId::HomeStartSession, ACCENT));
+    view.push_label(
+        Rect::new(start.x + 12.0, start.y + 10.0, start.w - 24.0, 22.0),
+        "Start session",
+        TEXT,
+        1.5,
+    );
+    view.register_hit(WidgetId::HomeStartSession, start);
 
     view.push_rect(
         Rect::new(right_x, body_y, right_w, body_h),

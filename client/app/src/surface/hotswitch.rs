@@ -58,6 +58,10 @@ pub struct PresentationGate {
     pub auth_login_requested: AtomicBool,
     /// XR Register asked Desktop to run auth HTTP.
     pub auth_register_requested: AtomicBool,
+    /// XR Create→Start asked Desktop to run host StartSession (x0123; pull Dash form first).
+    pub start_session_requested: AtomicBool,
+    /// XR Waiting Host Rescue asked Desktop to run worlds_host_rescue (x0123).
+    pub host_rescue_requested: AtomicBool,
     /// Last presence sample (EXT event); informational + auto input.
     pub user_present: AtomicBool,
     /// Auto path disabled by broken-sensor heuristic (F8 still works).
@@ -81,6 +85,8 @@ impl Default for PresentationGate {
             apply_operator_endpoints_requested: AtomicBool::new(false),
             auth_login_requested: AtomicBool::new(false),
             auth_register_requested: AtomicBool::new(false),
+            start_session_requested: AtomicBool::new(false),
+            host_rescue_requested: AtomicBool::new(false),
             user_present: AtomicBool::new(true),
             auto_suppressed: AtomicBool::new(false),
             manual_epoch: AtomicU64::new(0),
@@ -189,6 +195,30 @@ impl PresentationGate {
 
     pub fn take_auth_register_requested(&self) -> bool {
         self.auth_register_requested.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn request_start_session(&self) {
+        self.start_session_requested.store(true, Ordering::SeqCst);
+    }
+
+    pub fn start_session_requested(&self) -> bool {
+        self.start_session_requested.load(Ordering::SeqCst)
+    }
+
+    pub fn take_start_session_requested(&self) -> bool {
+        self.start_session_requested.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn request_host_rescue(&self) {
+        self.host_rescue_requested.store(true, Ordering::SeqCst);
+    }
+
+    pub fn host_rescue_requested(&self) -> bool {
+        self.host_rescue_requested.load(Ordering::SeqCst)
+    }
+
+    pub fn take_host_rescue_requested(&self) -> bool {
+        self.host_rescue_requested.swap(false, Ordering::SeqCst)
     }
 
     pub fn mark_xr_started(&self) {
@@ -383,6 +413,21 @@ mod tests {
         assert!(!gate.vr_active());
         assert!(gate.toggle_vr_active());
         assert!(gate.vr_active());
+    }
+
+    #[test]
+    fn start_session_and_host_rescue_request_flags() {
+        let gate = PresentationGate::default();
+        assert!(!gate.start_session_requested());
+        assert!(!gate.host_rescue_requested());
+        gate.request_start_session();
+        gate.request_host_rescue();
+        assert!(gate.start_session_requested());
+        assert!(gate.host_rescue_requested());
+        assert!(gate.take_start_session_requested());
+        assert!(!gate.take_start_session_requested());
+        assert!(gate.take_host_rescue_requested());
+        assert!(!gate.take_host_rescue_requested());
     }
 
     #[test]
