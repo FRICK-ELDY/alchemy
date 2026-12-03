@@ -839,6 +839,85 @@ mod tests {
     }
 
     #[test]
+    fn xr_apply_chrome_latches_session_enter_overlay() {
+        // x0125: Desktop Start/Join enter modal reaches XR chrome for progress paint.
+        let logic = SharedDashLogic {
+            open: true,
+            tab: DashTab::Home,
+            shell: OnboardingShell::Dash,
+            session_enter_active: true,
+            session_enter_progress: 0.42,
+            session_enter_title: "Starting local host...".into(),
+            session_enter_logs: vec![
+                "Spawning host-server".into(),
+                "Fetching host Room Token".into(),
+            ],
+            ..Default::default()
+        };
+        let mut xr = DashState {
+            open: true,
+            tab: DashTab::Home,
+            shell: OnboardingShell::Dash,
+            home_session_actions_enabled: false,
+            session_enter_active: false,
+            session_enter_progress: 0.0,
+            ..Default::default()
+        };
+        assert!(logic.apply_chrome_to(&mut xr));
+        assert!(xr.session_enter_active);
+        assert!((xr.session_enter_progress - 0.42).abs() < f32::EPSILON);
+        assert_eq!(xr.session_enter_title, "Starting local host...");
+        assert_eq!(xr.session_enter_logs.len(), 2);
+    }
+
+    #[test]
+    fn desktop_apply_chrome_does_not_latch_session_enter_overlay() {
+        let logic = SharedDashLogic {
+            session_enter_active: true,
+            session_enter_progress: 0.9,
+            session_enter_title: "peer".into(),
+            session_enter_logs: vec!["x".into()],
+            ..Default::default()
+        };
+        let mut desktop = DashState {
+            home_session_actions_enabled: true,
+            session_enter_active: false,
+            session_enter_progress: 0.1,
+            session_enter_title: "local".into(),
+            session_enter_logs: Vec::new(),
+            ..Default::default()
+        };
+        logic.apply_chrome_to(&mut desktop);
+        assert!(!desktop.session_enter_active);
+        assert!((desktop.session_enter_progress - 0.1).abs() < f32::EPSILON);
+        assert_eq!(desktop.session_enter_title, "local");
+        assert!(desktop.session_enter_logs.is_empty());
+    }
+
+    #[test]
+    fn xr_chrome_push_does_not_clobber_desktop_session_enter() {
+        let mut store = SharedDashLogic {
+            session_enter_active: true,
+            session_enter_progress: 0.55,
+            session_enter_title: "Starting…".into(),
+            session_enter_logs: vec!["a".into()],
+            ..Default::default()
+        };
+        let xr = DashState {
+            home_session_actions_enabled: false,
+            session_enter_active: false,
+            open: true,
+            ..Default::default()
+        };
+        store.write_chrome_from(&xr);
+        assert!(store.session_enter_active);
+        assert!((store.session_enter_progress - 0.55).abs() < f32::EPSILON);
+        assert_eq!(store.session_enter_title, "Starting…");
+        assert_eq!(store.session_enter_logs, vec!["a".to_string()]);
+        assert!(store.chrome_eq(&xr));
+    }
+
+    #[test]
     fn xr_apply_chrome_rejects_room_without_in_session() {
         let logic = SharedDashLogic {
             open: true,

@@ -370,9 +370,11 @@ impl Default for DashState {
 /// Not shared (per-surface): `time_label` / `fps_label` / `canvas_*` / `hover` /
 /// `pressed` / `home_session_actions_enabled` / `hotswitch_available` /
 /// derived `hotswitch_label` / `home_password` / catalog `worlds_*` rows /
-/// `in_session_peer` / `inventory_live_peer` / poll timers / enter modal logs.
+/// `in_session_peer` / `inventory_live_peer` / poll timers /
+/// enter wait Instant fields (not the modal chrome itself).
 /// Session-shell flags below (`worlds_waiting_host` …) **are** chrome-synced
 /// (Desktop authors; XR latches into local `worlds_*` - x0123).
+/// Enter modal (`session_enter_*`) is also chrome-synced (x0125).
 /// Hotswitch auto/suppressed SoT is [`crate::surface::PresentationGate`], not here.
 /// Room Save soft-enable + status are chrome-synced (Desktop authors - x00b7).
 #[derive(Clone, Debug)]
@@ -427,6 +429,14 @@ pub struct SharedDashLogic {
     pub worlds_host_disconnect: bool,
     /// Desktop joined-room shell (x0123). XR latches into local `worlds_in_room`.
     pub worlds_in_room: bool,
+    /// Desktop enter modal active (Start/Join/Host until first frame · x0125).
+    pub session_enter_active: bool,
+    /// Desktop enter progress 0..=1 (x0125).
+    pub session_enter_progress: f32,
+    /// Desktop enter title (x0125).
+    pub session_enter_title: String,
+    /// Desktop enter log lines (capped · x0125).
+    pub session_enter_logs: Vec<String>,
 }
 
 impl Default for SharedDashLogic {
@@ -483,6 +493,17 @@ fn session_shell_worlds_eq(logic: &SharedDashLogic, s: &DashState) -> bool {
         && logic.worlds_key_stale == s.worlds_key_stale
         && logic.worlds_host_disconnect == s.worlds_host_disconnect
         && logic.worlds_in_room == s.worlds_in_room
+}
+
+/// Desktop authors enter modal into SharedDash; XR ignores for chrome_eq (x0125).
+fn session_enter_eq(logic: &SharedDashLogic, s: &DashState) -> bool {
+    if !s.home_session_actions_enabled {
+        return true;
+    }
+    logic.session_enter_active == s.session_enter_active
+        && (logic.session_enter_progress - s.session_enter_progress).abs() < f32::EPSILON
+        && logic.session_enter_title == s.session_enter_title
+        && logic.session_enter_logs == s.session_enter_logs
 }
 
 impl SharedDashLogic {
@@ -556,6 +577,26 @@ impl SharedDashLogic {
             } else {
                 false
             },
+            session_enter_active: if s.home_session_actions_enabled {
+                s.session_enter_active
+            } else {
+                false
+            },
+            session_enter_progress: if s.home_session_actions_enabled {
+                s.session_enter_progress
+            } else {
+                0.0
+            },
+            session_enter_title: if s.home_session_actions_enabled {
+                s.session_enter_title.clone()
+            } else {
+                String::new()
+            },
+            session_enter_logs: if s.home_session_actions_enabled {
+                s.session_enter_logs.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -576,6 +617,7 @@ impl SharedDashLogic {
             && self.room_save_enabled == s.room_save_enabled
             && self.room_save_status == s.room_save_status
             && session_shell_worlds_eq(self, s)
+            && session_enter_eq(self, s)
     }
 
     pub fn form_eq(&self, s: &DashState) -> bool {
@@ -615,8 +657,9 @@ impl SharedDashLogic {
         self.inventory_live = dash_inventory_live_for_store(s);
         self.room_save_enabled = s.room_save_enabled;
         self.room_save_status = s.room_save_status.clone();
-        // Desktop authors session-shell worlds_* SoT. XR only latches on apply and must
-        // not clobber the store when pushing unrelated chrome (x0123).
+        // Desktop authors session-shell worlds_* / enter modal SoT. XR only latches
+        // on apply and must not clobber the store when pushing unrelated chrome
+        // (x0123 / x0125).
         if s.home_session_actions_enabled {
             self.worlds_waiting_host = s.worlds_waiting_host;
             self.worlds_can_host_rescue = s.worlds_can_host_rescue;
@@ -625,6 +668,10 @@ impl SharedDashLogic {
             self.worlds_key_stale = s.worlds_key_stale;
             self.worlds_host_disconnect = s.worlds_host_disconnect;
             self.worlds_in_room = s.worlds_in_room;
+            self.session_enter_active = s.session_enter_active;
+            self.session_enter_progress = s.session_enter_progress;
+            self.session_enter_title = s.session_enter_title.clone();
+            self.session_enter_logs = s.session_enter_logs.clone();
         }
     }
 
@@ -657,9 +704,9 @@ impl SharedDashLogic {
             s.open = self.open;
         }
         // Session flags before tab gates: XR must see peer `in_session` /
-        // `inventory_live` / session-shell worlds_* in the same chrome update as
-        // `tab=Room|Inventory` (x007f / x00b6 / x0123). Desktop never latches
-        // peer bits into `*_peer` or local `worlds_*` shell flags.
+        // `inventory_live` / session-shell worlds_* / session_enter_* in the same
+        // chrome update as `tab=Room|Inventory` (x007f / x00b6 / x0123 / x0125).
+        // Desktop never latches peer bits into `*_peer`, local `worlds_*`, or enter modal.
         if s.home_session_actions_enabled {
             if s.in_session_peer {
                 s.in_session_peer = false;
@@ -669,7 +716,7 @@ impl SharedDashLogic {
                 s.inventory_live_peer = false;
                 changed = true;
             }
-            // Desktop owns room_save_* and worlds_* shell; peer chrome must not overwrite.
+            // Desktop owns room_save_*, worlds_* shell, session_enter_*; peer must not overwrite.
         } else {
             if s.in_session_peer != self.in_session {
                 s.in_session_peer = self.in_session;
@@ -713,6 +760,22 @@ impl SharedDashLogic {
             }
             if s.worlds_in_room != self.worlds_in_room {
                 s.worlds_in_room = self.worlds_in_room;
+                changed = true;
+            }
+            if s.session_enter_active != self.session_enter_active {
+                s.session_enter_active = self.session_enter_active;
+                changed = true;
+            }
+            if (s.session_enter_progress - self.session_enter_progress).abs() >= f32::EPSILON {
+                s.session_enter_progress = self.session_enter_progress;
+                changed = true;
+            }
+            if s.session_enter_title != self.session_enter_title {
+                s.session_enter_title = self.session_enter_title.clone();
+                changed = true;
+            }
+            if s.session_enter_logs != self.session_enter_logs {
+                s.session_enter_logs = self.session_enter_logs.clone();
                 changed = true;
             }
         }
