@@ -504,7 +504,7 @@ impl App {
             return;
         }
         if let Ok(mut look) = self.shared.look.lock() {
-            *look = apply_mouse_look(*look, dx, dy, LOOK_SENSITIVITY, PITCH_LIMIT);
+            *look = look.apply_mouse_delta(dx, dy, LOOK_SENSITIVITY, PITCH_LIMIT);
         }
     }
 
@@ -1604,21 +1604,6 @@ impl App {
     }
 }
 
-/// Apply raw mouse delta to look. `dx` right / `dy` down in pixels.
-/// Positive `dx` increases yaw (turn right toward +X when looking down −Z).
-pub(crate) fn apply_mouse_look(
-    look: CameraLook,
-    dx: f64,
-    dy: f64,
-    sensitivity: f32,
-    pitch_limit: f32,
-) -> CameraLook {
-    CameraLook {
-        yaw: look.yaw + (dx as f32) * sensitivity,
-        pitch: (look.pitch - (dy as f32) * sensitivity).clamp(-pitch_limit, pitch_limit),
-    }
-}
-
 /// Camera-local offset of `display` from `eye` under current Desktop look (#307).
 fn desktop_grab_local_offset(eye: EntityPose, look: CameraLook, display: EntityPose) -> [f32; 3] {
     let world = glam::Vec3::new(display.x - eye.x, display.y - eye.y, display.z - eye.z);
@@ -2597,20 +2582,15 @@ mod tests {
             pitch: 0.0,
         };
         // Mouse right → +yaw; mouse up (negative dy) → +pitch.
-        let next = apply_mouse_look(look, 100.0, -50.0, 0.01, PITCH_LIMIT);
+        let next = look.apply_mouse_delta(100.0, -50.0, 0.01, PITCH_LIMIT);
         assert!((next.yaw - 1.0).abs() < 1e-5);
         assert!((next.pitch - 0.5).abs() < 1e-5);
 
-        let high = apply_mouse_look(
-            CameraLook {
-                yaw: 0.0,
-                pitch: 1.5,
-            },
-            0.0,
-            -1000.0,
-            0.01,
-            PITCH_LIMIT,
-        );
+        let high = CameraLook {
+            yaw: 0.0,
+            pitch: 1.5,
+        }
+        .apply_mouse_delta(0.0, -1000.0, 0.01, PITCH_LIMIT);
         assert!((high.pitch - PITCH_LIMIT).abs() < 1e-5);
     }
 
