@@ -1159,7 +1159,9 @@ mod tests {
     #[test]
     fn spawn_feedback_blocks_terminal_and_busy_but_not_take_out_ellipsis() {
         assert!(inventory_status_blocks_spawn_feedback("placed"));
-        assert!(inventory_status_blocks_spawn_feedback("spawn conflict (409)"));
+        assert!(inventory_status_blocks_spawn_feedback(
+            "spawn conflict (409)"
+        ));
         assert!(inventory_status_blocks_spawn_feedback(
             "busy — wait for auth/inventory job"
         ));
