@@ -1,10 +1,12 @@
-//! Desktop Inventory / put-back / take-out / Room Save flows (x006e / x007f / x0098 / x00b7 / #355).
+//! Desktop Inventory / put-back / take-out / Room Save flows (x006e / x007f / x0098 / x00b7 / #355 / #430).
 //!
 //! Guarantees: XR peer requests map onto the same Desktop `UiAction` paths; soft UI gates
 //! fail closed on missing access / Intent session; every terminal put-back publishes
 //! `Some(ok)` to the inventory mirror; take-out spawn puts are paced to the host
 //! `SpawnRate` on the auth worker; put `op_id`s register as pending until `EditCommit`
-//! updates Inventory status; Manifest-driven scene mesh rows refresh on the Inventory tab.
+//! updates Inventory status; Manifest-driven scene mesh rows refresh on the Inventory tab;
+//! a Take out click that is busy or armed is not silently overwritten by a prior batch's
+//! leftover `placed` / reject (`#430`).
 //! Non-guarantee: soft gates are UX only — the compute host / world stay the authority
 //! (unknown catalog owner passes through to the host Dual check).
 
@@ -147,6 +149,9 @@ pub(super) fn inventory_take_out(
         return;
     }
     if auth_job.is_some() {
+        // Drop only an idle leftover terminal; never touch an in-flight batch (#430).
+        clear_stale_inventory_spawn_status(shared);
+        log::info!("inventory take_out: busy — prior auth/inventory job still armed");
         inventory_status_rebuild(ui, shared, "busy — wait for auth/inventory job");
         return;
     }
@@ -215,6 +220,10 @@ pub(super) fn inventory_take_out(
     let room_id = shared.get_room_id().to_string();
     let wire_cap = wire_cap.to_string();
     let shared_job = Arc::clone(shared);
+    // Retire any prior batch (including EditCommit-wait with auth_job already clear)
+    // so sync / late commits cannot paint old `placed` over this attempt (#430).
+    supersede_inventory_spawn_batch(shared);
+    log::info!("inventory take_out: arming worker for node_id={node_id} kind={kind}");
     ui.state.inventory_status = "take_out…".into();
     publish_inventory_mirror_from_ui(ui, shared);
     ui.rebuild();
@@ -251,16 +260,23 @@ pub(super) fn apply_inventory_job_outcome(
     match outcome {
         AuthJobOutcome::InventoryTakeOutProgress { status } => {
             // Don't clobber a reject / final placed already shown via EditCommit (#355).
-            if !inventory_status_is_spawn_terminal(&ui.state.inventory_status) {
-                ui.state.inventory_status = status;
-                publish_inventory_mirror_from_ui(ui, shared);
-                ui.rebuild();
+            // Keep a blocked re-click's busy latch over mid-flight Progress (#430).
+            if inventory_status_blocks_spawn_feedback(&ui.state.inventory_status) {
+                return;
             }
+            ui.state.inventory_status = status;
+            publish_inventory_mirror_from_ui(ui, shared);
+            ui.rebuild();
         }
         AuthJobOutcome::InventoryTakeOutDone { status } => {
             // Redraw may sync a specific EditCommit reject/placed before Done is polled.
             // Keep any terminal already on screen (including sticky first-reject) (#355).
-            if !inventory_status_is_spawn_terminal(&ui.state.inventory_status) {
+            // Busy re-click: surface prior result + retry hint (auth_job clears on Done) (#430).
+            if inventory_status_is_busy_wait(&ui.state.inventory_status) {
+                ui.state.inventory_status = format!("{status} — take out again");
+                // Drop unread batch terminal so the next sync cannot erase the hint (#430).
+                clear_inventory_spawn_status_slot(shared);
+            } else if !inventory_status_is_spawn_terminal(&ui.state.inventory_status) {
                 ui.state.inventory_status = status;
             }
             publish_inventory_mirror_from_ui(ui, shared);
@@ -764,8 +780,10 @@ pub(super) fn sync_room_save_ui(ui: &mut SystemUi, shared: &SharedState) -> bool
     if let Ok(mut batch) = shared.inventory_spawn_batch.lock() {
         if let Some(status) = batch.status.take() {
             // First terminal on screen wins for the batch (Done/Progress share this rule) (#355).
-            if inventory_status_is_spawn_terminal(&ui.state.inventory_status) {
-                // drop — including a later `placed` after sticky reject was synced
+            // Do not resurrect a prior `placed` over busy (#430). Armed `take_out…` still
+            // accepts this job's sync after `begin_spawn_take_out_batch`.
+            if inventory_status_blocks_spawn_feedback(&ui.state.inventory_status) {
+                // drop
             } else if ui.state.inventory_status != status {
                 ui.state.inventory_status = status;
                 publish_inventory_mirror_from_ui(ui, shared);
@@ -1017,6 +1035,62 @@ fn inventory_status_is_spawn_terminal(status: &str) -> bool {
     status == "placed" || spawn_status_is_reject(status)
 }
 
+fn inventory_status_is_busy_wait(status: &str) -> bool {
+    status.starts_with("busy — wait for auth/inventory job")
+}
+
+fn inventory_status_is_take_out_again_hint(status: &str) -> bool {
+    status.ends_with(" — take out again")
+}
+
+/// Statuses that must not be overwritten by spawn batch sync / Progress (#430).
+fn inventory_status_blocks_spawn_feedback(status: &str) -> bool {
+    inventory_status_is_spawn_terminal(status)
+        || inventory_status_is_busy_wait(status)
+        || inventory_status_is_take_out_again_hint(status)
+}
+
+/// Drop `batch.status` only (pending / puts_active untouched).
+fn clear_inventory_spawn_status_slot(shared: &SharedState) {
+    let Ok(mut batch) = shared.inventory_spawn_batch.lock() else {
+        return;
+    };
+    batch.status = None;
+}
+
+/// Clear a finished batch's unread terminal (idle only) so busy UI is not painted
+/// back to a prior `placed` / reject on the following Redraw (#430).
+fn clear_stale_inventory_spawn_status(shared: &SharedState) {
+    let Ok(mut batch) = shared.inventory_spawn_batch.lock() else {
+        return;
+    };
+    if !inventory_spawn_batch_is_idle(&batch) {
+        return;
+    }
+    batch.status = None;
+}
+
+/// Retire the previous spawn batch before arming a new Take out worker (#430).
+///
+/// Covers the EditCommit-wait window where `auth_job` is already clear but
+/// `pending_op_ids` / unread `status` still belong to the prior attempt. Late
+/// commits hit `abandoned` until `begin_spawn_take_out_batch` opens a new gen.
+fn supersede_inventory_spawn_batch(shared: &SharedState) {
+    let Ok(mut batch) = shared.inventory_spawn_batch.lock() else {
+        return;
+    };
+    let generation = batch.generation.wrapping_add(1);
+    *batch = crate::scene::InventorySpawnBatch {
+        generation,
+        abandoned: true,
+        ..crate::scene::InventorySpawnBatch::default()
+    };
+}
+
+fn inventory_spawn_batch_is_idle(batch: &crate::scene::InventorySpawnBatch) -> bool {
+    !batch.puts_active && batch.pending_op_ids.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1080,5 +1154,77 @@ mod tests {
             inventory_control_gate_status(&access(), Some(false), &None, Some("anyone"), None,)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn spawn_feedback_blocks_terminal_and_busy_but_not_take_out_ellipsis() {
+        assert!(inventory_status_blocks_spawn_feedback("placed"));
+        assert!(inventory_status_blocks_spawn_feedback(
+            "spawn conflict (409)"
+        ));
+        assert!(inventory_status_blocks_spawn_feedback(
+            "busy — wait for auth/inventory job"
+        ));
+        assert!(inventory_status_blocks_spawn_feedback(
+            "placed — take out again"
+        ));
+        assert!(inventory_status_blocks_spawn_feedback(
+            "spawn conflict (409) — take out again"
+        ));
+        // Armed take_out… must still accept Progress / Done / sync for *this* job.
+        assert!(!inventory_status_blocks_spawn_feedback("take_out…"));
+        assert!(!inventory_status_blocks_spawn_feedback(
+            "spawn put 1/1 (paced ≤8/10000ms)"
+        ));
+    }
+
+    #[test]
+    fn inventory_spawn_batch_idle_requires_no_puts_and_no_pending() {
+        let idle = crate::scene::InventorySpawnBatch {
+            status: Some("placed".into()),
+            ..crate::scene::InventorySpawnBatch::default()
+        };
+        assert!(inventory_spawn_batch_is_idle(&idle));
+
+        let mut pending = std::collections::HashSet::new();
+        pending.insert(7u64);
+        let waiting_commit = crate::scene::InventorySpawnBatch {
+            pending_op_ids: pending,
+            puts_active: false,
+            status: Some("placed".into()),
+            ..crate::scene::InventorySpawnBatch::default()
+        };
+        assert!(!inventory_spawn_batch_is_idle(&waiting_commit));
+
+        let putting = crate::scene::InventorySpawnBatch {
+            puts_active: true,
+            ..crate::scene::InventorySpawnBatch::default()
+        };
+        assert!(!inventory_spawn_batch_is_idle(&putting));
+    }
+
+    #[test]
+    fn supersede_marks_batch_abandoned_and_clears_pending_status() {
+        let mut pending = std::collections::HashSet::new();
+        pending.insert(9u64);
+        let mut batch = crate::scene::InventorySpawnBatch {
+            generation: 4,
+            pending_op_ids: pending,
+            puts_active: false,
+            had_reject: true,
+            status: Some("spawn conflict (409)".into()),
+            ..crate::scene::InventorySpawnBatch::default()
+        };
+        let generation = batch.generation.wrapping_add(1);
+        batch = crate::scene::InventorySpawnBatch {
+            generation,
+            abandoned: true,
+            ..crate::scene::InventorySpawnBatch::default()
+        };
+        assert_eq!(batch.generation, 5);
+        assert!(batch.abandoned);
+        assert!(batch.pending_op_ids.is_empty());
+        assert!(batch.status.is_none());
+        assert!(!batch.had_reject);
     }
 }
