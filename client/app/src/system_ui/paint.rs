@@ -236,6 +236,13 @@ impl<'a> AdaptedViewBuilder<'a> {
     }
 
     pub fn push_icon(&mut self, rect: Rect, name: &'static str) {
+        // Default chrome tone (mapped icons used to force TEXT at pack · x0141).
+        let t = TEXT.rgba;
+        self.push_icon_colored(rect, name, Color::rgba(t[0], t[1], t[2], t[3]));
+    }
+
+    /// Icon with explicit tint (locked tabs use MUTED · x0141).
+    pub fn push_icon_colored(&mut self, rect: Rect, name: &'static str, color: Color) {
         let rect = match self.clip_rect(rect) {
             Some(rect) => rect,
             None => return,
@@ -246,7 +253,7 @@ impl<'a> AdaptedViewBuilder<'a> {
             key,
             kind: PaintKind::GlyphRun,
             rect: rect_xywh(rect),
-            color: MUTED,
+            color: to_ui_color(color),
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
@@ -481,11 +488,12 @@ pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
             }
             DrawCmd::Icon { rect, name, clip } => {
                 // GlyphRun so snapshots / S4 ranges treat icons like text runs, not panels.
+                // Default TEXT (LayoutTree has no tint); locked chrome uses push_icon_colored (x0141).
                 out.paint.prims.push(PaintPrim {
                     key,
                     kind: PaintKind::GlyphRun,
                     rect: rect_xywh(*rect),
-                    color: MUTED,
+                    color: TEXT,
                     radius_dp: 0.0,
                     border_dp: 0.0,
                     interactive_control: false,
@@ -639,8 +647,8 @@ pub fn pack_paint_to_gpu(
                                 UiPrimKind::MsdfGlyph,
                                 flags,
                             ),
-                            // Chrome tone (PaintPrim may stay MUTED for unmapped placeholders).
-                            color_rgba: TEXT.packed(),
+                            // Honor push_icon_colored tint (locked MUTED · x0141).
+                            color_rgba: prim.color.packed(),
                             border_rgba: 0,
                             binding_id: prim.key.0,
                         });
@@ -650,7 +658,7 @@ pub fn pack_paint_to_gpu(
                             panel_index,
                             board_rect,
                             clip,
-                            prim.color.packed(),
+                            MUTED.packed(),
                             prim.key.0,
                         ));
                     }
@@ -820,6 +828,14 @@ fn map_dash_icon(name: &str) -> Option<IconId> {
         "chevron_down" => Some(IconId::ChevronDown),
         "link" => Some(IconId::Link),
         "server" => Some(IconId::Server),
+        "home" => Some(IconId::Home),
+        "inventory" | "inventory_2" => Some(IconId::Inventory),
+        "public" | "sync" => Some(IconId::Public),
+        "settings" => Some(IconId::Settings),
+        "power" | "exit_to_app" => Some(IconId::Power),
+        "wifi" | "streaming" => Some(IconId::Wifi),
+        "shop" | "shopping_bag" => Some(IconId::Shop),
+        "market" | "storefront" => Some(IconId::Market),
         _ => None,
     }
 }

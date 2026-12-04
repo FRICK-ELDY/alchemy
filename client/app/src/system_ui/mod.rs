@@ -3415,19 +3415,45 @@ mod tests {
             );
             assert!(
                 ui.state.shell.locks_nav_tabs(),
-                "{shell:?} must lock Home..=Settings"
+                "{shell:?} must lock nav tabs (mock strip + Exit only)"
             );
             assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
             assert!(!chrome_has_hit(&ui, WidgetId::TabInventory));
             assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
             assert!(!chrome_has_hit(&ui, WidgetId::TabSettings));
             assert!(chrome_has_hit(&ui, WidgetId::TabExit));
-            // Locked labels still paint (muted).
+            // Locked mock strip paints muted labels + MSDF icon names (x0141).
             let chrome = ui.chrome_overlay().expect("chrome");
-            assert!(chrome
-                .meta
-                .iter()
-                .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "Home") }));
+            for label in [
+                "Home",
+                "Worlds",
+                "Inventory",
+                "Streaming",
+                "My Shop",
+                "Market",
+            ] {
+                assert!(
+                    chrome
+                        .meta
+                        .iter()
+                        .any(|m| m.label.as_ref().is_some_and(|l| l.text.as_str() == label)),
+                    "{shell:?}: missing locked tab label {label}"
+                );
+            }
+            for icon in [
+                "home",
+                "public",
+                "inventory_2",
+                "wifi",
+                "shop",
+                "market",
+                "power",
+            ] {
+                assert!(
+                    chrome.meta.iter().any(|m| m.icon == Some(icon)),
+                    "{shell:?}: missing locked tab icon {icon}"
+                );
+            }
             let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
             assert_eq!(ui.on_click(exit.x + 1.0, exit.y + 1.0), UiAction::None);
             assert_eq!(ui.state.shell, OnboardingShell::Dash);

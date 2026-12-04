@@ -13,9 +13,10 @@
 
 | 保証する | 保証しない |
 |:---|:---|
-| `BOTTOM_H == TOP_H`（44） | Streaming / My Shop / Market などモック専用タブ追加 |
-| 各タブがアイコン左＋名前右の横並び | mic / 音量スライダー等のトップ左列 |
+| `BOTTOM_H == TOP_H`（44） | モック専用タブの実機能・権限ゲート |
+| 各タブがアイコン左＋名前右の横並び；Tier-1 MSDF（Home/Inventory/Public/…） | mic / 音量スライダー等のトップ左列の MSDF 化 |
 | 時計は canvas 中央を優先し、左 chrome／FPS と重ならないよう clamp | 極狭幅での完全非交差；mic 列のモック化 |
+| Step1/Sign in でモック7タブ（Worlds〜Market は MUTED・非ヒット）を描画 | ログイン後 MainHub にもモック7タブを載せる |
 
 ---
 
@@ -35,8 +36,9 @@
 
 ## 触ったファイル
 
-- `client/app/src/system_ui/dash/{mod,chrome}.rs`
-- `client/app/src/system_ui/mod.rs`
+- `client/app/src/system_ui/dash/{mod,chrome,state}.rs`
+- `client/app/src/system_ui/{mod,paint}.rs`
+- `client/ui-text/{build.rs,src/icon.rs,src/atlas.rs}`
 - `.workspace/roadmap/{README.md,slices/x0141-…}`
 
 ← [目次](../README.md) · [x0140](x0140-chrome-omit-synced-close.md)

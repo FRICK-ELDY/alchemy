@@ -36,7 +36,7 @@ impl OnboardingShell {
         )
     }
 
-    /// Home〜Settings are visual-only (muted, no hit) during Server / Sign in (x0139).
+    /// Mock nav strip is visual-only (muted, no hit) during Server / Sign in (x0139/x0141).
     #[inline]
     pub const fn locks_nav_tabs(self) -> bool {
         matches!(

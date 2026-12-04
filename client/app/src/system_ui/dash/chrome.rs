@@ -6,8 +6,9 @@
 //! Step1/Sign in show bottom tabs with Home〜Settings locked (x0139).
 //! Top chrome omits Synced / Close session / × (x0140).
 //! Bottom tabs are icon+name row at TOP_H; clock is centered (x0141).
+//! Locked shells paint mock 7-tab strip with Tier-1 MSDF icons (x0141).
 //! Non-guarantees: full chrome art redesign; idle transparent tab borders;
-//! edge-to-edge BAR / progress / status strips stay flat.
+//! edge-to-edge BAR / progress / status strips stay flat; top mic MSDF.
 
 use super::*;
 pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) {
@@ -135,13 +136,41 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         // Edge-to-edge strip: flat (same as top BAR · x0131). Height = TOP_H (x0141).
         view.push_rect(Rect::new(0.0, by, w, BOTTOM_H), BAR);
 
-        // Icon + name in one row (mock). Wider cells so labels fit at TOP_H.
-        let tab_w = 100.0;
-        let gap = 10.0;
+        // Icon + name in one row. Locked shells paint mock 7-tab strip (x0141).
+        let mock_locked = [
+            ("home", "Home"),
+            ("public", "Worlds"),
+            ("inventory_2", "Inventory"),
+            ("wifi", "Streaming"),
+            ("shop", "My Shop"),
+            ("market", "Market"),
+        ];
+        let tab_n = if tabs_locked {
+            (mock_locked.len() + 1) as f32
+        } else {
+            5.0
+        };
+        let tab_w = if tabs_locked { 96.0 } else { 100.0 };
+        let gap = if tabs_locked { 6.0 } else { 10.0 };
         let icon_s = 20.0;
-        let pad_x = 8.0;
-        let tabs_total = tab_w * 5.0 + gap * 4.0;
+        let pad_x = 6.0;
+        let tabs_total = tab_w * tab_n + gap * (tab_n - 1.0);
         let tab0_x = (w - tabs_total) * 0.5;
+
+        let paint_locked =
+            |view: &mut PageViewBuilder<'_>, x: f32, icon: &'static str, label: &str| {
+                let r = Rect::new(x, by + 4.0, tab_w, BOTTOM_H - 8.0);
+                let icon_r = Rect::new(x + pad_x, by + (BOTTOM_H - icon_s) * 0.5, icon_s, icon_s);
+                let label_r = Rect::new(
+                    x + pad_x + icon_s + 5.0,
+                    by + (BOTTOM_H - 16.0) * 0.5,
+                    (tab_w - pad_x - icon_s - 12.0).max(20.0),
+                    16.0,
+                );
+                view.push_rect(r, Color::rgba(0.14, 0.15, 0.18, 0.55));
+                view.push_icon_colored(icon_r, icon, MUTED);
+                view.push_label(label_r, label, MUTED, 1.0);
+            };
 
         let draw_tab = |view: &mut PageViewBuilder<'_>,
                         x: f32,
@@ -150,23 +179,15 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
                         icon: &'static str,
                         label: &str,
                         active_color: Color,
-                        locked: bool,
                         label_color: Color| {
             let r = Rect::new(x, by + 4.0, tab_w, BOTTOM_H - 8.0);
             let icon_r = Rect::new(x + pad_x, by + (BOTTOM_H - icon_s) * 0.5, icon_s, icon_s);
             let label_r = Rect::new(
-                x + pad_x + icon_s + 6.0,
+                x + pad_x + icon_s + 5.0,
                 by + (BOTTOM_H - 16.0) * 0.5,
-                (tab_w - pad_x - icon_s - 14.0).max(24.0),
+                (tab_w - pad_x - icon_s - 12.0).max(20.0),
                 16.0,
             );
-            if locked {
-                // Visual-only: muted gray, no hit (Server / Sign in · x0139).
-                view.push_rect(r, Color::rgba(0.14, 0.15, 0.18, 0.55));
-                view.push_icon(icon_r, icon);
-                view.push_label(label_r, label, MUTED, 1.0);
-                return;
-            }
             let hot = state.hover == Some(id) || state.pressed == Some(id);
             let emphasized = state.tab == tab || hot;
             // Always emit a hit-sized rect so AdaptedHit ⊆ paint (x00ff). Idle is
@@ -194,61 +215,73 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             view.register_hit(id, r);
         };
 
-        draw_tab(
-            &mut view,
-            tab0_x,
-            DashTab::Home,
-            WidgetId::TabHome,
-            "home",
-            FacetId::Home.label(),
-            Color::rgba(0.18, 0.28, 0.42, 0.95),
-            tabs_locked,
-            TEXT,
-        );
-        draw_tab(
-            &mut view,
-            tab0_x + tab_w + gap,
-            DashTab::Inventory,
-            WidgetId::TabInventory,
-            "inventory_2",
-            FacetId::Inventory.label(),
-            Color::rgba(0.16, 0.30, 0.26, 0.95),
-            tabs_locked,
-            TEXT,
-        );
-        draw_tab(
-            &mut view,
-            tab0_x + (tab_w + gap) * 2.0,
-            DashTab::Room,
-            WidgetId::TabRoom,
-            "sync",
-            FacetId::Room.label(),
-            Color::rgba(0.16, 0.28, 0.30, 0.95),
-            tabs_locked,
-            TEXT,
-        );
-        draw_tab(
-            &mut view,
-            tab0_x + (tab_w + gap) * 3.0,
-            DashTab::Settings,
-            WidgetId::TabSettings,
-            "settings",
-            FacetId::Settings.label(),
-            Color::rgba(0.20, 0.22, 0.28, 0.95),
-            tabs_locked,
-            TEXT,
-        );
-        draw_tab(
-            &mut view,
-            tab0_x + (tab_w + gap) * 4.0,
-            DashTab::Exit,
-            WidgetId::TabExit,
-            "power",
-            FacetId::Exit.label(),
-            TAB_ON,
-            false,
-            DANGER,
-        );
+        if tabs_locked {
+            // Mock strip (visual-only · x0141): Home Worlds Inventory Streaming My Shop Market + Exit.
+            for (i, (icon, label)) in mock_locked.iter().enumerate() {
+                paint_locked(&mut view, tab0_x + (tab_w + gap) * i as f32, icon, label);
+            }
+            draw_tab(
+                &mut view,
+                tab0_x + (tab_w + gap) * mock_locked.len() as f32,
+                DashTab::Exit,
+                WidgetId::TabExit,
+                "power",
+                FacetId::Exit.label(),
+                TAB_ON,
+                DANGER,
+            );
+        } else {
+            draw_tab(
+                &mut view,
+                tab0_x,
+                DashTab::Home,
+                WidgetId::TabHome,
+                "home",
+                FacetId::Home.label(),
+                Color::rgba(0.18, 0.28, 0.42, 0.95),
+                TEXT,
+            );
+            draw_tab(
+                &mut view,
+                tab0_x + tab_w + gap,
+                DashTab::Inventory,
+                WidgetId::TabInventory,
+                "inventory_2",
+                FacetId::Inventory.label(),
+                Color::rgba(0.16, 0.30, 0.26, 0.95),
+                TEXT,
+            );
+            draw_tab(
+                &mut view,
+                tab0_x + (tab_w + gap) * 2.0,
+                DashTab::Room,
+                WidgetId::TabRoom,
+                "public",
+                FacetId::Room.label(),
+                Color::rgba(0.16, 0.28, 0.30, 0.95),
+                TEXT,
+            );
+            draw_tab(
+                &mut view,
+                tab0_x + (tab_w + gap) * 3.0,
+                DashTab::Settings,
+                WidgetId::TabSettings,
+                "settings",
+                FacetId::Settings.label(),
+                Color::rgba(0.20, 0.22, 0.28, 0.95),
+                TEXT,
+            );
+            draw_tab(
+                &mut view,
+                tab0_x + (tab_w + gap) * 4.0,
+                DashTab::Exit,
+                WidgetId::TabExit,
+                "power",
+                FacetId::Exit.label(),
+                TAB_ON,
+                DANGER,
+            );
+        }
     }
 
     // Enter modal last: covers hub/session chrome until first frame or Cancel.
