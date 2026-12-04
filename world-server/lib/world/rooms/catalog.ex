@@ -3,14 +3,15 @@ defmodule World.Rooms.Catalog do
   Room catalog listing under RoomAccess (x007c; x00d6 split from `World.Rooms`).
 
   Guarantees: summaries never contain `room_key`, `wire_cap`, or scene; ACL via `RoomAccess`;
-  active state is derived from an unexpired host lease.
+  kick deny-list omits the viewer (#406 / x0105); active state is derived from an unexpired
+  host lease.
 
   Non-guarantees: friendship-graph-aware scan windows; auth of the viewer (caller supplies `viewer_sub`).
 
   Callers should use the `World.Rooms` facade; this module is the implementation unit.
   """
 
-  import World.Rooms.Internal, only: [lease_valid?: 1, storage_error: 2]
+  import World.Rooms.Internal, only: [decode_editor_subs: 1, lease_valid?: 1, storage_error: 2]
 
   @type room_id :: String.t()
   @type owner_sub :: String.t()
@@ -20,10 +21,11 @@ defmodule World.Rooms.Catalog do
   Catalog summaries visible to `viewer_sub` under RoomAccess (x007c).
 
   Does **not** include `room_key`, Token, `wire_cap`, or scene.
-  `role_hint` is `owner` | `joinable` only (invisible rooms are omitted).
+  `role_hint` is `owner` | `joinable` only (invisible / denied rooms are omitted).
 
   Guarantees: owned rooms (up to owned limit) and public candidates are not
-  dropped by a global top-N of all rooms before ACL.
+  dropped by a global top-N of all rooms before ACL. Viewers on `denied_subs`
+  do not see the room (#406).
 
   Non-guarantees: social/lan candidates are still “newest N by visibility class”
   then ACL-filtered — a friend’s rarely-updated room may fall outside the social
@@ -74,7 +76,7 @@ defmodule World.Rooms.Catalog do
   defp list_catalog_rows(viewer_sub, true, _include_lan?) do
     case World.Repo.query(
            """
-           SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at
+           SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs
            FROM rooms
            WHERE owner_sub = ?
            ORDER BY updated_at DESC
@@ -105,9 +107,9 @@ defmodule World.Rooms.Catalog do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     sql = """
-    SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at FROM (
-      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, updated_at, 0 AS pri FROM (
-        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, updated_at
+    SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs FROM (
+      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at, 0 AS pri FROM (
+        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at
         FROM rooms
         WHERE owner_sub = ?
           AND state = 'active'
@@ -117,8 +119,8 @@ defmodule World.Rooms.Catalog do
         LIMIT ?
       )
       UNION
-      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, updated_at, 1 AS pri FROM (
-        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, updated_at
+      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at, 1 AS pri FROM (
+        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at
         FROM rooms
         WHERE visibility = 'public' AND owner_sub != ?
           AND state = 'active'
@@ -128,8 +130,8 @@ defmodule World.Rooms.Catalog do
         LIMIT ?
       )
       UNION
-      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, updated_at, 2 AS pri FROM (
-        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, updated_at
+      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at, 2 AS pri FROM (
+        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at
         FROM rooms
         WHERE visibility IN (#{placeholders}) AND owner_sub != ?
           AND state = 'active'
@@ -171,7 +173,8 @@ defmodule World.Rooms.Catalog do
          visibility,
          state,
          active_host_sub,
-         host_lease_expires_at
+         host_lease_expires_at,
+         denied_subs
        ])
        when is_binary(room_id) and is_binary(owner_sub) and is_binary(visibility) and
               is_binary(state) do
@@ -181,18 +184,25 @@ defmodule World.Rooms.Catalog do
       visibility: visibility,
       state: state,
       active_host_sub: active_host_sub,
-      host_lease_expires_at: host_lease_expires_at
+      host_lease_expires_at: host_lease_expires_at,
+      denied_subs: denied_subs
     }
   end
 
   defp catalog_visible?(conn, viewer_sub, %{
          owner_sub: owner_sub,
-         visibility: visibility
+         visibility: visibility,
+         denied_subs: denied_subs
        }) do
-    case World.RoomAccess.authorize(conn, owner_sub, viewer_sub, visibility) do
-      :ok -> true
-      # Fail closed for catalog: social outage / forbidden / lan → omit row.
-      _ -> false
+    # #406 / x0105: omit kick-denied viewers (same rule as Rooms.denied?/2 — owner never denied).
+    if owner_sub != viewer_sub and viewer_sub in decode_editor_subs(denied_subs) do
+      false
+    else
+      case World.RoomAccess.authorize(conn, owner_sub, viewer_sub, visibility) do
+        :ok -> true
+        # Fail closed for catalog: social outage / forbidden / lan → omit row.
+        _ -> false
+      end
     end
   end
 

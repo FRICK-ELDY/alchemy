@@ -2905,6 +2905,68 @@ defmodule WorldWeb.RoomControllerTest do
              |> json_response(403)
   end
 
+  test "catalog omits kicked viewer; undeny restores (#406)", %{
+    conn: conn,
+    signer: signer
+  } do
+    owner = "c406c406-c406-c406-c406-c406c406c406"
+    guest = "d406d406-d406-d406-d406-d406d406d406"
+    other = "e406e406-e406-e406-e406-e406e406e406"
+    room = "kick-catalog-omit"
+
+    assert %{"room_id" => ^room} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
+             |> json_response(201)
+
+    activate_host!(signer, owner, room)
+
+    before =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, guest)
+      |> get("/api/v1/rooms")
+      |> json_response(200)
+
+    assert room in Enum.map(before["rooms"], & &1["room_id"])
+
+    assert %{"denied_subs" => [^guest]} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/kick", %{sub: guest})
+             |> json_response(200)
+
+    denied_catalog =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, guest)
+      |> get("/api/v1/rooms")
+      |> json_response(200)
+
+    refute room in Enum.map(denied_catalog["rooms"], & &1["room_id"])
+
+    other_catalog =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, other)
+      |> get("/api/v1/rooms")
+      |> json_response(200)
+
+    assert room in Enum.map(other_catalog["rooms"], & &1["room_id"])
+
+    assert %{"denied_subs" => []} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> put("/api/v1/rooms/#{room}/denied", %{subs: []})
+             |> json_response(200)
+
+    restored =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, guest)
+      |> get("/api/v1/rooms")
+      |> json_response(200)
+
+    assert room in Enum.map(restored["rooms"], & &1["room_id"])
+  end
+
   test "set_denied replace does not resurrect removed sub after concurrent kick merge (x0105)", %{
     signer: signer
   } do
