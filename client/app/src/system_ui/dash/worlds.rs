@@ -458,10 +458,15 @@ fn build_step1_operator_view_inner(
     y += row_h + 8.0;
 
     // No Step1 scroll yet: only paint rows that fit above the Federation footer.
+    // Count by first-row height then stride (x0138: taller header shrinks remaining space).
     let browse_top = cy0 + ch - 36.0;
     let row_stride = row_h + 8.0;
     let space_for_recent = (browse_top - 8.0 - y).max(0.0);
-    let fit_slots = (space_for_recent / row_stride).floor() as usize;
+    let fit_slots = if space_for_recent + 1e-3 < row_h {
+        0
+    } else {
+        1 + ((space_for_recent - row_h) / row_stride).floor() as usize
+    };
     let recent_slots = state
         .connection_profiles
         .len()
