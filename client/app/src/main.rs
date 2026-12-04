@@ -195,7 +195,7 @@ fn main() -> Result<()> {
     let jwks = Arc::new(WorldJwks::new(&world_url));
     jwks.set_metrics(Arc::clone(&client_metrics) as Arc<dyn alchemy_client_trust::JwksMetrics>);
     // Boot may not have world up yet (silent MainHub or UI onboarding); soft-fail and retry
-    // on Join/Host / operator select.
+    // on Join/Host / connection select.
     if let Err(err) = jwks.refresh() {
         log::warn!("initial world JWKS deferred ({auth_mode}): {err:#}");
     }

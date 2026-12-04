@@ -44,6 +44,11 @@ pub const OFFICIAL_WORLD_URL: &str = "https://world.frick-eldy.com";
 pub const OFFICIAL_ASSETS_URL: &str = "https://assets.frick-eldy.com";
 pub const OFFICIAL_ZENOH_CONNECT: &str = "tls/relay.frick-eldy.com:7447";
 
+/// Step1 list label for [`OperatorKind::Official`] (display only; not a protocol privilege).
+pub const FRICK_PUBLIC_DISPLAY_NAME: &str = "FRICK public";
+/// Address line under [`FRICK_PUBLIC_DISPLAY_NAME`] (apex host shared by `OFFICIAL_*`).
+pub const FRICK_PUBLIC_DISPLAY_HOST: &str = "frick-eldy.com";
+
 pub const CUSTOM_DEFAULT_HOST: &str = "127.0.0.1";
 pub const CUSTOM_AUTH_PORT: u16 = 4002;
 pub const CUSTOM_WORLD_PORT: u16 = 4003;

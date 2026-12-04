@@ -1,6 +1,6 @@
 # x0126 — Step1: FRICK public リスト入口（文言・レイアウト）
 
-> **ID:** `x0126` · **slug:** `step1-frick-public-list` · **status:** `planned` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[]`  
+> **ID:** `x0126` · **slug:** `step1-frick-public-list` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[]`  
 > **優先度:** オンボーディング入口（分散物語と初回動線）
 
 体感 1 文: Step1 で「Official 三択カード」ではなく、`FRICK public` が並ぶ接続先リストと「新しい接続先を作る」から入れる。
@@ -43,8 +43,8 @@ Step1
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 + memo 相互リンク | **done** |
-| 1 | Step1 `view` / hit: リスト + Direct connect + 文言 | planned |
-| 2 | Federation カード退避・単体ヒットテスト更新 | planned |
+| 1 | Step1 `view` / hit: リスト + Direct connect + 文言 | **done** |
+| 2 | Federation カード退避・単体ヒットテスト更新 | **done** |
 
 ## 完了条件
 
