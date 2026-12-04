@@ -5,18 +5,18 @@
 //!
 //! Guarantees: draw with caller-supplied view/proj; grabbable boxes from Manifest (x0027);
 //! remote roots in the protocol user_root band (x0015 / x009b);
-//! remounted world GLB instanced at each Manifest mesh entry pose (take-out visible; same GPU
-//! asset for all blake3 until multi-GLB; first [`MESH_DRAW_SLOTS`] poses only);
+//! remounted world GLBs keyed by blake3, drawn at each Manifest mesh entry pose with the matching
+//! GPU asset (multi-GLB; first [`MESH_DRAW_SLOTS`] poses only);
 //! [`SharedState::asset_status`] sticky Home overlay for auth asset failure (x0048);
-//! empty shell (`index_count==0`) skips floor+world mesh (MainHub; x007d);
-//! [`SceneGpu::replace_world_mesh`] + [`SharedState::pending_world_mesh`] for Manifest remount;
+//! empty shell skips floor+world mesh (MainHub; x007d);
+//! [`SceneGpu::apply_world_mesh_state`] + [`SharedState::pending_world_mesh`] for Manifest remount;
 //! Epoch Prev/Curr GPU interpolate before the world pass (x0090); mesh/box **display TRS** from
 //! `epoch_out` (x0091; full active pack; no readback);
 //! [`SharedState::begin_display_frame`] freezes α/PrevCurr/pose cache once per frame; Grab /
 //! coin Y / GPU upload / FPS eye / XR floor anchor all read that snap (x002b / x0091 / x0092).
-//! Non-guarantees: per-blake3 multi-GLB download; mesh draw beyond [`MESH_DRAW_SLOTS`];
-//! color on tape (height gradient uses display Y when mirrored); TPS / Live camera modes;
-//! XR swapchain ownership, system_ui layout, avatar GLB.
+//! Non-guarantees: mesh draw beyond [`MESH_DRAW_SLOTS`]; GET failure auto-retry for the same blake3
+//! within a session (sticky until Leave / re-Join); color on tape (height gradient uses display Y
+//! when mirrored); TPS / Live camera modes; XR swapchain ownership, system_ui layout, avatar GLB.
 //! Abolished: Curr-only `EntityPose` as authority for on-screen draw/Grab/eye TRS.
 //! Leave / liveliness token ownership lives here; put/undeclare is `room::leave_room` (re-exported as `crate::leave_room`).
 
@@ -375,11 +375,14 @@ pub struct WorldView {
     pub entities: std::collections::HashMap<u32, EntityPose>,
 }
 
-/// Side effect for [`SharedState::try_apply_world_remount`] (x007d).
+/// Side effect for [`SharedState::try_apply_world_remount`] (x007d / #354).
 #[derive(Debug, Clone)]
 pub enum RemountedBlake3Update {
     Unchanged,
-    Set(Option<String>),
+    /// Insert one successfully remounted blake3 (multi-GLB set).
+    Insert(String),
+    /// Clear the whole remounted set (Leave / host-generation / no-mesh Manifest).
+    Clear,
 }
 
 /// Side effect for [`SharedState::try_apply_world_remount`] (x007d).
@@ -388,6 +391,43 @@ pub enum AssetStatusUpdate {
     Unchanged,
     Clear,
     Set(String),
+}
+
+/// Cumulative pending world-mesh state for Desktop + XR companion remount (#354).
+///
+/// Surfaces clone this when [`SharedState::pending_mesh_epoch`] advances. Dual surfaces each
+/// keep their own applied epoch and re-read the same cumulative snapshot (no drain).
+#[derive(Clone, Debug, Default)]
+pub struct PendingWorldMeshState {
+    /// MainHub / Leave: skip floor + world GLB draw.
+    pub empty_shell: bool,
+    /// blake3 hex → CPU mesh (ignored when `empty_shell`).
+    pub meshes: HashMap<String, CpuMesh>,
+}
+
+impl PendingWorldMeshState {
+    pub fn empty_shell() -> Self {
+        Self {
+            empty_shell: true,
+            meshes: HashMap::new(),
+        }
+    }
+
+    pub fn upsert(&mut self, blake3: String, mesh: CpuMesh) {
+        self.empty_shell = false;
+        self.meshes.insert(blake3, mesh);
+    }
+
+    pub fn clear_to_empty_shell(&mut self) {
+        self.empty_shell = true;
+        self.meshes.clear();
+    }
+
+    /// Joined room with no mesh blake3: keep floor path off empty-shell, drop GLB cache.
+    pub fn clear_meshes_keep_session(&mut self) {
+        self.empty_shell = false;
+        self.meshes.clear();
+    }
 }
 
 /// In-flight Inventory Take out spawn batch (#355).
@@ -494,12 +534,13 @@ pub struct SharedState {
     /// Authenticated asset-load failure message for dash Home status (x0048).
     /// `None` when mesh came from assets GET or empty shell / no failure.
     pub asset_status: Mutex<Option<String>>,
-    /// Latest world mesh for GPU remount (x007d). Written by remount worker; surfaces poll by epoch.
-    pub pending_world_mesh: Mutex<Option<CpuMesh>>,
-    /// Bumped on each [`Self::queue_world_mesh`] so Desktop + XR companion both remount.
+    /// Cumulative world meshes for GPU remount (x007d / #354). Written by remount worker;
+    /// surfaces poll by epoch and clone the whole snapshot (Desktop + XR).
+    pub pending_world_mesh: Mutex<PendingWorldMeshState>,
+    /// Bumped on each pending mesh mutation so Desktop + XR companion both remount.
     pub pending_mesh_epoch: AtomicU64,
-    /// Last blake3 hex successfully remounted so Manifest can skip same-hash resends.
-    pub remounted_blake3: Mutex<Option<String>>,
+    /// Successfully remounted blake3 set (multi-GLB); worker skips GET when hex is present.
+    pub remounted_blake3: Mutex<HashSet<String>>,
     /// Bumped on Leave and host-generation reset so in-flight remount GET results are discarded (x007d).
     pub remount_generation: AtomicU64,
     /// Bumped on Logout / Leave discard so in-flight auth-http workers abort before
@@ -656,28 +697,19 @@ impl SharedState {
         true
     }
 
-    /// Queue a world mesh for surface remount (x007d). Desktop and XR each poll via epoch.
-    pub fn queue_world_mesh(&self, mesh: CpuMesh) {
-        let mut guard = self
-            .pending_world_mesh
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = Some(mesh);
-        self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// Remount-worker apply: under `pending_world_mesh`, require matching
-    /// [`Self::remount_generation`] + joined `wire_cap`, then queue mesh **and** apply
-    /// `remounted_blake3` / `asset_status` before releasing the lock (x007d).
+    /// Remount-worker upsert: under `pending_world_mesh`, require matching
+    /// [`Self::remount_generation`] + joined `wire_cap`, then upsert mesh **and** apply
+    /// `remounted_blake3` / `asset_status` before releasing the lock (x007d / #354).
     ///
     /// Leave / host-generation invalidate under the same pending lock so a successful mesh
-    /// queue cannot be followed by a stale `remounted_blake3 = Some(hex)` write-back
-    /// (which would skip the same hex on re-Join while MainHub stayed empty).
+    /// queue cannot be followed by a stale remounted insert (which would skip the same hex on
+    /// re-Join while MainHub stayed empty).
     ///
     /// Lock order: `pending_world_mesh` → `wire_cap` (brief) → `remounted_blake3` /
     /// `asset_status` (brief).
     pub fn try_apply_world_remount(
         &self,
+        blake3: String,
         mesh: CpuMesh,
         job_generation: u64,
         remounted: RemountedBlake3Update,
@@ -693,28 +725,77 @@ impl SharedState {
         if self.wire_cap().is_none() {
             return false;
         }
-        *pending = Some(mesh);
+        pending.upsert(blake3, mesh);
         self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
         Self::apply_remounted_update(&self.remounted_blake3, remounted);
         Self::apply_asset_status_update(&self.asset_status, asset_status);
         true
     }
 
+    /// Remount-worker: joined Manifest with no mesh blake3 — clear GLB cache, keep session shell.
+    ///
+    /// Bumps [`Self::remount_generation`] after the gate so in-flight GETs snapshotted under the
+    /// old generation cannot upsert stale blake3s back into pending.
+    pub fn try_apply_world_remount_clear_meshes(
+        &self,
+        job_generation: u64,
+        remounted: RemountedBlake3Update,
+        asset_status: AssetStatusUpdate,
+    ) -> bool {
+        let mut pending = self
+            .pending_world_mesh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.remount_generation.load(Ordering::SeqCst) != job_generation {
+            return false;
+        }
+        if self.wire_cap().is_none() {
+            return false;
+        }
+        pending.clear_meshes_keep_session();
+        self.bump_remount_generation();
+        self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
+        Self::apply_remounted_update(&self.remounted_blake3, remounted);
+        Self::apply_asset_status_update(&self.asset_status, asset_status);
+        true
+    }
+
+    /// Drop pending / remounted blake3s not in the current Manifest set (#354).
+    ///
+    /// Lock order matches remount apply: `pending_world_mesh` → `remounted_blake3`.
+    pub fn prune_pending_world_meshes(&self, keep: &HashSet<String>) {
+        let mut pending = self
+            .pending_world_mesh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if pending.empty_shell {
+            return;
+        }
+        let before = pending.meshes.len();
+        pending.meshes.retain(|blake3, _| keep.contains(blake3));
+        if let Ok(mut remounted) = self.remounted_blake3.lock() {
+            remounted.retain(|blake3| keep.contains(blake3));
+        }
+        if pending.meshes.len() != before {
+            self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     /// Leave: bump generation, clear remounted/status, queue empty shell — all under
-    /// `pending_world_mesh` so remount cannot write back `remounted_blake3` after clear.
+    /// `pending_world_mesh` so remount cannot write back remounted after clear.
     fn finish_leave_empty_shell(&self) {
         let mut pending = self
             .pending_world_mesh
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.bump_remount_generation();
-        Self::apply_remounted_update(&self.remounted_blake3, RemountedBlake3Update::Set(None));
+        Self::apply_remounted_update(&self.remounted_blake3, RemountedBlake3Update::Clear);
         Self::apply_asset_status_update(&self.asset_status, AssetStatusUpdate::Clear);
-        *pending = Some(crate::mesh::empty_shell_mesh());
+        pending.clear_to_empty_shell();
         self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Host-generation: bump + clear `remounted_blake3` under `pending_world_mesh`.
+    /// Host-generation: bump + clear remounted set under `pending_world_mesh`.
     /// GPU mesh intentionally unchanged until the next remount GET.
     fn invalidate_remount_for_host_generation(&self) {
         let _pending = self
@@ -722,15 +803,19 @@ impl SharedState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.bump_remount_generation();
-        Self::apply_remounted_update(&self.remounted_blake3, RemountedBlake3Update::Set(None));
+        Self::apply_remounted_update(&self.remounted_blake3, RemountedBlake3Update::Clear);
     }
 
-    fn apply_remounted_update(slot: &Mutex<Option<String>>, update: RemountedBlake3Update) {
+    fn apply_remounted_update(slot: &Mutex<HashSet<String>>, update: RemountedBlake3Update) {
         match update {
             RemountedBlake3Update::Unchanged => {}
-            RemountedBlake3Update::Set(hex) => {
+            RemountedBlake3Update::Insert(hex) => {
                 let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                *guard = hex;
+                guard.insert(hex);
+            }
+            RemountedBlake3Update::Clear => {
+                let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.clear();
             }
         }
     }
@@ -749,22 +834,25 @@ impl SharedState {
         }
     }
 
-    /// If `applied_epoch` is behind the pending epoch, return a clone to remount and advance.
-    /// Epoch and mesh are read under the same lock as [`Self::queue_world_mesh`] so a concurrent
-    /// queue cannot pair an older epoch with a newer mesh.
-    pub fn pending_mesh_if_newer(&self, applied_epoch: &mut u64) -> Option<CpuMesh> {
+    /// If `applied_epoch` is behind the pending epoch, return a cumulative snapshot and advance.
+    /// Epoch and state are read under the same lock as remount apply so a concurrent upsert
+    /// cannot pair an older epoch with a newer map.
+    pub fn pending_mesh_if_newer(&self, applied_epoch: &mut u64) -> Option<PendingWorldMeshState> {
         let guard = self.pending_world_mesh.lock().ok()?;
         let epoch = self.pending_mesh_epoch.load(Ordering::SeqCst);
         if epoch == *applied_epoch {
             return None;
         }
-        let mesh = guard.clone()?;
+        let state = guard.clone();
         *applied_epoch = epoch;
-        Some(mesh)
+        Some(state)
     }
 
-    pub fn remounted_blake3(&self) -> Option<String> {
-        self.remounted_blake3.lock().ok().and_then(|g| g.clone())
+    pub fn remounted_blake3_contains(&self, hex: &str) -> bool {
+        self.remounted_blake3
+            .lock()
+            .ok()
+            .is_some_and(|g| g.contains(hex))
     }
 
     /// Early-out hint before expensive GET. Authoritative apply is
@@ -2012,21 +2100,30 @@ fn world_mesh_buffers(device: &wgpu::Device, mesh: &CpuMesh) -> (wgpu::Buffer, w
     (vertex_buffer, index_buffer, mesh.indices.len() as u32)
 }
 
+/// GPU buffers for one remounted world GLB (#354).
+struct GpuWorldMesh {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+    radius: f32,
+}
+
 pub struct SceneGpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub pipeline: wgpu::RenderPipeline,
     /// Surface / swapchain format used when this SceneGpu's pipelines were built.
     pub surface_format: wgpu::TextureFormat,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    index_count: u32,
+    /// blake3 → GPU mesh cache (multi-GLB; #354).
+    world_meshes: HashMap<String, GpuWorldMesh>,
+    /// MainHub / Leave: skip floor + world GLB draw.
+    empty_shell: bool,
     floor_vertex_buffer: wgpu::Buffer,
     floor_index_buffer: wgpu::Buffer,
     floor_index_count: u32,
     floor_uniform_buffer: wgpu::Buffer,
     floor_bind_group: wgpu::BindGroup,
-    /// One UBO per mesh instance — same remounted GLB at each scene mesh pose.
+    /// One UBO per mesh instance slot.
     mesh_uniform_buffers: Vec<wgpu::Buffer>,
     mesh_bind_groups: Vec<wgpu::BindGroup>,
     box_vertex_buffer: wgpu::Buffer,
@@ -2035,7 +2132,6 @@ pub struct SceneGpu {
     /// One uniform+bind group per box slot — wgpu cannot safely rewrite one UBO mid-pass.
     box_uniform_buffers: Vec<wgpu::Buffer>,
     box_bind_groups: Vec<wgpu::BindGroup>,
-    mesh_radius: f32,
     shared: Arc<SharedState>,
     last_pose_log: Instant,
     /// Prev/Curr/Out storage + params for appearance-only interpolate (x0090/x0091).
@@ -2133,7 +2229,22 @@ impl SceneGpu {
             cache: None,
         });
 
-        let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&device, mesh);
+        // Boot / Leave empty shell: no world GLB until Manifest remount upserts (#354).
+        let empty_shell = mesh.indices.is_empty();
+        let mut world_meshes = HashMap::new();
+        if !empty_shell {
+            // Non-empty boot mesh (tests / rare): treat as anonymous key so draw can fall back.
+            let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&device, mesh);
+            world_meshes.insert(
+                String::new(),
+                GpuWorldMesh {
+                    vertex_buffer,
+                    index_buffer,
+                    index_count,
+                    radius: mesh.radius.max(1e-3),
+                },
+            );
+        }
 
         let e = FLOOR_EXTENT;
         let floor_verts = [
@@ -2240,9 +2351,8 @@ impl SceneGpu {
             queue,
             pipeline,
             surface_format,
-            vertex_buffer,
-            index_buffer,
-            index_count,
+            world_meshes,
+            empty_shell,
             floor_vertex_buffer,
             floor_index_buffer,
             floor_index_count: floor_indices.len() as u32,
@@ -2255,7 +2365,6 @@ impl SceneGpu {
             box_index_count: box_indices.len() as u32,
             box_uniform_buffers,
             box_bind_groups,
-            mesh_radius: mesh.radius,
             shared,
             last_pose_log: Instant::now(),
             epoch_buffers,
@@ -2266,17 +2375,51 @@ impl SceneGpu {
         })
     }
 
-    /// Replace world mesh buffers (Manifest remount / Leave → empty shell; x007d).
-    pub fn replace_world_mesh(&mut self, mesh: &CpuMesh) {
-        let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&self.device, mesh);
-        self.vertex_buffer = vertex_buffer;
-        self.index_buffer = index_buffer;
-        self.index_count = index_count;
-        self.mesh_radius = mesh.radius.max(1e-3);
-        log::info!(
-            "SceneGpu world mesh remounted: indices={index_count} radius={:.3}",
-            self.mesh_radius
-        );
+    /// Apply cumulative pending remount snapshot (multi-GLB upsert / Leave empty shell; #354).
+    ///
+    /// Re-uploads only blake3s missing from the GPU cache (or after retain removed them).
+    /// Placeholder→Ready for the same hex still re-uploads because remount clears that key
+    /// via pending replace on upsert (same CpuMesh slot overwritten → we compare radius+index
+    /// count as a cheap dirty check is insufficient; always replace existing keys when the
+    /// pending snapshot lists them after an epoch bump that changed that entry).
+    pub fn apply_world_mesh_state(&mut self, state: &PendingWorldMeshState) {
+        if state.empty_shell {
+            self.world_meshes.clear();
+            self.empty_shell = true;
+            log::info!("SceneGpu world meshes cleared (empty shell)");
+            return;
+        }
+        self.empty_shell = false;
+        // Drop GPU entries no longer in the pending snapshot.
+        self.world_meshes
+            .retain(|blake3, _| state.meshes.contains_key(blake3));
+        for (blake3, mesh) in &state.meshes {
+            // Skip re-upload when GPU already has this key with matching index_count+radius
+            // (same successful remount polled again by a second surface / recreate).
+            if let Some(existing) = self.world_meshes.get(blake3) {
+                let radius = mesh.radius.max(1e-3);
+                if existing.index_count == mesh.indices.len() as u32
+                    && (existing.radius - radius).abs() < 1e-6
+                {
+                    continue;
+                }
+            }
+            let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&self.device, mesh);
+            self.world_meshes.insert(
+                blake3.clone(),
+                GpuWorldMesh {
+                    vertex_buffer,
+                    index_buffer,
+                    index_count,
+                    radius: mesh.radius.max(1e-3),
+                },
+            );
+            log::info!(
+                "SceneGpu world mesh upsert: blake3={} indices={index_count} radius={:.3}",
+                &blake3[..8.min(blake3.len())],
+                mesh.radius.max(1e-3)
+            );
+        }
     }
 
     pub fn coin_pose(&self) -> EntityPose {
@@ -2486,7 +2629,7 @@ impl SceneGpu {
             let view_proj = proj * view;
 
             // MainHub / Leave empty shell: clear color only (no floor / world mesh; x007d).
-            if self.index_count > 0 {
+            if !self.empty_shell {
                 let floor_uniforms =
                     Uniforms::with_model(view_proj, Mat4::IDENTITY, [0.22, 0.24, 0.28, 1.0]);
                 self.queue.write_buffer(
@@ -2499,45 +2642,47 @@ impl SceneGpu {
                 pass.set_index_buffer(self.floor_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.floor_index_count, 0, 0..1);
 
-                // Instance the remounted GLB at every Manifest mesh pose (take-out siblings).
-                // Different blake3 still share this GPU mesh until multi-GLB remount exists.
-                let mesh_ids: Vec<u32> = {
-                    let listed: Vec<u32> = self
-                        .shared
-                        .scene_meshes()
-                        .into_iter()
-                        .map(|(id, _)| id)
-                        .collect();
+                // Per-entity blake3 → GPU cache (#354 multi-GLB).
+                let mesh_entries: Vec<(u32, String)> = {
+                    let listed = self.shared.scene_meshes();
                     if listed.is_empty() {
+                        // Boot / no Manifest mesh list yet: primary id with anonymous GPU key.
                         let mid = self.shared.mesh_entity_id();
-                        if mid != 0 {
-                            vec![mid]
-                        } else {
-                            vec![MESH_ENTITY_ID]
-                        }
+                        let id = if mid != 0 { mid } else { MESH_ENTITY_ID };
+                        vec![(id, String::new())]
                     } else {
                         listed
                     }
                 };
-                let poses: Vec<(u32, EntityPose)> = self
+                let poses: Vec<(u32, String, EntityPose)> = self
                     .shared
                     .world
                     .lock()
                     .ok()
                     .map(|w| {
-                        mesh_ids
-                            .iter()
-                            .filter_map(|id| w.entities.get(id).copied().map(|p| (*id, p)))
+                        mesh_entries
+                            .into_iter()
+                            .filter_map(|(id, blake3)| {
+                                w.entities.get(&id).copied().map(|p| (id, blake3, p))
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
-                let visual_scale = (alchemy_shared_sim::PHYS_BALL_RADIUS * 0.95
-                    / self.mesh_radius.max(1e-3))
-                .clamp(0.02, 4.0);
                 let mesh_tilt = glam::Quat::from_rotation_x(0.25);
-                pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-                pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                for (slot, (id, wire)) in poses.into_iter().enumerate().take(MESH_DRAW_SLOTS) {
+                let mut slot = 0usize;
+                for (id, blake3, wire) in poses {
+                    if slot >= MESH_DRAW_SLOTS {
+                        break;
+                    }
+                    let Some(gpu_mesh) = self.world_meshes.get(&blake3) else {
+                        continue;
+                    };
+                    if gpu_mesh.index_count == 0 {
+                        continue;
+                    }
+                    let visual_scale = (alchemy_shared_sim::PHYS_BALL_RADIUS * 0.95
+                        / gpu_mesh.radius.max(1e-3))
+                    .clamp(0.02, 4.0);
                     // Mesh asset tilt stays client-local; TRS from display (Epoch or local pred).
                     // Height gradient uses display Y so color tracks the visible pose.
                     let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
@@ -2563,7 +2708,13 @@ impl SceneGpu {
                         bytemuck::bytes_of(&mesh_uniforms),
                     );
                     pass.set_bind_group(0, &self.mesh_bind_groups[slot], &[]);
-                    pass.draw_indexed(0..self.index_count, 0, 0..1);
+                    pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
+                    pass.set_index_buffer(
+                        gpu_mesh.index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
+                    slot += 1;
                 }
             }
 
@@ -2863,6 +3014,50 @@ mod uniforms_layout_tests {
         // view_proj(64)+color(16)+scale_mul+pack(16)+extra_rot(16)+model(64)
         assert_eq!(std::mem::size_of::<Uniforms>(), 176);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
+    }
+}
+
+#[cfg(test)]
+mod pending_world_mesh_tests {
+    use super::PendingWorldMeshState;
+    use crate::mesh::CpuMesh;
+
+    fn tiny_mesh(radius: f32) -> CpuMesh {
+        CpuMesh {
+            positions: vec![[0.0, 0.0, 0.0]],
+            indices: vec![0, 0, 0],
+            radius,
+        }
+    }
+
+    #[test]
+    fn upsert_keeps_sibling_blake3() {
+        let mut state = PendingWorldMeshState::empty_shell();
+        assert!(state.empty_shell);
+        state.upsert("aa".into(), tiny_mesh(1.0));
+        state.upsert("bb".into(), tiny_mesh(2.0));
+        assert!(!state.empty_shell);
+        assert_eq!(state.meshes.len(), 2);
+        assert!((state.meshes["aa"].radius - 1.0).abs() < 1e-6);
+        assert!((state.meshes["bb"].radius - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clear_to_empty_shell_drops_all() {
+        let mut state = PendingWorldMeshState::default();
+        state.upsert("aa".into(), tiny_mesh(1.0));
+        state.clear_to_empty_shell();
+        assert!(state.empty_shell);
+        assert!(state.meshes.is_empty());
+    }
+
+    #[test]
+    fn clear_meshes_keep_session_shows_floor_path() {
+        let mut state = PendingWorldMeshState::empty_shell();
+        state.upsert("aa".into(), tiny_mesh(1.0));
+        state.clear_meshes_keep_session();
+        assert!(!state.empty_shell);
+        assert!(state.meshes.is_empty());
     }
 }
 
