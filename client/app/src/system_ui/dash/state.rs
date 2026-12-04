@@ -6,9 +6,7 @@
 use super::super::layout::{Color, Rect, WidgetId};
 use super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
 use crate::access_level::AccessLevel;
-use crate::operator_prefs::{
-    expand_custom, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST,
-};
+use crate::operator_prefs::{expand_custom, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST};
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
 use crate::turn::{TurnSettings, DEFAULT_SMOOTH_TURN_DEG_PER_SEC, DEFAULT_SNAP_DEGREES};
 /// Full-screen onboarding / hub phases (before or instead of classic Dash tabs).

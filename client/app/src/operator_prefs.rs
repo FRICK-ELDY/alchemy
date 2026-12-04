@@ -725,10 +725,7 @@ mod tests {
     #[test]
     fn custom_manual_prefs_round_trip_resolved_endpoints() {
         let _g = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let dir = std::env::temp_dir().join(format!(
-            "alchemy-x0127-prefs-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("alchemy-x0127-prefs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let prev_appdata = std::env::var_os("APPDATA");

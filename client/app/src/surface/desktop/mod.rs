@@ -2434,8 +2434,8 @@ pub fn run(
     ui.state.operator = prefs.operator;
     ui.state.custom_host = prefs.custom_host.clone();
     // Restore Advanced individual mode only for Custom; otherwise re-expand from host.
-    ui.state.custom_endpoints_manual = prefs.custom_endpoints_manual
-        && prefs.operator == operator_prefs::OperatorKind::Custom;
+    ui.state.custom_endpoints_manual =
+        prefs.custom_endpoints_manual && prefs.operator == operator_prefs::OperatorKind::Custom;
     if ui.state.custom_endpoints_manual {
         ui.state.set_custom_endpoints(&prefs.endpoints());
     } else {

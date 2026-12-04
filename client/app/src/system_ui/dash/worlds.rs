@@ -217,7 +217,12 @@ fn build_step1_operator_view_inner(
                 shown.push('_');
             }
             view.push_label(
-                Rect::new(row_field.x + 6.0, row_field.y + 5.0, row_field.w - 12.0, 18.0),
+                Rect::new(
+                    row_field.x + 6.0,
+                    row_field.y + 5.0,
+                    row_field.w - 12.0,
+                    18.0,
+                ),
                 &shown,
                 if value.is_empty() && !focused {
                     MUTED
@@ -241,7 +246,10 @@ fn build_step1_operator_view_inner(
         // Compact preview of expand_custom / stored individual bundle.
         let preview = format!(
             "auth {}  ·  world {}  ·  assets {}  ·  relay {}",
-            preview_ep.auth_url, preview_ep.world_url, preview_ep.assets_url, preview_ep.zenoh_connect
+            preview_ep.auth_url,
+            preview_ep.world_url,
+            preview_ep.assets_url,
+            preview_ep.zenoh_connect
         );
         view.push_label(
             Rect::new(cx + 12.0, adv_y + 24.0, cw - 24.0, 16.0),

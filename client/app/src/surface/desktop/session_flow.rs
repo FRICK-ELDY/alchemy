@@ -285,8 +285,7 @@ fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
         prefs.operator = operator;
         prefs.custom_host = custom_host.clone();
         // Individual mode is Custom-only; Official must not leave the flag set (x0127).
-        prefs.custom_endpoints_manual =
-            operator == OperatorKind::Custom && custom_manual;
+        prefs.custom_endpoints_manual = operator == OperatorKind::Custom && custom_manual;
         let ep = endpoints_for(
             prefs.operator,
             &prefs.custom_host,
@@ -2081,8 +2080,7 @@ pub(super) fn apply_operator_endpoints(
         prefs.operator = operator;
         prefs.custom_host = custom_host;
         // Individual mode is Custom-only; Official must not leave the flag set (x0127).
-        prefs.custom_endpoints_manual =
-            operator == OperatorKind::Custom && custom_manual;
+        prefs.custom_endpoints_manual = operator == OperatorKind::Custom && custom_manual;
         prefs.apply_endpoints(&ep);
     });
     log::info!(

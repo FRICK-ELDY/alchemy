@@ -1381,7 +1381,8 @@ impl SystemUi {
             WidgetId::OperatorCustomAssets => {
                 self.state.operator = OperatorKind::Custom;
                 self.state.custom_advanced_open = true;
-                self.state.focus_custom_endpoint(CustomEndpointField::Assets);
+                self.state
+                    .focus_custom_endpoint(CustomEndpointField::Assets);
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -2475,7 +2476,10 @@ mod tests {
         );
         ui.on_text_input("tls/relay.other.example:7447");
         assert!(ui.state.custom_endpoints_manual);
-        assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other.example:7447");
+        assert_eq!(
+            ui.state.custom_zenoh_connect,
+            "tls/relay.other.example:7447"
+        );
         assert_eq!(ui.state.custom_auth_url, "https://example.com");
         let ep = crate::operator_prefs::endpoints_for(
             OperatorKind::Custom,
@@ -2549,7 +2553,10 @@ mod tests {
         ui.state.focus_custom_host();
         ui.on_text_input("");
         assert!(ui.state.custom_endpoints_manual);
-        assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other.example:7447");
+        assert_eq!(
+            ui.state.custom_zenoh_connect,
+            "tls/relay.other.example:7447"
+        );
     }
 
     #[test]
