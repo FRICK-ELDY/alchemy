@@ -44,6 +44,12 @@ impl OnboardingShell {
             Self::Step1Operator | Self::Step1FederationStub | Self::Step2Auth
         )
     }
+
+    /// Floating inset + rounded top/bottom chrome (x0142). Same shells as [`Self::locks_nav_tabs`].
+    #[inline]
+    pub const fn float_chrome_bars(self) -> bool {
+        self.locks_nav_tabs()
+    }
 }
 
 /// MainHub intent tabs: join sessions vs create/host worlds.

@@ -64,6 +64,10 @@ use crate::spatial_lens::LaserFloatParam;
 pub(crate) const TOP_H: f32 = 44.0;
 /// Bottom tab strip height — match top chrome bar (x0141; was 72).
 pub(crate) const BOTTOM_H: f32 = TOP_H;
+/// Screen-edge inset for floating chrome bars (Step1 / Sign in · x0142).
+pub(crate) const CHROME_EDGE: f32 = 12.0;
+/// Vertical air between floating chrome bars and center shell (x0142).
+pub(crate) const CHROME_STACK_GAP: f32 = 12.0;
 
 /// G0 glass tokens → Dash `Color` (RoundedBox corner/border via `push_card` / `push_control` · x0130).
 const fn glass_color(c: crate::spatial_lens::GlassColor) -> Color {

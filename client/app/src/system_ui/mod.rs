@@ -3298,16 +3298,21 @@ mod tests {
                 })
                 .map(|(_, p)| p.rect)
                 .expect("fps label");
+            let edge = if shell.float_chrome_bars() {
+                super::dash::CHROME_EDGE
+            } else {
+                0.0
+            };
             assert!(
-                fps[0] + fps[2] >= ui.state.canvas_w - 20.0,
-                "{shell:?}: FPS should hug the right edge"
+                fps[0] + fps[2] >= ui.state.canvas_w - edge - 20.0,
+                "{shell:?}: FPS should hug the chrome bar right edge"
             );
         }
     }
 
     #[test]
     fn chrome_bars_match_height_clock_centered_tabs_icon_name_row() {
-        use super::dash::{BOTTOM_H, TOP_H};
+        use super::dash::{BOTTOM_H, CHROME_EDGE, TOP_H};
 
         assert_eq!(BOTTOM_H, TOP_H);
 
@@ -3341,8 +3346,12 @@ mod tests {
             exit.h
         );
         assert!(
-            (exit.y - (ui.state.canvas_h - BOTTOM_H + 4.0)).abs() < 0.5,
-            "tab strip should sit on BOTTOM_H={BOTTOM_H}"
+            (exit.y - (ui.state.canvas_h - CHROME_EDGE - BOTTOM_H + 4.0)).abs() < 0.5,
+            "tab strip should sit on floating BOTTOM_H={BOTTOM_H}"
+        );
+        assert!(
+            exit.x >= CHROME_EDGE - 0.5,
+            "Exit tab must clear left chrome edge inset"
         );
 
         // Icon left of name within the same Exit cell (horizontal row).
@@ -3393,6 +3402,62 @@ mod tests {
         assert!(
             time[0] >= logout.x + logout.w - 0.5,
             "clock must clear Logout when logged in"
+        );
+    }
+
+    #[test]
+    fn step1_float_chrome_bars_inset_rounded_and_clear_center() {
+        use super::dash::{BOTTOM_H, CHROME_EDGE, CHROME_STACK_GAP, TOP_H};
+
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+
+        let chrome = ui.chrome_overlay().expect("chrome");
+        let card = crate::spatial_lens::glass::card_payload();
+        let card_n = chrome
+            .meta
+            .iter()
+            .filter(|m| m.rounded_payload == Some(card))
+            .count();
+        assert!(
+            card_n >= 2,
+            "floating top+bottom chrome bars should use card_payload, got {card_n}"
+        );
+
+        let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+        assert!(exit.x >= CHROME_EDGE - 0.5);
+        assert!(
+            exit.x + exit.w <= ui.state.canvas_w - CHROME_EDGE + 0.5,
+            "bottom bar must clear right edge inset"
+        );
+        let bottom_y = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
+        assert!((exit.y - (bottom_y + 4.0)).abs() < 0.5);
+
+        let shell_payload = crate::spatial_lens::glass::shell_payload(false);
+        let shell_border = crate::spatial_lens::glass::SHELL_BORDER.packed();
+        let overlay = ui.page_overlay().expect("step1 page");
+        let shell = overlay
+            .meta
+            .iter()
+            .zip(overlay.paint.prims.iter())
+            .find(|(m, _)| {
+                m.rounded_payload == Some(shell_payload) && m.border_rgba == Some(shell_border)
+            })
+            .map(|(_, p)| p.rect)
+            .expect("center shell");
+        let top_bottom = CHROME_EDGE + TOP_H;
+        let bot_top = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
+        assert!(
+            shell[1] >= top_bottom + CHROME_STACK_GAP - 0.5,
+            "center shell must clear top bar + stack gap"
+        );
+        assert!(
+            shell[1] + shell[3] <= bot_top - CHROME_STACK_GAP + 0.5,
+            "center shell must clear bottom bar + stack gap"
         );
     }
 

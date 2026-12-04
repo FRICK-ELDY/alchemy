@@ -118,16 +118,29 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
 /// Center body metrics for Dash page overlays (Settings / Home / Exit /
 /// MainHub / Room / Inventory). Step1 / Federation stub use
 /// [`step1_float_shell_rect`] instead (x0135).
+/// Sign in (`Step2Auth`) uses floating chrome reserves (x0142).
 pub(super) fn page_body_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
-    let by = if state.shell.shows_bottom_tabs() {
-        h - BOTTOM_H
+    let float = state.shell.float_chrome_bars();
+    let top_gap = if float {
+        CHROME_EDGE + TOP_H + CHROME_STACK_GAP
     } else {
-        h
+        TOP_H + 24.0
     };
-    let cy0 = TOP_H + 24.0;
-    let cy1 = by - 24.0;
+    let bot_gap = if !state.shell.shows_bottom_tabs() {
+        if float {
+            CHROME_EDGE + CHROME_STACK_GAP
+        } else {
+            24.0
+        }
+    } else if float {
+        CHROME_EDGE + BOTTOM_H + CHROME_STACK_GAP
+    } else {
+        BOTTOM_H + 24.0
+    };
+    let cy0 = top_gap;
+    let cy1 = h - bot_gap;
     let ch = (cy1 - cy0).max(80.0);
     let cx = w * 0.12;
     let cw = w * 0.76;
@@ -136,7 +149,7 @@ pub(super) fn page_body_rect(state: &DashState) -> Rect {
 
 /// Outer floating glass board for Step1 / Federation stub (x0135 · widened x0138).
 /// Centered inset so a dim chrome wash (not opaque SHELL_FILL) can peek around it.
-/// Reserves bottom tab strip height when onboarding chrome shows it (x0139).
+/// Reserves floating chrome bars + stack gap (x0142; was TOP_H+20 / BOTTOM_H+4).
 pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
@@ -145,10 +158,9 @@ pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
         .clamp(480.0, 920.0)
         .min(w - 2.0 * side_gap)
         .max(1.0);
-    let top_gap = TOP_H + 20.0;
-    // Clear the bottom tab strip with a small air gap (x0139).
+    let top_gap = CHROME_EDGE + TOP_H + CHROME_STACK_GAP;
     let bot_gap = if state.shell.shows_bottom_tabs() {
-        BOTTOM_H + 4.0
+        CHROME_EDGE + BOTTOM_H + CHROME_STACK_GAP
     } else {
         28.0
     };

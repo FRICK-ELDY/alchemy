@@ -7,8 +7,9 @@
 //! Top chrome omits Synced / Close session / × (x0140).
 //! Bottom tabs are icon+name row at TOP_H; clock is centered (x0141).
 //! Locked shells paint mock 7-tab strip with Tier-1 MSDF icons (x0141).
+//! Step1/Sign in: floating inset + rounded chrome bars (x0142).
 //! Non-guarantees: full chrome art redesign; idle transparent tab borders;
-//! edge-to-edge BAR / progress / status strips stay flat; top mic MSDF.
+//! MainHub/Dash edge-to-edge BAR stay flat; top mic MSDF.
 
 use super::*;
 pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) {
@@ -31,10 +32,9 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     // Full-canvas backdrop. Step1 / Federation: translucent dim so the floating
     // shell can read as glass over the scene (G0 · x0135). Other shells keep opaque BG.
     let canvas = Rect::new(0.0, 0.0, w, h);
-    if matches!(
-        state.shell,
-        OnboardingShell::Step1Operator | OnboardingShell::Step1FederationStub
-    ) {
+    // Float chrome shells (Step1 / Sign in): translucent dim so rounded bars
+    // and center board can read as glass (x0135 / x0142).
+    if state.shell.float_chrome_bars() {
         view.push_rect(canvas, STEP1_SCENE_DIM);
     } else {
         view.push_rect(canvas, BG);
@@ -42,21 +42,36 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
 
     debug_assert_eq!(facet_of(WidgetId::Mic), FacetId::Chrome);
     debug_assert!(DashRoot::official_facets().contains(&FacetId::Chrome));
-    // Edge-to-edge strip: flat so BG does not peek at corners (x0131).
-    view.push_rect(Rect::new(0.0, 0.0, w, TOP_H), BAR);
+
+    let float_bars = state.shell.float_chrome_bars();
+    let edge = if float_bars { CHROME_EDGE } else { 0.0 };
+    let top_bar = Rect::new(edge, edge, (w - 2.0 * edge).max(1.0), TOP_H);
+    if float_bars {
+        view.push_card(top_bar, BAR);
+    } else {
+        // Edge-to-edge strip: flat so BG does not peek at corners (x0131).
+        view.push_rect(top_bar, BAR);
+    }
     let icon = 28.0_f32;
-    let mut x = 12.0_f32;
-    let iy = (TOP_H - icon) * 0.5;
+    let mut x = top_bar.x + 12.0;
+    let iy = top_bar.y + (TOP_H - icon) * 0.5;
+    let label_y = top_bar.y + 12.0;
+    let ctrl_y = top_bar.y + 8.0;
 
     if let Some(name) = state.home_logged_in_as.as_ref() {
         let name_w = (name.chars().count() as f32 * 9.0 + 8.0).clamp(48.0, 140.0);
-        view.push_label(Rect::new(x, 14.0, name_w, 18.0), name.clone(), TEXT, 1.2);
+        view.push_label(
+            Rect::new(x, label_y + 2.0, name_w, 18.0),
+            name.clone(),
+            TEXT,
+            1.2,
+        );
         x += name_w + 6.0;
         let logout_w = 88.0;
-        let logout = Rect::new(x, 8.0, logout_w, TOP_H - 16.0);
+        let logout = Rect::new(x, ctrl_y, logout_w, TOP_H - 16.0);
         view.push_control(logout, state.interact(WidgetId::ChromeLogout, BTN_DANGER));
         view.push_label(
-            Rect::new(logout.x + 10.0, 14.0, logout_w - 20.0, 18.0),
+            Rect::new(logout.x + 10.0, label_y + 2.0, logout_w - 20.0, 18.0),
             "Logout",
             TEXT,
             1.1,
@@ -65,10 +80,10 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         x += logout_w + 12.0;
     } else {
         let login_w = 128.0;
-        let login = Rect::new(x, 8.0, login_w, TOP_H - 16.0);
+        let login = Rect::new(x, ctrl_y, login_w, TOP_H - 16.0);
         view.push_control(login, state.interact(WidgetId::ChromeLoginRegister, ACCENT));
         view.push_label(
-            Rect::new(login.x + 8.0, 14.0, login_w - 16.0, 18.0),
+            Rect::new(login.x + 8.0, label_y + 2.0, login_w - 16.0, 18.0),
             "Login / Register",
             TEXT,
             1.0,
@@ -92,21 +107,21 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         x += icon + 8.0;
     }
 
-    // Clock prefers canvas center. Shrink decorative volume so center fits when
-    // possible; only clamp against interactive left chrome + FPS (x0141).
+    // Clock prefers bar center. Shrink decorative volume so center fits when
+    // possible; only clamp against interactive left chrome + FPS (x0141 / x0142).
     let time_w = 110.0;
     let fps_w = 90.0;
-    let right = w - 12.0;
+    let right = top_bar.x + top_bar.w - 12.0;
     let fps_x = right - fps_w;
-    let ideal_time_x = (w - time_w) * 0.5;
+    let ideal_time_x = top_bar.x + (top_bar.w - time_w) * 0.5;
     let left_interactive_end = x;
-    let bar_x = left_interactive_end + 8.0;
-    let bar_w_desired = 120.0_f32.min(w * 0.15);
-    let bar_w = bar_w_desired.min((ideal_time_x - 16.0 - bar_x).max(0.0));
+    let vol_x = left_interactive_end + 8.0;
+    let bar_w_desired = 120.0_f32.min(top_bar.w * 0.15);
+    let bar_w = bar_w_desired.min((ideal_time_x - 16.0 - vol_x).max(0.0));
     if bar_w > 1.0 {
         // Decorative volume level — not an interactive control (flat · x0131).
         view.push_rect(
-            Rect::new(bar_x, TOP_H * 0.35, bar_w, TOP_H * 0.3),
+            Rect::new(vol_x, top_bar.y + TOP_H * 0.35, bar_w, TOP_H * 0.3),
             Color::rgba(0.15, 0.55, 0.25, 1.0),
         );
     }
@@ -116,13 +131,13 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     let time_x = ideal_time_x.clamp(left_guard, max_time_x);
 
     view.push_label(
-        Rect::new(time_x, 12.0, time_w, 20.0),
+        Rect::new(time_x, label_y, time_w, 20.0),
         state.time_label.clone(),
         TEXT,
         2.0,
     );
     view.push_label(
-        Rect::new(fps_x, 12.0, fps_w, 20.0),
+        Rect::new(fps_x, label_y, fps_w, 20.0),
         state.fps_label.clone(),
         TEXT,
         2.0,
@@ -130,11 +145,20 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
 
     let show_bottom_tabs = state.shell.shows_bottom_tabs();
     let tabs_locked = state.shell.locks_nav_tabs();
-    let by = if show_bottom_tabs { h - BOTTOM_H } else { h };
+    let by = if show_bottom_tabs {
+        h - edge - BOTTOM_H
+    } else {
+        h
+    };
 
     if show_bottom_tabs {
-        // Edge-to-edge strip: flat (same as top BAR · x0131). Height = TOP_H (x0141).
-        view.push_rect(Rect::new(0.0, by, w, BOTTOM_H), BAR);
+        let bottom_bar = Rect::new(edge, by, (w - 2.0 * edge).max(1.0), BOTTOM_H);
+        if float_bars {
+            view.push_card(bottom_bar, BAR);
+        } else {
+            // Edge-to-edge strip: flat (same as top BAR · x0131). Height = TOP_H (x0141).
+            view.push_rect(bottom_bar, BAR);
+        }
 
         // Icon + name in one row. Locked shells paint mock 7-tab strip (x0141).
         let mock_locked = [
@@ -155,7 +179,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         let icon_s = 20.0;
         let pad_x = 6.0;
         let tabs_total = tab_w * tab_n + gap * (tab_n - 1.0);
-        let tab0_x = (w - tabs_total) * 0.5;
+        let tab0_x = bottom_bar.x + (bottom_bar.w - tabs_total) * 0.5;
 
         let paint_locked =
             |view: &mut PageViewBuilder<'_>, x: f32, icon: &'static str, label: &str| {

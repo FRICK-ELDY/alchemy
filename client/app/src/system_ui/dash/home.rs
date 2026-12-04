@@ -60,7 +60,12 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
     let mut view = PageViewBuilder::new(out);
     // Clip body to panel so overflow cannot cover bottom tabs (paint+hit; x00fc review).
     let panel = Rect::new(cx, cy0, cw, ch.min(420.0));
-    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    if step2 && state.shell.float_chrome_bars() {
+        // Sign in center board matches Step1 shell roundness (x0142).
+        view.push_shell(panel, BG);
+    } else {
+        view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    }
     view.with_clip(panel, |view| {
         let title = if step2 {
             "LOGIN & REGISTRATION"
