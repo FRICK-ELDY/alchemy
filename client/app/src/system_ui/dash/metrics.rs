@@ -134,14 +134,14 @@ pub(super) fn page_body_rect(state: &DashState) -> Rect {
     Rect::new(cx, cy0, cw, ch)
 }
 
-/// Outer floating glass board for Step1 / Federation stub (x0135).
+/// Outer floating glass board for Step1 / Federation stub (x0135 · widened x0138).
 /// Centered inset so a dim chrome wash (not opaque SHELL_FILL) can peek around it.
 pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
-    let side_gap = (w * 0.05).max(12.0);
-    let pw = (w * 0.70)
-        .clamp(440.0, 760.0)
+    let side_gap = (w * 0.03).max(10.0);
+    let pw = (w * 0.84)
+        .clamp(480.0, 920.0)
         .min(w - 2.0 * side_gap)
         .max(1.0);
     let top_gap = TOP_H + 20.0;

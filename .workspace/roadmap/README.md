@@ -351,11 +351,12 @@ depends_on: [x0006]
 | x0135 | — | done | Step1 フローティング・ガラスシェル | [x0135-step1-floating-shell.md](slices/x0135-step1-floating-shell.md) |
 | x0136 | — | done | Step1 アイコン atlas（link / server） | [x0136-step1-icon-atlas.md](slices/x0136-step1-icon-atlas.md) |
 | x0137 | — | done | Step1 ステッパー＋Alchemy ロゴ帯 | [x0137-step1-stepper-logo.md](slices/x0137-step1-stepper-logo.md) |
+| x0138 | — | done | Step1 シェル拡幅・ロゴ拡大・翻訳切替モック | [x0138-step1-locale-shell-widen.md](slices/x0138-step1-locale-shell-widen.md) |
 
-**現在の次:** **[x0124](slices/x0124-xr-pcvr-worlds-http.md)** Worlds HTTP 全般委譲（x0123/x0125 **done**）。オンボーディング接続先レーン: [x0126](slices/x0126-step1-frick-public-list.md)〜[x0129](slices/x0129-settings-connection-profile.md) **done**。[x0130](slices/x0130-step1-g0-glass-cards.md)〜[x0132](slices/x0132-step1-layout-density.md) Step1 G0／密度 **done**。[x0133](slices/x0133-theme-accent-teal.md)〜[x0137](slices/x0137-step1-stepper-logo.md) Accent／shell／アイコン／ステッパー＋ロゴ **done**。XR Emulator P0–P2 **done**。他候補: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** **[x0124](slices/x0124-xr-pcvr-worlds-http.md)** Worlds HTTP 全般委譲（x0123/x0125 **done**）。オンボーディング接続先レーン: [x0126](slices/x0126-step1-frick-public-list.md)〜[x0129](slices/x0129-settings-connection-profile.md) **done**。[x0130](slices/x0130-step1-g0-glass-cards.md)〜[x0132](slices/x0132-step1-layout-density.md) Step1 G0／密度 **done**。[x0133](slices/x0133-theme-accent-teal.md)〜[x0138](slices/x0138-step1-locale-shell-widen.md) Accent／shell／アイコン／ステッパー＋ロゴ／シェル拡幅・翻訳モック **done**。XR Emulator P0–P2 **done**。他候補: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x012a`**（`x0130`–`x0137` は採番済）。
+次の空き番号は **`x012a`**（`x0130`–`x0138` は採番済）。
 
 ## 関連
 

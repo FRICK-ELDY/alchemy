@@ -1453,6 +1453,17 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            WidgetId::Step1LocaleToggle => {
+                // Mock only (x0138): flips EN/JA label; does not translate UI strings.
+                self.state.step1_locale_ja = !self.state.step1_locale_ja;
+                self.state.custom_host_focus = false;
+                self.state.custom_endpoint_focus = None;
+                self.state.home_focus = None;
+                self.state.field_select_all = false;
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
             WidgetId::OperatorCustom => {
                 self.state.operator = OperatorKind::Custom;
                 self.advance_step1_operator()
@@ -2729,8 +2740,8 @@ mod tests {
             "FRICK public row uses thicker cyan-border card"
         );
         assert_eq!(
-            control_n, 4,
-            "host field + Connect×2 + Browse federation = 4 controls"
+            control_n, 5,
+            "locale mock + host field + Connect×2 + Browse federation = 5 controls"
         );
         assert!(overlay
             .meta
@@ -2770,6 +2781,58 @@ mod tests {
                 .as_ref()
                 .is_some_and(|l| l.text.as_str() == "3 Home")
         }));
+        // x0138: gray locale mock + wider shell + larger mark.
+        assert!(page_has_hit(&ui, WidgetId::Step1LocaleToggle));
+        assert!(overlay
+            .meta
+            .iter()
+            .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "EN") }));
+        let mark_ok = overlay
+            .meta
+            .iter()
+            .zip(overlay.paint.prims.iter())
+            .any(|(m, p)| m.brand_mark && p.rect[2] >= 36.0 && p.rect[3] >= 36.0);
+        assert!(mark_ok, "brand mark should be larger than x0137 (28dp)");
+        let shell_w = overlay
+            .meta
+            .iter()
+            .zip(overlay.paint.prims.iter())
+            .find(|(m, _)| m.rounded_payload == Some(shell) && m.border_rgba == Some(shell_border))
+            .map(|(_, p)| p.rect[2])
+            .expect("shell rect");
+        assert!(
+            shell_w >= 700.0,
+            "Step1 shell should be wider (x0138), got {shell_w}"
+        );
+        // Locale is far-right; stepper is centered (not locale-then-steps).
+        let locale_hit = page_hit_rect(&ui, WidgetId::Step1LocaleToggle).expect("locale");
+        let step3_x = overlay
+            .meta
+            .iter()
+            .zip(overlay.paint.prims.iter())
+            .find(|(m, _)| {
+                m.label
+                    .as_ref()
+                    .is_some_and(|l| l.text.as_str() == "3 Home")
+            })
+            .map(|(_, p)| p.rect[0])
+            .expect("3 Home label");
+        assert!(
+            locale_hit.x > step3_x + 40.0,
+            "locale mock must sit to the right of the stepper (mock: far-right)"
+        );
+        let shell_xy = overlay
+            .meta
+            .iter()
+            .zip(overlay.paint.prims.iter())
+            .find(|(m, _)| m.rounded_payload == Some(shell) && m.border_rgba == Some(shell_border))
+            .map(|(_, p)| (p.rect[0], p.rect[2]))
+            .expect("shell xy");
+        let shell_right = shell_xy.0 + shell_xy.1;
+        assert!(
+            locale_hit.x + locale_hit.w >= shell_right - 40.0,
+            "locale mock should hug the shell's right edge"
+        );
         // x0135: chrome wash is translucent dim (α≈0.42), not opaque SHELL_FILL.
         let chrome = ui.chrome_overlay().expect("chrome");
         let shell_fill_a = crate::spatial_lens::glass::SHELL_FILL.rgba[3];
@@ -3060,6 +3123,32 @@ mod tests {
             m.label
                 .as_ref()
                 .is_some_and(|l| l.text.as_str() == "1 Server")
+        }));
+        assert!(page_has_hit(&ui, WidgetId::Step1LocaleToggle));
+    }
+
+    #[test]
+    fn step1_locale_toggle_mock_flips_label_only() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        assert!(!ui.state.step1_locale_ja);
+        let rect = page_hit_rect(&ui, WidgetId::Step1LocaleToggle).expect("locale toggle");
+        assert_eq!(ui.on_click(rect.x + 1.0, rect.y + 1.0), UiAction::None);
+        assert!(ui.state.step1_locale_ja);
+        let overlay = ui.page_overlay().expect("step1 overlay");
+        assert!(overlay
+            .meta
+            .iter()
+            .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "JA") }));
+        // Mock does not translate Step1 copy.
+        assert!(overlay.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str() == "Choose where to connect")
         }));
     }
 

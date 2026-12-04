@@ -157,6 +157,8 @@ pub enum WidgetId {
     OperatorOfficial,
     /// Browse federation footer (Coming soon).
     OperatorFederation,
+    /// Step1 EN/JA locale toggle mock (x0138; no string catalog yet).
+    Step1LocaleToggle,
     /// Direct connect Connect button.
     OperatorCustom,
     /// Direct connect host / Auth URL field.

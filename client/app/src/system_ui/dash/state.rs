@@ -212,6 +212,8 @@ pub struct DashState {
     pub custom_host_focus: bool,
     /// Step1 Direct connect Advanced panel open (x0127).
     pub custom_advanced_open: bool,
+    /// Step1 locale toggle mock only (x0138). Not mirrored; does not translate strings.
+    pub step1_locale_ja: bool,
     /// When true, Connect uses the four Advanced fields as-is (x0127 individual mode).
     pub custom_endpoints_manual: bool,
     pub custom_auth_url: String,
@@ -365,6 +367,7 @@ impl Default for DashState {
             custom_host: CUSTOM_DEFAULT_HOST.into(),
             custom_host_focus: false,
             custom_advanced_open: false,
+            step1_locale_ja: false,
             custom_endpoints_manual: false,
             custom_auth_url: custom_ep.auth_url,
             custom_world_url: custom_ep.world_url,
