@@ -2664,9 +2664,34 @@ mod tests {
         assert!(!overlay.meta.iter().any(|m| {
             m.label.as_ref().is_some_and(|l| {
                 let t = l.text.as_str();
-                t.contains("OFFICIAL SERVER") || t.contains("SELECT SERVER OPERATOR")
+                t.contains("OFFICIAL SERVER")
+                    || t.contains("SELECT SERVER OPERATOR")
+                    || t.contains("Create a new connection")
             })
         }));
+        // x0132: closed Direct preview is a ·-joined host strip (not the host field alone,
+        // and not the old `auth http://…` line).
+        assert!(
+            overlay.meta.iter().any(|m| {
+                m.label.as_ref().is_some_and(|l| {
+                    let t = l.text.as_str();
+                    t.matches(" · ").count() >= 3
+                        && t.contains("127.0.0.1")
+                        && !t.contains("http://")
+                        && !t.contains("https://")
+                        && !t.contains("auth ")
+                })
+            }),
+            "expected compact host-only preview with · separators"
+        );
+        assert!(
+            !overlay.meta.iter().any(|m| {
+                m.label
+                    .as_ref()
+                    .is_some_and(|l| l.text.as_str().starts_with("auth http"))
+            }),
+            "legacy auth http:// preview must not remain"
+        );
         // x0130: default Step1 (Official selected, Advanced closed, no Recent).
         let card = crate::spatial_lens::glass::card_payload();
         let control = crate::spatial_lens::glass::control_payload();

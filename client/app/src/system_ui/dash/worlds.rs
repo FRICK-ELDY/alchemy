@@ -2,9 +2,26 @@
 
 use super::*;
 
-const STEP1_CONNECT_W: f32 = 108.0;
+/// Compact Step1 metrics (x0132 layout density).
+const STEP1_CONNECT_W: f32 = 96.0;
+/// Keep 72 (not the denser 64) so "Delete" stays readable under laser (x0132).
 const STEP1_DELETE_W: f32 = 72.0;
-const STEP1_GAP: f32 = 12.0;
+const STEP1_GAP: f32 = 10.0;
+const STEP1_BTN_H: f32 = 32.0;
+const STEP1_ROW_H: f32 = 52.0;
+const STEP1_PAD: f32 = 10.0;
+const STEP1_AFTER_HOST_GAP: f32 = 6.0;
+const STEP1_ADV_TOGGLE_H: f32 = 18.0;
+/// Fits `"Advanced (hide)"` without measuring glyphs (x0132).
+const STEP1_ADV_TOGGLE_W: f32 = 168.0;
+/// Must be **≥** [`STEP1_ADV_TOGGLE_H`] so open fields clear the toggle hit/label.
+const STEP1_ADV_FIELDS_TOP: f32 = 20.0;
+const STEP1_ADV_FIELD_H: f32 = 26.0;
+const STEP1_ADV_FIELD_STRIDE: f32 = 30.0;
+const STEP1_ADV_NOTE_H: f32 = 16.0;
+/// Offset from Advanced toggle row to closed preview label.
+const STEP1_CLOSED_PREVIEW_TOP: f32 = STEP1_ADV_TOGGLE_H;
+const STEP1_CLOSED_PREVIEW_H: f32 = 14.0;
 
 fn recent_connect_id(index: usize) -> Option<WidgetId> {
     match index {
@@ -44,6 +61,19 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     build_step1_operator_view_inner(&mut view, state, cx, cy0, cw, ch);
 }
 
+/// Shorten endpoint preview for the closed Advanced strip (x0132).
+fn step1_preview_host(s: &str) -> &str {
+    let s = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or(s);
+    let s = s
+        .strip_prefix("tls/")
+        .or_else(|| s.strip_prefix("tcp/"))
+        .unwrap_or(s);
+    s
+}
+
 fn build_step1_operator_view_inner(
     view: &mut PageViewBuilder<'_>,
     state: &DashState,
@@ -53,27 +83,20 @@ fn build_step1_operator_view_inner(
     ch: f32,
 ) {
     view.push_label(
-        Rect::new(cx, cy0, cw, 28.0),
+        Rect::new(cx, cy0, cw, 26.0),
         "Choose where to connect",
         TEXT,
-        2.5,
+        2.3,
     );
     view.push_label(
-        Rect::new(cx, cy0 + 32.0, cw, 20.0),
+        Rect::new(cx, cy0 + 28.0, cw, 18.0),
         "You can change this later in Settings.",
         MUTED,
-        1.1,
+        1.05,
     );
 
-    let mut y = cy0 + 64.0;
-
-    view.push_label(
-        Rect::new(cx, y, cw, 18.0),
-        "Create a new connection",
-        TEXT,
-        1.3,
-    );
-    y += 26.0;
+    // Direct sits at the same hierarchy as Connections (no heavy section title · x0132).
+    let mut y = cy0 + 54.0;
 
     let advanced_open = state.custom_advanced_open;
     let preview_ep = if state.custom_endpoints_manual {
@@ -81,16 +104,21 @@ fn build_step1_operator_view_inner(
     } else {
         expand_custom(&state.custom_host)
     };
-    let direct_h = if advanced_open {
-        let manual_note = if state.custom_endpoints_manual {
-            18.0
+    // Card height from the same offsets used when painting (x0132).
+    // Open path: FIELDS_TOP already clears the toggle row (see const comment).
+    let fields_top = STEP1_ADV_FIELDS_TOP.max(STEP1_ADV_TOGGLE_H);
+    let below_host = if advanced_open {
+        if state.custom_endpoints_manual {
+            // Note sits at fields_top + 4*stride (after the loop counter).
+            fields_top + 4.0 * STEP1_ADV_FIELD_STRIDE + STEP1_ADV_NOTE_H
         } else {
-            0.0
-        };
-        56.0 + 28.0 + 4.0 * 34.0 + 10.0 + manual_note
+            // Last field: fields_top + 3*stride, height FIELD_H.
+            fields_top + 3.0 * STEP1_ADV_FIELD_STRIDE + STEP1_ADV_FIELD_H
+        }
     } else {
-        56.0 + 44.0
+        STEP1_CLOSED_PREVIEW_TOP + STEP1_CLOSED_PREVIEW_H
     };
+    let direct_h = STEP1_PAD + STEP1_BTN_H + STEP1_AFTER_HOST_GAP + below_host + STEP1_PAD;
     let direct = Rect::new(cx, y, cw, direct_h);
     let direct_selected = state.operator == OperatorKind::Custom;
     if direct_selected {
@@ -100,16 +128,16 @@ fn build_step1_operator_view_inner(
     }
 
     let field = Rect::new(
-        cx + 12.0,
-        y + 10.0,
-        (cw - 24.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0),
-        36.0,
+        cx + STEP1_PAD,
+        y + STEP1_PAD,
+        (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0),
+        STEP1_BTN_H,
     );
     let connect_custom = Rect::new(
         field.x + field.w + STEP1_GAP,
-        y + 10.0,
+        y + STEP1_PAD,
         STEP1_CONNECT_W,
-        36.0,
+        STEP1_BTN_H,
     );
     let focused = state.custom_host_focus;
     let field_selected = focused && state.field_select_all;
@@ -135,10 +163,10 @@ fn build_step1_operator_view_inner(
         shown.push('_');
     }
     view.push_label(
-        Rect::new(field.x + 8.0, field.y + 8.0, field.w - 16.0, 20.0),
+        Rect::new(field.x + 8.0, field.y + 7.0, field.w - 16.0, 18.0),
         &shown,
         TEXT,
-        1.2,
+        1.15,
     );
     view.register_hit(WidgetId::OperatorCustomHost, field);
 
@@ -148,19 +176,24 @@ fn build_step1_operator_view_inner(
     );
     view.push_label(
         Rect::new(
-            connect_custom.x + 16.0,
-            connect_custom.y + 8.0,
-            connect_custom.w - 32.0,
-            20.0,
+            connect_custom.x + 12.0,
+            connect_custom.y + 7.0,
+            connect_custom.w - 24.0,
+            18.0,
         ),
         "Connect",
         TEXT,
-        1.3,
+        1.2,
     );
     view.register_hit(WidgetId::OperatorCustom, connect_custom);
 
-    let adv_y = y + 52.0;
-    let adv_toggle = Rect::new(cx + 12.0, adv_y, 160.0, 22.0);
+    let adv_y = y + STEP1_PAD + STEP1_BTN_H + STEP1_AFTER_HOST_GAP;
+    let adv_toggle = Rect::new(
+        cx + STEP1_PAD,
+        adv_y,
+        STEP1_ADV_TOGGLE_W,
+        STEP1_ADV_TOGGLE_H,
+    );
     let adv_label = if advanced_open {
         "Advanced (hide)"
     } else {
@@ -170,7 +203,7 @@ fn build_step1_operator_view_inner(
         adv_toggle,
         adv_label,
         state.interact(WidgetId::OperatorCustomAdvanced, MUTED),
-        1.1,
+        1.0,
     );
     view.register_hit(WidgetId::OperatorCustomAdvanced, adv_toggle);
 
@@ -197,20 +230,20 @@ fn build_step1_operator_view_inner(
                 "tls/relay.example.com:7447",
             ),
         ];
-        let mut row_y = adv_y + 26.0;
+        let mut row_y = adv_y + fields_top;
         for (field, value, placeholder) in fields {
-            let label_w = 64.0;
+            let label_w = 56.0;
             view.push_label(
-                Rect::new(cx + 12.0, row_y + 6.0, label_w, 18.0),
+                Rect::new(cx + STEP1_PAD, row_y + 5.0, label_w, 16.0),
                 field.label(),
                 MUTED,
-                1.0,
+                0.95,
             );
             let row_field = Rect::new(
-                cx + 12.0 + label_w + 8.0,
+                cx + STEP1_PAD + label_w + 6.0,
                 row_y,
-                (cw - 24.0 - label_w - 8.0).max(80.0),
-                28.0,
+                (cw - STEP1_PAD * 2.0 - label_w - 6.0).max(80.0),
+                STEP1_ADV_FIELD_H,
             );
             let focused = state.custom_endpoint_focus == Some(field);
             let selected = focused && state.field_select_all;
@@ -238,9 +271,9 @@ fn build_step1_operator_view_inner(
             view.push_label(
                 Rect::new(
                     row_field.x + 6.0,
-                    row_field.y + 5.0,
+                    row_field.y + 4.0,
                     row_field.w - 12.0,
-                    18.0,
+                    16.0,
                 ),
                 &shown,
                 if value.is_empty() && !focused {
@@ -248,46 +281,57 @@ fn build_step1_operator_view_inner(
                 } else {
                     TEXT
                 },
-                1.0,
+                0.95,
             );
             view.register_hit(field.widget_id(), row_field);
-            row_y += 34.0;
+            row_y += STEP1_ADV_FIELD_STRIDE;
         }
         if state.custom_endpoints_manual {
             view.push_label(
-                Rect::new(cx + 12.0, row_y, cw - 24.0, 16.0),
+                Rect::new(
+                    cx + STEP1_PAD,
+                    row_y,
+                    cw - STEP1_PAD * 2.0,
+                    STEP1_ADV_NOTE_H,
+                ),
                 "Individual mode - Connect uses these four URLs",
                 MUTED,
-                0.95,
+                0.9,
             );
         }
     } else {
-        // Compact preview of expand_custom / stored individual bundle.
+        // One-line host-only preview (full URLs live under Advanced · x0132).
+        // Recent rows still show raw auth_url (identity); that is intentional.
         let preview = format!(
-            "auth {}  ·  world {}  ·  assets {}  ·  relay {}",
-            preview_ep.auth_url,
-            preview_ep.world_url,
-            preview_ep.assets_url,
-            preview_ep.zenoh_connect
+            "{} · {} · {} · {}",
+            step1_preview_host(&preview_ep.auth_url),
+            step1_preview_host(&preview_ep.world_url),
+            step1_preview_host(&preview_ep.assets_url),
+            step1_preview_host(&preview_ep.zenoh_connect)
         );
         view.push_label(
-            Rect::new(cx + 12.0, adv_y + 24.0, cw - 24.0, 16.0),
+            Rect::new(
+                cx + STEP1_PAD,
+                adv_y + STEP1_CLOSED_PREVIEW_TOP,
+                cw - STEP1_PAD * 2.0,
+                STEP1_CLOSED_PREVIEW_H,
+            ),
             &preview,
             MUTED,
-            0.9,
+            0.8,
         );
     }
-    y += direct_h + 16.0;
+    y += direct_h + 14.0;
 
-    view.push_label(Rect::new(cx, y, cw, 18.0), "Connections", TEXT, 1.3);
-    y += 26.0;
+    view.push_label(Rect::new(cx, y, cw, 16.0), "Connections", MUTED, 1.1);
+    y += 20.0;
 
-    let row_h = 64.0;
+    let row_h = STEP1_ROW_H;
     let row = Rect::new(cx, y, cw, row_h);
     // FRICK preset has Connect only; Recent rows reserve Delete width so labels align.
-    let frick_label_w = (cw - 32.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0);
+    let frick_label_w = (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0);
     let recent_label_w =
-        (cw - 32.0 - STEP1_CONNECT_W - STEP1_DELETE_W - STEP1_GAP * 2.0).max(100.0);
+        (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_DELETE_W - STEP1_GAP * 2.0).max(100.0);
     let frick_selected = state.operator == OperatorKind::Official;
     if frick_selected {
         view.push_card_selected(row, CARD);
@@ -295,22 +339,22 @@ fn build_step1_operator_view_inner(
         view.push_card(row, CARD);
     }
     view.push_label(
-        Rect::new(cx + 16.0, y + 12.0, frick_label_w, 22.0),
+        Rect::new(cx + STEP1_PAD + 4.0, y + 8.0, frick_label_w, 18.0),
         FRICK_PUBLIC_DISPLAY_NAME,
         TEXT,
-        1.5,
+        1.35,
     );
     view.push_label(
-        Rect::new(cx + 16.0, y + 36.0, frick_label_w, 18.0),
+        Rect::new(cx + STEP1_PAD + 4.0, y + 28.0, frick_label_w, 16.0),
         FRICK_PUBLIC_DISPLAY_HOST,
         MUTED,
-        1.1,
+        1.0,
     );
     let connect_frick = Rect::new(
-        cx + cw - 12.0 - STEP1_CONNECT_W,
-        y + (row_h - 36.0) * 0.5,
+        cx + cw - STEP1_PAD - STEP1_CONNECT_W,
+        y + (row_h - STEP1_BTN_H) * 0.5,
         STEP1_CONNECT_W,
-        36.0,
+        STEP1_BTN_H,
     );
     view.push_control(
         connect_frick,
@@ -318,21 +362,21 @@ fn build_step1_operator_view_inner(
     );
     view.push_label(
         Rect::new(
-            connect_frick.x + 16.0,
-            connect_frick.y + 8.0,
-            connect_frick.w - 32.0,
-            20.0,
+            connect_frick.x + 12.0,
+            connect_frick.y + 7.0,
+            connect_frick.w - 24.0,
+            18.0,
         ),
         "Connect",
         TEXT,
-        1.3,
+        1.2,
     );
     view.register_hit(WidgetId::OperatorOfficial, connect_frick);
-    y += row_h + 10.0;
+    y += row_h + 8.0;
 
     // No Step1 scroll yet: only paint rows that fit above the Federation footer.
-    let browse_top = cy0 + ch - 40.0;
-    let row_stride = row_h + 10.0;
+    let browse_top = cy0 + ch - 36.0;
+    let row_stride = row_h + 8.0;
     let space_for_recent = (browse_top - 8.0 - y).max(0.0);
     let fit_slots = (space_for_recent / row_stride).floor() as usize;
     let recent_slots = state
@@ -362,56 +406,56 @@ fn build_step1_operator_view_inner(
             view.push_card(row, CARD);
         }
         view.push_label(
-            Rect::new(cx + 16.0, y + 12.0, recent_label_w, 22.0),
+            Rect::new(cx + STEP1_PAD + 4.0, y + 8.0, recent_label_w, 18.0),
             &profile.display_name,
             TEXT,
-            1.5,
+            1.35,
         );
         view.push_label(
-            Rect::new(cx + 16.0, y + 36.0, recent_label_w, 18.0),
+            Rect::new(cx + STEP1_PAD + 4.0, y + 28.0, recent_label_w, 16.0),
             &profile.auth_url,
             MUTED,
-            1.1,
+            1.0,
         );
-        let btn_y = y + (row_h - 36.0) * 0.5;
+        let btn_y = y + (row_h - STEP1_BTN_H) * 0.5;
         let delete = Rect::new(
-            cx + cw - 12.0 - STEP1_CONNECT_W - STEP1_GAP - STEP1_DELETE_W,
+            cx + cw - STEP1_PAD - STEP1_CONNECT_W - STEP1_GAP - STEP1_DELETE_W,
             btn_y,
             STEP1_DELETE_W,
-            36.0,
+            STEP1_BTN_H,
         );
         let connect = Rect::new(
-            cx + cw - 12.0 - STEP1_CONNECT_W,
+            cx + cw - STEP1_PAD - STEP1_CONNECT_W,
             btn_y,
             STEP1_CONNECT_W,
-            36.0,
+            STEP1_BTN_H,
         );
         view.push_control(delete, state.interact(delete_id, BTN));
         view.push_label(
-            Rect::new(delete.x + 10.0, delete.y + 8.0, delete.w - 20.0, 20.0),
+            Rect::new(delete.x + 8.0, delete.y + 7.0, delete.w - 16.0, 18.0),
             "Delete",
             TEXT,
-            1.2,
+            1.1,
         );
         view.register_hit(delete_id, delete);
         view.push_control(connect, state.interact(connect_id, ACCENT));
         view.push_label(
-            Rect::new(connect.x + 16.0, connect.y + 8.0, connect.w - 32.0, 20.0),
+            Rect::new(connect.x + 12.0, connect.y + 7.0, connect.w - 24.0, 18.0),
             "Connect",
             TEXT,
-            1.3,
+            1.2,
         );
         view.register_hit(connect_id, connect);
         y += row_stride;
     }
 
-    let browse = Rect::new(cx, browse_top, cw.min(360.0), 32.0);
+    let browse = Rect::new(cx, browse_top, cw.min(320.0), 28.0);
     view.push_control(browse, state.interact(WidgetId::OperatorFederation, BTN));
     view.push_label(
-        Rect::new(browse.x + 12.0, browse.y + 8.0, browse.w - 24.0, 16.0),
+        Rect::new(browse.x + 10.0, browse.y + 6.0, browse.w - 20.0, 16.0),
         "Browse federation (Coming soon)",
         MUTED,
-        1.1,
+        1.0,
     );
     view.register_hit(WidgetId::OperatorFederation, browse);
 }
