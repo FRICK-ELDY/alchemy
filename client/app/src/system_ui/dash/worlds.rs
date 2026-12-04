@@ -656,6 +656,7 @@ pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
     let cw = body.w;
     let ch = body.h;
     let mut view = PageViewBuilder::new(out);
+    view.push_center_board(state, body);
     build_main_hub_view_inner(&mut view, state, cx, cy0, cw, ch);
 }
 
@@ -887,7 +888,10 @@ fn build_main_hub_organizing_view(
     ch: f32,
 ) {
     let body = Rect::new(cx, y0, cw, ch);
-    view.push_rect(body, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    // Outer float shell already paints the board; skip flat fill so corners stay (x0142).
+    if !state.shell.float_chrome_bars() {
+        view.push_rect(body, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    }
 
     let content_h = organizing_content_height(state);
     let max_body_scroll = (content_h - ch).max(0.0);

@@ -45,10 +45,11 @@ impl OnboardingShell {
         )
     }
 
-    /// Floating inset + rounded top/bottom chrome (x0142). Same shells as [`Self::locks_nav_tabs`].
+    /// Floating inset + rounded top/bottom chrome + center board (x0142).
+    /// Same set as [`Self::shows_bottom_tabs`] (Server → Sign in → MainHub / Dash).
     #[inline]
     pub const fn float_chrome_bars(self) -> bool {
-        self.locks_nav_tabs()
+        self.shows_bottom_tabs()
     }
 }
 

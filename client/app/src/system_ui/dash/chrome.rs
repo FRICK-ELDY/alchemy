@@ -7,9 +7,9 @@
 //! Top chrome omits Synced / Close session / × (x0140).
 //! Bottom tabs are icon+name row at TOP_H; clock is centered (x0141).
 //! Locked shells paint mock 7-tab strip with Tier-1 MSDF icons (x0141).
-//! Step1/Sign in: floating inset + rounded chrome bars (x0142).
+//! All dash shells: floating inset + rounded chrome bars (x0142).
 //! Non-guarantees: full chrome art redesign; idle transparent tab borders;
-//! MainHub/Dash edge-to-edge BAR stay flat; top mic MSDF.
+//! top mic MSDF.
 
 use super::*;
 pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) {
@@ -29,11 +29,9 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     // PageViewBuilder::new clears `out`.
     let mut view = PageViewBuilder::new(out);
 
-    // Full-canvas backdrop. Step1 / Federation: translucent dim so the floating
-    // shell can read as glass over the scene (G0 · x0135). Other shells keep opaque BG.
+    // Full-canvas backdrop. Floating chrome: translucent dim so rounded bars
+    // and center board read as glass over the scene (x0135 / x0142).
     let canvas = Rect::new(0.0, 0.0, w, h);
-    // Float chrome shells (Step1 / Sign in): translucent dim so rounded bars
-    // and center board can read as glass (x0135 / x0142).
     if state.shell.float_chrome_bars() {
         view.push_rect(canvas, STEP1_SCENE_DIM);
     } else {

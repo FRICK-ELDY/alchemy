@@ -3406,67 +3406,83 @@ mod tests {
     }
 
     #[test]
-    fn step1_float_chrome_bars_inset_rounded_and_clear_center() {
+    fn float_chrome_bars_inset_rounded_and_clear_center() {
         use super::dash::{BOTTOM_H, CHROME_EDGE, CHROME_STACK_GAP, TOP_H};
-
-        let mut ui = SystemUi::new();
-        ui.state.open = true;
-        ui.state.shell = OnboardingShell::Step1Operator;
-        ui.state.canvas_w = 960.0;
-        ui.state.canvas_h = 540.0;
-        ui.rebuild();
-
-        let chrome = ui.chrome_overlay().expect("chrome");
-        let card = crate::spatial_lens::glass::card_payload();
-        let card_n = chrome
-            .meta
-            .iter()
-            .filter(|m| m.rounded_payload == Some(card))
-            .count();
-        assert!(
-            card_n >= 2,
-            "floating top+bottom chrome bars should use card_payload, got {card_n}"
-        );
-
-        let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
-        assert!(exit.x >= CHROME_EDGE - 0.5);
-        assert!(
-            exit.x + exit.w <= ui.state.canvas_w - CHROME_EDGE + 0.5,
-            "bottom bar must clear right edge inset"
-        );
-        let bottom_y = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
-        assert!((exit.y - (bottom_y + 4.0)).abs() < 0.5);
 
         let shell_payload = crate::spatial_lens::glass::shell_payload(false);
         let shell_border = crate::spatial_lens::glass::SHELL_BORDER.packed();
-        let overlay = ui.page_overlay().expect("step1 page");
-        let shell = overlay
-            .meta
-            .iter()
-            .zip(overlay.paint.prims.iter())
-            .find(|(m, _)| {
-                m.rounded_payload == Some(shell_payload) && m.border_rgba == Some(shell_border)
-            })
-            .map(|(_, p)| p.rect)
-            .expect("center shell");
-        let top_bottom = CHROME_EDGE + TOP_H;
-        let bot_top = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
-        assert!(
-            shell[1] >= top_bottom + CHROME_STACK_GAP - 0.5,
-            "center shell must clear top bar + stack gap"
-        );
-        assert!(
-            shell[1] + shell[3] <= bot_top - CHROME_STACK_GAP + 0.5,
-            "center shell must clear bottom bar + stack gap"
-        );
-        let bar_w = ui.state.canvas_w - 2.0 * CHROME_EDGE;
-        assert!(
-            (shell[2] - bar_w).abs() < 0.5,
-            "center shell width must match chrome bars, shell={} bars={}",
-            shell[2],
-            bar_w
-        );
-        assert!((shell[0] - CHROME_EDGE).abs() < 0.5);
+        let card = crate::spatial_lens::glass::card_payload();
+        let bar_w = |w: f32| w - 2.0 * CHROME_EDGE;
+
+        for shell in [
+            OnboardingShell::Step1Operator,
+            OnboardingShell::Step2Auth,
+            OnboardingShell::MainHub,
+            OnboardingShell::Dash,
+        ] {
+            let mut ui = SystemUi::new();
+            ui.state.open = true;
+            ui.state.shell = shell;
+            ui.state.home_logged_in_as = Some("alice".into());
+            ui.state.canvas_w = 960.0;
+            ui.state.canvas_h = 540.0;
+            if shell == OnboardingShell::Dash {
+                ui.state.tab = DashTab::Home;
+            }
+            ui.rebuild();
+
+            assert!(
+                shell.float_chrome_bars(),
+                "{shell:?} must use floating chrome"
+            );
+            let chrome = ui.chrome_overlay().expect("chrome");
+            let card_n = chrome
+                .meta
+                .iter()
+                .filter(|m| m.rounded_payload == Some(card))
+                .count();
+            assert!(
+                card_n >= 2,
+                "{shell:?}: floating top+bottom chrome bars should use card_payload, got {card_n}"
+            );
+
+            let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+            assert!(
+                exit.x >= CHROME_EDGE - 0.5,
+                "{shell:?}: Exit must clear left inset"
+            );
+            let bottom_y = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
+            assert!(
+                (exit.y - (bottom_y + 4.0)).abs() < 0.5,
+                "{shell:?}: floating bottom bar y"
+            );
+
+            let overlay = ui.page_overlay().expect("page");
+            let center = overlay
+                .meta
+                .iter()
+                .zip(overlay.paint.prims.iter())
+                .find(|(m, _)| {
+                    m.rounded_payload == Some(shell_payload) && m.border_rgba == Some(shell_border)
+                })
+                .map(|(_, p)| p.rect)
+                .unwrap_or_else(|| panic!("{shell:?}: center shell board missing"));
+            let top_bottom = CHROME_EDGE + TOP_H;
+            let bot_top = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
+            assert!(
+                center[1] >= top_bottom + CHROME_STACK_GAP - 0.5,
+                "{shell:?}: center must clear top bar + stack gap"
+            );
+            assert!(
+                center[1] + center[3] <= bot_top - CHROME_STACK_GAP + 0.5,
+                "{shell:?}: center must clear bottom bar + stack gap"
+            );
+            assert!(
+                (center[2] - bar_w(ui.state.canvas_w)).abs() < 0.5,
+                "{shell:?}: center width must match chrome bars"
+            );
+            assert!((center[0] - CHROME_EDGE).abs() < 0.5);
+        }
     }
 
     #[test]

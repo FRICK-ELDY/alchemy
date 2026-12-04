@@ -117,6 +117,9 @@ trait PageViewDashExt {
     /// G0 outer shell board (radius xl / soft glow · x0135).
     fn push_shell(&mut self, rect: Rect, color: Color);
 
+    /// Center content board: shell when floating chrome, else flat fill (x0142).
+    fn push_center_board(&mut self, state: &DashState, rect: Rect);
+
     /// G0 card panel (radius 8 / border 1 · x0130).
     fn push_card(&mut self, rect: Rect, color: Color);
 
@@ -148,6 +151,14 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
             Some(crate::spatial_lens::glass::shell_payload(false)),
             Some(shell_border_packed()),
         );
+    }
+
+    fn push_center_board(&mut self, state: &DashState, rect: Rect) {
+        if state.shell.float_chrome_bars() {
+            self.push_shell(rect, BG);
+        } else {
+            self.push_rect(rect, Color::rgba(0.12, 0.13, 0.16, 1.0));
+        }
     }
 
     fn push_card(&mut self, rect: Rect, color: Color) {

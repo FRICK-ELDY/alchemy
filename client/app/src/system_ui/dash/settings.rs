@@ -65,7 +65,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
     let y0 = cy0 - scroll;
     let mut view = PageViewBuilder::new(out);
 
-    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    view.push_center_board(state, panel);
     view.with_clip(panel, |view| {
         view.push_label(
             Rect::new(cx + 24.0, y0 + 16.0, cw - 48.0, 24.0),
