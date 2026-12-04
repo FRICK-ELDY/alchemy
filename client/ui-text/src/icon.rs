@@ -8,6 +8,10 @@ pub enum IconId {
     Check = 1,
     ChevronRight = 2,
     ChevronDown = 3,
+    /// Chain-link (Step1 Direct host · x0136).
+    Link = 4,
+    /// Server rack (Step1 Connections row · x0136).
+    Server = 5,
 }
 
 impl IconId {

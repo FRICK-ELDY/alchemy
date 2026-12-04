@@ -23,7 +23,7 @@ const CELL: u32 = 32;
 const CELL_PAD: u32 = 2;
 const ASCII_BASE: u8 = 0x20;
 const ASCII_COUNT: u32 = 95;
-const ICON_COUNT: u32 = 4;
+const ICON_COUNT: u32 = 6;
 /// Fixed bake resolution: 1 em = this many texels (aspect preserved).
 const PX_PER_EM: f64 = 20.0;
 const RANGE: f64 = 3.0;
@@ -382,12 +382,40 @@ fn icon_sdf(icon: u32, x: f32, y: f32) -> f32 {
             let d2 = dist_to_segment(x, y, 0.65, 0.5, 0.35, 0.8) - 0.06;
             -d1.min(d2)
         }
-        _ => {
+        3 => {
             let d1 = dist_to_segment(x, y, 0.2, 0.35, 0.5, 0.65) - 0.06;
             let d2 = dist_to_segment(x, y, 0.5, 0.65, 0.8, 0.35) - 0.06;
             -d1.min(d2)
         }
+        // Link: two overlapping rings (chain · x0136).
+        4 => {
+            let r1 = sd_ring(x, y, 0.36, 0.50, 0.20, 0.055);
+            let r2 = sd_ring(x, y, 0.64, 0.50, 0.20, 0.055);
+            -r1.min(r2)
+        }
+        // Server: rack outline + shelf lines (x0136).
+        5 => {
+            let frame = sd_box_outline(x, y, 0.50, 0.50, 0.28, 0.34, 0.055);
+            let s1 = dist_to_segment(x, y, 0.30, 0.38, 0.70, 0.38) - 0.035;
+            let s2 = dist_to_segment(x, y, 0.30, 0.50, 0.70, 0.50) - 0.035;
+            let s3 = dist_to_segment(x, y, 0.30, 0.62, 0.70, 0.62) - 0.035;
+            -frame.min(s1).min(s2).min(s3)
+        }
+        _ => -1.0, // outside; keep in sync with ICON_COUNT
     }
+}
+
+/// Signed distance to a ring (circle annulus). Negative near the stroke.
+fn sd_ring(x: f32, y: f32, cx: f32, cy: f32, r: f32, half_w: f32) -> f32 {
+    ((x - cx).hypot(y - cy) - r).abs() - half_w
+}
+
+/// Axis-aligned box outline (outer half-extents `hx`/`hy`, stroke `half_w`).
+fn sd_box_outline(x: f32, y: f32, cx: f32, cy: f32, hx: f32, hy: f32, half_w: f32) -> f32 {
+    let dx = (x - cx).abs() - hx;
+    let dy = (y - cy).abs() - hy;
+    let outside = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0);
+    outside.abs() - half_w
 }
 
 fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {

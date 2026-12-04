@@ -11,7 +11,8 @@ pub const CELL_PAD: u32 = 2;
 pub const ASCII_BASE: u8 = 0x20;
 pub const ASCII_COUNT: u32 = 95;
 pub const ICON_BASE_SLOT: u32 = ASCII_COUNT;
-pub const GLYPH_SLOT_COUNT: u32 = ASCII_COUNT + 4;
+pub const ICON_COUNT: u32 = 6;
+pub const GLYPH_SLOT_COUNT: u32 = ASCII_COUNT + ICON_COUNT;
 
 pub const RASTER_PX_THRESHOLD: f32 = 20.0;
 pub const FLAG_RASTER: u8 = 1;

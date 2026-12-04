@@ -4,6 +4,9 @@ use super::*;
 
 /// Compact Step1 metrics (x0132 layout density).
 const STEP1_CONNECT_W: f32 = 96.0;
+/// Row / field leading MSDF icon (link / server · x0136).
+const STEP1_ICON: f32 = 18.0;
+const STEP1_ICON_GAP: f32 = 8.0;
 /// Keep 72 (not the denser 64) so "Delete" stays readable under laser (x0132).
 const STEP1_DELETE_W: f32 = 72.0;
 const STEP1_GAP: f32 = 10.0;
@@ -161,8 +164,20 @@ fn build_step1_operator_view_inner(
     } else if focused && !field_selected {
         shown.push('_');
     }
+    let host_icon_x = field.x + 8.0;
+    let host_icon_y = field.y + (STEP1_BTN_H - STEP1_ICON) * 0.5;
+    view.push_icon(
+        Rect::new(host_icon_x, host_icon_y, STEP1_ICON, STEP1_ICON),
+        "link",
+    );
+    let host_text_x = host_icon_x + STEP1_ICON + STEP1_ICON_GAP;
     view.push_label(
-        Rect::new(field.x + 8.0, field.y + 7.0, field.w - 16.0, 18.0),
+        Rect::new(
+            host_text_x,
+            field.y + 7.0,
+            (field.x + field.w - 8.0 - host_text_x).max(40.0),
+            18.0,
+        ),
         &shown,
         TEXT,
         1.15,
@@ -328,23 +343,33 @@ fn build_step1_operator_view_inner(
     let row_h = STEP1_ROW_H;
     let row = Rect::new(cx, y, cw, row_h);
     // FRICK preset has Connect only; Recent rows reserve Delete width so labels align.
-    let frick_label_w = (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0);
+    // Icon column (x0136) shares the label budget.
+    let icon_col = STEP1_ICON + STEP1_ICON_GAP;
+    let frick_label_w = (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_GAP - icon_col).max(100.0);
     let recent_label_w =
-        (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_DELETE_W - STEP1_GAP * 2.0).max(100.0);
+        (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_DELETE_W - STEP1_GAP * 2.0 - icon_col)
+            .max(80.0);
     let frick_selected = state.operator == OperatorKind::Official;
     if frick_selected {
         view.push_card_selected(row, CARD);
     } else {
         view.push_card(row, CARD);
     }
+    let frick_icon_x = cx + STEP1_PAD;
+    let frick_icon_y = y + (row_h - STEP1_ICON) * 0.5;
+    view.push_icon(
+        Rect::new(frick_icon_x, frick_icon_y, STEP1_ICON, STEP1_ICON),
+        "server",
+    );
+    let frick_text_x = frick_icon_x + icon_col;
     view.push_label(
-        Rect::new(cx + STEP1_PAD + 4.0, y + 8.0, frick_label_w, 18.0),
+        Rect::new(frick_text_x, y + 8.0, frick_label_w, 18.0),
         FRICK_PUBLIC_DISPLAY_NAME,
         TEXT,
         1.35,
     );
     view.push_label(
-        Rect::new(cx + STEP1_PAD + 4.0, y + 28.0, frick_label_w, 16.0),
+        Rect::new(frick_text_x, y + 28.0, frick_label_w, 16.0),
         FRICK_PUBLIC_DISPLAY_HOST,
         MUTED,
         1.0,
@@ -404,14 +429,21 @@ fn build_step1_operator_view_inner(
         } else {
             view.push_card(row, CARD);
         }
+        let recent_icon_x = cx + STEP1_PAD;
+        let recent_icon_y = y + (row_h - STEP1_ICON) * 0.5;
+        view.push_icon(
+            Rect::new(recent_icon_x, recent_icon_y, STEP1_ICON, STEP1_ICON),
+            "server",
+        );
+        let recent_text_x = recent_icon_x + icon_col;
         view.push_label(
-            Rect::new(cx + STEP1_PAD + 4.0, y + 8.0, recent_label_w, 18.0),
+            Rect::new(recent_text_x, y + 8.0, recent_label_w, 18.0),
             &profile.display_name,
             TEXT,
             1.35,
         );
         view.push_label(
-            Rect::new(cx + STEP1_PAD + 4.0, y + 28.0, recent_label_w, 16.0),
+            Rect::new(recent_text_x, y + 28.0, recent_label_w, 16.0),
             &profile.auth_url,
             MUTED,
             1.0,
