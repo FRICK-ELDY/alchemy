@@ -128,6 +128,92 @@ pub fn measure_ascii_width(text: &str, size_px: f32, tracking: f32) -> f32 {
     pen
 }
 
+/// Single-line metrics in dp / px (same units as `size_dp`).
+///
+/// Em box height is `size_dp`. `descent` is the distance from the line-box bottom
+/// up to the baseline (`baseline_from_line_bottom_em * size`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineMetrics {
+    pub width: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    /// `ascent + descent` (== `size_dp` for the em box).
+    pub line_height: f32,
+}
+
+/// Horizontal / vertical alignment inside a rect (canvas top-left / y-down).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// Measure one line. ASCII uses Tier-1 advances; mixed / non-ASCII uses `0.5 * size`
+/// per non-ASCII scalar (same as [`crate::DefaultShaper::shape`] fallback).
+pub fn measure_line(text: &str, size_dp: f32) -> LineMetrics {
+    let size = size_dp.max(1.0);
+    let width = if text.is_ascii() {
+        measure_ascii_width(text, size, 1.0)
+    } else {
+        // Match DefaultShaper: ASCII real metrics + 0.5em for other scalars.
+        let mut pen = 0.0_f32;
+        let mut prev: Option<u8> = None;
+        for ch in text.chars() {
+            if ch.is_ascii() {
+                let b = ch as u8;
+                if !(ASCII_BASE..=0x7E).contains(&b) {
+                    prev = None;
+                    continue;
+                }
+                if let Some(p) = prev {
+                    pen += kerning_em(p, b) * size;
+                }
+                let slot = u32::from(b - ASCII_BASE);
+                let adv = metrics_for(slot)
+                    .map(|m| m.advance_em * size)
+                    .unwrap_or(size * 0.5);
+                pen += adv;
+                prev = Some(b);
+            } else {
+                pen += size * 0.5;
+                prev = None;
+            }
+        }
+        pen
+    };
+    let descent = baseline_from_line_bottom_em() * size;
+    let ascent = (size - descent).max(0.0);
+    LineMetrics {
+        width,
+        ascent,
+        descent,
+        line_height: size,
+    }
+}
+
+/// Top-left of the line box inside `rect` `[x, y, w, h]` (canvas y-down).
+pub fn align_in_rect(
+    metrics: LineMetrics,
+    rect: [f32; 4],
+    horizontal: Align,
+    vertical: Align,
+) -> [f32; 2] {
+    let [x, y, w, h] = rect;
+    let ox = match horizontal {
+        Align::Start => x,
+        Align::Center => x + (w - metrics.width) * 0.5,
+        Align::End => x + (w - metrics.width),
+    };
+    let oy = match vertical {
+        Align::Start => y,
+        Align::Center => y + (h - metrics.line_height) * 0.5,
+        Align::End => y + (h - metrics.line_height),
+    };
+    [ox, oy]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,5 +283,26 @@ mod tests {
             },
         );
         assert!((w - gs.last().unwrap().pen_after).abs() < 1e-3);
+    }
+
+    #[test]
+    fn measure_line_ascii_matches_width() {
+        let m = measure_line("Hello", 16.0);
+        assert!((m.width - measure_ascii_width("Hello", 16.0, 1.0)).abs() < 1e-3);
+        assert!((m.line_height - 16.0).abs() < 1e-3);
+        assert!((m.ascent + m.descent - m.line_height).abs() < 1e-3);
+    }
+
+    #[test]
+    fn align_in_rect_centers() {
+        let m = LineMetrics {
+            width: 40.0,
+            ascent: 12.0,
+            descent: 4.0,
+            line_height: 16.0,
+        };
+        let [ox, oy] = align_in_rect(m, [10.0, 20.0, 100.0, 40.0], Align::Center, Align::Center);
+        assert!((ox - 40.0).abs() < 1e-3);
+        assert!((oy - 32.0).abs() < 1e-3);
     }
 }

@@ -4,6 +4,15 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontId(pub u16);
 
+/// Single-line box metrics in dp (ui-text fills real values; FixedAdvance approximates).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineMetrics {
+    pub width: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_height: f32,
+}
+
 /// SoA shaped glyph run (foundation §9).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapedRun {
@@ -38,6 +47,21 @@ pub trait TextShaper {
 
     fn measure_width(&mut self, text: &str, font_id: FontId, size_dp: f32) -> f32 {
         self.shape(text, font_id, size_dp).width()
+    }
+
+    /// Line box metrics. Default: width from [`Self::measure_width`], em box = `size_dp`.
+    fn measure_line(&mut self, text: &str, font_id: FontId, size_dp: f32) -> LineMetrics {
+        let size = size_dp.max(1.0);
+        let width = self.measure_width(text, font_id, size);
+        // Approximate 80/20 ascent/descent when the host has no real font metrics.
+        let ascent = size * 0.8;
+        let descent = size * 0.2;
+        LineMetrics {
+            width,
+            ascent,
+            descent,
+            line_height: size,
+        }
     }
 }
 

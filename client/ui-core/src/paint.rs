@@ -5,6 +5,10 @@
 //! Leaf widgets also record their own ranges. Hosts doing GPU `write_buffer` must
 //! either write **leaf ranges only**, or write a parent range **once** — walking
 //! every entry in [`PaintList::ranges`] blindly double-writes overlapping spans.
+//!
+//! # Extras
+//! [`PaintList::extras`] is index-aligned with [`PaintList::prims`]. Label / icon /
+//! brand-mark payloads live here so geometry stays in [`PaintPrim`].
 
 use crate::color::Color;
 use crate::node::NodeKey;
@@ -22,16 +26,41 @@ pub struct PaintPrim {
     /// When true, [`crate::UiFrame::resolve_interactive_colors`] drives fill from
     /// hover/press (foundation: hover does not re-run `view`).
     pub interactive_control: bool,
+    /// Idle / variant fill restored when not hovered or pressed.
+    pub base_color: Color,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaintKind {
     /// Filled rounded rect (shell / card / control).
     Rect,
-    /// Glyph run placeholder — atlas UV filled by ui-text later.
+    /// Glyph run — atlas UV / string filled via [`PaintExtra::Label`] or icon name.
     GlyphRun,
     /// Zero-String numeric field; host sidecar supplies value (x0103).
     DirectNumber,
+}
+
+/// Text payload for a [`PaintKind::GlyphRun`] (host pack / ui-text).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaintLabel {
+    pub text: String,
+    pub size_dp: f32,
+}
+
+/// Icon name for a [`PaintKind::GlyphRun`]. Host maps to IconId.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaintIcon {
+    pub name: &'static str,
+}
+
+/// Per-prim sidecar, parallel to [`PaintList::prims`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum PaintExtra {
+    #[default]
+    None,
+    Label(PaintLabel),
+    Icon(PaintIcon),
+    BrandMark,
 }
 
 /// Half-open prim span for one node: indices `[start, start + count)`.
@@ -54,20 +83,30 @@ impl PrimRange {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PaintList {
     pub prims: Vec<PaintPrim>,
+    /// Index-aligned with [`Self::prims`].
+    pub extras: Vec<PaintExtra>,
     pub ranges: Vec<PrimRange>,
 }
 
 impl PaintList {
     pub fn clear(&mut self) {
         self.prims.clear();
+        self.extras.clear();
         self.ranges.clear();
+    }
+
+    /// Keep [`Self::extras`] length ≥ [`Self::prims`] (host paths that push prims only).
+    pub fn sync_extras(&mut self) {
+        while self.extras.len() < self.prims.len() {
+            self.extras.push(PaintExtra::None);
+        }
     }
 
     /// Stable fingerprint for snapshot tests (no floats-as-bits surprises beyond Debug).
     pub fn snapshot_lines(&self) -> Vec<String> {
         let mut lines = Vec::with_capacity(self.prims.len());
-        for p in &self.prims {
-            lines.push(format!(
+        for (i, p) in self.prims.iter().enumerate() {
+            let mut line = format!(
                 "{:?} key={} rect=[{:.2},{:.2},{:.2},{:.2}] rgba=[{:.3},{:.3},{:.3},{:.3}] r={:.2} b={:.2}",
                 p.kind,
                 p.key.0,
@@ -81,7 +120,20 @@ impl PaintList {
                 p.color.rgba[3],
                 p.radius_dp,
                 p.border_dp,
-            ));
+            );
+            match self.extras.get(i).unwrap_or(&PaintExtra::None) {
+                PaintExtra::None => {}
+                PaintExtra::Label(l) => {
+                    line.push_str(&format!(" label={:?} size={:.1}", l.text, l.size_dp));
+                }
+                PaintExtra::Icon(ic) => {
+                    line.push_str(&format!(" icon={}", ic.name));
+                }
+                PaintExtra::BrandMark => {
+                    line.push_str(" brand_mark");
+                }
+            }
+            lines.push(line);
         }
         lines
     }

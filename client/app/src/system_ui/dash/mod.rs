@@ -299,7 +299,6 @@ pub(crate) fn build_page_view(out: &mut AdaptedLayout, state: &DashState, kind: 
 mod tests {
     use super::metrics::laser_show_reset_widths;
     use super::*;
-    use crate::system_ui::paint::to_ui_color;
     use alchemy_ui_core::PaintKind;
 
     fn settings_view(state: &DashState) -> AdaptedLayout {
@@ -593,9 +592,8 @@ mod tests {
             .find(|hit| hit.widget == WidgetId::TabRoom)
             .map(|hit| hit.rect)
             .expect("TabRoom");
-        let home_active = to_ui_color(Color::rgba(0.18, 0.28, 0.42, 0.95));
-        let room_active = to_ui_color(Color::rgba(0.16, 0.28, 0.30, 0.95));
-        // Idle tabs get a transparent hit-sized rect (hit=paint); active uses the tab tint.
+        let home_active = alchemy_ui_core::Theme::DEFAULT.colors.tab_on;
+        // Idle tabs get a transparent hit-sized rect (hit=paint); active uses Theme tab_on.
         assert!(
             chrome.paint.prims.iter().any(|p| {
                 p.kind == PaintKind::Rect && p.rect == home_hit && p.color == home_active
@@ -604,7 +602,7 @@ mod tests {
         );
         assert!(
             !chrome.paint.prims.iter().any(|p| {
-                p.kind == PaintKind::Rect && p.rect == room_hit && p.color == room_active
+                p.kind == PaintKind::Rect && p.rect == room_hit && p.color == home_active
             }),
             "Room tab must not keep active highlight after heal"
         );

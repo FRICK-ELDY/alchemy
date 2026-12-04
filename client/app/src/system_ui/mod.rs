@@ -31,6 +31,7 @@ mod inventory_peer;
 mod keyboard_sink;
 mod layout;
 pub mod paint;
+mod ui_bridge;
 
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;

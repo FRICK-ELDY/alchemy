@@ -35,7 +35,10 @@ pub use atlas::{
 };
 pub use chain::{FontChain, BUNDLED_DEFAULT, CJK_FALLBACK_RESERVED};
 pub use icon::IconId;
-pub use layout::{layout_ascii_glyphs, measure_ascii_width, LaidOutGlyph, LayoutAscii};
+pub use layout::{
+    align_in_rect, layout_ascii_glyphs, measure_ascii_width, measure_line, Align, LaidOutGlyph,
+    LayoutAscii, LineMetrics,
+};
 pub use line_break::{is_line_end_kinsoku, is_line_start_kinsoku, wrap_lines};
 pub use shaper::{flags_for_size, push_shaped_glyphs, DefaultShaper, GlyphQuad, ShapedGlyphBlit};
 #[cfg(feature = "tier2")]
