@@ -495,11 +495,11 @@ pub(super) fn auth_logout(
     ui.state.home_logged_in_as = None;
     ui.state.home_create_open = false;
     ui.state.shell = OnboardingShell::Step1Operator;
-    ui.state.home_status = "Signed out — select a server operator".into();
+    ui.state.home_status = "Signed out — choose where to connect".into();
     ui.state.tab = DashTab::Home;
     ui.mark_dash_logic_dirty();
     ui.rebuild();
-    log::info!("auth logout — Leave + local session cleared; back to operator select");
+    log::info!("auth logout — Leave + local session cleared; back to connection select");
     if let Some(access) = access {
         let auth_url = shared.get_auth_url();
         spawn_auth_http(move || {

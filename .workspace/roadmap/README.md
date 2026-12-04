@@ -339,7 +339,7 @@ depends_on: [x0006]
 | x0123 | — | done | PCVR XR Organizing: Create→Start + Host Rescue（Desktop 委譲） | [x0123-xr-pcvr-organizing-host.md](slices/x0123-xr-pcvr-organizing-host.md) |
 | x0124 | — | planned | PCVR XR Worlds HTTP 全般委譲（Refresh/Join/Kick/Takeover） | [x0124-xr-pcvr-worlds-http.md](slices/x0124-xr-pcvr-worlds-http.md) |
 | x0125 | — | done | PCVR XR Session Enter オーバーレイ同期（Start ロード） | [x0125-xr-session-enter-overlay.md](slices/x0125-xr-session-enter-overlay.md) |
-| x0126 | — | planned | Step1: FRICK public リスト入口（文言・レイアウト） | [x0126-step1-frick-public-list.md](slices/x0126-step1-frick-public-list.md) |
+| x0126 | — | done | Step1: FRICK public リスト入口（文言・レイアウト） | [x0126-step1-frick-public-list.md](slices/x0126-step1-frick-public-list.md) |
 | x0127 | — | planned | 接続先 Advanced: auth/world/assets/relay 個別（relay 別ホスト可） | [x0127-connection-endpoints-advanced.md](slices/x0127-connection-endpoints-advanced.md) |
 | x0128 | — | planned | 接続先 Recent（プロファイル一覧の永続） | [x0128-connection-recent-profiles.md](slices/x0128-connection-recent-profiles.md) |
 | x0129 | — | planned | Settings から接続先を変更・編集 | [x0129-settings-connection-profile.md](slices/x0129-settings-connection-profile.md) |

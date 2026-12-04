@@ -52,7 +52,9 @@ use super::layout::{Color, Rect, WidgetId};
 use super::paint::{AdaptedLayout, AdaptedViewBuilder};
 use crate::access_level::AccessLevel;
 #[allow(unused_imports)]
-use crate::operator_prefs::{OperatorKind, CUSTOM_DEFAULT_HOST};
+use crate::operator_prefs::{
+    OperatorKind, CUSTOM_DEFAULT_HOST, FRICK_PUBLIC_DISPLAY_HOST, FRICK_PUBLIC_DISPLAY_NAME,
+};
 #[allow(unused_imports)]
 use crate::spatial_lens::LaserFloatParam;
 const TOP_H: f32 = 44.0;

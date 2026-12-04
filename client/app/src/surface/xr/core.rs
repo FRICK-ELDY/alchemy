@@ -1112,7 +1112,7 @@ impl XrFrameCore {
                 self.ui.state.home_create_open = false;
                 self.ui.state.shell = crate::system_ui::OnboardingShell::Step1Operator;
                 self.ui.state.home_status =
-                    "Signing out… (Desktop owns Zenoh leave) — operator select".into();
+                    "Signing out… (Desktop owns Zenoh leave) — choose where to connect".into();
                 self.ui.mark_dash_chrome_dirty();
                 self.ui.mark_dash_logic_dirty();
                 self.ui.rebuild();

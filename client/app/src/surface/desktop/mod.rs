@@ -2471,7 +2471,7 @@ pub fn run(
             ui.state.home_status = "Signed in - join a public session".into();
         } else if !prefs.operator_chosen {
             ui.state.shell = OnboardingShell::Step1Operator;
-            ui.state.home_status = "Select a server operator".into();
+            ui.state.home_status = "Choose where to connect".into();
         } else {
             ui.state.shell = OnboardingShell::Step2Auth;
             ui.state.home_status = "Sign in to continue".into();

@@ -291,14 +291,14 @@ impl SystemUi {
         true
     }
 
-    /// Official / Custom card: apply endpoints and open Step2 auth.
+    /// FRICK public / Direct connect: apply endpoints and open Step2 auth.
     fn advance_step1_operator(&mut self) -> UiAction {
         if self.state.operator == OperatorKind::Federation {
             return UiAction::None;
         }
         if !self.state.home_session_actions_enabled {
             self.state.home_status =
-                "Operator select / login is Desktop-only (use Desktop client)".into();
+                "Connection select / login is Desktop-only (use Desktop client)".into();
             self.mark_dash_form_dirty();
             self.rebuild();
             return UiAction::None;
@@ -1343,7 +1343,7 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
-            // NEXT removed - cards advance immediately. Id kept for exhaustiveness.
+            // NEXT removed — Connect buttons advance. Id kept for exhaustiveness.
             WidgetId::Step1Next | WidgetId::Step1Back => UiAction::None,
             WidgetId::FederationStubBack => {
                 self.state.shell = OnboardingShell::Step1Operator;
@@ -1665,17 +1665,18 @@ impl SystemUi {
                 if self.state.shell == OnboardingShell::Step1Operator
                     || self.state.shell == OnboardingShell::Step1FederationStub
                 {
-                    // Reach auth after operator pick; apply Official/Custom endpoints on Desktop.
+                    // Reach auth after connection pick; apply Official/Custom endpoints on Desktop.
                     if self.state.operator == OperatorKind::Federation {
                         self.state.home_status =
-                            "Federation is not available yet - pick Official or Custom".into();
+                            "Federation is not available yet - use FRICK public or Direct connect"
+                                .into();
                         self.mark_dash_form_dirty();
                         self.rebuild();
                         return UiAction::None;
                     }
                     if !self.state.home_session_actions_enabled {
                         self.state.home_status =
-                            "Operator select / login is Desktop-only (use Desktop client)".into();
+                            "Connection select / login is Desktop-only (use Desktop client)".into();
                         self.mark_dash_form_dirty();
                         self.rebuild();
                         return UiAction::None;
@@ -1997,7 +1998,7 @@ impl SystemUi {
         {
             if !self.state.home_session_actions_enabled {
                 self.state.home_status =
-                    "Operator select / login is Desktop-only (use Desktop client)".into();
+                    "Connection select / login is Desktop-only (use Desktop client)".into();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 return UiAction::None;
@@ -2310,7 +2311,7 @@ mod tests {
     }
 
     #[test]
-    fn step1_shows_operator_cards_without_next() {
+    fn step1_shows_connection_list_without_next() {
         let mut ui = SystemUi::new();
         ui.state.open = true;
         ui.state.shell = OnboardingShell::Step1Operator;
@@ -2319,30 +2320,46 @@ mod tests {
         ui.rebuild();
         assert!(page_has_hit(&ui, WidgetId::OperatorOfficial));
         assert!(page_has_hit(&ui, WidgetId::OperatorCustom));
+        assert!(page_has_hit(&ui, WidgetId::OperatorCustomHost));
+        assert!(page_has_hit(&ui, WidgetId::OperatorFederation));
         assert!(!page_has_hit(&ui, WidgetId::Step1Next));
         assert!(!page_has_hit(&ui, WidgetId::Step1Back));
         assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
-        assert!(!ui
-            .page_overlay()
-            .expect("step1 overlay")
-            .meta
-            .iter()
-            .any(|m| {
-                m.label
-                    .as_ref()
-                    .is_some_and(|l| l.text.as_str().contains("STEP 1"))
-            }));
+        let overlay = ui.page_overlay().expect("step1 overlay");
+        assert!(overlay.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str().contains("FRICK public"))
+        }));
+        assert!(overlay.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str().contains("frick-eldy.com"))
+        }));
+        assert!(overlay.meta.iter().any(|m| {
+            m.label.as_ref().is_some_and(|l| {
+                l.text
+                    .as_str()
+                    .contains("You can change this later in Settings.")
+            })
+        }));
+        assert!(!overlay.meta.iter().any(|m| {
+            m.label.as_ref().is_some_and(|l| {
+                let t = l.text.as_str();
+                t.contains("OFFICIAL SERVER") || t.contains("SELECT SERVER OPERATOR")
+            })
+        }));
     }
 
     #[test]
-    fn step1_official_card_goes_to_step2() {
+    fn step1_frick_public_connect_goes_to_step2() {
         let mut ui = SystemUi::new();
         ui.state.open = true;
         ui.state.shell = OnboardingShell::Step1Operator;
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
-        let rect = page_hit_rect(&ui, WidgetId::OperatorOfficial).expect("official");
+        let rect = page_hit_rect(&ui, WidgetId::OperatorOfficial).expect("frick public connect");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::ApplyOperatorEndpoints);
         assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
@@ -2356,6 +2373,43 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::HomeSubmit));
+    }
+
+    #[test]
+    fn step1_direct_connect_goes_to_step2_as_custom() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.custom_host = "192.168.1.10".into();
+        ui.rebuild();
+        let rect = page_hit_rect(&ui, WidgetId::OperatorCustom).expect("direct connect");
+        let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
+        assert_eq!(action, UiAction::ApplyOperatorEndpoints);
+        assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+        assert_eq!(ui.state.operator, OperatorKind::Custom);
+        let ep = crate::operator_prefs::endpoints_for(ui.state.operator, &ui.state.custom_host);
+        assert_eq!(
+            ep,
+            crate::operator_prefs::expand_custom("192.168.1.10"),
+            "Direct connect must keep expand_custom host expansion"
+        );
+    }
+
+    #[test]
+    fn step1_browse_federation_opens_stub() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let rect = page_hit_rect(&ui, WidgetId::OperatorFederation).expect("browse federation");
+        let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
+        assert_eq!(action, UiAction::None);
+        assert_eq!(ui.state.shell, OnboardingShell::Step1FederationStub);
+        assert_eq!(ui.state.operator, OperatorKind::Federation);
     }
 
     #[test]
