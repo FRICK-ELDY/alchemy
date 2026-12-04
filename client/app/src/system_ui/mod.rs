@@ -1163,17 +1163,9 @@ impl SystemUi {
             return UiAction::None;
         }
         match hit {
-            WidgetId::TabExit => {
-                self.clear_settings_room_focus();
-                self.state.shell = OnboardingShell::Dash;
-                self.state.tab = DashTab::Exit;
-                self.mark_dash_chrome_dirty();
-                self.rebuild();
-                UiAction::None
-            }
             // Retired from top chrome (x0140); keep arm for exhaustiveness.
             WidgetId::CloseSession => UiAction::None,
-            // Server / Sign in: Home〜Settings must not navigate (x0139; hits omitted in chrome).
+            // Server / Sign in: common strip keeps only Exit interactive.
             WidgetId::TabHome
             | WidgetId::TabInventory
             | WidgetId::TabRoom
@@ -1181,6 +1173,14 @@ impl SystemUi {
             | WidgetId::TabWorlds
                 if self.state.shell.locks_nav_tabs() =>
             {
+                UiAction::None
+            }
+            WidgetId::TabExit => {
+                self.clear_settings_room_focus();
+                self.state.shell = OnboardingShell::Dash;
+                self.state.tab = DashTab::Exit;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
                 UiAction::None
             }
             WidgetId::TabSettings => {
@@ -3446,16 +3446,28 @@ mod tests {
                 "{shell:?}: floating top+bottom chrome bars should use card_payload, got {card_n}"
             );
 
-            let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
-            assert!(
-                exit.x >= CHROME_EDGE - 0.5,
-                "{shell:?}: Exit must clear left inset"
-            );
             let bottom_y = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
-            assert!(
-                (exit.y - (bottom_y + 4.0)).abs() < 0.5,
-                "{shell:?}: floating bottom bar y"
-            );
+            if shell.locks_nav_tabs() {
+                let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+                assert!(
+                    exit.x >= CHROME_EDGE - 0.5,
+                    "{shell:?}: Exit must clear left inset"
+                );
+                assert!(
+                    (exit.y - (bottom_y + 4.0)).abs() < 0.5,
+                    "{shell:?}: floating bottom bar y"
+                );
+            } else {
+                let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+                assert!(
+                    exit.x >= CHROME_EDGE - 0.5,
+                    "{shell:?}: Exit must clear left inset"
+                );
+                assert!(
+                    (exit.y - (bottom_y + 4.0)).abs() < 0.5,
+                    "{shell:?}: floating bottom bar y"
+                );
+            }
 
             let overlay = ui.page_overlay().expect("page");
             let center = overlay
@@ -3504,23 +3516,16 @@ mod tests {
             );
             assert!(
                 ui.state.shell.locks_nav_tabs(),
-                "{shell:?} must lock nav tabs (mock strip + Exit only)"
+                "{shell:?} must lock nav tabs (only Exit stays interactive)"
             );
             assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
             assert!(!chrome_has_hit(&ui, WidgetId::TabInventory));
             assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
             assert!(!chrome_has_hit(&ui, WidgetId::TabSettings));
             assert!(chrome_has_hit(&ui, WidgetId::TabExit));
-            // Locked mock strip paints muted labels + MSDF icon names (x0141).
+            // Locked common strip keeps the shared labels, but only Exit is live.
             let chrome = ui.chrome_overlay().expect("chrome");
-            for label in [
-                "Home",
-                "Worlds",
-                "Inventory",
-                "Streaming",
-                "My Shop",
-                "Market",
-            ] {
+            for label in ["Home", "Inventory", "Room", "Settings", "Exit"] {
                 assert!(
                     chrome
                         .meta
@@ -3529,22 +3534,69 @@ mod tests {
                     "{shell:?}: missing locked tab label {label}"
                 );
             }
-            for icon in [
-                "home",
-                "public",
-                "inventory_2",
-                "wifi",
-                "shop",
-                "market",
-                "power",
-            ] {
+            for icon in ["home", "inventory_2", "public", "settings", "power"] {
                 assert!(
                     chrome.meta.iter().any(|m| m.icon == Some(icon)),
                     "{shell:?}: missing locked tab icon {icon}"
                 );
             }
-            let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
-            assert_eq!(ui.on_click(exit.x + 1.0, exit.y + 1.0), UiAction::None);
+            for absent in ["Worlds", "Streaming", "My Shop", "Market"] {
+                assert!(
+                    !chrome
+                        .meta
+                        .iter()
+                        .any(|m| m.label.as_ref().is_some_and(|l| l.text.as_str() == absent)),
+                    "{shell:?}: unexpected locked tab label {absent}"
+                );
+            }
+            let home = chrome
+                .meta
+                .iter()
+                .zip(chrome.paint.prims.iter())
+                .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "Home"))
+                .map(|(_, p)| {
+                    let [x, y, w, h] = p.rect;
+                    Rect::new(x, y, w, h)
+                })
+                .expect("home label");
+            let inventory = chrome
+                .meta
+                .iter()
+                .zip(chrome.paint.prims.iter())
+                .find(|(m, _)| {
+                    m.label
+                        .as_ref()
+                        .is_some_and(|l| l.text.as_str() == "Inventory")
+                })
+                .map(|(_, p)| {
+                    let [x, y, w, h] = p.rect;
+                    Rect::new(x, y, w, h)
+                })
+                .expect("inventory label");
+            let expected_y = ui.state.canvas_h - super::dash::CHROME_EDGE - super::dash::BOTTOM_H
+                + (super::dash::BOTTOM_H - 18.0) * 0.5;
+            assert!(
+                (home.y - expected_y).abs() < 0.5,
+                "{shell:?}: Home label should stay vertically centered"
+            );
+            assert!(
+                (inventory.y - expected_y).abs() < 0.5,
+                "{shell:?}: Inventory label should stay vertically centered"
+            );
+            let exit_before = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+            let expected_exit_x = super::dash::CHROME_EDGE
+                + ((ui.state.canvas_w - 2.0 * super::dash::CHROME_EDGE)
+                    - (100.0 * 5.0 + 10.0 * 4.0))
+                    * 0.5
+                + (100.0 + 10.0) * 4.0;
+            assert!(
+                (exit_before.x - expected_exit_x).abs() < 0.5,
+                "{shell:?}: Exit must stay aligned to the shared 5-tab strip"
+            );
+            assert_eq!(
+                ui.on_click(exit_before.x + 1.0, exit_before.y + 1.0),
+                UiAction::None
+            );
             assert_eq!(ui.state.shell, OnboardingShell::Dash);
             assert_eq!(ui.state.tab, DashTab::Exit);
         }

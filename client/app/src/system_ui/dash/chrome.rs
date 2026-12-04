@@ -3,10 +3,10 @@
 //! Guarantees: Room-tab heal stays single-site inside build_chrome_view;
 //! G0 card/control on interactive chrome + Enter modal shell (x0131);
 //! Step1/Federation use translucent dim wash (not opaque SHELL_FILL · x0135).
-//! Step1/Sign in show bottom tabs with Home〜Settings locked (x0139).
+//! Step1/Sign in show the common bottom tabs in muted/locked form (x0139).
 //! Top chrome omits Synced / Close session / × (x0140).
 //! Bottom tabs are icon+name row at TOP_H; clock is centered (x0141).
-//! Locked shells paint mock 7-tab strip with Tier-1 MSDF icons (x0141).
+//! Locked shells paint the common 5-tab strip with Tier-1 MSDF icons (x0141).
 //! All dash shells: floating inset + rounded chrome bars (x0142).
 //! Non-guarantees: full chrome art redesign; idle transparent tab borders;
 //! top mic MSDF.
@@ -158,22 +158,17 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             view.push_rect(bottom_bar, BAR);
         }
 
-        // Icon + name in one row. Locked shells paint mock 7-tab strip (x0141).
-        let mock_locked = [
-            ("home", "Home"),
-            ("public", "Worlds"),
-            ("inventory_2", "Inventory"),
-            ("wifi", "Streaming"),
-            ("shop", "My Shop"),
-            ("market", "Market"),
+        // Icon + name in one row. Locked shells reuse the common 5-tab strip:
+        // Home/Inventory/Room/Settings stay muted, while Exit remains live.
+        let locked_tabs = [
+            ("home", FacetId::Home.label()),
+            ("inventory_2", FacetId::Inventory.label()),
+            ("public", FacetId::Room.label()),
+            ("settings", FacetId::Settings.label()),
         ];
-        let tab_n = if tabs_locked {
-            (mock_locked.len() + 1) as f32
-        } else {
-            5.0
-        };
-        let tab_w = if tabs_locked { 96.0 } else { 100.0 };
-        let gap = if tabs_locked { 6.0 } else { 10.0 };
+        let tab_n = 5.0;
+        let tab_w = 100.0;
+        let gap = 10.0;
         let icon_s = 20.0;
         let pad_x = 6.0;
         let tabs_total = tab_w * tab_n + gap * (tab_n - 1.0);
@@ -185,9 +180,9 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
                 let icon_r = Rect::new(x + pad_x, by + (BOTTOM_H - icon_s) * 0.5, icon_s, icon_s);
                 let label_r = Rect::new(
                     x + pad_x + icon_s + 5.0,
-                    by + (BOTTOM_H - 16.0) * 0.5,
+                    by + (BOTTOM_H - 18.0) * 0.5,
                     (tab_w - pad_x - icon_s - 12.0).max(20.0),
-                    16.0,
+                    18.0,
                 );
                 view.push_rect(r, Color::rgba(0.14, 0.15, 0.18, 0.55));
                 view.push_icon_colored(icon_r, icon, MUTED);
@@ -206,9 +201,9 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             let icon_r = Rect::new(x + pad_x, by + (BOTTOM_H - icon_s) * 0.5, icon_s, icon_s);
             let label_r = Rect::new(
                 x + pad_x + icon_s + 5.0,
-                by + (BOTTOM_H - 16.0) * 0.5,
+                by + (BOTTOM_H - 18.0) * 0.5,
                 (tab_w - pad_x - icon_s - 12.0).max(20.0),
-                16.0,
+                18.0,
             );
             let hot = state.hover == Some(id) || state.pressed == Some(id);
             let emphasized = state.tab == tab || hot;
@@ -238,13 +233,13 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         };
 
         if tabs_locked {
-            // Mock strip (visual-only · x0141): Home Worlds Inventory Streaming My Shop Market + Exit.
-            for (i, (icon, label)) in mock_locked.iter().enumerate() {
+            // Common strip on Server / Sign in: non-exit tabs stay muted/no-hit.
+            for (i, (icon, label)) in locked_tabs.iter().enumerate() {
                 paint_locked(&mut view, tab0_x + (tab_w + gap) * i as f32, icon, label);
             }
             draw_tab(
                 &mut view,
-                tab0_x + (tab_w + gap) * mock_locked.len() as f32,
+                tab0_x + (tab_w + gap) * 4.0,
                 DashTab::Exit,
                 WidgetId::TabExit,
                 "power",
