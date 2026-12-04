@@ -23,17 +23,21 @@ mod interaction;
 mod node;
 mod paint;
 mod resp;
+mod style;
 mod text;
 mod theme;
 mod tween;
 
-pub use builder::{UiBuilder, UiFrame};
+pub use builder::{BarCall, StackCall, TextCall, UiBuilder, UiFrame};
 pub use color::Color;
 pub use event::{UiEvent, UiEventKind};
 pub use interaction::{InteractionState, PointerButtons, PointerInput};
 pub use node::NodeKey;
-pub use paint::{HitList, HitRect, PaintKind, PaintList, PaintPrim, PrimRange};
+pub use paint::{
+    HitList, HitRect, PaintExtra, PaintIcon, PaintKind, PaintLabel, PaintList, PaintPrim, PrimRange,
+};
 pub use resp::{Breakpoint, Density, PanelSize, Resp};
-pub use text::{FixedAdvanceShaper, FontId, ShapedRun, TextShaper};
+pub use style::{Align, ButtonVariant, Justify, TabItem, TabState, TextColor, TextSize};
+pub use text::{FixedAdvanceShaper, FontId, LineMetrics, ShapedRun, TextShaper};
 pub use theme::{legacy, ColorRoles, MotionTokens, RadiusScale, SpacingScale, TextScale, Theme};
 pub use tween::{Ease, TweenProp, TweenSpec, TweenTable, MAX_TWEENS_PER_PANEL};

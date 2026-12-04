@@ -190,7 +190,12 @@ impl<'a> AdaptedViewBuilder<'a> {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: to_ui_color(color),
         });
+        self.out
+            .paint
+            .extras
+            .push(alchemy_ui_core::PaintExtra::None);
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             rounded_payload,
@@ -219,7 +224,12 @@ impl<'a> AdaptedViewBuilder<'a> {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: to_ui_color(color),
         });
+        self.out
+            .paint
+            .extras
+            .push(alchemy_ui_core::PaintExtra::None);
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             label: Some(LabelRun {
@@ -257,7 +267,12 @@ impl<'a> AdaptedViewBuilder<'a> {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: to_ui_color(color),
         });
+        self.out
+            .paint
+            .extras
+            .push(alchemy_ui_core::PaintExtra::None);
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             icon: Some(name),
@@ -271,6 +286,7 @@ impl<'a> AdaptedViewBuilder<'a> {
     }
 
     /// Official Alchemy mark (full-color ImageQuad · x0137).
+    #[allow(dead_code)] // Step1 uses UiBuilder::brand_mark; kept for AdaptedViewBuilder pages/tests.
     pub fn push_brand_mark(&mut self, rect: Rect) {
         let rect = match self.clip_rect(rect) {
             Some(rect) => rect,
@@ -286,7 +302,12 @@ impl<'a> AdaptedViewBuilder<'a> {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: TEXT,
         });
+        self.out
+            .paint
+            .extras
+            .push(alchemy_ui_core::PaintExtra::None);
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             brand_mark: true,
@@ -322,7 +343,12 @@ impl<'a> AdaptedViewBuilder<'a> {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: to_ui_color(color),
         });
+        self.out
+            .paint
+            .extras
+            .push(alchemy_ui_core::PaintExtra::None);
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             rounded_payload,
@@ -361,7 +387,12 @@ impl<'a> AdaptedViewBuilder<'a> {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: to_ui_color(color),
         });
+        self.out
+            .paint
+            .extras
+            .push(alchemy_ui_core::PaintExtra::None);
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             direct_number: Some(DirectNumberRun { value, decimals }),
@@ -400,7 +431,12 @@ impl<'a> AdaptedViewBuilder<'a> {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: to_ui_color(color),
         });
+        self.out
+            .paint
+            .extras
+            .push(alchemy_ui_core::PaintExtra::None);
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             label: Some(LabelRun { text, scale }),
@@ -458,7 +494,9 @@ pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
                     radius_dp: 0.0,
                     border_dp: 0.0,
                     interactive_control: false,
+                    base_color: to_ui_color(*color),
                 });
+                out.paint.extras.push(alchemy_ui_core::PaintExtra::None);
                 out.meta.push(DrawMeta::default());
             }
             DrawCmd::Label {
@@ -476,7 +514,9 @@ pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
                     radius_dp: 0.0,
                     border_dp: 0.0,
                     interactive_control: false,
+                    base_color: to_ui_color(*color),
                 });
+                out.paint.extras.push(alchemy_ui_core::PaintExtra::None);
                 out.meta.push(DrawMeta {
                     clip: clip.map(rect_xywh),
                     label: Some(LabelRun {
@@ -497,7 +537,9 @@ pub fn adapt_layout_tree(tree: &LayoutTree, out: &mut AdaptedLayout) {
                     radius_dp: 0.0,
                     border_dp: 0.0,
                     interactive_control: false,
+                    base_color: TEXT,
                 });
+                out.paint.extras.push(alchemy_ui_core::PaintExtra::None);
                 out.meta.push(DrawMeta {
                     clip: clip.map(rect_xywh),
                     icon: Some(*name),
@@ -530,10 +572,15 @@ pub fn append_adapted_layout(dst: &mut AdaptedLayout, src: &AdaptedLayout) {
     );
     let key_base = dst.paint.prims.len() as u32;
     let prim_start = dst.paint.prims.len() as u32;
-    for (prim, meta) in src.paint.prims.iter().zip(&src.meta) {
+    let mut src_extras = src.paint.extras.clone();
+    while src_extras.len() < src.paint.prims.len() {
+        src_extras.push(alchemy_ui_core::PaintExtra::None);
+    }
+    for ((prim, meta), extra) in src.paint.prims.iter().zip(&src.meta).zip(src_extras.iter()) {
         let mut prim = prim.clone();
         prim.key = NodeKey::new(prim.key.0 + key_base);
         dst.paint.prims.push(prim);
+        dst.paint.extras.push(extra.clone());
         dst.meta.push(meta.clone());
     }
     for range in &src.paint.ranges {
@@ -1198,7 +1245,9 @@ mod tests {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: TEXT,
         });
+        adapted.paint.extras.push(alchemy_ui_core::PaintExtra::None);
         adapted.paint.ranges.push(PrimRange {
             key: NodeKey::new(1),
             start: 0,

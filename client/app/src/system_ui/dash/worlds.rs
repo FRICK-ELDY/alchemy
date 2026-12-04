@@ -2,31 +2,6 @@
 
 use super::*;
 
-/// Compact Step1 metrics (x0132 layout density).
-const STEP1_CONNECT_W: f32 = 96.0;
-/// Row / field leading MSDF icon (link / server · x0136).
-/// Keep ≥ raster threshold (20px) so Step1 icons sample MSDF, not soft raster.
-const STEP1_ICON: f32 = 22.0;
-const STEP1_ICON_GAP: f32 = 8.0;
-/// Keep 72 (not the denser 64) so "Delete" stays readable under laser (x0132).
-const STEP1_DELETE_W: f32 = 72.0;
-const STEP1_GAP: f32 = 10.0;
-const STEP1_BTN_H: f32 = 32.0;
-const STEP1_ROW_H: f32 = 52.0;
-const STEP1_PAD: f32 = 10.0;
-const STEP1_AFTER_HOST_GAP: f32 = 6.0;
-const STEP1_ADV_TOGGLE_H: f32 = 18.0;
-/// Fits `"Advanced (hide)"` without measuring glyphs (x0132).
-const STEP1_ADV_TOGGLE_W: f32 = 168.0;
-/// Must be **≥** [`STEP1_ADV_TOGGLE_H`] so open fields clear the toggle hit/label.
-const STEP1_ADV_FIELDS_TOP: f32 = 20.0;
-const STEP1_ADV_FIELD_H: f32 = 26.0;
-const STEP1_ADV_FIELD_STRIDE: f32 = 30.0;
-const STEP1_ADV_NOTE_H: f32 = 16.0;
-/// Offset from Advanced toggle row to closed preview label.
-const STEP1_CLOSED_PREVIEW_TOP: f32 = STEP1_ADV_TOGGLE_H;
-const STEP1_CLOSED_PREVIEW_H: f32 = 14.0;
-
 fn recent_connect_id(index: usize) -> Option<WidgetId> {
     match index {
         0 => Some(WidgetId::OperatorRecentConnect0),
@@ -56,65 +31,320 @@ fn recent_delete_id(index: usize) -> Option<WidgetId> {
 }
 
 pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashState) {
+    use crate::system_ui::paint::{append_adapted_layout, AdaptedViewBuilder};
+    use crate::system_ui::ui_bridge::{
+        adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
+    };
+    use alchemy_ui_core::{
+        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder, UiFrame,
+    };
+    use alchemy_ui_text::DefaultShaper;
+
     let shell = step1_float_shell_rect(state);
     let body = step1_content_rect(shell);
-    let mut view = PageViewBuilder::new(out);
-    // Outer floating glass board (x0135); row cards stay nested inside.
-    view.push_shell(shell, BG);
-    build_step1_operator_view_inner(&mut view, state, body.x, body.y, body.w, body.h);
+
+    // Outer floating glass board (x0135).
+    {
+        let mut shell_layout = AdaptedLayout::default();
+        {
+            let mut view = AdaptedViewBuilder::new(&mut shell_layout);
+            view.push_shell(shell, BG);
+        }
+        *out = shell_layout;
+    }
+
+    let mut frame = UiFrame::new(Theme::DEFAULT);
+    let mut shaper = DefaultShaper::default();
+    let mut map = NodeWidgetMap::new();
+    let panel = PanelSize::new(body.w, body.h);
+
+    let preview_ep = if state.custom_endpoints_manual {
+        state.custom_endpoints()
+    } else {
+        expand_custom(&state.custom_host)
+    };
+    let preview = format!(
+        "{} · {} · {} · {}",
+        step1_preview_host(&preview_ep.auth_url),
+        step1_preview_host(&preview_ep.world_url),
+        step1_preview_host(&preview_ep.assets_url),
+        step1_preview_host(&preview_ep.zenoh_connect)
+    );
+
+    let mut host_shown = state.custom_host.clone();
+    let focused = state.custom_host_focus;
+    let field_selected = focused && state.field_select_all;
+    if focused && !state.ime_preedit_paint.is_empty() {
+        host_shown.push_str(&state.ime_preedit_paint);
+    }
+    if host_shown.is_empty() {
+        host_shown = if focused {
+            "_".into()
+        } else {
+            CUSTOM_DEFAULT_HOST.into()
+        };
+    } else if focused && !field_selected {
+        host_shown.push('_');
+    }
+
+    {
+        let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
+        ui.column(NodeKey::new(1))
+            .gap(1)
+            .px(0)
+            .py(0)
+            .w_full()
+            .show(|ui| {
+                // Header: brand + title + stepper + locale
+                ui.row(NodeKey::new(2))
+                    .gap(1)
+                    .px(0)
+                    .py(0)
+                    .items_center()
+                    .w_full()
+                    .h(40.0)
+                    .justify_between()
+                    .show(|ui| {
+                        ui.row(NodeKey::new(3)).gap(2).items_center().show(|ui| {
+                            ui.brand_mark(NodeKey::new(4), 40.0);
+                            ui.text(NodeKey::new(5), "Alchemy")
+                                .size(TextSize::Lg)
+                                .color(TextColor::Content)
+                                .show();
+                        });
+                        ui.row(NodeKey::new(6)).gap(2).items_center().show(|ui| {
+                            for (i, (label, active)) in
+                                [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
+                                    .iter()
+                                    .enumerate()
+                            {
+                                ui.text(NodeKey::new(70 + i as u32), *label)
+                                    .size(TextSize::Sm)
+                                    .color(if *active {
+                                        TextColor::Accent
+                                    } else {
+                                        TextColor::Muted
+                                    })
+                                    .show();
+                            }
+                        });
+                        let locale_k = step1_widget_key(WidgetId::Step1LocaleToggle);
+                        map.bind(locale_k, WidgetId::Step1LocaleToggle);
+                        ui.button_ex(
+                            locale_k,
+                            if state.step1_locale_ja { "JA" } else { "EN" },
+                            ButtonVariant::Neutral,
+                        );
+                    });
+
+                ui.text(NodeKey::new(10), "Choose where to connect")
+                    .size(TextSize::Xl)
+                    .color(TextColor::Content)
+                    .show();
+                ui.text(NodeKey::new(11), "You can change this later in Settings.")
+                    .size(TextSize::Sm)
+                    .color(TextColor::Muted)
+                    .show();
+
+                // Direct connect card
+                let direct_selected = state.operator == OperatorKind::Custom;
+                ui.card_ex(NodeKey::new(20), direct_selected, |ui| {
+                    ui.row(NodeKey::new(21))
+                        .gap(2)
+                        .items_center()
+                        .w_full()
+                        .show(|ui| {
+                            let host_k = step1_widget_key(WidgetId::OperatorCustomHost);
+                            map.bind(host_k, WidgetId::OperatorCustomHost);
+                            ui.field(host_k, &host_shown, focused, field_selected, Some("link"));
+                            let connect_k = step1_widget_key(WidgetId::OperatorCustom);
+                            map.bind(connect_k, WidgetId::OperatorCustom);
+                            ui.button_ex(connect_k, "Connect", ButtonVariant::Primary);
+                        });
+                    let adv_k = step1_widget_key(WidgetId::OperatorCustomAdvanced);
+                    map.bind(adv_k, WidgetId::OperatorCustomAdvanced);
+                    ui.button_ex(
+                        adv_k,
+                        if state.custom_advanced_open {
+                            "Advanced (hide)"
+                        } else {
+                            "Advanced"
+                        },
+                        ButtonVariant::Ghost,
+                    );
+                    if state.custom_advanced_open {
+                        let fields = [
+                            (
+                                CustomEndpointField::Auth,
+                                state.custom_auth_url.as_str(),
+                                "https://example.com",
+                            ),
+                            (
+                                CustomEndpointField::World,
+                                state.custom_world_url.as_str(),
+                                "https://example.com",
+                            ),
+                            (
+                                CustomEndpointField::Assets,
+                                state.custom_assets_url.as_str(),
+                                "https://example.com",
+                            ),
+                            (
+                                CustomEndpointField::Relay,
+                                state.custom_zenoh_connect.as_str(),
+                                "tls/relay.example.com:7447",
+                            ),
+                        ];
+                        for (i, (field, value, placeholder)) in fields.iter().enumerate() {
+                            let wid = field.widget_id();
+                            let nk = step1_widget_key(wid);
+                            map.bind(nk, wid);
+                            let f_focus = state.custom_endpoint_focus == Some(*field);
+                            let selected = f_focus && state.field_select_all;
+                            let mut shown = value.to_string();
+                            if f_focus && !state.ime_preedit_paint.is_empty() {
+                                shown.push_str(&state.ime_preedit_paint);
+                            }
+                            if shown.is_empty() {
+                                shown = if f_focus {
+                                    "_".into()
+                                } else {
+                                    (*placeholder).into()
+                                };
+                            } else if f_focus && !selected {
+                                shown.push('_');
+                            }
+                            ui.row(NodeKey::new(200 + i as u32))
+                                .gap(1)
+                                .items_center()
+                                .w_full()
+                                .show(|ui| {
+                                    ui.text(NodeKey::new(210 + i as u32), field.label())
+                                        .size(TextSize::Xs)
+                                        .color(TextColor::Muted)
+                                        .show();
+                                    ui.field(nk, &shown, f_focus, selected, None);
+                                });
+                        }
+                        if state.custom_endpoints_manual {
+                            ui.text(
+                                NodeKey::new(220),
+                                "Individual mode - Connect uses these four URLs",
+                            )
+                            .size(TextSize::Xs)
+                            .color(TextColor::Muted)
+                            .show();
+                        }
+                    } else {
+                        ui.text(NodeKey::new(221), &preview)
+                            .size(TextSize::Xs)
+                            .color(TextColor::Muted)
+                            .show();
+                    }
+                });
+
+                ui.section_label(NodeKey::new(30), "Connections");
+
+                // FRICK public row
+                let frick_selected = state.operator == OperatorKind::Official;
+                ui.list_row(
+                    NodeKey::new(31),
+                    "server",
+                    FRICK_PUBLIC_DISPLAY_NAME,
+                    FRICK_PUBLIC_DISPLAY_HOST,
+                    frick_selected,
+                    |ui| {
+                        let nk = step1_widget_key(WidgetId::OperatorOfficial);
+                        map.bind(nk, WidgetId::OperatorOfficial);
+                        ui.button_ex(nk, "Connect", ButtonVariant::Primary);
+                    },
+                );
+
+                // Fit Recent rows above the Federation footer (x0138/x0139).
+                let row_h = 48.0_f32;
+                let row_stride = row_h + 4.0;
+                let browse_top = body.h - 28.0;
+                // Measured local y after FRICK row (panel origin = body).
+                let y_after_frick = ui.content_cursor_y();
+                let space_for_recent = (browse_top - 4.0 - y_after_frick).max(0.0);
+                let fit_slots = if space_for_recent + 1e-3 < row_h {
+                    0
+                } else {
+                    1 + ((space_for_recent - row_h) / row_stride).floor() as usize
+                };
+                let recent_slots = state
+                    .connection_profiles
+                    .len()
+                    .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
+                    .min(fit_slots);
+                for i in 0..recent_slots {
+                    let Some(profile) = state.connection_profiles.get(i) else {
+                        break;
+                    };
+                    let Some(connect_id) = recent_connect_id(i) else {
+                        break;
+                    };
+                    let Some(delete_id) = recent_delete_id(i) else {
+                        break;
+                    };
+                    let selected = state.operator == OperatorKind::Custom
+                        && state.custom_auth_url == profile.auth_url
+                        && state.custom_world_url == profile.world_url
+                        && state.custom_assets_url == profile.assets_url
+                        && state.custom_zenoh_connect == profile.zenoh_connect;
+                    ui.list_row(
+                        NodeKey::new(40 + i as u32),
+                        "server",
+                        &profile.display_name,
+                        &profile.auth_url,
+                        selected,
+                        |ui| {
+                            let dk = step1_widget_key(delete_id);
+                            map.bind(dk, delete_id);
+                            ui.button_ex(dk, "Delete", ButtonVariant::Neutral);
+                            let ck = step1_widget_key(connect_id);
+                            map.bind(ck, connect_id);
+                            ui.button_ex(ck, "Connect", ButtonVariant::Primary);
+                        },
+                    );
+                }
+            });
+    }
+
+    apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
+    let mut body_layout = AdaptedLayout::default();
+    adapted_from_ui_frame(&frame, &map, &mut body_layout);
+    offset_adapted_layout(&mut body_layout, body.x, body.y);
+
+    // Federation footer pinned to content bottom (old cy0+ch-28 contract).
+    // Append before body hits so Advanced fields win hit-test on overlap (rev()).
+    {
+        use crate::system_ui::paint::AdaptedViewBuilder;
+        let mut fed = AdaptedLayout::default();
+        {
+            let mut view = AdaptedViewBuilder::new(&mut fed);
+            let browse = Rect::new(body.x, body.y + body.h - 28.0, body.w.min(320.0), 28.0);
+            view.push_control(browse, state.interact(WidgetId::OperatorFederation, BTN));
+            view.push_label(
+                Rect::new(browse.x + 10.0, browse.y + 6.0, browse.w - 20.0, 16.0),
+                "Browse federation (Coming soon)",
+                MUTED,
+                1.0,
+            );
+            view.register_hit(WidgetId::OperatorFederation, browse);
+        }
+        append_adapted_layout(out, &fed);
+    }
+
+    append_adapted_layout(out, &body_layout);
 }
 
-/// Step1 panel header: brand + centered stepper + far-right locale mock (x0137 / x0138).
-/// Returns the y just below the header for title/content.
-fn push_step1_header(
-    view: &mut PageViewBuilder<'_>,
-    state: &DashState,
-    cx: f32,
-    cy0: f32,
-    cw: f32,
-) -> f32 {
-    const MARK: f32 = 40.0;
-    const HEADER_H: f32 = 44.0;
-    const GAP: f32 = 10.0;
-    const LOCALE_W: f32 = 44.0;
-    const LOCALE_H: f32 = 28.0;
-    view.push_brand_mark(Rect::new(cx, cy0 + (HEADER_H - MARK) * 0.5, MARK, MARK));
-    view.push_label(
-        Rect::new(cx + MARK + GAP, cy0 + 12.0, 100.0, 22.0),
-        "Alchemy",
-        TEXT,
-        1.55,
-    );
-    // Mock layout: stepper centered in the panel, locale at the far right (not left of steps).
-    let step_w = 72.0;
-    let step_gap = 10.0;
-    let steps_w = step_w * 3.0 + step_gap * 2.0;
-    let sx0 = cx + (cw - steps_w) * 0.5;
-    let steps = [("1 Server", true), ("2 Sign in", false), ("3 Home", false)];
-    for (i, (label, active)) in steps.iter().enumerate() {
-        let x = sx0 + i as f32 * (step_w + step_gap);
-        view.push_label(
-            Rect::new(x, cy0 + 13.0, step_w, 18.0),
-            *label,
-            if *active { ACCENT } else { MUTED },
-            1.05,
-        );
-    }
-    let locale = Rect::new(
-        cx + cw - LOCALE_W,
-        cy0 + (HEADER_H - LOCALE_H) * 0.5,
-        LOCALE_W,
-        LOCALE_H,
-    );
-    view.push_control(locale, state.interact(WidgetId::Step1LocaleToggle, BTN));
-    view.push_label(
-        Rect::new(locale.x + 8.0, locale.y + 5.0, LOCALE_W - 16.0, 18.0),
-        if state.step1_locale_ja { "JA" } else { "EN" },
-        TEXT,
-        1.15,
-    );
-    view.register_hit(WidgetId::Step1LocaleToggle, locale);
-    cy0 + HEADER_H + 10.0
+fn step1_widget_key(id: WidgetId) -> alchemy_ui_core::NodeKey {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    id.hash(&mut h);
+    alchemy_ui_core::NodeKey::new((h.finish() as u32) | 1)
 }
 
 /// Shorten endpoint preview for the closed Advanced strip (x0132).
@@ -130,501 +360,102 @@ fn step1_preview_host(s: &str) -> &str {
     s
 }
 
-fn build_step1_operator_view_inner(
-    view: &mut PageViewBuilder<'_>,
-    state: &DashState,
-    cx: f32,
-    cy0: f32,
-    cw: f32,
-    ch: f32,
-) {
-    let content_y = push_step1_header(view, state, cx, cy0, cw);
-
-    view.push_label(
-        Rect::new(cx, content_y, cw, 26.0),
-        "Choose where to connect",
-        TEXT,
-        2.3,
-    );
-    view.push_label(
-        Rect::new(cx, content_y + 28.0, cw, 18.0),
-        "You can change this later in Settings.",
-        MUTED,
-        1.05,
-    );
-
-    // Direct sits at the same hierarchy as Connections (no heavy section title · x0132).
-    let mut y = content_y + 54.0;
-
-    let advanced_open = state.custom_advanced_open;
-    let preview_ep = if state.custom_endpoints_manual {
-        state.custom_endpoints()
-    } else {
-        expand_custom(&state.custom_host)
-    };
-    // Card height from the same offsets used when painting (x0132).
-    // Open path: FIELDS_TOP already clears the toggle row (see const comment).
-    let fields_top = STEP1_ADV_FIELDS_TOP.max(STEP1_ADV_TOGGLE_H);
-    let below_host = if advanced_open {
-        if state.custom_endpoints_manual {
-            // Note sits at fields_top + 4*stride (after the loop counter).
-            fields_top + 4.0 * STEP1_ADV_FIELD_STRIDE + STEP1_ADV_NOTE_H
-        } else {
-            // Last field: fields_top + 3*stride, height FIELD_H.
-            fields_top + 3.0 * STEP1_ADV_FIELD_STRIDE + STEP1_ADV_FIELD_H
-        }
-    } else {
-        STEP1_CLOSED_PREVIEW_TOP + STEP1_CLOSED_PREVIEW_H
-    };
-    let direct_h = STEP1_PAD + STEP1_BTN_H + STEP1_AFTER_HOST_GAP + below_host + STEP1_PAD;
-    let direct = Rect::new(cx, y, cw, direct_h);
-    let direct_selected = state.operator == OperatorKind::Custom;
-    if direct_selected {
-        view.push_card_selected(direct, CARD);
-    } else {
-        view.push_card(direct, CARD);
-    }
-
-    let field = Rect::new(
-        cx + STEP1_PAD,
-        y + STEP1_PAD,
-        (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0),
-        STEP1_BTN_H,
-    );
-    let connect_custom = Rect::new(
-        field.x + field.w + STEP1_GAP,
-        y + STEP1_PAD,
-        STEP1_CONNECT_W,
-        STEP1_BTN_H,
-    );
-    let focused = state.custom_host_focus;
-    let field_selected = focused && state.field_select_all;
-    let fc = if field_selected {
-        FIELD_SELECT
-    } else if focused {
-        FIELD_FOCUS
-    } else {
-        FIELD
-    };
-    view.push_control(field, state.interact(WidgetId::OperatorCustomHost, fc));
-    let mut shown = state.custom_host.clone();
-    if focused && !state.ime_preedit_paint.is_empty() {
-        shown.push_str(&state.ime_preedit_paint);
-    }
-    if shown.is_empty() {
-        shown = if focused {
-            "_".into()
-        } else {
-            CUSTOM_DEFAULT_HOST.into()
-        };
-    } else if focused && !field_selected {
-        shown.push('_');
-    }
-    let host_icon_x = field.x + 8.0;
-    let host_icon_y = field.y + (STEP1_BTN_H - STEP1_ICON) * 0.5;
-    view.push_icon(
-        Rect::new(host_icon_x, host_icon_y, STEP1_ICON, STEP1_ICON),
-        "link",
-    );
-    let host_text_x = host_icon_x + STEP1_ICON + STEP1_ICON_GAP;
-    view.push_label(
-        Rect::new(
-            host_text_x,
-            field.y + 7.0,
-            (field.x + field.w - 8.0 - host_text_x).max(40.0),
-            18.0,
-        ),
-        &shown,
-        TEXT,
-        1.15,
-    );
-    view.register_hit(WidgetId::OperatorCustomHost, field);
-
-    view.push_control(
-        connect_custom,
-        state.interact(WidgetId::OperatorCustom, ACCENT),
-    );
-    view.push_label(
-        Rect::new(
-            connect_custom.x + 12.0,
-            connect_custom.y + 7.0,
-            connect_custom.w - 24.0,
-            18.0,
-        ),
-        "Connect",
-        TEXT,
-        1.2,
-    );
-    view.register_hit(WidgetId::OperatorCustom, connect_custom);
-
-    let adv_y = y + STEP1_PAD + STEP1_BTN_H + STEP1_AFTER_HOST_GAP;
-    let adv_toggle = Rect::new(
-        cx + STEP1_PAD,
-        adv_y,
-        STEP1_ADV_TOGGLE_W,
-        STEP1_ADV_TOGGLE_H,
-    );
-    let adv_label = if advanced_open {
-        "Advanced (hide)"
-    } else {
-        "Advanced"
-    };
-    view.push_label(
-        adv_toggle,
-        adv_label,
-        state.interact(WidgetId::OperatorCustomAdvanced, MUTED),
-        1.0,
-    );
-    view.register_hit(WidgetId::OperatorCustomAdvanced, adv_toggle);
-
-    if advanced_open {
-        let fields = [
-            (
-                CustomEndpointField::Auth,
-                state.custom_auth_url.as_str(),
-                "https://example.com",
-            ),
-            (
-                CustomEndpointField::World,
-                state.custom_world_url.as_str(),
-                "https://example.com",
-            ),
-            (
-                CustomEndpointField::Assets,
-                state.custom_assets_url.as_str(),
-                "https://example.com",
-            ),
-            (
-                CustomEndpointField::Relay,
-                state.custom_zenoh_connect.as_str(),
-                "tls/relay.example.com:7447",
-            ),
-        ];
-        let mut row_y = adv_y + fields_top;
-        for (field, value, placeholder) in fields {
-            let label_w = 56.0;
-            view.push_label(
-                Rect::new(cx + STEP1_PAD, row_y + 5.0, label_w, 16.0),
-                field.label(),
-                MUTED,
-                0.95,
-            );
-            let row_field = Rect::new(
-                cx + STEP1_PAD + label_w + 6.0,
-                row_y,
-                (cw - STEP1_PAD * 2.0 - label_w - 6.0).max(80.0),
-                STEP1_ADV_FIELD_H,
-            );
-            let focused = state.custom_endpoint_focus == Some(field);
-            let selected = focused && state.field_select_all;
-            let fc = if selected {
-                FIELD_SELECT
-            } else if focused {
-                FIELD_FOCUS
-            } else {
-                FIELD
-            };
-            view.push_control(row_field, state.interact(field.widget_id(), fc));
-            let mut shown = value.to_string();
-            if focused && !state.ime_preedit_paint.is_empty() {
-                shown.push_str(&state.ime_preedit_paint);
-            }
-            if shown.is_empty() {
-                shown = if focused {
-                    "_".into()
-                } else {
-                    placeholder.into()
-                };
-            } else if focused && !selected {
-                shown.push('_');
-            }
-            view.push_label(
-                Rect::new(
-                    row_field.x + 6.0,
-                    row_field.y + 4.0,
-                    row_field.w - 12.0,
-                    16.0,
-                ),
-                &shown,
-                if value.is_empty() && !focused {
-                    MUTED
-                } else {
-                    TEXT
-                },
-                0.95,
-            );
-            view.register_hit(field.widget_id(), row_field);
-            row_y += STEP1_ADV_FIELD_STRIDE;
-        }
-        if state.custom_endpoints_manual {
-            view.push_label(
-                Rect::new(
-                    cx + STEP1_PAD,
-                    row_y,
-                    cw - STEP1_PAD * 2.0,
-                    STEP1_ADV_NOTE_H,
-                ),
-                "Individual mode - Connect uses these four URLs",
-                MUTED,
-                0.9,
-            );
-        }
-    } else {
-        // One-line host-only preview (full URLs live under Advanced · x0132).
-        // Recent rows still show raw auth_url (identity); that is intentional.
-        let preview = format!(
-            "{} · {} · {} · {}",
-            step1_preview_host(&preview_ep.auth_url),
-            step1_preview_host(&preview_ep.world_url),
-            step1_preview_host(&preview_ep.assets_url),
-            step1_preview_host(&preview_ep.zenoh_connect)
-        );
-        view.push_label(
-            Rect::new(
-                cx + STEP1_PAD,
-                adv_y + STEP1_CLOSED_PREVIEW_TOP,
-                cw - STEP1_PAD * 2.0,
-                STEP1_CLOSED_PREVIEW_H,
-            ),
-            &preview,
-            MUTED,
-            0.8,
-        );
-    }
-    y += direct_h + 14.0;
-
-    view.push_label(Rect::new(cx, y, cw, 16.0), "Connections", MUTED, 1.1);
-    y += 20.0;
-
-    let row_h = STEP1_ROW_H;
-    let row = Rect::new(cx, y, cw, row_h);
-    // FRICK preset has Connect only; Recent rows reserve Delete width so labels align.
-    // Icon column (x0136) shares the label budget.
-    let icon_col = STEP1_ICON + STEP1_ICON_GAP;
-    let frick_label_w = (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_GAP - icon_col).max(100.0);
-    let recent_label_w =
-        (cw - STEP1_PAD * 2.0 - STEP1_CONNECT_W - STEP1_DELETE_W - STEP1_GAP * 2.0 - icon_col)
-            .max(80.0);
-    let frick_selected = state.operator == OperatorKind::Official;
-    if frick_selected {
-        view.push_card_selected(row, CARD);
-    } else {
-        view.push_card(row, CARD);
-    }
-    let frick_icon_x = cx + STEP1_PAD;
-    let frick_icon_y = y + (row_h - STEP1_ICON) * 0.5;
-    view.push_icon(
-        Rect::new(frick_icon_x, frick_icon_y, STEP1_ICON, STEP1_ICON),
-        "server",
-    );
-    let frick_text_x = frick_icon_x + icon_col;
-    view.push_label(
-        Rect::new(frick_text_x, y + 8.0, frick_label_w, 18.0),
-        FRICK_PUBLIC_DISPLAY_NAME,
-        TEXT,
-        1.35,
-    );
-    view.push_label(
-        Rect::new(frick_text_x, y + 28.0, frick_label_w, 16.0),
-        FRICK_PUBLIC_DISPLAY_HOST,
-        MUTED,
-        1.0,
-    );
-    let connect_frick = Rect::new(
-        cx + cw - STEP1_PAD - STEP1_CONNECT_W,
-        y + (row_h - STEP1_BTN_H) * 0.5,
-        STEP1_CONNECT_W,
-        STEP1_BTN_H,
-    );
-    view.push_control(
-        connect_frick,
-        state.interact(WidgetId::OperatorOfficial, ACCENT),
-    );
-    view.push_label(
-        Rect::new(
-            connect_frick.x + 12.0,
-            connect_frick.y + 7.0,
-            connect_frick.w - 24.0,
-            18.0,
-        ),
-        "Connect",
-        TEXT,
-        1.2,
-    );
-    view.register_hit(WidgetId::OperatorOfficial, connect_frick);
-    y += row_h + 8.0;
-
-    // No Step1 scroll yet: only paint rows that fit above the Federation footer.
-    // Count by first-row height then stride (x0138/x0139: header + bottom bar shrink space).
-    let browse_top = cy0 + ch - 28.0;
-    let row_stride = row_h + 8.0;
-    let space_for_recent = (browse_top - 4.0 - y).max(0.0);
-    let fit_slots = if space_for_recent + 1e-3 < row_h {
-        0
-    } else {
-        1 + ((space_for_recent - row_h) / row_stride).floor() as usize
-    };
-    let recent_slots = state
-        .connection_profiles
-        .len()
-        .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
-        .min(fit_slots);
-    for i in 0..recent_slots {
-        let Some(profile) = state.connection_profiles.get(i) else {
-            break;
-        };
-        let Some(connect_id) = recent_connect_id(i) else {
-            break;
-        };
-        let Some(delete_id) = recent_delete_id(i) else {
-            break;
-        };
-        let row = Rect::new(cx, y, cw, row_h);
-        let selected = state.operator == OperatorKind::Custom
-            && state.custom_auth_url == profile.auth_url
-            && state.custom_world_url == profile.world_url
-            && state.custom_assets_url == profile.assets_url
-            && state.custom_zenoh_connect == profile.zenoh_connect;
-        if selected {
-            view.push_card_selected(row, CARD);
-        } else {
-            view.push_card(row, CARD);
-        }
-        let recent_icon_x = cx + STEP1_PAD;
-        let recent_icon_y = y + (row_h - STEP1_ICON) * 0.5;
-        view.push_icon(
-            Rect::new(recent_icon_x, recent_icon_y, STEP1_ICON, STEP1_ICON),
-            "server",
-        );
-        let recent_text_x = recent_icon_x + icon_col;
-        view.push_label(
-            Rect::new(recent_text_x, y + 8.0, recent_label_w, 18.0),
-            &profile.display_name,
-            TEXT,
-            1.35,
-        );
-        view.push_label(
-            Rect::new(recent_text_x, y + 28.0, recent_label_w, 16.0),
-            &profile.auth_url,
-            MUTED,
-            1.0,
-        );
-        let btn_y = y + (row_h - STEP1_BTN_H) * 0.5;
-        let delete = Rect::new(
-            cx + cw - STEP1_PAD - STEP1_CONNECT_W - STEP1_GAP - STEP1_DELETE_W,
-            btn_y,
-            STEP1_DELETE_W,
-            STEP1_BTN_H,
-        );
-        let connect = Rect::new(
-            cx + cw - STEP1_PAD - STEP1_CONNECT_W,
-            btn_y,
-            STEP1_CONNECT_W,
-            STEP1_BTN_H,
-        );
-        view.push_control(delete, state.interact(delete_id, BTN));
-        view.push_label(
-            Rect::new(delete.x + 8.0, delete.y + 7.0, delete.w - 16.0, 18.0),
-            "Delete",
-            TEXT,
-            1.1,
-        );
-        view.register_hit(delete_id, delete);
-        view.push_control(connect, state.interact(connect_id, ACCENT));
-        view.push_label(
-            Rect::new(connect.x + 12.0, connect.y + 7.0, connect.w - 24.0, 18.0),
-            "Connect",
-            TEXT,
-            1.2,
-        );
-        view.register_hit(connect_id, connect);
-        y += row_stride;
-    }
-
-    let browse = Rect::new(cx, browse_top, cw.min(320.0), 28.0);
-    view.push_control(browse, state.interact(WidgetId::OperatorFederation, BTN));
-    view.push_label(
-        Rect::new(browse.x + 10.0, browse.y + 6.0, browse.w - 20.0, 16.0),
-        "Browse federation (Coming soon)",
-        MUTED,
-        1.0,
-    );
-    view.register_hit(WidgetId::OperatorFederation, browse);
-}
-
 pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashState) {
+    use crate::system_ui::paint::{append_adapted_layout, AdaptedViewBuilder};
+    use crate::system_ui::ui_bridge::{
+        adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
+    };
+    use alchemy_ui_core::{
+        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder, UiFrame,
+    };
+    use alchemy_ui_text::DefaultShaper;
+
     let shell = step1_float_shell_rect(state);
     let body = step1_content_rect(shell);
-    let mut view = PageViewBuilder::new(out);
-    view.push_shell(shell, BG);
-    build_federation_stub_view_inner(&mut view, state, body.x, body.y, body.w, body.h);
-}
+    {
+        let mut shell_layout = AdaptedLayout::default();
+        {
+            let mut view = AdaptedViewBuilder::new(&mut shell_layout);
+            view.push_shell(shell, BG);
+        }
+        *out = shell_layout;
+    }
 
-fn build_federation_stub_view_inner(
-    view: &mut PageViewBuilder<'_>,
-    state: &DashState,
-    cx: f32,
-    cy0: f32,
-    cw: f32,
-    ch: f32,
-) {
-    let content_y = push_step1_header(view, state, cx, cy0, cw);
-    view.push_label(
-        Rect::new(cx, content_y, cw, 22.0),
-        "Browse federation",
-        MUTED,
-        1.2,
-    );
-    view.push_label(
-        Rect::new(cx, content_y + 36.0, cw, 24.0),
-        "Federation directory (Coming soon)",
-        TEXT,
-        2.0,
-    );
-    let panels_top = content_y + 72.0;
-    let panels_h = (ch - (content_y - cy0) - 140.0).max(80.0);
-    let panel = Rect::new(cx, panels_top, cw * 0.62, panels_h);
-    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.18, 1.0));
-    view.push_label(
-        Rect::new(panel.x + 16.0, panel.y + 16.0, panel.w - 32.0, 20.0),
-        "Search or enter URL... (unavailable)",
-        MUTED,
-        1.0,
-    );
-    view.push_label(
-        Rect::new(panel.x + 16.0, panel.y + 56.0, panel.w - 32.0, 60.0),
-        "No federation hubs listed yet.\nComing soon.",
-        TEXT,
-        1.3,
-    );
-    let detail = Rect::new(cx + cw * 0.66, panels_top, cw * 0.34, panels_h);
-    view.push_rect(detail, Color::rgba(0.10, 0.11, 0.15, 1.0));
-    view.push_label(
-        Rect::new(detail.x + 12.0, detail.y + 16.0, detail.w - 24.0, 40.0),
-        "alchemy-node-info.json\n(stub)",
-        MUTED,
-        1.0,
-    );
-    view.push_label(
-        Rect::new(
-            detail.x + 12.0,
-            detail.y + detail.h - 80.0,
-            detail.w - 24.0,
-            40.0,
-        ),
-        "CONNECT disabled",
-        MUTED,
-        1.2,
-    );
-    let back = Rect::new(cx + cw - 140.0, cy0 + ch - 52.0, 120.0, 40.0);
-    view.push_rect(back, state.interact(WidgetId::FederationStubBack, BTN));
-    view.push_label(
-        Rect::new(back.x + 28.0, back.y + 10.0, 80.0, 20.0),
-        "BACK",
-        TEXT,
-        1.5,
-    );
-    view.register_hit(WidgetId::FederationStubBack, back);
+    let mut frame = UiFrame::new(Theme::DEFAULT);
+    let mut shaper = DefaultShaper::default();
+    let mut map = NodeWidgetMap::new();
+    {
+        let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(body.w, body.h), 0, &mut shaper);
+        ui.column(NodeKey::new(1))
+            .gap(2)
+            .pad(0)
+            .w_full()
+            .show(|ui| {
+                ui.row(NodeKey::new(2))
+                    .gap(1)
+                    .px(0)
+                    .py(0)
+                    .items_center()
+                    .w_full()
+                    .h(44.0)
+                    .justify_between()
+                    .show(|ui| {
+                        ui.row(NodeKey::new(3)).gap(2).items_center().show(|ui| {
+                            ui.brand_mark(NodeKey::new(4), 40.0);
+                            ui.text(NodeKey::new(5), "Alchemy")
+                                .size(TextSize::Lg)
+                                .color(TextColor::Content)
+                                .show();
+                        });
+                        ui.row(NodeKey::new(6)).gap(2).items_center().show(|ui| {
+                            for (i, (label, active)) in
+                                [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
+                                    .iter()
+                                    .enumerate()
+                            {
+                                ui.text(NodeKey::new(70 + i as u32), *label)
+                                    .size(TextSize::Sm)
+                                    .color(if *active {
+                                        TextColor::Accent
+                                    } else {
+                                        TextColor::Muted
+                                    })
+                                    .show();
+                            }
+                        });
+                        let locale_k = step1_widget_key(WidgetId::Step1LocaleToggle);
+                        map.bind(locale_k, WidgetId::Step1LocaleToggle);
+                        ui.button_ex(
+                            locale_k,
+                            if state.step1_locale_ja { "JA" } else { "EN" },
+                            ButtonVariant::Neutral,
+                        );
+                    });
+                ui.text(NodeKey::new(10), "Browse federation")
+                    .size(TextSize::Sm)
+                    .color(TextColor::Muted)
+                    .show();
+                ui.text(NodeKey::new(11), "Federation directory (Coming soon)")
+                    .size(TextSize::Xl)
+                    .color(TextColor::Content)
+                    .show();
+                ui.text(
+                    NodeKey::new(12),
+                    "No federation hubs listed yet. Coming soon.",
+                )
+                .size(TextSize::Base)
+                .color(TextColor::Muted)
+                .show();
+                let back_k = step1_widget_key(WidgetId::FederationStubBack);
+                map.bind(back_k, WidgetId::FederationStubBack);
+                ui.button_ex(back_k, "BACK", ButtonVariant::Neutral);
+            });
+    }
+    apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
+    let mut body_layout = AdaptedLayout::default();
+    adapted_from_ui_frame(&frame, &map, &mut body_layout);
+    offset_adapted_layout(&mut body_layout, body.x, body.y);
+    append_adapted_layout(out, &body_layout);
 }
 
 const MAIN_PUBLIC_ROW_IDS: [WidgetId; 8] = [

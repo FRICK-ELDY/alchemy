@@ -77,15 +77,12 @@ const fn glass_color(c: crate::spatial_lens::GlassColor) -> Color {
 const BG: Color = glass_color(crate::spatial_lens::glass::SHELL_FILL);
 /// Translucent wash behind Step1 floating shell (not opaque SHELL_FILL · x0135).
 const STEP1_SCENE_DIM: Color = Color::rgba(0.03, 0.04, 0.06, 0.42);
-const BAR: Color = glass_color(crate::spatial_lens::glass::CHROME_FILL);
 const ACCENT: Color = glass_color(crate::spatial_lens::glass::ACCENT);
 const DANGER: Color = glass_color(crate::spatial_lens::glass::DANGER);
 const TEXT: Color = glass_color(crate::spatial_lens::glass::TEXT);
 const MUTED: Color = glass_color(crate::spatial_lens::glass::MUTED);
-const TAB_ON: Color = glass_color(crate::spatial_lens::glass::TAB_ON);
 const BTN: Color = glass_color(crate::spatial_lens::glass::CONTROL_IDLE);
 const BTN_DANGER: Color = glass_color(crate::spatial_lens::glass::CONTROL_DANGER);
-const ICON_HOT: Color = glass_color(crate::spatial_lens::glass::CONTROL_HOT);
 const FIELD: Color = glass_color(crate::spatial_lens::glass::FIELD_IDLE);
 const FIELD_FOCUS: Color = glass_color(crate::spatial_lens::glass::FIELD_FOCUS);
 /// Soft accent wash for select-all (not CTA · x0134).
@@ -124,6 +121,7 @@ trait PageViewDashExt {
     fn push_card(&mut self, rect: Rect, color: Color);
 
     /// G0 card with selection edge (cyan border · x0130).
+    #[allow(dead_code)] // Settings/Home still; Step1 uses UiBuilder list_row/card_ex.
     fn push_card_selected(&mut self, rect: Rect, color: Color);
 
     /// G0 control / field / button (radius 6 / border 1 · x0130).
@@ -170,6 +168,7 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
         );
     }
 
+    #[allow(dead_code)]
     fn push_card_selected(&mut self, rect: Rect, color: Color) {
         self.push_rect_styled(
             rect,
@@ -299,7 +298,6 @@ pub(crate) fn build_page_view(out: &mut AdaptedLayout, state: &DashState, kind: 
 mod tests {
     use super::metrics::laser_show_reset_widths;
     use super::*;
-    use crate::system_ui::paint::to_ui_color;
     use alchemy_ui_core::PaintKind;
 
     fn settings_view(state: &DashState) -> AdaptedLayout {
@@ -593,9 +591,8 @@ mod tests {
             .find(|hit| hit.widget == WidgetId::TabRoom)
             .map(|hit| hit.rect)
             .expect("TabRoom");
-        let home_active = to_ui_color(Color::rgba(0.18, 0.28, 0.42, 0.95));
-        let room_active = to_ui_color(Color::rgba(0.16, 0.28, 0.30, 0.95));
-        // Idle tabs get a transparent hit-sized rect (hit=paint); active uses the tab tint.
+        let home_active = alchemy_ui_core::Theme::DEFAULT.colors.tab_on;
+        // Idle tabs get a transparent hit-sized rect (hit=paint); active uses Theme tab_on.
         assert!(
             chrome.paint.prims.iter().any(|p| {
                 p.kind == PaintKind::Rect && p.rect == home_hit && p.color == home_active
@@ -604,7 +601,7 @@ mod tests {
         );
         assert!(
             !chrome.paint.prims.iter().any(|p| {
-                p.kind == PaintKind::Rect && p.rect == room_hit && p.color == room_active
+                p.kind == PaintKind::Rect && p.rect == room_hit && p.color == home_active
             }),
             "Room tab must not keep active highlight after heal"
         );

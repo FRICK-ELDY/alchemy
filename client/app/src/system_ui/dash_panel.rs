@@ -675,7 +675,9 @@ mod tests {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: TEXT,
         });
+        overlay.paint.extras.push(alchemy_ui_core::PaintExtra::None);
         overlay.paint.ranges.push(PrimRange {
             key: NodeKey::new(0),
             start: 0,
@@ -863,7 +865,9 @@ mod tests {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: TEXT,
         });
+        chrome.paint.extras.push(alchemy_ui_core::PaintExtra::None);
         chrome.paint.ranges.push(PrimRange {
             key: NodeKey::new(1),
             start: 1,
@@ -936,7 +940,9 @@ mod tests {
             radius_dp: 0.0,
             border_dp: 0.0,
             interactive_control: false,
+            base_color: TEXT,
         });
+        board.paint.extras.push(alchemy_ui_core::PaintExtra::None);
         board.paint.ranges.push(PrimRange {
             key: NodeKey::new(0),
             start: 0,

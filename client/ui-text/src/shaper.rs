@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use alchemy_ui_core::{FontId, ShapedRun, TextShaper};
+use alchemy_ui_core::{FontId, LineMetrics as CoreLineMetrics, ShapedRun, TextShaper};
 
 use crate::atlas::{metrics_for, select_atlas, AtlasKind, ASCII_BASE, FLAG_RASTER};
 use crate::chain::{FontChain, BUNDLED_DEFAULT};
-use crate::layout::{layout_ascii_glyphs, measure_ascii_width, LayoutAscii};
+use crate::layout::{layout_ascii_glyphs, measure_ascii_width, measure_line, LayoutAscii};
 
 const MEASURE_LRU_CAP: usize = 256;
 
@@ -118,6 +118,17 @@ impl TextShaper for DefaultShaper {
         self.measure_cache.insert(key, w);
         self.measure_order.push(key);
         w
+    }
+
+    fn measure_line(&mut self, text: &str, font_id: FontId, size_dp: f32) -> CoreLineMetrics {
+        let _ = font_id;
+        let m = measure_line(text, size_dp);
+        CoreLineMetrics {
+            width: m.width,
+            ascent: m.ascent,
+            descent: m.descent,
+            line_height: m.line_height,
+        }
     }
 }
 
