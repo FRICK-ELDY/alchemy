@@ -153,7 +153,8 @@ impl ColorRoles {
         row_select: Color::new(0.188, 0.353, 0.549, 1.0),
         field_idle: Color::new(0.10, 0.11, 0.14, 1.0),
         field_focus: Color::new(0.16, 0.22, 0.34, 1.0),
-        accent: Color::new(0.35, 0.45, 0.95, 1.0),
+        // Mock CTA teal ≈ #4FD1C5 (x0133); SELECT_RING stays separate for selection edge.
+        accent: Color::new(0.31, 0.82, 0.77, 1.0),
         danger: Color::new(0.75, 0.20, 0.22, 1.0),
         text: Color::new(0.92, 0.93, 0.95, 1.0),
         muted: Color::new(0.65, 0.68, 0.72, 1.0),
