@@ -2358,6 +2358,7 @@ impl App {
             &mut self.ui,
             &self.shared,
             &mut self.zenoh,
+            &mut self.auth_job,
             pending,
         );
     }

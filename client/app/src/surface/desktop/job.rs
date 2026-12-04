@@ -49,6 +49,8 @@ pub(super) enum AuthJobOutcome {
     },
     WorldsList {
         result: Result<Vec<world_api::RoomSummary>, String>,
+        /// Request used `?mine=1` (Organizing). Must match the tab still showing when applied.
+        mine_only: bool,
     },
     /// Mid-flight paced inventory spawn (does not clear `auth_job`).
     InventoryTakeOutProgress {
@@ -175,7 +177,11 @@ mod tests {
             status: "done".into(),
         }
         .is_mid_flight_progress());
-        assert!(!AuthJobOutcome::WorldsList { result: Ok(vec![]) }.is_mid_flight_progress());
+        assert!(!AuthJobOutcome::WorldsList {
+            result: Ok(vec![]),
+            mine_only: false,
+        }
+        .is_mid_flight_progress());
         assert!(!AuthJobOutcome::LoginFailed("x".into()).is_mid_flight_progress());
     }
 
