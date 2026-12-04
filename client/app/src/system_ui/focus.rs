@@ -31,6 +31,12 @@ pub fn accepts_text_input(state: &DashState) -> bool {
     if state.shell != OnboardingShell::Dash {
         return false;
     }
+    if state.tab == DashTab::Settings
+        && (state.custom_host_focus || state.custom_endpoint_focus.is_some())
+    {
+        // Settings Connection profile edit (x0129) — same fields as Step1 Advanced.
+        return true;
+    }
     if allows_settings_room_edit(state) {
         return true;
     }

@@ -1,6 +1,6 @@
 # x0129 — Settings から接続先を変更・編集
 
-> **ID:** `x0129` · **slug:** `settings-connection-profile` · **status:** `planned` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0128]`  
+> **ID:** `x0129` · **slug:** `settings-connection-profile` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0128]`  
 > **優先度:** 「あとから変更できる」副題の実体化
 
 体感 1 文: Settings から接続先（FRICK public / Recent プロファイル）を切り替え・編集でき、Step1 副題の約束がログイン後も守られる。
@@ -40,9 +40,9 @@ Settings → Connection profile（接続先）
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | Settings 面: 現行表示 + 一覧切替 | planned |
-| 2 | 編集（x0127 UI 再利用）+ 適用ゲート | planned |
-| 3 | Step1 / Settings の prefs 一致テスト | planned |
+| 1 | Settings 面: 現行表示 + 一覧切替 | **done** |
+| 2 | 編集（x0127 UI 再利用）+ 適用ゲート | **done** |
+| 3 | Step1 / Settings の prefs 一致テスト | **done** |
 
 ## 完了条件
 

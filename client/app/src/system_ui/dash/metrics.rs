@@ -11,6 +11,11 @@ pub(super) const SETTINGS_LASER_ROWS_TOP: f32 = 80.0;
 pub(super) const SETTINGS_LASER_ROW_H: f32 = 54.0;
 pub(super) const SETTINGS_LASER_PAD_AFTER: f32 = 12.0;
 
+/// Settings Connection profile block (x0129) — between Laser and Server Operator.
+pub(super) const SETTINGS_CONN_PAD_AFTER: f32 = 16.0;
+pub(super) const SETTINGS_CONN_SWITCH_ROW_H: f32 = 40.0;
+pub(super) const SETTINGS_CONN_SWITCH_GAP: f32 = 8.0;
+
 pub(super) fn settings_laser_block_h() -> f32 {
     SETTINGS_LASER_ROWS_TOP
         + (LaserFloatParam::ALL.len() as f32) * SETTINGS_LASER_ROW_H
@@ -38,8 +43,39 @@ pub(super) fn laser_show_reset_widths(row_w: f32) -> (f32, f32, f32) {
     (show_w, gap, reset_w)
 }
 
-pub(super) fn settings_server_operator_y() -> f32 {
+pub(super) fn settings_connection_profile_y() -> f32 {
     SETTINGS_LASER_Y + settings_laser_block_h()
+}
+
+/// Height of Connection profile section from its local y=0 (title → edit → pad).
+/// Keep in sync with [`super::settings::build_settings_view`] Connection profile offsets.
+pub(super) fn settings_connection_profile_block_h(state: &DashState) -> f32 {
+    let recent_n = state
+        .connection_profiles
+        .len()
+        .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS) as f32;
+    // title(+26) + hint(+36) + Current(+22) + name(+20) + summary(+36) + Switch(+20)
+    let before_rows = 26.0 + 36.0 + 22.0 + 20.0 + 36.0 + 20.0;
+    let frick = SETTINGS_CONN_SWITCH_ROW_H + SETTINGS_CONN_SWITCH_GAP;
+    let recent = recent_n * (SETTINGS_CONN_SWITCH_ROW_H + SETTINGS_CONN_SWITCH_GAP);
+    let edit_header = 24.0;
+    let edit_body = if state.custom_advanced_open {
+        let manual_note = if state.custom_endpoints_manual {
+            18.0
+        } else {
+            0.0
+        };
+        // host+Apply row + Advanced toggle + 4 fields + optional note
+        44.0 + 26.0 + 4.0 * 34.0 + manual_note
+    } else {
+        // host+Apply + Advanced toggle + compact preview
+        44.0 + 26.0 + 20.0
+    };
+    before_rows + frick + recent + edit_header + edit_body + SETTINGS_CONN_PAD_AFTER
+}
+
+pub(super) fn settings_server_operator_y(state: &DashState) -> f32 {
+    settings_connection_profile_y() + settings_connection_profile_block_h(state)
 }
 
 /// Organizing body content height (from body top). Keep in sync with
@@ -57,7 +93,7 @@ pub(super) fn organizing_content_height(state: &DashState) -> f32 {
 /// Local content height for Settings (from panel top). Derived from layout offsets -
 /// includes optional in-session status banner under Server Operator.
 pub(super) fn settings_content_height(state: &DashState) -> f32 {
-    let so = settings_server_operator_y();
+    let so = settings_server_operator_y(state);
     let adv = if state.session_shell_active() && !state.home_status.is_empty() {
         so + 152.0
     } else {

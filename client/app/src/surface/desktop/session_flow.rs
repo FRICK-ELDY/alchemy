@@ -2054,7 +2054,9 @@ pub(super) fn start_worlds_catalog_refresh(
     });
 }
 
-/// Step1 Apply: retarget endpoints + drop stale Zenoh so the next join uses the new cluster.
+/// Step1 / Settings Apply: retarget endpoints + drop stale Zenoh so the next join uses
+/// the new cluster. When a login session exists (Settings switch · x0129), clear tokens
+/// and remember-me so re-auth targets the new Auth URL (no hot-swap).
 pub(super) fn apply_operator_endpoints(
     ui: &mut SystemUi,
     shared: &SharedState,
@@ -2063,6 +2065,11 @@ pub(super) fn apply_operator_endpoints(
     if ui.state.operator == OperatorKind::Federation {
         return;
     }
+    let had_access = shared
+        .auth
+        .lock()
+        .ok()
+        .is_some_and(|g| g.access_token.is_some());
     let custom_ep = ui.state.custom_endpoints();
     let ep = endpoints_for(
         ui.state.operator,
@@ -2076,6 +2083,13 @@ pub(super) fn apply_operator_endpoints(
     shared
         .room_bus_started
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    if had_access {
+        if let Ok(mut gate) = shared.auth.lock() {
+            gate.clear_session();
+        }
+        let key = operator_prefs::clear_session_rmw();
+        operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
+    }
     let operator = ui.state.operator;
     let custom_host = ui.state.custom_host.clone();
     let custom_manual = ui.state.custom_endpoints_manual;

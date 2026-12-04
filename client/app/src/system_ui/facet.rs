@@ -84,6 +84,18 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::TurnModeToggle
         | WidgetId::HotswitchAutoToggle
         | WidgetId::ServerOperatorToggle
+        | WidgetId::SettingsConnSwitchFrick
+        | WidgetId::SettingsConnRecent0
+        | WidgetId::SettingsConnRecent1
+        | WidgetId::SettingsConnRecent2
+        | WidgetId::SettingsConnRecent3
+        | WidgetId::SettingsConnApply
+        | WidgetId::SettingsConnHost
+        | WidgetId::SettingsConnAdvanced
+        | WidgetId::SettingsConnAuth
+        | WidgetId::SettingsConnWorld
+        | WidgetId::SettingsConnAssets
+        | WidgetId::SettingsConnRelay
         | WidgetId::LaserShowInDesktopToggle
         | WidgetId::LaserResetDefaults
         | WidgetId::LaserSmoothDec

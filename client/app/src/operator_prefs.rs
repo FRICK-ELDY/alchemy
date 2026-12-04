@@ -3,10 +3,11 @@
 //! Guarantees: OFFICIAL vs CUSTOM endpoint expansion; Custom Advanced individual
 //! mode (`custom_endpoints_manual` + stored Endpoints); Recent connection
 //! profiles (`profiles[]`: display name + 4 endpoints, Auth-URL keyed, no
-//! refresh secrets — x0128); disk prefs for operator choice, optional
-//! `refresh_vault_key` (OS vault id only), last_login_at (7-day gate); no
-//! secrets in logs; prefs JSON never serializes refresh secret (x00cf).
-//! Non-guarantees: Federation directory; Settings profile editor (x0129);
+//! refresh secrets — x0128); Settings Connection profile reads/writes the same
+//! prefs (x0129); disk prefs for operator choice, optional `refresh_vault_key`
+//! (OS vault id only), last_login_at (7-day gate); no secrets in logs; prefs
+//! JSON never serializes refresh secret (x00cf).
+//! Non-guarantees: Federation directory; profile JSON / deep-link paste;
 //! host-server env sync; vault availability (headless → session-only); Custom
 //! inventing auth./world. subdomains (Official-only layout).
 //!
