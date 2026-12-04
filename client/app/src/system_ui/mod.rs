@@ -1205,7 +1205,7 @@ impl SystemUi {
                 self.state.tab = DashTab::Inventory;
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
-                // Desktop syncs Manifest scene mesh list without Drive HTTP (x006e).
+                // Desktop loads Drive list + scene meshes on open (#431).
                 UiAction::InventoryOpen
             }
             WidgetId::TabRoom => {
@@ -2398,7 +2398,7 @@ pub enum UiAction {
     ServerOperatorChanged,
     /// Settings Laser knobs changed (persist to laser prefs - x00ee).
     LaserConfigChanged,
-    /// Inventory: tab opened - sync scene mesh list from SharedState (x006e).
+    /// Inventory: tab opened - Drive list + scene mesh sync (#431).
     InventoryOpen,
     /// Inventory: reload Drive nodes from assets (x006d).
     InventoryRefresh,

@@ -95,7 +95,7 @@ pub(super) fn inventory_refresh(ui: &mut SystemUi, shared: &SharedState) {
         .filter_map(|&i| ui.state.scene_meshes.get(i).map(|(eid, _)| *eid))
         .collect();
     ui.state.scene_meshes = shared.scene_meshes();
-    // Keep Desktop/XR scene multi-select across Drive Refresh (XR Open stacks Refresh).
+    // Keep Desktop/XR scene multi-select across Drive Refresh (Open delegates here, #431).
     ui.state.scene_selected = rematch_scene_selection(&ui.state.scene_meshes, &prev_scene);
     match token {
         Some(access) => match crate::inventory::list_drive_nodes(&assets, &access) {
@@ -124,27 +124,9 @@ pub(super) fn inventory_refresh(ui: &mut SystemUi, shared: &SharedState) {
     ui.rebuild();
 }
 
-/// Inventory tab open: scene list re-sync without Drive HTTP (x006e).
+/// Inventory tab open: Drive list + scene re-sync (same path as Refresh, #431).
 pub(super) fn inventory_open(ui: &mut SystemUi, shared: &SharedState) {
-    if ui.state.inventory_blocked() {
-        ui.state.tab = DashTab::Home;
-        ui.state.home_status = "Inventory is available when Live (x007f)".into();
-        ui.mark_dash_chrome_dirty();
-        ui.mark_dash_form_dirty();
-        ui.rebuild();
-        return;
-    }
-    // Scene list is Manifest-derived; refresh without Drive HTTP (x006e).
-    let prev_scene: Vec<u32> = ui
-        .state
-        .scene_selected
-        .iter()
-        .filter_map(|&i| ui.state.scene_meshes.get(i).map(|(eid, _)| *eid))
-        .collect();
-    ui.state.scene_meshes = shared.scene_meshes();
-    ui.state.scene_selected = rematch_scene_selection(&ui.state.scene_meshes, &prev_scene);
-    publish_inventory_mirror_from_ui(ui, shared);
-    ui.rebuild();
+    inventory_refresh(ui, shared);
 }
 
 /// Drive take_out + paced EditSpawn puts on the auth worker (x007f / x0098).
