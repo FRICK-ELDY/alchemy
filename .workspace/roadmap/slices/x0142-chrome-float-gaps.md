@@ -15,7 +15,8 @@
 |:---|:---|
 | `Step1Operator` / `Step1FederationStub` / `Step2Auth` で上下 chrome が `CHROME_EDGE` インセット＋`card_payload` 角丸 | MainHub / Dash の端付きフラットバー変更 |
 | 中央シェルが上下バー＋`CHROME_STACK_GAP` と重ならない | 余白・半径のモック完全一致 |
-| Sign in 中央パネルも角丸（`push_shell`） | 上バー mic 列の MSDF 化 |
+| 中央シェル横幅＝上下 chrome（`w - 2*CHROME_EDGE`） | 上バー mic 列の MSDF 化 |
+| Sign in 中央パネルも角丸（`push_shell`） | MainHub 中央幅の変更 |
 
 ---
 

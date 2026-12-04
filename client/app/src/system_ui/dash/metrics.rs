@@ -142,22 +142,23 @@ pub(super) fn page_body_rect(state: &DashState) -> Rect {
     let cy0 = top_gap;
     let cy1 = h - bot_gap;
     let ch = (cy1 - cy0).max(80.0);
-    let cx = w * 0.12;
-    let cw = w * 0.76;
+    // Float shells match top/bottom chrome bar width (x0142 follow-up).
+    let (cx, cw) = if float {
+        let cw = (w - 2.0 * CHROME_EDGE).max(1.0);
+        (CHROME_EDGE, cw)
+    } else {
+        (w * 0.12, w * 0.76)
+    };
     Rect::new(cx, cy0, cw, ch)
 }
 
 /// Outer floating glass board for Step1 / Federation stub (x0135 · widened x0138).
-/// Centered inset so a dim chrome wash (not opaque SHELL_FILL) can peek around it.
+/// Width matches floating top/bottom chrome bars (`CHROME_EDGE` · x0142).
 /// Reserves floating chrome bars + stack gap (x0142; was TOP_H+20 / BOTTOM_H+4).
 pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
-    let side_gap = (w * 0.03).max(10.0);
-    let pw = (w * 0.84)
-        .clamp(480.0, 920.0)
-        .min(w - 2.0 * side_gap)
-        .max(1.0);
+    let pw = (w - 2.0 * CHROME_EDGE).max(1.0);
     let top_gap = CHROME_EDGE + TOP_H + CHROME_STACK_GAP;
     let bot_gap = if state.shell.shows_bottom_tabs() {
         CHROME_EDGE + BOTTOM_H + CHROME_STACK_GAP
@@ -166,7 +167,7 @@ pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
     };
     let avail = (h - top_gap - bot_gap).max(80.0);
     let ph = avail.min(560.0).max(avail.min(300.0));
-    let px = (w - pw) * 0.5;
+    let px = CHROME_EDGE;
     let py = top_gap + (avail - ph) * 0.35;
     Rect::new(px, py, pw, ph)
 }

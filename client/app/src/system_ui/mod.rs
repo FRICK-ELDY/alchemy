@@ -3459,6 +3459,14 @@ mod tests {
             shell[1] + shell[3] <= bot_top - CHROME_STACK_GAP + 0.5,
             "center shell must clear bottom bar + stack gap"
         );
+        let bar_w = ui.state.canvas_w - 2.0 * CHROME_EDGE;
+        assert!(
+            (shell[2] - bar_w).abs() < 0.5,
+            "center shell width must match chrome bars, shell={} bars={}",
+            shell[2],
+            bar_w
+        );
+        assert!((shell[0] - CHROME_EDGE).abs() < 0.5);
     }
 
     #[test]
