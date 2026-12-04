@@ -288,8 +288,9 @@ pub struct DashState {
     pub session_enter_last_detail_at: Option<std::time::Instant>,
     /// Room tab sub-menu (local; not mirrored Desktop↔XR - x00b6).
     pub room_sub_tab: RoomSubTab,
-    /// Soft UI: active host Token present (Desktop authors; XR echoes via chrome - x00b7).
-    /// World still enforces `active_host ∩ scene_writer`.
+    /// Soft UI: host Token **or** catalog owner match (#427 / x0098; Desktop authors;
+    /// XR echoes via chrome - x00b7). Final auth: host Dual then world
+    /// `active_host ∩ scene_writer` on the compute host.
     pub room_save_enabled: bool,
     /// Save Changes status line (saving / saved / forbidden / conflict). Desktop->XR chrome.
     pub room_save_status: String,
@@ -484,7 +485,7 @@ pub struct SharedDashLogic {
     pub in_session: bool,
     /// Desktop Live (Inventory allowed - x007f). XR echoes into `inventory_live_peer`.
     pub inventory_live: bool,
-    /// Desktop soft Save enable (host Token). XR echoes into `room_save_enabled` (x00b7).
+    /// Desktop soft Save enable (host Token or owner Dual). XR echoes into `room_save_enabled` (x00b7 / #427).
     pub room_save_enabled: bool,
     /// Desktop Save status line. XR echoes into `room_save_status` (x00b7).
     pub room_save_status: String,
@@ -1594,8 +1595,9 @@ impl DashState {
         self.room_save_status.starts_with("saving")
     }
 
-    /// Soft-armed Save appearance: Live + host Token soft gate + not busy.
-    /// Final authorization still belongs to world (`active_host ∩ scene_writer`).
+    /// Soft-armed Save appearance: Live + host/owner soft gate + not busy.
+    /// Final auth: host Dual (`sub == scene.owner_sub` or host-role), then world
+    /// Save via compute host (`active_host ∩ scene_writer`).
     pub fn room_save_soft_enabled(&self) -> bool {
         self.room_save_live() && self.room_save_enabled && !self.room_save_busy()
     }
