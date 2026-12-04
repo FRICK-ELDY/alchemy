@@ -2745,6 +2745,31 @@ mod tests {
             overlay.meta.iter().any(|m| m.icon == Some("server")),
             "FRICK public row should show server icon"
         );
+        // x0137: brand mark + stepper labels.
+        assert!(
+            overlay.meta.iter().any(|m| m.brand_mark),
+            "Step1 header should show Alchemy brand mark"
+        );
+        assert!(overlay.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str() == "Alchemy")
+        }));
+        assert!(overlay.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str() == "1 Server")
+        }));
+        assert!(overlay.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str() == "2 Sign in")
+        }));
+        assert!(overlay.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str() == "3 Home")
+        }));
         // x0135: chrome wash is translucent dim (α≈0.42), not opaque SHELL_FILL.
         let chrome = ui.chrome_overlay().expect("chrome");
         let shell_fill_a = crate::spatial_lens::glass::SHELL_FILL.rgba[3];
@@ -3026,6 +3051,16 @@ mod tests {
         assert_eq!(action, UiAction::None);
         assert_eq!(ui.state.shell, OnboardingShell::Step1FederationStub);
         assert_eq!(ui.state.operator, OperatorKind::Federation);
+        let overlay = ui.page_overlay().expect("federation stub overlay");
+        assert!(
+            overlay.meta.iter().any(|m| m.brand_mark),
+            "Federation stub should reuse Step1 brand header"
+        );
+        assert!(overlay.meta.iter().any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str() == "1 Server")
+        }));
     }
 
     #[test]

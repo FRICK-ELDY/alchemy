@@ -62,6 +62,8 @@ pub struct DrawMeta {
     pub icon: Option<&'static str>,
     /// When set, pack emits [`UiPrimKind::DirectNumber`] (Spatial Lens · x0103).
     pub direct_number: Option<DirectNumberRun>,
+    /// Official Alchemy mark → [`UiPrimKind::ImageQuad`] (x0137).
+    pub brand_mark: bool,
     /// Override RoundedBox payload (`radius` / `border_t` / `glow`); `None` → paint radius/border.
     pub rounded_payload: Option<[u32; 4]>,
     /// GPU `border_rgba`; `None` → 0.
@@ -252,6 +254,35 @@ impl<'a> AdaptedViewBuilder<'a> {
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             icon: Some(name),
+            ..Default::default()
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
+    }
+
+    /// Official Alchemy mark (full-color ImageQuad · x0137).
+    pub fn push_brand_mark(&mut self, rect: Rect) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        let key = self.next_key();
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::Rect,
+            rect: rect_xywh(rect),
+            color: TEXT,
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            interactive_control: false,
+        });
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            brand_mark: true,
             ..Default::default()
         });
         self.out.paint.ranges.push(PrimRange {
@@ -568,18 +599,30 @@ pub fn pack_paint_to_gpu(
                     meta.direct_number.is_none(),
                     "Rect paint must not carry direct_number sidecar"
                 );
-                let payload = meta
-                    .rounded_payload
-                    .unwrap_or_else(|| rounded_box_payload(prim.radius_dp, prim.border_dp, 0.0));
-                out.push(GpuUiPrim {
-                    rect: board_rect,
-                    clip_rect: clip,
-                    payload,
-                    panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::RoundedBox, 0),
-                    color_rgba: prim.color.packed(),
-                    border_rgba: meta.border_rgba.unwrap_or(0),
-                    binding_id: prim.key.0,
-                });
+                if meta.brand_mark {
+                    out.push(GpuUiPrim {
+                        rect: board_rect,
+                        clip_rect: clip,
+                        payload: crate::spatial_lens::brand::brand_mark_payload(),
+                        panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::ImageQuad, 0),
+                        color_rgba: prim.color.packed(),
+                        border_rgba: 0,
+                        binding_id: prim.key.0,
+                    });
+                } else {
+                    let payload = meta.rounded_payload.unwrap_or_else(|| {
+                        rounded_box_payload(prim.radius_dp, prim.border_dp, 0.0)
+                    });
+                    out.push(GpuUiPrim {
+                        rect: board_rect,
+                        clip_rect: clip,
+                        payload,
+                        panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::RoundedBox, 0),
+                        color_rgba: prim.color.packed(),
+                        border_rgba: meta.border_rgba.unwrap_or(0),
+                        binding_id: prim.key.0,
+                    });
+                }
             }
             PaintKind::GlyphRun => {
                 if let Some(name) = meta.icon {
@@ -1054,6 +1097,25 @@ mod tests {
         assert_eq!(unpack_kind(gpu[1].panel_and_kind), UiPrimKind::MsdfGlyph);
         assert_eq!(adapted.meta[0].icon, Some("link"));
         assert_eq!(adapted.meta[1].icon, Some("server"));
+    }
+
+    #[test]
+    fn brand_mark_emits_image_quad() {
+        let mut adapted = AdaptedLayout::default();
+        {
+            let mut view = AdaptedViewBuilder::new(&mut adapted);
+            view.push_brand_mark(Rect::new(8.0, 8.0, 28.0, 28.0));
+        }
+        assert!(adapted.meta[0].brand_mark);
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans, None);
+        assert_eq!(gpu.len(), 1);
+        assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::ImageQuad);
+        assert_eq!(
+            gpu[0].payload,
+            crate::spatial_lens::brand::brand_mark_payload()
+        );
     }
 
     #[test]

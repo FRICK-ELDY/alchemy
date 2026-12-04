@@ -64,6 +64,41 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     build_step1_operator_view_inner(&mut view, state, body.x, body.y, body.w, body.h);
 }
 
+/// Step1 panel header: brand mark + wordmark + stepper (x0137).
+/// Returns the y just below the header for title/content.
+fn push_step1_header(view: &mut PageViewBuilder<'_>, cx: f32, cy0: f32, cw: f32) -> f32 {
+    const MARK: f32 = 28.0;
+    const HEADER_H: f32 = 34.0;
+    const GAP: f32 = 8.0;
+    view.push_brand_mark(Rect::new(cx, cy0 + (HEADER_H - MARK) * 0.5, MARK, MARK));
+    view.push_label(
+        Rect::new(cx + MARK + GAP, cy0 + 8.0, 90.0, 20.0),
+        "Alchemy",
+        TEXT,
+        1.35,
+    );
+    // Right-aligned stepper: active step uses Accent.
+    let step_w = 72.0;
+    let step_gap = 10.0;
+    let steps_w = step_w * 3.0 + step_gap * 2.0;
+    let sx0 = cx + cw - steps_w;
+    let steps = [
+        ("1 Server", true),
+        ("2 Sign in", false),
+        ("3 Home", false),
+    ];
+    for (i, (label, active)) in steps.iter().enumerate() {
+        let x = sx0 + i as f32 * (step_w + step_gap);
+        view.push_label(
+            Rect::new(x, cy0 + 8.0, step_w, 18.0),
+            *label,
+            if *active { ACCENT } else { MUTED },
+            1.05,
+        );
+    }
+    cy0 + HEADER_H + 10.0
+}
+
 /// Shorten endpoint preview for the closed Advanced strip (x0132).
 fn step1_preview_host(s: &str) -> &str {
     let s = s
@@ -85,21 +120,23 @@ fn build_step1_operator_view_inner(
     cw: f32,
     ch: f32,
 ) {
+    let content_y = push_step1_header(view, cx, cy0, cw);
+
     view.push_label(
-        Rect::new(cx, cy0, cw, 26.0),
+        Rect::new(cx, content_y, cw, 26.0),
         "Choose where to connect",
         TEXT,
         2.3,
     );
     view.push_label(
-        Rect::new(cx, cy0 + 28.0, cw, 18.0),
+        Rect::new(cx, content_y + 28.0, cw, 18.0),
         "You can change this later in Settings.",
         MUTED,
         1.05,
     );
 
     // Direct sits at the same hierarchy as Connections (no heavy section title · x0132).
-    let mut y = cy0 + 54.0;
+    let mut y = content_y + 54.0;
 
     let advanced_open = state.custom_advanced_open;
     let preview_ep = if state.custom_endpoints_manual {
@@ -508,19 +545,22 @@ fn build_federation_stub_view_inner(
     cw: f32,
     ch: f32,
 ) {
+    let content_y = push_step1_header(view, cx, cy0, cw);
     view.push_label(
-        Rect::new(cx, cy0, cw, 22.0),
+        Rect::new(cx, content_y, cw, 22.0),
         "Browse federation",
         MUTED,
         1.2,
     );
     view.push_label(
-        Rect::new(cx, cy0 + 36.0, cw, 24.0),
+        Rect::new(cx, content_y + 36.0, cw, 24.0),
         "Federation directory (Coming soon)",
         TEXT,
         2.0,
     );
-    let panel = Rect::new(cx, cy0 + 72.0, cw * 0.62, ch - 140.0);
+    let panels_top = content_y + 72.0;
+    let panels_h = (ch - (content_y - cy0) - 140.0).max(80.0);
+    let panel = Rect::new(cx, panels_top, cw * 0.62, panels_h);
     view.push_rect(panel, Color::rgba(0.12, 0.13, 0.18, 1.0));
     view.push_label(
         Rect::new(panel.x + 16.0, panel.y + 16.0, panel.w - 32.0, 20.0),
@@ -534,7 +574,7 @@ fn build_federation_stub_view_inner(
         TEXT,
         1.3,
     );
-    let detail = Rect::new(cx + cw * 0.66, cy0 + 72.0, cw * 0.34, ch - 140.0);
+    let detail = Rect::new(cx + cw * 0.66, panels_top, cw * 0.34, panels_h);
     view.push_rect(detail, Color::rgba(0.10, 0.11, 0.15, 1.0));
     view.push_label(
         Rect::new(detail.x + 12.0, detail.y + 16.0, detail.w - 24.0, 40.0),

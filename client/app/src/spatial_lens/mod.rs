@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod brand;
 pub mod extract;
 pub mod glass;
 pub mod gpu;

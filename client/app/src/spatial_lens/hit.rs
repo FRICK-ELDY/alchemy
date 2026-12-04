@@ -79,7 +79,7 @@ pub fn pick_binding_at(
         }
         match unpack_kind(p.panel_and_kind) {
             UiPrimKind::RoundedBox | UiPrimKind::DirectNumber | UiPrimKind::MsdfGlyph => {}
-            UiPrimKind::CubicBezierWire => continue,
+            UiPrimKind::CubicBezierWire | UiPrimKind::ImageQuad => continue,
         }
         let [x, y, w, h] = p.rect;
         let [c0, c1, c2, c3] = p.clip_rect;
