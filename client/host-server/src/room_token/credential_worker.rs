@@ -2,16 +2,19 @@
 //!
 //! Guarantees: credential / seal HTTP runs on a dedicated thread; failure keeps the last good
 //! snapshot and retries with backoff; publish stops after hard expiry (process stays up);
-//! host Room key sync ≈15s probes `GET …/room_key_epoch` first (x00d2) and **skips** Token
-//! reissue when epoch is unchanged. Soft-fail: probe HTTP error / 429 still reissues Token
+//! host Room key sync ≈3s probes `GET …/room_key_epoch` first (x00d2 / #405) and **skips**
+//! Token reissue when epoch is unchanged. Soft-fail: probe HTTP error / 429 still reissues Token
 //! (availability over jti thrift; refresh failure re-arms with backoff, capped by the sync
 //! interval). Issue #311: pause / lease-sweep recovery reseals Manifest from shared scene
-//! (revision advance → same-loop reseal).
+//! (revision advance → same-loop reseal). `#405`: probe returns `denied_subs`; optional hook
+//! reclaims Presence / drops Intent sessions for kicked subs; `force_key_sync` advances the
+//! next probe immediately (local IPC after owner kick).
 //! Non-guarantees: Zenoh put path (x0042), auth UI; consecutive probe-failure counters before
 //! `/tokens` (both guest and host fall through on first probe error); **same-process** dormant
 //! reclaim / lease sweep does **not** rebuild XPBD / physics entities when overlay is cleared
 //! — only shared scene + Manifest republish (physics may lag until restart or an edit path).
-//! Equal-revision world re-GET does not overwrite local scene (no blake3 self-heal).
+//! Equal-revision world re-GET does not overwrite local scene (no blake3 self-heal);
+//! sub-second kick without probe/IPC.
 
 use super::auth_broker::AuthBrokerInbox;
 use super::credential_chain::{
@@ -42,9 +45,11 @@ pub const SEAL_SCENE_RESYNC_ATTEMPTS: u32 = 2;
 const CREDENTIAL_WORKER_IDLE: Duration = Duration::from_millis(200);
 const CREDENTIAL_BACKOFF_START: Duration = Duration::from_secs(1);
 const CREDENTIAL_BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// x007e: re-fetch host Token often enough that world rotate is adopted before
-/// guests Rejoin on the new epoch (soft TTL alone can leave a minutes-long window).
-const ROOM_KEY_SYNC_INTERVAL: Duration = Duration::from_secs(15);
+/// x007e / #405: re-fetch host Token often enough that kick / rotate is adopted before
+/// guests keep reading old-key ciphertext for long (soft TTL alone left a minutes-long
+/// input window via AEAD prev grace). 3s bounds the post-kick snapshot leak; guests still
+/// probe on their own cadence.
+const ROOM_KEY_SYNC_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Physics-facing credential / sealed-Manifest surface (x003d).
 #[derive(Debug, Clone)]
@@ -79,6 +84,9 @@ impl HostPublishSnapshot {
     }
 }
 
+/// `#405` hook after a successful host-role epoch probe: `(epoch, denied_subs)`.
+pub type EpochProbeHook = Arc<dyn Fn(u64, Vec<String>) + Send + Sync>;
+
 /// Inputs owned by the credential worker after bootstrap (x003d).
 ///
 /// `scene` is shared with the physics thread so x006d take-out can append entries
@@ -94,6 +102,10 @@ pub struct CredentialWorkerConfig {
     pub room_aead: crate::room_aead::SharedRoomAead,
     /// Parent `HostSupervisor` AUTH_PUSH inbox (x009f); empty when IPC unused.
     pub auth_broker: AuthBrokerInbox,
+    /// When true, run the next room_key_epoch probe immediately (#405 local kick IPC).
+    pub force_key_sync: Arc<std::sync::atomic::AtomicBool>,
+    /// After a successful epoch probe with `denied_subs` present (#405).
+    pub on_epoch_probe: Option<EpochProbeHook>,
 }
 
 fn combined_hard_expire(
@@ -301,28 +313,35 @@ pub fn refresh_shared_scene_from_world(
 #[derive(Debug, serde::Deserialize)]
 struct EpochProbeResponse {
     room_key_epoch: u64,
+    /// Host-role probes only (#405). `None` when omitted (guest Token / older world)
+    /// — do **not** treat as empty list (would wipe IPC `KICK_EVICT` denials).
+    #[serde(default)]
+    denied_subs: Option<Vec<String>>,
 }
 
-/// `GET …/room_key_epoch` with host Room Token (x00d2; no PoP).
-fn fetch_room_key_epoch_probe(world_url: &str, room_id: &str, host_token: &str) -> Result<u64> {
+/// `GET …/room_key_epoch` with host Room Token (x00d2 / #405; no PoP).
+fn fetch_room_key_epoch_probe(
+    world_url: &str,
+    room_id: &str,
+    host_token: &str,
+) -> Result<EpochProbeResponse> {
     let base = world_url.trim_end_matches('/');
     let url = format!("{base}/api/v1/rooms/{room_id}/room_key_epoch");
     let authz = format!("Bearer {host_token}");
-    let resp: EpochProbeResponse = match credential_agent()
+    match credential_agent()
         .get(&url)
         .set("authorization", &authz)
         .call()
     {
-        Ok(resp) => resp.into_json().context("parse room_key_epoch response")?,
+        Ok(resp) => resp.into_json().context("parse room_key_epoch response"),
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            return Err(anyhow!(
+            Err(anyhow!(
                 "room_key_epoch probe failed status={code} body={body}"
-            ));
+            ))
         }
-        Err(err) => return Err(err).context("room_key_epoch probe request"),
-    };
-    Ok(resp.room_key_epoch)
+        Err(err) => Err(err).context("room_key_epoch probe request"),
+    }
 }
 
 /// Spawn background auth → Room Token → attestation → seal refresh (x003d).
@@ -412,30 +431,47 @@ pub fn spawn_credential_worker(
                     });
                 }
                 // Advance `next_room_key_sync` only after a successful probe/refresh (below);
-                // on failure, backoff + short re-arm keep the ≈15s guarantee closer.
-                // Wall OR Instant so VM pause cannot defer epoch probe past wall 15s (#311).
-                let key_sync_due =
-                    now >= next_room_key_sync || now_wall >= next_room_key_sync_wall;
+                // on failure, backoff + short re-arm keep the ≈3s guarantee closer.
+                // Wall OR Instant so VM pause cannot defer epoch probe past wall (#311).
+                // #405: local kick IPC sets force_key_sync for an immediate probe.
+                let forced_key_sync = cfg
+                    .force_key_sync
+                    .swap(false, std::sync::atomic::Ordering::SeqCst);
+                let key_sync_due = forced_key_sync
+                    || now >= next_room_key_sync
+                    || now_wall >= next_room_key_sync_wall;
                 let mut key_sync_needs_token = false;
                 if key_sync_due {
-                    // x00d2: lightweight epoch GET before reissuing host Token + Allocation.
+                    // x00d2 / #405: lightweight epoch GET (+ denied_subs) before Token reissue.
                     match fetch_room_key_epoch_probe(
                         &cfg.world_url,
                         &cfg.room_id,
                         &creds.host_token,
                     ) {
-                        Ok(epoch) if epoch == creds.room_key_epoch => {
+                        Ok(probe) if probe.room_key_epoch == creds.room_key_epoch => {
                             log::debug!(
-                                "credential worker: room_key_epoch probe unchanged epoch={epoch}"
+                                "credential worker: room_key_epoch probe unchanged epoch={}",
+                                probe.room_key_epoch
                             );
+                            if let (Some(hook), Some(denied)) =
+                                (cfg.on_epoch_probe.as_ref(), probe.denied_subs)
+                            {
+                                hook(probe.room_key_epoch, denied);
+                            }
                             next_room_key_sync = Instant::now() + ROOM_KEY_SYNC_INTERVAL;
                             next_room_key_sync_wall = wall_after(ROOM_KEY_SYNC_INTERVAL);
                         }
-                        Ok(epoch) => {
+                        Ok(probe) => {
                             log::info!(
-                                "credential worker: room_key_epoch probe world={epoch} live={}; refresh host Token",
+                                "credential worker: room_key_epoch probe world={} live={}; refresh host Token",
+                                probe.room_key_epoch,
                                 creds.room_key_epoch
                             );
+                            if let (Some(hook), Some(denied)) =
+                                (cfg.on_epoch_probe.as_ref(), probe.denied_subs)
+                            {
+                                hook(probe.room_key_epoch, denied);
+                            }
                             key_sync_needs_token = true;
                         }
                         Err(err) => {

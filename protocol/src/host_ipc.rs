@@ -7,6 +7,7 @@
 //! Host IPC lines on TCP to the host listener:
 //! - `SHUTDOWN <token>\n`
 //! - `AUTH_PUSH <token> <expires_in> <access_jwt>\n` (x009f parent credential broker)
+//! - `KICK_EVICT <token> <sub>\n` (#405: local owner kick → Presence reclaim + key sync)
 //!
 //! Ready file (optional second line): `ipc=127.0.0.1:<port>`.
 //! Legacy discovery LOOKUP helpers remain for protocol tests / transitional callers.
@@ -43,6 +44,11 @@ pub fn shutdown_line(token: &str) -> String {
 /// `access_jwt` must not contain whitespace (JWT compact form).
 pub fn auth_push_line(token: &str, expires_in: u64, access_jwt: &str) -> String {
     format!("AUTH_PUSH {token} {expires_in} {access_jwt}\n")
+}
+
+/// Format parent→host kick eviction (#405). `sub` must not contain whitespace.
+pub fn kick_evict_line(token: &str, sub: &str) -> String {
+    format!("KICK_EVICT {token} {sub}\n")
 }
 
 /// Format the discovery LOOKUP request line (includes trailing newline).
@@ -94,6 +100,22 @@ pub fn parse_auth_push(line: &str, expected_token: &str) -> Option<AuthPush> {
         expires_in,
         access_jwt: access_jwt.to_string(),
     })
+}
+
+/// Parse `KICK_EVICT <token> <sub>`; `None` when malformed or token mismatch (#405).
+pub fn parse_kick_evict(line: &str, expected_token: &str) -> Option<String> {
+    let line = line.trim();
+    let rest = line.strip_prefix("KICK_EVICT")?;
+    let mut parts = rest.split_whitespace();
+    let got = parts.next()?;
+    if got.is_empty() || got != expected_token {
+        return None;
+    }
+    let sub = parts.next()?;
+    if sub.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(sub.to_string())
 }
 
 /// Parse a single discovery request line; true only when LOOKUP and token matches.
@@ -223,6 +245,26 @@ pub fn request_auth_push(
     }
 }
 
+/// Connect, send [`kick_evict_line`], expect `OK\n` (#405). Caller should enforce loopback.
+pub fn request_kick_evict(addr: &str, token: &str, sub: &str) -> Result<(), std::io::Error> {
+    let mut stream = TcpStream::connect(addr)?;
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    stream.write_all(kick_evict_line(token, sub).as_bytes())?;
+    stream.flush().ok();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    if line.trim() == "OK" {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("kick evict reply not OK: {line:?}"),
+        ))
+    }
+}
+
 /// Connect to launcher discovery, send LOOKUP, parse OK. Caller should enforce loopback.
 pub fn request_lookup(discovery_addr: &str, token: &str) -> Result<LookupOk, LookupError> {
     let mut stream = TcpStream::connect(discovery_addr).map_err(LookupError::Io)?;
@@ -289,6 +331,16 @@ mod tests {
         assert!(parse_auth_push("AUTH_PUSH tok 0 jwt\n", "tok").is_none());
         assert!(parse_auth_push("AUTH_PUSH tok 9\n", "tok").is_none());
         assert!(parse_auth_push("SHUTDOWN tok\n", "tok").is_none());
+    }
+
+    #[test]
+    fn kick_evict_line_roundtrip() {
+        let line = kick_evict_line("tok", "carol");
+        assert_eq!(parse_kick_evict(&line, "tok").as_deref(), Some("carol"));
+        assert!(parse_kick_evict(&line, "other").is_none());
+        assert!(parse_kick_evict("KICK_EVICT tok\n", "tok").is_none());
+        assert!(parse_kick_evict("KICK_EVICT tok a b\n", "tok").is_none());
+        assert!(parse_kick_evict("SHUTDOWN tok\n", "tok").is_none());
     }
 
     #[test]

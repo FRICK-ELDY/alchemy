@@ -162,6 +162,38 @@ impl HostSupervisor {
         Ok(())
     }
 
+    /// After owner kick HTTP success: ask the local host to reclaim Presence and sync keys (#405).
+    ///
+    /// No-op when Idle / missing loopback IPC. Failures are logged by callers; world deny+rotate
+    /// still holds — host epoch probe (~3s) is the fallback for API-only kicks.
+    pub fn request_kick_evict(&self, sub: &str) -> Result<()> {
+        let sub = sub.trim();
+        if sub.is_empty() {
+            bail!("empty sub for KICK_EVICT");
+        }
+        if sub.contains(char::is_whitespace) {
+            bail!("kick sub must not contain whitespace");
+        }
+        let (ipc_addr, ipc_token) = {
+            let mut g = self.state.lock().expect("host_supervisor state");
+            g.refresh_exited();
+            match &g.phase {
+                Phase::Running {
+                    ipc_addr,
+                    ipc_token,
+                    ..
+                } => (ipc_addr.clone(), ipc_token.clone()),
+                _ => return Ok(()),
+            }
+        };
+        if !host_ipc::is_loopback_addr(&ipc_addr) {
+            bail!("host IPC addr not loopback: {ipc_addr}");
+        }
+        host_ipc::request_kick_evict(&ipc_addr, &ipc_token, sub).context("KICK_EVICT to host")?;
+        log::info!("host supervisor: KICK_EVICT ok sub={sub}");
+        Ok(())
+    }
+
     /// Best-effort AUTH_PUSH with short retries (ParentBroker hard-expiry is sensitive).
     ///
     /// Callers that hold `auth` must **clone** token + `expires_in` and drop the lock

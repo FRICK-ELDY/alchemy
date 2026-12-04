@@ -95,7 +95,10 @@ defmodule WorldWeb.RoomControllerTest do
       |> put_req_header("authorization", "Bearer #{token_a}")
       |> get("/api/v1/rooms/epoch-match-a/room_key_epoch")
 
-    assert %{"room_id" => "epoch-match-a", "room_key_epoch" => ^epoch} = json_response(ok, 200)
+    body = json_response(ok, 200)
+    assert %{"room_id" => "epoch-match-a", "room_key_epoch" => ^epoch} = body
+    # Guest Token must not learn denied_subs (#405).
+    refute Map.has_key?(body, "denied_subs")
 
     mismatch =
       build_conn()
@@ -2813,10 +2816,21 @@ defmodule WorldWeb.RoomControllerTest do
              |> json_response(403)
 
     # Owner can still mint Token after kick.
-    assert %{"room_key_epoch" => 1} =
+    assert %{"token" => host_tok, "room_key_epoch" => 1} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, owner)
              |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "host"}))
+             |> json_response(200)
+
+    # #405: epoch probe surfaces denied_subs so host can reclaim Presence.
+    assert %{
+             "room_id" => ^room,
+             "room_key_epoch" => 1,
+             "denied_subs" => [^guest]
+           } =
+             build_conn()
+             |> put_req_header("authorization", "Bearer #{host_tok}")
+             |> get("/api/v1/rooms/#{room}/room_key_epoch")
              |> json_response(200)
 
     # Re-kick already-denied: idempotent (no further epoch bump).

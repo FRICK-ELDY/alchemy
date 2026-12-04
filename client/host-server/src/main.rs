@@ -51,6 +51,7 @@ mod host_ipc;
 mod host_loop;
 mod inventory_despawn;
 mod inventory_spawn;
+mod kick_evict;
 mod live_edit;
 mod network_worker;
 mod pose_delta;
@@ -126,6 +127,7 @@ fn spawn_input_gate(
     presence: Arc<Mutex<PresenceIntents>>,
     sessions: Arc<Mutex<SessionTable>>,
     rate_limiter: Arc<Mutex<IntentRateLimiter>>,
+    denied_subs: kick_evict::SharedDeniedSubs,
     host_metrics: Arc<metrics::HostMetrics>,
 ) -> Result<()> {
     let subscriber = session
@@ -212,18 +214,30 @@ fn spawn_input_gate(
                             };
                             match evaluated {
                                 Ok(pending) => {
-                                    let (sub, jti, caps, removed) = {
-                                        let mut table = lock_or_fatal(&sessions, "sessions");
-                                        // `removed` excludes the pub just bound.
-                                        table.commit_bind(&event, pending)
-                                    };
-                                    // x007a: Room Token jti correlation (same key as world/relay).
-                                    log::info!("bind ok: sub={sub} room_jti={jti}");
-                                    // sessions then rates: refund global + GC other pubs.
-                                    let mut rates = lock_or_fatal(&rate_limiter, "intent_rate");
-                                    rates.refund_bind_global(now);
-                                    rates.forget_session_pubs(&removed);
-                                    Ok((sub, jti, caps))
+                                    if kick_evict::is_denied(&denied_subs, &pending.sub) {
+                                        // rates already charged for bind; refund global.
+                                        let mut rates =
+                                            lock_or_fatal(&rate_limiter, "intent_rate");
+                                        rates.refund_bind_global(now);
+                                        Err(anyhow::anyhow!(
+                                            "sub_denied (kick); sub={}",
+                                            pending.sub
+                                        ))
+                                    } else {
+                                        let (sub, jti, caps, removed) = {
+                                            let mut table = lock_or_fatal(&sessions, "sessions");
+                                            // `removed` excludes the pub just bound.
+                                            table.commit_bind(&event, pending)
+                                        };
+                                        // x007a: Room Token jti correlation (same key as world/relay).
+                                        log::info!("bind ok: sub={sub} room_jti={jti}");
+                                        // sessions then rates: refund global + GC other pubs.
+                                        let mut rates =
+                                            lock_or_fatal(&rate_limiter, "intent_rate");
+                                        rates.refund_bind_global(now);
+                                        rates.forget_session_pubs(&removed);
+                                        Ok((sub, jti, caps))
+                                    }
                                 }
                                 Err(err) => {
                                     // Nested lock order: sessions → rates. Hold sessions
@@ -250,23 +264,55 @@ fn spawn_input_gate(
                             };
                             match evaluated {
                                 Ok(pending) => {
-                                    {
-                                        let mut rates =
-                                            lock_or_fatal(&rate_limiter, "intent_rate");
-                                        if !rates.allow_steady(event.leave, &pending.sub, now)
+                                    if kick_evict::is_denied(&denied_subs, &pending.sub) {
+                                        Err(anyhow::anyhow!(
+                                            "sub_denied (kick); sub={}",
+                                            pending.sub
+                                        ))
+                                    } else {
                                         {
-                                            host_metrics.note_input_dropped_rate();
-                                            break 'sample;
+                                            let mut rates =
+                                                lock_or_fatal(&rate_limiter, "intent_rate");
+                                            if !rates.allow_steady(
+                                                event.leave,
+                                                &pending.sub,
+                                                now,
+                                            ) {
+                                                host_metrics.note_input_dropped_rate();
+                                                break 'sample;
+                                            }
                                         }
+                                        let mut table = lock_or_fatal(&sessions, "sessions");
+                                        table.commit_steady(&event, pending)
                                     }
-                                    let mut table = lock_or_fatal(&sessions, "sessions");
-                                    table.commit_steady(&event, pending)
                                 }
                                 Err(err) => Err(err),
                             }
                         };
                         match auth {
                             Ok((sub, jti, caps)) => {
+                                // #405: kick deny-list — drop even if AEAD prev grace still opens.
+                                if kick_evict::is_denied(&denied_subs, &sub) {
+                                    host_metrics.note_input_dropped_auth();
+                                    {
+                                        let mut guard = lock_or_fatal(&presence, "presence");
+                                        let _ = guard.reclaim_sub(&sub, "kick");
+                                    }
+                                    let removed = {
+                                        let mut table = lock_or_fatal(&sessions, "sessions");
+                                        table.remove_by_sub(&sub)
+                                    };
+                                    {
+                                        let mut rates =
+                                            lock_or_fatal(&rate_limiter, "intent_rate");
+                                        rates.forget_sub(&sub);
+                                        rates.forget_session_pubs(&removed);
+                                    }
+                                    log::warn!(
+                                        "drop InputEvent: sub_denied (kick); sub={sub}"
+                                    );
+                                    break 'sample;
+                                }
                                 let mut event = event;
                                 alchemy_protocol::sim_capability::mask_intent(caps, &mut event);
                                 if event.leave {
@@ -894,6 +940,13 @@ fn main() -> Result<()> {
     let presence = Arc::new(Mutex::new(PresenceIntents::with_slots(user_root_slots)));
     let sessions = Arc::new(Mutex::new(SessionTable::default()));
     let intent_rates = Arc::new(Mutex::new(IntentRateLimiter::new()));
+    let kick_handles = kick_evict::KickEvictHandles {
+        presence: Arc::clone(&presence),
+        sessions: Arc::clone(&sessions),
+        rates: Arc::clone(&intent_rates),
+        denied: kick_evict::shared_denied_subs(),
+        force_key_sync: Arc::new(AtomicBool::new(false)),
+    };
     let snapshot_cache = Arc::new(Mutex::new(RenderFrame {
         tick: 0,
         host_time_ms: 0,
@@ -923,12 +976,14 @@ fn main() -> Result<()> {
         Arc::clone(&presence),
         Arc::clone(&sessions),
         Arc::clone(&intent_rates),
+        Arc::clone(&kick_handles.denied),
         Arc::clone(&host_metrics),
     )?;
     spawn_liveliness_watcher(session.clone(), &room_id, &wire_cap, Arc::clone(&presence))?;
     host_control::spawn_listener(session.clone(), &room_id, &wire_cap)?;
     let auth_broker = AuthBrokerInbox::new();
-    host_ipc::spawn_listener(auth_broker.clone()).context("host IPC listener")?;
+    host_ipc::spawn_listener(auth_broker.clone(), kick_handles.clone())
+        .context("host IPC listener")?;
     let http_auth: SharedHostHttpAuth = creds.http_auth.clone();
     let (spawn_tx, spawn_inbox) = inventory_spawn::SpawnInbox::pair();
     let (despawn_tx, despawn_inbox) = inventory_despawn::DespawnInbox::pair();
@@ -1099,6 +1154,15 @@ fn main() -> Result<()> {
             force_reseal: Arc::clone(&force_reseal),
             room_aead: Arc::clone(&room_aead),
             auth_broker,
+            force_key_sync: Arc::clone(&kick_handles.force_key_sync),
+            on_epoch_probe: {
+                let kick = kick_handles.clone();
+                Some(Arc::new(move |_epoch, denied| {
+                    // Evict newly denied; Token refresh (when epoch advanced) is already
+                    // planned in this same worker iteration — do not force_key_sync here.
+                    let _ = kick.apply_denied_subs(&denied);
+                }))
+            },
         },
     );
     log::info!("credential worker spawned (HTTP refresh off physics thread)");
