@@ -217,6 +217,7 @@ impl XrFrameCore {
         {
             let prefs = crate::operator_prefs::load();
             ui.state.server_operator = prefs.server_operator;
+            ui.state.connection_profiles = prefs.recent_profiles();
         }
         ui.state.laser = crate::laser_prefs::load();
         if shared.overlay_asset_home_status(&mut ui.state.home_status) {
@@ -1113,6 +1114,7 @@ impl XrFrameCore {
                 self.ui.state.shell = crate::system_ui::OnboardingShell::Step1Operator;
                 self.ui.state.home_status =
                     "Signing out… (Desktop owns Zenoh leave) — choose where to connect".into();
+                self.ui.state.reload_connection_profiles();
                 self.ui.mark_dash_chrome_dirty();
                 self.ui.mark_dash_logic_dirty();
                 self.ui.rebuild();

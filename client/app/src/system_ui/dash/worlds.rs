@@ -6,7 +6,36 @@ const SELECT_RING: Color = Color::rgba(0.45, 0.85, 0.95, 1.0);
 const LIST_ROW: Color = Color::rgba(0.12, 0.22, 0.28, 1.0);
 const DIRECT_PANEL: Color = Color::rgba(0.12, 0.16, 0.22, 1.0);
 const STEP1_CONNECT_W: f32 = 108.0;
+const STEP1_DELETE_W: f32 = 72.0;
 const STEP1_GAP: f32 = 12.0;
+
+fn recent_connect_id(index: usize) -> Option<WidgetId> {
+    match index {
+        0 => Some(WidgetId::OperatorRecentConnect0),
+        1 => Some(WidgetId::OperatorRecentConnect1),
+        2 => Some(WidgetId::OperatorRecentConnect2),
+        3 => Some(WidgetId::OperatorRecentConnect3),
+        4 => Some(WidgetId::OperatorRecentConnect4),
+        5 => Some(WidgetId::OperatorRecentConnect5),
+        6 => Some(WidgetId::OperatorRecentConnect6),
+        7 => Some(WidgetId::OperatorRecentConnect7),
+        _ => None,
+    }
+}
+
+fn recent_delete_id(index: usize) -> Option<WidgetId> {
+    match index {
+        0 => Some(WidgetId::OperatorRecentDelete0),
+        1 => Some(WidgetId::OperatorRecentDelete1),
+        2 => Some(WidgetId::OperatorRecentDelete2),
+        3 => Some(WidgetId::OperatorRecentDelete3),
+        4 => Some(WidgetId::OperatorRecentDelete4),
+        5 => Some(WidgetId::OperatorRecentDelete5),
+        6 => Some(WidgetId::OperatorRecentDelete6),
+        7 => Some(WidgetId::OperatorRecentDelete7),
+        _ => None,
+    }
+}
 
 pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashState) {
     let body = page_body_rect(state);
@@ -265,7 +294,10 @@ fn build_step1_operator_view_inner(
 
     let row_h = 64.0;
     let row = Rect::new(cx, y, cw, row_h);
-    let label_w = (cw - 32.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0);
+    // FRICK preset has Connect only; Recent rows reserve Delete width so labels align.
+    let frick_label_w = (cw - 32.0 - STEP1_CONNECT_W - STEP1_GAP).max(120.0);
+    let recent_label_w =
+        (cw - 32.0 - STEP1_CONNECT_W - STEP1_DELETE_W - STEP1_GAP * 2.0).max(100.0);
     let frick_selected = state.operator == OperatorKind::Official;
     if frick_selected {
         view.push_rect(
@@ -275,13 +307,13 @@ fn build_step1_operator_view_inner(
     }
     view.push_rect(row, LIST_ROW);
     view.push_label(
-        Rect::new(cx + 16.0, y + 12.0, label_w, 22.0),
+        Rect::new(cx + 16.0, y + 12.0, frick_label_w, 22.0),
         FRICK_PUBLIC_DISPLAY_NAME,
         TEXT,
         1.5,
     );
     view.push_label(
-        Rect::new(cx + 16.0, y + 36.0, label_w, 18.0),
+        Rect::new(cx + 16.0, y + 36.0, frick_label_w, 18.0),
         FRICK_PUBLIC_DISPLAY_HOST,
         MUTED,
         1.1,
@@ -308,8 +340,86 @@ fn build_step1_operator_view_inner(
         1.3,
     );
     view.register_hit(WidgetId::OperatorOfficial, connect_frick);
+    y += row_h + 10.0;
 
-    let browse = Rect::new(cx, cy0 + ch - 40.0, cw.min(360.0), 32.0);
+    // No Step1 scroll yet: only paint rows that fit above the Federation footer.
+    let browse_top = cy0 + ch - 40.0;
+    let row_stride = row_h + 10.0;
+    let space_for_recent = (browse_top - 8.0 - y).max(0.0);
+    let fit_slots = (space_for_recent / row_stride).floor() as usize;
+    let recent_slots = state
+        .connection_profiles
+        .len()
+        .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
+        .min(fit_slots);
+    for i in 0..recent_slots {
+        let Some(profile) = state.connection_profiles.get(i) else {
+            break;
+        };
+        let Some(connect_id) = recent_connect_id(i) else {
+            break;
+        };
+        let Some(delete_id) = recent_delete_id(i) else {
+            break;
+        };
+        let row = Rect::new(cx, y, cw, row_h);
+        let selected = state.operator == OperatorKind::Custom
+            && state.custom_auth_url == profile.auth_url
+            && state.custom_world_url == profile.world_url
+            && state.custom_assets_url == profile.assets_url
+            && state.custom_zenoh_connect == profile.zenoh_connect;
+        if selected {
+            view.push_rect(
+                Rect::new(row.x - 3.0, row.y - 3.0, row.w + 6.0, row.h + 6.0),
+                SELECT_RING,
+            );
+        }
+        view.push_rect(row, LIST_ROW);
+        view.push_label(
+            Rect::new(cx + 16.0, y + 12.0, recent_label_w, 22.0),
+            &profile.display_name,
+            TEXT,
+            1.5,
+        );
+        view.push_label(
+            Rect::new(cx + 16.0, y + 36.0, recent_label_w, 18.0),
+            &profile.auth_url,
+            MUTED,
+            1.1,
+        );
+        let btn_y = y + (row_h - 36.0) * 0.5;
+        let delete = Rect::new(
+            cx + cw - 12.0 - STEP1_CONNECT_W - STEP1_GAP - STEP1_DELETE_W,
+            btn_y,
+            STEP1_DELETE_W,
+            36.0,
+        );
+        let connect = Rect::new(
+            cx + cw - 12.0 - STEP1_CONNECT_W,
+            btn_y,
+            STEP1_CONNECT_W,
+            36.0,
+        );
+        view.push_rect(delete, state.interact(delete_id, BTN));
+        view.push_label(
+            Rect::new(delete.x + 10.0, delete.y + 8.0, delete.w - 20.0, 20.0),
+            "Delete",
+            TEXT,
+            1.2,
+        );
+        view.register_hit(delete_id, delete);
+        view.push_rect(connect, state.interact(connect_id, ACCENT));
+        view.push_label(
+            Rect::new(connect.x + 16.0, connect.y + 8.0, connect.w - 32.0, 20.0),
+            "Connect",
+            TEXT,
+            1.3,
+        );
+        view.register_hit(connect_id, connect);
+        y += row_stride;
+    }
+
+    let browse = Rect::new(cx, browse_top, cw.min(360.0), 32.0);
     view.push_rect(browse, state.interact(WidgetId::OperatorFederation, BTN));
     view.push_label(
         Rect::new(browse.x + 12.0, browse.y + 8.0, browse.w - 24.0, 16.0),

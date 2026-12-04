@@ -506,6 +506,7 @@ pub(super) fn auth_logout(
     ui.state.shell = OnboardingShell::Step1Operator;
     ui.state.home_status = "Signed out — choose where to connect".into();
     ui.state.tab = DashTab::Home;
+    ui.state.reload_connection_profiles();
     ui.mark_dash_logic_dirty();
     ui.rebuild();
     log::info!("auth logout — Leave + local session cleared; back to connection select");
@@ -2082,11 +2083,17 @@ pub(super) fn apply_operator_endpoints(
     operator_prefs::update_prefs(|prefs| {
         prefs.operator_chosen = true;
         prefs.operator = operator;
-        prefs.custom_host = custom_host;
+        prefs.custom_host = custom_host.clone();
         // Individual mode is Custom-only; Official must not leave the flag set (x0127).
         prefs.custom_endpoints_manual = operator == OperatorKind::Custom && custom_manual;
         prefs.apply_endpoints(&ep);
+        // Recent history (x0128): Custom only; FRICK public stays a preset row.
+        if operator == OperatorKind::Custom {
+            let name = operator_prefs::display_name_for_connection(&custom_host, &ep);
+            prefs.upsert_recent_profile(name, &ep);
+        }
     });
+    ui.state.reload_connection_profiles();
     log::info!(
         "operator endpoints applied: auth={} world={} zenoh={}",
         ep.auth_url,

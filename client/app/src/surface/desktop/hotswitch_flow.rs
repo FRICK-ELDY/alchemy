@@ -100,6 +100,7 @@ pub(super) fn poll_presentation_requests(
         };
         ui.state.open = true;
         ui.state.tab = DashTab::Home;
+        ui.state.reload_connection_profiles();
         ui.mark_dash_logic_dirty();
         ui.rebuild();
         log::info!("hotswitch: Desktop performed leave_room for XR AuthLogout");

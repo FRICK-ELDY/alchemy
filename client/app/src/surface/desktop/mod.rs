@@ -2457,6 +2457,7 @@ pub fn run(
         ui.state.refresh_custom_endpoints_from_host();
     }
     ui.state.server_operator = prefs.server_operator;
+    ui.state.connection_profiles = prefs.recent_profiles();
     let laser_cfg = crate::laser_prefs::load();
     ui.state.laser = laser_cfg;
     ui.state.hotswitch_available = role == DesktopRole::Companion;

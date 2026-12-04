@@ -321,6 +321,39 @@ impl SystemUi {
         UiAction::ApplyOperatorEndpoints
     }
 
+    /// Recent row Connect (x0128): restore stored 4 endpoints as Custom individual mode.
+    fn connect_recent_profile(&mut self, index: usize) -> UiAction {
+        let Some(profile) = self.state.connection_profiles.get(index).cloned() else {
+            return UiAction::None;
+        };
+        self.state.operator = OperatorKind::Custom;
+        self.state.custom_endpoints_manual = true;
+        self.state.custom_advanced_open = false;
+        // Keep Auth URL in easy-host so Step2Back / host edit cannot invent a bad expand.
+        self.state.custom_host = profile.auth_url.clone();
+        self.state.set_custom_endpoints(&profile.endpoints());
+        self.advance_step1_operator()
+    }
+
+    /// Recent row Delete (x0128): drop from prefs + Step1 list. FRICK public is not listed here.
+    fn delete_recent_profile(&mut self, index: usize) -> UiAction {
+        let Some(id) = self
+            .state
+            .connection_profiles
+            .get(index)
+            .map(|p| p.id.clone())
+        else {
+            return UiAction::None;
+        };
+        crate::operator_prefs::update_prefs(|prefs| {
+            prefs.remove_profile_by_id(&id);
+        });
+        self.state.reload_connection_profiles();
+        self.mark_dash_logic_dirty();
+        self.rebuild();
+        UiAction::None
+    }
+
     /// Pull from a dash store (testable without full [`SharedState`]).
     ///
     /// Chrome merges while form-dirty (Esc/Menu during typing). Chrome pull is
@@ -1394,6 +1427,48 @@ impl SystemUi {
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
+            }
+            WidgetId::OperatorRecentConnect0
+            | WidgetId::OperatorRecentConnect1
+            | WidgetId::OperatorRecentConnect2
+            | WidgetId::OperatorRecentConnect3
+            | WidgetId::OperatorRecentConnect4
+            | WidgetId::OperatorRecentConnect5
+            | WidgetId::OperatorRecentConnect6
+            | WidgetId::OperatorRecentConnect7 => {
+                let idx = match hit {
+                    WidgetId::OperatorRecentConnect0 => 0,
+                    WidgetId::OperatorRecentConnect1 => 1,
+                    WidgetId::OperatorRecentConnect2 => 2,
+                    WidgetId::OperatorRecentConnect3 => 3,
+                    WidgetId::OperatorRecentConnect4 => 4,
+                    WidgetId::OperatorRecentConnect5 => 5,
+                    WidgetId::OperatorRecentConnect6 => 6,
+                    WidgetId::OperatorRecentConnect7 => 7,
+                    _ => unreachable!("recent connect arm"),
+                };
+                self.connect_recent_profile(idx)
+            }
+            WidgetId::OperatorRecentDelete0
+            | WidgetId::OperatorRecentDelete1
+            | WidgetId::OperatorRecentDelete2
+            | WidgetId::OperatorRecentDelete3
+            | WidgetId::OperatorRecentDelete4
+            | WidgetId::OperatorRecentDelete5
+            | WidgetId::OperatorRecentDelete6
+            | WidgetId::OperatorRecentDelete7 => {
+                let idx = match hit {
+                    WidgetId::OperatorRecentDelete0 => 0,
+                    WidgetId::OperatorRecentDelete1 => 1,
+                    WidgetId::OperatorRecentDelete2 => 2,
+                    WidgetId::OperatorRecentDelete3 => 3,
+                    WidgetId::OperatorRecentDelete4 => 4,
+                    WidgetId::OperatorRecentDelete5 => 5,
+                    WidgetId::OperatorRecentDelete6 => 6,
+                    WidgetId::OperatorRecentDelete7 => 7,
+                    _ => unreachable!("recent delete arm"),
+                };
+                self.delete_recent_profile(idx)
             }
             // NEXT removed — Connect buttons advance. Id kept for exhaustiveness.
             WidgetId::Step1Next | WidgetId::Step1Back => UiAction::None,
@@ -2538,6 +2613,81 @@ mod tests {
             crate::operator_prefs::expand_custom("https://example.com"),
             "Step2Back-visible Advanced draft must match expand_custom after Official"
         );
+    }
+
+    #[test]
+    fn step1_recent_connect_restores_endpoints() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        let mut ep = crate::operator_prefs::expand_custom("https://hub.example");
+        ep.zenoh_connect = "tls/relay.hub.example:7447".into();
+        ui.state.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
+            id: crate::operator_prefs::profile_id_for_auth_url(&ep.auth_url),
+            display_name: "hub".into(),
+            auth_url: ep.auth_url.clone(),
+            world_url: ep.world_url.clone(),
+            assets_url: ep.assets_url.clone(),
+            zenoh_connect: ep.zenoh_connect.clone(),
+            last_used: 1,
+        }];
+        ui.rebuild();
+        assert!(page_has_hit(&ui, WidgetId::OperatorRecentConnect0));
+        assert!(page_has_hit(&ui, WidgetId::OperatorRecentDelete0));
+        let rect = page_hit_rect(&ui, WidgetId::OperatorRecentConnect0).expect("recent connect");
+        assert_eq!(
+            ui.on_click(rect.x + 1.0, rect.y + 1.0),
+            UiAction::ApplyOperatorEndpoints
+        );
+        assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+        assert_eq!(ui.state.operator, OperatorKind::Custom);
+        assert!(ui.state.custom_endpoints_manual);
+        assert_eq!(ui.state.custom_endpoints(), ep);
+        assert_eq!(ui.state.custom_host, ep.auth_url);
+    }
+
+    #[test]
+    fn step1_recent_delete_removes_row() {
+        let _g = crate::operator_prefs::prefs_env_lock_for_tests();
+        let dir = std::env::temp_dir().join(format!("alchemy-x0128-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prev_appdata = std::env::var_os("APPDATA");
+        let prev_home = std::env::var_os("HOME");
+        std::env::set_var("APPDATA", &dir);
+        std::env::set_var("HOME", &dir);
+
+        let ep = crate::operator_prefs::expand_custom("https://drop.example");
+        crate::operator_prefs::update_prefs(|prefs| {
+            prefs.upsert_recent_profile("drop".into(), &ep);
+        });
+
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.reload_connection_profiles();
+        ui.rebuild();
+        assert!(page_has_hit(&ui, WidgetId::OperatorRecentConnect0));
+        let rect = page_hit_rect(&ui, WidgetId::OperatorRecentDelete0).expect("recent delete");
+        assert_eq!(ui.on_click(rect.x + 1.0, rect.y + 1.0), UiAction::None);
+        assert!(ui.state.connection_profiles.is_empty());
+        assert!(!page_has_hit(&ui, WidgetId::OperatorRecentConnect0));
+        // FRICK public preset remains.
+        assert!(page_has_hit(&ui, WidgetId::OperatorOfficial));
+
+        match prev_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        match prev_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

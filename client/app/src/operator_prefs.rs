@@ -1,12 +1,14 @@
 //! Operator / onboarding prefs (system_ui Step1–3 shell).
 //!
 //! Guarantees: OFFICIAL vs CUSTOM endpoint expansion; Custom Advanced individual
-//! mode (`custom_endpoints_manual` + stored Endpoints); disk prefs for operator
-//! choice, optional `refresh_vault_key` (OS vault id only), last_login_at (7-day
-//! gate); no secrets in logs; prefs JSON never serializes refresh secret (x00cf).
-//! Non-guarantees: Federation directory; Recent profile list (x0128); host-server
-//! env sync; vault availability (headless → session-only); Custom inventing
-//! auth./world. subdomains (Official-only layout).
+//! mode (`custom_endpoints_manual` + stored Endpoints); Recent connection
+//! profiles (`profiles[]`: display name + 4 endpoints, Auth-URL keyed, no
+//! refresh secrets — x0128); disk prefs for operator choice, optional
+//! `refresh_vault_key` (OS vault id only), last_login_at (7-day gate); no
+//! secrets in logs; prefs JSON never serializes refresh secret (x00cf).
+//! Non-guarantees: Federation directory; Settings profile editor (x0129);
+//! host-server env sync; vault availability (headless → session-only); Custom
+//! inventing auth./world. subdomains (Official-only layout).
 //!
 //! Security note (x00cf / P1-6): refresh token body lives in the OS vault via
 //! `refresh_vault`. Legacy plaintext `refresh_token` is deserialize-only and stripped
@@ -67,13 +69,76 @@ pub enum OperatorKind {
     Federation,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoints {
     pub auth_url: String,
     pub world_url: String,
     pub assets_url: String,
     pub zenoh_connect: String,
 }
+
+/// Persisted Step1 Recent row (x0128). Identity is primarily Auth URL.
+///
+/// Guarantees: display name + four endpoints only. Never carries refresh / vault
+/// secrets (those stay on [`OnboardingPrefs`] / OS vault).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionProfile {
+    pub id: String,
+    pub display_name: String,
+    pub auth_url: String,
+    pub world_url: String,
+    pub assets_url: String,
+    pub zenoh_connect: String,
+    /// Unix seconds of last successful Connect apply.
+    #[serde(default)]
+    pub last_used: u64,
+}
+
+impl ConnectionProfile {
+    pub fn endpoints(&self) -> Endpoints {
+        Endpoints {
+            auth_url: self.auth_url.clone(),
+            world_url: self.world_url.clone(),
+            assets_url: self.assets_url.clone(),
+            zenoh_connect: self.zenoh_connect.clone(),
+        }
+    }
+
+    pub fn apply_endpoints(&mut self, ep: &Endpoints) {
+        self.auth_url = ep.auth_url.clone();
+        self.world_url = ep.world_url.clone();
+        self.assets_url = ep.assets_url.clone();
+        self.zenoh_connect = ep.zenoh_connect.clone();
+    }
+
+    /// True when this row duplicates the FRICK public preset (should not appear in Recent).
+    pub fn is_frick_public(&self) -> bool {
+        self.auth_url.trim() == OFFICIAL_AUTH_URL
+    }
+}
+
+/// Stable profile id from Auth URL (primary key for Recent upsert).
+pub fn profile_id_for_auth_url(auth_url: &str) -> String {
+    format!("auth:{}", auth_url.trim())
+}
+
+/// Human label for a Custom connection (host / Auth URL). Official → FRICK public name.
+pub fn display_name_for_connection(custom_host: &str, ep: &Endpoints) -> String {
+    if ep.auth_url.trim() == OFFICIAL_AUTH_URL {
+        return FRICK_PUBLIC_DISPLAY_NAME.to_string();
+    }
+    let host = custom_host.trim();
+    if !host.is_empty() {
+        return host.to_string();
+    }
+    ep.auth_url.trim().to_string()
+}
+
+/// Max Recent rows shown on Step1 (WidgetId slot count). Layout also clips to
+/// remaining body height above the Federation footer (no Step1 scroll yet).
+pub const RECENT_PROFILE_UI_SLOTS: usize = 4;
+/// Soft cap on persisted `profiles[]` (oldest `last_used` pruned on upsert).
+pub const RECENT_PROFILE_STORE_CAP: usize = 32;
 
 impl Endpoints {
     pub fn official() -> Self {
@@ -215,6 +280,10 @@ pub struct OnboardingPrefs {
     /// Default off — Participation-only until enabled in Settings.
     #[serde(default)]
     pub server_operator: bool,
+    /// Recent connection profiles (x0128). Current selection remains the top-level
+    /// Endpoints fields (x0127); this array is history only.
+    #[serde(default)]
+    pub profiles: Vec<ConnectionProfile>,
 }
 
 impl Default for OnboardingPrefs {
@@ -234,6 +303,7 @@ impl Default for OnboardingPrefs {
             username: None,
             last_login_at: None,
             server_operator: false,
+            profiles: Vec::new(),
         }
     }
 }
@@ -301,6 +371,82 @@ impl OnboardingPrefs {
     /// True when remember-me restore may attempt vault (or legacy plaintext migrate).
     pub fn has_remembered_refresh(&self) -> bool {
         self.refresh_vault_key.is_some() || self.refresh_token.is_some()
+    }
+
+    /// Recent rows for Step1: newest first, FRICK public preset excluded (always drawn separately).
+    pub fn recent_profiles(&self) -> Vec<ConnectionProfile> {
+        let mut rows: Vec<ConnectionProfile> = self
+            .profiles
+            .iter()
+            .filter(|p| !p.is_frick_public())
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| a.id.cmp(&b.id)));
+        rows
+    }
+
+    /// Upsert a Custom connection into Recent by Auth URL. Official / FRICK public is skipped
+    /// (preset row covers it). Does not touch refresh secrets.
+    pub fn upsert_recent_profile(&mut self, display_name: String, ep: &Endpoints) {
+        let auth = ep.auth_url.trim();
+        if auth.is_empty() || auth == OFFICIAL_AUTH_URL {
+            return;
+        }
+        let id = profile_id_for_auth_url(auth);
+        let now = now_unix_secs();
+        let name = if display_name.trim().is_empty() {
+            display_name_for_connection("", ep)
+        } else {
+            display_name.trim().to_string()
+        };
+        let normalized = Endpoints {
+            auth_url: auth.to_string(),
+            world_url: ep.world_url.trim().to_string(),
+            assets_url: ep.assets_url.trim().to_string(),
+            zenoh_connect: ep.zenoh_connect.trim().to_string(),
+        };
+        if let Some(existing) = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id || p.auth_url.trim() == auth)
+        {
+            existing.id = id;
+            // Recent Connect sets custom_host=auth_url; do not clobber a shorter label.
+            if name != auth {
+                existing.display_name = name;
+            }
+            existing.apply_endpoints(&normalized);
+            existing.last_used = now;
+            self.prune_recent_profiles();
+            return;
+        }
+        self.profiles.push(ConnectionProfile {
+            id,
+            display_name: name,
+            auth_url: normalized.auth_url,
+            world_url: normalized.world_url,
+            assets_url: normalized.assets_url,
+            zenoh_connect: normalized.zenoh_connect,
+            last_used: now,
+        });
+        self.prune_recent_profiles();
+    }
+
+    /// Keep at most [`RECENT_PROFILE_STORE_CAP`] profiles (drop oldest `last_used`).
+    fn prune_recent_profiles(&mut self) {
+        if self.profiles.len() <= RECENT_PROFILE_STORE_CAP {
+            return;
+        }
+        self.profiles
+            .sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| a.id.cmp(&b.id)));
+        self.profiles.truncate(RECENT_PROFILE_STORE_CAP);
+    }
+
+    /// Remove a Recent profile by id. Returns true when something was removed.
+    pub fn remove_profile_by_id(&mut self, id: &str) -> bool {
+        let before = self.profiles.len();
+        self.profiles.retain(|p| p.id != id);
+        self.profiles.len() != before
     }
 }
 
@@ -648,13 +794,21 @@ fn persist_refresh_secret(
     }
 }
 
+/// Cross-module prefs path isolation for unit tests that rewrite `APPDATA` / `HOME`.
+#[cfg(test)]
+pub(crate) fn prefs_env_lock_for_tests() -> std::sync::MutexGuard<'static, ()> {
+    tests::PREFS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
 
     /// Serializes tests that rewrite `APPDATA` / `HOME` for prefs_path isolation.
-    static PREFS_ENV_LOCK: Mutex<()> = Mutex::new(());
+    pub(super) static PREFS_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn expand_bare_host() {
@@ -1192,6 +1346,108 @@ mod tests {
             None,
             "orphaned vault entry from raced store must be deleted"
         );
+
+        match prev_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        match prev_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_profile_upsert_by_auth_url_and_sort() {
+        let mut prefs = OnboardingPrefs::default();
+        let a = expand_custom("https://alpha.example");
+        let mut b = expand_custom("https://beta.example");
+        b.zenoh_connect = "tls/relay.beta.example:7447".into();
+        prefs.upsert_recent_profile("alpha".into(), &a);
+        prefs.upsert_recent_profile("beta".into(), &b);
+        // now_unix_secs is second-granular; pin ordering for the assertion.
+        for p in &mut prefs.profiles {
+            p.last_used = if p.display_name == "beta" { 200 } else { 100 };
+        }
+        let recent = prefs.recent_profiles();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].display_name, "beta");
+        assert_eq!(recent[0].zenoh_connect, "tls/relay.beta.example:7447");
+        assert_eq!(recent[1].display_name, "alpha");
+
+        // Same Auth URL upserts in place (refreshed endpoints + display name).
+        let mut a2 = a.clone();
+        a2.zenoh_connect = "tls/relay.alpha.example:7447".into();
+        prefs.upsert_recent_profile("alpha-renamed".into(), &a2);
+        let alpha = prefs
+            .profiles
+            .iter()
+            .find(|p| p.auth_url == "https://alpha.example")
+            .expect("alpha profile");
+        assert_eq!(alpha.display_name, "alpha-renamed");
+        assert_eq!(alpha.zenoh_connect, "tls/relay.alpha.example:7447");
+        // Reconnect-style upsert (name == auth URL) must keep the human label.
+        prefs.upsert_recent_profile("https://alpha.example".into(), &a2);
+        let alpha = prefs
+            .profiles
+            .iter()
+            .find(|p| p.auth_url == "https://alpha.example")
+            .expect("alpha profile");
+        assert_eq!(alpha.display_name, "alpha-renamed");
+        assert_eq!(prefs.profiles.len(), 2);
+    }
+
+    #[test]
+    fn recent_profile_skips_frick_public_and_omits_refresh_fields() {
+        let mut prefs = OnboardingPrefs::default();
+        prefs.upsert_recent_profile("should-skip".into(), &Endpoints::official());
+        assert!(prefs.profiles.is_empty());
+        assert!(prefs.recent_profiles().is_empty());
+
+        let ep = expand_custom("https://hub.example");
+        prefs.upsert_recent_profile("hub".into(), &ep);
+        prefs.refresh_vault_key = Some("user:test".into());
+        prefs.refresh_token = Some("rt-secret".into());
+        let raw = serde_json::to_string_pretty(&prefs).unwrap();
+        assert!(raw.contains("\"profiles\""));
+        assert!(raw.contains("https://hub.example"));
+        assert!(!raw.contains("rt-secret"));
+        assert!(
+            !raw.contains("\"refresh_token\""),
+            "profiles path must not resurrect refresh_token serialize: {raw}"
+        );
+        let profile_json = serde_json::to_value(&prefs.profiles[0]).unwrap();
+        assert!(profile_json.get("refresh_token").is_none());
+        assert!(profile_json.get("refresh_vault_key").is_none());
+    }
+
+    #[test]
+    fn recent_profile_remove_and_prefs_round_trip() {
+        let _g = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!("alchemy-x0128-prefs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let prev_appdata = std::env::var_os("APPDATA");
+        let prev_home = std::env::var_os("HOME");
+        std::env::set_var("APPDATA", &dir);
+        std::env::set_var("HOME", &dir);
+
+        let mut prefs = OnboardingPrefs::default();
+        let ep = expand_custom("https://keep.example");
+        prefs.upsert_recent_profile("keep".into(), &ep);
+        let id = prefs.profiles[0].id.clone();
+        prefs.upsert_recent_profile("drop".into(), &expand_custom("https://drop.example"));
+        assert!(prefs.remove_profile_by_id(&profile_id_for_auth_url("https://drop.example")));
+        assert!(!prefs.remove_profile_by_id("missing"));
+        save(&prefs);
+
+        let loaded = load();
+        let recent = loaded.recent_profiles();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].id, id);
+        assert_eq!(recent[0].display_name, "keep");
+        assert_eq!(recent[0].endpoints(), ep);
 
         match prev_appdata {
             Some(v) => std::env::set_var("APPDATA", v),

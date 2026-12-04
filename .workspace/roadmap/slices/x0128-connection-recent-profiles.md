@@ -1,6 +1,6 @@
 # x0128 — 接続先 Recent（プロファイル一覧の永続）
 
-> **ID:** `x0128` · **slug:** `connection-recent-profiles` · **status:** `planned` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0126, x0127]`  
+> **ID:** `x0128` · **slug:** `connection-recent-profiles` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0126, x0127]`  
 > **優先度:** Step1 再表示時の動線（サインアウト着地など）
 
 体感 1 文: 一度繋いだ接続先が Recent に残り、表示名と 4 本セットから再 Connect / 削除できる。`FRICK public` はプリセット行として常に（または復元可能に）並ぶ。
@@ -39,9 +39,9 @@ Step1 リスト = [FRICK public preset] + Recent（新しい順など）
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | prefs スキーマ: profiles 配列 + 読み書き | planned |
-| 2 | Step1 リストを preset + Recent に配線 | planned |
-| 3 | 削除 / 再 Connect / 単体 | planned |
+| 1 | prefs スキーマ: profiles 配列 + 読み書き | **done** |
+| 2 | Step1 リストを preset + Recent に配線 | **done** |
+| 3 | 削除 / 再 Connect / 単体 | **done** |
 
 ## 完了条件
 
