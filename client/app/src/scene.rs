@@ -13,10 +13,12 @@
 //! Epoch Prev/Curr GPU interpolate before the world pass (x0090); mesh/box **display TRS** from
 //! `epoch_out` (x0091; full active pack; no readback);
 //! [`SharedState::begin_display_frame`] freezes α/PrevCurr/pose cache once per frame; Grab /
-//! coin Y / GPU upload / FPS eye / XR floor anchor all read that snap (x002b / x0091 / x0092).
+//! coin Y / GPU upload / FPS eye / XR floor anchor all read that snap (x002b / x0091 / x0092);
+//! mesh/box/remote draws skip non-finite or runaway display TRS / scale_mul (#314).
 //! Non-guarantees: mesh draw beyond [`MESH_DRAW_SLOTS`]; GET failure auto-retry for the same blake3
 //! within a session (sticky until Leave / re-Join); color on tape (height gradient uses display Y
-//! when mirrored); TPS / Live camera modes; XR swapchain ownership, system_ui layout, avatar GLB.
+//! when mirrored); healing the underlying sticky pose (skip only); TPS / Live camera modes;
+//! XR swapchain ownership, system_ui layout, avatar GLB.
 //! Abolished: Curr-only `EntityPose` as authority for on-screen draw/Grab/eye TRS.
 //! Leave / liveliness token ownership lives here; put/undeclare is `room::leave_room` (re-exported as `crate::leave_room`).
 
@@ -57,6 +59,9 @@ pub const MESH_DRAW_SLOTS: usize = 16;
 pub use alchemy_shared_sim::DEFAULT_BOX_HALF_EXTENT as BOX_HALF_EXTENT;
 /// Placeholder size for remote player (meters half-extent).
 pub const REMOTE_ROOT_HALF_EXTENT: f32 = 0.25;
+/// Draw-skip ceilings (#314): far beyond demo/play volumes; not host OOB policy.
+const DRAW_SAFE_MAX_ABS_POS: f32 = 1.0e4;
+const DRAW_SAFE_MAX_ABS_SCALE: f32 = 1.0e3;
 /// Guest Room Token probe cadence for `room_key_epoch` (x007e; matches host ≈15s sync).
 pub const ROOM_KEY_EPOCH_PROBE: Duration = Duration::from_secs(15);
 /// Pending AEAD grace before hard KeyStale (x00d5; ≈ host `DEFAULT_PREV_GRACE` / Token TTL).
@@ -237,9 +242,43 @@ impl EntityPose {
         [self.r, self.g, self.b, self.a]
     }
 
+    /// Draw gate for mesh/box/remote: reject non-finite TRS and runaway translation/scale.
+    ///
+    /// Broken clip-space triangles (often tinted by the mesh height gradient) can fill the
+    /// screen until Leave clears world state (#314). Host publish already drops non-finite
+    /// wire poses; this covers client prediction, epoch display rows, and finite-but-huge scale.
+    /// Thresholds are client draw-only ceilings ([`DRAW_SAFE_MAX_ABS_POS`] /
+    /// [`DRAW_SAFE_MAX_ABS_SCALE`]), not host OOB / sanitize policy.
+    pub fn is_draw_safe(self) -> bool {
+        let pos_ok = self.x.is_finite()
+            && self.y.is_finite()
+            && self.z.is_finite()
+            && self.x.abs() <= DRAW_SAFE_MAX_ABS_POS
+            && self.y.abs() <= DRAW_SAFE_MAX_ABS_POS
+            && self.z.abs() <= DRAW_SAFE_MAX_ABS_POS;
+        let rot_ok = self.qx.is_finite()
+            && self.qy.is_finite()
+            && self.qz.is_finite()
+            && self.qw.is_finite();
+        let s = self.scale();
+        let scale_ok = s.is_finite()
+            && s.x.abs() <= DRAW_SAFE_MAX_ABS_SCALE
+            && s.y.abs() <= DRAW_SAFE_MAX_ABS_SCALE
+            && s.z.abs() <= DRAW_SAFE_MAX_ABS_SCALE;
+        pos_ok && rot_ok && scale_ok
+    }
+
     pub fn is_user_root(id: u32) -> bool {
         is_user_root_entity(id)
     }
+}
+
+/// Reject non-finite / runaway `scale_mul` (Manifest half_extent, mesh visual scale, …).
+fn scale_mul_draw_safe(scale_mul: Vec3) -> bool {
+    scale_mul.is_finite()
+        && scale_mul.x.abs() <= DRAW_SAFE_MAX_ABS_SCALE
+        && scale_mul.y.abs() <= DRAW_SAFE_MAX_ABS_SCALE
+        && scale_mul.z.abs() <= DRAW_SAFE_MAX_ABS_SCALE
 }
 
 /// Client-local yaw/pitch look (Desktop mouse-look; XR emulator head/hand).
@@ -2683,9 +2722,13 @@ impl SceneGpu {
                     let visual_scale = (alchemy_shared_sim::PHYS_BALL_RADIUS * 0.95
                         / gpu_mesh.radius.max(1e-3))
                     .clamp(0.02, 4.0);
+                    let scale_mul = Vec3::splat(visual_scale);
                     // Mesh asset tilt stays client-local; TRS from display (Epoch or local pred).
                     // Height gradient uses display Y so color tracks the visible pose.
                     let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
+                    if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
+                        continue;
+                    }
                     let height_t = (display.y / 5.0).clamp(0.0, 1.0);
                     let coin_color = [
                         0.95 * height_t + 0.15,
@@ -2698,7 +2741,7 @@ impl SceneGpu {
                         id,
                         display,
                         pred_override,
-                        Vec3::splat(visual_scale),
+                        scale_mul,
                         mesh_tilt,
                         coin_color,
                     );
@@ -2754,17 +2797,22 @@ impl SceneGpu {
             let remote_reserve = remotes.len().min(BOX_DRAW_SLOTS);
             let box_slots = BOX_DRAW_SLOTS.saturating_sub(remote_reserve);
             let identity_rot = glam::Quat::IDENTITY;
-            for (draw_i, (id, wire)) in boxes.into_iter().enumerate() {
-                if draw_i >= box_slots {
+            // Slot advances only on accepted draws so skipped unsafe poses do not burn capacity.
+            let mut box_slot = 0usize;
+            for (id, wire) in boxes {
+                if box_slot >= box_slots {
                     break;
                 }
-                let slot = draw_i;
                 let he = box_defs
                     .half_extents
                     .get(&id)
                     .copied()
                     .unwrap_or(BOX_HALF_EXTENT);
+                let scale_mul = Vec3::splat(he * 2.0);
                 let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
+                if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
+                    continue;
+                }
                 let mut color = wire.color();
                 if highlight_entity == Some(id) {
                     // Brighten so look-aim / Grab target is obvious without a crosshair.
@@ -2780,32 +2828,40 @@ impl SceneGpu {
                     id,
                     display,
                     pred_override,
-                    Vec3::splat(he * 2.0),
+                    scale_mul,
                     identity_rot,
                     color,
                 );
                 self.queue.write_buffer(
-                    &self.box_uniform_buffers[slot],
+                    &self.box_uniform_buffers[box_slot],
                     0,
                     bytemuck::bytes_of(&box_uniforms),
                 );
-                pass.set_bind_group(0, &self.box_bind_groups[slot], &[]);
+                pass.set_bind_group(0, &self.box_bind_groups[box_slot], &[]);
                 pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                box_slot += 1;
             }
             // Remote players: reuse box mesh + last UBO slots.
-            for (i, (id, pose)) in remotes.iter().enumerate() {
-                if i >= remote_reserve || BOX_DRAW_SLOTS <= i {
+            // Display TRS (same gate as boxes) so epoch/prediction match what is drawn.
+            let mut remote_drawn = 0usize;
+            for (id, pose) in remotes.iter() {
+                if remote_drawn >= remote_reserve {
                     break;
                 }
-                let slot = BOX_DRAW_SLOTS - 1 - i;
+                let scale_mul = Vec3::splat(REMOTE_ROOT_HALF_EXTENT * 2.0);
+                let (display, pred_override) = self.shared.display_pose_for_draw(*id, *pose);
+                if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
+                    continue;
+                }
+                let slot = BOX_DRAW_SLOTS - 1 - remote_drawn;
                 let box_uniforms = self.draw_uniforms_for(
                     view_proj,
                     *id,
-                    *pose,
-                    false,
-                    Vec3::splat(REMOTE_ROOT_HALF_EXTENT * 2.0),
+                    display,
+                    pred_override,
+                    scale_mul,
                     identity_rot,
-                    pose.color(),
+                    display.color(),
                 );
                 self.queue.write_buffer(
                     &self.box_uniform_buffers[slot],
@@ -2814,6 +2870,7 @@ impl SceneGpu {
                 );
                 pass.set_bind_group(0, &self.box_bind_groups[slot], &[]);
                 pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                remote_drawn += 1;
             }
         }
     }
@@ -3014,6 +3071,63 @@ mod uniforms_layout_tests {
         // view_proj(64)+color(16)+scale_mul+pack(16)+extra_rot(16)+model(64)
         assert_eq!(std::mem::size_of::<Uniforms>(), 176);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
+    }
+}
+
+#[cfg(test)]
+mod draw_safe_pose_tests {
+    use glam::Vec3;
+
+    use super::{scale_mul_draw_safe, EntityPose};
+
+    #[test]
+    fn default_pose_is_draw_safe() {
+        assert!(EntityPose::default().is_draw_safe());
+    }
+
+    #[test]
+    fn rejects_non_finite_translation() {
+        let mut p = EntityPose::default();
+        p.y = f32::NAN;
+        assert!(!p.is_draw_safe());
+        p.y = f32::INFINITY;
+        assert!(!p.is_draw_safe());
+    }
+
+    #[test]
+    fn rejects_non_finite_rotation_or_scale() {
+        let mut p = EntityPose::default();
+        p.qw = f32::NAN;
+        assert!(!p.is_draw_safe());
+        p = EntityPose::default();
+        p.sx = f32::NAN;
+        assert!(!p.is_draw_safe());
+    }
+
+    #[test]
+    fn rejects_runaway_translation_and_scale() {
+        let mut p = EntityPose::default();
+        p.x = 1.0e5;
+        assert!(!p.is_draw_safe());
+        p = EntityPose::default();
+        p.sx = 1.0e4;
+        assert!(!p.is_draw_safe());
+    }
+
+    #[test]
+    fn zero_wire_scale_is_treated_as_identity_and_safe() {
+        let mut p = EntityPose::default();
+        p.sx = 0.0;
+        p.sy = 0.0;
+        p.sz = 0.0;
+        assert!(p.is_draw_safe());
+    }
+
+    #[test]
+    fn scale_mul_gate_rejects_non_finite_and_runaway() {
+        assert!(scale_mul_draw_safe(Vec3::splat(0.5)));
+        assert!(!scale_mul_draw_safe(Vec3::splat(f32::NAN)));
+        assert!(!scale_mul_draw_safe(Vec3::splat(1.0e4)));
     }
 }
 
