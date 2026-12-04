@@ -3477,6 +3477,42 @@ mod tests {
     }
 
     #[test]
+    fn paste_into_password_replaces_when_select_all_armed() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step2Auth;
+        ui.state.home_mode = HomeMode::Login;
+        ui.state.focus_home_field(HomeField::Password);
+        ui.state.home_password = "old-secret".into();
+        assert!(ui.state.field_select_all);
+        assert!(ui.accepts_text_input());
+        // Desktop Ctrl+V path calls on_text_input with clipboard contents (#432).
+        ui.on_text_input("pasted-password");
+        assert_eq!(ui.state.home_password, "pasted-password");
+        assert!(!ui.state.field_select_all);
+    }
+
+    #[test]
+    fn paste_ignored_when_text_input_not_accepted() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.custom_host_focus = false;
+        ui.state.home_focus = Some(HomeField::Password);
+        ui.state.home_password.clear();
+        assert!(
+            !ui.accepts_text_input(),
+            "Step1 must not accept paste via stale home_focus"
+        );
+        ui.on_text_input("should-not-land");
+        assert!(
+            ui.state.home_password.is_empty(),
+            "paste must not write Password when accepts_text_input is false"
+        );
+    }
+
+    #[test]
     fn reclick_same_field_does_not_rearm_select_all() {
         let mut ui = SystemUi::new();
         ui.state.open = true;
