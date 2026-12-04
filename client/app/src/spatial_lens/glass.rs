@@ -152,6 +152,14 @@ mod tests {
     }
 
     #[test]
+    fn accent_is_mock_teal() {
+        // x0133 Theme SSoT ≈ #4FD1C5; must stay distinct from SELECT_RING cyan edge.
+        assert_eq!(ACCENT.rgba, [0.31, 0.82, 0.77, 1.0]);
+        assert_eq!(ACCENT.packed(), pack_rgba8(79, 209, 196, 255));
+        assert_ne!(ACCENT.packed(), SELECT_RING.packed());
+    }
+
+    #[test]
     fn select_ring_border_derives_from_select_ring() {
         assert_eq!(select_ring_border_packed(), SELECT_RING.packed());
         assert_ne!(
