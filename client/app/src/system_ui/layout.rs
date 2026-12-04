@@ -66,6 +66,24 @@ pub enum WidgetId {
     HotswitchAutoToggle,
     /// Settings: enable local host / Organizing (Server Operator mode).
     ServerOperatorToggle,
+    /// Settings Connection profile (x0129): switch to FRICK public.
+    SettingsConnSwitchFrick,
+    /// Settings Connection profile: switch Recent slots (index into `connection_profiles`).
+    SettingsConnRecent0,
+    SettingsConnRecent1,
+    SettingsConnRecent2,
+    SettingsConnRecent3,
+    /// Settings Connection profile: apply easy/Advanced edit (same model as x0127).
+    SettingsConnApply,
+    /// Settings Connection profile: easy host / Auth URL field.
+    SettingsConnHost,
+    /// Settings Connection profile: Advanced toggle.
+    SettingsConnAdvanced,
+    /// Settings Connection profile: Advanced Auth/World/Assets/Relay fields.
+    SettingsConnAuth,
+    SettingsConnWorld,
+    SettingsConnAssets,
+    SettingsConnRelay,
     /// Settings Laser (x00ee): ShowInDesktop toggle.
     LaserShowInDesktopToggle,
     /// Settings Laser: restore `InteractionLaserConfig::default`.

@@ -354,6 +354,88 @@ impl SystemUi {
         UiAction::None
     }
 
+    /// Gate Settings Connection profile Apply / Switch (x0129) before mutating operator.
+    fn settings_connection_change_allowed(&mut self) -> bool {
+        if !self.state.home_session_actions_enabled {
+            self.state.home_status =
+                "Connection change is Desktop-only (use Desktop client)".into();
+            self.mark_dash_form_dirty();
+            self.rebuild();
+            return false;
+        }
+        if self.state.session_shell_active() {
+            self.state.home_status = "Leave the room before changing connection".into();
+            self.mark_dash_form_dirty();
+            self.rebuild();
+            return false;
+        }
+        true
+    }
+
+    /// Settings Connection profile Apply / Switch (x0129).
+    ///
+    /// Reuses Desktop `ApplyOperatorEndpoints`. In-session: Leave first (no hot-swap).
+    /// Logged-in: clear local login presentation and land on Step2 for re-auth.
+    fn apply_settings_connection_profile(&mut self) -> UiAction {
+        if self.state.operator == OperatorKind::Federation {
+            return UiAction::None;
+        }
+        if !self.settings_connection_change_allowed() {
+            return UiAction::None;
+        }
+        if self.state.operator != OperatorKind::Custom {
+            self.state.custom_endpoints_manual = false;
+            self.state.custom_advanced_open = false;
+            self.state.refresh_custom_endpoints_from_host();
+        }
+        self.state.custom_host_focus = false;
+        self.state.custom_endpoint_focus = None;
+        let need_reauth = self.state.home_logged_in_as.is_some();
+        if need_reauth {
+            self.state.home_logged_in_as = None;
+            self.state.home_create_open = false;
+        }
+        self.state.shell = OnboardingShell::Step2Auth;
+        self.state.tab = DashTab::Home;
+        self.state.focus_home_field(HomeField::Identifier);
+        self.state.home_status = if need_reauth {
+            "Connection changed — sign in again".into()
+        } else {
+            "Sign in to continue".into()
+        };
+        self.mark_dash_logic_dirty();
+        self.rebuild();
+        UiAction::ApplyOperatorEndpoints
+    }
+
+    /// Settings Switch → FRICK public (x0129).
+    fn settings_switch_frick_public(&mut self) -> UiAction {
+        if !self.settings_connection_change_allowed() {
+            return UiAction::None;
+        }
+        self.state.operator = OperatorKind::Official;
+        self.state.custom_endpoints_manual = false;
+        self.state.custom_advanced_open = false;
+        self.state.refresh_custom_endpoints_from_host();
+        self.apply_settings_connection_profile()
+    }
+
+    /// Settings Switch → Recent profile (x0129).
+    fn settings_switch_recent_profile(&mut self, index: usize) -> UiAction {
+        if !self.settings_connection_change_allowed() {
+            return UiAction::None;
+        }
+        let Some(profile) = self.state.connection_profiles.get(index).cloned() else {
+            return UiAction::None;
+        };
+        self.state.operator = OperatorKind::Custom;
+        self.state.custom_endpoints_manual = true;
+        self.state.custom_advanced_open = false;
+        self.state.custom_host = profile.auth_url.clone();
+        self.state.set_custom_endpoints(&profile.endpoints());
+        self.apply_settings_connection_profile()
+    }
+
     /// Pull from a dash store (testable without full [`SharedState`]).
     ///
     /// Chrome merges while form-dirty (Esc/Menu during typing). Chrome pull is
@@ -1094,6 +1176,8 @@ impl SystemUi {
                 self.state.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Settings;
                 self.state.settings_scroll = 0.0;
+                // Connection profile list + Current summary (x0129) share prefs with Step1.
+                self.state.reload_connection_profiles();
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
                 UiAction::None
@@ -1601,6 +1685,7 @@ impl SystemUi {
             WidgetId::ExitClientOnly => UiAction::ExitClientOnly,
             WidgetId::ExitClientAndHost => UiAction::ExitClientAndHost,
             WidgetId::TurnModeToggle => {
+                self.clear_settings_connection_focus();
                 self.state.toggle_turn_mode();
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
@@ -1608,6 +1693,7 @@ impl SystemUi {
                 UiAction::None
             }
             WidgetId::LaserShowInDesktopToggle => {
+                self.clear_settings_connection_focus();
                 self.state.laser.show_lasers_in_desktop_mode =
                     !self.state.laser.show_lasers_in_desktop_mode;
                 self.mark_dash_chrome_dirty();
@@ -1619,6 +1705,7 @@ impl SystemUi {
                 UiAction::LaserConfigChanged
             }
             WidgetId::LaserResetDefaults => {
+                self.clear_settings_connection_focus();
                 if self.state.laser.reset_to_defaults() {
                     self.mark_dash_chrome_dirty();
                     self.rebuild();
@@ -1642,6 +1729,7 @@ impl SystemUi {
             | WidgetId::LaserStickInc
             | WidgetId::LaserPrimaryMinDec
             | WidgetId::LaserPrimaryMinInc => {
+                self.clear_settings_connection_focus();
                 let (param, dir) = dash::laser_float_nudge(hit).expect("laser float widget");
                 if self.state.laser.nudge_float(param, dir) {
                     self.mark_dash_chrome_dirty();
@@ -1657,6 +1745,7 @@ impl SystemUi {
                 }
             }
             WidgetId::HotswitchAutoToggle => {
+                self.clear_settings_connection_focus();
                 // PresentationGate is SoT; surface writes Gate from UiAction.
                 self.state.toggle_hotswitch_auto();
                 self.rebuild();
@@ -1691,7 +1780,102 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            WidgetId::SettingsConnSwitchFrick => self.settings_switch_frick_public(),
+            WidgetId::SettingsConnRecent0
+            | WidgetId::SettingsConnRecent1
+            | WidgetId::SettingsConnRecent2
+            | WidgetId::SettingsConnRecent3 => {
+                let idx = match hit {
+                    WidgetId::SettingsConnRecent0 => 0,
+                    WidgetId::SettingsConnRecent1 => 1,
+                    WidgetId::SettingsConnRecent2 => 2,
+                    WidgetId::SettingsConnRecent3 => 3,
+                    _ => unreachable!("settings recent arm"),
+                };
+                self.settings_switch_recent_profile(idx)
+            }
+            WidgetId::SettingsConnApply => {
+                // Gate before mutating operator (same Leave-first / Desktop-only as Switch).
+                if !self.settings_connection_change_allowed() {
+                    return UiAction::None;
+                }
+                self.state.operator = OperatorKind::Custom;
+                self.apply_settings_connection_profile()
+            }
+            WidgetId::SettingsConnHost => {
+                if !self.settings_connection_change_allowed() {
+                    return UiAction::None;
+                }
+                self.state.operator = OperatorKind::Custom;
+                self.state.focus_custom_host();
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::SettingsConnAdvanced => {
+                if !self.settings_connection_change_allowed() {
+                    return UiAction::None;
+                }
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = !self.state.custom_advanced_open;
+                if self.state.custom_advanced_open && !self.state.custom_endpoints_manual {
+                    self.state.refresh_custom_endpoints_from_host();
+                }
+                if !self.state.custom_advanced_open {
+                    self.state.custom_endpoint_focus = None;
+                }
+                self.state.home_focus = None;
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::SettingsConnAuth => {
+                if !self.settings_connection_change_allowed() {
+                    return UiAction::None;
+                }
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = true;
+                self.state.focus_custom_endpoint(CustomEndpointField::Auth);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::SettingsConnWorld => {
+                if !self.settings_connection_change_allowed() {
+                    return UiAction::None;
+                }
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = true;
+                self.state.focus_custom_endpoint(CustomEndpointField::World);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::SettingsConnAssets => {
+                if !self.settings_connection_change_allowed() {
+                    return UiAction::None;
+                }
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = true;
+                self.state
+                    .focus_custom_endpoint(CustomEndpointField::Assets);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::SettingsConnRelay => {
+                if !self.settings_connection_change_allowed() {
+                    return UiAction::None;
+                }
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = true;
+                self.state.focus_custom_endpoint(CustomEndpointField::Relay);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
             WidgetId::ServerOperatorToggle => {
+                self.clear_settings_connection_focus();
                 self.state.server_operator = !self.state.server_operator;
                 if !self.state.server_operator && self.state.main_hub_tab == MainHubTab::Organizing
                 {
@@ -1854,6 +2038,7 @@ impl SystemUi {
             }
             WidgetId::HomeTemplateGrid => UiAction::None,
             WidgetId::HomeStartSession | WidgetId::SettingsStartSession => {
+                self.clear_settings_connection_focus();
                 if self.state.session_shell_active() {
                     self.state.home_status =
                         "Leave room from the Room tab before Advanced Start / Join".into();
@@ -1872,6 +2057,7 @@ impl SystemUi {
                 }
             }
             WidgetId::HomeJoinRoom | WidgetId::SettingsJoinRoom => {
+                self.clear_settings_connection_focus();
                 if self.state.session_shell_active() {
                     self.state.home_status =
                         "Leave room from the Room tab before Advanced Start / Join".into();
@@ -1898,15 +2084,18 @@ impl SystemUi {
                 UiAction::None
             }
             WidgetId::HierarchyScrollUp => {
+                self.clear_settings_connection_focus();
                 self.state.hierarchy_scroll = self.state.hierarchy_scroll.saturating_sub(1);
                 // Surface: pull_hierarchy + pull_epoch_xray -> rebuild.
                 UiAction::HierarchyRelayout
             }
             WidgetId::HierarchyScrollDown => {
+                self.clear_settings_connection_focus();
                 self.state.hierarchy_scroll = self.state.hierarchy_scroll.saturating_add(1);
                 UiAction::HierarchyRelayout
             }
             WidgetId::HierarchyCollapse => {
+                self.clear_settings_connection_focus();
                 let Some(row) = self.state.hierarchy_selected else {
                     return UiAction::None;
                 };
@@ -1929,6 +2118,7 @@ impl SystemUi {
             | WidgetId::HierarchyRow5
             | WidgetId::HierarchyRow6
             | WidgetId::HierarchyRow7 => {
+                self.clear_settings_connection_focus();
                 let idx = match hit {
                     WidgetId::HierarchyRow0 => 0,
                     WidgetId::HierarchyRow1 => 1,
@@ -1967,9 +2157,28 @@ impl SystemUi {
         }
     }
 
+    fn clear_settings_connection_focus(&mut self) {
+        if self.state.custom_host_focus || self.state.custom_endpoint_focus.is_some() {
+            self.state.custom_host_focus = false;
+            self.state.custom_endpoint_focus = None;
+            self.state.field_select_all = false;
+            self.mark_dash_form_dirty();
+        }
+    }
+
     fn clear_settings_room_focus(&mut self) {
+        let mut dirty = false;
         if self.state.home_focus == Some(HomeField::RoomId) {
             self.state.home_focus = None;
+            dirty = true;
+        }
+        // Leaving Settings must not leave connection-edit focus accepting text (x0129).
+        if self.state.custom_host_focus || self.state.custom_endpoint_focus.is_some() {
+            self.state.custom_host_focus = false;
+            self.state.custom_endpoint_focus = None;
+            dirty = true;
+        }
+        if dirty {
             self.state.field_select_all = false;
             self.mark_dash_form_dirty();
         }
@@ -3548,8 +3757,8 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::SettingsStartSession));
-        // Laser block (x00ee) pushes Server Operator below the first panel page.
-        ui.state.scroll_settings_by(400.0);
+        // Laser + Connection profile (x0129) push Server Operator below the first page.
+        ui.state.scroll_settings_by(ui.state.settings_max_scroll());
         ui.rebuild();
         let settings_view = ui
             .settings_overlay()
@@ -3747,8 +3956,8 @@ mod tests {
         ui.state.server_operator = false;
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
-        // Laser block (x00ee) pushes Server Operator below the first panel page.
-        ui.state.scroll_settings_by(400.0);
+        // Laser + Connection profile (x0129) push Server Operator below the first page.
+        ui.state.scroll_settings_by(ui.state.settings_max_scroll());
         ui.rebuild();
         let rect = ui
             .settings_overlay()
@@ -3761,6 +3970,243 @@ mod tests {
         let action = ui.on_click(rect[0] + 1.0, rect[1] + 1.0);
         assert_eq!(action, UiAction::ServerOperatorChanged);
         assert!(ui.state.server_operator);
+    }
+
+    #[test]
+    fn settings_connection_profile_switch_frick_applies_and_resigns() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.home_session_actions_enabled = true;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.custom_host = "https://lab.example".into();
+        ui.state.custom_endpoints_manual = true;
+        ui.state
+            .set_custom_endpoints(&crate::operator_prefs::Endpoints {
+                auth_url: "https://lab.example".into(),
+                world_url: "https://lab.example".into(),
+                assets_url: "https://lab.example".into(),
+                zenoh_connect: "tls/lab.example:7447".into(),
+            });
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        // Laser ends ~706px; Connection Switch rows need more than a half-panel scroll.
+        ui.state.scroll_settings_by(720.0);
+        ui.rebuild();
+        assert!(
+            ui.settings_overlay()
+                .expect("settings")
+                .hits
+                .iter()
+                .any(|h| h.widget == WidgetId::SettingsConnSwitchFrick),
+            "Connection profile FRICK Use must be hittable"
+        );
+        let rect = ui
+            .settings_overlay()
+            .expect("settings")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnSwitchFrick)
+            .map(|h| h.rect)
+            .expect("frick use");
+        assert_eq!(
+            ui.on_click(rect[0] + 1.0, rect[1] + 1.0),
+            UiAction::ApplyOperatorEndpoints
+        );
+        assert_eq!(ui.state.operator, OperatorKind::Official);
+        assert!(ui.state.home_logged_in_as.is_none());
+        assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+        assert!(!ui.state.custom_endpoints_manual);
+    }
+
+    #[test]
+    fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
+        let _g = crate::operator_prefs::prefs_env_lock_for_tests();
+        let dir = std::env::temp_dir().join(format!("alchemy-x0129-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prev_appdata = std::env::var_os("APPDATA");
+        let prev_home = std::env::var_os("HOME");
+        std::env::set_var("APPDATA", &dir);
+        std::env::set_var("HOME", &dir);
+
+        let ep = crate::operator_prefs::Endpoints {
+            auth_url: "https://edit.example".into(),
+            world_url: "https://edit.example".into(),
+            assets_url: "https://edit.example".into(),
+            zenoh_connect: "tls/relay.other:7447".into(),
+        };
+        crate::operator_prefs::update_prefs(|prefs| {
+            prefs.upsert_recent_profile("edit.example".into(), &ep);
+        });
+
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_session_actions_enabled = true;
+        ui.state.home_logged_in_as = None;
+        ui.state.reload_connection_profiles();
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.scroll_settings_by(720.0);
+        ui.rebuild();
+
+        assert!(
+            !ui.state.connection_profiles.is_empty(),
+            "Settings must see the same Recent prefs as Step1"
+        );
+        let recent = ui
+            .settings_overlay()
+            .expect("settings")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnRecent0)
+            .map(|h| h.rect)
+            .expect("recent use");
+        assert_eq!(
+            ui.on_click(recent[0] + 1.0, recent[1] + 1.0),
+            UiAction::ApplyOperatorEndpoints
+        );
+        assert_eq!(ui.state.operator, OperatorKind::Custom);
+        assert!(ui.state.custom_endpoints_manual);
+        assert_eq!(ui.state.custom_auth_url, "https://edit.example");
+        assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other:7447");
+        assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+
+        // Simulate Desktop apply path writing prefs (same RMW as session_flow).
+        let custom_host = ui.state.custom_host.clone();
+        let custom_manual = ui.state.custom_endpoints_manual;
+        let operator = ui.state.operator;
+        let applied = ui.state.current_connection_endpoints();
+        crate::operator_prefs::update_prefs(|prefs| {
+            prefs.operator_chosen = true;
+            prefs.operator = operator;
+            prefs.custom_host = custom_host.clone();
+            prefs.custom_endpoints_manual = custom_manual;
+            prefs.apply_endpoints(&applied);
+            prefs.upsert_recent_profile(
+                crate::operator_prefs::display_name_for_connection(&custom_host, &applied),
+                &applied,
+            );
+        });
+
+        // Step1 Recent reload must see the same Auth-keyed profile.
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.reload_connection_profiles();
+        let step1 = ui
+            .state
+            .connection_profiles
+            .iter()
+            .find(|p| p.auth_url == "https://edit.example")
+            .expect("Step1 Recent must include Settings-applied profile");
+        assert_eq!(step1.zenoh_connect, "tls/relay.other:7447");
+
+        let prefs = crate::operator_prefs::load();
+        assert_eq!(prefs.operator, OperatorKind::Custom);
+        assert!(prefs.custom_endpoints_manual);
+        assert_eq!(prefs.zenoh_connect, "tls/relay.other:7447");
+
+        match prev_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        match prev_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_connection_profile_blocks_while_in_session() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.home_session_actions_enabled = true;
+        ui.state.worlds_in_room = true;
+        ui.state.worlds_waiting_host = true;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.scroll_settings_by(720.0);
+        ui.rebuild();
+        let rect = ui
+            .settings_overlay()
+            .expect("settings")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnSwitchFrick)
+            .map(|h| h.rect)
+            .expect("frick use");
+        assert_eq!(ui.on_click(rect[0] + 1.0, rect[1] + 1.0), UiAction::None);
+        assert!(ui.state.home_status.contains("Leave"));
+        assert_eq!(ui.state.operator, OperatorKind::Custom);
+        assert!(ui.state.home_logged_in_as.is_some());
+        // Apply must not mutate operator before the Leave-first gate.
+        ui.state.operator = OperatorKind::Official;
+        let apply = ui
+            .settings_overlay()
+            .expect("settings")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnApply)
+            .map(|h| h.rect)
+            .expect("apply");
+        assert_eq!(ui.on_click(apply[0] + 1.0, apply[1] + 1.0), UiAction::None);
+        assert_eq!(ui.state.operator, OperatorKind::Official);
+    }
+
+    #[test]
+    fn settings_connection_advanced_edit_accepts_text() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_session_actions_enabled = true;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.custom_host = "https://lab.example".into();
+        ui.state.refresh_custom_endpoints_from_host();
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.scroll_settings_by(720.0);
+        ui.rebuild();
+        let adv = ui
+            .settings_overlay()
+            .expect("settings")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnAdvanced)
+            .map(|h| h.rect)
+            .expect("advanced");
+        assert_eq!(ui.on_click(adv[0] + 1.0, adv[1] + 1.0), UiAction::None);
+        assert!(ui.state.custom_advanced_open);
+        // Focus Relay via the same path as the Advanced field hit (x0127 model).
+        ui.state.focus_custom_endpoint(CustomEndpointField::Relay);
+        assert!(ui.accepts_text_input());
+        ui.on_text_input("tls/relay.other:7447");
+        assert!(ui.state.custom_endpoints_manual);
+        assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other:7447");
+        // Apply sits above the Advanced fields — keep that scroll for the hit.
+        ui.rebuild();
+        let apply = ui
+            .settings_overlay()
+            .expect("settings")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnApply)
+            .map(|h| h.rect)
+            .expect("apply");
+        assert_eq!(
+            ui.on_click(apply[0] + 1.0, apply[1] + 1.0),
+            UiAction::ApplyOperatorEndpoints
+        );
+        assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other:7447");
+        assert!(ui.state.custom_endpoints_manual);
     }
 
     #[test]

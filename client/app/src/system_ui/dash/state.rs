@@ -129,6 +129,16 @@ impl CustomEndpointField {
         }
     }
 
+    /// Settings Connection profile Advanced fields (x0129; same model as Step1).
+    pub const fn settings_widget_id(self) -> WidgetId {
+        match self {
+            Self::Auth => WidgetId::SettingsConnAuth,
+            Self::World => WidgetId::SettingsConnWorld,
+            Self::Assets => WidgetId::SettingsConnAssets,
+            Self::Relay => WidgetId::SettingsConnRelay,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Auth => "Auth",
@@ -1125,12 +1135,45 @@ impl DashState {
         self.custom_endpoints_manual = false;
     }
 
-    /// Reload Step1 Recent rows from disk prefs (x0128).
+    /// Reload Step1 / Settings Recent rows from disk prefs (x0128 / x0129).
     pub fn reload_connection_profiles(&mut self) {
         self.connection_profiles = crate::operator_prefs::load().recent_profiles();
     }
 
-    /// Focus Step1 easy host field (clears Advanced field focus).
+    /// True when easy/Advanced connection fields accept text (Step1 or Settings · x0129).
+    pub fn connection_endpoint_edit_active(&self) -> bool {
+        self.shell == OnboardingShell::Step1Operator
+            || (self.shell == OnboardingShell::Dash && self.tab == DashTab::Settings)
+    }
+
+    /// Display name for the currently selected connection (Settings Current · x0129).
+    pub fn current_connection_display_name(&self) -> String {
+        match self.operator {
+            OperatorKind::Official => crate::operator_prefs::FRICK_PUBLIC_DISPLAY_NAME.to_string(),
+            OperatorKind::Custom => {
+                let ep = if self.custom_endpoints_manual {
+                    self.custom_endpoints()
+                } else {
+                    expand_custom(&self.custom_host)
+                };
+                crate::operator_prefs::display_name_for_connection(&self.custom_host, &ep)
+            }
+            OperatorKind::Federation => "Federation (coming soon)".into(),
+        }
+    }
+
+    /// Resolved 4 endpoints for Current summary / Apply preview (x0129).
+    pub fn current_connection_endpoints(&self) -> Endpoints {
+        let manual = self.custom_endpoints();
+        crate::operator_prefs::endpoints_for(
+            self.operator,
+            &self.custom_host,
+            self.custom_endpoints_manual,
+            &manual,
+        )
+    }
+
+    /// Focus Step1 / Settings easy host field (clears Advanced field focus).
     pub fn focus_custom_host(&mut self) {
         let newly = !self.custom_host_focus;
         self.custom_host_focus = true;
@@ -1159,7 +1202,7 @@ impl DashState {
 
     /// Mark the active editable field as fully selected (replace on next edit · #362).
     pub fn select_all_focused_field(&mut self) -> bool {
-        if self.shell == OnboardingShell::Step1Operator
+        if self.connection_endpoint_edit_active()
             && (self.custom_host_focus || self.custom_endpoint_focus.is_some())
         {
             self.field_select_all = true;
@@ -1186,7 +1229,7 @@ impl DashState {
 
     pub fn append_home_text(&mut self, text: &str) {
         let has_insert = text.chars().any(|ch| !ch.is_control());
-        if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
+        if self.connection_endpoint_edit_active() && self.custom_host_focus {
             // Empty Commit must not wipe a select-all selection / exit individual mode.
             if !has_insert {
                 return;
@@ -1205,7 +1248,7 @@ impl DashState {
             self.refresh_custom_endpoints_from_host();
             return;
         }
-        if self.shell == OnboardingShell::Step1Operator {
+        if self.connection_endpoint_edit_active() {
             if let Some(field) = self.custom_endpoint_focus {
                 // Empty Commit must not flip individual mode.
                 if !has_insert {
@@ -1264,7 +1307,7 @@ impl DashState {
     }
 
     pub fn home_backspace(&mut self) {
-        if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
+        if self.connection_endpoint_edit_active() && self.custom_host_focus {
             let mut changed = false;
             if self.field_select_all {
                 self.field_select_all = false;
@@ -1280,7 +1323,7 @@ impl DashState {
             }
             return;
         }
-        if self.shell == OnboardingShell::Step1Operator {
+        if self.connection_endpoint_edit_active() {
             if let Some(field) = self.custom_endpoint_focus {
                 let clear_all = self.field_select_all;
                 if clear_all {
