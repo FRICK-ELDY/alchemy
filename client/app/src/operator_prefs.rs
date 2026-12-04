@@ -1,10 +1,12 @@
 //! Operator / onboarding prefs (system_ui Step1–3 shell).
 //!
-//! Guarantees: OFFICIAL vs CUSTOM endpoint expansion; disk prefs for operator choice,
-//! optional `refresh_vault_key` (OS vault id only), last_login_at (7-day gate);
-//! no secrets in logs; prefs JSON never serializes refresh secret (x00cf).
-//! Non-guarantees: Federation directory; host-server env sync; vault availability
-//! (headless → session-only).
+//! Guarantees: OFFICIAL vs CUSTOM endpoint expansion; Custom Advanced individual
+//! mode (`custom_endpoints_manual` + stored Endpoints); disk prefs for operator
+//! choice, optional `refresh_vault_key` (OS vault id only), last_login_at (7-day
+//! gate); no secrets in logs; prefs JSON never serializes refresh secret (x00cf).
+//! Non-guarantees: Federation directory; Recent profile list (x0128); host-server
+//! env sync; vault availability (headless → session-only); Custom inventing
+//! auth./world. subdomains (Official-only layout).
 //!
 //! Security note (x00cf / P1-6): refresh token body lives in the OS vault via
 //! `refresh_vault`. Legacy plaintext `refresh_token` is deserialize-only and stripped
@@ -160,10 +162,26 @@ pub fn expand_custom(input: &str) -> Endpoints {
     }
 }
 
-pub fn endpoints_for(operator: OperatorKind, custom_host: &str) -> Endpoints {
+/// Resolve endpoints for Connect / Apply.
+///
+/// When `operator` is Custom and `custom_manual` is true, `manual_endpoints` is used
+/// as-is (Advanced individual mode — e.g. same-origin HTTP + distinct relay).
+/// Otherwise Custom uses [`expand_custom`] on `custom_host`.
+pub fn endpoints_for(
+    operator: OperatorKind,
+    custom_host: &str,
+    custom_manual: bool,
+    manual_endpoints: &Endpoints,
+) -> Endpoints {
     match operator {
         OperatorKind::Official => Endpoints::official(),
-        OperatorKind::Custom => expand_custom(custom_host),
+        OperatorKind::Custom => {
+            if custom_manual {
+                manual_endpoints.clone()
+            } else {
+                expand_custom(custom_host)
+            }
+        }
         // Federation is stub — fall back to official constants if somehow applied.
         OperatorKind::Federation => Endpoints::official(),
     }
@@ -174,6 +192,10 @@ pub struct OnboardingPrefs {
     pub operator_chosen: bool,
     pub operator: OperatorKind,
     pub custom_host: String,
+    /// When true and operator is Custom, Connect uses stored Endpoints instead of
+    /// [`expand_custom`] (x0127 Advanced individual mode).
+    #[serde(default)]
+    pub custom_endpoints_manual: bool,
     pub auth_url: String,
     pub world_url: String,
     pub assets_url: String,
@@ -202,6 +224,7 @@ impl Default for OnboardingPrefs {
             operator_chosen: false,
             operator: OperatorKind::Official,
             custom_host: CUSTOM_DEFAULT_HOST.into(),
+            custom_endpoints_manual: false,
             auth_url: ep.auth_url,
             world_url: ep.world_url,
             assets_url: ep.assets_url,
@@ -223,6 +246,16 @@ impl OnboardingPrefs {
             assets_url: self.assets_url.clone(),
             zenoh_connect: self.zenoh_connect.clone(),
         }
+    }
+
+    /// Resolve the Connect bundle for the current prefs selection (x0127).
+    pub fn resolved_endpoints(&self) -> Endpoints {
+        endpoints_for(
+            self.operator,
+            &self.custom_host,
+            self.custom_endpoints_manual,
+            &self.endpoints(),
+        )
     }
 
     pub fn apply_endpoints(&mut self, ep: &Endpoints) {
@@ -659,6 +692,85 @@ mod tests {
         let a = expand_custom("https://example.com");
         let b = expand_custom("https://example.com:443");
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn endpoints_for_custom_expand_when_not_manual() {
+        let ep = endpoints_for(
+            OperatorKind::Custom,
+            "https://example.com",
+            false,
+            &Endpoints {
+                auth_url: "https://ignored".into(),
+                world_url: "https://ignored".into(),
+                assets_url: "https://ignored".into(),
+                zenoh_connect: "tls/ignored:7447".into(),
+            },
+        );
+        assert_eq!(ep, expand_custom("https://example.com"));
+    }
+
+    #[test]
+    fn endpoints_for_custom_manual_keeps_relay_override() {
+        // Same-origin HTTPS expand + distinct relay (x0127 completion #2).
+        let mut ep = expand_custom("https://example.com");
+        ep.zenoh_connect = "tls/relay.other.example:7447".into();
+        let resolved = endpoints_for(OperatorKind::Custom, "https://example.com", true, &ep);
+        assert_eq!(resolved.auth_url, "https://example.com");
+        assert_eq!(resolved.world_url, "https://example.com");
+        assert_eq!(resolved.assets_url, "https://example.com");
+        assert_eq!(resolved.zenoh_connect, "tls/relay.other.example:7447");
+    }
+
+    #[test]
+    fn custom_manual_prefs_round_trip_resolved_endpoints() {
+        let _g = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "alchemy-x0127-prefs-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let prev_appdata = std::env::var_os("APPDATA");
+        let prev_home = std::env::var_os("HOME");
+        std::env::set_var("APPDATA", &dir);
+        std::env::set_var("HOME", &dir);
+
+        let mut ep = expand_custom("https://hub.example.com");
+        ep.zenoh_connect = "tls/relay.hub.example.com:7447".into();
+        let mut prefs = OnboardingPrefs {
+            operator_chosen: true,
+            operator: OperatorKind::Custom,
+            custom_host: "https://hub.example.com".into(),
+            custom_endpoints_manual: true,
+            ..OnboardingPrefs::default()
+        };
+        prefs.apply_endpoints(&ep);
+        save(&prefs);
+
+        let loaded = load();
+        assert!(loaded.custom_endpoints_manual);
+        assert_eq!(loaded.custom_host, "https://hub.example.com");
+        assert_eq!(loaded.resolved_endpoints(), ep);
+        assert_eq!(
+            endpoints_for(
+                loaded.operator,
+                &loaded.custom_host,
+                loaded.custom_endpoints_manual,
+                &loaded.endpoints(),
+            ),
+            ep
+        );
+
+        match prev_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        match prev_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

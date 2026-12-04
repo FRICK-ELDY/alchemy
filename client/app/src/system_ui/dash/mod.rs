@@ -30,9 +30,9 @@ pub(crate) use self::state::fold_chrome_ascii_punct;
 #[cfg(test)]
 pub use self::state::interact_color;
 pub use self::state::{
-    access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge, DashState,
-    DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab, SharedDashLogic,
-    SharedDashStore, SESSION_NAME_MAX,
+    access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge,
+    CustomEndpointField, DashState, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell,
+    RoomSubTab, SharedDashLogic, SharedDashStore, SESSION_NAME_MAX,
 };
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
@@ -53,7 +53,8 @@ use super::paint::{AdaptedLayout, AdaptedViewBuilder};
 use crate::access_level::AccessLevel;
 #[allow(unused_imports)]
 use crate::operator_prefs::{
-    OperatorKind, CUSTOM_DEFAULT_HOST, FRICK_PUBLIC_DISPLAY_HOST, FRICK_PUBLIC_DISPLAY_NAME,
+    expand_custom, OperatorKind, CUSTOM_DEFAULT_HOST, FRICK_PUBLIC_DISPLAY_HOST,
+    FRICK_PUBLIC_DISPLAY_NAME,
 };
 #[allow(unused_imports)]
 use crate::spatial_lens::LaserFloatParam;

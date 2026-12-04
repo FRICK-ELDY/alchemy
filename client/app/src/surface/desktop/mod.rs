@@ -2433,6 +2433,14 @@ pub fn run(
     let prefs = operator_prefs::load();
     ui.state.operator = prefs.operator;
     ui.state.custom_host = prefs.custom_host.clone();
+    // Restore Advanced individual mode only for Custom; otherwise re-expand from host.
+    ui.state.custom_endpoints_manual = prefs.custom_endpoints_manual
+        && prefs.operator == operator_prefs::OperatorKind::Custom;
+    if ui.state.custom_endpoints_manual {
+        ui.state.set_custom_endpoints(&prefs.endpoints());
+    } else {
+        ui.state.refresh_custom_endpoints_from_host();
+    }
     ui.state.server_operator = prefs.server_operator;
     let laser_cfg = crate::laser_prefs::load();
     ui.state.laser = laser_cfg;

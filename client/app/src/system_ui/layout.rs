@@ -143,6 +143,16 @@ pub enum WidgetId {
     OperatorCustom,
     /// Direct connect host / Auth URL field.
     OperatorCustomHost,
+    /// Direct connect Advanced toggle (x0127).
+    OperatorCustomAdvanced,
+    /// Advanced Auth URL field.
+    OperatorCustomAuth,
+    /// Advanced World URL field.
+    OperatorCustomWorld,
+    /// Advanced Assets URL field.
+    OperatorCustomAssets,
+    /// Advanced Relay (zenoh connect) field.
+    OperatorCustomRelay,
     Step1Next,
     Step1Back,
     FederationStubBack,

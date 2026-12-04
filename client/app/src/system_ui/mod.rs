@@ -35,9 +35,9 @@ pub mod paint;
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;
 pub use dash::{
-    access_level_from_widget, fresh_create_room_id, DashState, DashTab, HomeField, HomeMode,
-    MainHubTab, OnboardingShell, RoomSubTab, SharedDashStore, INTENT_BIND_PENDING_STATUS,
-    SESSION_NAME_MAX,
+    access_level_from_widget, fresh_create_room_id, CustomEndpointField, DashState, DashTab,
+    HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab, SharedDashStore,
+    INTENT_BIND_PENDING_STATUS, SESSION_NAME_MAX,
 };
 #[allow(unused_imports)] // re-export for surfaces / tests
 pub use dash_panel::{DashPackKey, DashPanelPack};
@@ -303,7 +303,15 @@ impl SystemUi {
             self.rebuild();
             return UiAction::None;
         }
+        // Individual mode is Custom-only (x0127). Leaving Custom must clear the flag
+        // and re-expand Advanced fields so Step2Back display matches the next Connect.
+        if self.state.operator != OperatorKind::Custom {
+            self.state.custom_endpoints_manual = false;
+            self.state.custom_advanced_open = false;
+            self.state.refresh_custom_endpoints_from_host();
+        }
         self.state.custom_host_focus = false;
+        self.state.custom_endpoint_focus = None;
         self.state.shell = OnboardingShell::Step2Auth;
         self.state.tab = DashTab::Home;
         self.state.focus_home_field(HomeField::Identifier);
@@ -795,6 +803,7 @@ impl SystemUi {
                 }
                 self.state.home_focus = None;
                 self.state.custom_host_focus = false;
+                self.state.custom_endpoint_focus = None;
                 self.state.field_select_all = false;
                 self.ime_preedit.clear();
                 self.candidates.clear();
@@ -1319,6 +1328,7 @@ impl SystemUi {
             WidgetId::OperatorFederation => {
                 self.state.operator = OperatorKind::Federation;
                 self.state.custom_host_focus = false;
+                self.state.custom_endpoint_focus = None;
                 self.state.home_focus = None;
                 self.state.field_select_all = false;
                 self.state.shell = OnboardingShell::Step1FederationStub;
@@ -1333,12 +1343,53 @@ impl SystemUi {
             WidgetId::OperatorCustomHost => {
                 // Edit host without leaving Step1; Enter advances (on_home_enter).
                 self.state.operator = OperatorKind::Custom;
-                let newly_focused = !self.state.custom_host_focus;
-                self.state.custom_host_focus = true;
-                // Do not leave Step2 Identifier focus armed on Step1 (#362 leak).
+                self.state.focus_custom_host();
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::OperatorCustomAdvanced => {
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = !self.state.custom_advanced_open;
+                if self.state.custom_advanced_open && !self.state.custom_endpoints_manual {
+                    self.state.refresh_custom_endpoints_from_host();
+                }
+                if !self.state.custom_advanced_open {
+                    self.state.custom_endpoint_focus = None;
+                }
                 self.state.home_focus = None;
-                // Mirror focus_home_field: arm on enter, disarm on re-click.
-                self.state.field_select_all = newly_focused;
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::OperatorCustomAuth => {
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = true;
+                self.state.focus_custom_endpoint(CustomEndpointField::Auth);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::OperatorCustomWorld => {
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = true;
+                self.state.focus_custom_endpoint(CustomEndpointField::World);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::OperatorCustomAssets => {
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = true;
+                self.state.focus_custom_endpoint(CustomEndpointField::Assets);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::OperatorCustomRelay => {
+                self.state.operator = OperatorKind::Custom;
+                self.state.custom_advanced_open = true;
+                self.state.focus_custom_endpoint(CustomEndpointField::Relay);
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -1350,6 +1401,10 @@ impl SystemUi {
                 self.state.operator = OperatorKind::Official;
                 self.state.home_focus = None;
                 self.state.custom_host_focus = false;
+                self.state.custom_endpoint_focus = None;
+                self.state.custom_endpoints_manual = false;
+                self.state.custom_advanced_open = false;
+                self.state.refresh_custom_endpoints_from_host();
                 self.state.field_select_all = false;
                 self.mark_dash_logic_dirty();
                 self.rebuild();
@@ -1359,6 +1414,7 @@ impl SystemUi {
                 self.state.shell = OnboardingShell::Step1Operator;
                 // Account fields are gone; only Custom URL may accept text (#362).
                 self.state.home_focus = None;
+                self.state.custom_endpoint_focus = None;
                 self.state.custom_host_focus = self.state.operator == OperatorKind::Custom;
                 self.state.field_select_all = self.state.custom_host_focus;
                 self.mark_dash_logic_dirty();
@@ -1674,19 +1730,8 @@ impl SystemUi {
                         self.rebuild();
                         return UiAction::None;
                     }
-                    if !self.state.home_session_actions_enabled {
-                        self.state.home_status =
-                            "Connection select / login is Desktop-only (use Desktop client)".into();
-                        self.mark_dash_form_dirty();
-                        self.rebuild();
-                        return UiAction::None;
-                    }
-                    self.state.custom_host_focus = false;
-                    self.state.shell = OnboardingShell::Step2Auth;
-                    self.state.home_status = "Sign in to continue".into();
-                    self.mark_dash_logic_dirty();
-                    self.rebuild();
-                    return UiAction::ApplyOperatorEndpoints;
+                    // Same Official/Custom cleanup + Apply as Connect buttons (x0127).
+                    return self.advance_step1_operator();
                 }
                 self.state.shell = OnboardingShell::Step2Auth;
                 self.state.home_status = "Sign in or create an account".into();
@@ -1699,6 +1744,7 @@ impl SystemUi {
                 self.state.shell = OnboardingShell::Step1Operator;
                 self.state.home_focus = None;
                 self.state.custom_host_focus = false;
+                self.state.custom_endpoint_focus = None;
                 self.state.field_select_all = false;
                 self.mark_dash_logic_dirty();
                 UiAction::AuthLogout
@@ -1996,21 +2042,8 @@ impl SystemUi {
         if self.state.shell == OnboardingShell::Step1Operator
             && self.state.operator != OperatorKind::Federation
         {
-            if !self.state.home_session_actions_enabled {
-                self.state.home_status =
-                    "Connection select / login is Desktop-only (use Desktop client)".into();
-                self.mark_dash_form_dirty();
-                self.rebuild();
-                return UiAction::None;
-            }
-            self.state.custom_host_focus = false;
-            self.mark_dash_logic_dirty();
-            self.state.shell = OnboardingShell::Step2Auth;
-            self.state.tab = DashTab::Home;
-            self.state.focus_home_field(HomeField::Identifier);
-            self.state.home_status = "Sign in to continue".into();
-            self.rebuild();
-            return UiAction::ApplyOperatorEndpoints;
+            // Same Official/Custom cleanup + Apply as Connect buttons (x0127).
+            return self.advance_step1_operator();
         }
         if !matches!(
             self.state.shell,
@@ -2389,12 +2422,134 @@ mod tests {
         assert_eq!(action, UiAction::ApplyOperatorEndpoints);
         assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
         assert_eq!(ui.state.operator, OperatorKind::Custom);
-        let ep = crate::operator_prefs::endpoints_for(ui.state.operator, &ui.state.custom_host);
+        assert!(!ui.state.custom_endpoints_manual);
+        let ep = crate::operator_prefs::endpoints_for(
+            ui.state.operator,
+            &ui.state.custom_host,
+            ui.state.custom_endpoints_manual,
+            &ui.state.custom_endpoints(),
+        );
         assert_eq!(
             ep,
             crate::operator_prefs::expand_custom("192.168.1.10"),
             "Direct connect must keep expand_custom host expansion"
         );
+    }
+
+    #[test]
+    fn step1_advanced_toggle_shows_endpoint_fields() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let rect = page_hit_rect(&ui, WidgetId::OperatorCustomAdvanced).expect("advanced toggle");
+        let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
+        assert_eq!(action, UiAction::None);
+        assert!(ui.state.custom_advanced_open);
+        assert_eq!(ui.state.operator, OperatorKind::Custom);
+        ui.rebuild();
+        assert!(page_hit_rect(&ui, WidgetId::OperatorCustomAuth).is_some());
+        assert!(page_hit_rect(&ui, WidgetId::OperatorCustomWorld).is_some());
+        assert!(page_hit_rect(&ui, WidgetId::OperatorCustomAssets).is_some());
+        assert!(page_hit_rect(&ui, WidgetId::OperatorCustomRelay).is_some());
+    }
+
+    #[test]
+    fn step1_advanced_relay_override_enters_manual_mode() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.custom_host = "https://example.com".into();
+        ui.state.refresh_custom_endpoints_from_host();
+        ui.state.custom_advanced_open = true;
+        ui.rebuild();
+        let rect = page_hit_rect(&ui, WidgetId::OperatorCustomRelay).expect("relay field");
+        assert_eq!(ui.on_click(rect.x + 1.0, rect.y + 1.0), UiAction::None);
+        assert_eq!(
+            ui.state.custom_endpoint_focus,
+            Some(CustomEndpointField::Relay)
+        );
+        ui.on_text_input("tls/relay.other.example:7447");
+        assert!(ui.state.custom_endpoints_manual);
+        assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other.example:7447");
+        assert_eq!(ui.state.custom_auth_url, "https://example.com");
+        let ep = crate::operator_prefs::endpoints_for(
+            OperatorKind::Custom,
+            &ui.state.custom_host,
+            ui.state.custom_endpoints_manual,
+            &ui.state.custom_endpoints(),
+        );
+        assert_eq!(ep.zenoh_connect, "tls/relay.other.example:7447");
+        assert_eq!(ep.auth_url, "https://example.com");
+        assert_eq!(ep.world_url, "https://example.com");
+        assert_eq!(ep.assets_url, "https://example.com");
+    }
+
+    #[test]
+    fn step1_easy_host_edit_exits_manual_mode() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.custom_host = "https://example.com".into();
+        ui.state.refresh_custom_endpoints_from_host();
+        ui.state.custom_endpoints_manual = true;
+        ui.state.custom_zenoh_connect = "tls/relay.other.example:7447".into();
+        ui.state.focus_custom_host();
+        ui.on_text_input("https://other.example");
+        assert!(!ui.state.custom_endpoints_manual);
+        assert_eq!(
+            ui.state.custom_endpoints(),
+            crate::operator_prefs::expand_custom("https://other.example")
+        );
+    }
+
+    #[test]
+    fn step1_frick_public_connect_clears_manual_flag() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.custom_host = "https://example.com".into();
+        ui.state.refresh_custom_endpoints_from_host();
+        ui.state.custom_endpoints_manual = true;
+        ui.state.custom_advanced_open = true;
+        ui.state.custom_zenoh_connect = "tls/relay.other.example:7447".into();
+        ui.rebuild();
+        let rect = page_hit_rect(&ui, WidgetId::OperatorOfficial).expect("frick public connect");
+        assert_eq!(
+            ui.on_click(rect.x + 1.0, rect.y + 1.0),
+            UiAction::ApplyOperatorEndpoints
+        );
+        assert!(!ui.state.custom_endpoints_manual);
+        assert!(!ui.state.custom_advanced_open);
+        assert_eq!(ui.state.operator, OperatorKind::Official);
+        assert_eq!(
+            ui.state.custom_endpoints(),
+            crate::operator_prefs::expand_custom("https://example.com"),
+            "Step2Back-visible Advanced draft must match expand_custom after Official"
+        );
+    }
+
+    #[test]
+    fn step1_empty_commit_does_not_exit_manual_mode() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.custom_host = "https://example.com".into();
+        ui.state.refresh_custom_endpoints_from_host();
+        ui.state.custom_endpoints_manual = true;
+        ui.state.custom_zenoh_connect = "tls/relay.other.example:7447".into();
+        ui.state.focus_custom_host();
+        ui.on_text_input("");
+        assert!(ui.state.custom_endpoints_manual);
+        assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other.example:7447");
     }
 
     #[test]
