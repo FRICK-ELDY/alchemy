@@ -1,7 +1,8 @@
 //! Dash chrome + session-enter overlay paint (x00ff / x011a).
 //!
 //! Guarantees: Room-tab heal stays single-site inside build_chrome_view;
-//! G0 card/control on interactive chrome + Enter modal shell (x0131).
+//! G0 card/control on interactive chrome + Enter modal shell (x0131);
+//! Synced is control idle (not Accent CTA · x0134).
 //! Non-guarantees: full chrome art redesign; idle transparent tab borders;
 //! edge-to-edge BAR / progress / status strips stay flat.
 
@@ -109,8 +110,9 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         2.0,
     );
 
+    // Status chip — glass control, not Accent CTA (x0134).
     let sync_r = Rect::new(sync_x, 8.0, sync_w, TOP_H - 16.0);
-    view.push_control(sync_r, state.interact(WidgetId::SyncBadge, ACCENT));
+    view.push_control(sync_r, state.interact(WidgetId::SyncBadge, BTN));
     view.push_icon(
         Rect::new(sync_x + 6.0, iy, icon * 0.75, icon * 0.75),
         "sync",

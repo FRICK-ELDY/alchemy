@@ -278,10 +278,13 @@ fn build_room_view_inner(
             let kick_btn = Rect::new(field.x + field.w + 12.0, body_y + 36.0, 100.0, 36.0);
             let kick_ok = state.room_kick_ui_enabled();
             let focused = kick_ok && state.home_focus == Some(HomeField::KickSub);
+            let selected = focused && state.field_select_all;
             view.push_rect(
                 field,
-                if focused {
-                    ACCENT
+                if selected {
+                    FIELD_SELECT
+                } else if focused {
+                    FIELD_FOCUS
                 } else if kick_ok {
                     state.interact(WidgetId::RoomKickSubField, BTN)
                 } else {

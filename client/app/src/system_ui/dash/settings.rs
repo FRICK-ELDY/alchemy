@@ -355,7 +355,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
         let host_focused = state.custom_host_focus;
         let host_selected = host_focused && state.field_select_all;
         let host_fc = if host_selected {
-            ACCENT
+            FIELD_SELECT
         } else if host_focused {
             FIELD_FOCUS
         } else {
@@ -468,7 +468,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
                 let focused = state.custom_endpoint_focus == Some(field);
                 let selected = focused && state.field_select_all;
                 let fc = if selected {
-                    ACCENT
+                    FIELD_SELECT
                 } else if focused {
                     FIELD_FOCUS
                 } else {
@@ -695,10 +695,13 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
         let room_field = Rect::new(cx + 24.0, adv_y + 60.0, (cw - 48.0).min(420.0), 36.0);
         let room_editable = state.home_logged_in_as.is_some();
         let room_focused = room_editable && state.home_focus == Some(HomeField::RoomId);
+        let room_selected = room_focused && state.field_select_all;
         view.push_rect(
             room_field,
-            if room_focused {
-                ACCENT
+            if room_selected {
+                FIELD_SELECT
+            } else if room_focused {
+                FIELD_FOCUS
             } else if room_editable {
                 state.interact(WidgetId::SettingsRoomId, BTN)
             } else {

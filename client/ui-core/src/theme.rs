@@ -253,6 +253,8 @@ pub mod legacy {
     pub const FIELD_IDLE: Color = ColorRoles::DEFAULT.field_idle;
     pub const FIELD_FOCUS: Color = ColorRoles::DEFAULT.field_focus;
     pub const ACCENT: Color = ColorRoles::DEFAULT.accent;
+    /// Soft accent wash for text select-all (not primary CTA fill · x0134).
+    pub const FIELD_SELECT: Color = ColorRoles::DEFAULT.accent.with_alpha(0.38);
     pub const DANGER: Color = ColorRoles::DEFAULT.danger;
     pub const TEXT: Color = ColorRoles::DEFAULT.text;
     pub const MUTED: Color = ColorRoles::DEFAULT.muted;

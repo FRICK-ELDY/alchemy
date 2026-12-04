@@ -17,8 +17,8 @@ pub type GlassColor = Color;
 pub use legacy::{
     ACCENT, CARD_BORDER_T, CARD_FILL, CARD_RADIUS, CHROME_FILL, CONTROL_BORDER_T, CONTROL_CLOSE,
     CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE, CONTROL_RADIUS, DANGER, FIELD_FOCUS, FIELD_IDLE,
-    LOD2_SHELL, MUTED, ROW_SELECT, SHELL_BORDER, SHELL_BORDER_T, SHELL_FILL, SHELL_GLOW_ACTIVE,
-    SHELL_GLOW_IDLE, SHELL_GLOW_PAD_SCALE, SHELL_RADIUS, TAB_ON, TEXT,
+    FIELD_SELECT, LOD2_SHELL, MUTED, ROW_SELECT, SHELL_BORDER, SHELL_BORDER_T, SHELL_FILL,
+    SHELL_GLOW_ACTIVE, SHELL_GLOW_IDLE, SHELL_GLOW_PAD_SCALE, SHELL_RADIUS, TAB_ON, TEXT,
 };
 
 #[inline]
@@ -125,6 +125,7 @@ mod tests {
         ROW_SELECT,
         FIELD_IDLE,
         FIELD_FOCUS,
+        FIELD_SELECT,
         ACCENT,
         DANGER,
         TEXT,
@@ -157,6 +158,16 @@ mod tests {
         assert_eq!(ACCENT.rgba, [0.31, 0.82, 0.77, 1.0]);
         assert_eq!(ACCENT.packed(), pack_rgba8(79, 209, 196, 255));
         assert_ne!(ACCENT.packed(), SELECT_RING.packed());
+    }
+
+    #[test]
+    fn field_select_washes_accent_rgb() {
+        // x0134: select-all soft fill shares Accent RGB, lower α — not CTA opaque.
+        assert_eq!(
+            FIELD_SELECT.rgba,
+            [ACCENT.rgba[0], ACCENT.rgba[1], ACCENT.rgba[2], 0.38]
+        );
+        assert_ne!(FIELD_SELECT.packed(), ACCENT.packed());
     }
 
     #[test]

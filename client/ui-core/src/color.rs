@@ -11,6 +11,12 @@ impl Color {
         Self { rgba: [r, g, b, a] }
     }
 
+    /// Same RGB, different alpha (soft washes / select-all · x0134).
+    #[inline]
+    pub const fn with_alpha(self, a: f32) -> Self {
+        Self::new(self.rgba[0], self.rgba[1], self.rgba[2], a)
+    }
+
     /// RGBA8 pack (R in low byte). Rounding matches CPU Canvas / GpuUiPrim.
     #[inline]
     pub fn packed(self) -> u32 {

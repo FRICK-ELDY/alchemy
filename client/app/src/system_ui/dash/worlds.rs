@@ -142,7 +142,7 @@ fn build_step1_operator_view_inner(
     let focused = state.custom_host_focus;
     let field_selected = focused && state.field_select_all;
     let fc = if field_selected {
-        ACCENT
+        FIELD_SELECT
     } else if focused {
         FIELD_FOCUS
     } else {
@@ -248,7 +248,7 @@ fn build_step1_operator_view_inner(
             let focused = state.custom_endpoint_focus == Some(field);
             let selected = focused && state.field_select_all;
             let fc = if selected {
-                ACCENT
+                FIELD_SELECT
             } else if focused {
                 FIELD_FOCUS
             } else {
