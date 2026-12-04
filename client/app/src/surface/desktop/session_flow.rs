@@ -142,10 +142,29 @@ pub(super) fn poll_auth_job(
                     &outcome,
                     AuthJobOutcome::LoginOk { .. } | AuthJobOutcome::RegisterOk { .. }
                 );
+                // #434: failed Start/Join lands on hub with a stale worlds_rooms snapshot.
+                let refresh_after_enter_attempt = matches!(
+                    &outcome,
+                    AuthJobOutcome::StartSession { .. } | AuthJobOutcome::JoinRoom { .. }
+                );
+                let worlds_list_mine = match &outcome {
+                    AuthJobOutcome::WorldsList { mine_only, .. } => Some(*mine_only),
+                    _ => None,
+                };
                 *auth_job = None;
                 apply_auth_outcome(ui, shared, room_bind, outcome);
                 if refresh_main_hub {
                     start_worlds_catalog_refresh(ui, shared, auth_job);
+                } else if refresh_after_enter_attempt && !ui.state.session_shell_active() {
+                    start_worlds_catalog_refresh(ui, shared, auth_job);
+                } else if let Some(mine_only) = worlds_list_mine {
+                    // Tab switched while GET was in flight — drop mismatched payload (already
+                    // ignored in apply) and load the list for the tab now visible.
+                    let organizing =
+                        ui.state.main_hub_tab == crate::system_ui::MainHubTab::Organizing;
+                    if !worlds_list_matches_hub_tab(mine_only, organizing) {
+                        start_worlds_catalog_refresh(ui, shared, auth_job);
+                    }
                 }
                 return;
             }
@@ -231,7 +250,7 @@ fn apply_auth_outcome(
                 },
             );
         }
-        AuthJobOutcome::WorldsList { result } => {
+        AuthJobOutcome::WorldsList { result, mine_only } => {
             // Stale completion after logout / account switch — drop payload.
             if ui.state.home_logged_in_as.is_none() {
                 clear_worlds_catalog(ui);
@@ -239,6 +258,12 @@ fn apply_auth_outcome(
                 ui.rebuild();
                 return;
             }
+            let organizing = ui.state.main_hub_tab == crate::system_ui::MainHubTab::Organizing;
+            if !worlds_list_matches_hub_tab(mine_only, organizing) {
+                // Mismatched tab (Participation ↔ Organizing race). poll_auth_job re-refreshes.
+                return;
+            }
+            ui.state.worlds_mine_only = mine_only;
             match result {
                 Ok(rooms) => {
                     ui.state.worlds_rooms = rooms
@@ -257,6 +282,11 @@ fn apply_auth_outcome(
                     ui.rebuild();
                 }
                 Err(err) => {
+                    // #434: do not keep prior rows after a failed GET (ghost join targets).
+                    ui.state.worlds_rooms.clear();
+                    ui.state.worlds_selected = None;
+                    ui.state.worlds_catalog_scroll = 0;
+                    ui.state.worlds_catalog_scroll_accum = 0.0;
                     ui.state.worlds_status = format!("Catalog failed: {err}");
                     ui.mark_dash_logic_dirty();
                     ui.rebuild();
@@ -961,7 +991,8 @@ pub(super) fn worlds_leave(
     mut room_bind: RoomBindDefer<'_>,
 ) {
     // Invalidate in-flight Join/Host so Leave status is not overwritten by Auth busy.
-    // Do not auto-refresh catalog — that would occupy auth_job and block immediate re-Join.
+    // #434: after Leave, re-fetch catalog (auth_job is free post-discard) so kicked /
+    // ended rooms do not linger as joinable rows. Brief Auth busy is preferred over ghosts.
     let aborting_enter = ui.state.session_enter_active && !ui.state.worlds_in_room;
     let local_host = shared.host_supervisor.owns_local_host();
     discard_auth_job(ui, shared, auth_job);
@@ -977,15 +1008,10 @@ pub(super) fn worlds_leave(
         stop_supervised_host(shared);
     }
     clear_worlds_session_shell(ui);
-    ui.state.worlds_status = if aborting_enter {
-        "Enter cancelled — Refresh for catalog".into()
-    } else if local_host {
-        "Left as host — session handed over or dormant".into()
-    } else {
-        "Left room — Refresh for catalog".into()
-    };
     ui.state.home_status = if aborting_enter {
         "Enter cancelled — back to Main hub".into()
+    } else if local_host {
+        "Left as host — session handed over or dormant".into()
     } else {
         "Left session — back to Main hub".into()
     };
@@ -993,6 +1019,9 @@ pub(super) fn worlds_leave(
     ui.state.shell = OnboardingShell::MainHub;
     ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
     ui.mark_dash_chrome_dirty();
+    // Clear stale rows immediately, then replace via GET (status set by refresh helper).
+    clear_worlds_catalog(ui);
+    start_worlds_catalog_refresh(ui, shared, auth_job);
     ui.rebuild();
 }
 
@@ -1312,6 +1341,11 @@ pub(super) fn clear_worlds_catalog(ui: &mut SystemUi) {
     ui.state.worlds_status.clear();
 }
 
+/// `GET /rooms` used `?mine=1` iff Organizing is showing; mismatched results must not paint.
+fn worlds_list_matches_hub_tab(mine_only: bool, organizing_tab: bool) -> bool {
+    mine_only == organizing_tab
+}
+
 /// Failed Start / guest path: cancel in-flight spawn; allow a later ensure retry.
 /// External / CI hosts are never touched.
 /// Result of one background Waiting host-session GET (x0080).
@@ -1570,6 +1604,7 @@ pub(super) fn complete_pending_room_bind(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
+    auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     pending: PendingRoomBind,
 ) {
     match bind_room_after_join(shared, zenoh) {
@@ -1658,8 +1693,10 @@ pub(super) fn complete_pending_room_bind(
             }
             clear_worlds_session_shell(ui);
             ui.state.home_status = format!("Joined but room bus failed: {err:#}");
-            ui.state.worlds_status = ui.state.home_status.clone();
             log::warn!("room bus after join/start failed: {err:#}");
+            // #434: session aborted — drop stale catalog rows via fresh GET.
+            clear_worlds_catalog(ui);
+            start_worlds_catalog_refresh(ui, shared, auth_job);
         }
     }
     ui.mark_dash_chrome_dirty();
@@ -2049,7 +2086,10 @@ pub(super) fn start_worlds_catalog_refresh(
         let world_url = shared_job.get_world_url();
         let result = world_api::list_rooms(&world_url, &access, mine).map_err(|e| format!("{e:#}"));
         if shared_job.auth_work_is_current(epoch) {
-            let _ = tx.send(AuthJobOutcome::WorldsList { result });
+            let _ = tx.send(AuthJobOutcome::WorldsList {
+                result,
+                mine_only: mine,
+            });
         }
     });
 }
@@ -2137,5 +2177,18 @@ pub(super) fn poll_mtls_reopen(shared: &Arc<SharedState>, zenoh: &mut Option<zen
         Ok(()) => log::info!("mTLS refresh: Zenoh reopened + room bus rebound"),
         // pending restore is owned by bind_room_after_join (leave_room clears it).
         Err(err) => log::warn!("mTLS refresh reopen failed (will retry): {err:#}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::worlds_list_matches_hub_tab;
+
+    #[test]
+    fn worlds_list_tab_match_rejects_cross_tab_payload() {
+        assert!(worlds_list_matches_hub_tab(false, false));
+        assert!(worlds_list_matches_hub_tab(true, true));
+        assert!(!worlds_list_matches_hub_tab(true, false));
+        assert!(!worlds_list_matches_hub_tab(false, true));
     }
 }
