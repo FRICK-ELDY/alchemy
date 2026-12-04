@@ -153,9 +153,9 @@ pub(super) fn poll_auth_job(
                 };
                 *auth_job = None;
                 apply_auth_outcome(ui, shared, room_bind, outcome);
-                if refresh_main_hub {
-                    start_worlds_catalog_refresh(ui, shared, auth_job);
-                } else if refresh_after_enter_attempt && !ui.state.session_shell_active() {
+                let refresh_hub = refresh_main_hub
+                    || (refresh_after_enter_attempt && !ui.state.session_shell_active());
+                if refresh_hub {
                     start_worlds_catalog_refresh(ui, shared, auth_job);
                 } else if let Some(mine_only) = worlds_list_mine {
                     // Tab switched while GET was in flight — drop mismatched payload (already
