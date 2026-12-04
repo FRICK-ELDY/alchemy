@@ -46,6 +46,8 @@ defmodule World.MixProject do
       {:telemetry_poller, "~> 1.0"},
       # 3.39.1+: hex.audit (EEF-CVE-2026-135701 / 126333 / 137159)
       {:ash, "~> 3.39"},
+      # 0.9.1+: hex.audit (EEF-CVE-2026-128360 tenant aggregate leak)
+      {:ash_sql, "~> 0.9.1"},
       {:ash_sqlite, "~> 0.2"},
       {:zenohex, "~> 0.10.1"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}

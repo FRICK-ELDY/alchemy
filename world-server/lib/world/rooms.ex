@@ -46,7 +46,8 @@ defmodule World.Rooms do
   **x00a1 / #308**: handover nominates `handover_candidate_sub` and goes **dormant**; accept
   claims host credential (still dormant + claim TTL on `host_lease_expires_at`);
   live Public lease after host mutating proof.
-  Null target → dormant + clear candidate. Owner/active-host/claimed-host may
+  Null target → dormant + clear candidate. Nominate target must be owner ∪
+  `eligible_host_subs` (denied rejected). Owner/active-host/claimed-host may
   **re-nominate** (`handover(other)`) to replace a pending candidate without cancel first.
   Unexpired pending candidate blocks owner Host Token claim and takeover (cancel via
   `handover(nil)` or wait for expiry). `lease_view` nulls expired candidates; sweeper

@@ -127,6 +127,7 @@ defmodule World.SessionOverlayTest do
 
     assert {:ok, ^canon0, overlay1} = Rooms.unpack_revision(composed1["revision"])
 
+    assert {:ok, _} = Rooms.set_eligible_host_subs(room_id, @owner, [@guest])
     assert {:ok, nominated} = Rooms.handover(room_id, @owner, @guest)
     assert nominated.state == "dormant"
     assert nominated.active_host_sub == nil

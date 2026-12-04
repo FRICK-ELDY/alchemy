@@ -67,7 +67,8 @@ defmodule World.Rooms.Lease do
     takeover / accept, or
   - unclaimed dormant (or lease-expired projection), **no unexpired handover candidate**,
     `active_host_sub` empty, and `sub == owner_sub` (owner resume).
-  Pending candidate blocks owner resume — use `accept_handover` or `handover(nil)` cancel.
+  Pending candidate blocks owner resume — owner cancels with `handover(nil)` first
+  (explicit reclaim; never via renew/activate side effects).
   Token success does **not** make Public `active`; first host mutating API does.
   """
   @spec authorize_host_role(Room.t(), owner_sub()) ::
@@ -86,7 +87,7 @@ defmodule World.Rooms.Lease do
   def authorize_host_role(_, _), do: {:error, :forbidden_host}
 
   defp host_role_allowed?(%Room{} = room, sub) do
-    live_host?(room, sub) or claimed_host?(room, sub) or owner_resume_host?(room, sub)
+    live_host?(room, sub) or claimed_host?(room, sub) or owner_resume_unclaimed?(room, sub)
   end
 
   defp live_host?(%Room{} = room, sub),
@@ -94,11 +95,6 @@ defmodule World.Rooms.Lease do
 
   defp claimed_host?(%Room{} = room, sub),
     do: room.state == "dormant" and room.active_host_sub == sub
-
-  defp owner_resume_host?(%Room{} = room, sub) do
-    room.state == "dormant" and is_nil(room.active_host_sub) and room.owner_sub == sub and
-      is_nil(room.handover_candidate_sub)
-  end
 
   @doc """
   x0080 / x00a1 / #308: mark `sub` as live compute host and renew lease.
@@ -215,7 +211,7 @@ defmodule World.Rooms.Lease do
   Passes when `sub` may act as compute host now:
   - live (`state=active` + valid lease + `active_host_sub`), or
   - claimed-not-live (dormant + unexpired claim deadline on `host_lease_expires_at`), or
-  - authorized to claim/resume (`authorize_host_role/2`, e.g. owner resume).
+  - unclaimed dormant owner resume (`owner_resume_unclaimed?/2`).
 
   Does **not** mint a Public live lease by itself — mutating paths call `renew_host_lease/2`.
   GET scene uses this gate without activating (Public stays empty until mutate).
@@ -237,19 +233,28 @@ defmodule World.Rooms.Lease do
         room.state == "dormant" and room.active_host_sub == sub ->
           :ok
 
+        owner_resume_unclaimed?(room, sub) ->
+          :ok
+
         true ->
-          authorize_host_role(room, sub)
+          {:error, :forbidden_host}
       end
     end
   end
 
   def ensure_active_host(_, _), do: {:error, :invalid_room_id}
 
+  defp owner_resume_unclaimed?(%Room{} = room, sub) do
+    room.state == "dormant" and is_nil(room.active_host_sub) and room.owner_sub == sub and
+      is_nil(room.handover_candidate_sub)
+  end
+
   @doc """
   x0080 / x00a1 / #308: Graceful Handover stage A. Caller must be live/claimed
   `active_host_sub` or `owner_sub`.
 
   `target_sub` binary → record `handover_candidate_sub` and go **dormant** (no live lease).
+  Target must be `owner_sub` or listed in `eligible_host_subs` (denied → `:invalid_target`).
   While a candidate is already pending, another `target_sub` **replaces** it (re-nominate;
   cancel via `nil` is not required first).
   `nil` → dormant and clear candidate / claim. Does not change `owner_sub`.
@@ -285,11 +290,24 @@ defmodule World.Rooms.Lease do
   def handover(_, _, _), do: {:error, :invalid_target}
 
   # x0105: do not nominate a denied sub (accept would always fail).
+  # Nominate only owner ∪ eligible_host_subs (and never denied). Leaves default to nil.
   defp reject_denied_handover_target(_room, nil), do: :ok
 
   defp reject_denied_handover_target(%Room{} = room, target)
        when is_binary(target) and target != "" do
-    if RoomKey.denied?(room, target), do: {:error, :invalid_target}, else: :ok
+    cond do
+      RoomKey.denied?(room, target) ->
+        {:error, :invalid_target}
+
+      room.owner_sub == target ->
+        :ok
+
+      target in decode_editor_subs(room.eligible_host_subs) ->
+        :ok
+
+      true ->
+        {:error, :invalid_target}
+    end
   end
 
   @doc """

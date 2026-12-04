@@ -931,10 +931,11 @@ pub(super) fn worlds_host_rescue(
         ui.rebuild();
         return;
     }
-    let kind = if ui.state.worlds_can_host_rescue {
-        HostStartKind::Owner
-    } else if ui.state.worlds_nominated_host {
+    // Prefer accept when local is the nominated candidate (even if also owner).
+    let kind = if ui.state.worlds_nominated_host {
         HostStartKind::Nominated
+    } else if ui.state.worlds_can_host_rescue {
+        HostStartKind::Owner
     } else {
         ui.state.worlds_status = "Not allowed to host this room".into();
         ui.rebuild();
@@ -1011,7 +1012,7 @@ pub(super) fn worlds_leave(
     ui.state.home_status = if aborting_enter {
         "Enter cancelled — back to Main hub".into()
     } else if local_host {
-        "Left as host — session handed over or dormant".into()
+        "Left as host — session dormant".into()
     } else {
         "Left session — back to Main hub".into()
     };
@@ -1392,8 +1393,6 @@ fn kick_waiting_host_session_poll(
     }
     ui.state.worlds_session_poll_at = Some(now);
     let world_url = shared.get_world_url();
-    let server_operator = ui.state.server_operator;
-    let session_enter_active = ui.state.session_enter_active;
     let (tx, rx) = mpsc::channel();
     *job = Some(rx);
     std::thread::spawn(move || {
@@ -1402,13 +1401,13 @@ fn kick_waiting_host_session_poll(
         };
         // x00a1 / #308: host CTA = pending nominate **or** already claimed by local.
         // Takeover only when unclaimed dormant (no candidate, no active_host_sub).
+        // Never auto-accept / auto-spawn: strangers in public rooms must click Host Rescue.
         let nominated = world_api::waiting_should_host(&summary, local_sub.as_str());
         let can_takeover = world_api::waiting_can_takeover(&summary);
-        let auto_start = nominated && server_operator && !session_enter_active;
         let _ = tx.send(WaitingSessionSnapshot {
             nominated,
             can_takeover,
-            auto_start,
+            auto_start: false,
         });
     });
 }
@@ -1509,8 +1508,10 @@ pub(super) fn room_kick(ui: &mut SystemUi, shared: &SharedState) {
     ui.rebuild();
 }
 
-/// x0080 / x00a1: nominate a Presence peer as **candidate** (no lease) or dormant.
-/// Candidate must `accept_handover` before becoming active_host.
+/// x0080 / x00a1: Leave always dormants with `target_sub: nil` (no auto-nominate).
+///
+/// Auto-nominating the first Presence peer handed host to strangers in public rooms
+/// (candidate then auto-accepted). Explicit nominate remains a separate, consented flow.
 /// Runs ureq off this thread but waits up to 3s so stop-host does not race the CAS.
 pub(super) fn maybe_handover_before_leave(shared: &SharedState) {
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
@@ -1522,21 +1523,20 @@ pub(super) fn maybe_handover_before_leave(shared: &SharedState) {
     if room_id.is_empty() {
         return;
     }
-    // Still may propose a peer as candidate; lease is deferred until accept (x00a1).
-    let target = shared.first_presence_peer_sub();
     let world_url = shared.get_world_url();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let result = world_api::handover(&world_url, &access, room_id.as_ref(), target.as_deref());
+        let result = world_api::handover(&world_url, &access, room_id.as_ref(), None);
         let _ = tx.send(result);
     });
     match rx.recv_timeout(std::time::Duration::from_secs(3)) {
         Ok(Ok(summary)) => {
             log::info!(
-                "handover ok room={} state={} active_host={:?}",
+                "handover ok room={} state={} active_host={:?} candidate={:?}",
                 summary.room_id,
                 summary.state,
-                summary.active_host_sub
+                summary.active_host_sub,
+                summary.handover_candidate_sub
             );
         }
         Ok(Err(err)) => log::warn!("handover before Leave failed: {err:#}"),
@@ -1926,7 +1926,47 @@ fn start_worlds_host(
         }
         let claim = match kind {
             HostStartKind::Owner => match &visibility {
-                Ok(world_api::VisibilityEnsure::Applied) => Ok(()),
+                Ok(world_api::VisibilityEnsure::Applied) => {
+                    // Explicit reclaim only when another sub holds claim/candidate.
+                    // Self live/claimed: keep overlay (#308) — do not wipe via handover(nil).
+                    let local_sub = shared_job
+                        .auth
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.local_sub.clone());
+                    // Only clear dormant claims / pending candidates. Live other hosts
+                    // stay fail-closed (host_role_forbidden) — do not wipe their overlay.
+                    let need_reclaim = world_api::get_room(&world_url, &access, room_id.as_ref())
+                        .ok()
+                        .zip(local_sub)
+                        .is_some_and(|(summary, me)| {
+                            let other_claimed_dormant = summary.state == "dormant"
+                                && summary
+                                    .active_host_sub
+                                    .as_deref()
+                                    .is_some_and(|h| h != me.as_str());
+                            let other_cand = summary
+                                .handover_candidate_sub
+                                .as_deref()
+                                .is_some_and(|c| c != me.as_str());
+                            other_claimed_dormant || other_cand
+                        });
+                    if need_reclaim {
+                        send_enter_progress(
+                            &tx,
+                            &shared_job,
+                            epoch,
+                            0.28,
+                            "Reclaiming host…",
+                            "POST /rooms/:id/handover target_sub=null",
+                        );
+                        world_api::handover(&world_url, &access, room_id.as_ref(), None)
+                            .map(|_| ())
+                            .map_err(|e| format!("{e:#}"))
+                    } else {
+                        Ok(())
+                    }
+                }
                 Ok(world_api::VisibilityEnsure::LeftExisting) => {
                     Err("cannot host: not room owner (visibility unchanged)".into())
                 }
