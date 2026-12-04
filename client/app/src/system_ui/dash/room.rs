@@ -145,7 +145,7 @@ fn build_session_shell_view(
     }
 
     // Save Changes: overlay->canonical (x00b7). Desktop + XR (chrome-synced soft enable).
-    // Soft-disabled (Live, no host Token) still hits so click can show why (#329).
+    // Soft-disabled (Live, no host/owner role) still hits so click can show why (#329).
     let save = Rect::new(cx, y + 8.0, 180.0, 36.0);
     let soft_enabled = state.room_save_soft_enabled();
     let save_bg = if soft_enabled {
@@ -169,7 +169,7 @@ fn build_session_shell_view(
     } else if !state.room_save_live() {
         "Save Changes - join a Live session first."
     } else if !state.room_save_enabled {
-        "Save Changes - active host Token required (world also checks scene writer)."
+        "Save Changes - owner or host role required (world also checks scene writer)."
     } else {
         "Save Changes - merge session overlay into the room scene."
     };

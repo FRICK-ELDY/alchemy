@@ -1112,7 +1112,7 @@ mod tests {
         // Free-text "in progress" must not classify as progress (avoid English coupling).
         assert!(!room_save_status_is_progress("upload in progress somehow"));
         assert!(!room_save_status_is_progress(
-            "active host Token required to Save (scene writer enforced by world)"
+            "owner or host role required to Save (scene writer enforced by world)"
         ));
         assert!(!room_save_status_is_progress("saved"));
     }

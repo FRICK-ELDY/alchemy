@@ -482,21 +482,33 @@ pub(super) fn room_save_changes(
         ui.rebuild();
         return;
     }
-    let (access, host_room_token) = {
+    let room_id_for_gate = shared.get_room_id();
+    let catalog_owner = catalog_owner_sub_for_room(ui, room_id_for_gate.as_ref());
+    let (access, host_room_token, local_sub) = {
         let Ok(auth) = shared.auth.lock() else {
             ui.state.room_save_status = "auth lock failed".into();
             ui.mark_dash_chrome_dirty();
             ui.rebuild();
             return;
         };
-        (auth.access_token.clone(), auth.host_room_token.clone())
+        (
+            auth.access_token.clone(),
+            auth.host_room_token.clone(),
+            auth.local_sub.clone(),
+        )
     };
     let intent_bind_pending = shared
         .intent_session
         .lock()
         .ok()
         .and_then(|slot| slot.as_ref().map(|s| s.bind_pending()));
-    if let Some(msg) = room_save_gate_status(&access, intent_bind_pending, &host_room_token) {
+    if let Some(msg) = room_save_gate_status(
+        &access,
+        intent_bind_pending,
+        &host_room_token,
+        local_sub.as_deref(),
+        catalog_owner.as_deref(),
+    ) {
         ui.state.room_save_enabled = false;
         ui.state.room_save_status = msg.into();
         ui.mark_dash_chrome_dirty();
@@ -723,14 +735,24 @@ fn inventory_control_gate_status(
     }
 }
 
-/// Soft Save gate (x00b7): Live + Intent + **host Room Token**.
+/// Soft Save gate (x00b7 + #427). Final auth is always on the compute host / world.
 ///
-/// World still requires `active_host ∩ scene_writer` on the host HTTP sub — soft UI
-/// cannot see `editor_subs`, so a non-writer compute host may still get `SAVE_FORBIDDEN`.
+/// Allows when Intent is live and either:
+/// - `host_room_token` looks like `role=host` (compute-host Dual path), or
+/// - catalog `owner_sub` for the current room matches `local_sub` (owner Dual path), or
+/// - catalog has **no** owner row (`catalog_owner_sub == None`) — **intentionally does not
+///   early-reject** (Advanced fixed `ROOM_ID`, catalog not loaded, or row missing). Host Dual
+///   remains the authority; non-owner may still reach EditSave until host rejects.
+///
+/// Join stays guest-only (x007c). Host Dual already accepts `sub == scene.owner_sub` for
+/// EditSave; world Save still uses the **compute host** HTTP host Token +
+/// `active_host ∩ scene_writer` (soft UI cannot see `editor_subs`).
 fn room_save_gate_status(
     access: &Option<String>,
     intent_bind_pending: Option<bool>,
     host_room_token: &Option<String>,
+    local_sub: Option<&str>,
+    catalog_owner_sub: Option<&str>,
 ) -> Option<&'static str> {
     match (access.as_ref(), intent_bind_pending) {
         (None, _) => return Some("sign in required"),
@@ -742,9 +764,13 @@ fn room_save_gate_status(
         crate::inventory::room_token_role_unverified(t).as_deref() == Some("host")
     });
     if host_role {
-        None
-    } else {
-        Some("active host Token required to Save (scene writer enforced by world)")
+        return None;
+    }
+    match (local_sub, catalog_owner_sub) {
+        (Some(local), Some(owner)) if local == owner => None,
+        // Catalog miss / Advanced ROOM_ID: do not early-reject (host Dual decides).
+        (_, None) => None,
+        _ => Some("owner or host role required to Save (scene writer enforced by world)"),
     }
 }
 
@@ -753,9 +779,15 @@ fn room_save_gate_status(
 /// Marks chrome dirty so XR echoes enable/status via SharedDashLogic.
 pub(super) fn sync_room_save_ui(ui: &mut SystemUi, shared: &SharedState) -> bool {
     let mut dirty = false;
-    let (access, host_room_token) = match shared.auth.lock() {
-        Ok(auth) => (auth.access_token.clone(), auth.host_room_token.clone()),
-        Err(_) => (None, None),
+    let room_id_for_gate = shared.get_room_id();
+    let catalog_owner = catalog_owner_sub_for_room(ui, room_id_for_gate.as_ref());
+    let (access, host_room_token, local_sub) = match shared.auth.lock() {
+        Ok(auth) => (
+            auth.access_token.clone(),
+            auth.host_room_token.clone(),
+            auth.local_sub.clone(),
+        ),
+        Err(_) => (None, None, None),
     };
     let intent_bind_pending = shared
         .intent_session
@@ -764,7 +796,14 @@ pub(super) fn sync_room_save_ui(ui: &mut SystemUi, shared: &SharedState) -> bool
         .and_then(|slot| slot.as_ref().map(|s| s.bind_pending()));
     // Live gate matches Inventory / XR (`inventory_live_allowed`), not bare `worlds_in_room`.
     let enabled = ui.state.inventory_live_allowed()
-        && room_save_gate_status(&access, intent_bind_pending, &host_room_token).is_none();
+        && room_save_gate_status(
+            &access,
+            intent_bind_pending,
+            &host_room_token,
+            local_sub.as_deref(),
+            catalog_owner.as_deref(),
+        )
+        .is_none();
     if ui.state.room_save_enabled != enabled {
         ui.state.room_save_enabled = enabled;
         dirty = true;
@@ -1153,6 +1192,63 @@ mod tests {
         assert!(
             inventory_control_gate_status(&access(), Some(false), &None, Some("anyone"), None,)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn save_gate_allows_host_role_token() {
+        let host = Some(role_token("host"));
+        assert!(room_save_gate_status(
+            &access(),
+            Some(false),
+            &host,
+            Some("guest-sub"),
+            Some("other-owner"),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn save_gate_allows_catalog_owner_without_host_token() {
+        // #427: owner Join is guest-only; Soft Save must still open via owner Dual.
+        assert!(room_save_gate_status(
+            &access(),
+            Some(false),
+            &None,
+            Some("owner-a"),
+            Some("owner-a"),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn save_gate_rejects_other_catalog_owner_without_host_token() {
+        let msg = room_save_gate_status(
+            &access(),
+            Some(false),
+            &None,
+            Some("guest-sub"),
+            Some("owner-a"),
+        );
+        assert_eq!(
+            msg,
+            Some("owner or host role required to Save (scene writer enforced by world)")
+        );
+    }
+
+    #[test]
+    fn save_gate_rejects_missing_local_sub_when_catalog_has_owner() {
+        let msg = room_save_gate_status(&access(), Some(false), &None, None, Some("owner-a"));
+        assert_eq!(
+            msg,
+            Some("owner or host role required to Save (scene writer enforced by world)")
+        );
+    }
+
+    #[test]
+    fn save_gate_unknown_catalog_passes_to_host() {
+        assert!(
+            room_save_gate_status(&access(), Some(false), &None, Some("anyone"), None).is_none()
         );
     }
 
