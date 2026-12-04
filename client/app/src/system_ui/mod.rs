@@ -2804,6 +2804,35 @@ mod tests {
             shell_w >= 700.0,
             "Step1 shell should be wider (x0138), got {shell_w}"
         );
+        // Locale is far-right; stepper is centered (not locale-then-steps).
+        let locale_hit = page_hit_rect(&ui, WidgetId::Step1LocaleToggle).expect("locale");
+        let step3_x = overlay
+            .meta
+            .iter()
+            .zip(overlay.paint.prims.iter())
+            .find(|(m, _)| {
+                m.label
+                    .as_ref()
+                    .is_some_and(|l| l.text.as_str() == "3 Home")
+            })
+            .map(|(_, p)| p.rect[0])
+            .expect("3 Home label");
+        assert!(
+            locale_hit.x > step3_x + 40.0,
+            "locale mock must sit to the right of the stepper (mock: far-right)"
+        );
+        let shell_xy = overlay
+            .meta
+            .iter()
+            .zip(overlay.paint.prims.iter())
+            .find(|(m, _)| m.rounded_payload == Some(shell) && m.border_rgba == Some(shell_border))
+            .map(|(_, p)| (p.rect[0], p.rect[2]))
+            .expect("shell xy");
+        let shell_right = shell_xy.0 + shell_xy.1;
+        assert!(
+            locale_hit.x + locale_hit.w >= shell_right - 40.0,
+            "locale mock should hug the shell's right edge"
+        );
         // x0135: chrome wash is translucent dim (α≈0.42), not opaque SHELL_FILL.
         let chrome = ui.chrome_overlay().expect("chrome");
         let shell_fill_a = crate::spatial_lens::glass::SHELL_FILL.rgba[3];

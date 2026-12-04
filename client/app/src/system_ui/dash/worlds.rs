@@ -64,7 +64,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     build_step1_operator_view_inner(&mut view, state, body.x, body.y, body.w, body.h);
 }
 
-/// Step1 panel header: brand mark + wordmark + locale mock + stepper (x0137 / x0138).
+/// Step1 panel header: brand + centered stepper + far-right locale mock (x0137 / x0138).
 /// Returns the y just below the header for title/content.
 fn push_step1_header(
     view: &mut PageViewBuilder<'_>,
@@ -85,15 +85,23 @@ fn push_step1_header(
         TEXT,
         1.55,
     );
-    // Right cluster: gray locale mock, then stepper (active = Accent).
+    // Mock layout: stepper centered in the panel, locale at the far right (not left of steps).
     let step_w = 72.0;
     let step_gap = 10.0;
     let steps_w = step_w * 3.0 + step_gap * 2.0;
-    let locale_gap = 14.0;
-    let cluster_w = LOCALE_W + locale_gap + steps_w;
-    let cluster_x0 = cx + cw - cluster_w;
+    let sx0 = cx + (cw - steps_w) * 0.5;
+    let steps = [("1 Server", true), ("2 Sign in", false), ("3 Home", false)];
+    for (i, (label, active)) in steps.iter().enumerate() {
+        let x = sx0 + i as f32 * (step_w + step_gap);
+        view.push_label(
+            Rect::new(x, cy0 + 13.0, step_w, 18.0),
+            *label,
+            if *active { ACCENT } else { MUTED },
+            1.05,
+        );
+    }
     let locale = Rect::new(
-        cluster_x0,
+        cx + cw - LOCALE_W,
         cy0 + (HEADER_H - LOCALE_H) * 0.5,
         LOCALE_W,
         LOCALE_H,
@@ -106,17 +114,6 @@ fn push_step1_header(
         1.15,
     );
     view.register_hit(WidgetId::Step1LocaleToggle, locale);
-    let sx0 = cluster_x0 + LOCALE_W + locale_gap;
-    let steps = [("1 Server", true), ("2 Sign in", false), ("3 Home", false)];
-    for (i, (label, active)) in steps.iter().enumerate() {
-        let x = sx0 + i as f32 * (step_w + step_gap);
-        view.push_label(
-            Rect::new(x, cy0 + 13.0, step_w, 18.0),
-            *label,
-            if *active { ACCENT } else { MUTED },
-            1.05,
-        );
-    }
     cy0 + HEADER_H + 10.0
 }
 
