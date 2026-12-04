@@ -1171,6 +1171,16 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            // Server / Sign in: Home〜Settings must not navigate (x0139; hits omitted in chrome).
+            WidgetId::TabHome
+            | WidgetId::TabInventory
+            | WidgetId::TabRoom
+            | WidgetId::TabSettings
+            | WidgetId::TabWorlds
+                if self.state.shell.locks_nav_tabs() =>
+            {
+                UiAction::None
+            }
             WidgetId::TabSettings => {
                 // Allowed during session so Server Operator can be enabled for Host Rescue.
                 self.state.shell = OnboardingShell::Dash;
@@ -2653,7 +2663,12 @@ mod tests {
         assert!(page_has_hit(&ui, WidgetId::OperatorFederation));
         assert!(!page_has_hit(&ui, WidgetId::Step1Next));
         assert!(!page_has_hit(&ui, WidgetId::Step1Back));
+        // x0139: bottom bar visible; Home〜Settings locked (no hit); Exit interactive.
         assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
+        assert!(!chrome_has_hit(&ui, WidgetId::TabInventory));
+        assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
+        assert!(!chrome_has_hit(&ui, WidgetId::TabSettings));
+        assert!(chrome_has_hit(&ui, WidgetId::TabExit));
         let overlay = ui.page_overlay().expect("step1 overlay");
         assert!(overlay.meta.iter().any(|m| {
             m.label
@@ -3232,6 +3247,45 @@ mod tests {
         assert!(chrome_has_hit(&ui, WidgetId::TabRoom));
         assert!(chrome_has_hit(&ui, WidgetId::TabSettings));
         assert!(chrome_has_hit(&ui, WidgetId::TabExit));
+    }
+
+    #[test]
+    fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
+        for shell in [
+            OnboardingShell::Step1Operator,
+            OnboardingShell::Step1FederationStub,
+            OnboardingShell::Step2Auth,
+        ] {
+            let mut ui = SystemUi::new();
+            ui.state.open = true;
+            ui.state.shell = shell;
+            ui.state.canvas_w = 960.0;
+            ui.state.canvas_h = 540.0;
+            ui.rebuild();
+            assert!(
+                ui.state.shell.shows_bottom_tabs(),
+                "{shell:?} must show bottom tabs"
+            );
+            assert!(
+                ui.state.shell.locks_nav_tabs(),
+                "{shell:?} must lock Home..=Settings"
+            );
+            assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
+            assert!(!chrome_has_hit(&ui, WidgetId::TabInventory));
+            assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
+            assert!(!chrome_has_hit(&ui, WidgetId::TabSettings));
+            assert!(chrome_has_hit(&ui, WidgetId::TabExit));
+            // Locked labels still paint (muted).
+            let chrome = ui.chrome_overlay().expect("chrome");
+            assert!(chrome
+                .meta
+                .iter()
+                .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "Home") }));
+            let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+            assert_eq!(ui.on_click(exit.x + 1.0, exit.y + 1.0), UiAction::None);
+            assert_eq!(ui.state.shell, OnboardingShell::Dash);
+            assert_eq!(ui.state.tab, DashTab::Exit);
+        }
     }
 
     #[test]

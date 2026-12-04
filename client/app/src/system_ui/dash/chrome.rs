@@ -4,6 +4,7 @@
 //! G0 card/control on interactive chrome + Enter modal shell (x0131);
 //! Synced is control idle (not Accent CTA · x0134);
 //! Step1/Federation use translucent dim wash (not opaque SHELL_FILL · x0135).
+//! Step1/Sign in show bottom tabs with Home〜Settings locked (x0139).
 //! Non-guarantees: full chrome art redesign; idle transparent tab borders;
 //! edge-to-edge BAR / progress / status strips stay flat.
 
@@ -150,10 +151,8 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     view.push_icon(Rect::new(w - 32.0, iy, icon * 0.7, icon * 0.7), "close");
     view.register_hit(WidgetId::CloseSession, x_r);
 
-    let show_bottom_tabs = matches!(
-        state.shell,
-        OnboardingShell::Dash | OnboardingShell::MainHub
-    );
+    let show_bottom_tabs = state.shell.shows_bottom_tabs();
+    let tabs_locked = state.shell.locks_nav_tabs();
     let by = if show_bottom_tabs { h - BOTTOM_H } else { h };
 
     if show_bottom_tabs {
@@ -171,8 +170,24 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
                         id: WidgetId,
                         icon: &'static str,
                         label: &str,
-                        active_color: Color| {
+                        active_color: Color,
+                        locked: bool| {
             let r = Rect::new(x, by + 8.0, tab_w, BOTTOM_H - 16.0);
+            if locked {
+                // Visual-only: muted gray, no hit (Server / Sign in · x0139).
+                view.push_rect(r, Color::rgba(0.14, 0.15, 0.18, 0.55));
+                view.push_icon(
+                    Rect::new(x + (tab_w - 32.0) * 0.5, by + 12.0, 32.0, 32.0),
+                    icon,
+                );
+                view.push_label(
+                    Rect::new(x + 4.0, by + 46.0, tab_w - 8.0, 14.0),
+                    label,
+                    MUTED,
+                    1.0,
+                );
+                return;
+            }
             let hot = state.hover == Some(id) || state.pressed == Some(id);
             let emphasized = state.tab == tab || hot;
             // Always emit a hit-sized rect so AdaptedHit ⊆ paint (x00ff). Idle is
@@ -216,6 +231,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             "home",
             FacetId::Home.label(),
             Color::rgba(0.18, 0.28, 0.42, 0.95),
+            tabs_locked,
         );
         draw_tab(
             &mut view,
@@ -225,6 +241,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             "inventory_2",
             FacetId::Inventory.label(),
             Color::rgba(0.16, 0.30, 0.26, 0.95),
+            tabs_locked,
         );
         draw_tab(
             &mut view,
@@ -234,6 +251,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             "sync",
             FacetId::Room.label(),
             Color::rgba(0.16, 0.28, 0.30, 0.95),
+            tabs_locked,
         );
         draw_tab(
             &mut view,
@@ -243,6 +261,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             "settings",
             FacetId::Settings.label(),
             Color::rgba(0.20, 0.22, 0.28, 0.95),
+            tabs_locked,
         );
         draw_tab(
             &mut view,
@@ -252,6 +271,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             "power",
             FacetId::Exit.label(),
             TAB_ON,
+            false,
         );
     }
 

@@ -121,11 +121,11 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
 pub(super) fn page_body_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
-    let show_bottom_tabs = matches!(
-        state.shell,
-        OnboardingShell::Dash | OnboardingShell::MainHub
-    );
-    let by = if show_bottom_tabs { h - BOTTOM_H } else { h };
+    let by = if state.shell.shows_bottom_tabs() {
+        h - BOTTOM_H
+    } else {
+        h
+    };
     let cy0 = TOP_H + 24.0;
     let cy1 = by - 24.0;
     let ch = (cy1 - cy0).max(80.0);
@@ -136,6 +136,7 @@ pub(super) fn page_body_rect(state: &DashState) -> Rect {
 
 /// Outer floating glass board for Step1 / Federation stub (x0135 · widened x0138).
 /// Centered inset so a dim chrome wash (not opaque SHELL_FILL) can peek around it.
+/// Reserves bottom tab strip height when onboarding chrome shows it (x0139).
 pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
@@ -145,7 +146,12 @@ pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
         .min(w - 2.0 * side_gap)
         .max(1.0);
     let top_gap = TOP_H + 20.0;
-    let bot_gap = 28.0;
+    // Clear the bottom tab strip with a small air gap (x0139).
+    let bot_gap = if state.shell.shows_bottom_tabs() {
+        BOTTOM_H + 4.0
+    } else {
+        28.0
+    };
     let avail = (h - top_gap - bot_gap).max(80.0);
     let ph = avail.min(560.0).max(avail.min(300.0));
     let px = (w - pw) * 0.5;
@@ -154,7 +160,8 @@ pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
 }
 
 /// Content inset inside [`step1_float_shell_rect`] (x0135).
-pub(super) const STEP1_SHELL_PAD: f32 = 28.0;
+/// Tighter than 28 so one Recent row still fits under the bottom bar at 540p (x0139).
+pub(super) const STEP1_SHELL_PAD: f32 = 12.0;
 
 pub(super) fn step1_content_rect(shell: Rect) -> Rect {
     let p = STEP1_SHELL_PAD;
