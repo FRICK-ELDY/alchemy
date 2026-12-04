@@ -64,29 +64,54 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     build_step1_operator_view_inner(&mut view, state, body.x, body.y, body.w, body.h);
 }
 
-/// Step1 panel header: brand mark + wordmark + stepper (x0137).
+/// Step1 panel header: brand mark + wordmark + locale mock + stepper (x0137 / x0138).
 /// Returns the y just below the header for title/content.
-fn push_step1_header(view: &mut PageViewBuilder<'_>, cx: f32, cy0: f32, cw: f32) -> f32 {
-    const MARK: f32 = 28.0;
-    const HEADER_H: f32 = 34.0;
-    const GAP: f32 = 8.0;
+fn push_step1_header(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    cy0: f32,
+    cw: f32,
+) -> f32 {
+    const MARK: f32 = 40.0;
+    const HEADER_H: f32 = 44.0;
+    const GAP: f32 = 10.0;
+    const LOCALE_W: f32 = 44.0;
+    const LOCALE_H: f32 = 28.0;
     view.push_brand_mark(Rect::new(cx, cy0 + (HEADER_H - MARK) * 0.5, MARK, MARK));
     view.push_label(
-        Rect::new(cx + MARK + GAP, cy0 + 8.0, 90.0, 20.0),
+        Rect::new(cx + MARK + GAP, cy0 + 12.0, 100.0, 22.0),
         "Alchemy",
         TEXT,
-        1.35,
+        1.55,
     );
-    // Right-aligned stepper: active step uses Accent.
+    // Right cluster: gray locale mock, then stepper (active = Accent).
     let step_w = 72.0;
     let step_gap = 10.0;
     let steps_w = step_w * 3.0 + step_gap * 2.0;
-    let sx0 = cx + cw - steps_w;
+    let locale_gap = 14.0;
+    let cluster_w = LOCALE_W + locale_gap + steps_w;
+    let cluster_x0 = cx + cw - cluster_w;
+    let locale = Rect::new(
+        cluster_x0,
+        cy0 + (HEADER_H - LOCALE_H) * 0.5,
+        LOCALE_W,
+        LOCALE_H,
+    );
+    view.push_control(locale, state.interact(WidgetId::Step1LocaleToggle, BTN));
+    view.push_label(
+        Rect::new(locale.x + 8.0, locale.y + 5.0, LOCALE_W - 16.0, 18.0),
+        if state.step1_locale_ja { "JA" } else { "EN" },
+        TEXT,
+        1.15,
+    );
+    view.register_hit(WidgetId::Step1LocaleToggle, locale);
+    let sx0 = cluster_x0 + LOCALE_W + locale_gap;
     let steps = [("1 Server", true), ("2 Sign in", false), ("3 Home", false)];
     for (i, (label, active)) in steps.iter().enumerate() {
         let x = sx0 + i as f32 * (step_w + step_gap);
         view.push_label(
-            Rect::new(x, cy0 + 8.0, step_w, 18.0),
+            Rect::new(x, cy0 + 13.0, step_w, 18.0),
             *label,
             if *active { ACCENT } else { MUTED },
             1.05,
@@ -116,7 +141,7 @@ fn build_step1_operator_view_inner(
     cw: f32,
     ch: f32,
 ) {
-    let content_y = push_step1_header(view, cx, cy0, cw);
+    let content_y = push_step1_header(view, state, cx, cy0, cw);
 
     view.push_label(
         Rect::new(cx, content_y, cw, 26.0),
@@ -541,7 +566,7 @@ fn build_federation_stub_view_inner(
     cw: f32,
     ch: f32,
 ) {
-    let content_y = push_step1_header(view, cx, cy0, cw);
+    let content_y = push_step1_header(view, state, cx, cy0, cw);
     view.push_label(
         Rect::new(cx, content_y, cw, 22.0),
         "Browse federation",

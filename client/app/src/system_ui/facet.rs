@@ -202,6 +202,7 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::HomeStartSession
         | WidgetId::OperatorOfficial
         | WidgetId::OperatorFederation
+        | WidgetId::Step1LocaleToggle
         | WidgetId::OperatorCustom
         | WidgetId::OperatorCustomHost
         | WidgetId::OperatorCustomAdvanced
