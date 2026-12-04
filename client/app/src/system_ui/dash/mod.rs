@@ -113,7 +113,7 @@ trait PageViewDashExt {
     /// G0 control / field / button (radius 6 / border 1 · x0130).
     fn push_control(&mut self, rect: Rect, color: Color);
 
-    /// Home / Settings text fields — still flat `push_rect` (x0130 = Step1 only; follow-up).
+    /// Home text fields (G0 control · x0131).
     #[allow(clippy::too_many_arguments)]
     fn push_field(
         &mut self,
@@ -177,7 +177,7 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
         } else {
             FIELD
         };
-        self.push_rect(r, state.interact(id, base));
+        self.push_control(r, state.interact(id, base));
         let mut shown = field_value(state, field);
         if focused && !state.ime_preedit_paint.is_empty() {
             shown.push_str(&state.ime_preedit_paint);
