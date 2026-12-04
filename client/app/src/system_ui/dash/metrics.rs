@@ -140,7 +140,10 @@ pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
     let side_gap = (w * 0.05).max(12.0);
-    let pw = (w * 0.70).clamp(440.0, 760.0).min(w - 2.0 * side_gap).max(1.0);
+    let pw = (w * 0.70)
+        .clamp(440.0, 760.0)
+        .min(w - 2.0 * side_gap)
+        .max(1.0);
     let top_gap = TOP_H + 20.0;
     let bot_gap = 28.0;
     let avail = (h - top_gap - bot_gap).max(80.0);
