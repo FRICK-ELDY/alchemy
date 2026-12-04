@@ -6,7 +6,9 @@
 use super::super::layout::{Color, Rect, WidgetId};
 use super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
 use crate::access_level::AccessLevel;
-use crate::operator_prefs::{expand_custom, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST};
+use crate::operator_prefs::{
+    expand_custom, ConnectionProfile, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST,
+};
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
 use crate::turn::{TurnSettings, DEFAULT_SMOOTH_TURN_DEG_PER_SEC, DEFAULT_SNAP_DEGREES};
 /// Full-screen onboarding / hub phases (before or instead of classic Dash tabs).
@@ -208,6 +210,10 @@ pub struct DashState {
     pub custom_zenoh_connect: String,
     /// Focus among Advanced Auth/World/Assets/Relay fields (mutually exclusive with host).
     pub custom_endpoint_focus: Option<CustomEndpointField>,
+    /// Step1 Recent rows (x0128). Not mirrored via SharedDashLogic — each surface
+    /// reloads from prefs (Desktop boot/logout/Connect; XR should call
+    /// [`DashState::reload_connection_profiles`] when entering Step1).
+    pub connection_profiles: Vec<ConnectionProfile>,
     /// Local host / Organizing gate (Settings). Distinct from Step1 [`OperatorKind`].
     pub server_operator: bool,
     /// Inventory Drive rows (x006d); filled by surface after refresh.
@@ -354,6 +360,7 @@ impl Default for DashState {
             custom_assets_url: custom_ep.assets_url,
             custom_zenoh_connect: custom_ep.zenoh_connect,
             custom_endpoint_focus: None,
+            connection_profiles: Vec::new(),
             server_operator: false,
             inventory_nodes: Vec::new(),
             inventory_selected: None,
@@ -1116,6 +1123,11 @@ impl DashState {
         let ep = expand_custom(&self.custom_host);
         self.set_custom_endpoints(&ep);
         self.custom_endpoints_manual = false;
+    }
+
+    /// Reload Step1 Recent rows from disk prefs (x0128).
+    pub fn reload_connection_profiles(&mut self) {
+        self.connection_profiles = crate::operator_prefs::load().recent_profiles();
     }
 
     /// Focus Step1 easy host field (clears Advanced field focus).

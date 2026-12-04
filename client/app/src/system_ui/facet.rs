@@ -197,6 +197,22 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::OperatorCustomWorld
         | WidgetId::OperatorCustomAssets
         | WidgetId::OperatorCustomRelay
+        | WidgetId::OperatorRecentConnect0
+        | WidgetId::OperatorRecentConnect1
+        | WidgetId::OperatorRecentConnect2
+        | WidgetId::OperatorRecentConnect3
+        | WidgetId::OperatorRecentConnect4
+        | WidgetId::OperatorRecentConnect5
+        | WidgetId::OperatorRecentConnect6
+        | WidgetId::OperatorRecentConnect7
+        | WidgetId::OperatorRecentDelete0
+        | WidgetId::OperatorRecentDelete1
+        | WidgetId::OperatorRecentDelete2
+        | WidgetId::OperatorRecentDelete3
+        | WidgetId::OperatorRecentDelete4
+        | WidgetId::OperatorRecentDelete5
+        | WidgetId::OperatorRecentDelete6
+        | WidgetId::OperatorRecentDelete7
         | WidgetId::Step1Next
         | WidgetId::Step1Back
         | WidgetId::FederationStubBack
