@@ -10,6 +10,7 @@ pub(crate) fn build_exit_view(out: &mut AdaptedLayout, state: &DashState) {
     let cy0 = body.y;
     let cw = body.w;
     let mut view = PageViewBuilder::new(out);
+    view.push_center_board(state, body);
 
     view.push_label(
         Rect::new(cx, cy0, cw, 28.0),
@@ -60,7 +61,8 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
     let mut view = PageViewBuilder::new(out);
     // Clip body to panel so overflow cannot cover bottom tabs (paint+hit; x00fc review).
     let panel = Rect::new(cx, cy0, cw, ch.min(420.0));
-    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    // Floating shell board for Sign in / Dash Home (x0142).
+    view.push_center_board(state, panel);
     view.with_clip(panel, |view| {
         let title = if step2 {
             "LOGIN & REGISTRATION"
@@ -327,7 +329,7 @@ fn build_home_create_view(
     let mut view = PageViewBuilder::new(out);
     let panel_h = ch.min(460.0);
     let panel = Rect::new(cx, cy0, cw, panel_h);
-    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    view.push_center_board(state, panel);
     view.with_clip(panel, |view| {
         build_home_create_body(view, state, cx, cy0, cw, panel_h);
     });

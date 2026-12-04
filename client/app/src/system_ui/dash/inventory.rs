@@ -42,7 +42,7 @@ fn build_inventory_view_inner(
     let panel_h = ch.min(520.0);
     let panel = Rect::new(cx, cy0, cw, panel_h);
     let panel_bottom = cy0 + panel_h;
-    view.push_rect(panel, Color::rgba(0.12, 0.13, 0.16, 1.0));
+    view.push_center_board(state, panel);
     view.push_label(
         Rect::new(cx + 24.0, cy0 + 12.0, cw - 48.0, 22.0),
         "Inventory",

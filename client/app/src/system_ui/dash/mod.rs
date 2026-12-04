@@ -64,6 +64,10 @@ use crate::spatial_lens::LaserFloatParam;
 pub(crate) const TOP_H: f32 = 44.0;
 /// Bottom tab strip height — match top chrome bar (x0141; was 72).
 pub(crate) const BOTTOM_H: f32 = TOP_H;
+/// Screen-edge inset for floating chrome bars (Step1 / Sign in · x0142).
+pub(crate) const CHROME_EDGE: f32 = 12.0;
+/// Vertical air between floating chrome bars and center shell (x0142).
+pub(crate) const CHROME_STACK_GAP: f32 = 12.0;
 
 /// G0 glass tokens → Dash `Color` (RoundedBox corner/border via `push_card` / `push_control` · x0130).
 const fn glass_color(c: crate::spatial_lens::GlassColor) -> Color {
@@ -113,6 +117,9 @@ trait PageViewDashExt {
     /// G0 outer shell board (radius xl / soft glow · x0135).
     fn push_shell(&mut self, rect: Rect, color: Color);
 
+    /// Center content board: shell when floating chrome, else flat fill (x0142).
+    fn push_center_board(&mut self, state: &DashState, rect: Rect);
+
     /// G0 card panel (radius 8 / border 1 · x0130).
     fn push_card(&mut self, rect: Rect, color: Color);
 
@@ -144,6 +151,14 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
             Some(crate::spatial_lens::glass::shell_payload(false)),
             Some(shell_border_packed()),
         );
+    }
+
+    fn push_center_board(&mut self, state: &DashState, rect: Rect) {
+        if state.shell.float_chrome_bars() {
+            self.push_shell(rect, BG);
+        } else {
+            self.push_rect(rect, Color::rgba(0.12, 0.13, 0.16, 1.0));
+        }
     }
 
     fn push_card(&mut self, rect: Rect, color: Color) {

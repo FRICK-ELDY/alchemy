@@ -214,6 +214,7 @@ pub(crate) fn build_room_view(out: &mut AdaptedLayout, state: &DashState) {
     let cw = body.w;
     let ch = body.h;
     let mut view = PageViewBuilder::new(out);
+    view.push_center_board(state, body);
     build_room_view_inner(&mut view, state, cx, cy0, cw, ch);
 }
 

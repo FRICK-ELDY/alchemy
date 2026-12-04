@@ -44,6 +44,13 @@ impl OnboardingShell {
             Self::Step1Operator | Self::Step1FederationStub | Self::Step2Auth
         )
     }
+
+    /// Floating inset + rounded top/bottom chrome + center board (x0142).
+    /// Same set as [`Self::shows_bottom_tabs`] (Server → Sign in → MainHub / Dash).
+    #[inline]
+    pub const fn float_chrome_bars(self) -> bool {
+        self.shows_bottom_tabs()
+    }
 }
 
 /// MainHub intent tabs: join sessions vs create/host worlds.
