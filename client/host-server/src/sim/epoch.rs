@@ -311,16 +311,8 @@ impl PhysicsWorld {
 
         xpbd::sync_prev_capacity(&mut world);
         world.prev = world.curr.clone();
-        // Initial horizontal kick via frame_delta (survives commit; x0093 Verlet handoff).
-        for &id in &meshes {
-            if let Some(h) = entity_rows.get(&id) {
-                let i = h.row_id as usize;
-                world.curr.world_transforms[i].frame_delta_xyz =
-                    [0.1 * DEFAULT_DT as f32, 0.0, 0.05 * DEFAULT_DT as f32];
-                world.prev.world_transforms[i].frame_delta_xyz =
-                    world.curr.world_transforms[i].frame_delta_xyz;
-            }
-        }
+        // Mesh rows start at rest (frame_delta = 0). A leftover demo kick of
+        // ≈(0.10, 0, 0.05) m/s caused perpetual slide on the frictionless floor (#404).
 
         let speed = if move_speed > 0.0 {
             move_speed
@@ -892,7 +884,8 @@ impl PhysicsWorld {
         // x00f2: Inspector POS Commit after XPBD so the scrub value is not gravity-eaten.
         self.apply_pending_inspector_pos();
         // x00ef Step 3: depth-ordered ancestor finalize + dirty invert + compose.
-        // frame_delta is written **after** so parent-follow displacement is included.
+        // frame_delta is written **after** so airborne parent-follow is included;
+        // grounded rows still get full delta = 0 (#404 resting contact).
         self.step3_hierarchy_resolve();
         self.write_frame_deltas_from_tick_start();
         // x00f0 Step 1: enabled 0→1 (after delta write so zero sticks; TELEPORT after Carry-Over).
@@ -1042,7 +1035,8 @@ impl PhysicsWorld {
         false
     }
 
-    /// Write Verlet handoff deltas. Grounded rows get **vertical delta = 0** (instant kill).
+    /// Write Verlet handoff deltas. Grounded rows get **full delta = 0** (resting contact;
+    /// floor has no friction, so leftover horizontal Verlet must not persist — #404).
     /// Sanitized rows get **full delta = 0** (must not use `end(origin) - start(pre-explode)`).
     pub(super) fn write_frame_deltas_from_tick_start(&mut self) {
         let n = self.world.curr.len().min(self.tick_start_scratch.len());
@@ -1053,18 +1047,18 @@ impl PhysicsWorld {
                 || mask.contains(ReadinessMask::GRABBED)
                 || self.world.curr.world_transforms[i].inv_mass == 0.0
                 || self.sanitize_scratch.contains(&(i as u32))
+                || self.ground_scratch.contains(&(i as u32))
             {
                 self.world.curr.world_transforms[i].frame_delta_xyz = [0.0, 0.0, 0.0];
                 continue;
             }
             let s = self.tick_start_scratch.world_transforms[i].position;
             let e = self.world.curr.world_transforms[i].position;
-            let mut dy = (e[1] - s[1]) as f32;
-            if self.ground_scratch.contains(&(i as u32)) {
-                dy = 0.0;
-            }
-            self.world.curr.world_transforms[i].frame_delta_xyz =
-                [(e[0] - s[0]) as f32, dy, (e[2] - s[2]) as f32];
+            self.world.curr.world_transforms[i].frame_delta_xyz = [
+                (e[0] - s[0]) as f32,
+                (e[1] - s[1]) as f32,
+                (e[2] - s[2]) as f32,
+            ];
         }
     }
 
@@ -1110,7 +1104,7 @@ impl PhysicsWorld {
     }
 
     /// Fills [`Self::ground_scratch`] with rows that contacted the ground this tick
-    /// (vertical `frame_delta` → 0 in [`Self::write_frame_deltas_from_tick_start`]).
+    /// (full `frame_delta` → 0 in [`Self::write_frame_deltas_from_tick_start`]; #404).
     pub(super) fn resolve_ground_plane(&mut self) {
         self.ground_scratch.clear();
         self.active_row_scratch.clear();

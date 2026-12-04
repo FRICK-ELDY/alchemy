@@ -7,12 +7,15 @@
 //! `release_slot` resets translation+rotation to Manifest spawn;
 //! Presence capacity = contiguous Manifest user_root entries (x004d / x009b);
 //! wire TRS authority is Epoch Curr after [`Self::step`] (x0093);
+//! **#404 / resting contact**: ground clamp zeros **full** `frame_delta` (xz+y) so
+//! frictionless floor cannot keep a leftover Verlet slide; meshes/spawn start at rest;
 //! **x00ad**: [`SimBackendKind`] switch; LBVH body-body contacts **on** (`bounds: Some`);
 //! `mvcc_xpbd` is a **temporary bridge** (page steps XPBD; wire still samples Epoch Curr);
 //! **x00dc**: tick barrier runs Sim Arena Carry-Over +
 //! [`alchemy_shared_sim::publish_arena_then_rotate`] (publish then rotate; no live face
 //! across rotate). Classification via `alchemy-shared-sim` [`EntityKind`] (x0030).
 //! Non-guarantees: Grab aim **rotation** follow (translation only); throw impulse;
+//! floor sliding / Coulomb friction; grounded parent-follow horizontal Verlet handoff;
 //! Rapier bit-exact parity; capsule Walk extrude; PROTOCOL_PIN bump for quantized poses;
 //! (shared-sim `delta_codec` is x00ae; host dirty 30Hz cutover is x00b1;
 //! `…/sim_state` export/import is x00b0);
@@ -312,8 +315,8 @@ impl PhysicsWorld {
         if i < self.world.prev.len() {
             self.world.prev.world_transforms[i] = self.world.curr.world_transforms[i];
         }
-        self.world.curr.world_transforms[i].frame_delta_xyz =
-            [0.05 * DEFAULT_DT as f32, 0.0, 0.02 * DEFAULT_DT as f32];
+        // Spawn at rest — no demo kick (#404; take-out must not inherit host drift).
+        self.world.curr.world_transforms[i].frame_delta_xyz = [0.0, 0.0, 0.0];
         self.colors
             .insert(entry.entity_id, scene_entry_color_rgba(entry));
         self.scene_flags.insert(entry.entity_id, entry.flags);
@@ -637,14 +640,46 @@ mod tests {
             "mesh must stay finite, got ({x},{y},{z}) from ({x0},{y0},{z0})"
         );
         assert!(y > 0.1 && y < 1.0, "expected resting on floor, got y={y}");
+        // #404: no demo kick + grounded delta kill → stay near spawn xz.
         assert!(
-            x.abs() < 50.0 && z.abs() < 50.0,
-            "horizontal must not explode, got ({x},{z})"
+            x.abs() < 0.05 && z.abs() < 0.05,
+            "horizontal must stay near spawn, got ({x},{z})"
         );
     }
 
     #[test]
-    fn ground_contact_tick_zeros_vertical_frame_delta() {
+    fn mesh_stays_near_spawn_idle_long_run() {
+        // #404 regression: ~0.1 m/s demo kick would drift ~6 m in 60 s.
+        let mut world = PhysicsWorld::from_entries(
+            &demo_entries_for_test(),
+            LocoMode::Walk,
+            DEFAULT_MOVE_SPEED,
+        );
+        for _ in 0..(60 * 60) {
+            world.step();
+        }
+        let (x, y, z) = world.moving_translation();
+        assert!(
+            x.is_finite() && y.is_finite() && z.is_finite(),
+            "mesh must stay finite after 60s idle, got ({x},{y},{z})"
+        );
+        assert!(y > 0.1 && y < 1.0, "expected resting on floor, got y={y}");
+        assert!(
+            x.abs() < 0.05 && z.abs() < 0.05,
+            "idle mesh must not slide (#404), got ({x},{z})"
+        );
+        let mesh_id = world.mesh_entity_id().unwrap();
+        let row = world.entity_row(mesh_id).unwrap().row_id as usize;
+        let d = world.world.curr.world_transforms[row].frame_delta_xyz;
+        assert!(
+            d[0].abs() <= 1e-6 && d[1].abs() <= 1e-6 && d[2].abs() <= 1e-6,
+            "resting frame_delta must be ~0, got {d:?}"
+        );
+    }
+
+    #[test]
+    fn airborne_horizontal_delta_stops_after_landing() {
+        // #404: leftover horizontal Verlet must not persist once grounded.
         let mut world = PhysicsWorld::from_entries(
             &demo_entries_for_test(),
             LocoMode::Walk,
@@ -653,11 +688,46 @@ mod tests {
         let mesh_id = world.mesh_entity_id().unwrap();
         let row = world.entity_row(mesh_id).unwrap().row_id as usize;
         let min_y = GROUND_Y + PHYS_BALL_RADIUS as f64;
-        // Place just above floor with strong downward Verlet so the next tick clamps.
+        {
+            let xf = &mut world.world.curr.world_transforms[row];
+            xf.position = [0.0, min_y + 1.0, 0.0];
+            xf.frame_delta_xyz = [0.1 * DEFAULT_DT as f32, 0.0, 0.05 * DEFAULT_DT as f32];
+            let mask = world.world.curr.readiness[row];
+            world.world.curr.readiness[row] = mask.without_bits(ReadinessMask::SLEEPING);
+        }
+        world.world.prev.world_transforms[row] = world.world.curr.world_transforms[row];
+        for _ in 0..180 {
+            world.step();
+        }
+        let (x, y, z) = world.moving_translation();
+        let d = world.world.curr.world_transforms[row].frame_delta_xyz;
+        assert!(y > 0.1 && y < 1.0, "expected resting on floor, got y={y}");
+        assert!(
+            d[0].abs() <= 1e-6 && d[1].abs() <= 1e-6 && d[2].abs() <= 1e-6,
+            "post-landing frame_delta must be ~0, got {d:?}"
+        );
+        // 180 ticks × ~0.1 m/s ≈ 0.3 m if slide persisted; allow brief airborne travel only.
+        assert!(
+            x.abs() < 0.2 && z.abs() < 0.15,
+            "horizontal must stop after landing, got ({x},{z})"
+        );
+    }
+
+    #[test]
+    fn ground_contact_tick_zeros_frame_delta() {
+        let mut world = PhysicsWorld::from_entries(
+            &demo_entries_for_test(),
+            LocoMode::Walk,
+            DEFAULT_MOVE_SPEED,
+        );
+        let mesh_id = world.mesh_entity_id().unwrap();
+        let row = world.entity_row(mesh_id).unwrap().row_id as usize;
+        let min_y = GROUND_Y + PHYS_BALL_RADIUS as f64;
+        // Place just above floor with residual horizontal + downward Verlet (#404).
         {
             let xf = &mut world.world.curr.world_transforms[row];
             xf.position = [0.0, min_y + 0.02, 0.0];
-            xf.frame_delta_xyz = [0.0, -1.0, 0.0];
+            xf.frame_delta_xyz = [0.1 * DEFAULT_DT as f32, -1.0, 0.05 * DEFAULT_DT as f32];
             let mask = world.world.curr.readiness[row];
             world.world.curr.readiness[row] = mask.without_bits(ReadinessMask::SLEEPING);
         }
@@ -665,7 +735,7 @@ mod tests {
         assert!(y_before > min_y, "fixture must start above ground");
         world.step();
         let y_after = world.world.curr.world_transforms[row].position[1];
-        let dy = world.world.curr.world_transforms[row].frame_delta_xyz[1];
+        let d = world.world.curr.world_transforms[row].frame_delta_xyz;
         assert!(
             (y_after - min_y).abs() < 1e-9,
             "contact tick must clamp to ground, y_after={y_after} min_y={min_y}"
@@ -675,8 +745,8 @@ mod tests {
             "contact tick must mark row grounded"
         );
         assert!(
-            dy.abs() <= 1e-6,
-            "contact tick vertical frame_delta must be 0 (±eps), got {dy}"
+            d[0].abs() <= 1e-6 && d[1].abs() <= 1e-6 && d[2].abs() <= 1e-6,
+            "contact tick frame_delta must be 0 (±eps), got {d:?}"
         );
     }
 
@@ -2160,7 +2230,7 @@ mod tests {
     }
 
     #[test]
-    fn mvcc_ground_contact_tick_zeros_vertical_frame_delta() {
+    fn mvcc_ground_contact_tick_zeros_frame_delta() {
         let mut world = PhysicsWorld::from_entries_with_backend(
             &demo_entries_for_test(),
             LocoMode::Walk,
@@ -2174,13 +2244,13 @@ mod tests {
         {
             let xf = &mut world.world.curr.world_transforms[row];
             xf.position = [0.0, min_y + 0.02, 0.0];
-            xf.frame_delta_xyz = [0.0, -1.0, 0.0];
+            xf.frame_delta_xyz = [0.1 * DEFAULT_DT as f32, -1.0, 0.05 * DEFAULT_DT as f32];
             let mask = world.world.curr.readiness[row];
             world.world.curr.readiness[row] = mask.without_bits(ReadinessMask::SLEEPING);
         }
         world.step();
         let y_after = world.world.curr.world_transforms[row].position[1];
-        let dy = world.world.curr.world_transforms[row].frame_delta_xyz[1];
+        let d = world.world.curr.world_transforms[row].frame_delta_xyz;
         assert!(
             (y_after - min_y).abs() < 1e-9,
             "mvcc contact tick must clamp to ground, y_after={y_after}"
@@ -2190,8 +2260,8 @@ mod tests {
             "mvcc contact tick must mark row grounded"
         );
         assert!(
-            dy.abs() <= 1e-6,
-            "mvcc vertical frame_delta must be 0, got {dy}"
+            d[0].abs() <= 1e-6 && d[1].abs() <= 1e-6 && d[2].abs() <= 1e-6,
+            "mvcc contact tick frame_delta must be 0, got {d:?}"
         );
     }
 
