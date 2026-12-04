@@ -1220,9 +1220,8 @@ impl XrFrameCore {
 
 fn enqueue_inventory_peer(ui: &mut SystemUi, shared: &SharedState, action: UiAction) {
     let reqs: Vec<InventoryPeerRequest> = match action {
-        UiAction::InventoryOpen => {
-            vec![InventoryPeerRequest::Open, InventoryPeerRequest::Refresh]
-        }
+        // Open loads Drive on Desktop (#431); do not stack Refresh (avoid double HTTP).
+        UiAction::InventoryOpen => vec![InventoryPeerRequest::Open],
         UiAction::InventoryRefresh => vec![InventoryPeerRequest::Refresh],
         UiAction::InventoryTakeOut => {
             let Some(i) = ui.state.inventory_selected else {
