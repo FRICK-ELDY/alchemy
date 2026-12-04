@@ -62,7 +62,7 @@ const TOP_H: f32 = 44.0;
 /// Bottom tab strip height (chrome). Shared with official KB dock (`virtual_keyboard`).
 pub(crate) const BOTTOM_H: f32 = 72.0;
 
-/// G0 glass tokens -> CPU Canvas transitional RGB/α (board path owns corner/glow).
+/// G0 glass tokens → Dash `Color` (RoundedBox corner/border via `push_card` / `push_control` · x0130).
 const fn glass_color(c: crate::spatial_lens::GlassColor) -> Color {
     Color::rgba(c.rgba[0], c.rgba[1], c.rgba[2], c.rgba[3])
 }
@@ -80,6 +80,12 @@ const CLOSE_BTN: Color = glass_color(crate::spatial_lens::glass::CONTROL_CLOSE);
 const ICON_HOT: Color = glass_color(crate::spatial_lens::glass::CONTROL_HOT);
 const FIELD: Color = glass_color(crate::spatial_lens::glass::FIELD_IDLE);
 const FIELD_FOCUS: Color = glass_color(crate::spatial_lens::glass::FIELD_FOCUS);
+const CARD: Color = glass_color(crate::spatial_lens::glass::CARD_FILL);
+
+#[inline]
+fn shell_border_packed() -> u32 {
+    crate::spatial_lens::glass::SHELL_BORDER.packed()
+}
 
 fn field_value(state: &DashState, field: HomeField) -> String {
     match field {
@@ -98,6 +104,16 @@ fn field_value(state: &DashState, field: HomeField) -> String {
 type PageViewBuilder<'a> = AdaptedViewBuilder<'a>;
 
 trait PageViewDashExt {
+    /// G0 card panel (radius 8 / border 1 · x0130).
+    fn push_card(&mut self, rect: Rect, color: Color);
+
+    /// G0 card with selection edge (cyan border · x0130).
+    fn push_card_selected(&mut self, rect: Rect, color: Color);
+
+    /// G0 control / field / button (radius 6 / border 1 · x0130).
+    fn push_control(&mut self, rect: Rect, color: Color);
+
+    /// Home / Settings text fields — still flat `push_rect` (x0130 = Step1 only; follow-up).
     #[allow(clippy::too_many_arguments)]
     fn push_field(
         &mut self,
@@ -112,6 +128,33 @@ trait PageViewDashExt {
 }
 
 impl PageViewDashExt for AdaptedViewBuilder<'_> {
+    fn push_card(&mut self, rect: Rect, color: Color) {
+        self.push_rect_styled(
+            rect,
+            color,
+            Some(crate::spatial_lens::glass::card_payload()),
+            Some(shell_border_packed()),
+        );
+    }
+
+    fn push_card_selected(&mut self, rect: Rect, color: Color) {
+        self.push_rect_styled(
+            rect,
+            color,
+            Some(crate::spatial_lens::glass::card_selected_payload()),
+            Some(crate::spatial_lens::glass::select_ring_border_packed()),
+        );
+    }
+
+    fn push_control(&mut self, rect: Rect, color: Color) {
+        self.push_rect_styled(
+            rect,
+            color,
+            Some(crate::spatial_lens::glass::control_payload()),
+            Some(shell_border_packed()),
+        );
+    }
+
     fn push_field(
         &mut self,
         state: &DashState,

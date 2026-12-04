@@ -77,9 +77,24 @@ pub fn card_payload() -> [u32; 4] {
     rounded_box_payload(CARD_RADIUS, CARD_BORDER_T, 0.0)
 }
 
+/// Step1 selected card: same radius, thicker border for VR / small sizes (x0130).
+#[inline]
+pub fn card_selected_payload() -> [u32; 4] {
+    rounded_box_payload(CARD_RADIUS, CARD_BORDER_T * 2.0, 0.0)
+}
+
 #[inline]
 pub fn control_payload() -> [u32; 4] {
     rounded_box_payload(CONTROL_RADIUS, CONTROL_BORDER_T, 0.0)
+}
+
+/// Step1 selection **edge** (cyan). Not Theme `ROW_SELECT` fill (Hierarchy row wash).
+/// feel §4.4 content overlay; Theme SSoT for select-edge is a later unify (x0130).
+pub const SELECT_RING: GlassColor = GlassColor::new(0.45, 0.85, 0.95, 1.0);
+
+#[inline]
+pub fn select_ring_border_packed() -> u32 {
+    SELECT_RING.packed()
 }
 
 /// Exact `vec4(...)` fragment expected in `instanced_prim.wgsl` for LOD2.
@@ -134,6 +149,21 @@ mod tests {
             );
             assert_eq!(c.packed(), expected, "rgba={:?}", c.rgba);
         }
+    }
+
+    #[test]
+    fn select_ring_border_derives_from_select_ring() {
+        assert_eq!(select_ring_border_packed(), SELECT_RING.packed());
+        assert_ne!(
+            card_selected_payload(),
+            card_payload(),
+            "selected border_t is thicker"
+        );
+        assert_eq!(
+            card_selected_payload()[0],
+            card_payload()[0],
+            "selected keeps card radius word"
+        );
     }
 
     #[test]
