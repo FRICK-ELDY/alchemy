@@ -1546,12 +1546,7 @@ fn create_msdf_atlas(
     if let Err(err) = super::brand::blit_brand_mark_into_atlas(&mut pixels) {
         eprintln!("spatial_lens: brand mark blit failed: {err}");
     }
-    let view = upload_rgba_atlas(
-        device,
-        queue,
-        "spatial-lens-msdf-atlas",
-        &pixels,
-    );
+    let view = upload_rgba_atlas(device, queue, "spatial-lens-msdf-atlas", &pixels);
     let samp = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("spatial-lens-msdf-samp"),
         address_mode_u: wgpu::AddressMode::ClampToEdge,

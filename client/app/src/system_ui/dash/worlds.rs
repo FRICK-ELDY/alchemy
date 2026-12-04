@@ -82,11 +82,7 @@ fn push_step1_header(view: &mut PageViewBuilder<'_>, cx: f32, cy0: f32, cw: f32)
     let step_gap = 10.0;
     let steps_w = step_w * 3.0 + step_gap * 2.0;
     let sx0 = cx + cw - steps_w;
-    let steps = [
-        ("1 Server", true),
-        ("2 Sign in", false),
-        ("3 Home", false),
-    ];
+    let steps = [("1 Server", true), ("2 Sign in", false), ("3 Home", false)];
     for (i, (label, active)) in steps.iter().enumerate() {
         let x = sx0 + i as f32 * (step_w + step_gap);
         view.push_label(
