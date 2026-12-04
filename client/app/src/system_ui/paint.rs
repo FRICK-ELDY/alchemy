@@ -27,7 +27,9 @@
 //! [`pack_paint_to_gpu`] flips Y with panel size.
 //!
 //! # Radii
-//! Rects use **radius 0** unless a Theme-driven path sets otherwise.
+//! [`AdaptedViewBuilder::push_rect`] uses **radius 0** (flat). Prefer
+//! [`AdaptedViewBuilder::push_rect_styled`] with G0 `card_payload` / `control_payload`
+//! for Dash content glass (x0130).
 
 #![forbid(unsafe_code)]
 
@@ -159,6 +161,19 @@ impl<'a> AdaptedViewBuilder<'a> {
     }
 
     pub fn push_rect(&mut self, rect: Rect, color: Color) {
+        self.push_rect_styled(rect, color, None, None);
+    }
+
+    /// Rect with optional G0 RoundedBox payload / border (x0130).
+    ///
+    /// Uses [`Self::next_key`] (unlike [`Self::push_rect_bound`], which takes a fixed binding).
+    pub fn push_rect_styled(
+        &mut self,
+        rect: Rect,
+        color: Color,
+        rounded_payload: Option<[u32; 4]>,
+        border_rgba: Option<u32>,
+    ) {
         let rect = match self.clip_rect(rect) {
             Some(rect) => rect,
             None => return,
@@ -176,6 +191,8 @@ impl<'a> AdaptedViewBuilder<'a> {
         });
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
+            rounded_payload,
+            border_rgba,
             ..Default::default()
         });
         self.out.paint.ranges.push(PrimRange {
@@ -815,6 +832,33 @@ mod tests {
         assert_eq!(adapted.meta[2].icon, Some("close"));
         assert_eq!(adapted.hits.len(), 1);
         assert_eq!(adapted.hits[0].widget, WidgetId::CloseSession);
+    }
+
+    #[test]
+    fn push_rect_styled_packs_card_payload_and_border() {
+        use crate::spatial_lens::glass::{card_payload, SHELL_BORDER};
+
+        let mut adapted = AdaptedLayout::default();
+        {
+            let mut view = AdaptedViewBuilder::new(&mut adapted);
+            view.push_rect_styled(
+                Rect::new(8.0, 12.0, 200.0, 48.0),
+                Color::rgba(0.12, 0.13, 0.16, 0.98),
+                Some(card_payload()),
+                Some(SHELL_BORDER.packed()),
+            );
+        }
+        assert_eq!(adapted.meta.len(), 1);
+        assert_eq!(adapted.meta[0].rounded_payload, Some(card_payload()));
+        assert_eq!(adapted.meta[0].border_rgba, Some(SHELL_BORDER.packed()));
+
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 400.0, 300.0, 0, &mut gpu, &mut spans, None);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(gpu[0].payload, card_payload());
+        assert_eq!(gpu[0].border_rgba, SHELL_BORDER.packed());
+        assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
     }
 
     #[test]

@@ -2667,6 +2667,42 @@ mod tests {
                 t.contains("OFFICIAL SERVER") || t.contains("SELECT SERVER OPERATOR")
             })
         }));
+        // x0130: default Step1 (Official selected, Advanced closed, no Recent).
+        let card = crate::spatial_lens::glass::card_payload();
+        let control = crate::spatial_lens::glass::control_payload();
+        let card_selected = crate::spatial_lens::glass::card_selected_payload();
+        let select_border = crate::spatial_lens::glass::select_ring_border_packed();
+        let shell_border = crate::spatial_lens::glass::SHELL_BORDER.packed();
+        let card_idle_n = overlay
+            .meta
+            .iter()
+            .filter(|m| m.rounded_payload == Some(card))
+            .count();
+        let card_sel_n = overlay
+            .meta
+            .iter()
+            .filter(|m| {
+                m.rounded_payload == Some(card_selected) && m.border_rgba == Some(select_border)
+            })
+            .count();
+        let control_n = overlay
+            .meta
+            .iter()
+            .filter(|m| m.rounded_payload == Some(control))
+            .count();
+        assert_eq!(card_idle_n, 1, "Direct panel uses idle card_payload");
+        assert_eq!(
+            card_sel_n, 1,
+            "FRICK public row uses thicker cyan-border card"
+        );
+        assert_eq!(
+            control_n, 4,
+            "host field + Connect×2 + Browse federation = 4 controls"
+        );
+        assert!(overlay
+            .meta
+            .iter()
+            .any(|m| m.rounded_payload == Some(card) && m.border_rgba == Some(shell_border)));
     }
 
     #[test]

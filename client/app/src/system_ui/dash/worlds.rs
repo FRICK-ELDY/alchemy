@@ -2,9 +2,6 @@
 
 use super::*;
 
-const SELECT_RING: Color = Color::rgba(0.45, 0.85, 0.95, 1.0);
-const LIST_ROW: Color = Color::rgba(0.12, 0.22, 0.28, 1.0);
-const DIRECT_PANEL: Color = Color::rgba(0.12, 0.16, 0.22, 1.0);
 const STEP1_CONNECT_W: f32 = 108.0;
 const STEP1_DELETE_W: f32 = 72.0;
 const STEP1_GAP: f32 = 12.0;
@@ -97,17 +94,10 @@ fn build_step1_operator_view_inner(
     let direct = Rect::new(cx, y, cw, direct_h);
     let direct_selected = state.operator == OperatorKind::Custom;
     if direct_selected {
-        view.push_rect(
-            Rect::new(
-                direct.x - 3.0,
-                direct.y - 3.0,
-                direct.w + 6.0,
-                direct.h + 6.0,
-            ),
-            SELECT_RING,
-        );
+        view.push_card_selected(direct, CARD);
+    } else {
+        view.push_card(direct, CARD);
     }
-    view.push_rect(direct, DIRECT_PANEL);
 
     let field = Rect::new(
         cx + 12.0,
@@ -130,7 +120,7 @@ fn build_step1_operator_view_inner(
     } else {
         FIELD
     };
-    view.push_rect(field, state.interact(WidgetId::OperatorCustomHost, fc));
+    view.push_control(field, state.interact(WidgetId::OperatorCustomHost, fc));
     let mut shown = state.custom_host.clone();
     if focused && !state.ime_preedit_paint.is_empty() {
         shown.push_str(&state.ime_preedit_paint);
@@ -152,7 +142,7 @@ fn build_step1_operator_view_inner(
     );
     view.register_hit(WidgetId::OperatorCustomHost, field);
 
-    view.push_rect(
+    view.push_control(
         connect_custom,
         state.interact(WidgetId::OperatorCustom, ACCENT),
     );
@@ -231,7 +221,7 @@ fn build_step1_operator_view_inner(
             } else {
                 FIELD
             };
-            view.push_rect(row_field, state.interact(field.widget_id(), fc));
+            view.push_control(row_field, state.interact(field.widget_id(), fc));
             let mut shown = value.to_string();
             if focused && !state.ime_preedit_paint.is_empty() {
                 shown.push_str(&state.ime_preedit_paint);
@@ -300,12 +290,10 @@ fn build_step1_operator_view_inner(
         (cw - 32.0 - STEP1_CONNECT_W - STEP1_DELETE_W - STEP1_GAP * 2.0).max(100.0);
     let frick_selected = state.operator == OperatorKind::Official;
     if frick_selected {
-        view.push_rect(
-            Rect::new(row.x - 3.0, row.y - 3.0, row.w + 6.0, row.h + 6.0),
-            SELECT_RING,
-        );
+        view.push_card_selected(row, CARD);
+    } else {
+        view.push_card(row, CARD);
     }
-    view.push_rect(row, LIST_ROW);
     view.push_label(
         Rect::new(cx + 16.0, y + 12.0, frick_label_w, 22.0),
         FRICK_PUBLIC_DISPLAY_NAME,
@@ -324,7 +312,7 @@ fn build_step1_operator_view_inner(
         STEP1_CONNECT_W,
         36.0,
     );
-    view.push_rect(
+    view.push_control(
         connect_frick,
         state.interact(WidgetId::OperatorOfficial, ACCENT),
     );
@@ -369,12 +357,10 @@ fn build_step1_operator_view_inner(
             && state.custom_assets_url == profile.assets_url
             && state.custom_zenoh_connect == profile.zenoh_connect;
         if selected {
-            view.push_rect(
-                Rect::new(row.x - 3.0, row.y - 3.0, row.w + 6.0, row.h + 6.0),
-                SELECT_RING,
-            );
+            view.push_card_selected(row, CARD);
+        } else {
+            view.push_card(row, CARD);
         }
-        view.push_rect(row, LIST_ROW);
         view.push_label(
             Rect::new(cx + 16.0, y + 12.0, recent_label_w, 22.0),
             &profile.display_name,
@@ -400,7 +386,7 @@ fn build_step1_operator_view_inner(
             STEP1_CONNECT_W,
             36.0,
         );
-        view.push_rect(delete, state.interact(delete_id, BTN));
+        view.push_control(delete, state.interact(delete_id, BTN));
         view.push_label(
             Rect::new(delete.x + 10.0, delete.y + 8.0, delete.w - 20.0, 20.0),
             "Delete",
@@ -408,7 +394,7 @@ fn build_step1_operator_view_inner(
             1.2,
         );
         view.register_hit(delete_id, delete);
-        view.push_rect(connect, state.interact(connect_id, ACCENT));
+        view.push_control(connect, state.interact(connect_id, ACCENT));
         view.push_label(
             Rect::new(connect.x + 16.0, connect.y + 8.0, connect.w - 32.0, 20.0),
             "Connect",
@@ -420,7 +406,7 @@ fn build_step1_operator_view_inner(
     }
 
     let browse = Rect::new(cx, browse_top, cw.min(360.0), 32.0);
-    view.push_rect(browse, state.interact(WidgetId::OperatorFederation, BTN));
+    view.push_control(browse, state.interact(WidgetId::OperatorFederation, BTN));
     view.push_label(
         Rect::new(browse.x + 12.0, browse.y + 8.0, browse.w - 24.0, 16.0),
         "Browse federation (Coming soon)",
