@@ -270,6 +270,8 @@ fn apply_auth_outcome(
 fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
     let operator = ui.state.operator;
     let custom_host = ui.state.custom_host.clone();
+    let custom_manual = ui.state.custom_endpoints_manual;
+    let custom_ep = ui.state.custom_endpoints();
     let remember_me = ui.state.home_remember_me;
     let refresh = shared
         .auth
@@ -282,7 +284,14 @@ fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
         prefs.operator_chosen = true;
         prefs.operator = operator;
         prefs.custom_host = custom_host.clone();
-        let ep = endpoints_for(prefs.operator, &prefs.custom_host);
+        // Individual mode is Custom-only; Official must not leave the flag set (x0127).
+        prefs.custom_endpoints_manual = operator == OperatorKind::Custom && custom_manual;
+        let ep = endpoints_for(
+            prefs.operator,
+            &prefs.custom_host,
+            prefs.custom_endpoints_manual,
+            &custom_ep,
+        );
         prefs.apply_endpoints(&ep);
     };
     if remember_me {
@@ -2053,7 +2062,13 @@ pub(super) fn apply_operator_endpoints(
     if ui.state.operator == OperatorKind::Federation {
         return;
     }
-    let ep = endpoints_for(ui.state.operator, &ui.state.custom_host);
+    let custom_ep = ui.state.custom_endpoints();
+    let ep = endpoints_for(
+        ui.state.operator,
+        &ui.state.custom_host,
+        ui.state.custom_endpoints_manual,
+        &custom_ep,
+    );
     shared.apply_endpoints(&ep);
     // Drop any pre-join / stale session so join opens the new endpoint.
     close_zenoh(zenoh);
@@ -2062,11 +2077,14 @@ pub(super) fn apply_operator_endpoints(
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let operator = ui.state.operator;
     let custom_host = ui.state.custom_host.clone();
+    let custom_manual = ui.state.custom_endpoints_manual;
     // RMW under prefs lock — must not resurrect a cleared refresh_vault_key.
     operator_prefs::update_prefs(|prefs| {
         prefs.operator_chosen = true;
         prefs.operator = operator;
         prefs.custom_host = custom_host;
+        // Individual mode is Custom-only; Official must not leave the flag set (x0127).
+        prefs.custom_endpoints_manual = operator == OperatorKind::Custom && custom_manual;
         prefs.apply_endpoints(&ep);
     });
     log::info!(

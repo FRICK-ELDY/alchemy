@@ -1,6 +1,6 @@
 # x0127 — 接続先 Advanced: auth / world / assets / relay 個別
 
-> **ID:** `x0127` · **slug:** `connection-endpoints-advanced` · **status:** `planned` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0126]`  
+> **ID:** `x0127` · **slug:** `connection-endpoints-advanced` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0126]`  
 > **優先度:** 自前拠点・分離デプロイ
 
 体感 1 文: 「新しい接続先を作る」でかんたん 1 行に加え、Advanced から 4 本を個別指定でき、relay だけ別ホストにもできる。
@@ -39,9 +39,9 @@
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | prefs / state: 個別 `Endpoints` + 個別モード旗 | planned |
-| 2 | Advanced UI + プレビュー + relay 別ホスト経路 | planned |
-| 3 | 単体（展開・個別上書き・永続ラウンドトリップ） | planned |
+| 1 | prefs / state: 個別 `Endpoints` + 個別モード旗 | **done** |
+| 2 | Advanced UI + プレビュー + relay 別ホスト経路 | **done** |
+| 3 | 単体（展開・個別上書き・永続ラウンドトリップ） | **done** |
 
 ## 完了条件
 

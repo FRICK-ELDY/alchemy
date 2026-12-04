@@ -49,7 +49,23 @@ fn build_step1_operator_view_inner(
     );
     y += 26.0;
 
-    let direct = Rect::new(cx, y, cw, 56.0);
+    let advanced_open = state.custom_advanced_open;
+    let preview_ep = if state.custom_endpoints_manual {
+        state.custom_endpoints()
+    } else {
+        expand_custom(&state.custom_host)
+    };
+    let direct_h = if advanced_open {
+        let manual_note = if state.custom_endpoints_manual {
+            18.0
+        } else {
+            0.0
+        };
+        56.0 + 28.0 + 4.0 * 34.0 + 10.0 + manual_note
+    } else {
+        56.0 + 44.0
+    };
+    let direct = Rect::new(cx, y, cw, direct_h);
     let direct_selected = state.operator == OperatorKind::Custom;
     if direct_selected {
         view.push_rect(
@@ -123,7 +139,126 @@ fn build_step1_operator_view_inner(
         1.3,
     );
     view.register_hit(WidgetId::OperatorCustom, connect_custom);
-    y += 72.0;
+
+    let adv_y = y + 52.0;
+    let adv_toggle = Rect::new(cx + 12.0, adv_y, 160.0, 22.0);
+    let adv_label = if advanced_open {
+        "Advanced (hide)"
+    } else {
+        "Advanced"
+    };
+    view.push_label(
+        adv_toggle,
+        adv_label,
+        state.interact(WidgetId::OperatorCustomAdvanced, MUTED),
+        1.1,
+    );
+    view.register_hit(WidgetId::OperatorCustomAdvanced, adv_toggle);
+
+    if advanced_open {
+        let fields = [
+            (
+                CustomEndpointField::Auth,
+                state.custom_auth_url.as_str(),
+                "https://example.com",
+            ),
+            (
+                CustomEndpointField::World,
+                state.custom_world_url.as_str(),
+                "https://example.com",
+            ),
+            (
+                CustomEndpointField::Assets,
+                state.custom_assets_url.as_str(),
+                "https://example.com",
+            ),
+            (
+                CustomEndpointField::Relay,
+                state.custom_zenoh_connect.as_str(),
+                "tls/relay.example.com:7447",
+            ),
+        ];
+        let mut row_y = adv_y + 26.0;
+        for (field, value, placeholder) in fields {
+            let label_w = 64.0;
+            view.push_label(
+                Rect::new(cx + 12.0, row_y + 6.0, label_w, 18.0),
+                field.label(),
+                MUTED,
+                1.0,
+            );
+            let row_field = Rect::new(
+                cx + 12.0 + label_w + 8.0,
+                row_y,
+                (cw - 24.0 - label_w - 8.0).max(80.0),
+                28.0,
+            );
+            let focused = state.custom_endpoint_focus == Some(field);
+            let selected = focused && state.field_select_all;
+            let fc = if selected {
+                ACCENT
+            } else if focused {
+                FIELD_FOCUS
+            } else {
+                FIELD
+            };
+            view.push_rect(row_field, state.interact(field.widget_id(), fc));
+            let mut shown = value.to_string();
+            if focused && !state.ime_preedit_paint.is_empty() {
+                shown.push_str(&state.ime_preedit_paint);
+            }
+            if shown.is_empty() {
+                shown = if focused {
+                    "_".into()
+                } else {
+                    placeholder.into()
+                };
+            } else if focused && !selected {
+                shown.push('_');
+            }
+            view.push_label(
+                Rect::new(
+                    row_field.x + 6.0,
+                    row_field.y + 5.0,
+                    row_field.w - 12.0,
+                    18.0,
+                ),
+                &shown,
+                if value.is_empty() && !focused {
+                    MUTED
+                } else {
+                    TEXT
+                },
+                1.0,
+            );
+            view.register_hit(field.widget_id(), row_field);
+            row_y += 34.0;
+        }
+        if state.custom_endpoints_manual {
+            view.push_label(
+                Rect::new(cx + 12.0, row_y, cw - 24.0, 16.0),
+                "Individual mode - Connect uses these four URLs",
+                MUTED,
+                0.95,
+            );
+        }
+    } else {
+        // Compact preview of expand_custom / stored individual bundle.
+        let preview = format!(
+            "auth {}  ·  world {}  ·  assets {}  ·  relay {}",
+            preview_ep.auth_url,
+            preview_ep.world_url,
+            preview_ep.assets_url,
+            preview_ep.zenoh_connect
+        );
+        view.push_label(
+            Rect::new(cx + 12.0, adv_y + 24.0, cw - 24.0, 16.0),
+            &preview,
+            MUTED,
+            0.9,
+        );
+    }
+    y += direct_h + 16.0;
 
     view.push_label(Rect::new(cx, y, cw, 18.0), "Connections", TEXT, 1.3);
     y += 26.0;

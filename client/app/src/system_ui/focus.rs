@@ -21,8 +21,9 @@ pub fn accepts_text_input(state: &DashState) -> bool {
         return false;
     }
     if state.shell == OnboardingShell::Step1Operator {
-        // Step1 only edits CUSTOM URL. Stale `home_focus` must not accept text (#362).
-        return state.custom_host_focus;
+        // Step1 edits easy host or Advanced endpoint fields. Stale `home_focus` must not
+        // accept text (#362).
+        return state.custom_host_focus || state.custom_endpoint_focus.is_some();
     }
     if matches!(state.shell, OnboardingShell::Step2Auth) {
         return state.home_focus.is_some();

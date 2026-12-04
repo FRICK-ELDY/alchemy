@@ -6,7 +6,7 @@
 use super::super::layout::{Color, Rect, WidgetId};
 use super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
 use crate::access_level::AccessLevel;
-use crate::operator_prefs::{OperatorKind, CUSTOM_DEFAULT_HOST};
+use crate::operator_prefs::{expand_custom, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST};
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
 use crate::turn::{TurnSettings, DEFAULT_SMOOTH_TURN_DEG_PER_SEC, DEFAULT_SNAP_DEGREES};
 /// Full-screen onboarding / hub phases (before or instead of classic Dash tabs).
@@ -52,6 +52,8 @@ pub fn fresh_create_room_id() -> String {
 }
 /// Login / register field cap (identifier, password, email, ...).
 const HOME_ACCOUNT_FIELD_MAX: usize = 64;
+/// Step1 Advanced endpoint URL / zenoh connect cap (x0127).
+const CUSTOM_ENDPOINT_FIELD_MAX: usize = 160;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DashTab {
@@ -103,6 +105,35 @@ impl HomeField {
     /// Secret fields never route through OS IME / SendInput (P0-1).
     pub const fn is_secret(self) -> bool {
         matches!(self, Self::Password)
+    }
+}
+
+/// Step1 Advanced endpoint field focus (x0127).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustomEndpointField {
+    Auth,
+    World,
+    Assets,
+    Relay,
+}
+
+impl CustomEndpointField {
+    pub const fn widget_id(self) -> WidgetId {
+        match self {
+            Self::Auth => WidgetId::OperatorCustomAuth,
+            Self::World => WidgetId::OperatorCustomWorld,
+            Self::Assets => WidgetId::OperatorCustomAssets,
+            Self::Relay => WidgetId::OperatorCustomRelay,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auth => "Auth",
+            Self::World => "World",
+            Self::Assets => "Assets",
+            Self::Relay => "Relay",
+        }
     }
 }
 
@@ -165,8 +196,18 @@ pub struct DashState {
     pub main_hub_tab: MainHubTab,
     pub operator: OperatorKind,
     pub custom_host: String,
-    /// Focus for Step1 custom host field.
+    /// Focus for Step1 easy host / Auth URL field.
     pub custom_host_focus: bool,
+    /// Step1 Direct connect Advanced panel open (x0127).
+    pub custom_advanced_open: bool,
+    /// When true, Connect uses the four Advanced fields as-is (x0127 individual mode).
+    pub custom_endpoints_manual: bool,
+    pub custom_auth_url: String,
+    pub custom_world_url: String,
+    pub custom_assets_url: String,
+    pub custom_zenoh_connect: String,
+    /// Focus among Advanced Auth/World/Assets/Relay fields (mutually exclusive with host).
+    pub custom_endpoint_focus: Option<CustomEndpointField>,
     /// Local host / Organizing gate (Settings). Distinct from Step1 [`OperatorKind`].
     pub server_operator: bool,
     /// Inventory Drive rows (x006d); filled by surface after refresh.
@@ -260,6 +301,7 @@ impl Default for DashState {
     fn default() -> Self {
         let max_speed = alchemy_protocol::DEFAULT_MOVE_SPEED;
         let turn = TurnSettings::default();
+        let custom_ep = expand_custom(CUSTOM_DEFAULT_HOST);
         Self {
             open: false,
             tab: DashTab::Home,
@@ -305,6 +347,13 @@ impl Default for DashState {
             operator: OperatorKind::Official,
             custom_host: CUSTOM_DEFAULT_HOST.into(),
             custom_host_focus: false,
+            custom_advanced_open: false,
+            custom_endpoints_manual: false,
+            custom_auth_url: custom_ep.auth_url,
+            custom_world_url: custom_ep.world_url,
+            custom_assets_url: custom_ep.assets_url,
+            custom_zenoh_connect: custom_ep.zenoh_connect,
+            custom_endpoint_focus: None,
             server_operator: false,
             inventory_nodes: Vec::new(),
             inventory_selected: None,
@@ -406,6 +455,13 @@ pub struct SharedDashLogic {
     pub operator: OperatorKind,
     pub custom_host: String,
     pub custom_host_focus: bool,
+    pub custom_advanced_open: bool,
+    pub custom_endpoints_manual: bool,
+    pub custom_auth_url: String,
+    pub custom_world_url: String,
+    pub custom_assets_url: String,
+    pub custom_zenoh_connect: String,
+    pub custom_endpoint_focus: Option<CustomEndpointField>,
     pub server_operator: bool,
     /// Desktop session shell active - XR uses this to block Inventory without local worlds_*.
     pub in_session: bool,
@@ -536,6 +592,13 @@ impl SharedDashLogic {
             operator: s.operator,
             custom_host: s.custom_host.clone(),
             custom_host_focus: s.custom_host_focus,
+            custom_advanced_open: s.custom_advanced_open,
+            custom_endpoints_manual: s.custom_endpoints_manual,
+            custom_auth_url: s.custom_auth_url.clone(),
+            custom_world_url: s.custom_world_url.clone(),
+            custom_assets_url: s.custom_assets_url.clone(),
+            custom_zenoh_connect: s.custom_zenoh_connect.clone(),
+            custom_endpoint_focus: s.custom_endpoint_focus,
             server_operator: s.server_operator,
             in_session: dash_in_session_for_store(s),
             inventory_live: dash_inventory_live_for_store(s),
@@ -638,6 +701,13 @@ impl SharedDashLogic {
             && self.operator == s.operator
             && self.custom_host == s.custom_host
             && self.custom_host_focus == s.custom_host_focus
+            && self.custom_advanced_open == s.custom_advanced_open
+            && self.custom_endpoints_manual == s.custom_endpoints_manual
+            && self.custom_auth_url == s.custom_auth_url
+            && self.custom_world_url == s.custom_world_url
+            && self.custom_assets_url == s.custom_assets_url
+            && self.custom_zenoh_connect == s.custom_zenoh_connect
+            && self.custom_endpoint_focus == s.custom_endpoint_focus
     }
 
     /// Write chrome fields only (push path - does not touch form).
@@ -694,6 +764,13 @@ impl SharedDashLogic {
         self.operator = s.operator;
         self.custom_host = s.custom_host.clone();
         self.custom_host_focus = s.custom_host_focus;
+        self.custom_advanced_open = s.custom_advanced_open;
+        self.custom_endpoints_manual = s.custom_endpoints_manual;
+        self.custom_auth_url = s.custom_auth_url.clone();
+        self.custom_world_url = s.custom_world_url.clone();
+        self.custom_assets_url = s.custom_assets_url.clone();
+        self.custom_zenoh_connect = s.custom_zenoh_connect.clone();
+        self.custom_endpoint_focus = s.custom_endpoint_focus;
     }
 
     /// Apply Esc/Menu chrome + Settings. Clears hover when layout identity changes.
@@ -908,6 +985,35 @@ impl SharedDashLogic {
             s.field_select_all = false;
             changed = true;
         }
+        if s.custom_advanced_open != self.custom_advanced_open {
+            s.custom_advanced_open = self.custom_advanced_open;
+            changed = true;
+        }
+        if s.custom_endpoints_manual != self.custom_endpoints_manual {
+            s.custom_endpoints_manual = self.custom_endpoints_manual;
+            changed = true;
+        }
+        if s.custom_auth_url != self.custom_auth_url {
+            s.custom_auth_url = self.custom_auth_url.clone();
+            changed = true;
+        }
+        if s.custom_world_url != self.custom_world_url {
+            s.custom_world_url = self.custom_world_url.clone();
+            changed = true;
+        }
+        if s.custom_assets_url != self.custom_assets_url {
+            s.custom_assets_url = self.custom_assets_url.clone();
+            changed = true;
+        }
+        if s.custom_zenoh_connect != self.custom_zenoh_connect {
+            s.custom_zenoh_connect = self.custom_zenoh_connect.clone();
+            changed = true;
+        }
+        if s.custom_endpoint_focus != self.custom_endpoint_focus {
+            s.custom_endpoint_focus = self.custom_endpoint_focus;
+            s.field_select_all = false;
+            changed = true;
+        }
         changed
     }
 
@@ -987,9 +1093,63 @@ impl DashState {
         self.refresh_hotswitch_label();
     }
 
+    /// Current Advanced / stored Custom endpoint bundle (x0127).
+    pub fn custom_endpoints(&self) -> Endpoints {
+        Endpoints {
+            auth_url: self.custom_auth_url.clone(),
+            world_url: self.custom_world_url.clone(),
+            assets_url: self.custom_assets_url.clone(),
+            zenoh_connect: self.custom_zenoh_connect.clone(),
+        }
+    }
+
+    /// Apply an Endpoints bundle into the Advanced fields (does not flip manual).
+    pub fn set_custom_endpoints(&mut self, ep: &Endpoints) {
+        self.custom_auth_url = ep.auth_url.clone();
+        self.custom_world_url = ep.world_url.clone();
+        self.custom_assets_url = ep.assets_url.clone();
+        self.custom_zenoh_connect = ep.zenoh_connect.clone();
+    }
+
+    /// Easy-host edit path: re-expand 4 fields and leave individual mode (x0127).
+    pub fn refresh_custom_endpoints_from_host(&mut self) {
+        let ep = expand_custom(&self.custom_host);
+        self.set_custom_endpoints(&ep);
+        self.custom_endpoints_manual = false;
+    }
+
+    /// Focus Step1 easy host field (clears Advanced field focus).
+    pub fn focus_custom_host(&mut self) {
+        let newly = !self.custom_host_focus;
+        self.custom_host_focus = true;
+        self.custom_endpoint_focus = None;
+        self.home_focus = None;
+        self.field_select_all = newly;
+    }
+
+    /// Focus one Advanced endpoint field (clears easy-host focus).
+    pub fn focus_custom_endpoint(&mut self, field: CustomEndpointField) {
+        let newly = self.custom_endpoint_focus != Some(field);
+        self.custom_endpoint_focus = Some(field);
+        self.custom_host_focus = false;
+        self.home_focus = None;
+        self.field_select_all = newly;
+    }
+
+    fn custom_endpoint_target_mut(&mut self, field: CustomEndpointField) -> &mut String {
+        match field {
+            CustomEndpointField::Auth => &mut self.custom_auth_url,
+            CustomEndpointField::World => &mut self.custom_world_url,
+            CustomEndpointField::Assets => &mut self.custom_assets_url,
+            CustomEndpointField::Relay => &mut self.custom_zenoh_connect,
+        }
+    }
+
     /// Mark the active editable field as fully selected (replace on next edit · #362).
     pub fn select_all_focused_field(&mut self) -> bool {
-        if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
+        if self.shell == OnboardingShell::Step1Operator
+            && (self.custom_host_focus || self.custom_endpoint_focus.is_some())
+        {
             self.field_select_all = true;
             return true;
         }
@@ -1003,26 +1163,60 @@ impl DashState {
     /// Focus an account / hub field. Select-all only on focus *transition* (#362).
     /// Re-clicking the same field clears selection so the next key appends.
     pub fn focus_home_field(&mut self, field: HomeField) {
-        let same_field = self.home_focus == Some(field) && !self.custom_host_focus;
+        let same_field = self.home_focus == Some(field)
+            && !self.custom_host_focus
+            && self.custom_endpoint_focus.is_none();
         self.home_focus = Some(field);
         self.custom_host_focus = false;
+        self.custom_endpoint_focus = None;
         self.field_select_all = !same_field;
     }
 
     pub fn append_home_text(&mut self, text: &str) {
         let has_insert = text.chars().any(|ch| !ch.is_control());
         if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
-            // Empty Commit must not wipe a select-all selection.
-            if self.field_select_all && has_insert {
+            // Empty Commit must not wipe a select-all selection / exit individual mode.
+            if !has_insert {
+                return;
+            }
+            if self.field_select_all {
                 self.custom_host.clear();
                 self.field_select_all = false;
             }
             for ch in text.chars() {
-                if !ch.is_control() && self.custom_host.chars().count() < HOME_ACCOUNT_FIELD_MAX {
+                if !ch.is_control() && self.custom_host.chars().count() < CUSTOM_ENDPOINT_FIELD_MAX
+                {
                     self.custom_host.push(ch);
                 }
             }
+            // Easy edit re-expands Advanced preview and exits individual mode (x0127).
+            self.refresh_custom_endpoints_from_host();
             return;
+        }
+        if self.shell == OnboardingShell::Step1Operator {
+            if let Some(field) = self.custom_endpoint_focus {
+                // Empty Commit must not flip individual mode.
+                if !has_insert {
+                    return;
+                }
+                let clear_first = self.field_select_all;
+                if clear_first {
+                    self.field_select_all = false;
+                }
+                {
+                    let target = self.custom_endpoint_target_mut(field);
+                    if clear_first {
+                        target.clear();
+                    }
+                    for ch in text.chars() {
+                        if !ch.is_control() && target.chars().count() < CUSTOM_ENDPOINT_FIELD_MAX {
+                            target.push(ch);
+                        }
+                    }
+                }
+                self.custom_endpoints_manual = true;
+                return;
+            }
         }
         if !self.home_field_edit_allowed() {
             return;
@@ -1059,13 +1253,44 @@ impl DashState {
 
     pub fn home_backspace(&mut self) {
         if self.shell == OnboardingShell::Step1Operator && self.custom_host_focus {
+            let mut changed = false;
             if self.field_select_all {
-                self.custom_host.clear();
                 self.field_select_all = false;
-            } else {
-                self.custom_host.pop();
+                if !self.custom_host.is_empty() {
+                    self.custom_host.clear();
+                    changed = true;
+                }
+            } else if self.custom_host.pop().is_some() {
+                changed = true;
+            }
+            if changed {
+                self.refresh_custom_endpoints_from_host();
             }
             return;
+        }
+        if self.shell == OnboardingShell::Step1Operator {
+            if let Some(field) = self.custom_endpoint_focus {
+                let clear_all = self.field_select_all;
+                if clear_all {
+                    self.field_select_all = false;
+                }
+                let mut changed = false;
+                {
+                    let target = self.custom_endpoint_target_mut(field);
+                    if clear_all {
+                        if !target.is_empty() {
+                            target.clear();
+                            changed = true;
+                        }
+                    } else if target.pop().is_some() {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.custom_endpoints_manual = true;
+                }
+                return;
+            }
         }
         if !self.home_field_edit_allowed() {
             return;
@@ -1160,6 +1385,7 @@ impl DashState {
         };
         self.home_focus = next;
         self.custom_host_focus = false;
+        self.custom_endpoint_focus = None;
         // Tab into a field selects contents so typing replaces (#362).
         self.field_select_all = next.is_some();
     }
