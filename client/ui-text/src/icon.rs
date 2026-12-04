@@ -12,6 +12,22 @@ pub enum IconId {
     Link = 4,
     /// Server rack (Step1 Connections row · x0136).
     Server = 5,
+    /// House (bottom Home · x0141).
+    Home = 6,
+    /// Cube (bottom Inventory · x0141).
+    Inventory = 7,
+    /// Globe (bottom Worlds / Room · x0141).
+    Public = 8,
+    /// Gear (bottom Settings · x0141).
+    Settings = 9,
+    /// Power / Exit (bottom Exit · x0141).
+    Power = 10,
+    /// Signal arcs (bottom Streaming mock · x0141).
+    Wifi = 11,
+    /// Shopping bag (My Shop mock · x0141).
+    Shop = 12,
+    /// Storefront / Market bag (Market mock · x0141).
+    Market = 13,
 }
 
 impl IconId {

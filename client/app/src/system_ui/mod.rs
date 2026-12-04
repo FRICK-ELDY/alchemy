@@ -3306,6 +3306,97 @@ mod tests {
     }
 
     #[test]
+    fn chrome_bars_match_height_clock_centered_tabs_icon_name_row() {
+        use super::dash::{BOTTOM_H, TOP_H};
+
+        assert_eq!(BOTTOM_H, TOP_H);
+
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.time_label = "14:45".into();
+        ui.state.fps_label = "FPS 90".into();
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+
+        let chrome = ui.chrome_overlay().expect("chrome");
+        let time = chrome
+            .meta
+            .iter()
+            .zip(chrome.paint.prims.iter())
+            .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "14:45"))
+            .map(|(_, p)| p.rect)
+            .expect("time label");
+        let time_cx = time[0] + time[2] * 0.5;
+        assert!(
+            (time_cx - ui.state.canvas_w * 0.5).abs() < 1.0,
+            "clock should be canvas-centered on Step1, got cx={time_cx}"
+        );
+
+        let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+        assert!(
+            (exit.h - (BOTTOM_H - 8.0)).abs() < 0.5,
+            "tab hit height should fit TOP_H strip, got {}",
+            exit.h
+        );
+        assert!(
+            (exit.y - (ui.state.canvas_h - BOTTOM_H + 4.0)).abs() < 0.5,
+            "tab strip should sit on BOTTOM_H={BOTTOM_H}"
+        );
+
+        // Icon left of name within the same Exit cell (horizontal row).
+        let exit_icon = chrome
+            .meta
+            .iter()
+            .zip(chrome.paint.prims.iter())
+            .find(|(m, p)| {
+                m.icon == Some("power")
+                    && p.rect[0] >= exit.x - 0.5
+                    && p.rect[0] + p.rect[2] <= exit.x + exit.w + 0.5
+            })
+            .map(|(_, p)| p.rect)
+            .expect("exit icon");
+        let exit_label = chrome
+            .meta
+            .iter()
+            .zip(chrome.paint.prims.iter())
+            .find(|(m, p)| {
+                m.label.as_ref().is_some_and(|l| l.text.as_str() == "Exit")
+                    && p.rect[0] >= exit.x - 0.5
+                    && p.rect[0] + p.rect[2] <= exit.x + exit.w + 0.5
+            })
+            .map(|(_, p)| p.rect)
+            .expect("exit label");
+        assert!(
+            exit_icon[0] + exit_icon[2] <= exit_label[0] + 0.5,
+            "icon must sit left of name in the tab row"
+        );
+        assert!(
+            (exit_icon[1] - exit_label[1]).abs() < 4.0,
+            "icon and name should share one horizontal row"
+        );
+
+        // Logged-in left chrome must not cover the clock (clamp · x0141).
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.rebuild();
+        let chrome = ui.chrome_overlay().expect("chrome");
+        let time = chrome
+            .meta
+            .iter()
+            .zip(chrome.paint.prims.iter())
+            .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "14:45"))
+            .map(|(_, p)| p.rect)
+            .expect("time label");
+        let logout = chrome_hit_rect(&ui, WidgetId::ChromeLogout).expect("logout");
+        assert!(
+            time[0] >= logout.x + logout.w - 0.5,
+            "clock must clear Logout when logged in"
+        );
+    }
+
+    #[test]
     fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
         for shell in [
             OnboardingShell::Step1Operator,
@@ -3324,19 +3415,45 @@ mod tests {
             );
             assert!(
                 ui.state.shell.locks_nav_tabs(),
-                "{shell:?} must lock Home..=Settings"
+                "{shell:?} must lock nav tabs (mock strip + Exit only)"
             );
             assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
             assert!(!chrome_has_hit(&ui, WidgetId::TabInventory));
             assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
             assert!(!chrome_has_hit(&ui, WidgetId::TabSettings));
             assert!(chrome_has_hit(&ui, WidgetId::TabExit));
-            // Locked labels still paint (muted).
+            // Locked mock strip paints muted labels + MSDF icon names (x0141).
             let chrome = ui.chrome_overlay().expect("chrome");
-            assert!(chrome
-                .meta
-                .iter()
-                .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "Home") }));
+            for label in [
+                "Home",
+                "Worlds",
+                "Inventory",
+                "Streaming",
+                "My Shop",
+                "Market",
+            ] {
+                assert!(
+                    chrome
+                        .meta
+                        .iter()
+                        .any(|m| m.label.as_ref().is_some_and(|l| l.text.as_str() == label)),
+                    "{shell:?}: missing locked tab label {label}"
+                );
+            }
+            for icon in [
+                "home",
+                "public",
+                "inventory_2",
+                "wifi",
+                "shop",
+                "market",
+                "power",
+            ] {
+                assert!(
+                    chrome.meta.iter().any(|m| m.icon == Some(icon)),
+                    "{shell:?}: missing locked tab icon {icon}"
+                );
+            }
             let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
             assert_eq!(ui.on_click(exit.x + 1.0, exit.y + 1.0), UiAction::None);
             assert_eq!(ui.state.shell, OnboardingShell::Dash);

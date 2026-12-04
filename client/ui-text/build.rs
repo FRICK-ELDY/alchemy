@@ -23,7 +23,7 @@ const CELL: u32 = 32;
 const CELL_PAD: u32 = 2;
 const ASCII_BASE: u8 = 0x20;
 const ASCII_COUNT: u32 = 95;
-const ICON_COUNT: u32 = 6;
+const ICON_COUNT: u32 = 14;
 /// Fixed bake resolution: 1 em = this many texels (aspect preserved).
 const PX_PER_EM: f64 = 20.0;
 const RANGE: f64 = 3.0;
@@ -400,6 +400,71 @@ fn icon_sdf(icon: u32, x: f32, y: f32) -> f32 {
             let s2 = dist_to_segment(x, y, 0.28, 0.60, 0.72, 0.60) - 0.06;
             -frame.min(s1).min(s2)
         }
+        // Home: roof triangle + body (x0141).
+        6 => {
+            let roof1 = dist_to_segment(x, y, 0.18, 0.48, 0.50, 0.18) - 0.065;
+            let roof2 = dist_to_segment(x, y, 0.50, 0.18, 0.82, 0.48) - 0.065;
+            let body = sd_box_outline(x, y, 0.50, 0.62, 0.24, 0.22, 0.07);
+            -roof1.min(roof2).min(body)
+        }
+        // Inventory: cube (front square + top/side edges · x0141).
+        7 => {
+            let face = sd_box_outline(x, y, 0.46, 0.56, 0.22, 0.22, 0.065);
+            let top1 = dist_to_segment(x, y, 0.24, 0.34, 0.46, 0.22) - 0.055;
+            let top2 = dist_to_segment(x, y, 0.46, 0.22, 0.68, 0.34) - 0.055;
+            let side = dist_to_segment(x, y, 0.68, 0.34, 0.68, 0.78) - 0.055;
+            -face.min(top1).min(top2).min(side)
+        }
+        // Public / Worlds: globe ring + meridians (x0141).
+        8 => {
+            let ring = sd_ring(x, y, 0.50, 0.50, 0.30, 0.07);
+            let mer = sd_ring(x, y, 0.50, 0.50, 0.18, 0.055);
+            let eq = dist_to_segment(x, y, 0.22, 0.50, 0.78, 0.50) - 0.055;
+            let vert = dist_to_segment(x, y, 0.50, 0.20, 0.50, 0.80) - 0.055;
+            -ring.min(mer).min(eq).min(vert)
+        }
+        // Settings: gear — outer ring + hub + spokes (x0141).
+        9 => {
+            let rim = sd_ring(x, y, 0.50, 0.50, 0.28, 0.07);
+            let hub = sd_ring(x, y, 0.50, 0.50, 0.10, 0.06);
+            let s1 = dist_to_segment(x, y, 0.50, 0.14, 0.50, 0.30) - 0.055;
+            let s2 = dist_to_segment(x, y, 0.50, 0.70, 0.50, 0.86) - 0.055;
+            let s3 = dist_to_segment(x, y, 0.14, 0.50, 0.30, 0.50) - 0.055;
+            let s4 = dist_to_segment(x, y, 0.70, 0.50, 0.86, 0.50) - 0.055;
+            -rim.min(hub).min(s1).min(s2).min(s3).min(s4)
+        }
+        // Power / Exit: circle + vertical stem (x0141).
+        10 => {
+            let arc = sd_ring(x, y, 0.50, 0.56, 0.26, 0.075);
+            let stem = dist_to_segment(x, y, 0.50, 0.16, 0.50, 0.50) - 0.065;
+            -arc.min(stem)
+        }
+        // Wifi / Streaming: three arcs + dot (x0141).
+        11 => {
+            let a1 = sd_arc_top(x, y, 0.50, 0.72, 0.14, 0.055);
+            let a2 = sd_arc_top(x, y, 0.50, 0.72, 0.26, 0.055);
+            let a3 = sd_arc_top(x, y, 0.50, 0.72, 0.38, 0.055);
+            let dot = (x - 0.50).hypot(y - 0.78) - 0.05;
+            -a1.min(a2).min(a3).min(dot)
+        }
+        // Shop / My Shop: shopping bag (x0141).
+        12 => {
+            let body = sd_box_outline(x, y, 0.50, 0.58, 0.24, 0.24, 0.065);
+            let h1 = dist_to_segment(x, y, 0.34, 0.34, 0.42, 0.22) - 0.055;
+            let h2 = dist_to_segment(x, y, 0.42, 0.22, 0.58, 0.22) - 0.055;
+            let h3 = dist_to_segment(x, y, 0.58, 0.22, 0.66, 0.34) - 0.055;
+            -body.min(h1).min(h2).min(h3)
+        }
+        // Market: bag + face mark (x0141).
+        13 => {
+            let body = sd_box_outline(x, y, 0.50, 0.58, 0.24, 0.24, 0.065);
+            let h1 = dist_to_segment(x, y, 0.34, 0.34, 0.42, 0.22) - 0.055;
+            let h2 = dist_to_segment(x, y, 0.58, 0.22, 0.66, 0.34) - 0.055;
+            let eye1 = (x - 0.42).hypot(y - 0.55) - 0.035;
+            let eye2 = (x - 0.58).hypot(y - 0.55) - 0.035;
+            let smile = dist_to_segment(x, y, 0.40, 0.66, 0.60, 0.66) - 0.045;
+            -body.min(h1).min(h2).min(eye1).min(eye2).min(smile)
+        }
         _ => -1.0, // outside; keep in sync with ICON_COUNT
     }
 }
@@ -407,6 +472,16 @@ fn icon_sdf(icon: u32, x: f32, y: f32) -> f32 {
 /// Signed distance to a ring (circle annulus). Negative near the stroke.
 fn sd_ring(x: f32, y: f32, cx: f32, cy: f32, r: f32, half_w: f32) -> f32 {
     ((x - cx).hypot(y - cy) - r).abs() - half_w
+}
+
+/// Upper half of a ring (y ≤ cy), for wifi-style arcs.
+fn sd_arc_top(x: f32, y: f32, cx: f32, cy: f32, r: f32, half_w: f32) -> f32 {
+    let ring = sd_ring(x, y, cx, cy, r, half_w);
+    if y > cy + half_w {
+        1.0
+    } else {
+        ring
+    }
 }
 
 /// Axis-aligned box outline (outer half-extents `hx`/`hy`, stroke `half_w`).
