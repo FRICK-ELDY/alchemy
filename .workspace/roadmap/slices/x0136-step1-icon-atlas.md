@@ -23,6 +23,7 @@
 
 * `ICON_COUNT` 4→6、手続き SDF で Link（二重リング）／Server（ラック外形＋横線）
 * `map_dash_icon("link"|"server")` → MsdfGlyph（未知名は従来どおりプレースホルダ）
+* Step1 アイコンは **22px**（raster 閾値 20 超え）＋太め stroke で擦れを避ける
 * 行ラベルはアイコン幅＋ギャップ分だけ右へずらす
 * 商標ロゴ・OFFICIAL は置かない
 

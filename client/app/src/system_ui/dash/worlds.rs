@@ -5,7 +5,8 @@ use super::*;
 /// Compact Step1 metrics (x0132 layout density).
 const STEP1_CONNECT_W: f32 = 96.0;
 /// Row / field leading MSDF icon (link / server · x0136).
-const STEP1_ICON: f32 = 18.0;
+/// Keep ≥ raster threshold (20px) so Step1 icons sample MSDF, not soft raster.
+const STEP1_ICON: f32 = 22.0;
 const STEP1_ICON_GAP: f32 = 8.0;
 /// Keep 72 (not the denser 64) so "Delete" stays readable under laser (x0132).
 const STEP1_DELETE_W: f32 = 72.0;

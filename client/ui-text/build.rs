@@ -387,19 +387,18 @@ fn icon_sdf(icon: u32, x: f32, y: f32) -> f32 {
             let d2 = dist_to_segment(x, y, 0.5, 0.65, 0.8, 0.35) - 0.06;
             -d1.min(d2)
         }
-        // Link: two overlapping rings (chain · x0136).
+        // Link: two overlapping rings — thick stroke for ~22px UI (x0136).
         4 => {
-            let r1 = sd_ring(x, y, 0.36, 0.50, 0.20, 0.055);
-            let r2 = sd_ring(x, y, 0.64, 0.50, 0.20, 0.055);
+            let r1 = sd_ring(x, y, 0.35, 0.50, 0.20, 0.09);
+            let r2 = sd_ring(x, y, 0.65, 0.50, 0.20, 0.09);
             -r1.min(r2)
         }
-        // Server: rack outline + shelf lines (x0136).
+        // Server: rack outline + 2 shelves — bold for small sizes (x0136).
         5 => {
-            let frame = sd_box_outline(x, y, 0.50, 0.50, 0.28, 0.34, 0.055);
-            let s1 = dist_to_segment(x, y, 0.30, 0.38, 0.70, 0.38) - 0.035;
-            let s2 = dist_to_segment(x, y, 0.30, 0.50, 0.70, 0.50) - 0.035;
-            let s3 = dist_to_segment(x, y, 0.30, 0.62, 0.70, 0.62) - 0.035;
-            -frame.min(s1).min(s2).min(s3)
+            let frame = sd_box_outline(x, y, 0.50, 0.50, 0.30, 0.36, 0.085);
+            let s1 = dist_to_segment(x, y, 0.28, 0.40, 0.72, 0.40) - 0.06;
+            let s2 = dist_to_segment(x, y, 0.28, 0.60, 0.72, 0.60) - 0.06;
+            -frame.min(s1).min(s2)
         }
         _ => -1.0, // outside; keep in sync with ICON_COUNT
     }
