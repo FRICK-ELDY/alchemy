@@ -67,7 +67,7 @@ impl PhysicsWorld {
 
     /// Resume from a quarantined [`SimState`] after Manifest topology seed (x00b0).
     ///
-    /// Skips the cold-start mesh kick; applies poses/deltas/`flags`→readiness;
+    /// Clears seed `frame_delta` then applies poses/deltas/`flags`→readiness;
     /// restores grabs from `holder` (and re-asserts GRABBED).
     ///
     /// [`SimStateImportKind::Planned`] rejects all-zero `flags` (crash sentinel) so
@@ -82,7 +82,7 @@ impl PhysicsWorld {
     ) -> Result<Self, String> {
         crate::sim_state::quarantine_sim_state(state, import).map_err(|e| e.to_string())?;
         let mut host = Self::from_entries_with_backend(entries, loco_mode, move_speed, backend)?;
-        // Drop cold-start mesh kick before applying exported deltas.
+        // Clear seed deltas before applying exported SimState (authoritative resume).
         for i in 0..host.world.curr.len() {
             host.world.curr.world_transforms[i].frame_delta_xyz = [0.0, 0.0, 0.0];
             if i < host.world.prev.len() {
