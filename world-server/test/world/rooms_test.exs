@@ -53,6 +53,7 @@ defmodule World.RoomsTest do
 
     assert {:ok, "ho-acc", _, _} = Rooms.create("ho-acc", owner)
     assert {:ok, _} = Rooms.activate_as_host("ho-acc", owner)
+    assert {:ok, _} = Rooms.set_eligible_host_subs("ho-acc", owner, [guest])
     assert {:ok, nominated} = Rooms.handover("ho-acc", owner, guest)
     assert nominated.state == "dormant"
     assert nominated.handover_candidate_sub == guest
@@ -449,6 +450,8 @@ defmodule World.RoomsTest do
     assert {:ok, "ht-1", _, _} = Rooms.create("ht-1", @owner)
     assert {:ok, _} = Rooms.activate_as_host("ht-1", @owner)
 
+    assert {:ok, _} = Rooms.set_eligible_host_subs("ht-1", @owner, [guest])
+
     assert {:ok,
             %Room{
               active_host_sub: nil,
@@ -458,7 +461,6 @@ defmodule World.RoomsTest do
             }} = Rooms.handover("ht-1", @owner, guest)
 
     # Pending candidate blocks takeover / owner host-token claim (x00a1).
-    assert {:ok, _} = Rooms.set_eligible_host_subs("ht-1", @owner, [guest])
     assert {:error, :conflict} = Rooms.takeover("ht-1", guest)
     assert {:error, :forbidden_host} = Rooms.activate_as_host("ht-1", @owner)
 
@@ -475,6 +477,7 @@ defmodule World.RoomsTest do
     guest = "e2e2e2e2-e2e2-e2e2-e2e2-e2e2e2e2e2e2"
     assert {:ok, "ho-exp", _, _} = Rooms.create("ho-exp", owner)
     assert {:ok, _} = Rooms.activate_as_host("ho-exp", owner)
+    assert {:ok, _} = Rooms.set_eligible_host_subs("ho-exp", owner, [guest])
     assert {:ok, _} = Rooms.handover("ho-exp", owner, guest)
 
     past = DateTime.utc_now() |> DateTime.add(-60, :second) |> DateTime.truncate(:second)
@@ -500,6 +503,7 @@ defmodule World.RoomsTest do
     guest = "e4e4e4e4-e4e4-e4e4-e4e4-e4e4e4e4e4e4"
     assert {:ok, "ho-sw", _, _} = Rooms.create("ho-sw", owner)
     assert {:ok, _} = Rooms.activate_as_host("ho-sw", owner)
+    assert {:ok, _} = Rooms.set_eligible_host_subs("ho-sw", owner, [guest])
     assert {:ok, _} = Rooms.handover("ho-sw", owner, guest)
 
     past = DateTime.utc_now() |> DateTime.add(-60, :second) |> DateTime.truncate(:second)
@@ -526,6 +530,7 @@ defmodule World.RoomsTest do
     guest_b = "e7e7e7e7-e7e7-e7e7-e7e7-e7e7e7e7e7e7"
     assert {:ok, "ho-ren", _, _} = Rooms.create("ho-ren", owner)
     assert {:ok, _} = Rooms.activate_as_host("ho-ren", owner)
+    assert {:ok, _} = Rooms.set_eligible_host_subs("ho-ren", owner, [guest_a, guest_b])
     assert {:ok, first} = Rooms.handover("ho-ren", owner, guest_a)
     assert first.handover_candidate_sub == guest_a
     assert {:ok, second} = Rooms.handover("ho-ren", owner, guest_b)

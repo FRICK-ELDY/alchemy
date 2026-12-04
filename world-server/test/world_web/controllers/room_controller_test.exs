@@ -453,6 +453,79 @@ defmodule WorldWeb.RoomControllerTest do
     refute Map.has_key?(body2, "room_key_prev")
   end
 
+  test "after leave, stranger cannot host; owner reclaims via handover nil (advisory)", %{
+    conn: conn,
+    signer: signer
+  } do
+    owner = "a0a0a0a0-a0a0-a0a0-a0a0-a0a0a0a0a0a0"
+    stranger = "b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0"
+    eligible = "c0c0c0c0-c0c0-c0c0-c0c0-c0c0c0c0c0c0"
+    room = "adv-leave-hijack"
+
+    assert %{"room_id" => ^room} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
+             |> json_response(201)
+
+    activate_host!(signer, owner, room)
+
+    assert %{"state" => "dormant", "active_host_sub" => nil, "handover_candidate_sub" => nil} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/handover", %{target_sub: nil})
+             |> json_response(200)
+
+    # Stranger (not eligible) cannot mint host Token or be nominated.
+    assert %{"error" => "host_role_forbidden"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, stranger)
+             |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "host"}))
+             |> json_response(403)
+
+    assert %{"error" => "invalid_target"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/handover", %{target_sub: stranger})
+             |> json_response(422)
+
+    assert %{"error" => "takeover_forbidden"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, stranger)
+             |> post("/api/v1/rooms/#{room}/takeover", %{})
+             |> json_response(403)
+
+    # Simulate eligible claim, then owner explicit reclaim (handover nil) + host Token.
+    assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [eligible])
+
+    assert %{"state" => "dormant", "active_host_sub" => ^eligible} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, eligible)
+             |> post("/api/v1/rooms/#{room}/takeover", %{})
+             |> json_response(200)
+
+    assert %{"error" => "host_role_forbidden"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "host"}))
+             |> json_response(403)
+
+    assert %{"state" => "dormant", "active_host_sub" => nil} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/handover", %{target_sub: nil})
+             |> json_response(200)
+
+    assert %{"role" => "host"} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "host"}))
+             |> json_response(200)
+
+    assert {:ok, %World.Rooms.Room{active_host_sub: ^owner, state: "active"}} =
+             World.Rooms.activate_as_host(room, owner)
+  end
+
   test "host Token carries RoomKeyGrace prev after rotate; guest does not (x007e)", %{
     conn: conn,
     signer: signer
@@ -1990,6 +2063,7 @@ defmodule WorldWeb.RoomControllerTest do
              |> json_response(201)
 
     activate_host!(signer, owner, "ho-1")
+    assert {:ok, _} = World.Rooms.set_eligible_host_subs("ho-1", owner, [guest])
 
     assert %{
              "state" => "dormant",
@@ -2037,6 +2111,19 @@ defmodule WorldWeb.RoomControllerTest do
              |> TestAuthHelpers.put_auth(signer, owner)
              |> post("/api/v1/rooms/ho-1/tokens", token_params(%{role: "host"}))
              |> json_response(403)
+
+    # Explicit reclaim: handover(nil) then owner host Token.
+    assert %{"state" => "dormant", "active_host_sub" => nil} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/ho-1/handover", %{target_sub: nil})
+             |> json_response(200)
+
+    assert %{"role" => "host", "state" => "dormant", "active_host_sub" => nil} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/ho-1/tokens", token_params(%{role: "host"}))
+             |> json_response(200)
   end
 
   test "scene HTTP rejects stale host Token after handover (x0080 ledger)", %{
@@ -2065,6 +2152,8 @@ defmodule WorldWeb.RoomControllerTest do
       )
       |> json_response(200)
 
+    assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [guest])
+
     assert %{"state" => "dormant", "handover_candidate_sub" => ^guest} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, owner)
@@ -2077,6 +2166,7 @@ defmodule WorldWeb.RoomControllerTest do
              |> post("/api/v1/rooms/#{room}/handover/accept", %{})
              |> json_response(200)
 
+    # Passive-only ensure: owner cannot use stale host Token while another holds claim.
     assert %{"error" => "host_role_forbidden"} =
              build_conn()
              |> TestAuthHelpers.get_host(
@@ -2998,6 +3088,8 @@ defmodule WorldWeb.RoomControllerTest do
              |> json_response(201)
 
     # Nominate before deny so kick must clear the candidate.
+    assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [guest])
+
     assert %{"handover_candidate_sub" => ^guest} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, owner)
