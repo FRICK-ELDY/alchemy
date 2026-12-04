@@ -1,7 +1,9 @@
 //! Dash chrome + session-enter overlay paint (x00ff / x011a).
 //!
-//! Guarantees: Room-tab heal stays single-site inside build_chrome_view.
-//! Non-guarantees: chrome visual redesign.
+//! Guarantees: Room-tab heal stays single-site inside build_chrome_view;
+//! G0 card/control on interactive chrome + Enter modal shell (x0131).
+//! Non-guarantees: full chrome art redesign; idle transparent tab borders;
+//! edge-to-edge BAR / progress / status strips stay flat.
 
 use super::*;
 pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) {
@@ -26,6 +28,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
 
     debug_assert_eq!(facet_of(WidgetId::Mic), FacetId::Chrome);
     debug_assert!(DashRoot::official_facets().contains(&FacetId::Chrome));
+    // Edge-to-edge strip: flat so BG does not peek at corners (x0131).
     view.push_rect(Rect::new(0.0, 0.0, w, TOP_H), BAR);
     let icon = 28.0_f32;
     let mut x = 12.0_f32;
@@ -37,7 +40,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         x += name_w + 6.0;
         let logout_w = 88.0;
         let logout = Rect::new(x, 8.0, logout_w, TOP_H - 16.0);
-        view.push_rect(logout, state.interact(WidgetId::ChromeLogout, BTN_DANGER));
+        view.push_control(logout, state.interact(WidgetId::ChromeLogout, BTN_DANGER));
         view.push_label(
             Rect::new(logout.x + 10.0, 14.0, logout_w - 20.0, 18.0),
             "Logout",
@@ -49,7 +52,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     } else {
         let login_w = 128.0;
         let login = Rect::new(x, 8.0, login_w, TOP_H - 16.0);
-        view.push_rect(login, state.interact(WidgetId::ChromeLoginRegister, ACCENT));
+        view.push_control(login, state.interact(WidgetId::ChromeLoginRegister, ACCENT));
         view.push_label(
             Rect::new(login.x + 8.0, 14.0, login_w - 16.0, 18.0),
             "Login / Register",
@@ -68,13 +71,14 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     ] {
         let r = Rect::new(x, iy, icon, icon);
         if state.hover == Some(id) || state.pressed == Some(id) {
-            view.push_rect(r, state.interact(id, ICON_HOT));
+            view.push_control(r, state.interact(id, ICON_HOT));
         }
         view.push_icon(r, name);
         view.register_hit(id, r);
         x += icon + 8.0;
     }
 
+    // Decorative volume level — not an interactive control (flat · x0131).
     let bar_x = x + 8.0;
     let bar_w = 120.0_f32.min(w * 0.15);
     view.push_rect(
@@ -106,7 +110,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     );
 
     let sync_r = Rect::new(sync_x, 8.0, sync_w, TOP_H - 16.0);
-    view.push_rect(sync_r, state.interact(WidgetId::SyncBadge, ACCENT));
+    view.push_control(sync_r, state.interact(WidgetId::SyncBadge, ACCENT));
     view.push_icon(
         Rect::new(sync_x + 6.0, iy, icon * 0.75, icon * 0.75),
         "sync",
@@ -120,7 +124,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     view.register_hit(WidgetId::SyncBadge, sync_r);
 
     let close_r = Rect::new(close_x, 8.0, close_w - 36.0, TOP_H - 16.0);
-    view.push_rect(close_r, state.interact(WidgetId::CloseSession, CLOSE_BTN));
+    view.push_control(close_r, state.interact(WidgetId::CloseSession, CLOSE_BTN));
     view.push_label(
         Rect::new(close_x + 8.0, 14.0, close_w - 50.0, 18.0),
         "Close session",
@@ -130,7 +134,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     view.register_hit(WidgetId::CloseSession, close_r);
 
     let x_r = Rect::new(w - 36.0, 8.0, 28.0, TOP_H - 16.0);
-    view.push_rect(x_r, state.interact(WidgetId::CloseSession, DANGER));
+    view.push_control(x_r, state.interact(WidgetId::CloseSession, DANGER));
     view.push_icon(Rect::new(w - 32.0, iy, icon * 0.7, icon * 0.7), "close");
     view.register_hit(WidgetId::CloseSession, x_r);
 
@@ -141,6 +145,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     let by = if show_bottom_tabs { h - BOTTOM_H } else { h };
 
     if show_bottom_tabs {
+        // Edge-to-edge strip: flat (same as top BAR · x0131).
         view.push_rect(Rect::new(0.0, by, w, BOTTOM_H), BAR);
 
         let tab_w = 72.0;
@@ -157,8 +162,10 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
                         active_color: Color| {
             let r = Rect::new(x, by + 8.0, tab_w, BOTTOM_H - 16.0);
             let hot = state.hover == Some(id) || state.pressed == Some(id);
+            let emphasized = state.tab == tab || hot;
             // Always emit a hit-sized rect so AdaptedHit ⊆ paint (x00ff). Idle is
-            // fully transparent so we do not stack α on the bottom strip.
+            // fully transparent so we do not stack α on the bottom strip — keep
+            // flat `push_rect` (no border) for α=0 (x0131).
             let base = if state.tab == tab {
                 active_color
             } else if hot {
@@ -166,12 +173,16 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             } else {
                 Color::rgba(0.0, 0.0, 0.0, 0.0)
             };
-            let fill = if state.tab == tab || hot {
+            let fill = if emphasized {
                 state.interact(id, base)
             } else {
                 base
             };
-            view.push_rect(r, fill);
+            if emphasized {
+                view.push_control(r, fill);
+            } else {
+                view.push_rect(r, fill);
+            }
             view.push_icon(
                 Rect::new(x + (tab_w - 32.0) * 0.5, by + 12.0, 32.0, 32.0),
                 icon,
@@ -251,7 +262,7 @@ fn push_session_enter_overlay(view: &mut PageViewBuilder<'_>, state: &DashState,
     let px = (w - pw) * 0.5;
     let py = (h - ph) * 0.42;
     let panel = Rect::new(px, py, pw, ph);
-    view.push_rect(panel, Color::rgba(0.11, 0.12, 0.16, 1.0));
+    view.push_card(panel, CARD);
 
     let pad = 20.0;
     view.push_label(
@@ -271,6 +282,8 @@ fn push_session_enter_overlay(view: &mut PageViewBuilder<'_>, state: &DashState,
         1.0,
     );
 
+    // Progress track/fill are displays, not controls. Narrow fill_w must stay flat —
+    // control radius ≫ half-size degenerates `sd_rounded_box` (x0131 review).
     let track = Rect::new(px + pad, py + 78.0, pw - pad * 2.0, 14.0);
     view.push_rect(track, Color::rgba(0.08, 0.09, 0.12, 1.0));
     let progress = state.session_enter_progress.clamp(0.0, 1.0);
@@ -293,6 +306,7 @@ fn push_session_enter_overlay(view: &mut PageViewBuilder<'_>, state: &DashState,
 
     let log_top = py + 122.0;
     let log_h = ph - 122.0 - 56.0;
+    // Nested inside modal card — flat fill avoids stacked borders (x0131).
     view.push_rect(
         Rect::new(px + pad, log_top, pw - pad * 2.0, log_h),
         Color::rgba(0.07, 0.08, 0.10, 1.0),
@@ -315,7 +329,7 @@ fn push_session_enter_overlay(view: &mut PageViewBuilder<'_>, state: &DashState,
     }
 
     let cancel = Rect::new(px + pad, py + ph - 44.0, 140.0, 32.0);
-    view.push_rect(
+    view.push_control(
         cancel,
         state.interact(WidgetId::SessionEnterCancel, BTN_DANGER),
     );

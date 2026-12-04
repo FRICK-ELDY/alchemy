@@ -266,7 +266,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
         // FRICK public
         {
             let row = Rect::new(cx + 24.0, conn_y, row_w, SETTINGS_CONN_SWITCH_ROW_H);
-            view.push_rect(row, BTN);
+            view.push_card(row, CARD);
             view.push_label(
                 Rect::new(row.x + 12.0, row.y + 4.0, label_w - 12.0, 16.0),
                 FRICK_PUBLIC_DISPLAY_NAME,
@@ -285,7 +285,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
                 SETTINGS_CONN_USE_W,
                 SETTINGS_CONN_SWITCH_ROW_H - 8.0,
             );
-            view.push_rect(
+            view.push_control(
                 use_btn,
                 state.interact(WidgetId::SettingsConnSwitchFrick, ACCENT),
             );
@@ -307,7 +307,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
                 break;
             };
             let row = Rect::new(cx + 24.0, conn_y, row_w, SETTINGS_CONN_SWITCH_ROW_H);
-            view.push_rect(row, BTN);
+            view.push_card(row, CARD);
             view.push_label(
                 Rect::new(row.x + 12.0, row.y + 4.0, label_w - 12.0, 16.0),
                 &profile.display_name,
@@ -326,7 +326,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
                 SETTINGS_CONN_USE_W,
                 SETTINGS_CONN_SWITCH_ROW_H - 8.0,
             );
-            view.push_rect(use_btn, state.interact(use_id, ACCENT));
+            view.push_control(use_btn, state.interact(use_id, ACCENT));
             view.push_label(
                 Rect::new(use_btn.x + 10.0, use_btn.y + 6.0, use_btn.w - 20.0, 16.0),
                 "Use",
@@ -357,11 +357,11 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
         let host_fc = if host_selected {
             ACCENT
         } else if host_focused {
-            Color::rgba(0.22, 0.28, 0.36, 1.0)
+            FIELD_FOCUS
         } else {
-            BTN
+            FIELD
         };
-        view.push_rect(
+        view.push_control(
             host_field,
             state.interact(WidgetId::SettingsConnHost, host_fc),
         );
@@ -394,7 +394,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
             1.15,
         );
         view.register_hit(WidgetId::SettingsConnHost, host_field);
-        view.push_rect(
+        view.push_control(
             apply_btn,
             state.interact(WidgetId::SettingsConnApply, ACCENT),
         );
@@ -470,11 +470,11 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
                 let fc = if selected {
                     ACCENT
                 } else if focused {
-                    Color::rgba(0.22, 0.28, 0.36, 1.0)
+                    FIELD_FOCUS
                 } else {
-                    BTN
+                    FIELD
                 };
-                view.push_rect(row_field, state.interact(wid, fc));
+                view.push_control(row_field, state.interact(wid, fc));
                 let mut shown = value.to_string();
                 if focused && !state.ime_preedit_paint.is_empty() {
                     shown.push_str(&state.ime_preedit_paint);

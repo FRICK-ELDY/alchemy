@@ -344,11 +344,12 @@ depends_on: [x0006]
 | x0128 | — | done | 接続先 Recent（プロファイル一覧の永続） | [x0128-connection-recent-profiles.md](slices/x0128-connection-recent-profiles.md) |
 | x0129 | — | done | Settings から接続先を変更・編集 | [x0129-settings-connection-profile.md](slices/x0129-settings-connection-profile.md) |
 | x0130 | — | done | Step1 に G0 ガラス見た目を配線（card/control payload） | [x0130-step1-g0-glass-cards.md](slices/x0130-step1-g0-glass-cards.md) |
+| x0131 | — | done | Dash G0 横展開（push_field / Settings Conn / chrome） | [x0131-dash-g0-glass-followthrough.md](slices/x0131-dash-g0-glass-followthrough.md) |
 
-**現在の次:** **[x0124](slices/x0124-xr-pcvr-worlds-http.md)** Worlds HTTP 全般委譲（x0123/x0125 **done**）。オンボーディング接続先レーン: [x0126](slices/x0126-step1-frick-public-list.md) / [x0127](slices/x0127-connection-endpoints-advanced.md) / [x0128](slices/x0128-connection-recent-profiles.md) / [x0129](slices/x0129-settings-connection-profile.md) **done**（根拠 [memo/step1-connection-profile.md](memo/step1-connection-profile.md)；段 E プロファイル貼付 / Federation 実接続は未採番）。[x0130](slices/x0130-step1-g0-glass-cards.md) Step1 G0 ガラス配線 **done**。XR Emulator P0–P2（[x0120](slices/x0120-xr-frame-core.md) / [x0121](slices/x0121-xr-emulator.md) / [x0122](slices/x0122-xr-emulator-script.md)）は **done**。他候補: chrome G0 配線、Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** **[x0124](slices/x0124-xr-pcvr-worlds-http.md)** Worlds HTTP 全般委譲（x0123/x0125 **done**）。オンボーディング接続先レーン: [x0126](slices/x0126-step1-frick-public-list.md) / [x0127](slices/x0127-connection-endpoints-advanced.md) / [x0128](slices/x0128-connection-recent-profiles.md) / [x0129](slices/x0129-settings-connection-profile.md) **done**（根拠 [memo/step1-connection-profile.md](memo/step1-connection-profile.md)；段 E プロファイル貼付 / Federation 実接続は未採番）。[x0130](slices/x0130-step1-g0-glass-cards.md) / [x0131](slices/x0131-dash-g0-glass-followthrough.md) G0 Dash **done**。XR Emulator P0–P2（[x0120](slices/x0120-xr-frame-core.md) / [x0121](slices/x0121-xr-emulator.md) / [x0122](slices/x0122-xr-emulator-script.md)）は **done**。他候補: Settings Laser/Hierarchy G0、Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x012a`**（`x0130` は採番済）。
+次の空き番号は **`x012a`**（`x0130`/`x0131` は採番済）。
 
 ## 関連
 

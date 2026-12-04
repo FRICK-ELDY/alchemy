@@ -2979,12 +2979,44 @@ mod tests {
         ui.rebuild();
         assert!(chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
         assert!(!chrome_has_hit(&ui, WidgetId::ChromeLogout));
+        // x0131: Login hit rect paints as G0 control (not merely any control on chrome).
+        let chrome = ui.chrome_overlay().expect("chrome");
+        let control = crate::spatial_lens::glass::control_payload();
+        let login_hit = chrome
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::ChromeLoginRegister)
+            .expect("login hit");
+        let login_meta = chrome
+            .paint
+            .prims
+            .iter()
+            .zip(chrome.meta.iter())
+            .find(|(p, _)| p.rect == login_hit.rect)
+            .map(|(_, m)| m)
+            .expect("login paint");
+        assert_eq!(login_meta.rounded_payload, Some(control));
 
         ui.state.home_logged_in_as = Some("alice".into());
         ui.state.shell = OnboardingShell::MainHub;
         ui.rebuild();
         assert!(chrome_has_hit(&ui, WidgetId::ChromeLogout));
         assert!(!chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
+        let chrome = ui.chrome_overlay().expect("chrome");
+        let logout_hit = chrome
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::ChromeLogout)
+            .expect("logout hit");
+        let logout_meta = chrome
+            .paint
+            .prims
+            .iter()
+            .zip(chrome.meta.iter())
+            .find(|(p, _)| p.rect == logout_hit.rect)
+            .map(|(_, m)| m)
+            .expect("logout paint");
+        assert_eq!(logout_meta.rounded_payload, Some(control));
     }
 
     #[test]
@@ -3114,6 +3146,34 @@ mod tests {
         assert!(chrome_label_contains(&ui, "Starting local host"));
         assert!(chrome_label_contains(&ui, "Spawning host-server"));
         assert!(chrome_label_contains(&ui, "40%"));
+        // x0131: Enter modal panel is card; Cancel is control.
+        let chrome = ui.chrome_overlay().expect("chrome");
+        let card = crate::spatial_lens::glass::card_payload();
+        let control = crate::spatial_lens::glass::control_payload();
+        let cancel_hit = chrome
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SessionEnterCancel)
+            .expect("cancel hit");
+        let cancel_meta = chrome
+            .paint
+            .prims
+            .iter()
+            .zip(chrome.meta.iter())
+            .find(|(p, _)| p.rect == cancel_hit.rect)
+            .map(|(_, m)| m)
+            .expect("cancel paint");
+        assert_eq!(cancel_meta.rounded_payload, Some(control));
+        assert!(
+            chrome.paint.prims.iter().zip(chrome.meta.iter()).any(|(p, m)| {
+                m.rounded_payload == Some(card)
+                    && p.rect[2] > cancel_hit.rect[2]
+                    && p.rect[3] > cancel_hit.rect[3]
+                    && p.rect[0] <= cancel_hit.rect[0]
+                    && p.rect[1] <= cancel_hit.rect[1]
+            }),
+            "Enter modal panel should be a G0 card containing Cancel"
+        );
         let cancel = chrome_hit_rect(&ui, WidgetId::SessionEnterCancel).expect("cancel");
         assert_eq!(
             ui.on_click(cancel.x + 1.0, cancel.y + 1.0),
@@ -3331,6 +3391,33 @@ mod tests {
                 "step2 hit {:?} {:?}",
                 hit.widget,
                 hit.rect
+            );
+        }
+        // x0131: push_field hit rects paint as control_payload.
+        let control = crate::spatial_lens::glass::control_payload();
+        for id in [
+            WidgetId::HomeFieldUsername,
+            WidgetId::HomeFieldEmail,
+            WidgetId::HomeFieldPassword,
+            WidgetId::HomeFieldBirthday,
+        ] {
+            let hit = overlay
+                .hits
+                .iter()
+                .find(|h| h.widget == id)
+                .unwrap_or_else(|| panic!("{id:?} hit"));
+            let meta = overlay
+                .paint
+                .prims
+                .iter()
+                .zip(overlay.meta.iter())
+                .find(|(p, _)| p.rect == hit.rect)
+                .map(|(_, m)| m)
+                .unwrap_or_else(|| panic!("{id:?} paint"));
+            assert_eq!(
+                meta.rounded_payload,
+                Some(control),
+                "{id:?} must use G0 control"
             );
         }
         assert!(ui.settings_overlay().is_none());
@@ -4067,22 +4154,70 @@ mod tests {
         // Laser ends ~706px; Connection Switch rows need more than a half-panel scroll.
         ui.state.scroll_settings_by(720.0);
         ui.rebuild();
+        let settings = ui.settings_overlay().expect("settings");
         assert!(
-            ui.settings_overlay()
-                .expect("settings")
+            settings
                 .hits
                 .iter()
                 .any(|h| h.widget == WidgetId::SettingsConnSwitchFrick),
             "Connection profile FRICK Use must be hittable"
         );
-        let rect = ui
-            .settings_overlay()
-            .expect("settings")
+        // x0131: FRICK Use + host + Apply paint as control; Switch row behind Use is card.
+        let card = crate::spatial_lens::glass::card_payload();
+        let control = crate::spatial_lens::glass::control_payload();
+        let use_hit = settings
             .hits
             .iter()
             .find(|h| h.widget == WidgetId::SettingsConnSwitchFrick)
-            .map(|h| h.rect)
-            .expect("frick use");
+            .expect("frick use hit");
+        let use_meta = settings
+            .paint
+            .prims
+            .iter()
+            .zip(settings.meta.iter())
+            .find(|(p, _)| p.rect == use_hit.rect)
+            .map(|(_, m)| m)
+            .expect("frick use paint");
+        assert_eq!(use_meta.rounded_payload, Some(control));
+        let host_hit = settings
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnHost)
+            .expect("host hit");
+        let host_meta = settings
+            .paint
+            .prims
+            .iter()
+            .zip(settings.meta.iter())
+            .find(|(p, _)| p.rect == host_hit.rect)
+            .map(|(_, m)| m)
+            .expect("host paint");
+        assert_eq!(host_meta.rounded_payload, Some(control));
+        let apply_hit = settings
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnApply)
+            .expect("apply hit");
+        let apply_meta = settings
+            .paint
+            .prims
+            .iter()
+            .zip(settings.meta.iter())
+            .find(|(p, _)| p.rect == apply_hit.rect)
+            .map(|(_, m)| m)
+            .expect("apply paint");
+        assert_eq!(apply_meta.rounded_payload, Some(control));
+        // Switch row card is the wider rect containing Use (same y band, larger w).
+        assert!(
+            settings.paint.prims.iter().zip(settings.meta.iter()).any(|(p, m)| {
+                m.rounded_payload == Some(card)
+                    && p.rect[1] <= use_hit.rect[1] + 1.0
+                    && p.rect[1] + p.rect[3] >= use_hit.rect[1] + use_hit.rect[3] - 1.0
+                    && p.rect[2] > use_hit.rect[2]
+            }),
+            "FRICK Switch row should be a wider G0 card behind Use"
+        );
+        let rect = use_hit.rect;
         assert_eq!(
             ui.on_click(rect[0] + 1.0, rect[1] + 1.0),
             UiAction::ApplyOperatorEndpoints
