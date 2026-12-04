@@ -21,6 +21,10 @@ pub use legacy::{
     SHELL_GLOW_ACTIVE, SHELL_GLOW_IDLE, SHELL_GLOW_PAD_SCALE, SHELL_RADIUS, TAB_ON, TEXT,
 };
 
+// Theme SSoT keep-alive: dash Close chrome retired (x0140) but token stays public.
+#[cfg(not(test))]
+const _: GlassColor = CONTROL_CLOSE;
+
 #[inline]
 pub fn shell_glow(active: bool) -> f32 {
     if active {

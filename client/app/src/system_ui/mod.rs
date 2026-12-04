@@ -1163,12 +1163,24 @@ impl SystemUi {
             return UiAction::None;
         }
         match hit {
-            WidgetId::TabExit | WidgetId::CloseSession => {
+            WidgetId::TabExit => {
                 self.clear_settings_room_focus();
                 self.state.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Exit;
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
+                UiAction::None
+            }
+            // Retired from top chrome (x0140); keep arm for exhaustiveness.
+            WidgetId::CloseSession => UiAction::None,
+            // Server / Sign in: Home〜Settings must not navigate (x0139; hits omitted in chrome).
+            WidgetId::TabHome
+            | WidgetId::TabInventory
+            | WidgetId::TabRoom
+            | WidgetId::TabSettings
+            | WidgetId::TabWorlds
+                if self.state.shell.locks_nav_tabs() =>
+            {
                 UiAction::None
             }
             WidgetId::TabSettings => {
@@ -2160,7 +2172,7 @@ impl SystemUi {
             | WidgetId::MicOff
             | WidgetId::Volume
             | WidgetId::Hearing
-            | WidgetId::SyncBadge
+            | WidgetId::SyncBadge // retired from top chrome (x0140)
             | WidgetId::SettingsPlaceholder => {
                 log::info!("system_ui stub click");
                 UiAction::None
@@ -2653,7 +2665,12 @@ mod tests {
         assert!(page_has_hit(&ui, WidgetId::OperatorFederation));
         assert!(!page_has_hit(&ui, WidgetId::Step1Next));
         assert!(!page_has_hit(&ui, WidgetId::Step1Back));
+        // x0139: bottom bar visible; Home〜Settings locked (no hit); Exit interactive.
         assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
+        assert!(!chrome_has_hit(&ui, WidgetId::TabInventory));
+        assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
+        assert!(!chrome_has_hit(&ui, WidgetId::TabSettings));
+        assert!(chrome_has_hit(&ui, WidgetId::TabExit));
         let overlay = ui.page_overlay().expect("step1 overlay");
         assert!(overlay.meta.iter().any(|m| {
             m.label
@@ -3232,6 +3249,99 @@ mod tests {
         assert!(chrome_has_hit(&ui, WidgetId::TabRoom));
         assert!(chrome_has_hit(&ui, WidgetId::TabSettings));
         assert!(chrome_has_hit(&ui, WidgetId::TabExit));
+    }
+
+    #[test]
+    fn top_chrome_omits_synced_close_session_and_x() {
+        for shell in [
+            OnboardingShell::Step1Operator,
+            OnboardingShell::Step2Auth,
+            OnboardingShell::MainHub,
+            OnboardingShell::Dash,
+        ] {
+            let mut ui = SystemUi::new();
+            ui.state.open = true;
+            ui.state.shell = shell;
+            ui.state.canvas_w = 960.0;
+            ui.state.canvas_h = 540.0;
+            ui.rebuild();
+            assert!(
+                !chrome_has_hit(&ui, WidgetId::SyncBadge),
+                "{shell:?}: SyncBadge hit must be gone"
+            );
+            assert!(
+                !chrome_has_hit(&ui, WidgetId::CloseSession),
+                "{shell:?}: CloseSession hit must be gone"
+            );
+            let chrome = ui.chrome_overlay().expect("chrome");
+            assert!(
+                !chrome.meta.iter().any(|m| {
+                    m.label.as_ref().is_some_and(|l| {
+                        let t = l.text.as_str();
+                        t == "Synced" || t == "Close session"
+                    })
+                }),
+                "{shell:?}: Synced / Close session labels must be gone"
+            );
+            assert!(
+                !chrome.meta.iter().any(|m| m.icon == Some("close")),
+                "{shell:?}: close (×) icon must not remain on top chrome"
+            );
+            let fps = chrome
+                .meta
+                .iter()
+                .zip(chrome.paint.prims.iter())
+                .find(|(m, _)| {
+                    m.label
+                        .as_ref()
+                        .is_some_and(|l| l.text.as_str() == ui.state.fps_label)
+                })
+                .map(|(_, p)| p.rect)
+                .expect("fps label");
+            assert!(
+                fps[0] + fps[2] >= ui.state.canvas_w - 20.0,
+                "{shell:?}: FPS should hug the right edge"
+            );
+        }
+    }
+
+    #[test]
+    fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
+        for shell in [
+            OnboardingShell::Step1Operator,
+            OnboardingShell::Step1FederationStub,
+            OnboardingShell::Step2Auth,
+        ] {
+            let mut ui = SystemUi::new();
+            ui.state.open = true;
+            ui.state.shell = shell;
+            ui.state.canvas_w = 960.0;
+            ui.state.canvas_h = 540.0;
+            ui.rebuild();
+            assert!(
+                ui.state.shell.shows_bottom_tabs(),
+                "{shell:?} must show bottom tabs"
+            );
+            assert!(
+                ui.state.shell.locks_nav_tabs(),
+                "{shell:?} must lock Home..=Settings"
+            );
+            assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
+            assert!(!chrome_has_hit(&ui, WidgetId::TabInventory));
+            assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
+            assert!(!chrome_has_hit(&ui, WidgetId::TabSettings));
+            assert!(chrome_has_hit(&ui, WidgetId::TabExit));
+            // Locked labels still paint (muted).
+            let chrome = ui.chrome_overlay().expect("chrome");
+            assert!(chrome
+                .meta
+                .iter()
+                .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "Home") }));
+            let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+            assert_eq!(ui.on_click(exit.x + 1.0, exit.y + 1.0), UiAction::None);
+            assert_eq!(ui.state.shell, OnboardingShell::Dash);
+            assert_eq!(ui.state.tab, DashTab::Exit);
+        }
     }
 
     #[test]
