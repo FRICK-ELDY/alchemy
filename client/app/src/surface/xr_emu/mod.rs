@@ -234,7 +234,7 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         let draw = frame_core.step(&sample, dt, &shared, None);
 
         if let Some(next) = shared.pending_mesh_if_newer(&mut mesh_epoch) {
-            scene.replace_world_mesh(&next);
+            scene.apply_world_mesh_state(&next);
         }
 
         {

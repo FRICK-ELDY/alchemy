@@ -21,11 +21,11 @@
 //!   `/tokens` (no `jti` churn / Presence reclaim). `/tokens` runs when epoch advances,
 //!   soft-TTL / pending rotate is due, **or** the probe HTTP fails (soft-fail to legacy
 //!   path; same policy as host credential worker).
-//! - Join starts a mesh-remount worker: Manifest blake3 → assets GET →
-//!   `try_apply_world_remount` (x007d)
+//! - Join starts a mesh-remount worker: Manifest blake3 jobs → assets GET →
+//!   `try_apply_world_remount` upsert per blake3 (x007d / #354 multi-GLB)
 //! - In-flight remount after Leave / host-generation reset is discarded via
 //!   `try_apply_world_remount` (generation + `wire_cap` + remounted/status under pending lock);
-//!   Leave empty shell is not overwritten; stale `remounted_blake3` write-back cannot skip re-Join
+//!   Leave empty shell is not overwritten; stale remounted-set write-back cannot skip re-Join
 //!
 //! Non-guarantees: wire decode/verify (see `bus::*`), GPU buffer upload (surfaces poll
 //! `pending_world_mesh`), mid-GET cancel of the HTTP request itself, GET failure retry for the
@@ -75,7 +75,9 @@ fn start_room_bus_with_remount(
     shared: &Arc<SharedState>,
     session: &zenoh::Session,
 ) -> Result<bool> {
-    let (blake3_tx, blake3_rx) = mpsc::sync_channel::<Result<String, String>>(4);
+    // Capacity ≥ MESH_DRAW_SLOTS so a multi-GLB Manifest can enqueue distinct hexes (#354).
+    let (blake3_tx, blake3_rx) =
+        mpsc::sync_channel::<Result<String, String>>(crate::scene::MESH_DRAW_SLOTS);
     let started = ensure_room_bus(shared, session, Some(blake3_tx))?;
     if started {
         let shared_worker = Arc::clone(shared);
@@ -90,19 +92,19 @@ fn start_room_bus_with_remount(
     Ok(started)
 }
 
-/// Manifest blake3 → PlaceRead + assets GET → [`SharedState::try_apply_world_remount`].
+/// Manifest blake3 → PlaceRead + assets GET → [`SharedState::try_apply_world_remount`] upsert.
 ///
 /// Snapshot [`SharedState::remount_generation`] when a job starts; apply mesh + remounted/status
 /// only through the generation-gated helper (atomic vs Leave / host-generation).
-/// Placeholder / missing access-token paths do **not** set `remounted_blake3`, and Manifest
-/// skips re-sending the same hex — GET failure for that blake3 stays sticky until Leave / re-Join
-/// (x007d non-guarantee).
+/// Placeholder / missing access-token paths do **not** insert into the remounted set; Manifest
+/// skips re-sending hexes already in `last_sent` — GET failure for that blake3 stays sticky
+/// until Leave / re-Join (x007d non-guarantee). Failed upserts still key that blake3 only (#354).
 fn mesh_remount_loop(shared: Arc<SharedState>, blake3_rx: mpsc::Receiver<Result<String, String>>) {
     while let Ok(msg) = blake3_rx.recv() {
         let job_gen = shared.remount_generation.load(Ordering::SeqCst);
         match msg {
             Ok(hex) => {
-                if shared.remounted_blake3().as_deref() == Some(hex.as_str()) {
+                if shared.remounted_blake3_contains(&hex) {
                     log::debug!(
                         "mesh remount skip: already remounted blake3={}",
                         &hex[..8.min(hex.len())]
@@ -118,6 +120,7 @@ fn mesh_remount_loop(shared: Arc<SharedState>, blake3_rx: mpsc::Receiver<Result<
                 if access.is_empty() {
                     log::warn!("mesh remount: no access token; placeholder (sticky until Leave)");
                     if !shared.try_apply_world_remount(
+                        hex.clone(),
                         placeholder_error_mesh(),
                         job_gen,
                         RemountedBlake3Update::Unchanged,
@@ -142,9 +145,10 @@ fn mesh_remount_loop(shared: Arc<SharedState>, blake3_rx: mpsc::Receiver<Result<
                     AuthMeshLoad::Ready(mesh) => {
                         let verts = mesh.positions.len();
                         if shared.try_apply_world_remount(
+                            hex.clone(),
                             mesh,
                             job_gen,
-                            RemountedBlake3Update::Set(Some(hex.clone())),
+                            RemountedBlake3Update::Insert(hex.clone()),
                             AssetStatusUpdate::Clear,
                         ) {
                             log::info!(
@@ -160,9 +164,11 @@ fn mesh_remount_loop(shared: Arc<SharedState>, blake3_rx: mpsc::Receiver<Result<
                         }
                     }
                     AuthMeshLoad::Placeholder { mesh, status } => {
-                        // Do not set remounted_blake3 — Manifest will not re-send this hex;
+                        // Do not insert remounted — Manifest will not re-send this hex;
                         // recovery is Leave / re-Join (documented non-guarantee).
+                        // Upsert under this blake3 only so other GLBs stay (#354).
                         if !shared.try_apply_world_remount(
+                            hex.clone(),
                             mesh,
                             job_gen,
                             RemountedBlake3Update::Unchanged,
@@ -178,10 +184,9 @@ fn mesh_remount_loop(shared: Arc<SharedState>, blake3_rx: mpsc::Receiver<Result<
             }
             Err(reason) => {
                 let warn = reason.clone();
-                if shared.try_apply_world_remount(
-                    placeholder_error_mesh(),
+                if shared.try_apply_world_remount_clear_meshes(
                     job_gen,
-                    RemountedBlake3Update::Set(None),
+                    RemountedBlake3Update::Clear,
                     AssetStatusUpdate::Set(reason),
                 ) {
                     log::warn!("mesh remount: {warn}");

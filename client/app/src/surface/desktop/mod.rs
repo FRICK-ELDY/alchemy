@@ -1653,6 +1653,10 @@ impl ApplicationHandler for App {
         self.sync_context_canvas_size();
         self.window = Some(window);
         self.gpu = Some(gpu);
+        // Fresh SceneGpu has an empty blake3 cache; re-pull cumulative pending even if
+        // mesh_epoch already advanced during a prior window lifetime (#354).
+        self.mesh_epoch = 0;
+        self.apply_pending_world_mesh();
         // Window may have been absent while latch tracked `want` — push to HWND now.
         self.ime_allowed_latched = !self.ui.wants_ime();
         self.sync_ime_allowed();
@@ -2309,12 +2313,23 @@ impl ApplicationHandler for App {
 impl App {
     /// Manifest remount / Leave empty shell (x007d).
     fn apply_pending_world_mesh(&mut self) {
-        let Some(mesh) = self.shared.pending_mesh_if_newer(&mut self.mesh_epoch) else {
+        let Some(state) = self.shared.pending_mesh_if_newer(&mut self.mesh_epoch) else {
             return;
         };
-        self.mesh = mesh;
+        // CPU fallback for SceneGpu recreate only; GPU cache is blake3-keyed (#354).
+        self.mesh = if state.empty_shell || state.meshes.is_empty() {
+            crate::mesh::empty_shell_mesh()
+        } else {
+            // Stable pick: lexicographically smallest blake3 (HashMap iter order is random).
+            let key = state.meshes.keys().min().cloned().unwrap_or_default();
+            state
+                .meshes
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(crate::mesh::empty_shell_mesh)
+        };
         if let Some(gpu) = self.gpu.as_mut() {
-            gpu.scene.replace_world_mesh(&self.mesh);
+            gpu.scene.apply_world_mesh_state(&state);
         }
     }
 

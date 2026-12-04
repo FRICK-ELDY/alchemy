@@ -4,8 +4,8 @@
 //! - Zenoh keys from `ROOM_ID` via protocol `*_key` helpers (x0017); `ROOM_ID` validated at boot
 //! - Silent / CI: `AUTH_USER` or `ALCHEMY_AUTH_TOKEN` authenticates only (no auto room join);
 //!   MainHub then Join a host / Host a room
-//! - Boot mesh is empty shell (no Coin / floor draw; x007d). Manifest blake3 → assets GET →
-//!   GPU remount after Join/Host (`room` + `SceneGpu::replace_world_mesh`)
+//! - Boot mesh is empty shell (no Coin / floor draw; x007d). Manifest blake3s → assets GET →
+//!   GPU remount after Join/Host (`room` + `SceneGpu::apply_world_mesh_state`; multi-GLB #354)
 //! - Surface boot: OpenXR when runtime present, else Desktop; ESC / Menu dash + Exit;
 //!   XR boot keeps a Desktop companion; F8 / HMD presence hotswitch (x0053)
 //!
@@ -245,9 +245,9 @@ fn main() -> Result<()> {
         mesh_entity_id: AtomicU32::new(0),
         scene_meshes: Mutex::new(Vec::new()),
         asset_status: Mutex::new(None),
-        pending_world_mesh: Mutex::new(None),
+        pending_world_mesh: Mutex::new(scene::PendingWorldMeshState::empty_shell()),
         pending_mesh_epoch: AtomicU64::new(0),
-        remounted_blake3: Mutex::new(None),
+        remounted_blake3: Mutex::new(std::collections::HashSet::new()),
         remount_generation: AtomicU64::new(0),
         auth_work_epoch: AtomicU64::new(0),
         look: Mutex::new(Default::default()),

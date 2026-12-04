@@ -382,7 +382,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         }
 
         if let Some(next) = shared.pending_mesh_if_newer(&mut mesh_epoch) {
-            scene.replace_world_mesh(&next);
+            scene.apply_world_mesh_state(&next);
         }
 
         {

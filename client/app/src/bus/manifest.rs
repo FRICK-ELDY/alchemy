@@ -6,9 +6,10 @@
 //! - Verify / decode / limits / AEAD failure → discard and keep joined; leave only on explicit
 //!   Leave (x0038)
 //! - PROTOCOL_PIN mismatch rejects apply (x0023 / x0038 discard)
-//! - Entries drive mesh blake3 / Grab flags / box half-extents (x0027); mesh blake3 is sent to the
-//!   remount channel **before** snapshot GET (x003c / x007d); new hex re-sends, same hex skips;
-//!   `last_blake3_hex` advances only after a successful remount `try_send`
+//! - Entries drive mesh blake3 / Grab flags / box half-extents (x0027); **distinct** mesh blake3s
+//!   are sent to the remount channel **before** snapshot GET (x003c / x007d / #354); new hexes
+//!   re-send, already-sent hexes skip; `last_sent_blake3s` advances only after a successful
+//!   remount `try_send` per hex
 //! - Accepted `world_seal` is stored for PlaceRead (x006c)
 //! - Cold join: after subscribe, one `…/manifest` GET (#306) so `host_pub` does not wait on
 //!   JoinAssist / 5s republish. Zenoh's 10s `queries_default_timeout` is **not** used — GET is
@@ -21,13 +22,14 @@
 //!   stay empty so AOI-pruned entities do not resurrect at author TRS on Manifest republish (#356).
 //!   Occupied entries still take tint only (x002c).
 //!
-//! Non-guarantees: assets download / GPU upload (see `assets_fetch` / `SceneGpu::replace_world_mesh`);
+//! Non-guarantees: assets download / GPU upload (see `assets_fetch` / `SceneGpu::apply_world_mesh_state`);
 //! reliable delivery of Manifest puts alone; remount channel Full eventually recovers on a later put
-//! with a different hex (same hex retries after Full because `last_blake3_hex` was not updated);
+//! (unsent hexes retry because they were not inserted into `last_sent_blake3s`);
 //! GET success while host credential-gated or queryable not yet declared; GET retries;
 //! zero-block put drain (GET/snapshot still run serially for ≤ timeout before the recv loop);
 //! mid-session Vacant seed for brand-new scene ids (live pose arrives via Frame / Interest snapshot).
 
+use std::collections::HashSet;
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -101,7 +103,7 @@ fn ingest_manifest_envelope(
     attest: &HostAttestationVerifier,
     blake3_tx: &mpsc::SyncSender<Result<String, String>>,
     bytes: &ZBytes,
-    last_blake3_hex: &mut Option<String>,
+    last_sent_blake3s: &mut HashSet<String>,
     snapshot_ok: &mut bool,
     counters: &mut ManifestGateCounters,
 ) -> bool {
@@ -184,10 +186,66 @@ fn ingest_manifest_envelope(
         &manifest,
         accepted_seal,
         generation_changed,
-        last_blake3_hex,
+        last_sent_blake3s,
         snapshot_ok,
     );
     true
+}
+
+/// Enqueue remount jobs for distinct Manifest blake3s not yet in `last_sent` (#354).
+///
+/// No-mesh state uses an empty-string sentinel in `last_sent_blake3s` so Err is sent once.
+fn enqueue_mesh_remount_jobs(
+    blake3_tx: &mpsc::SyncSender<Result<String, String>>,
+    scene_meshes: &[(u32, String)],
+    last_sent_blake3s: &mut HashSet<String>,
+) {
+    let mut distinct = Vec::new();
+    let mut seen = HashSet::new();
+    for (_, blake3) in scene_meshes {
+        if seen.insert(blake3.clone()) {
+            distinct.push(blake3.clone());
+        }
+    }
+    if distinct.is_empty() {
+        // Notify remount once while in no-mesh state. Clear prior hexes so a later
+        // Manifest that reintroduces the same blake3 is not suppressed after remounted
+        // was cleared on the Err path (#354).
+        if last_sent_blake3s.len() == 1 && last_sent_blake3s.contains("") {
+            return;
+        }
+        match blake3_tx.try_send(Err("SceneManifest has no mesh entity blake3".to_string())) {
+            Ok(()) => {
+                last_sent_blake3s.clear();
+                last_sent_blake3s.insert(String::new());
+            }
+            Err(err) => {
+                log::warn!("Manifest mesh blake3 remount channel full/closed: {err}");
+            }
+        }
+        return;
+    }
+    // Drop the no-mesh sentinel and hexes no longer in the Manifest so removed
+    // blake3s can be re-fetched if they return later (paired with pending prune).
+    let distinct_set: HashSet<String> = distinct.iter().cloned().collect();
+    last_sent_blake3s.retain(|h| distinct_set.contains(h));
+    for hex in distinct {
+        if last_sent_blake3s.contains(&hex) {
+            continue;
+        }
+        // Update last_sent only after try_send succeeds so Full/Disconnected
+        // does not permanently suppress remount for this hex (x007d / #354).
+        match blake3_tx.try_send(Ok(hex.clone())) {
+            Ok(()) => {
+                last_sent_blake3s.insert(hex);
+            }
+            Err(err) => {
+                log::warn!("Manifest mesh blake3 remount channel full/closed: {err}");
+                // Stop early; remaining hexes retry on a later Manifest put.
+                break;
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -198,7 +256,7 @@ fn apply_accepted_manifest(
     manifest: &SceneManifest,
     accepted_seal: Option<String>,
     generation_changed: bool,
-    last_blake3_hex: &mut Option<String>,
+    last_sent_blake3s: &mut HashSet<String>,
     snapshot_ok: &mut bool,
 ) {
     if generation_changed {
@@ -208,7 +266,7 @@ fn apply_accepted_manifest(
         );
         shared.reset_for_host_generation();
         *snapshot_ok = false;
-        *last_blake3_hex = None;
+        last_sent_blake3s.clear();
     }
     // Accepted Manifest only — PlaceRead needs this seal (x006c).
     // After generation reset (clears seal), re-apply the accepted seal.
@@ -220,7 +278,6 @@ fn apply_accepted_manifest(
     // depend on snapshot latency (auth path bails on Manifest timeout).
     let index = ManifestIndex::from_entries(&manifest.entries);
     let mesh_id = index.mesh_entity_id.unwrap_or(0);
-    let mut mesh_blake3: Option<String> = None;
     if let Some(mid) = index.mesh_entity_id {
         if let Some(entry) = manifest.entries.iter().find(|e| e.entity_id == mid) {
             if entry.half_extent > 0.0 {
@@ -229,12 +286,12 @@ fn apply_accepted_manifest(
                     entry.entity_id
                 );
             }
-            mesh_blake3 = Some(entry.blake3.clone());
         }
     }
     // x006e put-back list: 64 ascii-hex blake3 only (CAS key).
     // shared-sim treats any non-empty blake3 as Mesh; short/non-hex
     // hashes may still draw but are intentionally omitted here.
+    // #354: also the remount download set (distinct blake3s enqueued below).
     let scene_meshes: Vec<(u32, String)> = manifest
         .entries
         .iter()
@@ -245,37 +302,16 @@ fn apply_accepted_manifest(
         })
         .map(|e| (e.entity_id, e.blake3.clone()))
         .collect();
-    shared.set_scene_meshes(scene_meshes);
+    shared.set_scene_meshes(scene_meshes.clone());
+    let keep: HashSet<String> = scene_meshes.iter().map(|(_, b)| b.clone()).collect();
+    shared.prune_pending_world_meshes(&keep);
     if let Ok(mut world) = shared.world.lock() {
         // `generation_changed` forces Vacant seed even if a Frame Applied during the unlocked
         // Intent window inside `reset_for_host_generation` (last_frame_tick may already be Some).
         apply_manifest_entity_poses(&mut world, &manifest.entries, generation_changed);
     }
     shared.apply_manifest_defs(index.grabbable, index.half_extents, mesh_id);
-    let msg = match &mesh_blake3 {
-        Some(hex) => Ok(hex.clone()),
-        None => Err("SceneManifest has no mesh entity blake3".to_string()),
-    };
-    let should_send = match (&msg, &last_blake3_hex) {
-        (Ok(hex), Some(prev)) if prev == hex => false,
-        (Ok(_), _) => true,
-        (Err(_), None) => true, // First Manifest without mesh — notify remount once.
-        (Err(_), Some(_)) => false,
-    };
-    if should_send {
-        // Update last_blake3_hex only after try_send succeeds so Full/Disconnected
-        // does not permanently suppress remount for this hex (x007d).
-        let mark = match &msg {
-            Ok(hex) => Some(hex.clone()),
-            Err(_) => Some(String::new()),
-        };
-        match blake3_tx.try_send(msg) {
-            Ok(()) => *last_blake3_hex = mark,
-            Err(err) => {
-                log::warn!("Manifest mesh blake3 remount channel full/closed: {err}")
-            }
-        }
-    }
+    enqueue_mesh_remount_jobs(blake3_tx, &scene_meshes, last_sent_blake3s);
     if !*snapshot_ok {
         if let Some(cap) = shared.wire_cap() {
             *snapshot_ok = fetch_snapshot(session, shared.get_room_id().as_ref(), &cap, shared);
@@ -362,7 +398,7 @@ fn fetch_manifest(
     seal: &ManifestSealVerifier,
     attest: &HostAttestationVerifier,
     blake3_tx: &mpsc::SyncSender<Result<String, String>>,
-    last_blake3_hex: &mut Option<String>,
+    last_sent_blake3s: &mut HashSet<String>,
     snapshot_ok: &mut bool,
     counters: &mut ManifestGateCounters,
 ) -> bool {
@@ -391,7 +427,7 @@ fn fetch_manifest(
                             attest,
                             blake3_tx,
                             &bytes,
-                            last_blake3_hex,
+                            last_sent_blake3s,
                             snapshot_ok,
                             counters,
                         ) {
@@ -450,8 +486,8 @@ pub(crate) fn spawn_manifest_subscriber(
         .name("zenoh-manifest".into())
         .spawn(move || {
             log::info!("subscribed to {key}");
-            // Last blake3 hex pushed to remount worker; re-send only when hex changes (x007d).
-            let mut last_blake3_hex: Option<String> = None;
+            // Distinct blake3 hexes pushed to remount worker; re-send only new hexes (#354).
+            let mut last_sent_blake3s: HashSet<String> = HashSet::new();
             // `true` only after a successful snapshot apply for the current `host_pub`.
             let mut snapshot_ok = false;
             let mut counters = ManifestGateCounters::default();
@@ -465,7 +501,7 @@ pub(crate) fn spawn_manifest_subscriber(
                 seal.as_ref(),
                 attest.as_ref(),
                 &blake3_tx,
-                &mut last_blake3_hex,
+                &mut last_sent_blake3s,
                 &mut snapshot_ok,
                 &mut counters,
             );
@@ -484,7 +520,7 @@ pub(crate) fn spawn_manifest_subscriber(
                     attest.as_ref(),
                     &blake3_tx,
                     &bytes,
-                    &mut last_blake3_hex,
+                    &mut last_sent_blake3s,
                     &mut snapshot_ok,
                     &mut counters,
                 );
@@ -576,6 +612,70 @@ mod tests {
             .get(&1)
             .expect("force_vacant_trs_seed must bootstrap Vacant");
         assert_eq!((pose.x, pose.y, pose.z), (0.0, 5.0, 0.0));
+    }
+
+    #[test]
+    fn enqueue_sends_distinct_blake3s_once() {
+        let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(8);
+        let mut last = HashSet::new();
+        let hex_a = "a".repeat(64);
+        let hex_b = "b".repeat(64);
+        let meshes = vec![
+            (1u32, hex_a.clone()),
+            (100u32, hex_b.clone()),
+            (101u32, hex_a.clone()), // duplicate blake3
+        ];
+        enqueue_mesh_remount_jobs(&tx, &meshes, &mut last);
+        let mut got: Vec<String> = rx.try_iter().filter_map(|r| r.ok()).collect();
+        got.sort();
+        assert_eq!(got, {
+            let mut e = vec![hex_a.clone(), hex_b.clone()];
+            e.sort();
+            e
+        });
+        assert_eq!(last.len(), 2);
+        // Second apply with same set: no new sends.
+        enqueue_mesh_remount_jobs(&tx, &meshes, &mut last);
+        assert!(rx.try_iter().next().is_none());
+    }
+
+    #[test]
+    fn enqueue_no_mesh_sends_err_once_then_skips() {
+        let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(4);
+        let mut last = HashSet::new();
+        enqueue_mesh_remount_jobs(&tx, &[], &mut last);
+        let msg = rx.try_recv().expect("no-mesh Err");
+        assert!(msg.is_err());
+        assert!(last.contains(""));
+        enqueue_mesh_remount_jobs(&tx, &[], &mut last);
+        assert!(rx.try_iter().next().is_none());
+    }
+
+    #[test]
+    fn enqueue_no_mesh_clears_prior_hexes_so_same_blake3_resends() {
+        let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(4);
+        let mut last = HashSet::new();
+        let hex = "d".repeat(64);
+        enqueue_mesh_remount_jobs(&tx, &[(1, hex.clone())], &mut last);
+        assert_eq!(rx.try_recv().expect("hex").expect("Ok"), hex);
+        enqueue_mesh_remount_jobs(&tx, &[], &mut last);
+        assert!(rx.try_recv().expect("err").is_err());
+        assert_eq!(last, HashSet::from([String::new()]));
+        // Same blake3 returns after remounted was cleared with the Err path.
+        enqueue_mesh_remount_jobs(&tx, &[(1, hex.clone())], &mut last);
+        assert_eq!(rx.try_recv().expect("resend").expect("Ok"), hex);
+    }
+
+    #[test]
+    fn enqueue_generation_clear_resends() {
+        let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(4);
+        let mut last = HashSet::new();
+        let hex = "c".repeat(64);
+        enqueue_mesh_remount_jobs(&tx, &[(1, hex.clone())], &mut last);
+        assert_eq!(rx.try_recv().expect("first").expect("Ok hex"), hex);
+        last.clear(); // host_generation advanced
+        enqueue_mesh_remount_jobs(&tx, &[(1, hex.clone())], &mut last);
+        assert_eq!(rx.try_recv().expect("resend").expect("Ok hex"), hex);
     }
 
     #[test]
