@@ -706,7 +706,7 @@ fn spawn_host(
 
     #[cfg(target_os = "linux")]
     {
-        return spawn_linux_with_pdeathsig(cmd);
+        spawn_linux_with_pdeathsig(cmd)
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -757,11 +757,9 @@ fn spawn_linux_with_pdeathsig(mut cmd: Command) -> Result<Child> {
                     let result = req.cmd.spawn();
                     // If the caller dropped before recv, SendError carries the Child —
                     // reap so we do not leave an unsupervised process.
-                    if let Err(mpsc::SendError(result)) = req.reply.send(result) {
-                        if let Ok(mut child) = result {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                        }
+                    if let Err(mpsc::SendError(Ok(mut child))) = req.reply.send(result) {
+                        let _ = child.kill();
+                        let _ = child.wait();
                     }
                 }
             })
