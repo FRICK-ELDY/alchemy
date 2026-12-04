@@ -84,6 +84,9 @@ impl HostPublishSnapshot {
     }
 }
 
+/// `#405` hook after a successful host-role epoch probe: `(epoch, denied_subs)`.
+pub type EpochProbeHook = Arc<dyn Fn(u64, Vec<String>) + Send + Sync>;
+
 /// Inputs owned by the credential worker after bootstrap (x003d).
 ///
 /// `scene` is shared with the physics thread so x006d take-out can append entries
@@ -101,8 +104,8 @@ pub struct CredentialWorkerConfig {
     pub auth_broker: AuthBrokerInbox,
     /// When true, run the next room_key_epoch probe immediately (#405 local kick IPC).
     pub force_key_sync: Arc<std::sync::atomic::AtomicBool>,
-    /// After a successful epoch probe: `(room_key_epoch, denied_subs)` (#405).
-    pub on_epoch_probe: Option<Arc<dyn Fn(u64, Vec<String>) + Send + Sync>>,
+    /// After a successful epoch probe with `denied_subs` present (#405).
+    pub on_epoch_probe: Option<EpochProbeHook>,
 }
 
 fn combined_hard_expire(

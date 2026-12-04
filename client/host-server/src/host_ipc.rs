@@ -46,10 +46,7 @@ pub fn bound_addr() -> Option<String> {
 }
 
 /// Bind loopback ephemeral port when token env is set. Holds the listener until process end.
-pub fn spawn_listener(
-    auth_broker: AuthBrokerInbox,
-    kick_evict: KickEvictHandles,
-) -> Result<()> {
+pub fn spawn_listener(auth_broker: AuthBrokerInbox, kick_evict: KickEvictHandles) -> Result<()> {
     let Ok(token) = std::env::var(ENV_TOKEN) else {
         log::info!("{ENV_TOKEN} unset — host IPC shutdown/broker disabled");
         // CI ready-file waiters still need a signal when IPC is off.
