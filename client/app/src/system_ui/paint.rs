@@ -10,8 +10,8 @@
 //! glass payload sidecars (x0103). [`adapt_layout_tree`] remains for tests / LayoutTree fixtures.
 //!
 //! Non-guarantees:
-//! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` today) get MSDF; others are
-//!   muted flat rect placeholders until a later icon path
+//! - **PNG icon atlas** — only [`IconId`]-mapped names (`close` / `link` / `server` / …)
+//!   get MSDF; other Dash PNG names stay muted flat rect placeholders
 //! - PaintList `PrimRange` == GPU prim count (GlyphRun expands; see [`GpuPrimSpan`])
 //!
 //! Dash chrome+page GPU pack skips CPU paint on clean frames via [`crate::system_ui::DashPackKey`]
@@ -772,6 +772,11 @@ fn xywh_to_minmax(r: [f32; 4]) -> [f32; 4] {
 fn map_dash_icon(name: &str) -> Option<IconId> {
     match name {
         "close" => Some(IconId::Close),
+        "check" => Some(IconId::Check),
+        "chevron_right" => Some(IconId::ChevronRight),
+        "chevron_down" => Some(IconId::ChevronDown),
+        "link" => Some(IconId::Link),
+        "server" => Some(IconId::Server),
         _ => None,
     }
 }
@@ -1032,6 +1037,23 @@ mod tests {
         pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans, None);
         assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
         assert_eq!(adapted.meta[0].icon, Some("mic"));
+    }
+
+    #[test]
+    fn link_and_server_icons_emit_msdf() {
+        let mut tree = LayoutTree::default();
+        tree.push_icon(Rect::new(0.0, 0.0, 24.0, 24.0), "link");
+        tree.push_icon(Rect::new(30.0, 0.0, 24.0, 24.0), "server");
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans, None);
+        assert_eq!(gpu.len(), 2);
+        assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::MsdfGlyph);
+        assert_eq!(unpack_kind(gpu[1].panel_and_kind), UiPrimKind::MsdfGlyph);
+        assert_eq!(adapted.meta[0].icon, Some("link"));
+        assert_eq!(adapted.meta[1].icon, Some("server"));
     }
 
     #[test]

@@ -2736,6 +2736,15 @@ mod tests {
             .meta
             .iter()
             .any(|m| m.rounded_payload == Some(card) && m.border_rgba == Some(shell_border)));
+        // x0136: Direct link + Connections server MSDF icons (not PNG placeholders).
+        assert!(
+            overlay.meta.iter().any(|m| m.icon == Some("link")),
+            "Direct host field should show link icon"
+        );
+        assert!(
+            overlay.meta.iter().any(|m| m.icon == Some("server")),
+            "FRICK public row should show server icon"
+        );
         // x0135: chrome wash is translucent dim (α≈0.42), not opaque SHELL_FILL.
         let chrome = ui.chrome_overlay().expect("chrome");
         let shell_fill_a = crate::spatial_lens::glass::SHELL_FILL.rgba[3];
