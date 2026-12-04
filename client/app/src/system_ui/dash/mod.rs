@@ -61,9 +61,9 @@ use crate::operator_prefs::{
 };
 #[allow(unused_imports)]
 use crate::spatial_lens::LaserFloatParam;
-const TOP_H: f32 = 44.0;
-/// Bottom tab strip height (chrome). Shared with official KB dock (`virtual_keyboard`).
-pub(crate) const BOTTOM_H: f32 = 72.0;
+pub(crate) const TOP_H: f32 = 44.0;
+/// Bottom tab strip height — match top chrome bar (x0141; was 72).
+pub(crate) const BOTTOM_H: f32 = TOP_H;
 
 /// G0 glass tokens → Dash `Color` (RoundedBox corner/border via `push_card` / `push_control` · x0130).
 const fn glass_color(c: crate::spatial_lens::GlassColor) -> Color {
