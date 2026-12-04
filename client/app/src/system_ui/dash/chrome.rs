@@ -158,22 +158,15 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             view.push_rect(bottom_bar, BAR);
         }
 
-        // Icon + name in one row. Locked shells paint mock 7-tab strip (x0141).
-        let mock_locked = [
-            ("home", "Home"),
-            ("public", "Worlds"),
-            ("inventory_2", "Inventory"),
-            ("wifi", "Streaming"),
-            ("shop", "My Shop"),
-            ("market", "Market"),
-        ];
+        // Icon + name in one row. Locked shells only paint tabs that exist here.
+        let mock_locked = [("home", "Home"), ("inventory_2", "Inventory")];
         let tab_n = if tabs_locked {
             (mock_locked.len() + 1) as f32
         } else {
             5.0
         };
-        let tab_w = if tabs_locked { 96.0 } else { 100.0 };
-        let gap = if tabs_locked { 6.0 } else { 10.0 };
+        let tab_w = if tabs_locked { 110.0 } else { 100.0 };
+        let gap = if tabs_locked { 12.0 } else { 10.0 };
         let icon_s = 20.0;
         let pad_x = 6.0;
         let tabs_total = tab_w * tab_n + gap * (tab_n - 1.0);
@@ -185,9 +178,9 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
                 let icon_r = Rect::new(x + pad_x, by + (BOTTOM_H - icon_s) * 0.5, icon_s, icon_s);
                 let label_r = Rect::new(
                     x + pad_x + icon_s + 5.0,
-                    by + (BOTTOM_H - 16.0) * 0.5,
+                    by + (BOTTOM_H - 18.0) * 0.5,
                     (tab_w - pad_x - icon_s - 12.0).max(20.0),
-                    16.0,
+                    18.0,
                 );
                 view.push_rect(r, Color::rgba(0.14, 0.15, 0.18, 0.55));
                 view.push_icon_colored(icon_r, icon, MUTED);
@@ -206,9 +199,9 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
             let icon_r = Rect::new(x + pad_x, by + (BOTTOM_H - icon_s) * 0.5, icon_s, icon_s);
             let label_r = Rect::new(
                 x + pad_x + icon_s + 5.0,
-                by + (BOTTOM_H - 16.0) * 0.5,
+                by + (BOTTOM_H - 18.0) * 0.5,
                 (tab_w - pad_x - icon_s - 12.0).max(20.0),
-                16.0,
+                18.0,
             );
             let hot = state.hover == Some(id) || state.pressed == Some(id);
             let emphasized = state.tab == tab || hot;
@@ -238,7 +231,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         };
 
         if tabs_locked {
-            // Mock strip (visual-only · x0141): Home Worlds Inventory Streaming My Shop Market + Exit.
+            // Mock strip (visual-only): Home / Inventory / Exit only.
             for (i, (icon, label)) in mock_locked.iter().enumerate() {
                 paint_locked(&mut view, tab0_x + (tab_w + gap) * i as f32, icon, label);
             }

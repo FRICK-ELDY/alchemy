@@ -3511,16 +3511,9 @@ mod tests {
             assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
             assert!(!chrome_has_hit(&ui, WidgetId::TabSettings));
             assert!(chrome_has_hit(&ui, WidgetId::TabExit));
-            // Locked mock strip paints muted labels + MSDF icon names (x0141).
+            // Locked mock strip paints only tabs that exist on these shells.
             let chrome = ui.chrome_overlay().expect("chrome");
-            for label in [
-                "Home",
-                "Worlds",
-                "Inventory",
-                "Streaming",
-                "My Shop",
-                "Market",
-            ] {
+            for label in ["Home", "Inventory"] {
                 assert!(
                     chrome
                         .meta
@@ -3529,20 +3522,55 @@ mod tests {
                     "{shell:?}: missing locked tab label {label}"
                 );
             }
-            for icon in [
-                "home",
-                "public",
-                "inventory_2",
-                "wifi",
-                "shop",
-                "market",
-                "power",
-            ] {
+            for icon in ["home", "inventory_2", "power"] {
                 assert!(
                     chrome.meta.iter().any(|m| m.icon == Some(icon)),
                     "{shell:?}: missing locked tab icon {icon}"
                 );
             }
+            for absent in ["Worlds", "Streaming", "My Shop", "Market"] {
+                assert!(
+                    !chrome
+                        .meta
+                        .iter()
+                        .any(|m| m.label.as_ref().is_some_and(|l| l.text.as_str() == absent)),
+                    "{shell:?}: unexpected locked tab label {absent}"
+                );
+            }
+            let home = chrome
+                .meta
+                .iter()
+                .zip(chrome.paint.prims.iter())
+                .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "Home"))
+                .map(|(_, p)| {
+                    let [x, y, w, h] = p.rect;
+                    Rect::new(x, y, w, h)
+                })
+                .expect("home label");
+            let inventory = chrome
+                .meta
+                .iter()
+                .zip(chrome.paint.prims.iter())
+                .find(|(m, _)| {
+                    m.label
+                        .as_ref()
+                        .is_some_and(|l| l.text.as_str() == "Inventory")
+                })
+                .map(|(_, p)| {
+                    let [x, y, w, h] = p.rect;
+                    Rect::new(x, y, w, h)
+                })
+                .expect("inventory label");
+            let expected_y = ui.state.canvas_h - super::dash::CHROME_EDGE - super::dash::BOTTOM_H
+                + (super::dash::BOTTOM_H - 18.0) * 0.5;
+            assert!(
+                (home.y - expected_y).abs() < 0.5,
+                "{shell:?}: Home label should stay vertically centered"
+            );
+            assert!(
+                (inventory.y - expected_y).abs() < 0.5,
+                "{shell:?}: Inventory label should stay vertically centered"
+            );
             let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
             assert_eq!(ui.on_click(exit.x + 1.0, exit.y + 1.0), UiAction::None);
             assert_eq!(ui.state.shell, OnboardingShell::Dash);
