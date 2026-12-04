@@ -594,7 +594,8 @@ pub fn boot_endpoints(prefs: &OnboardingPrefs) -> Endpoints {
     let env_zenoh = std::env::var("ZENOH_CONNECT").ok();
     if env_auth.is_some() || env_world.is_some() || env_assets.is_some() || env_zenoh.is_some() {
         let fallback = if prefs.operator_chosen {
-            prefs.endpoints()
+            // Honor Custom individual mode / expand_custom (x0127).
+            prefs.resolved_endpoints()
         } else {
             Endpoints::custom_localhost()
         };
@@ -606,7 +607,7 @@ pub fn boot_endpoints(prefs: &OnboardingPrefs) -> Endpoints {
         };
     }
     if prefs.operator_chosen {
-        prefs.endpoints()
+        prefs.resolved_endpoints()
     } else {
         Endpoints::custom_localhost()
     }
