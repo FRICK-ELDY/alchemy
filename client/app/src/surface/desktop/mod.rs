@@ -1923,6 +1923,17 @@ impl ApplicationHandler for App {
                         if dash_text && code == KeyCode::KeyA {
                             self.ui.on_select_all();
                         }
+                        // Ignore key-repeat: after first paste, select-all clears and
+                        // further repeats would append the same clipboard (#432).
+                        if dash_text
+                            && !event.repeat
+                            && code == KeyCode::KeyV
+                            && self.ui.accepts_text_input()
+                        {
+                            if let Some(text) = crate::clipboard::read_text() {
+                                self.ui.on_text_input(&text);
+                            }
+                        }
                     }
                     if pressed && !event.repeat && code == KeyCode::F8 {
                         self.toggle_hotswitch_manual();
