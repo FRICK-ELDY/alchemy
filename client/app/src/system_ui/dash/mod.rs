@@ -80,6 +80,8 @@ const CLOSE_BTN: Color = glass_color(crate::spatial_lens::glass::CONTROL_CLOSE);
 const ICON_HOT: Color = glass_color(crate::spatial_lens::glass::CONTROL_HOT);
 const FIELD: Color = glass_color(crate::spatial_lens::glass::FIELD_IDLE);
 const FIELD_FOCUS: Color = glass_color(crate::spatial_lens::glass::FIELD_FOCUS);
+/// Soft accent wash for select-all (not CTA · x0134).
+const FIELD_SELECT: Color = glass_color(crate::spatial_lens::glass::FIELD_SELECT);
 const CARD: Color = glass_color(crate::spatial_lens::glass::CARD_FILL);
 
 #[inline]
@@ -171,7 +173,7 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
         let focused = state.home_focus == Some(field);
         let selected = focused && state.field_select_all;
         let base = if selected {
-            ACCENT
+            FIELD_SELECT
         } else if focused {
             FIELD_FOCUS
         } else {
