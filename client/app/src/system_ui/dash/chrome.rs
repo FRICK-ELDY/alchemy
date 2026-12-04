@@ -2,9 +2,9 @@
 //!
 //! Guarantees: Room-tab heal stays single-site inside build_chrome_view;
 //! G0 card/control on interactive chrome + Enter modal shell (x0131);
-//! Synced is control idle (not Accent CTA · x0134);
 //! Step1/Federation use translucent dim wash (not opaque SHELL_FILL · x0135).
 //! Step1/Sign in show bottom tabs with Home〜Settings locked (x0139).
+//! Top chrome omits Synced / Close session / × (x0140).
 //! Non-guarantees: full chrome art redesign; idle transparent tab borders;
 //! edge-to-edge BAR / progress / status strips stay flat.
 
@@ -98,14 +98,11 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         Color::rgba(0.15, 0.55, 0.25, 1.0),
     );
 
+    // Clock / FPS hug the right edge (Synced / Close session / × removed · x0140).
     let time_w = 110.0;
     let fps_w = 90.0;
-    let sync_w = 100.0;
-    let close_w = 150.0;
     let right = w - 12.0;
-    let close_x = right - close_w;
-    let sync_x = close_x - 12.0 - sync_w;
-    let fps_x = sync_x - 12.0 - fps_w;
+    let fps_x = right - fps_w;
     let time_x = fps_x - 12.0 - time_w;
 
     view.push_label(
@@ -120,36 +117,6 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         TEXT,
         2.0,
     );
-
-    // Status chip — glass control, not Accent CTA (x0134).
-    let sync_r = Rect::new(sync_x, 8.0, sync_w, TOP_H - 16.0);
-    view.push_control(sync_r, state.interact(WidgetId::SyncBadge, BTN));
-    view.push_icon(
-        Rect::new(sync_x + 6.0, iy, icon * 0.75, icon * 0.75),
-        "sync",
-    );
-    view.push_label(
-        Rect::new(sync_x + 28.0, 14.0, sync_w - 32.0, 18.0),
-        "Synced",
-        TEXT,
-        2.0,
-    );
-    view.register_hit(WidgetId::SyncBadge, sync_r);
-
-    let close_r = Rect::new(close_x, 8.0, close_w - 36.0, TOP_H - 16.0);
-    view.push_control(close_r, state.interact(WidgetId::CloseSession, CLOSE_BTN));
-    view.push_label(
-        Rect::new(close_x + 8.0, 14.0, close_w - 50.0, 18.0),
-        "Close session",
-        MUTED,
-        1.0,
-    );
-    view.register_hit(WidgetId::CloseSession, close_r);
-
-    let x_r = Rect::new(w - 36.0, 8.0, 28.0, TOP_H - 16.0);
-    view.push_control(x_r, state.interact(WidgetId::CloseSession, DANGER));
-    view.push_icon(Rect::new(w - 32.0, iy, icon * 0.7, icon * 0.7), "close");
-    view.register_hit(WidgetId::CloseSession, x_r);
 
     let show_bottom_tabs = state.shell.shows_bottom_tabs();
     let tabs_locked = state.shell.locks_nav_tabs();

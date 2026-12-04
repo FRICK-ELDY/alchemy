@@ -1163,7 +1163,7 @@ impl SystemUi {
             return UiAction::None;
         }
         match hit {
-            WidgetId::TabExit | WidgetId::CloseSession => {
+            WidgetId::TabExit => {
                 self.clear_settings_room_focus();
                 self.state.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Exit;
@@ -1171,6 +1171,8 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            // Retired from top chrome (x0140); keep arm for exhaustiveness.
+            WidgetId::CloseSession => UiAction::None,
             // Server / Sign in: Home〜Settings must not navigate (x0139; hits omitted in chrome).
             WidgetId::TabHome
             | WidgetId::TabInventory
@@ -2170,7 +2172,7 @@ impl SystemUi {
             | WidgetId::MicOff
             | WidgetId::Volume
             | WidgetId::Hearing
-            | WidgetId::SyncBadge
+            | WidgetId::SyncBadge // retired from top chrome (x0140)
             | WidgetId::SettingsPlaceholder => {
                 log::info!("system_ui stub click");
                 UiAction::None
@@ -3247,6 +3249,60 @@ mod tests {
         assert!(chrome_has_hit(&ui, WidgetId::TabRoom));
         assert!(chrome_has_hit(&ui, WidgetId::TabSettings));
         assert!(chrome_has_hit(&ui, WidgetId::TabExit));
+    }
+
+    #[test]
+    fn top_chrome_omits_synced_close_session_and_x() {
+        for shell in [
+            OnboardingShell::Step1Operator,
+            OnboardingShell::Step2Auth,
+            OnboardingShell::MainHub,
+            OnboardingShell::Dash,
+        ] {
+            let mut ui = SystemUi::new();
+            ui.state.open = true;
+            ui.state.shell = shell;
+            ui.state.canvas_w = 960.0;
+            ui.state.canvas_h = 540.0;
+            ui.rebuild();
+            assert!(
+                !chrome_has_hit(&ui, WidgetId::SyncBadge),
+                "{shell:?}: SyncBadge hit must be gone"
+            );
+            assert!(
+                !chrome_has_hit(&ui, WidgetId::CloseSession),
+                "{shell:?}: CloseSession hit must be gone"
+            );
+            let chrome = ui.chrome_overlay().expect("chrome");
+            assert!(
+                !chrome.meta.iter().any(|m| {
+                    m.label.as_ref().is_some_and(|l| {
+                        let t = l.text.as_str();
+                        t == "Synced" || t == "Close session"
+                    })
+                }),
+                "{shell:?}: Synced / Close session labels must be gone"
+            );
+            assert!(
+                !chrome.meta.iter().any(|m| m.icon == Some("close")),
+                "{shell:?}: close (×) icon must not remain on top chrome"
+            );
+            let fps = chrome
+                .meta
+                .iter()
+                .zip(chrome.paint.prims.iter())
+                .find(|(m, _)| {
+                    m.label
+                        .as_ref()
+                        .is_some_and(|l| l.text.as_str() == ui.state.fps_label)
+                })
+                .map(|(_, p)| p.rect)
+                .expect("fps label");
+            assert!(
+                fps[0] + fps[2] >= ui.state.canvas_w - 20.0,
+                "{shell:?}: FPS should hug the right edge"
+            );
+        }
     }
 
     #[test]

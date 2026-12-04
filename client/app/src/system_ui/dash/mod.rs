@@ -81,7 +81,6 @@ const MUTED: Color = glass_color(crate::spatial_lens::glass::MUTED);
 const TAB_ON: Color = glass_color(crate::spatial_lens::glass::TAB_ON);
 const BTN: Color = glass_color(crate::spatial_lens::glass::CONTROL_IDLE);
 const BTN_DANGER: Color = glass_color(crate::spatial_lens::glass::CONTROL_DANGER);
-const CLOSE_BTN: Color = glass_color(crate::spatial_lens::glass::CONTROL_CLOSE);
 const ICON_HOT: Color = glass_color(crate::spatial_lens::glass::CONTROL_HOT);
 const FIELD: Color = glass_color(crate::spatial_lens::glass::FIELD_IDLE);
 const FIELD_FOCUS: Color = glass_color(crate::spatial_lens::glass::FIELD_FOCUS);
