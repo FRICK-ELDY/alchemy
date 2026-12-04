@@ -744,29 +744,34 @@ fn spawn_linux_with_pdeathsig(mut cmd: Command) -> Result<Child> {
         reply: mpsc::Sender<std::io::Result<Child>>,
     }
 
+    // `OnceLock::get_or_try_init` is still unstable on CI's toolchain; use get/set.
     static SPAWN_TX: OnceLock<Mutex<mpsc::Sender<SpawnReq>>> = OnceLock::new();
-    let tx = SPAWN_TX
-        .get_or_try_init(|| -> Result<Mutex<mpsc::Sender<SpawnReq>>> {
-            let (tx, rx) = mpsc::channel::<SpawnReq>();
-            std::thread::Builder::new()
-                .name("host-pdeathsig-spawn".into())
-                .spawn(move || {
-                    while let Ok(req) = rx.recv() {
-                        let result = req.cmd.spawn();
-                        // If the caller dropped before recv, SendError carries the Child —
-                        // reap so we do not leave an unsupervised process.
-                        if let Err(mpsc::SendError(result)) = req.reply.send(result) {
-                            if let Ok(mut child) = result {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                            }
+    let tx = if let Some(tx) = SPAWN_TX.get() {
+        tx
+    } else {
+        let (tx, rx) = mpsc::channel::<SpawnReq>();
+        std::thread::Builder::new()
+            .name("host-pdeathsig-spawn".into())
+            .spawn(move || {
+                while let Ok(mut req) = rx.recv() {
+                    let result = req.cmd.spawn();
+                    // If the caller dropped before recv, SendError carries the Child —
+                    // reap so we do not leave an unsupervised process.
+                    if let Err(mpsc::SendError(result)) = req.reply.send(result) {
+                        if let Ok(mut child) = result {
+                            let _ = child.kill();
+                            let _ = child.wait();
                         }
                     }
-                })
-                .context("spawn host-pdeathsig-spawn helper thread")?;
-            Ok(Mutex::new(tx))
-        })
-        .context("init host-pdeathsig-spawn helper")?;
+                }
+            })
+            .context("spawn host-pdeathsig-spawn helper thread")?;
+        // Peer may have won the race; dropping our unused Sender ends the spare helper.
+        let _ = SPAWN_TX.set(Mutex::new(tx));
+        SPAWN_TX
+            .get()
+            .expect("host-pdeathsig-spawn OnceLock set by us or peer")
+    };
 
     let (reply_tx, reply_rx) = mpsc::channel();
     tx.lock()
