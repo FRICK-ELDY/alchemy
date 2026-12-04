@@ -3165,13 +3165,18 @@ mod tests {
             .expect("cancel paint");
         assert_eq!(cancel_meta.rounded_payload, Some(control));
         assert!(
-            chrome.paint.prims.iter().zip(chrome.meta.iter()).any(|(p, m)| {
-                m.rounded_payload == Some(card)
-                    && p.rect[2] > cancel_hit.rect[2]
-                    && p.rect[3] > cancel_hit.rect[3]
-                    && p.rect[0] <= cancel_hit.rect[0]
-                    && p.rect[1] <= cancel_hit.rect[1]
-            }),
+            chrome
+                .paint
+                .prims
+                .iter()
+                .zip(chrome.meta.iter())
+                .any(|(p, m)| {
+                    m.rounded_payload == Some(card)
+                        && p.rect[2] > cancel_hit.rect[2]
+                        && p.rect[3] > cancel_hit.rect[3]
+                        && p.rect[0] <= cancel_hit.rect[0]
+                        && p.rect[1] <= cancel_hit.rect[1]
+                }),
             "Enter modal panel should be a G0 card containing Cancel"
         );
         let cancel = chrome_hit_rect(&ui, WidgetId::SessionEnterCancel).expect("cancel");
@@ -4209,12 +4214,17 @@ mod tests {
         assert_eq!(apply_meta.rounded_payload, Some(control));
         // Switch row card is the wider rect containing Use (same y band, larger w).
         assert!(
-            settings.paint.prims.iter().zip(settings.meta.iter()).any(|(p, m)| {
-                m.rounded_payload == Some(card)
-                    && p.rect[1] <= use_hit.rect[1] + 1.0
-                    && p.rect[1] + p.rect[3] >= use_hit.rect[1] + use_hit.rect[3] - 1.0
-                    && p.rect[2] > use_hit.rect[2]
-            }),
+            settings
+                .paint
+                .prims
+                .iter()
+                .zip(settings.meta.iter())
+                .any(|(p, m)| {
+                    m.rounded_payload == Some(card)
+                        && p.rect[1] <= use_hit.rect[1] + 1.0
+                        && p.rect[1] + p.rect[3] >= use_hit.rect[1] + use_hit.rect[3] - 1.0
+                        && p.rect[2] > use_hit.rect[2]
+                }),
             "FRICK Switch row should be a wider G0 card behind Use"
         );
         let rect = use_hit.rect;
