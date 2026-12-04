@@ -18,7 +18,7 @@
 | host crash backoff 再起動 | **廃止** — ローカルは fail→Handover stub/部屋終了。常時部屋は cloud headless |
 | localhost IPC SHUTDOWN + token | **client `HostSupervisor`** + `protocol` `host_ipc` |
 | ready ファイル `ipc=` | **維持**（host が `127.0.0.1:0` bind） |
-| 道連れ終了 | Windows Job Object / Linux `PR_SET_PDEATHSIG` |
+| 道連れ終了 | Windows Job Object / Linux `PR_SET_PDEATHSIG`（fork は process-lifetime helper スレッド；#425） |
 | 配布 `Start.cmd` → launcher | **client.exe 直起動**（`ALCHEMY_HOST_BIN` で同梱 host） |
 
 ## 起動（現行）

@@ -4,7 +4,9 @@
 //! - Spawn only on host path ([`HostSupervisor::ensure_running`]); Join leaves it idle
 //! - Ready file `ipc=127.0.0.1:port` after host IPC bind (not after first frame)
 //! - Windows: Job Object `KILL_ON_JOB_CLOSE` when child is the real host binary
-//! - Linux: `PR_SET_PDEATHSIG` on the spawned process image (same caveat for `cargo run`)
+//! - Linux: `PR_SET_PDEATHSIG` on the spawned process image, forked from a
+//!   **process-lifetime** helper thread (PDEATHSIG tracks the forking *thread*,
+//!   not the process — ephemeral `auth-http` callers must not fork; see #425)
 //! - Graceful stop: localhost IPC `SHUTDOWN` then wait (exit 0)
 //! - `ensure_running` does **not** hold the state mutex across ready-wait; Exit can cancel
 //! - [`Self::latch_exit_and_shutdown`] sticks an exit latch that `ensure_running` never clears
@@ -704,22 +706,80 @@ fn spawn_host(
 
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: `pre_exec` runs in the forked child before exec. `PR_SET_PDEATHSIG`
-        // survives execve of the *immediate* image only (cargo when using `cargo run`,
-        // not the eventual host-server binary).
-        unsafe {
-            cmd.pre_exec(|| {
-                let rc = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                if rc != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        return spawn_linux_with_pdeathsig(cmd);
     }
 
-    cmd.spawn().context("spawn host process")
+    #[cfg(not(target_os = "linux"))]
+    {
+        cmd.spawn().context("spawn host process")
+    }
+}
+
+/// Linux: set `PR_SET_PDEATHSIG` and `Command::spawn` on a process-lifetime thread.
+///
+/// `PR_SET_PDEATHSIG` delivers when the **forking thread** exits, not when the
+/// parent process exits. Host start runs on ephemeral `auth-http` workers; if those
+/// threads forked, the child got SIGTERM as soon as the worker returned (#425).
+#[cfg(target_os = "linux")]
+fn spawn_linux_with_pdeathsig(mut cmd: Command) -> Result<Child> {
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+    use std::sync::OnceLock;
+
+    // SAFETY: `pre_exec` runs in the forked child before exec. `PR_SET_PDEATHSIG`
+    // survives execve of the *immediate* image only (cargo when using `cargo run`,
+    // not the eventual host-server binary).
+    unsafe {
+        cmd.pre_exec(|| {
+            let rc = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    struct SpawnReq {
+        cmd: Command,
+        reply: mpsc::Sender<std::io::Result<Child>>,
+    }
+
+    static SPAWN_TX: OnceLock<Mutex<mpsc::Sender<SpawnReq>>> = OnceLock::new();
+    let tx = SPAWN_TX
+        .get_or_try_init(|| -> Result<Mutex<mpsc::Sender<SpawnReq>>> {
+            let (tx, rx) = mpsc::channel::<SpawnReq>();
+            std::thread::Builder::new()
+                .name("host-pdeathsig-spawn".into())
+                .spawn(move || {
+                    while let Ok(req) = rx.recv() {
+                        let result = req.cmd.spawn();
+                        // If the caller dropped before recv, SendError carries the Child —
+                        // reap so we do not leave an unsupervised process.
+                        if let Err(mpsc::SendError(result)) = req.reply.send(result) {
+                            if let Ok(mut child) = result {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                            }
+                        }
+                    }
+                })
+                .context("spawn host-pdeathsig-spawn helper thread")?;
+            Ok(Mutex::new(tx))
+        })
+        .context("init host-pdeathsig-spawn helper")?;
+
+    let (reply_tx, reply_rx) = mpsc::channel();
+    tx.lock()
+        .map_err(|_| anyhow::anyhow!("host-pdeathsig-spawn tx poisoned"))?
+        .send(SpawnReq {
+            cmd,
+            reply: reply_tx,
+        })
+        .context("host-pdeathsig-spawn helper thread died")?;
+    reply_rx
+        .recv()
+        .context("host-pdeathsig-spawn helper dropped reply")?
+        .context("spawn host process")
 }
 
 /// True when parent env already has a host login path — do **not** overlay a
@@ -1329,5 +1389,38 @@ mod tests {
         assert!(host_mtime_stale(Some(t0), Some(t1)), "older host is stale");
         assert!(!host_mtime_stale(Some(t1), Some(t0)), "newer host ok");
         assert!(!host_mtime_stale(Some(t1), Some(t1)), "same mtime ok");
+    }
+
+    /// Regression #425: PDEATHSIG must not fire when the *caller* thread exits.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pdeathsig_child_survives_ephemeral_caller_thread() {
+        use std::sync::mpsc;
+        let (tx, rx) = mpsc::channel();
+        let caller = std::thread::Builder::new()
+            .name("ephemeral-host-caller".into())
+            .spawn(move || {
+                let mut cmd = Command::new("/bin/sleep");
+                cmd.arg("30")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                let child = spawn_linux_with_pdeathsig(cmd).expect("spawn sleep");
+                tx.send(child).expect("send child");
+            })
+            .expect("spawn ephemeral caller");
+        let mut child = rx.recv().expect("recv child");
+        caller.join().expect("join ephemeral caller");
+        // If PDEATHSIG were tied to the caller thread, SIGTERM arrives here.
+        std::thread::sleep(Duration::from_millis(300));
+        match child.try_wait().expect("try_wait") {
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Some(status) => panic!(
+                "child exited after ephemeral caller ended ({status}); PDEATHSIG must track the helper thread (#425)"
+            ),
+        }
     }
 }
