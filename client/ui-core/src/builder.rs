@@ -273,11 +273,10 @@ impl<'a> UiBuilder<'a> {
 
     fn parent_inner_main_budget(&self) -> Option<f32> {
         let top = self.stack.last()?;
-        top.fixed_main
-            .map(|m| match top.axis {
-                Axis::Vertical => (m - 2.0 * top.pad_y).max(0.0),
-                Axis::Horizontal => (m - 2.0 * top.pad_x).max(0.0),
-            })
+        top.fixed_main.map(|m| match top.axis {
+            Axis::Vertical => (m - 2.0 * top.pad_y).max(0.0),
+            Axis::Horizontal => (m - 2.0 * top.pad_x).max(0.0),
+        })
     }
 
     fn advance_box(&mut self, w: f32, h: f32) {
@@ -449,11 +448,7 @@ impl<'a> UiBuilder<'a> {
                         }
                     }
                     prev_p = end_p;
-                    prev_h = frame
-                        .child_hit_ends
-                        .get(i)
-                        .copied()
-                        .unwrap_or(prev_h);
+                    prev_h = frame.child_hit_ends.get(i).copied().unwrap_or(prev_h);
                 }
             }
             // Cross-axis items alignment for fixed height/width bars.
@@ -784,9 +779,7 @@ impl<'a> UiBuilder<'a> {
 
     pub fn button_ex(&mut self, key: NodeKey, text: &str, variant: ButtonVariant) {
         let size = self.text_size_dp(TextSize::Sm);
-        let metrics = self
-            .shaper
-            .measure_line(text, self.theme.font_family, size);
+        let metrics = self.shaper.measure_line(text, self.theme.font_family, size);
         let pad_x = self.space(3);
         let pad_y = self.space(2);
         let min_h = self.theme.density.min_hit_dp();
@@ -899,7 +892,9 @@ impl<'a> UiBuilder<'a> {
         let total = tab_w * n + gap * (n - 1.0).max(0.0);
         // Center in the parent bar's full width (ignore bar pad), matching x0141.
         let (bar_ox, bar_oy, bar_w) = if let Some(top) = self.stack.last() {
-            let w = top.fixed_main.unwrap_or_else(|| self.parent_content_width());
+            let w = top
+                .fixed_main
+                .unwrap_or_else(|| self.parent_content_width());
             (top.origin[0], top.origin[1], w)
         } else {
             let (ox, oy) = self.content_origin();
@@ -912,12 +907,7 @@ impl<'a> UiBuilder<'a> {
             let x = start_x + (tab_w + gap) * i as f32;
             let r = [x, oy + y_inset, tab_w, hit_h];
             let (fill, label_color, hit, interactive) = match tab.state {
-                TabState::Active => (
-                    self.theme.colors.tab_on,
-                    self.theme.colors.text,
-                    true,
-                    true,
-                ),
+                TabState::Active => (self.theme.colors.tab_on, self.theme.colors.text, true, true),
                 TabState::Idle => (
                     Color::new(0.0, 0.0, 0.0, 0.0),
                     self.theme.colors.text,
@@ -950,12 +940,7 @@ impl<'a> UiBuilder<'a> {
                 hit,
                 interactive_control: interactive,
             });
-            let icon_r = [
-                x + pad_x,
-                oy + (strip_h - icon_s) * 0.5,
-                icon_s,
-                icon_s,
-            ];
+            let icon_r = [x + pad_x, oy + (strip_h - icon_s) * 0.5, icon_s, icon_s];
             self.emit_glyph_run(
                 tab.key,
                 icon_r,
@@ -1283,11 +1268,7 @@ impl<'b, 'a> StackCall<'b, 'a> {
         };
         let fixed_cross = if self.w_full {
             match self.axis {
-                Axis::Vertical => Some(
-                    self.ui
-                        .parent_inner_cross()
-                        .unwrap_or(self.ui.panel.w_dp),
-                ),
+                Axis::Vertical => Some(self.ui.parent_inner_cross().unwrap_or(self.ui.panel.w_dp)),
                 Axis::Horizontal => self.h.or(self.min_h),
             }
         } else {
@@ -1300,11 +1281,7 @@ impl<'b, 'a> StackCall<'b, 'a> {
             Axis::Vertical => self.h,
             Axis::Horizontal => {
                 if self.w_full {
-                    Some(
-                        self.ui
-                            .parent_inner_cross()
-                            .unwrap_or(self.ui.panel.w_dp),
-                    )
+                    Some(self.ui.parent_inner_cross().unwrap_or(self.ui.panel.w_dp))
                 } else {
                     None
                 }
@@ -1315,11 +1292,7 @@ impl<'b, 'a> StackCall<'b, 'a> {
             Axis::Horizontal => (fixed_main, fixed_cross.or(self.h).or(self.min_h)),
             Axis::Vertical => {
                 let cross = if self.w_full {
-                    Some(
-                        self.ui
-                            .parent_inner_cross()
-                            .unwrap_or(self.ui.panel.w_dp),
-                    )
+                    Some(self.ui.parent_inner_cross().unwrap_or(self.ui.panel.w_dp))
                 } else {
                     None
                 };
@@ -1378,10 +1351,7 @@ impl<'b, 'a> BarCall<'b, 'a> {
     }
 
     pub fn show(self, f: impl FnOnce(&mut UiBuilder<'a>)) {
-        let w = self
-            .ui
-            .parent_inner_cross()
-            .unwrap_or(self.ui.panel.w_dp);
+        let w = self.ui.parent_inner_cross().unwrap_or(self.ui.panel.w_dp);
         let (ox, oy) = self.ui.content_origin();
         let fill = self.fill.unwrap_or(self.ui.theme.colors.chrome_fill);
         self.ui.paint.prims.push(PaintPrim {
@@ -1612,10 +1582,11 @@ mod tests {
             let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(100.0, 100.0), 0, &mut shaper);
             ui.icon_button(NodeKey(9), "mic");
         }
-        assert!(frame.paint.extras.iter().any(|e| matches!(
-            e,
-            PaintExtra::Icon(PaintIcon { name: "mic" })
-        )));
+        assert!(frame
+            .paint
+            .extras
+            .iter()
+            .any(|e| matches!(e, PaintExtra::Icon(PaintIcon { name: "mic" }))));
     }
 
     #[test]

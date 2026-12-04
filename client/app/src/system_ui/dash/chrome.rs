@@ -167,9 +167,12 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         }
         {
             let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
-            ui.bar(NodeKey::new(50)).height(BOTTOM_H).pad_x(1).show(|ui| {
-                ui.tab_strip(NodeKey::new(51), &items);
-            });
+            ui.bar(NodeKey::new(50))
+                .height(BOTTOM_H)
+                .pad_x(1)
+                .show(|ui| {
+                    ui.tab_strip(NodeKey::new(51), &items);
+                });
         }
         apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
         let mut bottom = AdaptedLayout::default();
@@ -242,7 +245,12 @@ fn recenter_chrome_clock_and_fps(
 }
 
 /// Modal covering Create/Join/Host until first host frame (or Cancel).
-fn push_session_enter_overlay(view: &mut AdaptedViewBuilder<'_>, state: &DashState, w: f32, h: f32) {
+fn push_session_enter_overlay(
+    view: &mut AdaptedViewBuilder<'_>,
+    state: &DashState,
+    w: f32,
+    h: f32,
+) {
     view.push_rect(
         Rect::new(0.0, 0.0, w, h),
         Color::rgba(0.02, 0.03, 0.05, 0.88),

@@ -15,9 +15,7 @@ use crate::spatial_lens::glass::{
 };
 
 use super::layout::{Color, WidgetId};
-use super::paint::{
-    to_ui_color, AdaptedHit, AdaptedLayout, DrawMeta, LabelRun, LabelText,
-};
+use super::paint::{to_ui_color, AdaptedHit, AdaptedLayout, DrawMeta, LabelRun, LabelText};
 
 /// Maps [`NodeKey`] written by UiBuilder to Dash [`WidgetId`] for hits / input.
 #[derive(Clone, Debug, Default)]
@@ -53,11 +51,7 @@ impl NodeWidgetMap {
 }
 
 /// Convert a finished [`UiFrame`] paint/hit into host [`AdaptedLayout`].
-pub fn adapted_from_ui_frame(
-    frame: &UiFrame,
-    key_map: &NodeWidgetMap,
-    out: &mut AdaptedLayout,
-) {
+pub fn adapted_from_ui_frame(frame: &UiFrame, key_map: &NodeWidgetMap, out: &mut AdaptedLayout) {
     adapted_from_paint(&frame.paint, &frame.hits, &frame.theme, key_map, out);
 }
 
