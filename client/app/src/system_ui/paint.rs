@@ -286,6 +286,7 @@ impl<'a> AdaptedViewBuilder<'a> {
     }
 
     /// Official Alchemy mark (full-color ImageQuad · x0137).
+    #[allow(dead_code)] // Step1 uses UiBuilder::brand_mark; kept for AdaptedViewBuilder pages/tests.
     pub fn push_brand_mark(&mut self, rect: Rect) {
         let rect = match self.clip_rect(rect) {
             Some(rect) => rect,

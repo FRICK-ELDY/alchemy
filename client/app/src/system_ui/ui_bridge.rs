@@ -5,17 +5,15 @@
 
 use std::collections::HashMap;
 
-use alchemy_ui_core::{
-    Color as UiColor, HitList, NodeKey, PaintExtra, PaintKind, PaintList, Theme, UiFrame,
-};
+use alchemy_ui_core::{HitList, NodeKey, PaintExtra, PaintKind, PaintList, Theme, UiFrame};
 
 use crate::spatial_lens::glass::{
     card_payload, card_selected_payload, control_payload, select_ring_border_packed, shell_payload,
     SHELL_BORDER,
 };
 
-use super::layout::{Color, WidgetId};
-use super::paint::{to_ui_color, AdaptedHit, AdaptedLayout, DrawMeta, LabelRun, LabelText};
+use super::layout::WidgetId;
+use super::paint::{AdaptedHit, AdaptedLayout, DrawMeta, LabelRun, LabelText};
 
 /// Maps [`NodeKey`] written by UiBuilder to Dash [`WidgetId`] for hits / input.
 #[derive(Clone, Debug, Default)]
@@ -36,10 +34,6 @@ impl NodeWidgetMap {
 
     pub fn widget(&self, key: NodeKey) -> Option<WidgetId> {
         self.by_key.get(&key).copied()
-    }
-
-    pub fn clear(&mut self) {
-        self.by_key.clear();
     }
 
     pub fn key_for(&self, widget: WidgetId) -> Option<NodeKey> {
@@ -98,10 +92,10 @@ pub fn adapted_from_paint(
                                 rounded_payload = Some(card_payload());
                                 border_rgba = Some(SHELL_BORDER.packed());
                             }
-                        } else if (radius - theme.shell.control_radius).abs() < 0.1 {
-                            rounded_payload = Some(control_payload());
-                            border_rgba = Some(SHELL_BORDER.packed());
-                        } else if radius > 0.0 || border > 0.0 {
+                        } else if (radius - theme.shell.control_radius).abs() < 0.1
+                            || radius > 0.0
+                            || border > 0.0
+                        {
                             rounded_payload = Some(control_payload());
                             border_rgba = Some(SHELL_BORDER.packed());
                         }
@@ -181,12 +175,6 @@ pub fn adapted_from_paint(
             rect: h.rect,
         });
     }
-}
-
-/// Theme color → Dash layout [`Color`].
-#[inline]
-pub fn dash_color(c: UiColor) -> Color {
-    Color::rgba(c.rgba[0], c.rgba[1], c.rgba[2], c.rgba[3])
 }
 
 /// Translate all paint / hit / clip rects by `(dx, dy)` (canvas space).
@@ -279,7 +267,5 @@ mod tests {
         assert!(adapted.hits.iter().any(|h| h.widget == WidgetId::TabExit));
         let _ = TextColor::Content;
         let _ = TextSize::Base;
-        let _ = to_ui_color;
-        let _ = dash_color;
     }
 }

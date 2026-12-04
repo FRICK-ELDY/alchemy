@@ -342,6 +342,7 @@ impl<'a> UiBuilder<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_stack(
         &mut self,
         key: NodeKey,
@@ -623,20 +624,20 @@ impl<'a> UiBuilder<'a> {
             }
             frame.cursor = pad_main + inner;
         }
-        let main = frame.fixed_main.unwrap_or_else(|| {
+        let main = frame.fixed_main.unwrap_or(
             frame.cursor
                 + match frame.axis {
                     Axis::Vertical => frame.pad_y,
                     Axis::Horizontal => frame.pad_x,
-                }
-        });
-        let cross = frame.fixed_cross.unwrap_or_else(|| {
+                },
+        );
+        let cross = frame.fixed_cross.unwrap_or(
             frame.cross_max
                 + match frame.axis {
                     Axis::Vertical => 2.0 * frame.pad_x,
                     Axis::Horizontal => 2.0 * frame.pad_y,
-                }
-        });
+                },
+        );
         let rect = match frame.axis {
             Axis::Vertical => [frame.origin[0], frame.origin[1], cross, main],
             Axis::Horizontal => [frame.origin[0], frame.origin[1], main, cross],
@@ -824,7 +825,7 @@ impl<'a> UiBuilder<'a> {
 
     /// Square icon control (default 28dp).
     pub fn icon_button(&mut self, key: NodeKey, name: &'static str) {
-        let side = 28.0_f32.max(self.theme.density.min_hit_dp().min(28.0));
+        let side = self.theme.density.min_hit_dp().clamp(24.0, 28.0);
         let (ox, oy) = self.content_origin();
         let rect = [ox, oy, side, side];
         let start = self.paint.prims.len();
@@ -984,11 +985,11 @@ impl<'a> UiBuilder<'a> {
         select_all: bool,
         leading_icon: Option<&'static str>,
     ) {
-        let h = 32.0_f32.max(self.theme.density.min_hit_dp().min(40.0));
+        let h = self.theme.density.min_hit_dp().clamp(32.0, 40.0);
         // In a horizontal row leave room for siblings (e.g. Connect); otherwise grow.
         let w = match self.stack.last().map(|s| s.axis) {
-            Some(Axis::Horizontal) => self.parent_content_width().min(420.0).max(80.0) * 0.72,
-            _ => self.parent_content_width().min(520.0).max(80.0),
+            Some(Axis::Horizontal) => self.parent_content_width().clamp(80.0, 420.0) * 0.72,
+            _ => self.parent_content_width().clamp(80.0, 520.0),
         };
         let (ox, oy) = self.content_origin();
         let rect = [ox, oy, w, h];

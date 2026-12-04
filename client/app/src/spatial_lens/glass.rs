@@ -24,6 +24,9 @@ pub use legacy::{
 // Theme SSoT keep-alive: dash Close chrome retired (x0140) but token stays public.
 #[cfg(not(test))]
 const _: GlassColor = CONTROL_CLOSE;
+// Tab-on fill now comes from Theme in UiBuilder chrome; keep re-export live for extract.
+#[cfg(not(test))]
+const _: GlassColor = TAB_ON;
 
 #[inline]
 pub fn shell_glow(active: bool) -> f32 {
