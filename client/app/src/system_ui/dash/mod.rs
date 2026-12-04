@@ -38,7 +38,10 @@ pub use self::state::{
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
 // be re-exported further; `allow` documents the intentional parent-namespace bridge.
 #[allow(unused_imports)]
-use self::metrics::{organizing_content_height, page_body_rect, settings_content_height};
+use self::metrics::{
+    organizing_content_height, page_body_rect, settings_content_height, step1_content_rect,
+    step1_float_shell_rect,
+};
 pub(crate) use self::room::build_room_view;
 #[cfg(test)]
 use self::room::room_save_status_is_progress;
@@ -68,6 +71,8 @@ const fn glass_color(c: crate::spatial_lens::GlassColor) -> Color {
 }
 
 const BG: Color = glass_color(crate::spatial_lens::glass::SHELL_FILL);
+/// Translucent wash behind Step1 floating shell (not opaque SHELL_FILL · x0135).
+const STEP1_SCENE_DIM: Color = Color::rgba(0.03, 0.04, 0.06, 0.42);
 const BAR: Color = glass_color(crate::spatial_lens::glass::CHROME_FILL);
 const ACCENT: Color = glass_color(crate::spatial_lens::glass::ACCENT);
 const DANGER: Color = glass_color(crate::spatial_lens::glass::DANGER);
@@ -106,6 +111,9 @@ fn field_value(state: &DashState, field: HomeField) -> String {
 type PageViewBuilder<'a> = AdaptedViewBuilder<'a>;
 
 trait PageViewDashExt {
+    /// G0 outer shell board (radius xl / soft glow · x0135).
+    fn push_shell(&mut self, rect: Rect, color: Color);
+
     /// G0 card panel (radius 8 / border 1 · x0130).
     fn push_card(&mut self, rect: Rect, color: Color);
 
@@ -130,6 +138,15 @@ trait PageViewDashExt {
 }
 
 impl PageViewDashExt for AdaptedViewBuilder<'_> {
+    fn push_shell(&mut self, rect: Rect, color: Color) {
+        self.push_rect_styled(
+            rect,
+            color,
+            Some(crate::spatial_lens::glass::shell_payload(false)),
+            Some(shell_border_packed()),
+        );
+    }
+
     fn push_card(&mut self, rect: Rect, color: Color) {
         self.push_rect_styled(
             rect,

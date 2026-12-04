@@ -2,7 +2,8 @@
 //!
 //! Guarantees: Room-tab heal stays single-site inside build_chrome_view;
 //! G0 card/control on interactive chrome + Enter modal shell (x0131);
-//! Synced is control idle (not Accent CTA · x0134).
+//! Synced is control idle (not Accent CTA · x0134);
+//! Step1/Federation use translucent dim wash (not opaque SHELL_FILL · x0135).
 //! Non-guarantees: full chrome art redesign; idle transparent tab borders;
 //! edge-to-edge BAR / progress / status strips stay flat.
 
@@ -24,8 +25,17 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     // PageViewBuilder::new clears `out`.
     let mut view = PageViewBuilder::new(out);
 
-    // Dimmed full-canvas backdrop. Page bodies are a separate overlay (x00fb–x00fd).
-    view.push_rect(Rect::new(0.0, 0.0, w, h), BG);
+    // Full-canvas backdrop. Step1 / Federation: translucent dim so the floating
+    // shell can read as glass over the scene (G0 · x0135). Other shells keep opaque BG.
+    let canvas = Rect::new(0.0, 0.0, w, h);
+    if matches!(
+        state.shell,
+        OnboardingShell::Step1Operator | OnboardingShell::Step1FederationStub
+    ) {
+        view.push_rect(canvas, STEP1_SCENE_DIM);
+    } else {
+        view.push_rect(canvas, BG);
+    }
 
     debug_assert_eq!(facet_of(WidgetId::Mic), FacetId::Chrome);
     debug_assert!(DashRoot::official_facets().contains(&FacetId::Chrome));

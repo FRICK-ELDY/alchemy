@@ -2693,11 +2693,18 @@ mod tests {
             "legacy auth http:// preview must not remain"
         );
         // x0130: default Step1 (Official selected, Advanced closed, no Recent).
+        // x0135: outer floating shell_payload wraps the content.
         let card = crate::spatial_lens::glass::card_payload();
         let control = crate::spatial_lens::glass::control_payload();
         let card_selected = crate::spatial_lens::glass::card_selected_payload();
+        let shell = crate::spatial_lens::glass::shell_payload(false);
         let select_border = crate::spatial_lens::glass::select_ring_border_packed();
         let shell_border = crate::spatial_lens::glass::SHELL_BORDER.packed();
+        let shell_n = overlay
+            .meta
+            .iter()
+            .filter(|m| m.rounded_payload == Some(shell) && m.border_rgba == Some(shell_border))
+            .count();
         let card_idle_n = overlay
             .meta
             .iter()
@@ -2715,6 +2722,7 @@ mod tests {
             .iter()
             .filter(|m| m.rounded_payload == Some(control))
             .count();
+        assert_eq!(shell_n, 1, "Step1 outer floating shell (x0135)");
         assert_eq!(card_idle_n, 1, "Direct panel uses idle card_payload");
         assert_eq!(
             card_sel_n, 1,
@@ -2728,6 +2736,23 @@ mod tests {
             .meta
             .iter()
             .any(|m| m.rounded_payload == Some(card) && m.border_rgba == Some(shell_border)));
+        // x0135: chrome wash is translucent dim (α≈0.42), not opaque SHELL_FILL.
+        let chrome = ui.chrome_overlay().expect("chrome");
+        let shell_fill_a = crate::spatial_lens::glass::SHELL_FILL.rgba[3];
+        let dim = chrome.paint.prims.iter().find(|p| {
+            let [_, _, rw, rh] = p.rect;
+            (rw - ui.state.canvas_w).abs() < 0.5 && (rh - ui.state.canvas_h).abs() < 0.5
+        });
+        let dim = dim.expect("Step1 chrome full-canvas wash");
+        assert!(
+            (dim.color.rgba[3] - 0.42).abs() < 1e-3,
+            "Step1 chrome wash α must be ~0.42, got {}",
+            dim.color.rgba[3]
+        );
+        assert!(
+            dim.color.rgba[3] + 1e-3 < shell_fill_a,
+            "Step1 chrome wash must be more translucent than SHELL_FILL"
+        );
     }
 
     #[test]

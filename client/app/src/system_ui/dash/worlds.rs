@@ -52,13 +52,12 @@ fn recent_delete_id(index: usize) -> Option<WidgetId> {
 }
 
 pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashState) {
-    let body = page_body_rect(state);
-    let cx = body.x;
-    let cy0 = body.y;
-    let cw = body.w;
-    let ch = body.h;
+    let shell = step1_float_shell_rect(state);
+    let body = step1_content_rect(shell);
     let mut view = PageViewBuilder::new(out);
-    build_step1_operator_view_inner(&mut view, state, cx, cy0, cw, ch);
+    // Outer floating glass board (x0135); row cards stay nested inside.
+    view.push_shell(shell, BG);
+    build_step1_operator_view_inner(&mut view, state, body.x, body.y, body.w, body.h);
 }
 
 /// Shorten endpoint preview for the closed Advanced strip (x0132).
@@ -461,13 +460,11 @@ fn build_step1_operator_view_inner(
 }
 
 pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashState) {
-    let body = page_body_rect(state);
-    let cx = body.x;
-    let cy0 = body.y;
-    let cw = body.w;
-    let ch = body.h;
+    let shell = step1_float_shell_rect(state);
+    let body = step1_content_rect(shell);
     let mut view = PageViewBuilder::new(out);
-    build_federation_stub_view_inner(&mut view, state, cx, cy0, cw, ch);
+    view.push_shell(shell, BG);
+    build_federation_stub_view_inner(&mut view, state, body.x, body.y, body.w, body.h);
 }
 
 fn build_federation_stub_view_inner(

@@ -115,8 +115,9 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
     btn + 48.0 + 18.0 + hierarchy + xray + 12.0
 }
 
-/// Center body metrics shared by all page overlays (Settings / Home / Exit /
-/// MainHub / Room / Inventory / Step1 / Federation stub).
+/// Center body metrics for Dash page overlays (Settings / Home / Exit /
+/// MainHub / Room / Inventory). Step1 / Federation stub use
+/// [`step1_float_shell_rect`] instead (x0135).
 pub(super) fn page_body_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
@@ -131,4 +132,33 @@ pub(super) fn page_body_rect(state: &DashState) -> Rect {
     let cx = w * 0.12;
     let cw = w * 0.76;
     Rect::new(cx, cy0, cw, ch)
+}
+
+/// Outer floating glass board for Step1 / Federation stub (x0135).
+/// Centered inset so a dim chrome wash (not opaque SHELL_FILL) can peek around it.
+pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
+    let w = state.canvas_w.max(1.0);
+    let h = state.canvas_h.max(1.0);
+    let side_gap = (w * 0.05).max(12.0);
+    let pw = (w * 0.70).clamp(440.0, 760.0).min(w - 2.0 * side_gap).max(1.0);
+    let top_gap = TOP_H + 20.0;
+    let bot_gap = 28.0;
+    let avail = (h - top_gap - bot_gap).max(80.0);
+    let ph = avail.min(560.0).max(avail.min(300.0));
+    let px = (w - pw) * 0.5;
+    let py = top_gap + (avail - ph) * 0.35;
+    Rect::new(px, py, pw, ph)
+}
+
+/// Content inset inside [`step1_float_shell_rect`] (x0135).
+pub(super) const STEP1_SHELL_PAD: f32 = 28.0;
+
+pub(super) fn step1_content_rect(shell: Rect) -> Rect {
+    let p = STEP1_SHELL_PAD;
+    Rect::new(
+        shell.x + p,
+        shell.y + p,
+        (shell.w - 2.0 * p).max(1.0),
+        (shell.h - 2.0 * p).max(1.0),
+    )
 }
