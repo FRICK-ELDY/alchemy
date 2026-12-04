@@ -124,18 +124,29 @@ defmodule WorldWeb.RoomController do
   end
 
   @doc """
-  x00d2: return only `room_key_epoch` for an existing room.
+  x00d2 / #405: return `room_key_epoch` for an existing room.
 
   Authorization is any valid Room Token for `room_id` (guest or host). PoP is
   **not** required — this is a read-only probe so clients can skip Token reissue
-  when the epoch is unchanged.
+  when the epoch is unchanged. **Host-role** Tokens also receive `denied_subs`
+  so the active host can reclaim Presence / drop Intent sessions for kicked
+  subs (#405). Guest probes omit the list (kick targets are not broadcast).
   """
   def show_room_key_epoch(conn, %{"room_id" => room_id}) do
     with {:ok, bearer} <- fetch_bearer(conn),
          {:ok, claims} <- Token.verify(bearer),
          :ok <- require_room_token(claims, room_id),
          {:ok, room} <- Rooms.get(room_id) do
-      json(conn, %{room_id: room_id, room_key_epoch: room.room_key_epoch})
+      body = %{room_id: room_id, room_key_epoch: room.room_key_epoch}
+
+      body =
+        if claims["role"] == "host" do
+          Map.put(body, :denied_subs, Rooms.denied_subs(room))
+        else
+          body
+        end
+
+      json(conn, body)
     else
       {:error, reason} -> normalize_room_token_error(reason, "room_key_epoch")
     end

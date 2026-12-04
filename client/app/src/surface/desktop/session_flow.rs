@@ -1445,6 +1445,10 @@ pub(super) fn room_kick(ui: &mut SystemUi, shared: &SharedState) {
     match rx.recv_timeout(std::time::Duration::from_secs(5)) {
         Ok(Ok(())) => {
             ui.state.room_kick_status = format!("Kicked {target} (key rotated; Rejoin if needed)");
+            // #405: local host must stop accepting the target immediately (Presence + key sync).
+            if let Err(err) = shared.host_supervisor.request_kick_evict(&target) {
+                log::warn!("KICK_EVICT after kick HTTP failed (probe fallback): {err:#}");
+            }
             // Drive Rejoin via shared; tick_worlds_session_ui mirrors key_stale() each frame.
             // Do not set worlds_key_stale here — that would hide the false→true transition.
             shared.set_key_stale(true);
