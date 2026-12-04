@@ -2404,8 +2404,7 @@ impl SceneGpu {
                     continue;
                 }
             }
-            let (vertex_buffer, index_buffer, index_count) =
-                world_mesh_buffers(&self.device, mesh);
+            let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&self.device, mesh);
             self.world_meshes.insert(
                 blake3.clone(),
                 GpuWorldMesh {
@@ -2664,10 +2663,7 @@ impl SceneGpu {
                         mesh_entries
                             .into_iter()
                             .filter_map(|(id, blake3)| {
-                                w.entities
-                                    .get(&id)
-                                    .copied()
-                                    .map(|p| (id, blake3, p))
+                                w.entities.get(&id).copied().map(|p| (id, blake3, p))
                             })
                             .collect()
                     })
