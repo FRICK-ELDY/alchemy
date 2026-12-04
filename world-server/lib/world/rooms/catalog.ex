@@ -195,16 +195,14 @@ defmodule World.Rooms.Catalog do
          denied_subs: denied_subs
        }) do
     # #406 / x0105: omit kick-denied viewers (same rule as Rooms.denied?/2 — owner never denied).
-    cond do
-      owner_sub != viewer_sub and viewer_sub in decode_editor_subs(denied_subs) ->
-        false
-
-      true ->
-        case World.RoomAccess.authorize(conn, owner_sub, viewer_sub, visibility) do
-          :ok -> true
-          # Fail closed for catalog: social outage / forbidden / lan → omit row.
-          _ -> false
-        end
+    if owner_sub != viewer_sub and viewer_sub in decode_editor_subs(denied_subs) do
+      false
+    else
+      case World.RoomAccess.authorize(conn, owner_sub, viewer_sub, visibility) do
+        :ok -> true
+        # Fail closed for catalog: social outage / forbidden / lan → omit row.
+        _ -> false
+      end
     end
   end
 
