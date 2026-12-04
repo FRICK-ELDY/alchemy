@@ -1541,12 +1541,12 @@ fn create_msdf_atlas(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> (wgpu::TextureView, wgpu::Sampler) {
-    let view = upload_rgba_atlas(
-        device,
-        queue,
-        "spatial-lens-msdf-atlas",
-        bake_static_atlas(),
-    );
+    // Copy static glyphs, then stamp the official mark into the free quadrant (x0137).
+    let mut pixels = bake_static_atlas().to_vec();
+    if let Err(err) = super::brand::blit_brand_mark_into_atlas(&mut pixels) {
+        eprintln!("spatial_lens: brand mark blit failed: {err}");
+    }
+    let view = upload_rgba_atlas(device, queue, "spatial-lens-msdf-atlas", &pixels);
     let samp = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("spatial-lens-msdf-samp"),
         address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -2045,6 +2045,10 @@ mod tests {
         assert!(instanced_prim_wgsl().contains("@binding(6)"));
         assert!(instanced_prim_wgsl().contains("@binding(7)"));
         assert!(instanced_prim_wgsl().contains("kind == 1u"));
+        assert!(
+            instanced_prim_wgsl().contains("kind == 4u"),
+            "ImageQuad brand mark path (x0137)"
+        );
         assert!(instanced_prim_wgsl().contains("direct_number_code_uv"));
         assert!(instanced_prim_wgsl().contains("DIRECT_NUMBER_UV"));
         assert!(

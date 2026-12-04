@@ -16,6 +16,8 @@ pub enum UiPrimKind {
     MsdfGlyph = 1,
     DirectNumber = 2,
     CubicBezierWire = 3,
+    /// Full-color RGBA sample from atlas UV payload (brand mark · x0137).
+    ImageQuad = 4,
 }
 
 /// 64-byte GPU UI primitive (one cache line).
@@ -65,6 +67,7 @@ pub fn unpack_kind(panel_and_kind: u32) -> UiPrimKind {
         1 => UiPrimKind::MsdfGlyph,
         2 => UiPrimKind::DirectNumber,
         3 => UiPrimKind::CubicBezierWire,
+        4 => UiPrimKind::ImageQuad,
         _ => UiPrimKind::RoundedBox,
     }
 }
