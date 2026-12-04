@@ -22,6 +22,30 @@ pub enum OnboardingShell {
     Dash,
 }
 
+impl OnboardingShell {
+    /// Bottom tab strip visible (x0139: also during Step1 / Sign in).
+    #[inline]
+    pub const fn shows_bottom_tabs(self) -> bool {
+        matches!(
+            self,
+            Self::Step1Operator
+                | Self::Step1FederationStub
+                | Self::Step2Auth
+                | Self::MainHub
+                | Self::Dash
+        )
+    }
+
+    /// Home〜Settings are visual-only (muted, no hit) during Server / Sign in (x0139).
+    #[inline]
+    pub const fn locks_nav_tabs(self) -> bool {
+        matches!(
+            self,
+            Self::Step1Operator | Self::Step1FederationStub | Self::Step2Auth
+        )
+    }
+}
+
 /// MainHub intent tabs: join sessions vs create/host worlds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum MainHubTab {
