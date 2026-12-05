@@ -1216,8 +1216,7 @@ impl XrFrameCore {
 fn enqueue_worlds_peer(ui: &mut SystemUi, shared: &SharedState, action: UiAction) {
     let req = match action {
         UiAction::WorldsRefresh => {
-            let mine_only =
-                ui.state.main_hub_tab == crate::system_ui::MainHubTab::Organizing;
+            let mine_only = ui.state.main_hub_tab == crate::system_ui::MainHubTab::Organizing;
             WorldsPeerRequest::Refresh { mine_only }
         }
         UiAction::JoinRoom => {

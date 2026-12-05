@@ -1374,8 +1374,7 @@ fn prepare_worlds_peer_ui(
                 return None;
             }
             if !ui.state.worlds_rooms.iter().any(|(id, ..)| id == room_id) {
-                ui.state.worlds_status =
-                    "Select a room first (refresh catalog if empty)".into();
+                ui.state.worlds_status = "Select a room first (refresh catalog if empty)".into();
                 ui.rebuild();
                 return None;
             }
@@ -1389,8 +1388,7 @@ fn prepare_worlds_peer_ui(
                 return None;
             }
             if !ui.state.worlds_rooms.iter().any(|(id, ..)| id == room_id) {
-                ui.state.worlds_status =
-                    "Select a room to host (refresh catalog if empty)".into();
+                ui.state.worlds_status = "Select a room to host (refresh catalog if empty)".into();
                 ui.rebuild();
                 return None;
             }

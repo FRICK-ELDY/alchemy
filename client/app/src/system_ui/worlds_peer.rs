@@ -59,13 +59,23 @@ mod tests {
     fn rematch_worlds_keeps_room_id_across_reorder() {
         let prev = Some("b");
         let rooms = vec![
-            ("a".into(), "public".into(), "joinable".into(), String::new()),
+            (
+                "a".into(),
+                "public".into(),
+                "joinable".into(),
+                String::new(),
+            ),
             ("b".into(), "public".into(), "owner".into(), "sub".into()),
         ];
         assert_eq!(rematch_worlds_selection(&rooms, prev).as_deref(), Some("b"));
         let reordered = vec![
             ("b".into(), "public".into(), "owner".into(), "sub".into()),
-            ("a".into(), "public".into(), "joinable".into(), String::new()),
+            (
+                "a".into(),
+                "public".into(),
+                "joinable".into(),
+                String::new(),
+            ),
         ];
         assert_eq!(
             rematch_worlds_selection(&reordered, prev).as_deref(),
