@@ -112,23 +112,34 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                 .color(TextColor::Content)
                                 .show();
                         });
-                        // gap(8)=32dp — step labels must not read as one run-on string.
-                        ui.row(NodeKey::new(6)).gap(8).items_center().show(|ui| {
-                            for (i, (label, active)) in
-                                [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
-                                    .iter()
-                                    .enumerate()
-                            {
-                                ui.text(NodeKey::new(70 + i as u32), *label)
-                                    .size(TextSize::Sm)
-                                    .color(if *active {
-                                        TextColor::Accent
-                                    } else {
-                                        TextColor::Muted
-                                    })
-                                    .show();
-                            }
-                        });
+                        // Fixed columns + · separators so steps never read as one run-on string.
+                        ui.row(NodeKey::new(6))
+                            .gap(3)
+                            .px(0)
+                            .items_center()
+                            .show(|ui| {
+                                for (i, (label, active)) in
+                                    [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
+                                        .iter()
+                                        .enumerate()
+                                {
+                                    if i > 0 {
+                                        ui.text(NodeKey::new(80 + i as u32), "·")
+                                            .size(TextSize::Sm)
+                                            .color(TextColor::Muted)
+                                            .show();
+                                    }
+                                    ui.text(NodeKey::new(70 + i as u32), *label)
+                                        .size(TextSize::Sm)
+                                        .min_w(84.0)
+                                        .color(if *active {
+                                            TextColor::Accent
+                                        } else {
+                                            TextColor::Muted
+                                        })
+                                        .show();
+                                }
+                            });
                         let locale_k = step1_widget_key(WidgetId::Step1LocaleToggle);
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
                         ui.button_ex(
@@ -411,22 +422,33 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
                                 .color(TextColor::Content)
                                 .show();
                         });
-                        ui.row(NodeKey::new(6)).gap(8).items_center().show(|ui| {
-                            for (i, (label, active)) in
-                                [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
-                                    .iter()
-                                    .enumerate()
-                            {
-                                ui.text(NodeKey::new(70 + i as u32), *label)
-                                    .size(TextSize::Sm)
-                                    .color(if *active {
-                                        TextColor::Accent
-                                    } else {
-                                        TextColor::Muted
-                                    })
-                                    .show();
-                            }
-                        });
+                        ui.row(NodeKey::new(6))
+                            .gap(3)
+                            .px(0)
+                            .items_center()
+                            .show(|ui| {
+                                for (i, (label, active)) in
+                                    [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
+                                        .iter()
+                                        .enumerate()
+                                {
+                                    if i > 0 {
+                                        ui.text(NodeKey::new(80 + i as u32), "·")
+                                            .size(TextSize::Sm)
+                                            .color(TextColor::Muted)
+                                            .show();
+                                    }
+                                    ui.text(NodeKey::new(70 + i as u32), *label)
+                                        .size(TextSize::Sm)
+                                        .min_w(84.0)
+                                        .color(if *active {
+                                            TextColor::Accent
+                                        } else {
+                                            TextColor::Muted
+                                        })
+                                        .show();
+                                }
+                            });
                         let locale_k = step1_widget_key(WidgetId::Step1LocaleToggle);
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
                         ui.button_ex(

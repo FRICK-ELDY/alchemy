@@ -1366,7 +1366,10 @@ impl<'b, 'a> TextCall<'b, 'a> {
             .measure_line(&self.text, self.ui.theme.font_family, size);
         // Use the em box (not 1.25 leading) so items_center lines up with icons.
         let height = metrics.line_height.max(1.0);
-        let width = metrics.width.max(self.min_w);
+        // Host Dash tracking (~1.05) + MSDF plane overflow past advance — pad the
+        // paint box and the row advance so the next sibling does not sit under ink.
+        let ink_w = (metrics.width * 1.12).max(metrics.width + 4.0);
+        let width = ink_w.max(self.min_w);
         let (ox, oy) = self.ui.content_origin();
         let mut x = ox;
         if matches!(self.align, Align::Center | Align::End) {
@@ -1468,6 +1471,58 @@ mod tests {
             b.rect
         );
         assert!((a.rect[1] - b.rect[1]).abs() < 1e-3, "same row baseline");
+    }
+
+    #[test]
+    fn stepper_row_gaps_are_equal() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        {
+            let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(900.0, 80.0), 0, &mut shaper);
+            ui.row(NodeKey(1))
+                .gap(3)
+                .px(0)
+                .items_center()
+                .w_full()
+                .h(44.0)
+                .justify_between()
+                .show(|ui| {
+                    ui.text(NodeKey(2), "Alchemy").size(TextSize::Lg).show();
+                    ui.row(NodeKey(3)).gap(3).px(0).items_center().show(|ui| {
+                        for (i, label) in ["1 Server", "2 Sign in", "3 Home"].iter().enumerate() {
+                            if i > 0 {
+                                ui.text(NodeKey(80 + i as u32), "·")
+                                    .size(TextSize::Sm)
+                                    .show();
+                            }
+                            ui.text(NodeKey(70 + i as u32), *label)
+                                .size(TextSize::Sm)
+                                .min_w(84.0)
+                                .show();
+                        }
+                    });
+                    ui.button_ex(NodeKey(4), "EN", ButtonVariant::Neutral);
+                });
+        }
+        let xs: Vec<(u32, f32, f32)> = [70u32, 71, 72]
+            .into_iter()
+            .map(|id| {
+                let p = frame
+                    .paint
+                    .prims
+                    .iter()
+                    .find(|p| p.key == NodeKey(id) && p.kind == PaintKind::GlyphRun)
+                    .unwrap();
+                (id, p.rect[0], p.rect[2])
+            })
+            .collect();
+        let g01 = xs[1].1 - (xs[0].1 + xs[0].2);
+        let g12 = xs[2].1 - (xs[1].1 + xs[1].2);
+        assert!(
+            g01 >= 20.0 && g12 >= 20.0,
+            "step gaps too small: {g01} {g12}; {xs:?}"
+        );
+        assert!(xs.iter().all(|(_, _, w)| *w >= 84.0 - 1e-3));
     }
 
     #[test]
