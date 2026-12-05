@@ -97,22 +97,23 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
             .show(|ui| {
                 // Header: brand + title + stepper + locale
                 ui.row(NodeKey::new(2))
-                    .gap(1)
+                    .gap(2)
                     .px(0)
                     .py(0)
                     .items_center()
                     .w_full()
-                    .h(40.0)
+                    .h(44.0)
                     .justify_between()
                     .show(|ui| {
                         ui.row(NodeKey::new(3)).gap(2).items_center().show(|ui| {
-                            ui.brand_mark(NodeKey::new(4), 40.0);
+                            ui.brand_mark(NodeKey::new(4), 36.0);
                             ui.text(NodeKey::new(5), "Alchemy")
                                 .size(TextSize::Lg)
                                 .color(TextColor::Content)
                                 .show();
                         });
-                        ui.row(NodeKey::new(6)).gap(2).items_center().show(|ui| {
+                        // gap(4)=16dp so "1 Server / 2 Sign in / 3 Home" read as separate steps.
+                        ui.row(NodeKey::new(6)).gap(4).items_center().show(|ui| {
                             for (i, (label, active)) in
                                 [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
                                     .iter()
@@ -150,7 +151,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                 let direct_selected = state.operator == OperatorKind::Custom;
                 ui.card_ex(NodeKey::new(20), direct_selected, |ui| {
                     ui.row(NodeKey::new(21))
-                        .gap(2)
+                        .gap(3)
                         .items_center()
                         .w_full()
                         .show(|ui| {
@@ -323,7 +324,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
         let mut fed = AdaptedLayout::default();
         {
             let mut view = AdaptedViewBuilder::new(&mut fed);
-            let browse = Rect::new(body.x, body.y + body.h - 28.0, body.w.min(320.0), 28.0);
+            let browse = Rect::new(body.x, body.y + body.h - 28.0, body.w, 28.0);
             view.push_control(browse, state.interact(WidgetId::OperatorFederation, BTN));
             view.push_label(
                 Rect::new(browse.x + 10.0, browse.y + 6.0, browse.w - 20.0, 16.0),
@@ -392,7 +393,7 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
             .w_full()
             .show(|ui| {
                 ui.row(NodeKey::new(2))
-                    .gap(1)
+                    .gap(2)
                     .px(0)
                     .py(0)
                     .items_center()
@@ -401,13 +402,13 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
                     .justify_between()
                     .show(|ui| {
                         ui.row(NodeKey::new(3)).gap(2).items_center().show(|ui| {
-                            ui.brand_mark(NodeKey::new(4), 40.0);
+                            ui.brand_mark(NodeKey::new(4), 36.0);
                             ui.text(NodeKey::new(5), "Alchemy")
                                 .size(TextSize::Lg)
                                 .color(TextColor::Content)
                                 .show();
                         });
-                        ui.row(NodeKey::new(6)).gap(2).items_center().show(|ui| {
+                        ui.row(NodeKey::new(6)).gap(4).items_center().show(|ui| {
                             for (i, (label, active)) in
                                 [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
                                     .iter()

@@ -382,114 +382,135 @@ impl<'a> UiBuilder<'a> {
         });
     }
 
-    fn finish_stack(&mut self) -> [f32; 4] {
+    /// Main-axis justify when `fixed_main` is set (Center / End / Between).
+    fn apply_main_axis_justify(&mut self, frame: &StackFrame, fixed_main: f32) {
+        let pad_main = match frame.axis {
+            Axis::Vertical => frame.pad_y,
+            Axis::Horizontal => frame.pad_x,
+        };
+        let content_main = frame.cursor - pad_main;
+        let mains_sum: f32 = frame.child_mains.iter().copied().sum();
+        let inner = (fixed_main - 2.0 * pad_main).max(0.0);
+        let free = (inner - content_main).max(0.0);
+        let free_between = (inner - mains_sum).max(0.0);
+        let n = frame.child_mains.len();
+        let shift0 = match frame.justify {
+            Justify::Start => 0.0,
+            Justify::Center => free * 0.5,
+            Justify::End => free,
+            Justify::Between => 0.0,
+        };
+        if shift0 == 0.0 && !(matches!(frame.justify, Justify::Between) && n > 1) {
+            return;
+        }
+        let between_gap = if matches!(frame.justify, Justify::Between) && n > 1 {
+            free_between / (n as f32 - 1.0)
+        } else {
+            0.0
+        };
+        let mut deltas = Vec::with_capacity(n);
+        if matches!(frame.justify, Justify::Between) && n > 1 {
+            let mut old_cursor = pad_main;
+            let mut new_cursor = pad_main;
+            for (i, &main) in frame.child_mains.iter().enumerate() {
+                if i > 0 {
+                    old_cursor += frame.gap;
+                    new_cursor += between_gap;
+                }
+                deltas.push(new_cursor - old_cursor);
+                old_cursor += main;
+                new_cursor += main;
+            }
+        } else {
+            deltas.resize(n, shift0);
+        }
+        let mut prev_p = frame.paint_start;
+        let mut prev_h = frame.hit_start;
+        for (i, &end_p) in frame.child_paint_ends.iter().enumerate() {
+            let dlt = deltas.get(i).copied().unwrap_or(0.0);
+            if dlt.abs() > 0.0 {
+                for p in &mut self.paint.prims[prev_p..end_p] {
+                    match frame.axis {
+                        Axis::Vertical => p.rect[1] += dlt,
+                        Axis::Horizontal => p.rect[0] += dlt,
+                    }
+                }
+                let end_h = frame
+                    .child_hit_ends
+                    .get(i)
+                    .copied()
+                    .unwrap_or(self.hits.rects.len());
+                for h in &mut self.hits.rects[prev_h..end_h] {
+                    match frame.axis {
+                        Axis::Vertical => h.rect[1] += dlt,
+                        Axis::Horizontal => h.rect[0] += dlt,
+                    }
+                }
+            }
+            prev_p = end_p;
+            prev_h = frame.child_hit_ends.get(i).copied().unwrap_or(prev_h);
+        }
+    }
+
+    /// Cross-axis items alignment. Uses `fixed_cross` when set, else `cross_max`
+    /// so `items_center` works on auto-sized rows (chrome icons / brand + title).
+    fn apply_cross_axis_items(&mut self, frame: &StackFrame) {
+        if matches!(frame.items, Align::Start | Align::Stretch) || frame.child_crosses.is_empty() {
+            return;
+        }
+        let pad_cross = match frame.axis {
+            Axis::Vertical => frame.pad_x,
+            Axis::Horizontal => frame.pad_y,
+        };
+        let inner_cross = if let Some(fixed) = frame.fixed_cross {
+            (fixed - 2.0 * pad_cross).max(0.0)
+        } else {
+            frame.cross_max
+        };
+        if inner_cross <= 0.0 {
+            return;
+        }
+        let mut prev_p = frame.paint_start;
+        let mut prev_h = frame.hit_start;
+        for (i, &child_cross) in frame.child_crosses.iter().enumerate() {
+            let end_p = frame.child_paint_ends[i];
+            let end_h = frame.child_hit_ends[i];
+            let free_c = (inner_cross - child_cross).max(0.0);
+            let shift_c = match frame.items {
+                Align::Start | Align::Stretch => 0.0,
+                Align::Center => free_c * 0.5,
+                Align::End => free_c,
+            };
+            if shift_c.abs() > 0.0 {
+                for p in &mut self.paint.prims[prev_p..end_p] {
+                    match frame.axis {
+                        Axis::Vertical => p.rect[0] += shift_c,
+                        Axis::Horizontal => p.rect[1] += shift_c,
+                    }
+                }
+                for h in &mut self.hits.rects[prev_h..end_h] {
+                    match frame.axis {
+                        Axis::Vertical => h.rect[0] += shift_c,
+                        Axis::Horizontal => h.rect[1] += shift_c,
+                    }
+                }
+            }
+            prev_p = end_p;
+            prev_h = end_h;
+        }
+    }
+
+    fn finish_stack_inner(&mut self, advance: bool) -> [f32; 4] {
         let mut frame = self.stack.pop().expect("stack underflow");
-        // Apply justify by shifting child prims when fixed_main is known.
         if let Some(fixed_main) = frame.fixed_main {
             let pad_main = match frame.axis {
                 Axis::Vertical => frame.pad_y,
                 Axis::Horizontal => frame.pad_x,
             };
-            let content_main = frame.cursor - pad_main;
-            let mains_sum: f32 = frame.child_mains.iter().copied().sum();
-            let inner = (fixed_main - 2.0 * pad_main).max(0.0);
-            // Center/End free space keeps gaps; Between redistributes and ignores gaps.
-            let free = (inner - content_main).max(0.0);
-            let free_between = (inner - mains_sum).max(0.0);
-            let n = frame.child_mains.len();
-            let shift0 = match frame.justify {
-                Justify::Start => 0.0,
-                Justify::Center => free * 0.5,
-                Justify::End => free,
-                Justify::Between => 0.0,
-            };
-            if shift0 > 0.0 || (matches!(frame.justify, Justify::Between) && n > 1) {
-                let between_gap = if matches!(frame.justify, Justify::Between) && n > 1 {
-                    free_between / (n as f32 - 1.0)
-                } else {
-                    0.0
-                };
-                let mut deltas = Vec::with_capacity(n);
-                if matches!(frame.justify, Justify::Between) && n > 1 {
-                    let mut old_cursor = pad_main;
-                    let mut new_cursor = pad_main;
-                    for (i, &main) in frame.child_mains.iter().enumerate() {
-                        if i > 0 {
-                            old_cursor += frame.gap;
-                            new_cursor += between_gap;
-                        }
-                        deltas.push(new_cursor - old_cursor);
-                        old_cursor += main;
-                        new_cursor += main;
-                    }
-                } else {
-                    deltas.resize(n, shift0);
-                }
-                let mut prev_p = frame.paint_start;
-                let mut prev_h = frame.hit_start;
-                for (i, &end_p) in frame.child_paint_ends.iter().enumerate() {
-                    let dlt = deltas.get(i).copied().unwrap_or(0.0);
-                    if dlt.abs() > 0.0 {
-                        for p in &mut self.paint.prims[prev_p..end_p] {
-                            match frame.axis {
-                                Axis::Vertical => p.rect[1] += dlt,
-                                Axis::Horizontal => p.rect[0] += dlt,
-                            }
-                        }
-                        let end_h = frame
-                            .child_hit_ends
-                            .get(i)
-                            .copied()
-                            .unwrap_or(self.hits.rects.len());
-                        for h in &mut self.hits.rects[prev_h..end_h] {
-                            match frame.axis {
-                                Axis::Vertical => h.rect[1] += dlt,
-                                Axis::Horizontal => h.rect[0] += dlt,
-                            }
-                        }
-                    }
-                    prev_p = end_p;
-                    prev_h = frame.child_hit_ends.get(i).copied().unwrap_or(prev_h);
-                }
-            }
-            // Cross-axis items alignment for fixed height/width bars.
-            if let Some(fixed_cross) = frame.fixed_cross {
-                let pad_cross = match frame.axis {
-                    Axis::Vertical => frame.pad_x,
-                    Axis::Horizontal => frame.pad_y,
-                };
-                let inner_cross = (fixed_cross - 2.0 * pad_cross).max(0.0);
-                let mut prev_p = frame.paint_start;
-                let mut prev_h = frame.hit_start;
-                for (i, &child_cross) in frame.child_crosses.iter().enumerate() {
-                    let end_p = frame.child_paint_ends[i];
-                    let end_h = frame.child_hit_ends[i];
-                    let free_c = (inner_cross - child_cross).max(0.0);
-                    let shift_c = match frame.items {
-                        Align::Start | Align::Stretch => 0.0,
-                        Align::Center => free_c * 0.5,
-                        Align::End => free_c,
-                    };
-                    if shift_c.abs() > 0.0 {
-                        for p in &mut self.paint.prims[prev_p..end_p] {
-                            match frame.axis {
-                                Axis::Vertical => p.rect[0] += shift_c,
-                                Axis::Horizontal => p.rect[1] += shift_c,
-                            }
-                        }
-                        for h in &mut self.hits.rects[prev_h..end_h] {
-                            match frame.axis {
-                                Axis::Vertical => h.rect[0] += shift_c,
-                                Axis::Horizontal => h.rect[1] += shift_c,
-                            }
-                        }
-                    }
-                    prev_p = end_p;
-                    prev_h = end_h;
-                }
-            }
-            frame.cursor = pad_main + inner;
+            self.apply_main_axis_justify(&frame, fixed_main);
+            frame.cursor = pad_main + (fixed_main - 2.0 * pad_main).max(0.0);
         }
+        self.apply_cross_axis_items(&frame);
 
         let main = if let Some(fm) = frame.fixed_main {
             fm
@@ -514,136 +535,19 @@ impl<'a> UiBuilder<'a> {
             Axis::Horizontal => [frame.origin[0], frame.origin[1], main, cross],
         };
         self.record_range(frame.key, frame.paint_start);
-        self.advance_box(rect[2], rect[3]);
+        if advance {
+            self.advance_box(rect[2], rect[3]);
+        }
         rect
+    }
+
+    fn finish_stack(&mut self) -> [f32; 4] {
+        self.finish_stack_inner(true)
     }
 
     /// Finish the current stack applying justify/items, without advancing the parent.
     fn finish_stack_no_advance(&mut self) -> [f32; 4] {
-        let mut frame = self.stack.pop().expect("stack underflow");
-        if let Some(fixed_main) = frame.fixed_main {
-            let pad_main = match frame.axis {
-                Axis::Vertical => frame.pad_y,
-                Axis::Horizontal => frame.pad_x,
-            };
-            let content_main = frame.cursor - pad_main;
-            let mains_sum: f32 = frame.child_mains.iter().copied().sum();
-            let inner = (fixed_main - 2.0 * pad_main).max(0.0);
-            let free = (inner - content_main).max(0.0);
-            let free_between = (inner - mains_sum).max(0.0);
-            let n = frame.child_mains.len();
-            let shift0 = match frame.justify {
-                Justify::Start => 0.0,
-                Justify::Center => free * 0.5,
-                Justify::End => free,
-                Justify::Between => 0.0,
-            };
-            if shift0 > 0.0 || (matches!(frame.justify, Justify::Between) && n > 1) {
-                let between_gap = if matches!(frame.justify, Justify::Between) && n > 1 {
-                    free_between / (n as f32 - 1.0)
-                } else {
-                    0.0
-                };
-                let mut deltas = Vec::with_capacity(n);
-                if matches!(frame.justify, Justify::Between) && n > 1 {
-                    let mut old_cursor = pad_main;
-                    let mut new_cursor = pad_main;
-                    for (i, &main) in frame.child_mains.iter().enumerate() {
-                        if i > 0 {
-                            old_cursor += frame.gap;
-                            new_cursor += between_gap;
-                        }
-                        deltas.push(new_cursor - old_cursor);
-                        old_cursor += main;
-                        new_cursor += main;
-                    }
-                } else {
-                    deltas.resize(n, shift0);
-                }
-                let mut prev_p = frame.paint_start;
-                let mut prev_h = frame.hit_start;
-                for (i, &end_p) in frame.child_paint_ends.iter().enumerate() {
-                    let dlt = deltas.get(i).copied().unwrap_or(0.0);
-                    if dlt.abs() > 0.0 {
-                        for p in &mut self.paint.prims[prev_p..end_p] {
-                            match frame.axis {
-                                Axis::Vertical => p.rect[1] += dlt,
-                                Axis::Horizontal => p.rect[0] += dlt,
-                            }
-                        }
-                        let end_h = frame
-                            .child_hit_ends
-                            .get(i)
-                            .copied()
-                            .unwrap_or(self.hits.rects.len());
-                        for h in &mut self.hits.rects[prev_h..end_h] {
-                            match frame.axis {
-                                Axis::Vertical => h.rect[1] += dlt,
-                                Axis::Horizontal => h.rect[0] += dlt,
-                            }
-                        }
-                    }
-                    prev_p = end_p;
-                    prev_h = frame.child_hit_ends.get(i).copied().unwrap_or(prev_h);
-                }
-            }
-            if let Some(fixed_cross) = frame.fixed_cross {
-                let pad_cross = match frame.axis {
-                    Axis::Vertical => frame.pad_x,
-                    Axis::Horizontal => frame.pad_y,
-                };
-                let inner_cross = (fixed_cross - 2.0 * pad_cross).max(0.0);
-                let mut prev_p = frame.paint_start;
-                let mut prev_h = frame.hit_start;
-                for (i, &child_cross) in frame.child_crosses.iter().enumerate() {
-                    let end_p = frame.child_paint_ends[i];
-                    let end_h = frame.child_hit_ends[i];
-                    let free_c = (inner_cross - child_cross).max(0.0);
-                    let shift_c = match frame.items {
-                        Align::Start | Align::Stretch => 0.0,
-                        Align::Center => free_c * 0.5,
-                        Align::End => free_c,
-                    };
-                    if shift_c.abs() > 0.0 {
-                        for p in &mut self.paint.prims[prev_p..end_p] {
-                            match frame.axis {
-                                Axis::Vertical => p.rect[0] += shift_c,
-                                Axis::Horizontal => p.rect[1] += shift_c,
-                            }
-                        }
-                        for h in &mut self.hits.rects[prev_h..end_h] {
-                            match frame.axis {
-                                Axis::Vertical => h.rect[0] += shift_c,
-                                Axis::Horizontal => h.rect[1] += shift_c,
-                            }
-                        }
-                    }
-                    prev_p = end_p;
-                    prev_h = end_h;
-                }
-            }
-            frame.cursor = pad_main + inner;
-        }
-        let main = frame.fixed_main.unwrap_or(
-            frame.cursor
-                + match frame.axis {
-                    Axis::Vertical => frame.pad_y,
-                    Axis::Horizontal => frame.pad_x,
-                },
-        );
-        let cross = frame.fixed_cross.unwrap_or(
-            frame.cross_max
-                + match frame.axis {
-                    Axis::Vertical => 2.0 * frame.pad_x,
-                    Axis::Horizontal => 2.0 * frame.pad_y,
-                },
-        );
-        let rect = match frame.axis {
-            Axis::Vertical => [frame.origin[0], frame.origin[1], cross, main],
-            Axis::Horizontal => [frame.origin[0], frame.origin[1], main, cross],
-        };
-        self.record_range(frame.key, frame.paint_start);
-        rect
+        self.finish_stack_inner(false)
     }
 
     fn emit_rect(&mut self, spec: RectSpec) {
@@ -696,18 +600,22 @@ impl<'a> UiBuilder<'a> {
     }
 
     /// Card; `selected` uses thicker border (host maps to card_selected_payload).
+    ///
+    /// Width matches the parent content width (same contract as `list_row`) so
+    /// Direct / Connections columns stay flush.
     pub fn card_ex(&mut self, key: NodeKey, selected: bool, f: impl FnOnce(&mut Self)) {
-        // Compact pad/gap so Step1 Direct + Recent still fit above federation footer at 540p.
+        // pad=8 keeps Direct+Recent fitting above federation on 540p; gap=8 separates Advanced/preview.
         let pad = self.space(2);
-        let gap = self.space(1);
+        let gap = self.space(2);
         let (ox, oy) = self.content_origin();
+        let card_w = self.parent_content_width().max(120.0);
         let paint_start = self.paint.prims.len();
         let bg_index = self.paint.prims.len();
         let card_fill = self.theme.colors.card_fill;
         self.paint.prims.push(PaintPrim {
             key,
             kind: PaintKind::Rect,
-            rect: [ox, oy, 0.0, 0.0],
+            rect: [ox, oy, card_w, 0.0],
             color: card_fill,
             radius_dp: self.theme.shell.card_radius,
             border_dp: if selected {
@@ -722,8 +630,9 @@ impl<'a> UiBuilder<'a> {
         let hit_index = self.hits.rects.len();
         self.hits.rects.push(HitRect {
             key,
-            rect: [ox, oy, 0.0, 0.0],
+            rect: [ox, oy, card_w, 0.0],
         });
+        // fixed_cross = card width so inner w_full rows fill the card.
         self.push_stack(
             key,
             Axis::Vertical,
@@ -733,7 +642,7 @@ impl<'a> UiBuilder<'a> {
             Align::Start,
             Justify::Start,
             None,
-            None,
+            Some(card_w),
         );
         if let Some(top) = self.stack.last_mut() {
             top.origin = [ox, oy];
@@ -742,11 +651,11 @@ impl<'a> UiBuilder<'a> {
         }
         f(self);
         let inner = self.finish_stack();
-        let min = self.space(8);
-        let rect = [ox, oy, inner[2].max(min), inner[3].max(min)];
+        let min_h = self.space(8);
+        let rect = [ox, oy, card_w, inner[3].max(min_h)];
         self.paint.prims[bg_index].rect = rect;
         self.hits.rects[hit_index].rect = rect;
-        if rect != inner {
+        if (rect[2] - inner[2]).abs() > 0.5 || (rect[3] - inner[3]).abs() > 0.5 {
             self.bump_parent_box_delta(inner, rect);
         }
     }
@@ -785,7 +694,12 @@ impl<'a> UiBuilder<'a> {
         let pad_y = self.space(2);
         let min_h = self.theme.density.min_hit_dp();
         let w = metrics.width + 2.0 * pad_x;
-        let h = (metrics.line_height + 2.0 * pad_y).max(min_h);
+        // Ghost is text-only chrome; skip min-hit so Advanced etc. don't inflate the card.
+        let h = if matches!(variant, ButtonVariant::Ghost) {
+            (metrics.line_height + 2.0 * pad_y).max(20.0)
+        } else {
+            (metrics.line_height + 2.0 * pad_y).max(min_h)
+        };
         let (ox, oy) = self.content_origin();
         let rect = [ox, oy, w, h];
         let start = self.paint.prims.len();
@@ -986,10 +900,18 @@ impl<'a> UiBuilder<'a> {
         leading_icon: Option<&'static str>,
     ) {
         let h = self.theme.density.min_hit_dp().clamp(32.0, 40.0);
-        // In a horizontal row leave room for siblings (e.g. Connect); otherwise grow.
-        let w = match self.stack.last().map(|s| s.axis) {
-            Some(Axis::Horizontal) => self.parent_content_width().clamp(80.0, 420.0) * 0.72,
-            _ => self.parent_content_width().clamp(80.0, 520.0),
+        // First child in a row: leave room for a trailing Connect. Later children fill remainder.
+        let w = match self.stack.last() {
+            Some(top) if matches!(top.axis, Axis::Horizontal) => {
+                let avail = self.parent_content_width();
+                let first = top.child_mains.is_empty();
+                if first && avail > 280.0 {
+                    (avail - 112.0).clamp(160.0, 640.0)
+                } else {
+                    avail.clamp(80.0, 640.0)
+                }
+            }
+            _ => self.parent_content_width().clamp(80.0, 640.0),
         };
         let (ox, oy) = self.content_origin();
         let rect = [ox, oy, w, h];
