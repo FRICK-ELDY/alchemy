@@ -922,8 +922,13 @@ impl<'a> UiBuilder<'a> {
                 let avail = self.parent_content_width();
                 let first = top.child_mains.is_empty();
                 if first {
-                    // Primary "Connect" ≈ pad + glyphs; keep in sync with button_ex pad_x.
-                    let trailing = 108.0_f32;
+                    // Leave room for a primary trailing control; row justify_between
+                    // packs any leftover so Connect sits on the right edge.
+                    let size = self.text_size_dp(TextSize::Sm);
+                    let btn = self
+                        .shaper
+                        .measure_line("Connect", self.theme.font_family, size);
+                    let trailing = btn.width + 2.0 * self.space(3);
                     (avail - trailing - top.gap).clamp(120.0, 4096.0)
                 } else {
                     avail.clamp(80.0, 4096.0)
@@ -1615,10 +1620,11 @@ mod tests {
             ui.column(NodeKey(1)).gap(0).pad(0).w_full().show(|ui| {
                 ui.card_ex(NodeKey(2), false, |ui| {
                     ui.row(NodeKey(3))
-                        .gap(5)
+                        .gap(4)
                         .px(0)
                         .items_center()
                         .w_full()
+                        .justify_between()
                         .show(|ui| {
                             ui.field(NodeKey(4), "127.0.0.1", false, false, Some("link"));
                             ui.button_ex(NodeKey(5), "Connect", ButtonVariant::Primary);
@@ -1626,6 +1632,12 @@ mod tests {
                 });
             });
         }
+        let card = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(2) && p.kind == PaintKind::Rect)
+            .unwrap();
         let field = frame
             .paint
             .prims
@@ -1638,26 +1650,18 @@ mod tests {
             .iter()
             .find(|p| p.key == NodeKey(5) && p.kind == PaintKind::Rect)
             .unwrap();
-        let label = frame
-            .paint
-            .prims
-            .iter()
-            .find(|p| p.key == NodeKey(4) && p.kind == PaintKind::GlyphRun && p.rect[2] > 40.0)
-            .unwrap();
         let gap = btn.rect[0] - (field.rect[0] + field.rect[2]);
-        eprintln!("field={:?}", field.rect);
-        eprintln!("btn={:?}", btn.rect);
-        eprintln!("label={:?}", label.rect);
-        eprintln!("gap={gap}");
-        eprintln!(
-            "label_mid={} field_mid={}",
-            label.rect[1] + label.rect[3] * 0.5,
-            field.rect[1] + field.rect[3] * 0.5
-        );
+        let card_right = card.rect[0] + card.rect[2];
+        let pad = Theme::DEFAULT.space.get(2);
         assert!(
             gap >= 16.0,
             "expected gap>=16, got {gap}; field={:?} btn={:?}",
             field.rect,
+            btn.rect
+        );
+        assert!(
+            (btn.rect[0] + btn.rect[2] - (card_right - pad)).abs() < 1.0,
+            "Connect should pack to the card's right inset; btn={:?} card_right={card_right}",
             btn.rect
         );
     }

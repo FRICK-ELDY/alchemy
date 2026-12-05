@@ -182,6 +182,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                         .px(0)
                         .items_center()
                         .w_full()
+                        .justify_between()
                         .show(|ui| {
                             let host_k = step1_widget_key(WidgetId::OperatorCustomHost);
                             map.bind(host_k, WidgetId::OperatorCustomHost);
