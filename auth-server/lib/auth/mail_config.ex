@@ -1,7 +1,20 @@
 defmodule Auth.MailConfig do
-  @moduledoc false
+  @moduledoc """
+  Configures `Auth.Mailer` from environment variables at startup (prod).
+
+  Guarantees (SMTP):
+  - connects to `SMTP_RELAY_HOST` directly (`no_mx_lookups: true`); does not
+    follow MX records for the relay hostname
+  - TCP connect uses an explicit `timeout` (5s; same as gen_smtp's connect default)
+
+  Non-guarantees: SMTP dialogue / recv duration (gen_smtp hardcodes a long recv
+  timeout); provider reachability; delivery to the recipient mailbox.
+  Register/reset API latency is bounded separately via `:mail_async`.
+  """
 
   @providers ~w(postmark sendgrid mailgun smtp)
+  # Explicit connect timeout for the relay host (gen_smtp connect default is also 5s).
+  @smtp_timeout_ms 5_000
 
   @spec configure!() :: :ok
   def configure! do
@@ -84,7 +97,11 @@ defmodule Auth.MailConfig do
         auth: if(smtp_credentials?(username, password), do: :always, else: :never),
         username: username,
         password: password,
-        from: mail_from
+        from: mail_from,
+        # Relay host is an SMTP smarthost, not a recipient domain — skip MX (#452).
+        no_mx_lookups: true,
+        timeout: @smtp_timeout_ms,
+        retries: 1
       ]
       |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
 

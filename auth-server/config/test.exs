@@ -22,8 +22,9 @@ config :auth, AuthWeb.Endpoint,
   secret_key_base: "z+t7ChW1NN1CoZeKB7vESrcxhknbffGzkYWgCshZz1QHIHeGf7TN44KID7We1DrU",
   server: false
 
-# In test we don't send emails
+# In test we don't send emails; keep delivery sync for Swoosh.TestAssertions.
 config :auth, Auth.Mailer, adapter: Swoosh.Adapters.Test
+config :auth, :mail_async, false
 
 # Disable swoosh api client as it is only required for production adapters
 config :swoosh, :api_client, false
