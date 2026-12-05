@@ -612,6 +612,8 @@ impl SystemUi {
 
     pub fn toggle(&mut self) {
         self.state.open = !self.state.open;
+        // Local Esc/Menu owns open/closed; first Live Frame must not force-close (#446).
+        self.state.session_enter_close_dash_on_live = false;
         if !self.state.open {
             self.state.hover = None;
             self.state.pressed = None;

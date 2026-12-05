@@ -309,6 +309,10 @@ pub struct DashState {
     pub worlds_key_stale: bool,
     /// Create / Join / Host: modal until first host frame (or Cancel).
     pub session_enter_active: bool,
+    /// Enter opened the dash; first Live Frame may auto-close it. Cleared when the
+    /// user changes `open` (local Esc/Menu `toggle`, or peer chrome snap) so Live
+    /// must not clobber an intentional open (#446).
+    pub session_enter_close_dash_on_live: bool,
     /// 0.0..=1.0 enter progress (discrete steps from auth worker).
     pub session_enter_progress: f32,
     pub session_enter_title: String,
@@ -439,6 +443,7 @@ impl Default for DashState {
             room_kick_status: String::new(),
             worlds_key_stale: false,
             session_enter_active: false,
+            session_enter_close_dash_on_live: false,
             session_enter_progress: 0.0,
             session_enter_title: String::new(),
             session_enter_logs: Vec::new(),
@@ -834,6 +839,10 @@ impl SharedDashLogic {
         let mut changed = layout_changed;
         if s.open != self.open {
             s.open = self.open;
+            // Peer Menu/Esc toggled open during enter — Desktop must not auto-close on Live (#446).
+            if s.home_session_actions_enabled && s.session_enter_active {
+                s.session_enter_close_dash_on_live = false;
+            }
         }
         // Session flags before tab gates: XR must see peer `in_session` /
         // `inventory_live` / session-shell worlds_* / session_enter_* in the same
@@ -1494,6 +1503,7 @@ impl DashState {
     /// Open the enter modal (Create / Join / Host until first frame or Cancel).
     pub fn begin_session_enter(&mut self, title: &str) {
         self.session_enter_active = true;
+        self.session_enter_close_dash_on_live = true;
         self.session_enter_progress = 0.05;
         self.set_session_enter_title(title);
         self.session_enter_logs.clear();
@@ -1577,6 +1587,7 @@ impl DashState {
 
     pub fn end_session_enter(&mut self) {
         self.session_enter_active = false;
+        self.session_enter_close_dash_on_live = false;
         self.session_enter_progress = 0.0;
         self.session_enter_title.clear();
         self.session_enter_logs.clear();

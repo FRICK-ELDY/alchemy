@@ -1419,6 +1419,15 @@ fn dash_requires_look_release(dash_open: bool, look_captured: bool) -> bool {
     dash_open && look_captured
 }
 
+/// Esc → Dash toggle edge. Ignore key-repeat and winit focus synthetics (#446).
+///
+/// On X11/Windows, releasing look-capture when Esc opens Dash can churn focus;
+/// winit then synthesizes Pressed for keys still held (`is_synthetic`), which
+/// would toggle the Dash closed on the same physical Esc.
+fn escape_toggles_dash(pressed: bool, repeat: bool, is_synthetic: bool) -> bool {
+    pressed && !repeat && !is_synthetic
+}
+
 /// Desktop UI latch (x00ab): after reject, block new Grab until the button is released.
 ///
 /// Kept on the surface layer (not prediction core) so XR can diverge later.
@@ -1930,7 +1939,11 @@ impl ApplicationHandler for App {
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
                 let pressed = event.state == ElementState::Pressed;
                 // Ctrl/Cmd chords (without Alt) are shortcuts; AltGr = Ctrl+Alt keeps text (#362).
                 let shortcut_chord = (self.modifiers.control_key() || self.modifiers.super_key())
@@ -2050,7 +2063,9 @@ impl ApplicationHandler for App {
                     {
                         self.activate_spatial_lens_binding();
                     }
-                    if pressed && !event.repeat && code == KeyCode::Escape {
+                    if escape_toggles_dash(pressed, event.repeat, is_synthetic)
+                        && code == KeyCode::Escape
+                    {
                         if self.context_radial.open {
                             self.close_context_radial();
                             log::info!("context radial closed (Esc)");
@@ -2629,6 +2644,14 @@ mod tests {
         assert!(!dash_requires_look_release(true, false));
         assert!(!dash_requires_look_release(false, true));
         assert!(!dash_requires_look_release(false, false));
+    }
+
+    #[test]
+    fn escape_dash_toggle_ignores_repeat_and_focus_synthetic() {
+        assert!(escape_toggles_dash(true, false, false));
+        assert!(!escape_toggles_dash(true, true, false));
+        assert!(!escape_toggles_dash(true, false, true));
+        assert!(!escape_toggles_dash(false, false, false));
     }
 
     #[test]

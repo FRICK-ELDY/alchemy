@@ -1148,8 +1148,13 @@ pub(super) fn tick_worlds_session_ui(
                     ui.state.push_session_enter_log(format!(
                         "Live — first Frame tick={t} after {waited}s"
                     ));
+                    // Enter opened the dash; dismiss only if the user did not Esc/Menu
+                    // toggle in the meantime (#446).
+                    let close_dash = ui.state.session_enter_close_dash_on_live;
                     ui.state.end_session_enter();
-                    ui.state.open = false;
+                    if close_dash {
+                        ui.state.open = false;
+                    }
                 }
                 dirty = true;
             }
@@ -1689,6 +1694,7 @@ fn apply_host_authority_conflict(ui: &mut SystemUi, shared: &SharedState, err: &
         ui.state.worlds_can_takeover = false;
         ui.state.worlds_can_host_rescue = false;
         ui.state.session_enter_active = false;
+        ui.state.session_enter_close_dash_on_live = false;
         ui.state.home_status =
             "Host claim lost (409) — waiting; Takeover when dormant (no re-login)".into();
         ui.state.worlds_status = ui.state.home_status.clone();
@@ -1960,6 +1966,7 @@ fn apply_join_result(
                 ui.state.worlds_nominated_host = false;
                 ui.state.worlds_can_takeover = false;
                 ui.state.session_enter_active = false;
+                ui.state.session_enter_close_dash_on_live = false;
                 ui.state.home_status =
                     "Takeover lost (409) — another host claimed; wait or retry".into();
                 ui.state.worlds_status = ui.state.home_status.clone();
@@ -2357,6 +2364,46 @@ pub(super) fn poll_mtls_reopen(shared: &Arc<SharedState>, zenoh: &mut Option<zen
 mod tests {
     use super::{prepare_worlds_peer_ui, worlds_list_matches_hub_tab};
     use crate::system_ui::{MainHubTab, SystemUi, UiAction, WorldsPeerRequest};
+
+    #[test]
+    fn first_live_frame_keeps_dash_open_after_user_esc_toggle() {
+        let mut ui = SystemUi::new();
+        ui.state.begin_session_enter("Joining…");
+        ui.state.open = true;
+        assert!(ui.state.session_enter_close_dash_on_live);
+
+        // Esc during enter: user owns open/closed (#446).
+        ui.toggle();
+        assert!(!ui.state.open);
+        assert!(!ui.state.session_enter_close_dash_on_live);
+        assert!(ui.state.session_enter_active);
+
+        ui.toggle();
+        assert!(ui.state.open);
+
+        let close_dash = ui.state.session_enter_close_dash_on_live;
+        ui.state.end_session_enter();
+        if close_dash {
+            ui.state.open = false;
+        }
+        assert!(ui.state.open, "Live must not clobber Esc-opened dash");
+        assert!(!ui.state.session_enter_active);
+    }
+
+    #[test]
+    fn first_live_frame_auto_closes_enter_owned_dash() {
+        let mut ui = SystemUi::new();
+        ui.state.begin_session_enter("Joining…");
+        ui.state.open = true;
+
+        let close_dash = ui.state.session_enter_close_dash_on_live;
+        ui.state.end_session_enter();
+        if close_dash {
+            ui.state.open = false;
+        }
+        assert!(!ui.state.open);
+        assert!(!ui.state.session_enter_active);
+    }
 
     #[test]
     fn worlds_list_tab_match_rejects_cross_tab_payload() {

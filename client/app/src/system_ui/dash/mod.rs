@@ -1004,6 +1004,26 @@ mod tests {
     }
 
     #[test]
+    fn desktop_peer_open_during_enter_clears_live_auto_close() {
+        // XR Menu toggled open via SharedDash while Desktop enter is active (#446).
+        let logic = SharedDashLogic {
+            open: true,
+            ..Default::default()
+        };
+        let mut desktop = DashState {
+            home_session_actions_enabled: true,
+            open: false,
+            session_enter_active: true,
+            session_enter_close_dash_on_live: true,
+            ..Default::default()
+        };
+        assert!(logic.apply_chrome_to(&mut desktop));
+        assert!(desktop.open);
+        assert!(!desktop.session_enter_close_dash_on_live);
+        assert!(desktop.session_enter_active);
+    }
+
+    #[test]
     fn xr_chrome_push_does_not_clobber_desktop_session_enter() {
         let mut store = SharedDashLogic {
             session_enter_active: true,
