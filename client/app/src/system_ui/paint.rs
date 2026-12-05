@@ -812,11 +812,11 @@ fn label_is_tier1_ascii(text: &str) -> bool {
 
 /// Board y-up origin for a label em box vertically centered in a GlyphRun rect.
 ///
-/// Latin MSDF ink sits slightly high in the em box; a small downward nudge keeps
-/// field / tab labels optically centered next to icons.
+/// Latin MSDF caps sit high in the em box; nudge down so titles share a midline
+/// with square brand marks / icons.
 #[inline]
 fn glyph_run_origin(panel_h: f32, rect: [f32; 4], size_px: f32) -> (f32, f32) {
-    let y_off = ((rect[3] - size_px) * 0.5).max(0.0) + size_px * 0.12;
+    let y_off = ((rect[3] - size_px) * 0.5).max(0.0) + size_px * 0.18;
     let canvas_top = rect[1] + y_off;
     let origin_y = panel_h - canvas_top - size_px;
     (rect[0], origin_y)

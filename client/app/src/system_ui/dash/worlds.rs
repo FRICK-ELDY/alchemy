@@ -90,32 +90,40 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     {
         let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
         ui.column(NodeKey::new(1))
-            .gap(4)
+            .gap(6)
             .px(0)
             .py(0)
             .w_full()
             .show(|ui| {
                 // Header: brand + title + stepper + locale
+                // py(0)+h=mark: pad must not shrink items_center inner below the brand.
                 ui.row(NodeKey::new(2))
                     .gap(3)
                     .px(0)
                     .py(0)
                     .items_center()
                     .w_full()
-                    .h(44.0)
+                    .h(36.0)
                     .justify_between()
                     .show(|ui| {
-                        ui.row(NodeKey::new(3)).gap(3).items_center().show(|ui| {
-                            ui.brand_mark(NodeKey::new(4), 36.0);
-                            ui.text(NodeKey::new(5), "Alchemy")
-                                .size(TextSize::Lg)
-                                .color(TextColor::Content)
-                                .show();
-                        });
+                        ui.row(NodeKey::new(3))
+                            .gap(3)
+                            .px(0)
+                            .py(0)
+                            .items_center()
+                            .show(|ui| {
+                                ui.brand_mark(NodeKey::new(4), 36.0);
+                                ui.text(NodeKey::new(5), "Alchemy")
+                                    .size(TextSize::Lg)
+                                    .min_h(36.0)
+                                    .color(TextColor::Content)
+                                    .show();
+                            });
                         // Fixed columns + · separators so steps never read as one run-on string.
                         ui.row(NodeKey::new(6))
                             .gap(3)
                             .px(0)
+                            .py(0)
                             .items_center()
                             .show(|ui| {
                                 for (i, (label, active)) in
@@ -402,7 +410,7 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
     {
         let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(body.w, body.h), 0, &mut shaper);
         ui.column(NodeKey::new(1))
-            .gap(4)
+            .gap(6)
             .pad(0)
             .w_full()
             .show(|ui| {
@@ -412,19 +420,26 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
                     .py(0)
                     .items_center()
                     .w_full()
-                    .h(44.0)
+                    .h(36.0)
                     .justify_between()
                     .show(|ui| {
-                        ui.row(NodeKey::new(3)).gap(3).items_center().show(|ui| {
-                            ui.brand_mark(NodeKey::new(4), 36.0);
-                            ui.text(NodeKey::new(5), "Alchemy")
-                                .size(TextSize::Lg)
-                                .color(TextColor::Content)
-                                .show();
-                        });
+                        ui.row(NodeKey::new(3))
+                            .gap(3)
+                            .px(0)
+                            .py(0)
+                            .items_center()
+                            .show(|ui| {
+                                ui.brand_mark(NodeKey::new(4), 36.0);
+                                ui.text(NodeKey::new(5), "Alchemy")
+                                    .size(TextSize::Lg)
+                                    .min_h(36.0)
+                                    .color(TextColor::Content)
+                                    .show();
+                            });
                         ui.row(NodeKey::new(6))
                             .gap(3)
                             .px(0)
+                            .py(0)
                             .items_center()
                             .show(|ui| {
                                 for (i, (label, active)) in

@@ -681,6 +681,7 @@ impl<'a> UiBuilder<'a> {
             color: TextColor::Content,
             align: Align::Start,
             min_w: 0.0,
+            min_h: 0.0,
         }
     }
 
@@ -1334,6 +1335,8 @@ pub struct TextCall<'b, 'a> {
     align: Align,
     /// Minimum advance width (label columns in forms).
     min_w: f32,
+    /// Minimum paint/advance height (match sibling icons / brand marks).
+    min_h: f32,
 }
 
 impl<'b, 'a> TextCall<'b, 'a> {
@@ -1358,14 +1361,20 @@ impl<'b, 'a> TextCall<'b, 'a> {
         self
     }
 
+    /// Grow the glyph box (and row cross) so `items_center` lines up with icons.
+    pub fn min_h(mut self, h: f32) -> Self {
+        self.min_h = h.max(0.0);
+        self
+    }
+
     pub fn show(self) {
         let size = self.ui.text_size_dp(self.size);
         let metrics = self
             .ui
             .shaper
             .measure_line(&self.text, self.ui.theme.font_family, size);
-        // Use the em box (not 1.25 leading) so items_center lines up with icons.
-        let height = metrics.line_height.max(1.0);
+        // Em box, or taller when pairing with brand/icon siblings.
+        let height = metrics.line_height.max(1.0).max(self.min_h);
         // Host Dash tracking (~1.05) + MSDF plane overflow past advance — pad the
         // paint box and the row advance so the next sibling does not sit under ink.
         let ink_w = (metrics.width * 1.12).max(metrics.width + 4.0);
@@ -1471,6 +1480,68 @@ mod tests {
             b.rect
         );
         assert!((a.rect[1] - b.rect[1]).abs() < 1e-3, "same row baseline");
+    }
+
+    #[test]
+    fn column_gap_separates_header_and_title() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        {
+            let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(400.0, 200.0), 0, &mut shaper);
+            ui.column(NodeKey(1))
+                .gap(6)
+                .px(0)
+                .py(0)
+                .w_full()
+                .show(|ui| {
+                    ui.row(NodeKey(2))
+                        .gap(3)
+                        .px(0)
+                        .py(0)
+                        .items_center()
+                        .h(36.0)
+                        .show(|ui| {
+                            ui.brand_mark(NodeKey(3), 36.0);
+                            ui.text(NodeKey(4), "Alchemy")
+                                .size(TextSize::Lg)
+                                .min_h(36.0)
+                                .show();
+                        });
+                    ui.text(NodeKey(5), "Choose where to connect")
+                        .size(TextSize::Xl)
+                        .show();
+                });
+        }
+        let brand = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(3))
+            .unwrap();
+        let alchemy = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(4) && p.kind == PaintKind::GlyphRun)
+            .unwrap();
+        let title = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(5) && p.kind == PaintKind::GlyphRun)
+            .unwrap();
+        let gap = title.rect[1] - (brand.rect[1] + brand.rect[3]);
+        let mid_delta =
+            (alchemy.rect[1] + alchemy.rect[3] * 0.5) - (brand.rect[1] + brand.rect[3] * 0.5);
+        assert!(gap >= 20.0, "column gap too small: {gap}");
+        assert!(
+            mid_delta.abs() < 1.0,
+            "Alchemy box should share brand midline, delta={mid_delta}"
+        );
+        assert!(
+            (alchemy.rect[3] - 36.0).abs() < 1e-3,
+            "Alchemy paint box should match brand height"
+        );
     }
 
     #[test]
