@@ -13,6 +13,7 @@
 //! - Instanced GPU draw (→ `ui-wgpu` / F2).
 //! - Full flex layout engine (no approved layout crate yet; stack only).
 //! - `Scroll` [`UiEventKind`] (F1 omitted; see `event` module).
+//! - CSS-style backdrop blur / frosted glass sampling (G0 = smoke + SDF radius + edge glow).
 
 #![forbid(unsafe_code)]
 
@@ -37,7 +38,10 @@ pub use paint::{
     HitList, HitRect, PaintExtra, PaintIcon, PaintKind, PaintLabel, PaintList, PaintPrim, PrimRange,
 };
 pub use resp::{Breakpoint, Density, PanelSize, Resp};
-pub use style::{Align, ButtonVariant, Justify, TabItem, TabState, TextColor, TextSize};
+pub use style::{
+    Align, BadgeTone, ButtonVariant, FieldAction, FieldActionButton, Justify, ListRowSpec,
+    StatusChipKind, TabItem, TabState, TextColor, TextSize,
+};
 pub use text::{FixedAdvanceShaper, FontId, LineMetrics, ShapedRun, TextShaper};
 pub use theme::{legacy, ColorRoles, MotionTokens, RadiusScale, SpacingScale, TextScale, Theme};
 pub use tween::{Ease, TweenProp, TweenSpec, TweenTable, MAX_TWEENS_PER_PANEL};

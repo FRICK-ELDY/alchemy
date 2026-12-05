@@ -36,8 +36,8 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
         adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
     };
     use alchemy_ui_core::{
-        ButtonVariant, FieldSize, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder,
-        UiFrame,
+        ButtonVariant, FieldAction, FieldActionButton, FieldSize, NodeKey, PanelSize, TextColor,
+        TextSize, Theme, UiBuilder, UiFrame,
     };
     use alchemy_ui_text::DefaultShaper;
 
@@ -61,19 +61,6 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     const FEDERATION_H: f32 = 28.0;
     let content_h = (body.h - FEDERATION_H).max(80.0);
     let panel = PanelSize::new(body.w, content_h);
-
-    let preview_ep = if state.custom_endpoints_manual {
-        state.custom_endpoints()
-    } else {
-        expand_custom(&state.custom_host)
-    };
-    let preview = format!(
-        "{} · {} · {} · {}",
-        step1_preview_host(&preview_ep.auth_url),
-        step1_preview_host(&preview_ep.world_url),
-        step1_preview_host(&preview_ep.assets_url),
-        step1_preview_host(&preview_ep.zenoh_connect)
-    );
 
     let mut host_shown = state.custom_host.clone();
     let focused = state.custom_host_focus;
@@ -124,7 +111,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                     .color(TextColor::Content)
                                     .show();
                             });
-                        // Fixed columns + · separators so steps never read as one run-on string.
+                        // Fixed columns so steps never read as one run-on string.
                         ui.row(NodeKey::new(6))
                             .gap(3)
                             .px(0)
@@ -136,12 +123,6 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                         .iter()
                                         .enumerate()
                                 {
-                                    if i > 0 {
-                                        ui.text(NodeKey::new(80 + i as u32), "·")
-                                            .size(TextSize::Sm)
-                                            .color(TextColor::Muted)
-                                            .show();
-                                    }
                                     ui.text(NodeKey::new(70 + i as u32), *label)
                                         .size(TextSize::Sm)
                                         .min_w(84.0)
@@ -182,31 +163,36 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                 // Direct connect card
                 let direct_selected = state.operator == OperatorKind::Custom;
                 ui.card_ex(NodeKey::new(20), direct_selected, |ui| {
-                    ui.row(NodeKey::new(21))
-                        .gap(4)
-                        .px(0)
-                        .items_center()
-                        .w_full()
-                        .justify_between()
-                        .show(|ui| {
-                            let host_k = step1_widget_key(WidgetId::OperatorCustomHost);
-                            map.bind(host_k, WidgetId::OperatorCustomHost);
-                            ui.field(host_k, &host_shown, focused, field_selected, Some("link"));
-                            let connect_k = step1_widget_key(WidgetId::OperatorCustom);
-                            map.bind(connect_k, WidgetId::OperatorCustom);
-                            ui.button_ex(connect_k, "Connect", ButtonVariant::Primary);
-                        });
+                    let host_k = step1_widget_key(WidgetId::OperatorCustomHost);
+                    map.bind(host_k, WidgetId::OperatorCustomHost);
+                    let connect_k = step1_widget_key(WidgetId::OperatorCustom);
+                    map.bind(connect_k, WidgetId::OperatorCustom);
                     let adv_k = step1_widget_key(WidgetId::OperatorCustomAdvanced);
                     map.bind(adv_k, WidgetId::OperatorCustomAdvanced);
-                    ui.button_ex(
-                        adv_k,
-                        if state.custom_advanced_open {
-                            "Advanced (hide)"
-                        } else {
-                            "Advanced"
-                        },
-                        ButtonVariant::Ghost,
-                    );
+                    let adv_label = if state.custom_advanced_open {
+                        "Advanced (hide)"
+                    } else {
+                        "Advanced"
+                    };
+                    ui.field_with_action(FieldAction {
+                        field_key: host_k,
+                        shown: &host_shown,
+                        focused,
+                        select_all: field_selected,
+                        leading_icon: Some("link"),
+                        actions: &[
+                            FieldActionButton {
+                                key: adv_k,
+                                label: adv_label,
+                                variant: ButtonVariant::Ghost,
+                            },
+                            FieldActionButton {
+                                key: connect_k,
+                                label: "Connect",
+                                variant: ButtonVariant::Primary,
+                            },
+                        ],
+                    });
                     if state.custom_advanced_open {
                         let fields = [
                             (
@@ -302,11 +288,6 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                         });
                                 }
                             });
-                    } else {
-                        ui.text(NodeKey::new(221), &preview)
-                            .size(TextSize::Xs)
-                            .color(TextColor::Muted)
-                            .show();
                     }
                 });
 
@@ -410,7 +391,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
         .retain(|h| h.rect[1] < content_h - 0.5 && h.rect[3] > 1.0);
     offset_adapted_layout(&mut body_layout, body.x, body.y);
 
-    // Body first, then federation on top. Hit-test is rev() — federation wins on the strip.
+    // Body first, then federation on top. Hit-test is rev() — full strip wins (x0138).
     append_adapted_layout(out, &body_layout);
     {
         use crate::system_ui::paint::AdaptedViewBuilder;
@@ -421,7 +402,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
             view.push_control(browse, state.interact(WidgetId::OperatorFederation, BTN));
             view.push_label(
                 Rect::new(browse.x + 10.0, browse.y + 6.0, browse.w - 20.0, 16.0),
-                "Browse federation (Coming soon)",
+                "Browse federation · Coming soon",
                 MUTED,
                 1.0,
             );
@@ -437,19 +418,6 @@ fn step1_widget_key(id: WidgetId) -> alchemy_ui_core::NodeKey {
     let mut h = DefaultHasher::new();
     id.hash(&mut h);
     alchemy_ui_core::NodeKey::new((h.finish() as u32) | 1)
-}
-
-/// Shorten endpoint preview for the closed Advanced strip (x0132).
-fn step1_preview_host(s: &str) -> &str {
-    let s = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .unwrap_or(s);
-    let s = s
-        .strip_prefix("tls/")
-        .or_else(|| s.strip_prefix("tcp/"))
-        .unwrap_or(s);
-    s
 }
 
 pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashState) {
