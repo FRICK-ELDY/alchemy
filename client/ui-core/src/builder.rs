@@ -604,9 +604,9 @@ impl<'a> UiBuilder<'a> {
     /// Width matches the parent content width (same contract as `list_row`) so
     /// Direct / Connections columns stay flush.
     pub fn card_ex(&mut self, key: NodeKey, selected: bool, f: impl FnOnce(&mut Self)) {
-        // pad=8 keeps Direct+Recent fitting above federation on 540p; gap=8 separates Advanced/preview.
+        // pad=8 keeps Direct+Recent fitting on 540p; gap=16 separates Advanced from preview/fields.
         let pad = self.space(2);
-        let gap = self.space(2);
+        let gap = self.space(4);
         let (ox, oy) = self.content_origin();
         let card_w = self.parent_content_width().max(120.0);
         let paint_start = self.paint.prims.len();
@@ -674,6 +674,7 @@ impl<'a> UiBuilder<'a> {
             size: TextSize::Base,
             color: TextColor::Content,
             align: Align::Start,
+            min_w: 0.0,
         }
     }
 
@@ -868,11 +869,13 @@ impl<'a> UiBuilder<'a> {
             let metrics = self
                 .shaper
                 .measure_line(tab.label, self.theme.font_family, size);
+            // Match icon midline: em box height, not a taller fixed label_h.
+            let label_box_h = metrics.line_height.max(1.0).min(label_h);
             let label_r = [
                 label_x,
-                oy + (strip_h - label_h) * 0.5,
+                oy + (strip_h - label_box_h) * 0.5,
                 label_w.min(metrics.width.max(label_w)),
-                label_h,
+                label_box_h,
             ];
             self.emit_glyph_run(
                 tab.key,
@@ -900,13 +903,13 @@ impl<'a> UiBuilder<'a> {
         leading_icon: Option<&'static str>,
     ) {
         let h = self.theme.density.min_hit_dp().clamp(32.0, 40.0);
-        // First child in a row: leave room for a trailing Connect. Later children fill remainder.
+        // First child in a row: leave room for trailing Connect + gap. Later children fill remainder.
         let w = match self.stack.last() {
             Some(top) if matches!(top.axis, Axis::Horizontal) => {
                 let avail = self.parent_content_width();
                 let first = top.child_mains.is_empty();
-                if first && avail > 280.0 {
-                    (avail - 112.0).clamp(160.0, 640.0)
+                if first && avail > 320.0 {
+                    (avail - 148.0).clamp(180.0, 640.0)
                 } else {
                     avail.clamp(80.0, 640.0)
                 }
@@ -1321,6 +1324,8 @@ pub struct TextCall<'b, 'a> {
     size: TextSize,
     color: TextColor,
     align: Align,
+    /// Minimum advance width (label columns in forms).
+    min_w: f32,
 }
 
 impl<'b, 'a> TextCall<'b, 'a> {
@@ -1339,15 +1344,21 @@ impl<'b, 'a> TextCall<'b, 'a> {
         self
     }
 
+    /// Pad advance width so sibling fields share a common left edge.
+    pub fn min_w(mut self, w: f32) -> Self {
+        self.min_w = w.max(0.0);
+        self
+    }
+
     pub fn show(self) {
         let size = self.ui.text_size_dp(self.size);
         let metrics = self
             .ui
             .shaper
             .measure_line(&self.text, self.ui.theme.font_family, size);
-        // Use 1.25 line box for readable UI leading (measure_line em + padding).
-        let height = (metrics.line_height * 1.25).max(metrics.line_height);
-        let width = metrics.width;
+        // Use the em box (not 1.25 leading) so items_center lines up with icons.
+        let height = metrics.line_height.max(1.0);
+        let width = metrics.width.max(self.min_w);
         let (ox, oy) = self.ui.content_origin();
         let mut x = ox;
         if matches!(self.align, Align::Center | Align::End) {

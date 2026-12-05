@@ -90,14 +90,14 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     {
         let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
         ui.column(NodeKey::new(1))
-            .gap(1)
+            .gap(4)
             .px(0)
             .py(0)
             .w_full()
             .show(|ui| {
                 // Header: brand + title + stepper + locale
                 ui.row(NodeKey::new(2))
-                    .gap(2)
+                    .gap(3)
                     .px(0)
                     .py(0)
                     .items_center()
@@ -105,15 +105,15 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                     .h(44.0)
                     .justify_between()
                     .show(|ui| {
-                        ui.row(NodeKey::new(3)).gap(2).items_center().show(|ui| {
+                        ui.row(NodeKey::new(3)).gap(3).items_center().show(|ui| {
                             ui.brand_mark(NodeKey::new(4), 36.0);
                             ui.text(NodeKey::new(5), "Alchemy")
                                 .size(TextSize::Lg)
                                 .color(TextColor::Content)
                                 .show();
                         });
-                        // gap(4)=16dp so "1 Server / 2 Sign in / 3 Home" read as separate steps.
-                        ui.row(NodeKey::new(6)).gap(4).items_center().show(|ui| {
+                        // gap(8)=32dp — step labels must not read as one run-on string.
+                        ui.row(NodeKey::new(6)).gap(8).items_center().show(|ui| {
                             for (i, (label, active)) in
                                 [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
                                     .iter()
@@ -151,7 +151,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                 let direct_selected = state.operator == OperatorKind::Custom;
                 ui.card_ex(NodeKey::new(20), direct_selected, |ui| {
                     ui.row(NodeKey::new(21))
-                        .gap(3)
+                        .gap(5)
                         .items_center()
                         .w_full()
                         .show(|ui| {
@@ -216,13 +216,15 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                 shown.push('_');
                             }
                             ui.row(NodeKey::new(200 + i as u32))
-                                .gap(1)
+                                .gap(4)
                                 .items_center()
                                 .w_full()
                                 .show(|ui| {
+                                    // Fixed label column so Auth/World/Assets/Relay fields share an edge.
                                     ui.text(NodeKey::new(210 + i as u32), field.label())
                                         .size(TextSize::Xs)
                                         .color(TextColor::Muted)
+                                        .min_w(80.0)
                                         .show();
                                     ui.field(nk, &shown, f_focus, selected, None);
                                 });
@@ -388,12 +390,12 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
     {
         let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(body.w, body.h), 0, &mut shaper);
         ui.column(NodeKey::new(1))
-            .gap(2)
+            .gap(4)
             .pad(0)
             .w_full()
             .show(|ui| {
                 ui.row(NodeKey::new(2))
-                    .gap(2)
+                    .gap(3)
                     .px(0)
                     .py(0)
                     .items_center()
@@ -401,14 +403,14 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
                     .h(44.0)
                     .justify_between()
                     .show(|ui| {
-                        ui.row(NodeKey::new(3)).gap(2).items_center().show(|ui| {
+                        ui.row(NodeKey::new(3)).gap(3).items_center().show(|ui| {
                             ui.brand_mark(NodeKey::new(4), 36.0);
                             ui.text(NodeKey::new(5), "Alchemy")
                                 .size(TextSize::Lg)
                                 .color(TextColor::Content)
                                 .show();
                         });
-                        ui.row(NodeKey::new(6)).gap(4).items_center().show(|ui| {
+                        ui.row(NodeKey::new(6)).gap(8).items_center().show(|ui| {
                             for (i, (label, active)) in
                                 [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
                                     .iter()
