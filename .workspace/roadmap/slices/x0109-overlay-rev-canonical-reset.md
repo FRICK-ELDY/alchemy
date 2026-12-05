@@ -20,7 +20,7 @@
 
 ### 契約（x009e との関係）
 
-- **host clear**（dormant / takeover / lease expire / nominate）: 従来どおり entries 破棄 + **overlay rev bump**（canonical 不変のため）
+- **host clear**（dormant / takeover / lease expire / accept cutover；#445 nominate は対象外）: 従来どおり entries 破棄 + **overlay rev bump**（canonical 不変のため）
 - **canonical advance**（save / scene CAS）: overlay rev → **0**（save は entries も空；scene CAS は `json_set` で rev のみ）
 - **空 Save 冪等**（x00b7）: entries 空かつ patches 空なら CAS しない → overlay rev も据え置き。ceiling 復旧は scene CAS か非空 Save に寄せる（空 Save で canon を進めてまで reset しない）
 

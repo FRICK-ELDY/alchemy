@@ -46,7 +46,7 @@ defmodule World.RoomsTest do
     assert {:ok, %Room{room_key: ^key1, room_key_epoch: 1}} = Room.get_by_room_id("rk-narrow")
   end
 
-  test "accept_handover grants lease only to candidate (x00a1)" do
+  test "accept_handover grants lease only to candidate (x00a1 / #445)" do
     owner = "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1"
     guest = "a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2"
     other = "a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3"
@@ -55,9 +55,11 @@ defmodule World.RoomsTest do
     assert {:ok, _} = Rooms.activate_as_host("ho-acc", owner)
     assert {:ok, _} = Rooms.set_eligible_host_subs("ho-acc", owner, [guest])
     assert {:ok, nominated} = Rooms.handover("ho-acc", owner, guest)
-    assert nominated.state == "dormant"
+    # #445: nominate keeps prior live host (make-before-break).
+    assert nominated.state == "active"
     assert nominated.handover_candidate_sub == guest
-    assert nominated.active_host_sub == nil
+    assert nominated.active_host_sub == owner
+    assert match?(%DateTime{}, nominated.host_lease_expires_at)
 
     assert {:error, :forbidden_host} = Rooms.accept_handover("ho-acc", other)
     assert {:ok, accepted} = Rooms.accept_handover("ho-acc", guest)
@@ -445,7 +447,7 @@ defmodule World.RoomsTest do
              Rooms.takeover("claim-ttl", guest_b)
   end
 
-  test "handover and takeover CAS (x0080 / x00a1)" do
+  test "handover and takeover CAS (x0080 / x00a1 / #445)" do
     guest = "88888888-8888-8888-8888-888888888888"
     assert {:ok, "ht-1", _, _} = Rooms.create("ht-1", @owner)
     assert {:ok, _} = Rooms.activate_as_host("ht-1", @owner)
@@ -454,15 +456,16 @@ defmodule World.RoomsTest do
 
     assert {:ok,
             %Room{
-              active_host_sub: nil,
-              state: "dormant",
+              active_host_sub: @owner,
+              state: "active",
               handover_candidate_sub: ^guest,
               owner_sub: @owner
             }} = Rooms.handover("ht-1", @owner, guest)
 
-    # Pending candidate blocks takeover / owner host-token claim (x00a1).
+    # Pending candidate blocks takeover; prior host may stay live (#445).
     assert {:error, :conflict} = Rooms.takeover("ht-1", guest)
-    assert {:error, :forbidden_host} = Rooms.activate_as_host("ht-1", @owner)
+    assert {:ok, _} = Rooms.activate_as_host("ht-1", @owner)
+    assert {:error, :forbidden_host} = Rooms.activate_as_host("ht-1", guest)
 
     assert {:ok, %Room{active_host_sub: ^guest, state: "dormant", handover_candidate_sub: nil}} =
              Rooms.accept_handover("ht-1", guest)
@@ -524,7 +527,42 @@ defmodule World.RoomsTest do
              Rooms.get("ho-sw")
   end
 
-  test "owner may re-nominate pending handover candidate (x00a1)" do
+  test "active lease expiry keeps unexpired handover candidate (#445)" do
+    owner = "f3f3f3f3-f3f3-f3f3-f3f3-f3f3f3f3f3f3"
+    guest = "f4f4f4f4-f4f4-f4f4-f4f4-f4f4f4f4f4f4"
+    assert {:ok, "ho-keep", _, _} = Rooms.create("ho-keep", owner)
+    assert {:ok, _} = Rooms.activate_as_host("ho-keep", owner)
+    assert {:ok, _} = Rooms.set_eligible_host_subs("ho-keep", owner, [guest])
+    assert {:ok, nominated} = Rooms.handover("ho-keep", owner, guest)
+    assert nominated.state == "active"
+    assert nominated.handover_candidate_sub == guest
+
+    past = DateTime.utc_now() |> DateTime.add(-60, :second) |> DateTime.truncate(:second)
+
+    assert {:ok, _} =
+             World.Repo.query(
+               """
+               UPDATE rooms
+               SET host_lease_expires_at = ?
+               WHERE room_id = ?
+               """,
+               [past, "ho-keep"]
+             )
+
+    assert {1, 0} = Rooms.expire_due_host_leases()
+
+    assert {:ok,
+            %Room{
+              state: "dormant",
+              active_host_sub: nil,
+              handover_candidate_sub: ^guest
+            }} = Rooms.get("ho-keep")
+
+    assert {:ok, %Room{active_host_sub: ^guest, state: "dormant", handover_candidate_sub: nil}} =
+             Rooms.accept_handover("ho-keep", guest)
+  end
+
+  test "owner may re-nominate pending handover candidate (x00a1 / #445)" do
     owner = "e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5"
     guest_a = "e6e6e6e6-e6e6-e6e6-e6e6-e6e6e6e6e6e6"
     guest_b = "e7e7e7e7-e7e7-e7e7-e7e7-e7e7e7e7e7e7"
@@ -533,9 +571,12 @@ defmodule World.RoomsTest do
     assert {:ok, _} = Rooms.set_eligible_host_subs("ho-ren", owner, [guest_a, guest_b])
     assert {:ok, first} = Rooms.handover("ho-ren", owner, guest_a)
     assert first.handover_candidate_sub == guest_a
+    assert first.state == "active"
+    assert first.active_host_sub == owner
     assert {:ok, second} = Rooms.handover("ho-ren", owner, guest_b)
     assert second.handover_candidate_sub == guest_b
-    assert second.state == "dormant"
+    assert second.state == "active"
+    assert second.active_host_sub == owner
   end
 
   test "canonical append rejects when composed with overlay would exceed budget (x00a2)" do

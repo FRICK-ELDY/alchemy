@@ -29,7 +29,7 @@
 ```
 owner_sub ──永続──► Room 定義（dormant でも残る）
 active_host_sub ──lease──► Session active（Public に出る）
-handover(target) ──world──► active_host_sub = target | dormant
+handover(target) ──world──► candidate 記録（prior host 維持・#445）→ accept で claim
 Zenoh HandoverNotice ──hint only──► 指名先が world を確認して Host Token
 ```
 
@@ -46,7 +46,7 @@ Zenoh HandoverNotice ──hint only──► 指名先が world を確認して
 
 | 経路 | 認可 | 効果 |
 |:---|:---|:---|
-| `POST /api/v1/rooms/:id/handover` `{ target_sub }` | caller = `active_host_sub` または `owner_sub` | 指名 → candidate + **dormant**（lease なし；x00a1）；`null` → dormant + claim/candidate クリア |
+| `POST /api/v1/rooms/:id/handover` `{ target_sub }` | caller = `active_host_sub` または `owner_sub` | 指名 → candidate 記録・**prior host/lease 維持**（x00a1 / #445）；`null` → dormant + claim/candidate クリア |
 | `POST /api/v1/rooms/:id/takeover` | Visibility ACL + CAS（unclaimed dormant / lease 切れ） | `active_host_sub = caller`・**dormant**（#308: lease / Public live は初回 host mutating） |
 | Host Token 発行 | 上記「保証する」の host 条件 | 不一致は 403。**#308**: 発行だけでは `active` にしない |
 | `GET /api/v1/rooms` | 既存 visibility | 要約に `state` / `active_host_sub`。稼働投影は `active` のみ（クエリで mine は dormant 可） |

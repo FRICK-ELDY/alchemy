@@ -250,16 +250,17 @@ defmodule World.Rooms.Lease do
   end
 
   @doc """
-  x0080 / x00a1 / #308: Graceful Handover stage A. Caller must be live/claimed
+  x0080 / x00a1 / #308 / **#445**: Graceful Handover stage A. Caller must be live/claimed
   `active_host_sub` or `owner_sub`.
 
-  `target_sub` binary → record `handover_candidate_sub` and go **dormant** (no live lease).
-  Target must be `owner_sub` or listed in `eligible_host_subs` (denied → `:invalid_target`).
-  While a candidate is already pending, another `target_sub` **replaces** it (re-nominate;
-  cancel via `nil` is not required first).
+  `target_sub` binary → record `handover_candidate_sub` only (**keep** current
+  `active_host_sub` / `state` / live or claim lease — make-before-break; no host gap on
+  nominate). Target must be `owner_sub` or listed in `eligible_host_subs`
+  (denied → `:invalid_target`). While a candidate is already pending, another
+  `target_sub` **replaces** it (re-nominate; cancel via `nil` is not required first).
   `nil` → dormant and clear candidate / claim. Does not change `owner_sub`.
-  Live lease is granted only via host mutating proof (`activate_as_host` / renew) after
-  `accept_handover/2` claim (or owner resume / takeover claim).
+  Live Public lease after cutover is via host mutating proof (`activate_as_host` / renew)
+  following `accept_handover/2` claim (or owner resume / takeover claim).
   """
   @spec handover(room_id(), owner_sub(), owner_sub() | nil) ::
           {:ok, Room.t()}
@@ -311,11 +312,13 @@ defmodule World.Rooms.Lease do
   end
 
   @doc """
-  x00a1 / #308: Handover stage B — caller must equal unexpired `handover_candidate_sub`.
+  x00a1 / #308 / **#445**: Handover stage B — caller must equal unexpired
+  `handover_candidate_sub`.
 
-  CAS records claimed host (`active_host_sub`) while staying **dormant**. Sets
-  `host_lease_expires_at` as a **claim TTL** (`:host_claim_ttl_seconds`, default 900;
-  Public still requires `state=active`). Expired claims are projected clear on read and swept.
+  CAS records claimed host (`active_host_sub`) while staying **dormant**, including when
+  the previous host was still **live** (cutover steal). Sets `host_lease_expires_at` as a
+  **claim TTL** (`:host_claim_ttl_seconds`, default 900; Public still requires
+  `state=active`). Expired claims are projected clear on read and swept.
   """
   @spec accept_handover(room_id(), owner_sub()) ::
           {:ok, Room.t()}
@@ -452,13 +455,14 @@ defmodule World.Rooms.Lease do
     _ = expire_due_handover_candidates(now)
     {claim_cleared, claim_blocked} = expire_due_host_claims(now)
 
+    # #445: do not clear unexpired handover_candidate_* here — nominate may keep a
+    # live host; lease expiry must leave the candidate for accept. Candidate TTL is
+    # expire_due_handover_candidates/1.
     sql = """
     UPDATE rooms
     SET active_host_sub = NULL,
         state = 'dormant',
         host_lease_expires_at = NULL,
-        handover_candidate_sub = NULL,
-        handover_candidate_expires_at = NULL,
         session_overlay = #{cleared_overlay_sql()},
         updated_at = CURRENT_TIMESTAMP
     WHERE state = 'active'
@@ -804,19 +808,16 @@ defmodule World.Rooms.Lease do
     end
   end
 
-  # x00a1: nominate stores candidate and goes dormant — no lease until accept.
+  # #445: nominate records candidate only — keep live/claimed host (make-before-break).
+  # Overlay stays until accept (host identity unchanged on nominate).
   defp cas_handover_nominate(room_id, caller_sub, target_sub) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
     cand_expires = DateTime.add(now, host_lease_ttl_seconds(), :second)
 
     sql = """
     UPDATE rooms
-    SET active_host_sub = NULL,
-        state = 'dormant',
-        host_lease_expires_at = NULL,
-        handover_candidate_sub = ?,
+    SET handover_candidate_sub = ?,
         handover_candidate_expires_at = ?,
-        session_overlay = #{cleared_overlay_sql()},
         updated_at = CURRENT_TIMESTAMP
     WHERE room_id = ?
       AND (
@@ -824,7 +825,6 @@ defmodule World.Rooms.Lease do
         OR (state = 'dormant' AND active_host_sub = ?)
         OR owner_sub = ?
       )
-      AND #{overlay_clear_headroom_sql()}
     """
 
     case World.Repo.query(sql, [
@@ -836,12 +836,13 @@ defmodule World.Rooms.Lease do
            caller_sub
          ]) do
       {:ok, %{num_rows: 1}} -> get_room(room_id)
-      {:ok, %{num_rows: 0}} -> miss_after_overlay_clear(room_id)
+      {:ok, %{num_rows: 0}} -> {:error, :conflict}
       {:error, error} -> storage_error(error, :handover)
     end
   end
 
   # #308: accept claims host credential — dormant + claim TTL (Public stays empty).
+  # #445: may steal from a still-live previous host (cutover after nominate keep-alive).
   # x010e: refuse if caller landed on denied_subs between authorize and CAS.
   defp cas_handover_accept(room_id, caller_sub) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
@@ -860,11 +861,6 @@ defmodule World.Rooms.Lease do
       AND handover_candidate_sub = ?
       AND handover_candidate_expires_at IS NOT NULL
       AND handover_candidate_expires_at > ?
-      AND (
-        state = 'dormant'
-        OR host_lease_expires_at IS NULL
-        OR host_lease_expires_at <= ?
-      )
       AND NOT EXISTS (
         SELECT 1 FROM json_each(COALESCE(denied_subs, '[]')) WHERE value = ?
       )
@@ -876,7 +872,6 @@ defmodule World.Rooms.Lease do
            claim_expires,
            room_id,
            caller_sub,
-           now,
            now,
            caller_sub
          ]) do

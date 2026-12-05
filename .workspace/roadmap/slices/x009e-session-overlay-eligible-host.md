@@ -13,14 +13,14 @@
 |:---|:---|
 | `POST/DELETE …/overlay/entries` は active_host のみ（scene writer 不要）。**atomic packed CAS**（SQL が canon+overlay 双方を WHERE） | overlay → canonical の Save/merge UI |
 | GET `…/scene` と ManifestSeal は **composed**（canonical entries ∥ overlay entries）。`revision` は pack(canonical, overlay) | PlaceRead Grant が overlay-only hash を永続保証すること |
-| **ホスト交代 / dormant** で overlay entries を破棄し **overlay revision を +1**（packed 単調・GenRev 後退なし）。対象: dormant・lease expire・takeover・expired activate・**nominate handover**。self-renew は保持 | crash 瞬間の in-flight overlay HTTP；同一 revision での content 差替え |
+| **ホスト交代 / dormant** で overlay entries を破棄し **overlay revision を +1**（packed 単調・GenRev 後退なし）。対象: dormant・lease expire・takeover・expired activate・**accept cutover**（#445: nominate は維持）。self-renew は保持 | crash 瞬間の in-flight overlay HTTP；同一 revision での content 差替え |
 | inventory host HTTP は **overlay** 経路（session 寿命）。非 writer takeover host でも take-out 可 | セッションまたぎの inventory 永続（Save 後続） |
 | takeover は visibility に加え **owner または `eligible_host_subs`**。空リスト = owner のみ。`PUT …/eligible_hosts` で owner が設定 | 署名付き HostDelegation JWT（台帳リストで代替）；candidate opt-in 二段階（P1-4） |
 | 否定系: 非 eligible の takeover → 403；lease 期限切れ takeover/activate 後に前ホスト overlay mesh が残らない | Dash Permissions UI |
 
 ### packed revision
 
-`revision = canonical_revision * 1_000_000 + overlay_revision`（各成分 < 1e6）。host は GET / mutation 応答の `revision` をそのまま CAS に使う。**host clear**（dormant / takeover / lease expire / nominate）時は revision を 0 に戻さず **bump** する（canonical 不変のため同一 `host_generation` での GenRev RejectRegression を避ける）。**canonical 更新**（save / scene CAS）では overlay rev → **0**（[x0109](x0109-overlay-rev-canonical-reset.md)；`pack(c+1, 0)` で単調）。stride 直前の host clear は **fail-closed**（`:invalid_revision`；CAS 競合の `:conflict` と区別）。compose は壊れた / overflow revision も `:invalid_revision`。lease sweeper は stride ブロックを `err_count` に計上。
+`revision = canonical_revision * 1_000_000 + overlay_revision`（各成分 < 1e6）。host は GET / mutation 応答の `revision` をそのまま CAS に使う。**host clear**（dormant / takeover / lease expire / accept cutover）時は revision を 0 に戻さず **bump** する（canonical 不変のため同一 `host_generation` での GenRev RejectRegression を避ける；#445 nominate は clear しない）。**canonical 更新**（save / scene CAS）では overlay rev → **0**（[x0109](x0109-overlay-rev-canonical-reset.md)；`pack(c+1, 0)` で単調）。stride 直前の host clear は **fail-closed**（`:invalid_revision`；CAS 競合の `:conflict` と区別）。compose は壊れた / overflow revision も `:invalid_revision`。lease sweeper は stride ブロックを `err_count` に計上。
 
 ---
 

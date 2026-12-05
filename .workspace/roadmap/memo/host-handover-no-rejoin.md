@@ -48,7 +48,7 @@ protocol が禁じているのは「host 交代」ではなく **「world の証
 
 1. **旧 host を先に止めている**: `session_flow.rs` `worlds_leave` が `maybe_handover_before_leave` の直後に `stop_supervised_host`。新 host が旧 host から状態を取れない
 2. **planned handover 起動が未使用**: host-server には `ALCHEMY_HOST_BOOT_MODE=planned_handover` + `ALCHEMY_PREV_HOST_PUB` で `…/sim_state` を取得して再開する経路があるが、`client/app` はこれを設定しない（新 host は常に cold start）
-3. **world が指名と同時に dormant**: x00a1 nominate で `active_host_sub = null`・`dormant`。一覧から消え、host 空白期間ができる
+3. **world が指名と同時に dormant**: ~~x00a1 nominate で `active_host_sub = null`・`dormant`~~ → **#445 で解消**（nominate は candidate のみ記録し旧 host / lease を維持。accept で cutover claim）
 4. **client が generation 上昇で世界を空にする**: `scene.rs` `reset_for_host_generation` が `WorldView`・scene meshes・`box_defs` を全消去 → 実質ローディング
 5. **フレーム停止 10 秒で Dash 強制オープン**: `session_flow.rs` の stall 経路が Room タブの Waiting へ切り替える
 

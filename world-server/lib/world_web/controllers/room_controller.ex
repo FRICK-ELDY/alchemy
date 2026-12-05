@@ -536,7 +536,8 @@ defmodule WorldWeb.RoomController do
   end
 
   @doc """
-  x00a1: Graceful Handover stage A — nominate candidate (dormant) or null → dormant.
+  x00a1 / #445: Graceful Handover stage A — nominate candidate (keeps prior host) or
+  null → dormant.
   """
   def handover(conn, %{"room_id" => room_id} = params) do
     with {:ok, caller_sub} <- resolve_sub(conn, params),

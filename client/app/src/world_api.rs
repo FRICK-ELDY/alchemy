@@ -28,7 +28,7 @@ pub struct RoomSummary {
     pub state: String,
     #[serde(default)]
     pub active_host_sub: Option<String>,
-    /// x00a1: nominated candidate waiting for accept (dormant until then).
+    /// x00a1 / #445: nominated candidate waiting for accept (prior host may still be live).
     #[serde(default)]
     pub handover_candidate_sub: Option<String>,
 }
@@ -52,10 +52,9 @@ pub fn waiting_claimed_by_local(summary: &RoomSummary, local_sub: &str) -> bool 
 }
 
 /// Waiting Host Rescue / auto-start: pending nominate **or** already claimed by local (#308).
+///
+/// #445: nominate keeps the prior host live, so a pending candidate may see `state=active`.
 pub fn waiting_should_host(summary: &RoomSummary, local_sub: &str) -> bool {
-    if summary.state != "dormant" {
-        return false;
-    }
     if summary
         .handover_candidate_sub
         .as_deref()
@@ -210,7 +209,8 @@ pub fn get_room(world_url: &str, access_token: &str, room_id: &str) -> Result<Ro
     }
 }
 
-/// Graceful Handover stage A (`target_sub = None` → dormant). Nominates candidate without lease (x00a1).
+/// Graceful Handover stage A (`target_sub = None` → dormant).
+/// Nominates candidate while keeping the prior host live (#445 / x00a1).
 pub fn handover(
     world_url: &str,
     access_token: &str,
@@ -366,6 +366,11 @@ mod tests {
     fn waiting_should_host_covers_nominate_and_claim() {
         let me = "me";
         assert!(waiting_should_host(&summary("dormant", None, Some(me)), me));
+        // #445: nominate keeps prior host live — candidate may see active.
+        assert!(waiting_should_host(
+            &summary("active", Some("prior"), Some(me)),
+            me
+        ));
         assert!(waiting_claimed_by_local(
             &summary("dormant", Some(me), None),
             me
@@ -380,5 +385,9 @@ mod tests {
             me
         ));
         assert!(!waiting_should_host(&summary("dormant", None, None), me));
+        assert!(!waiting_should_host(
+            &summary("active", Some("prior"), None),
+            me
+        ));
     }
 }
