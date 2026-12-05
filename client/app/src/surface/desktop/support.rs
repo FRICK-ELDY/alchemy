@@ -22,6 +22,14 @@ pub(super) fn publish_inventory_mirror_from_ui(ui: &SystemUi, shared: &SharedSta
     );
 }
 
+/// Publish Worlds catalog + status to the XR worlds mirror (x0124).
+pub(super) fn publish_worlds_mirror_from_ui(ui: &SystemUi, shared: &SharedState) {
+    shared.publish_worlds_mirror(
+        ui.state.worlds_rooms.clone(),
+        ui.state.worlds_status.clone(),
+    );
+}
+
 /// Catalog `owner_sub` for the given room id (empty → `None`).
 pub(super) fn catalog_owner_sub_for_room(ui: &SystemUi, room_id: &str) -> Option<String> {
     ui.state

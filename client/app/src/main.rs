@@ -259,6 +259,8 @@ fn main() -> Result<()> {
         dash: Mutex::new(crate::system_ui::SharedDashStore::default()),
         inventory_peer_actions: Mutex::new(Vec::new()),
         inventory_mirror: Mutex::new(crate::system_ui::InventoryMirror::default()),
+        worlds_peer_actions: Mutex::new(Vec::new()),
+        worlds_mirror: Mutex::new(crate::system_ui::WorldsMirror::default()),
         host_supervisor: Arc::new(crate::host_supervisor::HostSupervisor::default()),
         presence_peer_subs: Mutex::new(Vec::new()),
         epoch: crate::epoch_view::EpochViewState::new(),

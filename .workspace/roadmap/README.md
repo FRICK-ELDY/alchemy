@@ -337,7 +337,7 @@ depends_on: [x0006]
 | x0121 | — | done | XR Emulator 起動・対話入力（P1） | [x0121-xr-emulator.md](slices/x0121-xr-emulator.md) |
 | x0122 | — | done | XR Emulator スクリプト再生・キャプチャ（P2） | [x0122-xr-emulator-script.md](slices/x0122-xr-emulator-script.md) |
 | x0123 | — | done | PCVR XR Organizing: Create→Start + Host Rescue（Desktop 委譲） | [x0123-xr-pcvr-organizing-host.md](slices/x0123-xr-pcvr-organizing-host.md) |
-| x0124 | — | planned | PCVR XR Worlds HTTP 全般委譲（Refresh/Join/Kick/Takeover） | [x0124-xr-pcvr-worlds-http.md](slices/x0124-xr-pcvr-worlds-http.md) |
+| x0124 | — | done | PCVR XR Worlds HTTP 全般委譲（Refresh/Join/Kick/Takeover） | [x0124-xr-pcvr-worlds-http.md](slices/x0124-xr-pcvr-worlds-http.md) |
 | x0125 | — | done | PCVR XR Session Enter オーバーレイ同期（Start ロード） | [x0125-xr-session-enter-overlay.md](slices/x0125-xr-session-enter-overlay.md) |
 | x0126 | — | done | Step1: FRICK public リスト入口（文言・レイアウト） | [x0126-step1-frick-public-list.md](slices/x0126-step1-frick-public-list.md) |
 | x0127 | — | done | 接続先 Advanced: auth/world/assets/relay 個別（relay 別ホスト可） | [x0127-connection-endpoints-advanced.md](slices/x0127-connection-endpoints-advanced.md) |
@@ -358,7 +358,7 @@ depends_on: [x0006]
 | x0142 | — | done | 上下バー＋中央シェルの余白と角丸 | [x0142-chrome-float-gaps.md](slices/x0142-chrome-float-gaps.md) |
 | x0143 | — | active | Step1/Sign in 下バーを共通5タブで無効表示 | [x0143-lock-strip-prune.md](slices/x0143-lock-strip-prune.md) |
 
-**現在の次:** **[x0124](slices/x0124-xr-pcvr-worlds-http.md)** Worlds HTTP 全般委譲（x0123/x0125 **done**）。オンボーディング接続先レーン: [x0126](slices/x0126-step1-frick-public-list.md)〜[x0129](slices/x0129-settings-connection-profile.md) **done**。[x0130](slices/x0130-step1-g0-glass-cards.md)〜[x0132](slices/x0132-step1-layout-density.md) Step1 G0／密度 **done**。[x0133](slices/x0133-theme-accent-teal.md)〜[x0142](slices/x0142-chrome-float-gaps.md) Accent／shell／フローティング余白 **done**。[x0143](slices/x0143-lock-strip-prune.md) locked strip 整理 **active**。XR Emulator P0–P2 **done**。他候補: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** **[x0143](slices/x0143-lock-strip-prune.md)** locked strip 整理 **active**。PCVR Worlds HTTP 委譲 [x0124](slices/x0124-xr-pcvr-worlds-http.md)／x0123／x0125 **done**。オンボーディング接続先レーン: [x0126](slices/x0126-step1-frick-public-list.md)〜[x0129](slices/x0129-settings-connection-profile.md) **done**。[x0130](slices/x0130-step1-g0-glass-cards.md)〜[x0132](slices/x0132-step1-layout-density.md) Step1 G0／密度 **done**。[x0133](slices/x0133-theme-accent-teal.md)〜[x0142](slices/x0142-chrome-float-gaps.md) Accent／shell／フローティング余白 **done**。XR Emulator P0–P2 **done**。他候補: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
 次の空き番号は **`x012a`**（`x0130`–`x0143` は採番済）。

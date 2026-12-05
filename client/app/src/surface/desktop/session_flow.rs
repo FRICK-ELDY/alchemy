@@ -16,7 +16,7 @@ use crate::auth;
 use crate::operator_prefs::{self, endpoints_for, OperatorKind};
 use crate::room::install_host_inventory_token;
 use crate::scene::SharedState;
-use crate::system_ui::{DashTab, OnboardingShell, SystemUi};
+use crate::system_ui::{DashTab, MainHubTab, OnboardingShell, SystemUi, WorldsPeerRequest};
 use crate::world_api;
 use crate::{bind_room_after_join, close_zenoh, join_room_with_access, leave_room};
 
@@ -27,7 +27,9 @@ use super::job::{
     arm_auth_job, discard_auth_job, send_enter_progress, spawn_auth_http, stop_host_if_job_current,
     AuthJobOutcome,
 };
-use super::support::{publish_inventory_mirror_from_ui, stop_supervised_host};
+use super::support::{
+    publish_inventory_mirror_from_ui, publish_worlds_mirror_from_ui, stop_supervised_host,
+};
 
 /// Success UI after a deferred [`bind_room_after_join`] (one frame of enter overlay).
 enum PendingBindSuccess {
@@ -253,12 +255,12 @@ fn apply_auth_outcome(
         AuthJobOutcome::WorldsList { result, mine_only } => {
             // Stale completion after logout / account switch — drop payload.
             if ui.state.home_logged_in_as.is_none() {
-                clear_worlds_catalog(ui);
+                clear_worlds_catalog(ui, shared);
                 ui.mark_dash_logic_dirty();
                 ui.rebuild();
                 return;
             }
-            let organizing = ui.state.main_hub_tab == crate::system_ui::MainHubTab::Organizing;
+            let organizing = ui.state.main_hub_tab == MainHubTab::Organizing;
             if !worlds_list_matches_hub_tab(mine_only, organizing) {
                 // Mismatched tab (Participation ↔ Organizing race). poll_auth_job re-refreshes.
                 return;
@@ -278,6 +280,7 @@ fn apply_auth_outcome(
                     ui.state.clamp_worlds_catalog_scroll();
                     ui.state.worlds_status =
                         format!("{} visible room(s)", ui.state.worlds_rooms.len());
+                    publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();
                     ui.rebuild();
                 }
@@ -288,6 +291,7 @@ fn apply_auth_outcome(
                     ui.state.worlds_catalog_scroll = 0;
                     ui.state.worlds_catalog_scroll_accum = 0.0;
                     ui.state.worlds_status = format!("Catalog failed: {err}");
+                    publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();
                     ui.rebuild();
                     log::warn!("worlds catalog failed: {err}");
@@ -525,7 +529,7 @@ pub(super) fn auth_logout(
     leave_room(shared, zenoh);
     stop_supervised_host(shared);
     clear_worlds_session_shell(ui);
-    clear_worlds_catalog(ui);
+    clear_worlds_catalog(ui, shared);
     if let Ok(mut gate) = shared.auth.lock() {
         gate.clear_session();
     }
@@ -1018,10 +1022,10 @@ pub(super) fn worlds_leave(
     };
     ui.state.tab = DashTab::Home;
     ui.state.shell = OnboardingShell::MainHub;
-    ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
+    ui.state.main_hub_tab = MainHubTab::Participation;
     ui.mark_dash_chrome_dirty();
     // Clear stale rows immediately, then replace via GET (status set by refresh helper).
-    clear_worlds_catalog(ui);
+    clear_worlds_catalog(ui, shared);
     start_worlds_catalog_refresh(ui, shared, auth_job);
     ui.rebuild();
 }
@@ -1334,12 +1338,136 @@ pub(super) fn clear_worlds_session_shell(ui: &mut SystemUi) {
 }
 
 /// Drop catalog + selection (logout / XR leave). Does not touch session shell flags.
-pub(super) fn clear_worlds_catalog(ui: &mut SystemUi) {
+/// Publishes an empty [`WorldsMirror`] so XR drops stale rows (x0124).
+pub(super) fn clear_worlds_catalog(ui: &mut SystemUi, shared: &SharedState) {
     ui.state.worlds_rooms.clear();
     ui.state.worlds_selected = None;
     ui.state.worlds_catalog_scroll = 0;
     ui.state.worlds_catalog_scroll_accum = 0.0;
     ui.state.worlds_status.clear();
+    publish_worlds_mirror_from_ui(ui, shared);
+}
+
+/// Apply XR Worlds payloads into Desktop Dash (no SharedState). Used by unit tests + drain.
+///
+/// Returns `None` when the request cannot proceed (status already set on `ui`).
+fn prepare_worlds_peer_ui(
+    ui: &mut SystemUi,
+    req: &WorldsPeerRequest,
+) -> Option<crate::system_ui::UiAction> {
+    use crate::system_ui::UiAction;
+    match req {
+        WorldsPeerRequest::Refresh { mine_only } => {
+            ui.state.worlds_mine_only = *mine_only;
+            ui.state.main_hub_tab = if *mine_only {
+                MainHubTab::Organizing
+            } else {
+                MainHubTab::Participation
+            };
+            Some(UiAction::WorldsRefresh)
+        }
+        WorldsPeerRequest::JoinRoom => Some(UiAction::JoinRoom),
+        WorldsPeerRequest::JoinGuest { room_id } => {
+            if room_id.trim().is_empty() {
+                ui.state.worlds_status = "Select a room first".into();
+                ui.rebuild();
+                return None;
+            }
+            if !ui.state.worlds_rooms.iter().any(|(id, ..)| id == room_id) {
+                ui.state.worlds_status = "Select a room first (refresh catalog if empty)".into();
+                ui.rebuild();
+                return None;
+            }
+            ui.state.worlds_selected = Some(room_id.clone());
+            Some(UiAction::WorldsJoinGuest)
+        }
+        WorldsPeerRequest::HostRoom { room_id } => {
+            if room_id.trim().is_empty() {
+                ui.state.worlds_status = "Select a room to host".into();
+                ui.rebuild();
+                return None;
+            }
+            if !ui.state.worlds_rooms.iter().any(|(id, ..)| id == room_id) {
+                ui.state.worlds_status = "Select a room to host (refresh catalog if empty)".into();
+                ui.rebuild();
+                return None;
+            }
+            ui.state.worlds_selected = Some(room_id.clone());
+            Some(UiAction::WorldsHostRoom)
+        }
+        WorldsPeerRequest::Takeover => Some(UiAction::WorldsTakeover),
+        WorldsPeerRequest::Kick { target_sub } => {
+            let target = target_sub.trim();
+            if target.is_empty() {
+                ui.state.room_kick_status = "Enter a target sub to kick".into();
+                ui.mark_dash_form_dirty();
+                ui.rebuild();
+                return None;
+            }
+            ui.state.room_kick_sub = target.to_string();
+            Some(UiAction::RoomKick)
+        }
+    }
+}
+
+/// Map XR Worlds peer request → Desktop `UiAction`, applying XR payloads into local state.
+///
+/// Returns `None` when the request cannot run (missing selection / form lock); status is set.
+pub(super) fn apply_worlds_peer_request(
+    ui: &mut SystemUi,
+    shared: &SharedState,
+    req: &WorldsPeerRequest,
+) -> Option<crate::system_ui::UiAction> {
+    match req {
+        WorldsPeerRequest::JoinRoom => {
+            // Form (`home_room_id`) must be pulled before take — lock failure re-queues.
+            if !ui.force_pull_dash_form(&shared.dash) {
+                log::warn!("worlds peer: defer JoinRoom — dash lock failed (re-queued)");
+                if let Ok(mut q) = shared.worlds_peer_actions.lock() {
+                    q.push(WorldsPeerRequest::JoinRoom);
+                }
+                return None;
+            }
+            let _ = ui.pull_dash_store(&shared.dash);
+        }
+        WorldsPeerRequest::HostRoom { room_id } => {
+            // server_operator lives in form; force-pull so XR toggle is not lost to Desktop dirty.
+            if !ui.force_pull_dash_form(&shared.dash) {
+                log::warn!("worlds peer: defer HostRoom — dash lock failed (re-queued)");
+                if let Ok(mut q) = shared.worlds_peer_actions.lock() {
+                    q.push(WorldsPeerRequest::HostRoom {
+                        room_id: room_id.clone(),
+                    });
+                }
+                return None;
+            }
+            let _ = ui.pull_dash_store(&shared.dash);
+        }
+        WorldsPeerRequest::Takeover => {
+            if !ui.force_pull_dash_form(&shared.dash) {
+                log::warn!("worlds peer: defer Takeover — dash lock failed (re-queued)");
+                if let Ok(mut q) = shared.worlds_peer_actions.lock() {
+                    q.push(WorldsPeerRequest::Takeover);
+                }
+                return None;
+            }
+            let _ = ui.pull_dash_store(&shared.dash);
+        }
+        WorldsPeerRequest::JoinGuest { .. }
+        | WorldsPeerRequest::Refresh { .. }
+        | WorldsPeerRequest::Kick { .. } => {}
+    }
+    let action = prepare_worlds_peer_ui(ui, req);
+    if action.is_none() {
+        // Catalog miss / empty selection — keep XR mirror in sync with Desktop status.
+        match req {
+            WorldsPeerRequest::JoinGuest { .. } | WorldsPeerRequest::HostRoom { .. } => {
+                publish_worlds_mirror_from_ui(ui, shared);
+            }
+            _ => {}
+        }
+    }
+    action
 }
 
 /// `GET /rooms` used `?mine=1` iff Organizing is showing; mismatched results must not paint.
@@ -1695,7 +1823,7 @@ pub(super) fn complete_pending_room_bind(
             ui.state.home_status = format!("Joined but room bus failed: {err:#}");
             log::warn!("room bus after join/start failed: {err:#}");
             // #434: session aborted — drop stale catalog rows via fresh GET.
-            clear_worlds_catalog(ui);
+            clear_worlds_catalog(ui, shared);
             start_worlds_catalog_refresh(ui, shared, auth_job);
         }
     }
@@ -2111,7 +2239,7 @@ pub(super) fn start_worlds_catalog_refresh(
         return;
     }
     // x0080: Participation = Public active sessions; Organizing = mine (incl. dormant).
-    ui.state.worlds_mine_only = ui.state.main_hub_tab == crate::system_ui::MainHubTab::Organizing;
+    ui.state.worlds_mine_only = ui.state.main_hub_tab == MainHubTab::Organizing;
     let mine = ui.state.worlds_mine_only;
     let shared_job = Arc::clone(shared);
     ui.state.worlds_status = if mine {
@@ -2119,6 +2247,7 @@ pub(super) fn start_worlds_catalog_refresh(
     } else {
         "Loading public sessions…".into()
     };
+    publish_worlds_mirror_from_ui(ui, shared);
     ui.rebuild();
     let (tx, rx) = mpsc::channel();
     let epoch = arm_auth_job(shared, auth_job, rx);
@@ -2222,7 +2351,8 @@ pub(super) fn poll_mtls_reopen(shared: &Arc<SharedState>, zenoh: &mut Option<zen
 
 #[cfg(test)]
 mod tests {
-    use super::worlds_list_matches_hub_tab;
+    use super::{prepare_worlds_peer_ui, worlds_list_matches_hub_tab};
+    use crate::system_ui::{MainHubTab, SystemUi, UiAction, WorldsPeerRequest};
 
     #[test]
     fn worlds_list_tab_match_rejects_cross_tab_payload() {
@@ -2230,5 +2360,47 @@ mod tests {
         assert!(worlds_list_matches_hub_tab(true, true));
         assert!(!worlds_list_matches_hub_tab(true, false));
         assert!(!worlds_list_matches_hub_tab(false, true));
+    }
+
+    #[test]
+    fn worlds_peer_refresh_sets_hub_tab_and_action() {
+        let mut ui = SystemUi::new();
+        let action =
+            prepare_worlds_peer_ui(&mut ui, &WorldsPeerRequest::Refresh { mine_only: true });
+        assert_eq!(action, Some(UiAction::WorldsRefresh));
+        assert!(ui.state.worlds_mine_only);
+        assert_eq!(ui.state.main_hub_tab, MainHubTab::Organizing);
+    }
+
+    #[test]
+    fn worlds_peer_join_guest_copies_selection() {
+        let mut ui = SystemUi::new();
+        ui.state.worlds_rooms = vec![(
+            "room-1".into(),
+            "public".into(),
+            "joinable".into(),
+            String::new(),
+        )];
+        let action = prepare_worlds_peer_ui(
+            &mut ui,
+            &WorldsPeerRequest::JoinGuest {
+                room_id: "room-1".into(),
+            },
+        );
+        assert_eq!(action, Some(UiAction::WorldsJoinGuest));
+        assert_eq!(ui.state.worlds_selected.as_deref(), Some("room-1"));
+    }
+
+    #[test]
+    fn worlds_peer_kick_copies_target_sub() {
+        let mut ui = SystemUi::new();
+        let action = prepare_worlds_peer_ui(
+            &mut ui,
+            &WorldsPeerRequest::Kick {
+                target_sub: " bad-sub ".into(),
+            },
+        );
+        assert_eq!(action, Some(UiAction::RoomKick));
+        assert_eq!(ui.state.room_kick_sub, "bad-sub");
     }
 }

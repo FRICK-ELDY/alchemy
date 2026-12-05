@@ -864,6 +864,36 @@ impl App {
         }
     }
 
+    /// XR Worlds / Join / Kick ops queued on SharedState (x0124). Desktop owns HTTP/Zenoh.
+    fn drain_worlds_peer_actions(&mut self, event_loop: &ActiveEventLoop) {
+        let pending = match self.shared.worlds_peer_actions.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => {
+                log::warn!("worlds_peer_actions lock poisoned — XR queue dropped");
+                Vec::new()
+            }
+        };
+        for req in pending {
+            let action =
+                match session_flow::apply_worlds_peer_request(&mut self.ui, &self.shared, &req) {
+                    Some(a) => a,
+                    None => continue,
+                };
+            handle_ui_action(
+                action,
+                &mut self.ui,
+                &self.shared,
+                &mut self.zenoh,
+                &mut self.auth_job,
+                RoomBindDefer {
+                    pending: &mut self.pending_room_bind,
+                    painted: &mut self.room_bind_progress_painted,
+                },
+                event_loop,
+            );
+        }
+    }
+
     /// Non-blocking poll of Auth worker (x002e). Safe to call every frame.
     /// Drains `EnterProgress` without clearing the job; finals clear it.
     fn poll_auth_job(&mut self) {
@@ -2157,6 +2187,7 @@ impl ApplicationHandler for App {
                 self.sync_ime_allowed();
                 self.poll_ime_bridge();
                 self.drain_inventory_peer_actions(event_loop);
+                self.drain_worlds_peer_actions(event_loop);
                 self.poll_mtls_reopen();
                 // Freeze display α/PrevCurr before Grab + GPU sync (x0091 同一 α).
                 self.shared.begin_display_frame();
@@ -2289,6 +2320,7 @@ impl ApplicationHandler for App {
         self.poll_auth_job();
         self.sync_ime_allowed();
         self.drain_inventory_peer_actions(event_loop);
+        self.drain_worlds_peer_actions(event_loop);
         // After Join/Host ticket: bind only once "Binding room bus…" has painted.
         self.poll_pending_room_bind();
         self.poll_mtls_reopen();

@@ -599,6 +599,10 @@ pub struct SharedState {
     pub inventory_peer_actions: Mutex<Vec<crate::system_ui::InventoryPeerRequest>>,
     /// Desktop → XR Drive list + inventory status (x007f). Scene meshes stay on `scene_meshes`.
     pub inventory_mirror: Mutex<crate::system_ui::InventoryMirror>,
+    /// XR → Desktop Worlds / Join / Kick ops with payloads (x0124). Desktop owns HTTP/Zenoh.
+    pub worlds_peer_actions: Mutex<Vec<crate::system_ui::WorldsPeerRequest>>,
+    /// Desktop → XR Worlds catalog + status (x0124).
+    pub worlds_mirror: Mutex<crate::system_ui::WorldsMirror>,
     /// On-demand local host-server child (Start session only; Join stays idle).
     pub host_supervisor: Arc<crate::host_supervisor::HostSupervisor>,
     /// Other Presence assignment `sub`s (x0080 handover candidate list; hint only).
@@ -1268,6 +1272,22 @@ impl SharedState {
         } else {
             None
         };
+        m.revision = m.revision.saturating_add(1);
+        true
+    }
+
+    /// Desktop → XR: publish Worlds catalog rows + status (x0124).
+    pub fn publish_worlds_mirror(
+        &self,
+        rooms: Vec<(String, String, String, String)>,
+        status: String,
+    ) -> bool {
+        let Ok(mut m) = self.worlds_mirror.lock() else {
+            log::warn!("worlds_mirror lock poisoned — XR catalog not updated");
+            return false;
+        };
+        m.rooms = rooms;
+        m.status = status;
         m.revision = m.revision.saturating_add(1);
         true
     }

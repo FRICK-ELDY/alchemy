@@ -230,7 +230,8 @@ pub struct DashState {
     pub home_access_level: AccessLevel,
     /// Zenoh / world `room_id` (from env); shown read-only on create panel.
     pub home_room_id: String,
-    /// When false (XR), Start/Join hits are omitted - Desktop HTTP only (x0037).
+    /// When false (XR), local HTTP is off; Start/Join/Worlds/Kick delegate to Desktop
+    /// (x0123 / x0124). Not a reason to hide those CTAs.
     pub home_session_actions_enabled: bool,
     /// Onboarding / main-hub shell (Step1-3).
     pub shell: OnboardingShell,
@@ -470,9 +471,11 @@ impl Default for DashState {
 ///
 /// Not shared (per-surface): `time_label` / `fps_label` / `canvas_*` / `hover` /
 /// `pressed` / `home_session_actions_enabled` / `hotswitch_available` /
-/// derived `hotswitch_label` / `home_password` / catalog `worlds_*` rows /
+/// derived `hotswitch_label` / `home_password` /
 /// `in_session_peer` / `inventory_live_peer` / poll timers /
 /// enter wait Instant fields (not the modal chrome itself).
+/// Catalog `worlds_rooms` / status travel Desktop→XR via [`crate::system_ui::WorldsMirror`]
+/// (x0124), not SharedDashLogic.
 /// Session-shell flags below (`worlds_waiting_host` …) **are** chrome-synced
 /// (Desktop authors; XR latches into local `worlds_*` - x0123).
 /// Enter modal (`session_enter_*`) is also chrome-synced (x0125).
@@ -527,7 +530,7 @@ pub struct SharedDashLogic {
     pub worlds_waiting_host: bool,
     /// Desktop Host Rescue eligibility (x0123). XR latches into local `worlds_can_host_rescue`.
     pub worlds_can_host_rescue: bool,
-    /// Desktop Takeover eligibility (x0123 UI sync; execute → x0124).
+    /// Desktop Takeover eligibility (x0123 UI sync; XR execute → WorldsPeerRequest · x0124).
     pub worlds_can_takeover: bool,
     /// Desktop nominated-host flag (x0123). XR latches into local `worlds_nominated_host`.
     pub worlds_nominated_host: bool,
@@ -1406,13 +1409,11 @@ impl DashState {
         }
     }
 
-    /// x0105: Kick control — in-room owner (catalog `role_hint`) + Desktop session actions.
+    /// x0105 / x0124: Kick control — in-room owner (catalog `role_hint`).
+    /// XR (`home_session_actions_enabled=false`) still shows Kick; surface delegates HTTP.
     /// Catalog miss (Advanced ROOM_ID) leaves enablement to the server (`owner_only`).
     pub fn room_kick_ui_enabled(&self) -> bool {
-        if self.home_logged_in_as.is_none()
-            || !self.worlds_in_room
-            || !self.home_session_actions_enabled
-        {
+        if self.home_logged_in_as.is_none() || !self.worlds_in_room {
             return false;
         }
         match self
