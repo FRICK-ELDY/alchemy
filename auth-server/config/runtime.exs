@@ -433,7 +433,11 @@ if config_env() == :dev and System.get_env("SMTP_RELAY_HOST") do
     port: port,
     ssl: ssl?,
     tls: if(tls?, do: :always, else: :never),
-    auth: :never
+    auth: :never,
+    # Mailpit / local relay is a host, not a domain — skip MX (#452).
+    no_mx_lookups: true,
+    timeout: 5_000,
+    retries: 1
 
   config :swoosh, :api_client, false
 end

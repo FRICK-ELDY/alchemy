@@ -30,7 +30,10 @@ config :auth,
   auth_frontend_url: "http://localhost:4000",
   email_verification_token_ttl_hours: 24,
   password_reset_token_ttl_hours: 1,
-  mail_from: {"Alchemy Auth", "noreply@alchemy.frick-eldy.com"}
+  mail_from: {"Alchemy Auth", "noreply@alchemy.frick-eldy.com"},
+  # Lifecycle emails: async via Auth.TaskSupervisor so register/reset APIs
+  # do not wait on SMTP/HTTP (issue #452). Overridden to false in test.
+  mail_async: true
 
 # internal_token: set in dev/test only; prod requires AUTH_INTERNAL_TOKEN (runtime.exs).
 config :auth, :trusted_proxies, []
