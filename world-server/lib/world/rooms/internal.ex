@@ -40,10 +40,11 @@ defmodule World.Rooms.Internal do
 
   def empty_overlay, do: %{"revision" => 0, "entries" => []}
 
-  # Host-clear only (dormant / takeover / lease expire / nominate): bump overlay
+  # Host-clear only (dormant / takeover / lease expire / accept cutover): bump overlay
   # revision and drop entries so packed GenRev never regresses when canonical is
-  # unchanged (x009e). Canonical advance (save / scene CAS) resets overlay to 0
-  # in `World.Rooms.Scene` instead (x0109) — do not reuse this SQL there.
+  # unchanged (x009e). Nominate (#445) does **not** clear overlay. Canonical advance
+  # (save / scene CAS) resets overlay to 0 in `World.Rooms.Scene` instead (x0109) —
+  # do not reuse this SQL there.
   # Call sites MUST also AND `overlay_clear_headroom_sql/0` so stride overflow
   # fail-closes (UPDATE num_rows=0) instead of writing revision >= 1_000_000.
   def cleared_overlay_sql do

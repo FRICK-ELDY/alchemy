@@ -2049,7 +2049,7 @@ defmodule WorldWeb.RoomControllerTest do
              |> json_response(500)
   end
 
-  test "handover nominates candidate without lease; accept grants host (x00a1)", %{
+  test "handover nominates while keeping host; accept grants host (x00a1 / #445)", %{
     conn: conn,
     signer: signer
   } do
@@ -2065,9 +2065,10 @@ defmodule WorldWeb.RoomControllerTest do
     activate_host!(signer, owner, "ho-1")
     assert {:ok, _} = World.Rooms.set_eligible_host_subs("ho-1", owner, [guest])
 
+    # #445: nominate keeps prior live host (no dormant gap while old host still streams).
     assert %{
-             "state" => "dormant",
-             "active_host_sub" => nil,
+             "state" => "active",
+             "active_host_sub" => ^owner,
              "handover_candidate_sub" => ^guest,
              "owner_sub" => ^owner
            } =
@@ -2076,12 +2077,18 @@ defmodule WorldWeb.RoomControllerTest do
              |> post("/api/v1/rooms/ho-1/handover", %{target_sub: guest})
              |> json_response(200)
 
-    # Before accept: candidate cannot issue host Token.
+    # Before accept: candidate cannot issue host Token; prior host still can.
     assert %{"error" => "host_role_forbidden"} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, guest)
              |> post("/api/v1/rooms/ho-1/tokens", token_params(%{role: "host"}))
              |> json_response(403)
+
+    assert %{"role" => "host", "state" => "active", "active_host_sub" => ^owner} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms/ho-1/tokens", token_params(%{role: "host"}))
+             |> json_response(200)
 
     assert %{"error" => "handover_accept_forbidden"} =
              build_conn()
@@ -2154,7 +2161,12 @@ defmodule WorldWeb.RoomControllerTest do
 
     assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [guest])
 
-    assert %{"state" => "dormant", "handover_candidate_sub" => ^guest} =
+    # Never Public-live (#308 Token≠activate); nominate keeps dormant/null + candidate.
+    assert %{
+             "state" => "dormant",
+             "active_host_sub" => nil,
+             "handover_candidate_sub" => ^guest
+           } =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, owner)
              |> post("/api/v1/rooms/#{room}/handover", %{target_sub: guest})

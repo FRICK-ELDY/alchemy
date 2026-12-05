@@ -135,7 +135,7 @@ defmodule World.Rooms.Room do
       default "[]"
     end
 
-    # x00a1: nominated host candidate (dormant until accept).
+    # x00a1 / #445: nominated host candidate (prior host may stay live until accept).
     attribute :handover_candidate_sub, :string do
       allow_nil? true
       public? true

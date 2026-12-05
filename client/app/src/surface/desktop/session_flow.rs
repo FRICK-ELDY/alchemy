@@ -2062,21 +2062,25 @@ fn start_worlds_host(
                         .lock()
                         .ok()
                         .and_then(|g| g.local_sub.clone());
-                    // Only clear dormant claims / pending candidates. Live other hosts
-                    // stay fail-closed (host_role_forbidden) — do not wipe their overlay.
+                    // Only clear dormant claims / pending candidates. Live hosts
+                    // (incl. #445 nominate-while-active) stay fail-closed — do not wipe.
                     let need_reclaim = world_api::get_room(&world_url, &access, room_id.as_ref())
                         .ok()
                         .zip(local_sub)
                         .is_some_and(|(summary, me)| {
-                            let other_claimed_dormant = summary.state == "dormant"
-                                && summary
-                                    .active_host_sub
-                                    .as_deref()
-                                    .is_some_and(|h| h != me.as_str());
+                            // Live (self or other, incl. #445 nominate-pending): do not wipe.
+                            if summary.state == "active" {
+                                return false;
+                            }
+                            let other_claimed_dormant = summary
+                                .active_host_sub
+                                .as_deref()
+                                .is_some_and(|h| h != me.as_str());
                             let other_cand = summary
                                 .handover_candidate_sub
                                 .as_deref()
                                 .is_some_and(|c| c != me.as_str());
+                            // Self claimed-dormant + other candidate still needs cancel.
                             other_claimed_dormant || other_cand
                         });
                     if need_reclaim {

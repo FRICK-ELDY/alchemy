@@ -43,15 +43,18 @@ defmodule World.Rooms do
   Token / takeover / handover accept **and nominate** reject denied (`denied?/2`; owner
   never denied). `renew_host_lease/2` / `ensure_active_host/2` / `authorize_host_role/2`
   also reject denied (`:sub_denied`).
-  **x00a1 / #308**: handover nominates `handover_candidate_sub` and goes **dormant**; accept
-  claims host credential (still dormant + claim TTL on `host_lease_expires_at`);
-  live Public lease after host mutating proof.
+  **x00a1 / #308 / #445**: handover nominates `handover_candidate_sub` while **keeping** the
+  current live/claimed host (make-before-break; no nominate gap). Accept claims host
+  credential (dormant + claim TTL on `host_lease_expires_at`), and may steal from a still-live
+  previous host; live Public lease after host mutating proof.
   Null target → dormant + clear candidate. Nominate target must be owner ∪
   `eligible_host_subs` (denied rejected). Owner/active-host/claimed-host may
   **re-nominate** (`handover(other)`) to replace a pending candidate without cancel first.
-  Unexpired pending candidate blocks owner Host Token claim and takeover (cancel via
-  `handover(nil)` or wait for expiry). `lease_view` nulls expired candidates; sweeper
-  durable-clears them.
+  Unexpired pending candidate blocks takeover and unclaimed-dormant owner resume (cancel via
+  `handover(nil)` or wait for expiry). Live prior host may renew/Token; claimed-dormant prior
+  host may Token but promote/activate stays gated until accept or cancel.
+  `lease_view` nulls expired candidates; sweeper durable-clears them (active lease expiry does
+  **not** drop unexpired candidates — #445).
   **x00a2**: scene/overlay CAS enforces SceneBudget (≤ protocol manifest entries/bytes) and
   composed (canon ∥ overlay) entry cap on **both** canonical and overlay mutate paths.
   **x00b7 / x00b8 / x00b9**: `save_overlay_to_canonical/4` merges overlay into canonical

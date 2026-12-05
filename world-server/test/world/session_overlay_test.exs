@@ -116,7 +116,7 @@ defmodule World.SessionOverlayTest do
     assert overlay_after == overlay1 + 1
   end
 
-  test "nominate handover clears overlay (host identity change)" do
+  test "nominate keeps overlay; accept clears it (host identity change, #445)" do
     assert {:ok, room_id, _, _} = Rooms.create("ov-nominate", @owner)
     assert {:ok, _} = Rooms.activate_as_host(room_id, @owner)
     assert {:ok, composed0} = Rooms.composed_scene(room_id)
@@ -129,9 +129,16 @@ defmodule World.SessionOverlayTest do
 
     assert {:ok, _} = Rooms.set_eligible_host_subs(room_id, @owner, [@guest])
     assert {:ok, nominated} = Rooms.handover(room_id, @owner, @guest)
-    assert nominated.state == "dormant"
-    assert nominated.active_host_sub == nil
+    assert nominated.state == "active"
+    assert nominated.active_host_sub == @owner
     assert nominated.handover_candidate_sub == @guest
+    assert {:ok, composed_pending} = Rooms.composed_scene(room_id)
+    assert Enum.any?(composed_pending["entries"], fn e -> e["blake3"] == @blake3 end)
+    assert {:ok, ^canon0, ^overlay1} = Rooms.unpack_revision(composed_pending["revision"])
+
+    assert {:ok, accepted} = Rooms.accept_handover(room_id, @guest)
+    assert accepted.state == "dormant"
+    assert accepted.active_host_sub == @guest
     assert {:ok, composed_after} = Rooms.composed_scene(room_id)
     refute Enum.any?(composed_after["entries"], fn e -> e["blake3"] == @blake3 end)
     assert {:ok, ^canon0, overlay_after} = Rooms.unpack_revision(composed_after["revision"])
