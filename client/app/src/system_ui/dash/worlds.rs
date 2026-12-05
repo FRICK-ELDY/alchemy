@@ -151,7 +151,8 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                 let direct_selected = state.operator == OperatorKind::Custom;
                 ui.card_ex(NodeKey::new(20), direct_selected, |ui| {
                     ui.row(NodeKey::new(21))
-                        .gap(5)
+                        .gap(4)
+                        .px(0)
                         .items_center()
                         .w_full()
                         .show(|ui| {

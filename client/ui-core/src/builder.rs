@@ -217,9 +217,15 @@ impl<'a> UiBuilder<'a> {
 
     fn content_origin(&self) -> (f32, f32) {
         if let Some(top) = self.stack.last() {
+            // Match advance_parent: gap is reserved before the next child paints.
+            let lead = if top.child_mains.is_empty() {
+                0.0
+            } else {
+                top.gap
+            };
             match top.axis {
-                Axis::Vertical => (top.origin[0] + top.pad_x, top.origin[1] + top.cursor),
-                Axis::Horizontal => (top.origin[0] + top.cursor, top.origin[1] + top.pad_y),
+                Axis::Vertical => (top.origin[0] + top.pad_x, top.origin[1] + top.cursor + lead),
+                Axis::Horizontal => (top.origin[0] + top.cursor + lead, top.origin[1] + top.pad_y),
             }
         } else {
             (0.0, 0.0)
@@ -902,19 +908,22 @@ impl<'a> UiBuilder<'a> {
         select_all: bool,
         leading_icon: Option<&'static str>,
     ) {
-        let h = self.theme.density.min_hit_dp().clamp(32.0, 40.0);
-        // First child in a row: leave room for trailing Connect + gap. Later children fill remainder.
+        // Match Settings host row (36dp) so icon/label have room to sit on the midline.
+        let h = 36.0_f32;
+        // First child in a row: fill remaining after trailing control + row gap.
         let w = match self.stack.last() {
             Some(top) if matches!(top.axis, Axis::Horizontal) => {
                 let avail = self.parent_content_width();
                 let first = top.child_mains.is_empty();
-                if first && avail > 320.0 {
-                    (avail - 148.0).clamp(180.0, 640.0)
+                if first {
+                    // Primary "Connect" ≈ pad + glyphs; keep in sync with button_ex pad_x.
+                    let trailing = 108.0_f32;
+                    (avail - trailing - top.gap).clamp(120.0, 4096.0)
                 } else {
-                    avail.clamp(80.0, 640.0)
+                    avail.clamp(80.0, 4096.0)
                 }
             }
-            _ => self.parent_content_width().clamp(80.0, 640.0),
+            _ => self.parent_content_width().clamp(80.0, 4096.0),
         };
         let (ox, oy) = self.content_origin();
         let rect = [ox, oy, w, h];
@@ -937,7 +946,7 @@ impl<'a> UiBuilder<'a> {
         });
         let mut text_x = ox + self.space(2);
         if let Some(name) = leading_icon {
-            let icon = 22.0;
+            let icon = 20.0;
             let iy = oy + (h - icon) * 0.5;
             self.emit_glyph_run(
                 key,
@@ -948,21 +957,20 @@ impl<'a> UiBuilder<'a> {
             text_x += icon + self.space(2);
         }
         let size = self.text_size_dp(TextSize::Sm);
-        let metrics = self
-            .shaper
-            .measure_line(shown, self.theme.font_family, size);
         let color = if shown.is_empty() {
             self.theme.colors.muted
         } else {
             self.theme.colors.text
         };
+        // Tall label box (Settings: y+8 / h=20 in 36dp field). Paint centers the em box inside.
+        let label_box_h = 20.0_f32;
         self.emit_glyph_run(
             key,
             [
                 text_x,
-                oy + (h - metrics.line_height) * 0.5,
+                oy + (h - label_box_h) * 0.5,
                 (ox + w - self.space(2) - text_x).max(20.0),
-                metrics.line_height,
+                label_box_h,
             ],
             color,
             PaintExtra::Label(PaintLabel {
@@ -1460,6 +1468,62 @@ mod tests {
             b.rect
         );
         assert!((a.rect[1] - b.rect[1]).abs() < 1e-3, "same row baseline");
+    }
+
+    #[test]
+    fn host_row_field_connect_geometry() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        {
+            let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(900.0, 400.0), 0, &mut shaper);
+            ui.column(NodeKey(1)).gap(0).pad(0).w_full().show(|ui| {
+                ui.card_ex(NodeKey(2), false, |ui| {
+                    ui.row(NodeKey(3))
+                        .gap(5)
+                        .px(0)
+                        .items_center()
+                        .w_full()
+                        .show(|ui| {
+                            ui.field(NodeKey(4), "127.0.0.1", false, false, Some("link"));
+                            ui.button_ex(NodeKey(5), "Connect", ButtonVariant::Primary);
+                        });
+                });
+            });
+        }
+        let field = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(4) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let btn = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(5) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let label = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(4) && p.kind == PaintKind::GlyphRun && p.rect[2] > 40.0)
+            .unwrap();
+        let gap = btn.rect[0] - (field.rect[0] + field.rect[2]);
+        eprintln!("field={:?}", field.rect);
+        eprintln!("btn={:?}", btn.rect);
+        eprintln!("label={:?}", label.rect);
+        eprintln!("gap={gap}");
+        eprintln!(
+            "label_mid={} field_mid={}",
+            label.rect[1] + label.rect[3] * 0.5,
+            field.rect[1] + field.rect[3] * 0.5
+        );
+        assert!(
+            gap >= 16.0,
+            "expected gap>=16, got {gap}; field={:?} btn={:?}",
+            field.rect,
+            btn.rect
+        );
     }
 
     #[test]

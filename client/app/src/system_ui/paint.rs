@@ -711,7 +711,8 @@ pub fn pack_paint_to_gpu(
                     }
                 } else if let Some(label) = &meta.label {
                     if label_is_tier1_ascii(label.text.as_str()) {
-                        let scale = label.scale.max(1.0);
+                        // Keep host scale (size_dp/12); do not floor at 1.0 or small text overflows.
+                        let scale = label.scale.max(0.5);
                         // x00f9: em size; layout quad = bearing + plane_* (pen uses advance).
                         let size_px = (12.0 * scale).max(8.0);
                         // Center the em box in taller GlyphRun rects so icons + labels share a midline.
@@ -742,7 +743,7 @@ pub fn pack_paint_to_gpu(
                             ));
                         }
                     } else if let Some((atlas, which)) = tier2.as_mut() {
-                        let scale = label.scale.max(1.0);
+                        let scale = label.scale.max(0.5);
                         let size_px = (12.0 * scale).max(8.0);
                         let (origin_x, origin_y) = glyph_run_origin(panel_h, prim.rect, size_px);
                         let layout =
@@ -810,9 +811,12 @@ fn label_is_tier1_ascii(text: &str) -> bool {
 }
 
 /// Board y-up origin for a label em box vertically centered in a GlyphRun rect.
+///
+/// Latin MSDF ink sits slightly high in the em box; a small downward nudge keeps
+/// field / tab labels optically centered next to icons.
 #[inline]
 fn glyph_run_origin(panel_h: f32, rect: [f32; 4], size_px: f32) -> (f32, f32) {
-    let y_off = ((rect[3] - size_px) * 0.5).max(0.0);
+    let y_off = ((rect[3] - size_px) * 0.5).max(0.0) + size_px * 0.12;
     let canvas_top = rect[1] + y_off;
     let origin_y = panel_h - canvas_top - size_px;
     (rect[0], origin_y)
