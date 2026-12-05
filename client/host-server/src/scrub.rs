@@ -74,7 +74,7 @@ impl ScrubOverlayTable {
 
     pub fn clear_entities(&mut self, ids: impl IntoIterator<Item = u32>) {
         for id in ids {
-            self.by_entity.remove(&id);
+            self.clear_entity(id);
         }
     }
 
