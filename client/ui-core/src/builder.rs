@@ -610,9 +610,9 @@ impl<'a> UiBuilder<'a> {
     /// Width matches the parent content width (same contract as `list_row`) so
     /// Direct / Connections columns stay flush.
     pub fn card_ex(&mut self, key: NodeKey, selected: bool, f: impl FnOnce(&mut Self)) {
-        // pad=8 keeps Direct+Recent fitting on 540p; gap=16 separates Advanced from preview/fields.
+        // pad=8 keeps Direct+Recent fitting on 540p; gap=8 keeps Advanced/preview tight.
         let pad = self.space(2);
-        let gap = self.space(4);
+        let gap = self.space(2);
         let (ox, oy) = self.content_origin();
         let card_w = self.parent_content_width().max(120.0);
         let paint_start = self.paint.prims.len();
@@ -699,12 +699,17 @@ impl<'a> UiBuilder<'a> {
         let size = self.text_size_dp(TextSize::Sm);
         let metrics = self.shaper.measure_line(text, self.theme.font_family, size);
         let pad_x = self.space(3);
-        let pad_y = self.space(2);
+        // Ghost (Advanced) stays compact; other buttons keep hit padding.
+        let pad_y = if matches!(variant, ButtonVariant::Ghost) {
+            self.space(1)
+        } else {
+            self.space(2)
+        };
         let min_h = self.theme.density.min_hit_dp();
         let w = metrics.width + 2.0 * pad_x;
         // Ghost is text-only chrome; skip min-hit so Advanced etc. don't inflate the card.
         let h = if matches!(variant, ButtonVariant::Ghost) {
-            (metrics.line_height + 2.0 * pad_y).max(20.0)
+            (metrics.line_height + 2.0 * pad_y).max(16.0)
         } else {
             (metrics.line_height + 2.0 * pad_y).max(min_h)
         };
@@ -1378,7 +1383,12 @@ impl<'b, 'a> TextCall<'b, 'a> {
         // Host Dash tracking (~1.05) + MSDF plane overflow past advance — pad the
         // paint box and the row advance so the next sibling does not sit under ink.
         let ink_w = (metrics.width * 1.12).max(metrics.width + 4.0);
-        let width = ink_w.max(self.min_w);
+        let mut width = ink_w.max(self.min_w);
+        // Long previews (auth·world·assets·relay) must not paint past the card.
+        let avail = self.ui.parent_content_width();
+        if avail > 0.0 {
+            width = width.min(avail);
+        }
         let (ox, oy) = self.ui.content_origin();
         let mut x = ox;
         if matches!(self.align, Align::Center | Align::End) {

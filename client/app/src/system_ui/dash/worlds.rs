@@ -216,48 +216,58 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                 "tls/relay.example.com:7447",
                             ),
                         ];
-                        for (i, (field, value, placeholder)) in fields.iter().enumerate() {
-                            let wid = field.widget_id();
-                            let nk = step1_widget_key(wid);
-                            map.bind(nk, wid);
-                            let f_focus = state.custom_endpoint_focus == Some(*field);
-                            let selected = f_focus && state.field_select_all;
-                            let mut shown = value.to_string();
-                            if f_focus && !state.ime_preedit_paint.is_empty() {
-                                shown.push_str(&state.ime_preedit_paint);
-                            }
-                            if shown.is_empty() {
-                                shown = if f_focus {
-                                    "_".into()
-                                } else {
-                                    (*placeholder).into()
-                                };
-                            } else if f_focus && !selected {
-                                shown.push('_');
-                            }
-                            ui.row(NodeKey::new(200 + i as u32))
-                                .gap(4)
-                                .items_center()
-                                .w_full()
-                                .show(|ui| {
-                                    // Fixed label column so Auth/World/Assets/Relay fields share an edge.
-                                    ui.text(NodeKey::new(210 + i as u32), field.label())
-                                        .size(TextSize::Xs)
-                                        .color(TextColor::Muted)
-                                        .min_w(80.0)
-                                        .show();
-                                    ui.field(nk, &shown, f_focus, selected, None);
-                                });
-                        }
-                        if state.custom_endpoints_manual {
-                            ui.text(
-                                NodeKey::new(220),
-                                "Individual mode - Connect uses these four URLs",
-                            )
-                            .size(TextSize::Xs)
-                            .color(TextColor::Muted)
-                            .show();
-                        }
+                        // Tight inner stack: card gap alone was 16dp between each endpoint row.
+                        ui.column(NodeKey::new(199))
+                            .gap(2)
+                            .px(0)
+                            .py(0)
+                            .w_full()
+                            .show(|ui| {
+                                for (i, (field, value, placeholder)) in fields.iter().enumerate() {
+                                    let wid = field.widget_id();
+                                    let nk = step1_widget_key(wid);
+                                    map.bind(nk, wid);
+                                    let f_focus = state.custom_endpoint_focus == Some(*field);
+                                    let selected = f_focus && state.field_select_all;
+                                    let mut shown = value.to_string();
+                                    if f_focus && !state.ime_preedit_paint.is_empty() {
+                                        shown.push_str(&state.ime_preedit_paint);
+                                    }
+                                    if shown.is_empty() {
+                                        shown = if f_focus {
+                                            "_".into()
+                                        } else {
+                                            (*placeholder).into()
+                                        };
+                                    } else if f_focus && !selected {
+                                        shown.push('_');
+                                    }
+                                    ui.row(NodeKey::new(200 + i as u32))
+                                        .gap(2)
+                                        .px(0)
+                                        .py(0)
+                                        .items_center()
+                                        .w_full()
+                                        .show(|ui| {
+                                            // Narrow label column; fields keep the remaining width.
+                                            ui.text(NodeKey::new(210 + i as u32), field.label())
+                                                .size(TextSize::Xs)
+                                                .color(TextColor::Muted)
+                                                .min_w(52.0)
+                                                .show();
+                                            ui.field(nk, &shown, f_focus, selected, None);
+                                        });
+                                }
+                                if state.custom_endpoints_manual {
+                                    ui.text(
+                                        NodeKey::new(220),
+                                        "Individual mode - Connect uses these four URLs",
+                                    )
+                                    .size(TextSize::Xs)
+                                    .color(TextColor::Muted)
+                                    .show();
+                                }
+                            });
                     } else {
                         ui.text(NodeKey::new(221), &preview)
                             .size(TextSize::Xs)
