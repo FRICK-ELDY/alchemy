@@ -80,7 +80,8 @@ pub use edit_field::{
 /// x00b8: `SceneEntry.parent_entity_id`; Save folds live parent/SetField.
 /// x00f2 POS_X/Y/Z is additive on `EditSetField.field_id` (no pin bump; unknown → OP_UNSUPPORTED).
 /// x00f3: `EditCommit.lease_holder_actor_id` SoftLease visibility.
-pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.25.0-x00f3";
+/// x012a: `InspectorPosScrub` on `…/scrub` (volatile Frame overlay; CRDT non-carriage).
+pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.26.0-x012a";
 
 /// `EditCommit.reject_reason` codes (x00b2 / x00b3 / x00b7).
 pub mod edit_reject {
@@ -356,6 +357,17 @@ pub const FRAME_LOD_KEY_LOCAL_ORIGIN: &str =
 
 /// Default Zenoh key for local room inputs.
 pub const INPUT_KEY_LOCAL: &str = "alchemy/dev/room/local/localdevwirecap00000001/input";
+
+/// Default Zenoh key for local Inspector POS volatile scrub (x012a).
+pub const SCRUB_KEY_LOCAL: &str = "alchemy/dev/room/local/localdevwirecap00000001/scrub";
+
+/// Dirty-axis bits for [`InspectorPosScrub::dirty_mask`] (x012a).
+pub mod scrub_dirty {
+    pub const X: u32 = 1;
+    pub const Y: u32 = 2;
+    pub const Z: u32 = 4;
+    pub const ANY: u32 = X | Y | Z;
+}
 
 /// Default Zenoh key for local room scene manifest (low-frequency blob refs).
 pub const MANIFEST_KEY_LOCAL: &str = "alchemy/dev/room/local/localdevwirecap00000001/manifest";
@@ -772,6 +784,11 @@ pub fn input_key(room_id: &str, wire_cap: &str) -> String {
     format!("{}/input", room_prefix(room_id, wire_cap))
 }
 
+/// Build Inspector POS volatile scrub key (x012a; caller should validate room/wire_cap).
+pub fn scrub_key(room_id: &str, wire_cap: &str) -> String {
+    format!("{}/scrub", room_prefix(room_id, wire_cap))
+}
+
 /// Build a manifest key (caller should [`validate_room_id`] + [`validate_wire_cap`]).
 pub fn manifest_key(room_id: &str, wire_cap: &str) -> String {
     format!("{}/manifest", room_prefix(room_id, wire_cap))
@@ -962,6 +979,7 @@ include!(concat!(env!("OUT_DIR"), "/alchemy.input.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.scene.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.presence.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.edit.rs"));
+include!(concat!(env!("OUT_DIR"), "/alchemy.scrub.rs"));
 
 /// Room Presence / user_root capacity from Manifest entries (x004d).
 ///
@@ -1410,6 +1428,7 @@ mod tests {
             frame_lod_key("local", cap, 0, 1, -1)
         );
         assert_eq!(input_key("local", cap), INPUT_KEY_LOCAL);
+        assert_eq!(scrub_key("local", cap), SCRUB_KEY_LOCAL);
         assert_eq!(manifest_key("local", cap), MANIFEST_KEY_LOCAL);
         assert_eq!(host_control_key("local", cap), HOST_CONTROL_KEY_LOCAL);
         assert_eq!(inventory_spawn_key("local", cap), INVENTORY_SPAWN_KEY_LOCAL);

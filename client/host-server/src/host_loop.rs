@@ -23,6 +23,7 @@ use crate::network_worker::{
     FrameSample, ManifestJob, ManifestReason, OutboundHub, Pose, PresenceJob, PublishStats,
 };
 use crate::presence::{lock_or_fatal, PresenceIntents, PRESENCE_SLOT_TTL};
+use crate::scrub::SharedScrubOverlays;
 use crate::sim::PhysicsWorld;
 
 /// Shared with `main` sleep / startup log so net_hz and publish cadence stay linked.
@@ -303,6 +304,8 @@ pub(crate) struct HostLoop {
     room_id: String,
     /// Shared with sim_state queryable; refreshed each physics tick.
     sim_state_cache: Arc<Mutex<Option<SimState>>>,
+    /// Inspector POS volatile scrub → Frame overlay (x012a).
+    scrub_overlays: SharedScrubOverlays,
 }
 
 /// Wiring inputs for [`HostLoop::new`] (boot-owned arcs / inboxes / initial manifest).
@@ -336,6 +339,7 @@ pub(crate) struct HostLoopParts {
     pub resume_sim_tick: u64,
     pub room_id: String,
     pub sim_state_cache: Arc<Mutex<Option<SimState>>>,
+    pub scrub_overlays: SharedScrubOverlays,
 }
 
 impl HostLoop {
@@ -376,6 +380,7 @@ impl HostLoop {
             last_wire_sim_tick: parts.resume_sim_tick,
             room_id: parts.room_id,
             sim_state_cache: parts.sim_state_cache,
+            scrub_overlays: parts.scrub_overlays,
         }
     }
 
@@ -818,6 +823,7 @@ impl HostLoop {
                 // Tip⇔Commit 一体。publisher は Commit を出すときだけ必須。
                 // Confirmed Reparent also feeds per-operator SlotUndoStack (x00e1).
                 let pubber = self.require_live_commit();
+                let mut scrub_clear = Vec::new();
                 for ready in awaiting {
                     if let crate::live_edit::ReadyLiveEdit::Reparent {
                         proposal,
@@ -833,9 +839,21 @@ impl HostLoop {
                             op.new_parent_entity_id,
                         );
                     }
+                    if let crate::live_edit::ReadyLiveEdit::SetField { ops, .. } = &ready {
+                        for op in ops {
+                            if alchemy_protocol::is_pos_field_id(op.field_id) {
+                                scrub_clear.push(op.entity_id);
+                            }
+                        }
+                    }
                     let tip = led.bump_tip();
                     // SoftLease acquiring actor fixed on Ready (x00f3); not table re-lookup.
                     pubber.publish_accept(ready.proposal(), tip, ready.lease_holder_actor_id());
+                }
+                if !scrub_clear.is_empty() {
+                    if let Ok(mut overlays) = self.scrub_overlays.lock() {
+                        overlays.clear_entities(scrub_clear);
+                    }
                 }
             }
         } else if !awaiting.is_empty() {
@@ -922,6 +940,10 @@ impl HostLoop {
             );
             None
         };
+        // x012a: Inspector scrub preview → Frame only (never CRDT / SoftLease).
+        if let Ok(mut overlays) = self.scrub_overlays.lock() {
+            overlays.apply_to_poses(Instant::now(), &self.physics, &mut all_poses);
+        }
         // Swap filled scratch into `last_wire_acked`; clone once for the Frame sample.
         std::mem::swap(&mut self.last_wire_acked, &mut self.acked_scratch);
         self.last_wire_sim_tick = self.physics_steps;
@@ -1361,6 +1383,7 @@ mod tests {
             resume_sim_tick: 0,
             room_id: "local".into(),
             sim_state_cache: Arc::new(Mutex::new(None)),
+            scrub_overlays: crate::scrub::ScrubOverlayTable::shared(),
         })
     }
 

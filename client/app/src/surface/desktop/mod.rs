@@ -64,7 +64,9 @@ use crate::spatial_lens::extract::{
     entity_id_for_row, inspector_pos_axis, inspector_secondary_axis, world_pos_xyz, InspectorScrub,
     INSPECTOR_SCRUB_M_PER_PX, INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX,
 };
-use crate::spatial_lens::inspector_edit::{expected_hash_for_axis, publish_inspector_pos_commit};
+use crate::spatial_lens::inspector_edit::{
+    expected_hash_for_axis, publish_inspector_pos_commit, publish_inspector_pos_volatile,
+};
 use crate::spatial_lens::{
     decode_hierarchy_binding, decode_inspector_pos_binding, pack_personal_lens,
     place_in_front_of_eye, row_is_live, scrub_selected_row, HandLaserState, InteractionLaserConfig,
@@ -388,6 +390,8 @@ struct App {
     ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim>,
     /// Rate-limit "grab miss" logs.
     last_grab_miss_log: Option<std::time::Instant>,
+    /// Throttle Inspector `…/scrub` volatile puts (x012a · match Intent 30Hz).
+    last_inspector_scrub_put: Option<std::time::Instant>,
     /// In-flight Auth HTTP (+ join) worker: `(auth_work_epoch, rx)` (x002e / x007c).
     auth_job: Option<(u64, Receiver<AuthJobOutcome>)>,
     /// Waiting-shell host-session poll (x0080); off UI thread so ureq never blocks paint.
@@ -1365,6 +1369,51 @@ impl App {
                 pose.z = draft_xyz[2] as f32;
             }
             self.shared.pending_local.push_pose(entity_id, pose);
+            // x012a: net volatile scrub (other peers via host Frame overlay). Grab hold
+            // on this entity skips put (Grab SSoT). Throttle ≤ Intent Hz.
+            const SCRUB_PUT_MIN: std::time::Duration =
+                std::time::Duration::from_nanos(1_000_000_000 / 30);
+            let grab_blocks = self
+                .held_grab
+                .is_some_and(|g| g.entity_id == entity_id);
+            let due = self
+                .last_inspector_scrub_put
+                .is_none_or(|t| t.elapsed() >= SCRUB_PUT_MIN);
+            if dirty.iter().any(|&d| d) && !grab_blocks && due {
+                if let Some(zenoh) = self.zenoh.as_ref() {
+                    // Keep f64 (Commit path); do not round-trip through PendingPose f32.
+                    let preview = [
+                        if dirty[0] {
+                            draft_xyz[0]
+                        } else {
+                            curr[0]
+                        },
+                        if dirty[1] {
+                            draft_xyz[1]
+                        } else {
+                            curr[1]
+                        },
+                        if dirty[2] {
+                            draft_xyz[2]
+                        } else {
+                            curr[2]
+                        },
+                    ];
+                    if let Some(ref scrub) = self.spatial_lens.scrub {
+                        match publish_inspector_pos_volatile(
+                            &self.shared,
+                            zenoh,
+                            scrub,
+                            preview,
+                        ) {
+                            Ok(()) => {
+                                self.last_inspector_scrub_put = Some(std::time::Instant::now())
+                            }
+                            Err(err) => log::debug!("inspector scrub volatile skipped: {err:#}"),
+                        }
+                    }
+                }
+            }
             return;
         }
 
@@ -1374,6 +1423,7 @@ impl App {
         let Some(mut scrub) = self.spatial_lens.scrub.take() else {
             return;
         };
+        self.last_inspector_scrub_put = None;
         self.shared.pending_local.clear(scrub.entity_id);
         if !scrub.dirty.iter().any(|&d| d) {
             return;
@@ -2608,6 +2658,7 @@ pub fn run(
         ui_upload_headers: Vec::new(),
         ui_upload_prims: Vec::new(),
         last_grab_miss_log: None,
+        last_inspector_scrub_put: None,
         auth_job: None,
         waiting_session_job: None,
         last_owns_input,

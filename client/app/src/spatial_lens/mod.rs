@@ -11,7 +11,7 @@
 //! pack skip is in `system_ui::dash_panel` via `DashPackKey`, issue #316; Tier2 Dash/boards
 //! atlases are separate); sharing FontSystem across those atlases (future);
 //! FS Early-Z savings between translucent panels (BTF α 合成が優先; depth shell は最終深度封じ用);
-//! Zenoh volatile scrub; Grab release Commit; XR Personal Lens wiring.
+//! Grab release Commit; XR Personal Lens wiring.
 
 #![forbid(unsafe_code)]
 

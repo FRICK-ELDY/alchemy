@@ -56,6 +56,7 @@ mod live_edit;
 mod network_worker;
 mod pose_delta;
 mod presence;
+mod scrub;
 mod sim;
 mod sim_backend;
 mod sim_state;
@@ -78,10 +79,10 @@ use alchemy_protocol::wire_crypto::{
 };
 use alchemy_protocol::{
     frame_key, host_control_key, input_buttons, input_key, liveliness_binding_from_key,
-    liveliness_wildcard, manifest_key, presence_key, protocol_pin_matches, sim_state_key,
-    snapshot_key, user_root_slots_from_entries, validate_room_id, InputEvent, LocomotionConfig,
-    LocomotionMode, Message, PresenceState, RenderFrame, SimEntity, SimState, DEFAULT_MOVE_SPEED,
-    PROTOCOL_PIN, USER_ROOT_SLOTS_MAX,
+    liveliness_wildcard, manifest_key, presence_key, protocol_pin_matches, scrub_key,
+    sim_state_key, snapshot_key, user_root_slots_from_entries, validate_room_id, InputEvent,
+    LocomotionConfig, LocomotionMode, Message, PresenceState, RenderFrame, SimEntity, SimState,
+    DEFAULT_MOVE_SPEED, PROTOCOL_PIN, USER_ROOT_SLOTS_MAX,
 };
 use anyhow::{Context, Result};
 use finite::{input_event_is_finite, sanitize_release_velocity};
@@ -902,6 +903,7 @@ fn main() -> Result<()> {
     // x00c0: `…/frame/cell/{cx}_{cy}_{cz}` publishers are declared on demand per dirty CellId.
     let frame_cell_interest = format!("{frame_key_expr}/cell/*");
     let input_key_expr = input_key(&room_id, &wire_cap);
+    let scrub_key_expr = scrub_key(&room_id, &wire_cap);
     let presence_key_expr = presence_key(&room_id, &wire_cap);
     let snapshot_key_expr = snapshot_key(&room_id, &wire_cap);
     let sim_state_key_expr = sim_state_key(&room_id, &wire_cap);
@@ -910,7 +912,7 @@ fn main() -> Result<()> {
     let boot_mode = HostBootMode::from_env().map_err(anyhow::Error::msg)?;
 
     log::info!(
-        "host-server x004e starting; protocol_pin={PROTOCOL_PIN} physics_hz={PHYSICS_HZ} net_hz={NET_HZ} boot_mode={boot_mode:?} manifest={manifest_key_expr} frame={frame_key_expr} frame_cell={frame_cell_interest} snapshot={snapshot_key_expr} sim_state={sim_state_key_expr} input={input_key_expr} presence={presence_key_expr} liveliness={liveliness_key_expr} host_control={host_control_key_expr}({host_control_mode}) world={world_url} auth={auth_url} room={room_id} wire_cap_len={} user_root_band={USER_ROOT_ENTITY_FIRST}..{} presence_ttl_secs={}",
+        "host-server x004e starting; protocol_pin={PROTOCOL_PIN} physics_hz={PHYSICS_HZ} net_hz={NET_HZ} boot_mode={boot_mode:?} manifest={manifest_key_expr} frame={frame_key_expr} frame_cell={frame_cell_interest} snapshot={snapshot_key_expr} sim_state={sim_state_key_expr} input={input_key_expr} scrub={scrub_key_expr} presence={presence_key_expr} liveliness={liveliness_key_expr} host_control={host_control_key_expr}({host_control_mode}) world={world_url} auth={auth_url} room={room_id} wire_cap_len={} user_root_band={USER_ROOT_ENTITY_FIRST}..{} presence_ttl_secs={}",
         wire_cap.len(),
         USER_ROOT_ENTITY_FIRST + USER_ROOT_SLOTS_MAX as u32 - 1,
         PRESENCE_SLOT_TTL.as_secs()
@@ -978,6 +980,15 @@ fn main() -> Result<()> {
         Arc::clone(&intent_rates),
         Arc::clone(&kick_handles.denied),
         Arc::clone(&host_metrics),
+    )?;
+    let scrub_overlays = scrub::ScrubOverlayTable::shared();
+    scrub::spawn_scrub_gate(
+        session.clone(),
+        scrub_key_expr,
+        room_id.clone(),
+        Arc::clone(&room_aead),
+        Arc::clone(&sessions),
+        Arc::clone(&scrub_overlays),
     )?;
     spawn_liveliness_watcher(session.clone(), &room_id, &wire_cap, Arc::clone(&presence))?;
     host_control::spawn_listener(session.clone(), &room_id, &wire_cap)?;
@@ -1378,6 +1389,7 @@ fn main() -> Result<()> {
         resume_sim_tick,
         room_id: room_id.clone(),
         sim_state_cache: Arc::clone(&sim_state_cache),
+        scrub_overlays: Arc::clone(&scrub_overlays),
     });
 
     loop {

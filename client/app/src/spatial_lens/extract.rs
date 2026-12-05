@@ -9,7 +9,7 @@
 //! Paint contract types live in `system_ui::paint` (Dash + Lens consumer). Input remains
 //! `GpuUiPrim.binding_id` / [`crate::spatial_lens::hit`]; AdaptedHit is not wired for Lens.
 //!
-//! Non-guarantees: CJK labels; Zenoh volatile scrub stream; Grab release pose Commit;
+//! Non-guarantees: CJK labels; Grab release pose Commit;
 //! WorldRoot sync; Lens-side collapse toggle (collapse set is shared with Settings; Lens MVP reads only);
 //! true UiBuilder stack layout; AdaptedHit-driven Lens input; XR Personal Lens wiring.
 
@@ -34,7 +34,7 @@ use crate::system_ui::paint::{
 };
 use crate::system_ui::{Color as LayoutColor, Rect as LayoutRect};
 
-/// Active Inspector POS scrub (drag → release Commit · x00f2 / x00f4). Local only.
+/// Active Inspector POS scrub (drag → volatile `…/scrub` + release Commit · x00f2 / x00f4 / x012a).
 #[derive(Clone, Debug)]
 pub struct InspectorScrub {
     /// Primary axis binding that started the scrub (UV Δu).

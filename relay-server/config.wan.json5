@@ -92,6 +92,7 @@
         ],
         key_exprs: [
           "alchemy/dev/room/*/*/input",
+          "alchemy/dev/room/*/*/scrub",
           "alchemy/dev/room/*/*/edit",
           "alchemy/dev/room/*/*/inventory/spawn",
           "alchemy/dev/room/*/*/inventory/despawn",
@@ -103,7 +104,7 @@
           "alchemy/dev/room/*/*/sim_state",
         ],
       },
-      // Router → host: guest Intent / liveliness (and queryable replies).
+      // Router → host: guest Intent / scrub / liveliness (and queryable replies).
       {
         id: "host-egress-input",
         permission: "allow",
@@ -111,6 +112,7 @@
         messages: ["put", "delete", "liveliness_token", "query", "reply"],
         key_exprs: [
           "alchemy/dev/room/*/*/input",
+          "alchemy/dev/room/*/*/scrub",
           "alchemy/dev/room/*/*/edit",
           "alchemy/dev/room/*/*/inventory/spawn",
           "alchemy/dev/room/*/*/inventory/despawn",
@@ -128,6 +130,7 @@
         messages: ["declare_subscriber", "declare_liveliness_subscriber"],
         key_exprs: [
           "alchemy/dev/room/*/*/input",
+          "alchemy/dev/room/*/*/scrub",
           "alchemy/dev/room/*/*/edit",
           "alchemy/dev/room/*/*/inventory/spawn",
           "alchemy/dev/room/*/*/inventory/despawn",
@@ -142,8 +145,8 @@
           "alchemy/dev/room/*/*/sim_state",
         ],
       },
-      // Guest → router: client input / alive / edit / inventory (never sim put ingress).
-      // x00b2: …/edit; x006d/x007b: inventory dual-subscribe; ACL only routes.
+      // Guest → router: client input / scrub / alive / edit / inventory (never sim put ingress).
+      // x00b2: …/edit; x012a: …/scrub; x006d/x007b: inventory dual-subscribe; ACL only routes.
       {
         id: "guest-put-input",
         permission: "allow",
@@ -151,6 +154,7 @@
         messages: ["put", "delete", "liveliness_token"],
         key_exprs: [
           "alchemy/dev/room/*/*/input",
+          "alchemy/dev/room/*/*/scrub",
           "alchemy/dev/room/*/*/edit",
           "alchemy/dev/room/*/*/inventory/spawn",
           "alchemy/dev/room/*/*/inventory/despawn",
@@ -199,7 +203,7 @@
           "alchemy/dev/room/*/*/alive/**",
         ],
       },
-      // Router → guest: host subscriber interest for guest publishers (input / alive / edit).
+      // Router → guest: host subscriber interest for guest publishers (input / scrub / alive / edit).
       // Trace: alchemy-guest unauthorized to Declare Subscriber (egress) on …/input.
       // Without this, guest declare_publisher may match nobody after the first put →
       // Intent stops → presence Intent TTL (3s) reclaim ("kicked").
@@ -210,6 +214,7 @@
         messages: ["declare_subscriber", "declare_liveliness_subscriber"],
         key_exprs: [
           "alchemy/dev/room/*/*/input",
+          "alchemy/dev/room/*/*/scrub",
           "alchemy/dev/room/*/*/edit",
           "alchemy/dev/room/*/*/inventory/spawn",
           "alchemy/dev/room/*/*/inventory/despawn",

@@ -18,8 +18,8 @@ use prost::Message;
 
 use crate::wire_crypto::{PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH};
 use crate::{
-    InputEvent, PresenceState, RenderFrame, SceneManifest, SimState, ROOM_ID_MAX_BYTES,
-    USER_ROOT_SLOTS_MAX,
+    InputEvent, InspectorPosScrub, PresenceState, RenderFrame, SceneManifest, SimState,
+    ROOM_ID_MAX_BYTES, USER_ROOT_SLOTS_MAX,
 };
 
 /// Ed25519 signature wire length ceiling (aligned with [`SIGNATURE_LENGTH`]).
@@ -262,6 +262,35 @@ pub fn check_input(event: &InputEvent) -> Result<(), DecodeLimitError> {
     check_str("room_token", &event.room_token, MAX_JWT_STRING_BYTES)?;
     check_bytes("session_pub", &event.session_pub, MAX_SESSION_PUB_BYTES)?;
     check_bytes("intent_sig", &event.intent_sig, MAX_INTENT_SIG_BYTES)?;
+    Ok(())
+}
+
+/// Post-decode Inspector POS scrub ceilings (x012a; before host authorize).
+pub fn check_inspector_pos_scrub(scrub: &InspectorPosScrub) -> Result<(), DecodeLimitError> {
+    check_str("room_id", &scrub.room_id, ROOM_ID_MAX_BYTES)?;
+    check_bytes("session_pub", &scrub.session_pub, MAX_SESSION_PUB_BYTES)?;
+    check_bytes("sig", &scrub.sig, MAX_INTENT_SIG_BYTES)?;
+    if scrub.entity_id == 0 {
+        return Err(DecodeLimitError::ValueOutOfRange {
+            field: "entity_id",
+            value: 0,
+            max: u64::from(u32::MAX),
+        });
+    }
+    if scrub.dirty_mask & crate::scrub_dirty::ANY == 0 {
+        return Err(DecodeLimitError::ValueOutOfRange {
+            field: "dirty_mask",
+            value: u64::from(scrub.dirty_mask),
+            max: u64::from(crate::scrub_dirty::ANY),
+        });
+    }
+    if scrub.dirty_mask & !crate::scrub_dirty::ANY != 0 {
+        return Err(DecodeLimitError::ValueOutOfRange {
+            field: "dirty_mask",
+            value: u64::from(scrub.dirty_mask),
+            max: u64::from(crate::scrub_dirty::ANY),
+        });
+    }
     Ok(())
 }
 

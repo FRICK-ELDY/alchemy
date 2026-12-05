@@ -25,7 +25,7 @@
 
 | 候補 | 内容 | 注意 |
 |:---|:---|:---|
-| Inspector ネット揮発スクラブ | Lens 正本の「ドラッグ中 Zenoh 揮発 → 離し CRDT 1 回」理想寄せ | CRDT には載せない。SoftLease/Grab SSoT を壊さない |
+| Inspector ネット揮発スクラブ | → [x012a](x012a-inspector-net-volatile-scrub.md) | CRDT には載せない。SoftLease/Grab SSoT を壊さない |
 | Grab 離し姿勢の構造 Commit | §3.4「手放し 1 回」を物理 Grab に寄せる場合 | 現行は Arena/Epoch が pose SSoT。必須化は契約変更 |
 
 ## 完了条件

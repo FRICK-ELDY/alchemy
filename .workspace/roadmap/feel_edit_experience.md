@@ -57,7 +57,7 @@
 | TELEPORT → GPU snap | **done**（[x00eb](slices/x00eb-teleport-gpu-snap.md)） | 生成・Reparent の残像・ちぎれを Curr へ即スナップ |
 | Depth Bucket / bitmask edge | **done**（[x00ef](slices/x00ef-depth-bucket-hierarchy.md) / [x00f0](slices/x00f0-bitmask-edge-observer.md)） | 親子追従・Enabled ON 初速リセット |
 | AvatarRig / RigidSolver | 境界 **done**・host tick **未配線** | 揺れもの・剛体が画面に出ない |
-| Inspector（x00bc / [x00f2](slices/x00f2-inspector-setfield-commit.md) / [x00f3](slices/x00f3-soft-lease-visibility.md) / [x00f4](slices/x00f4-drag-volatile-commit.md)） | Desktop POS 2D スクラブ → 多軸 1 Commit；SoftLease chrome | XR スクラブ・ネット揮発・Presence 名は非保証 |
+| Inspector（x00bc / [x00f2](slices/x00f2-inspector-setfield-commit.md) / [x00f3](slices/x00f3-soft-lease-visibility.md) / [x00f4](slices/x00f4-drag-volatile-commit.md) / [x012a](slices/x012a-inspector-net-volatile-scrub.md)） | Desktop POS 2D スクラブ → ネット揮発 + 多軸 1 Commit；SoftLease chrome | XR スクラブ・Presence 名は非保証 |
 | XR レーザー | **L0+L1+L2 done**（Primary＋Settings＋XR smooth） | ShowInDesktop 可視化ビームは → L3；XR Stickiness は非保証 |
 | `InteractionLaserConfig` | Settings 露出＋`laser.json` 永続（[x00ee](slices/x00ee-laser-settings-l1.md)） | Desktop ビーム描画本体（→ L3） |
 | Dash | 共通インスタンス板（[x00f8](slices/x00f8-ui-instanced-f2.md)）＋ Desktop 画面空間（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)）＋ 全本文＋chrome/enter `view`（[x00fb](slices/x00fb-ui-settings-view-f4.md)–[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md)）＋ radial `view`（[x0100](slices/x0100-ui-context-radial-view.md)）＋ VR 公式 KB（[x0101](slices/x0101-ui-official-virtual-keyboard.md)）＋ XR IME 候補（[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md)）＋ Lens AdaptedLayout（[x0103](slices/x0103-ui-spatial-lens-view-f5.md) **done**）＋ LOD1 bake（[x0104](slices/x0104-ui-lod1-bake-f5.md) **done**） | foundation F5 done |
@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** 後続（未発行 · `x0105`）: Inspector ネット揮発スクラブ / Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x0104](slices/x0104-ui-lod1-bake-f5.md) F5.2 LOD1 **done**。[x0103](slices/x0103-ui-spatial-lens-view-f5.md) F5.1 **done**。F1–F5 / L0–L2 / T1–T2 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手:** Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x012a](slices/x012a-inspector-net-volatile-scrub.md) Inspector ネット揮発 **done**。[x0104](slices/x0104-ui-lod1-bake-f5.md) F5.2 LOD1 **done**。[x0103](slices/x0103-ui-spatial-lens-view-f5.md) F5.1 **done**。F1–F5 / L0–L2 / T1–T2 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -106,17 +106,17 @@ Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 | **F0-4** | **PendingLocalOps を実操作へ**（[x00f1](slices/x00f1-pending-local-ops-wire.md) **done**） | x00e6 は器。Grab 経路へ接続 | Published 非汚染を崩さない。Inspector Commit は → F1 |
 | **F1-1** | Inspector スクラブ → SetField Commit（[x00f2](slices/x00f2-inspector-setfield-commit.md) **done**） | x00bc が明示的に保証していない穴 | SoftLease ゲート流用。Save pose 永続は非保証 |
 | **F1-2** | SoftLease の見える化（[x00f3](slices/x00f3-soft-lease-visibility.md) **done**） | 編集ロックの「誰が握っているか」 | 物理 Grab と別概念。Commit `lease_holder_actor_id` → Lens `LK` chrome |
-| **F1-3** | ドラッグ揮発 ↔ Commit 1 回（[x00f4](slices/x00f4-drag-volatile-commit.md) **done**） | 密座標を CRDT に載せない契約の UI 側 | 多軸 1 proposal。**非保証→後続:** ネット揮発スクラブ / Grab 離し姿勢 Commit |
+| **F1-3** | ドラッグ揮発 ↔ Commit 1 回（[x00f4](slices/x00f4-drag-volatile-commit.md) **done**） | 密座標を CRDT に載せない契約の UI 側 | 多軸 1 proposal。ネット揮発 → [x012a](slices/x012a-inspector-net-volatile-scrub.md)。**非保証→後続:** Grab 離し姿勢 Commit |
 | **F2-1** | AvatarRig → host tick 配線 | XPBD が画面に出る | Slot 爆発禁止 |
 | **F2-2** | アバター見た目 A（root 静的 GLB） | ボックス→人型 | [avatar-animation-ux.md](memo/avatar-animation-ux.md) 段 A |
 | **F2-3** | 剛体ソルバ本体 | **人承認・別決**。当面既存 XPBD 接触可 | rapier/AVBD 未採択 |
 
-**F1-3 後続（未発行スライス）**
+**F1-3 後続**
 
 | 候補 | 内容 | 注意 |
 |:---|:---|:---|
-| Inspector ネット揮発スクラブ | ドラッグ中を Intent/Frame 等の揮発ストリームへ（他者可視）。離しは従来どおり CRDT/`…/edit` 1 回 | Lens 正本 §4.4 理想。CRDT には載せない。SoftLease/Grab SSoT 非破壊 |
-| Grab 離し姿勢の構造 Commit | 物理 Grab 手放しで姿勢を Scene Store へ 1 回確定 | 現行は Epoch/Frame が pose SSoT。必須化は契約変更 |
+| Inspector ネット揮発スクラブ（[x012a](slices/x012a-inspector-net-volatile-scrub.md) **done**） | ドラッグ中 `…/scrub` → host Frame 一時 overlay（他者可視）。離しは従来どおり CRDT/`…/edit` 1 回 | CRDT には載せない。SoftLease/Grab SSoT 非破壊 |
+| Grab 離し姿勢の構造 Commit（未発行） | 物理 Grab 手放しで姿勢を Scene Store へ 1 回確定 | 現行は Epoch/Frame が pose SSoT。必須化は契約変更 |
 
 ### 4.2 L — Laser（Resonite 流）
 
@@ -356,7 +356,8 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | **x0102** | [ui-xr-ime-candidate-bridge](slices/x0102-ui-xr-ime-candidate-bridge.md) | **XR IME** | **done** — OS 候補 strip・VR KB→IME inject（Windows IMM） |
 | **x0103** | [ui-spatial-lens-view-f5](slices/x0103-ui-spatial-lens-view-f5.md) | **F5.1** | **done** — Lens → AdaptedLayout |
 | **x0104** | [ui-lod1-bake-f5](slices/x0104-ui-lod1-bake-f5.md) | **F5.2** | **done** — LOD1 ベイク |
-| **x0105+** | （未定） | 後続 | Inspector ネット揮発 / Grab 離し Commit / F2 AvatarRig 等 |
+| **x012a** | [inspector-net-volatile-scrub](slices/x012a-inspector-net-volatile-scrub.md) | **F1-3 後続** | **done** — Desktop `…/scrub` → Frame overlay |
+| **x0144+** | （未定） | 後続 | Grab 離し Commit / F2 AvatarRig 等 |
 
 ---
 
@@ -435,4 +436,5 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-12-01 | [x0103](slices/x0103-ui-spatial-lens-view-f5.md) foundation F5.1 **done**: Lens `build_lens_view`→AdaptedLayout→pack・DirectNumber 維持。次 **F5.2 LOD1** |
 | 2026-12-01 | [x0104](slices/x0104-ui-lod1-bake-f5.md) foundation F5.2 **ready**: LOD1 bake・距離ヒステリシス |
 | 2026-12-01 | [x0104](slices/x0104-ui-lod1-bake-f5.md) foundation F5.2 **done**: LOD1 bake・mip・Desktop Lens 距離 LOD。次 後続（ネット揮発 / Grab 離し / F2 AvatarRig） |
+| 2026-12-05 | [x012a](slices/x012a-inspector-net-volatile-scrub.md) Inspector ネット揮発スクラブ **done**: `…/scrub` → host Frame overlay・離しは x00f4 Commit |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |
