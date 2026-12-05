@@ -90,7 +90,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     {
         let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
         ui.column(NodeKey::new(1))
-            .gap(6)
+            .gap(4)
             .px(0)
             .py(0)
             .w_full()
@@ -157,14 +157,22 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                         );
                     });
 
-                ui.text(NodeKey::new(10), "Choose where to connect")
-                    .size(TextSize::Xl)
-                    .color(TextColor::Content)
-                    .show();
-                ui.text(NodeKey::new(11), "You can change this later in Settings.")
-                    .size(TextSize::Sm)
-                    .color(TextColor::Muted)
-                    .show();
+                // Title + subtitle hug; outer column gap was opening the subtitle too much.
+                ui.column(NodeKey::new(9))
+                    .gap(1)
+                    .px(0)
+                    .py(0)
+                    .w_full()
+                    .show(|ui| {
+                        ui.text(NodeKey::new(10), "Choose where to connect")
+                            .size(TextSize::Xl)
+                            .color(TextColor::Content)
+                            .show();
+                        ui.text(NodeKey::new(11), "You can change this later in Settings.")
+                            .size(TextSize::Sm)
+                            .color(TextColor::Muted)
+                            .show();
+                    });
 
                 // Direct connect card
                 let direct_selected = state.operator == OperatorKind::Custom;
@@ -276,71 +284,79 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                     }
                 });
 
-                ui.section_label(NodeKey::new(30), "Connections");
+                // Connections heading hugs the list (outer gap alone was too airy).
+                ui.column(NodeKey::new(29))
+                    .gap(2)
+                    .px(0)
+                    .py(0)
+                    .w_full()
+                    .show(|ui| {
+                        ui.section_label(NodeKey::new(30), "Connections");
 
-                // FRICK public row
-                let frick_selected = state.operator == OperatorKind::Official;
-                ui.list_row(
-                    NodeKey::new(31),
-                    "server",
-                    FRICK_PUBLIC_DISPLAY_NAME,
-                    FRICK_PUBLIC_DISPLAY_HOST,
-                    frick_selected,
-                    |ui| {
-                        let nk = step1_widget_key(WidgetId::OperatorOfficial);
-                        map.bind(nk, WidgetId::OperatorOfficial);
-                        ui.button_ex(nk, "Connect", ButtonVariant::Primary);
-                    },
-                );
+                        // FRICK public row
+                        let frick_selected = state.operator == OperatorKind::Official;
+                        ui.list_row(
+                            NodeKey::new(31),
+                            "server",
+                            FRICK_PUBLIC_DISPLAY_NAME,
+                            FRICK_PUBLIC_DISPLAY_HOST,
+                            frick_selected,
+                            |ui| {
+                                let nk = step1_widget_key(WidgetId::OperatorOfficial);
+                                map.bind(nk, WidgetId::OperatorOfficial);
+                                ui.button_ex(nk, "Connect", ButtonVariant::Primary);
+                            },
+                        );
 
-                // Fit Recent rows above the Federation footer (x0138/x0139).
-                let row_h = 48.0_f32;
-                let row_stride = row_h + 4.0;
-                let browse_top = body.h - 28.0;
-                // Measured local y after FRICK row (panel origin = body).
-                let y_after_frick = ui.content_cursor_y();
-                let space_for_recent = (browse_top - 4.0 - y_after_frick).max(0.0);
-                let fit_slots = if space_for_recent + 1e-3 < row_h {
-                    0
-                } else {
-                    1 + ((space_for_recent - row_h) / row_stride).floor() as usize
-                };
-                let recent_slots = state
-                    .connection_profiles
-                    .len()
-                    .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
-                    .min(fit_slots);
-                for i in 0..recent_slots {
-                    let Some(profile) = state.connection_profiles.get(i) else {
-                        break;
-                    };
-                    let Some(connect_id) = recent_connect_id(i) else {
-                        break;
-                    };
-                    let Some(delete_id) = recent_delete_id(i) else {
-                        break;
-                    };
-                    let selected = state.operator == OperatorKind::Custom
-                        && state.custom_auth_url == profile.auth_url
-                        && state.custom_world_url == profile.world_url
-                        && state.custom_assets_url == profile.assets_url
-                        && state.custom_zenoh_connect == profile.zenoh_connect;
-                    ui.list_row(
-                        NodeKey::new(40 + i as u32),
-                        "server",
-                        &profile.display_name,
-                        &profile.auth_url,
-                        selected,
-                        |ui| {
-                            let dk = step1_widget_key(delete_id);
-                            map.bind(dk, delete_id);
-                            ui.button_ex(dk, "Delete", ButtonVariant::Neutral);
-                            let ck = step1_widget_key(connect_id);
-                            map.bind(ck, connect_id);
-                            ui.button_ex(ck, "Connect", ButtonVariant::Primary);
-                        },
-                    );
-                }
+                        // Fit Recent rows above the Federation footer (x0138/x0139).
+                        let row_h = 48.0_f32;
+                        let row_stride = row_h + 4.0;
+                        let browse_top = body.h - 28.0;
+                        // Measured local y after FRICK row (panel origin = body).
+                        let y_after_frick = ui.content_cursor_y();
+                        let space_for_recent = (browse_top - 4.0 - y_after_frick).max(0.0);
+                        let fit_slots = if space_for_recent + 1e-3 < row_h {
+                            0
+                        } else {
+                            1 + ((space_for_recent - row_h) / row_stride).floor() as usize
+                        };
+                        let recent_slots = state
+                            .connection_profiles
+                            .len()
+                            .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
+                            .min(fit_slots);
+                        for i in 0..recent_slots {
+                            let Some(profile) = state.connection_profiles.get(i) else {
+                                break;
+                            };
+                            let Some(connect_id) = recent_connect_id(i) else {
+                                break;
+                            };
+                            let Some(delete_id) = recent_delete_id(i) else {
+                                break;
+                            };
+                            let selected = state.operator == OperatorKind::Custom
+                                && state.custom_auth_url == profile.auth_url
+                                && state.custom_world_url == profile.world_url
+                                && state.custom_assets_url == profile.assets_url
+                                && state.custom_zenoh_connect == profile.zenoh_connect;
+                            ui.list_row(
+                                NodeKey::new(40 + i as u32),
+                                "server",
+                                &profile.display_name,
+                                &profile.auth_url,
+                                selected,
+                                |ui| {
+                                    let dk = step1_widget_key(delete_id);
+                                    map.bind(dk, delete_id);
+                                    ui.button_ex(dk, "Delete", ButtonVariant::Neutral);
+                                    let ck = step1_widget_key(connect_id);
+                                    map.bind(ck, connect_id);
+                                    ui.button_ex(ck, "Connect", ButtonVariant::Primary);
+                                },
+                            );
+                        }
+                    });
             });
     }
 
@@ -349,8 +365,9 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     adapted_from_ui_frame(&frame, &map, &mut body_layout);
     offset_adapted_layout(&mut body_layout, body.x, body.y);
 
-    // Federation footer pinned to content bottom (old cy0+ch-28 contract).
-    // Append before body hits so Advanced fields win hit-test on overlap (rev()).
+    // Body first, then federation on top so the footer is never covered by tall cards.
+    // Hit-test is rev() — later federation wins on the bottom strip.
+    append_adapted_layout(out, &body_layout);
     {
         use crate::system_ui::paint::AdaptedViewBuilder;
         let mut fed = AdaptedLayout::default();
@@ -368,8 +385,6 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
         }
         append_adapted_layout(out, &fed);
     }
-
-    append_adapted_layout(out, &body_layout);
 }
 
 fn step1_widget_key(id: WidgetId) -> alchemy_ui_core::NodeKey {
