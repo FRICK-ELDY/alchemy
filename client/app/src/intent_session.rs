@@ -9,9 +9,12 @@
 use alchemy_protocol::control_plane::{self, ControlPose};
 use alchemy_protocol::edit_op::Op;
 use alchemy_protocol::wire_crypto::{
-    generate_signing_key, public_key_bytes, sign_edit_proposal, sign_input, SigningKey,
+    generate_signing_key, public_key_bytes, sign_edit_proposal, sign_input,
+    sign_inspector_pos_scrub, SigningKey,
 };
-use alchemy_protocol::{EditDespawn, EditOp, EditProposal, EditSave, EditSpawn, InputEvent};
+use alchemy_protocol::{
+    EditDespawn, EditOp, EditProposal, EditSave, EditSpawn, InputEvent, InspectorPosScrub,
+};
 use base64::Engine;
 
 /// Successful Zenoh puts that must still include `room_token` after join / refresh.
@@ -59,6 +62,8 @@ pub struct IntentSession {
     seq: u64,
     /// Inventory control-plane sequence (x0081); independent of Intent `intent_seq`.
     control_seq: u64,
+    /// Inspector POS volatile scrub sequence (x012a); independent of Intent / control.
+    scrub_seq: u64,
     /// Remaining successful puts that must carry `room_token`.
     bind_puts_remaining: u32,
 }
@@ -69,6 +74,7 @@ impl IntentSession {
             key: generate_signing_key(),
             seq: 0,
             control_seq: 0,
+            scrub_seq: 0,
             bind_puts_remaining: BIND_PUTS_REQUIRED,
         }
     }
@@ -286,6 +292,40 @@ impl IntentSession {
         };
         sign_edit_proposal(&self.key, &mut proposal);
         proposal
+    }
+
+    /// Build a signed Inspector POS volatile scrub (x012a; advances `scrub_seq` only).
+    pub fn sign_inspector_pos_scrub(
+        &mut self,
+        room_id: &str,
+        entity_id: u32,
+        xyz: [f64; 3],
+        dirty: [bool; 3],
+    ) -> InspectorPosScrub {
+        self.scrub_seq = self.scrub_seq.saturating_add(1);
+        let mut dirty_mask = 0u32;
+        if dirty[0] {
+            dirty_mask |= alchemy_protocol::scrub_dirty::X;
+        }
+        if dirty[1] {
+            dirty_mask |= alchemy_protocol::scrub_dirty::Y;
+        }
+        if dirty[2] {
+            dirty_mask |= alchemy_protocol::scrub_dirty::Z;
+        }
+        let mut scrub = InspectorPosScrub {
+            session_pub: public_key_bytes(&self.key),
+            scrub_seq: self.scrub_seq,
+            room_id: room_id.to_string(),
+            entity_id,
+            x: xyz[0],
+            y: xyz[1],
+            z: xyz[2],
+            dirty_mask,
+            sig: vec![],
+        };
+        sign_inspector_pos_scrub(&self.key, &mut scrub);
+        scrub
     }
 
     /// Build a signed multi-axis POS SetField proposal (x00f4).

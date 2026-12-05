@@ -49,6 +49,8 @@ pub enum AeadKind {
     EditProposal,
     /// Deterministic edit-lane commit (x00b2); host-signed prost on the same `…/edit` key.
     EditCommit,
+    /// Inspector POS volatile scrub on `…/scrub` (x012a); session-signed; Frame overlay only.
+    InspectorScrub,
 }
 
 impl AeadKind {
@@ -64,6 +66,7 @@ impl AeadKind {
             Self::SimState => "sim_state",
             Self::EditProposal => "edit_proposal",
             Self::EditCommit => "edit_commit",
+            Self::InspectorScrub => "inspector_scrub",
         }
     }
 
@@ -77,7 +80,8 @@ impl AeadKind {
             | Self::InventorySpawn
             | Self::InventoryDespawn
             | Self::EditProposal
-            | Self::EditCommit => WireClass::Input,
+            | Self::EditCommit
+            | Self::InspectorScrub => WireClass::Input,
             Self::SimState => WireClass::SimState,
         }
     }

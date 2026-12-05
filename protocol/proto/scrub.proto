@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package alchemy.scrub;
+
+// Inspector POS volatile scrub (x012a).
+// Client puts InspectorPosScrub on …/scrub (AeadKind::InspectorScrub).
+// Host overlays into Frame only — never CRDT / SoftLease / …/edit.
+// Release Commit remains EditSetField on …/edit (x00f2 / x00f4).
+
+message InspectorPosScrub {
+  // Ed25519 public key (32 bytes); must be Session-bound (Intent bind).
+  bytes session_pub = 1;
+  // Monotonic per-session scrub sequence (independent of intent_seq / control_seq).
+  uint64 scrub_seq = 2;
+  // Must match the room; bound into the signature (defense beyond AEAD AAD).
+  string room_id = 3;
+  uint32 entity_id = 4;
+  // World-space preview (meters). Host applies dirty axes only onto Curr.
+  double x = 5;
+  double y = 6;
+  double z = 7;
+  // bit0 = X dirty, bit1 = Y, bit2 = Z. At least one bit required.
+  uint32 dirty_mask = 8;
+  // Ed25519 over encode with `sig` cleared.
+  bytes sig = 9;
+}

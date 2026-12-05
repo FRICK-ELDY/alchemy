@@ -1,14 +1,18 @@
-//! Inspector POS scrub → `…/edit` SetField Commit (x00f2 / x00f4).
+//! Inspector POS scrub → `…/scrub` volatile + `…/edit` SetField Commit (x00f2 / x00f4 / x012a).
 //!
 //! Guarantees: build signed SetField(s) from Epoch expected hash; one Commit per release;
-//! dirty axes only in one proposal (1..=3 POS ops · x00f4).
+//! dirty axes only in one proposal (1..=3 POS ops · x00f4); drag-time `…/scrub` put
+//! (throttled by caller · x012a) without touching SoftLease / CRDT.
 //! Non-guarantees: SoftLease chrome (→ extract / x00f3); XR scrub; Save pose fold;
-//! Zenoh volatile scrub stream; Grab release pose Commit.
+//! Grab release pose Commit.
 
 #![forbid(unsafe_code)]
 
 use alchemy_protocol::hash_f64;
+use alchemy_protocol::wire_aead::{self, AeadKind};
+use alchemy_protocol::{scrub_key, Message};
 use anyhow::{anyhow, Result};
+use zenoh::Wait;
 
 use crate::inventory::publish_edit_proposal;
 use crate::scene::SharedState;
@@ -99,6 +103,56 @@ pub fn publish_inspector_pos_commit(
     Ok(())
 }
 
+/// Sign + put volatile POS preview on `…/scrub` (x012a; no SoftLease / no CRDT).
+///
+/// Caller throttles; empty dirty / missing session / AEAD → `Ok(())` skip (fail-closed put).
+pub fn publish_inspector_pos_volatile(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    scrub: &InspectorScrub,
+    preview_xyz: [f64; 3],
+) -> Result<()> {
+    if !scrub.dirty.iter().any(|&d| d) {
+        return Ok(());
+    }
+    for v in preview_xyz {
+        if !v.is_finite() {
+            return Ok(());
+        }
+    }
+    let Some(wire_cap) = shared.wire_cap() else {
+        return Err(anyhow!("no wire_cap"));
+    };
+    let Some((room_key, room_key_epoch)) = shared.live_room_aead() else {
+        return Err(anyhow!("room_key missing"));
+    };
+    let room_id = shared.get_room_id();
+    let msg = {
+        let Ok(mut gate) = shared.intent_session.lock() else {
+            return Err(anyhow!("intent_session lock failed"));
+        };
+        let Some(intent) = gate.as_mut() else {
+            return Err(anyhow!("Intent session required"));
+        };
+        intent.sign_inspector_pos_scrub(room_id.as_ref(), scrub.entity_id, preview_xyz, scrub.dirty)
+    };
+    let plain = msg.encode_to_vec();
+    let envelope = wire_aead::seal(
+        room_key.as_ref(),
+        room_id.as_ref(),
+        room_key_epoch,
+        AeadKind::InspectorScrub,
+        &plain,
+    )
+    .map_err(|e| anyhow!("seal InspectorPosScrub: {e}"))?;
+    let key = scrub_key(room_id.as_ref(), wire_cap.as_ref());
+    zenoh
+        .put(&key, envelope)
+        .wait()
+        .map_err(|e| anyhow!("scrub put: {e}"))?;
+    Ok(())
+}
+
 /// Hash helper for scrub begin (mirrors host Epoch check).
 #[inline]
 pub fn expected_hash_for_axis(value: f64) -> [u8; 32] {
@@ -126,6 +180,7 @@ mod tests {
     use super::*;
     use crate::spatial_lens::extract::INSPECT_FIELD_POS_X;
     use alchemy_protocol::encode_f64;
+    use alchemy_protocol::wire_crypto::verify_inspector_pos_scrub;
 
     fn scrub_xy_dirty() -> InspectorScrub {
         InspectorScrub {
@@ -213,5 +268,25 @@ mod tests {
             sign_inspector_pos_for_test(&mut intent, "room", &scrub).is_none(),
             "test helper matches publish early-return"
         );
+    }
+
+    #[test]
+    fn sign_volatile_scrub_advances_scrub_seq_not_control() {
+        let mut intent = IntentSession::new();
+        let scrub = scrub_xy_dirty();
+        let msg =
+            intent.sign_inspector_pos_scrub("room", scrub.entity_id, scrub.draft_xyz, scrub.dirty);
+        assert_eq!(msg.scrub_seq, 1);
+        assert_eq!(
+            msg.dirty_mask,
+            alchemy_protocol::scrub_dirty::X | alchemy_protocol::scrub_dirty::Y
+        );
+        assert!(verify_inspector_pos_scrub(&msg).is_ok());
+        let msg2 =
+            intent.sign_inspector_pos_scrub("room", scrub.entity_id, scrub.draft_xyz, scrub.dirty);
+        assert_eq!(msg2.scrub_seq, 2);
+        // control_seq untouched (still 0 until edit).
+        let p = sign_inspector_pos_for_test(&mut intent, "room", &scrub).expect("edit");
+        assert_eq!(p.control_seq, 1);
     }
 }

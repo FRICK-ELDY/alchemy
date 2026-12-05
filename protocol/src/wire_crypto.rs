@@ -16,8 +16,8 @@ use prost::Message;
 use rand::rngs::OsRng;
 
 use crate::{
-    EditCommit, EditProposal, InputEvent, PresenceState, RenderFrame, SceneManifest, SimEntity,
-    SimState,
+    EditCommit, EditProposal, InputEvent, InspectorPosScrub, PresenceState, RenderFrame,
+    SceneManifest, SimEntity, SimState,
 };
 
 pub use ed25519_dalek::{SigningKey, SIGNATURE_LENGTH};
@@ -237,6 +237,29 @@ pub fn verify_edit_proposal(proposal: &EditProposal) -> Result<(), WireCryptoErr
     let vk = verifying_key_from(&proposal.session_pub)?;
     let sig = signature_from(&proposal.sig)?;
     let msg = edit_proposal_signing_bytes(proposal);
+    vk.verify(&msg, &sig)
+        .map_err(|_| WireCryptoError::VerifyFailed)
+}
+
+/// Encode `InspectorPosScrub` for signing (`sig` cleared) (x012a).
+pub fn inspector_pos_scrub_signing_bytes(scrub: &InspectorPosScrub) -> Vec<u8> {
+    let mut s = scrub.clone();
+    s.sig.clear();
+    s.encode_to_vec()
+}
+
+/// Sign InspectorPosScrub in place (`sig` filled).
+pub fn sign_inspector_pos_scrub(key: &SigningKey, scrub: &mut InspectorPosScrub) {
+    scrub.sig.clear();
+    let msg = scrub.encode_to_vec();
+    scrub.sig = key.sign(&msg).to_bytes().to_vec();
+}
+
+/// Verify InspectorPosScrub with `session_pub`.
+pub fn verify_inspector_pos_scrub(scrub: &InspectorPosScrub) -> Result<(), WireCryptoError> {
+    let vk = verifying_key_from(&scrub.session_pub)?;
+    let sig = signature_from(&scrub.sig)?;
+    let msg = inspector_pos_scrub_signing_bytes(scrub);
     vk.verify(&msg, &sig)
         .map_err(|_| WireCryptoError::VerifyFailed)
 }
