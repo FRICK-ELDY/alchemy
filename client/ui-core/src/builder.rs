@@ -881,13 +881,12 @@ impl<'a> UiBuilder<'a> {
             let metrics = self
                 .shaper
                 .measure_line(tab.label, self.theme.font_family, size);
-            // Match icon midline: em box height, not a taller fixed label_h.
-            let label_box_h = metrics.line_height.max(1.0).min(label_h);
+            // Locked chrome contract: 18dp label box centered in the strip (x0141).
             let label_r = [
                 label_x,
-                oy + (strip_h - label_box_h) * 0.5,
+                oy + (strip_h - label_h) * 0.5,
                 label_w.min(metrics.width.max(label_w)),
-                label_box_h,
+                label_h,
             ];
             self.emit_glyph_run(
                 tab.key,
@@ -903,7 +902,7 @@ impl<'a> UiBuilder<'a> {
         self.advance_box(bar_w.max(total), strip_h);
     }
 
-    /// Single-line field with optional leading icon.
+    /// Single-line field with optional leading icon (36dp — Settings host row).
     ///
     /// `select_all` uses the soft accent wash (legacy FIELD_SELECT) when focused.
     pub fn field(
@@ -914,27 +913,56 @@ impl<'a> UiBuilder<'a> {
         select_all: bool,
         leading_icon: Option<&'static str>,
     ) {
-        // Match Settings host row (36dp) so icon/label have room to sit on the midline.
-        let h = 36.0_f32;
-        // First child in a row: fill remaining after trailing control + row gap.
-        let w = match self.stack.last() {
-            Some(top) if matches!(top.axis, Axis::Horizontal) => {
-                let avail = self.parent_content_width();
-                let first = top.child_mains.is_empty();
-                if first {
-                    // Leave room for a primary trailing control; row justify_between
-                    // packs any leftover so Connect sits on the right edge.
-                    let size = self.text_size_dp(TextSize::Sm);
-                    let btn = self
-                        .shaper
-                        .measure_line("Connect", self.theme.font_family, size);
-                    let trailing = btn.width + 2.0 * self.space(3);
-                    (avail - trailing - top.gap).clamp(120.0, 4096.0)
-                } else {
-                    avail.clamp(80.0, 4096.0)
+        self.field_with_height(key, shown, focused, select_all, leading_icon, 36.0);
+    }
+
+    /// Like [`Self::field`] with an explicit height (compact Advanced endpoint rows).
+    pub fn field_with_height(
+        &mut self,
+        key: NodeKey,
+        shown: &str,
+        focused: bool,
+        select_all: bool,
+        leading_icon: Option<&'static str>,
+        h: f32,
+    ) {
+        self.field_sized(key, shown, focused, select_all, leading_icon, None, h);
+    }
+
+    /// Field with optional explicit width (Advanced 2×2 grid) and height.
+    pub fn field_sized(
+        &mut self,
+        key: NodeKey,
+        shown: &str,
+        focused: bool,
+        select_all: bool,
+        leading_icon: Option<&'static str>,
+        width: Option<f32>,
+        h: f32,
+    ) {
+        let h = h.max(24.0);
+        let w = if let Some(w) = width {
+            w.max(40.0)
+        } else {
+            match self.stack.last() {
+                Some(top) if matches!(top.axis, Axis::Horizontal) => {
+                    let avail = self.parent_content_width();
+                    let first = top.child_mains.is_empty();
+                    if first {
+                        // Leave room for a primary trailing control; row justify_between
+                        // packs any leftover so Connect sits on the right edge.
+                        let size = self.text_size_dp(TextSize::Sm);
+                        let btn = self
+                            .shaper
+                            .measure_line("Connect", self.theme.font_family, size);
+                        let trailing = btn.width + 2.0 * self.space(3);
+                        (avail - trailing - top.gap).clamp(120.0, 4096.0)
+                    } else {
+                        avail.clamp(80.0, 4096.0)
+                    }
                 }
+                _ => self.parent_content_width().clamp(80.0, 4096.0),
             }
-            _ => self.parent_content_width().clamp(80.0, 4096.0),
         };
         let (ox, oy) = self.content_origin();
         let rect = [ox, oy, w, h];
@@ -957,7 +985,7 @@ impl<'a> UiBuilder<'a> {
         });
         let mut text_x = ox + self.space(2);
         if let Some(name) = leading_icon {
-            let icon = 20.0;
+            let icon = (h - 8.0).clamp(16.0, 20.0);
             let iy = oy + (h - icon) * 0.5;
             self.emit_glyph_run(
                 key,
@@ -973,8 +1001,8 @@ impl<'a> UiBuilder<'a> {
         } else {
             self.theme.colors.text
         };
-        // Tall label box (Settings: y+8 / h=20 in 36dp field). Paint centers the em box inside.
-        let label_box_h = 20.0_f32;
+        // Label box scales with control height; paint centers the em box inside.
+        let label_box_h = (h - 8.0).clamp(14.0, 20.0);
         self.emit_glyph_run(
             key,
             [

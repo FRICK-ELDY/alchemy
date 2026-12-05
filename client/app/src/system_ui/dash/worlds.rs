@@ -56,7 +56,10 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     let mut frame = UiFrame::new(Theme::DEFAULT);
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
-    let panel = PanelSize::new(body.w, body.h);
+    // Keep Browse federation strip out of the layout budget (Advanced must not cover it).
+    const FEDERATION_H: f32 = 28.0;
+    let content_h = (body.h - FEDERATION_H).max(80.0);
+    let panel = PanelSize::new(body.w, content_h);
 
     let preview_ep = if state.custom_endpoints_manual {
         state.custom_endpoints()
@@ -89,8 +92,9 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
 
     {
         let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
+        // gap(3): leave room for Official + one Recent above federation at 540p.
         ui.column(NodeKey::new(1))
-            .gap(4)
+            .gap(3)
             .px(0)
             .py(0)
             .w_full()
@@ -225,56 +229,77 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                 "tls/relay.example.com:7447",
                             ),
                         ];
-                        // Tight inner stack: card gap alone was 16dp between each endpoint row.
+                        // Side-label 2×2 (no stacked captions / banner) fits Official above federation.
                         ui.column(NodeKey::new(199))
-                            .gap(2)
+                            .gap(1)
                             .px(0)
                             .py(0)
                             .w_full()
                             .show(|ui| {
-                                for (i, (field, value, placeholder)) in fields.iter().enumerate() {
-                                    let wid = field.widget_id();
-                                    let nk = step1_widget_key(wid);
-                                    map.bind(nk, wid);
-                                    let f_focus = state.custom_endpoint_focus == Some(*field);
-                                    let selected = f_focus && state.field_select_all;
-                                    let mut shown = value.to_string();
-                                    if f_focus && !state.ime_preedit_paint.is_empty() {
-                                        shown.push_str(&state.ime_preedit_paint);
-                                    }
-                                    if shown.is_empty() {
-                                        shown = if f_focus {
-                                            "_".into()
-                                        } else {
-                                            (*placeholder).into()
-                                        };
-                                    } else if f_focus && !selected {
-                                        shown.push('_');
-                                    }
-                                    ui.row(NodeKey::new(200 + i as u32))
+                                let pair_gap = ui.theme().space.get(2);
+                                let card_pad = ui.theme().space.get(2);
+                                let label_w = 44.0;
+                                let label_gap = ui.theme().space.get(1);
+                                let avail = (panel.w_dp - card_pad * 2.0).max(120.0);
+                                let half = ((avail - pair_gap) * 0.5).max(80.0);
+                                let field_w = (half - label_w - label_gap).max(56.0);
+                                for (row_i, chunk) in fields.chunks(2).enumerate() {
+                                    ui.row(NodeKey::new(200 + row_i as u32))
                                         .gap(2)
                                         .px(0)
                                         .py(0)
                                         .items_center()
                                         .w_full()
                                         .show(|ui| {
-                                            // Narrow label column; fields keep the remaining width.
-                                            ui.text(NodeKey::new(210 + i as u32), field.label())
-                                                .size(TextSize::Xs)
-                                                .color(TextColor::Muted)
-                                                .min_w(52.0)
-                                                .show();
-                                            ui.field(nk, &shown, f_focus, selected, None);
+                                            for (j, (field, value, placeholder)) in
+                                                chunk.iter().enumerate()
+                                            {
+                                                let i = row_i * 2 + j;
+                                                let wid = field.widget_id();
+                                                let nk = step1_widget_key(wid);
+                                                map.bind(nk, wid);
+                                                let f_focus =
+                                                    state.custom_endpoint_focus == Some(*field);
+                                                let selected = f_focus && state.field_select_all;
+                                                let mut shown = value.to_string();
+                                                if f_focus && !state.ime_preedit_paint.is_empty() {
+                                                    shown.push_str(&state.ime_preedit_paint);
+                                                }
+                                                if shown.is_empty() {
+                                                    shown = if f_focus {
+                                                        "_".into()
+                                                    } else {
+                                                        (*placeholder).into()
+                                                    };
+                                                } else if f_focus && !selected {
+                                                    shown.push('_');
+                                                }
+                                                ui.row(NodeKey::new(210 + i as u32))
+                                                    .gap(1)
+                                                    .px(0)
+                                                    .py(0)
+                                                    .items_center()
+                                                    .show(|ui| {
+                                                        ui.text(
+                                                            NodeKey::new(220 + i as u32),
+                                                            field.label(),
+                                                        )
+                                                        .size(TextSize::Xs)
+                                                        .min_w(label_w)
+                                                        .color(TextColor::Muted)
+                                                        .show();
+                                                        ui.field_sized(
+                                                            nk,
+                                                            &shown,
+                                                            f_focus,
+                                                            selected,
+                                                            None,
+                                                            Some(field_w),
+                                                            26.0,
+                                                        );
+                                                    });
+                                            }
                                         });
-                                }
-                                if state.custom_endpoints_manual {
-                                    ui.text(
-                                        NodeKey::new(220),
-                                        "Individual mode - Connect uses these four URLs",
-                                    )
-                                    .size(TextSize::Xs)
-                                    .color(TextColor::Muted)
-                                    .show();
                                 }
                             });
                     } else {
@@ -287,7 +312,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
 
                 // Connections heading hugs the list (outer gap alone was too airy).
                 ui.column(NodeKey::new(29))
-                    .gap(2)
+                    .gap(1)
                     .px(0)
                     .py(0)
                     .w_full()
@@ -311,11 +336,11 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
 
                         // Fit Recent rows above the Federation footer (x0138/x0139).
                         let row_h = 48.0_f32;
-                        let row_stride = row_h + 4.0;
-                        let browse_top = body.h - 28.0;
-                        // Measured local y after FRICK row (panel origin = body).
-                        let y_after_frick = ui.content_cursor_y();
-                        let space_for_recent = (browse_top - 4.0 - y_after_frick).max(0.0);
+                        let row_stride = row_h + ui.theme().space.get(1);
+                        let browse_top = content_h;
+                        // Next-child Y already includes this column's gap (no extra subtract).
+                        let y_next = ui.content_cursor_y();
+                        let space_for_recent = (browse_top - y_next).max(0.0);
                         let fit_slots = if space_for_recent + 1e-3 < row_h {
                             0
                         } else {
@@ -364,17 +389,35 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
     let mut body_layout = AdaptedLayout::default();
     adapted_from_ui_frame(&frame, &map, &mut body_layout);
+    // Scissor body to the content band so a tall Advanced card cannot paint into federation.
+    let content_clip_r = Rect::new(0.0, 0.0, body.w, content_h);
+    for m in &mut body_layout.meta {
+        let clipped = match m.clip {
+            Some(c) => Rect::new(c[0], c[1], c[2], c[3])
+                .intersect(content_clip_r)
+                .unwrap_or(content_clip_r),
+            None => content_clip_r,
+        };
+        m.clip = Some([clipped.x, clipped.y, clipped.w, clipped.h]);
+    }
+    for h in &mut body_layout.hits {
+        if h.rect[1] + h.rect[3] > content_h {
+            h.rect[3] = (content_h - h.rect[1]).max(0.0);
+        }
+    }
+    body_layout
+        .hits
+        .retain(|h| h.rect[1] < content_h - 0.5 && h.rect[3] > 1.0);
     offset_adapted_layout(&mut body_layout, body.x, body.y);
 
-    // Body first, then federation on top so the footer is never covered by tall cards.
-    // Hit-test is rev() — later federation wins on the bottom strip.
+    // Body first, then federation on top. Hit-test is rev() — federation wins on the strip.
     append_adapted_layout(out, &body_layout);
     {
         use crate::system_ui::paint::AdaptedViewBuilder;
         let mut fed = AdaptedLayout::default();
         {
             let mut view = AdaptedViewBuilder::new(&mut fed);
-            let browse = Rect::new(body.x, body.y + body.h - 28.0, body.w, 28.0);
+            let browse = Rect::new(body.x, body.y + content_h, body.w, FEDERATION_H);
             view.push_control(browse, state.interact(WidgetId::OperatorFederation, BTN));
             view.push_label(
                 Rect::new(browse.x + 10.0, browse.y + 6.0, browse.w - 20.0, 16.0),
