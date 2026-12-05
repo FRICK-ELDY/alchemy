@@ -28,7 +28,7 @@ mod text;
 mod theme;
 mod tween;
 
-pub use builder::{BarCall, StackCall, TextCall, UiBuilder, UiFrame};
+pub use builder::{BarCall, FieldSize, StackCall, TextCall, UiBuilder, UiFrame};
 pub use color::Color;
 pub use event::{UiEvent, UiEventKind};
 pub use interaction::{InteractionState, PointerButtons, PointerInput};

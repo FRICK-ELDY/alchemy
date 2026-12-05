@@ -36,7 +36,8 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
         adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
     };
     use alchemy_ui_core::{
-        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder, UiFrame,
+        ButtonVariant, FieldSize, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder,
+        UiFrame,
     };
     use alchemy_ui_text::DefaultShaper;
 
@@ -294,8 +295,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                                             f_focus,
                                                             selected,
                                                             None,
-                                                            Some(field_w),
-                                                            26.0,
+                                                            FieldSize::exact(field_w, 26.0),
                                                         );
                                                     });
                                             }

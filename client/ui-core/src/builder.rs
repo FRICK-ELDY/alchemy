@@ -18,6 +18,32 @@ enum Axis {
     Horizontal,
 }
 
+/// Explicit field geometry for [`UiBuilder::field_sized`] (keeps that API under clippy's arity cap).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FieldSize {
+    /// `None` = fill from parent row/column rules (same as [`UiBuilder::field`]).
+    pub width: Option<f32>,
+    pub height: f32,
+}
+
+impl FieldSize {
+    #[inline]
+    pub const fn height(height: f32) -> Self {
+        Self {
+            width: None,
+            height,
+        }
+    }
+
+    #[inline]
+    pub const fn exact(width: f32, height: f32) -> Self {
+        Self {
+            width: Some(width),
+            height,
+        }
+    }
+}
+
 struct RectSpec {
     key: NodeKey,
     rect: [f32; 4],
@@ -926,7 +952,14 @@ impl<'a> UiBuilder<'a> {
         leading_icon: Option<&'static str>,
         h: f32,
     ) {
-        self.field_sized(key, shown, focused, select_all, leading_icon, None, h);
+        self.field_sized(
+            key,
+            shown,
+            focused,
+            select_all,
+            leading_icon,
+            FieldSize::height(h),
+        );
     }
 
     /// Field with optional explicit width (Advanced 2×2 grid) and height.
@@ -937,11 +970,10 @@ impl<'a> UiBuilder<'a> {
         focused: bool,
         select_all: bool,
         leading_icon: Option<&'static str>,
-        width: Option<f32>,
-        h: f32,
+        size: FieldSize,
     ) {
-        let h = h.max(24.0);
-        let w = if let Some(w) = width {
+        let h = size.height.max(24.0);
+        let w = if let Some(w) = size.width {
             w.max(40.0)
         } else {
             match self.stack.last() {
