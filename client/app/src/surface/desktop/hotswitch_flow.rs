@@ -84,7 +84,7 @@ pub(super) fn poll_presentation_requests(
         leave_room(shared, zenoh);
         stop_supervised_host(shared);
         clear_worlds_session_shell(ui);
-        clear_worlds_catalog(ui);
+        clear_worlds_catalog(ui, shared);
         if let Ok(mut gate) = shared.auth.lock() {
             gate.clear_session();
         }

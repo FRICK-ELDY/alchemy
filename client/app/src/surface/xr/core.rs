@@ -25,7 +25,7 @@ use crate::system_ui::dash_panel::{
     context_board_world_matrix, DashPanelPack, QUAD_HEIGHT, QUAD_WIDTH,
 };
 use crate::system_ui::paint::AdaptedLayout;
-use crate::system_ui::{InventoryPeerRequest, SystemUi, UiAction};
+use crate::system_ui::{InventoryPeerRequest, SystemUi, UiAction, WorldsPeerRequest};
 use crate::turn::{update_turn_yaw, TURN_DEADZONE};
 use crate::world_hit::ray_hit_grabbable_boxes_with_extents;
 
@@ -284,7 +284,8 @@ impl XrFrameCore {
         let hier = self.ui.pull_hierarchy(shared);
         let xray = self.ui.pull_epoch_xray(shared, false);
         let (mirror_dirty, put_back) = self.ui.pull_inventory_mirror(shared);
-        let mut inventory_ui_dirty = mirror_dirty || hier || xray;
+        let worlds_mirror_dirty = self.ui.pull_worlds_mirror(shared);
+        let mut inventory_ui_dirty = mirror_dirty || hier || xray || worlds_mirror_dirty;
         if self.ui.state.tab == crate::system_ui::DashTab::Inventory {
             inventory_ui_dirty |= self.ui.sync_inventory_scene_meshes(shared);
         }
@@ -1161,19 +1162,13 @@ impl XrFrameCore {
                 self.ui.mark_dash_form_dirty();
                 self.ui.rebuild();
             }
-            UiAction::JoinRoom
+            action @ (UiAction::JoinRoom
             | UiAction::WorldsRefresh
             | UiAction::WorldsJoinGuest
             | UiAction::WorldsHostRoom
             | UiAction::WorldsTakeover
-            | UiAction::RoomKick => {
-                self.ui.state.home_status =
-                    "Worlds / Join / Kick HTTP is Desktop-only this Slice (use Desktop; → x0124)"
-                        .into();
-                self.ui.state.worlds_status = self.ui.state.home_status.clone();
-                self.ui.state.room_kick_status = "Kick HTTP is Desktop-only this Slice".into();
-                self.ui.mark_dash_form_dirty();
-                self.ui.rebuild();
+            | UiAction::RoomKick) => {
+                enqueue_worlds_peer(&mut self.ui, shared, action);
             }
             action @ (UiAction::InventoryOpen
             | UiAction::InventoryRefresh
@@ -1216,6 +1211,91 @@ impl XrFrameCore {
             UiAction::None => {}
         }
     }
+}
+
+fn enqueue_worlds_peer(ui: &mut SystemUi, shared: &SharedState, action: UiAction) {
+    let req = match action {
+        UiAction::WorldsRefresh => {
+            let mine_only =
+                ui.state.main_hub_tab == crate::system_ui::MainHubTab::Organizing;
+            WorldsPeerRequest::Refresh { mine_only }
+        }
+        UiAction::JoinRoom => {
+            // Push form so Desktop force_pull sees XR-typed home_room_id.
+            ui.push_dash_logic(shared);
+            WorldsPeerRequest::JoinRoom
+        }
+        UiAction::WorldsJoinGuest => {
+            let Some(room_id) = ui.state.worlds_selected.clone() else {
+                ui.state.worlds_status = "Select a room first".into();
+                ui.rebuild();
+                return;
+            };
+            WorldsPeerRequest::JoinGuest { room_id }
+        }
+        UiAction::WorldsHostRoom => {
+            ui.push_dash_logic(shared);
+            let Some(room_id) = ui.state.worlds_selected.clone() else {
+                ui.state.worlds_status = "Select a room to host".into();
+                ui.rebuild();
+                return;
+            };
+            WorldsPeerRequest::HostRoom { room_id }
+        }
+        UiAction::WorldsTakeover => {
+            ui.push_dash_logic(shared);
+            WorldsPeerRequest::Takeover
+        }
+        UiAction::RoomKick => {
+            let target_sub = ui.state.room_kick_sub.trim().to_string();
+            if target_sub.is_empty() {
+                ui.state.room_kick_status = "Enter a target sub to kick".into();
+                ui.mark_dash_form_dirty();
+                ui.rebuild();
+                return;
+            }
+            WorldsPeerRequest::Kick { target_sub }
+        }
+        _ => return,
+    };
+    match shared.worlds_peer_actions.lock() {
+        Ok(mut q) => q.push(req),
+        Err(_) => {
+            ui.state.worlds_status = "worlds peer queue unavailable".into();
+            ui.state.home_status = ui.state.worlds_status.clone();
+            ui.rebuild();
+            log::warn!("worlds_peer_actions lock poisoned — XR Worlds op dropped");
+            return;
+        }
+    }
+    match action {
+        UiAction::JoinRoom => {
+            ui.state.home_status = "Joining… (Desktop owns HTTP/Zenoh)".into();
+            ui.mark_dash_form_dirty();
+        }
+        UiAction::WorldsRefresh => {
+            ui.state.worlds_status = "Refreshing… (Desktop owns catalog HTTP)".into();
+            ui.state.home_status = ui.state.worlds_status.clone();
+        }
+        UiAction::WorldsJoinGuest => {
+            ui.state.worlds_status = "Joining… (Desktop owns HTTP/Zenoh)".into();
+            ui.state.home_status = ui.state.worlds_status.clone();
+        }
+        UiAction::WorldsHostRoom => {
+            ui.state.worlds_status = "Hosting… (Desktop owns host HTTP/Zenoh)".into();
+            ui.state.home_status = ui.state.worlds_status.clone();
+        }
+        UiAction::WorldsTakeover => {
+            ui.state.worlds_status = "Taking over… (Desktop owns host HTTP/Zenoh)".into();
+            ui.state.home_status = ui.state.worlds_status.clone();
+        }
+        UiAction::RoomKick => {
+            ui.state.room_kick_status = "Kicking… (Desktop owns HTTP)".into();
+            ui.mark_dash_form_dirty();
+        }
+        _ => {}
+    }
+    ui.rebuild();
 }
 
 fn enqueue_inventory_peer(ui: &mut SystemUi, shared: &SharedState, action: UiAction) {

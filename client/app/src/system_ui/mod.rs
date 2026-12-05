@@ -32,6 +32,7 @@ mod keyboard_sink;
 mod layout;
 pub mod paint;
 mod ui_bridge;
+mod worlds_peer;
 
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;
@@ -46,6 +47,7 @@ pub use inventory_peer::{
     rematch_inventory_selection, rematch_scene_selection, InventoryMirror, InventoryPeerRequest,
 };
 pub use layout::{Color, Rect, WidgetId};
+pub use worlds_peer::{rematch_worlds_selection, WorldsMirror, WorldsPeerRequest};
 
 use std::sync::Mutex;
 
@@ -96,6 +98,8 @@ pub struct SystemUi {
     dash_form_dirty: bool,
     /// Last applied [`crate::scene::SharedState::inventory_mirror`] revision (XR).
     inventory_mirror_rev: u64,
+    /// Last applied [`crate::scene::SharedState::worlds_mirror`] revision (XR · x0124).
+    worlds_mirror_rev: u64,
     /// Desktop IME composition buffer (x00fa). Painted as field suffix (x0102).
     ime_preedit: String,
     /// Last applied [`ImeSnapshot::generation`] (XR pull).
@@ -126,6 +130,7 @@ impl SystemUi {
             dash_chrome_dirty: false,
             dash_form_dirty: false,
             inventory_mirror_rev: 0,
+            worlds_mirror_rev: 0,
             ime_preedit: String::new(),
             ime_snap_gen: 0,
             pending_ime_injects: Vec::new(),
@@ -241,6 +246,24 @@ impl SystemUi {
             .map(|ok| (ok, m.last_put_back_correlation));
         self.inventory_mirror_rev = m.revision;
         (true, put_back)
+    }
+
+    /// XR: adopt Desktop Worlds catalog + status when mirror advances (x0124).
+    pub fn pull_worlds_mirror(&mut self, shared: &SharedState) -> bool {
+        let Ok(m) = shared.worlds_mirror.lock() else {
+            return false;
+        };
+        if m.revision == self.worlds_mirror_rev {
+            return false;
+        }
+        let prev_sel = self.state.worlds_selected.clone();
+        self.state.worlds_rooms = m.rooms.clone();
+        self.state.worlds_selected =
+            rematch_worlds_selection(&self.state.worlds_rooms, prev_sel.as_deref());
+        self.state.worlds_status = m.status.clone();
+        self.state.clamp_worlds_catalog_scroll();
+        self.worlds_mirror_rev = m.revision;
+        true
     }
 
     /// XR: keep scene mesh rows in sync with Manifest-derived SharedState.
@@ -2088,13 +2111,9 @@ impl SystemUi {
                     self.mark_dash_form_dirty();
                     self.rebuild();
                     UiAction::None
-                } else if self.state.home_session_actions_enabled {
-                    UiAction::JoinRoom
                 } else {
-                    self.state.home_status = "Join room HTTP is Desktop-only this Slice".into();
-                    self.mark_dash_form_dirty();
-                    self.rebuild();
-                    UiAction::None
+                    // Desktop runs HTTP; XR (home_session_actions_enabled=false) delegates (x0124).
+                    UiAction::JoinRoom
                 }
             }
             WidgetId::SettingsRoomId => {

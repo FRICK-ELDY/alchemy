@@ -442,8 +442,8 @@ mod tests {
     }
 
     #[test]
-    fn settings_advanced_omits_join_but_keeps_start_when_desktop_actions_disabled() {
-        // x0123: Start is PCVR-delegable; Join stays Desktop-only until x0124.
+    fn settings_advanced_keeps_join_and_start_when_desktop_actions_disabled() {
+        // x0123 Start + x0124 Join: both PCVR-delegable (HTTP stays on Desktop).
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
@@ -460,7 +460,7 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::SettingsRoomId));
-        assert!(!view
+        assert!(view
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::SettingsJoinRoom));
@@ -852,6 +852,39 @@ mod tests {
         assert!(xr.worlds_in_room);
         assert!(!xr.worlds_can_takeover);
         assert!(!xr.worlds_key_stale);
+    }
+
+    #[test]
+    fn room_kick_ui_enabled_on_xr_when_in_room_owner() {
+        // x0124: Kick CTA is not gated on home_session_actions_enabled (Desktop owns HTTP).
+        let xr = DashState {
+            home_logged_in_as: Some("alice".into()),
+            home_session_actions_enabled: false,
+            worlds_in_room: true,
+            home_room_id: "room-a".into(),
+            worlds_rooms: vec![(
+                "room-a".into(),
+                "public".into(),
+                "owner".into(),
+                "alice".into(),
+            )],
+            ..Default::default()
+        };
+        assert!(xr.room_kick_ui_enabled());
+        let guest = DashState {
+            home_logged_in_as: Some("bob".into()),
+            home_session_actions_enabled: false,
+            worlds_in_room: true,
+            home_room_id: "room-a".into(),
+            worlds_rooms: vec![(
+                "room-a".into(),
+                "public".into(),
+                "joinable".into(),
+                "alice".into(),
+            )],
+            ..Default::default()
+        };
+        assert!(!guest.room_kick_ui_enabled());
     }
 
     #[test]

@@ -737,10 +737,10 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
         let btn_y = adv_y + 108.0;
         let join = Rect::new(cx + 24.0, btn_y, 160.0, 40.0);
         let start = Rect::new(cx + 200.0, btn_y, 180.0, 40.0);
-        // Join stays Desktop-owned HTTP until x0124. Start is PCVR-delegable (x0123).
+        // Join / Start are PCVR-delegable (x0123 Start · x0124 Join); Desktop owns HTTP.
         let signed_in = state.home_logged_in_as.is_some();
         let not_in_session = !state.session_shell_active();
-        let join_ok = signed_in && state.home_session_actions_enabled && not_in_session;
+        let join_ok = signed_in && not_in_session;
         let start_ok = signed_in && not_in_session;
         if join_ok {
             view.push_rect(join, state.interact(WidgetId::SettingsJoinRoom, BTN));
