@@ -2653,6 +2653,52 @@ mod tests {
     }
 
     #[test]
+    fn step1_stepper_label_gaps() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let overlay = ui.page_overlay().expect("step1");
+        let mut steps = Vec::new();
+        for want in ["1 Server", "2 Sign in", "3 Home"] {
+            let rect = overlay
+                .meta
+                .iter()
+                .zip(overlay.paint.prims.iter())
+                .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == want))
+                .map(|(_, p)| p.rect)
+                .unwrap_or_else(|| panic!("missing stepper label {want}"));
+            steps.push((want, rect));
+        }
+        // Columns + · separators: each step box is min_w, siblings must not abut.
+        for i in 0..2 {
+            let gap = steps[i + 1].1[0] - (steps[i].1[0] + steps[i].1[2]);
+            assert!(
+                gap >= 20.0,
+                "step {}→{} gap {gap} too small; steps={steps:?}",
+                i + 1,
+                i + 2
+            );
+        }
+        for (_, r) in &steps {
+            assert!(
+                r[2] >= 80.0,
+                "step column should use min_w≈84, got width {}",
+                r[2]
+            );
+        }
+        assert!(
+            overlay
+                .meta
+                .iter()
+                .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "·") }),
+            "stepper should show · separators"
+        );
+    }
+
+    #[test]
     fn step1_shows_connection_list_without_next() {
         let mut ui = SystemUi::new();
         ui.state.open = true;

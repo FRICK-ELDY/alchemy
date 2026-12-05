@@ -36,7 +36,8 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
         adapted_from_ui_frame, apply_host_interaction, offset_adapted_layout, NodeWidgetMap,
     };
     use alchemy_ui_core::{
-        ButtonVariant, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder, UiFrame,
+        ButtonVariant, FieldSize, NodeKey, PanelSize, TextColor, TextSize, Theme, UiBuilder,
+        UiFrame,
     };
     use alchemy_ui_text::DefaultShaper;
 
@@ -56,7 +57,10 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     let mut frame = UiFrame::new(Theme::DEFAULT);
     let mut shaper = DefaultShaper::default();
     let mut map = NodeWidgetMap::new();
-    let panel = PanelSize::new(body.w, body.h);
+    // Keep Browse federation strip out of the layout budget (Advanced must not cover it).
+    const FEDERATION_H: f32 = 28.0;
+    let content_h = (body.h - FEDERATION_H).max(80.0);
+    let panel = PanelSize::new(body.w, content_h);
 
     let preview_ep = if state.custom_endpoints_manual {
         state.custom_endpoints()
@@ -89,45 +93,66 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
 
     {
         let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
+        // gap(3): leave room for Official + one Recent above federation at 540p.
         ui.column(NodeKey::new(1))
-            .gap(1)
+            .gap(3)
             .px(0)
             .py(0)
             .w_full()
             .show(|ui| {
                 // Header: brand + title + stepper + locale
+                // py(0)+h=mark: pad must not shrink items_center inner below the brand.
                 ui.row(NodeKey::new(2))
-                    .gap(1)
+                    .gap(3)
                     .px(0)
                     .py(0)
                     .items_center()
                     .w_full()
-                    .h(40.0)
+                    .h(36.0)
                     .justify_between()
                     .show(|ui| {
-                        ui.row(NodeKey::new(3)).gap(2).items_center().show(|ui| {
-                            ui.brand_mark(NodeKey::new(4), 40.0);
-                            ui.text(NodeKey::new(5), "Alchemy")
-                                .size(TextSize::Lg)
-                                .color(TextColor::Content)
-                                .show();
-                        });
-                        ui.row(NodeKey::new(6)).gap(2).items_center().show(|ui| {
-                            for (i, (label, active)) in
-                                [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
-                                    .iter()
-                                    .enumerate()
-                            {
-                                ui.text(NodeKey::new(70 + i as u32), *label)
-                                    .size(TextSize::Sm)
-                                    .color(if *active {
-                                        TextColor::Accent
-                                    } else {
-                                        TextColor::Muted
-                                    })
+                        ui.row(NodeKey::new(3))
+                            .gap(3)
+                            .px(0)
+                            .py(0)
+                            .items_center()
+                            .show(|ui| {
+                                ui.brand_mark(NodeKey::new(4), 36.0);
+                                ui.text(NodeKey::new(5), "Alchemy")
+                                    .size(TextSize::Lg)
+                                    .min_h(36.0)
+                                    .color(TextColor::Content)
                                     .show();
-                            }
-                        });
+                            });
+                        // Fixed columns + · separators so steps never read as one run-on string.
+                        ui.row(NodeKey::new(6))
+                            .gap(3)
+                            .px(0)
+                            .py(0)
+                            .items_center()
+                            .show(|ui| {
+                                for (i, (label, active)) in
+                                    [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
+                                        .iter()
+                                        .enumerate()
+                                {
+                                    if i > 0 {
+                                        ui.text(NodeKey::new(80 + i as u32), "·")
+                                            .size(TextSize::Sm)
+                                            .color(TextColor::Muted)
+                                            .show();
+                                    }
+                                    ui.text(NodeKey::new(70 + i as u32), *label)
+                                        .size(TextSize::Sm)
+                                        .min_w(84.0)
+                                        .color(if *active {
+                                            TextColor::Accent
+                                        } else {
+                                            TextColor::Muted
+                                        })
+                                        .show();
+                                }
+                            });
                         let locale_k = step1_widget_key(WidgetId::Step1LocaleToggle);
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
                         ui.button_ex(
@@ -137,22 +162,32 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                         );
                     });
 
-                ui.text(NodeKey::new(10), "Choose where to connect")
-                    .size(TextSize::Xl)
-                    .color(TextColor::Content)
-                    .show();
-                ui.text(NodeKey::new(11), "You can change this later in Settings.")
-                    .size(TextSize::Sm)
-                    .color(TextColor::Muted)
-                    .show();
+                // Title + subtitle hug; outer column gap was opening the subtitle too much.
+                ui.column(NodeKey::new(9))
+                    .gap(1)
+                    .px(0)
+                    .py(0)
+                    .w_full()
+                    .show(|ui| {
+                        ui.text(NodeKey::new(10), "Choose where to connect")
+                            .size(TextSize::Xl)
+                            .color(TextColor::Content)
+                            .show();
+                        ui.text(NodeKey::new(11), "You can change this later in Settings.")
+                            .size(TextSize::Sm)
+                            .color(TextColor::Muted)
+                            .show();
+                    });
 
                 // Direct connect card
                 let direct_selected = state.operator == OperatorKind::Custom;
                 ui.card_ex(NodeKey::new(20), direct_selected, |ui| {
                     ui.row(NodeKey::new(21))
-                        .gap(2)
+                        .gap(4)
+                        .px(0)
                         .items_center()
                         .w_full()
+                        .justify_between()
                         .show(|ui| {
                             let host_k = step1_widget_key(WidgetId::OperatorCustomHost);
                             map.bind(host_k, WidgetId::OperatorCustomHost);
@@ -195,46 +230,78 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                 "tls/relay.example.com:7447",
                             ),
                         ];
-                        for (i, (field, value, placeholder)) in fields.iter().enumerate() {
-                            let wid = field.widget_id();
-                            let nk = step1_widget_key(wid);
-                            map.bind(nk, wid);
-                            let f_focus = state.custom_endpoint_focus == Some(*field);
-                            let selected = f_focus && state.field_select_all;
-                            let mut shown = value.to_string();
-                            if f_focus && !state.ime_preedit_paint.is_empty() {
-                                shown.push_str(&state.ime_preedit_paint);
-                            }
-                            if shown.is_empty() {
-                                shown = if f_focus {
-                                    "_".into()
-                                } else {
-                                    (*placeholder).into()
-                                };
-                            } else if f_focus && !selected {
-                                shown.push('_');
-                            }
-                            ui.row(NodeKey::new(200 + i as u32))
-                                .gap(1)
-                                .items_center()
-                                .w_full()
-                                .show(|ui| {
-                                    ui.text(NodeKey::new(210 + i as u32), field.label())
-                                        .size(TextSize::Xs)
-                                        .color(TextColor::Muted)
-                                        .show();
-                                    ui.field(nk, &shown, f_focus, selected, None);
-                                });
-                        }
-                        if state.custom_endpoints_manual {
-                            ui.text(
-                                NodeKey::new(220),
-                                "Individual mode - Connect uses these four URLs",
-                            )
-                            .size(TextSize::Xs)
-                            .color(TextColor::Muted)
-                            .show();
-                        }
+                        // Side-label 2×2 (no stacked captions / banner) fits Official above federation.
+                        ui.column(NodeKey::new(199))
+                            .gap(1)
+                            .px(0)
+                            .py(0)
+                            .w_full()
+                            .show(|ui| {
+                                let pair_gap = ui.theme().space.get(2);
+                                let card_pad = ui.theme().space.get(2);
+                                let label_w = 44.0;
+                                let label_gap = ui.theme().space.get(1);
+                                let avail = (panel.w_dp - card_pad * 2.0).max(120.0);
+                                let half = ((avail - pair_gap) * 0.5).max(80.0);
+                                let field_w = (half - label_w - label_gap).max(56.0);
+                                for (row_i, chunk) in fields.chunks(2).enumerate() {
+                                    ui.row(NodeKey::new(200 + row_i as u32))
+                                        .gap(2)
+                                        .px(0)
+                                        .py(0)
+                                        .items_center()
+                                        .w_full()
+                                        .show(|ui| {
+                                            for (j, (field, value, placeholder)) in
+                                                chunk.iter().enumerate()
+                                            {
+                                                let i = row_i * 2 + j;
+                                                let wid = field.widget_id();
+                                                let nk = step1_widget_key(wid);
+                                                map.bind(nk, wid);
+                                                let f_focus =
+                                                    state.custom_endpoint_focus == Some(*field);
+                                                let selected = f_focus && state.field_select_all;
+                                                let mut shown = value.to_string();
+                                                if f_focus && !state.ime_preedit_paint.is_empty() {
+                                                    shown.push_str(&state.ime_preedit_paint);
+                                                }
+                                                if shown.is_empty() {
+                                                    shown = if f_focus {
+                                                        "_".into()
+                                                    } else {
+                                                        (*placeholder).into()
+                                                    };
+                                                } else if f_focus && !selected {
+                                                    shown.push('_');
+                                                }
+                                                ui.row(NodeKey::new(210 + i as u32))
+                                                    .gap(1)
+                                                    .px(0)
+                                                    .py(0)
+                                                    .items_center()
+                                                    .show(|ui| {
+                                                        ui.text(
+                                                            NodeKey::new(220 + i as u32),
+                                                            field.label(),
+                                                        )
+                                                        .size(TextSize::Xs)
+                                                        .min_w(label_w)
+                                                        .color(TextColor::Muted)
+                                                        .show();
+                                                        ui.field_sized(
+                                                            nk,
+                                                            &shown,
+                                                            f_focus,
+                                                            selected,
+                                                            None,
+                                                            FieldSize::exact(field_w, 26.0),
+                                                        );
+                                                    });
+                                            }
+                                        });
+                                }
+                            });
                     } else {
                         ui.text(NodeKey::new(221), &preview)
                             .size(TextSize::Xs)
@@ -243,87 +310,114 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                     }
                 });
 
-                ui.section_label(NodeKey::new(30), "Connections");
+                // Connections heading hugs the list (outer gap alone was too airy).
+                ui.column(NodeKey::new(29))
+                    .gap(1)
+                    .px(0)
+                    .py(0)
+                    .w_full()
+                    .show(|ui| {
+                        ui.section_label(NodeKey::new(30), "Connections");
 
-                // FRICK public row
-                let frick_selected = state.operator == OperatorKind::Official;
-                ui.list_row(
-                    NodeKey::new(31),
-                    "server",
-                    FRICK_PUBLIC_DISPLAY_NAME,
-                    FRICK_PUBLIC_DISPLAY_HOST,
-                    frick_selected,
-                    |ui| {
-                        let nk = step1_widget_key(WidgetId::OperatorOfficial);
-                        map.bind(nk, WidgetId::OperatorOfficial);
-                        ui.button_ex(nk, "Connect", ButtonVariant::Primary);
-                    },
-                );
+                        // FRICK public row
+                        let frick_selected = state.operator == OperatorKind::Official;
+                        ui.list_row(
+                            NodeKey::new(31),
+                            "server",
+                            FRICK_PUBLIC_DISPLAY_NAME,
+                            FRICK_PUBLIC_DISPLAY_HOST,
+                            frick_selected,
+                            |ui| {
+                                let nk = step1_widget_key(WidgetId::OperatorOfficial);
+                                map.bind(nk, WidgetId::OperatorOfficial);
+                                ui.button_ex(nk, "Connect", ButtonVariant::Primary);
+                            },
+                        );
 
-                // Fit Recent rows above the Federation footer (x0138/x0139).
-                let row_h = 48.0_f32;
-                let row_stride = row_h + 4.0;
-                let browse_top = body.h - 28.0;
-                // Measured local y after FRICK row (panel origin = body).
-                let y_after_frick = ui.content_cursor_y();
-                let space_for_recent = (browse_top - 4.0 - y_after_frick).max(0.0);
-                let fit_slots = if space_for_recent + 1e-3 < row_h {
-                    0
-                } else {
-                    1 + ((space_for_recent - row_h) / row_stride).floor() as usize
-                };
-                let recent_slots = state
-                    .connection_profiles
-                    .len()
-                    .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
-                    .min(fit_slots);
-                for i in 0..recent_slots {
-                    let Some(profile) = state.connection_profiles.get(i) else {
-                        break;
-                    };
-                    let Some(connect_id) = recent_connect_id(i) else {
-                        break;
-                    };
-                    let Some(delete_id) = recent_delete_id(i) else {
-                        break;
-                    };
-                    let selected = state.operator == OperatorKind::Custom
-                        && state.custom_auth_url == profile.auth_url
-                        && state.custom_world_url == profile.world_url
-                        && state.custom_assets_url == profile.assets_url
-                        && state.custom_zenoh_connect == profile.zenoh_connect;
-                    ui.list_row(
-                        NodeKey::new(40 + i as u32),
-                        "server",
-                        &profile.display_name,
-                        &profile.auth_url,
-                        selected,
-                        |ui| {
-                            let dk = step1_widget_key(delete_id);
-                            map.bind(dk, delete_id);
-                            ui.button_ex(dk, "Delete", ButtonVariant::Neutral);
-                            let ck = step1_widget_key(connect_id);
-                            map.bind(ck, connect_id);
-                            ui.button_ex(ck, "Connect", ButtonVariant::Primary);
-                        },
-                    );
-                }
+                        // Fit Recent rows above the Federation footer (x0138/x0139).
+                        let row_h = 48.0_f32;
+                        let row_stride = row_h + ui.theme().space.get(1);
+                        let browse_top = content_h;
+                        // Next-child Y already includes this column's gap (no extra subtract).
+                        let y_next = ui.content_cursor_y();
+                        let space_for_recent = (browse_top - y_next).max(0.0);
+                        let fit_slots = if space_for_recent + 1e-3 < row_h {
+                            0
+                        } else {
+                            1 + ((space_for_recent - row_h) / row_stride).floor() as usize
+                        };
+                        let recent_slots = state
+                            .connection_profiles
+                            .len()
+                            .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
+                            .min(fit_slots);
+                        for i in 0..recent_slots {
+                            let Some(profile) = state.connection_profiles.get(i) else {
+                                break;
+                            };
+                            let Some(connect_id) = recent_connect_id(i) else {
+                                break;
+                            };
+                            let Some(delete_id) = recent_delete_id(i) else {
+                                break;
+                            };
+                            let selected = state.operator == OperatorKind::Custom
+                                && state.custom_auth_url == profile.auth_url
+                                && state.custom_world_url == profile.world_url
+                                && state.custom_assets_url == profile.assets_url
+                                && state.custom_zenoh_connect == profile.zenoh_connect;
+                            ui.list_row(
+                                NodeKey::new(40 + i as u32),
+                                "server",
+                                &profile.display_name,
+                                &profile.auth_url,
+                                selected,
+                                |ui| {
+                                    let dk = step1_widget_key(delete_id);
+                                    map.bind(dk, delete_id);
+                                    ui.button_ex(dk, "Delete", ButtonVariant::Neutral);
+                                    let ck = step1_widget_key(connect_id);
+                                    map.bind(ck, connect_id);
+                                    ui.button_ex(ck, "Connect", ButtonVariant::Primary);
+                                },
+                            );
+                        }
+                    });
             });
     }
 
     apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
     let mut body_layout = AdaptedLayout::default();
     adapted_from_ui_frame(&frame, &map, &mut body_layout);
+    // Scissor body to the content band so a tall Advanced card cannot paint into federation.
+    let content_clip_r = Rect::new(0.0, 0.0, body.w, content_h);
+    for m in &mut body_layout.meta {
+        let clipped = match m.clip {
+            Some(c) => Rect::new(c[0], c[1], c[2], c[3])
+                .intersect(content_clip_r)
+                .unwrap_or(content_clip_r),
+            None => content_clip_r,
+        };
+        m.clip = Some([clipped.x, clipped.y, clipped.w, clipped.h]);
+    }
+    for h in &mut body_layout.hits {
+        if h.rect[1] + h.rect[3] > content_h {
+            h.rect[3] = (content_h - h.rect[1]).max(0.0);
+        }
+    }
+    body_layout
+        .hits
+        .retain(|h| h.rect[1] < content_h - 0.5 && h.rect[3] > 1.0);
     offset_adapted_layout(&mut body_layout, body.x, body.y);
 
-    // Federation footer pinned to content bottom (old cy0+ch-28 contract).
-    // Append before body hits so Advanced fields win hit-test on overlap (rev()).
+    // Body first, then federation on top. Hit-test is rev() — federation wins on the strip.
+    append_adapted_layout(out, &body_layout);
     {
         use crate::system_ui::paint::AdaptedViewBuilder;
         let mut fed = AdaptedLayout::default();
         {
             let mut view = AdaptedViewBuilder::new(&mut fed);
-            let browse = Rect::new(body.x, body.y + body.h - 28.0, body.w.min(320.0), 28.0);
+            let browse = Rect::new(body.x, body.y + content_h, body.w, FEDERATION_H);
             view.push_control(browse, state.interact(WidgetId::OperatorFederation, BTN));
             view.push_label(
                 Rect::new(browse.x + 10.0, browse.y + 6.0, browse.w - 20.0, 16.0),
@@ -335,8 +429,6 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
         }
         append_adapted_layout(out, &fed);
     }
-
-    append_adapted_layout(out, &body_layout);
 }
 
 fn step1_widget_key(id: WidgetId) -> alchemy_ui_core::NodeKey {
@@ -387,42 +479,60 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
     {
         let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(body.w, body.h), 0, &mut shaper);
         ui.column(NodeKey::new(1))
-            .gap(2)
+            .gap(6)
             .pad(0)
             .w_full()
             .show(|ui| {
                 ui.row(NodeKey::new(2))
-                    .gap(1)
+                    .gap(3)
                     .px(0)
                     .py(0)
                     .items_center()
                     .w_full()
-                    .h(44.0)
+                    .h(36.0)
                     .justify_between()
                     .show(|ui| {
-                        ui.row(NodeKey::new(3)).gap(2).items_center().show(|ui| {
-                            ui.brand_mark(NodeKey::new(4), 40.0);
-                            ui.text(NodeKey::new(5), "Alchemy")
-                                .size(TextSize::Lg)
-                                .color(TextColor::Content)
-                                .show();
-                        });
-                        ui.row(NodeKey::new(6)).gap(2).items_center().show(|ui| {
-                            for (i, (label, active)) in
-                                [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
-                                    .iter()
-                                    .enumerate()
-                            {
-                                ui.text(NodeKey::new(70 + i as u32), *label)
-                                    .size(TextSize::Sm)
-                                    .color(if *active {
-                                        TextColor::Accent
-                                    } else {
-                                        TextColor::Muted
-                                    })
+                        ui.row(NodeKey::new(3))
+                            .gap(3)
+                            .px(0)
+                            .py(0)
+                            .items_center()
+                            .show(|ui| {
+                                ui.brand_mark(NodeKey::new(4), 36.0);
+                                ui.text(NodeKey::new(5), "Alchemy")
+                                    .size(TextSize::Lg)
+                                    .min_h(36.0)
+                                    .color(TextColor::Content)
                                     .show();
-                            }
-                        });
+                            });
+                        ui.row(NodeKey::new(6))
+                            .gap(3)
+                            .px(0)
+                            .py(0)
+                            .items_center()
+                            .show(|ui| {
+                                for (i, (label, active)) in
+                                    [("1 Server", true), ("2 Sign in", false), ("3 Home", false)]
+                                        .iter()
+                                        .enumerate()
+                                {
+                                    if i > 0 {
+                                        ui.text(NodeKey::new(80 + i as u32), "·")
+                                            .size(TextSize::Sm)
+                                            .color(TextColor::Muted)
+                                            .show();
+                                    }
+                                    ui.text(NodeKey::new(70 + i as u32), *label)
+                                        .size(TextSize::Sm)
+                                        .min_w(84.0)
+                                        .color(if *active {
+                                            TextColor::Accent
+                                        } else {
+                                            TextColor::Muted
+                                        })
+                                        .show();
+                                }
+                            });
                         let locale_k = step1_widget_key(WidgetId::Step1LocaleToggle);
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
                         ui.button_ex(

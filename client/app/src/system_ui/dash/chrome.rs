@@ -69,7 +69,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         {
             let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
             ui.bar(NodeKey::new(20)).height(TOP_H).pad_x(3).show(|ui| {
-                ui.row(NodeKey::new(21)).gap(2).items_center().show(|ui| {
+                ui.row(NodeKey::new(21)).gap(3).items_center().show(|ui| {
                     if let Some(name) = state.home_logged_in_as.as_ref() {
                         ui.text(NodeKey::new(22), name.clone())
                             .size(TextSize::Sm)
