@@ -12,9 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use alchemy_protocol::decode_limits::{
-    check_inspector_pos_scrub, check_payload_bytes, WireClass,
-};
+use alchemy_protocol::decode_limits::{check_inspector_pos_scrub, check_payload_bytes, WireClass};
 use alchemy_protocol::wire_aead::{self, AeadKind};
 use alchemy_protocol::wire_crypto::{verify_inspector_pos_scrub, PUBLIC_KEY_LENGTH};
 use alchemy_protocol::{scrub_dirty, InspectorPosScrub, Message};
@@ -59,7 +57,8 @@ impl ScrubOverlayTable {
     pub fn note(&mut self, entity_id: u32, overlay: ScrubOverlay) {
         match self.by_entity.get(&entity_id) {
             Some(prev)
-                if prev.session_pub == overlay.session_pub && overlay.scrub_seq <= prev.scrub_seq =>
+                if prev.session_pub == overlay.session_pub
+                    && overlay.scrub_seq <= prev.scrub_seq =>
             {
                 // Stale / duplicate from same session.
             }

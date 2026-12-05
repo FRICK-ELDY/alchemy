@@ -274,11 +274,16 @@ mod tests {
     fn sign_volatile_scrub_advances_scrub_seq_not_control() {
         let mut intent = IntentSession::new();
         let scrub = scrub_xy_dirty();
-        let msg = intent.sign_inspector_pos_scrub("room", scrub.entity_id, scrub.draft_xyz, scrub.dirty);
+        let msg =
+            intent.sign_inspector_pos_scrub("room", scrub.entity_id, scrub.draft_xyz, scrub.dirty);
         assert_eq!(msg.scrub_seq, 1);
-        assert_eq!(msg.dirty_mask, alchemy_protocol::scrub_dirty::X | alchemy_protocol::scrub_dirty::Y);
+        assert_eq!(
+            msg.dirty_mask,
+            alchemy_protocol::scrub_dirty::X | alchemy_protocol::scrub_dirty::Y
+        );
         assert!(verify_inspector_pos_scrub(&msg).is_ok());
-        let msg2 = intent.sign_inspector_pos_scrub("room", scrub.entity_id, scrub.draft_xyz, scrub.dirty);
+        let msg2 =
+            intent.sign_inspector_pos_scrub("room", scrub.entity_id, scrub.draft_xyz, scrub.dirty);
         assert_eq!(msg2.scrub_seq, 2);
         // control_seq untouched (still 0 until edit).
         let p = sign_inspector_pos_for_test(&mut intent, "room", &scrub).expect("edit");

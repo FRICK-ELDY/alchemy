@@ -1373,9 +1373,7 @@ impl App {
             // on this entity skips put (Grab SSoT). Throttle ≤ Intent Hz.
             const SCRUB_PUT_MIN: std::time::Duration =
                 std::time::Duration::from_nanos(1_000_000_000 / 30);
-            let grab_blocks = self
-                .held_grab
-                .is_some_and(|g| g.entity_id == entity_id);
+            let grab_blocks = self.held_grab.is_some_and(|g| g.entity_id == entity_id);
             let due = self
                 .last_inspector_scrub_put
                 .is_none_or(|t| t.elapsed() >= SCRUB_PUT_MIN);
@@ -1383,29 +1381,12 @@ impl App {
                 if let Some(zenoh) = self.zenoh.as_ref() {
                     // Keep f64 (Commit path); do not round-trip through PendingPose f32.
                     let preview = [
-                        if dirty[0] {
-                            draft_xyz[0]
-                        } else {
-                            curr[0]
-                        },
-                        if dirty[1] {
-                            draft_xyz[1]
-                        } else {
-                            curr[1]
-                        },
-                        if dirty[2] {
-                            draft_xyz[2]
-                        } else {
-                            curr[2]
-                        },
+                        if dirty[0] { draft_xyz[0] } else { curr[0] },
+                        if dirty[1] { draft_xyz[1] } else { curr[1] },
+                        if dirty[2] { draft_xyz[2] } else { curr[2] },
                     ];
                     if let Some(ref scrub) = self.spatial_lens.scrub {
-                        match publish_inspector_pos_volatile(
-                            &self.shared,
-                            zenoh,
-                            scrub,
-                            preview,
-                        ) {
+                        match publish_inspector_pos_volatile(&self.shared, zenoh, scrub, preview) {
                             Ok(()) => {
                                 self.last_inspector_scrub_put = Some(std::time::Instant::now())
                             }
