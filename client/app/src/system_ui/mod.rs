@@ -2672,12 +2672,13 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing stepper label {want}"));
             steps.push((want, rect));
         }
-        // Columns + · separators: each step box is min_w, siblings must not abut.
+        // Fixed min_w columns with row gap(3)=12dp (no · separators).
+        let min_gap = alchemy_ui_core::Theme::DEFAULT.space.get(3);
         for i in 0..2 {
             let gap = steps[i + 1].1[0] - (steps[i].1[0] + steps[i].1[2]);
             assert!(
-                gap >= 20.0,
-                "step {}→{} gap {gap} too small; steps={steps:?}",
+                gap + 1e-3 >= min_gap,
+                "step {}→{} gap {gap} too small (want >= {min_gap}); steps={steps:?}",
                 i + 1,
                 i + 2
             );
@@ -2690,11 +2691,11 @@ mod tests {
             );
         }
         assert!(
-            overlay
+            !overlay
                 .meta
                 .iter()
                 .any(|m| { m.label.as_ref().is_some_and(|l| l.text.as_str() == "·") }),
-            "stepper should show · separators"
+            "stepper must not show · separators"
         );
     }
 
@@ -2744,20 +2745,16 @@ mod tests {
                     || t.contains("Create a new connection")
             })
         }));
-        // x0132: closed Direct preview is a ·-joined host strip (not the host field alone,
-        // and not the old `auth http://…` line).
+        // Closed Direct no longer shows a ·-joined endpoint preview; Advanced holds
+        // the endpoint fields. Host field still shows the default address alone.
         assert!(
-            overlay.meta.iter().any(|m| {
+            !overlay.meta.iter().any(|m| {
                 m.label.as_ref().is_some_and(|l| {
                     let t = l.text.as_str();
-                    t.matches(" · ").count() >= 3
-                        && t.contains("127.0.0.1")
-                        && !t.contains("http://")
-                        && !t.contains("https://")
-                        && !t.contains("auth ")
+                    t.matches(" · ").count() >= 3 && t.contains("127.0.0.1")
                 })
             }),
-            "expected compact host-only preview with · separators"
+            "closed Direct must not show ·-joined endpoint preview"
         );
         assert!(
             !overlay.meta.iter().any(|m| {
