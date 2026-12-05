@@ -2,6 +2,12 @@
 //!
 //! Concrete RGBA values keep G0 glass look (x00ec). Shell radius follows foundation
 //! (§5.2): former 14dp → `xl` = 12dp. Role names map to Radix-style 12-step scales.
+//!
+//! # Glass contract (G0 / foundation §3.1)
+//!
+//! “Frosted” Dash panels are **dark smoke fill (α≈0.92) + SDF rounded corners + soft
+//! edge glow** — not CSS `backdrop-filter` blur. Host shaders must not sample the
+//! scene behind the panel for blur; that effect is an intentional non-goal.
 
 use crate::color::Color;
 use crate::resp::Density;
@@ -102,9 +108,10 @@ impl MotionTokens {
 /// Color roles mapped from G0 glass + Radix-style steps (foundation §5.1).
 ///
 /// Values are the former `spatial_lens/glass.rs` constants (x00ec), not stock Radix.
+/// Translucency is smoke-on-scene only; **no backdrop blur** (see module glass contract).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorRoles {
-    /// gray-1 / base-100 — panel outer shell (α≈0.92 dark smoke).
+    /// gray-1 / base-100 — panel outer shell (α≈0.92 dark smoke; not frosted blur).
     pub shell_fill: Color,
     /// Shell edge / glow base.
     pub shell_border: Color,
@@ -130,6 +137,8 @@ pub struct ColorRoles {
     pub field_focus: Color,
     /// accent-9 / primary.
     pub accent: Color,
+    /// success / positive (badges; distinct from accent teal).
+    pub success: Color,
     pub danger: Color,
     /// gray-12 / base-content.
     pub text: Color,
@@ -155,6 +164,7 @@ impl ColorRoles {
         field_focus: Color::new(0.16, 0.22, 0.34, 1.0),
         // Mock CTA teal ≈ #4FD1C5 (x0133); SELECT_RING stays separate for selection edge.
         accent: Color::new(0.31, 0.82, 0.77, 1.0),
+        success: Color::new(0.32, 0.72, 0.42, 1.0),
         danger: Color::new(0.75, 0.20, 0.22, 1.0),
         text: Color::new(0.92, 0.93, 0.95, 1.0),
         muted: Color::new(0.65, 0.68, 0.72, 1.0),
@@ -253,6 +263,7 @@ pub mod legacy {
     pub const FIELD_IDLE: Color = ColorRoles::DEFAULT.field_idle;
     pub const FIELD_FOCUS: Color = ColorRoles::DEFAULT.field_focus;
     pub const ACCENT: Color = ColorRoles::DEFAULT.accent;
+    pub const SUCCESS: Color = ColorRoles::DEFAULT.success;
     /// Soft accent wash for text select-all (not primary CTA fill · x0134).
     pub const FIELD_SELECT: Color = ColorRoles::DEFAULT.accent.with_alpha(0.38);
     pub const DANGER: Color = ColorRoles::DEFAULT.danger;

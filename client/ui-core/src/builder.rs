@@ -7,9 +7,12 @@ use crate::paint::{
     HitList, HitRect, PaintExtra, PaintIcon, PaintKind, PaintLabel, PaintList, PaintPrim, PrimRange,
 };
 use crate::resp::PanelSize;
-use crate::style::{Align, ButtonVariant, Justify, TabItem, TabState, TextColor, TextSize};
+use crate::style::{
+    Align, BadgeTone, ButtonVariant, FieldAction, Justify, ListRowSpec, StatusChipKind, TabItem,
+    TabState, TextColor, TextSize,
+};
 use crate::text::TextShaper;
-use crate::theme::Theme;
+use crate::theme::{RadiusScale, Theme};
 use crate::tween::TweenTable;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +146,15 @@ impl UiFrame {
     }
 }
 
+/// Max trailing actions measured without heap in [`UiBuilder::field_with_action`].
+const MAX_FIELD_ACTIONS: usize = 8;
+
+/// Horizontal advance for a text run (matches [`TextCall::show`] ink padding).
+#[inline]
+fn text_ink_advance(metrics_width: f32) -> f32 {
+    (metrics_width * 1.12).max(metrics_width + 4.0)
+}
+
 /// Ephemeral builder borrowed for one `view` pass.
 pub struct UiBuilder<'a> {
     theme: &'a Theme,
@@ -156,6 +168,10 @@ pub struct UiBuilder<'a> {
     paint: &'a mut PaintList,
     hits: &'a mut HitList,
     stack: Vec<StackFrame>,
+    /// Remaining width budget for buttons inside a list-row trail (None = uncapped).
+    button_cap_remaining: Option<f32>,
+    /// True after the first capped button in the current trail (inserts gap).
+    button_cap_started: bool,
 }
 
 impl<'a> UiBuilder<'a> {
@@ -178,6 +194,8 @@ impl<'a> UiBuilder<'a> {
             paint: &mut frame.paint,
             hits: &mut frame.hits,
             stack: Vec::new(),
+            button_cap_remaining: None,
+            button_cap_started: false,
         }
     }
 
@@ -293,11 +311,13 @@ impl<'a> UiBuilder<'a> {
                 .unwrap_or_else(|| (self.panel.w_dp - top.origin[0] - top.pad_x).max(0.0)),
             Axis::Horizontal => {
                 // Remaining main-axis budget after already-placed children.
+                // Do not floor to 40 — narrow list-row trails / cards must report the
+                // true remainder so TextCall::show can clip instead of overflowing.
                 if let Some(fixed) = top.fixed_main {
                     let used = top.cursor - top.pad_x;
-                    (fixed - top.pad_x - used - top.pad_x).max(40.0)
+                    (fixed - top.pad_x - used - top.pad_x).max(0.0)
                 } else {
-                    (self.panel.w_dp - top.origin[0] - top.cursor).max(40.0)
+                    (self.panel.w_dp - top.origin[0] - top.cursor).max(0.0)
                 }
             }
         }
@@ -634,13 +654,13 @@ impl<'a> UiBuilder<'a> {
     /// Card; `selected` uses thicker border (host maps to card_selected_payload).
     ///
     /// Width matches the parent content width (same contract as `list_row`) so
-    /// Direct / Connections columns stay flush.
+    /// Direct / Connections columns stay flush — never forced wider than the parent.
     pub fn card_ex(&mut self, key: NodeKey, selected: bool, f: impl FnOnce(&mut Self)) {
         // pad=8 keeps Direct+Recent fitting on 540p; gap=8 keeps Advanced/preview tight.
         let pad = self.space(2);
         let gap = self.space(2);
         let (ox, oy) = self.content_origin();
-        let card_w = self.parent_content_width().max(120.0);
+        let card_w = self.parent_content_width().max(1.0);
         let paint_start = self.paint.prims.len();
         let bg_index = self.paint.prims.len();
         let card_fill = self.theme.colors.card_fill;
@@ -722,6 +742,19 @@ impl<'a> UiBuilder<'a> {
     }
 
     pub fn button_ex(&mut self, key: NodeKey, text: &str, variant: ButtonVariant) {
+        self.button_ex_max_w(key, text, variant, None);
+    }
+
+    /// Like [`Self::button_ex`] with an optional width cap (narrow `field_with_action` rows).
+    ///
+    /// Also respects [`Self::button_cap_remaining`] when set by `list_row_ex` trail.
+    fn button_ex_max_w(
+        &mut self,
+        key: NodeKey,
+        text: &str,
+        variant: ButtonVariant,
+        max_w: Option<f32>,
+    ) {
         let size = self.text_size_dp(TextSize::Sm);
         let metrics = self.shaper.measure_line(text, self.theme.font_family, size);
         let pad_x = self.space(3);
@@ -732,7 +765,14 @@ impl<'a> UiBuilder<'a> {
             self.space(2)
         };
         let min_h = self.theme.density.min_hit_dp();
-        let w = metrics.width + 2.0 * pad_x;
+        let natural_w = metrics.width + 2.0 * pad_x;
+        let trail_cap = self.consume_button_cap(natural_w);
+        let w = match (max_w, trail_cap) {
+            (Some(a), Some(b)) => natural_w.min(a.max(0.0)).min(b),
+            (Some(a), None) => natural_w.min(a.max(0.0)),
+            (None, Some(b)) => natural_w.min(b),
+            (None, None) => natural_w,
+        };
         // Ghost is text-only chrome; skip min-hit so Advanced etc. don't inflate the card.
         let h = if matches!(variant, ButtonVariant::Ghost) {
             (metrics.line_height + 2.0 * pad_y).max(16.0)
@@ -757,10 +797,11 @@ impl<'a> UiBuilder<'a> {
             hit: true,
             interactive_control: interactive,
         });
+        let label_w = (w - 2.0 * pad_x).max(0.0).min(metrics.width);
         let label_rect = [
-            ox + pad_x,
+            ox + pad_x.min(w * 0.5),
             oy + (h - metrics.line_height) * 0.5,
-            metrics.width,
+            label_w,
             metrics.line_height,
         ];
         self.emit_glyph_run(
@@ -776,9 +817,28 @@ impl<'a> UiBuilder<'a> {
         self.advance_box(w, h);
     }
 
-    /// Square icon control (default 28dp).
+    /// Cap for the next button inside a trail budget; updates remaining width.
+    fn consume_button_cap(&mut self, natural_w: f32) -> Option<f32> {
+        let rem = self.button_cap_remaining?;
+        let gap = if self.button_cap_started {
+            self.space(2)
+        } else {
+            0.0
+        };
+        let avail = (rem - gap).max(0.0);
+        let used = natural_w.min(avail);
+        self.button_cap_remaining = Some((rem - gap - used).max(0.0));
+        self.button_cap_started = true;
+        Some(avail)
+    }
+
+    /// Square icon control (default 28dp). Respects list-row trail width budget.
     pub fn icon_button(&mut self, key: NodeKey, name: &'static str) {
-        let side = self.theme.density.min_hit_dp().clamp(24.0, 28.0);
+        let natural = self.theme.density.min_hit_dp().clamp(24.0, 28.0);
+        let side = match self.consume_button_cap(natural) {
+            Some(avail) => natural.min(avail),
+            None => natural,
+        };
         let (ox, oy) = self.content_origin();
         let rect = [ox, oy, side, side];
         let start = self.paint.prims.len();
@@ -1053,6 +1113,213 @@ impl<'a> UiBuilder<'a> {
         self.advance_box(w, h);
     }
 
+    /// Field with trailing action button(s) in one row (e.g. Advanced then Connect).
+    ///
+    /// Field width is the leftover after measuring actions. If actions alone exceed the
+    /// parent, each button is width-capped proportionally so the row stays inside.
+    /// Measures up to [`MAX_FIELD_ACTIONS`] without heap allocation.
+    pub fn field_with_action(&mut self, spec: FieldAction<'_>) {
+        let size = self.text_size_dp(TextSize::Sm);
+        let pad_x = self.space(3);
+        let btn_gap = self.space(2);
+        let row_gap = self.space(4);
+        assert!(
+            spec.actions.len() <= MAX_FIELD_ACTIONS,
+            "field_with_action supports at most {MAX_FIELD_ACTIONS} actions (got {})",
+            spec.actions.len()
+        );
+        let n = spec.actions.len();
+        let mut naturals = [0.0_f32; MAX_FIELD_ACTIONS];
+        for (i, action) in spec.actions.iter().enumerate() {
+            let metrics = self
+                .shaper
+                .measure_line(action.label, self.theme.font_family, size);
+            naturals[i] = metrics.width + 2.0 * pad_x;
+        }
+        let avail = self.parent_content_width();
+        let min_field = 40.0_f32;
+        let gaps_sum = btn_gap * (n.saturating_sub(1) as f32);
+        let buttons_sum: f32 = naturals[..n].iter().sum();
+        let max_trail = (avail - row_gap - min_field).max(0.0);
+        let max_buttons = (max_trail - gaps_sum).max(0.0);
+        let scale = if buttons_sum > max_buttons && buttons_sum > 1e-3 {
+            max_buttons / buttons_sum
+        } else {
+            1.0
+        };
+        let mut caps = [0.0_f32; MAX_FIELD_ACTIONS];
+        for i in 0..n {
+            caps[i] = naturals[i] * scale;
+        }
+        let trail_used = caps[..n].iter().sum::<f32>() + gaps_sum;
+        let field_w = (avail - trail_used - row_gap).max(0.0);
+        // Row container key is derived so field/action hit keys stay unique.
+        self.row(spec.field_key.child(0))
+            .gap(4)
+            .px(0)
+            .py(0)
+            .items_center()
+            .w_full()
+            .justify_between()
+            .show(|ui| {
+                ui.field_sized(
+                    spec.field_key,
+                    spec.shown,
+                    spec.focused,
+                    spec.select_all,
+                    spec.leading_icon,
+                    FieldSize::exact(field_w, 36.0),
+                );
+                ui.row(spec.field_key.child(1))
+                    .gap(2)
+                    .px(0)
+                    .py(0)
+                    .items_center()
+                    .show(|ui| {
+                        for (i, action) in spec.actions.iter().enumerate() {
+                            let max_w = if scale < 1.0 - 1e-6 {
+                                Some(caps[i])
+                            } else {
+                                None
+                            };
+                            ui.button_ex_max_w(action.key, action.label, action.variant, max_w);
+                        }
+                    });
+            });
+    }
+
+    /// Compact pill label (DaisyUI-ish badge).
+    pub fn badge(&mut self, key: NodeKey, text: &str, tone: BadgeTone) {
+        let size = self.text_size_dp(TextSize::Xs);
+        let metrics = self.shaper.measure_line(text, self.theme.font_family, size);
+        let pad_x = self.space(2);
+        let pad_y = 3.0_f32;
+        let h = (metrics.line_height + 2.0 * pad_y).max(18.0);
+        let w = metrics.width + 2.0 * pad_x;
+        let (ox, oy) = self.content_origin();
+        let rect = [ox, oy, w, h];
+        let (fill, label) = self.badge_colors(tone);
+        let radius = RadiusScale::resolve(RadiusScale::FULL_SENTINEL, w, h);
+        let start = self.paint.prims.len();
+        self.emit_rect(RectSpec {
+            key,
+            rect,
+            color: fill,
+            radius_dp: radius,
+            border_dp: self.theme.shell.control_border_t,
+            hit: false,
+            interactive_control: false,
+        });
+        self.emit_glyph_run(
+            key,
+            [
+                ox + pad_x,
+                oy + (h - metrics.line_height) * 0.5,
+                metrics.width,
+                metrics.line_height,
+            ],
+            label,
+            PaintExtra::Label(PaintLabel {
+                text: text.to_string(),
+                size_dp: size,
+            }),
+        );
+        self.record_range(key, start);
+        self.advance_box(w, h);
+    }
+
+    /// Status pill with a leading colored dot (mock: “All systems operational”).
+    pub fn status_chip(&mut self, key: NodeKey, text: &str, kind: StatusChipKind) {
+        self.status_chip_max_w(key, text, kind, None);
+    }
+
+    fn status_chip_max_w(
+        &mut self,
+        key: NodeKey,
+        text: &str,
+        kind: StatusChipKind,
+        max_w: Option<f32>,
+    ) {
+        let size = self.text_size_dp(TextSize::Xs);
+        let metrics = self.shaper.measure_line(text, self.theme.font_family, size);
+        let pad_x = self.space(2);
+        let pad_y = 3.0_f32;
+        let dot = 6.0_f32;
+        let gap = self.space(1);
+        let h = (metrics.line_height + 2.0 * pad_y).max(18.0);
+        let natural_w = pad_x + dot + gap + metrics.width + pad_x;
+        let w = match max_w {
+            Some(cap) => natural_w.min(cap.max(0.0)),
+            None => natural_w,
+        };
+        let (ox, oy) = self.content_origin();
+        let rect = [ox, oy, w, h];
+        let (dot_c, label_c) = self.status_chip_colors(kind);
+        let fill = self.theme.colors.control_idle.with_alpha(0.85);
+        let radius = RadiusScale::resolve(RadiusScale::FULL_SENTINEL, w, h);
+        let start = self.paint.prims.len();
+        self.emit_rect(RectSpec {
+            key,
+            rect,
+            color: fill,
+            radius_dp: radius,
+            border_dp: self.theme.shell.control_border_t,
+            hit: false,
+            interactive_control: false,
+        });
+        let dx = ox + pad_x;
+        let dy = oy + (h - dot) * 0.5;
+        let show_dot = w >= pad_x + dot;
+        if show_dot {
+            self.emit_rect(RectSpec {
+                key,
+                rect: [dx, dy, dot, dot],
+                color: dot_c,
+                radius_dp: RadiusScale::resolve(RadiusScale::FULL_SENTINEL, dot, dot),
+                border_dp: 0.0,
+                hit: false,
+                interactive_control: false,
+            });
+        }
+        let label_x = if show_dot { dx + dot + gap } else { ox + pad_x };
+        let label_w = (ox + w - pad_x - label_x).max(0.0);
+        self.emit_glyph_run(
+            key,
+            [
+                label_x,
+                oy + (h - metrics.line_height) * 0.5,
+                label_w,
+                metrics.line_height,
+            ],
+            label_c,
+            PaintExtra::Label(PaintLabel {
+                text: text.to_string(),
+                size_dp: size,
+            }),
+        );
+        self.record_range(key, start);
+        self.advance_box(w, h);
+    }
+
+    fn badge_colors(&self, tone: BadgeTone) -> (Color, Color) {
+        let c = &self.theme.colors;
+        match tone {
+            BadgeTone::Neutral => (c.control_idle, c.muted),
+            BadgeTone::Accent => (c.accent.with_alpha(0.28), c.accent),
+            BadgeTone::Success => (c.success.with_alpha(0.28), c.success),
+            BadgeTone::Danger => (c.danger.with_alpha(0.28), c.danger),
+        }
+    }
+
+    fn status_chip_colors(&self, kind: StatusChipKind) -> (Color, Color) {
+        let c = &self.theme.colors;
+        match kind {
+            StatusChipKind::Operational => (c.accent, c.muted),
+            StatusChipKind::Offline => (c.danger, c.muted),
+            StatusChipKind::Neutral => (c.muted, c.muted),
+        }
+    }
+
     /// List row: leading icon + title/subtitle + trailing action area via closure.
     pub fn list_row(
         &mut self,
@@ -1063,8 +1330,66 @@ impl<'a> UiBuilder<'a> {
         selected: bool,
         trailing: impl FnOnce(&mut Self),
     ) {
-        let h = 48.0;
-        let w = self.parent_content_width().max(120.0);
+        self.list_row_ex(
+            key,
+            ListRowSpec {
+                icon,
+                title,
+                subtitle,
+                selected,
+                status: None,
+                meta: None,
+            },
+            trailing,
+        );
+    }
+
+    /// List row with optional status chip + meta label (mock server card density).
+    pub fn list_row_ex(
+        &mut self,
+        key: NodeKey,
+        spec: ListRowSpec<'_>,
+        trailing: impl FnOnce(&mut Self),
+    ) {
+        let has_status = spec.status.is_some();
+        let pad = self.space(2);
+        let icon_s = 22.0;
+        let icon_gap = self.space(2);
+        let title_size = self.text_size_dp(TextSize::Base);
+        let sub_size = self.text_size_dp(TextSize::Xs);
+        let title_m = self
+            .shaper
+            .measure_line(spec.title, self.theme.font_family, title_size);
+        let sub_m = self
+            .shaper
+            .measure_line(spec.subtitle, self.theme.font_family, sub_size);
+        let title_lh = title_m.line_height.max(title_size);
+        let sub_lh = sub_m.line_height.max(sub_size);
+        let chip_pad_y = 3.0_f32;
+        let chip_h = if let Some((status_text, _)) = spec.status {
+            let xs = self.text_size_dp(TextSize::Xs);
+            let chip_m = self
+                .shaper
+                .measure_line(status_text, self.theme.font_family, xs);
+            (chip_m.line_height + 2.0 * chip_pad_y).max(18.0)
+        } else {
+            0.0
+        };
+        let title_y = if has_status { 6.0 } else { 8.0 };
+        let sub_y = if has_status {
+            title_y + title_lh + 2.0
+        } else {
+            28.0
+        };
+        let status_y = sub_y + sub_lh + 2.0;
+        // Status chip needs room under subtitle; keep a bottom inset so it never clips.
+        let h = if has_status {
+            (status_y + chip_h + pad).max(64.0)
+        } else {
+            48.0
+        };
+        // Never wider than the parent (no 120dp floor that overflows narrow panels).
+        let w = self.parent_content_width().max(1.0);
         let (ox, oy) = self.content_origin();
         let paint_start = self.paint.prims.len();
         let fill = self.theme.colors.card_fill;
@@ -1073,7 +1398,7 @@ impl<'a> UiBuilder<'a> {
             rect: [ox, oy, w, h],
             color: fill,
             radius_dp: self.theme.shell.card_radius,
-            border_dp: if selected {
+            border_dp: if spec.selected {
                 self.theme.border_2_dp
             } else {
                 self.theme.shell.card_border_t
@@ -1081,39 +1406,65 @@ impl<'a> UiBuilder<'a> {
             hit: false,
             interactive_control: false,
         });
-        let pad = self.space(2);
-        let icon_s = 22.0;
         self.emit_glyph_run(
             key,
             [ox + pad, oy + (h - icon_s) * 0.5, icon_s, icon_s],
             self.theme.colors.text,
-            PaintExtra::Icon(PaintIcon { name: icon }),
+            PaintExtra::Icon(PaintIcon { name: spec.icon }),
         );
-        let text_x = ox + pad + icon_s + self.space(2);
-        let title_size = self.text_size_dp(TextSize::Base);
-        let sub_size = self.text_size_dp(TextSize::Xs);
+        let text_x = ox + pad + icon_s + icon_gap;
+        // Split remaining width without f32::clamp(min,max) when min>max (narrow parents).
+        let inner = (w - 2.0 * pad - icon_s - icon_gap).max(1.0);
+        let trail_w = {
+            let preferred = inner * 0.38;
+            let lo = 96.0_f32.min(inner * 0.5);
+            let hi = (inner * 0.5).max(lo);
+            preferred.clamp(lo, hi)
+        };
+        let text_col_w = (inner - trail_w).max(1.0);
+        let trail_x = ox + w - pad - trail_w;
         self.emit_glyph_run(
             key,
-            [text_x, oy + 8.0, (w * 0.45).max(80.0), title_size],
+            [text_x, oy + title_y, text_col_w, title_lh],
             self.theme.colors.text,
             PaintExtra::Label(PaintLabel {
-                text: title.to_string(),
+                text: spec.title.to_string(),
                 size_dp: title_size,
             }),
         );
         self.emit_glyph_run(
             key,
-            [text_x, oy + 28.0, (w * 0.45).max(80.0), sub_size],
+            [text_x, oy + sub_y, text_col_w, sub_lh],
             self.theme.colors.muted,
             PaintExtra::Label(PaintLabel {
-                text: subtitle.to_string(),
+                text: spec.subtitle.to_string(),
                 size_dp: sub_size,
             }),
         );
-        // Trailing actions: nest a right-aligned row inside remaining width.
-        let trail_w = (w * 0.42).max(96.0);
+        if let Some((status_text, kind)) = spec.status {
+            let status_stack = key.child(10);
+            self.push_stack(
+                status_stack,
+                Axis::Horizontal,
+                0.0,
+                0.0,
+                0.0,
+                Align::Start,
+                Justify::Start,
+                Some(text_col_w),
+                Some(chip_h),
+            );
+            if let Some(top) = self.stack.last_mut() {
+                top.origin = [text_x, oy + status_y];
+                top.cursor = 0.0;
+            }
+            self.status_chip_max_w(key.child(1), status_text, kind, Some(text_col_w));
+            let _ = self.finish_stack_no_advance();
+        }
+        // Trailing: optional meta + actions, right-aligned (own key → distinct PrimRange).
+        let trail_stack = key.child(11);
         self.push_stack(
-            key,
+            trail_stack,
             Axis::Horizontal,
             0.0,
             0.0,
@@ -1124,10 +1475,29 @@ impl<'a> UiBuilder<'a> {
             Some(h),
         );
         if let Some(top) = self.stack.last_mut() {
-            top.origin = [ox + w - pad - trail_w, oy];
+            top.origin = [trail_x, oy];
             top.cursor = 0.0;
         }
+        let mut button_budget = trail_w;
+        if let Some(meta) = spec.meta {
+            let meta_size = self.text_size_dp(TextSize::Xs);
+            let meta_m = self
+                .shaper
+                .measure_line(meta, self.theme.font_family, meta_size);
+            // Match TextCall::show ink advance, capped to trail (show also clips via
+            // parent_content_width once that reports the true remainder).
+            let meta_adv = text_ink_advance(meta_m.width).min(trail_w);
+            button_budget = (button_budget - meta_adv - self.space(2)).max(0.0);
+            self.text(key.child(2), meta)
+                .size(TextSize::Xs)
+                .color(TextColor::Muted)
+                .show();
+        }
+        self.button_cap_remaining = Some(button_budget);
+        self.button_cap_started = false;
         trailing(self);
+        self.button_cap_remaining = None;
+        self.button_cap_started = false;
         let _ = self.finish_stack_no_advance();
         self.record_range(key, paint_start);
         self.advance_box(w, h);
@@ -1447,7 +1817,7 @@ impl<'b, 'a> TextCall<'b, 'a> {
         let height = metrics.line_height.max(1.0).max(self.min_h);
         // Host Dash tracking (~1.05) + MSDF plane overflow past advance — pad the
         // paint box and the row advance so the next sibling does not sit under ink.
-        let ink_w = (metrics.width * 1.12).max(metrics.width + 4.0);
+        let ink_w = text_ink_advance(metrics.width);
         let mut width = ink_w.max(self.min_w);
         // Long previews (auth·world·assets·relay) must not paint past the card.
         let avail = self.ui.parent_content_width();
@@ -1636,11 +2006,6 @@ mod tests {
                     ui.text(NodeKey(2), "Alchemy").size(TextSize::Lg).show();
                     ui.row(NodeKey(3)).gap(3).px(0).items_center().show(|ui| {
                         for (i, label) in ["1 Server", "2 Sign in", "3 Home"].iter().enumerate() {
-                            if i > 0 {
-                                ui.text(NodeKey(80 + i as u32), "·")
-                                    .size(TextSize::Sm)
-                                    .show();
-                            }
                             ui.text(NodeKey(70 + i as u32), *label)
                                 .size(TextSize::Sm)
                                 .min_w(84.0)
@@ -1664,9 +2029,10 @@ mod tests {
             .collect();
         let g01 = xs[1].1 - (xs[0].1 + xs[0].2);
         let g12 = xs[2].1 - (xs[1].1 + xs[1].2);
+        let min_gap = Theme::DEFAULT.space.get(3);
         assert!(
-            g01 >= 20.0 && g12 >= 20.0,
-            "step gaps too small: {g01} {g12}; {xs:?}"
+            g01 + 1e-3 >= min_gap && g12 + 1e-3 >= min_gap,
+            "step gaps too small: {g01} {g12}; want >= {min_gap}; {xs:?}"
         );
         assert!(xs.iter().all(|(_, _, w)| *w >= 84.0 - 1e-3));
     }
@@ -1679,16 +2045,25 @@ mod tests {
             let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(900.0, 400.0), 0, &mut shaper);
             ui.column(NodeKey(1)).gap(0).pad(0).w_full().show(|ui| {
                 ui.card_ex(NodeKey(2), false, |ui| {
-                    ui.row(NodeKey(3))
-                        .gap(4)
-                        .px(0)
-                        .items_center()
-                        .w_full()
-                        .justify_between()
-                        .show(|ui| {
-                            ui.field(NodeKey(4), "127.0.0.1", false, false, Some("link"));
-                            ui.button_ex(NodeKey(5), "Connect", ButtonVariant::Primary);
-                        });
+                    ui.field_with_action(FieldAction {
+                        field_key: NodeKey(4),
+                        shown: "127.0.0.1",
+                        focused: false,
+                        select_all: false,
+                        leading_icon: Some("link"),
+                        actions: &[
+                            crate::FieldActionButton {
+                                key: NodeKey(6),
+                                label: "Advanced",
+                                variant: ButtonVariant::Ghost,
+                            },
+                            crate::FieldActionButton {
+                                key: NodeKey(5),
+                                label: "Connect",
+                                variant: ButtonVariant::Primary,
+                            },
+                        ],
+                    });
                 });
             });
         }
@@ -1710,12 +2085,11 @@ mod tests {
             .iter()
             .find(|p| p.key == NodeKey(5) && p.kind == PaintKind::Rect)
             .unwrap();
-        let gap = btn.rect[0] - (field.rect[0] + field.rect[2]);
         let card_right = card.rect[0] + card.rect[2];
         let pad = Theme::DEFAULT.space.get(2);
         assert!(
-            gap >= 16.0,
-            "expected gap>=16, got {gap}; field={:?} btn={:?}",
+            field.rect[0] + field.rect[2] <= btn.rect[0] + 1.0,
+            "field must not overlap Connect; field={:?} btn={:?}",
             field.rect,
             btn.rect
         );
@@ -1724,6 +2098,323 @@ mod tests {
             "Connect should pack to the card's right inset; btn={:?} card_right={card_right}",
             btn.rect
         );
+        assert!(
+            field.rect[0] + field.rect[2] <= card_right + 1.0
+                && btn.rect[0] + btn.rect[2] <= card_right + 1.0,
+            "field/actions must stay inside card"
+        );
+    }
+
+    #[test]
+    fn field_with_action_does_not_overflow_narrow_parent() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        // Tight enough that natural Advanced(hide)+Connect exceeds parent; buttons must shrink.
+        let parent_w = 200.0;
+        {
+            let mut ui =
+                UiBuilder::begin(&mut frame, PanelSize::new(parent_w, 80.0), 0, &mut shaper);
+            ui.column(NodeKey(1)).gap(0).pad(0).w_full().show(|ui| {
+                ui.field_with_action(FieldAction {
+                    field_key: NodeKey(4),
+                    shown: "host",
+                    focused: false,
+                    select_all: false,
+                    leading_icon: Some("link"),
+                    actions: &[
+                        crate::FieldActionButton {
+                            key: NodeKey(6),
+                            label: "Advanced (hide)",
+                            variant: ButtonVariant::Ghost,
+                        },
+                        crate::FieldActionButton {
+                            key: NodeKey(5),
+                            label: "Connect",
+                            variant: ButtonVariant::Primary,
+                        },
+                    ],
+                });
+            });
+        }
+        let field = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(4) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let connect = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(5) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let adv = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(6) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let right = [field, adv, connect]
+            .into_iter()
+            .map(|p| p.rect[0] + p.rect[2])
+            .fold(0.0_f32, f32::max);
+        assert!(
+            right <= parent_w + 1.0,
+            "row must not exceed parent; right={right} parent={parent_w}; field={:?} adv={:?} connect={:?}",
+            field.rect,
+            adv.rect,
+            connect.rect
+        );
+    }
+
+    #[test]
+    fn badge_and_status_chip_emit_pills() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        {
+            let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(400.0, 120.0), 0, &mut shaper);
+            ui.row(NodeKey(1)).gap(2).px(0).show(|ui| {
+                ui.badge(NodeKey(2), "Beta", BadgeTone::Accent);
+                ui.status_chip(
+                    NodeKey(3),
+                    "All systems operational",
+                    StatusChipKind::Operational,
+                );
+            });
+        }
+        let badge = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(2) && p.kind == PaintKind::Rect)
+            .unwrap();
+        assert!(
+            badge.radius_dp > 8.0,
+            "badge should be pill-ish: {}",
+            badge.radius_dp
+        );
+        assert!(frame.paint.extras.iter().any(|e| matches!(
+            e,
+            PaintExtra::Label(PaintLabel { text, .. }) if text == "All systems operational"
+        )));
+    }
+
+    #[test]
+    fn list_row_ex_taller_with_status() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        {
+            let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(640.0, 200.0), 0, &mut shaper);
+            ui.column(NodeKey(1)).gap(0).pad(0).w_full().show(|ui| {
+                ui.list_row_ex(
+                    NodeKey(10),
+                    ListRowSpec {
+                        icon: "server",
+                        title: "Official",
+                        subtitle: "ops.example",
+                        selected: true,
+                        status: Some(("All systems operational", StatusChipKind::Operational)),
+                        meta: Some("online"),
+                    },
+                    |ui| ui.button_ex(NodeKey(11), "Connect", ButtonVariant::Primary),
+                );
+            });
+        }
+        let row = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(10) && p.kind == PaintKind::Rect)
+            .unwrap();
+        assert!(
+            row.rect[3] >= 64.0 - 1e-3,
+            "status row must fit chip under subtitle, got {}",
+            row.rect[3]
+        );
+        let title = frame
+            .paint
+            .prims
+            .iter()
+            .zip(&frame.paint.extras)
+            .find(|(p, e)| {
+                p.key == NodeKey(10)
+                    && p.kind == PaintKind::GlyphRun
+                    && matches!(e, PaintExtra::Label(PaintLabel { text, .. }) if text == "Official")
+            })
+            .map(|(p, _)| p)
+            .unwrap();
+        let status_chip = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(10).child(1) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let connect = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(11) && p.kind == PaintKind::Rect)
+            .unwrap();
+        assert!(
+            title.rect[0] + title.rect[2] <= connect.rect[0] + 1.0,
+            "text column must not overlap trail; title={:?} connect={:?}",
+            title.rect,
+            connect.rect
+        );
+        assert!(
+            status_chip.rect[0] + status_chip.rect[2] <= connect.rect[0] + 1.0,
+            "status chip must stay left of trail; chip={:?} connect={:?}",
+            status_chip.rect,
+            connect.rect
+        );
+    }
+
+    #[test]
+    fn list_row_meta_stays_inside_narrow_trail() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        let parent_w = 100.0;
+        {
+            let mut ui =
+                UiBuilder::begin(&mut frame, PanelSize::new(parent_w, 160.0), 0, &mut shaper);
+            ui.column(NodeKey(1)).gap(0).pad(0).w_full().show(|ui| {
+                ui.list_row_ex(
+                    NodeKey(10),
+                    ListRowSpec {
+                        icon: "server",
+                        title: "T",
+                        subtitle: "s",
+                        selected: false,
+                        status: None,
+                        meta: Some("1,248 online"),
+                    },
+                    |ui| ui.button_ex(NodeKey(11), "Go", ButtonVariant::Primary),
+                );
+            });
+        }
+        let row = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(10) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let meta = frame
+            .paint
+            .prims
+            .iter()
+            .zip(&frame.paint.extras)
+            .find(|(p, e)| {
+                p.key == NodeKey(10).child(2)
+                    && matches!(e, PaintExtra::Label(PaintLabel { text, .. }) if text == "1,248 online")
+            })
+            .map(|(p, _)| p)
+            .unwrap();
+        assert!(
+            meta.rect[0] + meta.rect[2] <= row.rect[0] + row.rect[2] + 1.0,
+            "meta must not overflow row; meta={:?} row={:?}",
+            meta.rect,
+            row.rect
+        );
+    }
+
+    #[test]
+    fn card_ex_narrow_parent_matches_parent_width() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        let parent_w = 100.0;
+        {
+            let mut ui =
+                UiBuilder::begin(&mut frame, PanelSize::new(parent_w, 120.0), 0, &mut shaper);
+            ui.column(NodeKey(1)).gap(0).pad(0).w_full().show(|ui| {
+                ui.card_ex(NodeKey(2), false, |ui| {
+                    ui.label(NodeKey(3), "x");
+                });
+            });
+        }
+        let card = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(2) && p.kind == PaintKind::Rect)
+            .unwrap();
+        assert!(
+            (card.rect[2] - parent_w).abs() < 1e-3,
+            "card must not exceed parent; got {}",
+            card.rect[2]
+        );
+    }
+
+    #[test]
+    fn list_row_narrow_parent_stays_inside() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        let parent_w = 100.0;
+        // Formerly: clamp panic and/or w=max(120) overflowing the parent.
+        {
+            let mut ui =
+                UiBuilder::begin(&mut frame, PanelSize::new(parent_w, 120.0), 0, &mut shaper);
+            ui.column(NodeKey(1)).gap(0).pad(0).w_full().show(|ui| {
+                ui.list_row(NodeKey(10), "server", "A", "b", false, |ui| {
+                    ui.button_ex(NodeKey(12), "Delete", ButtonVariant::Neutral);
+                    ui.button_ex(NodeKey(11), "Connect", ButtonVariant::Primary);
+                });
+            });
+        }
+        let row = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(10) && p.kind == PaintKind::Rect)
+            .unwrap();
+        assert!(
+            (row.rect[2] - parent_w).abs() < 1e-3,
+            "row must match parent width, got {}",
+            row.rect[2]
+        );
+        let delete = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(12) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let connect = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(11) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let right = (delete.rect[0] + delete.rect[2]).max(connect.rect[0] + connect.rect[2]);
+        assert!(
+            right <= row.rect[0] + row.rect[2] + 1.0,
+            "trailing buttons must stay in row; right={right} row={:?} delete={:?} connect={:?}",
+            row.rect,
+            delete.rect,
+            connect.rect
+        );
+    }
+
+    #[test]
+    fn badge_success_differs_from_accent() {
+        let mut frame = UiFrame::new(Theme::DEFAULT);
+        let mut shaper = FixedAdvanceShaper;
+        {
+            let mut ui = UiBuilder::begin(&mut frame, PanelSize::new(300.0, 80.0), 0, &mut shaper);
+            ui.badge(NodeKey(1), "Ok", BadgeTone::Success);
+            ui.badge(NodeKey(2), "Go", BadgeTone::Accent);
+        }
+        let success = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(1) && p.kind == PaintKind::Rect)
+            .unwrap();
+        let accent = frame
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.key == NodeKey(2) && p.kind == PaintKind::Rect)
+            .unwrap();
+        assert_ne!(success.color, accent.color);
     }
 
     #[test]

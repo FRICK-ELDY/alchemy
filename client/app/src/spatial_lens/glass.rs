@@ -1,7 +1,8 @@
 //! G0 glass helpers — token SSoT is `alchemy_ui_core::Theme` (foundation F1 / x00f7).
 //!
 //! Guarantees: payload / inset / LOD2 WGSL sync helpers for Spatial Lens.
-//! Non-guarantees: owning color/radius constants (those live in ui-core Theme).
+//! Non-guarantees: owning color/radius constants (those live in ui-core Theme);
+//! backdrop blur / scene sampling for frost (foundation §3.1 — smoke + SDF + glow only).
 
 #![forbid(unsafe_code)]
 
@@ -18,7 +19,7 @@ pub use legacy::{
     ACCENT, CARD_BORDER_T, CARD_FILL, CARD_RADIUS, CHROME_FILL, CONTROL_BORDER_T, CONTROL_CLOSE,
     CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE, CONTROL_RADIUS, DANGER, FIELD_FOCUS, FIELD_IDLE,
     FIELD_SELECT, LOD2_SHELL, MUTED, ROW_SELECT, SHELL_BORDER, SHELL_BORDER_T, SHELL_FILL,
-    SHELL_GLOW_ACTIVE, SHELL_GLOW_IDLE, SHELL_GLOW_PAD_SCALE, SHELL_RADIUS, TAB_ON, TEXT,
+    SHELL_GLOW_ACTIVE, SHELL_GLOW_IDLE, SHELL_GLOW_PAD_SCALE, SHELL_RADIUS, SUCCESS, TAB_ON, TEXT,
 };
 
 // Theme SSoT keep-alive: dash Close chrome retired (x0140) but token stays public.
@@ -27,6 +28,9 @@ const _: GlassColor = CONTROL_CLOSE;
 // Tab-on fill now comes from Theme in UiBuilder chrome; keep re-export live for extract.
 #[cfg(not(test))]
 const _: GlassColor = TAB_ON;
+// Success badge tone (ui-core Theme); keep re-export live for extract / glass sync.
+#[cfg(not(test))]
+const _: GlassColor = SUCCESS;
 
 #[inline]
 pub fn shell_glow(active: bool) -> f32 {
@@ -134,6 +138,7 @@ mod tests {
         FIELD_FOCUS,
         FIELD_SELECT,
         ACCENT,
+        SUCCESS,
         DANGER,
         TEXT,
         MUTED,

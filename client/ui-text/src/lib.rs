@@ -1,6 +1,11 @@
 //! Alchemy UI text — bundled Tier-1 atlases + T1 shaper (foundation F2.5 / x00f9).
 //! Optional Tier-2 CJK dynamic atlas behind feature `tier2` (x00fe / T2).
 //!
+//! # Scope (keep narrow)
+//! This crate owns **fonts, shaping, glyph/icon atlas UVs, and line break** only.
+//! Theme colors, corner radii, buttons, badges, list rows, and Dash page layout live in
+//! `alchemy-ui-core` / `system_ui` — do not grow design-system widgets here.
+//!
 //! # Guarantees
 //! - [`DefaultShaper`] implements [`alchemy_ui_core::TextShaper`] for the bundled font chain.
 //! - [`select_atlas`] chooses MSDF vs raster from on-screen px / script.
@@ -12,6 +17,7 @@
 //! # Non-guarantees
 //! - Bidi; world-distributed default TTF; UF user fonts.
 //! - XR OS IME candidate bridge completion (E2-1 follow-up).
+//! - UI chrome semantics (Theme / UiBuilder components).
 
 #![forbid(unsafe_code)]
 
