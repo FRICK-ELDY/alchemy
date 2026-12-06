@@ -30,6 +30,8 @@ defmodule World.Application do
         World.Rooms.RoomKeyRotator,
         # x0080: active → dormant when host lease expires
         World.Rooms.HostLeaseSweeper,
+        # x014c: 90-day purge of connection-metadata audit rows
+        World.Audit.ConnectionLogPurger,
         # x0075 / x008d: manifest-seal-hash Port pool (PartitionSupervisor; no poolboy).
         # Partitions from runtime.exs / test.exs; fallback only if key unset.
         {PartitionSupervisor,

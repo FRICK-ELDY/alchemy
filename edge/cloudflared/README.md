@@ -125,6 +125,14 @@ Tunnel / Cloudflare 背後では `conn.remote_ip` が edge（cloudflared）に�
 
 未設定のまま公開しないこと。
 
+### 5c. world `TRUSTED_PROXIES`（必須・x014c）
+
+world は Room Token 発行時に接続メタデータ監査ログへ `client_ip` を記録する。Tunnel 背後で `TRUSTED_PROXIES` が空だと全員の `client_ip` が cloudflared になり、帰属に使えない。**world prod でも 5b と同じ規則**で `world-server/.env.prod` に **cloudflared の実 peer IP/CIDR だけ**を設定する（`docker-compose.prod.yml` が `TRUSTED_PROXIES` をコンテナへ渡す）。
+
+- 信頼 Proxy 経由の要求は `CF-Connecting-IP` → `X-Forwarded-For` の順でクライアント IP を決め、信頼外 peer のヘッダは無視する。
+- `client_port` は socket peer が信頼 Proxy でなく、かつ転送ヘッダも無い**直接接続のみ**記録する（信頼 Proxy 経由、および信頼外 peer が転送ヘッダを付けた場合＝Proxy 設定漏れ疑いは `nil`）。
+- 設定すると world の rate limit（IP 軸）のキーも cloudflared 1 IP から個々のクライアント IP に変わる（5b の auth と同じ挙動変化）。
+
 ### 6. Tunnel 起動
 
 `credentials-file: ./credentials.json` は起動時の cwd 基準。このディレクトリから起動する:

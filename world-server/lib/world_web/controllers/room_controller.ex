@@ -16,6 +16,7 @@ defmodule WorldWeb.RoomController do
 
   alias World.AgeTier
   alias World.AllocationToken
+  alias World.Audit.ConnectionAuditLog
   alias World.CanonicalManifest
   alias World.ContentRating
   alias World.HostAttestation
@@ -112,7 +113,9 @@ defmodule WorldWeb.RoomController do
     # x0146: minor × adult_social / nsfw Hard AccessGate
     :content_rating_forbidden,
     # x014a: JWT `tos_version` ≠ `required_tos_version`
-    :tos_reconsent_required
+    :tos_reconsent_required,
+    # x014c: connection audit row could not be persisted (no credentials returned)
+    :audit_log_failed
   ]
 
   # x007c: catalog of rooms visible to the caller (no secrets).
@@ -358,7 +361,10 @@ defmodule WorldWeb.RoomController do
          {:ok, token, room_jti, ttl} <- Token.generate(room_id, role, sub, session_pub),
          {:ok, allocation_token, alloc_jti, _} <-
            AllocationToken.generate(room_id, role, sub, room.wire_cap, relay_id, room_jti),
-         {:ok, mtls} <- maybe_issue_mtls(csr_pem, role) do
+         {:ok, mtls} <- maybe_issue_mtls(csr_pem, role),
+         # x014c: persist issuance metadata **before** any credential leaves this process.
+         # A failed write returns an error body with no Token / Allocation / key material.
+         :ok <- record_connection_audit(conn, room, sub, token, room_jti, session_pub, mtls) do
       Logger.metadata(jti: room_jti)
 
       Logger.info(
@@ -416,6 +422,41 @@ defmodule WorldWeb.RoomController do
         normalize_token_issue_error(reason)
     end
   end
+
+  # x014c: metadata only (see `World.Audit.ConnectionAuditLog`); never the JWT, room_key or CSR.
+  # `allocated_at` / `expires_at` are the issued Room Token's own `iat` / `exp` (not wall-clock
+  # after Allocation / mTLS signing), so the recorded validity matches the JWT exactly.
+  defp record_connection_audit(conn, room, sub, token, room_jti, session_pub, mtls) do
+    case Joken.peek_claims(token) do
+      {:ok, %{"iat" => iat, "exp" => exp}} when is_integer(iat) and is_integer(exp) ->
+        {client_ip, client_port} = WorldWeb.ClientIp.audit_peer(conn)
+
+        ConnectionAuditLog.record(%{
+          user_id: sub,
+          room_id: room.room_id,
+          room_jti: room_jti,
+          session_pub_spk: Base.url_encode64(session_pub, padding: false),
+          room_key_epoch: room.room_key_epoch,
+          client_ip: client_ip,
+          client_port: client_port,
+          content_rating: room.content_rating,
+          cert_fingerprint: mtls && mtls.cert_fingerprint,
+          allocated_at: DateTime.from_unix!(iat),
+          expires_at: DateTime.from_unix!(exp)
+        })
+
+      other ->
+        Logger.error(
+          "connection audit skipped: Room Token claims unreadable (#{audit_claims_tag(other)})"
+        )
+
+        {:error, :audit_log_failed}
+    end
+  end
+
+  # Log only a coarse tag, never claim values.
+  defp audit_claims_tag({:error, _}), do: "peek_failed"
+  defp audit_claims_tag(_), do: "iat_or_exp_missing"
 
   # Server-side issue failures only — client authz / validation rejects stay out of the counter.
   defp count_token_issue_error?({:error, reason})

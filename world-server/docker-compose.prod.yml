@@ -48,6 +48,10 @@ services:
       # x014a: Terms version required to issue Room Tokens (exact match with the JWT
       # `tos_version`; empty = built-in). Raise it only AFTER auth publishes the same version.
       WORLD_REQUIRED_TOS_VERSION: ${WORLD_REQUIRED_TOS_VERSION:-}
+      # x014c: trusted reverse-proxy peers (cloudflared IP/CIDR only; same rule as auth). Empty =
+      # every peer is treated as the client, so behind a Tunnel the connection audit log would
+      # record the proxy's IP (port is never recorded behind a trusted proxy).
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     volumes:
       - world_prod_keys:/var/lib/world
       # Optional x0066 CA. If ./priv/mtls is missing, Docker creates an empty dir (gitignored).

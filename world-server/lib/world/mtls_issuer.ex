@@ -87,11 +87,18 @@ defmodule World.MtlsIssuer do
   @doc """
   Sign `csr_pem` for an authorized `role` (`"host"` | `"guest"`).
 
-  Returns PEM cert + CA PEM + `expires_at` (UTC soft TTL). Does not return the
-  client private key (client already holds it).
+  Returns PEM cert + CA PEM + `expires_at` (UTC soft TTL) + `cert_fingerprint` (x014c:
+  lowercase-hex SHA-256 of the issued certificate DER, for the connection audit log).
+  Does not return the client private key (client already holds it).
   """
   @spec issue(String.t(), role(), keyword()) ::
-          {:ok, %{client_cert_pem: String.t(), ca_cert_pem: String.t(), expires_at: DateTime.t()}}
+          {:ok,
+           %{
+             client_cert_pem: String.t(),
+             ca_cert_pem: String.t(),
+             expires_at: DateTime.t(),
+             cert_fingerprint: String.t()
+           }}
           | {:error, atom()}
   def issue(csr_pem, role, opts \\ [])
 
@@ -108,7 +115,8 @@ defmodule World.MtlsIssuer do
       try do
         with {:ok, paths} <- write_inputs(work, csr_pem),
              :ok <- run_sign(paths, ca_cert_path, ca_key_path, cn, ttl),
-             {:ok, cert_pem} <- File.read(paths.cert) do
+             {:ok, cert_pem} <- File.read(paths.cert),
+             {:ok, fingerprint} <- cert_fingerprint(cert_pem) do
           elapsed_ms = System.monotonic_time(:millisecond) - t0
           Logger.info("mtls_issuer signed role=#{role} cn=#{cn} elapsed_ms=#{elapsed_ms}")
 
@@ -119,7 +127,8 @@ defmodule World.MtlsIssuer do
            %{
              client_cert_pem: cert_pem,
              ca_cert_pem: ca_pem,
-             expires_at: expires_at
+             expires_at: expires_at,
+             cert_fingerprint: fingerprint
            }}
         else
           {:error, reason} = err when is_atom(reason) ->
@@ -149,6 +158,27 @@ defmodule World.MtlsIssuer do
   end
 
   def issue(_, _, _), do: {:error, :invalid_args}
+
+  @doc """
+  x014c: lowercase-hex SHA-256 of the first certificate's DER in `cert_pem`.
+
+  Guarantees: identifies a certificate this module signed (when applied to its output).
+  Non-guarantees: says nothing about certificates issued by other processes.
+  """
+  @spec cert_fingerprint(String.t()) :: {:ok, String.t()} | {:error, :invalid_cert}
+  def cert_fingerprint(cert_pem) when is_binary(cert_pem) do
+    case :public_key.pem_decode(cert_pem) do
+      [{:Certificate, der, :not_encrypted} | _] when is_binary(der) ->
+        {:ok, :crypto.hash(:sha256, der) |> Base.encode16(case: :lower)}
+
+      _ ->
+        {:error, :invalid_cert}
+    end
+  rescue
+    _ -> {:error, :invalid_cert}
+  end
+
+  def cert_fingerprint(_), do: {:error, :invalid_cert}
 
   defp work_dir do
     Application.get_env(:world, :mtls_work_dir) ||
