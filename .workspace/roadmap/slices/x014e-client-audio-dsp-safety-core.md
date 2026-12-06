@@ -1,6 +1,6 @@
 # x014e — Pure Rust 音声 DSP セーフティコア（ハードリミッター・近接減衰・ジッターバッファ）
 
-> **ID:** `x014e` · **slug:** `client-audio-dsp-safety-core` · **status:** `planned` · **area:** `[client, docs]` · **depends_on:** `[]`
+> **ID:** `x014e` · **slug:** `client-audio-dsp-safety-core` · **status:** `done` · **area:** `[client, docs]` · **depends_on:** `[]`
 
 体感 1 文: 過大音量ノイズが天井で抑えられ、無音時は送らず、非フレンドが耳元まで近づいたときの減衰係数と空間ミキシングが決定論的に計算される。
 
@@ -26,7 +26,16 @@
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | Pure Rust DSP クレート／モジュール実装 + 決定論テスト（フルスケール矩形波・NaN・近接境界・minor 強制・VAD・隠蔽フック） | planned |
+| 1 | Pure Rust DSP クレート／モジュール実装 + 決定論テスト（フルスケール矩形波・NaN・近接境界・minor 強制・VAD・隠蔽フック）。実装: `client/audio-core`（`alchemy-audio-core`、依存ゼロ・`forbid(unsafe_code)`） | **done** |
+
+## 実装メモ
+
+- **DTX と欠落の区別**: ジッターバッファは `capture_tick` で時間軸を、`seq` で欠落を判定する（[x0149](x0149-audio-wire-contract.md)）。欠けた tick の次フレームが `last_seq + 1` なら DTX 無音（PLC しない）、`seq` に穴があれば欠落として `ConcealSource` を呼ぶ。
+- **隠蔽の上限**: 連続回数（既定 3）と窓あたり回数（既定 50 フレーム窓で 10）。超過・フック未実装・拒否時は 1 回だけフェードアウトし、以降は無音。後続フレームが無い末尾欠落（話し終わりと停止の区別不能）も同じ上限で打ち切り、`idle_reset_frames` でアイドルに戻す。
+- **古いパケットの再生拒否**: 同一ストリームでは `capture_tick` が巻き戻らないため、再生済み区間の tick は `Late` として拒否（アイドル復帰後も有効）。ストリーム破棄・再鍵は `clear()`、同一ストリームのミュート／ブロック時の破棄は `flush()`（床を維持）。`capture_tick` は `MAX_TICK`（`u64::MAX / 2`）超を拒否し、境界算術のオーバーフローを排除する。
+- **近接シールドの強制**: `Minor` は `enabled` を無視して常時 ON。半径は `0.6m` 未満に、減衰下限は `0.2` 超に設定できない。半径は全員 `0.9m` 上限（会話距離 約1m は減衰しない）。非有限距離は距離 `0` として扱う（fail-closed）。
+- **ミュート／ブロック**: `Mixer` は `muted` を平滑化せず即時無音化し、ゲイン状態を `0` に戻す。それ以外のゲイン変化はフレーム内で線形ランプ。
+- **ホットパス無確保**: `tests/hot_path_no_alloc.rs`（スレッド別カウント付きアロケータ）で `mix_frame` / ジッター `push`・`pop_into` / `SendPreprocessor::process` を検証。
 
 ## 完了条件
 

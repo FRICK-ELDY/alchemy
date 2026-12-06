@@ -1,0 +1,16 @@
+[package]
+name = "alchemy-audio-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust audio DSP safety core: hard limiter, jitter buffer, VAD/DTX, proximity shield, mixer (x014e)"
+
+[lints]
+workspace = true
+
+[lib]
+name = "alchemy_audio_core"
+path = "src/lib.rs"
+
+[dependencies]
+# Intentionally empty: no new crates (x014e). Device I/O and Opus live in x0150.
