@@ -32,7 +32,7 @@ flowchart TB
 
     subgraph AuthLayer["🔑 1. auth-server (Age Gate & ToS SSoT)"]
         AgeCheck["生年月日検証 & ToS同意 (tos_version)<br/>・13歳未満: 登録拒否 (403)<br/>・13〜17歳: age_tier = minor<br/>・18歳以上: age_tier = adult"]:::auth
-        JWT["RS256 JWT 発行<br/>claims: sub, age_tier, p2p_allowed, tos_version"]:::auth
+        JWT["RS256 JWT 発行<br/>claims: sub, age_tier, tos_version（p2p_allowed は載せない · x0145）"]:::auth
         AgeCheck --> JWT
     end
 
@@ -187,16 +187,43 @@ enum AgeTier {
    - Elixir 側・Rust 側ともに、既存の依存クレートで実装可能な部分（リングバッファ、ACL、Ash リソース拡張、DSP リミッター計算等）は新規依存を追加せずに実装すること。もし Opus エンコード/デコード等で新規クレートが必要な場合は、実装前に人間に承認を求めること。
 
 ### 推奨する実装順序
-- **Step 1**: `alchemy-protocol` に `ContentRating`, `AgeTier`, 音声・通報関連のスキーマを追加。
-- **Step 2**: `auth-server` に13歳未満ブロック、`age_tier` 算出、JWT クレーム埋め込みを実装。
-- **Step 3**: `world-server` に3段階ゾーニング（一覧フィルタ・入室ハードゲート・途中昇格時の未成年退室）、P2P 許可判定（未成年は常時 `allow_p2p: false`）、90日接続監査ログ、音声通報受付 API を実装。
-- **Step 4**: `alchemy-client` に未成年 UI フィルタ、DSP ハードリミッター、パーソナルスペース減衰、オンメモリ60秒リングバッファ通報機能を実装。
+- **Step 1（ゾーニング発行済）**: `alchemy-protocol` に `ContentRating`, `AgeTier` を追加 → [x0144](slices/x0144-zoning-wire-enums.md)。音声・通報スキーマは後続。
+- **Step 2（ゾーニング発行済）**: `auth-server` に13歳未満ブロック、`age_tier` 算出、JWT クレーム埋め込み → [x0145](slices/x0145-auth-age-tier-jwt.md)。
+- **Step 3a（ゾーニング発行済）**: `world-server` に3段階ゾーニング（一覧フィルタ・入室ハードゲート）→ [x0146](slices/x0146-world-content-rating-gate.md)、途中昇格時の未成年退室 → [x0147](slices/x0147-world-rating-promote-evict.md)。
+- **Step 3b（未発行）**: P2P 許可判定（未成年は常時 `allow_p2p: false`）、90日接続監査ログ、音声通報受付 API。
+- **Step 4a（ゾーニング発行済）**: `alchemy-client` に未成年 UI フィルタ → [x0148](slices/x0148-client-minor-zoning-ui.md)。
+- **Step 4b（未発行）**: DSP ハードリミッター、パーソナルスペース減衰、オンメモリ60秒リングバッファ通報機能。
+
+---
+
+## 4.1 ゾーニングスライス（発行済）
+
+本波は **AgeTier / ContentRating / 門番 / minor UI** のみ。音声・P2P・監査・通報・DSP・Stage コードゲート・連合カタログは **後続未発行**。
+
+| ID | slug | 状態 | 要約 |
+|:---|:---|:---|:---|
+| [x0144](slices/x0144-zoning-wire-enums.md) | `zoning-wire-enums` | planned | protocol に `AgeTier` / `ContentRating`（音声スキーマなし） |
+| [x0145](slices/x0145-auth-age-tier-jwt.md) | `auth-age-tier-jwt` | planned | 13歳未満拒否・JWT `age_tier`（`p2p_allowed` なし） |
+| [x0146](slices/x0146-world-content-rating-gate.md) | `world-content-rating-gate` | planned | Room `content_rating`・カタログ除外・入室 Hard AccessGate |
+| [x0147](slices/x0147-world-rating-promote-evict.md) | `world-rating-promote-evict` | planned | 昇格時 `room_key` epoch 回転 → 再発行で minor 拒否 |
+| [x0148](slices/x0148-client-minor-zoning-ui.md) | `client-minor-zoning-ui` | planned | minor UI 非表示・adult レーティング選択（最小） |
+
+依存: `x0144` → `x0145` → `x0146` → `x0147`；`x0148` は `x0145`+`x0146`。
+
+本波で採用した設計判断:
+
+- **§5.2 候補1**: JWT は `age_tier` のみ（`p2p_allowed` は載せない）。
+- **§5.4**: 各スライス保証表に「申告ベースの `age_tier`」を明記（実年齢証明は非保証）。
+- 昇格退室は個別 JWT revoke ではなく **`room_key` epoch 回転 + x0146 再ゲート**（既存 Room Token 非保証に整合）。
+- 連合フィルタ・Stage コードゲートは本波に含めない（§5.3 暫定推奨どおり初回はコード切替なし）。
 
 ---
 
 ## 5. 実装前に詰める設計判断（オープン）
 
 スライス分割前に方針を固定する項目。未決のまま着手すると保証表と API がぶれる。
+
+**ゾーニング波で確定**: §5.2（候補1）・§5.4。以下は音声・通報・課金帯で未決のまま。
 
 ### 5.1 通報クリップの改ざん防止（送信者帰属）
 
@@ -211,18 +238,14 @@ enum AgeTier {
 - **決めないと困るスライス**: 音声ワイヤ契約（`AudioFrame`）、通報 API、保証表の「何を証拠として主張するか」。
 - **暫定推奨**: 証拠として話者帰属を主張するなら候補 1。運用が「聴取内容の保全」に留まるなら候補 2 を明示し、保証表に「送信者帰属は非保証」と書く。
 
-### 5.2 JWT クレームは `age_tier` のみにするか
+### 5.2 JWT クレームは `age_tier` のみにするか — **ゾーニング波で確定（候補1）**
 
 | 問い | 論点 |
 |:---|:---|
 | `p2p_allowed` を JWT に載せるか？ | `p2p_allowed` は `age_tier` から導けるうえ、**相互フレンド・相手の年齢・ユーザー設定**は通話相手が決まるまで確定しない。JWT に載せると「クレーム＝最終許可」と誤読されやすい |
 
+- **採用**: 候補 1。JWT には `age_tier`（および既存の `tos_version` 等）のみ。[x0145](slices/x0145-auth-age-tier-jwt.md) が刻む。`allow_p2p` は将来の world Allocation / ピア交渉レスポンスにのみ刻印（本波未発行）。
 - **保証したいこと**: auth は年齢区分の SSoT、world が入室・Allocation 時に経路（relay 固定 / 将来の P2P）を最終判定すること。
-- **候補**:
-  1. JWT には `age_tier`（および既存の `tos_version` 等）のみ。`allow_p2p` は world の Allocation / ピア交渉レスポンスにのみ刻印。
-  2. 計画書どおり `p2p_allowed` もクレームに含めるが、「adult なら true 可」の**必要条件**であり、充分条件ではない旨をクレーム名・ドキュメントで明示する。
-- **決めないと困るスライス**: auth JWT、world Allocation、クライアントの経路選択。
-- **暫定推奨**: 候補 1（層間インターフェース原則：本質的に知りたい情報だけを渡す）。ダイレクト P2P 本体が未実装の間は、実質「全員 relay」で未成年保護要件は満たされる。
 
 ### 5.3 Stage 1 / Stage 2（収益化ステージ）で何が切り替わるか
 
@@ -239,7 +262,7 @@ enum AgeTier {
 - **決めないと困るスライス**: ToS 強制、監査ログ、課金接続。ステージを「ドキュメントのみ」にするなら、その旨を明記してコードゲートを後回しにする。
 - **暫定推奨**: 初回スライス群では **コード切替を置かず**、ToS バージョンと運用手順で Stage を管理する。課金導入 Slice で Stage 2 ゲートを定義する。
 
-### 5.4 年齢区分は自己申告であることの保証表への明記
+### 5.4 年齢区分は自己申告であることの保証表への明記 — **ゾーニング波で確定**
 
 | 問い | 論点 |
 |:---|:---|
@@ -247,8 +270,7 @@ enum AgeTier {
 
 - **保証する**: 申告された生年月日から算出した区分に基づき、登録拒否（13歳未満）・カタログ除外・入室拒否・（将来）P2P 無効化を**一貫して適用**すること。
 - **保証しない**: 申告の真実性、なりすまし防止、保護者同意、公的年齢証明。
-- **決めないと困る場所**: auth / world / client の保証表、利用規約文言、監査・開示請求時の説明。
-- **必須**: 各コンポーネントの保証表に「申告ベースの `age_tier`」と書き、COPPA「13歳未満排除」は**ゲートの存在**を保証し、実年齢の証明までは保証しないと明記する。
+- **採用**: [x0145](slices/x0145-auth-age-tier-jwt.md) / [x0146](slices/x0146-world-content-rating-gate.md) / [x0148](slices/x0148-client-minor-zoning-ui.md) の保証表に「申告ベースの `age_tier`」を書く。COPPA「13歳未満排除」は**ゲートの存在**を保証し、実年齢の証明までは保証しない。
 
 ### 5.5 通報クリップの保存先（世界境界）
 
