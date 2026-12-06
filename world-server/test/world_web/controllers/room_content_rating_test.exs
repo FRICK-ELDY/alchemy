@@ -6,6 +6,7 @@ defmodule WorldWeb.RoomContentRatingTest do
   use WorldWeb.ConnCase, async: false
 
   alias World.Rooms
+  alias World.Rooms.Catalog
   alias World.TestAuthHelpers
 
   @owner "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1"
@@ -359,7 +360,7 @@ defmodule WorldWeb.RoomContentRatingTest do
   test "adult rooms cannot crowd all_ages rooms out of a minor's catalog window", %{
     signer: signer
   } do
-    adult_rooms = World.Rooms.Catalog.public_limit() + 1
+    adult_rooms = Catalog.public_limit() + 1
     assert {:ok, "crowd-all", _, _} = Rooms.create("crowd-all", @owner, "public", "all_ages")
     assert {:ok, _} = Rooms.activate_as_host("crowd-all", @owner)
 
@@ -378,6 +379,6 @@ defmodule WorldWeb.RoomContentRatingTest do
 
     assert ["crowd-all"] == catalog_ids(signer, @minor, "minor")
     # Adult view is still capped by the catalog result limit.
-    assert World.Rooms.Catalog.result_limit() == length(catalog_ids(signer, @adult, "adult"))
+    assert Catalog.result_limit() == length(catalog_ids(signer, @adult, "adult"))
   end
 end
