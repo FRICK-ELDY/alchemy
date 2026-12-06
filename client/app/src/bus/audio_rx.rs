@@ -272,6 +272,9 @@ pub(crate) struct RingSlot {
     fp: Option<VoiceFingerprint>,
     /// Lifecycle the staged sample was ingested in (set at the start of every ingest).
     lifecycle: u64,
+    /// Flush epoch the sample passed its last audibility check under: a mute -> unmute in
+    /// between changes it, and the staged (pre-mute) sample must not reach the ring.
+    flush_epoch: u64,
     room_id: Option<Arc<str>>,
     now: Option<Instant>,
     /// Entries the ring refused since the last [`RingSlot::take_rejected`].
@@ -293,6 +296,7 @@ impl RingSlot {
             epoch: 0,
             fp: None,
             lifecycle: 0,
+            flush_epoch: 0,
             room_id: None,
             now: None,
             rejected: 0,
@@ -369,10 +373,12 @@ impl RingSlot {
             fp,
         };
         let sub = self.sub.as_str();
+        let flush_epoch = self.flush_epoch;
         let stored = match staged {
             Staged::Nothing => return,
             Staged::Frame => with_current_ring(env, &stamp, |ring| {
-                if env.control().peer_audibility(sub).silenced {
+                let a = env.control().peer_audibility(sub);
+                if a.silenced || a.flush_epoch != flush_epoch {
                     return Ok(false);
                 }
                 ring.push_frame(Origin::Received, &ctx, &self.frame.view(), now)
@@ -380,7 +386,8 @@ impl RingSlot {
             }),
             Staged::Checkpoint => match self.ckpt.take() {
                 Some(c) => with_current_ring(env, &stamp, |ring| {
-                    if env.control().peer_audibility(sub).silenced {
+                    let a = env.control().peer_audibility(sub);
+                    if a.silenced || a.flush_epoch != flush_epoch {
                         return Ok(false);
                     }
                     ring.push_checkpoint(Origin::Received, &ctx, &c, now)
@@ -806,6 +813,7 @@ impl RxPipeline {
                 st.last_accept = now;
                 self.stats.played += 1;
                 // Only audio that actually entered playback is report evidence (x014f).
+                slot_out.flush_epoch = again.flush_epoch;
                 slot_out.stage_frame(s, &ctx, &view, now);
                 RxVerdict::Played
             }
@@ -857,6 +865,7 @@ impl RxPipeline {
         if self.find(sub).is_none() {
             return self.drop_sample(DropReason::NoStream);
         }
+        slot_out.flush_epoch = again.flush_epoch;
         slot_out.stage_checkpoint(s, &ctx, ckpt, now);
         self.stats.checkpoints += 1;
         RxVerdict::Checkpoint
@@ -1324,6 +1333,26 @@ mod tests {
             slot.push(&*rig.env);
             assert_eq!(rig.env.ring_frames(), 0, "leave={leave}");
         }
+    }
+
+    #[test]
+    fn a_quick_mute_unmute_after_the_gate_keeps_the_frame_out_of_the_ring() {
+        let mut rig = Rig::new();
+        let alice = rig.peer("alice", 1);
+        let env = alice.envelope(0, &rig.pkts[0]);
+        let key = rig.env.key_expr("alice");
+        let mut slot = RingSlot::new();
+        let at = rig.at(0);
+        let v = rig.rx.ingest(&*rig.env, &key, &env, at, &mut slot);
+        assert_eq!(v, RxVerdict::Played);
+        rig.env.control().silence("alice", SilenceReason::Muted);
+        rig.env.control().restore("alice", SilenceReason::Muted);
+        slot.push(&*rig.env);
+        assert_eq!(
+            rig.env.ring_frames(),
+            0,
+            "pre-mute audio must not be recorded after the unmute"
+        );
     }
 
     #[test]

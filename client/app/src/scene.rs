@@ -515,6 +515,10 @@ pub struct SharedState {
     /// One-shot: allocate wrote new `ZENOH_TLS_*`; next `bind_room_after_join` must reopen.
     /// Env alone must not trigger reopen (would orphan subscribers on an already-running bus).
     pub mtls_reopen_pending: std::sync::atomic::AtomicBool,
+    /// Raised by the Manifest apply (under the Manifest watermark lock) when the host generation
+    /// advanced, lowered when [`Self::reset_for_host_generation`] finished renewing the Intent
+    /// session (or on Leave). Voice (x0151) never arms while it is up.
+    pub host_rotation_in_flight: std::sync::atomic::AtomicBool,
     /// World JWKS cache (retargeted when onboarding switches operator).
     pub world_jwks: Arc<alchemy_client_trust::WorldJwks>,
     /// World JWKS verifiers for Manifest path (needed for late Home→Join bus start).
@@ -1654,6 +1658,8 @@ impl SharedState {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.mtls_reopen_pending
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.host_rotation_in_flight
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         // Lock order: auth → intent_session → pending (matches Token commit paths).
         if let Ok(mut auth) = self.auth.lock() {
             auth.clear_room();
@@ -1738,6 +1744,14 @@ impl SharedState {
     /// flash mid-session). In-flight remount jobs (mesh **and** `remounted_blake3` write-back)
     /// are discarded via [`Self::invalidate_remount_for_host_generation`].
     pub fn reset_for_host_generation(&self) {
+        self.reset_for_host_generation_inner();
+        // Whatever happened inside (token pending, retry scheduled), the voice arming inputs
+        // (pending Intent session, Presence watermark) now describe the new generation.
+        self.host_rotation_in_flight
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn reset_for_host_generation_inner(&self) {
         if let Ok(mut world) = self.world.lock() {
             *world = WorldView::default();
         }
@@ -1755,14 +1769,6 @@ impl SharedState {
         }
         if let Ok(mut slot) = self.presence_gen_rev.lock() {
             *slot = None;
-        }
-        // The previous generation's peer keys must not outlive its watermark (x0151: voice
-        // verifies against this table).
-        if let Ok(mut slot) = self.presence_peer_sessions.lock() {
-            slot.clear();
-        }
-        if let Ok(mut slot) = self.presence_peer_subs.lock() {
-            slot.clear();
         }
 
         let Some((session_pub_b64, access)) = self.try_install_pending_for_generation() else {
@@ -3397,24 +3403,33 @@ mod eye_display_tests {
         );
     }
 
-    /// Wiring (x0151): a host-generation reset forgets the previous generation's peer keys, which
-    /// voice verifies against.
+    /// Wiring (x0151): the rotation flag that keeps voice unarmed between the Manifest accepting
+    /// a new host generation and the Intent session renewal is lowered by the reset and by Leave,
+    /// and raised by the Manifest apply.
     #[test]
-    fn host_generation_reset_clears_peer_keys() {
-        let src = include_str!("scene.rs");
-        let start = src
-            .find("pub fn reset_for_host_generation(&self)")
-            .expect("reset_for_host_generation");
-        let body_end = src[start + 1..]
-            .find("\n    pub fn ")
-            .map_or(src.len(), |n| start + 1 + n);
-        let body = &src[start..body_end];
-        for field in ["presence_peer_sessions", "presence_peer_subs"] {
+    fn host_rotation_flag_is_raised_by_manifest_and_lowered_by_reset_and_leave() {
+        let scene = include_str!("scene.rs");
+        for (name, marker) in [
+            (
+                "reset_for_host_generation",
+                "pub fn reset_for_host_generation(&self)",
+            ),
+            ("leave_room_local", "pub fn leave_room_local(&self)"),
+        ] {
+            let start = scene.find(marker).expect(name);
+            let end = scene[start + 1..]
+                .find("\n    pub fn ")
+                .map_or(scene.len(), |n| start + 1 + n);
             assert!(
-                body.contains(field),
-                "reset_for_host_generation must clear {field} (x0151)"
+                scene[start..end].contains("host_rotation_in_flight"),
+                "{name} must lower host_rotation_in_flight (x0151)"
             );
         }
+        let manifest = include_str!("bus/manifest.rs");
+        assert!(
+            manifest.contains("host_rotation_in_flight"),
+            "Manifest apply must raise host_rotation_in_flight on a generation change (x0151)"
+        );
     }
 }
 

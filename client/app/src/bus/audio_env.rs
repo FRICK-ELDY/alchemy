@@ -84,11 +84,21 @@ pub(crate) fn with_current_ring<R>(
 }
 
 /// Room coordinates that exist as soon as the room bus is up (before Presence arrives).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct VoiceIdentity {
     pub room_id: Arc<str>,
     pub wire_cap: Arc<str>,
     pub local_sub: String,
+}
+
+impl std::fmt::Debug for VoiceIdentity {
+    // `wire_cap` is a routing capability: keep it out of logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoiceIdentity")
+            .field("room_id", &self.room_id)
+            .field("local_sub", &self.local_sub)
+            .finish_non_exhaustive()
+    }
 }
 
 pub(crate) trait VoiceEnv: Send + Sync + 'static {
@@ -131,7 +141,12 @@ impl SharedState {
             .lock()
             .ok()
             .is_some_and(|g| g.is_joined() && g.local_sub.as_deref().is_some_and(valid_sub));
-        if !joined_sub_ok || self.pending_room_aead_epoch().is_some() {
+        if !joined_sub_ok
+            || self.pending_room_aead_epoch().is_some()
+            || self
+                .host_rotation_in_flight
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
             return None;
         }
         // Rotation in flight: the live key still signs but peers will move to the new one.

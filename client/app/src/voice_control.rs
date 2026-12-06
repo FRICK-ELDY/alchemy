@@ -299,9 +299,11 @@ mod tests {
     #[test]
     fn a_new_voice_generation_discards_an_approval_aimed_at_no_room() {
         let c = VoiceControl::default();
+        c.set_mic_muted(false);
         c.request_transmit_approval();
         let _ = c.begin_lifecycle();
         assert!(!c.take_transmit_approval_request());
+        assert!(c.mic_muted(), "a new bus starts muted like its closed gate");
     }
 
     #[test]

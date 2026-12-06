@@ -221,6 +221,7 @@ fn main() -> Result<()> {
         aead_key_refresh_nudge_at: Mutex::new(None),
         room_bus_started: AtomicBool::new(false),
         mtls_reopen_pending: AtomicBool::new(false),
+        host_rotation_in_flight: AtomicBool::new(false),
         world_jwks: Arc::clone(&jwks),
         manifest_seal: Arc::clone(&seal),
         host_attest: Arc::clone(&attest),
