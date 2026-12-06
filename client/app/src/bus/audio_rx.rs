@@ -303,6 +303,13 @@ impl RingSlot {
         }
     }
 
+    /// Start of one ingest: forget anything a caller left staged and remember the lifecycle.
+    fn begin(&mut self, lifecycle: u64) {
+        self.staged = Staged::Nothing;
+        self.ckpt = None;
+        self.lifecycle = lifecycle;
+    }
+
     fn stage_header(&mut self, s: &VoiceSession, ctx: &AudioStreamCtx<'_>, now: Instant) {
         if self
             .room_id
@@ -358,6 +365,9 @@ impl RingSlot {
     /// user already silenced or left).
     pub fn push(&mut self, env: &dyn VoiceEnv) {
         let staged = std::mem::replace(&mut self.staged, Staged::Nothing);
+        if matches!(staged, Staged::Nothing) {
+            return;
+        }
         let (Some(room_id), Some(now), Some(fp)) = (self.room_id.as_ref(), self.now, self.fp)
         else {
             return;
@@ -654,7 +664,7 @@ impl RxPipeline {
         now: Instant,
         slot: &mut RingSlot,
     ) -> RxVerdict {
-        slot.lifecycle = env.control().lifecycle();
+        slot.begin(env.control().lifecycle());
         let Some(s) = self.sync(env) else {
             return self.drop_sample(DropReason::NotArmed);
         };

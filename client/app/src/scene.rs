@@ -1744,14 +1744,6 @@ impl SharedState {
     /// flash mid-session). In-flight remount jobs (mesh **and** `remounted_blake3` write-back)
     /// are discarded via [`Self::invalidate_remount_for_host_generation`].
     pub fn reset_for_host_generation(&self) {
-        self.reset_for_host_generation_inner();
-        // Whatever happened inside (token pending, retry scheduled), the voice arming inputs
-        // (pending Intent session, Presence watermark) now describe the new generation.
-        self.host_rotation_in_flight
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    fn reset_for_host_generation_inner(&self) {
         if let Ok(mut world) = self.world.lock() {
             *world = WorldView::default();
         }
@@ -1771,7 +1763,13 @@ impl SharedState {
             *slot = None;
         }
 
-        let Some((session_pub_b64, access)) = self.try_install_pending_for_generation() else {
+        let installed = self.try_install_pending_for_generation();
+        // The pending Intent session now exists (or there is nothing to renew) and the Presence
+        // watermark is cleared: both keep voice unarmed from here on, so the flag must not stay
+        // up across the blocking Room Token request below (x0151).
+        self.host_rotation_in_flight
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let Some((session_pub_b64, access)) = installed else {
             return;
         };
 

@@ -146,6 +146,8 @@ impl RingProducer {
         for i in 0..queued {
             s.slots[tail.wrapping_add(i) & s.mask].store(0, Ordering::Relaxed);
         }
+        // Publish the zeroes to the consumer even when no push_slice follows (weak memory models).
+        s.head.store(head, Ordering::Release);
         queued
     }
 
