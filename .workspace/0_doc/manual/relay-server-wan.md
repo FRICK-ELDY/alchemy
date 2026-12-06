@@ -276,7 +276,7 @@ bash .scripts/smoke-zenoh-wan.sh
 | Token は取れるが zenoh に入れない | world ログの `MTLS CA not configured` / `unreadable`。PATH/PEM で cert・key が揃っているか。`csr_pem` が無視されると `mtls` が無く、`RELAY_ALLOCATE_URL` も無ければ client 証明書が無い |
 | connection refused | zenohd / `ss -lntp \| grep 7447`。ufw とセキュリティグループが 7447/tcp を許可しているか。平文 `tcp/` で繋いでいないか |
 | 特定の回線だけ届かない | 送信元 IP 限定の 7447 ルールが残っていないか（推奨は `allow 7447/tcp`） |
-| mTLS は通るが Manifest が届かない | (1) Guest sim の `put` **egress**（`guest-egress-sim`）(2) Host の `declare_subscriber` **egress**（`host-egress-declare`；**388b768 は put egress ありでもここ欠落で沈黙**）(3) `shared_memory: false`、host 起動維持。Intent がすぐ `reason=ttl` なら `guest-egress-interest` 欠落も疑う。切り分け: `RUST_LOG=zenoh::net::routing::interceptor=trace`（[x0067](../../roadmap/slices/x0067-zenohd-acl-put-family-host-guest.md)） |
+| mTLS は通るが Manifest が届かない | (1) Guest sim の `put` **egress**（`guest-egress-sim`）(2) Host の `declare_subscriber` **egress**（`host-egress-declare`；**388b768 は put egress ありでもここ欠落で沈黙**）(3) `shared_memory: false`、host 起動維持。Intent がすぐ `reason=ttl` なら `guest-egress-interest` 欠落も疑う。音声（`…/audio/*`）が届かないときは `audio-peer`（host / guest 双方が policy に含むか）を確認。切り分け: `RUST_LOG=zenoh::net::routing::interceptor=trace`（[x0067](../../roadmap/slices/x0067-zenohd-acl-put-family-host-guest.md)） |
 | HTTPS は通るが空間が空 | `ZENOH_CONNECT` / `ROOM_ID` の一致。機密性は Token の `room_key`（AEAD・第2壁）、到達は同じ `wire_cap` キー式 |
 
 ---
@@ -289,6 +289,7 @@ bash .scripts/smoke-zenoh-wan.sh
 | world が CSR を受け、Subject を使わず role CN で短命 cert を署名する | 期限 30 分前の完全な自動セッション再 open |
 | zenohd と world が同一 client CA を検証と署名に使う | ACL ホットリロード / per-room subject |
 | role CN ACL（第1壁: キー族 × 非対称 put + **`declare_subscriber` egress**（`host-egress-declare` / `guest-egress-interest`）；guest sim は put egress のみ・put ingress deny；SHM off）と Room 鍵 AEAD（第2壁: 機密性・x0069） | 第1壁だけで部屋のキー空間を秘匿すること；`wire_cap` トピック名の秘匿；ACL ホットリロード / per-room subject |
+| 音声キー族（x014d）: `audio-peer` ルールで host / guest 双方が `…/audio/*` のみ `put`・`declare_subscriber`（ingress/egress）。Storage なしの中継 | 音声のルーム間分離・帯域隔離・退室/キック判定；キー式セグメントの真正性；`tls/` TCP 上の低遅延 |
 | ローカル `tcp/` と、CA 未設定時の Relay Agent 経路 | 送信元 IP allowlist（任意硬化。運用完了も非保証） |
 | x001a HTTPS と併用した外からの入室 | 端末に置いた一時 PEM の窃取 |
 | liveliness Delete が検証済み jti に紐付く（x0022） | client 秘密鍵の永続同梱；gen 再実行後の旧 client cert 互換 |

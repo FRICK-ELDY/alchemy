@@ -11,7 +11,8 @@
 //! **guest `EditProposal` on `…/edit` reaches a host subscriber**; **guest-injected fake
 //! `EditCommit` is delivered on `…/edit` but discarded by the same open→decode→
 //! `host_pub`→`verify_edit_commit` sequence as GUI `bus/edit.rs` (tip watermark
-//! unchanged)**; old `room_key_epoch` AEAD Discard (local); wildcard other-room
+//! unchanged)**; **x014d `…/audio/{sub}` relays guest↔guest and host↔guest**;
+//! old `room_key_epoch` AEAD Discard (local); wildcard other-room
 //! ciphertext unreadable with own `room_key`.
 //! Non-guarantees: GUI leave / SharedState / snapshot gap resync; valid old-seal JWT
 //! matrix (unit); L7 room isolation; host-server accept of EditProposal ops;
@@ -32,9 +33,9 @@ use alchemy_protocol::wire_crypto::{
     verify_edit_commit,
 };
 use alchemy_protocol::{
-    edit_key, frame_cell_key, frame_key, frame_lod_key, input_key, manifest_key, sim_state_key,
-    validate_room_id, EditCommit, EditProposal, InputEvent, Message, RenderFrame, SceneManifest,
-    PROTOCOL_PIN,
+    audio_key, audio_wildcard_key, edit_key, frame_cell_key, frame_key, frame_lod_key, input_key,
+    manifest_key, sim_state_key, validate_room_id, EditCommit, EditProposal, InputEvent, Message,
+    RenderFrame, SceneManifest, PROTOCOL_PIN,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
@@ -267,6 +268,52 @@ fn put_aead_manifest_pub(
 
 fn open_zenoh(endpoint: &str) -> Result<zenoh::Session> {
     zenoh_connect::open_client(endpoint)
+}
+
+/// x014d: `payload` put by `publisher` on `pub_key` must arrive at `subscriber` declared on
+/// `sub_key` (ACL audio family). Declares both ends first, then re-puts until observed because
+/// Zenoh puts are not retained and interest propagation can lag after compose.
+fn probe_audio_delivery(
+    label: &str,
+    publisher: &zenoh::Session,
+    subscriber: &zenoh::Session,
+    pub_key: &str,
+    sub_key: &str,
+    payload: &[u8],
+    secs: u64,
+) -> Result<()> {
+    let sub = subscriber
+        .declare_subscriber(sub_key.to_string())
+        .wait()
+        .map_err(|e| anyhow!("audio {label}: declare_subscriber {sub_key}: {e}"))?;
+    let publ = publisher
+        .declare_publisher(pub_key.to_string())
+        .wait()
+        .map_err(|e| anyhow!("audio {label}: declare_publisher {pub_key}: {e}"))?;
+    thread::sleep(Duration::from_millis(500));
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        publ.put(payload)
+            .wait()
+            .map_err(|e| anyhow!("audio {label}: put {pub_key}: {e}"))?;
+        let burst = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < burst {
+            match sub.try_recv() {
+                Ok(Some(sample)) => {
+                    let bytes: ZBytes = sample.payload().clone();
+                    if sample.key_expr().as_str() == pub_key && bytes.to_bytes().as_ref() == payload
+                    {
+                        log::info!("audio {label}: delivered on {pub_key} (ACL ok; x014d)");
+                        return Ok(());
+                    }
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                // Closed channel = subscriber/session broke, not an ACL verdict.
+                Err(e) => bail!("audio {label}: subscriber channel error on {sub_key}: {e}"),
+            }
+        }
+    }
+    bail!("audio {label}: no delivery on {pub_key} within {secs}s (audio ACL failed; x014d)")
 }
 
 fn run_hermetic() -> Result<()> {
@@ -1253,6 +1300,42 @@ fn run_wan() -> Result<()> {
         }
         log::info!("host received guest EditProposal (ACL reach ok; x0113)");
         drop(host_edit_sub);
+
+        // 4h) Audio key family (x014d): guest↔guest and host↔guest `…/audio/{sub}` relay.
+        // zenohd is a plain pass-through; ciphertext/signature checks are app-level (x0151).
+        // NOTE: `host_lod_session` holds a host-CN cert minted via a room_b token; ACL is
+        // CN-level (no room binding), so this asserts "host CN ↔ guest CN relay on the audio
+        // key family", not same-room host membership (documented non-guarantee).
+        let audio_wild = audio_wildcard_key(&room_a, &bundle_a.wire_cap);
+        let audio_guest_k = audio_key(&room_a, &bundle_a.wire_cap, "e2e-audio-guest");
+        let audio_host_k = audio_key(&room_a, &bundle_a.wire_cap, "e2e-audio-host");
+        probe_audio_delivery(
+            "guest→guest",
+            &session,
+            &obs_session,
+            &audio_guest_k,
+            &audio_wild,
+            b"guest-audio-probe",
+            observe_secs,
+        )?;
+        probe_audio_delivery(
+            "guest→host",
+            &session,
+            &host_lod_session,
+            &audio_guest_k,
+            &audio_wild,
+            b"guest-audio-probe",
+            observe_secs,
+        )?;
+        probe_audio_delivery(
+            "host→guest",
+            &host_lod_session,
+            &session,
+            &audio_host_k,
+            &audio_wild,
+            b"host-audio-probe",
+            observe_secs,
+        )?;
         drop(host_lod_session);
         drop(lod_host_pems);
 
@@ -1511,7 +1594,8 @@ fn run_wan() -> Result<()> {
     drop(host_pems);
     log::info!(
         "trust-probe WAN ok (x0087 host round-trip + negatives; x0108 cell/sim_state; \
-         x0113 lod delivery + guest lod non-delivery + EditProposal reach + fake EditCommit discard)"
+         x0113 lod delivery + guest lod non-delivery + EditProposal reach + fake EditCommit discard; \
+         x014d audio guest↔guest / host↔guest relay)"
     );
     Ok(())
 }

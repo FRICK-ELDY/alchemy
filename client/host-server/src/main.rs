@@ -342,6 +342,9 @@ fn spawn_input_gate(
                                     let mut guard = lock_or_fatal(&presence, "presence");
                                     match guard.assign_or_lookup(&sub, &jti, Instant::now()) {
                                         Some(slot) => {
+                                            // x014d: Ed25519-verified key currently bound for
+                                            // this sub (one pub per sub); announce via Presence.
+                                            guard.record_session_pub(slot, &event.session_pub);
                                             let overlay = &mut guard.by_slot[slot];
                                             overlay.x = event.move_x;
                                             overlay.y = event.move_y;

@@ -607,6 +607,9 @@ pub struct SharedState {
     pub host_supervisor: Arc<crate::host_supervisor::HostSupervisor>,
     /// Other Presence assignment `sub`s (x0080 handover candidate list; hint only).
     pub presence_peer_subs: Mutex<Vec<String>>,
+    /// Peer `sub → (entity_id, session_pub)` from verified Presence (x014d; voice verify in x0151).
+    pub presence_peer_sessions:
+        Mutex<std::collections::HashMap<String, crate::peer_presence::PeerSession>>,
     /// Zero-Base Epoch Prev/Curr snapshots + Hierarchy / X-Ray (Ring 3 view).
     pub epoch: crate::epoch_view::EpochViewState,
     /// Local user_root / Grab prediction vs host authority (x00ab).
@@ -665,6 +668,17 @@ impl SharedState {
             .lock()
             .ok()
             .and_then(|g| g.first().cloned())
+    }
+
+    /// Announced `(entity_id, session_pub)` for a remote peer `sub` (x014d).
+    /// `None` if the peer is unknown or the host has not announced its key.
+    // Consumer lands with x0151 (voice receive); covered by unit tests until then.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn peer_session(&self, sub: &str) -> Option<crate::peer_presence::PeerSession> {
+        self.presence_peer_sessions
+            .lock()
+            .ok()
+            .and_then(|g| g.get(sub).copied())
     }
 
     /// Retarget room id + seal/attestation verifiers + process `ROOM_ID` env (x007c).
@@ -1687,6 +1701,9 @@ impl SharedState {
             *slot = None;
         }
         if let Ok(mut peers) = self.presence_peer_subs.lock() {
+            peers.clear();
+        }
+        if let Ok(mut peers) = self.presence_peer_sessions.lock() {
             peers.clear();
         }
         if let Ok(mut world) = self.world.lock() {

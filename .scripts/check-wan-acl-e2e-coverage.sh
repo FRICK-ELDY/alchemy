@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # x0108 / x0113: ACL key_exprs in config.wan.e2e.json5 must have matching E2E coverage tags.
-# Guarantees: fails if frame/cell, frame/lod, edit, or sim_state lack a documented probe tag
-# (including lod/edit runtime tags). Intended to run from e2e workflow + smoke (CI red if skipped).
-# Non-guarantees: runtime ACL semantics; production config.wan.json5 drift (spot-check only);
+# Guarantees: fails if frame/cell, frame/lod, edit, sim_state, or audio lack a documented probe tag
+# (including lod/edit runtime tags). x014d: exact `audio/*` key_expr, no `audio/**`, and
+# `audio-peer` wired to host+guest policies in BOTH e2e and production configs (comments ignored).
+# Intended to run from e2e workflow + smoke (CI red if skipped).
+# Non-guarantees: runtime ACL semantics; production config.wan.json5 drift beyond the audio
+# family (spot-check only; flows/messages equality is not compared);
 # tag strings alone do not prove the assertion body still runs.
 set -euo pipefail
 
@@ -37,6 +40,20 @@ need_acl 'frame/cell/*'
 need_acl 'frame/lod/*'
 need_acl '/edit'
 need_acl 'sim_state'
+need_acl '"alchemy/dev/room/\*/\*/audio/\*"'
+# x014d: audio must stay the exact one-segment family (no audio/** widening), in both configs.
+# Comment lines (`//`) are stripped first so prose cannot satisfy or trip the checks.
+# `audio-peer` must appear 3× (rule id + host policy + guest policy) in both configs.
+for cfg in "${ACL}" "${ROOT}/relay-server/config.wan.json5"; do
+  [[ -f "${cfg}" ]] || die "missing ${cfg}"
+  code="$(grep -v '^[[:space:]]*//' "${cfg}")"
+  grep -q '"alchemy/dev/room/\*/\*/audio/\*"' <<<"${code}" || die "${cfg}: missing exact audio/* key_expr"
+  if grep -q 'audio/\*\*' <<<"${code}"; then
+    die "${cfg}: audio/** widening is forbidden (x014d)"
+  fi
+  peer_refs="$(grep -c '"audio-peer"' <<<"${code}" || true)"
+  [[ "${peer_refs}" -ge 3 ]] || die "${cfg}: audio-peer must be a rule and in both host+guest policies (found ${peer_refs})"
+done
 
 # Coverage tags / patterns in probes (x0108 cell/sim_state · x0113 lod/edit).
 need_tag "${PROBE_E2E}" 'moore_neighborhood_cells' 'e2e-probe Moore cell subscribe'
@@ -55,9 +72,14 @@ need_tag "${PROBE_TRUST}" 'FAKE_EDIT_COMMIT_OP_ID' 'trust-probe fake EditCommit 
 need_tag "${PROBE_TRUST}" 'verify_edit_commit' 'trust-probe fake EditCommit discard'
 need_tag "${PROBE_TRUST}" 'last_edit_scene_rev' 'trust-probe fake EditCommit tip watermark'
 
+# x014d audio relay (guest↔guest / host↔guest) probe tags.
+need_tag "${PROBE_TRUST}" 'probe_audio_delivery' 'trust-probe audio relay helper'
+need_tag "${PROBE_TRUST}" 'audio_wildcard_key' 'trust-probe audio wildcard subscribe'
+need_tag "${PROBE_TRUST}" 'guest→host' 'trust-probe guest→host audio'
+
 # SpawnTicket double-claim is hermetic (compose + world claim), not WAN ACL.
 SPAWN_SH="${ROOT}/.scripts/smoke-spawn-ticket-double-claim.sh"
 [[ -f "${SPAWN_SH}" ]] || die "missing SpawnTicket hermetic helper ${SPAWN_SH}"
 need_tag "${SPAWN_SH}" 'spawn_ticket_invalid' 'SpawnTicket double-claim expect'
 
-echo "check-wan-acl-e2e-coverage: ok (cell/lod/edit/sim_state ACL + probe tags + spawn helper)"
+echo "check-wan-acl-e2e-coverage: ok (cell/lod/edit/sim_state/audio ACL + probe tags + spawn helper)"

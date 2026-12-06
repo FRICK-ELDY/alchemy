@@ -205,6 +205,16 @@
           "alchemy/dev/room/*/*/alive/**",
         ],
       },
+      // x014d Voice: same rule as config.wan.json5 (pure pass-through; exact audio family only).
+      {
+        id: "audio-peer",
+        permission: "allow",
+        flows: ["ingress", "egress"],
+        messages: ["put", "declare_subscriber"],
+        key_exprs: [
+          "alchemy/dev/room/*/*/audio/*",
+        ],
+      },
     ],
     subjects: [
       {
@@ -218,7 +228,13 @@
     ],
     policies: [
       {
-        rules: ["host-put-sim", "host-sub-input", "host-egress-input", "host-egress-declare"],
+        rules: [
+          "host-put-sim",
+          "host-sub-input",
+          "host-egress-input",
+          "host-egress-declare",
+          "audio-peer",
+        ],
         subjects: ["host"],
       },
       {
@@ -227,6 +243,7 @@
           "guest-sub-sim",
           "guest-egress-sim",
           "guest-egress-interest",
+          "audio-peer",
         ],
         subjects: ["guest"],
       },
