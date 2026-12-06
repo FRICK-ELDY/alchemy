@@ -17,6 +17,9 @@
 //!   not on Manifest / Frame / Intent yet).
 //! - [`AgeTier`] / [`ContentRating`] zoning enums (x0144; **does not bump** pin —
 //!   not yet carried on peer Manifest / Frame / Intent; JWT / Room atoms reference the values).
+//! - [`audio_wire`] voice wire contract (x0149; **bumps** pin): [`AudioFrame`] /
+//!   [`AudioCheckpoint`] / [`VoiceReportClip`], sender Ed25519 over domain-separated canonical
+//!   bytes, `PresenceAssignment.session_pub`, `…/audio/{sender_sub}` keys.
 //! - [`generation_gate`] monotonic `(host_generation, revision)` (x003a).
 //! - [`decode_limits`] class-specific pre/post decode ceilings (x003b; **does not bump** pin —
 //!   local validation, wire-compatible with x003a peers).
@@ -26,7 +29,7 @@
 //!   (x00c3; opt-in cell mainline · x00c4 — Room `…/frame` not subscribed when enabled).
 //!
 //! # Non-guarantees
-//! - Bit-packing / prediction coding, DrawCommand taxonomy, audio/tracking frames.
+//! - Bit-packing / prediction coding, DrawCommand taxonomy, tracking frames.
 //! - Cryptographic verification of `InputEvent.room_token` (host-server JWKS).
 //! - Rapier / Dual-AST Kernel execution (see `alchemy-shared-sim` EntityKind index; x0030).
 //! - Frame scale animation / non-uniform collider resize (x0029 emits unit scale).
@@ -42,12 +45,17 @@
 //! - `wire_cap` topic-name secrecy (x0069: confidentiality is Room-key AEAD).
 //! - ItemRef `repo@rev` / spawn execution / wire carriage (x0055 draft only; → x0063+).
 //! - Spatial VCS push / DB / assets Port pool (x00c8 ships codec + `vcs-object` bin only).
-//! - Auth Age Gate / Room `content_rating` execution / AudioFrame / report schemas (x0144 enums only).
+//! - Auth Age Gate / Room `content_rating` execution (x0144 enums only).
+//! - Audio capture / Opus codec execution, `session_pub` host/client wiring, `zenohd` audio ACL,
+//!   world report intake (x0149 ships wire + crypto contract only).
+//! - Live-frame computation correctness, checkpoint delivery, or whole-conversation integrity
+//!   (checkpoints cover only spans whose frames all arrived).
 
 #![forbid(unsafe_code)]
 
 pub use prost::Message;
 
+pub mod audio_wire;
 pub mod control_plane;
 pub mod decode_limits;
 pub mod demo_scene_vector;
@@ -84,7 +92,9 @@ pub use edit_field::{
 /// x00f2 POS_X/Y/Z is additive on `EditSetField.field_id` (no pin bump; unknown → OP_UNSUPPORTED).
 /// x00f3: `EditCommit.lease_holder_actor_id` SoftLease visibility.
 /// x012a: `InspectorPosScrub` on `…/scrub` (volatile Frame overlay; CRDT non-carriage).
-pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.26.0-x012a";
+/// x0149: `PresenceAssignment.session_pub` (additive field 3) + audio wire (`AudioFrame` /
+///        `AudioCheckpoint` on `…/audio/{sender_sub}`).
+pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.27.0-x0149";
 
 /// `EditCommit.reject_reason` codes (x00b2 / x00b3 / x00b7).
 pub mod edit_reject {
@@ -835,6 +845,87 @@ pub fn edit_key(room_id: &str, wire_cap: &str) -> String {
     format!("{}/edit", room_prefix(room_id, wire_cap))
 }
 
+/// Max byte length of an audio `sender_sub` key segment (aligned with Presence `sub`).
+pub const AUDIO_SENDER_SUB_MAX_BYTES: usize = decode_limits::MAX_PRESENCE_SUB_BYTES;
+
+/// Why a `sender_sub` is not a valid `…/audio/{sender_sub}` segment (x0149).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioSenderSubError {
+    Empty,
+    TooLong,
+    /// Anything outside `[A-Za-z0-9_-]` (rejects `/`, Zenoh wildcards `*` `$` `?` `#`, etc.).
+    InvalidCharset,
+}
+
+impl std::fmt::Display for AudioSenderSubError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "sender_sub must not be empty"),
+            Self::TooLong => write!(
+                f,
+                "sender_sub must be at most {AUDIO_SENDER_SUB_MAX_BYTES} bytes"
+            ),
+            Self::InvalidCharset => write!(f, "sender_sub must match [A-Za-z0-9_-]+"),
+        }
+    }
+}
+
+impl std::error::Error for AudioSenderSubError {}
+
+/// Validate `sender_sub` for an audio key segment (x0149).
+///
+/// Guarantees: non-empty, ≤ [`AUDIO_SENDER_SUB_MAX_BYTES`], `[A-Za-z0-9_-]` only.
+/// Non-guarantees: the sub belongs to a real user — authenticity is the sender signature,
+/// not the key expression (any guest may put to any `…/audio/{sub}` under CN-level ACL).
+pub fn validate_audio_sender_sub(sender_sub: &str) -> Result<&str, AudioSenderSubError> {
+    if sender_sub.is_empty() {
+        return Err(AudioSenderSubError::Empty);
+    }
+    if sender_sub.len() > AUDIO_SENDER_SUB_MAX_BYTES {
+        return Err(AudioSenderSubError::TooLong);
+    }
+    if !sender_sub
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(AudioSenderSubError::InvalidCharset);
+    }
+    Ok(sender_sub)
+}
+
+/// Per-sender voice key `…/audio/{sender_sub}` (x0149; caller should validate
+/// room / wire_cap / [`validate_audio_sender_sub`]). Frames and checkpoints share this key
+/// (distinct [`wire_aead::AeadKind`]s).
+pub fn audio_key(room_id: &str, wire_cap: &str, sender_sub: &str) -> String {
+    format!("{}/audio/{sender_sub}", room_prefix(room_id, wire_cap))
+}
+
+/// Subscriber wildcard `…/audio/*` for one Room (x0149; ACL / host-side subscribe).
+pub fn audio_wildcard_key(room_id: &str, wire_cap: &str) -> String {
+    format!("{}/audio/*", room_prefix(room_id, wire_cap))
+}
+
+/// Extract the validated `sender_sub` from the **last** key segment of
+/// `…/audio/{sender_sub}` for exactly this `(room_id, wire_cap)` (no allocation).
+///
+/// Returns `None` when the key is not `{room_prefix}/audio/{sub}` (wrong room / wire_cap /
+/// shape) or the segment fails [`validate_audio_sender_sub`] (e.g. wildcard, extra `/`).
+/// The result is a routing hint only; it must be bound by the sender signature (the signature
+/// context carries `sender_sub`).
+pub fn audio_sender_sub_from_key<'k>(
+    room_id: &str,
+    wire_cap: &str,
+    key: &'k str,
+) -> Option<&'k str> {
+    let sub = key
+        .strip_prefix("alchemy/dev/room/")?
+        .strip_prefix(room_id)?
+        .strip_prefix('/')?
+        .strip_prefix(wire_cap)?
+        .strip_prefix("/audio/")?;
+    validate_audio_sender_sub(sub).ok()
+}
+
 /// True when wire `protocol_pin` matches this crate's [`PROTOCOL_PIN`].
 pub fn protocol_pin_matches(pin: &str) -> bool {
     pin == PROTOCOL_PIN
@@ -984,6 +1075,7 @@ include!(concat!(env!("OUT_DIR"), "/alchemy.presence.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.edit.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.scrub.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.zoning.rs"));
+include!(concat!(env!("OUT_DIR"), "/alchemy.audio.rs"));
 
 /// Room Presence / user_root capacity from Manifest entries (x004d).
 ///
@@ -1341,10 +1433,12 @@ mod tests {
                 PresenceAssignment {
                     sub: "alice-uuid".into(),
                     entity_id: USER_ROOT_ENTITY_FIRST,
+                    session_pub: vec![0xAA; 32],
                 },
                 PresenceAssignment {
                     sub: "bob-uuid".into(),
                     entity_id: USER_ROOT_ENTITY_FIRST + 1,
+                    ..Default::default()
                 },
             ],
             protocol_pin: PROTOCOL_PIN.into(),

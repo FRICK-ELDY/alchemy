@@ -211,7 +211,7 @@ enum AgeTier {
 
 | ID | slug | 状態 | 要約 |
 |:---|:---|:---|:---|
-| [x0149](slices/x0149-audio-wire-contract.md) | `audio-wire-contract` | planned | `AudioFrame`（再構成可能フィールドはワイヤ非搭載）/ `AudioCheckpoint` / `VoiceReportClip`・`PresenceAssignment.session_pub`・`AeadKind::Audio`・Ed25519 署名・音声キー式 |
+| [x0149](slices/x0149-audio-wire-contract.md) | `audio-wire-contract` | done | `AudioFrame`（再構成可能フィールドはワイヤ非搭載）/ `AudioCheckpoint` / `VoiceReportClip`・`PresenceAssignment.session_pub`・`AeadKind::Audio`・Ed25519 署名・音声キー式 |
 | [x014a](slices/x014a-auth-tos-version-gate.md) | `auth-tos-version-gate` | planned | JWT `tos_version`・再同意 API・world `required_tos_version` 入室ゲート・client 再同意導線 |
 | [x014b](slices/x014b-world-voice-p2p-gate.md) | `world-voice-p2p-gate` | planned | `World.VoiceRouting` 定数 `false`（本判定述語は P2P 実装波）＋ `/tokens` `allow_p2p: false` 刻印 |
 | [x014c](slices/x014c-world-connection-audit-log.md) | `world-connection-audit-log` | planned | `ConnectionAuditLog`（IP / mTLS fingerprint / `session_pub_spk`）＋ 90日定期パージ GenServer |

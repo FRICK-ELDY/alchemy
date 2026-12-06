@@ -1,6 +1,6 @@
 # x0149 — 音声ワイヤ契約と送信者 Ed25519 署名（AudioFrame / Presence spk）
 
-> **ID:** `x0149` · **slug:** `audio-wire-contract` · **status:** `planned` · **area:** `[protocol, docs]` · **depends_on:** `[x0144]`
+> **ID:** `x0149` · **slug:** `audio-wire-contract` · **status:** `done` · **area:** `[protocol, docs]` · **depends_on:** `[x0144]`
 
 体感 1 文: 暗号化・送信者署名付きの音声フレーム型と Zenoh 音声キー式がワイヤ契約に固定される。
 
@@ -34,7 +34,7 @@
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | `audio.proto` / `presence.proto` + AEAD / decode_limits / Ed25519 署名 / キー式 + 単体テスト | planned |
+| 1 | `audio.proto` / `presence.proto` + AEAD / decode_limits / Ed25519 署名 / キー式 + 単体テスト（`PROTOCOL_PIN` = `alchemy-protocol/0.27.0-x0149`；テストベクタ `protocol/testdata/audio/`） | **done** |
 
 ## 完了条件
 
