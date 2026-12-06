@@ -13,18 +13,29 @@
 //! - [`VoiceRuntime::on_room_left`] ends every running voice thread (lifecycle bump) and frees
 //!   the report ring.
 //!
-//! Non-guarantees: persistence of mute / block (x0152), UI, audio already handed to the OS,
-//! unmuting sending audio that was never captured.
+//! - Personal-space shield inputs (x0152): the viewer's age tier defaults to **minor** and the
+//!   shield is ON; a minor can never switch it off (the DSP forces it, the UI only mirrors that).
+//!   A peer's friend status comes from [`FriendCache`] (fail-closed: unknown / expired = non-friend).
+//!
+//! Non-guarantees: persistence of mute / block (x0152 phase 3), audio already handed to the OS,
+//! unmuting sending audio that was never captured, where peers stand (callers pass the distance).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
+use alchemy_audio_core::shield::{
+    proximity_shield, AgeTier as DspAgeTier, ProximityShield, ProximityShieldConfig,
+};
 use alchemy_voice_clip::{VoiceClipConfig, VoiceClipRingBuffer};
+
+use crate::content_rating::AgeTier;
+use crate::friend_cache::FriendCache;
 
 /// Why a peer is silenced locally. Several reasons may hold at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// `Blocked` / `OutOfRange` are set by the personal-space / settings UI (x0152).
+// `OutOfRange` is reserved for the audible-range policy (x0152 phase 2).
 #[allow(dead_code)]
 pub enum SilenceReason {
     /// The local user muted the peer.
@@ -53,6 +64,16 @@ pub struct PeerAudibility {
     pub flush_epoch: u64,
 }
 
+/// What the local user explicitly chose for one peer (UI state; independent of range silencing).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PeerExplicit {
+    pub muted: bool,
+    pub blocked: bool,
+}
+
+/// Highest output volume the UI offers, in percent (the mixer itself accepts up to 200 %).
+pub const OUTPUT_VOLUME_MAX_PCT: u8 = 100;
+
 /// Policy entries kept without an active reason (epoch bookkeeping) before they are pruned.
 const MAX_TRACKED_PEERS: usize = 1024;
 
@@ -72,6 +93,14 @@ pub struct VoiceControl {
     /// Voice threads run while this equals the value they were started with.
     lifecycle: AtomicU64,
     peers: Mutex<HashMap<String, PeerPolicy>>,
+    /// `false` (minor) until a sign-in proves otherwise: fail-closed (x0152).
+    viewer_adult: AtomicBool,
+    /// Adult opt-out of the personal-space shield (ignored for minors).
+    shield_enabled: AtomicBool,
+    /// Final-mix output volume in percent (`0..=OUTPUT_VOLUME_MAX_PCT`).
+    output_volume_pct: AtomicU8,
+    /// Friend relations of the peers in the current room (x0152).
+    pub friends: FriendCache,
 }
 
 impl Default for VoiceControl {
@@ -83,6 +112,10 @@ impl Default for VoiceControl {
             clock: AtomicU64::new(0),
             lifecycle: AtomicU64::new(0),
             peers: Mutex::new(HashMap::new()),
+            viewer_adult: AtomicBool::new(false),
+            shield_enabled: AtomicBool::new(true),
+            output_volume_pct: AtomicU8::new(OUTPUT_VOLUME_MAX_PCT),
+            friends: FriendCache::default(),
         }
     }
 }
@@ -97,15 +130,12 @@ impl VoiceControl {
         self.mic_muted.load(Ordering::Acquire)
     }
 
-    // Driven by the voice UI (x0152); unit tests exercise it until then.
-    #[allow(dead_code)]
     pub fn set_mic_muted(&self, muted: bool) {
         self.mic_muted.store(muted, Ordering::Release);
     }
 
     /// Ask the voice thread to reopen the transmit gate for the current microphone.
     /// Must only be called from an explicit user action.
-    #[allow(dead_code)]
     pub fn request_transmit_approval(&self) {
         self.approve_requested.store(true, Ordering::Release);
     }
@@ -116,7 +146,6 @@ impl VoiceControl {
     }
 
     /// Silence `sub` for `reason` (idempotent) and stamp a new flush epoch.
-    #[allow(dead_code)]
     pub fn silence(&self, sub: &str, reason: SilenceReason) {
         let epoch = self.clock.fetch_add(1, Ordering::AcqRel) + 1;
         let mut peers = self.peers();
@@ -129,11 +158,112 @@ impl VoiceControl {
     }
 
     /// Drop one silence reason. Audio queued before the matching [`Self::silence`] stays gone.
-    #[allow(dead_code)]
     pub fn restore(&self, sub: &str, reason: SilenceReason) {
         if let Some(p) = self.peers().get_mut(sub) {
             p.bits &= !reason.bit();
         }
+    }
+
+    /// Flip `reason` for `sub`; returns whether it now holds. Explicit user action (mute / block
+    /// buttons); silencing stamps a fresh flush epoch exactly like [`Self::silence`].
+    pub fn toggle(&self, sub: &str, reason: SilenceReason) -> bool {
+        let held = self
+            .peers()
+            .get(sub)
+            .is_some_and(|p| p.bits & reason.bit() != 0);
+        if held {
+            self.restore(sub, reason);
+        } else {
+            self.silence(sub, reason);
+        }
+        !held
+    }
+
+    /// The user's explicit mute / block choice for `sub` (range silencing is not included).
+    pub fn peer_explicit(&self, sub: &str) -> PeerExplicit {
+        match self.peers().get(sub) {
+            Some(p) => PeerExplicit {
+                muted: p.bits & SilenceReason::Muted.bit() != 0,
+                blocked: p.bits & SilenceReason::Blocked.bit() != 0,
+            },
+            None => PeerExplicit::default(),
+        }
+    }
+
+    // ---- personal space + output volume (x0152) ----------------------------------------------
+
+    /// Record the signed-in viewer's age tier (self-declared claim; fail-closed default = minor).
+    pub fn set_viewer_tier(&self, tier: AgeTier) {
+        self.viewer_adult.store(tier.is_adult(), Ordering::Release);
+    }
+
+    pub fn viewer_tier(&self) -> AgeTier {
+        if self.viewer_adult.load(Ordering::Acquire) {
+            AgeTier::Adult
+        } else {
+            AgeTier::Minor
+        }
+    }
+
+    /// Adult opt-out switch of the shield. Returns the **effective** state afterwards (always
+    /// `true` for a minor: the request is stored but cannot take effect).
+    pub fn set_shield_enabled(&self, enabled: bool) -> bool {
+        self.shield_enabled.store(enabled, Ordering::Release);
+        self.shield_effective()
+    }
+
+    /// Whether the shield actually applies to the viewer right now.
+    pub fn shield_effective(&self) -> bool {
+        self.shield_config().effective_enabled(self.dsp_tier())
+    }
+
+    /// `true` while the shield cannot be switched off (minor viewer).
+    pub fn shield_locked(&self) -> bool {
+        self.dsp_tier() == DspAgeTier::Minor
+    }
+
+    fn dsp_tier(&self) -> DspAgeTier {
+        match self.viewer_tier() {
+            AgeTier::Adult => DspAgeTier::Adult,
+            AgeTier::Minor => DspAgeTier::Minor,
+        }
+    }
+
+    fn shield_config(&self) -> ProximityShieldConfig {
+        ProximityShieldConfig {
+            enabled: self.shield_enabled.load(Ordering::Acquire),
+            ..ProximityShieldConfig::default()
+        }
+    }
+
+    /// Voice-gain / avatar-opacity factors for `sub`. `distance_m == None` (a pose is unknown:
+    /// nothing is rendered there either) is not attenuated; a present but non-finite distance
+    /// fails closed inside the DSP. Allocation-free.
+    pub fn peer_shield(&self, sub: &str, distance_m: Option<f32>, now: Instant) -> ProximityShield {
+        let Some(d) = distance_m else {
+            return ProximityShield::IDENTITY;
+        };
+        proximity_shield(
+            &self.shield_config(),
+            self.dsp_tier(),
+            self.friends.trust(sub, now),
+            d,
+        )
+    }
+
+    /// Output volume in percent.
+    pub fn output_volume_pct(&self) -> u8 {
+        self.output_volume_pct.load(Ordering::Acquire)
+    }
+
+    pub fn set_output_volume_pct(&self, pct: u8) {
+        self.output_volume_pct
+            .store(pct.min(OUTPUT_VOLUME_MAX_PCT), Ordering::Release);
+    }
+
+    /// Master gain for the final mix.
+    pub fn master_volume(&self) -> f32 {
+        f32::from(self.output_volume_pct()) / 100.0
     }
 
     /// Drop `reason` for every peer (room change). Flush epochs are kept: a peer silenced a moment
@@ -157,9 +287,12 @@ impl VoiceControl {
         self.approve_requested.store(false, Ordering::Release);
     }
 
-    /// Forget every local policy entry (sign-out: mute / block are per account).
+    /// Forget every local policy entry (sign-out: mute / block are per account) and fall back to
+    /// the fail-closed viewer defaults: minor tier, shield ON.
     fn reset_policies(&self) {
         self.peers().clear();
+        self.viewer_adult.store(false, Ordering::Release);
+        self.shield_enabled.store(true, Ordering::Release);
     }
 
     pub fn peer_audibility(&self, sub: &str) -> PeerAudibility {
@@ -214,6 +347,9 @@ impl VoiceRuntime {
         // The next room starts muted with a closed gate (matches a fresh VoiceIo).
         self.control.reset_transmit();
         self.control.clear_reason(SilenceReason::OutOfRange);
+        // Friend answers belong to the peers of the room that just ended; an in-flight fetch of
+        // it must not repopulate the cache either (x0152).
+        self.control.friends.clear();
         self.ring
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -336,5 +472,150 @@ mod tests {
         c.request_transmit_approval();
         assert!(c.take_transmit_approval_request());
         assert!(!c.take_transmit_approval_request());
+    }
+
+    #[test]
+    fn toggle_flips_one_reason_and_reports_the_new_state() {
+        let c = VoiceControl::default();
+        assert!(c.toggle("bob", SilenceReason::Muted));
+        assert_eq!(
+            c.peer_explicit("bob"),
+            PeerExplicit {
+                muted: true,
+                blocked: false
+            }
+        );
+        assert!(c.toggle("bob", SilenceReason::Blocked));
+        assert!(!c.toggle("bob", SilenceReason::Muted));
+        let e = c.peer_explicit("bob");
+        assert!(!e.muted && e.blocked);
+        assert!(c.peer_audibility("bob").silenced, "still blocked");
+        assert!(!c.toggle("bob", SilenceReason::Blocked));
+        assert!(!c.peer_audibility("bob").silenced);
+    }
+
+    #[test]
+    fn unmute_after_toggle_never_resurrects_queued_audio() {
+        let c = VoiceControl::default();
+        let before = c.peer_audibility("bob").flush_epoch;
+        c.toggle("bob", SilenceReason::Muted);
+        let muted_epoch = c.peer_audibility("bob").flush_epoch;
+        c.toggle("bob", SilenceReason::Muted);
+        assert!(muted_epoch > before);
+        assert_eq!(c.peer_audibility("bob").flush_epoch, muted_epoch);
+    }
+
+    #[test]
+    fn range_silence_is_not_an_explicit_choice() {
+        let c = VoiceControl::default();
+        c.silence("far", SilenceReason::OutOfRange);
+        assert_eq!(c.peer_explicit("far"), PeerExplicit::default());
+        assert!(c.peer_audibility("far").silenced);
+    }
+
+    #[test]
+    fn viewer_defaults_are_fail_closed_minor_with_shield_on() {
+        let c = VoiceControl::default();
+        assert_eq!(c.viewer_tier(), AgeTier::Minor);
+        assert!(c.shield_locked());
+        assert!(c.shield_effective());
+    }
+
+    #[test]
+    fn a_minor_cannot_switch_the_shield_off() {
+        let c = VoiceControl::default();
+        assert!(
+            c.set_shield_enabled(false),
+            "request is ignored for a minor"
+        );
+        assert!(c.shield_effective());
+        let near = c.peer_shield("stranger", Some(0.1), Instant::now());
+        assert!(near.voice_gain < 0.5 && near.avatar_opacity < 0.5);
+    }
+
+    #[test]
+    fn an_adult_can_opt_out_and_back_in() {
+        let c = VoiceControl::default();
+        c.set_viewer_tier(AgeTier::Adult);
+        assert!(!c.shield_locked());
+        assert!(!c.set_shield_enabled(false));
+        assert_eq!(
+            c.peer_shield("stranger", Some(0.1), Instant::now()),
+            ProximityShield::IDENTITY
+        );
+        assert!(c.set_shield_enabled(true));
+        assert!(
+            c.peer_shield("stranger", Some(0.1), Instant::now())
+                .voice_gain
+                < 0.5
+        );
+        // Demotion back to minor re-locks the shield even if the adult had switched it off.
+        c.set_shield_enabled(false);
+        c.set_viewer_tier(AgeTier::Minor);
+        assert!(c.shield_effective());
+    }
+
+    #[test]
+    fn shield_follows_distance_and_friend_status() {
+        let c = VoiceControl::default();
+        let now = Instant::now();
+        // Non-friend: attenuated inside 0.6 m, untouched at conversation distance (1.0 m).
+        assert!(c.peer_shield("bob", Some(0.3), now).voice_gain < 1.0);
+        assert_eq!(
+            c.peer_shield("bob", Some(1.0), now),
+            ProximityShield::IDENTITY
+        );
+        // Confirmed friend: never attenuated.
+        let tok = c.friends.begin_fetch();
+        assert!(c
+            .friends
+            .commit(tok, &["bob".to_owned()], &["bob".to_owned()], now));
+        assert_eq!(
+            c.peer_shield("bob", Some(0.0), now),
+            ProximityShield::IDENTITY
+        );
+        // Same friend once the answer expired: fail-closed back to attenuation.
+        let late = now + crate::friend_cache::MAX_AGE + std::time::Duration::from_secs(1);
+        assert!(c.peer_shield("bob", Some(0.0), late).voice_gain < 0.01);
+    }
+
+    #[test]
+    fn unknown_position_is_not_attenuated_but_a_nan_distance_fails_closed() {
+        let c = VoiceControl::default();
+        let now = Instant::now();
+        assert_eq!(c.peer_shield("bob", None, now), ProximityShield::IDENTITY);
+        assert!(c.peer_shield("bob", Some(f32::NAN), now).voice_gain < 0.01);
+    }
+
+    #[test]
+    fn output_volume_is_clamped_and_scales_the_master_gain() {
+        let c = VoiceControl::default();
+        assert_eq!(c.master_volume(), 1.0);
+        c.set_output_volume_pct(40);
+        assert!((c.master_volume() - 0.4).abs() < 1e-6);
+        c.set_output_volume_pct(250);
+        assert_eq!(c.output_volume_pct(), OUTPUT_VOLUME_MAX_PCT);
+    }
+
+    #[test]
+    fn leaving_clears_friend_answers_and_sign_out_resets_the_viewer() {
+        let rt = VoiceRuntime::default();
+        let now = Instant::now();
+        rt.control.set_viewer_tier(AgeTier::Adult);
+        rt.control.set_shield_enabled(false);
+        let tok = rt.control.friends.begin_fetch();
+        rt.control
+            .friends
+            .commit(tok, &["bob".to_owned()], &["bob".to_owned()], now);
+        rt.on_room_left();
+        assert!(!rt.control.friends.is_fresh(now), "next room asks again");
+        assert_eq!(
+            rt.control.viewer_tier(),
+            AgeTier::Adult,
+            "Leave keeps the account"
+        );
+        rt.on_sign_out();
+        assert_eq!(rt.control.viewer_tier(), AgeTier::Minor);
+        assert!(rt.control.shield_effective());
     }
 }

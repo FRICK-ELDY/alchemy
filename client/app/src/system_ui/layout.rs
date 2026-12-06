@@ -38,6 +38,27 @@ pub enum WidgetId {
     RoomKickSubField,
     /// Room → Users: submit kick (x0105).
     RoomKickSubmit,
+    /// Room sub: Voice / personal space (x0152).
+    RoomSubVoice,
+    /// Room → Voice: microphone mute toggle.
+    VoiceMicToggle,
+    /// Room → Voice: personal-space shield toggle (adult opt-out; locked for minors).
+    VoiceShieldToggle,
+    /// Room → Voice: output volume `-` / `+`.
+    VoiceVolumeDec,
+    VoiceVolumeInc,
+    /// Room → Voice: select a nearby peer (index into the bounded peer list).
+    VoicePeerRow0,
+    VoicePeerRow1,
+    VoicePeerRow2,
+    VoicePeerRow3,
+    VoicePeerRow4,
+    VoicePeerRow5,
+    VoicePeerRow6,
+    VoicePeerRow7,
+    /// Room → Voice: mute / block the selected peer.
+    VoiceMuteSelected,
+    VoiceBlockSelected,
     /// Worlds catalog (x007c).
     TabWorlds,
     InventoryRefresh,

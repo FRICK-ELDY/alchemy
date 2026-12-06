@@ -283,9 +283,10 @@ impl XrFrameCore {
         }
         let hier = self.ui.pull_hierarchy(shared);
         let xray = self.ui.pull_epoch_xray(shared, false);
+        let voice = self.ui.pull_voice(shared);
         let (mirror_dirty, put_back) = self.ui.pull_inventory_mirror(shared);
         let worlds_mirror_dirty = self.ui.pull_worlds_mirror(shared);
-        let mut inventory_ui_dirty = mirror_dirty || hier || xray || worlds_mirror_dirty;
+        let mut inventory_ui_dirty = mirror_dirty || hier || xray || worlds_mirror_dirty || voice;
         if self.ui.state.tab == crate::system_ui::DashTab::Inventory {
             inventory_ui_dirty |= self.ui.sync_inventory_scene_meshes(shared);
         }
@@ -1207,6 +1208,7 @@ impl XrFrameCore {
             UiAction::HierarchyRelayout => {
                 self.ui.apply_hierarchy_relayout(shared);
             }
+            UiAction::Voice(op) => self.ui.apply_voice_op(shared, op),
             UiAction::GrabRadialSave(_) => {}
             // x014a: the re-consent prompt is opened only by the Desktop auth flow and is
             // never mirrored to XR, so this action cannot originate here.

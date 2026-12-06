@@ -66,6 +66,61 @@ defmodule Auth.SocialTest do
     assert carol.id in owners
   end
 
+  describe "friends_among/2 (x0152)" do
+    defp make_friends(a, b) do
+      assert {:ok, _} = Social.follow(a.id, b.id)
+      assert {:ok, _} = Social.follow(b.id, a.id)
+      assert {:ok, _} = Social.request_friend(a.id, b.id)
+      assert {:ok, _} = Social.accept_friend(b.id, a.id)
+    end
+
+    test "returns only the viewer's accepted friends among the requested ids", %{
+      alice: alice,
+      bob: bob,
+      carol: carol
+    } do
+      make_friends(alice, bob)
+
+      assert {:ok, [bob_id]} = Social.friends_among(alice.id, [bob.id, carol.id])
+      assert bob_id == bob.id
+      # Symmetric, and it never leaks relations of third parties.
+      assert {:ok, [alice_id]} = Social.friends_among(bob.id, [alice.id, carol.id])
+      assert alice_id == alice.id
+      assert {:ok, []} = Social.friends_among(carol.id, [alice.id, bob.id])
+    end
+
+    test "pending requests, self, non-UUIDs and non-strings are not friends", %{
+      alice: alice,
+      bob: bob,
+      carol: carol
+    } do
+      assert {:ok, _} = Social.follow(alice.id, bob.id)
+      assert {:ok, _} = Social.follow(bob.id, alice.id)
+      assert {:ok, _} = Social.request_friend(alice.id, bob.id)
+      make_friends(alice, carol)
+
+      assert {:ok, found} =
+               Social.friends_among(alice.id, [bob.id, alice.id, "not-a-uuid", 42, nil, carol.id])
+
+      assert found == [carol.id]
+    end
+
+    test "keeps the caller's spelling and drops duplicates", %{alice: alice, bob: bob} do
+      make_friends(alice, bob)
+      upper = String.upcase(bob.id)
+
+      assert {:ok, [^upper]} = Social.friends_among(alice.id, [upper, upper])
+    end
+
+    test "is bounded: more than the cap is refused before any lookup", %{alice: alice} do
+      ids = for _ <- 1..(Social.max_friends_lookup() + 1), do: Ecto.UUID.generate()
+      assert {:error, :too_many} = Social.friends_among(alice.id, ids)
+
+      at_cap = Enum.take(ids, Social.max_friends_lookup())
+      assert {:ok, []} = Social.friends_among(alice.id, at_cap)
+    end
+  end
+
   test "cannot follow self", %{alice: alice} do
     assert {:error, :self} = Social.follow(alice.id, alice.id)
   end

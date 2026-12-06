@@ -499,6 +499,11 @@ pub(crate) fn ensure_room_bus(
     if let Err(err) = spawn_audio_bus(session.clone(), Arc::clone(shared)) {
         log::warn!("voice bus not started: {err:#}");
     }
+    // Friend answers feed the personal-space shield (voice gain + avatar fade); it ends with the
+    // voice lifecycle, i.e. on Leave (x0152).
+    if let Err(err) = crate::friend_refresh::spawn(Arc::clone(shared)) {
+        log::warn!("friend refresh not started: {err:#}");
+    }
     Ok(true)
 }
 

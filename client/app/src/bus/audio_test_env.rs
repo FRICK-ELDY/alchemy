@@ -80,6 +80,8 @@ pub(crate) struct MockEnv {
     generation: AtomicU64,
     armed: Mutex<bool>,
     peers: Mutex<HashMap<String, PeerSession>>,
+    /// Scripted distance (m) to each remote `sub`; absent = position unknown.
+    distances: Mutex<HashMap<String, f32>>,
     /// The production runtime type, so Leave is exercised through `on_room_left`.
     pub voice: VoiceRuntime,
 }
@@ -107,6 +109,7 @@ impl MockEnv {
             generation: AtomicU64::new(1),
             armed: Mutex::new(true),
             peers: Mutex::new(HashMap::new()),
+            distances: Mutex::new(HashMap::new()),
             voice: VoiceRuntime {
                 control: VoiceControl::default(),
                 ring: Mutex::new(ring),
@@ -134,6 +137,14 @@ impl MockEnv {
 
     pub fn remove_peer(&self, sub: &str) {
         self.peers.lock().unwrap().remove(sub);
+    }
+
+    /// Place `sub` at `distance_m` from the local listener.
+    pub fn set_distance(&self, sub: &str, distance_m: f32) {
+        self.distances
+            .lock()
+            .unwrap()
+            .insert(sub.to_owned(), distance_m);
     }
 
     pub fn set_armed(&self, armed: bool) {
@@ -215,6 +226,10 @@ impl VoiceEnv for MockEnv {
 
     fn ring(&self) -> &Mutex<VoiceClipRingBuffer> {
         &self.voice.ring
+    }
+
+    fn peer_distance_m(&self, sub: &str) -> Option<f32> {
+        self.distances.lock().unwrap().get(sub).copied()
     }
 }
 

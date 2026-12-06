@@ -2213,7 +2213,8 @@ impl ApplicationHandler for App {
                 self.ui.pull_dash_logic(&self.shared);
                 let hier = self.ui.pull_hierarchy(&self.shared);
                 let xray = self.ui.pull_epoch_xray(&self.shared, false);
-                if hier || xray {
+                let voice = self.ui.pull_voice(&self.shared);
+                if hier || xray || voice {
                     self.ui.rebuild();
                 }
                 session_flow::tick_worlds_session_ui(
@@ -2520,6 +2521,7 @@ fn handle_ui_action(
         UiAction::HierarchyRelayout => {
             ui.apply_hierarchy_relayout(shared);
         }
+        UiAction::Voice(op) => ui.apply_voice_op(shared, op),
         UiAction::None => {}
     }
 }

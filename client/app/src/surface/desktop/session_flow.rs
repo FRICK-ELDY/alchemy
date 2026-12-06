@@ -352,6 +352,10 @@ pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
         .unwrap_or_default();
     ui.state.home_content_rating = crate::content_rating::ContentRating::AllAges;
     ui.state.apply_viewer_age_tier(tier);
+    // Same claim drives the personal-space shield's minor lock (x0152). Unverified here, which
+    // is acceptable: a wrong claim can only change this client's own protection preference; the
+    // default (no/unknown token) is Minor = shield forced on.
+    shared.voice.control.set_viewer_tier(tier);
 }
 
 fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {

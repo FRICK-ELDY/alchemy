@@ -480,7 +480,8 @@ pub(crate) struct RxPipeline {
     stats: RxStats,
 }
 
-/// Centered, full-distance gains: spatial placement is x0152's job.
+/// Centered, full-distance gains: stereo placement / distance rolloff are not applied yet; only
+/// the personal-space shield (x0152) shapes the per-peer gain.
 const CENTER: SpatialGains = SpatialGains {
     distance_m: 0.0,
     distance_gain: 1.0,
@@ -1002,9 +1003,20 @@ impl RxPipeline {
         let result = {
             let mut view: Vec<PeerFrame<'_>> = frames;
             view.clear();
+            let now = Instant::now();
             for (slot, entry) in self.streams.iter().enumerate() {
                 let Some(st) = entry.as_ref() else {
                     continue;
+                };
+                // Personal-space shield (x0152): friend status, viewer tier and distance are read
+                // **per tick**, so a peer walking up to the listener (or a friend answer
+                // expiring) changes the very next frame; the mixer ramps the gain.
+                let shield_gain = if st.audible {
+                    control
+                        .peer_shield(&st.sub, env.peer_distance_m(&st.sub), now)
+                        .voice_gain
+                } else {
+                    1.0
                 };
                 view.push(PeerFrame {
                     slot,
@@ -1012,7 +1024,7 @@ impl RxPipeline {
                     params: PeerMixParams {
                         user_volume: 1.0,
                         spatial: CENTER,
-                        shield_gain: 1.0,
+                        shield_gain,
                         muted: !st.audible,
                     },
                 });
@@ -1372,6 +1384,116 @@ mod tests {
         rig.play(&alice, 0..6);
         rig.env.control().silence("alice", SilenceReason::Blocked);
         assert_eq!(rig.mix_peak(6), 0.0);
+    }
+
+    /// Peak of the final mix of one speaker `bob` standing `distance_m` away (`None` = unknown),
+    /// after `tweak` adjusted the viewer / friend state.
+    fn shielded_peak(distance_m: Option<f32>, tweak: impl FnOnce(&MockEnv)) -> f32 {
+        let mut rig = Rig::new();
+        let bob = rig.peer("bob", 2);
+        if let Some(d) = distance_m {
+            rig.env.set_distance("bob", d);
+        }
+        tweak(&rig.env);
+        rig.play(&bob, 0..12);
+        rig.mix_peak(12)
+    }
+
+    fn make_friend(env: &MockEnv, sub: &str) {
+        let c = &env.voice.control;
+        let tok = c.friends.begin_fetch();
+        assert!(c
+            .friends
+            .commit(tok, &[sub.to_owned()], &[sub.to_owned()], Instant::now()));
+    }
+
+    #[test]
+    fn a_non_friend_inside_personal_space_is_attenuated_in_the_final_mix() {
+        let reference = shielded_peak(Some(1.0), |_| {});
+        assert!(reference > 0.01, "conversation distance is audible");
+        let near = shielded_peak(Some(0.3), |_| {});
+        assert!(
+            near < reference * 0.6,
+            "near non-friend must be quieter: {near} vs {reference}"
+        );
+        let touching = shielded_peak(Some(0.0), |_| {});
+        assert!(
+            touching < 0.01,
+            "inside the body the voice is gone: {touching}"
+        );
+    }
+
+    #[test]
+    fn conversation_distance_and_friends_are_not_attenuated() {
+        let reference = shielded_peak(None, |_| {});
+        let at_0_6 = shielded_peak(Some(0.6), |_| {});
+        let at_1_0 = shielded_peak(Some(1.0), |_| {});
+        assert!((at_0_6 - reference).abs() < reference * 0.02, "0.6 m edge");
+        assert!((at_1_0 - reference).abs() < reference * 0.02, "1.0 m");
+        let friend = shielded_peak(Some(0.0), |e| make_friend(e, "bob"));
+        assert!(
+            (friend - reference).abs() < reference * 0.02,
+            "friends are never attenuated: {friend} vs {reference}"
+        );
+    }
+
+    #[test]
+    fn an_expired_friend_answer_attenuates_again_while_the_peer_is_close() {
+        // Friend answer older than MAX_AGE (committed in the past): fail-closed.
+        let stale = shielded_peak(Some(0.0), |e| {
+            let c = &e.voice.control;
+            let tok = c.friends.begin_fetch();
+            let long_ago = Instant::now()
+                .checked_sub(crate::friend_cache::MAX_AGE + Duration::from_secs(1))
+                .expect("monotonic clock has enough history");
+            assert!(c
+                .friends
+                .commit(tok, &["bob".to_owned()], &["bob".to_owned()], long_ago));
+        });
+        assert!(stale < 0.01, "stale friend answer must not exempt: {stale}");
+    }
+
+    #[test]
+    fn a_minor_keeps_the_shield_even_after_an_opt_out_request() {
+        let minor = shielded_peak(Some(0.0), |e| {
+            e.voice.control.set_shield_enabled(false);
+        });
+        assert!(minor < 0.01, "minor lock: {minor}");
+        let adult = shielded_peak(Some(0.0), |e| {
+            e.voice
+                .control
+                .set_viewer_tier(crate::content_rating::AgeTier::Adult);
+            e.voice.control.set_shield_enabled(false);
+        });
+        assert!(adult > 0.01, "an adult may opt out: {adult}");
+    }
+
+    #[test]
+    fn output_volume_scales_the_final_mix() {
+        fn peak_at(pct: u8) -> f32 {
+            let mut rig = Rig::new();
+            let bob = rig.peer("bob", 2);
+            rig.play(&bob, 0..12);
+            rig.env.control().set_output_volume_pct(pct);
+            let master = rig.env.control().master_volume();
+            let mut peak = 0.0f32;
+            for _ in 0..12 {
+                rig.rx
+                    .mix_frame(&*rig.env, master, &mut rig.out_l, &mut rig.out_r);
+                for v in rig.out_l.iter().chain(rig.out_r.iter()) {
+                    peak = peak.max(v.abs());
+                }
+            }
+            peak
+        }
+        let full = peak_at(100);
+        let half = peak_at(50);
+        assert!(full > 0.01, "full {full}");
+        assert!(
+            half < full * 0.75,
+            "half {half} must be well below full {full}"
+        );
+        assert_eq!(peak_at(0), 0.0, "volume 0 is silence");
     }
 
     #[test]

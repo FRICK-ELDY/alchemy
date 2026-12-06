@@ -18,6 +18,8 @@ struct Uniforms {
     pack_index: u32,
     extra_rot: vec4<f32>,
     model_override: mat4x4<f32>,
+    // x = draw opacity 0..1 (screen-door dither below; no alpha blending in this pipeline).
+    opacity: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -108,7 +110,28 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     return out;
 }
 
+// 4x4 Bayer thresholds in (0,1): a pixel survives when opacity exceeds its threshold, so the
+// fraction of surviving pixels tracks `opacity` and 1.0 keeps every pixel.
+fn bayer4(p: vec2<u32>) -> f32 {
+    let x = p.x & 3u;
+    let y = p.y & 3u;
+    var m = array<f32, 16>(
+        0.0, 8.0, 2.0, 10.0,
+        12.0, 4.0, 14.0, 6.0,
+        3.0, 11.0, 1.0, 9.0,
+        15.0, 7.0, 13.0, 5.0,
+    );
+    return (m[y * 4u + x] + 0.5) / 16.0;
+}
+
 @fragment
-fn fs_main(_in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let opacity = uniforms.opacity.x;
+    if (opacity < 1.0) {
+        let p = vec2<u32>(u32(in.clip_position.x), u32(in.clip_position.y));
+        if (opacity <= bayer4(p)) {
+            discard;
+        }
+    }
     return uniforms.color;
 }

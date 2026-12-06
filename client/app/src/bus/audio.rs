@@ -326,7 +326,7 @@ pub(crate) fn voice_tick(
     let mut pipe = rx.lock().unwrap_or_else(|p| p.into_inner());
     // A generation change must silence playback even when no sample arrives to trigger it.
     pipe.refresh(env);
-    let active = pipe.mix_frame(env, 1.0, out_l, out_r);
+    let active = pipe.mix_frame(env, env.control().master_volume(), out_l, out_r);
     let flushed = pipe.take_playback_flush();
     drop(pipe);
     if flushed {
