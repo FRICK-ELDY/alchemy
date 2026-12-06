@@ -138,6 +138,26 @@ if audience = System.get_env("AUTH_JWT_AUDIENCE") do
   config :world, auth_jwt_audience: audience
 end
 
+# x014a: required Terms version. Unset / empty keeps the built-in version; a whitespace-only or
+# over-long value is rejected at boot (it would otherwise lock every user out via the
+# fail-closed gate). Not read in :test so a shell leftover cannot change ExUnit expectations.
+if config_env() != :test do
+  # Empty = unset (compose passes `${WORLD_REQUIRED_TOS_VERSION:-}`), keeping the built-in version.
+  case System.get_env("WORLD_REQUIRED_TOS_VERSION", "") do
+    "" ->
+      :ok
+
+    raw ->
+      version = String.trim(raw)
+
+      if version == "" or byte_size(version) > 64 do
+        raise "WORLD_REQUIRED_TOS_VERSION must be a non-empty string (<= 64 bytes)."
+      end
+
+      config :world, required_tos_version: version
+  end
+end
+
 if bin = System.get_env("MANIFEST_SEAL_HASH_BIN") do
   config :world, manifest_seal_hash_bin: bin
 end

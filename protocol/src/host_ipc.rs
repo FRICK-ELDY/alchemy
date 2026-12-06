@@ -31,6 +31,11 @@ pub const ENV_AUTH_BROKER: &str = "ALCHEMY_AUTH_BROKER";
 /// Env: remaining access JWT TTL seconds for ParentBroker bootstrap (x009f).
 pub const ENV_AUTH_EXPIRES_IN: &str = "ALCHEMY_AUTH_EXPIRES_IN";
 
+/// Host process exit code when world refused the host Room Token with `tos_reconsent_required`
+/// (x014a). The parent (HostSupervisor) maps it to a re-consent prompt instead of a generic
+/// `host exited before ready`. Distinct from 78 (fatal host runtime) used inside `host-server`.
+pub const EXIT_TOS_RECONSENT_REQUIRED: i32 = 79;
+
 /// Ready-file line prefix announcing the bound IPC address.
 pub const READY_IPC_PREFIX: &str = "ipc=";
 

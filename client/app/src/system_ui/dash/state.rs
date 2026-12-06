@@ -315,6 +315,9 @@ pub struct DashState {
     pub worlds_key_stale: bool,
     /// Create / Join / Host: modal until first host frame (or Cancel).
     pub session_enter_active: bool,
+    /// Terms re-consent prompt (x014a). Surface-local (never mirrored): only the Desktop
+    /// auth flow opens it, after world answered `tos_reconsent_required`.
+    pub tos_reconsent: Option<crate::tos_gate::TosPrompt>,
     /// Enter opened the dash; first Live Frame may auto-close it. Cleared when the
     /// user changes `open` (local Esc/Menu `toggle`, or peer chrome snap) so Live
     /// must not clobber an intentional open (#446).
@@ -451,6 +454,7 @@ impl Default for DashState {
             room_kick_status: String::new(),
             worlds_key_stale: false,
             session_enter_active: false,
+            tos_reconsent: None,
             session_enter_close_dash_on_live: false,
             session_enter_progress: 0.0,
             session_enter_title: String::new(),

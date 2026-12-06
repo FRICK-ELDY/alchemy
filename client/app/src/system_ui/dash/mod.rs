@@ -20,6 +20,7 @@ mod metrics;
 mod room;
 mod settings;
 mod state;
+mod tos;
 mod worlds;
 
 pub(crate) use self::chrome::build_chrome_view;
@@ -48,6 +49,7 @@ pub(crate) use self::room::build_room_view;
 use self::room::room_save_status_is_progress;
 pub use self::room::INTENT_BIND_PENDING_STATUS;
 pub(crate) use self::settings::build_settings_view;
+pub(crate) use self::tos::build_tos_reconsent_view;
 pub(crate) use self::worlds::{
     build_federation_stub_view, build_main_hub_view, build_step1_operator_view,
 };
@@ -243,19 +245,31 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageOverlayKind {
     Settings,
-    Home { step2: bool },
+    Home {
+        step2: bool,
+    },
     Exit,
     MainHub,
     Room,
     Inventory,
     Step1Operator,
     Step1FederationStub,
+    /// Terms re-consent after world `tos_reconsent_required` (x014a).
+    TosReconsent,
 }
 
 /// Which page body (if any) should occupy the single page overlay slot.
 pub(crate) fn page_overlay_kind(state: &DashState) -> Option<PageOverlayKind> {
     if !state.open || state.session_enter_active {
         return None;
+    }
+    // x014a: the prompt only makes sense for a signed-in user (consent needs their access JWT).
+    // Settings (endpoint / sign-out) and Exit stay reachable while the prompt is open.
+    if state.tos_reconsent.is_some()
+        && state.home_logged_in_as.is_some()
+        && !matches!(state.tab, DashTab::Settings | DashTab::Exit)
+    {
+        return Some(PageOverlayKind::TosReconsent);
     }
     let onboarding = !state.session_shell_active()
         && matches!(
@@ -293,6 +307,7 @@ pub(crate) fn build_page_view(out: &mut AdaptedLayout, state: &DashState, kind: 
         PageOverlayKind::Inventory => build_inventory_view(out, state),
         PageOverlayKind::Step1Operator => build_step1_operator_view(out, state),
         PageOverlayKind::Step1FederationStub => build_federation_stub_view(out, state),
+        PageOverlayKind::TosReconsent => build_tos_reconsent_view(out, state),
     }
 }
 

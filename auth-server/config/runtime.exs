@@ -159,6 +159,35 @@ if config_env() == :prod do
 
   config :auth, :jwt_generate_key_on_startup, false
 
+  # x014a: publish a new Terms version without a rebuild. The version and its version-fixed URL
+  # are one unit: set both or neither (a new version must never point at the old Terms text).
+  # Publish order: auth first, then world `WORLD_REQUIRED_TOS_VERSION` (see trust-boundary.md).
+  # Empty = unset (compose passes `${TOS_VERSION:-}`), falling back to the built-in pair.
+  # Read in the `:prod` block only (auth dev/test always use the built-in pair); world reads its
+  # `WORLD_REQUIRED_TOS_VERSION` for every non-test env, so a dev stack that sets only the world
+  # variable will refuse tokens until auth ships the same version (build it in or run `:prod`).
+  case {System.get_env("TOS_VERSION", ""), System.get_env("TOS_URL", "")} do
+    {"", ""} ->
+      :ok
+
+    {version, url} when version == "" or url == "" ->
+      raise "TOS_VERSION and TOS_URL must be set together (version-fixed Terms URL)."
+
+    {version, url} ->
+      version = String.trim(version)
+      url = String.trim(url)
+
+      if version == "" or byte_size(version) > 64 or not String.starts_with?(url, "https://") or
+           not String.contains?(url, version) do
+        raise """
+        TOS_VERSION must be a non-empty string (<= 64 bytes) and TOS_URL an https:// URL
+        pointing at that exact version of the Terms (the URL must contain the version string).
+        """
+      end
+
+      config :auth, tos_version: version, tos_url: url
+  end
+
   trusted_proxies =
     case System.get_env("TRUSTED_PROXIES") do
       nil -> []

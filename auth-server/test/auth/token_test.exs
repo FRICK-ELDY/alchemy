@@ -47,6 +47,67 @@ defmodule Auth.TokenTest do
     assert {:error, {:token_validation_failed, _reason}} = Token.verify(token)
   end
 
+  test "embeds the user's agreed tos_version (x014a)", %{user: user} do
+    assert {:ok, token, _jti, _} = Token.generate(user)
+    assert {:ok, claims, _} = Token.verify(token)
+    assert claims["tos_version"] == user.tos_version
+    assert claims["tos_version"] == Auth.Tos.current_version()
+  end
+
+  test "an older agreed tos_version still verifies (staleness is world's call)", %{user: user} do
+    stale = %{user | tos_version: "2020-01-01"}
+    assert {:ok, token, _jti, _} = Token.generate(stale)
+    assert {:ok, %{"tos_version" => "2020-01-01"}, _} = Token.verify(token)
+  end
+
+  describe "cap_ttl/3 (re-consent swap lifetime · x014a)" do
+    test "without a ceiling the configured TTL applies" do
+      assert {:ok, 900, %{}} = Token.cap_ttl(1_000, 900, nil)
+    end
+
+    test "exp is min(now + ttl, max_exp) and never rounded up" do
+      assert {:ok, 900, %{"exp" => 1_900}} = Token.cap_ttl(1_000, 900, 5_000)
+      assert {:ok, 30, %{"exp" => 1_030}} = Token.cap_ttl(1_000, 900, 1_030)
+      assert {:ok, 1, %{"exp" => 1_001}} = Token.cap_ttl(1_000, 900, 1_001)
+    end
+
+    test "a ceiling at or before now has no lifetime left (no 1-second floor)" do
+      assert {:error, :token_expired} = Token.cap_ttl(1_000, 900, 1_000)
+      assert {:error, :token_expired} = Token.cap_ttl(1_000, 900, 999)
+      assert {:error, :token_expired} = Token.cap_ttl(1_000, 900, 0)
+    end
+
+    test "generate/2 refuses an exhausted ceiling and signs the capped exp", %{user: user} do
+      now = Joken.current_time()
+      assert {:error, :token_expired} = Token.generate(user, max_exp: now - 1)
+
+      assert {:ok, token, _jti, ttl} = Token.generate(user, max_exp: now + 60)
+      assert ttl in 59..60
+      assert {:ok, %{"exp" => exp}, _user} = Token.verify(token)
+      assert exp == now + 60
+    end
+  end
+
+  test "rejects tokens missing tos_version", %{user: user} do
+    assert {:ok, token, _} = sign_access_token(user, %{"age_tier" => "adult"})
+    assert {:error, {:token_validation_failed, :missing_tos_version}} = Token.verify(token)
+  end
+
+  for {label, value} <- [
+        {"nil", nil},
+        {"empty", ""},
+        {"non-string", 20_260_703},
+        {"padded", " 2026-07-03"},
+        {"oversized", String.duplicate("v", 65)}
+      ] do
+    test "rejects tokens with #{label} tos_version", %{user: user} do
+      assert {:ok, token, _} =
+               sign_access_token(user, %{"age_tier" => "adult", "tos_version" => unquote(value)})
+
+      assert {:error, {:token_validation_failed, _reason}} = Token.verify(token)
+    end
+  end
+
   test "rejects tokens with nil age_tier", %{user: user} do
     assert {:ok, token, _} = sign_access_token(user, %{"age_tier" => nil})
     assert {:error, {:token_validation_failed, _reason}} = Token.verify(token)

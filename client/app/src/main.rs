@@ -49,6 +49,7 @@ mod soft_lease_hint;
 mod spatial_lens;
 mod surface;
 mod system_ui;
+mod tos_gate;
 mod turn;
 mod virtual_keyboard;
 mod world_api;

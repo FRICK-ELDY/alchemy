@@ -30,6 +30,7 @@ use super::job::{
 use super::support::{
     publish_inventory_mirror_from_ui, publish_worlds_mirror_from_ui, stop_supervised_host,
 };
+use super::tos_flow;
 
 /// Success UI after a deferred [`bind_room_after_join`] (one frame of enter overlay).
 enum PendingBindSuccess {
@@ -74,7 +75,11 @@ pub(super) fn poll_auth_job(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     room_bind: RoomBindDefer<'_>,
 ) {
+    // x014a: a prompt must not outlive its signed-in user, whatever the auth slot is doing.
+    tos_flow::drop_prompt_if_signed_out(ui);
     let Some((epoch, _)) = auth_job.as_ref() else {
+        // Idle slot: x014a Terms prompt upkeep (orphan recovery + Terms fetch).
+        tos_flow::tick_idle(ui, shared, auth_job);
         return;
     };
     if !shared.auth_work_is_current(*epoch) {
@@ -188,7 +193,10 @@ fn apply_auth_outcome(
         AuthJobOutcome::EnterProgress { .. }
         | AuthJobOutcome::InventoryTakeOutProgress { .. }
         | AuthJobOutcome::InventoryTakeOutDone { .. } => {}
+        AuthJobOutcome::TosInfo(result) => tos_flow::apply_info(ui, result),
+        AuthJobOutcome::TosAccepted(result) => tos_flow::apply_accepted(ui, result),
         AuthJobOutcome::LoginOk { username } => {
+            ui.state.tos_reconsent = None; // a new sign-in is a new account / consent context
             persist_session_prefs(ui, shared, &username);
             ui.state.home_logged_in_as = Some(username);
             sync_viewer_age_tier(ui, shared);
@@ -202,6 +210,7 @@ fn apply_auth_outcome(
             log::info!("auth login ok (no auto-join)");
         }
         AuthJobOutcome::RegisterOk { username } => {
+            ui.state.tos_reconsent = None;
             persist_session_prefs(ui, shared, &username);
             ui.state.home_logged_in_as = Some(username);
             sync_viewer_age_tier(ui, shared);
@@ -580,6 +589,7 @@ pub(super) fn auth_logout(
     let key = operator_prefs::clear_session_rmw();
     operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
     ui.state.home_logged_in_as = None;
+    ui.state.tos_reconsent = None;
     ui.state.home_create_open = false;
     ui.state.shell = OnboardingShell::Step1Operator;
     ui.state.home_status = "Signed out — choose where to connect".into();
@@ -1950,6 +1960,8 @@ fn apply_start_session_result(
                     }
                 };
                 ui.state.worlds_status = ui.state.home_status.clone();
+                // x014a: world asked for Terms re-consent — open the prompt (no auto-retry).
+                tos_flow::note_join_error(ui, &err);
                 log::warn!("start session join failed: {err}");
             }
         }
@@ -2021,6 +2033,8 @@ fn apply_join_result(
                 clear_worlds_session_shell(ui);
                 ui.state.home_status = format!("Join failed: {err}");
                 ui.state.worlds_status = format!("Join failed: {err}");
+                // x014a: world asked for Terms re-consent — open the prompt (no auto-retry).
+                tos_flow::note_join_error(ui, &err);
                 log::warn!("join failed (session kept): {err}");
             }
         }
@@ -2287,6 +2301,11 @@ pub(super) fn start_worlds_catalog_refresh(
     shared: &Arc<SharedState>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
+    if ui.state.tos_reconsent.is_some() {
+        // x014a: keep the auth slot free for the Terms prompt (its fetch / agree run there) and
+        // do not overwrite its status; the catalog reloads on the next refresh after the prompt.
+        return;
+    }
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let Some(access) = access else {
         ui.state.worlds_status = "Sign in to load Worlds".into();
@@ -2354,6 +2373,8 @@ pub(super) fn apply_operator_endpoints(
         &custom_ep,
     );
     shared.apply_endpoints(&ep);
+    // A Terms prompt belongs to the previous auth server / account (x014a).
+    ui.state.tos_reconsent = None;
     // Drop any pre-join / stale session so join opens the new endpoint.
     close_zenoh(zenoh);
     shared

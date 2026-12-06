@@ -9,6 +9,8 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
+pub use crate::tos_gate::TosInfo;
+
 /// Fraction of TTL at which client re-fetches (P1-1).
 pub const TOKEN_REFRESH_FRACTION: f64 = 0.8;
 
@@ -83,6 +85,17 @@ impl AuthGate {
         self.access_token = Some(session.access_token);
         self.refresh_token = session.refresh_token;
         self.username = Some(session.user.username);
+    }
+
+    /// Swap in the access token issued by Terms re-consent (x014a) and **keep** the current
+    /// refresh token: `POST /tos` issues no refresh token, and its next rotation already
+    /// mints a JWT carrying the updated `tos_version`.
+    pub fn apply_reconsent_session(&mut self, session: AuthSession) {
+        let keep_refresh = self.refresh_token.take();
+        self.apply_auth_session(session);
+        if self.refresh_token.is_none() {
+            self.refresh_token = keep_refresh;
+        }
     }
 
     /// Remaining access JWT TTL seconds for host AUTH_PUSH (≥1).
@@ -226,6 +239,55 @@ pub fn refresh(auth_url: &str, refresh_token: &str) -> Result<AuthSession> {
     parse_session(resp)
 }
 
+/// Result of `POST /api/v1/auth/tos` (x014a).
+#[derive(Debug)]
+pub enum TosAccept {
+    /// Consent recorded for the version that was sent; carries the re-issued access token.
+    Accepted(AuthSession),
+    /// The Terms changed after the client displayed them (`409`): nothing was recorded.
+    /// Carries the latest version + URL to show again.
+    Stale(TosInfo),
+}
+
+/// `GET /api/v1/auth/tos`: the currently published Terms version and its version-fixed URL.
+pub fn fetch_tos_info(auth_url: &str, access_token: &str) -> Result<TosInfo> {
+    let base = auth_url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/auth/tos");
+    let resp = ureq::get(&url)
+        .set("authorization", &format!("Bearer {access_token}"))
+        .call()
+        .context("auth tos info failed")?;
+    let info: TosInfo = resp.into_json().context("parse tos info JSON")?;
+    if info.tos_version.is_empty() || info.tos_url.is_empty() {
+        bail!("auth tos info missing tos_version / tos_url");
+    }
+    Ok(info)
+}
+
+/// `POST /api/v1/auth/tos`: explicit consent bound to `shown_version` (the version the user was
+/// looking at). Never substitutes a newer version: a mismatch comes back as [`TosAccept::Stale`].
+pub fn accept_tos(auth_url: &str, access_token: &str, shown_version: &str) -> Result<TosAccept> {
+    let base = auth_url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/auth/tos");
+    match ureq::post(&url)
+        .set("content-type", "application/json")
+        .set("authorization", &format!("Bearer {access_token}"))
+        .send_json(serde_json::json!({
+            "tos_version": shown_version,
+            "tos_agreed": true,
+        })) {
+        Ok(resp) => Ok(TosAccept::Accepted(parse_session(resp)?)),
+        Err(ureq::Error::Status(409, resp)) => {
+            let info: TosInfo = resp.into_json().context("parse stale tos JSON")?;
+            if info.tos_version.is_empty() || info.tos_url.is_empty() {
+                bail!("auth tos 409 missing tos_version / tos_url");
+            }
+            Ok(TosAccept::Stale(info))
+        }
+        Err(err) => Err(err).context("auth tos accept failed"),
+    }
+}
+
 fn parse_session(resp: ureq::Response) -> Result<AuthSession> {
     let status = resp.status();
     let session: AuthSession = resp.into_json().context("parse auth session JSON")?;
@@ -314,6 +376,40 @@ mod tests {
         assert!(g.room_deadline.is_none());
         assert!(g.access_deadline.is_none());
         assert!(g.access_hard_expire.is_none());
+    }
+
+    fn session_with_refresh(access: &str, refresh: Option<&str>) -> AuthSession {
+        AuthSession {
+            access_token: access.into(),
+            token_type: "Bearer".into(),
+            expires_in: 900,
+            refresh_token: refresh.map(str::to_string),
+            user: AuthUser {
+                user_id: "u".into(),
+                username: "alice".into(),
+                email: "a@b.c".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn reconsent_session_swaps_access_and_keeps_refresh() {
+        let mut g = AuthGate::default();
+        g.apply_auth_session(session_with_refresh("old", Some("r1")));
+        // POST /tos issues no refresh token.
+        g.apply_reconsent_session(session_with_refresh("new", None));
+        assert_eq!(g.access_token.as_deref(), Some("new"));
+        assert_eq!(g.refresh_token.as_deref(), Some("r1"));
+        assert!(g.access_deadline.is_some());
+        assert!(g.access_hard_expire.is_some());
+    }
+
+    #[test]
+    fn reconsent_session_takes_a_refresh_token_if_one_is_ever_issued() {
+        let mut g = AuthGate::default();
+        g.apply_auth_session(session_with_refresh("old", Some("r1")));
+        g.apply_reconsent_session(session_with_refresh("new", Some("r2")));
+        assert_eq!(g.refresh_token.as_deref(), Some("r2"));
     }
 
     #[test]

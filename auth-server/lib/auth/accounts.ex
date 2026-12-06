@@ -88,9 +88,9 @@ defmodule Auth.Accounts do
   Issues an access token (and a refresh token when Remember Me is enabled)
   for an already-authenticated user.
   """
-  @spec issue_session(User.t(), boolean()) :: {:ok, session()} | {:error, any()}
-  def issue_session(%User{} = user, remember_me?) do
-    with {:ok, access_token, jti, expires_in} <- Token.generate(user) do
+  @spec issue_session(User.t(), boolean(), keyword()) :: {:ok, session()} | {:error, any()}
+  def issue_session(%User{} = user, remember_me?, token_opts \\ []) do
+    with {:ok, access_token, jti, expires_in} <- Token.generate(user, token_opts) do
       # x007a: access_jti only — Room Token jti is the join correlation key (world/host/client).
       Logger.metadata(access_jti: jti)
       Logger.info("auth session issued access_jti=#{jti}")
@@ -111,6 +111,95 @@ defmodule Auth.Accounts do
       end
     end
   end
+
+  @doc """
+  x014a: records consent to the Terms version the user was shown and issues a new access token.
+
+  `presented_version` must equal the currently published version
+  (`Auth.Tos.current_version/0`). If it does not (the Terms changed after the client displayed
+  them) the consent history is **not** touched and `{:error, {:stale_tos_version, info}}` carries
+  the latest version + its version-fixed URL so the client can re-present it. Consent is never
+  recorded against a version other than the presented one.
+
+  The returned session has no refresh token: the caller's existing refresh token stays valid
+  and its next rotation mints a JWT carrying the updated `tos_version`.
+
+  `presented_claims` are the verified claims of the access token that called the API. Re-consent
+  is a **swap, not a renewal**: the returned token never outlives the presented one (`exp` is
+  capped, `{:error, :token_expired}` once it is reached) and the presented `jti` is revoked, so
+  it cannot extend a session, fork it into parallel tokens, or bypass refresh rotation /
+  revocation. A user who already agreed to this version is not written again (idempotent retry).
+  Claims without an integer `exp` / binary `jti`, or a user that is no longer `:active`, are refused
+  (`{:error, :invalid_token_claims}`); an already revoked `jti` gives `{:error, :revoked}`. The
+  whole swap (user row lock, revoke, consent, signing) is one transaction: on any error nothing
+  is recorded.
+
+  Non-guarantee: previously issued access tokens keep their old `tos_version` claim until they
+  expire (world keeps refusing them; the client swaps in the returned token).
+  """
+  @spec accept_tos(User.t(), term(), map()) ::
+          {:ok, session()}
+          | {:error, {:stale_tos_version, Auth.Tos.info()}}
+          | {:error, :token_expired | :invalid_token_claims | :revoked}
+          | {:error, Ash.Error.t()}
+          | {:error, any()}
+  def accept_tos(%User{} = user, presented_version, %{"exp" => exp, "jti" => jti})
+      when is_integer(exp) and is_binary(jti) do
+    if presented_version == Auth.Tos.current_version() do
+      swap_tos_session(user.id, presented_version, exp, jti)
+    else
+      {:error, {:stale_tos_version, Auth.Tos.info()}}
+    end
+  end
+
+  def accept_tos(%User{}, _presented_version, _claims), do: {:error, :invalid_token_claims}
+
+  # One transaction: lock the user row (serializes concurrent swaps by the same account), then
+  # revoke the presented jti, record consent and sign the capped token. Any failure rolls the
+  # whole thing back, so consent is never recorded without a usable replacement token and one
+  # presented jti can never be swapped twice.
+  defp swap_tos_session(user_id, version, exp, jti) do
+    case Repo.transaction(fn ->
+           with {:ok, %User{status: :active} = locked} <- lock_user(user_id),
+                :ok <- ensure_jti_not_revoked(jti),
+                {:ok, _revoked} <-
+                  TokenRevocation.revoke(%{
+                    jti: jti,
+                    user_id: user_id,
+                    expires_at: DateTime.from_unix!(exp)
+                  }),
+                {:ok, updated} <- record_tos_agreement(locked, version),
+                {:ok, session} <- issue_session(updated, false, max_exp: exp) do
+             session
+           else
+             {:error, error} -> Repo.rollback(error)
+             _ -> Repo.rollback(:invalid_token_claims)
+           end
+         end) do
+      {:ok, session} -> {:ok, session}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp lock_user(user_id) do
+    User
+    |> Ash.Query.filter(expr(id == ^user_id))
+    |> Ash.Query.lock("FOR UPDATE")
+    |> Ash.read_one()
+  end
+
+  defp ensure_jti_not_revoked(jti) do
+    case TokenRevocation.get_by_jti(jti) do
+      {:ok, _} -> {:error, :revoked}
+      {:error, error} -> if Auth.AshErrors.not_found?(error), do: :ok, else: {:error, error}
+    end
+  end
+
+  defp record_tos_agreement(%User{tos_version: version} = user, version) when is_binary(version),
+    do: {:ok, user}
+
+  defp record_tos_agreement(%User{} = user, version),
+    do: User.accept_tos(user, %{tos_version: version, tos_agreed: true})
 
   @doc """
   Exchanges a refresh token for a new access token and a rotated refresh token.

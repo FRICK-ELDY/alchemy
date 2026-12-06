@@ -127,6 +127,20 @@ defmodule Auth.Accounts.User do
       change Auth.Accounts.Changes.StampTosAgreement
     end
 
+    # x014a: re-consent bound to the presented Terms version (never "latest" implicitly).
+    update :accept_tos do
+      require_atomic? false
+      argument :tos_version, :string, allow_nil?: false
+      argument :tos_agreed, :boolean, allow_nil?: false
+
+      validate argument_equals(:tos_agreed, true) do
+        message "must be accepted"
+      end
+
+      validate Auth.Accounts.Validations.CurrentTosVersion
+      change Auth.Accounts.Changes.StampTosAgreement
+    end
+
     update :set_status do
       accept [:status]
     end
@@ -160,6 +174,7 @@ defmodule Auth.Accounts.User do
     define :register, action: :register
     define :get_by_email, action: :get_by_email, args: [:email]
     define :get_by_username, action: :get_by_username, args: [:username]
+    define :accept_tos, action: :accept_tos
     define :set_status, action: :set_status
     define :verify_email, action: :verify_email
     define :change_password, action: :change_password

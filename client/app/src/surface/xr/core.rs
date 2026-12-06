@@ -1208,6 +1208,9 @@ impl XrFrameCore {
                 self.ui.apply_hierarchy_relayout(shared);
             }
             UiAction::GrabRadialSave(_) => {}
+            // x014a: the re-consent prompt is opened only by the Desktop auth flow and is
+            // never mirrored to XR, so this action cannot originate here.
+            UiAction::TosReconsentAccept => {}
             UiAction::None => {}
         }
     }
