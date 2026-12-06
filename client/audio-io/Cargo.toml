@@ -1,0 +1,21 @@
+[package]
+name = "alchemy-audio-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Audio device I/O (cpal) and Opus codec boundary with NullAudioBackend fallback (x0150)"
+
+[lints]
+workspace = true
+
+[lib]
+name = "alchemy_audio_io"
+path = "src/lib.rs"
+
+[dependencies]
+# Existing in-repo path dependencies (no new external crates beyond the x0150 approvals).
+alchemy-protocol = { workspace = true }
+alchemy-audio-core = { workspace = true }
+# Human-approved (2026-12-06, x0150): see `client/Cargo.toml`.
+cpal = { workspace = true }
+opus = { workspace = true }

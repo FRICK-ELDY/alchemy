@@ -218,7 +218,7 @@ enum AgeTier {
 | [x014d](slices/x014d-relay-audio-acl-and-presence-spk.md) | `relay-audio-acl-and-presence-spk` | planned | `zenohd` `…/audio/*` ACL（非保存中継）＋ host/client `PresenceAssignment.session_pub` 配信 |
 | [x014e](slices/x014e-client-audio-dsp-safety-core.md) | `client-audio-dsp-safety-core` | done | Pure Rust DSP（ジッターバッファ＋隠蔽フック・VAD/DTX・距離減衰・非フレンド `0.6m` 近接減衰・`-1.0 dBFS` リミッター） |
 | [x014f](slices/x014f-client-voice-ring-buffer.md) | `client-voice-ring-buffer` | done | アプリ内 RAM の最大60秒リング・明示した通報下書き |
-| [x0150](slices/x0150-client-audio-io-opus-backend.md) | `client-audio-io-opus-backend` | planned | 【依存承認済み 2026-12-06: `cpal` / `opus`（libopus FFI）】OS 音声 I/O ＋ 48kHz 20ms Opus 境界（`NullAudioBackend` 付） |
+| [x0150](slices/x0150-client-audio-io-opus-backend.md) | `client-audio-io-opus-backend` | done | 【依存承認済み 2026-12-06: `cpal` / `opus`（libopus FFI）】OS 音声 I/O ＋ 48kHz 20ms Opus 境界（`NullAudioBackend` 付） |
 | [x0151](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md) | `client-zenoh-voice-bus-and-fast-mute` | planned | Zenoh 音声 Pub/Sub・署名と世代検証・受信と最終ミックスでのミュート |
 | [x0152](slices/x0152-client-personal-space-and-voice-ui.md) | `client-personal-space-and-voice-ui` | planned | フレンド判定連動の近接シールド（声＋アバター減衰）・話者インジケータ・PTT・参加者別音量・Safe Mode・ローカル永続ブロック・minor ロック Dash UI |
 | [x0153](slices/x0153-world-voice-report-api.md) | `world-voice-report-api` | planned | 隔離ストレージ `ClipStore` ＋ OTP Ed25519 / 監査台帳帰属検証付き `POST /api/v1/moderation/voice_reports` |
