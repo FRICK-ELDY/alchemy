@@ -26,6 +26,20 @@ const DEFAULT_AUTH_USER: &str = "alice";
 #[cfg(debug_assertions)]
 const DEFAULT_AUTH_PASSWORD: &str = "Password1";
 
+/// world `403` error code on Room Token issue when the account must re-consent (x014a).
+const TOS_RECONSENT_REQUIRED: &str = "tos_reconsent_required";
+
+fn is_tos_reconsent_body(body: &str) -> bool {
+    body.contains(TOS_RECONSENT_REQUIRED)
+}
+
+/// True when `err` (anywhere in its chain) is world's Terms re-consent refusal (x014a).
+/// `main` turns it into [`alchemy_protocol::host_ipc::EXIT_TOS_RECONSENT_REQUIRED`] so the parent
+/// can open its re-consent prompt instead of reporting a generic "host exited before ready".
+pub fn is_tos_reconsent_error(err: &anyhow::Error) -> bool {
+    format!("{err:#}").contains(TOS_RECONSENT_REQUIRED)
+}
+
 #[derive(Debug, Deserialize)]
 struct MtlsResponse {
     client_cert_pem: String,
@@ -528,6 +542,13 @@ pub fn fetch_host_token(
         }
         Err(ureq::Error::Status(403, resp)) => {
             let body = resp.into_string().unwrap_or_default();
+            if is_tos_reconsent_body(&body) {
+                // x014a: not an ownership problem — the account must re-consent to the Terms.
+                // `main` maps this to `EXIT_TOS_RECONSENT_REQUIRED` for the parent.
+                return Err(anyhow!(
+                    "{TOS_RECONSENT_REQUIRED} (403): agree to the updated Terms of Service; body={body}"
+                ));
+            }
             Err(anyhow!(
                 "host Room Token forbidden (not active host / owner-resume — another sub may hold the host): {body}"
             ))
@@ -1166,6 +1187,22 @@ pub fn default_auth_url() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tos_reconsent_refusal_is_recognized_through_context_chain() {
+        assert!(is_tos_reconsent_body(
+            r#"{"error":"tos_reconsent_required"}"#
+        ));
+        assert!(!is_tos_reconsent_body(r#"{"error":"sub_denied"}"#));
+
+        let err = anyhow!("{TOS_RECONSENT_REQUIRED} (403): agree; body={{}}")
+            .context("bootstrap auth → host Room Token → HostAttestation");
+        assert!(is_tos_reconsent_error(&err));
+
+        let other = anyhow!("host Room Token forbidden (not active host): {{}}")
+            .context("bootstrap auth → host Room Token → HostAttestation");
+        assert!(!is_tos_reconsent_error(&other));
+    }
 
     #[test]
     fn parse_room_visibility_allowlist() {

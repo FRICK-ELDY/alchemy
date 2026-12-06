@@ -75,6 +75,8 @@ pub(super) fn poll_auth_job(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
     room_bind: RoomBindDefer<'_>,
 ) {
+    // x014a: a prompt must not outlive its signed-in user, whatever the auth slot is doing.
+    tos_flow::drop_prompt_if_signed_out(ui);
     let Some((epoch, _)) = auth_job.as_ref() else {
         // Idle slot: x014a Terms prompt upkeep (orphan recovery + Terms fetch).
         tos_flow::tick_idle(ui, shared, auth_job);
@@ -194,6 +196,7 @@ fn apply_auth_outcome(
         AuthJobOutcome::TosInfo(result) => tos_flow::apply_info(ui, result),
         AuthJobOutcome::TosAccepted(result) => tos_flow::apply_accepted(ui, result),
         AuthJobOutcome::LoginOk { username } => {
+            ui.state.tos_reconsent = None; // a new sign-in is a new account / consent context
             persist_session_prefs(ui, shared, &username);
             ui.state.home_logged_in_as = Some(username);
             sync_viewer_age_tier(ui, shared);
@@ -207,6 +210,7 @@ fn apply_auth_outcome(
             log::info!("auth login ok (no auto-join)");
         }
         AuthJobOutcome::RegisterOk { username } => {
+            ui.state.tos_reconsent = None;
             persist_session_prefs(ui, shared, &username);
             ui.state.home_logged_in_as = Some(username);
             sync_viewer_age_tier(ui, shared);
@@ -2297,6 +2301,11 @@ pub(super) fn start_worlds_catalog_refresh(
     shared: &Arc<SharedState>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
+    if ui.state.tos_reconsent.is_some() {
+        // x014a: keep the auth slot free for the Terms prompt (its fetch / agree run there) and
+        // do not overwrite its status; the catalog reloads on the next refresh after the prompt.
+        return;
+    }
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let Some(access) = access else {
         ui.state.worlds_status = "Sign in to load Worlds".into();

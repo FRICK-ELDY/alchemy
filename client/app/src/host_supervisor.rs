@@ -998,6 +998,21 @@ fn resolve_client_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Error text for a host process that exited before writing its ready file.
+///
+/// Exit code [`host_ipc::EXIT_TOS_RECONSENT_REQUIRED`] (x014a: world refused the host Room Token
+/// for a stale Terms version) is surfaced with the world error code intact so the UI can open the
+/// re-consent prompt instead of a generic failure.
+fn host_exit_message(status: std::process::ExitStatus) -> String {
+    if status.code() == Some(host_ipc::EXIT_TOS_RECONSENT_REQUIRED) {
+        return format!(
+            "{} (403): host could not start - agree to the updated Terms of Service ({status})",
+            crate::tos_gate::WORLD_ERROR_CODE
+        );
+    }
+    format!("host exited before ready ({status})")
+}
+
 fn wait_ready_polling(
     ready_path: &Path,
     cancel: &AtomicBool,
@@ -1023,7 +1038,7 @@ fn wait_ready_polling(
             return Ok(addr);
         }
         match try_wait_host()? {
-            Some(status) => bail!("host exited before ready ({status})"),
+            Some(status) => bail!("{}", host_exit_message(status)),
             None => std::thread::sleep(Duration::from_millis(200)),
         }
     }
@@ -1282,6 +1297,31 @@ mod winjob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exit_status(code: i32) -> std::process::ExitStatus {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code as u32)
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code << 8)
+        }
+    }
+
+    #[test]
+    fn host_exit_tos_reconsent_code_reaches_the_ui_marker() {
+        let msg = host_exit_message(exit_status(host_ipc::EXIT_TOS_RECONSENT_REQUIRED));
+        assert!(crate::tos_gate::is_reconsent_error(&msg), "{msg}");
+
+        for code in [1, 78] {
+            let msg = host_exit_message(exit_status(code));
+            assert!(msg.starts_with("host exited before ready"), "{msg}");
+            assert!(!crate::tos_gate::is_reconsent_error(&msg));
+        }
+    }
 
     #[test]
     fn make_token_is_hex32() {

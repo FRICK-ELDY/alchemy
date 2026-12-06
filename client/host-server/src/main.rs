@@ -95,9 +95,9 @@ use network_worker::{spawn_network_worker, NetworkWorkerConfig};
 use presence::{lock_or_fatal, PresenceIntents, PRESENCE_SLOT_TTL};
 use room_token::{
     default_auth_url, earliest_hard_expire, earliest_hard_expire_wall, ensure_sealed_manifest,
-    fetch_room_scene, spawn_credential_worker, AuthBrokerInbox, CredentialWorkerConfig,
-    HostCredentialChain, HostPublishSnapshot, ManifestSealCache, RoomTokenVerifier,
-    SharedHostHttpAuth,
+    fetch_room_scene, is_tos_reconsent_error, spawn_credential_worker, AuthBrokerInbox,
+    CredentialWorkerConfig, HostCredentialChain, HostPublishSnapshot, ManifestSealCache,
+    RoomTokenVerifier, SharedHostHttpAuth,
 };
 use session::SessionTable;
 use sim::{LocoMode, PhysicsWorld, USER_ROOT_ENTITY_FIRST};
@@ -877,7 +877,16 @@ fn main() -> Result<()> {
         &host_pub,
         verifier.as_ref(),
     )
-    .context("bootstrap auth → host Room Token → HostAttestation")?;
+    .map_err(|e| {
+        let e = e.context("bootstrap auth → host Room Token → HostAttestation");
+        if is_tos_reconsent_error(&e) {
+            // x014a: no Terms consent → no host. Exit with a dedicated code so the parent can
+            // open its re-consent prompt (stderr is not captured by the supervisor).
+            log::error!("{e:#}");
+            std::process::exit(alchemy_protocol::host_ipc::EXIT_TOS_RECONSENT_REQUIRED);
+        }
+        e
+    })?;
     log::info!(
         "auth JWT + host Room Token (role=host) + HostAttestation acquired; credential worker refresh enabled (fail-closed on hard expiry)"
     );

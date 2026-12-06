@@ -147,6 +147,25 @@ mod tests {
     }
 
     #[test]
+    fn prompt_yields_to_settings_and_exit_tabs() {
+        use super::super::{page_overlay_kind, DashTab, PageOverlayKind};
+        let mut s = ready_state();
+        s.home_logged_in_as = Some("alice".into());
+        s.tab = DashTab::Home;
+        assert!(matches!(
+            page_overlay_kind(&s),
+            Some(PageOverlayKind::TosReconsent)
+        ));
+        for tab in [DashTab::Settings, DashTab::Exit] {
+            s.tab = tab;
+            assert!(!matches!(
+                page_overlay_kind(&s),
+                Some(PageOverlayKind::TosReconsent)
+            ));
+        }
+    }
+
+    #[test]
     fn agree_hit_exists_only_when_ready() {
         let mut s = ready_state();
         let view = view_of(&s);

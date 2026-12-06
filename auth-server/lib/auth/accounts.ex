@@ -129,7 +129,10 @@ defmodule Auth.Accounts do
   capped, `{:error, :token_expired}` once it is reached) and the presented `jti` is revoked, so
   it cannot extend a session, fork it into parallel tokens, or bypass refresh rotation /
   revocation. A user who already agreed to this version is not written again (idempotent retry).
-  Claims without an integer `exp` / binary `jti` are refused (`{:error, :invalid_token_claims}`).
+  Claims without an integer `exp` / binary `jti`, or a user that is no longer `:active`, are refused
+  (`{:error, :invalid_token_claims}`); an already revoked `jti` gives `{:error, :revoked}`. The
+  whole swap (user row lock, revoke, consent, signing) is one transaction: on any error nothing
+  is recorded.
 
   Non-guarantee: previously issued access tokens keep their old `tos_version` claim until they
   expire (world keeps refusing them; the client swaps in the returned token).
@@ -137,28 +140,60 @@ defmodule Auth.Accounts do
   @spec accept_tos(User.t(), term(), map()) ::
           {:ok, session()}
           | {:error, {:stale_tos_version, Auth.Tos.info()}}
-          | {:error, :token_expired | :invalid_token_claims}
+          | {:error, :token_expired | :invalid_token_claims | :revoked}
           | {:error, Ash.Error.t()}
           | {:error, any()}
   def accept_tos(%User{} = user, presented_version, %{"exp" => exp, "jti" => jti})
       when is_integer(exp) and is_binary(jti) do
     if presented_version == Auth.Tos.current_version() do
-      with {:ok, updated} <- record_tos_agreement(user, presented_version),
-           {:ok, session} <- issue_session(updated, false, max_exp: exp),
-           {:ok, _revoked} <-
-             TokenRevocation.revoke(%{
-               jti: jti,
-               user_id: user.id,
-               expires_at: DateTime.from_unix!(exp)
-             }) do
-        {:ok, session}
-      end
+      swap_tos_session(user.id, presented_version, exp, jti)
     else
       {:error, {:stale_tos_version, Auth.Tos.info()}}
     end
   end
 
   def accept_tos(%User{}, _presented_version, _claims), do: {:error, :invalid_token_claims}
+
+  # One transaction: lock the user row (serializes concurrent swaps by the same account), then
+  # revoke the presented jti, record consent and sign the capped token. Any failure rolls the
+  # whole thing back, so consent is never recorded without a usable replacement token and one
+  # presented jti can never be swapped twice.
+  defp swap_tos_session(user_id, version, exp, jti) do
+    case Repo.transaction(fn ->
+           with {:ok, %User{status: :active} = locked} <- lock_user(user_id),
+                :ok <- ensure_jti_not_revoked(jti),
+                {:ok, _revoked} <-
+                  TokenRevocation.revoke(%{
+                    jti: jti,
+                    user_id: user_id,
+                    expires_at: DateTime.from_unix!(exp)
+                  }),
+                {:ok, updated} <- record_tos_agreement(locked, version),
+                {:ok, session} <- issue_session(updated, false, max_exp: exp) do
+             session
+           else
+             {:error, error} -> Repo.rollback(error)
+             _ -> Repo.rollback(:invalid_token_claims)
+           end
+         end) do
+      {:ok, session} -> {:ok, session}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp lock_user(user_id) do
+    User
+    |> Ash.Query.filter(expr(id == ^user_id))
+    |> Ash.Query.lock("FOR UPDATE")
+    |> Ash.read_one()
+  end
+
+  defp ensure_jti_not_revoked(jti) do
+    case TokenRevocation.get_by_jti(jti) do
+      {:ok, _} -> {:error, :revoked}
+      {:error, error} -> if Auth.AshErrors.not_found?(error), do: :ok, else: {:error, error}
+    end
+  end
 
   defp record_tos_agreement(%User{tos_version: version} = user, version) when is_binary(version),
     do: {:ok, user}

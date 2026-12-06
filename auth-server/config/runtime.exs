@@ -163,6 +163,9 @@ if config_env() == :prod do
   # are one unit: set both or neither (a new version must never point at the old Terms text).
   # Publish order: auth first, then world `WORLD_REQUIRED_TOS_VERSION` (see trust-boundary.md).
   # Empty = unset (compose passes `${TOS_VERSION:-}`), falling back to the built-in pair.
+  # Read in the `:prod` block only (auth dev/test always use the built-in pair); world reads its
+  # `WORLD_REQUIRED_TOS_VERSION` for every non-test env, so a dev stack that sets only the world
+  # variable will refuse tokens until auth ships the same version (build it in or run `:prod`).
   case {System.get_env("TOS_VERSION", ""), System.get_env("TOS_URL", "")} do
     {"", ""} ->
       :ok

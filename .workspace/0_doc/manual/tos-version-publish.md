@@ -58,3 +58,4 @@ env を使わない場合は `auth-server/config/config.exs`（`tos_version` / `
 - 規約全文のインゲーム表示（URL 表示のみ）・規約同意だけでの適法性や保護者同意の保証
 - Stage 1 / Stage 2 の切替（規約版と運用で管理）
 - 既発行 Room Token の即時失効
+- 部屋の作成・公開範囲変更・乗っ取り系エンドポイントは版ゲート対象外（門番は `POST /api/v1/rooms/:room_id/tokens` のみ）。旧版ユーザーが Create を押すと、ホスト起動が `tos_reconsent_required`（host プロセス終了コード 79）で失敗し、空の dormant 部屋が残りうる（client は規約プロンプトを開く）

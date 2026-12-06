@@ -247,6 +247,60 @@ defmodule AuthWeb.TosControllerTest do
              |> json_response(200)
     end
 
+    test "the swap is atomic: an exhausted ceiling records no consent and revokes nothing",
+         %{user: user} do
+      :ok = downgrade_tos!(user, @stale_version)
+      before = stored_tos(user)
+      jti = Ecto.UUID.generate()
+      claims = %{"exp" => System.system_time(:second) - 1, "jti" => jti}
+
+      assert {:error, :token_expired} =
+               Accounts.accept_tos(
+                 Accounts.get_user!(user.id),
+                 Auth.Tos.current_version(),
+                 claims
+               )
+
+      assert stored_tos(user) == before
+      assert {:error, _not_found} = Auth.Accounts.TokenRevocation.get_by_jti(jti)
+    end
+
+    test "an already revoked jti cannot be swapped again and records nothing", %{user: user} do
+      :ok = downgrade_tos!(user, @stale_version)
+      before = stored_tos(user)
+      exp = System.system_time(:second) + 60
+      jti = Ecto.UUID.generate()
+
+      {:ok, _} =
+        Auth.Accounts.TokenRevocation.revoke(%{
+          jti: jti,
+          user_id: user.id,
+          expires_at: DateTime.from_unix!(exp)
+        })
+
+      assert {:error, :revoked} =
+               Accounts.accept_tos(Accounts.get_user!(user.id), Auth.Tos.current_version(), %{
+                 "exp" => exp,
+                 "jti" => jti
+               })
+
+      assert stored_tos(user) == before
+    end
+
+    test "a user that is no longer active cannot swap", %{user: user} do
+      :ok = downgrade_tos!(user, @stale_version)
+      before = stored_tos(user)
+      {:ok, _} = Auth.Accounts.User.deactivate(Accounts.get_user!(user.id))
+
+      assert {:error, :invalid_token_claims} =
+               Accounts.accept_tos(user, Auth.Tos.current_version(), %{
+                 "exp" => System.system_time(:second) + 60,
+                 "jti" => Ecto.UUID.generate()
+               })
+
+      assert stored_tos(user) == before
+    end
+
     test "an already-agreed user retrying is idempotent (no second write)", %{user: user} do
       # Agreed to the current version a while ago: a rewrite would move `tos_agreed_at`.
       past = ~U[2024-01-02 03:04:05Z]

@@ -52,7 +52,6 @@ pub(super) fn tick_idle(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: 
     // Every sign-out route (Logout, XR sign-out, hotswitch, endpoint switch) ends up here: a
     // prompt must never survive into the next account / auth server.
     if drop_prompt_if_signed_out(ui) {
-        refresh_ui(ui);
         return;
     }
     if auth_job.is_some() {
@@ -69,9 +68,19 @@ pub(super) fn tick_idle(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: 
     }
 }
 
-/// True when a prompt existed for a now signed-out user and was dropped.
-fn drop_prompt_if_signed_out(ui: &mut SystemUi) -> bool {
-    ui.state.home_logged_in_as.is_none() && ui.state.tos_reconsent.take().is_some()
+/// Drops a prompt that outlived its signed-in user (any sign-out route: Logout, XR sign-out,
+/// hotswitch, endpoint switch) and redraws. Returns true if it dropped one.
+pub(super) fn drop_prompt_if_signed_out(ui: &mut SystemUi) -> bool {
+    if prompt_orphaned(ui) {
+        ui.state.tos_reconsent = None;
+        refresh_ui(ui);
+        return true;
+    }
+    false
+}
+
+fn prompt_orphaned(ui: &SystemUi) -> bool {
+    ui.state.home_logged_in_as.is_none() && ui.state.tos_reconsent.is_some()
 }
 
 fn start_info_fetch(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mut AuthJobSlot) {

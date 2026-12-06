@@ -264,7 +264,11 @@ pub(crate) fn page_overlay_kind(state: &DashState) -> Option<PageOverlayKind> {
         return None;
     }
     // x014a: the prompt only makes sense for a signed-in user (consent needs their access JWT).
-    if state.tos_reconsent.is_some() && state.home_logged_in_as.is_some() {
+    // Settings (endpoint / sign-out) and Exit stay reachable while the prompt is open.
+    if state.tos_reconsent.is_some()
+        && state.home_logged_in_as.is_some()
+        && !matches!(state.tab, DashTab::Settings | DashTab::Exit)
+    {
         return Some(PageOverlayKind::TosReconsent);
     }
     let onboarding = !state.session_shell_active()

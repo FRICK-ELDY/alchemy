@@ -161,7 +161,7 @@ defmodule AuthWeb.AuthController do
       {:ok, session} ->
         json(conn, session)
 
-      {:error, reason} when reason in [:token_expired, :invalid_token_claims] ->
+      {:error, reason} when reason in [:token_expired, :invalid_token_claims, :revoked] ->
         conn
         |> put_status(:unauthorized)
         |> json(%{errors: %{detail: "Access token cannot be exchanged"}})

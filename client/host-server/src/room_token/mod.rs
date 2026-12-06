@@ -38,10 +38,10 @@ mod verify;
 pub use auth_broker::AuthBrokerInbox;
 pub use credential_chain::{
     body_is_invalid_auth_token, default_auth_url, fetch_auth_session, fetch_host_attestation,
-    fetch_host_token, is_invalid_auth_token_error, plan_credential_refresh, refresh_auth_session,
-    AuthCredentialSource, AuthRejectedError, CredentialRefreshPlan, CredentialSoftDeadlines,
-    HostAuthSession, HostCredentialChain, HostHttpAuthSnapshot, HostTokenBundle,
-    SharedHostHttpAuth, WorldMtls,
+    fetch_host_token, is_invalid_auth_token_error, is_tos_reconsent_error, plan_credential_refresh,
+    refresh_auth_session, AuthCredentialSource, AuthRejectedError, CredentialRefreshPlan,
+    CredentialSoftDeadlines, HostAuthSession, HostCredentialChain, HostHttpAuthSnapshot,
+    HostTokenBundle, SharedHostHttpAuth, WorldMtls,
 };
 pub use credential_worker::{
     build_manifest_from_scene, ensure_sealed_manifest, force_seal_retry,
