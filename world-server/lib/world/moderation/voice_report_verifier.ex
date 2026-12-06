@@ -27,7 +27,7 @@ defmodule World.Moderation.VoiceReportVerifier do
   """
 
   alias World.Audit.ConnectionAuditLog
-  alias World.Moderation.{VerifySlots, VoiceReportConfig}
+  alias World.Moderation.{IssuanceWindows, VerifySlots, VoiceReportConfig}
 
   @type snapshot :: ConnectionAuditLog.attribution()
 
@@ -66,10 +66,13 @@ defmodule World.Moderation.VoiceReportVerifier do
 
   @doc """
   Reporter and target share a room issuance: some rows with the same `room_key_epoch` whose
-  `[allocated_at, expires_at]` overlap. Returns the first matching pair as attribution
-  snapshots (IP / port / fingerprint are never included) and **every** overlap as a
+  `[allocated_at, expires_at]` overlap. Returns attribution snapshots of the **most recent**
+  overlapping pair (IP / port / fingerprint are never included) and every overlap as a
   `shared_window` — an attached clip is later bound to those windows (`verify_clip/2`), so a
   past co-presence in one epoch never vouches for audio of another epoch or time.
+
+  Cost is `O(n log n)` in the number of ledger rows (see `World.Moderation.IssuanceWindows`);
+  there is no pairwise row comparison.
   """
   @spec check_shared_issuance(String.t(), String.t(), String.t()) ::
           {:ok, shared()} | {:error, :no_shared_issuance | :storage_error}
@@ -79,45 +82,54 @@ defmodule World.Moderation.VoiceReportVerifier do
 
     with {:ok, mine} <- ConnectionAuditLog.list_issuances(reporter, room_id, from, to),
          {:ok, theirs} <- ConnectionAuditLog.list_issuances(target, room_id, from, to) do
-      case pairs(mine, theirs) do
-        [{r, t} | _] = pairs ->
-          {:ok,
-           %{
-             snapshots: [
-               ConnectionAuditLog.report_snapshot(r),
-               ConnectionAuditLog.report_snapshot(t)
-             ],
-             windows: Enum.map(pairs, &window/1)
-           }}
-
+      case shared_windows(mine, theirs) do
         [] ->
           {:error, :no_shared_issuance}
+
+        windows ->
+          latest = List.last(windows)
+
+          {:ok,
+           %{
+             snapshots:
+               Enum.map(
+                 [overlapping_row(mine, latest), overlapping_row(theirs, latest)],
+                 &ConnectionAuditLog.report_snapshot/1
+               ),
+             windows: windows
+           }}
       end
     end
   end
 
-  defp pairs(mine, theirs) do
-    by_epoch = Enum.group_by(theirs, & &1.room_key_epoch)
+  defp shared_windows(mine, theirs) do
+    theirs_by_epoch = Enum.group_by(theirs, & &1.room_key_epoch, &row_window/1)
 
-    for r <- mine,
-        t <- Map.get(by_epoch, r.room_key_epoch, []),
-        overlap?(r, t),
-        do: {r, t}
+    mine
+    |> Enum.group_by(& &1.room_key_epoch, &row_window/1)
+    |> Enum.flat_map(fn {epoch, mine_windows} ->
+      epoch_overlaps(epoch, mine_windows, Map.get(theirs_by_epoch, epoch, []))
+    end)
+    |> Enum.sort_by(&{&1.from_ms, &1.epoch})
   end
 
-  defp overlap?(a, b) do
-    DateTime.compare(a.allocated_at, b.expires_at) != :gt and
-      DateTime.compare(b.allocated_at, a.expires_at) != :gt
+  defp epoch_overlaps(_epoch, _mine, []), do: []
+
+  defp epoch_overlaps(epoch, mine, theirs) do
+    IssuanceWindows.merge(mine)
+    |> IssuanceWindows.intersect(IssuanceWindows.merge(theirs))
+    |> Enum.map(fn {from, to} -> %{epoch: epoch, from_ms: from, to_ms: to} end)
   end
 
-  defp window({r, t}) do
-    %{
-      epoch: r.room_key_epoch,
-      from_ms: max(unix_ms(r.allocated_at), unix_ms(t.allocated_at)),
-      to_ms: min(unix_ms(r.expires_at), unix_ms(t.expires_at))
-    }
+  # A ledger row that overlaps `window` (one always exists: the window came from such rows).
+  defp overlapping_row(rows, %{epoch: epoch, from_ms: from, to_ms: to}) do
+    Enum.find(rows, fn r ->
+      {row_from, row_to} = row_window(r)
+      r.room_key_epoch == epoch and row_from <= to and row_to >= from
+    end)
   end
 
+  defp row_window(r), do: {unix_ms(r.allocated_at), unix_ms(r.expires_at)}
   defp unix_ms(%DateTime{} = dt), do: DateTime.to_unix(dt, :millisecond)
 
   @doc """
@@ -155,22 +167,19 @@ defmodule World.Moderation.VoiceReportVerifier do
   end
 
   defp check_stream_window(s, windows) do
-    skew_ms = VoiceReportConfig.clock_skew_seconds() * 1_000
-
-    case Enum.filter(windows, &(&1.epoch == s.epoch)) do
+    case for(w <- windows, w.epoch == s.epoch, do: {w.from_ms, w.to_ms}) do
       [] ->
         {:error, :no_shared_issuance}
 
       own ->
-        if Enum.all?(s.frames, &inside_any?(&1.timestamp_ms, own, skew_ms)),
+        if IssuanceWindows.covered?(timestamps(s), own, skew_ms()),
           do: :ok,
           else: {:error, :timestamp_outside_issuance}
     end
   end
 
-  defp inside_any?(ts, windows, skew_ms),
-    do: Enum.any?(windows, &(ts >= &1.from_ms - skew_ms and ts <= &1.to_ms + skew_ms))
-
+  defp timestamps(%{frames: frames}), do: Enum.map(frames, & &1.timestamp_ms)
+  defp skew_ms, do: VoiceReportConfig.clock_skew_seconds() * 1_000
   defp check_room(%{room_id: room_id}, room_id), do: :ok
   defp check_room(_, _), do: {:error, :clip_room_mismatch}
 
@@ -185,7 +194,7 @@ defmodule World.Moderation.VoiceReportVerifier do
       Enum.any?(streams, &stream_too_long?/1) ->
         {:error, :clip_too_long}
 
-      overall_width(streams) > VoiceReportConfig.max_clip_width_ms() ->
+      overall_width(streams) > VoiceReportConfig.max_clip_width_ms() + skew_ms() ->
         {:error, :clip_too_long}
 
       true ->
@@ -227,8 +236,8 @@ defmodule World.Moderation.VoiceReportVerifier do
         {:error, :attribution_mismatch}
 
       {:ok, rows} ->
-        if frames_inside_windows?(s.frames, rows),
-          do: {:ok, Enum.map(rows, &ConnectionAuditLog.report_snapshot/1)},
+        if IssuanceWindows.covered?(timestamps(s), Enum.map(rows, &row_window/1), skew_ms()),
+          do: {:ok, relevant_snapshots(rows, s)},
           else: {:error, :timestamp_outside_issuance}
 
       {:error, _} ->
@@ -236,18 +245,17 @@ defmodule World.Moderation.VoiceReportVerifier do
     end
   end
 
-  defp frames_inside_windows?(frames, rows) do
-    skew_ms = VoiceReportConfig.clock_skew_seconds() * 1_000
+  # Only rows that overlap the stream's declared time range are copied into the case (a long-lived
+  # key can have thousands of renewal rows; the case needs the ones that vouch for this audio).
+  defp relevant_snapshots(rows, %{ts_min: ts_min, ts_max: ts_max}) do
+    skew = skew_ms()
 
-    windows =
-      Enum.map(rows, fn r ->
-        {DateTime.to_unix(r.allocated_at, :millisecond) - skew_ms,
-         DateTime.to_unix(r.expires_at, :millisecond) + skew_ms}
-      end)
-
-    Enum.all?(frames, fn f ->
-      Enum.any?(windows, fn {lo, hi} -> f.timestamp_ms >= lo and f.timestamp_ms <= hi end)
+    rows
+    |> Enum.filter(fn r ->
+      {from, to} = row_window(r)
+      from - skew <= ts_max and to + skew >= ts_min
     end)
+    |> Enum.map(&ConnectionAuditLog.report_snapshot/1)
   end
 
   defp verify_signatures(streams) do

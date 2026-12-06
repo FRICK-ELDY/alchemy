@@ -66,7 +66,9 @@ defmodule World.Moderation.VoiceReportPortTest do
       {:ok, pid} = VoiceReportPort.start_link(partition: 0)
       {_ctx, _frames, body} = clip(10)
       assert byte_size(body) > 512
-      assert {:error, _} = GenServer.call(pid, {:intake, body})
+      # Oversize is a framing error: the Port exits instead of parsing, so the caller sees
+      # `:unavailable` (and the next call respawns it), never a parsed reply.
+      assert {:error, :unavailable} = GenServer.call(pid, {:intake, body})
       GenServer.stop(pid)
     end
   end

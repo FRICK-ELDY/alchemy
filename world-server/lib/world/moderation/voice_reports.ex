@@ -15,7 +15,9 @@ defmodule World.Moderation.VoiceReports do
     one hour.
   - **Idempotent.** `(reporter_sub, request_id)` is unique. Same content → the same result
     (accepted case returned as-is, pending case resumed); different content → `:request_id_conflict`.
-    A retry never creates a second case.
+    A retry never creates a second case **while the case exists**; a case closed by an operator
+    answers `:report_closed` (never resurrected) until it is deleted. Purge claims a row
+    (`closed_at`) before deleting it, so it cannot race a late accept.
   - **Metadata only in the DB.** Object key, `clip_blake3`, counts, declared window, gap
     statistics and an attribution snapshot (`ConnectionAuditLog.report_snapshot/1`: no IP / port /
     fingerprint). Never audio bytes.
@@ -29,7 +31,9 @@ defmodule World.Moderation.VoiceReports do
 
   Presence / hearing / speaking, verifier-blind confidentiality (the verifier reads the clip: not
   E2EE), access-audit retention (rows are kept; no purge in this slice), cross-node
-  coordination (SQLite, single writer), recovery after purge.
+  coordination (SQLite, single writer), recovery after purge, and idempotency **after deletion**
+  (no tombstone is kept: once a case is closed / expired and deleted, the same `request_id` is
+  simply a new report).
   """
 
   require Logger
@@ -159,7 +163,13 @@ defmodule World.Moderation.VoiceReports do
 
   @doc """
   Delete expired / closed / stale-pending cases (clip first, then row). Returns counts; a failed
-  object delete leaves the row for the next sweep.
+  object delete leaves the (closed) row for the next sweep.
+
+  Every candidate is **claimed first** (`closed_at` set atomically): from then on a concurrent
+  retry of the same `request_id` can no longer flip the row to `accepted` (it gets
+  `:report_closed` and removes the object it just wrote), so a purge never races a late accept
+  into "accepted but gone" or an object without a row. A stale `pending` row that was accepted
+  between the scan and the claim is left alone.
   """
   @spec purge(DateTime.t()) ::
           {:ok, %{deleted: non_neg_integer(), failed: non_neg_integer()}}
@@ -171,13 +181,16 @@ defmodule World.Moderation.VoiceReports do
     pending_cutoff = format_dt(DateTime.add(now, -@pending_grace_seconds, :second))
 
     sql =
-      "SELECT report_id, clip_key FROM voice_reports " <>
+      "SELECT report_id, clip_key, status, closed_at, created_at FROM voice_reports " <>
         "WHERE closed_at IS NOT NULL OR created_at < ? OR (status = 'pending' AND created_at < ?) " <>
         "ORDER BY id LIMIT #{@purge_batch}"
 
     case Repo.query(sql, [retention_cutoff, pending_cutoff]) do
       {:ok, %{rows: rows}} ->
-        results = Enum.map(rows, fn [id, key] -> delete_report(id, key) end)
+        results =
+          for [id, key, status, closed_at, created_at] <- rows,
+              claim_for_purge(id, status, closed_at, created_at < retention_cutoff, now) == :ok,
+              do: delete_report(id, key)
 
         {:ok,
          %{deleted: Enum.count(results, &(&1 == :ok)), failed: Enum.count(results, &(&1 != :ok))}}
@@ -189,6 +202,31 @@ defmodule World.Moderation.VoiceReports do
     _ -> {:error, :storage_error}
   end
 
+  # Closed or expired rows: mark closed (keeping an earlier `closed_at`). A row that is only a
+  # stale `pending`: claim it only while it is still `pending` and open.
+  defp claim_for_purge(id, _status, closed_at, expired?, now)
+       when is_binary(closed_at) or expired? do
+    case exec("UPDATE voice_reports SET closed_at = COALESCE(closed_at, ?) WHERE report_id = ?", [
+           format_dt(now),
+           id
+         ]) do
+      {:ok, _} -> :ok
+      {:error, _} -> :skip
+    end
+  end
+
+  defp claim_for_purge(id, "pending", nil, _expired?, now) do
+    sql =
+      "UPDATE voice_reports SET closed_at = ? " <>
+        "WHERE report_id = ? AND status = 'pending' AND closed_at IS NULL"
+
+    case Repo.query(sql, [format_dt(now), id]) do
+      {:ok, %{num_rows: 1}} -> :ok
+      _ -> :skip
+    end
+  end
+
+  defp claim_for_purge(_id, _status, _closed_at, _expired?, _now), do: :skip
   # -- submit ---------------------------------------------------------------------------
 
   defp create(attrs, fingerprint) do
@@ -384,7 +422,9 @@ defmodule World.Moderation.VoiceReports do
         {:error, :storage_error}
 
       {:ok, %{closed_at: closed_at}} when is_binary(closed_at) ->
-        # Closed mid-flight: the pending delete / next sweep owns the object now.
+        # Closed (or claimed by a purge) mid-flight: a closed case must not keep an object. Delete
+        # it here too, since the closer's own delete may already have run before this put.
+        _ = ClipStore.delete(key)
         {:error, :report_closed}
 
       _ ->

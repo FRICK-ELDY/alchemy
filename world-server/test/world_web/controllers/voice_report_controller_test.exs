@@ -258,6 +258,28 @@ defmodule WorldWeb.VoiceReportControllerTest do
                conn |> report(signer, body) |> json_response(201)
     end
 
+    test "two session_pubs of the target in the window are both accepted",
+         %{conn: conn, signer: signer, rkp: rkp, tkp: tkp} do
+      tkp2 = Clip.keypair()
+      seed_both!(rkp, tkp)
+      seed!(@target, tkp2, 3)
+
+      base = ts_base()
+      rctx = Clip.ctx(@room, @reporter, rkp, 3)
+      tctx1 = Clip.ctx(@room, @target, tkp, 3)
+      tctx2 = Clip.ctx(@room, @target, tkp2, 3)
+
+      body =
+        Clip.encode_clip(@room, [
+          Clip.stream(rctx, Clip.signed_frames(rctx, 1, 2, base)),
+          Clip.stream(tctx1, Clip.signed_frames(tctx1, 1, 2, base)),
+          Clip.stream(tctx2, Clip.signed_frames(tctx2, 1, 2, base))
+        ])
+
+      assert %{"report" => %{"frame_count" => 6}} =
+               conn |> report(signer, body) |> json_response(201)
+    end
+
     test "a clip of exactly the maximum width (3000 ticks) is accepted",
          %{conn: conn, signer: signer, rkp: rkp, tkp: tkp} do
       seed_both!(rkp, tkp)
@@ -624,6 +646,49 @@ defmodule WorldWeb.VoiceReportControllerTest do
       Application.put_env(:world, :voice_report_clip_store, ClipStore.Local)
       ok = build_conn() |> report(signer, body, q) |> json_response(201)
       assert ok["report"]["status"] == "accepted"
+      assert count("voice_reports") == 1
+      assert [_] = stored_objects(dir)
+    end
+
+    test "a stale pending case is claimed by purge: a retry then gets report_closed, not 201",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+      q = %{request_id: "req-stale-01"}
+
+      Application.put_env(:world, :voice_report_clip_store, FailingStore)
+      assert conn |> report(signer, body, q) |> json_response(503)
+      Repo.query!("UPDATE voice_reports SET created_at = '2000-01-01T00:00:00Z'")
+
+      # The object delete fails, so the (claimed = closed) row survives this sweep.
+      Application.put_env(:world, :voice_report_clip_store, UndeletableStore)
+      assert {:ok, %{deleted: 0, failed: 1}} = VoiceReports.purge()
+
+      assert %{rows: [["pending", closed_at]]} =
+               Repo.query!("SELECT status, closed_at FROM voice_reports")
+
+      assert is_binary(closed_at)
+
+      # A retry arriving after the claim can never flip it to accepted.
+      Application.put_env(:world, :voice_report_clip_store, ClipStore.Local)
+      retry = build_conn() |> report(signer, body, q)
+      assert %{"error" => "report_closed"} = json_response(retry, 409)
+      assert stored_objects(dir) == []
+
+      assert {:ok, %{deleted: 1, failed: 0}} = VoiceReports.purge()
+      assert count("voice_reports") == 0
+    end
+
+    test "a pending case that was accepted before the claim is left alone by purge",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+      assert conn |> report(signer, body) |> json_response(201)
+
+      # created_at is recent, so only the pending-age rule could claim it, and it is accepted.
+      assert {:ok, %{deleted: 0, failed: 0}} = VoiceReports.purge()
       assert count("voice_reports") == 1
       assert [_] = stored_objects(dir)
     end
