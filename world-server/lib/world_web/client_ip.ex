@@ -10,6 +10,38 @@ defmodule WorldWeb.ClientIp do
     AlchemyClientIp.from_conn(conn, otp_app: :world)
   end
 
+  @doc """
+  x014c: `{client_ip, client_port}` for the connection audit log.
+
+  The IP is the trusted-proxy-resolved value (`from_conn/1`: forwarding headers are honoured
+  only from a configured trusted proxy). The TCP port is returned **only** for a direct
+  connection: the socket peer must not be a configured trusted proxy (a proxy's source port
+  belongs to the proxy, even when it forwarded no client header) and the peer data must agree
+  with `conn.remote_ip`. A request carrying forwarding headers (`CF-Connecting-IP` / `CF-Ray` /
+  `X-Forwarded-For`) from a peer that is **not** a configured trusted proxy points to a
+  misconfigured proxy, so the port is dropped too (a forged header can only lower it to
+  `nil`). Otherwise, or without valid port data, the port is `nil`.
+  """
+  @spec audit_peer(Plug.Conn.t()) :: {String.t(), non_neg_integer() | nil}
+  def audit_peer(conn) do
+    ip = from_conn(conn)
+
+    with false <- AlchemyClientIp.trusted_proxy_peer?(conn, otp_app: :world),
+         false <- forwarded?(conn),
+         %{address: address, port: port} <- Plug.Conn.get_peer_data(conn),
+         true <- address == conn.remote_ip,
+         true <- is_integer(port) and port >= 0 and port <= 65_535 do
+      {ip, port}
+    else
+      _ -> {ip, nil}
+    end
+  end
+
+  defp forwarded?(conn) do
+    via_cloudflare_tunnel?(conn) or
+      match?([_ | _], Plug.Conn.get_req_header(conn, "x-forwarded-for"))
+  end
+
   @spec via_cloudflare_tunnel?(Plug.Conn.t()) :: boolean()
   def via_cloudflare_tunnel?(conn) do
     match?([_ | _], Plug.Conn.get_req_header(conn, "cf-connecting-ip")) or

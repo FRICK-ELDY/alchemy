@@ -95,6 +95,37 @@ defmodule World.MtlsIssuerTest do
     assert subject =~ "CN = alchemy-host" or subject =~ "CN=alchemy-host"
   end
 
+  test "issue returns the SHA-256 DER fingerprint of the issued certificate (x014c)", %{
+    tmp: tmp,
+    openssl: openssl
+  } do
+    csr = make_csr(tmp, "/CN=ignored", openssl)
+
+    assert {:ok, %{client_cert_pem: cert, cert_fingerprint: fingerprint}} =
+             MtlsIssuer.issue(csr, "guest")
+
+    assert fingerprint =~ ~r/\A[0-9a-f]{64}\z/
+    assert {:ok, ^fingerprint} = MtlsIssuer.cert_fingerprint(cert)
+
+    path = Path.join(tmp, "fp.cert.pem")
+    File.write!(path, cert)
+
+    {out, 0} =
+      System.cmd(openssl, ["x509", "-in", path, "-noout", "-fingerprint", "-sha256"],
+        stderr_to_stdout: true
+      )
+
+    # "sha256 Fingerprint=AA:BB:..." (label case varies by OpenSSL version)
+    [_, colon_hex] = out |> String.trim() |> String.split("=", parts: 2)
+    expected = colon_hex |> String.replace(":", "") |> String.downcase()
+    assert fingerprint == expected
+  end
+
+  test "cert_fingerprint rejects non-certificate input" do
+    assert {:error, :invalid_cert} = MtlsIssuer.cert_fingerprint("not a pem")
+    assert {:error, :invalid_cert} = MtlsIssuer.cert_fingerprint(nil)
+  end
+
   test "configured? false without CA" do
     Application.delete_env(:world, :mtls_ca_cert_path)
     Application.delete_env(:world, :mtls_ca_key_path)

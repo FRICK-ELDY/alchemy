@@ -114,6 +114,8 @@ defmodule WorldWeb.FallbackController do
     manifest_seal_hash_failed: {:internal_server_error, "manifest_seal_hash_failed"},
     # 503
     storage_error: {:service_unavailable, "storage_unavailable"},
+    # x014c: connection audit log write failed on Token issue (fail-closed)
+    audit_log_failed: {:service_unavailable, "audit_log_unavailable"},
     auth_unavailable: {:service_unavailable, "auth_access_unavailable"}
   }
 

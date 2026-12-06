@@ -13,17 +13,29 @@ defmodule AlchemyClientIp do
     peer = conn.remote_ip
     proxies = Application.get_env(otp_app, :trusted_proxies, [])
 
-    cond do
-      proxies == [] ->
-        format(peer)
-
-      trusted_proxy?(peer, proxies) ->
-        client_ip_behind_proxy(conn, peer, proxies)
-
-      true ->
-        format(peer)
+    if trusted_peer?(peer, proxies) do
+      client_ip_behind_proxy(conn, peer, proxies)
+    else
+      format(peer)
     end
   end
+
+  @doc """
+  True when `otp_app` has a non-empty `:trusted_proxies` and the socket peer matches one.
+
+  Used by callers that need to know whether `from_conn/2` could have been steered by a
+  forwarding header (e.g. to record the peer TCP port only for direct connections).
+  """
+  @spec trusted_proxy_peer?(Plug.Conn.t(), keyword()) :: boolean()
+  def trusted_proxy_peer?(%Plug.Conn{} = conn, opts) when is_list(opts) do
+    otp_app = Keyword.fetch!(opts, :otp_app)
+
+    trusted_peer?(conn.remote_ip, Application.get_env(otp_app, :trusted_proxies, []))
+  end
+
+  # Single decision point shared by IP resolution and `trusted_proxy_peer?/2`.
+  defp trusted_peer?(_peer, []), do: false
+  defp trusted_peer?(peer, proxies), do: trusted_proxy?(peer, proxies)
 
   defp client_ip_behind_proxy(conn, peer, proxies) do
     case cf_connecting_ip(conn) do

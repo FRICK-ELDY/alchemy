@@ -40,7 +40,9 @@ config :world,
   manifest_seal_hash_partitions: 2,
   # Disable periodic lease sweep in ExUnit (direct `expire_due_host_leases/0` coverage).
   # Avoids SQLITE_BUSY races with Sandbox-owned create/CAS (stride-ceiling leftovers).
-  host_lease_sweep_ms: 0
+  host_lease_sweep_ms: 0,
+  # x014c: no background purge in ExUnit (same Sandbox reasoning as the lease sweep).
+  connection_audit_purge_ms: 0
 
 config :world, World.RateLimit,
   limits: %{

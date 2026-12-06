@@ -20,6 +20,10 @@ config :world,
   # x007e: periodic room_key rotate interval (hours). 0 disables.
   # Runtime override: ROOM_KEY_ROTATE_HOURS (see runtime.exs when present).
   room_key_rotate_hours: 24,
+  # x014c: connection-metadata audit log retention (days) + purger tick (ms; 0 disables).
+  # ExUnit sets the tick to 0 (tests call `ConnectionAuditLog.purge_older_than/2`).
+  connection_audit_retention_days: 90,
+  connection_audit_purge_ms: 3_600_000,
   room_token_issuer: "alchemy-world",
   room_token_audience: "alchemy-room",
   # x004e: Relay Allocation Token (same keys / JWKS; different aud).
