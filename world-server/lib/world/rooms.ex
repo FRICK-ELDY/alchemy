@@ -62,6 +62,10 @@ defmodule World.Rooms do
   live `parents` / `fields` patches, and clears overlay in one packed CAS; empty overlay +
   empty patches is idempotent. HTTP requires active host **and** scene writer; SpawnTicket
   for Save `spawns` is authorized by the HTTP layer before CAS.
+  **x0146**: `content_rating` (`all_ages` default | `adult_social` | `nsfw`) is set at
+  `create/4`; the age-tier Hard AccessGate (`World.ContentRating.authorize/2`) is applied by
+  the HTTP layer, and `list_visible_summaries/3` takes `age_tier:` (fail-closed minor).
+  There is no rating update path here (promote + key rotate is x0147).
   Non-guarantees: full UGC editor; multi-node replication; Postgres (swap path documented);
   entity_id remap on Save collision (reject instead);
   live Reparent/SetField / Spawn CAS (host tip only until Save);
@@ -110,6 +114,7 @@ defmodule World.Rooms do
       validate_room_id: 1
     ]
 
+  alias World.ContentRating
   alias World.DemoScene
   alias World.Repo
   alias World.Rooms.Catalog
@@ -124,36 +129,44 @@ defmodule World.Rooms do
   @type owner_sub :: String.t()
   @type storage_error :: :storage_error
 
-  @spec create(room_id() | nil, owner_sub(), String.t()) ::
+  @spec create(room_id() | nil, owner_sub(), String.t(), String.t()) ::
           {:ok, room_id(), String.t(), String.t()}
           | {:error,
              :invalid_room_id
              | :already_exists
              | :missing_owner
              | :invalid_visibility
+             | :invalid_content_rating
              | :owner_room_cap_exceeded
              | storage_error()}
-  def create(room_id, owner_sub, visibility \\ "public")
+  def create(room_id, owner_sub, visibility \\ "public", content_rating \\ "all_ages")
 
-  def create(nil, owner_sub, visibility), do: create(random_room_id(), owner_sub, visibility)
+  def create(nil, owner_sub, visibility, content_rating),
+    do: create(random_room_id(), owner_sub, visibility, content_rating)
 
-  def create(_room_id, owner_sub, _visibility)
+  def create(_room_id, owner_sub, _visibility, _content_rating)
       when not is_binary(owner_sub) or owner_sub == "" do
     {:error, :missing_owner}
   end
 
-  def create(room_id, owner_sub, visibility)
+  # x0146: `content_rating` is validated here; the age-tier gate for the creator is the
+  # caller's job (HTTP layer — `ContentRating.authorize/2`).
+  def create(room_id, owner_sub, visibility, content_rating)
       when is_binary(room_id) and is_binary(owner_sub) and is_binary(visibility) do
     with :ok <- validate_room_id(room_id),
          {:ok, vis} <- World.Visibility.parse(visibility),
+         {:ok, rating} <- ContentRating.parse(content_rating),
          {:ok, %Room{room_id: id, visibility: stored, wire_cap: wire_cap}} <-
-           create_with_owner_quota(room_id, owner_sub, vis) do
+           create_with_owner_quota(room_id, owner_sub, vis, rating) do
       {:ok, id, stored, wire_cap}
     else
       {:error, :invalid_room_id} = err ->
         err
 
       {:error, :invalid_visibility} = err ->
+        err
+
+      {:error, :invalid_content_rating} = err ->
         err
 
       {:error, :owner_room_cap_exceeded} = err ->
@@ -167,7 +180,7 @@ defmodule World.Rooms do
     end
   end
 
-  def create(_, _, _), do: {:error, :invalid_room_id}
+  def create(_, _, _, _), do: {:error, :invalid_room_id}
 
   @doc "Fetch room row once (owner + visibility + scene)."
   @spec get(room_id()) ::
@@ -446,13 +459,13 @@ defmodule World.Rooms do
   # conditional UPDATE inside the TX remains the authority. Scene/key material
   # is still built *outside* the write TX so the single-writer lock covers DB
   # only. Mode `:immediate` matches AshSqlite mutate (BEGIN IMMEDIATE).
-  defp create_with_owner_quota(room_id, owner_sub, visibility) do
+  defp create_with_owner_quota(room_id, owner_sub, visibility, content_rating) do
     case max_rooms_per_owner() do
       {:ok, cap} ->
         if owner_cap_hint_exceeded?(owner_sub, cap) do
           {:error, :owner_room_cap_exceeded}
         else
-          attrs = new_room_attrs(room_id, owner_sub, visibility)
+          attrs = new_room_attrs(room_id, owner_sub, visibility, content_rating)
           commit_create_with_owner_quota(attrs, cap)
         end
 
@@ -573,7 +586,7 @@ defmodule World.Rooms do
     end
   end
 
-  defp new_room_attrs(room_id, owner_sub, visibility) do
+  defp new_room_attrs(room_id, owner_sub, visibility, content_rating) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     %{
@@ -581,6 +594,7 @@ defmodule World.Rooms do
       owner_sub: owner_sub,
       scene: DemoScene.build(),
       visibility: visibility,
+      content_rating: content_rating,
       wire_cap: generate_wire_cap(),
       room_key: generate_room_key_hex(),
       room_key_epoch: 0,

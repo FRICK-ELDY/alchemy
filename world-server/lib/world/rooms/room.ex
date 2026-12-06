@@ -5,7 +5,8 @@ defmodule World.Rooms.Room do
   Guarantees: `room_id` + `owner_sub` + DemoScene `scene` + `visibility` + `wire_cap` (x004e) +
   `room_key` (x0069) + `room_key_epoch` (x007e) + host session (`active_host_sub` / `state` /
   `host_lease_expires_at` · x0080) + `editor_subs` (x009d) + `session_overlay` /
-  `eligible_host_subs` (x009e) + handover candidate (x00a1) + `denied_subs` (x0105) survive restart.
+  `eligible_host_subs` (x009e) + handover candidate (x00a1) + `denied_subs` (x0105) +
+  `content_rating` (x0146; default `all_ages`) survive restart.
   Non-guarantees: Presence / physics pose; UGC edit history; previous-epoch key durability
   (grace is memory-only via `RoomKeyGrace`); seamless sim handoff of poses; Dash Permissions UI;
   overlay→canonical Save/merge; Moderator role; already-issued Room Token JWT immediate revoke.
@@ -45,6 +46,15 @@ defmodule World.Rooms.Room do
       default "public"
 
       constraints match: ~r/^(lan|private|friends|friends_plus|followers|followers_plus|public)$/
+    end
+
+    # x0146: 3-band zoning (`all_ages` | `adult_social` | `nsfw`). Set at create; promote is x0147.
+    attribute :content_rating, :string do
+      allow_nil? false
+      public? true
+      default "all_ages"
+
+      constraints match: ~r/^(all_ages|adult_social|nsfw)$/
     end
 
     # x004e: Zenoh key segment secret (base64url-ish [A-Za-z0-9_-]+).
@@ -163,6 +173,7 @@ defmodule World.Rooms.Room do
         :owner_sub,
         :scene,
         :visibility,
+        :content_rating,
         :wire_cap,
         :room_key,
         :room_key_epoch,

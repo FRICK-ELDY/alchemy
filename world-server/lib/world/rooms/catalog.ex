@@ -4,7 +4,7 @@ defmodule World.Rooms.Catalog do
 
   Guarantees: summaries never contain `room_key`, `wire_cap`, or scene; ACL via `RoomAccess`;
   kick deny-list omits the viewer (#406 / x0105); active state is derived from an unexpired
-  host lease.
+  host lease; `minor` viewers never see `adult_social` / `nsfw` rows (x0146).
 
   Non-guarantees: friendship-graph-aware scan windows; auth of the viewer (caller supplies `viewer_sub`).
 
@@ -12,6 +12,8 @@ defmodule World.Rooms.Catalog do
   """
 
   import World.Rooms.Internal, only: [decode_editor_subs: 1, lease_valid?: 1, storage_error: 2]
+
+  alias World.ContentRating
 
   @type room_id :: String.t()
   @type owner_sub :: String.t()
@@ -27,6 +29,11 @@ defmodule World.Rooms.Catalog do
   dropped by a global top-N of all rooms before ACL. Viewers on `denied_subs`
   do not see the room (#406).
 
+  x0146: pass `age_tier: "adult" | "minor"` (from the auth JWT). Rooms rated above
+  `all_ages` are dropped **in SQL per bucket** (so adult rooms cannot crowd out a minor's
+  `all_ages` window) and again at the ACL filter; the viewer's own adult-rated rooms are
+  also hidden from a minor. Omitted / unknown `age_tier` is treated as `"minor"` (fail-closed).
+
   Non-guarantees: social/lan candidates are still “newest N by visibility class”
   then ACL-filtered — a friend’s rarely-updated room may fall outside the social
   scan window (friendship-graph-aware scan is out of scope).
@@ -34,6 +41,7 @@ defmodule World.Rooms.Catalog do
   @type catalog_summary :: %{
           room_id: room_id(),
           visibility: String.t(),
+          content_rating: String.t(),
           owner_sub: owner_sub(),
           role_hint: String.t(),
           state: String.t(),
@@ -55,12 +63,15 @@ defmodule World.Rooms.Catalog do
       when is_binary(viewer_sub) and viewer_sub != "" and is_list(opts) do
     mine_only? = Keyword.get(opts, :mine_only, false) == true
     include_lan? = not mine_only? and WorldWeb.ClientIp.lan_eligible?(conn)
+    # x0146: fail-closed — a missing / unknown tier lists `all_ages` only.
+    age_tier = Keyword.get(opts, :age_tier)
+    ratings = ContentRating.allowed_for(age_tier)
 
-    case list_catalog_rows(viewer_sub, mine_only?, include_lan?) do
+    case list_catalog_rows(viewer_sub, mine_only?, include_lan?, ratings) do
       {:ok, rows} ->
         summaries =
           rows
-          |> Enum.filter(fn row -> catalog_visible?(conn, viewer_sub, row) end)
+          |> Enum.filter(fn row -> catalog_visible?(conn, viewer_sub, age_tier, row) end)
           |> Enum.map(fn row -> catalog_summary(viewer_sub, row) end)
           |> Enum.take(@catalog_result_limit)
 
@@ -73,16 +84,26 @@ defmodule World.Rooms.Catalog do
 
   def list_visible_summaries(_, _, _), do: {:error, :storage_error}
 
-  defp list_catalog_rows(viewer_sub, true, _include_lan?) do
+  # Test hooks: window sizes the SQL buckets / result are capped at.
+  @doc false
+  def public_limit, do: @catalog_public_limit
+
+  @doc false
+  def result_limit, do: @catalog_result_limit
+
+  defp list_catalog_rows(viewer_sub, true, _include_lan?, ratings) do
+    rating_ph = rating_placeholders(ratings)
+
     case World.Repo.query(
            """
-           SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs
+           SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating
            FROM rooms
            WHERE owner_sub = ?
+             AND content_rating IN (#{rating_ph})
            ORDER BY updated_at DESC
            LIMIT ?
            """,
-           [viewer_sub, @catalog_owned_limit]
+           [viewer_sub | ratings] ++ [@catalog_owned_limit]
          ) do
       {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, &catalog_row/1)}
       {:error, error} -> storage_error(error, :list_catalog_rows)
@@ -92,7 +113,9 @@ defmodule World.Rooms.Catalog do
       storage_error(e, :list_catalog_rows)
   end
 
-  defp list_catalog_rows(viewer_sub, false, include_lan?) do
+  defp list_catalog_rows(viewer_sub, false, include_lan?, ratings) do
+    rating_ph = rating_placeholders(ratings)
+
     social_vis =
       if include_lan? do
         ["friends", "friends_plus", "followers", "followers_plus", "lan"]
@@ -107,36 +130,39 @@ defmodule World.Rooms.Catalog do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     sql = """
-    SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs FROM (
-      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at, 0 AS pri FROM (
-        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at
+    SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating FROM (
+      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at, 0 AS pri FROM (
+        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at
         FROM rooms
         WHERE owner_sub = ?
           AND state = 'active'
           AND host_lease_expires_at IS NOT NULL
           AND host_lease_expires_at > ?
+          AND content_rating IN (#{rating_ph})
         ORDER BY updated_at DESC
         LIMIT ?
       )
       UNION
-      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at, 1 AS pri FROM (
-        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at
+      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at, 1 AS pri FROM (
+        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at
         FROM rooms
         WHERE visibility = 'public' AND owner_sub != ?
           AND state = 'active'
           AND host_lease_expires_at IS NOT NULL
           AND host_lease_expires_at > ?
+          AND content_rating IN (#{rating_ph})
         ORDER BY updated_at DESC
         LIMIT ?
       )
       UNION
-      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at, 2 AS pri FROM (
-        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, updated_at
+      SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at, 2 AS pri FROM (
+        SELECT room_id, owner_sub, visibility, state, active_host_sub, host_lease_expires_at, denied_subs, content_rating, updated_at
         FROM rooms
         WHERE visibility IN (#{placeholders}) AND owner_sub != ?
           AND state = 'active'
           AND host_lease_expires_at IS NOT NULL
           AND host_lease_expires_at > ?
+          AND content_rating IN (#{rating_ph})
         ORDER BY updated_at DESC
         LIMIT ?
       )
@@ -148,13 +174,16 @@ defmodule World.Rooms.Catalog do
       List.flatten([
         viewer_sub,
         now,
+        ratings,
         @catalog_owned_limit,
         viewer_sub,
         now,
+        ratings,
         @catalog_public_limit,
         social_vis,
         viewer_sub,
         now,
+        ratings,
         @catalog_social_limit
       ])
 
@@ -174,10 +203,11 @@ defmodule World.Rooms.Catalog do
          state,
          active_host_sub,
          host_lease_expires_at,
-         denied_subs
+         denied_subs,
+         content_rating
        ])
        when is_binary(room_id) and is_binary(owner_sub) and is_binary(visibility) and
-              is_binary(state) do
+              is_binary(state) and is_binary(content_rating) do
     %{
       room_id: room_id,
       owner_sub: owner_sub,
@@ -185,24 +215,38 @@ defmodule World.Rooms.Catalog do
       state: state,
       active_host_sub: active_host_sub,
       host_lease_expires_at: host_lease_expires_at,
-      denied_subs: denied_subs
+      denied_subs: denied_subs,
+      content_rating: content_rating
     }
   end
 
-  defp catalog_visible?(conn, viewer_sub, %{
+  defp rating_placeholders(ratings), do: Enum.map_join(ratings, ",", fn _ -> "?" end)
+
+  defp catalog_visible?(conn, viewer_sub, age_tier, %{
          owner_sub: owner_sub,
          visibility: visibility,
-         denied_subs: denied_subs
+         denied_subs: denied_subs,
+         content_rating: content_rating
        }) do
     # #406 / x0105: omit kick-denied viewers (same rule as Rooms.denied?/2 — owner never denied).
-    if owner_sub != viewer_sub and viewer_sub in decode_editor_subs(denied_subs) do
-      false
-    else
-      case World.RoomAccess.authorize(conn, owner_sub, viewer_sub, visibility) do
-        :ok -> true
-        # Fail closed for catalog: social outage / forbidden / lan → omit row.
-        _ -> false
-      end
+    # x0146: Hard AccessGate again after SQL (defense in depth; owner is not exempt).
+    cond do
+      ContentRating.authorize(content_rating, age_tier) != :ok ->
+        false
+
+      owner_sub != viewer_sub and viewer_sub in decode_editor_subs(denied_subs) ->
+        false
+
+      true ->
+        visibility_ok?(conn, owner_sub, viewer_sub, visibility)
+    end
+  end
+
+  defp visibility_ok?(conn, owner_sub, viewer_sub, visibility) do
+    case World.RoomAccess.authorize(conn, owner_sub, viewer_sub, visibility) do
+      :ok -> true
+      # Fail closed for catalog: social outage / forbidden / lan → omit row.
+      _ -> false
     end
   end
 
@@ -212,6 +256,7 @@ defmodule World.Rooms.Catalog do
     %{
       room_id: row.room_id,
       visibility: row.visibility,
+      content_rating: row.content_rating,
       owner_sub: row.owner_sub,
       role_hint: role_hint,
       state: effective_catalog_state(row),

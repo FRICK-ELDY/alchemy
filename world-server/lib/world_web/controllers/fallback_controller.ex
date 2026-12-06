@@ -39,6 +39,8 @@ defmodule WorldWeb.FallbackController do
     takeover_forbidden: {:forbidden, "takeover_forbidden"},
     # x0105: kick deny-list blocks Token issue (and related paths)
     sub_denied: {:forbidden, "sub_denied"},
+    # x0146: minor × adult_social / nsfw Hard AccessGate (create / show / Token / takeover / handover / handover accept)
+    content_rating_forbidden: {:forbidden, "content_rating_forbidden"},
     lan_required: {:forbidden, "lan_required"},
     spawn_ticket_required: {:forbidden, "spawn_ticket_required"},
     spawn_ticket_invalid: {:forbidden, "spawn_ticket_invalid"},
@@ -67,6 +69,7 @@ defmodule WorldWeb.FallbackController do
     # 422
     invalid_room_id: {:unprocessable_entity, "invalid_room_id"},
     invalid_visibility: {:unprocessable_entity, "invalid_visibility"},
+    invalid_content_rating: {:unprocessable_entity, "invalid_content_rating"},
     missing_owner: {:unprocessable_entity, "missing_owner"},
     invalid_eligible: {:unprocessable_entity, "invalid_eligible"},
     invalid_denied: {:unprocessable_entity, "invalid_denied"},
