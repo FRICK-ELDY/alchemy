@@ -18,6 +18,9 @@ defmodule World.Rooms.RoomKey do
   **x0147**: `promote_content_rating/3` raises `content_rating` (promote-only) and rotates in
   one epoch CAS; demote is refused, same rating is idempotent.
 
+  `promote_content_rating/3` does **not** decide age-tier access (HTTP layer), clear the active
+  host lease, or close the host-side prev-grace window for the old key.
+
   Non-guarantees: owner/auth policy beyond `owner_matches/2` on `rotate_room_key/2`; visibility
   parsing (`World.Rooms.set_visibility/3` orchestrates and calls `narrow_visibility_with_rotate/2`);
   already-issued Room Token JWT immediate revoke (host mutating paths re-check `denied?/2`).
