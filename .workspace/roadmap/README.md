@@ -368,7 +368,7 @@ depends_on: [x0006]
 | x014c | — | done | 接続メタデータ監査ログ＋90日自動パージ（`ConnectionAuditLog`） | [x014c-world-connection-audit-log.md](slices/x014c-world-connection-audit-log.md) |
 | x014d | — | done | `zenohd` 音声トピック ACL＋`PresenceAssignment.session_pub` 配信 | [x014d-relay-audio-acl-and-presence-spk.md](slices/x014d-relay-audio-acl-and-presence-spk.md) |
 | x014e | — | done | Pure Rust 音声 DSP セーフティコア（リミッター・VAD/DTX・近接減衰 0.6m） | [x014e-client-audio-dsp-safety-core.md](slices/x014e-client-audio-dsp-safety-core.md) |
-| x014f | — | planned | 60秒オンメモリ音声リングバッファ（`VoiceClipRingBuffer`） | [x014f-client-voice-ring-buffer.md](slices/x014f-client-voice-ring-buffer.md) |
+| x014f | — | done | 60秒オンメモリ音声リングバッファ（`VoiceClipRingBuffer`） | [x014f-client-voice-ring-buffer.md](slices/x014f-client-voice-ring-buffer.md) |
 | x0150 | — | planned | 音声デバイス I/O＋Opus 境界（依存承認済み） | [x0150-client-audio-io-opus-backend.md](slices/x0150-client-audio-io-opus-backend.md) |
 | x0151 | — | planned | Zenoh 音声送受信バス＋待機音も止めるローカルミュート | [x0151-client-zenoh-voice-bus-and-fast-mute.md](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md) |
 | x0152 | — | planned | パーソナルスペース減衰連動＋音声 UI（話者表示・PTT・Safe Mode・永続ブロック） | [x0152-client-personal-space-and-voice-ui.md](slices/x0152-client-personal-space-and-voice-ui.md) |

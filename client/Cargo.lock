@@ -163,6 +163,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "alchemy-voice-clip"
+version = "0.1.0"
+dependencies = [
+ "alchemy-protocol",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
