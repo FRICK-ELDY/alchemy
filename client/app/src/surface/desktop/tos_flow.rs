@@ -127,15 +127,17 @@ pub(super) fn accept(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mu
     spawn_auth_http(move || {
         let outcome = match auth::accept_tos(&auth_url, &access, &version) {
             Ok(TosAccept::Accepted(session)) => {
-                if !shared_job.auth_work_is_current(epoch) {
-                    return;
-                }
+                // Auth revoked the presented access token (swap, not renewal), so the new one
+                // must be applied even if Leave / Rejoin bumped the epoch meanwhile. The only
+                // thing that may stop it is the session being gone or replaced: Logout clears
+                // the gate (never resurrect it), a background refresh swapped the access token
+                // (keep that one; the next join re-asks consent, which is idempotent).
                 // Clone push payload under lock, then release before IPC retry (x009f).
                 let push = {
                     let Ok(mut gate) = shared_job.auth.lock() else {
                         return;
                     };
-                    if !shared_job.auth_work_is_current(epoch) {
+                    if gate.access_token.as_deref() != Some(access.as_str()) {
                         return;
                     }
                     gate.apply_reconsent_session(session);
@@ -150,9 +152,8 @@ pub(super) fn accept(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mu
                         .push_access_token_retry(&tok, exp);
                 }
                 // Unlike login / register there is **no rollback** here: the gate already held a
-                // valid session for this user (access + refresh) before the swap, and Leave /
-                // Rejoin also bump the epoch. Logout clears the session itself after its bump.
-                // A stale epoch just drops the UI outcome (the new token stays applied).
+                // valid session for this user (access + refresh) before the swap. A stale epoch
+                // only drops the UI outcome below (the new token stays applied).
                 Ok(TosAcceptOutcome::Accepted)
             }
             Ok(TosAccept::Stale(info)) => Ok(TosAcceptOutcome::Stale(info)),

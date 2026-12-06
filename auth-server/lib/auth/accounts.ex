@@ -124,27 +124,41 @@ defmodule Auth.Accounts do
   The returned session has no refresh token: the caller's existing refresh token stays valid
   and its next rotation mints a JWT carrying the updated `tos_version`.
 
-  The returned token never outlives the presented one (`:max_exp`, Unix seconds): re-consent is a
-  swap, not a renewal, so it cannot extend a session or bypass refresh rotation / revocation.
-  A user who already agreed to this version is not written again (idempotent retry).
+  `presented_claims` are the verified claims of the access token that called the API. Re-consent
+  is a **swap, not a renewal**: the returned token never outlives the presented one (`exp` is
+  capped, `{:error, :token_expired}` once it is reached) and the presented `jti` is revoked, so
+  it cannot extend a session, fork it into parallel tokens, or bypass refresh rotation /
+  revocation. A user who already agreed to this version is not written again (idempotent retry).
+  Claims without an integer `exp` / binary `jti` are refused (`{:error, :invalid_token_claims}`).
 
   Non-guarantee: previously issued access tokens keep their old `tos_version` claim until they
   expire (world keeps refusing them; the client swaps in the returned token).
   """
-  @spec accept_tos(User.t(), term(), keyword()) ::
+  @spec accept_tos(User.t(), term(), map()) ::
           {:ok, session()}
           | {:error, {:stale_tos_version, Auth.Tos.info()}}
+          | {:error, :token_expired | :invalid_token_claims}
           | {:error, Ash.Error.t()}
           | {:error, any()}
-  def accept_tos(%User{} = user, presented_version, opts \\ []) do
+  def accept_tos(%User{} = user, presented_version, %{"exp" => exp, "jti" => jti})
+      when is_integer(exp) and is_binary(jti) do
     if presented_version == Auth.Tos.current_version() do
-      with {:ok, updated} <- record_tos_agreement(user, presented_version) do
-        issue_session(updated, false, max_exp: Keyword.get(opts, :max_exp))
+      with {:ok, updated} <- record_tos_agreement(user, presented_version),
+           {:ok, session} <- issue_session(updated, false, max_exp: exp),
+           {:ok, _revoked} <-
+             TokenRevocation.revoke(%{
+               jti: jti,
+               user_id: user.id,
+               expires_at: DateTime.from_unix!(exp)
+             }) do
+        {:ok, session}
       end
     else
       {:error, {:stale_tos_version, Auth.Tos.info()}}
     end
   end
+
+  def accept_tos(%User{}, _presented_version, _claims), do: {:error, :invalid_token_claims}
 
   defp record_tos_agreement(%User{tos_version: version} = user, version) when is_binary(version),
     do: {:ok, user}

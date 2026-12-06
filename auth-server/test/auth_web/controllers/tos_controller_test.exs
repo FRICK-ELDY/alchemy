@@ -179,8 +179,14 @@ defmodule AuthWeb.TosControllerTest do
   test "action rejects a stale version even if the controller check were bypassed", %{user: user} do
     before = stored_tos(user)
 
-    assert {:error, %Ash.Error.Invalid{}} =
+    assert {:error, %Ash.Error.Invalid{errors: errors}} =
              Auth.Accounts.User.accept_tos(user, %{tos_version: "2019-01-01", tos_agreed: true})
+
+    # The controller maps exactly this shape to 409 (defense in depth), so pin it.
+    assert Enum.any?(
+             errors,
+             &match?(%Ash.Error.Changes.InvalidArgument{field: :tos_version}, &1)
+           )
 
     assert stored_tos(user) == before
   end
@@ -189,10 +195,10 @@ defmodule AuthWeb.TosControllerTest do
     test "the re-issued JWT never outlives the presented one (even when chained)", %{user: user} do
       :ok = downgrade_tos!(user, @stale_version)
       current = Auth.Tos.current_version()
-      now = System.system_time(:second)
-      presented_exp = now + 30
+      presented_exp = System.system_time(:second) + 30
 
-      {:ok, short_token, _jti, 30} = Auth.Token.generate(user, max_exp: presented_exp)
+      {:ok, short_token, _jti, ttl} = Auth.Token.generate(user, max_exp: presented_exp)
+      assert ttl in 29..30
       assert claims_of(short_token)["exp"] == presented_exp
 
       conn = put_req_header(build_conn(), "authorization", "Bearer " <> short_token)
@@ -218,10 +224,44 @@ defmodule AuthWeb.TosControllerTest do
       end)
     end
 
+    test "the presented JWT is revoked: a swap cannot be forked into parallel tokens" do
+      {conn, login_body} = login_conn("tos@example.com")
+      current = Auth.Tos.current_version()
+      params = %{"tos_version" => current, "tos_agreed" => true}
+
+      assert %{"access_token" => new_token} =
+               conn |> post(~p"/api/v1/auth/tos", params) |> json_response(200)
+
+      # Same (now revoked) token cannot mint a second one nor reach any other route.
+      assert conn |> post(~p"/api/v1/auth/tos", params) |> json_response(401)
+      assert conn |> get(~p"/api/v1/auth/me") |> json_response(401)
+
+      # The replacement works, and the user's refresh token is unaffected.
+      assert build_conn()
+             |> put_req_header("authorization", "Bearer " <> new_token)
+             |> get(~p"/api/v1/auth/me")
+             |> json_response(200)
+
+      assert build_conn()
+             |> post(~p"/api/v1/auth/refresh", %{"refresh_token" => login_body["refresh_token"]})
+             |> json_response(200)
+    end
+
     test "an already-agreed user retrying is idempotent (no second write)", %{user: user} do
+      # Agreed to the current version a while ago: a rewrite would move `tos_agreed_at`.
+      past = ~U[2024-01-02 03:04:05Z]
+
+      Ecto.Adapters.SQL.query!(
+        Auth.Repo,
+        "UPDATE users SET tos_version = $1, tos_agreed_at = $2 WHERE id = $3",
+        [Auth.Tos.current_version(), past, Ecto.UUID.dump!(user.id)]
+      )
+
       {conn, _} = login_conn("tos@example.com")
       current = Auth.Tos.current_version()
       before = stored_tos(user)
+      assert {^current, %DateTime{} = at} = before
+      assert DateTime.compare(at, past) == :eq
 
       assert %{"access_token" => token} =
                conn

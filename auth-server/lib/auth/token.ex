@@ -14,17 +14,24 @@ defmodule Auth.Token do
 
   Options:
 
-    * `:max_exp` — Unix-seconds ceiling for `exp`. The token never outlives it, so a flow that
-      swaps one access token for another (x014a re-consent) cannot extend the session; `expires_in`
-      is the remaining lifetime (at least 1 second).
+    * `:max_exp` — Unix-seconds ceiling for `exp`. The token **never** outlives it, so a flow that
+      swaps one access token for another (x014a re-consent) cannot extend the session; there is no
+      minimum lifetime: when the ceiling is already reached the result is `{:error, :token_expired}`
+      (see `cap_ttl/3`). `expires_in` is the remaining lifetime.
   """
   @spec generate(User.t(), keyword()) ::
           {:ok, String.t(), String.t(), non_neg_integer()} | {:error, any()}
   def generate(%User{} = user, opts \\ []) do
     jti = Ecto.UUID.generate()
     configured_ttl = Application.fetch_env!(:auth, :jwt_ttl_seconds)
-    {ttl, exp_claim} = capped_ttl(configured_ttl, Keyword.get(opts, :max_exp))
 
+    with {:ok, ttl, exp_claim} <-
+           cap_ttl(Joken.current_time(), configured_ttl, Keyword.get(opts, :max_exp)) do
+      sign(user, jti, ttl, exp_claim)
+    end
+  end
+
+  defp sign(%User{} = user, jti, ttl, exp_claim) do
     extra_claims =
       Map.merge(exp_claim, %{
         "sub" => user.id,
@@ -44,13 +51,26 @@ defmodule Auth.Token do
     end
   end
 
-  # Without a ceiling the configured TTL applies and Joken stamps `exp` itself.
-  defp capped_ttl(configured_ttl, nil), do: {configured_ttl, %{}}
+  @doc """
+  Pure lifetime math for `generate/2` (`now` / `max_exp` are Unix seconds).
 
-  defp capped_ttl(configured_ttl, max_exp) when is_integer(max_exp) do
-    now = Joken.current_time()
+  Without a ceiling the configured TTL applies and Joken stamps `exp` itself. With one, `exp` is
+  `min(now + ttl, max_exp)` and is never rounded **up**: a ceiling at or before `now` is
+  `{:error, :token_expired}` (a 1-second floor would let repeated swaps at second boundaries walk
+  the expiry forward forever).
+  """
+  @spec cap_ttl(integer(), pos_integer(), integer() | nil) ::
+          {:ok, pos_integer(), map()} | {:error, :token_expired}
+  def cap_ttl(_now, configured_ttl, nil), do: {:ok, configured_ttl, %{}}
+
+  def cap_ttl(now, configured_ttl, max_exp) when is_integer(max_exp) do
     exp = min(now + configured_ttl, max_exp)
-    {max(exp - now, 1), %{"exp" => max(exp, now + 1)}}
+
+    if exp > now do
+      {:ok, exp - now, %{"exp" => exp}}
+    else
+      {:error, :token_expired}
+    end
   end
 
   @doc """

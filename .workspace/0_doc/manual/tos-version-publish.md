@@ -41,7 +41,7 @@ env を使わない場合は `auth-server/config/config.exs`（`tos_version` / `
 | 提示後に公開版が A→B へ変わった | `POST /tos` が `409`（最新版・URL を返す）。**何も記録しない** | client が B を再提示。**再度の明示操作**後にのみ同意（A への同意を B として記録しない） |
 | 既発行 Room Token | 失効しない（TTL 満了・次回更新で遮断） | 保証外（[trust-boundary.md](../architecture/trust-boundary.md)） |
 
-再同意 API は refresh token を発行しない。client は既存の refresh token を保持し、その次回ローテーションで更新済み `tos_version` の JWT が出る。
+再同意 API は**提示した access JWT との交換**であり、新 JWT の `exp` は提示 JWT を超えず、提示 JWT は失効する（延長・複製不可）。残寿命が尽きた JWT は `401`（再ログイン / refresh）。登録（`POST /register`）は提示版ではなく書込時点の公開版を記録する。再同意 API は refresh token を発行しない。client は既存の refresh token を保持し、その次回ローテーションで更新済み `tos_version` の JWT が出る。
 
 ## 通報用の一時保持・提出先の案内（初回通話前）
 

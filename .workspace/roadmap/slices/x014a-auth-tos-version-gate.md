@@ -15,7 +15,7 @@
 | `auth-server` 発行 JWT にユーザーの同意済み `tos_version` クレームを含め、検証スキーマで検査する | Stage 1 / Stage 2（課金・電気通信事業届出）の環境変数コード切替（§5.3: 運用と ToS 版で管理） |
 | 認証済みユーザーが、クライアントに提示された版 `tos_version` と明示同意を送って新セッション JWT を得る API（`POST /api/v1/auth/tos`）を提供する。最新の公開版と一致しない場合は `409` と最新版の版番号・版固定 URL を返し、同意履歴を更新しない | 生年月日・`age_tier` の変更手段、規約同意だけでの適法性・保護者同意の保証 |
 | `world-server` が設定された `required_tos_version` と JWT `tos_version` を照合し、不一致・欠落時は Room Token / Allocation 発行を `403 tos_reconsent_required` で fail-closed 拒否する | 既発行 Room Token の即時失効（TTL 満了または次回更新で遮断） |
-| `client` が `tos_reconsent_required` を受けた際、規約 URL 表示と明示同意操作から再同意 API を呼んで復帰できる最小 UI を持つ | 規約全文のインゲーム HTML レンダリング |
+| `client` が `tos_reconsent_required` を受けた際、規約 URL 表示と明示同意操作から再同意 API を呼んで復帰できる最小 UI を持つ | 規約全文のインゲーム HTML レンダリング；XR 単独での再同意 UI（Desktop 側で行う）；登録時の版束縛（登録は書込時点の公開版を記録し、版束縛は再同意 API のみ） |
 
 ---
 

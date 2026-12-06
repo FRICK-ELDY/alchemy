@@ -154,19 +154,24 @@ defmodule AuthWeb.AuthController do
   def accept_tos(conn, %{"tos_version" => version, "tos_agreed" => true})
       when is_binary(version) and version != "" do
     user = conn.assigns.current_user
-    # The swapped-in token must not outlive the presented one (no session extension).
-    max_exp = conn.assigns.token_claims["exp"]
 
-    case Accounts.accept_tos(user, version, max_exp: max_exp) do
+    # Swap, not renewal: the new token is capped at the presented one's `exp` and the presented
+    # `jti` is revoked (see `Accounts.accept_tos/3`).
+    case Accounts.accept_tos(user, version, conn.assigns.token_claims) do
       {:ok, session} ->
         json(conn, session)
+
+      {:error, reason} when reason in [:token_expired, :invalid_token_claims] ->
+        conn
+        |> put_status(:unauthorized)
+        |> json(%{errors: %{detail: "Access token cannot be exchanged"}})
 
       {:error, {:stale_tos_version, info}} ->
         stale_tos_response(conn, info)
 
       {:error, %Ash.Error.Invalid{} = error} ->
-        # The action-level guard can also see a version published between the controller check
-        # and the write (rolling deploy): answer it like the controller check, not as a 422.
+        # Defense in depth: if the action-level guard (`CurrentTosVersion`) ever rejects a stale
+        # version past the check above, answer it like that check (409), not as a 422.
         if stale_tos_argument?(error) do
           stale_tos_response(conn, Auth.Tos.info())
         else

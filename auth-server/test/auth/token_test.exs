@@ -60,6 +60,34 @@ defmodule Auth.TokenTest do
     assert {:ok, %{"tos_version" => "2020-01-01"}, _} = Token.verify(token)
   end
 
+  describe "cap_ttl/3 (re-consent swap lifetime · x014a)" do
+    test "without a ceiling the configured TTL applies" do
+      assert {:ok, 900, %{}} = Token.cap_ttl(1_000, 900, nil)
+    end
+
+    test "exp is min(now + ttl, max_exp) and never rounded up" do
+      assert {:ok, 900, %{"exp" => 1_900}} = Token.cap_ttl(1_000, 900, 5_000)
+      assert {:ok, 30, %{"exp" => 1_030}} = Token.cap_ttl(1_000, 900, 1_030)
+      assert {:ok, 1, %{"exp" => 1_001}} = Token.cap_ttl(1_000, 900, 1_001)
+    end
+
+    test "a ceiling at or before now has no lifetime left (no 1-second floor)" do
+      assert {:error, :token_expired} = Token.cap_ttl(1_000, 900, 1_000)
+      assert {:error, :token_expired} = Token.cap_ttl(1_000, 900, 999)
+      assert {:error, :token_expired} = Token.cap_ttl(1_000, 900, 0)
+    end
+
+    test "generate/2 refuses an exhausted ceiling and signs the capped exp", %{user: user} do
+      now = Joken.current_time()
+      assert {:error, :token_expired} = Token.generate(user, max_exp: now - 1)
+
+      assert {:ok, token, _jti, ttl} = Token.generate(user, max_exp: now + 60)
+      assert ttl in 59..60
+      assert {:ok, %{"exp" => exp}, _user} = Token.verify(token)
+      assert exp == now + 60
+    end
+  end
+
   test "rejects tokens missing tos_version", %{user: user} do
     assert {:ok, token, _} = sign_access_token(user, %{"age_tier" => "adult"})
     assert {:error, {:token_validation_failed, :missing_tos_version}} = Token.verify(token)
