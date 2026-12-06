@@ -65,7 +65,9 @@ defmodule World.Rooms do
   **x0146**: `content_rating` (`all_ages` default | `adult_social` | `nsfw`) is set at
   `create/4`; the age-tier Hard AccessGate (`World.ContentRating.authorize/2`) is applied by
   the HTTP layer, and `list_visible_summaries/3` takes `age_tier:` (fail-closed minor).
-  There is no rating update path here (promote + key rotate is x0147).
+  **x0147**: `promote_content_rating/3` (owner; stricter band only) bumps `room_key_epoch` in
+  the same CAS; demote is refused. Already-issued Room Tokens are not individually revoked —
+  re-issue is refused for minors by the x0146 gate.
   Non-guarantees: full UGC editor; multi-node replication; Postgres (swap path documented);
   entity_id remap on Save collision (reject instead);
   live Reparent/SetField / Spawn CAS (host tip only until Save);
@@ -660,6 +662,9 @@ defmodule World.Rooms do
   # RoomKey (rotate / grace · `World.Rooms.RoomKey`)
   @doc "See `World.Rooms.RoomKey.rotate_room_key/2`."
   defdelegate rotate_room_key(room_id, sub), to: RoomKey
+
+  @doc "See `World.Rooms.RoomKey.promote_content_rating/3` (x0147; promote-only + key rotate)."
+  defdelegate promote_content_rating(room_id, owner_sub, rating), to: RoomKey
 
   @doc "See `World.Rooms.RoomKey.rotate_for_relation_change/2` / `/3` (x00a0 / x00d7)."
   defdelegate rotate_for_relation_change(sub_a, sub_b), to: RoomKey

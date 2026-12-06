@@ -157,6 +157,38 @@ defmodule WorldWeb.Plugs.RateLimitTest do
     assert %{"errors" => %{"detail" => "Too Many Requests"}} = json_response(conn, 429)
   end
 
+  test "PUT content_rating shares the room_visibility budget (x0147)", %{
+    conn: conn,
+    signer: signer
+  } do
+    sub = "78787878-7878-7878-7878-787878787878"
+
+    assert %{"room_id" => "rl-rating-room"} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, sub)
+             |> post("/api/v1/rooms", %{room_id: "rl-rating-room"})
+             |> json_response(201)
+
+    RateLimit.reset()
+
+    # Same-rating promote is a 200 no-op, so only the limiter can turn the 3rd call into 429.
+    for _ <- 1..2 do
+      c =
+        build_conn()
+        |> TestAuthHelpers.put_auth(signer, sub)
+        |> put("/api/v1/rooms/rl-rating-room/content_rating", %{content_rating: "all_ages"})
+
+      assert json_response(c, 200)
+    end
+
+    conn =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, sub)
+      |> put("/api/v1/rooms/rl-rating-room/content_rating", %{content_rating: "all_ages"})
+
+    assert %{"errors" => %{"detail" => "Too Many Requests"}} = json_response(conn, 429)
+  end
+
   test "returns 429 when room_visibility user limit is exceeded", %{conn: conn, signer: signer} do
     sub = "77777777-7777-7777-7777-777777777777"
 

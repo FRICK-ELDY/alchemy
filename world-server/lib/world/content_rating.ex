@@ -11,7 +11,8 @@ defmodule World.ContentRating do
   catalog, Token / Allocation issue, show, takeover, handover / accept and create paths
   agree: a `"minor"` viewer never passes an adult rating.
   Non-guarantees: real-world age proof (the tier is self-declared and carried by the auth
-  JWT — see `World.AgeTier`); federation / P2P policy; promote-time eviction (x0147).
+  JWT — see `World.AgeTier`); federation / P2P policy. Promote-time key rotation lives in
+  `World.Rooms.RoomKey.promote_content_rating/3` (x0147); `rank/1` only orders the bands.
   """
 
   @ratings ~w(all_ages adult_social nsfw)
@@ -36,6 +37,19 @@ defmodule World.ContentRating do
   end
 
   def parse(_), do: {:error, :invalid_content_rating}
+
+  @doc """
+  Strictness order (`all_ages` < `adult_social` < `nsfw`) for promote-only changes (x0147).
+  Raises on an invalid rating — callers must `parse/1` first.
+  """
+  @spec rank(t()) :: 0..2
+  def rank("all_ages"), do: 0
+  def rank("adult_social"), do: 1
+  def rank("nsfw"), do: 2
+
+  @doc "True when `to` is strictly stricter than `from` (a promotion, x0147)."
+  @spec promotion?(t(), t()) :: boolean()
+  def promotion?(from, to), do: rank(to) > rank(from)
 
   @doc """
   Ratings a viewer of `age_tier` may list / enter. Fail-closed: anything other than
