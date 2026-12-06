@@ -45,5 +45,6 @@
 
 - [x0145](x0145-auth-age-tier-jwt.md) auth Age Gate + JWT `age_tier`
 - [x0146](x0146-world-content-rating-gate.md) world カタログ／入室ゲート
+- [x0149](x0149-audio-wire-contract.md) 音声ワイヤ契約と Ed25519 送信者署名
 
 ← [目次](../README.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

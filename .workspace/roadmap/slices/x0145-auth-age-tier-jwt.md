@@ -38,5 +38,6 @@
 
 - [x0146](x0146-world-content-rating-gate.md) world が JWT `age_tier` を読む
 - [x0148](x0148-client-minor-zoning-ui.md) client UI が `age_tier` を読む
+- [x014a](x014a-auth-tos-version-gate.md) 利用規約バージョン強制と再同意ゲート
 
 ← [目次](../README.md) · [x0144](x0144-zoning-wire-enums.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

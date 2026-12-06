@@ -25,6 +25,7 @@ ignore = [
 ]
 
 [licenses]
+# x0150 (human-approved 2026-12-06): cpal (Apache-2.0), opus (MIT/Apache-2.0), opusic-sys / bundled libopus (BSD-3-Clause) fit the allow list below.
 confidence-threshold = 0.8
 allow = [
   "MIT",

@@ -51,6 +51,7 @@
 
 ## 後続
 
-- 音声セーフティ・通報 UI は親文書の後続未発行帯
+- [x0152](x0152-client-personal-space-and-voice-ui.md) パーソナルスペース減衰連動＋音声・ミュート・minor ロック UI
+- [x0154](x0154-client-voice-report-ui-and-wan-e2e.md) 当事者音声通報 UI＋WAN E2E
 
 ← [目次](../README.md) · [x0145](x0145-auth-age-tier-jwt.md) · [x0146](x0146-world-content-rating-gate.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

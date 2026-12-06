@@ -51,6 +51,8 @@
 
 ## 後続
 
-- 音声・P2P・監査・通報は親文書の後続未発行帯
+- [x014b](x014b-world-voice-p2p-gate.md) world 音声経路門番（`allow_p2p: false`）
+- [x014c](x014c-world-connection-audit-log.md) 接続メタデータ監査ログ（90日自動パージ）
+- [x0153](x0153-world-voice-report-api.md) 当事者録音クリップ通報受付 API
 
 ← [目次](../README.md) · [x0146](x0146-world-content-rating-gate.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

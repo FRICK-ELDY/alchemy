@@ -1,0 +1,42 @@
+# x0154 — 当事者音声通報 UI と WAN 音声・未成年保護 E2E
+
+> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `planned` · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
+
+体感 1 文: 相手の声を先に止め、退出後でも音声あり・なしを選んで通報できる。
+
+根拠: [Protection_of_Minors_in_Calling_Services.md](../Protection_of_Minors_in_Calling_Services.md) Phase 3.4 · Phase 5.2 · [x014f](x014f-client-voice-ring-buffer.md) · [x0152](x0152-client-personal-space-and-voice-ui.md) · [x0153](x0153-world-voice-report-api.md)
+
+---
+
+## 保証する / しない（本スライス）
+
+| 保証する | 保証しない |
+|:---|:---|
+| Desktop / VR の参加者行・最近の参加者から対象と理由を選び、2段階確認を経て、音声なし、または最大60秒の対象音声を添えて非同期送信できる。本人の送信音声は別の明示選択（既定 OFF）にする | 確定前のアップロード、同席した第三者全員の録音の一括添付 |
+| ミュート／ブロックは送信確認なしで使える。退出前に「通報用に保持して退出」を明示操作した場合のみ、対象の RAM 下書きを退出後も最大5分使える。保持しなかった場合や期限切れ後も、直近の参加者メタデータから音声なし通報に進める。最近の参加者は同じログイン内の有界なメモリ履歴とする | 自動録音延長・ディスク保存、通報審査結果の通知センター |
+| Hermetic Compose WAN E2E で、(1) `zenohd` 経由の AEAD + Ed25519 署名付き音声送受信、(2) 同室参加者による `sender_sub` 詐称フレームの署名検証破棄、(3) `minor` の `allow_p2p == false` と `ConnectionAuditLog` 記録、(4) 当事者通報の `world-server` 帰属検証成功と偽造クリップ拒否、(5) ミュート済みユーザーが他人のキー式で送るすり抜けの破棄を自動検証する | 実マイク・実スピーカーハードウェアを伴う CI 実行（E2E は合成フレーム／ヘッドレスバックエンドで検証） |
+| **負荷・遅延の計測**: Compose は時刻基準を共有した合成入力の送信→ミキサー投入を測る。参加者30人・同時発話5人を負荷シナリオとし、ロス／混雑下も含め p50 / p95、音切れ、帯域、署名検証 CPU、空間同期への影響を記録する。口から耳まで・実際のミュート停止は Desktop と実 HMD の別計測とする | 合成値による実機音質の保証、未計測の30人を公開上限とすること |
+| 親計画書 [Protection_of_Minors_in_Calling_Services.md](../Protection_of_Minors_in_Calling_Services.md) と [trust-boundary.md](../../0_doc/architecture/trust-boundary.md) の最終整合を更新する | ダイレクト P2P 実接続（後続波）・連合リモートカタログ |
+
+---
+
+## Phase
+
+| Phase | 内容 | 状態 |
+|:---|:---|:---|
+| 0 | Slice + 目次 | **done** |
+| 1 | Dash 音声通報 UI + 非同期 HTTP 送信 + 単体テスト | planned |
+| 2 | `e2e-probe` / Compose WAN E2E（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系）+ 負荷・遅延計測 + 正本文書クローズ | planned |
+
+## 完了条件
+
+1. ユーザーが明示的に通報確定を押さない限り、`POST /api/v1/moderation/voice_reports` が一度も呼ばれない。
+2. 相手の退出後、自分の退出後（下書きあり／なし）、下書き期限切れで意図どおりの添付または音声なし通報ができる。エラー時は送信内容を示し、再試行で重複受付しない。確定画面に対象、添付範囲、本人音声の有無、送信先を表示する。
+3. WAN E2E スクリプトで上記 5 シナリオ（正常通話中継・同室なりすまし破棄・minor P2P 無効＋監査ログ・通報成功＋偽造拒否・ミュートすり抜け破棄）がすべて緑で通る。
+4. 負荷・遅延 E2E が p50 / p95 遅延・帯域・検証 CPU 時間を出力し、結果が親計画書 §6 の数値目標欄に記録される。
+5. 通常時・Relay 切断時に実接続先を確認し、直接通信へフォールバックしないこと、再接続で自マイクが再開しないことを検証する。ミュート時は受信数だけでなく待機音・ミキサー出力も検証する。
+6. アーキテクチャ正本（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）とロードマップ目次の状態が最新化される。
+7. クローズドαの E2E では、鍵世代変更を検知した端末が停止し、新世代へ切替後に旧鍵の音声を受理しないことを確認する。公開判定では別に、昇格拒否／別ルーム化、キック時の停止境界、空間ホストからの鍵分離と帰属、未成年向け可聴範囲、通報審査の運用を [親文書 §6.4](../Protection_of_Minors_in_Calling_Services.md#64-公開音声の判定条件) に沿って検証する。
+8. 規約を提示した版と同意先が一致すること、版切替後の再提示を検証する。対象ユーザーの音声がない場合でもミュート／ブロック／通報は使え、規約再同意待ちで直近の被害を報告できなくならないことを確認する。
+
+← [目次](../README.md) · [x014f](x014f-client-voice-ring-buffer.md) · [x0152](x0152-client-personal-space-and-voice-ui.md) · [x0153](x0153-world-voice-report-api.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

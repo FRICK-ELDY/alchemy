@@ -58,3 +58,7 @@ glam = "0.29"
 wide = "0.7"
 openxr = "0.22"
 ash = "0.38"
+# Human-approved (2026-12-06): Apache-2.0; OS audio device I/O (x0150). Linux build needs libasound2-dev.
+cpal = "0.18"
+# Human-approved (2026-12-06): MIT/Apache-2.0; libopus FFI via opusic-sys (BSD-3-Clause, bundled build needs cmake + C toolchain). Use only from client/audio-io (x0150).
+opus = "0.4"
