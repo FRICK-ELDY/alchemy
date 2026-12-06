@@ -147,6 +147,13 @@ fn ingest_manifest_envelope(
                     } => {
                         *host_slot = watermarks.host_pub;
                         *gen_slot = watermarks.manifest_gen_rev;
+                        if generation_changed {
+                            // Raised while the watermark lock is held, lowered by
+                            // `reset_for_host_generation`: voice must not arm in between (x0151).
+                            shared
+                                .host_rotation_in_flight
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
                         // x007a: always log Accept; room_jti=missing if token not ready yet.
                         let room_jti = shared
                             .auth

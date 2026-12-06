@@ -515,6 +515,10 @@ pub struct SharedState {
     /// One-shot: allocate wrote new `ZENOH_TLS_*`; next `bind_room_after_join` must reopen.
     /// Env alone must not trigger reopen (would orphan subscribers on an already-running bus).
     pub mtls_reopen_pending: std::sync::atomic::AtomicBool,
+    /// Raised by the Manifest apply (under the Manifest watermark lock) when the host generation
+    /// advanced, lowered when [`Self::reset_for_host_generation`] finished renewing the Intent
+    /// session (or on Leave). Voice (x0151) never arms while it is up.
+    pub host_rotation_in_flight: std::sync::atomic::AtomicBool,
     /// World JWKS cache (retargeted when onboarding switches operator).
     pub world_jwks: Arc<alchemy_client_trust::WorldJwks>,
     /// World JWKS verifiers for Manifest path (needed for late Home→Join bus start).
@@ -610,6 +614,8 @@ pub struct SharedState {
     /// Peer `sub → (entity_id, session_pub)` from verified Presence (x014d; voice verify in x0151).
     pub presence_peer_sessions:
         Mutex<std::collections::HashMap<String, crate::peer_presence::PeerSession>>,
+    /// Voice policy (mute / block / mic) + RAM-only report ring (x0151). Cleared on Leave.
+    pub voice: crate::voice_control::VoiceRuntime,
     /// Zero-Base Epoch Prev/Curr snapshots + Hierarchy / X-Ray (Ring 3 view).
     pub epoch: crate::epoch_view::EpochViewState,
     /// Local user_root / Grab prediction vs host authority (x00ab).
@@ -672,8 +678,6 @@ impl SharedState {
 
     /// Announced `(entity_id, session_pub)` for a remote peer `sub` (x014d).
     /// `None` if the peer is unknown or the host has not announced its key.
-    // Consumer lands with x0151 (voice receive); covered by unit tests until then.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn peer_session(&self, sub: &str) -> Option<crate::peer_presence::PeerSession> {
         self.presence_peer_sessions
             .lock()
@@ -1654,6 +1658,8 @@ impl SharedState {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.mtls_reopen_pending
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.host_rotation_in_flight
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         // Lock order: auth → intent_session → pending (matches Token commit paths).
         if let Ok(mut auth) = self.auth.lock() {
             auth.clear_room();
@@ -1706,6 +1712,7 @@ impl SharedState {
         if let Ok(mut peers) = self.presence_peer_sessions.lock() {
             peers.clear();
         }
+        self.voice.on_room_left();
         if let Ok(mut world) = self.world.lock() {
             *world = WorldView::default();
         }
@@ -1756,7 +1763,13 @@ impl SharedState {
             *slot = None;
         }
 
-        let Some((session_pub_b64, access)) = self.try_install_pending_for_generation() else {
+        let installed = self.try_install_pending_for_generation();
+        // The pending Intent session now exists (or there is nothing to renew) and the Presence
+        // watermark is cleared: both keep voice unarmed from here on, so the flag must not stay
+        // up across the blocking Room Token request below (x0151).
+        self.host_rotation_in_flight
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let Some((session_pub_b64, access)) = installed else {
             return;
         };
 
@@ -3367,6 +3380,53 @@ mod eye_display_tests {
         assert!(
             call < next_fn,
             "leave_room_local must call reset_camera_look(&self.look) (#327)"
+        );
+    }
+
+    /// Wiring (x0151): Leave stops the voice threads and frees the report ring
+    /// (`VoiceRuntime::on_room_left` behavior is covered in `voice_control` / `bus::audio`).
+    #[test]
+    fn leave_room_local_ends_voice() {
+        let src = include_str!("scene.rs");
+        let leave = src
+            .find("pub fn leave_room_local(&self)")
+            .expect("leave_room_local");
+        let call = src[leave..]
+            .find("self.voice.on_room_left()")
+            .expect("voice.on_room_left call inside leave_room_local");
+        let next_fn = src[leave + 1..].find("\n    pub fn ").unwrap_or(usize::MAX);
+        assert!(
+            call < next_fn,
+            "leave_room_local must call self.voice.on_room_left() (x0151)"
+        );
+    }
+
+    /// Wiring (x0151): the rotation flag that keeps voice unarmed between the Manifest accepting
+    /// a new host generation and the Intent session renewal is lowered by the reset and by Leave,
+    /// and raised by the Manifest apply.
+    #[test]
+    fn host_rotation_flag_is_raised_by_manifest_and_lowered_by_reset_and_leave() {
+        let scene = include_str!("scene.rs");
+        for (name, marker) in [
+            (
+                "reset_for_host_generation",
+                "pub fn reset_for_host_generation(&self)",
+            ),
+            ("leave_room_local", "pub fn leave_room_local(&self)"),
+        ] {
+            let start = scene.find(marker).expect(name);
+            let end = scene[start + 1..]
+                .find("\n    pub fn ")
+                .map_or(scene.len(), |n| start + 1 + n);
+            assert!(
+                scene[start..end].contains("host_rotation_in_flight"),
+                "{name} must lower host_rotation_in_flight (x0151)"
+            );
+        }
+        let manifest = include_str!("bus/manifest.rs");
+        assert!(
+            manifest.contains("host_rotation_in_flight"),
+            "Manifest apply must raise host_rotation_in_flight on a generation change (x0151)"
         );
     }
 }

@@ -5,9 +5,9 @@
 //! 32B Ed25519 `session_pub` is kept (empty = host has not announced it yet → not listed).
 //! Replaced wholesale on every accepted Presence, so reclaimed peers disappear.
 //! Non-guarantees: world-authenticated sender identity (host-signed claim only, trusted host);
-//! voice frame verification itself (x0151); freshness between Presence puts.
-//! Map keys are raw Presence `sub`s (not charset-filtered); x0151 must match them against the
-//! `validate_audio_sender_sub`-checked key segment and treat non-matching subs as no sender.
+//! voice frame verification itself (`bus::audio_rx`, x0151); freshness between Presence puts.
+//! Map keys are raw Presence `sub`s (not charset-filtered); `bus::audio_rx` matches them against
+//! the `validate_audio_sender_sub`-checked key segment and treats non-matching subs as no sender.
 
 use std::collections::HashMap;
 
@@ -15,8 +15,6 @@ use alchemy_protocol::wire_crypto::PUBLIC_KEY_LENGTH;
 use alchemy_protocol::PresenceAssignment;
 
 /// One remote participant as announced by the host.
-// Fields are read by the voice receive path (x0151); covered by unit tests until then.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerSession {
     pub entity_id: u32,

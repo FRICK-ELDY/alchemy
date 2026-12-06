@@ -3,7 +3,7 @@
 //! Guarantees:
 //! - `bus::*` does **not** depend on `crate::room` (room → bus only; no cycles)
 //! - Each unit documents its own gates (see `wire`, `manifest`, `frame`, `presence`, `input`,
-//!   `liveliness`)
+//!   `liveliness`, and the voice units `audio` / `audio_rx` / `audio_tx` / `audio_env`)
 //! - Zenoh keys come from protocol `*_key` helpers (x0017); callers (`room::ensure_room_bus`) own
 //!   key construction and thread spawn order
 //!
@@ -11,6 +11,12 @@
 
 use std::time::Duration;
 
+pub mod audio;
+pub mod audio_env;
+pub mod audio_rx;
+#[cfg(test)]
+pub(crate) mod audio_test_env;
+pub mod audio_tx;
 pub mod edit;
 pub mod frame;
 pub mod input;

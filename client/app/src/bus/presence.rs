@@ -99,22 +99,53 @@ pub(crate) fn spawn_presence_subscriber(
                             log::warn!("drop PresenceState: bad host_sig: {err}");
                             break 'sample;
                         }
+                        // The watermark lock is held from the decision to the commit, and the Manifest
+                        // generation is read under it: a Presence that passed the gate for an old
+                        // generation cannot commit after a newer Manifest already moved on (x0151).
+                        // Lock order here: presence_gen_rev → manifest_gen_rev (never the reverse).
+                        let Ok(mut rev_slot) = shared.presence_gen_rev.lock() else {
+                            break 'sample;
+                        };
                         let manifest_gen = shared
                             .manifest_gen_rev
                             .lock()
                             .ok()
                             .and_then(|g| g.map(|gr| gr.host_generation));
-                        let known_presence = shared.presence_gen_rev.lock().ok().and_then(|g| *g);
+                        let known_presence = *rev_slot;
                         let incoming = GenRev {
                             host_generation: state.host_generation,
                             revision: state.revision,
                         };
+                        let local_sub = shared
+                            .auth
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.local_sub.clone())
+                            .unwrap_or_default();
                         match decide_presence_gen_rev(manifest_gen, known_presence, incoming) {
                             GenRevDecision::AcceptFirst
                             | GenRevDecision::AcceptSameOrForward => {
-                                if let Ok(mut slot) = shared.presence_gen_rev.lock() {
-                                    *slot = Some(incoming);
+                                // The peer table moves **before** the generation watermark: voice
+                                // (x0151) arms on the watermark, so it must never see the new
+                                // generation next to the previous generation's peer keys.
+                                // Without a local sub nothing can be told apart from "us": no peers.
+                                let known: &[_] = if local_sub.is_empty() {
+                                    &[]
+                                } else {
+                                    &state.assignments
+                                };
+                                if let Ok(mut slot) = shared.presence_peer_subs.lock() {
+                                    slot.clear();
+                                    for a in known {
+                                        if a.sub != local_sub && !a.sub.is_empty() {
+                                            slot.push(a.sub.clone());
+                                        }
+                                    }
                                 }
+                                if let Ok(mut slot) = shared.presence_peer_sessions.lock() {
+                                    *slot = build_peer_sessions(known, &local_sub);
+                                }
+                                *rev_slot = Some(incoming);
                                 // Keepalive even when Frame net_tick is idle (empty deltas · x0024).
                                 shared.note_host_alive();
                             }
@@ -131,28 +162,12 @@ pub(crate) fn spawn_presence_subscriber(
                                 break 'sample;
                             }
                         }
-                        let local_sub = shared
-                            .auth
-                            .lock()
-                            .ok()
-                            .and_then(|g| g.local_sub.clone())
-                            .unwrap_or_default();
+                        drop(rev_slot);
                         if local_sub.is_empty() {
                             if shared.local_user_root() != LOCAL_USER_ROOT_UNSET {
                                 shared.set_local_user_root(LOCAL_USER_ROOT_UNSET);
                             }
                             break 'sample;
-                        }
-                        if let Ok(mut slot) = shared.presence_peer_subs.lock() {
-                            slot.clear();
-                            for a in &state.assignments {
-                                if a.sub != local_sub && !a.sub.is_empty() {
-                                    slot.push(a.sub.clone());
-                                }
-                            }
-                        }
-                        if let Ok(mut slot) = shared.presence_peer_sessions.lock() {
-                            *slot = build_peer_sessions(&state.assignments, &local_sub);
                         }
                         let mine = state
                             .assignments
