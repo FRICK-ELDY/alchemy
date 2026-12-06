@@ -129,6 +129,21 @@ impl SendPreprocessor {
         self.noise_floor_db
     }
 
+    /// Forget the voice-activity hangover: the talk spurt ended abruptly because the audio was
+    /// cut (mute, mic test, closed gate), so the next frames must be judged on their own.
+    /// Noise-floor and AGC state are kept (same microphone).
+    pub fn end_speech(&mut self) {
+        self.hang = 0;
+    }
+
+    /// Back to the state of [`SendPreprocessor::new`]: the audio now comes from a different
+    /// source (another microphone or route), so its noise floor and gain are unknown.
+    pub fn reset(&mut self) {
+        self.noise_floor_db = self.cfg.noise_floor_init_dbfs;
+        self.hang = 0;
+        self.agc_gain = 1.0;
+    }
+
     /// Process one mic frame in place. Frames without speech (outside hangover) are zeroed.
     pub fn process(&mut self, frame: &mut [f32]) -> VadDecision {
         // f64 accumulation: squares of huge-but-finite f32 samples cannot overflow to `Inf`.
@@ -333,6 +348,40 @@ mod tests {
             }
         }
         assert_eq!(sent, 3);
+    }
+
+    #[test]
+    fn end_speech_and_reset_drop_the_hangover() {
+        let cfg = SendConfig {
+            hangover_frames: 5,
+            ..SendConfig::default()
+        };
+        for full_reset in [false, true] {
+            let mut p = SendPreprocessor::new(cfg);
+            let mut f = tone(0.1);
+            assert!(p.process(&mut f).transmit);
+            if full_reset {
+                p.reset();
+            } else {
+                p.end_speech();
+            }
+            let mut seed = 5;
+            let mut f = noise(&mut seed, 0.001);
+            let d = p.process(&mut f);
+            assert!(
+                !d.transmit && !d.speaking,
+                "no hangover after the audio was cut"
+            );
+        }
+        let mut p = SendPreprocessor::new(cfg);
+        let init = p.noise_floor_dbfs();
+        let mut seed = 9;
+        for _ in 0..200 {
+            let mut f = noise(&mut seed, 0.01);
+            p.process(&mut f);
+        }
+        p.reset();
+        assert_eq!(p.noise_floor_dbfs(), init);
     }
 
     #[test]

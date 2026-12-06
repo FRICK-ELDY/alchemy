@@ -12,6 +12,7 @@ members = [
     "ui-text",
     "audio-core",
     "voice-clip",
+    "audio-io",
 ]
 
 [workspace.package]
@@ -33,6 +34,7 @@ alchemy-ui-core = { path = "ui-core" }
 alchemy-ui-text = { path = "ui-text" }
 alchemy-audio-core = { path = "audio-core" }
 alchemy-voice-clip = { path = "voice-clip" }
+alchemy-audio-io = { path = "audio-io" }
 # Human-approved (2026-11-29): MIT; font metrics / outline parse (user_font_plan / F2.5).
 ttf-parser = "0.25"
 # Human-approved (2026-11-29): MIT; MSDF generation (user_font_plan / F2.5). build-only.

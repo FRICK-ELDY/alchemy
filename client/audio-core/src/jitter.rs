@@ -244,6 +244,18 @@ impl JitterBuffer {
         self.buffered
     }
 
+    /// Tick the next [`JitterBuffer::pop_into`] plays out. Meaningful while a stream is active
+    /// (not [`JitterBuffer::is_idle`]); a frame pushed for an earlier tick is rejected as late.
+    pub fn next_playout_tick(&self) -> u64 {
+        self.next_tick
+    }
+
+    /// Lowest tick [`JitterBuffer::push`] still accepts (raised by [`JitterBuffer::flush`] and by
+    /// an idle reset). Valid whether or not a stream is active.
+    pub fn floor_tick(&self) -> u64 {
+        self.floor_tick
+    }
+
     /// `true` when no stream is active (next push re-primes).
     pub fn is_idle(&self) -> bool {
         self.phase == Phase::Idle
