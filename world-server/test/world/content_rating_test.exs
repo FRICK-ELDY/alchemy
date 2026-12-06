@@ -22,6 +22,16 @@ defmodule World.ContentRatingTest do
     end
   end
 
+  describe "rank/1 / promotion?/2 (x0147)" do
+    test "orders all_ages < adult_social < nsfw; promotion is strictly stricter" do
+      assert [0, 1, 2] = Enum.map(~w(all_ages adult_social nsfw), &ContentRating.rank/1)
+      assert ContentRating.promotion?("all_ages", "adult_social")
+      assert ContentRating.promotion?("adult_social", "nsfw")
+      refute ContentRating.promotion?("nsfw", "nsfw")
+      refute ContentRating.promotion?("nsfw", "all_ages")
+    end
+  end
+
   describe "authorize/2 (Hard AccessGate)" do
     test "adult may enter every rating" do
       for rating <- ContentRating.ratings() do

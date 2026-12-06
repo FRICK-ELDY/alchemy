@@ -123,6 +123,13 @@ defmodule WorldWeb.Plugs.RateLimit do
        }),
        do: :room_visibility
 
+  # x0147: owner content_rating promote (+ key rotate) — same budget as visibility.
+  defp action_for(%{
+         method: "PUT",
+         path_info: ["api", "v1", "rooms", _room_id, "content_rating"]
+       }),
+       do: :room_visibility
+
   # x0105: owner kick / denied list — same budget as visibility.
   defp action_for(%{method: "POST", path_info: ["api", "v1", "rooms", _room_id, "kick"]}),
     do: :room_visibility

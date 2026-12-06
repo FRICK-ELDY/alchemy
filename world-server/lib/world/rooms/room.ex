@@ -48,7 +48,8 @@ defmodule World.Rooms.Room do
       constraints match: ~r/^(lan|private|friends|friends_plus|followers|followers_plus|public)$/
     end
 
-    # x0146: 3-band zoning (`all_ages` | `adult_social` | `nsfw`). Set at create; promote is x0147.
+    # x0146: 3-band zoning (`all_ages` | `adult_social` | `nsfw`). Set at create; promote-only
+    # via `Rooms.promote_content_rating/3` (x0147; raw epoch-CAS SQL, no Ash update action).
     attribute :content_rating, :string do
       allow_nil? false
       public? true

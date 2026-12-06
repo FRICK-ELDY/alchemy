@@ -26,6 +26,8 @@ defmodule WorldWeb.Router do
     post "/rooms/:room_id/tokens", RoomController, :create_token
     put "/rooms/:room_id/visibility", RoomController, :update_visibility
     put "/rooms/:room_id/eligible_hosts", RoomController, :update_eligible_hosts
+    # x0147: owner promotes content_rating (+ room_key rotate)
+    put "/rooms/:room_id/content_rating", RoomController, :update_content_rating
     # x0105: owner kick deny-list
     put "/rooms/:room_id/denied", RoomController, :update_denied
     post "/rooms/:room_id/kick", RoomController, :kick

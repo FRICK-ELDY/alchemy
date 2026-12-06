@@ -15,6 +15,9 @@ defmodule World.Rooms.RoomKey do
   `active_host_sub` when it is in the written deny list — dormant + lease/claim clear +
   overlay clear (stride headroom fail-closed → `:invalid_revision`).
 
+  **x0147**: `promote_content_rating/3` raises `content_rating` (promote-only) and rotates in
+  one epoch CAS; demote is refused, same rating is idempotent.
+
   Non-guarantees: owner/auth policy beyond `owner_matches/2` on `rotate_room_key/2`; visibility
   parsing (`World.Rooms.set_visibility/3` orchestrates and calls `narrow_visibility_with_rotate/2`);
   already-issued Room Token JWT immediate revoke (host mutating paths re-check `denied?/2`).
@@ -39,6 +42,7 @@ defmodule World.Rooms.RoomKey do
       storage_error: 2
     ]
 
+  alias World.ContentRating
   alias World.RelationEvents
   alias World.Rooms.Room
   alias World.Rooms.RoomKeyGrace
@@ -694,6 +698,115 @@ defmodule World.Rooms.RoomKey do
 
       true ->
         set_visibility_only(fresh, vis)
+    end
+  end
+
+  @doc """
+  x0147: owner **promotes** `content_rating` (stricter band only) and rotates `room_key` /
+  `room_key_epoch` in **one** epoch CAS, parking the previous key in `RoomKeyGrace` (same
+  mechanics as visibility narrow). Existing Room Token key material is therefore stale;
+  re-issue goes through the x0146 AccessGate, which refuses a `"minor"` caller.
+
+  Returns `{:ok, stored_rating, epoch}`. Same rating is **idempotent** (no rotate, current
+  epoch); a concurrent promote that already reached `rating` or stricter during CAS retry also
+  returns `{:ok, stored, epoch}`. Demotion on the first read is refused with
+  `:rating_demote_forbidden`. Does not touch `denied_subs`, the active host lease, or the
+  handover candidate.
+
+  Non-guarantee: a host / guest already holding the old key may still open traffic with the
+  **previous** key during the host-side prev grace (≈ Token TTL, `RoomKeyGrace` / `room_aead`);
+  closing that window for a minor is host-side work (not world).
+  """
+  @spec promote_content_rating(room_id(), owner_sub(), term()) ::
+          {:ok, String.t(), non_neg_integer()}
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :forbidden_host
+             | :invalid_content_rating
+             | :rating_demote_forbidden
+             | storage_error()}
+  def promote_content_rating(room_id, sub, rating) when is_binary(room_id) and is_binary(sub) do
+    with {:ok, target} <- ContentRating.parse(rating),
+         {:ok, %Room{} = room} <- get_room(room_id),
+         :ok <- owner_matches(room, sub) do
+      cas_promote_rating(room, target, @rotate_cas_attempts)
+    end
+  end
+
+  def promote_content_rating(_, _, _), do: {:error, :invalid_room_id}
+
+  defp cas_promote_rating(_room, _target, 0) do
+    Logger.error("World.Rooms.promote_content_rating CAS exhausted")
+    {:error, :storage_error}
+  end
+
+  defp cas_promote_rating(%Room{content_rating: current} = room, target, _attempts_left)
+       when current == target,
+       do: {:ok, target, room.room_key_epoch}
+
+  defp cas_promote_rating(%Room{} = room, target, attempts_left) do
+    if ContentRating.promotion?(room.content_rating, target) do
+      case try_promote_rating_once(room, target) do
+        {:ok, epoch} -> {:ok, target, epoch}
+        :conflict -> retry_promote_after_conflict(room.room_id, target, attempts_left - 1)
+        {:error, error} -> storage_error(error, :promote_content_rating)
+      end
+    else
+      {:error, :rating_demote_forbidden}
+    end
+  end
+
+  # A concurrent promote may already have reached `target` or stricter: the caller's goal is
+  # met, so succeed with the **stored** rating (never a spurious demote error / CAS exhaustion).
+  defp retry_promote_after_conflict(room_id, target, attempts_left) do
+    case get_room(room_id) do
+      {:ok, %Room{content_rating: current} = fresh} ->
+        if ContentRating.rank(current) >= ContentRating.rank(target) do
+          {:ok, current, fresh.room_key_epoch}
+        else
+          cas_promote_rating(fresh, target, attempts_left)
+        end
+
+      other ->
+        other
+    end
+  end
+
+  # `content_rating = expected` guards a lost write even if epoch were ever reused.
+  defp try_promote_rating_once(%Room{} = room, target) do
+    expected_epoch = room.room_key_epoch
+    new_key = generate_room_key_hex()
+    new_epoch = expected_epoch + 1
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    sql = """
+    UPDATE rooms
+    SET content_rating = ?, room_key = ?, room_key_epoch = ?, room_key_rotated_at = ?,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE room_id = ?
+      AND room_key_epoch = ?
+      AND content_rating = ?
+    """
+
+    case World.Repo.query(sql, [
+           target,
+           new_key,
+           new_epoch,
+           now,
+           room.room_id,
+           expected_epoch,
+           room.content_rating
+         ]) do
+      {:ok, %{num_rows: 1}} ->
+        RoomKeyGrace.put(room.room_id, room.room_key, expected_epoch)
+        {:ok, new_epoch}
+
+      {:ok, %{num_rows: 0}} ->
+        :conflict
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 

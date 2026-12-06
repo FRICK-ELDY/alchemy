@@ -355,6 +355,200 @@ defmodule WorldWeb.RoomContentRatingTest do
     end
   end
 
+  describe "x0147 promote + key rotate" do
+    defp promote(conn, signer, sub, age_tier, room_id, rating) do
+      conn
+      |> as(signer, sub, age_tier)
+      |> put("/api/v1/rooms/#{room_id}/content_rating", %{content_rating: rating})
+    end
+
+    defp issue_token(signer, sub, age_tier, room_id, role) do
+      build_conn()
+      |> as(signer, sub, age_tier)
+      |> post("/api/v1/rooms/#{room_id}/tokens", token_params(%{role: role}))
+    end
+
+    test "promote bumps epoch + key; minor re-token is 403, adult re-token gets the new epoch",
+         %{signer: signer} do
+      create_room!(signer, "pro-room", nil)
+
+      assert %{"room_key_epoch" => 0, "room_key" => old_key} =
+               signer |> issue_token(@owner, "adult", "pro-room", "host") |> json_response(200)
+
+      # Minor holds a pre-promotion all_ages Token.
+      assert %{"room_key_epoch" => 0} =
+               signer |> issue_token(@minor, "minor", "pro-room", "guest") |> json_response(200)
+
+      assert %{"content_rating" => "nsfw", "room_key_epoch" => 1} =
+               build_conn()
+               |> promote(signer, @owner, "adult", "pro-room", "nsfw")
+               |> json_response(200)
+
+      assert {:ok, %{content_rating: "nsfw", room_key_epoch: 1, denied_subs: "[]"}} =
+               Rooms.get("pro-room")
+
+      assert %{"error" => "content_rating_forbidden"} =
+               signer |> issue_token(@minor, "minor", "pro-room", "guest") |> json_response(403)
+
+      assert %{"room_key_epoch" => 1, "room_key" => new_key, "content_rating" => "nsfw"} =
+               signer |> issue_token(@adult, "adult", "pro-room", "guest") |> json_response(200)
+
+      assert new_key != old_key
+    end
+
+    test "a pre-promotion Token sees the new epoch via the probe; host re-Token parks the old key",
+         %{signer: signer} do
+      create_room!(signer, "pro-probe", nil)
+
+      assert %{"token" => minor_token, "room_key_epoch" => 0} =
+               signer |> issue_token(@minor, "minor", "pro-probe", "guest") |> json_response(200)
+
+      assert %{"room_key" => old_key} =
+               signer |> issue_token(@owner, "adult", "pro-probe", "host") |> json_response(200)
+
+      assert %{"room_key_epoch" => 1} =
+               build_conn()
+               |> promote(signer, @owner, "adult", "pro-probe", "nsfw")
+               |> json_response(200)
+
+      # The stale Token holder can detect rotation (existing x00d2 path) and then re-Token → 403.
+      assert %{"room_key_epoch" => 1} =
+               build_conn()
+               |> put_req_header("authorization", "Bearer " <> minor_token)
+               |> get("/api/v1/rooms/pro-probe/room_key_epoch")
+               |> json_response(200)
+
+      assert %{
+               "room_key_epoch" => 1,
+               "room_key_prev_epoch" => 0,
+               "room_key_prev" => prev_key
+             } = signer |> issue_token(@owner, "adult", "pro-probe", "host") |> json_response(200)
+
+      # Token JSON carries the key as URL-safe base64 in both fields.
+      assert prev_key == old_key
+
+      assert {:ok, room} = Rooms.get("pro-probe")
+      assert Rooms.denied_subs(room) == []
+      refute Rooms.denied?(room, @minor)
+    end
+
+    test "minor host of an all_ages room cannot re-Token after promote; lease untouched",
+         %{signer: signer} do
+      # Legacy minor-owned all_ages room that is live with the minor as host.
+      assert {:ok, "pro-host", _, _} = Rooms.create("pro-host", @minor, "public", "all_ages")
+
+      assert {:ok, %{state: "active", active_host_sub: @minor}} =
+               Rooms.activate_as_host("pro-host", @minor)
+
+      # Promotion by the owner at the domain layer (HTTP would gate a minor-tier owner).
+      assert {:ok, "nsfw", 1} = Rooms.promote_content_rating("pro-host", @minor, "nsfw")
+
+      assert %{"error" => "content_rating_forbidden"} =
+               signer |> issue_token(@minor, "minor", "pro-host", "host") |> json_response(403)
+
+      # Lease clear is a documented non-guarantee (x0147): the stale host row is untouched.
+      assert {:ok, %{active_host_sub: @minor}} = Rooms.get_session("pro-host")
+    end
+
+    test "gate on the target runs before the room lookup (minor non-owner → 403)",
+         %{signer: signer} do
+      create_room!(signer, "pro-order", nil)
+
+      for room <- ["pro-order", "pro-order-missing"] do
+        assert %{"error" => "content_rating_forbidden"} =
+                 build_conn()
+                 |> promote(signer, @minor, "minor", room, "nsfw")
+                 |> json_response(403)
+      end
+    end
+
+    test "adult_social → nsfw also rotates; minor catalog hides the promoted room",
+         %{signer: signer} do
+      create_room!(signer, "pro-cat", nil)
+      activate!(signer, "pro-cat")
+      assert ["pro-cat"] == catalog_ids(signer, @minor, "minor")
+
+      assert %{"room_key_epoch" => 1} =
+               build_conn()
+               |> promote(signer, @owner, "adult", "pro-cat", "adult_social")
+               |> json_response(200)
+
+      assert [] == catalog_ids(signer, @minor, "minor")
+
+      assert %{"content_rating" => "nsfw", "room_key_epoch" => 2} =
+               build_conn()
+               |> promote(signer, @owner, "adult", "pro-cat", "nsfw")
+               |> json_response(200)
+    end
+
+    test "same rating is idempotent (no rotate); demote is refused (422)", %{signer: signer} do
+      create_room!(signer, "pro-idem", "adult_social")
+
+      assert %{"content_rating" => "adult_social", "room_key_epoch" => 0} =
+               build_conn()
+               |> promote(signer, @owner, "adult", "pro-idem", "adult_social")
+               |> json_response(200)
+
+      assert %{"error" => "rating_demote_forbidden"} =
+               build_conn()
+               |> promote(signer, @owner, "adult", "pro-idem", "all_ages")
+               |> json_response(422)
+
+      assert {:ok, %{content_rating: "adult_social", room_key_epoch: 0}} = Rooms.get("pro-idem")
+    end
+
+    test "non-owner is 403 owner_only; unknown room 404; bad rating 422", %{signer: signer} do
+      create_room!(signer, "pro-auth", nil)
+
+      assert %{"error" => "owner_only"} =
+               build_conn()
+               |> promote(signer, @adult, "adult", "pro-auth", "nsfw")
+               |> json_response(403)
+
+      assert %{"error" => "room_not_found"} =
+               build_conn()
+               |> promote(signer, @owner, "adult", "pro-missing", "nsfw")
+               |> json_response(404)
+
+      for bad <- ["r18", nil, "ALL_AGES"] do
+        assert %{"error" => "invalid_content_rating"} =
+                 build_conn()
+                 |> promote(signer, @owner, "adult", "pro-auth", bad)
+                 |> json_response(422)
+      end
+
+      assert {:ok, %{content_rating: "all_ages", room_key_epoch: 0}} = Rooms.get("pro-auth")
+    end
+
+    test "minor-tier owner cannot promote to an adult rating (gate on the target)",
+         %{signer: signer} do
+      create_room!(signer, "pro-minor", nil)
+
+      assert %{"error" => "content_rating_forbidden"} =
+               build_conn()
+               |> promote(signer, @owner, "minor", "pro-minor", "nsfw")
+               |> json_response(403)
+
+      assert {:ok, %{content_rating: "all_ages", room_key_epoch: 0}} = Rooms.get("pro-minor")
+    end
+
+    test "Rooms.promote_content_rating/3 domain: owner-only, parse, promote-only" do
+      assert {:ok, "dom-pro", _, _} = Rooms.create("dom-pro", @owner, "public", "all_ages")
+
+      assert {:error, :forbidden_host} = Rooms.promote_content_rating("dom-pro", @adult, "nsfw")
+
+      assert {:error, :invalid_content_rating} =
+               Rooms.promote_content_rating("dom-pro", @owner, "r18")
+
+      assert {:error, :not_found} = Rooms.promote_content_rating("dom-nope", @owner, "nsfw")
+      assert {:ok, "nsfw", 1} = Rooms.promote_content_rating("dom-pro", @owner, "nsfw")
+      assert {:ok, "nsfw", 1} = Rooms.promote_content_rating("dom-pro", @owner, "nsfw")
+
+      assert {:error, :rating_demote_forbidden} =
+               Rooms.promote_content_rating("dom-pro", @owner, "adult_social")
+    end
+  end
+
   # SQL must drop adult rows per bucket: with more newer adult rooms than the public bucket
   # window (`Catalog.public_limit/0`), a minor still sees the older all_ages room.
   test "adult rooms cannot crowd all_ages rooms out of a minor's catalog window", %{

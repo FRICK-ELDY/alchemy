@@ -269,6 +269,25 @@ defmodule WorldWeb.RoomController do
   end
 
   @doc """
+  x0147: owner promotes `content_rating` (body `%{"content_rating" => rating}`; stricter band
+  only). A promotion rotates `room_key` / `room_key_epoch`, so earlier Room Token key material
+  is stale and re-issue is refused for minors (x0146). Same rating is a no-op (current epoch).
+  The caller's own tier must be allowed to hold the **target** rating (a minor-tier owner
+  cannot promote to an adult rating).
+  """
+  def update_content_rating(conn, %{"room_id" => room_id} = params) do
+    with {:ok, sub} <- resolve_sub(conn, params),
+         {:ok, rating} <- ContentRating.parse(Map.get(params, "content_rating")),
+         :ok <- authorize_content_rating(conn, rating),
+         {:ok, stored, epoch} <-
+           room_id
+           |> Rooms.promote_content_rating(sub, rating)
+           |> normalize_owner_error() do
+      json(conn, %{room_id: room_id, content_rating: stored, room_key_epoch: epoch})
+    end
+  end
+
+  @doc """
   x009e: owner replaces `eligible_host_subs` (takeover allow-list). Body `%{"subs" => [sub…]}`.
   Empty list = owner-only takeover.
   """
