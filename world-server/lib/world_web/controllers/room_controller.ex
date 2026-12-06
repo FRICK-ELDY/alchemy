@@ -14,8 +14,10 @@ defmodule WorldWeb.RoomController do
 
   require Logger
 
+  alias World.AgeTier
   alias World.AllocationToken
   alias World.CanonicalManifest
+  alias World.ContentRating
   alias World.HostAttestation
   alias World.HttpPop
   alias World.ManifestSeal
@@ -104,15 +106,34 @@ defmodule WorldWeb.RoomController do
     :invalid_role,
     :storage_error,
     # x0105: kick deny-list
-    :sub_denied
+    :sub_denied,
+    # x0146: minor × adult_social / nsfw Hard AccessGate
+    :content_rating_forbidden
   ]
 
   # x007c: catalog of rooms visible to the caller (no secrets).
+  # x0146: `age_tier` from the auth JWT filters adult-rated rooms for minors (server-side).
   def index(conn, params) do
     with {:ok, viewer_sub} <- resolve_sub(conn, params),
          {:ok, rooms} <-
-           Rooms.list_visible_summaries(conn, viewer_sub, mine_only: mine_only_param?(params)) do
+           Rooms.list_visible_summaries(conn, viewer_sub,
+             mine_only: mine_only_param?(params),
+             age_tier: viewer_age_tier(conn)
+           ) do
       json(conn, %{rooms: rooms})
+    end
+  end
+
+  # x0146: fail-closed age tier of the caller (missing / anon / unknown claim → "minor").
+  defp viewer_age_tier(conn), do: AgeTier.from_claims(conn.assigns[:auth_claims])
+
+  defp authorize_content_rating(conn, rating),
+    do: ContentRating.authorize(rating, viewer_age_tier(conn))
+
+  # Gate for paths that have no room row loaded yet (handover / accept).
+  defp require_room_rating(conn, room_id) do
+    with {:ok, room} <- room_id |> Rooms.get() |> normalize_room_lookup_error() do
+      authorize_content_rating(conn, room.content_rating)
     end
   end
 
@@ -156,7 +177,9 @@ defmodule WorldWeb.RoomController do
   def show(conn, %{"room_id" => room_id} = params) do
     with {:ok, viewer_sub} <- resolve_sub(conn, params) do
       with {:ok, room} <- Rooms.get_session(room_id),
-           :ok <- RoomAccess.authorize(conn, room.owner_sub, viewer_sub, room.visibility) do
+           :ok <- RoomAccess.authorize(conn, room.owner_sub, viewer_sub, room.visibility),
+           # x0146: after visibility so an invisible room never leaks its rating to a minor.
+           :ok <- authorize_content_rating(conn, room.content_rating) do
         json(conn, room_session_summary(room, viewer_sub))
       else
         {:error, reason} -> normalize_show_error(reason)
@@ -166,8 +189,9 @@ defmodule WorldWeb.RoomController do
 
   defp normalize_show_error(:not_found), do: {:error, :room_not_found}
 
-  defp normalize_show_error(reason) when reason in [:invalid_room_id, :storage_error],
-    do: {:error, reason}
+  defp normalize_show_error(reason)
+       when reason in [:invalid_room_id, :storage_error, :content_rating_forbidden],
+       do: {:error, reason}
 
   # RoomAccess failures (visibility / lan / auth lookup) are all 403 for show.
   defp normalize_show_error(_reason), do: {:error, :visibility_forbidden}
@@ -176,14 +200,24 @@ defmodule WorldWeb.RoomController do
     room_id = Map.get(params, "room_id")
     visibility = Map.get(params, "visibility", "public")
 
+    # x0146: absent or JSON null → default `all_ages` (the most restrictive band).
+    # Gate precedes room_id / visibility validation: a minor asking for an adult rating
+    # gets 403 before any 422 / 409 from `Rooms.create/4`.
+    requested_rating = Map.get(params, "content_rating") || ContentRating.default()
+
     with {:ok, owner_sub} <- resolve_sub(conn, params),
-         {:ok, id, stored_visibility, wire_cap} <- Rooms.create(room_id, owner_sub, visibility) do
+         {:ok, rating} <- ContentRating.parse(requested_rating),
+         # x0146: a minor cannot create an adult-rated room (Hard AccessGate; same as entry).
+         :ok <- authorize_content_rating(conn, rating),
+         {:ok, id, stored_visibility, wire_cap} <-
+           Rooms.create(room_id, owner_sub, visibility, rating) do
       conn
       |> put_status(:created)
       |> json(%{
         room_id: id,
         owner_sub: owner_sub,
         visibility: stored_visibility,
+        content_rating: rating,
         wire_cap: wire_cap
       })
     end
@@ -285,6 +319,9 @@ defmodule WorldWeb.RoomController do
 
     with {:ok, room} <- Rooms.get(room_id),
          :ok <- RoomAccess.authorize(conn, room.owner_sub, sub, room.visibility),
+         # x0146: Hard AccessGate before any Token / Allocation material. Runs after the
+         # visibility ACL so an invisible room never leaks its rating to a minor.
+         :ok <- authorize_content_rating(conn, room.content_rating),
          :ok <- reject_denied_sub(room, sub),
          :ok <- authorize_role_cached(room, role, sub),
          room = Rooms.lease_view_public(room),
@@ -308,6 +345,7 @@ defmodule WorldWeb.RoomController do
         role: role,
         sub: sub,
         visibility: room.visibility,
+        content_rating: room.content_rating,
         wire_cap: room.wire_cap,
         room_key: room_key_b64,
         room_key_epoch: room.room_key_epoch,
@@ -371,7 +409,8 @@ defmodule WorldWeb.RoomController do
               :invalid_room_id,
               :invalid_args,
               :invalid_allocation_args,
-              :sub_denied
+              :sub_denied,
+              :content_rating_forbidden
             ],
        do: false
 
@@ -457,6 +496,7 @@ defmodule WorldWeb.RoomController do
     %{
       room_id: room.room_id,
       visibility: room.visibility,
+      content_rating: room.content_rating,
       owner_sub: room.owner_sub,
       role_hint: role_hint,
       state: room.state,
@@ -542,6 +582,9 @@ defmodule WorldWeb.RoomController do
   def handover(conn, %{"room_id" => room_id} = params) do
     with {:ok, caller_sub} <- resolve_sub(conn, params),
          {:ok, target_sub} <- parse_handover_target(params),
+         # x0146: a minor caller must not steer host succession of an adult-rated room.
+         # The nominee's tier is unknown here; it is enforced at accept / Token issue.
+         :ok <- require_room_rating(conn, room_id),
          {:ok, room} <-
            room_id
            |> Rooms.handover(caller_sub, target_sub)
@@ -569,6 +612,9 @@ defmodule WorldWeb.RoomController do
   """
   def accept_handover(conn, %{"room_id" => room_id} = params) do
     with {:ok, caller_sub} <- resolve_sub(conn, params),
+         # x0146: gate before the CAS — accept can displace a live host and the summary
+         # would otherwise expose an adult-rated room to a minor.
+         :ok <- require_room_rating(conn, room_id),
          {:ok, room} <-
            room_id
            |> Rooms.accept_handover(caller_sub)
@@ -593,6 +639,7 @@ defmodule WorldWeb.RoomController do
     with {:ok, caller_sub} <- resolve_sub(conn, params) do
       with {:ok, room} <- Rooms.get(room_id),
            :ok <- RoomAccess.authorize(conn, room.owner_sub, caller_sub, room.visibility),
+           :ok <- authorize_content_rating(conn, room.content_rating),
            {:ok, updated} <- Rooms.takeover(room_id, caller_sub) do
         json(conn, room_session_summary(updated, caller_sub))
       else
@@ -606,7 +653,12 @@ defmodule WorldWeb.RoomController do
   defp normalize_takeover_error(:not_found), do: {:error, :room_not_found}
 
   defp normalize_takeover_error(reason)
-       when reason in [:invalid_revision, :invalid_room_id, :storage_error],
+       when reason in [
+              :invalid_revision,
+              :invalid_room_id,
+              :storage_error,
+              :content_rating_forbidden
+            ],
        do: {:error, reason}
 
   # RoomAccess failures (visibility / lan / auth lookup).

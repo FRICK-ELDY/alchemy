@@ -40,14 +40,23 @@ defmodule World.TestAuthHelpers do
     %{kid: kid, signer: sign_signer}
   end
 
-  def auth_token(signer, sub \\ "11111111-1111-1111-1111-111111111111") do
-    claims = %{
-      "sub" => sub,
-      "status" => "active",
-      "jti" => uuid_v4(),
-      "iss" => @issuer,
-      "aud" => @audience
-    }
+  @doc """
+  Fake auth-server access JWT. Real tokens always carry `age_tier` (x0145), so the default
+  is `"adult"`; pass `age_tier: "minor"` or `age_tier: nil` (claim omitted → fail-closed
+  `"minor"` in world, x0146) to exercise the zoning gate.
+  """
+  def auth_token(signer, sub \\ "11111111-1111-1111-1111-111111111111", opts \\ []) do
+    age_tier = Keyword.get(opts, :age_tier, "adult")
+
+    claims =
+      %{
+        "sub" => sub,
+        "status" => "active",
+        "jti" => uuid_v4(),
+        "iss" => @issuer,
+        "aud" => @audience
+      }
+      |> then(fn c -> if age_tier, do: Map.put(c, "age_tier", age_tier), else: c end)
 
     config =
       Joken.Config.default_claims(default_exp: 900, iss: @issuer, aud: @audience)
@@ -59,8 +68,8 @@ defmodule World.TestAuthHelpers do
     token
   end
 
-  def put_auth(conn, signer, sub \\ "11111111-1111-1111-1111-111111111111") do
-    Plug.Conn.put_req_header(conn, "authorization", "Bearer " <> auth_token(signer, sub))
+  def put_auth(conn, signer, sub \\ "11111111-1111-1111-1111-111111111111", opts \\ []) do
+    Plug.Conn.put_req_header(conn, "authorization", "Bearer " <> auth_token(signer, sub, opts))
   end
 
   @doc "Generate Ed25519 keypair for Room Token `session_pub` / HTTP PoP (x0081)."
