@@ -104,7 +104,7 @@ Content-Type: application/json
 
 - `username`: 3〜20 文字、英数字とアンダースコアのみ(大文字小文字非区別で一意)
 - `password`: 8 文字以上、数字・小文字・大文字を各 1 以上
-- `birthday`: `YYYY-MM-DD`(過去日付)
+- `birthday`: `YYYY-MM-DD`（過去日付・登録時点で UTC 暦日基準 13歳以上。未満は拒否）
 - `promo_code`: 任意
 - `tos_agreed`: `true` 必須(同意時刻と規約バージョンを記録)
 - `remember_me`: 任意。`true` でリフレッシュトークンを発行
@@ -197,6 +197,7 @@ HTTP/1.1 200 OK
 |:---|:---|:---|
 | `sub` | ユーザー UUID（他サービスの `owner_user_id` と一致） | `"550e8400-..."` |
 | `status` | ユーザー状態 | `"active"` |
+| `age_tier` | 申告 `birthday` から算出した年齢区分（x0145・UTC 暦日） | `"minor"` / `"adult"` |
 | `iss` | 発行者 | `"alchemy-auth"` |
 | `aud` | 受信者 | `"alchemy-platform"` |
 | `iat` | 発行時刻（Unix 秒） | `1719148167` |
@@ -205,8 +206,10 @@ HTTP/1.1 200 OK
 
 - 署名方式: **RS256**（本サービスのみ秘密鍵を保持）
 - 他サービス（alchemy-engine, alchemy-assets）は `/.well-known/jwks.json` の公開鍵で検証する
-- **パスワード・password_hash は JWT に含めない**
-- engine 等の外部 verifier 向け検証契約: alchemy-engine の `jwt-jwks-engine-contract.md`（本リポへの全文移設は後続）。索引は [.workspace/0_doc/architecture/auth-server.md](../.workspace/0_doc/architecture/auth-server.md)
+- **パスワード・password_hash・`birthday`・`p2p_allowed` は JWT に含めない**
+- **`age_tier` は必須クレーム**（欠落トークンは auth 側 `verify` が拒否）。値は `"minor"` | `"adult"` のみ。未知値の前方互換は保証しない
+- 年齢境界（13 / 18 歳ちょうど）の判定は **UTC 暦日**（ユーザー現地日付との±1日ずれは許容）
+- engine 等の外部 verifier 向け検証契約: alchemy-engine の `jwt-jwks-engine-contract.md`（本リポへの全文移設および `age_tier` 追記は後続・x0146 前提）。索引は [.workspace/0_doc/architecture/auth-server.md](../.workspace/0_doc/architecture/auth-server.md)
 
 ## セキュリティ方針
 

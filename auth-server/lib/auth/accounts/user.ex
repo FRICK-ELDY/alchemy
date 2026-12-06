@@ -121,6 +121,7 @@ defmodule Auth.Accounts.User do
       end
 
       validate Auth.Accounts.Validations.BirthdayInPast
+      validate Auth.Accounts.Validations.MinimumAge
 
       change Auth.Accounts.Changes.HashPassword
       change Auth.Accounts.Changes.StampTosAgreement

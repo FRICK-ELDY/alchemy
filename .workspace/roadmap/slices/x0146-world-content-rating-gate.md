@@ -16,6 +16,7 @@
 | JWT `age_tier == minor` のカタログから `adult_social` / `nsfw` をサーバー側で除外 | `allow_p2p` / ダイレクト P2P |
 | Room Token / Allocation で minor × 成人レーティングを **403** 遮断（Hard AccessGate） | 接続メタデータ監査ログ（90日） |
 | 申告ベース `age_tier` に基づく一貫適用（実年齢証明は非保証） | クライアント UI フィルタ（x0148）・昇格時退室（x0147） |
+| | JWT `"minor"` を厳密な「13–17のみ」と解釈すること（x0145: 旧 under-13 行も `"minor"` になりうる） |
 
 ---
 

@@ -71,8 +71,39 @@ defmodule Auth.AccountsTest do
     test "rejects birthday in the future" do
       future = Date.add(Date.utc_today(), 1)
 
-      assert {:error, %Ash.Error.Invalid{}} =
+      assert {:error, %Ash.Error.Invalid{} = error} =
                Accounts.register(valid_register_attrs(%{birthday: future}))
+
+      messages =
+        error
+        |> Ash.Error.to_error_class()
+        |> Map.get(:errors, [])
+        |> Enum.map(& &1.message)
+
+      assert "must be in the past" in messages
+      refute "must be at least 13 years old" in messages
+    end
+
+    test "rejects registration when under 13" do
+      underage = Date.utc_today() |> Date.shift(year: -12)
+
+      assert {:error, %Ash.Error.Invalid{} = error} =
+               Accounts.register(valid_register_attrs(%{birthday: underage}))
+
+      messages =
+        error
+        |> Ash.Error.to_error_class()
+        |> Map.get(:errors, [])
+        |> Enum.map(& &1.message)
+
+      assert "must be at least 13 years old" in messages
+    end
+
+    test "accepts registration on the 13th birthday" do
+      thirteenth = Date.utc_today() |> Date.shift(year: -13)
+
+      assert {:ok, user} = Accounts.register(valid_register_attrs(%{birthday: thirteenth}))
+      assert user.birthday == thirteenth
     end
   end
 

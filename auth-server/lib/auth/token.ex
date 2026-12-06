@@ -3,7 +3,7 @@ defmodule Auth.Token do
   JWT access tokens (RS256) for alchemy-platform sessions.
   """
 
-  alias Auth.Accounts.{TokenRevocation, User}
+  alias Auth.Accounts.{AgeTier, TokenRevocation, User}
   alias Auth.Token.Keys
 
   @doc """
@@ -19,7 +19,8 @@ defmodule Auth.Token do
     extra_claims = %{
       "sub" => user.id,
       "status" => to_string(user.status),
-      "jti" => jti
+      "jti" => jti,
+      "age_tier" => AgeTier.from_birthday(user.birthday)
     }
 
     signer = Keys.signer()
@@ -76,6 +77,7 @@ defmodule Auth.Token do
     |> Joken.Config.add_claim("sub", fn -> nil end, &valid_uuid?/1)
     |> Joken.Config.add_claim("status", fn -> nil end, &valid_status?/1)
     |> Joken.Config.add_claim("jti", fn -> nil end, &valid_uuid?/1)
+    |> Joken.Config.add_claim("age_tier", fn -> nil end, &AgeTier.valid_claim?/1)
   end
 
   defp valid_uuid?(value) when is_binary(value) do
@@ -110,16 +112,23 @@ defmodule Auth.Token do
     end
   end
 
+  # Joken validates `age_tier` only when the claim is present; require presence here (x0145).
+  # Invalid values are rejected earlier by `AgeTier.valid_claim?/1` on the claim config.
+  defp ensure_age_tier(%{"age_tier" => _tier}), do: :ok
+  defp ensure_age_tier(_claims), do: {:error, :missing_age_tier}
+
   defp verify_claims(claims) do
-    with {:revocation, :ok} <- {:revocation, ensure_not_revoked(claims["jti"])},
+    with {:age_tier, :ok} <- {:age_tier, ensure_age_tier(claims)},
+         {:revocation, :ok} <- {:revocation, ensure_not_revoked(claims["jti"])},
          {:user, {:ok, user}} <- {:user, ensure_user_active(claims["sub"])} do
       {:ok, claims, user}
     else
-      # Guarantee: clauses below must stay exhaustive for every value `ensure_not_revoked/1`
-      # and `ensure_user_active/1` can return. Changing those helpers' return shapes without
-      # updating this `else` yields `WithClauseError` (no `other ->`: it is type-unreachable
-      # today and fails `mix compile --warnings-as-errors`). `verify/1` keeps `other ->`
-      # because peek/Joken can yield non-`{:error, _}` values.
+      # Guarantee: clauses below must stay exhaustive for every value `ensure_age_tier/1`,
+      # `ensure_not_revoked/1`, and `ensure_user_active/1` can return. Changing those helpers'
+      # return shapes without updating this `else` yields `WithClauseError` (no `other ->`:
+      # it is type-unreachable today and fails `mix compile --warnings-as-errors`).
+      # `verify/1` keeps `other ->` because peek/Joken can yield non-`{:error, _}` values.
+      {:age_tier, {:error, reason}} -> {:error, {:token_validation_failed, reason}}
       {:revocation, {:error, :revoked}} -> {:error, :revoked}
       {:revocation, {:error, error}} -> {:error, {:revocation_check_failed, error}}
       {:user, {:error, :unauthorized}} -> {:error, :unauthorized}

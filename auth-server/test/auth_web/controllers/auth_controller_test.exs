@@ -37,6 +37,22 @@ defmodule AuthWeb.AuthControllerTest do
       assert is_binary(token)
       assert user_id
       refute Map.has_key?(json_response(conn, 201), "refresh_token")
+
+      [_header, payload_b64, _sig] = String.split(token, ".")
+      claims = payload_b64 |> Base.url_decode64!(padding: false) |> Jason.decode!()
+      assert claims["age_tier"] == "adult"
+      refute Map.has_key?(claims, "birthday")
+      refute Map.has_key?(claims, "p2p_allowed")
+    end
+
+    test "returns 422 when under 13", %{conn: conn} do
+      underage = Date.utc_today() |> Date.shift(year: -12) |> Date.to_iso8601()
+
+      conn =
+        post(conn, ~p"/api/v1/auth/register", register_params(%{"birthday" => underage}))
+
+      assert %{"errors" => %{"fields" => fields}} = json_response(conn, 422)
+      assert Map.has_key?(fields, "birthday")
     end
 
     test "returns a refresh token when remember_me is set", %{conn: conn} do
@@ -246,6 +262,15 @@ defmodule AuthWeb.AuthControllerTest do
       assert %{"errors" => %{"detail" => "Unauthorized"}} = json_response(conn, 401)
     end
 
+    test "returns 401 for a bearer token missing age_tier", %{user: user} do
+      conn =
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> access_token_without_age_tier(user))
+        |> get(~p"/api/v1/auth/me")
+
+      assert %{"errors" => %{"detail" => "Unauthorized"}} = json_response(conn, 401)
+    end
+
     test "returns 401 for a bearer token with an invalid signature", %{access_token: access_token} do
       conn =
         build_conn()
@@ -297,6 +322,7 @@ defmodule AuthWeb.AuthControllerTest do
       "sub" => user.id,
       "status" => to_string(user.status),
       "jti" => Ecto.UUID.generate(),
+      "age_tier" => "adult",
       "exp" => now - 60,
       "iat" => now - 120,
       "nbf" => now - 120
@@ -312,6 +338,26 @@ defmodule AuthWeb.AuthControllerTest do
     token
   end
 
+  defp access_token_without_age_tier(user) do
+    now = DateTime.utc_now() |> DateTime.to_unix()
+
+    claims = %{
+      "sub" => user.id,
+      "status" => to_string(user.status),
+      "jti" => Ecto.UUID.generate(),
+      "exp" => now + 60,
+      "iat" => now,
+      "nbf" => now
+    }
+
+    config =
+      access_token_config()
+      |> Map.delete("age_tier")
+
+    {:ok, token, _claims} = Joken.generate_and_sign(config, claims, Keys.signer())
+    token
+  end
+
   defp access_token_for_subject(subject) do
     now = DateTime.utc_now() |> DateTime.to_unix()
 
@@ -319,6 +365,7 @@ defmodule AuthWeb.AuthControllerTest do
       "sub" => subject,
       "status" => "active",
       "jti" => Ecto.UUID.generate(),
+      "age_tier" => "adult",
       "exp" => now + 60,
       "iat" => now,
       "nbf" => now
@@ -339,6 +386,7 @@ defmodule AuthWeb.AuthControllerTest do
     |> Joken.Config.add_claim("sub", fn -> nil end, &valid_uuid?/1)
     |> Joken.Config.add_claim("status", fn -> nil end, &valid_status?/1)
     |> Joken.Config.add_claim("jti", fn -> nil end, &valid_uuid?/1)
+    |> Joken.Config.add_claim("age_tier", fn -> nil end, &valid_age_tier?/1)
   end
 
   defp valid_uuid?(value) when is_binary(value) do
@@ -349,6 +397,9 @@ defmodule AuthWeb.AuthControllerTest do
 
   defp valid_status?(value) when value in ["active", "suspended", "deleted"], do: true
   defp valid_status?(_value), do: false
+
+  defp valid_age_tier?(value) when value in ["minor", "adult"], do: true
+  defp valid_age_tier?(_value), do: false
 
   defp tamper_jwt_signature(token) do
     [header, payload, signature] = String.split(token, ".", parts: 3)
