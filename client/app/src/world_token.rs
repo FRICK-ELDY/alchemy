@@ -3,7 +3,9 @@
 //! Guarantees: `POST …/tokens` includes `session_pub`; returns `wire_cap` + `room_key` +
 //! `room_key_epoch` (x007e) + `allocation_token`; optional `csr_pem` → `mtls` when world CA
 //! is configured. `GET …/room_key_epoch` (Room Token Bearer, no PoP) for lightweight probes.
-//! Non-guarantees: debug `ALCHEMY_ROOM_TOKEN` bypass cnf alignment.
+//! `allow_p2p` (x014b) is read from the response and defaults to `false` when absent.
+//! Non-guarantees: debug `ALCHEMY_ROOM_TOKEN` bypass cnf alignment; `allow_p2p` does not open
+//! any peer path (voice WAN is Relay-only in this wave).
 
 use std::time::Duration;
 
@@ -50,6 +52,9 @@ struct TokenResponse {
     /// x0066 world-issued client cert (absent when no csr / no CA).
     #[serde(default)]
     mtls: Option<MtlsResponse>,
+    /// x014b voice path gate. Absent → `false` (fail-closed; pre-x014b world = Relay only).
+    #[serde(default)]
+    allow_p2p: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +73,9 @@ pub struct GuestToken {
     pub room_key_epoch: u64,
     pub allocation_token: String,
     pub mtls: Option<WorldMtls>,
+    /// x014b: world's voice path verdict, kept in session state ([`crate::auth::AuthGate`]).
+    /// Informational this wave: the voice WAN is Relay-only regardless of this value.
+    pub allow_p2p: bool,
 }
 
 /// Returns `host[:port]` only (strips scheme, userinfo, path/query).
@@ -199,6 +207,7 @@ pub fn fetch_room_token(
                     room_key_epoch: 0,
                     allocation_token: String::new(),
                     mtls: None,
+                    allow_p2p: false,
                 });
             }
         }
@@ -292,13 +301,33 @@ pub fn fetch_room_token(
         room_key_epoch: resp.room_key_epoch,
         allocation_token: resp.allocation_token,
         mtls,
+        allow_p2p: resp.allow_p2p,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::forbidden_message;
+    use super::{forbidden_message, TokenResponse};
     use crate::tos_gate::is_reconsent_error;
+
+    #[test]
+    fn allow_p2p_defaults_to_false_when_absent() {
+        let resp: TokenResponse =
+            serde_json::from_str(r#"{"token":"t","expires_in":60}"#).expect("parse");
+        assert!(!resp.allow_p2p);
+    }
+
+    #[test]
+    fn allow_p2p_is_read_from_the_response() {
+        let off: TokenResponse =
+            serde_json::from_str(r#"{"token":"t","expires_in":60,"allow_p2p":false}"#)
+                .expect("parse");
+        assert!(!off.allow_p2p);
+        let on: TokenResponse =
+            serde_json::from_str(r#"{"token":"t","expires_in":60,"allow_p2p":true}"#)
+                .expect("parse");
+        assert!(on.allow_p2p);
+    }
 
     #[test]
     fn tos_reconsent_403_keeps_its_code_for_the_ui() {

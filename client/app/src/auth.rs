@@ -54,6 +54,12 @@ pub struct AuthGate {
     /// After rebind declare: drop the previous liveliness token on the *following* Intent put.
     /// Keeps old key alive one more put; host also defers liveliness reclaim with grace.
     pub liveliness_retire_prev: bool,
+    /// x014b: `allow_p2p` from the latest **guest** Room Token response (the live session Token
+    /// in [`Self::room_token`]; `host_room_token` responses are not recorded). `false` when
+    /// absent / not joined.
+    /// Informational this wave: the voice WAN is Relay-only (mTLS client to the configured
+    /// Relay); a `true` value must not open any peer path.
+    pub allow_p2p: bool,
 }
 
 impl AuthGate {
@@ -70,6 +76,7 @@ impl AuthGate {
         self.refresh_token = None;
         self.username = None;
         self.room_token = None;
+        self.allow_p2p = false;
         self.host_room_token = None;
         self.local_sub = None;
         self.access_deadline = None;
@@ -110,8 +117,15 @@ impl AuthGate {
         Some(secs.max(1))
     }
 
-    pub fn apply_room(&mut self, room_token: String, local_sub: String, expires_in: u64) {
+    pub fn apply_room(
+        &mut self,
+        room_token: String,
+        local_sub: String,
+        expires_in: u64,
+        allow_p2p: bool,
+    ) {
         self.room_token = Some(room_token);
+        self.allow_p2p = allow_p2p;
         self.local_sub = Some(local_sub);
         self.room_deadline = refresh_deadline(expires_in);
         // Initial join declares liveliness explicitly; refresh sets rebind via `apply_room_refresh`.
@@ -121,8 +135,15 @@ impl AuthGate {
 
     /// Room Token refresh: keep join, schedule liveliness rebind after next Intent put.
     /// Caller should also `intent_session.mark_bind_pending()` (x0023).
-    pub fn apply_room_refresh(&mut self, room_token: String, local_sub: String, expires_in: u64) {
+    pub fn apply_room_refresh(
+        &mut self,
+        room_token: String,
+        local_sub: String,
+        expires_in: u64,
+        allow_p2p: bool,
+    ) {
         self.room_token = Some(room_token);
+        self.allow_p2p = allow_p2p;
         self.local_sub = Some(local_sub);
         self.room_deadline = refresh_deadline(expires_in);
         self.liveliness_rebind = true;
@@ -131,6 +152,7 @@ impl AuthGate {
 
     pub fn clear_room(&mut self) {
         self.room_token = None;
+        self.allow_p2p = false;
         self.host_room_token = None;
         self.local_sub = None;
         self.room_deadline = None;
@@ -360,7 +382,7 @@ mod tests {
                 email: "a@b.c".into(),
             },
         });
-        g.apply_room("rt".into(), "sub".into(), 300);
+        g.apply_room("rt".into(), "sub".into(), 300, true);
         g.set_host_room_token(Some("hrt".into()));
         assert!(g.is_authenticated());
         assert!(g.is_joined());
@@ -369,13 +391,30 @@ mod tests {
         assert!(g.access_deadline.is_some());
         assert!(g.access_hard_expire.is_some());
         assert!(g.access_expires_in_remaining().is_some_and(|s| s >= 1));
+        assert!(g.allow_p2p);
         g.clear_session();
         assert!(!g.is_authenticated());
         assert!(!g.is_joined());
+        assert!(!g.allow_p2p);
         assert!(g.host_room_token.is_none());
         assert!(g.room_deadline.is_none());
         assert!(g.access_deadline.is_none());
         assert!(g.access_hard_expire.is_none());
+    }
+
+    #[test]
+    fn allow_p2p_follows_room_token_and_clears_on_leave() {
+        let mut g = AuthGate::default();
+        assert!(!g.allow_p2p, "fail-closed default");
+        g.apply_room("rt".into(), "sub".into(), 300, false);
+        assert!(!g.allow_p2p);
+        g.apply_room_refresh("rt2".into(), "sub".into(), 300, true);
+        assert!(g.allow_p2p);
+        g.apply_room_refresh("rt3".into(), "sub".into(), 300, false);
+        assert!(!g.allow_p2p);
+        g.apply_room_refresh("rt4".into(), "sub".into(), 300, true);
+        g.clear_room();
+        assert!(!g.allow_p2p);
     }
 
     fn session_with_refresh(access: &str, refresh: Option<&str>) -> AuthSession {
