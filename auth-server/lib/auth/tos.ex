@@ -4,7 +4,7 @@ defmodule Auth.Tos do
 
   Guarantees: `current_version/0` and `current_url/0` read the **same** config pair
   (`:tos_version` / `:tos_url`), so a published version always travels with its
-  version-fixed URL. Re-consent (`Auth.Accounts.accept_tos/2`) binds to the version the
+  version-fixed URL. Re-consent (`Auth.Accounts.accept_tos/3`) binds to the version the
   client presented: it never records a different (newer) version on the user's behalf.
 
   Non-guarantees: the URL is not fetched or validated here; this module does not decide

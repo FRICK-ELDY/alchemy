@@ -2373,6 +2373,8 @@ pub(super) fn apply_operator_endpoints(
         &custom_ep,
     );
     shared.apply_endpoints(&ep);
+    // A Terms prompt belongs to the previous auth server / account (x014a).
+    ui.state.tos_reconsent = None;
     // Drop any pre-join / stale session so join opens the new endpoint.
     close_zenoh(zenoh);
     shared

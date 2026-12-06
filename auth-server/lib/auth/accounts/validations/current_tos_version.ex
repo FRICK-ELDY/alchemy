@@ -2,7 +2,7 @@ defmodule Auth.Accounts.Validations.CurrentTosVersion do
   @moduledoc """
   x014a: the `:tos_version` argument must equal the currently published Terms version.
 
-  Defense in depth behind `Auth.Accounts.accept_tos/2`'s own stale check: a stale or
+  Defense in depth behind `Auth.Accounts.accept_tos/3`'s own stale check: a stale or
   forged version fails here too, so the user row is never stamped with it.
   """
 

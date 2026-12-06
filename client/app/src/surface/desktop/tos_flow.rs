@@ -107,6 +107,13 @@ fn start_info_fetch(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mut
     });
 }
 
+/// Reports a worker-side failure through the normal outcome channel (current epoch only).
+fn send_failure(shared: &SharedState, epoch: u64, tx: &mpsc::Sender<AuthJobOutcome>, msg: &str) {
+    if shared.auth_work_is_current(epoch) {
+        let _ = tx.send(AuthJobOutcome::TosAccepted(Err(msg.into())));
+    }
+}
+
 /// User pressed "I agree": record consent for the displayed version on the auth worker.
 pub(super) fn accept(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mut AuthJobSlot) {
     if auth_job.is_some() {
@@ -144,10 +151,17 @@ pub(super) fn accept(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mu
                 // Clone push payload under lock, then release before IPC retry (x009f).
                 let push = {
                     let Ok(mut gate) = shared_job.auth.lock() else {
-                        return;
+                        return send_failure(&shared_job, epoch, &tx, "auth state unavailable");
                     };
                     if gate.access_token.as_deref() != Some(access.as_str()) {
-                        return;
+                        // Session replaced (background refresh / sign-out): report instead of
+                        // dropping the channel; consent is idempotent, so agreeing again is safe.
+                        return send_failure(
+                            &shared_job,
+                            epoch,
+                            &tx,
+                            "session changed - press agree again",
+                        );
                     }
                     gate.apply_reconsent_session(session);
                     gate.access_token
@@ -190,10 +204,12 @@ pub(super) fn apply_info(ui: &mut SystemUi, result: Result<TosInfo, String>) {
 pub(super) fn apply_accepted(ui: &mut SystemUi, result: Result<TosAcceptOutcome, String>) {
     match result {
         Ok(TosAcceptOutcome::Accepted) => {
-            ui.state.tos_reconsent = None;
-            let status = "Terms accepted - join the room again";
-            ui.state.home_status = status.into();
-            ui.state.worlds_status = status.into();
+            // No prompt = it was dropped (sign-out / endpoint switch): stay silent.
+            if ui.state.tos_reconsent.take().is_some() {
+                let status = "Terms accepted - join the room again";
+                ui.state.home_status = status.into();
+                ui.state.worlds_status = status.into();
+            }
             log::info!("tos re-consent recorded");
         }
         Ok(TosAcceptOutcome::Stale(info)) => {
