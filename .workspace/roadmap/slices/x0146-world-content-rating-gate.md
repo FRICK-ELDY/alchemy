@@ -55,5 +55,7 @@
 
 - [x0147](x0147-world-rating-promote-evict.md) 途中昇格時の minor 退室
 - [x0148](x0148-client-minor-zoning-ui.md) client UI
+- [x014b](x014b-world-voice-p2p-gate.md) world 音声経路門番（`allow_p2p: false`）
+- [x014c](x014c-world-connection-audit-log.md) 接続メタデータ監査ログ（90日自動パージ）
 
 ← [目次](../README.md) · [x0145](x0145-auth-age-tier-jwt.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)
