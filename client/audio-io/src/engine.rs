@@ -543,6 +543,13 @@ impl VoiceIo {
         ring.pop_exact(out)
     }
 
+    /// Retract mixed audio that is queued for the speakers but not yet taken by the device
+    /// (replaced by silence; the queue length and timing are unchanged). Samples the OS already
+    /// holds cannot be retracted. Returns the samples that were still queued.
+    pub fn silence_playback(&mut self) -> usize {
+        self.output.as_mut().map_or(0, RingProducer::silence_queued)
+    }
+
     /// Queue one mixed stereo frame (`left` / `right`, 960 samples each) for the speakers.
     /// Returns `false` when there is no output or the device queue is full (frame dropped).
     pub fn play_stereo(&mut self, left: &[f32], right: &[f32]) -> bool {
@@ -1175,6 +1182,18 @@ mod tests {
             io.play_stereo(&f, &f),
             "queue drains once the device consumes"
         );
+    }
+
+    #[test]
+    fn silence_playback_retracts_queued_audio_without_changing_the_queue() {
+        let (mut io, _r, _dev) = open_fake(None);
+        assert_eq!(io.silence_playback(), 0, "nothing queued yet");
+        let f = vec![0.5; FRAME_SAMPLES];
+        assert!(io.play_stereo(&f, &f));
+        assert!(io.play_stereo(&f, &f));
+        assert_eq!(io.silence_playback(), 2 * STEREO_FRAME_SAMPLES);
+        let lat = io.io_latency();
+        assert!((lat.output_queue_ms - 40.0).abs() < 0.5, "{lat:?}");
     }
 
     #[test]

@@ -60,6 +60,29 @@ pub(crate) struct VoiceFingerprint {
     pub session_pub: [u8; 32],
 }
 
+/// What was true when a report-ring entry was produced. The entry is written after other locks
+/// were released, so the writer re-checks this **under the ring lock**: a Leave / sign-out
+/// ([`VoiceControl::end_lifecycle`] runs before the ring is cleared) or any fingerprint change in
+/// between turns the write into a no-op instead of leaking audio into the next session's ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RingStamp {
+    pub lifecycle: u64,
+    pub fp: VoiceFingerprint,
+}
+
+/// Run `f` on the report ring if `stamp` is still current. `None` = stale, nothing was written.
+pub(crate) fn with_current_ring<R>(
+    env: &dyn VoiceEnv,
+    stamp: &RingStamp,
+    f: impl FnOnce(&mut VoiceClipRingBuffer) -> R,
+) -> Option<R> {
+    let mut ring = env.ring().lock().unwrap_or_else(|p| p.into_inner());
+    if env.control().lifecycle() != stamp.lifecycle || env.fingerprint() != stamp.fp {
+        return None;
+    }
+    Some(f(&mut ring))
+}
+
 /// Room coordinates that exist as soon as the room bus is up (before Presence arrives).
 #[derive(Debug, Clone)]
 pub(crate) struct VoiceIdentity {
@@ -131,6 +154,16 @@ impl SharedState {
             .lock()
             .ok()
             .and_then(|g| g.map(|gr| gr.host_generation))?;
+        // The Manifest decides the current generation: a Presence from another one (or a Manifest
+        // that has already moved on) means the peer table is not ours to trust yet.
+        let manifest_generation = self
+            .manifest_gen_rev
+            .lock()
+            .ok()
+            .and_then(|g| g.map(|gr| gr.host_generation))?;
+        if manifest_generation != host_generation {
+            return None;
+        }
         Some(ArmedInputs {
             session_pub,
             host_generation,

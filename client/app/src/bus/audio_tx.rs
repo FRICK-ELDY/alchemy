@@ -36,7 +36,7 @@ use alchemy_protocol::wire_crypto::SIGNATURE_LENGTH;
 use alchemy_protocol::{AudioCheckpoint, AudioCodec, AudioFrame, Message};
 use alchemy_voice_clip::Origin;
 
-use super::audio_env::{VoiceEnv, VoiceFingerprint, VoiceSession};
+use super::audio_env::{with_current_ring, RingStamp, VoiceEnv, VoiceFingerprint, VoiceSession};
 use super::wire::client_time_ms;
 
 /// A checkpoint closes after this long (or at the frame ceiling), whichever comes first.
@@ -91,6 +91,8 @@ pub(crate) struct TxPath {
     payload: [u8; MAX_AUDIO_PAYLOAD_BYTES],
     session: Option<std::sync::Arc<VoiceSession>>,
     fp: Option<VoiceFingerprint>,
+    /// Lifecycle seen at the start of the current step (stamps report-ring writes).
+    lifecycle: u64,
     stats: TxStats,
 }
 
@@ -114,6 +116,7 @@ impl TxPath {
             payload: [0; MAX_AUDIO_PAYLOAD_BYTES],
             session: None,
             fp: None,
+            lifecycle: 0,
             stats: TxStats::default(),
         })
     }
@@ -164,6 +167,7 @@ impl TxPath {
         sink: &mut dyn AudioSink,
         now: Instant,
     ) -> TxStep {
+        self.lifecycle = env.control().lifecycle();
         self.sync(io, env);
         let session = self.session.clone();
         let muted = session.is_none() || env.control().mic_muted();
@@ -255,11 +259,13 @@ impl TxPath {
             session_pub: &s.session_pub,
             epoch: s.epoch,
         };
-        let _ = env
-            .ring()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push_frame(Origin::Sent, &ctx, &self.frame.view(), now);
+        let stamp = RingStamp {
+            lifecycle: self.lifecycle,
+            fp: s.fp,
+        };
+        let _ = with_current_ring(env, &stamp, |ring| {
+            ring.push_frame(Origin::Sent, &ctx, &self.frame.view(), now)
+        });
 
         // A checkpoint covers a contiguous span of frames that were actually published.
         if let Some((_, last)) = self.span.span() {
@@ -337,11 +343,13 @@ impl TxPath {
             epoch: s.epoch,
         };
         let stored: &AudioCheckpoint = &ckpt;
-        let _ = env
-            .ring()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push_checkpoint(Origin::Sent, &ctx, stored, now);
+        let stamp = RingStamp {
+            lifecycle: self.lifecycle,
+            fp: s.fp,
+        };
+        let _ = with_current_ring(env, &stamp, |ring| {
+            ring.push_checkpoint(Origin::Sent, &ctx, stored, now)
+        });
         TxStep::Continue
     }
 }

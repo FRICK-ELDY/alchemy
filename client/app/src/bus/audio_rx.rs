@@ -54,7 +54,7 @@ use alchemy_protocol::wire_crypto::{VerifyingKey, PUBLIC_KEY_LENGTH, SIGNATURE_L
 use alchemy_protocol::{AudioCheckpoint, AudioFrame};
 use alchemy_voice_clip::Origin;
 
-use super::audio_env::{VoiceEnv, VoiceFingerprint, VoiceSession};
+use super::audio_env::{with_current_ring, RingStamp, VoiceEnv, VoiceFingerprint, VoiceSession};
 
 /// Upper bound of simultaneously tracked remote speakers (mixer slots).
 pub(crate) const MAX_PEERS: usize = 64;
@@ -209,6 +209,14 @@ impl ReplayWindow {
         }
     }
 
+    /// Everything accepted so far counts as seen and stays so (a flush: a delayed pre-flush
+    /// frame must not be admitted behind the high-water mark afterwards).
+    fn close(&mut self) {
+        if self.hi.is_some() {
+            self.mask = u64::MAX;
+        }
+    }
+
     /// `true` and record when `seq` is new and inside the window; `false` for a replay or a
     /// sequence number older than the window.
     fn admit(&mut self, seq: u64) -> bool {
@@ -261,6 +269,9 @@ pub(crate) struct RingSlot {
     sub: String,
     session_pub: [u8; PUBLIC_KEY_LENGTH],
     epoch: u64,
+    fp: Option<VoiceFingerprint>,
+    /// Lifecycle the staged sample was ingested in (set at the start of every ingest).
+    lifecycle: u64,
     room_id: Option<Arc<str>>,
     now: Option<Instant>,
     /// Entries the ring refused since the last [`RingSlot::take_rejected`].
@@ -277,38 +288,41 @@ impl RingSlot {
                 ..AudioFrame::default()
             },
             ckpt: None,
-            sub: String::with_capacity(64),
+            sub: String::with_capacity(alchemy_protocol::AUDIO_SENDER_SUB_MAX_BYTES),
             session_pub: [0; PUBLIC_KEY_LENGTH],
             epoch: 0,
+            fp: None,
+            lifecycle: 0,
             room_id: None,
             now: None,
             rejected: 0,
         }
     }
 
-    fn stage_header(&mut self, room_id: &Arc<str>, ctx: &AudioStreamCtx<'_>, now: Instant) {
+    fn stage_header(&mut self, s: &VoiceSession, ctx: &AudioStreamCtx<'_>, now: Instant) {
         if self
             .room_id
             .as_ref()
-            .is_none_or(|r| !Arc::ptr_eq(r, room_id))
+            .is_none_or(|r| !Arc::ptr_eq(r, &s.room_id))
         {
-            self.room_id = Some(Arc::clone(room_id));
+            self.room_id = Some(Arc::clone(&s.room_id));
         }
         self.sub.clear();
         self.sub.push_str(ctx.sender_sub);
         self.session_pub.copy_from_slice(ctx.session_pub);
         self.epoch = ctx.epoch;
+        self.fp = Some(s.fp);
         self.now = Some(now);
     }
 
     fn stage_frame(
         &mut self,
-        room_id: &Arc<str>,
+        s: &VoiceSession,
         ctx: &AudioStreamCtx<'_>,
         view: &AudioFrameView<'_>,
         now: Instant,
     ) {
-        self.stage_header(room_id, ctx, now);
+        self.stage_header(s, ctx, now);
         self.frame.seq = view.seq;
         self.frame.capture_tick = view.capture_tick;
         self.frame.timestamp_ms = view.timestamp_ms;
@@ -322,20 +336,26 @@ impl RingSlot {
 
     fn stage_checkpoint(
         &mut self,
-        room_id: &Arc<str>,
+        s: &VoiceSession,
         ctx: &AudioStreamCtx<'_>,
         ckpt: AudioCheckpoint,
         now: Instant,
     ) {
-        self.stage_header(room_id, ctx, now);
+        self.stage_header(s, ctx, now);
         self.ckpt = Some(ckpt);
         self.staged = Staged::Checkpoint;
     }
 
     /// Hand the staged entry (if any) to the report ring. Call without holding the pipeline lock.
+    ///
+    /// The write happens only if, **under the ring lock**, the lifecycle is still the one the
+    /// sample was ingested in, the fingerprint is unchanged and the sender is still audible
+    /// (mute / block / Leave that completed after the gate must not leave evidence of audio the
+    /// user already silenced or left).
     pub fn push(&mut self, env: &dyn VoiceEnv) {
         let staged = std::mem::replace(&mut self.staged, Staged::Nothing);
-        let (Some(room_id), Some(now)) = (self.room_id.as_ref(), self.now) else {
+        let (Some(room_id), Some(now), Some(fp)) = (self.room_id.as_ref(), self.now, self.fp)
+        else {
             return;
         };
         let ctx = AudioStreamCtx {
@@ -344,27 +364,35 @@ impl RingSlot {
             session_pub: &self.session_pub,
             epoch: self.epoch,
         };
+        let stamp = RingStamp {
+            lifecycle: self.lifecycle,
+            fp,
+        };
+        let sub = self.sub.as_str();
         let stored = match staged {
             Staged::Nothing => return,
-            Staged::Frame => env
-                .ring()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push_frame(Origin::Received, &ctx, &self.frame.view(), now),
+            Staged::Frame => with_current_ring(env, &stamp, |ring| {
+                if env.control().peer_audibility(sub).silenced {
+                    return Ok(false);
+                }
+                ring.push_frame(Origin::Received, &ctx, &self.frame.view(), now)
+                    .map(|_| true)
+            }),
             Staged::Checkpoint => match self.ckpt.take() {
-                Some(c) => env
-                    .ring()
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push_checkpoint(Origin::Received, &ctx, &c, now),
+                Some(c) => with_current_ring(env, &stamp, |ring| {
+                    if env.control().peer_audibility(sub).silenced {
+                        return Ok(false);
+                    }
+                    ring.push_checkpoint(Origin::Received, &ctx, &c, now)
+                        .map(|_| true)
+                }),
                 None => return,
             },
         };
-        if stored.is_err() {
+        if matches!(stored, Some(Err(_))) {
             self.rejected += 1;
         }
     }
-
     /// Ring refusals since the last call (aggregated logging only).
     pub fn take_rejected(&mut self) -> u64 {
         std::mem::take(&mut self.rejected)
@@ -429,6 +457,9 @@ pub(crate) struct RxPipeline {
     stranger_bucket: Bucket,
     mixer: Mixer,
     frames_buf: Vec<PeerFrame<'static>>,
+    /// Set whenever queued audio was invalidated (flush / stream release): the voice thread must
+    /// also retract what it already mixed into the device queue ([`Self::take_playback_flush`]).
+    playback_flush: bool,
     stats: RxStats,
 }
 
@@ -460,6 +491,7 @@ impl RxPipeline {
                 LimiterConfig::default(),
             ),
             frames_buf: Vec::with_capacity(MAX_PEERS),
+            playback_flush: false,
             stats: RxStats::default(),
         }
     }
@@ -500,6 +532,12 @@ impl RxPipeline {
         self.session.clone()
     }
 
+    /// `true` once after queued audio was invalidated; the voice thread then retracts the mixed
+    /// audio already waiting for the device (`VoiceIo::silence_playback`).
+    pub fn take_playback_flush(&mut self) -> bool {
+        std::mem::take(&mut self.playback_flush)
+    }
+
     /// Apply the current fingerprint without ingesting (voice thread tick).
     pub fn refresh(&mut self, env: &dyn VoiceEnv) {
         let _ = self.sync(env);
@@ -518,6 +556,7 @@ impl RxPipeline {
             return;
         };
         self.mixer.reset_slot(slot);
+        self.playback_flush = true;
         if let Some(hi) = st.window.hi {
             // One tombstone per stream identity (the high-water mark only ever moves forward), so
             // churn of the same peer cannot push other peers' tombstones out.
@@ -557,6 +596,8 @@ impl RxPipeline {
         let failed = match self.streams[slot].as_mut() {
             Some(st) if st.seen_flush != flush_epoch => {
                 st.seen_flush = flush_epoch;
+                st.window.close();
+                self.playback_flush = true;
                 st.receiver.flush().is_err()
             }
             _ => false,
@@ -606,6 +647,7 @@ impl RxPipeline {
         now: Instant,
         slot: &mut RingSlot,
     ) -> RxVerdict {
+        slot.lifecycle = env.control().lifecycle();
         let Some(s) = self.sync(env) else {
             return self.drop_sample(DropReason::NotArmed);
         };
@@ -717,6 +759,16 @@ impl RxPipeline {
                 if verify_audio_frame_view_with(&vk, &ctx, &view).is_err() {
                     return self.drop_sample(DropReason::BadSig);
                 }
+                // A verified frame the retired stream already covered is a replay: refuse it
+                // before it can cost a decoder + jitter buffer and a `MAX_PEERS` slot.
+                if self.retired.iter().any(|r| {
+                    r.sub == sub
+                        && r.session_pub == *session_pub
+                        && r.epoch == epoch
+                        && view.seq <= r.hi
+                }) {
+                    return self.drop_sample(DropReason::Replay);
+                }
                 // Verified: only now may per-peer state exist.
                 if let Some(old) = self.find(sub) {
                     self.release(old);
@@ -754,7 +806,7 @@ impl RxPipeline {
                 st.last_accept = now;
                 self.stats.played += 1;
                 // Only audio that actually entered playback is report evidence (x014f).
-                slot_out.stage_frame(&s.room_id, &ctx, &view, now);
+                slot_out.stage_frame(s, &ctx, &view, now);
                 RxVerdict::Played
             }
             Ok(_) => self.drop_sample(DropReason::NotPlayable),
@@ -805,7 +857,7 @@ impl RxPipeline {
         if self.find(sub).is_none() {
             return self.drop_sample(DropReason::NoStream);
         }
-        slot_out.stage_checkpoint(&s.room_id, &ctx, ckpt, now);
+        slot_out.stage_checkpoint(s, &ctx, ckpt, now);
         self.stats.checkpoints += 1;
         RxVerdict::Checkpoint
     }
@@ -906,6 +958,8 @@ impl RxPipeline {
             let a = control.peer_audibility(&st.sub);
             if st.seen_flush != a.flush_epoch {
                 st.seen_flush = a.flush_epoch;
+                st.window.close();
+                self.playback_flush = true;
                 if st.receiver.flush().is_err() {
                     failed[slot] = true;
                     st.audible = false;
@@ -1199,6 +1253,77 @@ mod tests {
         // New audio after the unmute flows again.
         let env = alice.envelope(6, &rig.pkts[6]);
         assert_eq!(rig.ingest("alice", &env, 6), RxVerdict::Played);
+    }
+
+    #[test]
+    fn a_delayed_pre_mute_frame_is_not_admitted_after_unmute() {
+        let mut rig = Rig::new();
+        let alice = rig.peer("alice", 1);
+        rig.play(&alice, 0..1);
+        // Frame 1 is delayed in the network; frame 2 overtakes it and is played.
+        let e2 = alice.envelope(2, &rig.pkts[2]);
+        assert_eq!(rig.ingest("alice", &e2, 2), RxVerdict::Played);
+        rig.env.control().silence("alice", SilenceReason::Muted);
+        rig.env.control().restore("alice", SilenceReason::Muted);
+        let late = alice.envelope(1, &rig.pkts[1]);
+        assert_eq!(
+            rig.ingest("alice", &late, 3),
+            RxVerdict::Dropped(DropReason::Replay),
+            "the flush closes the replay window behind the high-water mark"
+        );
+        let fresh = alice.envelope(3, &rig.pkts[3]);
+        assert_eq!(rig.ingest("alice", &fresh, 4), RxVerdict::Played);
+    }
+
+    #[test]
+    fn a_flush_asks_the_voice_thread_to_retract_mixed_playback_once() {
+        let mut rig = Rig::new();
+        let alice = rig.peer("alice", 1);
+        rig.play(&alice, 0..3);
+        assert!(!rig.rx.take_playback_flush(), "nothing invalidated yet");
+        rig.env.control().silence("alice", SilenceReason::Muted);
+        rig.mix_peak(1);
+        assert!(rig.rx.take_playback_flush());
+        assert!(!rig.rx.take_playback_flush(), "reported once");
+    }
+
+    #[test]
+    fn a_retired_stream_cannot_be_revived_by_a_replayed_frame() {
+        let mut rig = Rig::new();
+        let alice = rig.peer("alice", 1);
+        rig.play(&alice, 0..3);
+        rig.env.remove_peer("alice");
+        rig.rx.gc(&*rig.env, rig.at(4));
+        assert_eq!(rig.rx.stream_count(), 0);
+        rig.env.add_peer(&alice);
+        let old = alice.envelope(1, &rig.pkts[1]);
+        assert_eq!(
+            rig.ingest("alice", &old, 5),
+            RxVerdict::Dropped(DropReason::Replay)
+        );
+        assert_eq!(rig.rx.stream_count(), 0, "no decoder / slot for a replay");
+    }
+
+    #[test]
+    fn a_mute_or_leave_after_the_gate_keeps_the_frame_out_of_the_ring() {
+        for leave in [false, true] {
+            let mut rig = Rig::new();
+            let alice = rig.peer("alice", 1);
+            let env = alice.envelope(0, &rig.pkts[0]);
+            let key = rig.env.key_expr("alice");
+            let mut slot = RingSlot::new();
+            let at = rig.at(0);
+            let v = rig.rx.ingest(&*rig.env, &key, &env, at, &mut slot);
+            assert_eq!(v, RxVerdict::Played);
+            // Between the gate and the ring write the user mutes / leaves.
+            if leave {
+                rig.env.control().end_lifecycle();
+            } else {
+                rig.env.control().silence("alice", SilenceReason::Muted);
+            }
+            slot.push(&*rig.env);
+            assert_eq!(rig.env.ring_frames(), 0, "leave={leave}");
+        }
     }
 
     #[test]

@@ -281,15 +281,25 @@ pub(crate) fn run_voice_loop(
         if Instant::now() >= next_log {
             next_log = Instant::now() + GATE_LOG_INTERVAL;
             let t = tx.take_stats();
-            if t.frames_sent + t.sign_failed + t.seal_failed + t.stale_dropped + t.sink_failed > 0 {
+            if t.frames_sent
+                + t.checkpoints_sent
+                + t.sign_failed
+                + t.seal_failed
+                + t.stale_dropped
+                + t.sink_failed
+                + t.codec_errors
+                > 0
+            {
                 log::info!(
-                    "voice tx: frames={} checkpoints={} dtx={} sign_failed={} stale={} sink_failed={} (last ~5s)",
+                    "voice tx: frames={} checkpoints={} dtx={} sign_failed={} seal_failed={} stale={} sink_failed={} codec_errors={} (last ~5s)",
                     t.frames_sent,
                     t.checkpoints_sent,
                     t.dtx_frames,
                     t.sign_failed,
+                    t.seal_failed,
                     t.stale_dropped,
-                    t.sink_failed
+                    t.sink_failed,
+                    t.codec_errors
                 );
             }
         }
@@ -317,7 +327,12 @@ pub(crate) fn voice_tick(
     // A generation change must silence playback even when no sample arrives to trigger it.
     pipe.refresh(env);
     let active = pipe.mix_frame(env, 1.0, out_l, out_r);
+    let flushed = pipe.take_playback_flush();
     drop(pipe);
+    if flushed {
+        // Mute / block / key change: what was already mixed for the device must not be heard.
+        io.silence_playback();
+    }
     if active {
         io.play_stereo(out_l, out_r);
     }
@@ -467,7 +482,6 @@ mod tests {
         );
         a.add_peer(&b.as_remote());
         b.add_peer(&a.as_remote());
-        a.voice.control.set_mic_muted(false);
 
         let dev_a = Arc::new(Mutex::new(NullAudioBackend::new()));
         let dev_b = Arc::new(Mutex::new(NullAudioBackend::new()));
@@ -475,7 +489,8 @@ mod tests {
             .expect("alice voice bus");
         spawn_audio_bus_with(sb.clone(), Arc::clone(&b), factory(Arc::clone(&dev_b)))
             .expect("bob voice bus");
-        // A lifecycle start drops any approval asked before it, so ask once the bus is up.
+        // A lifecycle start resets mute / approval (fresh closed gate), so unmute and ask once the bus is up.
+        a.voice.control.set_mic_muted(false);
         a.voice.control.request_transmit_approval();
 
         let mut k = 0usize;

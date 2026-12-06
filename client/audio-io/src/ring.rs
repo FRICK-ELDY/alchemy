@@ -131,6 +131,24 @@ impl RingProducer {
         n
     }
 
+    /// Overwrite every queued-but-unread sample with silence, keeping the queue length (so the
+    /// consumer's timing is untouched). Used to retract audio the producer already handed over
+    /// but must no longer be heard (mute / block / generation change).
+    ///
+    /// Only the producer writes slots, so the queued region is stable apart from the consumer
+    /// advancing `tail`; a sample the consumer already took stays taken (no way to retract it).
+    /// Returns the number of samples that were still queued.
+    pub fn silence_queued(&mut self) -> usize {
+        let s = &*self.shared;
+        let head = s.head.load(Ordering::Relaxed);
+        let tail = s.tail.load(Ordering::Acquire);
+        let queued = head.wrapping_sub(tail);
+        for i in 0..queued {
+            s.slots[tail.wrapping_add(i) & s.mask].store(0, Ordering::Relaxed);
+        }
+        queued
+    }
+
     /// Write all of `src` or nothing (keeps multi-sample units such as stereo frames whole).
     /// Returns `false` (and counts the drop) when it does not fit.
     pub fn try_push_all(&mut self, src: &[f32]) -> bool {
@@ -287,6 +305,24 @@ mod tests {
         assert_eq!(out, [1.0, 2.0, 0.0, 0.0]);
         assert_eq!(c.stats().underrun_samples, 2);
         assert!(!c.pop_exact(&mut [0.0; 1]));
+    }
+
+    #[test]
+    fn silence_queued_zeroes_unread_samples_and_keeps_the_length() {
+        let (mut p, mut c) = spsc_ring(8);
+        p.push_slice(&[1.0, 2.0, 3.0, 4.0]);
+        let mut one = [0.0; 1];
+        assert_eq!(c.pop_slice(&mut one), 1);
+        assert_eq!(p.silence_queued(), 3);
+        assert_eq!(p.len(), 3);
+        let mut rest = [9.0; 3];
+        assert_eq!(c.pop_slice(&mut rest), 3);
+        assert_eq!(rest, [0.0; 3]);
+        // Later samples are not affected.
+        p.push_slice(&[5.0]);
+        let mut next = [0.0; 1];
+        c.pop_slice(&mut next);
+        assert_eq!(next, [5.0]);
     }
 
     #[test]

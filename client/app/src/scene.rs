@@ -1756,6 +1756,14 @@ impl SharedState {
         if let Ok(mut slot) = self.presence_gen_rev.lock() {
             *slot = None;
         }
+        // The previous generation's peer keys must not outlive its watermark (x0151: voice
+        // verifies against this table).
+        if let Ok(mut slot) = self.presence_peer_sessions.lock() {
+            slot.clear();
+        }
+        if let Ok(mut slot) = self.presence_peer_subs.lock() {
+            slot.clear();
+        }
 
         let Some((session_pub_b64, access)) = self.try_install_pending_for_generation() else {
             return;
@@ -3387,6 +3395,26 @@ mod eye_display_tests {
             call < next_fn,
             "leave_room_local must call self.voice.on_room_left() (x0151)"
         );
+    }
+
+    /// Wiring (x0151): a host-generation reset forgets the previous generation's peer keys, which
+    /// voice verifies against.
+    #[test]
+    fn host_generation_reset_clears_peer_keys() {
+        let src = include_str!("scene.rs");
+        let start = src
+            .find("pub fn reset_for_host_generation(&self)")
+            .expect("reset_for_host_generation");
+        let body_end = src[start + 1..]
+            .find("\n    pub fn ")
+            .map_or(src.len(), |n| start + 1 + n);
+        let body = &src[start..body_end];
+        for field in ["presence_peer_sessions", "presence_peer_subs"] {
+            assert!(
+                body.contains(field),
+                "reset_for_host_generation must clear {field} (x0151)"
+            );
+        }
     }
 }
 

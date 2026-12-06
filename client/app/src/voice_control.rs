@@ -174,8 +174,9 @@ impl VoiceControl {
 
     /// Start a new voice-thread generation; every previously started thread stops.
     pub(crate) fn begin_lifecycle(&self) -> u64 {
-        // An approval requested before this bus existed was not aimed at this room's gate.
-        self.approve_requested.store(false, Ordering::Release);
+        // A new bus opens a new VoiceIo whose transmit gate starts closed: the control state must
+        // start in the same place (muted, nothing pending), or the UI shows 'live' over a closed gate.
+        self.reset_transmit();
         self.lifecycle.fetch_add(1, Ordering::AcqRel) + 1
     }
 
