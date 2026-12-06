@@ -1788,6 +1788,11 @@ impl SharedState {
         if let Ok(mut slot) = self.presence_gen_rev.lock() {
             *slot = None;
         }
+        // entity ids belong to the old host generation: until the new Presence maps them again,
+        // an unmapped entity is a non-friend (fail-closed) rather than someone else's friend.
+        if let Ok(mut peers) = self.presence_peer_entities.lock() {
+            peers.clear();
+        }
 
         let installed = self.try_install_pending_for_generation();
         // The pending Intent session now exists (or there is nothing to renew) and the Presence

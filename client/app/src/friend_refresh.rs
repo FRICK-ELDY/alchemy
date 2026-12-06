@@ -130,7 +130,7 @@ fn run(shared: &SharedState, generation: u64) {
             continue;
         };
         pacer.started(now);
-        match refresh_once(shared, started, &token, &peers) {
+        match refresh_once(shared, started, now, &token, &peers) {
             Ok(()) => pacer.succeeded(peers),
             Err(err) => {
                 log::debug!("friend refresh failed: {err:#}");
@@ -141,10 +141,12 @@ fn run(shared: &SharedState, generation: u64) {
     log::debug!("friend refresh thread stopped");
 }
 
-/// One complete lookup of `peers`; commits only a full answer.
+/// One complete lookup of `peers`; commits only a full answer, stamped with the time the lookup
+/// **started** (not finished) so a slow request never extends the 90 s trust window.
 fn refresh_once(
     shared: &SharedState,
     started: FetchToken,
+    started_at: Instant,
     token: &str,
     peers: &BTreeSet<String>,
 ) -> Result<()> {
@@ -155,7 +157,7 @@ fn refresh_once(
         .voice
         .control
         .friends
-        .commit(started, &ids, &friends, Instant::now());
+        .commit(started, &ids, &friends, started_at);
     Ok(())
 }
 
