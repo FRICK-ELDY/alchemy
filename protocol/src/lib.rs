@@ -15,6 +15,8 @@
 //! - [`sim_capability`] role → Intent/HTTP capability bits (x002a; not a wire schema).
 //! - [`item_ref`] CAS spawn pointer draft (`blake3` only; x0055; **does not bump** pin —
 //!   not on Manifest / Frame / Intent yet).
+//! - [`AgeTier`] / [`ContentRating`] zoning enums (x0144; **does not bump** pin —
+//!   not yet carried on peer Manifest / Frame / Intent; JWT / Room atoms reference the values).
 //! - [`generation_gate`] monotonic `(host_generation, revision)` (x003a).
 //! - [`decode_limits`] class-specific pre/post decode ceilings (x003b; **does not bump** pin —
 //!   local validation, wire-compatible with x003a peers).
@@ -40,6 +42,7 @@
 //! - `wire_cap` topic-name secrecy (x0069: confidentiality is Room-key AEAD).
 //! - ItemRef `repo@rev` / spawn execution / wire carriage (x0055 draft only; → x0063+).
 //! - Spatial VCS push / DB / assets Port pool (x00c8 ships codec + `vcs-object` bin only).
+//! - Auth Age Gate / Room `content_rating` execution / AudioFrame / report schemas (x0144 enums only).
 
 #![forbid(unsafe_code)]
 
@@ -980,6 +983,7 @@ include!(concat!(env!("OUT_DIR"), "/alchemy.scene.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.presence.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.edit.rs"));
 include!(concat!(env!("OUT_DIR"), "/alchemy.scrub.rs"));
+include!(concat!(env!("OUT_DIR"), "/alchemy.zoning.rs"));
 
 /// Room Presence / user_root capacity from Manifest entries (x004d).
 ///
@@ -1473,6 +1477,23 @@ mod tests {
         assert!(validate_wire_cap(LOCAL_WIRE_CAP).is_ok());
         assert!(protocol_pin_matches(PROTOCOL_PIN));
         assert!(!protocol_pin_matches("alchemy-protocol/0.9.0-x0022"));
+    }
+
+    /// x0144: zoning enum wire numbers are the shared contract (JWT / Room atoms / future fields).
+    #[test]
+    fn zoning_enum_wire_values() {
+        assert_eq!(i32::from(AgeTier::Unspecified), 0);
+        assert_eq!(i32::from(AgeTier::Minor), 1);
+        assert_eq!(i32::from(AgeTier::Adult), 2);
+        assert_eq!(AgeTier::try_from(1), Ok(AgeTier::Minor));
+        assert_eq!(AgeTier::try_from(2), Ok(AgeTier::Adult));
+
+        assert_eq!(i32::from(ContentRating::Unspecified), 0);
+        assert_eq!(i32::from(ContentRating::AllAges), 1);
+        assert_eq!(i32::from(ContentRating::AdultSocial), 2);
+        assert_eq!(i32::from(ContentRating::Nsfw), 3);
+        assert_eq!(ContentRating::try_from(2), Ok(ContentRating::AdultSocial));
+        assert_eq!(ContentRating::try_from(3), Ok(ContentRating::Nsfw));
     }
 
     /// Shared vectors with world `World.RoomId` (x002e). Keep Elixir tests in sync.

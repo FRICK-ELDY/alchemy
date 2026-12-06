@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package alchemy.zoning;
+
+// x0144: Age tier / room content rating wire enums (zoning-first minors protection).
+// Numeric values are the shared contract for auth JWT `age_tier`, Room `content_rating`,
+// and future wire fields. Audio / report messages are out of this slice.
+// PROTOCOL_PIN is unchanged: enums are additive and not yet carried on peer messages.
+
+// User age band. Birth date is never on the wire — only this tier (x0145).
+enum AgeTier {
+  AGE_TIER_UNSPECIFIED = 0;
+  AGE_TIER_MINOR = 1;  // 13–17 (P2P forced off; all_ages rooms only)
+  AGE_TIER_ADULT = 2;  // 18+
+}
+
+// Room / catalog three-band zoning (x0146+).
+enum ContentRating {
+  CONTENT_RATING_UNSPECIFIED = 0;
+  CONTENT_RATING_ALL_AGES = 1;      // 13+ all ages
+  CONTENT_RATING_ADULT_SOCIAL = 2;  // 18+ adult social / RP (no sexual content; minors blocked)
+  CONTENT_RATING_NSFW = 3;          // 18+ R-18 (opt-in)
+}

@@ -202,7 +202,7 @@ enum AgeTier {
 
 | ID | slug | 状態 | 要約 |
 |:---|:---|:---|:---|
-| [x0144](slices/x0144-zoning-wire-enums.md) | `zoning-wire-enums` | planned | protocol に `AgeTier` / `ContentRating`（音声スキーマなし） |
+| [x0144](slices/x0144-zoning-wire-enums.md) | `zoning-wire-enums` | done | protocol に `AgeTier` / `ContentRating`（音声スキーマなし） |
 | [x0145](slices/x0145-auth-age-tier-jwt.md) | `auth-age-tier-jwt` | planned | 13歳未満拒否・JWT `age_tier`（`p2p_allowed` なし） |
 | [x0146](slices/x0146-world-content-rating-gate.md) | `world-content-rating-gate` | planned | Room `content_rating`・カタログ除外・入室 Hard AccessGate |
 | [x0147](slices/x0147-world-rating-promote-evict.md) | `world-rating-promote-evict` | planned | 昇格時 `room_key` epoch 回転 → 再発行で minor 拒否 |
