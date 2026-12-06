@@ -144,7 +144,8 @@ impl From<CheckedDecodeError> for IntakeError {
 /// Parse `body` (a `VoiceReportClip`) and build the reply described in the module docs.
 pub fn intake(body: &[u8]) -> Result<Vec<u8>, IntakeError> {
     let clip = decode_voice_report_clip_checked(body)?;
-    if clip.room_id.is_empty() {
+    // Same room-id rule as world / the Zenoh key segment, before any canonical bytes are built.
+    if crate::validate_room_id(&clip.room_id).is_err() {
         return Err(IntakeError::InvalidRoomId);
     }
     if clip.streams.is_empty() {
@@ -739,6 +740,17 @@ mod tests {
         }
         .encode_to_vec();
         assert_eq!(intake(&no_room), Err(IntakeError::InvalidRoomId));
+
+        // Same room-id rule as world: charset / length are enforced before any signing bytes.
+        // (An over-long id never gets this far: the checked decode refuses it first.)
+        for bad in ["a/b", "has space", "日本語"] {
+            let body = VoiceReportClip {
+                room_id: bad.to_string(),
+                streams: vec![stream(&key, contiguous(&key, 2), vec![])],
+            }
+            .encode_to_vec();
+            assert_eq!(intake(&body), Err(IntakeError::InvalidRoomId), "{bad}");
+        }
     }
 
     #[test]

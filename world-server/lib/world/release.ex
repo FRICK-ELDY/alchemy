@@ -3,7 +3,7 @@ defmodule World.Release do
   Release tasks (x0028): run Ecto migrations against the configured Repo.
   """
 
-  alias World.Moderation.VoiceReports
+  alias World.Moderation.{PrivateFile, VoiceReports}
 
   @app :world
 
@@ -30,8 +30,7 @@ defmodule World.Release do
   def voice_report_fetch(report_id, operator, out)
       when is_binary(report_id) and is_binary(operator) and is_binary(out) do
     with {:ok, bytes, view} <- VoiceReports.fetch_clip(report_id, operator),
-         :ok <- File.write(out, bytes, [:binary, :exclusive]) do
-      _ = File.chmod(out, 0o600)
+         :ok <- PrivateFile.write_new(out, bytes) do
       {:ok, %{clip_blake3: view.clip_blake3, integrity: view.integrity, bytes: byte_size(bytes)}}
     end
   end

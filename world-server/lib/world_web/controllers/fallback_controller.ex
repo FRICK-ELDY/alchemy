@@ -69,6 +69,8 @@ defmodule WorldWeb.FallbackController do
     duplicate_blake3: {:conflict, "duplicate_blake3"},
     # x0153: same (reporter, request_id) re-sent with different content
     request_id_conflict: {:conflict, "request_id_conflict"},
+    # x0153: the case was closed by an operator (delete pending): a retry never resurrects it
+    report_closed: {:conflict, "report_closed"},
     place_hashes_unavailable: {:conflict, "place_hashes_unavailable"},
     # 413
     scene_entries_exceeded: {:request_entity_too_large, "scene_budget_exceeded"},

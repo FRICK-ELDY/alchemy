@@ -68,6 +68,38 @@ defmodule World.Moderation.ClipStoreTest do
       assert File.ls!(dir) == []
     end
 
+    test "files are owner-only and concurrent puts of one key never clobber each other",
+         %{dir: dir} do
+      key = ClipStore.key_for(@id)
+      payloads = for n <- 1..8, do: :binary.copy(<<n>>, 4_096)
+
+      payloads
+      |> Task.async_stream(&ClipStore.put(key, &1), max_concurrency: 8)
+      |> Enum.each(fn {:ok, result} -> assert result == :ok end)
+
+      # Exactly one complete payload won; no part files remain.
+      assert {:ok, stored} = ClipStore.get(key)
+      assert stored in payloads
+      assert File.ls!(dir) == ["#{@id}.bin"]
+
+      case :os.type() do
+        {:win32, _} ->
+          :ok
+
+        _ ->
+          assert Bitwise.band(File.stat!(Path.join(dir, "#{@id}.bin")).mode, 0o077) == 0
+          assert Bitwise.band(File.stat!(dir).mode, 0o077) == 0
+      end
+    end
+
+    test "delete also removes leftover part files", %{dir: dir} do
+      key = ClipStore.key_for(@id)
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "#{@id}.bin.part-123"), "stale")
+      assert :ok = ClipStore.delete(key)
+      assert File.ls!(dir) == []
+    end
+
     test "a failed write reports an error and leaves nothing", %{dir: dir} do
       # `dir` is a regular file → mkdir_p / write cannot succeed.
       File.mkdir_p!(Path.dirname(dir))
@@ -135,6 +167,26 @@ defmodule World.Moderation.ClipStoreTest do
 
       set.(500)
       assert {:error, {:backend, {:status, 500}}} = ClipStore.put(key, "x")
+    end
+
+    test "malformed endpoints / bucket names fail closed (no request is sent)" do
+      key = ClipStore.key_for(@id)
+      base = Application.get_env(:world, :voice_report_r2)
+
+      for override <- [
+            [endpoint: "https://"],
+            [endpoint: "https://r2.example.test/extra/path"],
+            [endpoint: "https://r2.example.test?x=1"],
+            [endpoint: "https://user:pw@r2.example.test"],
+            [bucket: "bad/bucket"],
+            [bucket: "Upper"],
+            [bucket: "ab"]
+          ] do
+        Application.put_env(:world, :voice_report_r2, Keyword.merge(base, override))
+        assert {:error, :not_configured} = ClipStore.put(key, "x"), inspect(override)
+      end
+
+      refute_received {:r2_request, _, _, _, _}
     end
 
     test "refuses http:// unless explicitly allowed; incomplete config fails closed" do

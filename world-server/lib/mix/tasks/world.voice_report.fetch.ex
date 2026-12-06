@@ -15,7 +15,7 @@ defmodule Mix.Tasks.World.VoiceReport.Fetch do
 
   use Mix.Task
 
-  alias World.Moderation.VoiceReports
+  alias World.Moderation.{PrivateFile, VoiceReports}
 
   @switches [operator: :string, out: :string]
 
@@ -37,10 +37,8 @@ defmodule Mix.Tasks.World.VoiceReport.Fetch do
   defp fetch(report_id, operator, out) do
     case VoiceReports.fetch_clip(report_id, operator) do
       {:ok, bytes, view} ->
-        case File.write(out, bytes, [:binary, :exclusive]) do
+        case PrivateFile.write_new(out, bytes) do
           :ok ->
-            _ = File.chmod(out, 0o600)
-
             Mix.shell().info(
               "clip written: #{out} (#{byte_size(bytes)} bytes, clip_blake3=#{view.clip_blake3}, integrity=#{view.integrity})"
             )

@@ -17,11 +17,14 @@ defmodule WorldWeb.Plugs.RateLimit do
   import Phoenix.Controller
 
   alias World.RateLimit
+  alias WorldWeb.VoiceReportRoute
 
   def init(opts), do: opts
 
   def call(conn, _opts) do
-    case action_for(conn) do
+    # path_info keeps percent-encoding while the router decodes it: match the decoded view,
+    # otherwise /voice%5Freports would dispatch to the controller without its limit (x0153).
+    case action_for(%{conn | path_info: VoiceReportRoute.decoded_segments(conn.path_info)}) do
       nil -> conn
       action -> enforce(conn, action)
     end

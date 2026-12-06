@@ -104,16 +104,30 @@ defmodule World.Moderation.VoiceReports do
           | {:error, :not_found | :invalid_operator | :audit_failed | :no_clip | term()}
   def fetch_clip(report_id, operator) do
     with :ok <- valid_operator(operator),
-         {:ok, %{status: "accepted", clip_key: key} = row} when is_binary(key) <-
-           fetch_row(report_id),
+         {:ok, row} <- fetch_row(report_id),
+         {:ok, key} <- readable(row),
          :ok <- log_access(report_id, operator, "fetch"),
          {:ok, bytes} <- ClipStore.get(key) do
       {:ok, bytes, view(row)}
-    else
-      {:ok, %{}} -> {:error, :no_clip}
-      {:error, _} = err -> err
     end
   end
+
+  # Only an open, accepted, in-retention case is readable: a closed case (delete pending) or one
+  # past retention (purge not run yet) behaves as already gone.
+  defp readable(%{status: "accepted", closed_at: nil, clip_key: key, created_at: created_at}) do
+    cutoff =
+      format_dt(
+        DateTime.add(DateTime.utc_now(), -VoiceReportConfig.retention_days() * 86_400, :second)
+      )
+
+    cond do
+      created_at < cutoff -> {:error, :not_found}
+      is_binary(key) -> {:ok, key}
+      true -> {:error, :no_clip}
+    end
+  end
+
+  defp readable(_row), do: {:error, :not_found}
 
   @doc """
   Close a case: records the access-audit row, marks `closed_at`, then deletes clip and row.
@@ -184,21 +198,22 @@ defmodule World.Moderation.VoiceReports do
              attrs.reporter_sub,
              attrs.target_sub
            ),
-         {:ok, clip} <- verify_body(attrs) do
-      insert_case(attrs, fingerprint, shared, clip)
+         {:ok, clip} <- verify_body(attrs, shared) do
+      insert_case(attrs, fingerprint, shared.snapshots, clip)
     end
   end
 
-  defp verify_body(%{body: ""}), do: {:ok, nil}
+  defp verify_body(%{body: ""}, _shared), do: {:ok, nil}
 
-  defp verify_body(%{body: body} = attrs) do
+  defp verify_body(%{body: body} = attrs, shared) do
     with {:ok, reply} <- intake(body),
          {:ok, parsed} <- parse_reply(reply),
          {:ok, summary} <-
            VoiceReportVerifier.verify_clip(parsed, %{
              room_id: attrs.room_id,
              reporter: attrs.reporter_sub,
-             target: attrs.target_sub
+             target: attrs.target_sub,
+             shared: shared
            }) do
       {:ok, Map.merge(summary, %{clip_blake3: parsed.clip_blake3, clip_bytes: byte_size(body)})}
     end
@@ -304,6 +319,10 @@ defmodule World.Moderation.VoiceReports do
     end
   end
 
+  # A case an operator already closed is being deleted: a retry must never resurrect it.
+  defp resolve_existing(%{closed_at: closed_at}, _fingerprint, _body) when is_binary(closed_at),
+    do: {:error, :report_closed}
+
   defp resolve_existing(%{request_fingerprint: fp} = row, fp, body) do
     case row do
       %{status: "accepted"} ->
@@ -323,7 +342,7 @@ defmodule World.Moderation.VoiceReports do
   defp store_and_accept(report_id, key, body) do
     case ClipStore.put(key, body) do
       :ok ->
-        accept(report_id)
+        accept(report_id, key)
 
       {:error, reason} ->
         Logger.error("voice report clip store failed: #{inspect(reason)}")
@@ -331,15 +350,45 @@ defmodule World.Moderation.VoiceReports do
     end
   end
 
-  defp accept(report_id) do
-    with {:ok, _} <-
-           exec(
-             "UPDATE voice_reports SET status = 'accepted' WHERE report_id = ? AND status = 'pending'",
-             [
-               report_id
-             ]
-           ) do
-      respond(report_id)
+  # Flip `pending` → `accepted` only for a row that is still open. When no row was updated the
+  # case was purged / closed (or a concurrent identical retry already accepted it) while the
+  # object was being written: an accepted-and-open row is a plain success, anything else must
+  # not leave the object behind (no orphan) and is never reported as accepted.
+  defp accept(report_id, key) do
+    sql =
+      "UPDATE voice_reports SET status = 'accepted' " <>
+        "WHERE report_id = ? AND status = 'pending' AND closed_at IS NULL"
+
+    case Repo.query(sql, [report_id]) do
+      {:ok, %{num_rows: 1}} ->
+        respond(report_id)
+
+      {:ok, _} ->
+        settle_lost_flip(report_id, key)
+
+      {:error, _} ->
+        {:error, :storage_error}
+    end
+  rescue
+    _ -> {:error, :storage_error}
+  end
+
+  defp settle_lost_flip(report_id, key) do
+    case get(report_id) do
+      {:ok, %{status: "accepted", closed_at: nil} = row} ->
+        {:ok, view(row)}
+
+      {:ok, nil} ->
+        # Purged mid-flight: the object just written has no row any more.
+        _ = ClipStore.delete(key)
+        {:error, :storage_error}
+
+      {:ok, %{closed_at: closed_at}} when is_binary(closed_at) ->
+        # Closed mid-flight: the pending delete / next sweep owns the object now.
+        {:error, :report_closed}
+
+      _ ->
+        {:error, :storage_error}
     end
   end
 

@@ -46,6 +46,40 @@ defmodule WorldWeb.VoiceReportControllerTest do
     %{signer: signer, dir: dir, rkp: Clip.keypair(), tkp: Clip.keypair()}
   end
 
+  # -- fake stores ------------------------------------------------------------------------
+
+  defmodule UndeletableStore do
+    @moduledoc "Object delete always fails (retry / pending_delete paths)."
+    @behaviour World.Moderation.ClipStore
+    alias World.Moderation.ClipStore
+
+    def put(key, bytes), do: ClipStore.Local.put(key, bytes)
+    def get(key), do: ClipStore.Local.get(key)
+    def delete(_key), do: {:error, {:backend, :down}}
+  end
+
+  defmodule FailingStore do
+    @moduledoc "Every put fails (store down)."
+    @behaviour World.Moderation.ClipStore
+    def put(_key, _bytes), do: {:error, {:backend, :down}}
+    def get(_key), do: {:error, :not_found}
+    def delete(_key), do: :ok
+  end
+
+  defmodule PurgingStore do
+    @moduledoc "Deletes the case row while the object is being written (purge mid-flight)."
+    @behaviour World.Moderation.ClipStore
+    alias World.Moderation.ClipStore
+
+    def put(key, bytes) do
+      World.Repo.query!("DELETE FROM voice_reports")
+      ClipStore.Local.put(key, bytes)
+    end
+
+    def get(key), do: ClipStore.Local.get(key)
+    def delete(key), do: ClipStore.Local.delete(key)
+  end
+
   # -- helpers --------------------------------------------------------------------------
 
   defp spk({pub, _priv}), do: Base.url_encode64(pub, padding: false)
@@ -446,6 +480,49 @@ defmodule WorldWeb.VoiceReportControllerTest do
     end
   end
 
+  describe "percent-encoded route spelling" do
+    test "is deferred and authenticated exactly like the plain path (no parser reads the body)",
+         %{conn: conn} do
+      # If a generic parser saw this body first it would answer 400 (invalid JSON) before auth.
+      conn =
+        conn
+        |> put_req_header("content-type", "application/json")
+        |> post(
+          "/api/v1/moderation/voice%5Freports?" <> URI.encode_query(query(%{})),
+          "{not json"
+        )
+
+      assert json_response(conn, 401)
+      assert conn.assigns[:raw_body] == nil
+    end
+
+    test "is rate limited like the plain path", %{signer: signer, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      previous = Application.get_env(:world, World.RateLimit)
+      two = %{limit: 2, period_ms: 60_000}
+      high = %{limit: 10_000, period_ms: 60_000}
+      limits = Map.put(Keyword.fetch!(previous, :limits), :voice_report, %{ip: high, user: two})
+      Application.put_env(:world, World.RateLimit, Keyword.put(previous, :limits, limits))
+      World.RateLimit.reset()
+
+      on_exit(fn ->
+        Application.put_env(:world, World.RateLimit, previous)
+        World.RateLimit.reset()
+      end)
+
+      encoded = fn ->
+        build_conn()
+        |> TestAuthHelpers.put_auth(signer, @reporter)
+        |> put_req_header("content-type", "application/octet-stream")
+        |> post("/api/v1/moderation/voice%5Freports?" <> URI.encode_query(query(%{})), "")
+      end
+
+      assert encoded.() |> json_response(201)
+      assert encoded.() |> json_response(201)
+      assert encoded.() |> json_response(429)
+    end
+  end
+
   describe "rate limit" do
     test "429 per user before the body is read or parsed", %{
       signer: signer,
@@ -529,13 +606,6 @@ defmodule WorldWeb.VoiceReportControllerTest do
   end
 
   describe "partial failure never returns accepted" do
-    defmodule FailingStore do
-      @behaviour World.Moderation.ClipStore
-      def put(_key, _bytes), do: {:error, {:backend, :down}}
-      def get(_key), do: {:error, :not_found}
-      def delete(_key), do: :ok
-    end
-
     test "store down: 503, row stays pending; retry after recovery completes it",
          %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
       seed_both!(rkp, tkp)
@@ -578,14 +648,139 @@ defmodule WorldWeb.VoiceReportControllerTest do
     end
   end
 
-  describe "operator controls" do
-    defmodule UndeletableStore do
-      @behaviour World.Moderation.ClipStore
-      def put(key, bytes), do: ClipStore.Local.put(key, bytes)
-      def get(key), do: ClipStore.Local.get(key)
-      def delete(_key), do: {:error, {:backend, :down}}
+  describe "clip bound to the shared epoch and time" do
+    test "a past co-presence in another epoch does not vouch for a stream of an unshared epoch",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      # Both were in the room once (epoch 1) ...
+      seed!(@reporter, rkp, 1, from: -7_200, to: -3_600)
+      seed!(@target, tkp, 1, from: -7_200, to: -3_600)
+      # ... but only the reporter holds a current Token (epoch 50): the target never shared it.
+      seed!(@reporter, rkp, 50)
+
+      ctx = Clip.ctx(@room, @reporter, rkp, 50)
+      body = Clip.encode_clip(@room, [Clip.stream(ctx, Clip.signed_frames(ctx, 1, 3, ts_base()))])
+
+      assert_refused(report(conn, signer, body), 422, "no_shared_issuance", dir)
     end
 
+    test "frames outside the overlap of reporter and target (even inside the sender's own row)",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      # Reporter's Token spans the whole period; the target held theirs only an hour ago.
+      seed!(@reporter, rkp, 3, from: -7_200, to: 3_600)
+      seed!(@target, tkp, 3, from: -7_200, to: -3_600)
+
+      ctx = Clip.ctx(@room, @reporter, rkp, 3)
+      body = Clip.encode_clip(@room, [Clip.stream(ctx, Clip.signed_frames(ctx, 1, 3, ts_base()))])
+
+      assert_refused(report(conn, signer, body), 422, "timestamp_outside_issuance", dir)
+    end
+
+    test "frames inside the overlap are accepted", %{
+      conn: conn,
+      signer: signer,
+      rkp: rkp,
+      tkp: tkp
+    } do
+      seed!(@reporter, rkp, 3, from: -7_200, to: 3_600)
+      seed!(@target, tkp, 3, from: -7_200, to: 3_600)
+      ctx = Clip.ctx(@room, @reporter, rkp, 3)
+      body = Clip.encode_clip(@room, [Clip.stream(ctx, Clip.signed_frames(ctx, 1, 3, ts_base()))])
+
+      assert conn |> report(signer, body) |> json_response(201)
+    end
+  end
+
+  describe "integrity" do
+    test "a seq gap between two verified checkpoints is never reported as verified",
+         %{conn: conn, signer: signer, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      ctx = Clip.ctx(@room, @reporter, rkp, 3)
+      base = ts_base()
+      first = Clip.signed_frames(ctx, 1, 3, base)
+      # seq 4..5 never submitted (a real gap), then a second complete span.
+      second = Clip.signed_frames(ctx, 6, 8, base)
+
+      body =
+        Clip.encode_clip(@room, [
+          Clip.stream(ctx, first ++ second, [
+            Clip.checkpoint(ctx, first),
+            Clip.checkpoint(ctx, second)
+          ])
+        ])
+
+      assert %{"report" => report} = conn |> report(signer, body) |> json_response(201)
+      assert report["checkpoints_verified"] == 2
+      assert report["missing_frames"] == 2
+      assert report["integrity"] == "partial"
+    end
+
+    test "a checkpoint whose frames are all absent keeps the clip from being verified",
+         %{conn: conn, signer: signer, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      ctx = Clip.ctx(@room, @reporter, rkp, 3)
+      base = ts_base()
+      first = Clip.signed_frames(ctx, 1, 3, base)
+      absent = Clip.signed_frames(ctx, 4, 6, base)
+
+      body =
+        Clip.encode_clip(@room, [
+          Clip.stream(ctx, first, [Clip.checkpoint(ctx, first), Clip.checkpoint(ctx, absent)])
+        ])
+
+      assert %{"report" => report} = conn |> report(signer, body) |> json_response(201)
+      assert report["checkpoints_incomplete"] == 1
+      assert report["integrity"] != "verified"
+    end
+  end
+
+  describe "close / purge races" do
+    test "a case purged while its object is written leaves no orphan object and is not accepted",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+
+      Application.put_env(:world, :voice_report_clip_store, PurgingStore)
+      conn = report(conn, signer, body)
+      assert json_response(conn, 503)
+      assert count("voice_reports") == 0
+      assert stored_objects(dir) == []
+    end
+
+    test "a retry never resurrects a closed case; a closed case cannot be fetched",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+      q = %{request_id: "req-closed-01"}
+      %{"report" => %{"report_id" => id}} = conn |> report(signer, body, q) |> json_response(201)
+
+      Application.put_env(:world, :voice_report_clip_store, UndeletableStore)
+      assert {:ok, :pending_delete} = VoiceReports.close(id, "mod-alice")
+      assert count("voice_reports") == 1
+      assert [_] = stored_objects(dir)
+
+      # Closed (delete pending): not readable, not resurrected by a retry.
+      assert {:error, :not_found} = VoiceReports.fetch_clip(id, "mod-bob")
+      retry = build_conn() |> report(signer, body, q)
+      assert %{"error" => "report_closed"} = json_response(retry, 409)
+      assert %{rows: [["accepted"]]} = Repo.query!("SELECT status FROM voice_reports")
+    end
+
+    test "a case past retention is not readable before the sweep has run",
+         %{conn: conn, signer: signer, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+      %{"report" => %{"report_id" => id}} = conn |> report(signer, body) |> json_response(201)
+
+      Repo.query!("UPDATE voice_reports SET created_at = '2000-01-01T00:00:00Z'")
+      assert {:error, :not_found} = VoiceReports.fetch_clip(id, "mod-alice")
+      assert count("voice_report_access_logs") == 0
+    end
+  end
+
+  describe "operator controls" do
     test "fetch writes the access-audit row first; close deletes clip and row",
          %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
       seed_both!(rkp, tkp)

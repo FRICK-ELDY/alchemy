@@ -82,7 +82,8 @@ defmodule World.Moderation.ClipStore.R2 do
          {:ok, bucket} <- fetch(raw, :bucket),
          {:ok, akid} <- fetch(raw, :access_key_id),
          {:ok, secret} <- fetch(raw, :secret_access_key),
-         :ok <- check_transport(endpoint, Map.get(raw, :allow_insecure_http, false)) do
+         :ok <- check_transport(endpoint, Map.get(raw, :allow_insecure_http, false)),
+         :ok <- check_bucket(bucket) do
       {:ok,
        %{
          endpoint: endpoint,
@@ -104,7 +105,21 @@ defmodule World.Moderation.ClipStore.R2 do
     end
   end
 
-  defp check_transport("https://" <> _, _), do: :ok
-  defp check_transport("http://" <> _, true), do: :ok
-  defp check_transport(_, _), do: :error
+  # https always; http only for an explicit dev stand-in. The endpoint must be a bare origin
+  # (host, optional port; no userinfo / path / query / fragment) so the signed URL is exactly
+  # `<endpoint>/<bucket>/<key>`.
+  defp check_transport(endpoint, allow_http) do
+    case URI.parse(endpoint) do
+      %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil, path: path}
+      when is_binary(host) and host != "" and path in [nil, "", "/"] ->
+        if scheme == "https" or (scheme == "http" and allow_http == true), do: :ok, else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  # S3 / R2 bucket naming: 3–63 chars of lowercase letters, digits, `.` and `-`.
+  defp check_bucket(bucket),
+    do: if(Regex.match?(~r/\A[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\z/, bucket), do: :ok, else: :error)
 end
