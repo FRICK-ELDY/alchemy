@@ -214,20 +214,32 @@ defmodule Auth.Social do
     if length(Enum.take(ids, @max_friends_lookup + 1)) > @max_friends_lookup do
       {:error, :too_many}
     else
-      friends = viewer_id |> friend_ids() |> MapSet.new()
-
-      found =
+      # Only well-formed ids other than the viewer can be friends; with none of those the friend
+      # list is not even read (no DB query for guest-only / empty lookups).
+      candidates =
         ids
         |> Enum.filter(&is_binary/1)
         |> Enum.uniq()
-        |> Enum.filter(fn id ->
+        |> Enum.flat_map(fn id ->
           case cast_id(id) do
-            {:ok, uuid} -> MapSet.member?(friends, uuid)
-            _ -> false
+            {:ok, uuid} -> [{id, uuid}]
+            _ -> []
           end
         end)
+        |> Enum.reject(fn {_id, uuid} -> same_user?(uuid, viewer_id) end)
 
-      {:ok, found}
+      case candidates do
+        [] ->
+          {:ok, []}
+
+        _ ->
+          friends = viewer_id |> friend_ids() |> MapSet.new()
+
+          found =
+            for {id, uuid} <- candidates, MapSet.member?(friends, uuid), do: id
+
+          {:ok, found}
+      end
     end
   end
 
@@ -414,6 +426,8 @@ defmodule Auth.Social do
   end
 
   defp cast_id(id), do: {:error, {:invalid_id, id}}
+
+  defp same_user?(uuid, viewer_id), do: cast_id(viewer_id) == {:ok, uuid}
 
   defp not_found?(error) do
     leaves =

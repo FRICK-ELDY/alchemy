@@ -17,8 +17,9 @@ use alchemy_audio_core::shield::PeerTrust;
 
 use crate::voice_control::{SilenceReason, VoiceControl, OUTPUT_VOLUME_MAX_PCT};
 
-/// Peer rows the panel can show and select.
-pub const MAX_PEER_ROWS: usize = 8;
+/// Peer rows the panel can show and select: what fits above the footer on the fixed 960x540 Dash
+/// canvas (see `dash::room::build_voice_view`).
+pub const MAX_PEER_ROWS: usize = 6;
 
 /// Output volume step of the `-` / `+` buttons, in percent.
 pub const VOLUME_STEP_PCT: i8 = 10;
@@ -207,7 +208,7 @@ mod tests {
         let subs: Vec<String> = (0..12).map(|i| format!("peer-{i:02}")).collect();
         let v = VoiceView::capture(&c, subs.iter().map(String::as_str), Instant::now());
         assert_eq!(v.peers.len(), MAX_PEER_ROWS);
-        assert_eq!(v.peers_hidden, 4);
+        assert_eq!(v.peers_hidden, 12 - MAX_PEER_ROWS);
     }
 
     #[test]

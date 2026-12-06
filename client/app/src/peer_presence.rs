@@ -45,6 +45,20 @@ pub fn build_peer_sessions(
     map
 }
 
+/// `sub → entity_id` of every other assignment (non-empty `sub`, not local), **including** peers
+/// whose `session_pub` is not announced yet: personal space (avatar fade / block) and the Voice
+/// list need to know who an avatar is even before that peer can be heard.
+pub fn build_peer_entities(
+    assignments: &[PresenceAssignment],
+    local_sub: &str,
+) -> HashMap<String, u32> {
+    assignments
+        .iter()
+        .filter(|a| !a.sub.is_empty() && a.sub != local_sub)
+        .map(|a| (a.sub.clone(), a.entity_id))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +94,22 @@ mod tests {
     #[test]
     fn empty_presence_yields_empty_map() {
         assert!(build_peer_sessions(&[], "me").is_empty());
+        assert!(build_peer_entities(&[], "me").is_empty());
+    }
+
+    #[test]
+    fn entities_include_unannounced_peers_but_not_local_or_empty() {
+        let assignments = [
+            assignment("me", 1, vec![1; 32]),
+            assignment("bob", 2, vec![2; 32]),
+            assignment("carol", 3, vec![]),
+            assignment("dave", 4, vec![4; 31]),
+            assignment("", 5, vec![5; 32]),
+        ];
+        let map = build_peer_entities(&assignments, "me");
+        assert_eq!(map.len(), 3);
+        assert_eq!(map["bob"], 2);
+        assert_eq!(map["carol"], 3, "no session_pub yet, still identified");
+        assert_eq!(map["dave"], 4);
     }
 }

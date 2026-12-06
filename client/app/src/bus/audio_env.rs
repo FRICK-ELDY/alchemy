@@ -287,7 +287,6 @@ impl VoiceEnv for SharedState {
     }
 
     fn peer_distance_m(&self, sub: &str) -> Option<f32> {
-        let peer = SharedState::peer_session(self, sub)?;
-        self.distance_to_entity_m(peer.entity_id)
+        self.distance_to_peer_m(sub)
     }
 }

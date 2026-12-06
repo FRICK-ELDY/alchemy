@@ -2,18 +2,22 @@
 //!
 //! Guarantees:
 //! - Distances are between the **local `user_root`** and the peer's `user_root` entity in the
-//!   host-authoritative world table, read under one `world` lock. A missing pose (Presence not
-//!   assigned yet, peer not in the frame yet) gives `None`: there is nothing rendered at that
-//!   position either, so nothing is attenuated. A pose that is present but non-finite yields a
-//!   non-finite distance, which the DSP treats as distance `0` (fail-closed).
+//!   host-authoritative world table, read under one `world` lock. The peer ↔ entity mapping comes
+//!   from every Presence assignment (`SharedState::presence_peer_entities`), so a peer is
+//!   identified even before it announced a voice `session_pub`.
+//! - **Fail-closed on position**: a missing pose (peer not in the frame yet, local pose not set,
+//!   an entity id shared with the local one) is *not* "far away": [`VoiceControl::peer_shield`]
+//!   treats it as touching, so a non-friend is silent / faded while the shield applies. Friends
+//!   and adults who opted out are exempt; a minor cannot opt out. A non-finite pose is the same.
 //! - Avatar opacity uses the **same** friend trust, viewer tier and shield policy as the voice gain
 //!   ([`VoiceControl::peer_shield`]); a locally **blocked** peer is fully hidden (`0.0`), a muted
 //!   peer is not (mute is audio only).
 //! - An entity that Presence does not map to a `sub` is treated as a non-friend, not blocked.
 //!
-//! Non-guarantees: the position of a peer whose entity the host has not published, per-frame
-//! interpolation exactness (voice uses wire poses, rendering uses display poses), and the
-//! collider pushing a body away (this only fades).
+//! Non-guarantees: hiding a blocked peer before Presence has mapped its entity (a blocked peer
+//! whose entity is not mapped yet is drawn like any non-friend, i.e. faded by distance),
+//! per-frame interpolation exactness (voice uses wire poses, rendering uses display poses), and
+//! the collider pushing a body away (this only fades).
 
 use std::time::Instant;
 
@@ -23,7 +27,7 @@ use crate::voice_control::VoiceControl;
 /// Avatar opacity (`0.0..=1.0`) for a peer already resolved to `sub` (if any).
 ///
 /// `0.0` for a blocked peer regardless of distance; otherwise the proximity shield's
-/// `avatar_opacity` (`1.0` when `distance_m` is `None`).
+/// `avatar_opacity` (`0.0` for a non-friend when `distance_m` is `None`: fail-closed).
 pub(crate) fn avatar_opacity_for(
     control: &VoiceControl,
     sub: Option<&str>,
@@ -43,7 +47,7 @@ pub(crate) fn avatar_opacity_for(
 
 impl SharedState {
     /// Meters between the local `user_root` and `entity_id` (wire poses). `None` if either is
-    /// unknown.
+    /// unknown (callers treat that as fail-closed, see the module docs).
     pub(crate) fn distance_to_entity_m(&self, entity_id: u32) -> Option<f32> {
         let local = self.local_user_root();
         if local == LOCAL_USER_ROOT_UNSET || local == entity_id {
@@ -53,6 +57,13 @@ impl SharedState {
         let a = world.entities.get(&local)?;
         let b = world.entities.get(&entity_id)?;
         Some((a.position() - b.position()).length())
+    }
+
+    /// Meters to the Presence entity of `sub`; `None` if the peer is not mapped or either pose is
+    /// unknown.
+    pub(crate) fn distance_to_peer_m(&self, sub: &str) -> Option<f32> {
+        let entity_id = self.presence_peer_entities.lock().ok()?.get(sub).copied()?;
+        self.distance_to_entity_m(entity_id)
     }
 
     /// Opacity to draw the remote avatar `entity_id` with, given its current display distance to
@@ -65,11 +76,11 @@ impl SharedState {
         let control = &self.voice.control;
         let now = Instant::now();
         let distance = Some(distance_m);
-        match self.presence_peer_sessions.lock() {
+        match self.presence_peer_entities.lock() {
             Ok(peers) => {
                 let sub = peers
                     .iter()
-                    .find(|(_, p)| p.entity_id == entity_id)
+                    .find(|(_, id)| **id == entity_id)
                     .map(|(sub, _)| sub.as_str());
                 avatar_opacity_for(control, sub, distance, now)
             }
@@ -136,7 +147,13 @@ mod tests {
         let now = Instant::now();
         assert_eq!(avatar_opacity_for(&c, None, Some(0.0), now), 0.0);
         assert_eq!(avatar_opacity_for(&c, None, Some(2.0), now), 1.0);
-        assert_eq!(avatar_opacity_for(&c, None, None, now), 1.0);
+        assert_eq!(
+            avatar_opacity_for(&c, None, None, now),
+            0.0,
+            "unknown position fails closed for a non-friend"
+        );
+        befriend(&c, "bob", now);
+        assert_eq!(avatar_opacity_for(&c, Some("bob"), None, now), 1.0);
     }
 
     #[test]

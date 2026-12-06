@@ -284,7 +284,7 @@ impl SystemUi {
         let now = std::time::Instant::now();
         if self
             .voice_pulled_at
-            .is_some_and(|t| now.duration_since(t) < VOICE_PULL_EVERY)
+            .is_some_and(|t| now.saturating_duration_since(t) < VOICE_PULL_EVERY)
         {
             return false;
         }
@@ -295,7 +295,7 @@ impl SystemUi {
         self.voice_pulled_at = Some(now);
         // Presence is read under its lock and the policy locks are taken inside it (lock order
         // Presence → voice policy → friend cache, same as avatar rendering).
-        let view = match shared.presence_peer_sessions.lock() {
+        let view = match shared.presence_peer_entities.lock() {
             Ok(peers) => voice_ui::VoiceView::capture(
                 &shared.voice.control,
                 peers.keys().map(String::as_str),
@@ -1402,9 +1402,7 @@ impl SystemUi {
             | WidgetId::VoicePeerRow2
             | WidgetId::VoicePeerRow3
             | WidgetId::VoicePeerRow4
-            | WidgetId::VoicePeerRow5
-            | WidgetId::VoicePeerRow6
-            | WidgetId::VoicePeerRow7 => {
+            | WidgetId::VoicePeerRow5 => {
                 let picked = dash::voice_peer_row_index(hit)
                     .and_then(|i| self.state.voice.peers.get(i))
                     .map(|p| p.sub.clone());
@@ -4008,8 +4006,6 @@ mod tests {
             WidgetId::VoicePeerRow3,
             WidgetId::VoicePeerRow4,
             WidgetId::VoicePeerRow5,
-            WidgetId::VoicePeerRow6,
-            WidgetId::VoicePeerRow7,
         ];
         let mut painted = 0;
         for id in rows {
@@ -4019,10 +4015,7 @@ mod tests {
             }
         }
         assert!(painted >= 4, "a usable list fits at 960x540: {painted}");
-        assert!(
-            painted < voice_ui::MAX_PEER_ROWS,
-            "the rest is counted, not drawn"
-        );
+        assert!(painted <= voice_ui::MAX_PEER_ROWS);
     }
 
     #[test]

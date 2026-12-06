@@ -236,18 +236,20 @@ impl VoiceControl {
         }
     }
 
-    /// Voice-gain / avatar-opacity factors for `sub`. `distance_m == None` (a pose is unknown:
-    /// nothing is rendered there either) is not attenuated; a present but non-finite distance
-    /// fails closed inside the DSP. Allocation-free.
+    /// Voice-gain / avatar-opacity factors for `sub`.
+    ///
+    /// **Fail-closed on position**: `distance_m == None` (a pose is unknown) is treated like a
+    /// non-finite distance, i.e. as touching (`0 m`), so a non-friend is attenuated while the
+    /// shield applies. Friends and adults who opted out stay untouched (decided inside the DSP).
+    /// This keeps a host that withholds or garbles positions (Presence / Frame are host-signed
+    /// claims) from switching a minor's shield off, at the price of a short silence for
+    /// non-friends until the first Frame places them. Allocation-free.
     pub fn peer_shield(&self, sub: &str, distance_m: Option<f32>, now: Instant) -> ProximityShield {
-        let Some(d) = distance_m else {
-            return ProximityShield::IDENTITY;
-        };
         proximity_shield(
             &self.shield_config(),
             self.dsp_tier(),
             self.friends.trust(sub, now),
-            d,
+            distance_m.unwrap_or(f32::NAN),
         )
     }
 
@@ -580,11 +582,23 @@ mod tests {
     }
 
     #[test]
-    fn unknown_position_is_not_attenuated_but_a_nan_distance_fails_closed() {
+    fn an_unknown_or_non_finite_position_fails_closed_for_non_friends_only() {
         let c = VoiceControl::default();
         let now = Instant::now();
-        assert_eq!(c.peer_shield("bob", None, now), ProximityShield::IDENTITY);
+        assert!(c.peer_shield("bob", None, now).voice_gain < 0.01);
+        assert!(c.peer_shield("bob", None, now).avatar_opacity < 0.01);
         assert!(c.peer_shield("bob", Some(f32::NAN), now).voice_gain < 0.01);
+        // A confirmed friend is exempt even without a position.
+        let tok = c.friends.begin_fetch();
+        assert!(c
+            .friends
+            .commit(tok, &["bob".to_owned()], &["bob".to_owned()], now));
+        assert_eq!(c.peer_shield("bob", None, now), ProximityShield::IDENTITY);
+        // An adult who opted out is exempt too; a minor cannot opt out.
+        c.set_shield_enabled(false);
+        assert!(c.peer_shield("carol", None, now).voice_gain < 0.01, "minor");
+        c.set_viewer_tier(AgeTier::Adult);
+        assert_eq!(c.peer_shield("carol", None, now), ProximityShield::IDENTITY);
     }
 
     #[test]

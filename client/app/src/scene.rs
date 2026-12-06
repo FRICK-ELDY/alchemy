@@ -633,6 +633,10 @@ pub struct SharedState {
     /// Peer `sub → (entity_id, session_pub)` from verified Presence (x014d; voice verify in x0151).
     pub presence_peer_sessions:
         Mutex<std::collections::HashMap<String, crate::peer_presence::PeerSession>>,
+    /// Peer `sub → entity_id` of **every** other Presence assignment, whether or not the host has
+    /// announced a `session_pub` yet (personal space, Voice UI and friend refresh; voice
+    /// verification keeps using [`Self::presence_peer_sessions`]). Cleared on Leave.
+    pub presence_peer_entities: Mutex<std::collections::HashMap<String, u32>>,
     /// Voice policy (mute / block / mic) + RAM-only report ring (x0151). Cleared on Leave.
     pub voice: crate::voice_control::VoiceRuntime,
     /// Zero-Base Epoch Prev/Curr snapshots + Hierarchy / X-Ray (Ring 3 view).
@@ -1729,6 +1733,9 @@ impl SharedState {
             peers.clear();
         }
         if let Ok(mut peers) = self.presence_peer_sessions.lock() {
+            peers.clear();
+        }
+        if let Ok(mut peers) = self.presence_peer_entities.lock() {
             peers.clear();
         }
         self.voice.on_room_left();

@@ -24,6 +24,10 @@ use crate::intent_session::AudioSignError;
 use crate::peer_presence::PeerSession;
 use crate::voice_control::{VoiceControl, VoiceRuntime};
 
+/// Where a peer stands unless a test scripts otherwise: ordinary conversation distance, outside
+/// the 0.6 m personal-space threshold (so existing mix tests hear everyone at full gain).
+pub const DEFAULT_DISTANCE_M: f32 = 1.0;
+
 pub(crate) const ROOM: &str = "room-1";
 pub(crate) const WIRE_CAP: &str = "cap0";
 pub(crate) const LOCAL_SUB: &str = "local-sub";
@@ -80,8 +84,9 @@ pub(crate) struct MockEnv {
     generation: AtomicU64,
     armed: Mutex<bool>,
     peers: Mutex<HashMap<String, PeerSession>>,
-    /// Scripted distance (m) to each remote `sub`; absent = position unknown.
-    distances: Mutex<HashMap<String, f32>>,
+    /// Scripted distance (m) to each remote `sub` (`None` = position unknown). A peer that was
+    /// never scripted stands at conversation distance ([`DEFAULT_DISTANCE_M`]).
+    distances: Mutex<HashMap<String, Option<f32>>>,
     /// The production runtime type, so Leave is exercised through `on_room_left`.
     pub voice: VoiceRuntime,
 }
@@ -144,7 +149,12 @@ impl MockEnv {
         self.distances
             .lock()
             .unwrap()
-            .insert(sub.to_owned(), distance_m);
+            .insert(sub.to_owned(), Some(distance_m));
+    }
+
+    /// The listener has no position for `sub` (not in the world frame yet).
+    pub fn set_unknown_distance(&self, sub: &str) {
+        self.distances.lock().unwrap().insert(sub.to_owned(), None);
     }
 
     pub fn set_armed(&self, armed: bool) {
@@ -229,7 +239,12 @@ impl VoiceEnv for MockEnv {
     }
 
     fn peer_distance_m(&self, sub: &str) -> Option<f32> {
-        self.distances.lock().unwrap().get(sub).copied()
+        self.distances
+            .lock()
+            .unwrap()
+            .get(sub)
+            .copied()
+            .unwrap_or(Some(DEFAULT_DISTANCE_M))
     }
 }
 

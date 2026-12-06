@@ -112,6 +112,13 @@ defmodule Auth.SocialTest do
       assert {:ok, [^upper]} = Social.friends_among(alice.id, [upper, upper])
     end
 
+    test "empty, guest-only and self-only lookups answer empty", %{alice: alice} do
+      assert {:ok, []} = Social.friends_among(alice.id, [])
+      assert {:ok, []} = Social.friends_among(alice.id, ["guest-1", 7, nil])
+      assert {:ok, []} = Social.friends_among(alice.id, [alice.id, String.upcase(alice.id)])
+      assert {:ok, []} = Social.friends_among("not-a-uuid", [Ecto.UUID.generate()])
+    end
+
     test "is bounded: more than the cap is refused before any lookup", %{alice: alice} do
       ids = for _ <- 1..(Social.max_friends_lookup() + 1), do: Ecto.UUID.generate()
       assert {:error, :too_many} = Social.friends_among(alice.id, ids)

@@ -1391,8 +1391,9 @@ mod tests {
     fn shielded_peak(distance_m: Option<f32>, tweak: impl FnOnce(&MockEnv)) -> f32 {
         let mut rig = Rig::new();
         let bob = rig.peer("bob", 2);
-        if let Some(d) = distance_m {
-            rig.env.set_distance("bob", d);
+        match distance_m {
+            Some(d) => rig.env.set_distance("bob", d),
+            None => rig.env.set_unknown_distance("bob"),
         }
         tweak(&rig.env);
         rig.play(&bob, 0..12);
@@ -1425,7 +1426,7 @@ mod tests {
 
     #[test]
     fn conversation_distance_and_friends_are_not_attenuated() {
-        let reference = shielded_peak(None, |_| {});
+        let reference = shielded_peak(Some(2.0), |_| {});
         let at_0_6 = shielded_peak(Some(0.6), |_| {});
         let at_1_0 = shielded_peak(Some(1.0), |_| {});
         assert!((at_0_6 - reference).abs() < reference * 0.02, "0.6 m edge");
@@ -1434,6 +1435,19 @@ mod tests {
         assert!(
             (friend - reference).abs() < reference * 0.02,
             "friends are never attenuated: {friend} vs {reference}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_position_is_silent_for_non_friends_and_audible_for_friends() {
+        // A host that withholds positions must not switch the shield off.
+        let unknown = shielded_peak(None, |_| {});
+        assert!(unknown < 0.01, "non-friend, unknown position: {unknown}");
+        let reference = shielded_peak(Some(2.0), |_| {});
+        let friend = shielded_peak(None, |e| make_friend(e, "bob"));
+        assert!(
+            (friend - reference).abs() < reference * 0.02,
+            "friend: {friend} vs {reference}"
         );
     }
 

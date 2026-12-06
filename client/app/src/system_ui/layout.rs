@@ -54,8 +54,6 @@ pub enum WidgetId {
     VoicePeerRow3,
     VoicePeerRow4,
     VoicePeerRow5,
-    VoicePeerRow6,
-    VoicePeerRow7,
     /// Room → Voice: mute / block the selected peer.
     VoiceMuteSelected,
     VoiceBlockSelected,

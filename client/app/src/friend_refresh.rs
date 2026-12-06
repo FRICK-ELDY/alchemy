@@ -57,7 +57,7 @@ impl Pacer {
         if self.backoff_until.is_some_and(|t| now < t)
             || self
                 .last_attempt
-                .is_some_and(|t| now.duration_since(t) < MIN_GAP)
+                .is_some_and(|t| now.saturating_duration_since(t) < MIN_GAP)
         {
             return false;
         }
@@ -98,7 +98,7 @@ pub(crate) fn spawn(shared: Arc<SharedState>) -> Result<()> {
 
 fn current_peers(shared: &SharedState) -> BTreeSet<String> {
     shared
-        .presence_peer_sessions
+        .presence_peer_entities
         .lock()
         .map(|g| g.keys().cloned().collect())
         .unwrap_or_default()

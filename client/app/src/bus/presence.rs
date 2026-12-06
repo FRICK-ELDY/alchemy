@@ -28,7 +28,7 @@ use zenoh::Wait;
 
 use super::wire::open_zenoh_payload;
 use super::GATE_LOG_INTERVAL;
-use crate::peer_presence::build_peer_sessions;
+use crate::peer_presence::{build_peer_entities, build_peer_sessions};
 use crate::scene::{SharedState, LOCAL_USER_ROOT_UNSET};
 
 pub(crate) fn spawn_presence_subscriber(
@@ -144,6 +144,9 @@ pub(crate) fn spawn_presence_subscriber(
                                 }
                                 if let Ok(mut slot) = shared.presence_peer_sessions.lock() {
                                     *slot = build_peer_sessions(known, &local_sub);
+                                }
+                                if let Ok(mut slot) = shared.presence_peer_entities.lock() {
+                                    *slot = build_peer_entities(known, &local_sub);
                                 }
                                 *rev_slot = Some(incoming);
                                 // Keepalive even when Frame net_tick is idle (empty deltas · x0024).

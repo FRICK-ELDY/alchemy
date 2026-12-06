@@ -351,8 +351,6 @@ const VOICE_PEER_ROW_IDS: [WidgetId; crate::system_ui::voice_ui::MAX_PEER_ROWS] 
     WidgetId::VoicePeerRow3,
     WidgetId::VoicePeerRow4,
     WidgetId::VoicePeerRow5,
-    WidgetId::VoicePeerRow6,
-    WidgetId::VoicePeerRow7,
 ];
 
 /// Index of a `VoicePeerRow*` widget in the bounded peer list.

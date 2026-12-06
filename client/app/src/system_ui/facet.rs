@@ -166,8 +166,6 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::VoicePeerRow3
         | WidgetId::VoicePeerRow4
         | WidgetId::VoicePeerRow5
-        | WidgetId::VoicePeerRow6
-        | WidgetId::VoicePeerRow7
         | WidgetId::VoiceMuteSelected
         | WidgetId::VoiceBlockSelected
         | WidgetId::WorldsLeave
