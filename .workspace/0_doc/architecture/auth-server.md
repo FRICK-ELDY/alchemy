@@ -14,6 +14,7 @@
 | ユーザー ID（JWT `sub` = UUID）の発行・検証 | Room Token（world-server の責務） |
 | `GET /.well-known/jwks.json` による公開鍵配信 | Zenoh ACL / リレー割当 |
 | 登録・ログイン・Refresh・ログアウト | グループ / Block / フォロー承認制 |
+| **x0145**: 申告 `birthday` から算出した JWT `age_tier`（`minor` / `adult`）の一貫適用、および13歳未満登録拒否ゲートの**存在**（検証時 `age_tier` 欠落は拒否） | 申告の真実性・なりすまし防止・保護者同意・公的年齢証明；JWT への `birthday` / `p2p_allowed` 載荷；ゲート導入前13歳未満行のログイン／JWT発行停止；発行済み JWT の `age_tier` 鮮度（TTL 内は発行時固定）；デプロイ直後の旧トークン一斉失効を避けること |
 | Follow（有向）+ Friendship（相互フォロー時のみ申請→accept）（x0033） | 関係グラフを JWT に載せること |
 | unfollow は同一トランザクションで Follow 削除＋Friendship 解除 | Room Token の即時失効（world TTL） |
 | **x00d7**: 全 `unfollow` / `unfriend` 成功が同一 TX で `relation_outbox` を残し、2hop 影響 owner を載せて world へ再送（2xx まで） | 既発行 Room Token JWT の即時失効；影響集合の厳密最小性（過回転可） |

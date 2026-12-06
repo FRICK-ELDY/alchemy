@@ -18,9 +18,62 @@ defmodule Auth.TokenTest do
     assert claims["sub"] == user.id
     assert verified_user.id == user.id
     assert claims["status"] == "active"
+    assert claims["age_tier"] == "adult"
     assert claims["iss"] == "alchemy-auth"
     assert claims["aud"] == "alchemy-platform"
     assert is_binary(claims["jti"])
+    refute Map.has_key?(claims, "birthday")
+    refute Map.has_key?(claims, "p2p_allowed")
+  end
+
+  test "embeds age_tier minor for 13-17 birthdays" do
+    birthday = Date.utc_today() |> Date.shift(year: -15)
+    user = user_fixture(%{email: "minor-token@example.com", birthday: birthday})
+
+    assert {:ok, token, _jti, _} = Token.generate(user)
+    assert {:ok, claims, _} = Token.verify(token)
+    assert claims["age_tier"] == "minor"
+    refute Map.has_key?(claims, "birthday")
+    refute Map.has_key?(claims, "p2p_allowed")
+  end
+
+  test "rejects tokens missing age_tier", %{user: user} do
+    assert {:ok, token, _} = sign_access_token(user, %{})
+    assert {:error, {:token_validation_failed, :missing_age_tier}} = Token.verify(token)
+  end
+
+  test "rejects tokens with invalid age_tier", %{user: user} do
+    assert {:ok, token, _} = sign_access_token(user, %{"age_tier" => "child"})
+    assert {:error, {:token_validation_failed, _reason}} = Token.verify(token)
+  end
+
+  test "rejects tokens with nil age_tier", %{user: user} do
+    assert {:ok, token, _} = sign_access_token(user, %{"age_tier" => nil})
+    assert {:error, {:token_validation_failed, _reason}} = Token.verify(token)
+  end
+
+  defp sign_access_token(user, claim_overrides) do
+    ttl = Application.fetch_env!(:auth, :jwt_ttl_seconds)
+    issuer = Application.fetch_env!(:auth, :jwt_issuer)
+    audience = Application.fetch_env!(:auth, :jwt_audience)
+
+    config =
+      Joken.Config.default_claims(default_exp: ttl, iss: issuer, aud: audience)
+      |> Joken.Config.add_claim("sub", fn -> nil end, fn _ -> true end)
+      |> Joken.Config.add_claim("status", fn -> nil end, fn _ -> true end)
+      |> Joken.Config.add_claim("jti", fn -> nil end, fn _ -> true end)
+
+    claims =
+      Map.merge(
+        %{
+          "sub" => user.id,
+          "status" => "active",
+          "jti" => Ecto.UUID.generate()
+        },
+        claim_overrides
+      )
+
+    Joken.generate_and_sign(config, claims, Keys.signer())
   end
 
   test "includes kid in JWT header matching JWKS", %{user: user} do
@@ -49,7 +102,8 @@ defmodule Auth.TokenTest do
     extra_claims = %{
       "sub" => user.id,
       "status" => "active",
-      "jti" => Ecto.UUID.generate()
+      "jti" => Ecto.UUID.generate(),
+      "age_tier" => "adult"
     }
 
     ttl = Application.fetch_env!(:auth, :jwt_ttl_seconds)
@@ -61,6 +115,7 @@ defmodule Auth.TokenTest do
       |> Joken.Config.add_claim("sub", fn -> nil end, fn _ -> true end)
       |> Joken.Config.add_claim("status", fn -> nil end, fn _ -> true end)
       |> Joken.Config.add_claim("jti", fn -> nil end, fn _ -> true end)
+      |> Joken.Config.add_claim("age_tier", fn -> nil end, fn _ -> true end)
 
     assert {:ok, token, _} = Joken.generate_and_sign(config, extra_claims, foreign_signer)
     assert {:error, :unknown_kid} = Token.verify(token)
