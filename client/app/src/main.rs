@@ -38,6 +38,7 @@ mod metrics;
 mod mvcc_mirror;
 mod operator_prefs;
 mod owned_prediction;
+mod peer_presence;
 mod pending_local_ops;
 mod place_read;
 mod refresh_vault;
@@ -265,6 +266,7 @@ fn main() -> Result<()> {
         worlds_mirror: Mutex::new(crate::system_ui::WorldsMirror::default()),
         host_supervisor: Arc::new(crate::host_supervisor::HostSupervisor::default()),
         presence_peer_subs: Mutex::new(Vec::new()),
+        presence_peer_sessions: Mutex::new(std::collections::HashMap::new()),
         epoch: crate::epoch_view::EpochViewState::new(),
         owned_prediction: Mutex::new(crate::owned_prediction::OwnedPrediction::new()),
         pending_local: crate::pending_local_ops::PendingLocalGate::new(),

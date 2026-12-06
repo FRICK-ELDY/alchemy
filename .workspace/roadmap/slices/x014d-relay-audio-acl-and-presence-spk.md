@@ -1,6 +1,6 @@
 # x014d — `zenohd` 音声トピック ACL と `PresenceAssignment.session_pub` 配信
 
-> **ID:** `x014d` · **slug:** `relay-audio-acl-and-presence-spk` · **status:** `planned` · **area:** `[relay, host, client, zenoh, docs]` · **depends_on:** `[x0149]`
+> **ID:** `x014d` · **slug:** `relay-audio-acl-and-presence-spk` · **status:** `done` · **area:** `[relay, host, client, zenoh, docs]` · **depends_on:** `[x0149]`
 
 体感 1 文: `zenohd` が音声パケットを保存せずピア間中継し、受信側は Presence 経由で発言者のセッション公開鍵を確認できる。
 
@@ -27,7 +27,7 @@
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | `zenohd` WAN ACL 更新 + `host-server` / `client` Presence `session_pub` 配線 + ACL テスト | planned |
+| 1 | `zenohd` WAN ACL 更新 + `host-server` / `client` Presence `session_pub` 配線 + ACL テスト（`trust-probe` WAN の audio 中継・`check-wan-acl-e2e-coverage.sh`） | **done** |
 
 ## 完了条件
 

@@ -5,10 +5,13 @@
 //! and clamped `release_*` when Presence accepts an Intent (wire Frame ack source).
 //! Non-guarantees: WAN peer ACL; authenticated remote reclaim; `apply_grab` success
 //! (distance / no-steal can still reject after overlay ack advances).
+//! x014d: records the bind-verified `session_pub` (`cnf.spk`) per slot for
+//! `PresenceAssignment.session_pub` fan-out; not a world-authenticated sender identity.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use alchemy_protocol::wire_crypto::PUBLIC_KEY_LENGTH;
 use alchemy_protocol::{PresenceAssignment, PresenceState, PROTOCOL_PIN, USER_ROOT_SLOTS_MAX};
 
 use crate::sim::PhysicsWorld;
@@ -70,6 +73,9 @@ pub(crate) struct PresenceIntents {
     pub occupied_sub: [Option<String>; USER_ROOT_SLOTS_MAX],
     /// Last verified Room Token `jti` per occupied slot (x0022). None until first verify.
     pub session_jti: [Option<String>; USER_ROOT_SLOTS_MAX],
+    /// Verified Intent `session_pub` (== Room Token `cnf.spk`) per occupied slot (x014d).
+    /// Fanned out via `PresenceAssignment.session_pub`; None until a verified Intent records it.
+    session_pub: [Option<[u8; PUBLIC_KEY_LENGTH]>; USER_ROOT_SLOTS_MAX],
     /// Scheduled liveliness reclaim: `(deleted_jti, confirm_after)`. Cancelled if `session_jti` rotates.
     pub pending_liveliness: [Option<(String, Instant)>; USER_ROOT_SLOTS_MAX],
     /// Last accepted Intent time per slot (None when free).
@@ -97,6 +103,7 @@ impl PresenceIntents {
             by_slot: [PoseOverride::default(); USER_ROOT_SLOTS_MAX],
             occupied_sub: std::array::from_fn(|_| None),
             session_jti: std::array::from_fn(|_| None),
+            session_pub: [None; USER_ROOT_SLOTS_MAX],
             pending_liveliness: std::array::from_fn(|_| None),
             last_input: [None; USER_ROOT_SLOTS_MAX],
             slot_count: n,
@@ -115,6 +122,28 @@ impl PresenceIntents {
         let v = self.manifest_join_assist;
         self.manifest_join_assist = false;
         v
+    }
+
+    /// Record the verified `session_pub` for an occupied `slot` (x014d).
+    ///
+    /// Callers pass the Ed25519-verified Intent key (bind: `cnf.spk`-matched; steady: the key
+    /// currently bound in `SessionTable`). `commit_bind` keeps exactly one `session_pub` per
+    /// `sub`, so the latest accepted Intent key is always the live one: always overwrite
+    /// (a rotated key replaces the stale one even if its bind Intent was dropped later, e.g.
+    /// non-finite). Bumps `revision` only when the value changes (no per-Intent churn).
+    /// Wrong length / free slot → no-op.
+    pub(crate) fn record_session_pub(&mut self, slot: usize, session_pub: &[u8]) {
+        if slot >= self.slot_count || self.occupied_sub[slot].is_none() {
+            return;
+        }
+        let Ok(key) = <[u8; PUBLIC_KEY_LENGTH]>::try_from(session_pub) else {
+            return;
+        };
+        if self.session_pub[slot] == Some(key) {
+            return;
+        }
+        self.session_pub[slot] = Some(key);
+        self.revision = self.revision.saturating_add(1);
     }
 
     pub(crate) fn assign_or_lookup(&mut self, sub: &str, jti: &str, now: Instant) -> Option<usize> {
@@ -157,6 +186,7 @@ impl PresenceIntents {
     fn free_slot_at(&mut self, i: usize, reason: &str) -> (u32, String) {
         let sub = self.occupied_sub[i].take().unwrap_or_default();
         self.session_jti[i] = None;
+        self.session_pub[i] = None;
         self.pending_liveliness[i] = None;
         self.last_input[i] = None;
         self.by_slot[i] = PoseOverride::default();
@@ -327,8 +357,8 @@ impl PresenceIntents {
                 assignments.push(PresenceAssignment {
                     sub: sub.clone(),
                     entity_id: PhysicsWorld::user_root_entity_id(i),
-                    // x0149: session_pub fan-out lands with x014d; empty = not announced.
-                    ..Default::default()
+                    // x014d: empty = not announced yet (no verified Intent recorded).
+                    session_pub: self.session_pub[i].map(|k| k.to_vec()).unwrap_or_default(),
                 });
             }
         }
@@ -521,6 +551,63 @@ mod presence_reclaim_tests {
         assert!(!p.schedule_liveliness_reclaim("alice", "jti-real", t0));
         assert!(p.pending_liveliness[0].is_none());
         assert!(p.occupied_sub[0].is_some());
+    }
+
+    #[test]
+    fn session_pub_fans_out_via_presence_state_and_clears_on_reclaim() {
+        let mut p = PresenceIntents::with_slots(USER_ROOT_SLOTS_MAX);
+        let t0 = Instant::now();
+        let slot = p.assign_or_lookup("alice", "j1", t0).expect("assign");
+        assert!(p.to_presence_state(1).assignments[0].session_pub.is_empty());
+
+        let rev = p.revision;
+        p.record_session_pub(slot, &[7u8; 32]);
+        assert!(p.revision > rev, "announce must bump revision");
+        assert_eq!(
+            p.to_presence_state(1).assignments[0].session_pub,
+            vec![7u8; 32]
+        );
+
+        // Same key again: no revision churn.
+        let rev = p.revision;
+        p.record_session_pub(slot, &[7u8; 32]);
+        assert_eq!(p.revision, rev);
+
+        let _ = p.reclaim_sub("alice", "leave").expect("reclaim");
+        let slot = p.assign_or_lookup("bob", "j2", t0).expect("reuse");
+        assert!(
+            p.to_presence_state(1).assignments[0].session_pub.is_empty(),
+            "reclaimed slot must not leak the previous session_pub"
+        );
+        assert_eq!(slot, 0);
+    }
+
+    #[test]
+    fn session_pub_rotate_replaces_stale_key_and_rejects_bad_len() {
+        let mut p = PresenceIntents::with_slots(USER_ROOT_SLOTS_MAX);
+        let t0 = Instant::now();
+        let slot = p.assign_or_lookup("alice", "j1", t0).expect("assign");
+        p.record_session_pub(slot, &[1u8; 32]);
+        let rev = p.revision;
+
+        // Rotate (bind) and later steady Intents carry the new key: stale key must not linger.
+        p.record_session_pub(slot, &[2u8; 32]);
+        assert!(p.revision > rev);
+        assert_eq!(
+            p.to_presence_state(1).assignments[0].session_pub,
+            vec![2u8; 32]
+        );
+        let rev = p.revision;
+        p.record_session_pub(slot, &[2u8; 32]);
+        assert_eq!(
+            p.revision, rev,
+            "steady Intent with same key must not churn"
+        );
+
+        // Wrong length / free slot are ignored.
+        p.record_session_pub(slot, &[3u8; 31]);
+        p.record_session_pub(1, &[3u8; 32]);
+        assert_eq!(p.revision, rev);
     }
 
     #[test]

@@ -28,6 +28,7 @@ use zenoh::Wait;
 
 use super::wire::open_zenoh_payload;
 use super::GATE_LOG_INTERVAL;
+use crate::peer_presence::build_peer_sessions;
 use crate::scene::{SharedState, LOCAL_USER_ROOT_UNSET};
 
 pub(crate) fn spawn_presence_subscriber(
@@ -149,6 +150,9 @@ pub(crate) fn spawn_presence_subscriber(
                                     slot.push(a.sub.clone());
                                 }
                             }
+                        }
+                        if let Ok(mut slot) = shared.presence_peer_sessions.lock() {
+                            *slot = build_peer_sessions(&state.assignments, &local_sub);
                         }
                         let mine = state
                             .assignments

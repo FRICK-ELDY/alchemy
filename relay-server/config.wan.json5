@@ -12,6 +12,8 @@
 //   Guest→Host continuous Intent: guest put ingress + guest declare_subscriber
 //     egress on input/alive (host subscriber interest → guest publisher).
 //   Guest must NEVER put (ingress) on sim keys (spoof / fan-out).
+//   Exception (x014d): `…/audio/*` is symmetric — host and guest both put + declare_subscriber
+//   (ingress/egress) via `audio-peer`; it is not a sim key.
 // Debug: RUST_LOG=zenoh::net::routing::interceptor=trace (remove after verify)
 {
   mode: "router",
@@ -221,6 +223,21 @@
           "alchemy/dev/room/*/*/alive/**",
         ],
       },
+      // x014d Voice: peer-to-peer relay through zenohd (pure pass-through, no Storage plugin).
+      // Both roles may put + subscribe on the exact audio family only (no room/** or audio/**).
+      // CN-level ACL: any guest may put to any `…/audio/{sub}` segment (spoofable key segment;
+      // authenticity = Ed25519 signature, confidentiality = Room key AEAD — both app-level).
+      // Does NOT guarantee: per-room isolation, kick/leave enforcement, bandwidth limits,
+      // low latency (tls/ TCP head-of-line blocking).
+      {
+        id: "audio-peer",
+        permission: "allow",
+        flows: ["ingress", "egress"],
+        messages: ["put", "declare_subscriber"],
+        key_exprs: [
+          "alchemy/dev/room/*/*/audio/*",
+        ],
+      },
     ],
     subjects: [
       {
@@ -234,7 +251,13 @@
     ],
     policies: [
       {
-        rules: ["host-put-sim", "host-sub-input", "host-egress-input", "host-egress-declare"],
+        rules: [
+          "host-put-sim",
+          "host-sub-input",
+          "host-egress-input",
+          "host-egress-declare",
+          "audio-peer",
+        ],
         subjects: ["host"],
       },
       {
@@ -243,6 +266,7 @@
           "guest-sub-sim",
           "guest-egress-sim",
           "guest-egress-interest",
+          "audio-peer",
         ],
         subjects: ["guest"],
       },
