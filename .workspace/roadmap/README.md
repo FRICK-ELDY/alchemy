@@ -15,7 +15,7 @@
 | **見出し** | `# xNNNN — …` | `# x0007 — system_ui ダッシュ` |
 
 - ID は **発行後に変えない**（並べ替え・参照の安定性）。例外: **非 hex 採番の訂正のみ**（例: 誤 `x00ag` → 正 [`x00b0`](slices/x00b0-phase3-sim-state.md)；`0-9a-f` 外の桁は ID として無効）
-- 次の空き番号は目次末尾の表記に従う（目次の最大 ID + 1。いまは次 = **`x0144`**）
+- 次の空き番号は目次末尾の表記に従う（目次の最大 ID + 1。いまは次 = **`x0149`**）
 - 旧 A〜E 表記は互換のための別名。新規文書・ブランチ・コミットでは **`xNNNN` を使う**
 
 ### タグ（front matter / ファイル先頭メタ）
@@ -357,12 +357,17 @@ depends_on: [x0006]
 | x0141 | — | done | 上下バー高さ揃え・タブ横並び・時計中央 | [x0141-chrome-bar-density.md](slices/x0141-chrome-bar-density.md) |
 | x0142 | — | done | 上下バー＋中央シェルの余白と角丸 | [x0142-chrome-float-gaps.md](slices/x0142-chrome-float-gaps.md) |
 | x0143 | — | active | Step1/Sign in 下バーを共通5タブで無効表示 | [x0143-lock-strip-prune.md](slices/x0143-lock-strip-prune.md) |
+| x0144 | — | planned | ゾーニングワイヤ列挙（AgeTier / ContentRating） | [x0144-zoning-wire-enums.md](slices/x0144-zoning-wire-enums.md) |
+| x0145 | — | planned | auth Age Gate + JWT `age_tier` | [x0145-auth-age-tier-jwt.md](slices/x0145-auth-age-tier-jwt.md) |
+| x0146 | — | planned | world 3段階レーティング門番（カタログ＋入室） | [x0146-world-content-rating-gate.md](slices/x0146-world-content-rating-gate.md) |
+| x0147 | — | planned | レーティング昇格時の minor 退室 | [x0147-world-rating-promote-evict.md](slices/x0147-world-rating-promote-evict.md) |
+| x0148 | — | planned | client 未成年ゾーニング UI | [x0148-client-minor-zoning-ui.md](slices/x0148-client-minor-zoning-ui.md) |
 | x012a | — | done | Inspector ネット揮発スクラブ（`…/scrub` → Frame overlay） | [x012a-inspector-net-volatile-scrub.md](slices/x012a-inspector-net-volatile-scrub.md) |
 
-**現在の次:** **[x0143](slices/x0143-lock-strip-prune.md)** locked strip 整理 **active**。[x012a](slices/x012a-inspector-net-volatile-scrub.md) Inspector ネット揮発 **done**。PCVR Worlds HTTP 委譲 [x0124](slices/x0124-xr-pcvr-worlds-http.md)／x0123／x0125 **done**。オンボーディング接続先レーン: [x0126](slices/x0126-step1-frick-public-list.md)〜[x0129](slices/x0129-settings-connection-profile.md) **done**。[x0130](slices/x0130-step1-g0-glass-cards.md)〜[x0132](slices/x0132-step1-layout-density.md) Step1 G0／密度 **done**。[x0133](slices/x0133-theme-accent-teal.md)〜[x0142](slices/x0142-chrome-float-gaps.md) Accent／shell／フローティング余白 **done**。XR Emulator P0–P2 **done**。他候補: Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
+**現在の次:** **[x0143](slices/x0143-lock-strip-prune.md)** locked strip 整理 **active**。[x012a](slices/x012a-inspector-net-volatile-scrub.md) Inspector ネット揮発 **done**。PCVR Worlds HTTP 委譲 [x0124](slices/x0124-xr-pcvr-worlds-http.md)／x0123／x0125 **done**。オンボーディング接続先レーン: [x0126](slices/x0126-step1-frick-public-list.md)〜[x0129](slices/x0129-settings-connection-profile.md) **done**。[x0130](slices/x0130-step1-g0-glass-cards.md)〜[x0132](slices/x0132-step1-layout-density.md) Step1 G0／密度 **done**。[x0133](slices/x0133-theme-accent-teal.md)〜[x0142](slices/x0142-chrome-float-gaps.md) Accent／shell／フローティング余白 **done**。XR Emulator P0–P2 **done**。並列 planned: 未成年保護ゾーニング [x0144](slices/x0144-zoning-wire-enums.md)〜[x0148](slices/x0148-client-minor-zoning-ui.md)（正本 [Protection_of_Minors_in_Calling_Services.md](Protection_of_Minors_in_Calling_Services.md)；音声・P2P・監査は未発行）。他候補: Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。品質移行キューは [x0117](slices/x0117-arena-work-write-ssot.md)（**2027-01-31** 以降）。原則 P1〜P6 は [dash_single_board_plan.md](dash_single_board_plan.md) · 設計 [dash_ui_foundation.md](dash_ui_foundation.md)。**Fc 帯は deferred**。品質本線 Phase 1–3 枠は [x00e9](slices/x00e9-rigid-solver-boundary.md) で **クローズ**。
 **規模本線**は正本 [spatial_interest.md](spatial_interest.md)（improvement-plan **P3-7**；x00be〜x00c7 **done**）。
 
-次の空き番号は **`x0144`**（`x012a`・`x0130`–`x0143` は採番済）。
+次の空き番号は **`x0149`**（`x012a`・`x0130`–`x0148` は採番済）。
 
 ## 関連
 
@@ -376,6 +381,7 @@ depends_on: [x0006]
 | [user_font_plan.md](user_font_plan.md) | ユーザーフォント（TTF/OTF の検証・ライセンスと共有範囲・ローカルでのアトラス生成） |
 | [web_surface_plan.md](web_surface_plan.md) | Web Surface 構想（wasm + WebGPU / WebXR・IME・キャッシュ・未決事項） |
 | [spatial_interest.md](spatial_interest.md) | 規模本線（配信の空間インデックス / P3-7） |
+| [Protection_of_Minors_in_Calling_Services.md](Protection_of_Minors_in_Calling_Services.md) | 音声通話・未成年保護・ゾーニング（ゾーニング帯 x0144〜x0148） |
 | [archive/2026-11-27/](archive/2026-11-27/) | 旧品質本線（`mvcc_xpbd` / zero_base / review）— 実装指示に使わない |
 | [inventory-ladder.md](inventory-ladder.md) | インベントリ B+2→C+3 交互ラダー |
 | [assets-vcs-draft.md](../0_doc/architecture/assets-vcs-draft.md) | assets VCS 設計たたき台（ローカル → push → PR・公開範囲・market 境界・所有権の防御） |
