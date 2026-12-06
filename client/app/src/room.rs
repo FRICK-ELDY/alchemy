@@ -310,7 +310,12 @@ pub fn join_room_with_access(
             shared.auth_work_is_current(work_epoch),
             "join aborted: auth work superseded"
         );
-        gate.apply_room(guest.token, local_sub.clone(), guest.expires_in);
+        gate.apply_room(
+            guest.token,
+            local_sub.clone(),
+            guest.expires_in,
+            guest.allow_p2p,
+        );
         // Lock order: auth → intent_session → pending (same as generation commit).
         if let Ok(mut slot) = shared.intent_session.lock() {
             *slot = Some(session);

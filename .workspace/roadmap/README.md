@@ -364,7 +364,7 @@ depends_on: [x0006]
 | x0148 | — | done | client 未成年ゾーニング UI | [x0148-client-minor-zoning-ui.md](slices/x0148-client-minor-zoning-ui.md) |
 | x0149 | — | done | 音声ワイヤ契約＋Ed25519 送信者署名（AudioFrame / Presence spk） | [x0149-audio-wire-contract.md](slices/x0149-audio-wire-contract.md) |
 | x014a | — | done | 利用規約バージョン強制＋再同意ゲート（`tos_version`） | [x014a-auth-tos-version-gate.md](slices/x014a-auth-tos-version-gate.md) |
-| x014b | — | planned | world 音声経路門番（本波は定数 `allow_p2p: false`・フレンド照会なし） | [x014b-world-voice-p2p-gate.md](slices/x014b-world-voice-p2p-gate.md) |
+| x014b | — | done | world 音声経路門番（本波は定数 `allow_p2p: false`・フレンド照会なし） | [x014b-world-voice-p2p-gate.md](slices/x014b-world-voice-p2p-gate.md) |
 | x014c | — | planned | 接続メタデータ監査ログ＋90日自動パージ（`ConnectionAuditLog`） | [x014c-world-connection-audit-log.md](slices/x014c-world-connection-audit-log.md) |
 | x014d | — | planned | `zenohd` 音声トピック ACL＋`PresenceAssignment.session_pub` 配信 | [x014d-relay-audio-acl-and-presence-spk.md](slices/x014d-relay-audio-acl-and-presence-spk.md) |
 | x014e | — | planned | Pure Rust 音声 DSP セーフティコア（リミッター・VAD/DTX・近接減衰 0.6m） | [x014e-client-audio-dsp-safety-core.md](slices/x014e-client-audio-dsp-safety-core.md) |

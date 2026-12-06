@@ -2031,7 +2031,7 @@ impl SharedState {
         new_sess.mark_bind_pending();
         let room_key = guest.room_key;
         let room_key_epoch = guest.room_key_epoch;
-        auth.apply_room_refresh(guest.token, local_sub, guest.expires_in);
+        auth.apply_room_refresh(guest.token, local_sub, guest.expires_in, guest.allow_p2p);
         *sess = Some(new_sess);
         drop(pending);
         drop(sess);
@@ -2069,7 +2069,7 @@ impl SharedState {
         }
         let room_key = guest.room_key;
         let room_key_epoch = guest.room_key_epoch;
-        auth.apply_room_refresh(guest.token, local_sub, guest.expires_in);
+        auth.apply_room_refresh(guest.token, local_sub, guest.expires_in, guest.allow_p2p);
         s.mark_bind_pending();
         drop(pending);
         drop(sess);

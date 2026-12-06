@@ -29,6 +29,7 @@ defmodule WorldWeb.RoomController do
   alias World.Rooms.RoomKeyGrace
   alias World.Token
   alias World.TosVersion
+  alias World.VoiceRouting
 
   # Atoms that Room Token / host auth paths pass through to FallbackController unchanged.
   # Anything else on those paths is treated as a Room Token verify failure (logged, 401).
@@ -374,6 +375,8 @@ defmodule WorldWeb.RoomController do
         sub: sub,
         visibility: room.visibility,
         content_rating: room.content_rating,
+        # x014b: voice path gate — constant false this wave (Relay only; no S2S lookup here).
+        allow_p2p: VoiceRouting.allow_p2p(viewer_age_tier(conn)),
         wire_cap: room.wire_cap,
         room_key: room_key_b64,
         room_key_epoch: room.room_key_epoch,

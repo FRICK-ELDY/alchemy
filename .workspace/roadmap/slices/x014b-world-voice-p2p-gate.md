@@ -1,6 +1,6 @@
 # x014b — world 音声経路門番（未成年 P2P 強制無効・`allow_p2p: false`）
 
-> **ID:** `x014b` · **slug:** `world-voice-p2p-gate` · **status:** `planned` · **area:** `[world, client, docs]` · **depends_on:** `[x0146]`
+> **ID:** `x014b` · **slug:** `world-voice-p2p-gate` · **status:** `done` · **area:** `[world, client, docs]` · **depends_on:** `[x0146]`
 
 体感 1 文: 入室トークン応答に `allow_p2p: false` が刻印され、未成年関与・非相互フレンドの P2P 経路が構造的に封じられる。
 
@@ -23,7 +23,7 @@
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | `World.VoiceRouting` 定数 `false` + `/tokens` `allow_p2p` 刻印 + `client` 受領保持 + テスト | planned |
+| 1 | `World.VoiceRouting` 定数 `false` + `/tokens` `allow_p2p` 刻印 + `client` 受領保持 + テスト | **done** |
 
 ## 完了条件
 
@@ -31,7 +31,7 @@
 2. `POST /api/v1/rooms/:room_id/tokens` の JSON 応答に `allow_p2p: false` が含まれる。
 3. `client` が `allow_p2p` をデシリアライズ（未指定時 `false`）してセッション状態に保持する。
 4. [trust-boundary.md](../../0_doc/architecture/trust-boundary.md) と [world-server.md](../../0_doc/architecture/world-server.md) に `allow_p2p` 門番と申告ベース前提を追記する。
-5. [x0154](x0154-client-voice-report-ui-and-wan-e2e.md) で接続先を観測し、正常時と Relay 障害時に直接のクライアント間音声経路が開かないことを確認する。
+5. [x0154](x0154-client-voice-report-ui-and-wan-e2e.md) で接続先を観測し、正常時と Relay 障害時に直接のクライアント間音声経路が開かないことを確認する（**x0154 の完了条件**。本スライスの `done` は条件 1〜4 で判定する）。
 
 ## 後続
 
