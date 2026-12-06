@@ -24,6 +24,15 @@ config :world,
   # ExUnit sets the tick to 0 (tests call `ConnectionAuditLog.purge_older_than/2`).
   connection_audit_retention_days: 90,
   connection_audit_purge_ms: 3_600_000,
+  # x0153: voice-report quarantine. Clip + metadata retention (days), sweep tick (ms; 0 disables;
+  # ExUnit sets 0), Port pool size, backend (Local = dev/test dir; prod runtime.exs selects R2 or
+  # fail-closed Unconfigured). Per-request ceilings live in World.Moderation.VoiceReportConfig.
+  voice_report_retention_days: 180,
+  voice_report_purge_ms: 3_600_000,
+  voice_report_port_partitions: 2,
+  voice_report_clip_store: World.Moderation.ClipStore.Local,
+  voice_report_clip_dir: "priv/data/voice_report_clips",
+  voice_report_intake_bin: nil,
   room_token_issuer: "alchemy-world",
   room_token_audience: "alchemy-room",
   # x004e: Relay Allocation Token (same keys / JWKS; different aud).
@@ -103,6 +112,11 @@ config :world, World.RateLimit,
     place_read: %{
       ip: %{limit: 60, period_ms: 60_000},
       jti: %{limit: 30, period_ms: 60_000}
+    },
+    # x0153: voice report intake (Port parse + Ed25519 work); short burst floor like room_token.
+    voice_report: %{
+      ip: %{limit: 20, period_ms: 60_000, short: %{limit: 5, period_ms: 10_000}},
+      user: %{limit: 10, period_ms: 60_000, short: %{limit: 3, period_ms: 10_000}}
     }
   }
 

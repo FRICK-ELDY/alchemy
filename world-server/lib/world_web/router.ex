@@ -36,6 +36,9 @@ defmodule WorldWeb.Router do
     post "/rooms/:room_id/takeover", RoomController, :takeover
     # x00a0: owner manual Room key revoke (no deny-list)
     post "/rooms/:room_id/room_key/rotate", RoomController, :rotate_room_key
+
+    # x0153: report a user, optionally with a signed voice clip (body read after auth + rate limit)
+    post "/moderation/voice_reports", VoiceReportController, :create
   end
 
   # x00a0: auth → world friendship / follow revoke hook

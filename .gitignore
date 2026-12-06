@@ -30,6 +30,9 @@ alchemy-tls-wan/
 # world-server SQLite (x0028)
 world-server/priv/data/*.db
 world-server/priv/data/*.db-*
+# world-server quarantined voice-report clips (x0153; local backend only — never commit)
+world-server/priv/data/voice_report_clips*/
+world-server/priv/data/test_voice_report_clips*/
 
 # assets-server local CAS + SQLite + secrets
 assets-server/priv/cas/

@@ -20,6 +20,9 @@
 //! - [`audio_wire`] voice wire contract (x0149; **bumps** pin): [`AudioFrame`] /
 //!   [`AudioCheckpoint`] / [`VoiceReportClip`], sender Ed25519 over domain-separated canonical
 //!   bytes, `PresenceAssignment.session_pub`, `…/audio/{sender_sub}` keys.
+//! - [`voice_report_intake`] bounded `VoiceReportClip` parse / digest reply for the
+//!   `voice-report-intake --serve` Port (x0153; **does not bump** pin — no wire change; signature
+//!   verification and issuance attribution stay on the OTP side).
 //! - [`generation_gate`] monotonic `(host_generation, revision)` (x003a).
 //! - [`decode_limits`] class-specific pre/post decode ceilings (x003b; **does not bump** pin —
 //!   local validation, wire-compatible with x003a peers).
@@ -69,6 +72,7 @@ pub mod port_framing;
 pub mod sim_capability;
 pub mod vcs_object;
 pub mod vcs_object_port;
+pub mod voice_report_intake;
 pub mod wire_aead;
 pub mod wire_crypto;
 

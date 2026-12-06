@@ -4,6 +4,7 @@ defmodule World.Application do
   use Application
 
   alias World.HttpPop.Nonce
+  alias World.Moderation.VerifySlots
   alias World.Rooms.RoomKeyGrace
 
   @impl true
@@ -13,6 +14,7 @@ defmodule World.Application do
     World.RoomParticipants.ensure_table!()
     World.SpawnTicket.ensure_consume_table!()
     Nonce.ensure_table!()
+    VerifySlots.ensure_table()
     # #323: cache openssl detect + warm CLI before first CSR-bearing /tokens.
     World.MtlsIssuer.warmup()
 
@@ -41,6 +43,16 @@ defmodule World.Application do
          with_arguments: fn [opts], partition ->
            [Keyword.put(opts, :partition, partition)]
          end},
+        # x0153: voice-report intake Port pool (lazy Port open; missing binary never blocks boot)
+        {PartitionSupervisor,
+         child_spec: {World.Moderation.VoiceReportPort, []},
+         name: World.Moderation.VoiceReportPort.Partitioner,
+         partitions: voice_report_partitions(),
+         with_arguments: fn [opts], partition ->
+           [Keyword.put(opts, :partition, partition)]
+         end},
+        # x0153: retention / stale-pending sweep for voice reports (clip first, then row)
+        World.Moderation.VoiceReportPurger,
         # x007a: dedicated loopback Bandit — never on Endpoint
         World.Metrics.Server,
         WorldWeb.Endpoint
@@ -61,6 +73,14 @@ defmodule World.Application do
       other ->
         raise ArgumentError,
               "unsupported :world :zenoh_adapter #{inspect(other)}; expected ZenohexAdapter or LocalStubAdapter"
+    end
+  end
+
+  # x0153: concurrent intake parses (each Port is one OS process). Small fixed default.
+  defp voice_report_partitions do
+    case Application.get_env(:world, :voice_report_port_partitions, 2) do
+      n when is_integer(n) and n >= 1 -> n
+      _ -> 2
     end
   end
 

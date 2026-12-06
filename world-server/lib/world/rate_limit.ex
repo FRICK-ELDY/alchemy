@@ -28,7 +28,12 @@ defmodule World.RateLimit do
     host_scene_ip: {:host_scene, :ip},
     host_scene_jti: {:host_scene, :jti},
     place_read_ip: {:place_read, :ip},
-    place_read_jti: {:place_read, :jti}
+    place_read_jti: {:place_read, :jti},
+    # x0153: voice report intake (Port parse + signature work per request)
+    voice_report_ip: {:voice_report, :ip},
+    voice_report_ip_short: {:voice_report, :ip, :short},
+    voice_report_user: {:voice_report, :user},
+    voice_report_user_short: {:voice_report, :user, :short}
   ]
 
   @type limit_config :: AlchemyRateLimit.limit_config()

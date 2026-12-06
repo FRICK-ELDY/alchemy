@@ -42,7 +42,14 @@ config :world,
   # Avoids SQLITE_BUSY races with Sandbox-owned create/CAS (stride-ceiling leftovers).
   host_lease_sweep_ms: 0,
   # x014c: no background purge in ExUnit (same Sandbox reasoning as the lease sweep).
-  connection_audit_purge_ms: 0
+  connection_audit_purge_ms: 0,
+  # x0153: no background sweep in ExUnit; isolated clip dir (never the dev dir).
+  voice_report_purge_ms: 0,
+  voice_report_clip_dir:
+    Path.expand(
+      "../priv/data/test_voice_report_clips#{System.get_env("MIX_TEST_PARTITION")}",
+      __DIR__
+    )
 
 config :world, World.RateLimit,
   limits: %{
@@ -77,6 +84,10 @@ config :world, World.RateLimit,
     place_read: %{
       ip: %{limit: 10_000, period_ms: 60_000},
       jti: %{limit: 10_000, period_ms: 60_000}
+    },
+    voice_report: %{
+      ip: %{limit: 10_000, period_ms: 60_000},
+      user: %{limit: 10_000, period_ms: 60_000}
     }
   }
 

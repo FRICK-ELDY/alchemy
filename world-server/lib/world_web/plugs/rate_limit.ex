@@ -10,6 +10,7 @@ defmodule WorldWeb.Plugs.RateLimit do
   - `host_scene` は GET scene / scene entries / **scene/save** / overlay entries を **同一窓**で数える
     （P2-1: save 専用 `:host_save` は設けない。x0084 の「サブリソース別上限は保証しない」）
   - x010f: `room_token` / `room_catalog` は軸ごとに任意 `:short`（短窓→長窓）。Issue #363 のバースト 429
+  - x0153 `:voice_report` — 音声通報受付（IP + user・`:short` あり）。本文は認証・本制限の**後**に読む
   """
 
   import Plug.Conn
@@ -78,6 +79,10 @@ defmodule WorldWeb.Plugs.RateLimit do
   end
 
   defp action_for(%{method: "POST", path_info: ["api", "v1", "rooms"]}), do: :room_create
+
+  # x0153: voice report intake — IP + user, short burst window like room_token.
+  defp action_for(%{method: "POST", path_info: ["api", "v1", "moderation", "voice_reports"]}),
+    do: :voice_report
 
   defp action_for(%{method: "GET", path_info: ["api", "v1", "rooms"]}), do: :room_catalog
 
@@ -190,7 +195,7 @@ defmodule WorldWeb.Plugs.RateLimit do
   defp action_for(_conn), do: nil
 
   defp rate_limit_keys(conn, action)
-       when action in [:room_create, :room_token, :room_visibility, :room_catalog] do
+       when action in [:room_create, :room_token, :room_visibility, :room_catalog, :voice_report] do
     ip = WorldWeb.ClientIp.from_conn(conn)
 
     case conn.assigns[:auth_sub] do
@@ -254,6 +259,11 @@ defmodule WorldWeb.Plugs.RateLimit do
   defp bucket(:place_read, :ip), do: :place_read_ip
   defp bucket(:place_read, :jti), do: :place_read_jti
 
+  defp bucket(:voice_report, :ip), do: :voice_report_ip
+  defp bucket(:voice_report, :user), do: :voice_report_user
+
+  defp bucket(:voice_report, :ip, :short), do: :voice_report_ip_short
+  defp bucket(:voice_report, :user, :short), do: :voice_report_user_short
   defp bucket(:room_token, :ip, :short), do: :room_token_ip_short
   defp bucket(:room_token, :user, :short), do: :room_token_user_short
   defp bucket(:room_catalog, :ip, :short), do: :room_catalog_ip_short

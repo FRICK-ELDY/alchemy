@@ -50,6 +50,10 @@ defmodule WorldWeb.FallbackController do
     attestation_room_mismatch: {:forbidden, "attestation_room_mismatch"},
     seal_room_mismatch: {:forbidden, "seal_room_mismatch"},
     owner_room_cap_exceeded: {:forbidden, "room_cap_exceeded"},
+    # x0153 voice reports: 400 / 408 / 413
+    invalid_body: {:bad_request, "invalid_body"},
+    request_timeout: {:request_timeout, "request_timeout"},
+    voice_report_too_large: {:request_entity_too_large, "voice_report_too_large"},
     # 404 — generic vs Room-specific (do not collapse shared `:not_found` into Room JSON)
     not_found: {:not_found, "not_found"},
     room_not_found: {:not_found, "room_not_found"},
@@ -63,6 +67,8 @@ defmodule WorldWeb.FallbackController do
     host_lease_conflict: {:conflict, "host_lease_conflict"},
     scene_revision_conflict: {:conflict, "scene_revision_conflict"},
     duplicate_blake3: {:conflict, "duplicate_blake3"},
+    # x0153: same (reporter, request_id) re-sent with different content
+    request_id_conflict: {:conflict, "request_id_conflict"},
     place_hashes_unavailable: {:conflict, "place_hashes_unavailable"},
     # 413
     scene_entries_exceeded: {:request_entity_too_large, "scene_budget_exceeded"},
@@ -70,6 +76,19 @@ defmodule WorldWeb.FallbackController do
     csr_pem_too_large: {:request_entity_too_large, "csr_pem_too_large"},
     # 422
     invalid_room_id: {:unprocessable_entity, "invalid_room_id"},
+    # x0153 voice reports (attribution / signature / bounds)
+    invalid_request_id: {:unprocessable_entity, "invalid_request_id"},
+    invalid_report_reason: {:unprocessable_entity, "invalid_report_reason"},
+    no_shared_issuance: {:unprocessable_entity, "no_shared_issuance"},
+    clip_room_mismatch: {:unprocessable_entity, "clip_room_mismatch"},
+    clip_limits_exceeded: {:unprocessable_entity, "clip_limits_exceeded"},
+    clip_too_long: {:unprocessable_entity, "clip_too_long"},
+    foreign_sender: {:unprocessable_entity, "foreign_sender"},
+    attribution_mismatch: {:unprocessable_entity, "attribution_mismatch"},
+    timestamp_outside_issuance: {:unprocessable_entity, "timestamp_outside_issuance"},
+    invalid_signature: {:unprocessable_entity, "invalid_signature"},
+    checkpoint_digest_mismatch: {:unprocessable_entity, "checkpoint_digest_mismatch"},
+    checkpoint_inconsistent: {:unprocessable_entity, "checkpoint_inconsistent"},
     invalid_visibility: {:unprocessable_entity, "invalid_visibility"},
     invalid_content_rating: {:unprocessable_entity, "invalid_content_rating"},
     # x0147: rating changes are promote-only
@@ -114,6 +133,9 @@ defmodule WorldWeb.FallbackController do
     manifest_seal_hash_failed: {:internal_server_error, "manifest_seal_hash_failed"},
     # 503
     storage_error: {:service_unavailable, "storage_unavailable"},
+    # x0153: intake Port down / quarantine store down (nothing was accepted)
+    intake_unavailable: {:service_unavailable, "voice_intake_unavailable"},
+    clip_store_unavailable: {:service_unavailable, "voice_clip_store_unavailable"},
     # x014c: connection audit log write failed on Token issue (fail-closed)
     audit_log_failed: {:service_unavailable, "audit_log_unavailable"},
     auth_unavailable: {:service_unavailable, "auth_access_unavailable"}
@@ -125,6 +147,21 @@ defmodule WorldWeb.FallbackController do
     conn
     |> put_status(status)
     |> json(%{error: error})
+  end
+
+  # x0153: bounded signature verification is saturated — retry shortly (nothing stored).
+  def call(conn, {:error, :verification_busy}) do
+    conn
+    |> put_resp_header("retry-after", "2")
+    |> put_status(:service_unavailable)
+    |> json(%{error: "verification_busy"})
+  end
+
+  # x0153: the Port rejected the clip with a stable code (e.g. `duplicate_seq`).
+  def call(conn, {:error, {:clip_rejected, code}}) when is_binary(code) do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> json(%{error: "clip_rejected", reason: code})
   end
 
   def call(conn, {:error, {:invalid_room_token, log_ctx, reason}}) do
