@@ -62,6 +62,8 @@ EOF
 cat >"${ASSETS_ENV}" <<EOF
 SECRET_KEY_BASE=${SECRET_KEY_BASE}
 AUTH_JWKS_URL=http://host.docker.internal:4002/.well-known/jwks.json
+# e8ac46c: prod compose requires an absolute SpawnTicket key path (config-only; no file is read).
+SPAWN_TICKET_PRIVATE_KEY_PATH=/data/spawn_ticket_private.pem
 EOF
 
 echo "smoke-prod-compose: docker compose config (auth)…"
