@@ -194,7 +194,7 @@ defmodule World.Moderation.VoiceReportVerifier do
       Enum.any?(streams, &stream_too_long?/1) ->
         {:error, :clip_too_long}
 
-      overall_width(streams) > VoiceReportConfig.max_clip_width_ms() + skew_ms() ->
+      overall_width(streams) > VoiceReportConfig.max_clip_width_ms() + 2 * skew_ms() ->
         {:error, :clip_too_long}
 
       true ->
@@ -207,6 +207,8 @@ defmodule World.Moderation.VoiceReportVerifier do
       s.ts_max - s.ts_min > VoiceReportConfig.max_clip_width_ms()
   end
 
+  # Two devices may each be off by up to the skew allowance in opposite directions, so streams of one
+  # real moment can be up to 2 * skew apart (each stream alone is still bound by the width limit).
   defp overall_width(streams) do
     Enum.max(Enum.map(streams, & &1.ts_max)) - Enum.min(Enum.map(streams, & &1.ts_min))
   end

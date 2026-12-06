@@ -146,6 +146,18 @@ defmodule WorldWeb.VoiceReportControllerTest do
     assert stored_objects(dir) == []
   end
 
+  # Reporter's clock `offset_ms` behind, target's `offset_ms` ahead of the server.
+  defp skewed_body(rkp, tkp, offset_ms) do
+    base = ts_base()
+    rctx = Clip.ctx(@room, @reporter, rkp, 3)
+    tctx = Clip.ctx(@room, @target, tkp, 3)
+
+    Clip.encode_clip(@room, [
+      Clip.stream(rctx, Clip.signed_frames(rctx, 1, 2, base - offset_ms)),
+      Clip.stream(tctx, Clip.signed_frames(tctx, 1, 2, base + offset_ms))
+    ])
+  end
+
   defp two_party_clip(rkp, tkp, opts \\ []) do
     epoch = Keyword.get(opts, :epoch, 3)
     base = Keyword.get(opts, :ts_base, ts_base())
@@ -278,6 +290,24 @@ defmodule WorldWeb.VoiceReportControllerTest do
 
       assert %{"report" => %{"frame_count" => 6}} =
                conn |> report(signer, body) |> json_response(201)
+    end
+
+    test "devices whose clocks are 200 s apart (within twice the 120 s skew) are accepted",
+         %{conn: conn, signer: signer, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      assert conn |> report(signer, skewed_body(rkp, tkp, 100_000)) |> json_response(201)
+    end
+
+    test "a clip spanning more than the width limit plus twice the skew is refused",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+
+      assert_refused(
+        report(conn, signer, skewed_body(rkp, tkp, 200_000)),
+        422,
+        "clip_too_long",
+        dir
+      )
     end
 
     test "a clip of exactly the maximum width (3000 ticks) is accepted",
@@ -687,7 +717,15 @@ defmodule WorldWeb.VoiceReportControllerTest do
       body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
       assert conn |> report(signer, body) |> json_response(201)
 
-      # created_at is recent, so only the pending-age rule could claim it, and it is accepted.
+      # Older than the pending grace (1 h) but inside retention: only the stale-pending rule
+      # could take it, and it is `accepted`, so purge must not touch it.
+      Repo.query!("UPDATE voice_reports SET created_at = ?", [
+        Calendar.strftime(
+          DateTime.add(DateTime.utc_now(), -86_400, :second),
+          "%Y-%m-%dT%H:%M:%SZ"
+        )
+      ])
+
       assert {:ok, %{deleted: 0, failed: 0}} = VoiceReports.purge()
       assert count("voice_reports") == 1
       assert [_] = stored_objects(dir)
