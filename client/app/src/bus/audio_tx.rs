@@ -28,8 +28,11 @@ use alchemy_audio_io::engine::VoiceIo;
 use alchemy_audio_io::error::CodecError;
 use alchemy_audio_io::send::{SendOutcome, VoiceSender};
 use alchemy_protocol::audio_wire::{AudioSpanDigest, AudioStreamCtx};
-use alchemy_protocol::decode_limits::{MAX_AUDIO_CHECKPOINT_FRAMES, MAX_AUDIO_PAYLOAD_BYTES};
-use alchemy_protocol::wire_aead::{self, AeadKind};
+use alchemy_protocol::decode_limits::{
+    MAX_AUDIO_CHECKPOINT_FRAMES, MAX_AUDIO_FRAME_BYTES, MAX_AUDIO_PAYLOAD_BYTES,
+};
+use alchemy_protocol::wire_aead::{self, AeadKind, AEAD_OVERHEAD};
+use alchemy_protocol::wire_crypto::SIGNATURE_LENGTH;
 use alchemy_protocol::{AudioCheckpoint, AudioCodec, AudioFrame, Message};
 use alchemy_voice_clip::Origin;
 
@@ -101,9 +104,13 @@ impl TxPath {
             sender: new_sender()?,
             span: AudioSpanDigest::new(),
             span_started: None,
-            frame: AudioFrame::default(),
-            plain: Vec::with_capacity(512),
-            sealed: Vec::with_capacity(512),
+            frame: AudioFrame {
+                payload: Vec::with_capacity(MAX_AUDIO_PAYLOAD_BYTES),
+                sig: Vec::with_capacity(SIGNATURE_LENGTH),
+                ..AudioFrame::default()
+            },
+            plain: Vec::with_capacity(MAX_AUDIO_FRAME_BYTES),
+            sealed: Vec::with_capacity(MAX_AUDIO_FRAME_BYTES + AEAD_OVERHEAD),
             payload: [0; MAX_AUDIO_PAYLOAD_BYTES],
             session: None,
             fp: None,
@@ -124,20 +131,23 @@ impl TxPath {
     }
 
     /// Follow the fingerprint: any change drops the open span and the encoder state.
-    fn sync(&mut self, env: &dyn VoiceEnv) {
+    fn sync(&mut self, io: &mut VoiceIo, env: &dyn VoiceEnv) {
         let fp = env.fingerprint();
         if self.fp == Some(fp) {
             return;
         }
         self.session = None;
         self.fp = None;
+        // Microphone audio captured under the previous stream identity must not be sent under the
+        // new one (the unmute boundary alone does not cover an armed → armed switch).
+        io.reset_capture();
         if self.reset().is_err() {
             // Keep `fp` unset so the next tick retries; nothing is sent meanwhile.
             self.stats.codec_errors += 1;
             return;
         }
         if fp.armed {
-            if let Some(s) = env.session() {
+            if let Some(s) = env.session().filter(|s| s.fp == fp) {
                 self.session = Some(s);
                 self.fp = Some(fp);
             }
@@ -154,7 +164,7 @@ impl TxPath {
         sink: &mut dyn AudioSink,
         now: Instant,
     ) -> TxStep {
-        self.sync(env);
+        self.sync(io, env);
         let session = self.session.clone();
         let muted = session.is_none() || env.control().mic_muted();
 
@@ -225,7 +235,7 @@ impl TxPath {
             return TxStep::Continue;
         }
         // The key may have rotated while we signed / sealed: never publish a stale stream.
-        if env.generation() != s.generation {
+        if Some(env.fingerprint()) != self.fp {
             self.stats.stale_dropped += 1;
             return TxStep::Continue;
         }
@@ -307,7 +317,7 @@ impl TxPath {
             self.stats.seal_failed += 1;
             return TxStep::Continue;
         }
-        if env.generation() != s.generation {
+        if Some(env.fingerprint()) != self.fp {
             self.stats.stale_dropped += 1;
             return TxStep::Continue;
         }

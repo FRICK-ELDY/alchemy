@@ -53,6 +53,9 @@ pub struct PeerAudibility {
     pub flush_epoch: u64,
 }
 
+/// Policy entries kept without an active reason (epoch bookkeeping) before they are pruned.
+const MAX_TRACKED_PEERS: usize = 1024;
+
 #[derive(Debug, Default)]
 struct PeerPolicy {
     bits: u8,
@@ -133,13 +136,30 @@ impl VoiceControl {
         }
     }
 
-    /// Drop `reason` for every peer (room change) and forget peers with no reason left.
+    /// Drop `reason` for every peer (room change). Flush epochs are kept: a peer silenced a moment
+    /// ago must still have its queued audio dropped by a pipeline that has not applied the epoch.
     pub fn clear_reason(&self, reason: SilenceReason) {
         let mut peers = self.peers();
         for p in peers.values_mut() {
             p.bits &= !reason.bit();
         }
-        peers.retain(|_, p| p.bits != 0);
+        // Bound the table: entries without a reason only carry an epoch, which is worthless once
+        // the table is this large (the pipelines that could still need it are long gone).
+        if peers.len() > MAX_TRACKED_PEERS {
+            peers.retain(|_, p| p.bits != 0);
+        }
+    }
+
+    /// Back to the safe defaults of a fresh room / account: microphone muted, no pending
+    /// transmit approval.
+    fn reset_transmit(&self) {
+        self.mic_muted.store(true, Ordering::Release);
+        self.approve_requested.store(false, Ordering::Release);
+    }
+
+    /// Forget every local policy entry (sign-out: mute / block are per account).
+    fn reset_policies(&self) {
+        self.peers().clear();
     }
 
     pub fn peer_audibility(&self, sub: &str) -> PeerAudibility {
@@ -154,6 +174,8 @@ impl VoiceControl {
 
     /// Start a new voice-thread generation; every previously started thread stops.
     pub(crate) fn begin_lifecycle(&self) -> u64 {
+        // An approval requested before this bus existed was not aimed at this room's gate.
+        self.approve_requested.store(false, Ordering::Release);
         self.lifecycle.fetch_add(1, Ordering::AcqRel) + 1
     }
 
@@ -188,11 +210,24 @@ impl VoiceRuntime {
     /// Explicit local mute / block survive (they are per `sub`, not per room).
     pub fn on_room_left(&self) {
         self.control.end_lifecycle();
+        // The next room starts muted with a closed gate (matches a fresh VoiceIo).
+        self.control.reset_transmit();
         self.control.clear_reason(SilenceReason::OutOfRange);
         self.ring
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .leave_room();
+    }
+
+    /// Sign-out / account switch: everything of [`Self::on_room_left`], plus the per-account local
+    /// policy and any explicit report draft held by the ring.
+    pub fn on_sign_out(&self) {
+        self.on_room_left();
+        self.control.reset_policies();
+        self.ring
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .sign_out();
     }
 }
 
@@ -245,6 +280,50 @@ mod tests {
         );
         assert!(!rt.control.peer_audibility("far").silenced);
         assert!(rt.control.peer_audibility("rude").silenced);
+    }
+
+    #[test]
+    fn leaving_restores_the_muted_default_and_drops_pending_approval() {
+        let rt = VoiceRuntime::default();
+        rt.control.set_mic_muted(false);
+        rt.control.request_transmit_approval();
+        rt.on_room_left();
+        assert!(rt.control.mic_muted(), "next room starts muted");
+        assert!(
+            !rt.control.take_transmit_approval_request(),
+            "an old approval must not open the next room's gate"
+        );
+    }
+
+    #[test]
+    fn a_new_voice_generation_discards_an_approval_aimed_at_no_room() {
+        let c = VoiceControl::default();
+        c.request_transmit_approval();
+        let _ = c.begin_lifecycle();
+        assert!(!c.take_transmit_approval_request());
+    }
+
+    #[test]
+    fn clearing_a_reason_keeps_the_flush_epoch() {
+        let c = VoiceControl::default();
+        c.silence("bob", SilenceReason::OutOfRange);
+        let e = c.peer_audibility("bob").flush_epoch;
+        c.clear_reason(SilenceReason::OutOfRange);
+        let a = c.peer_audibility("bob");
+        assert!(!a.silenced);
+        assert_eq!(
+            a.flush_epoch, e,
+            "queued audio of bob must still be flushed"
+        );
+    }
+
+    #[test]
+    fn sign_out_forgets_policies_and_the_report_draft() {
+        let rt = VoiceRuntime::default();
+        rt.control.silence("rude", SilenceReason::Blocked);
+        rt.on_sign_out();
+        assert!(!rt.control.peer_audibility("rude").silenced);
+        assert!(rt.control.mic_muted());
     }
 
     #[test]

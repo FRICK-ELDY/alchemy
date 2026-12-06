@@ -164,18 +164,15 @@ impl VoiceEnv for MockEnv {
             armed: self.is_armed(),
             generation: self.generation.load(Ordering::SeqCst),
             host_generation: 1,
+            epoch: EPOCH,
             session_pub: self.signer.verifying_key().to_bytes(),
         }
-    }
-
-    fn generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
     }
 
     fn session(&self) -> Option<Arc<VoiceSession>> {
         self.is_armed().then(|| {
             Arc::new(VoiceSession {
-                generation: self.generation(),
+                fp: self.fingerprint(),
                 room_id: Arc::from(ROOM),
                 wire_cap: Arc::from(WIRE_CAP),
                 local_sub: self.sub.clone(),

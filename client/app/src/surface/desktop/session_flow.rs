@@ -586,6 +586,8 @@ pub(super) fn auth_logout(
     if let Ok(mut gate) = shared.auth.lock() {
         gate.clear_session();
     }
+    // Per-account voice policy and any report draft do not outlive the session (x0151).
+    shared.voice.on_sign_out();
     let key = operator_prefs::clear_session_rmw();
     operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
     ui.state.home_logged_in_as = None;
@@ -2384,6 +2386,7 @@ pub(super) fn apply_operator_endpoints(
         if let Ok(mut gate) = shared.auth.lock() {
             gate.clear_session();
         }
+        shared.voice.on_sign_out();
         let key = operator_prefs::clear_session_rmw();
         operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
     }

@@ -19,6 +19,7 @@
 //! Non-guarantees: delivery or ordering on the wire, latency over WAN (TCP), device selection UI
 //! (x0152), that the OS grants microphone access, and `ZENOH` ACL decisions.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,7 +33,7 @@ use zenoh::qos::CongestionControl;
 use zenoh::Wait;
 
 use super::audio_env::VoiceEnv;
-use super::audio_rx::{DropReason, RxConfig, RxPipeline};
+use super::audio_rx::{DropReason, RingSlot, RxConfig, RxPipeline};
 use super::audio_tx::{AudioSink, SinkError, TxPath, TxStep};
 use super::GATE_LOG_INTERVAL;
 use crate::scene::SharedState;
@@ -45,6 +46,15 @@ const TICK: Duration = Duration::from_millis(20);
 const MAINTENANCE_TICKS: u32 = 50;
 /// How often the subscriber thread wakes to check the lifecycle when idle.
 const RX_POLL: Duration = Duration::from_millis(100);
+
+/// Raises the shared stop flag when the owning thread ends (return, break or panic).
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 /// Builds the audio device layer **on the voice thread** (backends are not `Send`).
 pub(crate) type VoiceIoFactory = Box<dyn FnOnce() -> VoiceIo + Send>;
@@ -144,13 +154,20 @@ pub(crate) fn spawn_audio_bus_with<E: VoiceEnv>(
     drop(session);
 
     let rx = Arc::new(Mutex::new(RxPipeline::new(RxConfig::default())));
+    // The subscriber thread sees the Zenoh session close (`recv` error); the voice thread has no
+    // Zenoh call that would tell it, so the subscriber thread raises this flag on its way out.
+    let stop = Arc::new(AtomicBool::new(false));
 
     let rx_env = Arc::clone(&env);
     let rx_pipeline = Arc::clone(&rx);
+    let rx_stop = StopOnDrop(Arc::clone(&stop));
     thread::Builder::new()
         .name("zenoh-audio-rx".into())
         .spawn(move || {
+            let _stop_on_exit = rx_stop;
             log::info!("subscribed to voice (drop-oldest queue; Fast Discard gate)");
+            let mut slot = RingSlot::new();
+            let mut ring_rejected = 0u64;
             let mut next_log = Instant::now() + GATE_LOG_INTERVAL;
             loop {
                 if rx_env.control().lifecycle() != id {
@@ -159,9 +176,23 @@ pub(crate) fn spawn_audio_bus_with<E: VoiceEnv>(
                 match subscriber.recv_timeout(RX_POLL) {
                     Ok(Some(sample)) => {
                         let key = sample.key_expr().as_str();
-                        let payload = sample.payload().to_bytes();
-                        let mut pipe = rx_pipeline.lock().unwrap_or_else(|p| p.into_inner());
-                        pipe.ingest(&*rx_env, key, payload.as_ref(), Instant::now());
+                        let zbytes = sample.payload();
+                        {
+                            // The payload is copied (if Zenoh holds it in pieces) only after the
+                            // cheap gates passed, and the pipeline lock is released before the
+                            // report ring is touched.
+                            let mut pipe = rx_pipeline.lock().unwrap_or_else(|p| p.into_inner());
+                            pipe.ingest_lazy(
+                                &*rx_env,
+                                key,
+                                zbytes.len(),
+                                || zbytes.to_bytes(),
+                                Instant::now(),
+                                &mut slot,
+                            );
+                        }
+                        slot.push(&*rx_env);
+                        ring_rejected += slot.take_rejected();
                     }
                     Ok(None) => {}
                     Err(_) => break,
@@ -173,9 +204,10 @@ pub(crate) fn spawn_audio_bus_with<E: VoiceEnv>(
                         .unwrap_or_else(|p| p.into_inner())
                         .take_stats();
                     let rejected = stats.rejected_total();
-                    if rejected > 0 {
+                    let ring_refused = std::mem::take(&mut ring_rejected);
+                    if rejected > 0 || ring_refused > 0 {
                         log::info!(
-                            "voice rx gate: played={} rejected={rejected} silenced={} aead={} bad_sig={} unknown_peer={} budget={} replay={} (last ~5s)",
+                            "voice rx gate: played={} rejected={rejected} silenced={} aead={} bad_sig={} unknown_peer={} budget={} replay={} too_large={} ring_refused={ring_refused} (last ~5s)",
                             stats.played,
                             stats.dropped(DropReason::Silenced) + stats.dropped(DropReason::SilencedLate),
                             stats.dropped(DropReason::Aead),
@@ -183,6 +215,7 @@ pub(crate) fn spawn_audio_bus_with<E: VoiceEnv>(
                             stats.dropped(DropReason::UnknownPeer),
                             stats.dropped(DropReason::BudgetRoom) + stats.dropped(DropReason::BudgetPeer),
                             stats.dropped(DropReason::Replay),
+                            stats.dropped(DropReason::TooLarge),
                         );
                     }
                 }
@@ -197,7 +230,7 @@ pub(crate) fn spawn_audio_bus_with<E: VoiceEnv>(
         .spawn(move || {
             let io = io_factory();
             let mut sink = ZenohSink { publisher };
-            run_voice_loop(&*voice_env, rx, io, &mut sink, id);
+            run_voice_loop(&*voice_env, rx, io, &mut sink, id, &stop);
             log::info!("voice thread stopped");
         })
         .context("spawn voice thread")?;
@@ -211,6 +244,7 @@ pub(crate) fn run_voice_loop(
     mut io: VoiceIo,
     sink: &mut dyn AudioSink,
     id: u64,
+    stop: &AtomicBool,
 ) {
     let mut tx = match TxPath::new() {
         Ok(tx) => tx,
@@ -225,7 +259,7 @@ pub(crate) fn run_voice_loop(
     let mut next = Instant::now();
     let mut next_log = Instant::now() + GATE_LOG_INTERVAL;
     loop {
-        if env.control().lifecycle() != id {
+        if env.control().lifecycle() != id || stop.load(Ordering::Acquire) {
             break;
         }
         let now = Instant::now();
@@ -372,13 +406,13 @@ mod tests {
         })
     }
 
-    fn local_session(listen: Option<u16>, connect: Option<u16>) -> zenoh::Session {
+    fn peer_config(listen_port: Option<u16>, connect_port: Option<u16>) -> zenoh::Config {
         let mut config = zenoh::Config::default();
         config.insert_json5("mode", r#""peer""#).expect("mode");
         config
             .insert_json5("scouting/multicast/enabled", "false")
             .expect("scouting");
-        if let Some(p) = listen {
+        if let Some(p) = listen_port {
             config
                 .insert_json5("listen/endpoints", &format!(r#"["tcp/127.0.0.1:{p}"]"#))
                 .expect("listen");
@@ -387,19 +421,30 @@ mod tests {
                 .insert_json5("listen/endpoints", "[]")
                 .expect("no listen");
         }
-        if let Some(p) = connect {
+        if let Some(p) = connect_port {
             config
                 .insert_json5("connect/endpoints", &format!(r#"["tcp/127.0.0.1:{p}"]"#))
                 .expect("connect");
         }
-        zenoh::open(config).wait().expect("zenoh open")
+        config
     }
 
-    fn free_port() -> u16 {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        l.local_addr().expect("addr").port()
+    /// Two loopback peers. The listener's port is probed and then bound by Zenoh itself; if
+    /// another process grabs it in between, `open` fails and the next candidate is tried.
+    fn local_pair() -> (zenoh::Session, zenoh::Session) {
+        for _ in 0..8 {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe port");
+            let port = probe.local_addr().expect("probe addr").port();
+            drop(probe);
+            if let Ok(sa) = zenoh::open(peer_config(Some(port), None)).wait() {
+                let sb = zenoh::open(peer_config(None, Some(port)))
+                    .wait()
+                    .expect("zenoh open (connector)");
+                return (sa, sb);
+            }
+        }
+        panic!("no loopback port available for the Zenoh listener");
     }
-
     fn wait_until(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
         let end = Instant::now() + limit;
         while Instant::now() < end {
@@ -415,9 +460,7 @@ mod tests {
     /// clients; Fast Discard on the live bus; Leave ends the threads and frees the ring.
     #[test]
     fn two_local_clients_hear_each_other_mute_and_leave() {
-        let port = free_port();
-        let sa = local_session(Some(port), None);
-        let sb = local_session(None, Some(port));
+        let (sa, sb) = local_pair();
         let (a, b) = (
             MockEnv::as_client("alice-1", 0x21),
             MockEnv::as_client("bob-1", 0x22),
@@ -425,7 +468,6 @@ mod tests {
         a.add_peer(&b.as_remote());
         b.add_peer(&a.as_remote());
         a.voice.control.set_mic_muted(false);
-        a.voice.control.request_transmit_approval();
 
         let dev_a = Arc::new(Mutex::new(NullAudioBackend::new()));
         let dev_b = Arc::new(Mutex::new(NullAudioBackend::new()));
@@ -433,6 +475,8 @@ mod tests {
             .expect("alice voice bus");
         spawn_audio_bus_with(sb.clone(), Arc::clone(&b), factory(Arc::clone(&dev_b)))
             .expect("bob voice bus");
+        // A lifecycle start drops any approval asked before it, so ask once the bus is up.
+        a.voice.control.request_transmit_approval();
 
         let mut k = 0usize;
         let mut speak = |frames: usize| {

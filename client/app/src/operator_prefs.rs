@@ -1078,6 +1078,8 @@ mod tests {
 
     #[test]
     fn clear_without_remember_me_does_not_bump_epoch() {
+        // The epoch is process-global: serialise with the tests that bump it on purpose.
+        let _guard = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let before = REMEMBER_CLEAR_EPOCH.load(Ordering::SeqCst);
         let mut prefs = OnboardingPrefs::default();
         assert!(prefs.clear_session_fields().is_none());

@@ -31,6 +31,7 @@
 //! packets (see `audio-io::receive`), loss recovery guarantees, and protection of a peer's
 //! per-peer budget from a flood that spoofs its key segment (the room budget still bounds CPU).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -43,12 +44,14 @@ use alchemy_audio_io::FRAME_SAMPLES;
 use alchemy_protocol::audio_sender_sub_from_key;
 use alchemy_protocol::audio_wire::{
     open_audio_envelope_into, parse_session_pub, verify_audio_checkpoint,
-    verify_audio_frame_view_with, AudioEnvelopeKind, AudioStreamCtx,
+    verify_audio_frame_view_with, AudioEnvelopeKind, AudioFrameView, AudioStreamCtx,
 };
 use alchemy_protocol::decode_limits::{
-    decode_audio_checkpoint_checked, decode_audio_frame_view_checked,
+    decode_audio_checkpoint_checked, decode_audio_frame_view_checked, MAX_AUDIO_PAYLOAD_BYTES,
 };
-use alchemy_protocol::wire_crypto::{VerifyingKey, PUBLIC_KEY_LENGTH};
+use alchemy_protocol::wire_aead::{max_aead_envelope_bytes, AeadKind};
+use alchemy_protocol::wire_crypto::{VerifyingKey, PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH};
+use alchemy_protocol::{AudioCheckpoint, AudioFrame};
 use alchemy_voice_clip::Origin;
 
 use super::audio_env::{VoiceEnv, VoiceFingerprint, VoiceSession};
@@ -97,7 +100,8 @@ pub(crate) enum DropReason {
     NotPlayable,
     /// Checkpoint without a matching verified stream.
     NoStream,
-    CheckpointRejected,
+    /// Payload longer than any valid audio envelope (rejected before it is copied).
+    TooLarge,
 }
 
 impl DropReason {
@@ -122,7 +126,6 @@ pub(crate) enum RxVerdict {
 pub(crate) struct RxStats {
     pub played: u64,
     pub checkpoints: u64,
-    pub ring_rejected: u64,
     dropped: [u64; DropReason::COUNT],
 }
 
@@ -131,7 +134,6 @@ impl Default for RxStats {
         Self {
             played: 0,
             checkpoints: 0,
-            ring_rejected: 0,
             dropped: [0; DropReason::COUNT],
         }
     }
@@ -238,6 +240,135 @@ struct Retired {
     session_pub: [u8; PUBLIC_KEY_LENGTH],
     epoch: u64,
     hi: u64,
+}
+
+enum Staged {
+    Nothing,
+    Frame,
+    Checkpoint,
+}
+
+/// Caller-owned staging buffer for the report ring (x014f).
+///
+/// The gate fills it while it holds the pipeline lock; the caller calls [`RingSlot::push`] **after
+/// releasing that lock**, so a slow ring consumer (report extraction) can never stall the voice
+/// thread's mix, which needs the same lock. Buffers are reused, so staging does not allocate in
+/// steady state (a checkpoint, about once a second, moves its decoded value in).
+pub(crate) struct RingSlot {
+    staged: Staged,
+    frame: AudioFrame,
+    ckpt: Option<AudioCheckpoint>,
+    sub: String,
+    session_pub: [u8; PUBLIC_KEY_LENGTH],
+    epoch: u64,
+    room_id: Option<Arc<str>>,
+    now: Option<Instant>,
+    /// Entries the ring refused since the last [`RingSlot::take_rejected`].
+    rejected: u64,
+}
+
+impl RingSlot {
+    pub fn new() -> Self {
+        Self {
+            staged: Staged::Nothing,
+            frame: AudioFrame {
+                payload: Vec::with_capacity(MAX_AUDIO_PAYLOAD_BYTES),
+                sig: Vec::with_capacity(SIGNATURE_LENGTH),
+                ..AudioFrame::default()
+            },
+            ckpt: None,
+            sub: String::with_capacity(64),
+            session_pub: [0; PUBLIC_KEY_LENGTH],
+            epoch: 0,
+            room_id: None,
+            now: None,
+            rejected: 0,
+        }
+    }
+
+    fn stage_header(&mut self, room_id: &Arc<str>, ctx: &AudioStreamCtx<'_>, now: Instant) {
+        if self
+            .room_id
+            .as_ref()
+            .is_none_or(|r| !Arc::ptr_eq(r, room_id))
+        {
+            self.room_id = Some(Arc::clone(room_id));
+        }
+        self.sub.clear();
+        self.sub.push_str(ctx.sender_sub);
+        self.session_pub.copy_from_slice(ctx.session_pub);
+        self.epoch = ctx.epoch;
+        self.now = Some(now);
+    }
+
+    fn stage_frame(
+        &mut self,
+        room_id: &Arc<str>,
+        ctx: &AudioStreamCtx<'_>,
+        view: &AudioFrameView<'_>,
+        now: Instant,
+    ) {
+        self.stage_header(room_id, ctx, now);
+        self.frame.seq = view.seq;
+        self.frame.capture_tick = view.capture_tick;
+        self.frame.timestamp_ms = view.timestamp_ms;
+        self.frame.codec = view.codec;
+        self.frame.payload.clear();
+        self.frame.payload.extend_from_slice(view.payload);
+        self.frame.sig.clear();
+        self.frame.sig.extend_from_slice(view.sig);
+        self.staged = Staged::Frame;
+    }
+
+    fn stage_checkpoint(
+        &mut self,
+        room_id: &Arc<str>,
+        ctx: &AudioStreamCtx<'_>,
+        ckpt: AudioCheckpoint,
+        now: Instant,
+    ) {
+        self.stage_header(room_id, ctx, now);
+        self.ckpt = Some(ckpt);
+        self.staged = Staged::Checkpoint;
+    }
+
+    /// Hand the staged entry (if any) to the report ring. Call without holding the pipeline lock.
+    pub fn push(&mut self, env: &dyn VoiceEnv) {
+        let staged = std::mem::replace(&mut self.staged, Staged::Nothing);
+        let (Some(room_id), Some(now)) = (self.room_id.as_ref(), self.now) else {
+            return;
+        };
+        let ctx = AudioStreamCtx {
+            room_id,
+            sender_sub: &self.sub,
+            session_pub: &self.session_pub,
+            epoch: self.epoch,
+        };
+        let stored = match staged {
+            Staged::Nothing => return,
+            Staged::Frame => env
+                .ring()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push_frame(Origin::Received, &ctx, &self.frame.view(), now),
+            Staged::Checkpoint => match self.ckpt.take() {
+                Some(c) => env
+                    .ring()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push_checkpoint(Origin::Received, &ctx, &c, now),
+                None => return,
+            },
+        };
+        if stored.is_err() {
+            self.rejected += 1;
+        }
+    }
+
+    /// Ring refusals since the last call (aggregated logging only).
+    pub fn take_rejected(&mut self) -> u64 {
+        std::mem::take(&mut self.rejected)
+    }
 }
 
 struct PeerStream {
@@ -354,7 +485,11 @@ impl RxPipeline {
             self.session = None;
             self.fp = None;
             if fp.armed {
-                if let Some(s) = env.session() {
+                // A snapshot built under a different fingerprint (something moved while it was
+                // read) is not used; the next sample retries.
+                if let Some(s) = env.session().filter(|s| s.fp == fp) {
+                    // Voice only opens the live epoch: tombstones of other epochs can never match.
+                    self.retired.retain(|r| r.epoch == s.epoch);
                     self.session = Some(s);
                     self.fp = Some(fp);
                 }
@@ -384,7 +519,19 @@ impl RxPipeline {
         };
         self.mixer.reset_slot(slot);
         if let Some(hi) = st.window.hi {
+            // One tombstone per stream identity (the high-water mark only ever moves forward), so
+            // churn of the same peer cannot push other peers' tombstones out.
+            if let Some(r) = self
+                .retired
+                .iter_mut()
+                .find(|r| r.sub == st.sub && r.session_pub == st.session_pub && r.epoch == st.epoch)
+            {
+                r.hi = r.hi.max(hi);
+                return;
+            }
             if self.retired.len() >= MAX_RETIRED {
+                // `gc` already drops tombstones of peers that left Presence; this only fires in a
+                // burst of releases between two `gc` passes.
                 self.retired.remove(0);
             }
             self.retired.push(Retired {
@@ -426,12 +573,38 @@ impl RxPipeline {
     }
 
     /// Run one received sample through the gate. `envelope` is the raw Zenoh payload.
+    /// A frame / checkpoint that reached playback is staged in `slot` for the report ring; the
+    /// caller pushes it **after releasing the pipeline lock** ([`RingSlot::push`]).
+    #[cfg(test)]
     pub fn ingest(
         &mut self,
         env: &dyn VoiceEnv,
         key_expr: &str,
         envelope: &[u8],
         now: Instant,
+        slot: &mut RingSlot,
+    ) -> RxVerdict {
+        self.ingest_lazy(
+            env,
+            key_expr,
+            envelope.len(),
+            || Cow::Borrowed(envelope),
+            now,
+            slot,
+        )
+    }
+
+    /// [`Self::ingest`] where the payload is materialised by `fetch` only after the cheap gates
+    /// (key shape, Fast Discard, Presence, budgets, length ceiling) passed — a silenced or
+    /// over-budget sender never makes us copy its bytes (`ZBytes::to_bytes` may allocate).
+    pub fn ingest_lazy<'p>(
+        &mut self,
+        env: &dyn VoiceEnv,
+        key_expr: &str,
+        payload_len: usize,
+        fetch: impl FnOnce() -> Cow<'p, [u8]>,
+        now: Instant,
+        slot: &mut RingSlot,
     ) -> RxVerdict {
         let Some(s) = self.sync(env) else {
             return self.drop_sample(DropReason::NotArmed);
@@ -451,15 +624,18 @@ impl RxPipeline {
             return self.drop_sample(DropReason::Silenced);
         }
 
-        // 3. Known peer + budgets (all before any cryptography).
+        // 3. Known peer, length ceiling and budgets (all before copying or cryptography).
         let Some(peer) = env.peer_session(sub) else {
             return self.drop_sample(DropReason::UnknownPeer);
         };
+        if payload_len > max_aead_envelope_bytes(AeadKind::Audio) {
+            return self.drop_sample(DropReason::TooLarge);
+        }
         if !self.room_bucket.try_take(now) {
             return self.drop_sample(DropReason::BudgetRoom);
         }
-        let slot = self.find(sub);
-        let within_budget = match slot.and_then(|i| self.streams[i].as_mut()) {
+        let known = self.find(sub);
+        let within_budget = match known.and_then(|i| self.streams[i].as_mut()) {
             Some(st) => st.bucket.try_take(now),
             None => self.stranger_bucket.try_take(now),
         };
@@ -469,22 +645,25 @@ impl RxPipeline {
 
         // 4. Audio-only AEAD, live key only. `open_buf` is moved out so the decoded view can
         // borrow it while per-peer state is mutated.
+        let payload = fetch();
         let mut buf = std::mem::take(&mut self.open_buf);
         let verdict = match open_audio_envelope_into(
             &s.room_key[..],
             s.epoch,
             None,
             &s.room_id,
-            envelope,
+            &payload,
             &mut buf,
         ) {
             Err(_) => self.drop_sample(DropReason::Aead),
-            Ok(_) if env.generation() != s.generation => self.drop_sample(DropReason::Generation),
+            // Anything that moved while we decrypted (key switch, rotation in flight, host
+            // generation, session key) invalidates this sample.
+            Ok(_) if env.fingerprint() != s.fp => self.drop_sample(DropReason::Generation),
             Ok((AudioEnvelopeKind::Frame, epoch)) => {
-                self.on_frame(env, &s, sub, &peer.session_pub, epoch, &buf, now)
+                self.on_frame(env, &s, sub, &peer.session_pub, epoch, &buf, now, slot)
             }
             Ok((AudioEnvelopeKind::Checkpoint, epoch)) => {
-                self.on_checkpoint(env, &s, sub, &peer.session_pub, epoch, &buf, now)
+                self.on_checkpoint(env, &s, sub, &peer.session_pub, epoch, &buf, now, slot)
             }
         };
         buf.clear();
@@ -502,6 +681,7 @@ impl RxPipeline {
         epoch: u64,
         plain: &[u8],
         now: Instant,
+        slot_out: &mut RingSlot,
     ) -> RxVerdict {
         // 5. decode limits (borrowed view; nothing allocated).
         let Ok(view) = decode_audio_frame_view_checked(plain) else {
@@ -522,8 +702,10 @@ impl RxPipeline {
         });
         let slot = match existing {
             Some(slot) => {
-                let st = self.streams[slot].as_ref().expect("slot found above");
-                if verify_audio_frame_view_with(&st.vk, &ctx, &view).is_err() {
+                let verified = self.streams[slot]
+                    .as_ref()
+                    .is_some_and(|st| verify_audio_frame_view_with(&st.vk, &ctx, &view).is_ok());
+                if !verified {
                     return self.drop_sample(DropReason::BadSig);
                 }
                 slot
@@ -547,18 +729,23 @@ impl RxPipeline {
         };
 
         // 7. replay window — updated only after the signature verified.
-        let st = self.streams[slot].as_mut().expect("slot is live");
-        if !st.window.admit(view.seq) {
+        let admitted = self.streams[slot]
+            .as_mut()
+            .is_some_and(|st| st.window.admit(view.seq));
+        if !admitted {
             return self.drop_sample(DropReason::Replay);
         }
 
-        // 8. audibility on the verified sub, then decode + jitter.
+        // 8. audibility on the verified sub, then decode + jitter. A flush failure releases the
+        // stream (fail closed), which the lookup below reports as a codec drop.
         let again = env.control().peer_audibility(sub);
         self.sync_flush(sub, again.flush_epoch);
         if again.silenced {
             return self.drop_sample(DropReason::SilencedLate);
         }
-        let st = self.streams[slot].as_mut().expect("slot is live");
+        let Some(st) = self.streams[slot].as_mut() else {
+            return self.drop_sample(DropReason::Codec);
+        };
         match st
             .receiver
             .on_packet(view.capture_tick, view.seq, view.payload)
@@ -567,14 +754,7 @@ impl RxPipeline {
                 st.last_accept = now;
                 self.stats.played += 1;
                 // Only audio that actually entered playback is report evidence (x014f).
-                let pushed = env
-                    .ring()
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push_frame(Origin::Received, &ctx, &view, now);
-                if pushed.is_err() {
-                    self.stats.ring_rejected += 1;
-                }
+                slot_out.stage_frame(&s.room_id, &ctx, &view, now);
                 RxVerdict::Played
             }
             Ok(_) => self.drop_sample(DropReason::NotPlayable),
@@ -593,6 +773,7 @@ impl RxPipeline {
         epoch: u64,
         plain: &[u8],
         now: Instant,
+        slot_out: &mut RingSlot,
     ) -> RxVerdict {
         // Checkpoints only extend a stream that frames already verified.
         let live = self.find(sub).is_some_and(|i| {
@@ -620,14 +801,11 @@ impl RxPipeline {
         if again.silenced {
             return self.drop_sample(DropReason::SilencedLate);
         }
-        let stored = env
-            .ring()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push_checkpoint(Origin::Received, &ctx, &ckpt, now);
-        if stored.is_err() {
-            return self.drop_sample(DropReason::CheckpointRejected);
+        // A flush failure above released the stream: no evidence for a stream we dropped.
+        if self.find(sub).is_none() {
+            return self.drop_sample(DropReason::NoStream);
         }
+        slot_out.stage_checkpoint(&s.room_id, &ctx, ckpt, now);
         self.stats.checkpoints += 1;
         RxVerdict::Checkpoint
     }
@@ -693,6 +871,15 @@ impl RxPipeline {
             if stale {
                 self.release(slot);
             }
+        }
+        // Tombstones of peers that left (or changed key) are the first to go, and only under
+        // pressure: while there is room they keep rejecting delayed duplicates, even across a
+        // short Presence flap.
+        if self.retired.len() > MAX_RETIRED / 2 {
+            self.retired.retain(|r| {
+                env.peer_session(&r.sub)
+                    .is_some_and(|p| p.session_pub == r.session_pub)
+            });
         }
     }
 
@@ -798,6 +985,7 @@ mod tests {
         pkts: Vec<Vec<u8>>,
         out_l: Vec<f32>,
         out_r: Vec<f32>,
+        slot: RingSlot,
     }
 
     impl Rig {
@@ -813,6 +1001,7 @@ mod tests {
                 pkts: opus_packets(24),
                 out_l: vec![0.0; FRAME_SAMPLES],
                 out_r: vec![0.0; FRAME_SAMPLES],
+                slot: RingSlot::new(),
             }
         }
 
@@ -822,7 +1011,12 @@ mod tests {
 
         fn ingest(&mut self, sub: &str, envelope: &[u8], k: u32) -> RxVerdict {
             let key = self.env.key_expr(sub);
-            self.rx.ingest(&*self.env, &key, envelope, self.at(k))
+            let at = self.at(k);
+            let v = self
+                .rx
+                .ingest(&*self.env, &key, envelope, at, &mut self.slot);
+            self.slot.push(&*self.env);
+            v
         }
 
         fn peer(&self, sub: &str, seed: u8) -> Remote {
@@ -860,10 +1054,7 @@ mod tests {
 
     #[test]
     fn drop_reason_count_matches_the_enum() {
-        assert_eq!(
-            DropReason::CheckpointRejected.index() + 1,
-            DropReason::COUNT
-        );
+        assert_eq!(DropReason::TooLarge.index() + 1, DropReason::COUNT);
     }
 
     #[test]
@@ -919,11 +1110,16 @@ mod tests {
     fn key_segment_and_own_echo_are_filtered() {
         let mut rig = Rig::new();
         let own = audio_key(ROOM, WIRE_CAP, LOCAL_SUB);
-        let v = rig.rx.ingest(&*rig.env, &own, &[0], rig.at(0));
+        let at = rig.at(0);
+        let v = rig.rx.ingest(&*rig.env, &own, &[0], at, &mut rig.slot);
         assert_eq!(v, RxVerdict::Dropped(DropReason::OwnEcho));
-        let v = rig
-            .rx
-            .ingest(&*rig.env, "alchemy/dev/room/x/y/audio/z", &[0], rig.at(0));
+        let v = rig.rx.ingest(
+            &*rig.env,
+            "alchemy/dev/room/x/y/audio/z",
+            &[0],
+            at,
+            &mut rig.slot,
+        );
         assert_eq!(v, RxVerdict::Dropped(DropReason::BadKey));
     }
 
@@ -1156,7 +1352,8 @@ mod tests {
         for (k, env) in envs.iter().enumerate() {
             let now = rig.at(k as u32);
             let before = allocs();
-            let v = rig.rx.ingest(&*rig.env, &key, env, now);
+            let v = rig.rx.ingest(&*rig.env, &key, env, now, &mut rig.slot);
+            rig.slot.push(&*rig.env);
             rig.rx
                 .mix_frame(&*rig.env, 1.0, &mut rig.out_l, &mut rig.out_r);
             let spent = allocs() - before;

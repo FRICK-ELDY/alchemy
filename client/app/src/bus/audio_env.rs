@@ -28,7 +28,9 @@ use crate::voice_control::VoiceControl;
 /// Immutable inputs of one armed voice generation.
 #[derive(Clone)]
 pub(crate) struct VoiceSession {
-    pub generation: u64,
+    /// The armed fingerprint this snapshot was built under (coherence is checked at build time;
+    /// callers re-compare it against [`VoiceEnv::fingerprint`] after slow work).
+    pub fp: VoiceFingerprint,
     pub room_id: Arc<str>,
     pub wire_cap: Arc<str>,
     pub local_sub: String,
@@ -41,7 +43,7 @@ impl std::fmt::Debug for VoiceSession {
     // No key material in logs.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VoiceSession")
-            .field("generation", &self.generation)
+            .field("generation", &self.fp.generation)
             .field("epoch", &self.epoch)
             .finish_non_exhaustive()
     }
@@ -53,6 +55,8 @@ pub(crate) struct VoiceFingerprint {
     pub armed: bool,
     pub generation: u64,
     pub host_generation: u64,
+    /// Live Room key epoch (a key switch that bumps nothing else still changes the fingerprint).
+    pub epoch: u64,
     pub session_pub: [u8; 32],
 }
 
@@ -67,8 +71,7 @@ pub(crate) struct VoiceIdentity {
 pub(crate) trait VoiceEnv: Send + Sync + 'static {
     /// Alloc-free armed / generation snapshot.
     fn fingerprint(&self) -> VoiceFingerprint;
-    /// `bus_generation` alone (alloc-free).
-    fn generation(&self) -> u64;
+
     /// Full snapshot; `None` when not armed.
     fn session(&self) -> Option<Arc<VoiceSession>>;
     /// Room / wire_cap / local sub for key construction; `None` before join.
@@ -142,44 +145,45 @@ fn valid_sub(sub: &str) -> bool {
 impl VoiceEnv for SharedState {
     fn fingerprint(&self) -> VoiceFingerprint {
         let generation = self.bus_generation();
-        match self.voice_armed_inputs() {
-            Some(a) if self.room_key().is_some() && self.wire_cap().is_some() => VoiceFingerprint {
+        let live = self.live_room_aead();
+        match (self.voice_armed_inputs(), live) {
+            (Some(a), Some((_, epoch))) if self.wire_cap().is_some() => VoiceFingerprint {
                 armed: true,
                 generation,
                 host_generation: a.host_generation,
+                epoch,
                 session_pub: a.session_pub,
             },
             _ => VoiceFingerprint {
                 armed: false,
                 generation,
                 host_generation: 0,
+                epoch: 0,
                 session_pub: [0; 32],
             },
         }
     }
 
-    fn generation(&self) -> u64 {
-        self.bus_generation()
-    }
-
     fn session(&self) -> Option<Arc<VoiceSession>> {
-        let generation = self.bus_generation();
-        let armed = self.voice_armed_inputs()?;
+        let fp = self.fingerprint();
+        if !fp.armed {
+            return None;
+        }
         let (room_key, epoch) = self.live_room_aead()?;
         let wire_cap = self.wire_cap()?;
         let local_sub = self.auth.lock().ok().and_then(|g| g.local_sub.clone())?;
         // Anything that moved while we were reading means the snapshot is not coherent.
-        if self.bus_generation() != generation {
+        if self.fingerprint() != fp || epoch != fp.epoch {
             return None;
         }
         Some(Arc::new(VoiceSession {
-            generation,
+            fp,
             room_id: self.get_room_id(),
             wire_cap,
             local_sub,
             room_key,
             epoch,
-            session_pub: armed.session_pub,
+            session_pub: fp.session_pub,
         }))
     }
 
