@@ -136,6 +136,7 @@ jobs:
             client/vcs-store/src/lib.rs
             client/ui-core/src/lib.rs
             client/ui-text/src/lib.rs
+            client/audio-core/src/lib.rs
           )
           for f in "${files[@]}"; do
             grep -q 'forbid(unsafe_code)' "$f" || { echo "missing forbid in $f"; exit 1; }
