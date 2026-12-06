@@ -49,6 +49,12 @@ pub(super) fn note_join_error(ui: &mut SystemUi, err: &str) -> bool {
 /// Per-frame upkeep (called while the auth slot is idle): recover an orphaned in-flight phase,
 /// then start the Terms fetch if the prompt is waiting for it.
 pub(super) fn tick_idle(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mut AuthJobSlot) {
+    // Every sign-out route (Logout, XR sign-out, hotswitch, endpoint switch) ends up here: a
+    // prompt must never survive into the next account / auth server.
+    if drop_prompt_if_signed_out(ui) {
+        refresh_ui(ui);
+        return;
+    }
     if auth_job.is_some() {
         return;
     }
@@ -61,6 +67,11 @@ pub(super) fn tick_idle(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: 
     } else if recovered {
         refresh_ui(ui);
     }
+}
+
+/// True when a prompt existed for a now signed-out user and was dropped.
+fn drop_prompt_if_signed_out(ui: &mut SystemUi) -> bool {
+    ui.state.home_logged_in_as.is_none() && ui.state.tos_reconsent.take().is_some()
 }
 
 fn start_info_fetch(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mut AuthJobSlot) {
@@ -119,7 +130,6 @@ pub(super) fn accept(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mu
                 if !shared_job.auth_work_is_current(epoch) {
                     return;
                 }
-                let applied_access = session.access_token.clone();
                 // Clone push payload under lock, then release before IPC retry (x009f).
                 let push = {
                     let Ok(mut gate) = shared_job.auth.lock() else {
@@ -139,14 +149,10 @@ pub(super) fn accept(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mu
                         .host_supervisor
                         .push_access_token_retry(&tok, exp);
                 }
-                if !shared_job.auth_work_is_current(epoch) {
-                    if let Ok(mut gate) = shared_job.auth.lock() {
-                        if gate.access_token.as_deref() == Some(applied_access.as_str()) {
-                            gate.clear_session();
-                        }
-                    }
-                    return;
-                }
+                // Unlike login / register there is **no rollback** here: the gate already held a
+                // valid session for this user (access + refresh) before the swap, and Leave /
+                // Rejoin also bump the epoch. Logout clears the session itself after its bump.
+                // A stale epoch just drops the UI outcome (the new token stays applied).
                 Ok(TosAcceptOutcome::Accepted)
             }
             Ok(TosAccept::Stale(info)) => Ok(TosAcceptOutcome::Stale(info)),
@@ -278,6 +284,24 @@ mod tests {
         apply_accepted(&mut ui, Ok(TosAcceptOutcome::Accepted));
         assert!(ui.state.tos_reconsent.is_none());
         assert!(ui.state.home_status.contains("join the room again"));
+    }
+
+    #[test]
+    fn prompt_is_dropped_once_signed_out() {
+        let mut ui = SystemUi::new();
+        note_join_error(&mut ui, "tos_reconsent_required");
+
+        ui.state.home_logged_in_as = Some("alice".into());
+        assert!(
+            !drop_prompt_if_signed_out(&mut ui),
+            "signed-in user keeps it"
+        );
+        assert!(ui.state.tos_reconsent.is_some());
+
+        ui.state.home_logged_in_as = None;
+        assert!(drop_prompt_if_signed_out(&mut ui));
+        assert!(ui.state.tos_reconsent.is_none());
+        assert!(!drop_prompt_if_signed_out(&mut ui), "nothing left to drop");
     }
 
     #[test]

@@ -167,21 +167,22 @@ if config_env() == :prod do
     {"", ""} ->
       :ok
 
-    {version, url} when is_binary(version) and is_binary(url) ->
+    {version, url} when version == "" or url == "" ->
+      raise "TOS_VERSION and TOS_URL must be set together (version-fixed Terms URL)."
+
+    {version, url} ->
       version = String.trim(version)
       url = String.trim(url)
 
-      if version == "" or byte_size(version) > 64 or not String.starts_with?(url, "https://") do
+      if version == "" or byte_size(version) > 64 or not String.starts_with?(url, "https://") or
+           not String.contains?(url, version) do
         raise """
         TOS_VERSION must be a non-empty string (<= 64 bytes) and TOS_URL an https:// URL
-        pointing at that exact version of the Terms.
+        pointing at that exact version of the Terms (the URL must contain the version string).
         """
       end
 
       config :auth, tos_version: version, tos_url: url
-
-    _ ->
-      raise "TOS_VERSION and TOS_URL must be set together (version-fixed Terms URL)."
   end
 
   trusted_proxies =

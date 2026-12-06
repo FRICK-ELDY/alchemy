@@ -88,9 +88,9 @@ defmodule Auth.Accounts do
   Issues an access token (and a refresh token when Remember Me is enabled)
   for an already-authenticated user.
   """
-  @spec issue_session(User.t(), boolean()) :: {:ok, session()} | {:error, any()}
-  def issue_session(%User{} = user, remember_me?) do
-    with {:ok, access_token, jti, expires_in} <- Token.generate(user) do
+  @spec issue_session(User.t(), boolean(), keyword()) :: {:ok, session()} | {:error, any()}
+  def issue_session(%User{} = user, remember_me?, token_opts \\ []) do
+    with {:ok, access_token, jti, expires_in} <- Token.generate(user, token_opts) do
       # x007a: access_jti only — Room Token jti is the join correlation key (world/host/client).
       Logger.metadata(access_jti: jti)
       Logger.info("auth session issued access_jti=#{jti}")
@@ -124,24 +124,33 @@ defmodule Auth.Accounts do
   The returned session has no refresh token: the caller's existing refresh token stays valid
   and its next rotation mints a JWT carrying the updated `tos_version`.
 
+  The returned token never outlives the presented one (`:max_exp`, Unix seconds): re-consent is a
+  swap, not a renewal, so it cannot extend a session or bypass refresh rotation / revocation.
+  A user who already agreed to this version is not written again (idempotent retry).
+
   Non-guarantee: previously issued access tokens keep their old `tos_version` claim until they
   expire (world keeps refusing them; the client swaps in the returned token).
   """
-  @spec accept_tos(User.t(), term()) ::
+  @spec accept_tos(User.t(), term(), keyword()) ::
           {:ok, session()}
           | {:error, {:stale_tos_version, Auth.Tos.info()}}
           | {:error, Ash.Error.t()}
           | {:error, any()}
-  def accept_tos(%User{} = user, presented_version) do
+  def accept_tos(%User{} = user, presented_version, opts \\ []) do
     if presented_version == Auth.Tos.current_version() do
-      with {:ok, updated} <-
-             User.accept_tos(user, %{tos_version: presented_version, tos_agreed: true}) do
-        issue_session(updated, false)
+      with {:ok, updated} <- record_tos_agreement(user, presented_version) do
+        issue_session(updated, false, max_exp: Keyword.get(opts, :max_exp))
       end
     else
       {:error, {:stale_tos_version, Auth.Tos.info()}}
     end
   end
+
+  defp record_tos_agreement(%User{tos_version: version} = user, version) when is_binary(version),
+    do: {:ok, user}
+
+  defp record_tos_agreement(%User{} = user, version),
+    do: User.accept_tos(user, %{tos_version: version, tos_agreed: true})
 
   @doc """
   Exchanges a refresh token for a new access token and a rotated refresh token.

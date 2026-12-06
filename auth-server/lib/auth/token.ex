@@ -11,21 +11,30 @@ defmodule Auth.Token do
   Issues a signed access token for the given user.
 
   Returns `{:ok, token, jti, expires_in}`.
-  """
-  @spec generate(User.t()) :: {:ok, String.t(), String.t(), non_neg_integer()}
-  def generate(%User{} = user) do
-    jti = Ecto.UUID.generate()
-    ttl = Application.fetch_env!(:auth, :jwt_ttl_seconds)
 
-    extra_claims = %{
-      "sub" => user.id,
-      "status" => to_string(user.status),
-      "jti" => jti,
-      "age_tier" => AgeTier.from_birthday(user.birthday),
-      # x014a: the version this user last agreed to (not the currently published one);
-      # world compares it against its own `required_tos_version`.
-      "tos_version" => user.tos_version
-    }
+  Options:
+
+    * `:max_exp` — Unix-seconds ceiling for `exp`. The token never outlives it, so a flow that
+      swaps one access token for another (x014a re-consent) cannot extend the session; `expires_in`
+      is the remaining lifetime (at least 1 second).
+  """
+  @spec generate(User.t(), keyword()) ::
+          {:ok, String.t(), String.t(), non_neg_integer()} | {:error, any()}
+  def generate(%User{} = user, opts \\ []) do
+    jti = Ecto.UUID.generate()
+    configured_ttl = Application.fetch_env!(:auth, :jwt_ttl_seconds)
+    {ttl, exp_claim} = capped_ttl(configured_ttl, Keyword.get(opts, :max_exp))
+
+    extra_claims =
+      Map.merge(exp_claim, %{
+        "sub" => user.id,
+        "status" => to_string(user.status),
+        "jti" => jti,
+        "age_tier" => AgeTier.from_birthday(user.birthday),
+        # x014a: the version this user last agreed to (not the currently published one);
+        # world compares it against its own `required_tos_version`.
+        "tos_version" => user.tos_version
+      })
 
     signer = Keys.signer()
 
@@ -33,6 +42,15 @@ defmodule Auth.Token do
       {:ok, token, _claims} -> {:ok, token, jti, ttl}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # Without a ceiling the configured TTL applies and Joken stamps `exp` itself.
+  defp capped_ttl(configured_ttl, nil), do: {configured_ttl, %{}}
+
+  defp capped_ttl(configured_ttl, max_exp) when is_integer(max_exp) do
+    now = Joken.current_time()
+    exp = min(now + configured_ttl, max_exp)
+    {max(exp - now, 1), %{"exp" => max(exp, now + 1)}}
   end
 
   @doc """

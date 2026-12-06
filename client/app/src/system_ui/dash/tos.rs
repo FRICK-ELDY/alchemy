@@ -16,6 +16,21 @@ fn agree_label(prompt: &TosPrompt) -> &'static str {
     }
 }
 
+/// Close button rect: beside Agree when it fits, stacked below on narrow layouts (never dropped).
+fn close_rect(agree: Rect, inner_w: f32) -> Rect {
+    let beside_w = inner_w - agree.w - 12.0;
+    if beside_w >= 100.0 {
+        Rect::new(
+            agree.x + agree.w + 12.0,
+            agree.y,
+            beside_w.min(160.0),
+            agree.h,
+        )
+    } else {
+        Rect::new(agree.x, agree.y + agree.h + 12.0, agree.w, agree.h)
+    }
+}
+
 pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashState) {
     let Some(prompt) = state.tos_reconsent.as_ref() else {
         return;
@@ -81,18 +96,21 @@ pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashStat
             view.register_hit(WidgetId::TosReconsentAgree, agree);
         }
 
-        let close_w = (inner_w - agree_w - 12.0).clamp(0.0, 160.0);
-        if close_w >= 60.0 {
-            let close = Rect::new(agree.x + agree_w + 12.0, btn_y, close_w, 48.0);
-            view.push_control(close, state.interact(WidgetId::TosReconsentClose, BTN));
-            view.push_label(
-                Rect::new(close.x + 16.0, btn_y + 14.0, close_w - 32.0, 22.0),
-                "Not now",
-                TEXT,
-                2.0,
-            );
-            view.register_hit(WidgetId::TosReconsentClose, close);
-        }
+        // Close is always reachable: beside Agree when it fits, stacked below on narrow layouts.
+        let close = close_rect(agree, inner_w);
+        view.push_control(close, state.interact(WidgetId::TosReconsentClose, BTN));
+        view.push_label(
+            Rect::new(
+                close.x + 16.0,
+                close.y + 14.0,
+                (close.w - 32.0).max(0.0),
+                22.0,
+            ),
+            "Not now",
+            TEXT,
+            2.0,
+        );
+        view.register_hit(WidgetId::TosReconsentClose, close);
     });
 }
 
@@ -149,6 +167,24 @@ mod tests {
                 "no agree hit while {phase:?}"
             );
             assert!(has_hit(&view, WidgetId::TosReconsentClose), "close stays");
+        }
+    }
+
+    #[test]
+    fn close_stays_reachable_on_narrow_layouts() {
+        let agree = Rect::new(10.0, 200.0, 220.0, 48.0);
+        // Wide: beside Agree.
+        let wide = close_rect(agree, 600.0);
+        assert!(wide.x >= agree.x + agree.w && (wide.y - agree.y).abs() < 1e-3);
+        // Narrow: stacked below, never zero-sized or overlapping Agree.
+        for inner_w in [0.0, 120.0, 250.0, 300.0] {
+            let c = close_rect(agree, inner_w);
+            assert!(c.w > 0.0 && c.h > 0.0, "inner_w={inner_w}");
+            let overlaps = c.x < agree.x + agree.w
+                && c.x + c.w > agree.x
+                && c.y < agree.y + agree.h
+                && c.y + c.h > agree.y;
+            assert!(!overlaps, "inner_w={inner_w}");
         }
     }
 

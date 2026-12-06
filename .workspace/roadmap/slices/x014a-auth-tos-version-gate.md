@@ -32,7 +32,7 @@
 2. `world-server` の `required_tos_version` と一致しない JWT で `POST /api/v1/rooms/:room_id/tokens` を呼ぶと `403 tos_reconsent_required` になる。
 3. `client` が `tos_reconsent_required` 応答時にクラッシュや無限リトライを起こさず、ユーザーの明示同意操作で再取得・再入室できる。
 4. [trust-boundary.md](../../0_doc/architecture/trust-boundary.md) の auth / world HTTP 門番に `tos_version` ゲートと非保証（TTL 内既発行 Room Token）を追記する。
-5. 版 A の表示後に最新版が B に変わった場合、A への同意を B として記録・発行しない。B を再提示し、再度の明示操作後にのみ復帰する。公開手順に auth の公開版・world の要求版の切替順と旧 JWT の復帰手順を記す。通報用の一時保持・提出先は初回通話前にも案内する。
+5. 版 A の表示後に最新版が B に変わった場合、A への同意を B として記録・発行しない。B を再提示し、再度の明示操作後にのみ復帰する。公開手順に auth の公開版・world の要求版の切替順と旧 JWT の復帰手順を記す。通報用の一時保持・提出先は、規約本文（版固定 URL）への記載を公開チェックとして必須にし（再同意ゲートにより同意前は入室不可）、通話 UI での初回通話前の再掲は x0152 / x0154 で行う。
 
 ## 後続
 

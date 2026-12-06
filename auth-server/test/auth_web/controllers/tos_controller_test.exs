@@ -144,13 +144,15 @@ defmodule AuthWeb.TosControllerTest do
     # Publish B after the client displayed A.
     prev_version = Application.fetch_env!(:auth, :tos_version)
     prev_url = Application.fetch_env!(:auth, :tos_url)
-    Application.put_env(:auth, :tos_version, "2099-01-01")
-    Application.put_env(:auth, :tos_url, "https://example.test/terms/2099-01-01")
 
+    # Register the restore first so a failing put_env can never leak the global change.
     on_exit(fn ->
       Application.put_env(:auth, :tos_version, prev_version)
       Application.put_env(:auth, :tos_url, prev_url)
     end)
+
+    Application.put_env(:auth, :tos_version, "2099-01-01")
+    Application.put_env(:auth, :tos_url, "https://example.test/terms/2099-01-01")
 
     before = stored_tos(user)
 
@@ -181,6 +183,54 @@ defmodule AuthWeb.TosControllerTest do
              Auth.Accounts.User.accept_tos(user, %{tos_version: "2019-01-01", tos_agreed: true})
 
     assert stored_tos(user) == before
+  end
+
+  describe "re-consent is a swap, not a renewal" do
+    test "the re-issued JWT never outlives the presented one (even when chained)", %{user: user} do
+      :ok = downgrade_tos!(user, @stale_version)
+      current = Auth.Tos.current_version()
+      now = System.system_time(:second)
+      presented_exp = now + 30
+
+      {:ok, short_token, _jti, 30} = Auth.Token.generate(user, max_exp: presented_exp)
+      assert claims_of(short_token)["exp"] == presented_exp
+
+      conn = put_req_header(build_conn(), "authorization", "Bearer " <> short_token)
+
+      body =
+        conn
+        |> post(~p"/api/v1/auth/tos", %{"tos_version" => current, "tos_agreed" => true})
+        |> json_response(200)
+
+      assert claims_of(body["access_token"])["exp"] <= presented_exp
+      assert body["expires_in"] <= 30
+
+      # Chaining POST /tos with each returned token cannot walk the expiry forward.
+      Enum.reduce(1..3, body["access_token"], fn _, token ->
+        next =
+          build_conn()
+          |> put_req_header("authorization", "Bearer " <> token)
+          |> post(~p"/api/v1/auth/tos", %{"tos_version" => current, "tos_agreed" => true})
+          |> json_response(200)
+
+        assert claims_of(next["access_token"])["exp"] <= presented_exp
+        next["access_token"]
+      end)
+    end
+
+    test "an already-agreed user retrying is idempotent (no second write)", %{user: user} do
+      {conn, _} = login_conn("tos@example.com")
+      current = Auth.Tos.current_version()
+      before = stored_tos(user)
+
+      assert %{"access_token" => token} =
+               conn
+               |> post(~p"/api/v1/auth/tos", %{"tos_version" => current, "tos_agreed" => true})
+               |> json_response(200)
+
+      assert claims_of(token)["tos_version"] == current
+      assert stored_tos(user) == before
+    end
   end
 
   test "422 unless consent is an explicit true with a version; history untouched", %{user: user} do

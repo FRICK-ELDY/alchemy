@@ -154,25 +154,26 @@ defmodule AuthWeb.AuthController do
   def accept_tos(conn, %{"tos_version" => version, "tos_agreed" => true})
       when is_binary(version) and version != "" do
     user = conn.assigns.current_user
+    # The swapped-in token must not outlive the presented one (no session extension).
+    max_exp = conn.assigns.token_claims["exp"]
 
-    case Accounts.accept_tos(user, version) do
+    case Accounts.accept_tos(user, version, max_exp: max_exp) do
       {:ok, session} ->
         json(conn, session)
 
       {:error, {:stale_tos_version, info}} ->
-        conn
-        |> put_status(:conflict)
-        |> json(
-          Map.put(info, :errors, %{
-            detail: "Terms of Service version is out of date",
-            code: "tos_version_stale"
-          })
-        )
+        stale_tos_response(conn, info)
 
       {:error, %Ash.Error.Invalid{} = error} ->
-        conn
-        |> put_status(:unprocessable_entity)
-        |> json(%{errors: register_errors(error)})
+        # The action-level guard can also see a version published between the controller check
+        # and the write (rolling deploy): answer it like the controller check, not as a 422.
+        if stale_tos_argument?(error) do
+          stale_tos_response(conn, Auth.Tos.info())
+        else
+          conn
+          |> put_status(:unprocessable_entity)
+          |> json(%{errors: register_errors(error)})
+        end
 
       {:error, other} ->
         Logger.error("accept_tos failed unexpectedly: #{inspect(other)}")
@@ -195,6 +196,21 @@ defmodule AuthWeb.AuthController do
         }
       }
     })
+  end
+
+  defp stale_tos_response(conn, info) do
+    conn
+    |> put_status(:conflict)
+    |> json(
+      Map.put(info, :errors, %{
+        detail: "Terms of Service version is out of date",
+        code: "tos_version_stale"
+      })
+    )
+  end
+
+  defp stale_tos_argument?(%Ash.Error.Invalid{errors: errors}) do
+    Enum.any?(errors, &match?(%Ash.Error.Changes.InvalidArgument{field: :tos_version}, &1))
   end
 
   def verify_email(conn, %{"token" => token}) when is_binary(token) do
