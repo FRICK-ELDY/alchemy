@@ -32,7 +32,11 @@ mod keyboard_sink;
 mod layout;
 pub mod paint;
 mod ui_bridge;
+pub mod voice_ui;
 mod worlds_peer;
+
+/// Minimum spacing between voice-state re-reads in [`SystemUi::pull_voice`].
+const VOICE_PULL_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;
@@ -47,6 +51,7 @@ pub use inventory_peer::{
     rematch_inventory_selection, rematch_scene_selection, InventoryMirror, InventoryPeerRequest,
 };
 pub use layout::{Color, Rect, WidgetId};
+pub use voice_ui::VoiceUiOp;
 pub use worlds_peer::{rematch_worlds_selection, WorldsMirror, WorldsPeerRequest};
 
 use std::sync::Mutex;
@@ -101,6 +106,8 @@ pub struct SystemUi {
     inventory_mirror_rev: u64,
     /// Last applied [`crate::scene::SharedState::worlds_mirror`] revision (XR · x0124).
     worlds_mirror_rev: u64,
+    /// When [`Self::pull_voice`] last re-read the voice state (frame-rate throttle).
+    voice_pulled_at: Option<std::time::Instant>,
     /// Desktop IME composition buffer (x00fa). Painted as field suffix (x0102).
     ime_preedit: String,
     /// Last applied [`ImeSnapshot::generation`] (XR pull).
@@ -132,6 +139,7 @@ impl SystemUi {
             dash_form_dirty: false,
             inventory_mirror_rev: 0,
             worlds_mirror_rev: 0,
+            voice_pulled_at: None,
             ime_preedit: String::new(),
             ime_snap_gen: 0,
             pending_ime_injects: Vec::new(),
@@ -267,6 +275,57 @@ impl SystemUi {
         true
     }
 
+    /// Voice panel + chrome mic icon: re-read [`crate::voice_control::VoiceControl`] and the room's
+    /// peer list (x0152). Returns `true` when the painted snapshot changed (caller rebuilds).
+    ///
+    /// Both surfaces call this every frame, so it re-reads at most every [`VOICE_PULL_EVERY`]
+    /// (the snapshot owns a few `String`s); button presses refresh immediately instead.
+    pub fn pull_voice(&mut self, shared: &SharedState) -> bool {
+        let now = std::time::Instant::now();
+        if self
+            .voice_pulled_at
+            .is_some_and(|t| now.saturating_duration_since(t) < VOICE_PULL_EVERY)
+        {
+            return false;
+        }
+        self.pull_voice_now(shared, now)
+    }
+
+    fn pull_voice_now(&mut self, shared: &SharedState, now: std::time::Instant) -> bool {
+        self.voice_pulled_at = Some(now);
+        // Presence is read under its lock and the policy locks are taken inside it (lock order
+        // Presence → voice policy → friend cache, same as avatar rendering).
+        let view = match shared.presence_peer_entities.lock() {
+            Ok(peers) => voice_ui::VoiceView::capture(
+                &shared.voice.control,
+                peers.keys().map(String::as_str),
+                now,
+            ),
+            Err(_) => voice_ui::VoiceView::capture(&shared.voice.control, std::iter::empty(), now),
+        };
+        if view == self.state.voice {
+            return false;
+        }
+        // A selection that left the room must not keep Mute / Block armed on a stranger row.
+        if let Some(sel) = self.state.voice_selected.as_deref() {
+            if !view.peers.iter().any(|p| p.sub == sel) {
+                self.state.voice_selected = None;
+            }
+        }
+        self.state.voice = view;
+        true
+    }
+
+    /// Run a voice button against the shared voice state, then refresh the snapshot.
+    pub fn apply_voice_op(&mut self, shared: &SharedState, op: VoiceUiOp) {
+        voice_ui::apply_op(
+            &shared.voice.control,
+            op,
+            self.state.voice_selected.as_deref(),
+        );
+        self.pull_voice_now(shared, std::time::Instant::now());
+        self.rebuild();
+    }
     /// XR: keep scene mesh rows in sync with Manifest-derived SharedState.
     pub fn sync_inventory_scene_meshes(&mut self, shared: &SharedState) -> bool {
         let meshes = shared.scene_meshes();
@@ -1290,6 +1349,75 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            WidgetId::RoomSubVoice => {
+                self.state.room_sub_tab = RoomSubTab::Voice;
+                self.rebuild();
+                UiAction::None
+            }
+            // Chrome speaker icon: shortcut to Room → Voice (volume / personal space live there).
+            WidgetId::Volume => {
+                if !self.state.room_tab_allowed() {
+                    self.state.worlds_status = "Join a room to open Voice".into();
+                    self.state.home_status = "Join a room to open Voice".into();
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                    return UiAction::None;
+                }
+                self.clear_settings_room_focus();
+                self.state.shell = OnboardingShell::Dash;
+                self.state.tab = DashTab::Room;
+                self.state.room_sub_tab = RoomSubTab::Voice;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            // Microphone: chrome icon (either state) and the Voice panel button.
+            WidgetId::Mic | WidgetId::MicOff | WidgetId::VoiceMicToggle => {
+                if !self.state.room_tab_allowed() {
+                    // The mic only exists inside a room (a new voice bus starts muted anyway).
+                    self.state.worlds_status = "Join a room to use the microphone".into();
+                    self.state.home_status = "Join a room to use the microphone".into();
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                    return UiAction::None;
+                }
+                UiAction::Voice(VoiceUiOp::ToggleMic)
+            }
+            WidgetId::VoiceShieldToggle => UiAction::Voice(VoiceUiOp::ToggleShield),
+            WidgetId::VoiceVolumeDec => {
+                UiAction::Voice(VoiceUiOp::VolumeStep(-voice_ui::VOLUME_STEP_PCT))
+            }
+            WidgetId::VoiceVolumeInc => {
+                UiAction::Voice(VoiceUiOp::VolumeStep(voice_ui::VOLUME_STEP_PCT))
+            }
+            WidgetId::VoiceMuteSelected if self.state.voice_selected.is_some() => {
+                UiAction::Voice(VoiceUiOp::ToggleMuteSelected)
+            }
+            WidgetId::VoiceBlockSelected if self.state.voice_selected.is_some() => {
+                UiAction::Voice(VoiceUiOp::ToggleBlockSelected)
+            }
+            WidgetId::VoiceMuteSelected | WidgetId::VoiceBlockSelected => UiAction::None,
+            WidgetId::VoicePeerRow0
+            | WidgetId::VoicePeerRow1
+            | WidgetId::VoicePeerRow2
+            | WidgetId::VoicePeerRow3
+            | WidgetId::VoicePeerRow4
+            | WidgetId::VoicePeerRow5 => {
+                let picked = dash::voice_peer_row_index(hit)
+                    .and_then(|i| self.state.voice.peers.get(i))
+                    .map(|p| p.sub.clone());
+                if let Some(sub) = picked {
+                    // Clicking the selected row again clears the selection.
+                    self.state.voice_selected =
+                        if self.state.voice_selected.as_deref() == Some(sub.as_str()) {
+                            None
+                        } else {
+                            Some(sub)
+                        };
+                    self.rebuild();
+                }
+                UiAction::None
+            }
             WidgetId::WorldsRefresh => UiAction::WorldsRefresh,
             // x014a: explicit consent only; the flow sends the version currently displayed.
             WidgetId::TosReconsentAgree => UiAction::TosReconsentAccept,
@@ -2220,10 +2348,7 @@ impl SystemUi {
             | WidgetId::HomeRatingAllAges
             | WidgetId::HomeRatingAdultSocial
             | WidgetId::HomeRatingNsfw => UiAction::None,
-            WidgetId::Mic
-            | WidgetId::MicOff
-            | WidgetId::Volume
-            | WidgetId::Hearing
+            WidgetId::Hearing
             | WidgetId::SyncBadge // retired from top chrome (x0140)
             | WidgetId::SettingsPlaceholder => {
                 log::info!("system_ui stub click");
@@ -2509,6 +2634,9 @@ pub enum UiAction {
     HierarchyRelayout,
     /// Toggle collapse for `row_id` on EpochViewState, then same as HierarchyRelayout.
     HierarchyCollapseToggle(u32),
+    /// Voice panel / chrome mic button (x0152). Applied against `SharedState::voice` by whichever
+    /// surface received the click (Desktop and XR both can; no peer round-trip).
+    Voice(VoiceUiOp),
 }
 
 /// Format wall-clock components as zero-padded `HH:MM:SS`.
@@ -3772,6 +3900,192 @@ mod tests {
         let perms = page_hit_rect(&ui, WidgetId::RoomSubPermissions).expect("permissions sub");
         assert_eq!(ui.on_click(perms.x + 1.0, perms.y + 1.0), UiAction::None);
         assert_eq!(ui.state.room_sub_tab, RoomSubTab::Permissions);
+    }
+
+    fn voice_room_ui() -> SystemUi {
+        use voice_ui::{VoicePeerRow, VoiceView};
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Room;
+        ui.state.room_sub_tab = RoomSubTab::Voice;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.worlds_in_room = true;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.voice = VoiceView {
+            peers: vec![
+                VoicePeerRow {
+                    sub: "aaaaaaaa-1".into(),
+                    ..Default::default()
+                },
+                VoicePeerRow {
+                    sub: "bbbbbbbb-2".into(),
+                    friend: true,
+                    ..Default::default()
+                },
+            ],
+            ..VoiceView::default()
+        };
+        ui.rebuild();
+        ui
+    }
+
+    #[test]
+    fn voice_sub_tab_lists_peers_and_arms_selection_actions_only_after_a_pick() {
+        let mut ui = voice_room_ui();
+        assert!(page_has_hit(&ui, WidgetId::VoiceMicToggle));
+        assert!(page_has_hit(&ui, WidgetId::VoicePeerRow1));
+        assert!(
+            !page_has_hit(&ui, WidgetId::VoicePeerRow2),
+            "only two peers"
+        );
+        assert!(
+            !page_has_hit(&ui, WidgetId::VoiceMuteSelected),
+            "no selection → inert"
+        );
+        assert!(
+            !page_has_hit(&ui, WidgetId::VoiceShieldToggle),
+            "minor default: shield locked, button inert"
+        );
+
+        let row = page_hit_rect(&ui, WidgetId::VoicePeerRow1).expect("row 1");
+        assert_eq!(ui.on_click(row.x + 1.0, row.y + 1.0), UiAction::None);
+        assert_eq!(ui.state.voice_selected.as_deref(), Some("bbbbbbbb-2"));
+        let mute = page_hit_rect(&ui, WidgetId::VoiceMuteSelected).expect("mute armed");
+        assert_eq!(
+            ui.on_click(mute.x + 1.0, mute.y + 1.0),
+            UiAction::Voice(VoiceUiOp::ToggleMuteSelected)
+        );
+        let block = page_hit_rect(&ui, WidgetId::VoiceBlockSelected).expect("block armed");
+        assert_eq!(
+            ui.on_click(block.x + 1.0, block.y + 1.0),
+            UiAction::Voice(VoiceUiOp::ToggleBlockSelected)
+        );
+
+        // Clicking the picked row again clears the selection and disarms the buttons.
+        let row = page_hit_rect(&ui, WidgetId::VoicePeerRow1).expect("row 1");
+        ui.on_click(row.x + 1.0, row.y + 1.0);
+        assert_eq!(ui.state.voice_selected, None);
+        assert!(!page_has_hit(&ui, WidgetId::VoiceMuteSelected));
+    }
+
+    #[test]
+    fn a_full_peer_list_never_paints_actions_under_the_bottom_bar() {
+        use voice_ui::VoicePeerRow;
+        let mut ui = voice_room_ui();
+        ui.state.voice.peers = (0..voice_ui::MAX_PEER_ROWS)
+            .map(|i| VoicePeerRow {
+                sub: format!("peer-{i:02}"),
+                ..Default::default()
+            })
+            .collect();
+        ui.state.voice.peers_hidden = 3;
+        ui.state.voice_selected = Some("peer-00".into());
+        ui.rebuild();
+
+        let bar_top = chrome_hit_rect(&ui, WidgetId::TabRoom)
+            .expect("bottom tab")
+            .y;
+        let voice_ids = [
+            WidgetId::VoiceMicToggle,
+            WidgetId::VoiceVolumeDec,
+            WidgetId::VoiceMuteSelected,
+            WidgetId::VoiceBlockSelected,
+            WidgetId::VoicePeerRow0,
+        ];
+        for id in voice_ids {
+            let r = page_hit_rect(&ui, id).unwrap_or_else(|| panic!("{id:?} must be reachable"));
+            assert!(r.y + r.h <= bar_top, "{id:?} overlaps the bottom bar");
+        }
+        // Every painted peer row stays above the bar; rows that do not fit are not painted.
+        let rows = [
+            WidgetId::VoicePeerRow0,
+            WidgetId::VoicePeerRow1,
+            WidgetId::VoicePeerRow2,
+            WidgetId::VoicePeerRow3,
+            WidgetId::VoicePeerRow4,
+            WidgetId::VoicePeerRow5,
+        ];
+        let mut painted = 0;
+        for id in rows {
+            if let Some(r) = page_hit_rect(&ui, id) {
+                assert!(r.y + r.h <= bar_top, "{id:?} overlaps the bottom bar");
+                painted += 1;
+            }
+        }
+        assert!(painted >= 4, "a usable list fits at 960x540: {painted}");
+        assert!(painted <= voice_ui::MAX_PEER_ROWS);
+    }
+
+    #[test]
+    fn voice_buttons_map_to_ops() {
+        let mut ui = voice_room_ui();
+        let mic = page_hit_rect(&ui, WidgetId::VoiceMicToggle).expect("mic");
+        assert_eq!(
+            ui.on_click(mic.x + 1.0, mic.y + 1.0),
+            UiAction::Voice(VoiceUiOp::ToggleMic)
+        );
+        let dec = page_hit_rect(&ui, WidgetId::VoiceVolumeDec).expect("vol -");
+        assert_eq!(
+            ui.on_click(dec.x + 1.0, dec.y + 1.0),
+            UiAction::Voice(VoiceUiOp::VolumeStep(-voice_ui::VOLUME_STEP_PCT))
+        );
+        // Full volume: `+` is inert (no boost), `-` is live.
+        assert!(!page_has_hit(&ui, WidgetId::VoiceVolumeInc));
+    }
+
+    #[test]
+    fn the_shield_button_is_live_only_for_adults() {
+        let mut ui = voice_room_ui();
+        ui.state.voice.shield_locked = false;
+        ui.rebuild();
+        let r = page_hit_rect(&ui, WidgetId::VoiceShieldToggle).expect("adult may opt out");
+        assert_eq!(
+            ui.on_click(r.x + 1.0, r.y + 1.0),
+            UiAction::Voice(VoiceUiOp::ToggleShield)
+        );
+    }
+
+    #[test]
+    fn the_chrome_mic_follows_the_state_and_needs_a_room() {
+        let mut ui = voice_room_ui();
+        // Muted (default): the muted icon is the live target; either id toggles the mic.
+        let r = chrome_hit_rect(&ui, WidgetId::MicOff).expect("muted icon");
+        assert!(!chrome_has_hit(&ui, WidgetId::Mic));
+        assert_eq!(
+            ui.on_click(r.x + 1.0, r.y + 1.0),
+            UiAction::Voice(VoiceUiOp::ToggleMic)
+        );
+        ui.state.voice.mic_muted = false;
+        ui.rebuild();
+        assert!(chrome_has_hit(&ui, WidgetId::Mic));
+        assert!(!chrome_has_hit(&ui, WidgetId::MicOff));
+
+        // Outside a room the mic does not exist: no action, with an explanation.
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Home;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        let r = chrome_hit_rect(&ui, WidgetId::MicOff).expect("icon");
+        assert_eq!(ui.on_click(r.x + 1.0, r.y + 1.0), UiAction::None);
+        assert!(ui.state.home_status.contains("Join a room"));
+    }
+
+    #[test]
+    fn the_chrome_speaker_opens_room_voice() {
+        let mut ui = voice_room_ui();
+        ui.state.tab = DashTab::Home;
+        ui.state.room_sub_tab = RoomSubTab::Settings;
+        ui.rebuild();
+        let r = chrome_hit_rect(&ui, WidgetId::Volume).expect("speaker");
+        assert_eq!(ui.on_click(r.x + 1.0, r.y + 1.0), UiAction::None);
+        assert_eq!(ui.state.tab, DashTab::Room);
+        assert_eq!(ui.state.room_sub_tab, RoomSubTab::Voice);
     }
 
     #[test]

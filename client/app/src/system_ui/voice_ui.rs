@@ -1,0 +1,288 @@
+//! Voice / personal-space panel model (x0152): snapshot of [`VoiceControl`] for painting, and the
+//! operations the buttons run.
+//!
+//! Guarantees:
+//! - The snapshot is **pulled** from [`VoiceControl`] (the single source of truth); the UI never
+//!   keeps its own copy of mute / block / shield state, so Desktop and XR cannot disagree.
+//! - Every operation goes through `VoiceControl` methods that already enforce the policy (minor
+//!   lock on the shield, flush epochs on mute / block, a transmit approval on unmute).
+//! - The peer list is bounded ([`MAX_PEER_ROWS`]); peers beyond it are counted, not listed.
+//!
+//! Non-guarantees: display names (Presence carries only `sub`), a stable order across peer
+//! joins (sorted by `sub`), and persistence of any choice made here (room-scoped by design).
+
+use std::time::Instant;
+
+use alchemy_audio_core::shield::PeerTrust;
+
+use crate::voice_control::{SilenceReason, VoiceControl, OUTPUT_VOLUME_MAX_PCT};
+
+/// Peer rows the panel can show and select: what fits above the footer on the fixed 960x540 Dash
+/// canvas (see `dash::room::build_voice_view`).
+pub const MAX_PEER_ROWS: usize = 6;
+
+/// Output volume step of the `-` / `+` buttons, in percent.
+pub const VOLUME_STEP_PCT: i8 = 10;
+
+/// One listed peer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VoicePeerRow {
+    pub sub: String,
+    /// Trusted friend right now (fresh, confirmed answer; otherwise `false`).
+    pub friend: bool,
+    pub muted: bool,
+    pub blocked: bool,
+}
+
+/// What the panel paints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceView {
+    pub mic_muted: bool,
+    pub volume_pct: u8,
+    /// The shield applies to the viewer right now.
+    pub shield_effective: bool,
+    /// The shield cannot be switched off (minor viewer).
+    pub shield_locked: bool,
+    pub peers: Vec<VoicePeerRow>,
+    /// Peers present but not listed (`> MAX_PEER_ROWS`).
+    pub peers_hidden: usize,
+}
+
+impl Default for VoiceView {
+    /// Mirrors the fail-closed defaults of a fresh [`VoiceControl`].
+    fn default() -> Self {
+        Self {
+            mic_muted: true,
+            volume_pct: OUTPUT_VOLUME_MAX_PCT,
+            shield_effective: true,
+            shield_locked: true,
+            peers: Vec::new(),
+            peers_hidden: 0,
+        }
+    }
+}
+
+impl VoiceView {
+    /// Snapshot `control` for the peers currently in the room.
+    pub fn capture<'a>(
+        control: &VoiceControl,
+        peer_subs: impl Iterator<Item = &'a str>,
+        now: Instant,
+    ) -> Self {
+        let mut subs: Vec<&str> = peer_subs.collect();
+        subs.sort_unstable();
+        subs.dedup();
+        let peers_hidden = subs.len().saturating_sub(MAX_PEER_ROWS);
+        let peers = subs
+            .into_iter()
+            .take(MAX_PEER_ROWS)
+            .map(|sub| {
+                let explicit = control.peer_explicit(sub);
+                VoicePeerRow {
+                    sub: sub.to_owned(),
+                    friend: control.friends.trust(sub, now) == PeerTrust::Friend,
+                    muted: explicit.muted,
+                    blocked: explicit.blocked,
+                }
+            })
+            .collect();
+        Self {
+            mic_muted: control.mic_muted(),
+            volume_pct: control.output_volume_pct(),
+            shield_effective: control.shield_effective(),
+            shield_locked: control.shield_locked(),
+            peers,
+            peers_hidden,
+        }
+    }
+}
+
+/// A voice button press (copyable so it can ride on `UiAction`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceUiOp {
+    /// Flip the microphone; unmuting also asks the voice thread to reopen the transmit gate.
+    ToggleMic,
+    /// Flip the adult opt-out of the personal-space shield (no effect for minors).
+    ToggleShield,
+    /// Change the output volume by this many percent (clamped).
+    VolumeStep(i8),
+    /// Flip the local mute of the selected peer.
+    ToggleMuteSelected,
+    /// Flip the local block of the selected peer.
+    ToggleBlockSelected,
+}
+
+/// Run `op`; `selected` is the peer chosen in the list (selection ops without one do nothing).
+pub fn apply_op(control: &VoiceControl, op: VoiceUiOp, selected: Option<&str>) {
+    match op {
+        VoiceUiOp::ToggleMic => {
+            if control.mic_muted() {
+                control.set_mic_muted(false);
+                // Explicit user action: the one place a transmit approval may be requested.
+                control.request_transmit_approval();
+            } else {
+                control.set_mic_muted(true);
+            }
+        }
+        VoiceUiOp::ToggleShield => {
+            if !control.shield_locked() {
+                control.set_shield_enabled(!control.shield_effective());
+            }
+        }
+        VoiceUiOp::VolumeStep(delta) => {
+            let next = i16::from(control.output_volume_pct()) + i16::from(delta);
+            let clamped = next.clamp(0, i16::from(OUTPUT_VOLUME_MAX_PCT));
+            control.set_output_volume_pct(u8::try_from(clamped).unwrap_or(OUTPUT_VOLUME_MAX_PCT));
+        }
+        VoiceUiOp::ToggleMuteSelected => {
+            if let Some(sub) = selected {
+                control.toggle(sub, SilenceReason::Muted);
+            }
+        }
+        VoiceUiOp::ToggleBlockSelected => {
+            if let Some(sub) = selected {
+                control.toggle(sub, SilenceReason::Blocked);
+            }
+        }
+    }
+}
+
+/// Short, stable label for a `sub` (UUID): first 8 chars.
+pub fn short_sub(sub: &str) -> &str {
+    let end = sub.char_indices().nth(8).map_or(sub.len(), |(i, _)| i);
+    &sub[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content_rating::AgeTier;
+    use std::time::Duration;
+
+    fn befriend(c: &VoiceControl, sub: &str) {
+        let tok = c.friends.begin_fetch();
+        assert!(c
+            .friends
+            .commit(tok, &[sub.to_owned()], &[sub.to_owned()], Instant::now()));
+    }
+
+    #[test]
+    fn default_view_matches_a_fresh_control() {
+        let c = VoiceControl::default();
+        assert_eq!(
+            VoiceView::capture(&c, std::iter::empty(), Instant::now()),
+            VoiceView::default()
+        );
+    }
+
+    #[test]
+    fn capture_lists_sorted_deduped_peers_with_their_state() {
+        let c = VoiceControl::default();
+        befriend(&c, "bbbb");
+        c.toggle("aaaa", SilenceReason::Muted);
+        c.toggle("cccc", SilenceReason::Blocked);
+        let v = VoiceView::capture(
+            &c,
+            ["cccc", "aaaa", "bbbb", "aaaa"].into_iter(),
+            Instant::now(),
+        );
+        let got: Vec<_> = v
+            .peers
+            .iter()
+            .map(|p| (p.sub.as_str(), p.friend, p.muted, p.blocked))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("aaaa", false, true, false),
+                ("bbbb", true, false, false),
+                ("cccc", false, false, true),
+            ]
+        );
+        assert_eq!(v.peers_hidden, 0);
+    }
+
+    #[test]
+    fn capture_bounds_the_list_and_counts_the_rest() {
+        let c = VoiceControl::default();
+        let subs: Vec<String> = (0..12).map(|i| format!("peer-{i:02}")).collect();
+        let v = VoiceView::capture(&c, subs.iter().map(String::as_str), Instant::now());
+        assert_eq!(v.peers.len(), MAX_PEER_ROWS);
+        assert_eq!(v.peers_hidden, 12 - MAX_PEER_ROWS);
+    }
+
+    #[test]
+    fn a_stale_friend_answer_is_not_painted_as_friend() {
+        let c = VoiceControl::default();
+        let tok = c.friends.begin_fetch();
+        let old = Instant::now()
+            .checked_sub(crate::friend_cache::MAX_AGE + Duration::from_secs(1))
+            .expect("clock history");
+        assert!(c
+            .friends
+            .commit(tok, &["bob".to_owned()], &["bob".to_owned()], old));
+        let v = VoiceView::capture(&c, ["bob"].into_iter(), Instant::now());
+        assert!(!v.peers[0].friend);
+    }
+
+    #[test]
+    fn unmuting_requests_a_transmit_approval_and_muting_does_not() {
+        let c = VoiceControl::default();
+        assert!(c.mic_muted(), "fresh control is muted");
+        apply_op(&c, VoiceUiOp::ToggleMic, None);
+        assert!(!c.mic_muted());
+        assert!(c.take_transmit_approval_request());
+        apply_op(&c, VoiceUiOp::ToggleMic, None);
+        assert!(c.mic_muted());
+        assert!(!c.take_transmit_approval_request());
+    }
+
+    #[test]
+    fn volume_steps_are_clamped_to_the_offered_range() {
+        let c = VoiceControl::default();
+        apply_op(&c, VoiceUiOp::VolumeStep(VOLUME_STEP_PCT), None);
+        assert_eq!(c.output_volume_pct(), OUTPUT_VOLUME_MAX_PCT, "no boost");
+        for _ in 0..20 {
+            apply_op(&c, VoiceUiOp::VolumeStep(-VOLUME_STEP_PCT), None);
+        }
+        assert_eq!(c.output_volume_pct(), 0);
+        apply_op(&c, VoiceUiOp::VolumeStep(VOLUME_STEP_PCT), None);
+        assert_eq!(c.output_volume_pct(), 10);
+    }
+
+    #[test]
+    fn the_shield_toggle_is_a_no_op_for_minors_and_works_for_adults() {
+        let c = VoiceControl::default();
+        apply_op(&c, VoiceUiOp::ToggleShield, None);
+        assert!(c.shield_effective(), "minor: locked on");
+        c.set_viewer_tier(AgeTier::Adult);
+        apply_op(&c, VoiceUiOp::ToggleShield, None);
+        assert!(!c.shield_effective(), "adult opted out");
+        apply_op(&c, VoiceUiOp::ToggleShield, None);
+        assert!(c.shield_effective(), "adult opted back in");
+    }
+
+    #[test]
+    fn selection_ops_need_a_selection_and_toggle_the_right_reason() {
+        let c = VoiceControl::default();
+        apply_op(&c, VoiceUiOp::ToggleMuteSelected, None);
+        apply_op(&c, VoiceUiOp::ToggleBlockSelected, None);
+        assert_eq!(c.peer_explicit("bob"), Default::default());
+
+        apply_op(&c, VoiceUiOp::ToggleMuteSelected, Some("bob"));
+        assert!(c.peer_explicit("bob").muted && !c.peer_explicit("bob").blocked);
+        apply_op(&c, VoiceUiOp::ToggleBlockSelected, Some("bob"));
+        assert!(c.peer_explicit("bob").blocked);
+        apply_op(&c, VoiceUiOp::ToggleMuteSelected, Some("bob"));
+        assert!(!c.peer_explicit("bob").muted);
+        assert!(c.peer_audibility("bob").silenced, "still blocked");
+    }
+
+    #[test]
+    fn short_sub_cuts_on_char_boundaries() {
+        assert_eq!(short_sub("0123456789abcdef"), "01234567");
+        assert_eq!(short_sub("abc"), "abc");
+        assert_eq!(short_sub("あいうえおかきくけこ"), "あいうえおかきく");
+        assert_eq!(short_sub(""), "");
+    }
+}

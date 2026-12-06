@@ -231,7 +231,7 @@ fn build_room_view_inner(
     let sub_y = cy0 + 28.0;
     let sub_h = 32.0;
     let gap = 8.0;
-    let sub_w = ((cw - gap * 2.0) / 3.0).max(80.0);
+    let sub_w = ((cw - gap * 3.0) / 4.0).max(80.0);
     // First sub labeled "Session" (not "Settings") so it does not collide with
     // the personal Settings bottom tab (x00b6).
     let subs = [
@@ -242,6 +242,7 @@ fn build_room_view_inner(
             WidgetId::RoomSubPermissions,
             "Permissions",
         ),
+        (RoomSubTab::Voice, WidgetId::RoomSubVoice, "Voice"),
     ];
     for (i, (sub, id, label)) in subs.iter().enumerate() {
         let x = cx + (sub_w + gap) * i as f32;
@@ -339,5 +340,240 @@ fn build_room_view_inner(
                 1.1,
             );
         }
+        RoomSubTab::Voice => build_voice_view(view, state, cx, body_y, cw, body_h),
     }
+}
+
+const VOICE_PEER_ROW_IDS: [WidgetId; crate::system_ui::voice_ui::MAX_PEER_ROWS] = [
+    WidgetId::VoicePeerRow0,
+    WidgetId::VoicePeerRow1,
+    WidgetId::VoicePeerRow2,
+    WidgetId::VoicePeerRow3,
+    WidgetId::VoicePeerRow4,
+    WidgetId::VoicePeerRow5,
+];
+
+/// Index of a `VoicePeerRow*` widget in the bounded peer list.
+pub(crate) fn voice_peer_row_index(id: WidgetId) -> Option<usize> {
+    VOICE_PEER_ROW_IDS.iter().position(|w| *w == id)
+}
+
+/// One labelled button; `hit` registers only when `enabled` (disabled buttons stay inert).
+#[allow(clippy::too_many_arguments)] // plain paint helper: id + rect + label + colours
+fn push_voice_button(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    id: WidgetId,
+    rect: Rect,
+    label: impl Into<String>,
+    base: Color,
+    enabled: bool,
+) {
+    let (bg, fg) = if enabled {
+        (state.interact(id, base), TEXT)
+    } else {
+        (Color::rgba(0.18, 0.18, 0.20, 0.85), MUTED)
+    };
+    view.push_rect(rect, bg);
+    view.push_label(
+        Rect::new(rect.x + 10.0, rect.y + 9.0, (rect.w - 20.0).max(0.0), 18.0),
+        label,
+        fg,
+        1.1,
+    );
+    if enabled {
+        view.register_hit(id, rect);
+    }
+}
+
+/// Room → Voice: microphone, output volume, personal space, nearby peers (x0152).
+///
+/// The page is a fixed 960×540 canvas, so everything that must stay reachable (mic, volume,
+/// shield, Mute / Block) sits in a fixed-height header; only the peer rows flex and they are
+/// capped by `body_h`. Peers that do not fit are counted in the footer line, never painted
+/// outside the body.
+fn build_voice_view(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    y0: f32,
+    cw: f32,
+    body_h: f32,
+) {
+    use crate::system_ui::voice_ui::short_sub;
+    let v = &state.voice;
+    let btn_h = 36.0;
+    let gap = 8.0;
+    let body_bottom = y0 + body_h;
+    let mut y = y0;
+
+    // Row A: microphone (left) and output volume `[-] 70% [+]` (right).
+    let (mic_label, mic_color) = if v.mic_muted {
+        ("Mic: MUTED - click to unmute", BTN)
+    } else {
+        ("Mic: LIVE - click to mute", ACCENT)
+    };
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoiceMicToggle,
+        Rect::new(cx, y, 300.0_f32.min(cw), btn_h),
+        mic_label,
+        mic_color,
+        true,
+    );
+    let vx = cx + 320.0;
+    view.push_label(Rect::new(vx, y + 9.0, 70.0, 18.0), "Volume", TEXT, 1.1);
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoiceVolumeDec,
+        Rect::new(vx + 80.0, y, 44.0, btn_h),
+        "-",
+        BTN,
+        v.volume_pct > 0,
+    );
+    view.push_label(
+        Rect::new(vx + 134.0, y + 9.0, 60.0, 18.0),
+        format!("{}%", v.volume_pct),
+        TEXT,
+        1.1,
+    );
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoiceVolumeInc,
+        Rect::new(vx + 194.0, y, 44.0, btn_h),
+        "+",
+        BTN,
+        v.volume_pct < crate::voice_control::OUTPUT_VOLUME_MAX_PCT,
+    );
+    y += btn_h + gap;
+
+    // Row B: personal space. Adults may opt out; minors are locked on (and relay-only).
+    let shield_label = if v.shield_locked {
+        "Personal space: ON (locked for minors)"
+    } else if v.shield_effective {
+        "Personal space: ON - click to turn off"
+    } else {
+        "Personal space: OFF - click to turn on"
+    };
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoiceShieldToggle,
+        Rect::new(cx, y, 360.0_f32.min(cw), btn_h),
+        shield_label,
+        if v.shield_effective { ACCENT } else { BTN },
+        !v.shield_locked,
+    );
+    if v.shield_locked {
+        view.push_label(
+            Rect::new(cx + 380.0, y + 9.0, (cw - 380.0).max(0.0), 18.0),
+            "Direct P2P calls: OFF (relay only)",
+            MUTED,
+            1.0,
+        );
+    }
+    y += btn_h + 4.0;
+    view.push_label(
+        Rect::new(cx, y, cw, 18.0),
+        "Non-friends closer than about 0.6 m fade out and go quiet. Friends are exempt.",
+        MUTED,
+        1.0,
+    );
+    y += 22.0;
+
+    // Row C: list header with the actions for the selected peer.
+    let selected_row = state
+        .voice_selected
+        .as_deref()
+        .and_then(|sel| v.peers.iter().find(|p| p.sub == sel));
+    let (mute_label, block_label) = match selected_row {
+        Some(p) => (
+            if p.muted { "Unmute" } else { "Mute" },
+            if p.blocked { "Unblock" } else { "Block" },
+        ),
+        None => ("Mute", "Block"),
+    };
+    let has_sel = selected_row.is_some();
+    view.push_label(
+        Rect::new(cx, y + 9.0, 130.0, 18.0),
+        format!("In room ({})", v.peers.len() + v.peers_hidden),
+        TEXT,
+        1.2,
+    );
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoiceMuteSelected,
+        Rect::new(cx + 140.0, y, 110.0, btn_h),
+        mute_label,
+        BTN,
+        has_sel,
+    );
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoiceBlockSelected,
+        Rect::new(cx + 260.0, y, 110.0, btn_h),
+        block_label,
+        BTN_DANGER,
+        has_sel,
+    );
+    view.push_label(
+        Rect::new(cx + 384.0, y + 9.0, (cw - 384.0).max(0.0), 18.0),
+        match selected_row {
+            Some(p) => format!("Selected: {}", short_sub(&p.sub)),
+            None => "Select someone below".to_owned(),
+        },
+        MUTED,
+        1.0,
+    );
+    y += btn_h + 4.0;
+
+    // Peer rows: as many as fit above the footer line.
+    let footer_h = 20.0;
+    let row_h = 26.0;
+    let fit = ((body_bottom - footer_h - y) / row_h).floor().max(0.0) as usize;
+    let mut painted = 0usize;
+    for (peer, id) in v.peers.iter().zip(VOICE_PEER_ROW_IDS).take(fit) {
+        let rect = Rect::new(cx, y, cw.min(520.0), row_h - 4.0);
+        let selected = state.voice_selected.as_deref() == Some(peer.sub.as_str());
+        let base = if selected {
+            Color::rgba(0.18, 0.32, 0.36, 0.95)
+        } else {
+            BTN
+        };
+        let mut text = short_sub(&peer.sub).to_owned();
+        if peer.friend {
+            text.push_str("  [friend]");
+        }
+        if peer.muted {
+            text.push_str("  [muted]");
+        }
+        if peer.blocked {
+            text.push_str("  [blocked]");
+        }
+        push_voice_button(view, state, id, rect, text, base, true);
+        y += row_h;
+        painted += 1;
+    }
+
+    // Footer: what is not listed, or the Mute / Block semantics.
+    let not_listed = v.peers.len() - painted + v.peers_hidden;
+    let footer = if v.peers.is_empty() {
+        "Nobody else is here yet.".to_owned()
+    } else if not_listed > 0 {
+        format!("+{not_listed} more not listed")
+    } else {
+        "Mute silences audio only. Block also hides the avatar. Both last until you sign out."
+            .to_owned()
+    };
+    view.push_label(
+        Rect::new(cx, body_bottom - footer_h, cw, footer_h - 2.0),
+        footer,
+        MUTED,
+        1.0,
+    );
 }

@@ -11,6 +11,7 @@ use crate::operator_prefs::{
     expand_custom, ConnectionProfile, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST,
 };
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
+use crate::system_ui::voice_ui::VoiceView;
 use crate::turn::{TurnSettings, DEFAULT_SMOOTH_TURN_DEG_PER_SEC, DEFAULT_SNAP_DEGREES};
 /// Full-screen onboarding / hub phases (before or instead of classic Dash tabs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +113,8 @@ pub enum RoomSubTab {
     Settings,
     Users,
     Permissions,
+    /// Microphone, output volume, personal space, per-peer mute / block (x0152).
+    Voice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,6 +348,10 @@ pub struct DashState {
     pub room_kick_sub: String,
     /// Kick status line (local).
     pub room_kick_status: String,
+    /// Voice panel snapshot, pulled from `VoiceControl` (local to each surface; x0152).
+    pub voice: VoiceView,
+    /// Peer chosen in the Voice list (`sub`; cleared when the peer leaves).
+    pub voice_selected: Option<String>,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.
     pub settings_scroll: f32,
     /// MainHub Organizing body scroll offset (px); same continuous model as Settings.
@@ -452,6 +459,8 @@ impl Default for DashState {
             room_save_status: String::new(),
             room_kick_sub: String::new(),
             room_kick_status: String::new(),
+            voice: VoiceView::default(),
+            voice_selected: None,
             worlds_key_stale: false,
             session_enter_active: false,
             tos_reconsent: None,

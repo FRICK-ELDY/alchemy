@@ -113,6 +113,22 @@ defmodule AuthWeb.SocialController do
     end
   end
 
+  @doc """
+  `POST /api/v1/social/friends/check` body `{"user_ids": [...]}` (x0152).
+
+  Answers only the caller's own friendship with the listed ids (see `Auth.Social.friends_among/2`);
+  more than `Auth.Social.max_friends_lookup/0` ids is a 422.
+  """
+  def check_friends(conn, %{"user_ids" => ids}) when is_list(ids) do
+    case Social.friends_among(conn.assigns.current_user_id, ids) do
+      {:ok, friend_ids} -> json(conn, %{friend_ids: friend_ids})
+      {:error, :too_many} -> unprocessable(conn, "too_many_ids")
+    end
+  end
+
+  # `user_ids` absent or not a list.
+  def check_friends(conn, _params), do: unprocessable(conn, "invalid_user_ids")
+
   defp unprocessable(conn, code) do
     conn
     |> put_status(:unprocessable_entity)

@@ -220,7 +220,7 @@ enum AgeTier {
 | [x014f](slices/x014f-client-voice-ring-buffer.md) | `client-voice-ring-buffer` | done | アプリ内 RAM の最大60秒リング・明示した通報下書き |
 | [x0150](slices/x0150-client-audio-io-opus-backend.md) | `client-audio-io-opus-backend` | done | 【依存承認済み 2026-12-06: `cpal` / `opus`（libopus FFI）】OS 音声 I/O ＋ 48kHz 20ms Opus 境界（`NullAudioBackend` 付） |
 | [x0151](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md) | `client-zenoh-voice-bus-and-fast-mute` | planned | Zenoh 音声 Pub/Sub・署名と世代検証・受信と最終ミックスでのミュート |
-| [x0152](slices/x0152-client-personal-space-and-voice-ui.md) | `client-personal-space-and-voice-ui` | planned | フレンド判定連動の近接シールド（声＋アバター減衰）・話者インジケータ・PTT・参加者別音量・Safe Mode・ローカル永続ブロック・minor ロック Dash UI |
+| [x0152](slices/x0152-client-personal-space-and-voice-ui.md) | `client-personal-space-and-voice-ui` | planned（Phase 1 done） | フレンド判定連動の近接シールド（声＋アバター減衰）・話者インジケータ・PTT・参加者別音量・Safe Mode・ローカル永続ブロック・minor ロック Dash UI |
 | [x0153](slices/x0153-world-voice-report-api.md) | `world-voice-report-api` | planned | 隔離ストレージ `ClipStore` ＋ OTP Ed25519 / 監査台帳帰属検証付き `POST /api/v1/moderation/voice_reports` |
 | [x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md) | `client-voice-report-ui-and-wan-e2e` | planned | 音声なし・明示添付の通報 UI、WAN E2E と実機計測 |
 

@@ -119,6 +119,9 @@ pub(crate) trait VoiceEnv: Send + Sync + 'static {
     ) -> Result<(), AudioSignError>;
     fn control(&self) -> &VoiceControl;
     fn ring(&self) -> &Mutex<VoiceClipRingBuffer>;
+    /// Meters between the local `user_root` and the Presence entity of remote `sub`
+    /// (personal-space shield input, x0152). `None` when either pose is unknown. Allocation-free.
+    fn peer_distance_m(&self, sub: &str) -> Option<f32>;
 }
 
 struct ArmedInputs {
@@ -281,5 +284,9 @@ impl VoiceEnv for SharedState {
 
     fn ring(&self) -> &Mutex<VoiceClipRingBuffer> {
         &self.voice.ring
+    }
+
+    fn peer_distance_m(&self, sub: &str) -> Option<f32> {
+        self.distance_to_peer_m(sub)
     }
 }

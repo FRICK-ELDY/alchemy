@@ -357,9 +357,15 @@ pub struct Uniforms {
     pub pack_index: u32,
     pub extra_rot: [f32; 4],
     pub model_override: [[f32; 4]; 4],
+    /// `x` = draw opacity `0.0..=1.0` (screen-door dither in `fs_main`; the opaque pipeline has
+    /// no alpha blending). `yzw` reserved (zero). x0152 personal-space fade.
+    pub opacity: [f32; 4],
 }
 
 impl Uniforms {
+    /// Fully opaque (`x = 1.0`).
+    const OPAQUE: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+
     fn identity_rot() -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
     }
@@ -373,7 +379,19 @@ impl Uniforms {
             pack_index: crate::epoch_view::PACK_INDEX_MODEL_OVERRIDE,
             extra_rot: Self::identity_rot(),
             model_override: model.to_cols_array_2d(),
+            opacity: Self::OPAQUE,
         }
+    }
+
+    /// Same uniforms drawn with `opacity` (clamped; non-finite → `0.0`, i.e. not drawn).
+    fn with_opacity(mut self, opacity: f32) -> Self {
+        let o = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.opacity = [o, 0.0, 0.0, 0.0];
+        self
     }
 
     /// Epoch `out[pack_index]` TRS × `scale_mul` × `extra_rot`.
@@ -391,6 +409,7 @@ impl Uniforms {
             pack_index,
             extra_rot: [extra_rot.x, extra_rot.y, extra_rot.z, extra_rot.w],
             model_override: Mat4::IDENTITY.to_cols_array_2d(),
+            opacity: Self::OPAQUE,
         }
     }
 }
@@ -614,6 +633,10 @@ pub struct SharedState {
     /// Peer `sub → (entity_id, session_pub)` from verified Presence (x014d; voice verify in x0151).
     pub presence_peer_sessions:
         Mutex<std::collections::HashMap<String, crate::peer_presence::PeerSession>>,
+    /// Peer `sub → entity_id` of **every** other Presence assignment, whether or not the host has
+    /// announced a `session_pub` yet (personal space, Voice UI and friend refresh; voice
+    /// verification keeps using [`Self::presence_peer_sessions`]). Cleared on Leave.
+    pub presence_peer_entities: Mutex<std::collections::HashMap<String, u32>>,
     /// Voice policy (mute / block / mic) + RAM-only report ring (x0151). Cleared on Leave.
     pub voice: crate::voice_control::VoiceRuntime,
     /// Zero-Base Epoch Prev/Curr snapshots + Hierarchy / X-Ray (Ring 3 view).
@@ -1712,6 +1735,9 @@ impl SharedState {
         if let Ok(mut peers) = self.presence_peer_sessions.lock() {
             peers.clear();
         }
+        if let Ok(mut peers) = self.presence_peer_entities.lock() {
+            peers.clear();
+        }
         self.voice.on_room_left();
         if let Ok(mut world) = self.world.lock() {
             *world = WorldView::default();
@@ -1761,6 +1787,11 @@ impl SharedState {
         }
         if let Ok(mut slot) = self.presence_gen_rev.lock() {
             *slot = None;
+        }
+        // entity ids belong to the old host generation: until the new Presence maps them again,
+        // an unmapped entity is a non-friend (fail-closed) rather than someone else's friend.
+        if let Ok(mut peers) = self.presence_peer_entities.lock() {
+            peers.clear();
         }
 
         let installed = self.try_install_pending_for_generation();
@@ -2894,6 +2925,8 @@ impl SceneGpu {
             // Remote players: reuse box mesh + last UBO slots.
             // Display TRS (same gate as boxes) so epoch/prediction match what is drawn.
             let mut remote_drawn = 0usize;
+            // Personal-space fade (x0152): the viewer is the display-frame eye of local user_root.
+            let eye = self.shared.user_root_pose().position();
             for (id, pose) in remotes.iter() {
                 if remote_drawn >= remote_reserve {
                     break;
@@ -2903,16 +2936,25 @@ impl SceneGpu {
                 if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
                     continue;
                 }
+                let opacity = self
+                    .shared
+                    .avatar_opacity(*id, (display.position() - eye).length());
+                if opacity <= 0.0 {
+                    // Fully faded (or blocked): nothing to draw, and no slot is burned.
+                    continue;
+                }
                 let slot = BOX_DRAW_SLOTS - 1 - remote_drawn;
-                let box_uniforms = self.draw_uniforms_for(
-                    view_proj,
-                    *id,
-                    display,
-                    pred_override,
-                    scale_mul,
-                    identity_rot,
-                    display.color(),
-                );
+                let box_uniforms = self
+                    .draw_uniforms_for(
+                        view_proj,
+                        *id,
+                        display,
+                        pred_override,
+                        scale_mul,
+                        identity_rot,
+                        display.color(),
+                    )
+                    .with_opacity(opacity);
                 self.queue.write_buffer(
                     &self.box_uniform_buffers[slot],
                     0,
@@ -3118,9 +3160,34 @@ mod uniforms_layout_tests {
 
     #[test]
     fn uniforms_match_wgsl_uniform_stride() {
-        // view_proj(64)+color(16)+scale_mul+pack(16)+extra_rot(16)+model(64)
-        assert_eq!(std::mem::size_of::<Uniforms>(), 176);
+        // view_proj(64)+color(16)+scale_mul+pack(16)+extra_rot(16)+model(64)+opacity(16)
+        assert_eq!(std::mem::size_of::<Uniforms>(), 192);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
+    }
+
+    /// The world shader must stay valid WGSL (no device needed): catches layout / syntax slips in
+    /// the `opacity` dither without a GPU.
+    #[test]
+    fn world_shader_parses_and_validates() {
+        use wgpu::naga::{
+            front::wgsl,
+            valid::{Capabilities, ValidationFlags, Validator},
+        };
+        let module = wgsl::parse_str(include_str!("shader.wgsl")).expect("shader.wgsl parses");
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .expect("shader.wgsl validates");
+    }
+
+    #[test]
+    fn opacity_defaults_to_opaque_and_is_clamped_fail_closed() {
+        use glam::Mat4;
+        let base = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0; 4]);
+        assert_eq!(base.opacity[0], 1.0);
+        assert_eq!(base.with_opacity(0.25).opacity[0], 0.25);
+        assert_eq!(base.with_opacity(7.0).opacity[0], 1.0);
+        assert_eq!(base.with_opacity(-1.0).opacity[0], 0.0);
+        assert_eq!(base.with_opacity(f32::NAN).opacity[0], 0.0, "NaN hides");
     }
 }
 

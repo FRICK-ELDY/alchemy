@@ -44,10 +44,10 @@ use self::metrics::{
     organizing_content_height, page_body_rect, settings_content_height, step1_content_rect,
     step1_float_shell_rect,
 };
-pub(crate) use self::room::build_room_view;
 #[cfg(test)]
 use self::room::room_save_status_is_progress;
 pub use self::room::INTENT_BIND_PENDING_STATUS;
+pub(crate) use self::room::{build_room_view, voice_peer_row_index};
 pub(crate) use self::settings::build_settings_view;
 pub(crate) use self::tos::build_tos_reconsent_view;
 pub(crate) use self::worlds::{

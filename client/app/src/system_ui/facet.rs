@@ -155,6 +155,19 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::RoomSaveChanges
         | WidgetId::RoomKickSubField
         | WidgetId::RoomKickSubmit
+        | WidgetId::RoomSubVoice
+        | WidgetId::VoiceMicToggle
+        | WidgetId::VoiceShieldToggle
+        | WidgetId::VoiceVolumeDec
+        | WidgetId::VoiceVolumeInc
+        | WidgetId::VoicePeerRow0
+        | WidgetId::VoicePeerRow1
+        | WidgetId::VoicePeerRow2
+        | WidgetId::VoicePeerRow3
+        | WidgetId::VoicePeerRow4
+        | WidgetId::VoicePeerRow5
+        | WidgetId::VoiceMuteSelected
+        | WidgetId::VoiceBlockSelected
         | WidgetId::WorldsLeave
         | WidgetId::WorldsRejoin
         | WidgetId::WorldsHostRescue

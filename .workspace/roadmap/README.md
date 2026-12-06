@@ -371,7 +371,7 @@ depends_on: [x0006]
 | x014f | — | done | 60秒オンメモリ音声リングバッファ（`VoiceClipRingBuffer`） | [x014f-client-voice-ring-buffer.md](slices/x014f-client-voice-ring-buffer.md) |
 | x0150 | — | done | 音声デバイス I/O＋Opus 境界（依存承認済み） | [x0150-client-audio-io-opus-backend.md](slices/x0150-client-audio-io-opus-backend.md) |
 | x0151 | — | done | Zenoh 音声送受信バス＋待機音も止めるローカルミュート | [x0151-client-zenoh-voice-bus-and-fast-mute.md](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md) |
-| x0152 | — | planned | パーソナルスペース減衰連動＋音声 UI（話者表示・PTT・Safe Mode・永続ブロック） | [x0152-client-personal-space-and-voice-ui.md](slices/x0152-client-personal-space-and-voice-ui.md) |
+| x0152 | — | planned | パーソナルスペース減衰連動＋音声 UI（話者表示・PTT・Safe Mode・永続ブロック）。**Phase 1 done**（フレンド判定・近接シールド結合・Voice UI・minor ロック）／Phase 2–3 planned | [x0152-client-personal-space-and-voice-ui.md](slices/x0152-client-personal-space-and-voice-ui.md) |
 | x0153 | — | planned | 任意添付の音声通報 API＋帰属検証・隔離保存 | [x0153-world-voice-report-api.md](slices/x0153-world-voice-report-api.md) |
 | x0154 | — | planned | 即時自衛後の通報 UI＋WAN E2E・実機計測 | [x0154-client-voice-report-ui-and-wan-e2e.md](slices/x0154-client-voice-report-ui-and-wan-e2e.md) |
 | x012a | — | done | Inspector ネット揮発スクラブ（`…/scrub` → Frame overlay） | [x012a-inspector-net-volatile-scrub.md](slices/x012a-inspector-net-volatile-scrub.md) |

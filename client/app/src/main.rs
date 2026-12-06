@@ -27,6 +27,8 @@ mod content_rating;
 mod context_radial;
 mod epoch_mirror;
 mod epoch_view;
+mod friend_cache;
+mod friend_refresh;
 mod host_supervisor;
 mod ime_candidates;
 mod intent_session;
@@ -40,12 +42,14 @@ mod operator_prefs;
 mod owned_prediction;
 mod peer_presence;
 mod pending_local_ops;
+mod personal_space;
 mod place_read;
 mod refresh_vault;
 mod render_wgpu;
 mod room;
 mod scene;
 mod sim_jitter;
+mod social_api;
 mod soft_lease_hint;
 mod spatial_lens;
 mod surface;
@@ -269,6 +273,7 @@ fn main() -> Result<()> {
         host_supervisor: Arc::new(crate::host_supervisor::HostSupervisor::default()),
         presence_peer_subs: Mutex::new(Vec::new()),
         presence_peer_sessions: Mutex::new(std::collections::HashMap::new()),
+        presence_peer_entities: Mutex::new(std::collections::HashMap::new()),
         voice: crate::voice_control::VoiceRuntime::default(),
         epoch: crate::epoch_view::EpochViewState::new(),
         owned_prediction: Mutex::new(crate::owned_prediction::OwnedPrediction::new()),

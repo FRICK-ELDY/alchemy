@@ -194,6 +194,55 @@ defmodule Auth.Social do
     end
   end
 
+  @max_friends_lookup 64
+
+  @doc "Upper bound of ids one `friends_among/2` call accepts."
+  @spec max_friends_lookup() :: pos_integer()
+  def max_friends_lookup, do: @max_friends_lookup
+
+  @doc """
+  Which of `ids` are accepted friends of `viewer_id` (x0152 personal-space shield).
+
+  Bounded read for the voice client: at most `max_friends_lookup/0` ids per call, one friend-list
+  query, and the answer is only ever **the viewer's own relation to the requested ids** — a
+  caller cannot learn who else is friends with whom. Entries that are not UUIDs (guests, typos,
+  non-strings) and unknown users are simply not friends; pending requests do not count.
+  Returned ids are the caller's original strings, in request order, without duplicates.
+  """
+  @spec friends_among(user_id(), list()) :: {:ok, [String.t()]} | {:error, :too_many}
+  def friends_among(viewer_id, ids) when is_list(ids) do
+    if length(Enum.take(ids, @max_friends_lookup + 1)) > @max_friends_lookup do
+      {:error, :too_many}
+    else
+      # Only well-formed ids other than the viewer can be friends; with none of those the friend
+      # list is not even read (no DB query for guest-only / empty lookups).
+      candidates =
+        ids
+        |> Enum.filter(&is_binary/1)
+        |> Enum.uniq()
+        |> Enum.flat_map(fn id ->
+          case cast_id(id) do
+            {:ok, uuid} -> [{id, uuid}]
+            _ -> []
+          end
+        end)
+        |> Enum.reject(fn {_id, uuid} -> same_user?(uuid, viewer_id) end)
+
+      case candidates do
+        [] ->
+          {:ok, []}
+
+        _ ->
+          friends = viewer_id |> friend_ids() |> MapSet.new()
+
+          found =
+            for {id, uuid} <- candidates, MapSet.member?(friends, uuid), do: id
+
+          {:ok, found}
+      end
+    end
+  end
+
   @doc "Accepted friends of `user_id` (other party ids)."
   @spec friend_ids(user_id()) :: [Ecto.UUID.t()]
   def friend_ids(user_id) do
@@ -377,6 +426,8 @@ defmodule Auth.Social do
   end
 
   defp cast_id(id), do: {:error, {:invalid_id, id}}
+
+  defp same_user?(uuid, viewer_id), do: cast_id(viewer_id) == {:ok, uuid}
 
   defp not_found?(error) do
     leaves =
