@@ -23,6 +23,7 @@ mod assets_fetch;
 mod auth;
 mod bus;
 mod clipboard;
+mod content_rating;
 mod context_radial;
 mod epoch_mirror;
 mod epoch_view;

@@ -206,7 +206,7 @@ enum AgeTier {
 | [x0145](slices/x0145-auth-age-tier-jwt.md) | `auth-age-tier-jwt` | done | 13歳未満拒否・JWT `age_tier`（`p2p_allowed` なし） |
 | [x0146](slices/x0146-world-content-rating-gate.md) | `world-content-rating-gate` | done | Room `content_rating`・カタログ除外・入室 Hard AccessGate |
 | [x0147](slices/x0147-world-rating-promote-evict.md) | `world-rating-promote-evict` | done | 昇格時 `room_key` epoch 回転 → 再発行で minor 拒否 |
-| [x0148](slices/x0148-client-minor-zoning-ui.md) | `client-minor-zoning-ui` | planned | minor UI 非表示・adult レーティング選択（最小） |
+| [x0148](slices/x0148-client-minor-zoning-ui.md) | `client-minor-zoning-ui` | done | minor UI 非表示・adult レーティング選択（最小） |
 
 依存: `x0144` → `x0145` → `x0146` → `x0147`；`x0148` は `x0145`+`x0146`。
 

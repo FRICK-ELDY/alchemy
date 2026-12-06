@@ -318,6 +318,15 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
     });
 }
 
+/// x0148: display name for a rating band (kept out of the wire module `content_rating`).
+fn rating_label(rating: ContentRating) -> &'static str {
+    match rating {
+        ContentRating::AllAges => "All ages",
+        ContentRating::AdultSocial => "Adult social",
+        ContentRating::Nsfw => "NSFW",
+    }
+}
+
 fn build_home_create_view(
     out: &mut AdaptedLayout,
     state: &DashState,
@@ -475,7 +484,17 @@ fn build_home_create_body(
     ry += 18.0;
 
     let access_rows = AccessLevel::ALL.len().div_ceil(2);
-    let avail = (body_y + body_h - 8.0 - ry).max(24.0 * access_rows as f32);
+    // x0148: adult-only content-rating picker sits under the access grid; reserve its band so
+    // the grid shrinks (row step clamps to 22..=28; `avail` floors at 24 px/row) instead of the
+    // picker falling off the panel (`x0148_create_panel_picker_fits_inside_panel`).
+    const RATING_ROW_H: f32 = 22.0;
+    let rating_picker = state.content_rating_picker_visible();
+    let rating_reserve = if rating_picker {
+        18.0 + RATING_ROW_H + 6.0
+    } else {
+        0.0
+    };
+    let avail = (body_y + body_h - 8.0 - ry - rating_reserve).max(24.0 * access_rows as f32);
     let row_step = (avail / access_rows as f32).clamp(22.0, 28.0);
     let row_h = (row_step - 2.0).max(20.0);
     let col_w = (right_w - 24.0 - 8.0) * 0.5;
@@ -500,5 +519,40 @@ fn build_home_create_body(
             0.9,
         );
         view.register_hit(id, row);
+    }
+
+    if rating_picker {
+        let ry = ry + access_rows as f32 * row_step + 6.0;
+        view.push_label(
+            Rect::new(right_x + 12.0, ry, right_w - 24.0, 16.0),
+            "Content rating (adult only)",
+            TEXT,
+            1.1,
+        );
+        let ry = ry + 18.0;
+        let n = ContentRating::ALL.len() as f32;
+        let gap = 6.0;
+        let col_w = ((right_w - 24.0 - gap * (n - 1.0)) / n).max(40.0);
+        // Only bands this viewer may hold; defence in depth with `DashState` clamp.
+        for (i, rating) in ContentRating::selectable_for(state.viewer_age_tier).enumerate() {
+            let id = rating_widget(rating);
+            let selected = state.home_content_rating == rating;
+            let row = Rect::new(
+                right_x + 12.0 + i as f32 * (col_w + gap),
+                ry,
+                col_w,
+                RATING_ROW_H,
+            );
+            let base = if selected { ACCENT } else { BTN };
+            view.push_rect(row, state.interact(id, base));
+            let mark = if selected { "(*)" } else { "( )" };
+            view.push_label(
+                Rect::new(row.x + 6.0, row.y + 3.0, row.w - 12.0, 16.0),
+                format!("{mark} {}", rating_label(rating)),
+                TEXT,
+                0.9,
+            );
+            view.register_hit(id, row);
+        }
     }
 }

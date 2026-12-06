@@ -2566,6 +2566,8 @@ pub fn run(
         .ok()
         .map(|g| (g.is_joined(), g.is_authenticated(), g.username.clone()))
         .unwrap_or((false, false, None));
+    // x0148: tier from the restored token (fail-closed → minor when none).
+    session_flow::sync_viewer_age_tier(&mut ui, &shared);
     // Boot never auto-joins; `joined` is defensive only (should be false at surface start).
     if joined {
         ui.state.home_logged_in_as = username;

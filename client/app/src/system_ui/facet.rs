@@ -201,6 +201,9 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::HomeAccessFollowers
         | WidgetId::HomeAccessFollowersPlus
         | WidgetId::HomeAccessPublic
+        | WidgetId::HomeRatingAllAges
+        | WidgetId::HomeRatingAdultSocial
+        | WidgetId::HomeRatingNsfw
         | WidgetId::HomeStartSession
         | WidgetId::OperatorOfficial
         | WidgetId::OperatorFederation

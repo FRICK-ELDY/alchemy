@@ -3,8 +3,10 @@
 //! Guarantees: create-with-visibility; owner visibility update; reports soft-skip distinctly;
 //! catalog list returns visible rooms only (no room_key / Token / wire_cap);
 //! Public catalog is `state=active` only; mine may include dormant (x0080).
+//! x0148: create sends `content_rating`; catalog rows can be re-filtered by age tier in the UI.
 //! Non-guarantees: room_id rename / Zenoh resubscribe; display-name persistence;
-//! Frame reachability from catalog rows.
+//! Frame reachability from catalog rows; content-rating enforcement (world AccessGate is the
+//! SSoT — UI filtering is a convenience layer, never a substitute).
 //!
 //! Ownership note (x0021 / x0037): host normally `POST /rooms` first (same account as client).
 //! Client may also `POST` when host has not created yet — then host must use the **same**
@@ -15,6 +17,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
 pub use crate::access_level::AccessLevel;
+use crate::content_rating::{catalog_row_visible, AgeTier, ContentRating};
 
 /// One visible room from `GET /api/v1/rooms` (x007c / x0080).
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -31,10 +34,19 @@ pub struct RoomSummary {
     /// x00a1 / #445: nominated candidate waiting for accept (prior host may still be live).
     #[serde(default)]
     pub handover_candidate_sub: Option<String>,
+    /// x0148: wire `content_rating`. Missing (older world) → `None` = `all_ages`.
+    #[serde(default)]
+    pub content_rating: Option<String>,
 }
 
 fn default_unknown_state() -> String {
     "unknown".into()
+}
+
+/// x0148: drop catalog rows `tier` must not see (UI-side second layer; world already excludes
+/// them for minors — x0146 — and still 403s direct entry). Fail-closed on unknown bands.
+pub fn retain_rooms_for_tier(rooms: &mut Vec<RoomSummary>, tier: AgeTier) {
+    rooms.retain(|r| catalog_row_visible(r.content_rating.as_deref(), tier));
 }
 
 /// Waiting Takeover CTA: unclaimed dormant only (#308 — claimed-dormant is not free).
@@ -111,11 +123,17 @@ pub enum VisibilityEnsure {
 /// - `201` create → [`VisibilityEnsure::Applied`]
 /// - `409` + owner PUT ok → [`VisibilityEnsure::Applied`]
 /// - `409` + PUT 403/404 → [`VisibilityEnsure::LeftExisting`] (join may still proceed)
+///
+/// x0148: `rating` is sent on **create only** (`content_rating`). An existing room keeps its
+/// rating (the owner-only promote API is x0147, not wired here). A minor creating an adult band
+/// is refused by world with 403 `content_rating_forbidden` — callers clamp first, but this
+/// function never relaxes that gate.
 pub fn ensure_room_visibility(
     world_url: &str,
     room_id: &str,
     access_token: &str,
     level: AccessLevel,
+    rating: ContentRating,
 ) -> Result<VisibilityEnsure> {
     let base = world_url.trim_end_matches('/');
     let authz = format!("Bearer {access_token}");
@@ -125,12 +143,13 @@ pub fn ensure_room_visibility(
     match ureq::post(&create_url)
         .set("content-type", "application/json")
         .set("authorization", &authz)
-        .send_json(serde_json::json!({
-            "room_id": room_id,
-            "visibility": visibility,
-        })) {
+        .send_json(create_room_body(room_id, level, rating))
+    {
         Ok(_) => {
-            log::info!("created room={room_id} visibility={visibility}");
+            log::info!(
+                "created room={room_id} visibility={visibility} content_rating={}",
+                rating.as_str()
+            );
             Ok(VisibilityEnsure::Applied)
         }
         Err(ureq::Error::Status(409, _)) => {
@@ -143,6 +162,15 @@ pub fn ensure_room_visibility(
         }
         Err(err) => Err(err).context("create room request failed"),
     }
+}
+
+/// `POST /api/v1/rooms` body (pure; unit-tested).
+fn create_room_body(room_id: &str, level: AccessLevel, rating: ContentRating) -> serde_json::Value {
+    serde_json::json!({
+        "room_id": room_id,
+        "visibility": level.as_str(),
+        "content_rating": rating.as_str(),
+    })
 }
 
 fn set_visibility(
@@ -343,7 +371,58 @@ mod tests {
             state: state.into(),
             active_host_sub: active_host_sub.map(str::to_string),
             handover_candidate_sub: handover_candidate_sub.map(str::to_string),
+            content_rating: None,
         }
+    }
+
+    #[test]
+    fn create_body_carries_content_rating() {
+        let body = create_room_body("r1", AccessLevel::Public, ContentRating::AdultSocial);
+        assert_eq!(body["room_id"], "r1");
+        assert_eq!(body["visibility"], "public");
+        assert_eq!(body["content_rating"], "adult_social");
+        let default = create_room_body("r1", AccessLevel::Friends, ContentRating::default());
+        assert_eq!(default["content_rating"], "all_ages");
+    }
+
+    #[test]
+    fn room_summary_content_rating_defaults_to_none() {
+        let old: RoomSummary = serde_json::from_str(
+            r#"{"room_id":"a","visibility":"public","owner_sub":"o","role_hint":"joinable"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.content_rating, None);
+        let nsfw: RoomSummary = serde_json::from_str(
+            r#"{"room_id":"a","visibility":"public","owner_sub":"o","role_hint":"joinable","content_rating":"nsfw"}"#,
+        )
+        .unwrap();
+        assert_eq!(nsfw.content_rating.as_deref(), Some("nsfw"));
+    }
+
+    #[test]
+    fn retain_rooms_for_tier_hides_adult_bands_from_minor() {
+        let mk = |id: &str, rating: Option<&str>| RoomSummary {
+            room_id: id.into(),
+            content_rating: rating.map(str::to_string),
+            ..summary("active", Some("h"), None)
+        };
+        let rooms = vec![
+            mk("old", None),
+            mk("all", Some("all_ages")),
+            mk("adult", Some("adult_social")),
+            mk("nsfw", Some("nsfw")),
+            mk("future", Some("future_band")),
+        ];
+
+        let mut minor = rooms.clone();
+        retain_rooms_for_tier(&mut minor, AgeTier::Minor);
+        let ids: Vec<&str> = minor.iter().map(|r| r.room_id.as_str()).collect();
+        assert_eq!(ids, ["old", "all"]);
+
+        let mut adult = rooms;
+        retain_rooms_for_tier(&mut adult, AgeTier::Adult);
+        let ids: Vec<&str> = adult.iter().map(|r| r.room_id.as_str()).collect();
+        assert_eq!(ids, ["old", "all", "adult", "nsfw"]);
     }
 
     #[test]
