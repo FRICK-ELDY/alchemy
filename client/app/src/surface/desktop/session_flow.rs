@@ -191,6 +191,7 @@ fn apply_auth_outcome(
         AuthJobOutcome::LoginOk { username } => {
             persist_session_prefs(ui, shared, &username);
             ui.state.home_logged_in_as = Some(username);
+            sync_viewer_age_tier(ui, shared);
             ui.state.home_password.clear();
             ui.state.home_create_open = false;
             ui.state.shell = OnboardingShell::MainHub;
@@ -203,6 +204,7 @@ fn apply_auth_outcome(
         AuthJobOutcome::RegisterOk { username } => {
             persist_session_prefs(ui, shared, &username);
             ui.state.home_logged_in_as = Some(username);
+            sync_viewer_age_tier(ui, shared);
             ui.state.home_password.clear();
             ui.state.home_create_open = false;
             ui.state.shell = OnboardingShell::MainHub;
@@ -299,6 +301,48 @@ fn apply_auth_outcome(
             }
         }
     }
+}
+
+/// x0148: `content_rating` to send on room create.
+///
+/// The picker selection counts only while the Home create panel is actually open; every other
+/// route (Settings Advanced Start, Worlds Host) creates `all_ages`. The value is then clamped
+/// to what the **token's** age tier may hold (minor → `all_ages`). World still gates (x0146).
+fn create_rating_for(ui: &SystemUi, access_token: &str) -> crate::content_rating::ContentRating {
+    let tier = crate::jwt_sub::age_tier_unverified(access_token);
+    let panel_open = ui.state.home_create_open
+        && ui.state.tab == DashTab::Home
+        && ui.state.shell == OnboardingShell::Dash;
+    resolve_create_rating(panel_open, ui.state.home_content_rating, tier)
+}
+
+/// Pure core of [`create_rating_for`] (unit-tested).
+fn resolve_create_rating(
+    panel_open: bool,
+    selected: crate::content_rating::ContentRating,
+    tier: crate::content_rating::AgeTier,
+) -> crate::content_rating::ContentRating {
+    if panel_open {
+        selected.clamp_for(tier)
+    } else {
+        crate::content_rating::ContentRating::AllAges
+    }
+}
+
+/// x0148: refresh the UI-visible age tier from the current access token (fail-closed → minor)
+/// and reset the create-rating selection to `all_ages`. Call after Login / Register / boot, so
+/// a previous account's selection never carries over. The UI tier is **not** re-read on silent
+/// token refresh; sends and catalog filtering re-evaluate the token every time.
+pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
+    let tier = shared
+        .auth
+        .lock()
+        .ok()
+        .and_then(|g| g.access_token.clone())
+        .map(|t| crate::jwt_sub::age_tier_unverified(&t))
+        .unwrap_or_default();
+    ui.state.home_content_rating = crate::content_rating::ContentRating::AllAges;
+    ui.state.apply_viewer_age_tier(tier);
 }
 
 fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
@@ -606,6 +650,7 @@ pub(super) fn start_session(
     shared.set_room_id(Arc::<str>::from(room.as_str()));
     ui.state.home_room_id = room;
     let level = ui.state.home_access_level;
+    let rating = create_rating_for(ui, &access);
     let shared_job = Arc::clone(shared);
     begin_enter_ui(
         ui,
@@ -632,6 +677,7 @@ pub(super) fn start_session(
             &shared_job.get_room_id(),
             &access,
             level,
+            rating,
         )
         .map_err(|e| format!("{e:#}"));
         if !shared_job.auth_work_is_current(epoch) {
@@ -2026,6 +2072,9 @@ fn start_worlds_host(
         return;
     };
     let level = ui.state.home_access_level;
+    // Host / Rescue / Takeover never intend to create a room; if the row is gone and the POST
+    // creates it anyway, it is `all_ages` regardless of any stale picker state (x0148).
+    let rating = crate::content_rating::ContentRating::AllAges;
     // MVP vs slice: leave → spawn → rejoin (not stay-joined rescue).
     leave_room(shared, zenoh);
     shared.set_room_id(Arc::<str>::from(room_id.as_str()));
@@ -2054,7 +2103,7 @@ fn start_worlds_host(
         let world_url = shared_job.get_world_url();
         let room_id = shared_job.get_room_id();
         let visibility =
-            world_api::ensure_room_visibility(&world_url, room_id.as_ref(), &access, level)
+            world_api::ensure_room_visibility(&world_url, room_id.as_ref(), &access, level, rating)
                 .map_err(|e| format!("{e:#}"));
         if !shared_job.auth_work_is_current(epoch) {
             return;
@@ -2264,7 +2313,14 @@ pub(super) fn start_worlds_catalog_refresh(
     let epoch = arm_auth_job(shared, auth_job, rx);
     spawn_auth_http(move || {
         let world_url = shared_job.get_world_url();
-        let result = world_api::list_rooms(&world_url, &access, mine).map_err(|e| format!("{e:#}"));
+        // x0148: second layer after world's catalog filter (fail-closed on missing claim).
+        let tier = crate::jwt_sub::age_tier_unverified(&access);
+        let result = world_api::list_rooms(&world_url, &access, mine)
+            .map(|mut rooms| {
+                world_api::retain_rooms_for_tier(&mut rooms, tier);
+                rooms
+            })
+            .map_err(|e| format!("{e:#}"));
         if shared_job.auth_work_is_current(epoch) {
             let _ = tx.send(AuthJobOutcome::WorldsList {
                 result,
@@ -2362,8 +2418,68 @@ pub(super) fn poll_mtls_reopen(shared: &Arc<SharedState>, zenoh: &mut Option<zen
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare_worlds_peer_ui, worlds_list_matches_hub_tab};
-    use crate::system_ui::{MainHubTab, SystemUi, UiAction, WorldsPeerRequest};
+    use super::{
+        create_rating_for, prepare_worlds_peer_ui, resolve_create_rating,
+        worlds_list_matches_hub_tab,
+    };
+    use crate::content_rating::{AgeTier, ContentRating};
+    use crate::system_ui::{
+        DashTab, MainHubTab, OnboardingShell, SystemUi, UiAction, WorldsPeerRequest,
+    };
+
+    fn token_for_tier(tier: &str) -> String {
+        // {"sub":"u","age_tier":"adult"} / {"sub":"u","age_tier":"minor"}
+        let payload = match tier {
+            "adult" => "eyJzdWIiOiJ1IiwiYWdlX3RpZXIiOiJhZHVsdCJ9",
+            _ => "eyJzdWIiOiJ1IiwiYWdlX3RpZXIiOiJtaW5vciJ9",
+        };
+        format!("eyJhbGciOiJub25lIn0.{payload}.sig")
+    }
+
+    #[test]
+    fn x0148_create_rating_requires_open_panel_and_clamps_to_tier() {
+        // Panel closed → all_ages even for an adult selection.
+        assert_eq!(
+            resolve_create_rating(false, ContentRating::Nsfw, AgeTier::Adult),
+            ContentRating::AllAges
+        );
+        // Panel open: adult keeps the pick, minor is clamped.
+        assert_eq!(
+            resolve_create_rating(true, ContentRating::AdultSocial, AgeTier::Adult),
+            ContentRating::AdultSocial
+        );
+        assert_eq!(
+            resolve_create_rating(true, ContentRating::Nsfw, AgeTier::Minor),
+            ContentRating::AllAges
+        );
+    }
+
+    #[test]
+    fn x0148_create_rating_for_reads_panel_state_and_token_tier() {
+        let mut ui = SystemUi::new();
+        ui.state.home_content_rating = ContentRating::Nsfw;
+        let adult = token_for_tier("adult");
+        let minor = token_for_tier("minor");
+
+        // Create panel not open (Settings Advanced Start / Worlds Host path).
+        ui.state.home_create_open = false;
+        ui.state.tab = DashTab::Home;
+        ui.state.shell = OnboardingShell::Dash;
+        assert_eq!(create_rating_for(&ui, &adult), ContentRating::AllAges);
+
+        // Open panel on Home / Dash → adult pick is sent; minor token clamps it.
+        ui.state.home_create_open = true;
+        assert_eq!(create_rating_for(&ui, &adult), ContentRating::Nsfw);
+        assert_eq!(create_rating_for(&ui, &minor), ContentRating::AllAges);
+        assert_eq!(create_rating_for(&ui, "garbage"), ContentRating::AllAges);
+
+        // Panel flag lingering while another tab / shell is showing → not a create.
+        ui.state.tab = DashTab::Settings;
+        assert_eq!(create_rating_for(&ui, &adult), ContentRating::AllAges);
+        ui.state.tab = DashTab::Home;
+        ui.state.shell = OnboardingShell::MainHub;
+        assert_eq!(create_rating_for(&ui, &adult), ContentRating::AllAges);
+    }
 
     #[test]
     fn first_live_frame_keeps_dash_open_after_user_esc_toggle() {

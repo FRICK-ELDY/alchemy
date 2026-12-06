@@ -136,6 +136,10 @@ pub enum WidgetId {
     HomeAccessFollowers,
     HomeAccessFollowersPlus,
     HomeAccessPublic,
+    /// x0148: room `content_rating` picker (adult only; absent for minor).
+    HomeRatingAllAges,
+    HomeRatingAdultSocial,
+    HomeRatingNsfw,
     HomeStartSession,
     /// Settings advanced room controls (x007c Phase 4).
     SettingsRoomId,

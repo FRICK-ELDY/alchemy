@@ -5,6 +5,8 @@
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+use crate::content_rating::AgeTier;
+
 #[derive(Debug, Deserialize)]
 struct ClaimsSub {
     sub: String,
@@ -23,6 +25,24 @@ pub fn sub_unverified(token: &str) -> Result<String> {
         bail!("JWT sub is empty");
     }
     Ok(claims.sub)
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaimsAgeTier {
+    #[serde(default)]
+    age_tier: Option<String>,
+}
+
+/// Decode JWT payload and return the `age_tier` bucket (x0148). Does **not** verify the signature.
+///
+/// Fail-closed: only the exact claim `"adult"` yields [`AgeTier::Adult`]; a malformed token,
+/// missing / unknown claim, or non-string claim all read as [`AgeTier::Minor`]. UI hint only —
+/// the world AccessGate (x0146) is the enforcement point.
+pub fn age_tier_unverified(token: &str) -> AgeTier {
+    match payload_unverified::<ClaimsAgeTier>(token) {
+        Ok(c) => AgeTier::from_claim(c.age_tier.as_deref()),
+        Err(_) => AgeTier::Minor,
+    }
 }
 
 /// Decode JWT payload and return `(sub, jti)` for liveliness binding (x0022).
@@ -118,5 +138,34 @@ mod tests {
         let (sub, jti) = sub_jti_unverified(token).unwrap();
         assert_eq!(sub, "user-1");
         assert_eq!(jti, "tok-9");
+    }
+
+    fn token_with_payload(payload_b64: &str) -> String {
+        format!("eyJhbGciOiJub25lIn0.{payload_b64}.sig")
+    }
+
+    #[test]
+    fn age_tier_adult_only_for_exact_claim() {
+        // {"sub":"u","age_tier":"adult"}
+        let adult = token_with_payload("eyJzdWIiOiJ1IiwiYWdlX3RpZXIiOiJhZHVsdCJ9");
+        assert_eq!(age_tier_unverified(&adult), AgeTier::Adult);
+        // {"sub":"u","age_tier":"minor"}
+        let minor = token_with_payload("eyJzdWIiOiJ1IiwiYWdlX3RpZXIiOiJtaW5vciJ9");
+        assert_eq!(age_tier_unverified(&minor), AgeTier::Minor);
+        // {"sub":"u","age_tier":"Adult"} — case-sensitive like world `AgeTier`
+        let cased = token_with_payload("eyJzdWIiOiJ1IiwiYWdlX3RpZXIiOiJBZHVsdCJ9");
+        assert_eq!(age_tier_unverified(&cased), AgeTier::Minor);
+    }
+
+    #[test]
+    fn age_tier_missing_or_malformed_is_minor() {
+        // {"sub":"u"}
+        let missing = token_with_payload("eyJzdWIiOiJ1In0");
+        assert_eq!(age_tier_unverified(&missing), AgeTier::Minor);
+        // {"sub":"u","age_tier":1} — non-string claim
+        let wrong_type = token_with_payload("eyJzdWIiOiJ1IiwiYWdlX3RpZXIiOjF9");
+        assert_eq!(age_tier_unverified(&wrong_type), AgeTier::Minor);
+        assert_eq!(age_tier_unverified("not-a-jwt"), AgeTier::Minor);
+        assert_eq!(age_tier_unverified(""), AgeTier::Minor);
     }
 }

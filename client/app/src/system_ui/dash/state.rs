@@ -6,6 +6,7 @@
 use super::super::layout::{Color, Rect, WidgetId};
 use super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
 use crate::access_level::AccessLevel;
+use crate::content_rating::{AgeTier, ContentRating};
 use crate::operator_prefs::{
     expand_custom, ConnectionProfile, Endpoints, OperatorKind, CUSTOM_DEFAULT_HOST,
 };
@@ -228,6 +229,11 @@ pub struct DashState {
     pub home_create_open: bool,
     pub home_session_name: String,
     pub home_access_level: AccessLevel,
+    /// x0148: room `content_rating` sent on create. Never holds an adult band for a minor tier
+    /// (see [`DashState::apply_viewer_age_tier`]); world AccessGate remains the SSoT (x0146).
+    pub home_content_rating: ContentRating,
+    /// x0148: viewer age tier from the (unverified) JWT claim; fail-closed `Minor`. UI hint only.
+    pub viewer_age_tier: AgeTier,
     /// Zenoh / world `room_id` (from env); shown read-only on create panel.
     pub home_room_id: String,
     /// When false (XR), local HTTP is off; Start/Join/Worlds/Kick delegate to Desktop
@@ -395,6 +401,8 @@ impl Default for DashState {
             home_create_open: false,
             home_session_name: "FRICK World".into(),
             home_access_level: AccessLevel::Public,
+            home_content_rating: ContentRating::default(),
+            viewer_age_tier: AgeTier::default(),
             home_room_id: "local".into(),
             home_session_actions_enabled: true,
             shell: OnboardingShell::Step1Operator,
@@ -511,6 +519,8 @@ pub struct SharedDashLogic {
     pub home_create_open: bool,
     pub home_session_name: String,
     pub home_access_level: AccessLevel,
+    pub home_content_rating: ContentRating,
+    pub viewer_age_tier: AgeTier,
     pub home_room_id: String,
     pub operator: OperatorKind,
     pub custom_host: String,
@@ -648,6 +658,8 @@ impl SharedDashLogic {
             home_create_open: s.home_create_open,
             home_session_name: s.home_session_name.clone(),
             home_access_level: s.home_access_level,
+            home_content_rating: s.home_content_rating,
+            viewer_age_tier: s.viewer_age_tier,
             home_room_id: s.home_room_id.clone(),
             operator: s.operator,
             custom_host: s.custom_host.clone(),
@@ -757,6 +769,9 @@ impl SharedDashLogic {
             && self.home_create_open == s.home_create_open
             && self.home_session_name == s.home_session_name
             && self.home_access_level == s.home_access_level
+            && self.home_content_rating == s.home_content_rating
+            // x0148: tier is Desktop-authored (XR never pushes it) — XR must not see a diff here.
+            && (!s.home_session_actions_enabled || self.viewer_age_tier == s.viewer_age_tier)
             && self.home_room_id == s.home_room_id
             && self.operator == s.operator
             && self.custom_host == s.custom_host
@@ -820,6 +835,12 @@ impl SharedDashLogic {
         self.home_create_open = s.home_create_open;
         self.home_session_name = s.home_session_name.clone();
         self.home_access_level = s.home_access_level;
+        self.home_content_rating = s.home_content_rating;
+        // x0148: Desktop holds the token and is the only writer of the tier (like `worlds_*`);
+        // a stale / token-less XR push must not flip it back to Adult.
+        if s.home_session_actions_enabled {
+            self.viewer_age_tier = s.viewer_age_tier;
+        }
         self.home_room_id = s.home_room_id.clone();
         self.operator = s.operator;
         self.custom_host = s.custom_host.clone();
@@ -1030,6 +1051,18 @@ impl SharedDashLogic {
         }
         if s.home_access_level != self.home_access_level {
             s.home_access_level = self.home_access_level;
+            changed = true;
+        }
+        // Desktop never adopts a peer's tier (XR has no token); XR latches Desktop's tier.
+        if !s.home_session_actions_enabled && s.viewer_age_tier != self.viewer_age_tier {
+            s.viewer_age_tier = self.viewer_age_tier;
+            changed = true;
+        }
+        // Re-clamp against *this* side's tier (Desktop: token-derived), so a peer that sends
+        // `rating=nsfw` cannot raise a minor Desktop's selection.
+        let want_rating = self.home_content_rating.clamp_for(s.viewer_age_tier);
+        if s.home_content_rating != want_rating {
+            s.home_content_rating = want_rating;
             changed = true;
         }
         if s.home_room_id != self.home_room_id {
@@ -1492,6 +1525,18 @@ impl DashState {
 }
 
 impl DashState {
+    /// x0148: store the viewer's age tier and drop an adult create-rating a minor cannot hold.
+    pub fn apply_viewer_age_tier(&mut self, tier: AgeTier) {
+        self.viewer_age_tier = tier;
+        self.home_content_rating = self.home_content_rating.clamp_for(tier);
+    }
+
+    /// x0148: show the create-panel rating picker only to a signed-in adult.
+    /// A minor sees no adult band (nothing to choose; room is created `all_ages`).
+    pub fn content_rating_picker_visible(&self) -> bool {
+        self.home_logged_in_as.is_some() && self.viewer_age_tier.is_adult()
+    }
+
     /// True while Join/Host has an active room session (Waiting / Live / KeyStale / Entering).
     pub fn session_shell_active(&self) -> bool {
         self.session_enter_active
@@ -1837,4 +1882,19 @@ pub fn access_level_from_widget(id: WidgetId) -> Option<AccessLevel> {
     AccessLevel::ALL
         .into_iter()
         .find(|level| access_widget(*level) == id)
+}
+
+/// x0148: Home create-panel widget for each room `content_rating` band.
+pub fn rating_widget(rating: ContentRating) -> WidgetId {
+    match rating {
+        ContentRating::AllAges => WidgetId::HomeRatingAllAges,
+        ContentRating::AdultSocial => WidgetId::HomeRatingAdultSocial,
+        ContentRating::Nsfw => WidgetId::HomeRatingNsfw,
+    }
+}
+
+pub fn rating_from_widget(id: WidgetId) -> Option<ContentRating> {
+    ContentRating::ALL
+        .into_iter()
+        .find(|rating| rating_widget(*rating) == id)
 }

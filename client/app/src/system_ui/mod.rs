@@ -37,9 +37,9 @@ mod worlds_peer;
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;
 pub use dash::{
-    access_level_from_widget, fresh_create_room_id, CustomEndpointField, DashState, DashTab,
-    HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab, SharedDashStore,
-    INTENT_BIND_PENDING_STATUS, SESSION_NAME_MAX,
+    access_level_from_widget, fresh_create_room_id, rating_from_widget, CustomEndpointField,
+    DashState, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab,
+    SharedDashStore, INTENT_BIND_PENDING_STATUS, SESSION_NAME_MAX,
 };
 #[allow(unused_imports)] // re-export for surfaces / tests
 pub use dash_panel::{DashPackKey, DashPanelPack};
@@ -51,6 +51,7 @@ pub use worlds_peer::{rematch_worlds_selection, WorldsMirror, WorldsPeerRequest}
 
 use std::sync::Mutex;
 
+use crate::content_rating::ContentRating;
 use crate::ime_candidates::{build_candidates_view, CandidatesState};
 use crate::operator_prefs::OperatorKind;
 use crate::scene::SharedState;
@@ -1188,6 +1189,17 @@ impl SystemUi {
             self.rebuild();
             return UiAction::None;
         }
+        if let Some(rating) = rating_from_widget(hit) {
+            // x0148: UI gate only — a minor cannot pick an adult band (world 403s regardless).
+            if self.state.content_rating_picker_visible()
+                && rating.allowed_for(self.state.viewer_age_tier)
+            {
+                self.state.home_content_rating = rating;
+                self.mark_dash_form_dirty();
+                self.rebuild();
+            }
+            return UiAction::None;
+        }
         match hit {
             // Retired from top chrome (x0140); keep arm for exhaustiveness.
             WidgetId::CloseSession => UiAction::None,
@@ -1292,6 +1304,8 @@ impl SystemUi {
                 // Mint a fresh room_id so Start creates DemoScene - do not reuse `local`
                 // (existing rooms keep take-out/despawn history in world DB).
                 self.state.home_room_id = dash::fresh_create_room_id();
+                // x0148: each Create starts at the safest band; adults opt up explicitly.
+                self.state.home_content_rating = ContentRating::AllAges;
                 self.state.home_create_open = true;
                 self.state.tab = DashTab::Home;
                 self.state.shell = OnboardingShell::Dash;
@@ -2189,7 +2203,11 @@ impl SystemUi {
             | WidgetId::HomeAccessFriendsPlus
             | WidgetId::HomeAccessFollowers
             | WidgetId::HomeAccessFollowersPlus
-            | WidgetId::HomeAccessPublic => UiAction::None,
+            | WidgetId::HomeAccessPublic
+            // x0148: content-rating widgets handled above via `rating_from_widget`.
+            | WidgetId::HomeRatingAllAges
+            | WidgetId::HomeRatingAdultSocial
+            | WidgetId::HomeRatingNsfw => UiAction::None,
             WidgetId::Mic
             | WidgetId::MicOff
             | WidgetId::Volume
@@ -2541,6 +2559,7 @@ fn chrono_lite_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content_rating::AgeTier;
     use crate::spatial_lens::InteractionLaserConfig;
     use crate::system_ui::layout::Rect;
 
@@ -4724,6 +4743,153 @@ mod tests {
         let _ = ui.on_click(create.x + 1.0, create.y + 1.0);
         assert!(ui.state.home_create_open);
         assert_eq!(ui.state.shell, OnboardingShell::Dash);
+    }
+
+    /// x0148: signed-in Home create panel at `w × h`.
+    fn create_panel_ui(tier: AgeTier, w: f32, h: f32) -> SystemUi {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Home;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.home_create_open = true;
+        ui.state.canvas_w = w;
+        ui.state.canvas_h = h;
+        ui.state.apply_viewer_age_tier(tier);
+        ui.rebuild();
+        ui
+    }
+
+    const RATING_WIDGETS: [WidgetId; 3] = [
+        WidgetId::HomeRatingAllAges,
+        WidgetId::HomeRatingAdultSocial,
+        WidgetId::HomeRatingNsfw,
+    ];
+
+    #[test]
+    fn x0148_minor_create_panel_has_no_rating_picker() {
+        for (w, h) in [(960.0, 540.0), (1280.0, 720.0)] {
+            let ui = create_panel_ui(AgeTier::Minor, w, h);
+            for id in RATING_WIDGETS {
+                assert!(
+                    !page_has_hit(&ui, id),
+                    "minor must not see {id:?} at {w}x{h}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn x0148_adult_create_panel_picks_rating_and_keeps_access_grid() {
+        for (w, h) in [(960.0, 540.0), (1280.0, 720.0)] {
+            let mut ui = create_panel_ui(AgeTier::Adult, w, h);
+            for id in RATING_WIDGETS {
+                assert!(page_has_hit(&ui, id), "adult must see {id:?} at {w}x{h}");
+            }
+            assert!(
+                page_has_hit(&ui, WidgetId::HomeAccessPublic),
+                "access grid must stay reachable at {w}x{h}"
+            );
+            assert_eq!(ui.state.home_content_rating, ContentRating::AllAges);
+            let nsfw = page_hit_rect(&ui, WidgetId::HomeRatingNsfw).expect("nsfw");
+            let _ = ui.on_click(nsfw.x + 1.0, nsfw.y + 1.0);
+            assert_eq!(ui.state.home_content_rating, ContentRating::Nsfw);
+            let all = page_hit_rect(&ui, WidgetId::HomeRatingAllAges).expect("all ages");
+            let _ = ui.on_click(all.x + 1.0, all.y + 1.0);
+            assert_eq!(ui.state.home_content_rating, ContentRating::AllAges);
+        }
+    }
+
+    #[test]
+    fn x0148_viewer_age_tier_downgrade_clamps_adult_selection() {
+        let mut ui = create_panel_ui(AgeTier::Adult, 1280.0, 720.0);
+        ui.state.home_content_rating = ContentRating::AdultSocial;
+        // Account switch / re-login as a minor must not keep an adult band selected.
+        ui.state.apply_viewer_age_tier(AgeTier::Minor);
+        assert_eq!(ui.state.home_content_rating, ContentRating::AllAges);
+        ui.rebuild();
+        for id in RATING_WIDGETS {
+            assert!(!page_has_hit(&ui, id));
+        }
+    }
+
+    #[test]
+    fn x0148_desktop_never_adopts_peer_tier_or_adult_rating() {
+        // XR (no token) pushes a form claiming Adult + Nsfw.
+        let mut xr = DashState {
+            home_session_actions_enabled: false,
+            ..DashState::default()
+        };
+        xr.viewer_age_tier = AgeTier::Adult;
+        xr.home_content_rating = ContentRating::Nsfw;
+        let forged = SharedDashLogic::from_state(&xr);
+
+        // Desktop holds a minor token.
+        let mut desktop = DashState::default();
+        assert!(desktop.home_session_actions_enabled);
+        desktop.home_logged_in_as = Some("alice".into());
+        desktop.apply_viewer_age_tier(AgeTier::Minor);
+        forged.apply_form_to(&mut desktop);
+        assert_eq!(desktop.viewer_age_tier, AgeTier::Minor);
+        assert_eq!(desktop.home_content_rating, ContentRating::AllAges);
+        assert!(!desktop.content_rating_picker_visible());
+    }
+
+    #[test]
+    fn x0148_xr_latches_desktop_tier_and_only_desktop_writes_it() {
+        let mut desktop = DashState::default();
+        desktop.apply_viewer_age_tier(AgeTier::Adult);
+        let mut store = SharedDashLogic::from_state(&desktop);
+        assert_eq!(store.viewer_age_tier, AgeTier::Adult);
+
+        // XR latches Desktop's tier from the store.
+        let mut xr = DashState {
+            home_session_actions_enabled: false,
+            ..DashState::default()
+        };
+        assert!(store.apply_form_to(&mut xr));
+        assert_eq!(xr.viewer_age_tier, AgeTier::Adult);
+        // XR's own push must not overwrite the store tier (nor count as a diff).
+        xr.viewer_age_tier = AgeTier::Minor;
+        assert!(store.form_eq(&xr));
+        store.write_form_from(&xr);
+        assert_eq!(store.viewer_age_tier, AgeTier::Adult);
+    }
+
+    #[test]
+    fn x0148_create_panel_picker_fits_inside_panel() {
+        for (w, h) in [(960.0, 540.0), (1280.0, 720.0)] {
+            let ui = create_panel_ui(AgeTier::Adult, w, h);
+            // Start button is anchored 8 px above the create body's bottom edge.
+            let start = page_hit_rect(&ui, WidgetId::HomeStartSession).expect("start");
+            let panel_bottom = start.y + start.h + 8.0;
+            let all = page_hit_rect(&ui, WidgetId::HomeRatingAllAges).expect("all ages");
+            let social = page_hit_rect(&ui, WidgetId::HomeRatingAdultSocial).expect("social");
+            let nsfw = page_hit_rect(&ui, WidgetId::HomeRatingNsfw).expect("nsfw");
+            for r in [all, social, nsfw] {
+                assert!(
+                    r.y + r.h <= panel_bottom + 0.5,
+                    "rating row clipped at {w}x{h}: bottom {} > panel {}",
+                    r.y + r.h,
+                    panel_bottom
+                );
+                // "(*) Adult social" at 0.9 needs roughly 110 px.
+                assert!(r.w >= 100.0, "rating button too narrow at {w}x{h}: {}", r.w);
+            }
+            assert!(all.x + all.w <= social.x && social.x + social.w <= nsfw.x);
+        }
+    }
+
+    #[test]
+    fn x0148_picker_requires_signed_in_adult() {
+        let mut state = DashState::default();
+        state.viewer_age_tier = AgeTier::Adult;
+        state.home_logged_in_as = None;
+        assert!(!state.content_rating_picker_visible());
+        state.home_logged_in_as = Some("alice".into());
+        assert!(state.content_rating_picker_visible());
+        state.apply_viewer_age_tier(AgeTier::Minor);
+        assert!(!state.content_rating_picker_visible());
     }
 
     #[test]

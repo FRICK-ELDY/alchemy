@@ -31,8 +31,9 @@ pub(crate) use self::state::fold_chrome_ascii_punct;
 pub use self::state::interact_color;
 pub use self::state::{
     access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge,
-    CustomEndpointField, DashState, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell,
-    RoomSubTab, SharedDashLogic, SharedDashStore, SESSION_NAME_MAX,
+    rating_from_widget, rating_widget, CustomEndpointField, DashState, DashTab, HomeField,
+    HomeMode, MainHubTab, OnboardingShell, RoomSubTab, SharedDashLogic, SharedDashStore,
+    SESSION_NAME_MAX,
 };
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
@@ -54,6 +55,7 @@ use super::facet::{facet_of, DashRoot, FacetId};
 use super::layout::{Color, Rect, WidgetId};
 use super::paint::{AdaptedLayout, AdaptedViewBuilder};
 use crate::access_level::AccessLevel;
+use crate::content_rating::ContentRating;
 #[allow(unused_imports)]
 use crate::operator_prefs::{
     expand_custom, OperatorKind, CUSTOM_DEFAULT_HOST, FRICK_PUBLIC_DISPLAY_HOST,
