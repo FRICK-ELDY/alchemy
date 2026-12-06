@@ -865,11 +865,14 @@ dependencies = [
 name = "client"
 version = "0.1.0"
 dependencies = [
+ "alchemy-audio-core",
+ "alchemy-audio-io",
  "alchemy-client-trust",
  "alchemy-protocol",
  "alchemy-shared-sim",
  "alchemy-ui-core",
  "alchemy-ui-text",
+ "alchemy-voice-clip",
  "anyhow",
  "ash",
  "base64 0.22.1",

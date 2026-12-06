@@ -11,7 +11,7 @@
 //! - Forward secrecy, rotation ceremonies, hardware-backed keys.
 //! - SceneManifest-driven content (P4).
 
-use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, Verifier};
 use prost::Message;
 use rand::rngs::OsRng;
 
@@ -20,7 +20,9 @@ use crate::{
     SceneManifest, SimEntity, SimState,
 };
 
-pub use ed25519_dalek::{SigningKey, SIGNATURE_LENGTH};
+// `VerifyingKey` is re-exported so clients can cache a parsed `session_pub`
+// (`audio_wire::parse_session_pub`) without depending on `ed25519_dalek` (x0151).
+pub use ed25519_dalek::{SigningKey, VerifyingKey, SIGNATURE_LENGTH};
 
 pub const PUBLIC_KEY_LENGTH: usize = 32;
 

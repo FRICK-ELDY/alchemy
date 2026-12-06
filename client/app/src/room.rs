@@ -49,6 +49,7 @@ use zenoh::Wait;
 
 use crate::assets_fetch::{load_auth_mesh, try_place_read_for_mesh, AuthMeshLoad};
 use crate::auth;
+use crate::bus::audio::spawn_audio_bus;
 use crate::bus::edit::spawn_edit_commit_subscriber;
 use crate::bus::frame::{spawn_cell_interest_subscriber, spawn_frame_subscriber};
 use crate::bus::input::spawn_input_publisher;
@@ -492,6 +493,11 @@ pub(crate) fn ensure_room_bus(
     if let Err(err) = started {
         shared.room_bus_started.store(false, Ordering::SeqCst);
         return Err(err);
+    }
+    // Voice is optional: a failure (no audio device layer, Zenoh declare error) never fails the
+    // room bus (x0151).
+    if let Err(err) = spawn_audio_bus(session.clone(), Arc::clone(shared)) {
+        log::warn!("voice bus not started: {err:#}");
     }
     Ok(true)
 }

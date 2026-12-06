@@ -1,6 +1,6 @@
 # x0151 — Zenoh 音声送受信バスと即時ローカルミュート（Fast Discard）
 
-> **ID:** `x0151` · **slug:** `client-zenoh-voice-bus-and-fast-mute` · **status:** `planned` · **area:** `[client, zenoh, docs]` · **depends_on:** `[x014b, x014d, x014e, x014f, x0150]`
+> **ID:** `x0151` · **slug:** `client-zenoh-voice-bus-and-fast-mute` · **status:** `done` · **area:** `[client, zenoh, docs]` · **depends_on:** `[x014b, x014d, x014e, x014f, x0150]`
 
 体感 1 文: Relay 経由で会話でき、相手をミュートすると受信とアプリ内の待機音が止まる。
 
@@ -28,7 +28,7 @@
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | `bus::audio` 送受信 + Fast Discard + 署名検証ゲート + ローカル2クライアント疎通・偽署名破棄テスト | planned |
+| 1 | `bus::audio` 送受信 + Fast Discard + 署名検証ゲート + ローカル2クライアント疎通・偽署名破棄テスト | **done** |
 
 ## 完了条件
 

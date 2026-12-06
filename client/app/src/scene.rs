@@ -610,6 +610,8 @@ pub struct SharedState {
     /// Peer `sub → (entity_id, session_pub)` from verified Presence (x014d; voice verify in x0151).
     pub presence_peer_sessions:
         Mutex<std::collections::HashMap<String, crate::peer_presence::PeerSession>>,
+    /// Voice policy (mute / block / mic) + RAM-only report ring (x0151). Cleared on Leave.
+    pub voice: crate::voice_control::VoiceRuntime,
     /// Zero-Base Epoch Prev/Curr snapshots + Hierarchy / X-Ray (Ring 3 view).
     pub epoch: crate::epoch_view::EpochViewState,
     /// Local user_root / Grab prediction vs host authority (x00ab).
@@ -672,8 +674,6 @@ impl SharedState {
 
     /// Announced `(entity_id, session_pub)` for a remote peer `sub` (x014d).
     /// `None` if the peer is unknown or the host has not announced its key.
-    // Consumer lands with x0151 (voice receive); covered by unit tests until then.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn peer_session(&self, sub: &str) -> Option<crate::peer_presence::PeerSession> {
         self.presence_peer_sessions
             .lock()
@@ -1706,6 +1706,7 @@ impl SharedState {
         if let Ok(mut peers) = self.presence_peer_sessions.lock() {
             peers.clear();
         }
+        self.voice.on_room_left();
         if let Ok(mut world) = self.world.lock() {
             *world = WorldView::default();
         }
@@ -3367,6 +3368,24 @@ mod eye_display_tests {
         assert!(
             call < next_fn,
             "leave_room_local must call reset_camera_look(&self.look) (#327)"
+        );
+    }
+
+    /// Wiring (x0151): Leave stops the voice threads and frees the report ring
+    /// (`VoiceRuntime::on_room_left` behavior is covered in `voice_control` / `bus::audio`).
+    #[test]
+    fn leave_room_local_ends_voice() {
+        let src = include_str!("scene.rs");
+        let leave = src
+            .find("pub fn leave_room_local(&self)")
+            .expect("leave_room_local");
+        let call = src[leave..]
+            .find("self.voice.on_room_left()")
+            .expect("voice.on_room_left call inside leave_room_local");
+        let next_fn = src[leave + 1..].find("\n    pub fn ").unwrap_or(usize::MAX);
+        assert!(
+            call < next_fn,
+            "leave_room_local must call self.voice.on_room_left() (x0151)"
         );
     }
 }

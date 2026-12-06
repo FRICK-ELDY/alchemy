@@ -6,6 +6,7 @@
 //! inventory JSON helpers) reuse the same key with a separate `control_seq` — no Room Token on Zenoh.
 //! Non-guarantees: host acceptance ack (Zenoh put ≠ verify); key persistence across restart.
 
+use alchemy_protocol::audio_wire::{sign_audio_checkpoint, sign_audio_frame, AudioWireError};
 use alchemy_protocol::control_plane::{self, ControlPose};
 use alchemy_protocol::edit_op::Op;
 use alchemy_protocol::wire_crypto::{
@@ -13,9 +14,20 @@ use alchemy_protocol::wire_crypto::{
     sign_inspector_pos_scrub, SigningKey,
 };
 use alchemy_protocol::{
-    EditDespawn, EditOp, EditProposal, EditSave, EditSpawn, InputEvent, InspectorPosScrub,
+    AudioCheckpoint, AudioFrame, EditDespawn, EditOp, EditProposal, EditSave, EditSpawn,
+    InputEvent, InspectorPosScrub,
 };
 use base64::Engine;
+
+/// Why a voice frame / checkpoint was not signed (x0151).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioSignError {
+    /// No Intent session is installed (Leave / not joined).
+    NoSession,
+    /// The Intent session key changed since the caller's snapshot (host-generation rotate).
+    KeyRotated,
+    Wire(AudioWireError),
+}
 
 /// Successful Zenoh puts that must still include `room_token` after join / refresh.
 /// Covers put failure retries and brief host reject windows without an ack channel.
@@ -90,6 +102,40 @@ impl IntentSession {
     /// Raw 32-byte Ed25519 public key (Intent `session_pub`).
     pub fn session_pub(&self) -> [u8; 32] {
         self.key.verifying_key().to_bytes()
+    }
+
+    /// Sign a voice frame in place (x0151). Fails closed when this session's key is not
+    /// `expect_pub` (the key rotated since the caller captured its snapshot), so a frame is never
+    /// signed under a key that differs from the `session_pub` it is attributed to.
+    pub fn sign_audio_frame(
+        &self,
+        expect_pub: &[u8; 32],
+        room_id: &str,
+        sender_sub: &str,
+        epoch: u64,
+        frame: &mut AudioFrame,
+    ) -> Result<(), AudioSignError> {
+        if &self.session_pub() != expect_pub {
+            return Err(AudioSignError::KeyRotated);
+        }
+        sign_audio_frame(&self.key, room_id, sender_sub, epoch, frame).map_err(AudioSignError::Wire)
+    }
+
+    /// Sign a voice checkpoint in place (x0151); same key-rotation guard as
+    /// [`Self::sign_audio_frame`].
+    pub fn sign_audio_checkpoint(
+        &self,
+        expect_pub: &[u8; 32],
+        room_id: &str,
+        sender_sub: &str,
+        epoch: u64,
+        ckpt: &mut AudioCheckpoint,
+    ) -> Result<(), AudioSignError> {
+        if &self.session_pub() != expect_pub {
+            return Err(AudioSignError::KeyRotated);
+        }
+        sign_audio_checkpoint(&self.key, room_id, sender_sub, epoch, ckpt)
+            .map_err(AudioSignError::Wire)
     }
 
     /// base64url (no pad) for `POST …/tokens` `session_pub` / JWT `cnf.spk` (x003e).

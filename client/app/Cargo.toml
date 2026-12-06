@@ -24,6 +24,10 @@ alchemy-client-trust = { workspace = true }
 alchemy-ui-core = { workspace = true }
 # tier2: CJK on-demand atlas (x00fe; human-approved cosmic-text + etagere).
 alchemy-ui-text = { workspace = true, features = ["tier2"] }
+# x0151: voice bus (DSP core / device + Opus boundary / RAM-only report ring; in-repo crates).
+alchemy-audio-core = { workspace = true }
+alchemy-audio-io = { workspace = true }
+alchemy-voice-clip = { workspace = true }
 anyhow = { workspace = true }
 blake3 = { workspace = true }
 bytemuck = { workspace = true }

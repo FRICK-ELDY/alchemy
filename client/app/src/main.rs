@@ -53,6 +53,7 @@ mod system_ui;
 mod tos_gate;
 mod turn;
 mod virtual_keyboard;
+mod voice_control;
 mod world_api;
 mod world_hit;
 mod world_token;
@@ -267,6 +268,7 @@ fn main() -> Result<()> {
         host_supervisor: Arc::new(crate::host_supervisor::HostSupervisor::default()),
         presence_peer_subs: Mutex::new(Vec::new()),
         presence_peer_sessions: Mutex::new(std::collections::HashMap::new()),
+        voice: crate::voice_control::VoiceRuntime::default(),
         epoch: crate::epoch_view::EpochViewState::new(),
         owned_prediction: Mutex::new(crate::owned_prediction::OwnedPrediction::new()),
         pending_local: crate::pending_local_ops::PendingLocalGate::new(),
