@@ -34,7 +34,7 @@ pub fn public_key_bytes(key: &SigningKey) -> Vec<u8> {
     key.verifying_key().to_bytes().to_vec()
 }
 
-fn verifying_key_from(bytes: &[u8]) -> Result<VerifyingKey, WireCryptoError> {
+pub(crate) fn verifying_key_from(bytes: &[u8]) -> Result<VerifyingKey, WireCryptoError> {
     if bytes.len() != PUBLIC_KEY_LENGTH {
         return Err(WireCryptoError::BadPublicKeyLen(bytes.len()));
     }
@@ -44,7 +44,7 @@ fn verifying_key_from(bytes: &[u8]) -> Result<VerifyingKey, WireCryptoError> {
     VerifyingKey::from_bytes(&arr).map_err(|_| WireCryptoError::BadPublicKey)
 }
 
-fn signature_from(bytes: &[u8]) -> Result<Signature, WireCryptoError> {
+pub(crate) fn signature_from(bytes: &[u8]) -> Result<Signature, WireCryptoError> {
     if bytes.len() != SIGNATURE_LENGTH {
         return Err(WireCryptoError::BadSignatureLen(bytes.len()));
     }

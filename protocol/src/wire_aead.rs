@@ -12,7 +12,7 @@
 //!   (shared key model). Previous-epoch grace is host/application policy (`open_current_or_prev`).
 
 use base64::Engine;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -51,6 +51,11 @@ pub enum AeadKind {
     EditCommit,
     /// Inspector POS volatile scrub on `…/scrub` (x012a); session-signed; Frame overlay only.
     InspectorScrub,
+    /// Sender-signed voice frame on `…/audio/{sender_sub}` (x0149); Room-key AEAD.
+    Audio,
+    /// ~1 s sender-signed voice checkpoint on the same `…/audio/{sender_sub}` key (x0149).
+    /// Separate AAD kind so frames and checkpoints are not interchangeable.
+    AudioCheckpoint,
 }
 
 impl AeadKind {
@@ -67,6 +72,8 @@ impl AeadKind {
             Self::EditProposal => "edit_proposal",
             Self::EditCommit => "edit_commit",
             Self::InspectorScrub => "inspector_scrub",
+            Self::Audio => "audio",
+            Self::AudioCheckpoint => "audio_checkpoint",
         }
     }
 
@@ -83,6 +90,8 @@ impl AeadKind {
             | Self::EditCommit
             | Self::InspectorScrub => WireClass::Input,
             Self::SimState => WireClass::SimState,
+            Self::Audio => WireClass::Audio,
+            Self::AudioCheckpoint => WireClass::AudioCheckpoint,
         }
     }
 }
@@ -93,11 +102,20 @@ pub enum WireAeadError {
     BadKeyLen(usize),
     CiphertextTooShort(usize),
     CryptographicFailure,
+    /// `room_id` does not fit the fixed AAD stack buffer (buffer API only; x0149).
+    RoomIdTooLong(usize),
+    /// Plaintext / envelope exceeds the per-kind ceiling (buffer API only; x0149).
+    TooLarge {
+        len: usize,
+        max: usize,
+    },
 }
 
 impl std::fmt::Display for WireAeadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::RoomIdTooLong(n) => write!(f, "room_id too long for AAD buffer: {n} bytes"),
+            Self::TooLarge { len, max } => write!(f, "AEAD buffer API size {len} > {max} bytes"),
             Self::BadKeyLen(n) => write!(f, "room_key must be {ROOM_KEY_LEN} bytes, got {n}"),
             Self::CiphertextTooShort(n) => {
                 write!(f, "AEAD envelope too short: {n} < {AEAD_OVERHEAD}")
@@ -173,6 +191,139 @@ pub fn open(
             },
         )
         .map_err(|_| WireAeadError::CryptographicFailure)
+}
+
+/// Stack capacity for [`aead_aad_into`]: prefix + `|` + room_id (≤ 64) + `|` + epoch (≤ 20) +
+/// `|` + kind (≤ 16) with headroom.
+const AAD_STACK_CAP: usize = 160;
+
+/// Write the same bytes as [`aead_aad`] into a caller stack buffer (no heap).
+fn aead_aad_into<'b>(
+    buf: &'b mut [u8; AAD_STACK_CAP],
+    room_id: &str,
+    epoch: u64,
+    kind: AeadKind,
+) -> Result<&'b [u8], WireAeadError> {
+    use std::io::Write;
+    let total = buf.len();
+    let mut cursor: &mut [u8] = &mut buf[..];
+    write!(
+        cursor,
+        "{AEAD_AAD_PREFIX}|{room_id}|{epoch}|{}",
+        kind.as_str()
+    )
+    .map_err(|_| WireAeadError::RoomIdTooLong(room_id.len()))?;
+    let written = total - cursor.len();
+    Ok(&buf[..written])
+}
+
+/// [`seal`] into a caller-owned buffer: `out` is cleared (also on every error path), then
+/// filled with `nonce || ciphertext||tag`. No heap allocation once `out` has capacity
+/// `plaintext.len() + AEAD_OVERHEAD` (hot-path voice; x0149). Plaintext above the per-kind
+/// [`WireClass`] ceiling is rejected so a sealed envelope never exceeds
+/// [`max_aead_envelope_bytes`].
+pub fn seal_into(
+    room_key: &[u8],
+    room_id: &str,
+    epoch: u64,
+    kind: AeadKind,
+    plaintext: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), WireAeadError> {
+    out.clear();
+    let max = crate::decode_limits::max_payload_bytes(kind.wire_class());
+    if plaintext.len() > max {
+        return Err(WireAeadError::TooLarge {
+            len: plaintext.len(),
+            max,
+        });
+    }
+    let cipher = cipher(room_key)?;
+    let mut aad_buf = [0u8; AAD_STACK_CAP];
+    let aad = aead_aad_into(&mut aad_buf, room_id, epoch, kind)?;
+    let mut nonce_bytes = [0u8; AEAD_NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(plaintext);
+    let tag = cipher
+        .encrypt_in_place_detached(
+            XNonce::from_slice(&nonce_bytes),
+            aad,
+            &mut out[AEAD_NONCE_LEN..],
+        )
+        .map_err(|_| {
+            out.clear();
+            WireAeadError::CryptographicFailure
+        })?;
+    out.extend_from_slice(&tag);
+    Ok(())
+}
+
+/// [`open`] into a caller-owned buffer: on success `out` holds the plaintext; on any failure
+/// `out` is cleared (never exposes unauthenticated bytes). Fail-closed (x0149).
+///
+/// Envelopes above [`max_aead_envelope_bytes`] for `kind` are rejected **before** any copy /
+/// Poly1305 work, so a peer cannot grow the reusable buffer or burn CPU with oversize puts.
+pub fn open_into(
+    room_key: &[u8],
+    room_id: &str,
+    epoch: u64,
+    kind: AeadKind,
+    envelope: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), WireAeadError> {
+    out.clear();
+    if envelope.len() < AEAD_OVERHEAD {
+        return Err(WireAeadError::CiphertextTooShort(envelope.len()));
+    }
+    let max = max_aead_envelope_bytes(kind);
+    if envelope.len() > max {
+        return Err(WireAeadError::TooLarge {
+            len: envelope.len(),
+            max,
+        });
+    }
+    let cipher = cipher(room_key)?;
+    let mut aad_buf = [0u8; AAD_STACK_CAP];
+    let aad = aead_aad_into(&mut aad_buf, room_id, epoch, kind)?;
+    let (nonce_bytes, ct_and_tag) = envelope.split_at(AEAD_NONCE_LEN);
+    let (ct, tag) = ct_and_tag.split_at(ct_and_tag.len() - AEAD_TAG_LEN);
+    out.extend_from_slice(ct);
+    cipher
+        .decrypt_in_place_detached(
+            XNonce::from_slice(nonce_bytes),
+            aad,
+            out,
+            chacha20poly1305::Tag::from_slice(tag),
+        )
+        .map_err(|_| {
+            out.clear();
+            WireAeadError::CryptographicFailure
+        })
+}
+
+/// [`open_current_or_prev`] into a caller-owned buffer; returns the **epoch that opened** the
+/// envelope (x0149: the signature context needs it — no double verification during grace).
+pub fn open_into_current_or_prev(
+    current_key: &[u8],
+    current_epoch: u64,
+    prev: Option<(&[u8], u64)>,
+    room_id: &str,
+    kind: AeadKind,
+    envelope: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<u64, WireAeadError> {
+    match open_into(current_key, room_id, current_epoch, kind, envelope, out) {
+        Ok(()) => Ok(current_epoch),
+        Err(WireAeadError::CryptographicFailure) => match prev {
+            Some((prev_key, prev_epoch)) => {
+                open_into(prev_key, room_id, prev_epoch, kind, envelope, out)?;
+                Ok(prev_epoch)
+            }
+            None => Err(WireAeadError::CryptographicFailure),
+        },
+        Err(other) => Err(other),
+    }
 }
 
 /// Try current key/epoch, then optional previous (x007e host grace).

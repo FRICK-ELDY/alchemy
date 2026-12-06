@@ -2,7 +2,7 @@
 
 > **正本**: [`protocol/`](../../../protocol/)  
 > **配送契約**: [`protocol/peer-delivery.md`](../../../protocol/peer-delivery.md)（x0024）  
-> **PROTOCOL_PIN**: `alchemy-protocol/0.26.0-x012a`（`InspectorPosScrub` on `…/scrub` · x012a；`EditCommit.lease_holder_actor_id` SoftLease 見える化 · x00f3；`SceneEntry.parent_entity_id` + Save 時 parent/SetField 永続 · x00b8；`EditSave` overlay→canonical · x00b7；`EditSpawn.spawn_ticket` · x00b5；ライブ Reparent/SetField + `RenderFrame.scene_rev` · x00b3；`…/edit` · x00b2；`sim_tick` / `holder` / `release_*` · x00af；user_root 帯高位化 · x009b；制御面 session 署名 + HTTP PoP · x0081；x003b decode limits / x0055 ItemRef 草案は pin 非対象）。**x00b9**: ワイヤ `EditSpawn` 形は維持；`POST …/scene/save` JSON に `spawns`/`despawns`（PIN 非バンプ）
+> **PROTOCOL_PIN**: `alchemy-protocol/0.27.0-x0149`（`PresenceAssignment.session_pub` + 音声ワイヤ `AudioFrame` / `AudioCheckpoint` on `…/audio/{sender_sub}` · x0149；`InspectorPosScrub` on `…/scrub` · x012a；`EditCommit.lease_holder_actor_id` SoftLease 見える化 · x00f3；`SceneEntry.parent_entity_id` + Save 時 parent/SetField 永続 · x00b8；`EditSave` overlay→canonical · x00b7；`EditSpawn.spawn_ticket` · x00b5；ライブ Reparent/SetField + `RenderFrame.scene_rev` · x00b3；`…/edit` · x00b2；`sim_tick` / `holder` / `release_*` · x00af；user_root 帯高位化 · x009b；制御面 session 署名 + HTTP PoP · x0081；x003b decode limits / x0055 ItemRef 草案は pin 非対象）。**x00b9**: ワイヤ `EditSpawn` 形は維持；`POST …/scene/save` JSON に `spawns`/`despawns`（PIN 非バンプ）
 
 ## 置き場の方針
 
@@ -16,7 +16,7 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 |:---|:---|
 | `SceneManifest` / `RenderFrame`（delta）/ `InputEvent` / `PresenceState` の encode / decode | 本格ビット圧縮・予測符号化 |
 | `PROTOCOL_PIN` を Manifest / Presence に載せ、不一致検出可能（x0023） | フル DrawCommand 体系・多世代同時運用 |
-| f64 空間座標（描画境界） | audio / tracking |
+| f64 空間座標（描画境界） | tracking（audio は x0149 でワイヤ契約のみ；キャプチャ / Opus 実行は後続） |
 | Intent: Ed25519 `session_pub` / `intent_seq` / `intent_sig` + 任意 `room_token`（bind 時）（x0023） | Token JWKS 検証そのもの（host-server） |
 | Frame / Presence: `host_sig` + Manifest `host_pub`（HostAttestation）+ Manifest **`world_seal`**（x0026） | テナント名前空間 |
 | `(host_generation, revision)` 単調ゲート（x003a）— 後退は discard；同一 gen 内 `host_pub` 固定；generation 上昇は world 証明のみ | 完全な host handoff UX / Wake-on-Join；二重 host の generation フリップフロップ |
@@ -86,13 +86,13 @@ HTTP_* の実行側は world の `role == "host"`（Elixir）。表の正本は�
 ### PresenceState（`proto/presence.proto`）— x0015・低頻度（解放は x0016 / x0019 / x0022 / x0025）
 
 - `PresenceState { revision, assignments[], protocol_pin, host_sig, host_generation }`
-- `PresenceAssignment { sub, entity_id }` — occupied のみ
+- `PresenceAssignment { sub, entity_id, session_pub }` — occupied のみ。`session_pub`（x0149・任意 32B）は音声送信者署名の公開鍵；host 配線は x014d（空 = 未告知）
 - client は pin 不一致・`host_sig` 失敗・**Manifest generation 不一致 / revision 後退**を拒否（x0025 / x003a）；自 `sub` で `entity_id` を解決。Presence 単独で generation を上げない
 - host 解放: **Leave** / **liveliness Delete（`sub`+`jti`）** + Intent TTL 3s
 
 ## キー式ヘルパ（x0017 + x0022 liveliness + x0023 snapshot + x004e wire_cap + x006d/x007b inventory）
 
-式: `alchemy/dev/room/{room_id}/{wire_cap}/{manifest|frame|frame/cell/{cx}_{cy}_{cz}|frame/lod/{lx}_{ly}_{lz}|input|presence|host_control|snapshot|sim_state|edit|inventory/spawn|inventory/despawn|alive/{sub}/{jti}}`。  
+式: `alchemy/dev/room/{room_id}/{wire_cap}/{manifest|frame|frame/cell/{cx}_{cy}_{cz}|frame/lod/{lx}_{ly}_{lz}|input|presence|host_control|snapshot|sim_state|edit|audio/{sender_sub}|inventory/spawn|inventory/despawn|alive/{sub}/{jti}}`。  
 `*_KEY_LOCAL` は `room_id=local` + fixture `LOCAL_WIRE_CAP` の別名。host/client は `ROOM_ID` + Token の `wire_cap` を `validate_*` してから `*_key` で declare する。
 
 | 定数 / 関数 | 既定 |
@@ -109,6 +109,7 @@ HTTP_* の実行側は world の `role == "host"`（Elixir）。表の正本は�
 | `SNAPSHOT_KEY_LOCAL` / `snapshot_key(room_id, wire_cap)` | `…/snapshot` |
 | `SIM_STATE_KEY_LOCAL` / `sim_state_key(room_id, wire_cap)` | `…/sim_state`（計画的 handover・x00b0） |
 | `EDIT_KEY_LOCAL` / `edit_key` | `…/edit`（確定レーン提案・x00b2；EditCommit も同キー） |
+| `audio_key(room_id, wire_cap, sender_sub)` / `audio_wildcard_key` / `audio_sender_sub_from_key(room_id, wire_cap, key)` / `validate_audio_sender_sub`（**x0149**） | `…/audio/{sender_sub}` / `…/audio/*`。フレーム（`AeadKind::Audio`）とチェックポイント（`AeadKind::AudioCheckpoint`）が同キー。署名・カノニカルバイト列は `alchemy_protocol::audio_wire`、ベクタは `protocol/testdata/audio/` |
 | `INVENTORY_SPAWN_KEY_LOCAL` / `inventory_spawn_key` | `…/inventory/spawn`（x006d / x0081；x00b2 以降 dual-subscribe） |
 | `INVENTORY_DESPAWN_KEY_LOCAL` / `inventory_despawn_key` | `…/inventory/despawn`（x007b / x0081；x00b2 以降 dual-subscribe） |
 | `HOST_CONTROL_KEY_LOCAL` / `host_control_key(room_id, wire_cap)` | `…/host_control` |

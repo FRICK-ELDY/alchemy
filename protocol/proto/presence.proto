@@ -24,4 +24,7 @@ message PresenceAssignment {
   string sub = 1;
   // Host user_root entity id (x0015: 3..6).
   uint32 entity_id = 2;
+  // x0149: Ed25519 session public key (32 bytes) for audio sender signatures; empty = not announced.
+  // Host fills from the verified Intent session bind (wiring: x014d).
+  bytes session_pub = 3;
 }

@@ -18,8 +18,9 @@ use prost::Message;
 
 use crate::wire_crypto::{PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH};
 use crate::{
-    InputEvent, InspectorPosScrub, PresenceState, RenderFrame, SceneManifest, SimState,
-    ROOM_ID_MAX_BYTES, USER_ROOT_SLOTS_MAX,
+    audio_wire::{parse_audio_frame_view, AudioFrameView},
+    AudioCheckpoint, AudioCodec, AudioFrame, InputEvent, InspectorPosScrub, PresenceState,
+    RenderFrame, SceneManifest, SimState, VoiceReportClip, ROOM_ID_MAX_BYTES, USER_ROOT_SLOTS_MAX,
 };
 
 /// Ed25519 signature wire length ceiling (aligned with [`SIGNATURE_LENGTH`]).
@@ -34,6 +35,13 @@ pub enum WireClass {
     Input,
     /// Planned handover full sim state (x00b0); larger than Frame (f64 + deltas).
     SimState,
+    /// Sender-signed voice frame plaintext (protobuf `AudioFrame`; x0149).
+    Audio,
+    /// ~1 s sender-signed voice checkpoint plaintext (protobuf `AudioCheckpoint`; x0149).
+    AudioCheckpoint,
+    /// `VoiceReportClip` HTTP submission body (x0149 ceiling; intake lands in x0153). Not a Zenoh
+    /// class and never produced by [`crate::wire_aead::AeadKind`].
+    VoiceReport,
 }
 
 impl WireClass {
@@ -44,6 +52,9 @@ impl WireClass {
             Self::Presence => "presence",
             Self::Input => "input",
             Self::SimState => "sim_state",
+            Self::Audio => "audio",
+            Self::AudioCheckpoint => "audio_checkpoint",
+            Self::VoiceReport => "voice_report",
         }
     }
 }
@@ -56,6 +67,20 @@ pub const MAX_PRESENCE_BYTES: usize = 64 * 1024;
 pub const MAX_INPUT_BYTES: usize = 32 * 1024;
 /// Full-scene quantum-free state (x00b0); aligned with Manifest ceiling.
 pub const MAX_SIM_STATE_BYTES: usize = 1024 * 1024;
+/// Opus single-frame ceiling (RFC 6716 §3.2.1: 1275 bytes).
+pub const MAX_AUDIO_PAYLOAD_BYTES: usize = 1275;
+/// `AudioFrame` protobuf plaintext ceiling (payload + tags/varints + 64-byte sig; x0149).
+pub const MAX_AUDIO_FRAME_BYTES: usize = 2048;
+/// `AudioCheckpoint` protobuf plaintext ceiling (x0149).
+pub const MAX_AUDIO_CHECKPOINT_BYTES: usize = 256;
+/// BLAKE3 digest length for `AudioCheckpoint.frames_digest`.
+pub const AUDIO_DIGEST_BYTES: usize = 32;
+/// `AudioCheckpoint.frame_count` ceiling: ~1 s @ 20 ms = 50 frames; 3x margin for timer jitter.
+pub const MAX_AUDIO_CHECKPOINT_FRAMES: u32 = 150;
+/// `VoiceReportClip` body ceiling (DoS bound, not a promise to accept full clips; x0153 may tighten
+/// per request). Together with the allocation-free count pre-scan in
+/// [`decode_voice_report_clip_checked`] (≤ 64 x 3100 frames) decode memory stays in the tens of MiB.
+pub const MAX_VOICE_REPORT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Post-decode repeated-field ceilings.
 /// Keep in sync with `World.SceneBudget.max_entries/0` (x00a2).
@@ -66,6 +91,10 @@ pub const MAX_FRAME_REMOVES: usize = 4096;
 pub const MAX_PRESENCE_ASSIGNMENTS: usize = USER_ROOT_SLOTS_MAX;
 /// Same DoS bound as Manifest entries / Frame upserts (x00b0).
 pub const MAX_SIM_STATE_ENTITIES: usize = MAX_MANIFEST_ENTRIES;
+/// `VoiceReportClip` ceilings (x0149): 60 s ring @ 20 ms = 3000 frames + margin per stream.
+pub const MAX_VOICE_REPORT_STREAMS: usize = 64;
+pub const MAX_VOICE_REPORT_FRAMES_PER_STREAM: usize = 3_100;
+pub const MAX_VOICE_REPORT_CHECKPOINTS_PER_STREAM: usize = 70;
 
 /// Post-decode string / JWT / key ceilings (bytes).
 pub const MAX_PROTOCOL_PIN_BYTES: usize = 128;
@@ -98,6 +127,14 @@ pub enum DecodeLimitError {
         len: usize,
         max: usize,
     },
+    /// A key-segment field is empty or has characters outside `[A-Za-z0-9_-]` (x0149).
+    InvalidKeySegment { field: &'static str },
+    /// Fixed-width bytes field shorter than required (x0149 signatures / digests).
+    BytesTooShort {
+        field: &'static str,
+        len: usize,
+        min: usize,
+    },
     /// Numeric field outside the documented wire range (x00af `Entity.holder`).
     ValueOutOfRange {
         field: &'static str,
@@ -125,6 +162,10 @@ impl std::fmt::Display for DecodeLimitError {
             Self::BytesTooLong { field, len, max } => {
                 write!(f, "{field} too long: {len} > {max} bytes")
             }
+            Self::InvalidKeySegment { field } => write!(f, "{field} is not a valid key segment"),
+            Self::BytesTooShort { field, len, min } => {
+                write!(f, "{field} too short: {len} < {min} bytes")
+            }
             Self::ValueOutOfRange { field, value, max } => {
                 write!(f, "{field} out of range: {value} > {max}")
             }
@@ -142,6 +183,9 @@ pub const fn max_payload_bytes(class: WireClass) -> usize {
         WireClass::Presence => MAX_PRESENCE_BYTES,
         WireClass::Input => MAX_INPUT_BYTES,
         WireClass::SimState => MAX_SIM_STATE_BYTES,
+        WireClass::Audio => MAX_AUDIO_FRAME_BYTES,
+        WireClass::AudioCheckpoint => MAX_AUDIO_CHECKPOINT_BYTES,
+        WireClass::VoiceReport => MAX_VOICE_REPORT_BYTES,
     }
 }
 
@@ -170,6 +214,30 @@ fn check_bytes(field: &'static str, value: &[u8], max: usize) -> Result<(), Deco
         Err(DecodeLimitError::BytesTooLong { field, len, max })
     } else {
         Ok(())
+    }
+}
+
+/// Reject any length other than `exactly` (signatures / digests are fixed-width; empty is invalid).
+fn check_exact_bytes(
+    field: &'static str,
+    value: &[u8],
+    exactly: usize,
+) -> Result<(), DecodeLimitError> {
+    let len = value.len();
+    if len == exactly {
+        Ok(())
+    } else if len > exactly {
+        Err(DecodeLimitError::BytesTooLong {
+            field,
+            len,
+            max: exactly,
+        })
+    } else {
+        Err(DecodeLimitError::BytesTooShort {
+            field,
+            len,
+            min: exactly,
+        })
     }
 }
 
@@ -253,6 +321,91 @@ pub fn check_presence(state: &PresenceState) -> Result<(), DecodeLimitError> {
     )?;
     for a in &state.assignments {
         check_str("assignment.sub", &a.sub, MAX_PRESENCE_SUB_BYTES)?;
+        // Empty = not announced (x014d); otherwise exactly an Ed25519 public key.
+        if !a.session_pub.is_empty() {
+            check_exact_bytes("assignment.session_pub", &a.session_pub, PUBLIC_KEY_LENGTH)?;
+        }
+    }
+    Ok(())
+}
+
+/// Post-decode `AudioFrame` ceilings + codec (x0149). Fail-closed on unspecified / unknown codec.
+pub fn check_audio_frame(frame: &AudioFrame) -> Result<(), DecodeLimitError> {
+    check_audio_frame_fields(frame.codec, &frame.payload, &frame.sig)
+}
+
+/// [`check_audio_frame`] on borrowed fields (shared with the zero-copy view decode).
+pub fn check_audio_frame_fields(
+    codec: i32,
+    payload: &[u8],
+    sig: &[u8],
+) -> Result<(), DecodeLimitError> {
+    check_bytes("payload", payload, MAX_AUDIO_PAYLOAD_BYTES)?;
+    check_exact_bytes("sig", sig, MAX_INTENT_SIG_BYTES)?;
+    match AudioCodec::try_from(codec) {
+        Ok(AudioCodec::Opus) => Ok(()),
+        _ => Err(DecodeLimitError::ValueOutOfRange {
+            field: "codec",
+            value: u64::from(codec as u32),
+            max: AudioCodec::Opus as u64,
+        }),
+    }
+}
+
+/// Post-decode `AudioCheckpoint` shape: span arithmetic, digest length, sig length (x0149).
+pub fn check_audio_checkpoint(ckpt: &AudioCheckpoint) -> Result<(), DecodeLimitError> {
+    check_exact_bytes("frames_digest", &ckpt.frames_digest, AUDIO_DIGEST_BYTES)?;
+    check_exact_bytes("sig", &ckpt.sig, MAX_INTENT_SIG_BYTES)?;
+    if ckpt.frame_count > MAX_AUDIO_CHECKPOINT_FRAMES {
+        return Err(DecodeLimitError::ValueOutOfRange {
+            field: "frame_count",
+            value: u64::from(ckpt.frame_count),
+            max: u64::from(MAX_AUDIO_CHECKPOINT_FRAMES),
+        });
+    }
+    // `end_seq >= start_seq` and `frame_count == end_seq - start_seq + 1`.
+    let expected = ckpt
+        .end_seq
+        .checked_sub(ckpt.start_seq)
+        .and_then(|d| d.checked_add(1));
+    if expected != Some(u64::from(ckpt.frame_count)) {
+        return Err(DecodeLimitError::ValueOutOfRange {
+            field: "frame_count",
+            value: u64::from(ckpt.frame_count),
+            max: expected.unwrap_or(0),
+        });
+    }
+    Ok(())
+}
+
+/// Post-decode `VoiceReportClip` structural ceilings (x0149; HTTP intake enforces byte size).
+pub fn check_voice_report_clip(clip: &VoiceReportClip) -> Result<(), DecodeLimitError> {
+    check_str("room_id", &clip.room_id, ROOM_ID_MAX_BYTES)?;
+    check_count("streams", clip.streams.len(), MAX_VOICE_REPORT_STREAMS)?;
+    for s in &clip.streams {
+        check_str("stream.sender_sub", &s.sender_sub, MAX_PRESENCE_SUB_BYTES)?;
+        if crate::validate_audio_sender_sub(&s.sender_sub).is_err() {
+            return Err(DecodeLimitError::InvalidKeySegment {
+                field: "stream.sender_sub",
+            });
+        }
+        check_exact_bytes("stream.session_pub", &s.session_pub, PUBLIC_KEY_LENGTH)?;
+        check_count(
+            "stream.frames",
+            s.frames.len(),
+            MAX_VOICE_REPORT_FRAMES_PER_STREAM,
+        )?;
+        check_count(
+            "stream.checkpoints",
+            s.checkpoints.len(),
+            MAX_VOICE_REPORT_CHECKPOINTS_PER_STREAM,
+        )?;
+        for f in &s.frames {
+            check_audio_frame(f)?;
+        }
+        for c in &s.checkpoints {
+            check_audio_checkpoint(c)?;
+        }
     }
     Ok(())
 }
@@ -299,6 +452,8 @@ pub fn check_inspector_pos_scrub(scrub: &InspectorPosScrub) -> Result<(), Decode
 pub enum CheckedDecodeError {
     Limit(DecodeLimitError),
     Decode(prost::DecodeError),
+    /// Hand-written zero-copy view decode rejected the bytes (x0149).
+    Malformed(&'static str),
 }
 
 impl std::fmt::Display for CheckedDecodeError {
@@ -306,6 +461,7 @@ impl std::fmt::Display for CheckedDecodeError {
         match self {
             Self::Limit(e) => write!(f, "{e}"),
             Self::Decode(e) => write!(f, "decode: {e}"),
+            Self::Malformed(why) => write!(f, "malformed: {why}"),
         }
     }
 }
@@ -359,6 +515,123 @@ pub fn decode_sim_state_checked(payload: &[u8]) -> Result<SimState, CheckedDecod
     let state = SimState::decode(payload).map_err(CheckedDecodeError::Decode)?;
     check_sim_state(&state).map_err(CheckedDecodeError::Limit)?;
     Ok(state)
+}
+
+/// Zero-copy decode of an `AudioFrame` (x0149 receive hot path): borrows `payload` / `sig` from
+/// `payload_bytes` (the AEAD-opened buffer), so nothing is allocated. (`AudioFrame::decode` /
+/// `merge` copy every `bytes` field into a fresh allocation, i.e. two heap allocations per frame.)
+///
+/// Same acceptance as prost for known fields (last-wins scalars, unknown fields skipped) plus
+/// [`check_audio_frame_fields`]. The view must not outlive `payload_bytes`.
+pub fn decode_audio_frame_view_checked(
+    payload_bytes: &[u8],
+) -> Result<AudioFrameView<'_>, CheckedDecodeError> {
+    check_payload_bytes(WireClass::Audio, payload_bytes.len())
+        .map_err(CheckedDecodeError::Limit)?;
+    let view = parse_audio_frame_view(payload_bytes).map_err(CheckedDecodeError::Malformed)?;
+    check_audio_frame_fields(view.codec, view.payload, view.sig)
+        .map_err(CheckedDecodeError::Limit)?;
+    Ok(view)
+}
+
+/// Decode + post-check `AudioFrame` after payload byte gate (x0149).
+pub fn decode_audio_frame_checked(payload: &[u8]) -> Result<AudioFrame, CheckedDecodeError> {
+    check_payload_bytes(WireClass::Audio, payload.len()).map_err(CheckedDecodeError::Limit)?;
+    let frame = AudioFrame::decode(payload).map_err(CheckedDecodeError::Decode)?;
+    check_audio_frame(&frame).map_err(CheckedDecodeError::Limit)?;
+    Ok(frame)
+}
+
+/// Allocation-free walk of a `VoiceReportClip` that enforces the stream / frame / checkpoint
+/// count ceilings before prost allocates. Stricter than prost for malformed input (groups,
+/// wrong wire types on `streams` / `frames` / `checkpoints` are rejected).
+fn prescan_voice_report_counts(mut clip: &[u8]) -> Result<(), CheckedDecodeError> {
+    use crate::audio_wire::{read_len_delimited, read_varint, skip_field};
+    let bad = CheckedDecodeError::Malformed;
+    let over = |field: &'static str, count: usize, max: usize| {
+        CheckedDecodeError::Limit(DecodeLimitError::TooManyEntries { field, count, max })
+    };
+    let mut streams = 0usize;
+    while !clip.is_empty() {
+        let key = read_varint(&mut clip).map_err(bad)?;
+        if key > u64::from(u32::MAX) {
+            return Err(bad("field key overflow"));
+        }
+        let (tag, wire_type) = (key >> 3, key & 7);
+        match (tag, wire_type) {
+            (0, _) => return Err(bad("field tag 0")),
+            (2, 2) => {
+                let mut stream = read_len_delimited(&mut clip).map_err(bad)?;
+                streams += 1;
+                if streams > MAX_VOICE_REPORT_STREAMS {
+                    return Err(over("streams", streams, MAX_VOICE_REPORT_STREAMS));
+                }
+                let (mut frames, mut ckpts) = (0usize, 0usize);
+                while !stream.is_empty() {
+                    let skey = read_varint(&mut stream).map_err(bad)?;
+                    if skey > u64::from(u32::MAX) {
+                        return Err(bad("field key overflow"));
+                    }
+                    match (skey >> 3, skey & 7) {
+                        (0, _) => return Err(bad("field tag 0")),
+                        (4, 2) => {
+                            read_len_delimited(&mut stream).map_err(bad)?;
+                            frames += 1;
+                            if frames > MAX_VOICE_REPORT_FRAMES_PER_STREAM {
+                                return Err(over(
+                                    "stream.frames",
+                                    frames,
+                                    MAX_VOICE_REPORT_FRAMES_PER_STREAM,
+                                ));
+                            }
+                        }
+                        (5, 2) => {
+                            read_len_delimited(&mut stream).map_err(bad)?;
+                            ckpts += 1;
+                            if ckpts > MAX_VOICE_REPORT_CHECKPOINTS_PER_STREAM {
+                                return Err(over(
+                                    "stream.checkpoints",
+                                    ckpts,
+                                    MAX_VOICE_REPORT_CHECKPOINTS_PER_STREAM,
+                                ));
+                            }
+                        }
+                        (4 | 5, _) => return Err(bad("wrong wire type for frames/checkpoints")),
+                        (_, wt) => skip_field(wt, &mut stream).map_err(bad)?,
+                    }
+                }
+            }
+            (2, _) => return Err(bad("wrong wire type for streams")),
+            (_, wt) => skip_field(wt, &mut clip).map_err(bad)?,
+        }
+    }
+    Ok(())
+}
+
+/// Decode + post-check `VoiceReportClip` after the body byte gate (x0149 ceilings; the HTTP
+/// intake in x0153 owns authN / DB checks).
+pub fn decode_voice_report_clip_checked(
+    payload: &[u8],
+) -> Result<VoiceReportClip, CheckedDecodeError> {
+    check_payload_bytes(WireClass::VoiceReport, payload.len())
+        .map_err(CheckedDecodeError::Limit)?;
+    // `Message::decode` allocates every element before any count check can run (a 2-byte empty
+    // frame becomes an ~80-byte struct). Count first, without allocating, so memory stays bounded.
+    prescan_voice_report_counts(payload)?;
+    let clip = VoiceReportClip::decode(payload).map_err(CheckedDecodeError::Decode)?;
+    check_voice_report_clip(&clip).map_err(CheckedDecodeError::Limit)?;
+    Ok(clip)
+}
+
+/// Decode + post-check `AudioCheckpoint` after payload byte gate (x0149).
+pub fn decode_audio_checkpoint_checked(
+    payload: &[u8],
+) -> Result<AudioCheckpoint, CheckedDecodeError> {
+    check_payload_bytes(WireClass::AudioCheckpoint, payload.len())
+        .map_err(CheckedDecodeError::Limit)?;
+    let ckpt = AudioCheckpoint::decode(payload).map_err(CheckedDecodeError::Decode)?;
+    check_audio_checkpoint(&ckpt).map_err(CheckedDecodeError::Limit)?;
+    Ok(ckpt)
 }
 
 #[cfg(test)]
@@ -520,6 +793,7 @@ mod tests {
                 .map(|i| PresenceAssignment {
                     sub: format!("user-{i}"),
                     entity_id: USER_ROOT_ENTITY_FIRST + i as u32,
+                    ..Default::default()
                 })
                 .collect(),
             ..Default::default()

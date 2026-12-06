@@ -327,6 +327,8 @@ impl PresenceIntents {
                 assignments.push(PresenceAssignment {
                     sub: sub.clone(),
                     entity_id: PhysicsWorld::user_root_entity_id(i),
+                    // x0149: session_pub fan-out lands with x014d; empty = not announced.
+                    ..Default::default()
                 });
             }
         }

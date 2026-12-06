@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package alchemy.audio;
+
+// x0149: Voice wire contract (Opus-in-AEAD on `…/audio/{sender_sub}`).
+//
+// `room_id` / `sender_sub` / `session_pub` / key `epoch` are part of the **signed canonical
+// bytes** but are NOT carried on `AudioFrame` / `AudioCheckpoint`. Receivers reconstruct them
+// from the key expression, the verified Presence `session_pub`, and the AEAD-open epoch.
+// Signing format lives in `alchemy_protocol::audio_wire` (not protobuf re-encode).
+
+enum AudioCodec {
+  AUDIO_CODEC_UNSPECIFIED = 0;
+  AUDIO_CODEC_OPUS = 1;
+}
+
+// One encoded voice frame (typically 20 ms Opus).
+message AudioFrame {
+  // Monotonic per sent frame within (room_id, epoch, sender_sub, session_pub).
+  // DTX does not consume seq; queue drops show up as gaps.
+  uint64 seq = 1;
+  // Stream-local 20 ms tick; advances during DTX silence. Gaps with consecutive seq = silence.
+  uint64 capture_tick = 2;
+  // Sender-reported wall clock (ms). Not a playback deadline / retention basis.
+  uint64 timestamp_ms = 3;
+  AudioCodec codec = 4;
+  bytes payload = 5;
+  // Ed25519 over `alchemy/audio/v1|…` canonical bytes (64 bytes).
+  bytes sig = 6;
+}
+
+// ~1 s checkpoint over a contiguous seq span the sender actually emitted.
+message AudioCheckpoint {
+  uint64 start_seq = 1;
+  uint64 end_seq = 2;
+  // Must equal `end_seq - start_seq + 1`.
+  uint32 frame_count = 3;
+  // BLAKE3-32 over seq-ordered per-frame canonical signing bytes.
+  bytes frames_digest = 4;
+  // Ed25519 over `alchemy/audio-ckpt/v1|…` canonical bytes (64 bytes).
+  bytes sig = 5;
+}
+
+// Report submission container (client → world HTTP; x0153). Not a Zenoh payload.
+message VoiceReportClip {
+  string room_id = 1;
+  repeated VoiceReportStream streams = 2;
+}
+
+// One (sender_sub, session_pub, epoch) partition of a reported clip.
+message VoiceReportStream {
+  string sender_sub = 1;
+  bytes session_pub = 2;
+  uint64 epoch = 3;
+  repeated AudioFrame frames = 4;
+  repeated AudioCheckpoint checkpoints = 5;
+}
