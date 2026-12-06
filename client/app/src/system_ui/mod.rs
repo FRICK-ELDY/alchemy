@@ -1291,6 +1291,18 @@ impl SystemUi {
                 UiAction::None
             }
             WidgetId::WorldsRefresh => UiAction::WorldsRefresh,
+            // x014a: explicit consent only; the flow sends the version currently displayed.
+            WidgetId::TosReconsentAgree => UiAction::TosReconsentAccept,
+            WidgetId::TosReconsentClose => {
+                self.state.tos_reconsent = None;
+                let status = "Terms of Service not accepted - rooms stay locked until you agree";
+                self.state.home_status = status.into();
+                self.state.worlds_status = status.into();
+                self.mark_dash_chrome_dirty();
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
             // Catalog UI removed; filter/row ids kept for WidgetId exhaustiveness only.
             WidgetId::WorldsFilterAll | WidgetId::WorldsFilterMine => UiAction::None,
             WidgetId::WorldsCreate | WidgetId::HomeNewWorld | WidgetId::MainHubCreateWorld => {
@@ -2475,6 +2487,8 @@ pub enum UiAction {
     InventoryDespawn,
     /// Worlds: refresh catalog (x007c).
     WorldsRefresh,
+    /// Terms re-consent prompt: user pressed "I agree" for the shown version (x014a).
+    TosReconsentAccept,
     /// Worlds: Join as guest for selected room (x007c).
     WorldsJoinGuest,
     /// Worlds: Host selected catalog room (owner detail CTA - x007c).

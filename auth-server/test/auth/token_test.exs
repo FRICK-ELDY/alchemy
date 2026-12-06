@@ -47,6 +47,39 @@ defmodule Auth.TokenTest do
     assert {:error, {:token_validation_failed, _reason}} = Token.verify(token)
   end
 
+  test "embeds the user's agreed tos_version (x014a)", %{user: user} do
+    assert {:ok, token, _jti, _} = Token.generate(user)
+    assert {:ok, claims, _} = Token.verify(token)
+    assert claims["tos_version"] == user.tos_version
+    assert claims["tos_version"] == Auth.Tos.current_version()
+  end
+
+  test "an older agreed tos_version still verifies (staleness is world's call)", %{user: user} do
+    stale = %{user | tos_version: "2020-01-01"}
+    assert {:ok, token, _jti, _} = Token.generate(stale)
+    assert {:ok, %{"tos_version" => "2020-01-01"}, _} = Token.verify(token)
+  end
+
+  test "rejects tokens missing tos_version", %{user: user} do
+    assert {:ok, token, _} = sign_access_token(user, %{"age_tier" => "adult"})
+    assert {:error, {:token_validation_failed, :missing_tos_version}} = Token.verify(token)
+  end
+
+  for {label, value} <- [
+        {"nil", nil},
+        {"empty", ""},
+        {"non-string", 20_260_703},
+        {"padded", " 2026-07-03"},
+        {"oversized", String.duplicate("v", 65)}
+      ] do
+    test "rejects tokens with #{label} tos_version", %{user: user} do
+      assert {:ok, token, _} =
+               sign_access_token(user, %{"age_tier" => "adult", "tos_version" => unquote(value)})
+
+      assert {:error, {:token_validation_failed, _reason}} = Token.verify(token)
+    end
+  end
+
   test "rejects tokens with nil age_tier", %{user: user} do
     assert {:ok, token, _} = sign_access_token(user, %{"age_tier" => nil})
     assert {:error, {:token_validation_failed, _reason}} = Token.verify(token)

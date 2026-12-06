@@ -37,6 +37,7 @@ mod inventory_flow;
 mod job;
 mod session_flow;
 mod support;
+mod tos_flow;
 
 use std::collections::HashSet;
 use std::sync::mpsc::Receiver;
@@ -2492,6 +2493,7 @@ fn handle_ui_action(
         UiAction::StartSession => session_flow::start_session(ui, shared, zenoh, auth_job),
         UiAction::JoinRoom => session_flow::join_room(ui, shared, zenoh, auth_job),
         UiAction::WorldsRefresh => session_flow::start_worlds_catalog_refresh(ui, shared, auth_job),
+        UiAction::TosReconsentAccept => tos_flow::accept(ui, shared, auth_job),
         UiAction::WorldsJoinGuest => session_flow::worlds_join_guest(ui, shared, zenoh, auth_job),
         UiAction::WorldsHostRoom => session_flow::worlds_host_room(ui, shared, zenoh, auth_job),
         UiAction::WorldsHostRescue => session_flow::worlds_host_rescue(ui, shared, zenoh, auth_job),

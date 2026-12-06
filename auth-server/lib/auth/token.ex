@@ -5,6 +5,7 @@ defmodule Auth.Token do
 
   alias Auth.Accounts.{AgeTier, TokenRevocation, User}
   alias Auth.Token.Keys
+  alias Auth.Tos
 
   @doc """
   Issues a signed access token for the given user.
@@ -20,7 +21,10 @@ defmodule Auth.Token do
       "sub" => user.id,
       "status" => to_string(user.status),
       "jti" => jti,
-      "age_tier" => AgeTier.from_birthday(user.birthday)
+      "age_tier" => AgeTier.from_birthday(user.birthday),
+      # x014a: the version this user last agreed to (not the currently published one);
+      # world compares it against its own `required_tos_version`.
+      "tos_version" => user.tos_version
     }
 
     signer = Keys.signer()
@@ -78,6 +82,7 @@ defmodule Auth.Token do
     |> Joken.Config.add_claim("status", fn -> nil end, &valid_status?/1)
     |> Joken.Config.add_claim("jti", fn -> nil end, &valid_uuid?/1)
     |> Joken.Config.add_claim("age_tier", fn -> nil end, &AgeTier.valid_claim?/1)
+    |> Joken.Config.add_claim("tos_version", fn -> nil end, &Tos.valid_version?/1)
   end
 
   defp valid_uuid?(value) when is_binary(value) do
@@ -117,18 +122,26 @@ defmodule Auth.Token do
   defp ensure_age_tier(%{"age_tier" => _tier}), do: :ok
   defp ensure_age_tier(_claims), do: {:error, :missing_age_tier}
 
+  # Same presence rule for `tos_version` (x014a); shape is checked by `Tos.valid_version?/1`.
+  # Staleness is deliberately NOT checked here: world decides, and a holder of an old
+  # version must still authenticate so they can reach the re-consent API.
+  defp ensure_tos_version(%{"tos_version" => _version}), do: :ok
+  defp ensure_tos_version(_claims), do: {:error, :missing_tos_version}
+
   defp verify_claims(claims) do
     with {:age_tier, :ok} <- {:age_tier, ensure_age_tier(claims)},
+         {:tos_version, :ok} <- {:tos_version, ensure_tos_version(claims)},
          {:revocation, :ok} <- {:revocation, ensure_not_revoked(claims["jti"])},
          {:user, {:ok, user}} <- {:user, ensure_user_active(claims["sub"])} do
       {:ok, claims, user}
     else
       # Guarantee: clauses below must stay exhaustive for every value `ensure_age_tier/1`,
-      # `ensure_not_revoked/1`, and `ensure_user_active/1` can return. Changing those helpers'
+      # `ensure_tos_version/1`, `ensure_not_revoked/1`, and `ensure_user_active/1` can return. Changing those helpers'
       # return shapes without updating this `else` yields `WithClauseError` (no `other ->`:
       # it is type-unreachable today and fails `mix compile --warnings-as-errors`).
       # `verify/1` keeps `other ->` because peek/Joken can yield non-`{:error, _}` values.
       {:age_tier, {:error, reason}} -> {:error, {:token_validation_failed, reason}}
+      {:tos_version, {:error, reason}} -> {:error, {:token_validation_failed, reason}}
       {:revocation, {:error, :revoked}} -> {:error, :revoked}
       {:revocation, {:error, error}} -> {:error, {:revocation_check_failed, error}}
       {:user, {:error, :unauthorized}} -> {:error, :unauthorized}

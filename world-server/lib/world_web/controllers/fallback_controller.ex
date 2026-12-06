@@ -41,6 +41,8 @@ defmodule WorldWeb.FallbackController do
     sub_denied: {:forbidden, "sub_denied"},
     # x0146: minor × adult_social / nsfw Hard AccessGate (create / show / Token / takeover / handover / handover accept)
     content_rating_forbidden: {:forbidden, "content_rating_forbidden"},
+    # x014a: JWT `tos_version` ≠ world `required_tos_version` (Token / Allocation issue)
+    tos_reconsent_required: {:forbidden, "tos_reconsent_required"},
     lan_required: {:forbidden, "lan_required"},
     spawn_ticket_required: {:forbidden, "spawn_ticket_required"},
     spawn_ticket_invalid: {:forbidden, "spawn_ticket_invalid"},

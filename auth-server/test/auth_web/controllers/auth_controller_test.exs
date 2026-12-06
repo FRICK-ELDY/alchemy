@@ -41,6 +41,7 @@ defmodule AuthWeb.AuthControllerTest do
       [_header, payload_b64, _sig] = String.split(token, ".")
       claims = payload_b64 |> Base.url_decode64!(padding: false) |> Jason.decode!()
       assert claims["age_tier"] == "adult"
+      assert claims["tos_version"] == Auth.Tos.current_version()
       refute Map.has_key?(claims, "birthday")
       refute Map.has_key?(claims, "p2p_allowed")
     end
@@ -271,6 +272,15 @@ defmodule AuthWeb.AuthControllerTest do
       assert %{"errors" => %{"detail" => "Unauthorized"}} = json_response(conn, 401)
     end
 
+    test "returns 401 for a bearer token missing tos_version", %{user: user} do
+      conn =
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> access_token_without_tos_version(user))
+        |> get(~p"/api/v1/auth/me")
+
+      assert %{"errors" => %{"detail" => "Unauthorized"}} = json_response(conn, 401)
+    end
+
     test "returns 401 for a bearer token with an invalid signature", %{access_token: access_token} do
       conn =
         build_conn()
@@ -323,6 +333,7 @@ defmodule AuthWeb.AuthControllerTest do
       "status" => to_string(user.status),
       "jti" => Ecto.UUID.generate(),
       "age_tier" => "adult",
+      "tos_version" => Auth.Tos.current_version(),
       "exp" => now - 60,
       "iat" => now - 120,
       "nbf" => now - 120
@@ -345,6 +356,7 @@ defmodule AuthWeb.AuthControllerTest do
       "sub" => user.id,
       "status" => to_string(user.status),
       "jti" => Ecto.UUID.generate(),
+      "tos_version" => Auth.Tos.current_version(),
       "exp" => now + 60,
       "iat" => now,
       "nbf" => now
@@ -358,6 +370,27 @@ defmodule AuthWeb.AuthControllerTest do
     token
   end
 
+  defp access_token_without_tos_version(user) do
+    now = DateTime.utc_now() |> DateTime.to_unix()
+
+    claims = %{
+      "sub" => user.id,
+      "status" => to_string(user.status),
+      "jti" => Ecto.UUID.generate(),
+      "age_tier" => "adult",
+      "exp" => now + 60,
+      "iat" => now,
+      "nbf" => now
+    }
+
+    config =
+      access_token_config()
+      |> Map.delete("tos_version")
+
+    {:ok, token, _claims} = Joken.generate_and_sign(config, claims, Keys.signer())
+    token
+  end
+
   defp access_token_for_subject(subject) do
     now = DateTime.utc_now() |> DateTime.to_unix()
 
@@ -366,6 +399,7 @@ defmodule AuthWeb.AuthControllerTest do
       "status" => "active",
       "jti" => Ecto.UUID.generate(),
       "age_tier" => "adult",
+      "tos_version" => Auth.Tos.current_version(),
       "exp" => now + 60,
       "iat" => now,
       "nbf" => now
@@ -387,6 +421,7 @@ defmodule AuthWeb.AuthControllerTest do
     |> Joken.Config.add_claim("status", fn -> nil end, &valid_status?/1)
     |> Joken.Config.add_claim("jti", fn -> nil end, &valid_uuid?/1)
     |> Joken.Config.add_claim("age_tier", fn -> nil end, &valid_age_tier?/1)
+    |> Joken.Config.add_claim("tos_version", fn -> nil end, &is_binary/1)
   end
 
   defp valid_uuid?(value) when is_binary(value) do

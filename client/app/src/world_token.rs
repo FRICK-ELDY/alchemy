@@ -104,6 +104,26 @@ fn room_key_from_env_or_local() -> [u8; alchemy_protocol::wire_aead::ROOM_KEY_LE
     alchemy_protocol::LOCAL_ROOM_KEY
 }
 
+/// Error text for a world `403` on Room Token issue.
+///
+/// `tos_reconsent_required` (x014a) is surfaced with its code intact so the UI can open the
+/// re-consent prompt instead of treating it as a generic failure.
+fn forbidden_message(role: &str, body: &str) -> String {
+    // x0105: kick deny-list — owner kicked this sub; rejoin will not get a new Token.
+    if body.contains("sub_denied") {
+        return format!(
+            "room access denied (sub_denied): you were kicked from this room; body={body}"
+        );
+    }
+    if body.contains(crate::tos_gate::WORLD_ERROR_CODE) {
+        return format!(
+            "{} (403): agree to the updated Terms of Service to enter rooms; body={body}",
+            crate::tos_gate::WORLD_ERROR_CODE
+        );
+    }
+    format!("issue {role} Room Token failed status=403 body={body}")
+}
+
 fn token_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(TOKEN_HTTP_TIMEOUT)
@@ -234,13 +254,7 @@ pub fn fetch_room_token(
                 post_t0.elapsed().as_millis()
             );
             let body = resp.into_string().unwrap_or_default();
-            // x0105: kick deny-list — owner kicked this sub; rejoin will not get a new Token.
-            if body.contains("sub_denied") {
-                anyhow::bail!(
-                    "room access denied (sub_denied): you were kicked from this room; body={body}"
-                );
-            }
-            anyhow::bail!("issue {role} Room Token failed status=403 body={body}")
+            anyhow::bail!("{}", forbidden_message(role, &body))
         }
         Err(ureq::Error::Status(code, resp)) => {
             log::warn!(
@@ -279,4 +293,26 @@ pub fn fetch_room_token(
         allocation_token: resp.allocation_token,
         mtls,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::forbidden_message;
+    use crate::tos_gate::is_reconsent_error;
+
+    #[test]
+    fn tos_reconsent_403_keeps_its_code_for_the_ui() {
+        let msg = forbidden_message("guest", r#"{"error":"tos_reconsent_required"}"#);
+        assert!(is_reconsent_error(&msg), "{msg}");
+    }
+
+    #[test]
+    fn other_403s_are_not_reconsent() {
+        let kicked = forbidden_message("guest", r#"{"error":"sub_denied"}"#);
+        assert!(kicked.contains("sub_denied"));
+        assert!(!is_reconsent_error(&kicked));
+        let rating = forbidden_message("host", r#"{"error":"content_rating_forbidden"}"#);
+        assert!(rating.starts_with("issue host Room Token failed status=403"));
+        assert!(!is_reconsent_error(&rating));
+    }
 }

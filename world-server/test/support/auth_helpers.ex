@@ -44,9 +44,14 @@ defmodule World.TestAuthHelpers do
   Fake auth-server access JWT. Real tokens always carry `age_tier` (x0145), so the default
   is `"adult"`; pass `age_tier: "minor"` or `age_tier: nil` (claim omitted → fail-closed
   `"minor"` in world, x0146) to exercise the zoning gate.
+
+  They also always carry `tos_version` (x014a); the default is world's configured
+  `required_tos_version`. Pass `tos_version: "2020-01-01"` for a stale holder or
+  `tos_version: nil` (claim omitted) to exercise the Terms gate.
   """
   def auth_token(signer, sub \\ "11111111-1111-1111-1111-111111111111", opts \\ []) do
     age_tier = Keyword.get(opts, :age_tier, "adult")
+    tos_version = Keyword.get(opts, :tos_version, World.TosVersion.required())
 
     claims =
       %{
@@ -57,6 +62,9 @@ defmodule World.TestAuthHelpers do
         "aud" => @audience
       }
       |> then(fn c -> if age_tier, do: Map.put(c, "age_tier", age_tier), else: c end)
+      |> then(fn c ->
+        if tos_version, do: Map.put(c, "tos_version", tos_version), else: c
+      end)
 
     config =
       Joken.Config.default_claims(default_exp: 900, iss: @issuer, aud: @audience)

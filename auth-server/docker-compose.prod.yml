@@ -55,6 +55,10 @@ services:
       AUTH_INTERNAL_TOKEN: ${AUTH_INTERNAL_TOKEN:?set AUTH_INTERNAL_TOKEN in .env.prod}
       # x00a0: auth → world `relation_changed` base URL (prod runtime.exs requires; no silent default).
       WORLD_INTERNAL_URL: ${WORLD_INTERNAL_URL:?set WORLD_INTERNAL_URL in .env.prod}
+      # x014a: published Terms version + its version-fixed URL (set both or neither; empty =
+      # built-in pair). Publish auth FIRST, then world WORLD_REQUIRED_TOS_VERSION.
+      TOS_VERSION: ${TOS_VERSION:-}
+      TOS_URL: ${TOS_URL:-}
     volumes:
       - ${JWT_PRIVATE_KEY_FILE:-./secrets/jwt_private.pem}:/run/secrets/jwt_private.pem:ro
     depends_on:

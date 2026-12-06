@@ -45,6 +45,9 @@ services:
       # x0066: optional — only from .env.prod when CA is mounted (no compose defaults).
       MTLS_CA_CERT_PATH: ${MTLS_CA_CERT_PATH:-}
       MTLS_CA_KEY_PATH: ${MTLS_CA_KEY_PATH:-}
+      # x014a: Terms version required to issue Room Tokens (exact match with the JWT
+      # `tos_version`; empty = built-in). Raise it only AFTER auth publishes the same version.
+      WORLD_REQUIRED_TOS_VERSION: ${WORLD_REQUIRED_TOS_VERSION:-}
     volumes:
       - world_prod_keys:/var/lib/world
       # Optional x0066 CA. If ./priv/mtls is missing, Docker creates an empty dir (gitignored).

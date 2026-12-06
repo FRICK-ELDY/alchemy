@@ -1,6 +1,6 @@
 # x014a — 利用規約バージョン強制と再同意ゲート（`tos_version`）
 
-> **ID:** `x014a` · **slug:** `auth-tos-version-gate` · **status:** `planned` · **area:** `[auth, world, client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0145]`
+> **ID:** `x014a` · **slug:** `auth-tos-version-gate` · **status:** `done` · **area:** `[auth, world, client, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x0145]`
 
 体感 1 文: 通話・未成年保護条項を含む最新利用規約に未同意のアカウントは入室前に再同意を求められる。
 
@@ -24,7 +24,7 @@
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | auth JWT `tos_version` + 再同意 API + world 入室ゲート + client 最小再同意 UI + テスト | planned |
+| 1 | auth JWT `tos_version` + 再同意 API + world 入室ゲート + client 最小再同意 UI + テスト | **done** |
 
 ## 完了条件
 

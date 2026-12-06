@@ -28,6 +28,7 @@ defmodule WorldWeb.RoomController do
   alias World.Rooms
   alias World.Rooms.RoomKeyGrace
   alias World.Token
+  alias World.TosVersion
 
   # Atoms that Room Token / host auth paths pass through to FallbackController unchanged.
   # Anything else on those paths is treated as a Room Token verify failure (logged, 401).
@@ -108,7 +109,9 @@ defmodule WorldWeb.RoomController do
     # x0105: kick deny-list
     :sub_denied,
     # x0146: minor × adult_social / nsfw Hard AccessGate
-    :content_rating_forbidden
+    :content_rating_forbidden,
+    # x014a: JWT `tos_version` ≠ `required_tos_version`
+    :tos_reconsent_required
   ]
 
   # x007c: catalog of rooms visible to the caller (no secrets).
@@ -129,6 +132,9 @@ defmodule WorldWeb.RoomController do
 
   defp authorize_content_rating(conn, rating),
     do: ContentRating.authorize(rating, viewer_age_tier(conn))
+
+  # x014a: JWT `tos_version` must equal this world's `required_tos_version` (fail-closed).
+  defp authorize_tos(conn), do: TosVersion.authorize(conn.assigns[:auth_claims])
 
   # Gate for paths that have no room row loaded yet (handover / accept).
   defp require_room_rating(conn, room_id) do
@@ -336,7 +342,10 @@ defmodule WorldWeb.RoomController do
   defp issue_token(conn, room_id, role, sub, session_pub, csr_pem) do
     relay_id = Application.fetch_env!(:world, :default_relay_id)
 
-    with {:ok, room} <- Rooms.get(room_id),
+    # x014a: Terms gate first — it depends on the caller only, so it leaks nothing about the
+    # room (existence / rating / visibility) and no Token / Allocation material is built.
+    with :ok <- authorize_tos(conn),
+         {:ok, room} <- Rooms.get(room_id),
          :ok <- RoomAccess.authorize(conn, room.owner_sub, sub, room.visibility),
          # x0146: Hard AccessGate before any Token / Allocation material. Runs after the
          # visibility ACL so an invisible room never leaks its rating to a minor.
@@ -429,7 +438,8 @@ defmodule WorldWeb.RoomController do
               :invalid_args,
               :invalid_allocation_args,
               :sub_denied,
-              :content_rating_forbidden
+              :content_rating_forbidden,
+              :tos_reconsent_required
             ],
        do: false
 

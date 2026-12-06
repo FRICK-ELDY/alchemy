@@ -60,6 +60,17 @@ pub(super) enum AuthJobOutcome {
     InventoryTakeOutDone {
         status: String,
     },
+    /// `GET /auth/tos` finished (x014a re-consent prompt).
+    TosInfo(Result<crate::tos_gate::TosInfo, String>),
+    /// `POST /auth/tos` finished (x014a). The worker already swapped the access token on
+    /// `Accepted`; `Stale` means nothing was recorded and carries the latest Terms to re-show.
+    TosAccepted(Result<TosAcceptOutcome, String>),
+}
+
+/// What the consent POST changed (session side effects are already applied by the worker).
+pub(super) enum TosAcceptOutcome {
+    Accepted,
+    Stale(crate::tos_gate::TosInfo),
 }
 
 pub(super) fn send_enter_progress(

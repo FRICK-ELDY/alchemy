@@ -15,6 +15,7 @@
 | `GET /.well-known/jwks.json` による公開鍵配信 | Zenoh ACL / リレー割当 |
 | 登録・ログイン・Refresh・ログアウト | グループ / Block / フォロー承認制 |
 | **x0145**: 申告 `birthday` から算出した JWT `age_tier`（`minor` / `adult`）の一貫適用、および13歳未満登録拒否ゲートの**存在**（検証時 `age_tier` 欠落は拒否） | 申告の真実性・なりすまし防止・保護者同意・公的年齢証明；JWT への `birthday` / `p2p_allowed` 載荷；ゲート導入前13歳未満行のログイン／JWT発行停止；発行済み JWT の `age_tier` 鮮度（TTL 内は発行時固定）；デプロイ直後の旧トークン一斉失効を避けること |
+| **x014a**: JWT に**同意済み** `tos_version`（検証時の欠落・不正は拒否・古い版は auth 内では有効）。`GET /api/v1/auth/tos`（公開版・版固定 URL）と `POST /api/v1/auth/tos`（client が**提示した版**＋`tos_agreed=true`・公開版と一致のときのみ `tos_agreed_at` / `tos_version` 更新→新 access JWT・refresh token なし・不一致は 409 で最新版を返し履歴不変）。公開版は `config :auth, tos_version / tos_url`（prod は env `TOS_VERSION` + `TOS_URL` のセット上書き）。手順: [tos-version-publish.md](../manual/tos-version-publish.md) | 規約同意だけでの適法性・保護者同意；版ごとの同意履歴（最新 1 件のみ）；発行済み JWT の `tos_version` 鮮度（TTL 内は発行時固定）；デプロイ前発行 JWT（`tos_version` なし）は 401 で再ログインが必要；world 側の要求版照合（world の責務） |
 | Follow（有向）+ Friendship（相互フォロー時のみ申請→accept）（x0033） | 関係グラフを JWT に載せること |
 | unfollow は同一トランザクションで Follow 削除＋Friendship 解除 | Room Token の即時失効（world TTL） |
 | **x00d7**: 全 `unfollow` / `unfriend` 成功が同一 TX で `relation_outbox` を残し、2hop 影響 owner を載せて world へ再送（2xx まで） | 既発行 Room Token JWT の即時失効；影響集合の厳密最小性（過回転可） |

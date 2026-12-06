@@ -254,6 +254,10 @@ pub enum WidgetId {
     WorldsRow5,
     WorldsRow6,
     WorldsRow7,
+    /// Terms re-consent prompt: explicit "I agree" for the shown version (x014a).
+    TosReconsentAgree,
+    /// Terms re-consent prompt: dismiss without consenting (x014a).
+    TosReconsentClose,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

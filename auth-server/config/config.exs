@@ -24,8 +24,10 @@ config :auth,
   refresh_token_reuse_grace_seconds: 10,
   refresh_token_gc_grace_days: 7,
   token_cleanup_interval_ms: 3_600_000,
+  # x014a: `tos_url` is the **version-fixed** URL of exactly `tos_version` (change both together;
+  # prod: TOS_VERSION + TOS_URL). world-server `required_tos_version` must follow, auth first.
   tos_version: "2026-07-03",
-  tos_url: "https://alchemy.frick-eldy.com/terms",
+  tos_url: "https://alchemy.frick-eldy.com/terms/2026-07-03",
   privacy_policy_url: "https://alchemy.frick-eldy.com/privacy",
   auth_frontend_url: "http://localhost:4000",
   email_verification_token_ttl_hours: 24,

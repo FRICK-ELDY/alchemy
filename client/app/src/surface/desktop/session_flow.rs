@@ -30,6 +30,7 @@ use super::job::{
 use super::support::{
     publish_inventory_mirror_from_ui, publish_worlds_mirror_from_ui, stop_supervised_host,
 };
+use super::tos_flow;
 
 /// Success UI after a deferred [`bind_room_after_join`] (one frame of enter overlay).
 enum PendingBindSuccess {
@@ -75,6 +76,8 @@ pub(super) fn poll_auth_job(
     room_bind: RoomBindDefer<'_>,
 ) {
     let Some((epoch, _)) = auth_job.as_ref() else {
+        // Idle slot: x014a Terms prompt upkeep (orphan recovery + Terms fetch).
+        tos_flow::tick_idle(ui, shared, auth_job);
         return;
     };
     if !shared.auth_work_is_current(*epoch) {
@@ -188,6 +191,8 @@ fn apply_auth_outcome(
         AuthJobOutcome::EnterProgress { .. }
         | AuthJobOutcome::InventoryTakeOutProgress { .. }
         | AuthJobOutcome::InventoryTakeOutDone { .. } => {}
+        AuthJobOutcome::TosInfo(result) => tos_flow::apply_info(ui, result),
+        AuthJobOutcome::TosAccepted(result) => tos_flow::apply_accepted(ui, result),
         AuthJobOutcome::LoginOk { username } => {
             persist_session_prefs(ui, shared, &username);
             ui.state.home_logged_in_as = Some(username);
@@ -580,6 +585,7 @@ pub(super) fn auth_logout(
     let key = operator_prefs::clear_session_rmw();
     operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
     ui.state.home_logged_in_as = None;
+    ui.state.tos_reconsent = None;
     ui.state.home_create_open = false;
     ui.state.shell = OnboardingShell::Step1Operator;
     ui.state.home_status = "Signed out — choose where to connect".into();
@@ -1950,6 +1956,8 @@ fn apply_start_session_result(
                     }
                 };
                 ui.state.worlds_status = ui.state.home_status.clone();
+                // x014a: world asked for Terms re-consent — open the prompt (no auto-retry).
+                tos_flow::note_join_error(ui, &err);
                 log::warn!("start session join failed: {err}");
             }
         }
@@ -2021,6 +2029,8 @@ fn apply_join_result(
                 clear_worlds_session_shell(ui);
                 ui.state.home_status = format!("Join failed: {err}");
                 ui.state.worlds_status = format!("Join failed: {err}");
+                // x014a: world asked for Terms re-consent — open the prompt (no auto-retry).
+                tos_flow::note_join_error(ui, &err);
                 log::warn!("join failed (session kept): {err}");
             }
         }

@@ -36,6 +36,10 @@ defmodule AuthWeb.Router do
     post "/change-password", AuthController, :change_password
     post "/deactivate", AuthController, :deactivate
     get "/me", AuthController, :me
+    # x014a: Terms re-consent. Any `tos_version` in the Bearer JWT authenticates (a stale holder
+    # must be able to recover). No dedicated rate-limit bucket: authenticated, one row write.
+    get "/tos", AuthController, :show_tos
+    post "/tos", AuthController, :accept_tos
   end
 
   # x0033: Follow / Friendship (Bearer user JWT)

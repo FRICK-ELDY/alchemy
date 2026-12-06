@@ -113,6 +113,37 @@ defmodule Auth.Accounts do
   end
 
   @doc """
+  x014a: records consent to the Terms version the user was shown and issues a new access token.
+
+  `presented_version` must equal the currently published version
+  (`Auth.Tos.current_version/0`). If it does not (the Terms changed after the client displayed
+  them) the consent history is **not** touched and `{:error, {:stale_tos_version, info}}` carries
+  the latest version + its version-fixed URL so the client can re-present it. Consent is never
+  recorded against a version other than the presented one.
+
+  The returned session has no refresh token: the caller's existing refresh token stays valid
+  and its next rotation mints a JWT carrying the updated `tos_version`.
+
+  Non-guarantee: previously issued access tokens keep their old `tos_version` claim until they
+  expire (world keeps refusing them; the client swaps in the returned token).
+  """
+  @spec accept_tos(User.t(), term()) ::
+          {:ok, session()}
+          | {:error, {:stale_tos_version, Auth.Tos.info()}}
+          | {:error, Ash.Error.t()}
+          | {:error, any()}
+  def accept_tos(%User{} = user, presented_version) do
+    if presented_version == Auth.Tos.current_version() do
+      with {:ok, updated} <-
+             User.accept_tos(user, %{tos_version: presented_version, tos_agreed: true}) do
+        issue_session(updated, false)
+      end
+    else
+      {:error, {:stale_tos_version, Auth.Tos.info()}}
+    end
+  end
+
+  @doc """
   Exchanges a refresh token for a new access token and a rotated refresh token.
 
   Each successful refresh revokes the presented token and issues a new one in the

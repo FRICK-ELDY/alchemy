@@ -47,6 +47,10 @@ config :world,
   auth_jwks_fetch_on_start: true,
   auth_jwt_issuer: "alchemy-auth",
   auth_jwt_audience: "alchemy-platform",
+  # x014a: Terms version a user's JWT `tos_version` must equal to get a Room Token / Allocation.
+  # Same default as auth-server `tos_version`. Publish order: auth first, then this value
+  # (prod: WORLD_REQUIRED_TOS_VERSION; see runtime.exs / trust-boundary.md).
+  required_tos_version: "2026-07-03",
   # x0034 S2S — auth_internal_token: dev/test only; prod requires AUTH_INTERNAL_TOKEN
   auth_internal_url: "http://127.0.0.1:4002",
   auth_access_mode: :http,

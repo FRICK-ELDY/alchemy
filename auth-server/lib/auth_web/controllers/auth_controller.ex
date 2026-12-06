@@ -136,6 +136,67 @@ defmodule AuthWeb.AuthController do
     })
   end
 
+  @doc """
+  x014a: currently published Terms version + its version-fixed URL (no secrets).
+  Lets a client show the Terms before it asks the user to agree.
+  """
+  def show_tos(conn, _params) do
+    json(conn, Auth.Tos.info())
+  end
+
+  @doc """
+  x014a: re-consent. Body `%{"tos_version" => shown_version, "tos_agreed" => true}`.
+
+  `200` + session (access token with the updated `tos_version`) when `tos_version` is the
+  published version; `409` + latest version/URL (consent history untouched) when it is not;
+  `422` when consent is not an explicit `true` or the version is missing.
+  """
+  def accept_tos(conn, %{"tos_version" => version, "tos_agreed" => true})
+      when is_binary(version) and version != "" do
+    user = conn.assigns.current_user
+
+    case Accounts.accept_tos(user, version) do
+      {:ok, session} ->
+        json(conn, session)
+
+      {:error, {:stale_tos_version, info}} ->
+        conn
+        |> put_status(:conflict)
+        |> json(
+          Map.put(info, :errors, %{
+            detail: "Terms of Service version is out of date",
+            code: "tos_version_stale"
+          })
+        )
+
+      {:error, %Ash.Error.Invalid{} = error} ->
+        conn
+        |> put_status(:unprocessable_entity)
+        |> json(%{errors: register_errors(error)})
+
+      {:error, other} ->
+        Logger.error("accept_tos failed unexpectedly: #{inspect(other)}")
+
+        conn
+        |> put_status(:internal_server_error)
+        |> json(%{errors: %{detail: "An unexpected error occurred"}})
+    end
+  end
+
+  def accept_tos(conn, _params) do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> json(%{
+      errors: %{
+        detail: "tos_version and tos_agreed=true are required",
+        fields: %{
+          "tos_version" => ["is required"],
+          "tos_agreed" => ["must be accepted"]
+        }
+      }
+    })
+  end
+
   def verify_email(conn, %{"token" => token}) when is_binary(token) do
     case Accounts.verify_email(token) do
       :ok ->
