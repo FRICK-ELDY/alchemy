@@ -1,0 +1,17 @@
+[package]
+name = "alchemy-voice-clip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RAM-only 60 s voice report ring buffer + explicit report draft (x014f)"
+
+[lints]
+workspace = true
+
+[lib]
+name = "alchemy_voice_clip"
+path = "src/lib.rs"
+
+[dependencies]
+# Existing in-repo path dependency only (wire types + limits); no new external crates (x014f).
+alchemy-protocol = { workspace = true }
