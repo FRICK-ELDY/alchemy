@@ -126,7 +126,8 @@ defmodule AuthWeb.SocialController do
     end
   end
 
-  def check_friends(conn, _params), do: unprocessable(conn, "missing_user_ids")
+  # `user_ids` absent or not a list.
+  def check_friends(conn, _params), do: unprocessable(conn, "invalid_user_ids")
 
   defp unprocessable(conn, code) do
     conn

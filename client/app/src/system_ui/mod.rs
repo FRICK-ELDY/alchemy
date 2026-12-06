@@ -35,6 +35,9 @@ mod ui_bridge;
 pub mod voice_ui;
 mod worlds_peer;
 
+/// Minimum spacing between voice-state re-reads in [`SystemUi::pull_voice`].
+const VOICE_PULL_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;
 pub use dash::{
@@ -103,6 +106,8 @@ pub struct SystemUi {
     inventory_mirror_rev: u64,
     /// Last applied [`crate::scene::SharedState::worlds_mirror`] revision (XR · x0124).
     worlds_mirror_rev: u64,
+    /// When [`Self::pull_voice`] last re-read the voice state (frame-rate throttle).
+    voice_pulled_at: Option<std::time::Instant>,
     /// Desktop IME composition buffer (x00fa). Painted as field suffix (x0102).
     ime_preedit: String,
     /// Last applied [`ImeSnapshot::generation`] (XR pull).
@@ -134,6 +139,7 @@ impl SystemUi {
             dash_form_dirty: false,
             inventory_mirror_rev: 0,
             worlds_mirror_rev: 0,
+            voice_pulled_at: None,
             ime_preedit: String::new(),
             ime_snap_gen: 0,
             pending_ime_injects: Vec::new(),
@@ -271,18 +277,32 @@ impl SystemUi {
 
     /// Voice panel + chrome mic icon: re-read [`crate::voice_control::VoiceControl`] and the room's
     /// peer list (x0152). Returns `true` when the painted snapshot changed (caller rebuilds).
-    /// Both surfaces call this each frame; it is cheap (bounded list, one short lock).
+    ///
+    /// Both surfaces call this every frame, so it re-reads at most every [`VOICE_PULL_EVERY`]
+    /// (the snapshot owns a few `String`s); button presses refresh immediately instead.
     pub fn pull_voice(&mut self, shared: &SharedState) -> bool {
-        let peers: Vec<String> = shared
-            .presence_peer_sessions
-            .lock()
-            .map(|g| g.keys().cloned().collect())
-            .unwrap_or_default();
-        let view = voice_ui::VoiceView::capture(
-            &shared.voice.control,
-            peers.iter().map(String::as_str),
-            std::time::Instant::now(),
-        );
+        let now = std::time::Instant::now();
+        if self
+            .voice_pulled_at
+            .is_some_and(|t| now.duration_since(t) < VOICE_PULL_EVERY)
+        {
+            return false;
+        }
+        self.pull_voice_now(shared, now)
+    }
+
+    fn pull_voice_now(&mut self, shared: &SharedState, now: std::time::Instant) -> bool {
+        self.voice_pulled_at = Some(now);
+        // Presence is read under its lock and the policy locks are taken inside it (lock order
+        // Presence → voice policy → friend cache, same as avatar rendering).
+        let view = match shared.presence_peer_sessions.lock() {
+            Ok(peers) => voice_ui::VoiceView::capture(
+                &shared.voice.control,
+                peers.keys().map(String::as_str),
+                now,
+            ),
+            Err(_) => voice_ui::VoiceView::capture(&shared.voice.control, std::iter::empty(), now),
+        };
         if view == self.state.voice {
             return false;
         }
@@ -303,10 +323,9 @@ impl SystemUi {
             op,
             self.state.voice_selected.as_deref(),
         );
-        self.pull_voice(shared);
+        self.pull_voice_now(shared, std::time::Instant::now());
         self.rebuild();
     }
-
     /// XR: keep scene mesh rows in sync with Manifest-derived SharedState.
     pub fn sync_inventory_scene_meshes(&mut self, shared: &SharedState) -> bool {
         let meshes = shared.scene_meshes();
@@ -3951,6 +3970,59 @@ mod tests {
         ui.on_click(row.x + 1.0, row.y + 1.0);
         assert_eq!(ui.state.voice_selected, None);
         assert!(!page_has_hit(&ui, WidgetId::VoiceMuteSelected));
+    }
+
+    #[test]
+    fn a_full_peer_list_never_paints_actions_under_the_bottom_bar() {
+        use voice_ui::VoicePeerRow;
+        let mut ui = voice_room_ui();
+        ui.state.voice.peers = (0..voice_ui::MAX_PEER_ROWS)
+            .map(|i| VoicePeerRow {
+                sub: format!("peer-{i:02}"),
+                ..Default::default()
+            })
+            .collect();
+        ui.state.voice.peers_hidden = 3;
+        ui.state.voice_selected = Some("peer-00".into());
+        ui.rebuild();
+
+        let bar_top = chrome_hit_rect(&ui, WidgetId::TabRoom)
+            .expect("bottom tab")
+            .y;
+        let voice_ids = [
+            WidgetId::VoiceMicToggle,
+            WidgetId::VoiceVolumeDec,
+            WidgetId::VoiceMuteSelected,
+            WidgetId::VoiceBlockSelected,
+            WidgetId::VoicePeerRow0,
+        ];
+        for id in voice_ids {
+            let r = page_hit_rect(&ui, id).unwrap_or_else(|| panic!("{id:?} must be reachable"));
+            assert!(r.y + r.h <= bar_top, "{id:?} overlaps the bottom bar");
+        }
+        // Every painted peer row stays above the bar; rows that do not fit are not painted.
+        let rows = [
+            WidgetId::VoicePeerRow0,
+            WidgetId::VoicePeerRow1,
+            WidgetId::VoicePeerRow2,
+            WidgetId::VoicePeerRow3,
+            WidgetId::VoicePeerRow4,
+            WidgetId::VoicePeerRow5,
+            WidgetId::VoicePeerRow6,
+            WidgetId::VoicePeerRow7,
+        ];
+        let mut painted = 0;
+        for id in rows {
+            if let Some(r) = page_hit_rect(&ui, id) {
+                assert!(r.y + r.h <= bar_top, "{id:?} overlaps the bottom bar");
+                painted += 1;
+            }
+        }
+        assert!(painted >= 4, "a usable list fits at 960x540: {painted}");
+        assert!(
+            painted < voice_ui::MAX_PEER_ROWS,
+            "the rest is counted, not drawn"
+        );
     }
 
     #[test]

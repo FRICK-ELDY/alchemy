@@ -42,7 +42,7 @@
 - **フレンド判定**: auth-server に `POST /api/v1/social/friends/check`（認証済み・一括 ≤ 64・`{user_ids}` → `{friend_ids}`。`:rate_limited` の共有 `social_mutate` バケットは使わず、認証のみのスコープ）。client は `FriendCache`（TTL 90 s・世代トークン・fail-closed）を `friend_refresh` スレッド（入退室で即時、通常 20 s ごと、失敗は 5 s バックオフ）で更新する。Leave / サインアウトでキャッシュを破棄し、進行中の取得結果も捨てる。
 - **近接シールド結合**: `VoiceControl::peer_shield`（friend 状態・閲覧者 tier・距離 → 声ゲイン／アバター不透明度）を、最終ミックスの毎 tick（`RxPipeline::mix_frame` の `shield_gain`）と、リモートアバター描画（`shader.wgsl` の `opacity` ディザ discard）の両方に適用する。ブロック中の相手は描画しない。出力音量は `master_volume` として最終ミックスに掛ける。
 - **Dash UI**: Room に **Voice** サブタブ（マイク ON/OFF・出力音量・パーソナルスペース・近くの参加者リストとミュート／ブロック）。上部バーのマイクアイコンは状態に追従し、スピーカーアイコンは Voice を開く。Desktop / XR とも `SharedState::voice` を直接操作し、スナップショットを pull で再描画する。
-- **minor ロック**: 閲覧者 tier の既定は Minor（fail-closed）。Minor ではシールド OFF が効かず、ボタンも無効（ロック表示）。tier は `sync_viewer_age_tier` で JWT 申告から反映する（申告ベース。親文書の方針どおり）。
+- **minor ロック**: 閲覧者 tier の既定は Minor（fail-closed）。Minor ではシールド OFF が効かず、ボタンも無効（ロック表示）。あわせて「Direct P2P calls: OFF (relay only)」を固定ラベルで表示する（現行の音声経路は Relay のみ。P2P の遮断 SSoT は x014b の world 門番）。tier は `sync_viewer_age_tier` で JWT 申告から反映する（申告ベース。親文書の方針どおり）。
 
 **意図的な挙動（保証表の補足）**
 

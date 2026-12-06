@@ -117,13 +117,20 @@ defmodule AuthWeb.SocialControllerTest do
       assert json_response(conn, 401)
     end
 
-    test "rejects a missing list and an over-cap list", %{alice_token: token} do
+    test "rejects a missing or non-list user_ids and an over-cap list", %{alice_token: token} do
       conn =
         build_conn()
         |> put_req_header("authorization", "Bearer #{token}")
         |> post("/api/v1/social/friends/check", %{})
 
-      assert %{"error" => "missing_user_ids"} = json_response(conn, 422)
+      assert %{"error" => "invalid_user_ids"} = json_response(conn, 422)
+
+      conn =
+        build_conn()
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post("/api/v1/social/friends/check", %{"user_ids" => "not-a-list"})
+
+      assert %{"error" => "invalid_user_ids"} = json_response(conn, 422)
 
       too_many = for _ <- 1..(Auth.Social.max_friends_lookup() + 1), do: Ecto.UUID.generate()
 

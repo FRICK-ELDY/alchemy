@@ -55,29 +55,29 @@ impl SharedState {
         Some((a.position() - b.position()).length())
     }
 
-    /// `sub` Presence assigned to `entity_id` (linear over ≤ 64 peers; no allocation besides the
-    /// returned string).
-    pub(crate) fn peer_sub_for_entity(&self, entity_id: u32) -> Option<String> {
-        let peers = self.presence_peer_sessions.lock().ok()?;
-        peers
-            .iter()
-            .find(|(_, p)| p.entity_id == entity_id)
-            .map(|(sub, _)| sub.clone())
-    }
-
     /// Opacity to draw the remote avatar `entity_id` with, given its current display distance to
     /// the local viewpoint. See the module docs for the rules.
+    ///
+    /// Allocation-free (called per avatar per frame): the `sub` is borrowed from the Presence map
+    /// for the duration of the lookup. Lock order is Presence → voice policy → friend cache; no
+    /// path takes them in the opposite order.
     pub(crate) fn avatar_opacity(&self, entity_id: u32, distance_m: f32) -> f32 {
-        let sub = self.peer_sub_for_entity(entity_id);
-        avatar_opacity_for(
-            &self.voice.control,
-            sub.as_deref(),
-            Some(distance_m),
-            Instant::now(),
-        )
+        let control = &self.voice.control;
+        let now = Instant::now();
+        let distance = Some(distance_m);
+        match self.presence_peer_sessions.lock() {
+            Ok(peers) => {
+                let sub = peers
+                    .iter()
+                    .find(|(_, p)| p.entity_id == entity_id)
+                    .map(|(sub, _)| sub.as_str());
+                avatar_opacity_for(control, sub, distance, now)
+            }
+            // Poisoned: identity unknown → treated as a non-friend (shield applies).
+            Err(_) => avatar_opacity_for(control, None, distance, now),
+        }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
