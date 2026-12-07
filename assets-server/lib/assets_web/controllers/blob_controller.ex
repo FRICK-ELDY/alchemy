@@ -61,6 +61,14 @@ defmodule AssetsWeb.BlobController do
         |> put_status(:forbidden)
         |> json(%{error: "forbidden"})
 
+      {:error, :storage_unavailable} ->
+        # Not a miss: the local store failed to read. 503 invites a retry, but transient vs
+        # persistent faults are not distinguished (e.g. a permission misconfig will not heal).
+        conn
+        |> put_resp_header("retry-after", "5")
+        |> put_status(:service_unavailable)
+        |> json(%{error: "storage_unavailable"})
+
       {:error, :presign_failed} ->
         conn
         |> put_status(:internal_server_error)

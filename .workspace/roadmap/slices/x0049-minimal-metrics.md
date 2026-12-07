@@ -26,6 +26,7 @@
 | `alchemy_jwks_hard_stale_total{service="host\|client"}` | host / client |
 | `alchemy_client_frame_seen` / `alchemy_client_frame_age_ms` | client |
 | `alchemy_cas_get_total` / `alchemy_cas_get_errors_total` / `alchemy_cas_get_last_ms` | assets |
+| `alchemy_cas_get_storage_errors_total` | assets（local CAS の I/O 障害のみ・`errors_total` の部分集合・P2-10） |
 | `alchemy_cas_put_total` / `alchemy_cas_put_errors_total` / `alchemy_cas_quota_exceeded_total` / `alchemy_cas_put_last_ms` | assets |
 
 ## 起動・手動検証

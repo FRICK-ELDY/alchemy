@@ -9,6 +9,8 @@ defmodule AssetsWeb.BlobControllerTest do
   alias Assets.Blobs.BlobGrant
   alias Assets.Blobs.CasObject
   alias Assets.CAS
+  alias Assets.CAS.Local, as: LocalCas
+  alias Assets.Metrics
   alias Assets.Quota.QuotaLedger
   alias Assets.Repo
   alias Assets.TestAuthHelpers
@@ -276,6 +278,129 @@ defmodule AssetsWeb.BlobControllerTest do
              reserved_bytes: 0,
              limit_bytes: 1024
            }
+  end
+
+  describe "GET local CAS read failures (P2-10 / W10)" do
+    # A directory at the object path makes File.read fail with an I/O error that is not
+    # :enoent (typically :eisdir; some Windows/OTP combinations report :eacces). Either
+    # reason must classify as a storage fault, so the tests do not depend on which one.
+    defp break_cas_storage!(blake3) do
+      assert :ok = CAS.delete(blake3)
+      path = LocalCas.path_for(blake3)
+      File.mkdir_p!(path)
+      on_exit(fn -> File.rm_rf(path) end)
+    end
+
+    defp get_blob(signer, sub, blake3) do
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, sub)
+      |> get("/api/v1/blobs/#{blake3}")
+    end
+
+    test "absent bytes stay a permanent 404 and are not counted as storage faults", %{
+      signer: signer,
+      sub: sub
+    } do
+      assert {:ok, object, :created} = Blobs.upload(sub, "w10-absent-bytes", "text/plain")
+      assert :ok = CAS.delete(object.blake3)
+
+      storage_before = Metrics.get(:cas_get_storage_errors_total)
+      errors_before = Metrics.get(:cas_get_errors_total)
+
+      conn = get_blob(signer, sub, object.blake3)
+
+      assert %{"error" => "not_found"} = json_response(conn, 404)
+      assert get_resp_header(conn, "retry-after") == []
+      assert Metrics.get(:cas_get_storage_errors_total) == storage_before
+      assert Metrics.get(:cas_get_errors_total) == errors_before + 1
+    end
+
+    test "I/O fault is a retryable 503 with a separate counter", %{signer: signer, sub: sub} do
+      assert {:ok, object, :created} = Blobs.upload(sub, "w10-io-fault-bytes", "text/plain")
+      break_cas_storage!(object.blake3)
+
+      storage_before = Metrics.get(:cas_get_storage_errors_total)
+      errors_before = Metrics.get(:cas_get_errors_total)
+
+      conn = get_blob(signer, sub, object.blake3)
+
+      assert %{"error" => "storage_unavailable"} = json_response(conn, 503)
+      assert get_resp_header(conn, "retry-after") == ["5"]
+      # Only the stable public code is exposed; the OS reason stays in the error log.
+      assert Jason.decode!(conn.resp_body) == %{"error" => "storage_unavailable"}
+      assert Metrics.get(:cas_get_storage_errors_total) == storage_before + 1
+      assert Metrics.get(:cas_get_errors_total) == errors_before + 1
+
+      text = Metrics.render()
+      assert text =~ "alchemy_cas_get_storage_errors_total{service=\"assets\"}"
+    end
+
+    test "Blobs.fetch classifies the fault without changing authorization order", %{sub: sub} do
+      assert {:ok, object, :created} = Blobs.upload(sub, "w10-fetch-classify", "text/plain")
+      break_cas_storage!(object.blake3)
+
+      assert {:error, :storage_unavailable} = Blobs.fetch(object.blake3, sub)
+      # No grant: authorization still fails first, storage state must not leak.
+      assert {:error, :forbidden} = Blobs.fetch(object.blake3, @sub_b)
+    end
+
+    test "unknown blake3 is 404 even when its storage path is broken (row check first)", %{
+      signer: signer,
+      sub: sub
+    } do
+      missing = Blobs.blake3_hex("w10-never-uploaded")
+      path = LocalCas.path_for(missing)
+      File.mkdir_p!(path)
+      on_exit(fn -> File.rm_rf(path) end)
+
+      storage_before = Metrics.get(:cas_get_storage_errors_total)
+
+      conn = get_blob(signer, sub, missing)
+
+      assert %{"error" => "not_found"} = json_response(conn, 404)
+      assert Metrics.get(:cas_get_storage_errors_total) == storage_before
+    end
+
+    test "PlaceRead-covered GET gets 503 on I/O fault; uncovered stays 403", %{
+      signer: signer,
+      sub: sub
+    } do
+      %{signer: world_signer} = TestPlaceReadHelpers.install_test_world_jwks!()
+      manifest = String.duplicate("77", 32)
+      other = String.duplicate("88", 32)
+
+      assert {:ok, object, :created} = Blobs.upload(sub, "w10-place-read-fault", "text/plain")
+      break_cas_storage!(object.blake3)
+
+      read_token = fn manifest_blake3 ->
+        TestPlaceReadHelpers.place_read_token(world_signer,
+          sub: @sub_b,
+          room_id: "local",
+          revision: 1,
+          manifest_blake3: manifest_blake3
+        )
+      end
+
+      TestPlaceReadHelpers.seed_scene_hashes("local", 1, manifest, [object.blake3])
+
+      covered =
+        build_conn()
+        |> TestAuthHelpers.put_auth(signer, @sub_b)
+        |> put_req_header("x-alchemy-place-read", read_token.(manifest))
+        |> get("/api/v1/blobs/#{object.blake3}")
+
+      assert %{"error" => "storage_unavailable"} = json_response(covered, 503)
+
+      TestPlaceReadHelpers.seed_scene_hashes("local", 1, manifest, [other])
+
+      uncovered =
+        build_conn()
+        |> TestAuthHelpers.put_auth(signer, @sub_b)
+        |> put_req_header("x-alchemy-place-read", read_token.(manifest))
+        |> get("/api/v1/blobs/#{object.blake3}")
+
+      assert %{"error" => "forbidden"} = json_response(uncovered, 403)
+    end
   end
 
   test "upload with application/json content-type still reads raw body", %{
