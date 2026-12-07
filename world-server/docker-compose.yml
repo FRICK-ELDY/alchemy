@@ -33,6 +33,9 @@ services:
       - ../shared/alchemy_auth_client:/shared/alchemy_auth_client
       - ../shared/alchemy_client_ip:/shared/alchemy_client_ip
       - ../shared/alchemy_rate_limit:/shared/alchemy_rate_limit
+      # P1-3: Rust-generated fixtures read by World.AudioWireVectorTest (read-only; tests only).
+      # Also attached to `docker compose up` (dev); the runtime never reads it.
+      - ../protocol/testdata:/protocol/testdata:ro
       - world_deps:/app/deps
       - world_build:/app/_build
       - world_data:/app/priv/data
