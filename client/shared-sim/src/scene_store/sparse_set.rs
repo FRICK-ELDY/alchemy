@@ -1,32 +1,34 @@
 //! Typed SparseSet: entity_id → dense pack (x00dd).
+//!
+//! Guarantees: memory is proportional to the number of **live** entries, not to the
+//! largest entity id. Entity ids are sparse in practice (e.g. user roots start at
+//! `USER_ROOT_ENTITY_FIRST = 0x1000_0000`); a dense `Vec` indexed by id would commit
+//! ~1 GiB for a 4-entity scene (host-server RSS, #504).
+//! Non-guarantees: lookup is a hash probe (O(1) average, not a direct array index).
 
 use super::EntityId;
 use crate::ids::SLOT_ABSENT;
+use std::collections::HashMap;
 
-/// Sentinel in [`SparseSet::sparse`]: no live dense entry for that entity id.
-///
-/// Same value as [`crate::ids::SLOT_ABSENT`] (`u32::MAX`).
+/// Reserved entity id: [`crate::ids::SLOT_ABSENT`] (`u32::MAX`). Never stored.
 const ABSENT: u32 = SLOT_ABSENT;
 
-/// Typed sparse set: sparse key → dense slot, plus packed values.
+/// Typed sparse set: entity id → dense slot, plus packed values.
 ///
-/// Guarantees: O(1) insert / remove / contains by [`EntityId`]; dense iteration
-/// visits only live entries in insert-stable order except after swap-remove;
-/// sparse table may contain holes (unused ids between used ones).
+/// Guarantees: O(1) average insert / remove / contains by [`EntityId`]; dense iteration
+/// visits only live entries in insert-stable order except after swap-remove; memory
+/// tracks live entries (no table sized by the maximum id).
 /// Non-guarantees: parent hierarchy / LWW (see [`crate::scene_store::SceneStore`]);
 /// Arena `LocalSlotId` map.
 ///
-/// # Caller contract (id bounds)
+/// # Caller contract
 ///
-/// - Sparse grows to `max(entity_id)+1`. Ids must be **host/quarantine-bounded**
-///   (Manifest / edit gate). Huge or near-`u32::MAX` ids can OOM via sparse grow.
-/// - [`EntityId`] **must not** be [`crate::ids::SLOT_ABSENT`] (`u32::MAX`) —
-///   reserved as the sparse absent sentinel ([`ABSENT`]). Insert of that id is
-///   rejected (no-op, returns `None`).
+/// - [`EntityId`] **must not** be [`crate::ids::SLOT_ABSENT`] (`u32::MAX`). Insert of
+///   that id is rejected (no-op, returns `None`).
 #[derive(Clone, Debug)]
 pub struct SparseSet<T> {
-    /// `entity_id as usize` → dense index, or [`ABSENT`]. Length ≥ max id + 1.
-    sparse: Vec<u32>,
+    /// `entity_id` → dense index. Holds exactly one entry per live element.
+    index: HashMap<EntityId, u32>,
     /// Packed live entity ids (same order as [`Self::dense_values`]).
     dense_slots: Vec<EntityId>,
     dense_values: Vec<T>,
@@ -35,7 +37,7 @@ pub struct SparseSet<T> {
 impl<T> Default for SparseSet<T> {
     fn default() -> Self {
         Self {
-            sparse: Vec::new(),
+            index: HashMap::new(),
             dense_slots: Vec::new(),
             dense_values: Vec::new(),
         }
@@ -56,12 +58,6 @@ impl<T> SparseSet<T> {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.dense_slots.is_empty()
-    }
-
-    /// Sparse table length (may exceed live count when ids have holes).
-    #[inline]
-    pub fn sparse_len(&self) -> usize {
-        self.sparse.len()
     }
 
     #[inline]
@@ -116,8 +112,7 @@ impl<T> SparseSet<T> {
             return Some(std::mem::replace(&mut self.dense_values[di], value));
         }
         let dense = self.dense_slots.len() as u32;
-        self.ensure_sparse(entity_id);
-        self.sparse[entity_id as usize] = dense;
+        self.index.insert(entity_id, dense);
         self.dense_slots.push(entity_id);
         self.dense_values.push(value);
         None
@@ -132,13 +127,13 @@ impl<T> SparseSet<T> {
             "dense_slots / dense_values length invariant"
         );
         let last = self.dense_slots.len() - 1;
-        self.sparse[entity_id as usize] = ABSENT;
+        self.index.remove(&entity_id);
 
         if di != last {
             let moved_id = self.dense_slots[last];
             self.dense_slots.swap(di, last);
             self.dense_values.swap(di, last);
-            self.sparse[moved_id as usize] = di as u32;
+            self.index.insert(moved_id, di as u32);
             debug_assert_eq!(self.dense_slots[di], moved_id);
         }
 
@@ -152,28 +147,18 @@ impl<T> SparseSet<T> {
     }
 
     pub fn clear(&mut self) {
-        for &id in &self.dense_slots {
-            self.sparse[id as usize] = ABSENT;
-        }
+        self.index.clear();
         self.dense_slots.clear();
         self.dense_values.clear();
     }
 
-    /// Resolve sparse → dense index with reverse-lookup checks (debug).
+    /// Resolve entity id → dense index with reverse-lookup checks (debug).
     #[inline]
     fn dense_index(&self, entity_id: EntityId) -> Option<usize> {
         if entity_id == ABSENT {
             return None;
         }
-        let i = entity_id as usize;
-        if i >= self.sparse.len() {
-            return None;
-        }
-        let di = self.sparse[i];
-        if di == ABSENT {
-            return None;
-        }
-        let di = di as usize;
+        let di = *self.index.get(&entity_id)? as usize;
         debug_assert!(
             di < self.dense_slots.len(),
             "sparse→dense OOB: entity_id={entity_id} di={di} dense_len={}",
@@ -191,15 +176,10 @@ impl<T> SparseSet<T> {
         Some(di)
     }
 
-    /// Grow sparse to cover `entity_id` (holes filled with [`ABSENT`]).
-    ///
-    /// Precondition: `entity_id != ABSENT` (enforced by [`Self::insert`]).
-    fn ensure_sparse(&mut self, entity_id: EntityId) {
-        debug_assert_ne!(entity_id, ABSENT);
-        let need = entity_id as usize + 1;
-        if self.sparse.len() < need {
-            self.sparse.resize(need, ABSENT);
-        }
+    /// Number of index entries (test-only invariant: equals [`Self::len`], no ghost keys).
+    #[cfg(test)]
+    fn index_len(&self) -> usize {
+        self.index.len()
     }
 }
 
@@ -222,9 +202,8 @@ mod tests {
         assert!(!set.contains(1));
         assert!(!set.contains(3));
 
-        // Holes in sparse: ids 1,3,4 unused; table covers max id 5.
-        assert!(set.sparse_len() > set.len());
-        assert_eq!(set.sparse_len(), 6);
+        // Holes are not materialized: index holds exactly the live keys.
+        assert_eq!(set.index_len(), set.len());
 
         let collected: Vec<_> = set.iter().map(|(id, v)| (id, *v)).collect();
         assert_eq!(collected, vec![(2, "b"), (0, "a"), (5, "c")]);
@@ -247,7 +226,7 @@ mod tests {
         let mut set = SparseSet::new();
         assert!(set.insert(ABSENT, "nope").is_none());
         assert!(set.is_empty());
-        assert_eq!(set.sparse_len(), 0);
+        assert_eq!(set.index_len(), 0);
         assert!(!set.contains(ABSENT));
         assert!(set.get(ABSENT).is_none());
         assert!(set.remove(ABSENT).is_none());
@@ -262,14 +241,14 @@ mod tests {
         set.insert(4, 'd');
         assert_eq!(set.dense_slots(), &[1, 3, 8, 4]);
         assert_eq!(set.dense_values(), &['a', 'b', 'c', 'd']);
-        assert_eq!(set.sparse_len(), 9);
+        assert_eq!(set.index_len(), 4);
 
         // Remove dense index 1 (id=3): last (id=4) swaps into that slot.
         assert_eq!(set.remove(3), Some('b'));
         assert_eq!(set.dense_slots(), &[1, 4, 8]);
         assert_eq!(set.dense_values(), &['a', 'd', 'c']);
         assert!(!set.contains(3));
-        assert_eq!(set.sparse_len(), 9);
+        assert_eq!(set.index_len(), 3);
 
         // sparse[4] must now resolve to dense index 1 (not the old last index).
         assert_eq!(set.get(4), Some(&'d'));
@@ -291,7 +270,7 @@ mod tests {
         assert_eq!(set.remove(4), Some('d'));
         assert!(set.is_empty());
         assert!(set.remove(4).is_none());
-        assert_eq!(set.sparse_len(), 9);
+        assert_eq!(set.index_len(), 0);
     }
 
     #[test]
@@ -314,17 +293,36 @@ mod tests {
     }
 
     #[test]
-    fn clear_keeps_sparse_table_absent() {
+    fn clear_drops_all_keys() {
         let mut set = SparseSet::new();
         set.insert(0, 1);
         set.insert(100, 2);
         set.clear();
         assert!(set.is_empty());
+        assert_eq!(set.index_len(), 0);
         assert!(!set.contains(0));
         assert!(!set.contains(100));
-        assert_eq!(set.sparse_len(), 101);
         set.insert(100, 3);
         assert_eq!(set.get(100), Some(&3));
+    }
+
+    /// Regression (#504): user-root ids start at `0x1000_0000`. A table indexed by raw id
+    /// committed ~1 GiB for a 4-entity scene. Memory must track live entries only.
+    #[test]
+    fn high_entity_ids_do_not_scale_with_max_id() {
+        const USER_ROOT_FIRST: u32 = 0x1000_0000;
+        let mut set = SparseSet::new();
+        for slot in 0..4u32 {
+            assert!(set.insert(USER_ROOT_FIRST + slot, slot).is_none());
+        }
+        assert!(set.insert(u32::MAX - 1, 99).is_none());
+        assert_eq!(set.len(), 5);
+        assert_eq!(set.index_len(), 5);
+        assert_eq!(set.get(USER_ROOT_FIRST + 2), Some(&2));
+        assert_eq!(set.get(u32::MAX - 1), Some(&99));
+        assert_eq!(set.remove(USER_ROOT_FIRST + 1), Some(1));
+        assert_eq!(set.index_len(), 4);
+        assert_eq!(set.get(USER_ROOT_FIRST + 3), Some(&3));
     }
 
     #[test]
