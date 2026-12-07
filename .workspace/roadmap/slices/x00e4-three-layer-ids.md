@@ -26,7 +26,7 @@
 
 - [`client/shared-sim/src/ids.rs`](../../../client/shared-sim/src/ids.rs): `StableUuid` / `WireSlotId` / `LocalSlotId` / `ROOT_UUID` / `SLOT_ABSENT` / `TRASH_*`；[`WireToLocal`]（O(1) `wire→local` + reverse + Stable 台帳 HashMap）；1b 共存ヘルパ（`stable_from_entity_id` / `bind_identity` 等）。
 - `LocalSlotId` 定義を `ids` へ集約；`sim_arena` / `SimPatch` / bridge は再エクスポート／`crate::ids` 参照。
-- `TRASH_UUID` / `TRASH_ENTITY_ID` 定義を `ids` へ移し、`scene_store::trash` は再エクスポート。`SparseSet` ABSENT = `ids::SLOT_ABSENT`。
+- `TRASH_UUID` / `TRASH_ENTITY_ID` 定義を `ids` へ移し、`scene_store::trash` は再エクスポート。`SparseSet` は `ids::SLOT_ABSENT` を予約 id として insert 拒否（テーブル番兵ではない）。
 - bind は `SLOT_ABSENT` / `TRASH_ENTITY_ID` 拒否；forward/reverse 不一致は `Inconsistent`（自動修復なし）；`StableTaken` vs `StableConflict` を分離。
 - `WireToLocal` の Vec grow は **host/quarantine-bounded**（巨大 id で OOM しうる — 数値天井はゲート側）。SparseSet は #504 でハッシュ化済み（Vec grow ではない）。
 - **PROTOCOL_PIN / EditProposal `entity_id: u32` / CrdtOp キーは変更なし**（別プロトコルスライスで切替）。

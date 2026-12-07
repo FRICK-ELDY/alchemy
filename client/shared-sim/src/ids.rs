@@ -60,7 +60,7 @@ pub const TRASH_UUID: StableUuid = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFE;
 /// Not a SparseSet row and **not** a valid [`WireToLocal`] bind target.
 pub const TRASH_ENTITY_ID: u32 = (TRASH_UUID & 0xFFFF_FFFF) as u32;
 
-/// Sparse / wire absent sentinel — never a valid bind target.
+/// Wire / local absent sentinel (`WireToLocal` empty slots) and reserved id — never a valid bind target.
 ///
 /// Reserved id: [`crate::scene_store::SparseSet`] rejects this key (`u32::MAX`).
 pub const SLOT_ABSENT: u32 = u32::MAX;

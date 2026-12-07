@@ -417,7 +417,7 @@ pub struct NetTransformDelta {
 
 ### Phase 1b：`shared-sim::scene_store` ＋ host `LiveEditLedger` facade
 * **目的**: セッション疎 SSoT を shared-sim に一本化。host は検疫・`scene_rev`・edit/Save I/O のみ。
-* **タスク**: SparseSet（**sparse キー = `entity_id: u32`**）、循環防止、Property-level LWW、`SimPatch` → Arena、LiveEditLedger を facade 化（第二コピー禁止）。個人 Undo は既存 `SlotUndoStack` 接続から。**削除は現行 `pending_despawns` 維持**。
+* **タスク**: SparseSet（**キー = `entity_id: u32`**）、循環防止、Property-level LWW、`SimPatch` → Arena、LiveEditLedger を facade 化（第二コピー禁止）。個人 Undo は既存 `SlotUndoStack` 接続から。**削除は現行 `pending_despawns` 維持**。
 * **スライス**: [x00dd](slices/x00dd-scene-store-sparseset.md) → [x00de](slices/x00de-scene-store-lww-cycle.md) → [x00df](slices/x00df-scene-store-sim-patch.md) → [x00e0](slices/x00e0-live-edit-facade.md) → [x00e1](slices/x00e1-scene-store-undo-despawn.md)
 * **DoD**: 循環 Reject・LWW・facade 経由の Reparent / Despawn（pending 系）。`actor_id`/ManifestSeal/lamport は現行ゲート維持。**TRASH_UUID / Trash GC / SoftLease / StableUuid / `op_chain_hash` は含めない**。
 

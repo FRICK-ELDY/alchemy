@@ -169,6 +169,9 @@ impl<T> SparseSet<T> {
     /// Resolve entity id → dense index with reverse-lookup checks (debug).
     #[inline]
     fn dense_index(&self, entity_id: EntityId) -> Option<usize> {
+        // Defensive short-circuit: ABSENT is never stored (insert rejects it), so this is
+        // redundant with the map lookup. Kept so lookups on the reserved id stay a cheap
+        // no-op even if the insert contract changes.
         if entity_id == ABSENT {
             return None;
         }
