@@ -157,7 +157,7 @@ flowchart TB
 
 | 段階 | ワイヤ / 永続 | 内部 |
 |:---|:---|:---|
-| **現行〜Phase 1a/1b** | `entity_id: u32` | **SparseSet の sparse キー = `entity_id`**（配列長は max id+1 かハッシュ相当。穴があってよい）。**`entity_id == u32::MAX` は禁止**（sparse ABSENT センチネル予約；検疫・facade も通さない）。**dense 添字**は生存オブジェクトを詰めた走査用インデックスであり、`entity_id` そのものではない。Arena の行添字も dense／別マップで解決してよい。`StableUuid` はまだ必須にしない |
+| **現行〜Phase 1a/1b** | `entity_id: u32` | **SparseSet のキー = `entity_id`**（実装はハッシュ `index`。配列長を max id に比例させない — #504 で user root 帯 `0x1000_0000` 起因の約 1 GiB を解消）。**`entity_id == u32::MAX` は禁止**（`ids::SLOT_ABSENT` 予約として insert を拒否；検疫・facade も通さない）。**dense 添字**は生存オブジェクトを詰めた走査用インデックスであり、`entity_id` そのものではない。Arena の行添字も dense／別マップで解決してよい。`StableUuid` はまだ必須にしない |
 | **Phase 1c〜** | `WireSlotId` 配布＋永続 `StableUuid` | `wire_to_local` で O(1)。sparse キーを StableUuid 側へ寄せる移行 |
 
 一気に全経路 StableUuid 化しない。Phase 1b 完了基準は **u32 `entity_id` のまま**循環防止・LWW・facade 化が Green であること。
@@ -171,7 +171,7 @@ flowchart TB
 * **Spatial VCS**：セッション連番はエクスポートに載せない（構造のみ）。StableUuid キーは 1c 以降。
 
 ### 3.3 型付き `SparseSet<T>` と個人別マルチプレイ Undo / Redo
-* **`SparseSet<T>` が Scene Store の唯一の正（SSoT）**：`sparse`（キー→dense）・`dense_slots`・`dense_values` の 3 本。1b のキーは `entity_id: u32`（§3.1）。走査は dense のみ（決定論・キャッシュ効率）。
+* **`SparseSet<T>` が Scene Store の唯一の正（SSoT）**：`index`（`entity_id`→dense、ハッシュ）・`dense_slots`・`dense_values` の 3 本。1b のキーは `entity_id: u32`（§3.1）。走査は dense のみ（決定論・キャッシュ効率）。
 * **個人別 Undo / Redo（1b は既存 SlotUndo 接続から）**：逆操作を最新タイムスタンプ付き新規 Op として送る。TRASH 周りの子ノード退避ガードは **1c（TRASH 導入後）**。
 
 ### 3.4 ドラッグ中揮発分離・掴み権威・楽観予測

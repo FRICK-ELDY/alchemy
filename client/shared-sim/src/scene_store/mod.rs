@@ -2,9 +2,9 @@
 //! + SoftLease + Trash + 3-layer ID coexistence + op_chain / RoomSnapshot 枠
 //!   (x00dd…x00e5).
 //!
-//! Guarantees: [`SparseSet<T>`] with `sparse` / `dense_slots` / `dense_values`;
-//! sparse key = [`EntityId`] (`u32`); dense walk of live entries; holes in the
-//! sparse table are allowed (gaps between entity ids);
+//! Guarantees: [`SparseSet<T>`] with `index` (hash `EntityId` → dense) /
+//! `dense_slots` / `dense_values`; key = [`EntityId`] (`u32`); dense walk of live
+//! entries; memory is not sized by the largest entity id (#504);
 //! [`SceneStore`] Property-level LWW + cyclic [`CrdtOp::MoveNode`] Reject
 //! (No-op); [`OpTimestamp`] with lamport drift reject gate;
 //! [`SimPatch`] queue (Spawn/Move auto-enqueue; dense transform via

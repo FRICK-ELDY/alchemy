@@ -1,7 +1,8 @@
 //! Typed SparseSet: entity_id → dense pack (x00dd).
 //!
-//! Guarantees: memory is proportional to the number of **live** entries, not to the
-//! largest entity id. Entity ids are sparse in practice (e.g. user roots start at
+//! Guarantees: memory is **not** sized by the largest entity id; it follows the
+//! peak number of live entries (high-water mark, not shrunk on remove/clear).
+//! Entity ids are sparse in practice (user roots start at
 //! `USER_ROOT_ENTITY_FIRST = 0x1000_0000`); a dense `Vec` indexed by id would commit
 //! ~1 GiB for a 4-entity scene (host-server RSS, #504).
 //! Non-guarantees: lookup is a hash probe (O(1) average, not a direct array index).
@@ -10,14 +11,17 @@ use super::EntityId;
 use crate::ids::SLOT_ABSENT;
 use std::collections::HashMap;
 
-/// Reserved entity id: [`crate::ids::SLOT_ABSENT`] (`u32::MAX`). Never stored.
+/// Reserved entity id ([`crate::ids::SLOT_ABSENT`], `u32::MAX`). Rejected on insert.
+///
+/// Kept as an explicit reject (not a table sentinel) so the `EntityId` contract with
+/// [`crate::ids`] and the wire stays unchanged. Do not remove as "unnecessary".
 const ABSENT: u32 = SLOT_ABSENT;
 
 /// Typed sparse set: entity id → dense slot, plus packed values.
 ///
 /// Guarantees: O(1) average insert / remove / contains by [`EntityId`]; dense iteration
-/// visits only live entries in insert-stable order except after swap-remove; memory
-/// tracks live entries (no table sized by the maximum id).
+/// visits only live entries in insert-stable order except after swap-remove; no table
+/// sized by the maximum id.
 /// Non-guarantees: parent hierarchy / LWW (see [`crate::scene_store::SceneStore`]);
 /// Arena `LocalSlotId` map.
 ///
@@ -25,7 +29,7 @@ const ABSENT: u32 = SLOT_ABSENT;
 ///
 /// - [`EntityId`] **must not** be [`crate::ids::SLOT_ABSENT`] (`u32::MAX`). Insert of
 ///   that id is rejected (no-op, returns `None`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SparseSet<T> {
     /// `entity_id` → dense index. Holds exactly one entry per live element.
     index: HashMap<EntityId, u32>,
@@ -41,6 +45,16 @@ impl<T> Default for SparseSet<T> {
             dense_slots: Vec::new(),
             dense_values: Vec::new(),
         }
+    }
+}
+
+/// Debug prints the dense walk only (`HashMap` order is random per process).
+impl<T: std::fmt::Debug> std::fmt::Debug for SparseSet<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SparseSet")
+            .field("dense_slots", &self.dense_slots)
+            .field("dense_values", &self.dense_values)
+            .finish()
     }
 }
 
@@ -161,12 +175,12 @@ impl<T> SparseSet<T> {
         let di = *self.index.get(&entity_id)? as usize;
         debug_assert!(
             di < self.dense_slots.len(),
-            "sparse→dense OOB: entity_id={entity_id} di={di} dense_len={}",
+            "index→dense OOB: entity_id={entity_id} di={di} dense_len={}",
             self.dense_slots.len()
         );
         debug_assert_eq!(
             self.dense_slots[di], entity_id,
-            "sparse↔dense reverse mismatch at di={di}"
+            "index↔dense reverse mismatch at di={di}"
         );
         debug_assert_eq!(
             self.dense_values.len(),
@@ -233,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_swap_updates_moved_sparse_entry() {
+    fn remove_swap_updates_moved_index_entry() {
         let mut set = SparseSet::new();
         set.insert(1, 'a');
         set.insert(3, 'b');
@@ -250,7 +264,7 @@ mod tests {
         assert!(!set.contains(3));
         assert_eq!(set.index_len(), 3);
 
-        // sparse[4] must now resolve to dense index 1 (not the old last index).
+        // index[4] must now resolve to dense index 1 (not the old last index).
         assert_eq!(set.get(4), Some(&'d'));
         assert_eq!(set.dense_slots()[1], 4);
         assert_eq!(set.get(1), Some(&'a'));

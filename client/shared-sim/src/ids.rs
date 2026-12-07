@@ -13,10 +13,12 @@
 //!
 //! # Caller contract (id bounds)
 //!
-//! [`WireToLocal`] grows `by_wire` / `by_local` to `max(id)+1` (same shape as
-//! [`crate::scene_store::SparseSet`]). Ids must be **host/quarantine-bounded**.
+//! [`WireToLocal`] grows `by_wire` / `by_local` to `max(id)+1` (dense `Vec`; not
+//! hash-backed like [`crate::scene_store::SparseSet`]). Ids must be **host/quarantine-bounded**.
 //! Huge or near-[`SLOT_ABSENT`] ids can OOM via Vec grow — this module does not
-//! invent a numeric ceiling; the live gate must.
+//! invent a numeric ceiling; the live gate must. Note (#504): user-root ids start at
+//! `0x1000_0000`, so wiring `bind_identity` on that band would hit the same ~1 GiB
+//! cost; revisit before the live path uses `WireToLocal`.
 //!
 //! # Coexistence (1b `entity_id` ↔ 1c layers)
 //!
@@ -60,7 +62,7 @@ pub const TRASH_ENTITY_ID: u32 = (TRASH_UUID & 0xFFFF_FFFF) as u32;
 
 /// Sparse / wire absent sentinel — never a valid bind target.
 ///
-/// Shared with [`crate::scene_store::SparseSet`] absent encoding (`u32::MAX`).
+/// Reserved id: [`crate::scene_store::SparseSet`] rejects this key (`u32::MAX`).
 pub const SLOT_ABSENT: u32 = u32::MAX;
 
 /// Phase 1b embed: `entity_id` in the low 32 bits, high bits zero.
