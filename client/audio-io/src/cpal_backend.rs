@@ -11,6 +11,9 @@
 //!   runtime stream errors become [`DeviceEvent`]s; the capture ring never resumes silently
 //!   after an event (that is the gate's job in [`crate::engine`]).
 //! - Hot-plug is detected by re-enumerating at most once per [`HOTPLUG_POLL_INTERVAL`].
+//! - A transient playback `BackendError` is counted ([`AudioBackend::output_health`]), not treated
+//!   as device loss; a playback stream that reported one and then stops calling back is declared
+//!   lost by the same 1 Hz scan (`OutputStall`).
 //!
 //! # Non-guarantees
 //! - Following OS default-device changes on every platform (`cpal` reports them only on hosts that
@@ -18,6 +21,12 @@
 //! - Opening succeeds on machines without audio hardware: it does not (callers fall back to
 //!   [`crate::null::NullAudioBackend`]).
 //! - `Send`: the `cpal` stream handles are kept on the creating thread.
+//! - Tolerating transient errors on the **capture** stream: a capture `BackendError` is still
+//!   treated as loss (it closes the transmit gate and needs a new approval), outside #497.
+//! - Detecting a playback stream that stops after Xruns only (no `BackendError`), or on a host
+//!   that reports errors from a different thread than the data callback (`OutputStall` assumes
+//!   one worker thread, as `cpal` 0.18's WASAPI and ALSA hosts have; a wrong guess at worst
+//!   reopens a healthy stream after a suspend).
 
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -32,8 +41,8 @@ use cpal::{
 };
 
 use crate::backend::{
-    AudioBackend, BackendKind, DeviceEvent, DeviceInfo, DeviceSelector, InputStream, OutputStream,
-    StreamInfo,
+    AudioBackend, BackendKind, DeviceEvent, DeviceInfo, DeviceSelector, InputStream, OutputHealth,
+    OutputStream, StreamInfo,
 };
 use crate::error::{AudioError, DeviceFault, Direction};
 use crate::resample::{
@@ -49,8 +58,18 @@ pub const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const CHUNK_FRAMES: usize = 1024;
 /// Widest device layout handled (interleaved scratch is a fixed stack array).
 const MAX_DEVICE_CHANNELS: usize = 32;
-/// Requested device buffer: 10 ms.
-const BUFFER_MS: u32 = 10;
+/// Requested capture device buffer: 10 ms.
+const INPUT_BUFFER_MS: u32 = 10;
+/// Requested playback device buffer: 20 ms (one voice frame). Headroom for hosts that sit on a
+/// plug-in layer (ALSA → PulseAudio) and for a loaded machine, where a 10 ms buffer is easy to
+/// miss. It costs about 10 ms of extra playback latency; it mitigates Xruns, it is not what fixes
+/// #497 (that is the transient-error handling below).
+const OUTPUT_BUFFER_MS: u32 = 20;
+/// Consecutive scans without a single output callback, after a transient error was reported
+/// since the last callback, before the playback stream counts as dead. Scans are 1 s apart at
+/// best and 2 s when a tick of the caller's maintenance falls just short of the interval, so
+/// detection takes roughly 3 to 8 s from the error.
+const OUTPUT_STALL_SCANS: u8 = 3;
 
 /// Asynchronous state of **one** stream. A fresh instance is created for every open, so a late
 /// error callback of a previous stream can never disturb its successor.
@@ -63,6 +82,62 @@ struct StreamFlags {
     /// queueing audio at once instead of waiting for the engine to close the stream.
     dead: AtomicBool,
     xruns: AtomicU64,
+    /// Playback only: runtime `BackendError`s that did not (by themselves) end the stream. Hosts
+    /// that sit on a plug-in layer (ALSA → PulseAudio) report a transient EIO right after the
+    /// stream opens and after an Xrun while the stream keeps playing (#497).
+    transient_errors: AtomicU64,
+    /// Playback only: number of device callbacks so far (liveness: see [`OutputStall`]).
+    callbacks: AtomicU64,
+    /// Playback only: `transient_errors` as the **last callback** saw it. An error counted beyond
+    /// this arrived after the final callback, which is what [`OutputStall`] looks for.
+    errors_at_last_callback: AtomicU64,
+}
+
+/// Detects a playback stream whose callbacks stopped right after it reported a transient error:
+/// such a stream is dead even though no error said so. Callbacks stopping **without** a new
+/// error since the last callback prove nothing (a suspended host stops them too) and are not
+/// treated as a fault. Playback only.
+#[derive(Debug, Default)]
+struct OutputStall {
+    last_callbacks: u64,
+    stalled_scans: u8,
+}
+
+impl OutputStall {
+    /// Record one scan; `true` exactly once, when the stream has just been declared dead.
+    ///
+    /// `errors_after_last_callback`: the stream reported a transient error after its last
+    /// callback (the callback itself records the count it saw, so the order within one scan
+    /// interval does not matter).
+    fn observe(&mut self, callbacks: u64, errors_after_last_callback: bool) -> bool {
+        if callbacks != self.last_callbacks {
+            self.last_callbacks = callbacks;
+            self.stalled_scans = 0;
+            return false;
+        }
+        if !errors_after_last_callback {
+            return false;
+        }
+        self.stalled_scans = self.stalled_scans.saturating_add(1);
+        self.stalled_scans == OUTPUT_STALL_SCANS
+    }
+}
+
+/// One 1 Hz stall check of a playback stream; marks it dead when it just stalled.
+fn output_stalled(flags: &StreamFlags, stall: &mut OutputStall) -> bool {
+    if flags.dead.load(Ordering::Relaxed) {
+        return false;
+    }
+    let errors_after_last_callback = flags.transient_errors.load(Ordering::Relaxed)
+        > flags.errors_at_last_callback.load(Ordering::Relaxed);
+    let stalled = stall.observe(
+        flags.callbacks.load(Ordering::Relaxed),
+        errors_after_last_callback,
+    );
+    if stalled {
+        flags.dead.store(true, Ordering::Relaxed);
+    }
+    stalled
 }
 
 /// Hot-plug presence tracking for one open device: absence must persist over two consecutive
@@ -98,6 +173,8 @@ struct Active {
     device_id: String,
     flags: Arc<StreamFlags>,
     presence: Presence,
+    /// Used for the playback stream only (the capture stream's liveness is its callback errors).
+    stall: OutputStall,
 }
 
 /// `cpal`-based backend. See the [module docs](self).
@@ -107,6 +184,9 @@ pub struct CpalBackend {
     output: Option<Active>,
     input_latency: Option<Arc<AtomicU32>>,
     output_latency: Option<Arc<AtomicU32>>,
+    /// Counters of the playback stream that was closed last, kept for diagnostics: the engine
+    /// closes a lost stream at once, and its counters are what says why it was lost.
+    closed_output_health: OutputHealth,
     last_scan: Option<Instant>,
     /// Device ids of the previous scan; `None` until the first scan establishes the baseline.
     known_ids: Option<Vec<String>>,
@@ -198,12 +278,12 @@ fn choose_config(
     })
 }
 
-fn stream_config(chosen: &SupportedStreamConfig) -> (StreamConfig, Option<u32>) {
+fn stream_config(chosen: &SupportedStreamConfig, buffer_ms: u32) -> (StreamConfig, Option<u32>) {
     let mut cfg = chosen.config();
     let mut frames = None;
     if let SupportedBufferSize::Range { min, max } = chosen.buffer_size() {
         // Not `clamp`: a driver reporting `min > max` must not panic.
-        let want = (chosen.sample_rate() / 1000 * BUFFER_MS)
+        let want = (chosen.sample_rate() / 1000 * buffer_ms)
             .max(*min)
             .min(*max);
         cfg.buffer_size = BufferSize::Fixed(want);
@@ -220,6 +300,7 @@ impl CpalBackend {
             output: None,
             input_latency: None,
             output_latency: None,
+            closed_output_health: OutputHealth::default(),
             last_scan: None,
             known_ids: None,
         })
@@ -345,6 +426,7 @@ struct OutputProc {
     resampler: PullStereoResampler,
     consumer: RingConsumer,
     latency_us: Arc<AtomicU32>,
+    flags: Arc<StreamFlags>,
 }
 
 impl OutputProc {
@@ -352,6 +434,12 @@ impl OutputProc {
     where
         T: SizedSample + FromSample<f32>,
     {
+        // Liveness beat for the 1 Hz stall check (relaxed atomics only; no lock, no allocation).
+        self.flags.errors_at_last_callback.store(
+            self.flags.transient_errors.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        self.flags.callbacks.fetch_add(1, Ordering::Relaxed);
         let ts = info.timestamp();
         let us = ts
             .playback
@@ -409,6 +497,16 @@ fn on_stream_error(flags: &StreamFlags, dir: Direction, e: &cpal::Error) {
             flags.xruns.fetch_add(1, Ordering::Relaxed);
         }
         (ErrorKind::RealtimeDenied, _) => {}
+        // Playback only: an unclassified backend error is counted, not fatal. ALSA's pulse
+        // plug-in reports `snd_pcm_avail_delay` EIO right after open and after an Xrun while the
+        // stream keeps playing; closing on it silenced every listener (#497). `BackendError` is
+        // by definition the kind no host could classify, so this applies to every host: a loss
+        // a host can classify (`DeviceNotAvailable`, `StreamInvalidated`, …) stays fatal at once
+        // below, and an unclassified one that really killed the stream is caught a few seconds
+        // later by `OutputStall` (or by the hot-plug presence scan).
+        (ErrorKind::BackendError, Direction::Output) => {
+            flags.transient_errors.fetch_add(1, Ordering::Relaxed);
+        }
         (ErrorKind::DeviceChanged, _) => flags.route.store(true, Ordering::Relaxed),
         (ErrorKind::PermissionDenied, Direction::Input) => {
             flags.denied.store(true, Ordering::Relaxed);
@@ -500,7 +598,7 @@ impl AudioBackend for CpalBackend {
             1,
         )
         .ok_or_else(|| AudioError::new(dir, DeviceFault::UnsupportedConfig))?;
-        let (cfg, mut buffer_frames) = stream_config(&chosen);
+        let (cfg, mut buffer_frames) = stream_config(&chosen, INPUT_BUFFER_MS);
         let channels = usize::from(cfg.channels);
         let rate = cfg.sample_rate;
 
@@ -544,6 +642,7 @@ impl AudioBackend for CpalBackend {
             device_id: device_id.clone(),
             flags,
             presence: Presence::default(),
+            stall: OutputStall::default(),
         });
         self.input_latency = Some(latency);
         Ok(InputStream {
@@ -575,7 +674,7 @@ impl AudioBackend for CpalBackend {
             2,
         )
         .ok_or_else(|| AudioError::new(dir, DeviceFault::UnsupportedConfig))?;
-        let (cfg, mut buffer_frames) = stream_config(&chosen);
+        let (cfg, mut buffer_frames) = stream_config(&chosen, OUTPUT_BUFFER_MS);
         let channels = usize::from(cfg.channels);
         let rate = cfg.sample_rate;
         let resampler = PullStereoResampler::new(SAMPLE_RATE, rate)
@@ -591,6 +690,7 @@ impl AudioBackend for CpalBackend {
                 resampler: resampler.clone(),
                 consumer,
                 latency_us: Arc::clone(&latency),
+                flags: Arc::clone(&flags),
             };
             let stream = match fmt {
                 SampleFormat::F32 => build_output::<f32>(&device, cfg, proc, Arc::clone(&flags)),
@@ -617,6 +717,7 @@ impl AudioBackend for CpalBackend {
             device_id: device_id.clone(),
             flags,
             presence: Presence::default(),
+            stall: OutputStall::default(),
         });
         self.output_latency = Some(latency);
         Ok(OutputStream {
@@ -637,6 +738,9 @@ impl AudioBackend for CpalBackend {
     }
 
     fn close_output(&mut self) {
+        if self.output.is_some() {
+            self.closed_output_health = self.output_health();
+        }
         self.output = None;
         self.output_latency = None;
     }
@@ -660,6 +764,13 @@ impl AudioBackend for CpalBackend {
             return;
         }
         self.last_scan = Some(Instant::now());
+        // Before the enumeration (which may bail out): a playback stream that reported transient
+        // errors and then stopped calling back is dead, whatever the device list says.
+        if let Some(a) = &mut self.output {
+            if output_stalled(&a.flags, &mut a.stall) {
+                out.push(DeviceEvent::OutputLost);
+            }
+        }
         let Some(ids) = self.scan_ids() else {
             return;
         };
@@ -696,6 +807,15 @@ impl AudioBackend for CpalBackend {
                 .map_or(0.0, |a| a.load(Ordering::Relaxed) as f32 / 1000.0)
         };
         (ms(&self.input_latency), ms(&self.output_latency))
+    }
+
+    fn output_health(&self) -> OutputHealth {
+        self.output
+            .as_ref()
+            .map_or(self.closed_output_health, |a| OutputHealth {
+                xruns: a.flags.xruns.load(Ordering::Relaxed),
+                transient_errors: a.flags.transient_errors.load(Ordering::Relaxed),
+            })
     }
 }
 
@@ -779,6 +899,130 @@ mod tests {
     }
 
     #[test]
+    fn playback_backend_error_is_counted_not_fatal() {
+        // #497: ALSA's pulse plug-in reports a transient EIO while the stream keeps playing.
+        let output = StreamFlags::default();
+        for _ in 0..3 {
+            on_stream_error(
+                &output,
+                Direction::Output,
+                &cpal::Error::new(ErrorKind::BackendError),
+            );
+        }
+        assert_eq!(output.transient_errors.load(Ordering::Relaxed), 3);
+        assert!(!output.lost.load(Ordering::Relaxed));
+        assert!(!output.dead.load(Ordering::Relaxed));
+        let mut events = Vec::new();
+        drain_flags(&output, Direction::Output, &mut events);
+        assert!(events.is_empty());
+
+        // Other unclassified kinds on playback, and BackendError on capture, stay fatal.
+        for (kind, dir) in [
+            (ErrorKind::Other, Direction::Output),
+            (ErrorKind::StreamInvalidated, Direction::Output),
+            (ErrorKind::DeviceNotAvailable, Direction::Output),
+            (ErrorKind::BackendError, Direction::Input),
+        ] {
+            let flags = StreamFlags::default();
+            on_stream_error(&flags, dir, &cpal::Error::new(kind));
+            assert!(flags.lost.load(Ordering::Relaxed), "{kind:?} / {dir:?}");
+        }
+    }
+
+    #[test]
+    fn output_stall_needs_an_error_after_the_last_callback_and_persistent_silence() {
+        // Callbacks progressing: never a stall, even with errors flagged.
+        let mut s = OutputStall::default();
+        assert!(!(1..20).any(|n| s.observe(n, true)));
+
+        // No callbacks and no error after the last one (e.g. suspended host): no conclusion.
+        let mut s = OutputStall::default();
+        assert!(!(0..20).any(|_| s.observe(0, false)));
+        assert!(!(0..20).any(|_| s.observe(10, false)));
+
+        // Error after the last callback, callbacks stay silent: dead after OUTPUT_STALL_SCANS,
+        // reported once. (Also covers an error at open with callbacks that never start.)
+        let mut s = OutputStall::default();
+        assert!(!s.observe(10, false));
+        let verdicts: Vec<bool> = (0..6).map(|_| s.observe(10, true)).collect();
+        let at = usize::from(OUTPUT_STALL_SCANS) - 1;
+        assert!(verdicts[at], "{verdicts:?}");
+        assert_eq!(verdicts.iter().filter(|v| **v).count(), 1);
+
+        // A callback in between resets the count.
+        let mut s = OutputStall::default();
+        s.observe(10, false);
+        s.observe(10, true);
+        s.observe(10, true);
+        assert!(!s.observe(11, true));
+        assert!(!s.observe(11, true));
+    }
+
+    /// What an output callback does for the stall check.
+    fn beat(flags: &StreamFlags) {
+        flags.errors_at_last_callback.store(
+            flags.transient_errors.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        flags.callbacks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn backend_error(flags: &StreamFlags) {
+        on_stream_error(
+            flags,
+            Direction::Output,
+            &cpal::Error::new(ErrorKind::BackendError),
+        );
+    }
+
+    #[test]
+    fn an_error_between_two_scans_followed_by_silence_is_caught() {
+        // The realistic order (WASAPI reports once and its thread ends): callbacks run, a scan
+        // sees them, the error arrives mid-interval, the callbacks stop; the next scan still sees
+        // progress from before the error, and only the following silent scans count.
+        let flags = StreamFlags::default();
+        let mut stall = OutputStall::default();
+        (0..3).for_each(|_| beat(&flags));
+        assert!(!output_stalled(&flags, &mut stall));
+        (0..3).for_each(|_| beat(&flags));
+        backend_error(&flags);
+        let scans: Vec<bool> = (0..6).map(|_| output_stalled(&flags, &mut stall)).collect();
+        // Scan 1 sees the progress made before the error; the next OUTPUT_STALL_SCANS are silent.
+        let at = usize::from(OUTPUT_STALL_SCANS);
+        assert!(scans[at], "{scans:?}");
+        assert_eq!(scans.iter().filter(|v| **v).count(), 1, "{scans:?}");
+        assert!(flags.dead.load(Ordering::Relaxed));
+        // Once dead the check stays quiet.
+        assert!(!output_stalled(&flags, &mut stall));
+    }
+
+    #[test]
+    fn a_suspended_stream_with_an_old_error_is_not_declared_dead() {
+        // ALSA's EIO right after open, callbacks ran afterwards; then the host is suspended.
+        let flags = StreamFlags::default();
+        let mut stall = OutputStall::default();
+        backend_error(&flags);
+        beat(&flags);
+        assert!(!output_stalled(&flags, &mut stall));
+        assert!(!(0..20).any(|_| output_stalled(&flags, &mut stall)));
+        assert!(!flags.dead.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn closing_a_missing_output_keeps_the_last_streams_counters() {
+        let Ok(mut backend) = CpalBackend::new() else {
+            return;
+        };
+        backend.closed_output_health = OutputHealth {
+            xruns: 4,
+            transient_errors: 2,
+        };
+        // The engine closes (again) a stream that is already gone before it reopens.
+        backend.close_output();
+        assert_eq!(backend.output_health().transient_errors, 2);
+        assert_eq!(backend.output_health().xruns, 4);
+    }
+    #[test]
     fn a_stale_stream_cannot_disturb_its_successor() {
         // Each open gets its own flags: an error callback of the old stream lands on the old one.
         let old = Arc::new(StreamFlags::default());
@@ -861,7 +1105,7 @@ mod tests {
             SupportedBufferSize::Range { min: 4096, max: 64 },
             SampleFormat::F32,
         );
-        let (cfg, frames) = stream_config(&c);
+        let (cfg, frames) = stream_config(&c, INPUT_BUFFER_MS);
         assert!(frames.is_some());
         assert!(matches!(cfg.buffer_size, BufferSize::Fixed(_)));
     }
@@ -928,12 +1172,12 @@ mod tests {
             },
             SampleFormat::F32,
         );
-        let (cfg, frames) = stream_config(&c);
+        let (cfg, frames) = stream_config(&c, INPUT_BUFFER_MS);
         assert_eq!(frames, Some(512));
         assert_eq!(cfg.buffer_size, BufferSize::Fixed(512));
         let c =
             SupportedStreamConfig::new(2, 48_000, SupportedBufferSize::Unknown, SampleFormat::F32);
-        assert_eq!(stream_config(&c).1, None);
+        assert_eq!(stream_config(&c, INPUT_BUFFER_MS).1, None);
     }
 
     #[test]

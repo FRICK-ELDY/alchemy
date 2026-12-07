@@ -87,6 +87,18 @@ pub enum DeviceEvent {
     OutputRouteChanged,
 }
 
+/// Runtime events of the playback stream: the open one, or after it was closed the last one that
+/// was (zero before any was opened; a newly opened stream starts again at zero).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutputHealth {
+    /// Buffer underruns / overruns the host reported.
+    pub xruns: u64,
+    /// Unclassified backend errors that did not, by themselves, end the stream. Many are
+    /// harmless (a plug-in layer's transient EIO); an unclassified error that really killed the
+    /// stream shows up here too, together with [`DeviceEvent::OutputLost`].
+    pub transient_errors: u64,
+}
+
 /// OS audio device access.
 pub trait AudioBackend {
     fn kind(&self) -> BackendKind;
@@ -123,4 +135,11 @@ pub trait AudioBackend {
 
     /// Current `(input, output)` device buffer latency estimate in milliseconds.
     fn device_latency_ms(&self) -> (f32, f32);
+
+    /// Counters of the playback stream (see [`OutputHealth`]). A backend may keep playing through
+    /// transient errors: they are counted here, not turned into [`DeviceEvent::OutputLost`]. The
+    /// default reports nothing.
+    fn output_health(&self) -> OutputHealth {
+        OutputHealth::default()
+    }
 }
