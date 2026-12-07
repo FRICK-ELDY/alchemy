@@ -37,6 +37,10 @@ config :world, World.RateLimit,
     place_read: %{
       ip: %{limit: 300, period_ms: 60_000},
       jti: %{limit: 300, period_ms: 60_000}
+    },
+    voice_report: %{
+      ip: %{limit: 300, period_ms: 60_000, short: %{limit: 5, period_ms: 10_000}},
+      user: %{limit: 300, period_ms: 60_000, short: %{limit: 3, period_ms: 10_000}}
     }
   }
 

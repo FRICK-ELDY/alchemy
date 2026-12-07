@@ -52,6 +52,17 @@ services:
       # every peer is treated as the client, so behind a Tunnel the connection audit log would
       # record the proxy's IP (port is never recorded behind a trusted proxy).
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      # x0153: voice-report quarantine store (PRIVATE R2 bucket, https only). Empty endpoint =
+      # fail-closed store (reports with audio get 503; audio-less reports still work). The ACK
+      # is an operator declaration that the bucket is private, encrypted at rest and the key is
+      # least-privilege — world cannot verify it, and startup is refused without it.
+      WORLD_VOICE_REPORT_R2_ENDPOINT: ${WORLD_VOICE_REPORT_R2_ENDPOINT:-}
+      WORLD_VOICE_REPORT_R2_BUCKET: ${WORLD_VOICE_REPORT_R2_BUCKET:-}
+      WORLD_VOICE_REPORT_R2_ACCESS_KEY_ID: ${WORLD_VOICE_REPORT_R2_ACCESS_KEY_ID:-}
+      WORLD_VOICE_REPORT_R2_SECRET_ACCESS_KEY: ${WORLD_VOICE_REPORT_R2_SECRET_ACCESS_KEY:-}
+      WORLD_VOICE_REPORT_R2_REGION: ${WORLD_VOICE_REPORT_R2_REGION:-}
+      WORLD_VOICE_REPORT_R2_ENCRYPTION_ACK: ${WORLD_VOICE_REPORT_R2_ENCRYPTION_ACK:-}
+      WORLD_VOICE_REPORT_RETENTION_DAYS: ${WORLD_VOICE_REPORT_RETENTION_DAYS:-}
     volumes:
       - world_prod_keys:/var/lib/world
       # Optional x0066 CA. If ./priv/mtls is missing, Docker creates an empty dir (gitignored).

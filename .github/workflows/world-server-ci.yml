@@ -38,15 +38,18 @@ jobs:
       # #357: pollution JWKS URL must be ignored by runtime.exs in test.
       ASSETS_JWKS_URL: http://127.0.0.1:4004/.well-known/jwks.json
       MANIFEST_SEAL_HASH_BIN: ${{ github.workspace }}/protocol/target/release/manifest-seal-hash
+      # x0153: voice-report intake Port + BLAKE3 CLI (test-only digests for signed clip fixtures).
+      VOICE_REPORT_INTAKE_BIN: ${{ github.workspace }}/protocol/target/release/voice-report-intake
+      BLAKE3_HASH_BIN: ${{ github.workspace }}/protocol/target/release/blake3-hash
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build manifest-seal-hash
+      - name: Build protocol Port binaries
         working-directory: protocol
-        run: cargo build --release --bin manifest-seal-hash
+        run: cargo build --release --bin manifest-seal-hash --bin voice-report-intake --bin blake3-hash
 
       - uses: erlef/setup-beam@v1
         with:

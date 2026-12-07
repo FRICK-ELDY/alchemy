@@ -162,6 +162,27 @@ if bin = System.get_env("MANIFEST_SEAL_HASH_BIN") do
   config :world, manifest_seal_hash_bin: bin
 end
 
+# x0153: voice-report intake Port binary + retention. test では env を無視（ExUnit は既定の探索）。
+if config_env() != :test do
+  if bin = System.get_env("VOICE_REPORT_INTAKE_BIN") do
+    config :world, voice_report_intake_bin: bin
+  end
+
+  case System.get_env("WORLD_VOICE_REPORT_RETENTION_DAYS") do
+    blank when blank in [nil, ""] ->
+      :ok
+
+    raw ->
+      case Integer.parse(String.trim(raw)) do
+        {days, ""} when days > 0 ->
+          config :world, voice_report_retention_days: days
+
+        _ ->
+          raise "WORLD_VOICE_REPORT_RETENTION_DAYS must be an integer >= 1 (got: #{inspect(raw)})"
+      end
+  end
+end
+
 # x008d: partition count at **boot host** (not mix release build host).
 # test では env を無視（CI/シェル残留で test.exs の 2 を壊さない）。
 if config_env() != :test do
@@ -258,6 +279,56 @@ if config_env() == :prod do
     room_token_generate_key_on_startup:
       System.get_env("ROOM_TOKEN_GENERATE_KEY", "false") in ~w(true 1),
     allow_anon_tokens: System.get_env("WORLD_ALLOW_ANON_TOKENS", "false") in ~w(true 1)
+
+  # x0153: quarantine store for reported voice clips — a **private** R2 bucket, never the public
+  # assets CAS. Without WORLD_VOICE_REPORT_R2_ENDPOINT the store fails closed (reports with audio
+  # get 503; reports without audio still work). The endpoint must be https, and the operator must
+  # explicitly acknowledge that the bucket is private, encrypted at rest and reachable only with
+  # least-privilege credentials (WORLD_VOICE_REPORT_R2_ENCRYPTION_ACK) — world cannot verify that.
+  voice_report_store_env = fn name ->
+    case System.get_env(name) do
+      v when is_binary(v) ->
+        case String.trim(v) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  case voice_report_store_env.("WORLD_VOICE_REPORT_R2_ENDPOINT") do
+    nil ->
+      config :world, voice_report_clip_store: World.Moderation.ClipStore.Unconfigured
+
+    endpoint ->
+      unless String.starts_with?(endpoint, "https://") do
+        raise "WORLD_VOICE_REPORT_R2_ENDPOINT must be an https:// URL (HTTPS transport is required)."
+      end
+
+      unless System.get_env("WORLD_VOICE_REPORT_R2_ENCRYPTION_ACK") in ~w(true 1) do
+        raise """
+        WORLD_VOICE_REPORT_R2_ENCRYPTION_ACK=true is required when the voice-report R2 store is
+        configured: confirm the bucket is private, encrypted at rest and the credentials are
+        least-privilege (world cannot verify this).
+        """
+      end
+
+      required = fn name ->
+        voice_report_store_env.(name) || raise "environment variable #{name} is missing."
+      end
+
+      config :world,
+        voice_report_clip_store: World.Moderation.ClipStore.R2,
+        voice_report_r2: [
+          endpoint: endpoint,
+          bucket: required.("WORLD_VOICE_REPORT_R2_BUCKET"),
+          access_key_id: required.("WORLD_VOICE_REPORT_R2_ACCESS_KEY_ID"),
+          secret_access_key: required.("WORLD_VOICE_REPORT_R2_SECRET_ACCESS_KEY"),
+          region: voice_report_store_env.("WORLD_VOICE_REPORT_R2_REGION") || "auto"
+        ]
+  end
 
   # x0071: Room per-owner cap + HTTP rate limits (optional env override).
   rate_limit_env_integer = fn name, default ->
@@ -407,6 +478,31 @@ if config_env() == :prod do
           limit: rate_limit_env_integer.("WORLD_RATE_LIMIT_PLACE_READ_JTI_LIMIT", 30),
           period_ms: rate_limit_env_integer.("WORLD_RATE_LIMIT_PLACE_READ_JTI_PERIOD_MS", 60_000)
         }
+      },
+      # x0153: voice report intake (IP + user, long + short window)
+      voice_report: %{
+        ip:
+          rate_limit_axis.(
+            "WORLD_RATE_LIMIT_VOICE_REPORT_IP_LIMIT",
+            "WORLD_RATE_LIMIT_VOICE_REPORT_IP_PERIOD_MS",
+            20,
+            60_000,
+            "WORLD_RATE_LIMIT_VOICE_REPORT_IP_SHORT_LIMIT",
+            "WORLD_RATE_LIMIT_VOICE_REPORT_IP_SHORT_PERIOD_MS",
+            5,
+            10_000
+          ),
+        user:
+          rate_limit_axis.(
+            "WORLD_RATE_LIMIT_VOICE_REPORT_USER_LIMIT",
+            "WORLD_RATE_LIMIT_VOICE_REPORT_USER_PERIOD_MS",
+            10,
+            60_000,
+            "WORLD_RATE_LIMIT_VOICE_REPORT_USER_SHORT_LIMIT",
+            "WORLD_RATE_LIMIT_VOICE_REPORT_USER_SHORT_PERIOD_MS",
+            3,
+            10_000
+          )
       }
     }
 end

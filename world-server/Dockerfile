@@ -8,8 +8,10 @@ RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY protocol /src/protocol
 WORKDIR /src/protocol
-RUN cargo build --release --bin manifest-seal-hash \
- && cp target/release/manifest-seal-hash /manifest-seal-hash
+RUN cargo build --release --bin manifest-seal-hash --bin voice-report-intake --bin blake3-hash \
+ && cp target/release/manifest-seal-hash /manifest-seal-hash \
+ && cp target/release/voice-report-intake /voice-report-intake \
+ && cp target/release/blake3-hash /blake3-hash
 
 # Build context: repository root (shared path deps · x002f / x004b / x0071).
 FROM ${ELIXIR_IMAGE} AS dev
@@ -17,6 +19,10 @@ FROM ${ELIXIR_IMAGE} AS dev
 # openssl: x0066 MtlsIssuer (CSR → short-lived client cert)
 RUN apk add --no-cache build-base git wget openssl
 COPY --from=seal-hash /manifest-seal-hash /usr/local/bin/manifest-seal-hash
+# x0153: bounded VoiceReportClip intake Port
+COPY --from=seal-hash /voice-report-intake /usr/local/bin/voice-report-intake
+# x0153: test-only BLAKE3 CLI (checkpoint digests in signed clip fixtures; `mix test` in dev image)
+COPY --from=seal-hash /blake3-hash /usr/local/bin/blake3-hash
 
 WORKDIR /app
 
@@ -44,6 +50,8 @@ FROM ${ELIXIR_IMAGE} AS build
 
 RUN apk add --no-cache build-base git
 COPY --from=seal-hash /manifest-seal-hash /usr/local/bin/manifest-seal-hash
+# x0153: bounded VoiceReportClip intake Port
+COPY --from=seal-hash /voice-report-intake /usr/local/bin/voice-report-intake
 
 WORKDIR /app
 
@@ -77,6 +85,8 @@ RUN apk add --no-cache libstdc++ openssl ncurses-libs ca-certificates su-exec \
 WORKDIR /app
 
 COPY --from=seal-hash /manifest-seal-hash /usr/local/bin/manifest-seal-hash
+# x0153: bounded VoiceReportClip intake Port
+COPY --from=seal-hash /voice-report-intake /usr/local/bin/voice-report-intake
 COPY --from=build --chown=world:world /app/_build/prod/rel/world ./
 COPY world-server/docker-entrypoint.release.sh /docker-entrypoint.release.sh
 RUN chmod 755 /docker-entrypoint.release.sh
