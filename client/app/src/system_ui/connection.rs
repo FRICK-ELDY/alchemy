@@ -1,0 +1,191 @@
+//! Session-aware navigation guard and connection-profile (Step1 / Settings) actions.
+//!
+//! Guarantees: Connect / Apply / Switch honor the Leave-first and cleartext-confirmation gates
+//! held in `DashState`. Non-guarantees: no HTTP; endpoints are applied by the surface via `UiAction`.
+
+use super::*;
+
+impl SystemUi {
+    /// Block MainHub / Inventory while in-session (Desktop `worlds_*` or XR `in_session_peer`).
+    /// Local session: keep Dash shell so Session UI stays reachable.
+    pub(super) fn block_nav_while_session(&mut self, msg: &str) -> bool {
+        if !self.state.inventory_blocked() {
+            return false;
+        }
+        if self.state.session_shell_active() {
+            self.state.shell = OnboardingShell::Dash;
+        }
+        self.state.worlds_status = msg.into();
+        self.state.home_status = msg.into();
+        self.mark_dash_form_dirty();
+        self.rebuild();
+        true
+    }
+
+    /// FRICK public / Direct connect: apply endpoints and open Step2 auth.
+    pub(super) fn advance_step1_operator(&mut self) -> UiAction {
+        if self.state.operator == OperatorKind::Federation {
+            return UiAction::None;
+        }
+        if !self.state.home_session_actions_enabled {
+            self.state.home_status =
+                "Connection select / login is Desktop-only (use Desktop client)".into();
+            self.mark_dash_form_dirty();
+            self.rebuild();
+            return UiAction::None;
+        }
+        // Individual mode is Custom-only (x0127). Leaving Custom must clear the flag
+        // and re-expand Advanced fields so Step2Back display matches the next Connect.
+        if self.state.operator != OperatorKind::Custom {
+            self.state.custom_endpoints_manual = false;
+            self.state.custom_advanced_open = false;
+            self.state.refresh_custom_endpoints_from_host();
+        }
+        // Remote plain http/tcp: stay on Step1 until the user confirms (P0-1).
+        if self.state.block_unconfirmed_cleartext_remote() {
+            self.mark_dash_form_dirty();
+            self.rebuild();
+            return UiAction::None;
+        }
+        self.state.custom_host_focus = false;
+        self.state.custom_endpoint_focus = None;
+        self.state.shell = OnboardingShell::Step2Auth;
+        self.state.tab = DashTab::Home;
+        self.state.focus_home_field(HomeField::Identifier);
+        self.state.home_status = "Sign in to continue".into();
+        self.mark_dash_logic_dirty();
+        self.rebuild();
+        UiAction::ApplyOperatorEndpoints
+    }
+
+    /// Recent row Connect (x0128): restore stored 4 endpoints as Custom individual mode.
+    pub(super) fn connect_recent_profile(&mut self, index: usize) -> UiAction {
+        let Some(profile) = self.state.connection_profiles.get(index).cloned() else {
+            return UiAction::None;
+        };
+        self.state.operator = OperatorKind::Custom;
+        self.state.custom_endpoints_manual = true;
+        self.state.custom_advanced_open = false;
+        // Keep Auth URL in easy-host so Step2Back / host edit cannot invent a bad expand.
+        self.state.custom_host = profile.auth_url.clone();
+        self.state.set_custom_endpoints(&profile.endpoints());
+        self.advance_step1_operator()
+    }
+
+    /// Recent row Delete (x0128): drop from prefs + Step1 list. FRICK public is not listed here.
+    pub(super) fn delete_recent_profile(&mut self, index: usize) -> UiAction {
+        let Some(id) = self
+            .state
+            .connection_profiles
+            .get(index)
+            .map(|p| p.id.clone())
+        else {
+            return UiAction::None;
+        };
+        crate::operator_prefs::update_prefs(|prefs| {
+            prefs.remove_profile_by_id(&id);
+        });
+        self.state.reload_connection_profiles();
+        self.mark_dash_logic_dirty();
+        self.rebuild();
+        UiAction::None
+    }
+
+    /// Gate Settings Connection profile Apply / Switch (x0129) before mutating operator.
+    pub(super) fn settings_connection_change_allowed(&mut self) -> bool {
+        if !self.state.home_session_actions_enabled {
+            self.state.home_status =
+                "Connection change is Desktop-only (use Desktop client)".into();
+            self.mark_dash_form_dirty();
+            self.rebuild();
+            return false;
+        }
+        if self.state.session_shell_active() {
+            self.state.home_status = "Leave the room before changing connection".into();
+            self.mark_dash_form_dirty();
+            self.rebuild();
+            return false;
+        }
+        true
+    }
+
+    /// Settings Connection profile Apply / Switch (x0129).
+    ///
+    /// Reuses Desktop `ApplyOperatorEndpoints`. In-session: Leave first (no hot-swap).
+    /// Logged-in: clear local login presentation and land on Step2 for re-auth.
+    pub(super) fn apply_settings_connection_profile(&mut self) -> UiAction {
+        if self.state.operator == OperatorKind::Federation {
+            return UiAction::None;
+        }
+        if !self.settings_connection_change_allowed() {
+            return UiAction::None;
+        }
+        if self.state.operator != OperatorKind::Custom {
+            self.state.custom_endpoints_manual = false;
+            self.state.custom_advanced_open = false;
+            self.state.refresh_custom_endpoints_from_host();
+        }
+        // Remote plain http/tcp: stay on Settings until the user confirms (P0-1).
+        if self.state.block_unconfirmed_cleartext_remote() {
+            self.mark_dash_form_dirty();
+            self.rebuild();
+            return UiAction::None;
+        }
+        self.state.custom_host_focus = false;
+        self.state.custom_endpoint_focus = None;
+        let need_reauth = self.state.home_logged_in_as.is_some();
+        if need_reauth {
+            self.state.home_logged_in_as = None;
+            self.state.home_create_open = false;
+        }
+        self.state.shell = OnboardingShell::Step2Auth;
+        self.state.tab = DashTab::Home;
+        self.state.focus_home_field(HomeField::Identifier);
+        self.state.home_status = if need_reauth {
+            "Connection changed — sign in again".into()
+        } else {
+            "Sign in to continue".into()
+        };
+        self.mark_dash_logic_dirty();
+        self.rebuild();
+        UiAction::ApplyOperatorEndpoints
+    }
+
+    /// Settings Switch → FRICK public (x0129).
+    pub(super) fn settings_switch_frick_public(&mut self) -> UiAction {
+        if !self.settings_connection_change_allowed() {
+            return UiAction::None;
+        }
+        self.state.operator = OperatorKind::Official;
+        self.state.custom_endpoints_manual = false;
+        self.state.custom_advanced_open = false;
+        self.state.refresh_custom_endpoints_from_host();
+        self.apply_settings_connection_profile()
+    }
+
+    /// Settings Switch → Recent profile (x0129).
+    pub(super) fn settings_switch_recent_profile(&mut self, index: usize) -> UiAction {
+        if !self.settings_connection_change_allowed() {
+            return UiAction::None;
+        }
+        let Some(profile) = self.state.connection_profiles.get(index).cloned() else {
+            return UiAction::None;
+        };
+        let draft = self.state.connection_draft();
+        self.state.operator = OperatorKind::Custom;
+        self.state.custom_endpoints_manual = true;
+        self.state.custom_advanced_open = false;
+        self.state.custom_host = profile.auth_url.clone();
+        self.state.set_custom_endpoints(&profile.endpoints());
+        let action = self.apply_settings_connection_profile();
+        if action == UiAction::None {
+            // Blocked (unconfirmed remote cleartext): the selection was not applied, so
+            // "Current" must keep showing the real connection. Pressing Use again resolves
+            // to the same endpoints and passes the gate.
+            self.state.restore_connection_draft(draft);
+            self.mark_dash_form_dirty();
+            self.rebuild();
+        }
+        action
+    }
+}

@@ -1,0 +1,189 @@
+//! Room -> Voice panel, chrome mic / speaker, shield (x0152).
+
+use super::*;
+
+fn voice_room_ui() -> SystemUi {
+    use voice_ui::{VoicePeerRow, VoiceView};
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Room;
+    ui.state.room_sub_tab = RoomSubTab::Voice;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.worlds_in_room = true;
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.state.voice = VoiceView {
+        peers: vec![
+            VoicePeerRow {
+                sub: "aaaaaaaa-1".into(),
+                ..Default::default()
+            },
+            VoicePeerRow {
+                sub: "bbbbbbbb-2".into(),
+                friend: true,
+                ..Default::default()
+            },
+        ],
+        ..VoiceView::default()
+    };
+    ui.rebuild();
+    ui
+}
+
+#[test]
+fn voice_sub_tab_lists_peers_and_arms_selection_actions_only_after_a_pick() {
+    let mut ui = voice_room_ui();
+    assert!(page_has_hit(&ui, WidgetId::VoiceMicToggle));
+    assert!(page_has_hit(&ui, WidgetId::VoicePeerRow1));
+    assert!(
+        !page_has_hit(&ui, WidgetId::VoicePeerRow2),
+        "only two peers"
+    );
+    assert!(
+        !page_has_hit(&ui, WidgetId::VoiceMuteSelected),
+        "no selection → inert"
+    );
+    assert!(
+        !page_has_hit(&ui, WidgetId::VoiceShieldToggle),
+        "minor default: shield locked, button inert"
+    );
+
+    let row = page_hit_rect(&ui, WidgetId::VoicePeerRow1).expect("row 1");
+    assert_eq!(ui.on_click(row.x + 1.0, row.y + 1.0), UiAction::None);
+    assert_eq!(ui.state.voice_selected.as_deref(), Some("bbbbbbbb-2"));
+    let mute = page_hit_rect(&ui, WidgetId::VoiceMuteSelected).expect("mute armed");
+    assert_eq!(
+        ui.on_click(mute.x + 1.0, mute.y + 1.0),
+        UiAction::Voice(VoiceUiOp::ToggleMuteSelected)
+    );
+    let block = page_hit_rect(&ui, WidgetId::VoiceBlockSelected).expect("block armed");
+    assert_eq!(
+        ui.on_click(block.x + 1.0, block.y + 1.0),
+        UiAction::Voice(VoiceUiOp::ToggleBlockSelected)
+    );
+
+    // Clicking the picked row again clears the selection and disarms the buttons.
+    let row = page_hit_rect(&ui, WidgetId::VoicePeerRow1).expect("row 1");
+    ui.on_click(row.x + 1.0, row.y + 1.0);
+    assert_eq!(ui.state.voice_selected, None);
+    assert!(!page_has_hit(&ui, WidgetId::VoiceMuteSelected));
+}
+
+#[test]
+fn a_full_peer_list_never_paints_actions_under_the_bottom_bar() {
+    use voice_ui::VoicePeerRow;
+    let mut ui = voice_room_ui();
+    ui.state.voice.peers = (0..voice_ui::MAX_PEER_ROWS)
+        .map(|i| VoicePeerRow {
+            sub: format!("peer-{i:02}"),
+            ..Default::default()
+        })
+        .collect();
+    ui.state.voice.peers_hidden = 3;
+    ui.state.voice_selected = Some("peer-00".into());
+    ui.rebuild();
+
+    let bar_top = chrome_hit_rect(&ui, WidgetId::TabRoom)
+        .expect("bottom tab")
+        .y;
+    let voice_ids = [
+        WidgetId::VoiceMicToggle,
+        WidgetId::VoiceVolumeDec,
+        WidgetId::VoiceMuteSelected,
+        WidgetId::VoiceBlockSelected,
+        WidgetId::VoicePeerRow0,
+    ];
+    for id in voice_ids {
+        let r = page_hit_rect(&ui, id).unwrap_or_else(|| panic!("{id:?} must be reachable"));
+        assert!(r.y + r.h <= bar_top, "{id:?} overlaps the bottom bar");
+    }
+    // Every painted peer row stays above the bar; rows that do not fit are not painted.
+    let rows = [
+        WidgetId::VoicePeerRow0,
+        WidgetId::VoicePeerRow1,
+        WidgetId::VoicePeerRow2,
+        WidgetId::VoicePeerRow3,
+        WidgetId::VoicePeerRow4,
+        WidgetId::VoicePeerRow5,
+    ];
+    let mut painted = 0;
+    for id in rows {
+        if let Some(r) = page_hit_rect(&ui, id) {
+            assert!(r.y + r.h <= bar_top, "{id:?} overlaps the bottom bar");
+            painted += 1;
+        }
+    }
+    assert!(painted >= 4, "a usable list fits at 960x540: {painted}");
+    assert!(painted <= voice_ui::MAX_PEER_ROWS);
+}
+
+#[test]
+fn voice_buttons_map_to_ops() {
+    let mut ui = voice_room_ui();
+    let mic = page_hit_rect(&ui, WidgetId::VoiceMicToggle).expect("mic");
+    assert_eq!(
+        ui.on_click(mic.x + 1.0, mic.y + 1.0),
+        UiAction::Voice(VoiceUiOp::ToggleMic)
+    );
+    let dec = page_hit_rect(&ui, WidgetId::VoiceVolumeDec).expect("vol -");
+    assert_eq!(
+        ui.on_click(dec.x + 1.0, dec.y + 1.0),
+        UiAction::Voice(VoiceUiOp::VolumeStep(-voice_ui::VOLUME_STEP_PCT))
+    );
+    // Full volume: `+` is inert (no boost), `-` is live.
+    assert!(!page_has_hit(&ui, WidgetId::VoiceVolumeInc));
+}
+
+#[test]
+fn the_shield_button_is_live_only_for_adults() {
+    let mut ui = voice_room_ui();
+    ui.state.voice.shield_locked = false;
+    ui.rebuild();
+    let r = page_hit_rect(&ui, WidgetId::VoiceShieldToggle).expect("adult may opt out");
+    assert_eq!(
+        ui.on_click(r.x + 1.0, r.y + 1.0),
+        UiAction::Voice(VoiceUiOp::ToggleShield)
+    );
+}
+
+#[test]
+fn the_chrome_mic_follows_the_state_and_needs_a_room() {
+    let mut ui = voice_room_ui();
+    // Muted (default): the muted icon is the live target; either id toggles the mic.
+    let r = chrome_hit_rect(&ui, WidgetId::MicOff).expect("muted icon");
+    assert!(!chrome_has_hit(&ui, WidgetId::Mic));
+    assert_eq!(
+        ui.on_click(r.x + 1.0, r.y + 1.0),
+        UiAction::Voice(VoiceUiOp::ToggleMic)
+    );
+    ui.state.voice.mic_muted = false;
+    ui.rebuild();
+    assert!(chrome_has_hit(&ui, WidgetId::Mic));
+    assert!(!chrome_has_hit(&ui, WidgetId::MicOff));
+
+    // Outside a room the mic does not exist: no action, with an explanation.
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Home;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+    let r = chrome_hit_rect(&ui, WidgetId::MicOff).expect("icon");
+    assert_eq!(ui.on_click(r.x + 1.0, r.y + 1.0), UiAction::None);
+    assert!(ui.state.home_status.contains("Join a room"));
+}
+
+#[test]
+fn the_chrome_speaker_opens_room_voice() {
+    let mut ui = voice_room_ui();
+    ui.state.tab = DashTab::Home;
+    ui.state.room_sub_tab = RoomSubTab::Settings;
+    ui.rebuild();
+    let r = chrome_hit_rect(&ui, WidgetId::Volume).expect("speaker");
+    assert_eq!(ui.on_click(r.x + 1.0, r.y + 1.0), UiAction::None);
+    assert_eq!(ui.state.tab, DashTab::Room);
+    assert_eq!(ui.state.room_sub_tab, RoomSubTab::Voice);
+}

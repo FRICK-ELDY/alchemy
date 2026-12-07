@@ -1,0 +1,499 @@
+//! Settings overlay: connection profile, operator toggle, laser.
+
+use super::*;
+
+#[test]
+fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_session_actions_enabled = true;
+    ui.state.operator = OperatorKind::Custom;
+    ui.state.custom_host = "http://lab.example".into();
+    ui.state.refresh_custom_endpoints_from_host();
+    // Recent rows push Apply well below the section header.
+    ui.state.connection_profiles = (0..3)
+        .map(|i| crate::operator_prefs::ConnectionProfile {
+            id: format!("auth:https://r{i}.example"),
+            display_name: format!("R{i}"),
+            auth_url: format!("https://r{i}.example"),
+            world_url: format!("https://r{i}.example"),
+            assets_url: format!("https://r{i}.example"),
+            zenoh_connect: format!("tls/r{i}.example:7447"),
+            last_used: i as u64,
+        })
+        .collect();
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.state.scroll_settings_by(720.0);
+    ui.rebuild();
+    let apply = |ui: &SystemUi| {
+        ui.settings_overlay()
+            .expect("settings")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnApply)
+            .map(|h| h.rect)
+            .expect("apply")
+    };
+    let r = apply(&ui);
+    assert_eq!(ui.on_click(r[0] + 1.0, r[1] + 1.0), UiAction::None);
+    assert_eq!(ui.state.shell, OnboardingShell::Dash);
+    ui.rebuild();
+    // The warning must sit right above the Apply row (Recent rows can push Apply far
+    // below the section header), not just exist somewhere in the page.
+    let settings = ui.settings_overlay().expect("settings");
+    let apply_rect = apply(&ui);
+    let near_apply = settings
+        .paint
+        .prims
+        .iter()
+        .zip(settings.meta.iter())
+        .filter(|(_, m)| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str().contains("Press again to confirm"))
+        })
+        .any(|(p, _)| {
+            let gap = apply_rect[1] - p.rect[1];
+            (0.0..=40.0).contains(&gap)
+        });
+    assert!(
+        near_apply,
+        "blocked Apply must show its warning within 40px above the Apply row"
+    );
+    let r = apply(&ui);
+    assert_eq!(
+        ui.on_click(r[0] + 1.0, r[1] + 1.0),
+        UiAction::ApplyOperatorEndpoints
+    );
+}
+
+#[test]
+fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_session_actions_enabled = true;
+    ui.state.operator = OperatorKind::Official;
+    ui.state.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
+        id: "auth:http://plain.example:4002".into(),
+        display_name: "Plain".into(),
+        auth_url: "http://plain.example:4002".into(),
+        world_url: "http://plain.example:4003".into(),
+        assets_url: "http://plain.example:4004".into(),
+        zenoh_connect: "tcp/plain.example:7447".into(),
+        last_used: 1,
+    }];
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.state.scroll_settings_by(720.0);
+    ui.rebuild();
+    let use_rect = |ui: &SystemUi| {
+        ui.settings_overlay()
+            .expect("settings")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::SettingsConnRecent0)
+            .map(|h| h.rect)
+            .expect("recent use")
+    };
+    let before = ui.state.current_connection_endpoints();
+    let r = use_rect(&ui);
+    assert_eq!(ui.on_click(r[0] + 1.0, r[1] + 1.0), UiAction::None);
+    assert_eq!(
+        ui.state.current_connection_endpoints(),
+        before,
+        "a blocked Use must not change what Current shows"
+    );
+    assert_eq!(ui.state.operator, OperatorKind::Official);
+    assert!(ui.state.cleartext_remote_pending.is_some());
+    ui.rebuild();
+    let row_has_warning = ui
+        .settings_overlay()
+        .expect("settings")
+        .meta
+        .iter()
+        .any(|m| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str().contains("Press again to confirm"))
+        });
+    assert!(row_has_warning, "blocked Recent row must show the warning");
+    let r = use_rect(&ui);
+    assert_eq!(
+        ui.on_click(r[0] + 1.0, r[1] + 1.0),
+        UiAction::ApplyOperatorEndpoints,
+        "second Use on the same row confirms"
+    );
+    assert_eq!(ui.state.operator, OperatorKind::Custom);
+}
+
+#[test]
+fn settings_server_operator_toggle_persists_action() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.server_operator = false;
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    // Laser + Connection profile (x0129) push Server Operator below the first page.
+    scroll_settings_until_hit(&mut ui, WidgetId::ServerOperatorToggle);
+    let rect = ui
+        .settings_overlay()
+        .expect("settings overlay")
+        .hits
+        .iter()
+        .find(|hit| hit.widget == WidgetId::ServerOperatorToggle)
+        .map(|hit| hit.rect)
+        .expect("server operator toggle");
+    let action = ui.on_click(rect[0] + 1.0, rect[1] + 1.0);
+    assert_eq!(action, UiAction::ServerOperatorChanged);
+    assert!(ui.state.server_operator);
+}
+
+#[test]
+fn settings_connection_profile_switch_frick_applies_and_resigns() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.home_session_actions_enabled = true;
+    ui.state.operator = OperatorKind::Custom;
+    ui.state.custom_host = "https://lab.example".into();
+    ui.state.custom_endpoints_manual = true;
+    ui.state
+        .set_custom_endpoints(&crate::operator_prefs::Endpoints {
+            auth_url: "https://lab.example".into(),
+            world_url: "https://lab.example".into(),
+            assets_url: "https://lab.example".into(),
+            zenoh_connect: "tls/lab.example:7447".into(),
+        });
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    // Laser ends ~706px; Connection Switch rows need more than a half-panel scroll.
+    ui.state.scroll_settings_by(720.0);
+    ui.rebuild();
+    let settings = ui.settings_overlay().expect("settings");
+    assert!(
+        settings
+            .hits
+            .iter()
+            .any(|h| h.widget == WidgetId::SettingsConnSwitchFrick),
+        "Connection profile FRICK Use must be hittable"
+    );
+    // x0131: FRICK Use + host + Apply paint as control; Switch row behind Use is card.
+    let card = crate::spatial_lens::glass::card_payload();
+    let control = crate::spatial_lens::glass::control_payload();
+    let use_hit = settings
+        .hits
+        .iter()
+        .find(|h| h.widget == WidgetId::SettingsConnSwitchFrick)
+        .expect("frick use hit");
+    let use_meta = settings
+        .paint
+        .prims
+        .iter()
+        .zip(settings.meta.iter())
+        .find(|(p, _)| p.rect == use_hit.rect)
+        .map(|(_, m)| m)
+        .expect("frick use paint");
+    assert_eq!(use_meta.rounded_payload, Some(control));
+    let host_hit = settings
+        .hits
+        .iter()
+        .find(|h| h.widget == WidgetId::SettingsConnHost)
+        .expect("host hit");
+    let host_meta = settings
+        .paint
+        .prims
+        .iter()
+        .zip(settings.meta.iter())
+        .find(|(p, _)| p.rect == host_hit.rect)
+        .map(|(_, m)| m)
+        .expect("host paint");
+    assert_eq!(host_meta.rounded_payload, Some(control));
+    let apply_hit = settings
+        .hits
+        .iter()
+        .find(|h| h.widget == WidgetId::SettingsConnApply)
+        .expect("apply hit");
+    let apply_meta = settings
+        .paint
+        .prims
+        .iter()
+        .zip(settings.meta.iter())
+        .find(|(p, _)| p.rect == apply_hit.rect)
+        .map(|(_, m)| m)
+        .expect("apply paint");
+    assert_eq!(apply_meta.rounded_payload, Some(control));
+    // Switch row card is the wider rect containing Use (same y band, larger w).
+    assert!(
+        settings
+            .paint
+            .prims
+            .iter()
+            .zip(settings.meta.iter())
+            .any(|(p, m)| {
+                m.rounded_payload == Some(card)
+                    && p.rect[1] <= use_hit.rect[1] + 1.0
+                    && p.rect[1] + p.rect[3] >= use_hit.rect[1] + use_hit.rect[3] - 1.0
+                    && p.rect[2] > use_hit.rect[2]
+            }),
+        "FRICK Switch row should be a wider G0 card behind Use"
+    );
+    let rect = use_hit.rect;
+    assert_eq!(
+        ui.on_click(rect[0] + 1.0, rect[1] + 1.0),
+        UiAction::ApplyOperatorEndpoints
+    );
+    assert_eq!(ui.state.operator, OperatorKind::Official);
+    assert!(ui.state.home_logged_in_as.is_none());
+    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+    assert!(!ui.state.custom_endpoints_manual);
+}
+
+#[test]
+fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
+    let _g = crate::operator_prefs::prefs_env_lock_for_tests();
+    let dir = std::env::temp_dir().join(format!("alchemy-x0129-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prev_appdata = std::env::var_os("APPDATA");
+    let prev_home = std::env::var_os("HOME");
+    std::env::set_var("APPDATA", &dir);
+    std::env::set_var("HOME", &dir);
+
+    let ep = crate::operator_prefs::Endpoints {
+        auth_url: "https://edit.example".into(),
+        world_url: "https://edit.example".into(),
+        assets_url: "https://edit.example".into(),
+        zenoh_connect: "tls/relay.other:7447".into(),
+    };
+    crate::operator_prefs::update_prefs(|prefs| {
+        prefs.upsert_recent_profile("edit.example".into(), &ep);
+    });
+
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_session_actions_enabled = true;
+    ui.state.home_logged_in_as = None;
+    ui.state.reload_connection_profiles();
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.state.scroll_settings_by(720.0);
+    ui.rebuild();
+
+    assert!(
+        !ui.state.connection_profiles.is_empty(),
+        "Settings must see the same Recent prefs as Step1"
+    );
+    let recent = ui
+        .settings_overlay()
+        .expect("settings")
+        .hits
+        .iter()
+        .find(|h| h.widget == WidgetId::SettingsConnRecent0)
+        .map(|h| h.rect)
+        .expect("recent use");
+    assert_eq!(
+        ui.on_click(recent[0] + 1.0, recent[1] + 1.0),
+        UiAction::ApplyOperatorEndpoints
+    );
+    assert_eq!(ui.state.operator, OperatorKind::Custom);
+    assert!(ui.state.custom_endpoints_manual);
+    assert_eq!(ui.state.custom_auth_url, "https://edit.example");
+    assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other:7447");
+    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+
+    // Simulate Desktop apply path writing prefs (same RMW as session_flow).
+    let custom_host = ui.state.custom_host.clone();
+    let custom_manual = ui.state.custom_endpoints_manual;
+    let operator = ui.state.operator;
+    let applied = ui.state.current_connection_endpoints();
+    crate::operator_prefs::update_prefs(|prefs| {
+        prefs.operator_chosen = true;
+        prefs.operator = operator;
+        prefs.custom_host = custom_host.clone();
+        prefs.custom_endpoints_manual = custom_manual;
+        prefs.apply_endpoints(&applied);
+        prefs.upsert_recent_profile(
+            crate::operator_prefs::display_name_for_connection(&custom_host, &applied),
+            &applied,
+        );
+    });
+
+    // Step1 Recent reload must see the same Auth-keyed profile.
+    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.reload_connection_profiles();
+    let step1 = ui
+        .state
+        .connection_profiles
+        .iter()
+        .find(|p| p.auth_url == "https://edit.example")
+        .expect("Step1 Recent must include Settings-applied profile");
+    assert_eq!(step1.zenoh_connect, "tls/relay.other:7447");
+
+    let prefs = crate::operator_prefs::load();
+    assert_eq!(prefs.operator, OperatorKind::Custom);
+    assert!(prefs.custom_endpoints_manual);
+    assert_eq!(prefs.zenoh_connect, "tls/relay.other:7447");
+
+    match prev_appdata {
+        Some(v) => std::env::set_var("APPDATA", v),
+        None => std::env::remove_var("APPDATA"),
+    }
+    match prev_home {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_connection_profile_blocks_while_in_session() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.home_session_actions_enabled = true;
+    ui.state.worlds_in_room = true;
+    ui.state.worlds_waiting_host = true;
+    ui.state.operator = OperatorKind::Custom;
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.state.scroll_settings_by(720.0);
+    ui.rebuild();
+    let rect = ui
+        .settings_overlay()
+        .expect("settings")
+        .hits
+        .iter()
+        .find(|h| h.widget == WidgetId::SettingsConnSwitchFrick)
+        .map(|h| h.rect)
+        .expect("frick use");
+    assert_eq!(ui.on_click(rect[0] + 1.0, rect[1] + 1.0), UiAction::None);
+    assert!(ui.state.home_status.contains("Leave"));
+    assert_eq!(ui.state.operator, OperatorKind::Custom);
+    assert!(ui.state.home_logged_in_as.is_some());
+    // Apply must not mutate operator before the Leave-first gate.
+    ui.state.operator = OperatorKind::Official;
+    let apply = ui
+        .settings_overlay()
+        .expect("settings")
+        .hits
+        .iter()
+        .find(|h| h.widget == WidgetId::SettingsConnApply)
+        .map(|h| h.rect)
+        .expect("apply");
+    assert_eq!(ui.on_click(apply[0] + 1.0, apply[1] + 1.0), UiAction::None);
+    assert_eq!(ui.state.operator, OperatorKind::Official);
+}
+
+#[test]
+fn settings_connection_advanced_edit_accepts_text() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_session_actions_enabled = true;
+    ui.state.operator = OperatorKind::Custom;
+    ui.state.custom_host = "https://lab.example".into();
+    ui.state.refresh_custom_endpoints_from_host();
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.state.scroll_settings_by(720.0);
+    ui.rebuild();
+    let adv = ui
+        .settings_overlay()
+        .expect("settings")
+        .hits
+        .iter()
+        .find(|h| h.widget == WidgetId::SettingsConnAdvanced)
+        .map(|h| h.rect)
+        .expect("advanced");
+    assert_eq!(ui.on_click(adv[0] + 1.0, adv[1] + 1.0), UiAction::None);
+    assert!(ui.state.custom_advanced_open);
+    // Focus Relay via the same path as the Advanced field hit (x0127 model).
+    ui.state.focus_custom_endpoint(CustomEndpointField::Relay);
+    assert!(ui.accepts_text_input());
+    ui.on_text_input("tls/relay.other:7447");
+    assert!(ui.state.custom_endpoints_manual);
+    assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other:7447");
+    // Apply sits above the Advanced fields — keep that scroll for the hit.
+    ui.rebuild();
+    let apply = ui
+        .settings_overlay()
+        .expect("settings")
+        .hits
+        .iter()
+        .find(|h| h.widget == WidgetId::SettingsConnApply)
+        .map(|h| h.rect)
+        .expect("apply");
+    assert_eq!(
+        ui.on_click(apply[0] + 1.0, apply[1] + 1.0),
+        UiAction::ApplyOperatorEndpoints
+    );
+    assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other:7447");
+    assert!(ui.state.custom_endpoints_manual);
+}
+
+#[test]
+fn settings_laser_show_in_desktop_and_nudge() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+    let show = ui
+        .settings_overlay()
+        .expect("settings overlay")
+        .hits
+        .iter()
+        .find(|hit| hit.widget == WidgetId::LaserShowInDesktopToggle)
+        .map(|hit| hit.rect)
+        .expect("laser show in desktop");
+    assert_eq!(
+        ui.on_click(show[0] + 1.0, show[1] + 1.0),
+        UiAction::LaserConfigChanged
+    );
+    assert!(ui.state.laser.show_lasers_in_desktop_mode);
+    let before = ui.state.laser.laser_smooth_speed;
+    let inc = ui
+        .settings_overlay()
+        .expect("settings overlay")
+        .hits
+        .iter()
+        .find(|hit| hit.widget == WidgetId::LaserSmoothInc)
+        .map(|hit| hit.rect)
+        .expect("smooth speed +");
+    assert_eq!(
+        ui.on_click(inc[0] + 1.0, inc[1] + 1.0),
+        UiAction::LaserConfigChanged
+    );
+    assert!(ui.state.laser.laser_smooth_speed > before);
+    let reset = ui
+        .settings_overlay()
+        .expect("settings overlay")
+        .hits
+        .iter()
+        .find(|hit| hit.widget == WidgetId::LaserResetDefaults)
+        .map(|hit| hit.rect)
+        .expect("laser reset");
+    assert_eq!(
+        ui.on_click(reset[0] + 1.0, reset[1] + 1.0),
+        UiAction::LaserConfigChanged
+    );
+    assert_eq!(ui.state.laser, InteractionLaserConfig::default());
+}
