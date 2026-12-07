@@ -314,10 +314,16 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
                 TEXT,
                 1.15,
             );
+            // The blocked Recent row explains itself in place (Edit row may be off-screen).
+            let (sub_text, sub_color) =
+                match state.cleartext_remote_warning_for(&profile.endpoints()) {
+                    Some(warning) => (warning, DANGER),
+                    None => (profile.auth_url.as_str(), MUTED),
+                };
             view.push_label(
                 Rect::new(row.x + 12.0, row.y + 20.0, label_w - 12.0, 14.0),
-                &profile.auth_url,
-                MUTED,
+                sub_text,
+                sub_color,
                 0.9,
             );
             let use_btn = Rect::new(
@@ -337,12 +343,18 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
             conn_y += SETTINGS_CONN_SWITCH_ROW_H + SETTINGS_CONN_SWITCH_GAP;
         }
 
-        view.push_label(
-            Rect::new(cx + 24.0, conn_y, cw - 48.0, 18.0),
-            "Edit",
-            TEXT,
-            1.2,
-        );
+        view.push_label(Rect::new(cx + 24.0, conn_y, 48.0, 18.0), "Edit", TEXT, 1.2);
+        // A pending remote-cleartext confirmation is drawn on the row right above Apply
+        // (same row as "Edit", no reflow) so the blocked press is explained where the user
+        // is looking; the Recent rows can push Apply far below the section header.
+        if let Some(warning) = state.cleartext_remote_warning() {
+            view.push_label(
+                Rect::new(cx + 24.0 + 56.0, conn_y, (cw - 48.0 - 56.0).max(0.0), 18.0),
+                warning,
+                DANGER,
+                1.0,
+            );
+        }
         conn_y += 24.0;
         let host_field_w = (row_w - SETTINGS_CONN_APPLY_W - SETTINGS_CONN_GAP).max(120.0);
         let host_field = Rect::new(cx + 24.0, conn_y, host_field_w, 36.0);

@@ -154,9 +154,15 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                             .size(TextSize::Xl)
                             .color(TextColor::Content)
                             .show();
-                        ui.text(NodeKey::new(11), "You can change this later in Settings.")
+                        // A pending remote-cleartext confirmation replaces the hint so the
+                        // first (blocked) Connect visibly says why nothing happened.
+                        let (hint, hint_color) = match state.cleartext_remote_warning() {
+                            Some(warning) => (warning, TextColor::Danger),
+                            None => ("You can change this later in Settings.", TextColor::Muted),
+                        };
+                        ui.text(NodeKey::new(11), hint)
                             .size(TextSize::Sm)
-                            .color(TextColor::Muted)
+                            .color(hint_color)
                             .show();
                     });
 
