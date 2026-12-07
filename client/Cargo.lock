@@ -173,6 +173,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "alchemy-voice-bus"
+version = "0.1.0"
+dependencies = [
+ "alchemy-audio-core",
+ "alchemy-audio-io",
+ "alchemy-protocol",
+ "alchemy-voice-bus",
+ "alchemy-voice-clip",
+ "anyhow",
+ "log",
+ "zenoh",
+]
+
+[[package]]
 name = "alchemy-voice-clip"
 version = "0.1.0"
 dependencies = [
@@ -872,6 +886,7 @@ dependencies = [
  "alchemy-shared-sim",
  "alchemy-ui-core",
  "alchemy-ui-text",
+ "alchemy-voice-bus",
  "alchemy-voice-clip",
  "anyhow",
  "ash",
@@ -6142,6 +6157,25 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "voice-e2e-probe"
+version = "0.1.0"
+dependencies = [
+ "alchemy-audio-io",
+ "alchemy-protocol",
+ "alchemy-voice-bus",
+ "alchemy-voice-clip",
+ "anyhow",
+ "base64 0.22.1",
+ "env_logger",
+ "log",
+ "serde",
+ "serde_json",
+ "ureq",
+ "zenoh",
+ "zenoh-connect",
+]
 
 [[package]]
 name = "walkdir"

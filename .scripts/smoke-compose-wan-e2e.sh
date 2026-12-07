@@ -164,10 +164,10 @@ bash "${ROOT}/.scripts/check-wan-acl-e2e-coverage.sh"
 export AUTH_URL WORLD_URL ASSETS_URL ZENOH_CONNECT ROOM_ID ROOM_ID_B AUTH_USER AUTH_PASSWORD
 export E2E_TIMEOUT_SECS ZENOH_TLS_ROOT_CA="${E2E_TLS_DIR}/ca-cert.pem"
 
-echo "smoke-compose-wan-e2e: building host-server + trust-probe …"
+echo "smoke-compose-wan-e2e: building host-server + trust-probe + voice-e2e-probe …"
 (
   cd "${ROOT}/client"
-  cargo build -p host-server -p alchemy-client-trust
+  cargo build -p host-server -p alchemy-client-trust -p voice-e2e-probe
 )
 
 rm -f "${HOST_READY_FILE}" "${HOST_EXIT_FILE}" "${PROBE_EXIT_FILE}"
@@ -264,4 +264,12 @@ if [[ "${PROBE_RC}" -ne 0 ]]; then
   exit 1
 fi
 
-echo "smoke-compose-wan-e2e: ok (host Accept/Frame + no-cert + guest sim/cell put peer-undelivered + sim_state no-recv + lod delivery/non-delivery + EditProposal reach + fake EditCommit discard + old epoch + wildcard unreadable; x0108/x0113)"
+# x0154 Phase 2a: voice over the same mTLS Relay (own room; host-server not involved).
+export COMPOSE_FILE COMPOSE_WAN
+if ! bash "${ROOT}/.scripts/smoke-voice-wan-e2e.sh"; then
+  echo "smoke-compose-wan-e2e: FAILED — voice WAN E2E (x0154)" >&2
+  docker compose -f "${COMPOSE_FILE}" -f "${COMPOSE_WAN}" logs --no-color --tail=120 world zenohd >&2 || true
+  exit 1
+fi
+
+echo "smoke-compose-wan-e2e: ok (voice x0154 2a + host Accept/Frame + no-cert + guest sim/cell put peer-undelivered + sim_state no-recv + lod delivery/non-delivery + EditProposal reach + fake EditCommit discard + old epoch + wildcard unreadable; x0108/x0113)"

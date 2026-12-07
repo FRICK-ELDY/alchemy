@@ -14,8 +14,8 @@
 //! - [`FriendCache::trust`] takes one short lock and allocates nothing (audio tick / render safe).
 //!
 //! Non-guarantees: that the relation is current within [`MAX_AGE`] (a removed friend keeps the
-//! exemption until the next refresh or expiry), HTTP itself ([`crate::social_api`]), refresh
-//! scheduling ([`crate::friend_refresh`]), and any claim about third-party relations.
+//! exemption until the next refresh or expiry), HTTP itself and refresh scheduling (the client's
+//! `social_api` / `friend_refresh`), and any claim about third-party relations.
 
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use alchemy_audio_core::shield::PeerTrust;
 
 /// How long a confirmed answer stays usable. The refresher runs well inside this window
-/// ([`crate::friend_refresh::REFRESH_EVERY`]), so a healthy client never sees the cache expire.
+/// (the client's `friend_refresh::REFRESH_EVERY`), so a healthy client never sees the cache expire.
 pub const MAX_AGE: Duration = Duration::from_secs(90);
 
 /// Most ids one lookup carries (mirror of `Auth.Social.max_friends_lookup/0`).

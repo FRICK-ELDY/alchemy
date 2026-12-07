@@ -27,7 +27,7 @@ defmodule Mix.Tasks.World.VoiceReport.Fetch do
          [] <- invalid,
          operator when is_binary(operator) <- opts[:operator],
          out when is_binary(out) <- opts[:out] do
-      boot()
+      World.MixBoot.boot()
       fetch(report_id, operator, out)
     else
       _ -> Mix.raise("usage: mix world.voice_report.fetch REPORT_ID --operator NAME --out PATH")
@@ -49,18 +49,6 @@ defmodule Mix.Tasks.World.VoiceReport.Fetch do
 
       {:error, reason} ->
         Mix.raise("fetch refused: #{inspect(reason)}")
-    end
-  end
-
-  @doc false
-  def boot do
-    Mix.Task.run("app.config")
-    {:ok, _} = Application.ensure_all_started(:ecto_sqlite3)
-    {:ok, _} = Application.ensure_all_started(:req)
-
-    case World.Repo.start_link(pool_size: 2) do
-      {:ok, _} -> :ok
-      {:error, {:already_started, _}} -> :ok
     end
   end
 end

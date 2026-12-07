@@ -20,7 +20,7 @@
 //! already carries the current `session_pub` (until it does, peers drop our frames), and
 //! checkpoint delivery.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use alchemy_audio_core::send::SendConfig;
 use alchemy_audio_io::codec::EncoderConfig;
@@ -36,8 +36,15 @@ use alchemy_protocol::wire_crypto::SIGNATURE_LENGTH;
 use alchemy_protocol::{AudioCheckpoint, AudioCodec, AudioFrame, Message};
 use alchemy_voice_clip::Origin;
 
-use super::audio_env::{with_current_ring, RingStamp, VoiceEnv, VoiceFingerprint, VoiceSession};
-use super::wire::client_time_ms;
+use crate::audio_env::{with_current_ring, RingStamp, VoiceEnv, VoiceFingerprint, VoiceSession};
+
+/// Wall-clock milliseconds for `AudioFrame.timestamp_ms` (informational; receivers order by seq).
+fn client_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// A checkpoint closes after this long (or at the frame ceiling), whichever comes first.
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(1);
@@ -62,15 +69,15 @@ pub(crate) trait AudioSink {
 /// Counters since the last [`TxPath::take_stats`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TxStats {
-    pub frames_sent: u64,
-    pub checkpoints_sent: u64,
-    pub dtx_frames: u64,
-    pub suppressed_frames: u64,
-    pub sign_failed: u64,
-    pub seal_failed: u64,
-    pub stale_dropped: u64,
-    pub sink_failed: u64,
-    pub codec_errors: u64,
+    pub(crate) frames_sent: u64,
+    pub(crate) checkpoints_sent: u64,
+    pub(crate) dtx_frames: u64,
+    pub(crate) suppressed_frames: u64,
+    pub(crate) sign_failed: u64,
+    pub(crate) seal_failed: u64,
+    pub(crate) stale_dropped: u64,
+    pub(crate) sink_failed: u64,
+    pub(crate) codec_errors: u64,
 }
 
 /// Result of one [`TxPath::step`].
@@ -101,7 +108,7 @@ fn new_sender() -> Result<VoiceSender, CodecError> {
 }
 
 impl TxPath {
-    pub fn new() -> Result<Self, CodecError> {
+    pub(crate) fn new() -> Result<Self, CodecError> {
         Ok(Self {
             sender: new_sender()?,
             span: AudioSpanDigest::new(),
@@ -121,7 +128,7 @@ impl TxPath {
         })
     }
 
-    pub fn take_stats(&mut self) -> TxStats {
+    pub(crate) fn take_stats(&mut self) -> TxStats {
         std::mem::take(&mut self.stats)
     }
 
@@ -160,7 +167,7 @@ impl TxPath {
     }
 
     /// One 20 ms tick: capture → (maybe) send, plus the 1 s checkpoint timer.
-    pub fn step(
+    pub(crate) fn step(
         &mut self,
         io: &mut VoiceIo,
         env: &dyn VoiceEnv,
@@ -361,7 +368,7 @@ mod tests {
 
     use alchemy_audio_io::FRAME_SAMPLES;
 
-    use crate::bus::audio_test_env::{speech, MockEnv, EPOCH, LOCAL_SUB, ROOM, ROOM_KEY};
+    use crate::test_support::{speech, MockEnv, EPOCH, LOCAL_SUB, ROOM, ROOM_KEY};
     use alchemy_audio_io::backend::{BackendKind, DeviceSelector};
     use alchemy_audio_io::engine::VoiceIoConfig;
     use alchemy_audio_io::null::SimulatedBackend;

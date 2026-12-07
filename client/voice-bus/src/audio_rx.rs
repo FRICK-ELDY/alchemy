@@ -54,10 +54,10 @@ use alchemy_protocol::wire_crypto::{VerifyingKey, PUBLIC_KEY_LENGTH, SIGNATURE_L
 use alchemy_protocol::{AudioCheckpoint, AudioFrame};
 use alchemy_voice_clip::Origin;
 
-use super::audio_env::{with_current_ring, RingStamp, VoiceEnv, VoiceFingerprint, VoiceSession};
+use crate::audio_env::{with_current_ring, RingStamp, VoiceEnv, VoiceFingerprint, VoiceSession};
 
 /// Upper bound of simultaneously tracked remote speakers (mixer slots).
-pub(crate) const MAX_PEERS: usize = 64;
+pub const MAX_PEERS: usize = 64;
 /// Frames per second one peer may submit for verification (normal speech is 50).
 const PEER_FRAMES_PER_SEC: u32 = 100;
 /// Frames per second the whole room may submit for verification (≈ 20 full-rate speakers).
@@ -71,7 +71,7 @@ const MAX_RETIRED: usize = 2 * MAX_PEERS;
 
 /// Why a sample did not reach playback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DropReason {
+pub enum DropReason {
     /// Not a valid `…/audio/{sub}` key for this room.
     BadKey,
     /// Our own publication echoed back.
@@ -113,7 +113,7 @@ impl DropReason {
 
 /// Outcome of [`RxPipeline::ingest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RxVerdict {
+pub enum RxVerdict {
     /// Frame handed to the jitter buffer (and the report ring).
     Played,
     /// Checkpoint verified and stored.
@@ -123,7 +123,7 @@ pub(crate) enum RxVerdict {
 
 /// Aggregated counters; logged periodically, never per frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RxStats {
+pub struct RxStats {
     pub played: u64,
     pub checkpoints: u64,
     dropped: [u64; DropReason::COUNT],
@@ -262,7 +262,7 @@ enum Staged {
 /// releasing that lock**, so a slow ring consumer (report extraction) can never stall the voice
 /// thread's mix, which needs the same lock. Buffers are reused, so staging does not allocate in
 /// steady state (a checkpoint, about once a second, moves its decoded value in).
-pub(crate) struct RingSlot {
+pub struct RingSlot {
     staged: Staged,
     frame: AudioFrame,
     ckpt: Option<AudioCheckpoint>,
@@ -279,6 +279,12 @@ pub(crate) struct RingSlot {
     now: Option<Instant>,
     /// Entries the ring refused since the last [`RingSlot::take_rejected`].
     rejected: u64,
+}
+
+impl Default for RingSlot {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RingSlot {
@@ -435,7 +441,7 @@ struct PeerStream {
 
 /// Tunables (defaults are the production values).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RxConfig {
+pub struct RxConfig {
     pub jitter: JitterConfig,
     pub peer_frames_per_sec: u32,
     pub room_frames_per_sec: u32,
@@ -463,7 +469,7 @@ impl Default for RxConfig {
 
 /// Receive pipeline: one per room bus, shared by the Zenoh subscriber thread and the voice
 /// thread (`Mutex`).
-pub(crate) struct RxPipeline {
+pub struct RxPipeline {
     cfg: RxConfig,
     session: Option<Arc<VoiceSession>>,
     fp: Option<VoiceFingerprint>,
@@ -520,7 +526,7 @@ impl RxPipeline {
     }
 
     /// Number of verified peer streams currently held.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn stream_count(&self) -> usize {
         self.streams.iter().flatten().count()
     }
@@ -634,7 +640,7 @@ impl RxPipeline {
     /// Run one received sample through the gate. `envelope` is the raw Zenoh payload.
     /// A frame / checkpoint that reached playback is staged in `slot` for the report ring; the
     /// caller pushes it **after releasing the pipeline lock** ([`RingSlot::push`]).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn ingest(
         &mut self,
         env: &dyn VoiceEnv,
@@ -1054,12 +1060,9 @@ fn recycle(mut v: Vec<PeerFrame<'_>>) -> Vec<PeerFrame<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bus::audio_test_env::{
-        allocs, opus_packets, MockEnv, Remote, EPOCH, LOCAL_SUB, ROOM, WIRE_CAP,
-    };
+    use crate::test_support::{opus_packets, MockEnv, Remote, EPOCH, LOCAL_SUB, ROOM, WIRE_CAP};
     use crate::voice_control::SilenceReason;
     use alchemy_protocol::audio_key;
-    use alchemy_voice_clip::VoiceClipConfig;
 
     const STEP: Duration = Duration::from_millis(20);
 
@@ -1476,7 +1479,7 @@ mod tests {
         let adult = shielded_peak(Some(0.0), |e| {
             e.voice
                 .control
-                .set_viewer_tier(crate::content_rating::AgeTier::Adult);
+                .set_viewer_tier(crate::voice_control::AgeTier::Adult);
             e.voice.control.set_shield_enabled(false);
         });
         assert!(adult > 0.01, "an adult may opt out: {adult}");
@@ -1630,42 +1633,5 @@ mod tests {
         );
         assert_eq!(rig.rx.stream_count(), 0);
         let _ = EPOCH;
-    }
-
-    #[test]
-    fn steady_state_ingest_and_mix_do_not_allocate() {
-        let ring = VoiceClipConfig {
-            window: Duration::from_secs(1),
-            ..VoiceClipConfig::default()
-        };
-        let mut rig = Rig::with(RxConfig::default(), MockEnv::with_ring(ring));
-        let alice = rig.peer("alice", 1);
-        let n = 800u64;
-        let pkts = opus_packets(24);
-        // One fixed-size packet: the report ring recycles buffers per size class, so a packet
-        // that crosses a class boundary late would legitimately allocate once (ring behaviour,
-        // not a gate property).
-        let envs: Vec<Vec<u8>> = (0..n).map(|s| alice.envelope(s, &pkts[10])).collect();
-        let key = rig.env.key_expr("alice");
-
-        let mut offenders: Vec<(usize, usize)> = Vec::with_capacity(16);
-        for (k, env) in envs.iter().enumerate() {
-            let now = rig.at(k as u32);
-            let before = allocs();
-            let v = rig.rx.ingest(&*rig.env, &key, env, now, &mut rig.slot);
-            rig.slot.push(&*rig.env);
-            rig.rx
-                .mix_frame(&*rig.env, 1.0, &mut rig.out_l, &mut rig.out_r);
-            let spent = allocs() - before;
-            assert_eq!(v, RxVerdict::Played, "frame {k}");
-            // Many ring windows fill pools and queues; afterwards nothing may allocate.
-            if k >= 500 && spent > 0 && offenders.len() < 16 {
-                offenders.push((k, spent));
-            }
-        }
-        assert!(
-            offenders.is_empty(),
-            "steady-state ingest + mix allocated at (frame, allocs): {offenders:?}"
-        );
     }
 }

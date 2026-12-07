@@ -145,6 +145,8 @@ jobs:
             client/audio-core/src/lib.rs
             client/voice-clip/src/lib.rs
             client/audio-io/src/lib.rs
+            client/voice-bus/src/lib.rs
+            client/voice-e2e-probe/src/main.rs
           )
           for f in "${files[@]}"; do
             grep -q 'forbid(unsafe_code)' "$f" || { echo "missing forbid in $f"; exit 1; }

@@ -33,6 +33,16 @@ impl AgeTier {
     }
 }
 
+/// The voice shield's tier (`alchemy-audio-core`) carries the same fail-closed bucket.
+impl From<AgeTier> for alchemy_audio_core::shield::AgeTier {
+    fn from(tier: AgeTier) -> Self {
+        match tier {
+            AgeTier::Adult => Self::Adult,
+            AgeTier::Minor => Self::Minor,
+        }
+    }
+}
+
 /// Room `content_rating` wire value (x0146).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ContentRating {

@@ -1,12 +1,12 @@
 //! Peer `(sub -> entity_id, session_pub)` map from verified Presence (x014d).
 //!
 //! Guarantees: built only from a `PresenceState` that already passed pin / `host_sig` /
-//! gen-rev gates in `bus::presence`; local sub and empty `sub` are skipped; only a full
-//! 32B Ed25519 `session_pub` is kept (empty = host has not announced it yet → not listed).
+//! gen-rev gates (the client's `bus::presence`); local sub and empty `sub` are skipped; only a
+//! full 32B Ed25519 `session_pub` is kept (empty = host has not announced it yet → not listed).
 //! Replaced wholesale on every accepted Presence, so reclaimed peers disappear.
 //! Non-guarantees: world-authenticated sender identity (host-signed claim only, trusted host);
-//! voice frame verification itself (`bus::audio_rx`, x0151); freshness between Presence puts.
-//! Map keys are raw Presence `sub`s (not charset-filtered); `bus::audio_rx` matches them against
+//! voice frame verification itself (the receive gate, x0151); freshness between Presence puts.
+//! Map keys are raw Presence `sub`s (not charset-filtered); the receive gate matches them against
 //! the `validate_audio_sender_sub`-checked key segment and treats non-matching subs as no sender.
 
 use std::collections::HashMap;

@@ -355,7 +355,7 @@ pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
     // Same claim drives the personal-space shield's minor lock (x0152). Unverified here, which
     // is acceptable: a wrong claim can only change this client's own protection preference; the
     // default (no/unknown token) is Minor = shield forced on.
-    shared.voice.control.set_viewer_tier(tier);
+    shared.voice.control.set_viewer_tier(tier.into());
 }
 
 fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {

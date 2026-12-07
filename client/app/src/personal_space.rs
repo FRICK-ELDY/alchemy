@@ -162,7 +162,7 @@ mod tests {
         let now = Instant::now();
         c.set_shield_enabled(false);
         assert_eq!(avatar_opacity_for(&c, Some("bob"), Some(0.0), now), 0.0);
-        c.set_viewer_tier(crate::content_rating::AgeTier::Adult);
+        c.set_viewer_tier(crate::content_rating::AgeTier::Adult.into());
         assert_eq!(avatar_opacity_for(&c, Some("bob"), Some(0.0), now), 1.0);
     }
 }

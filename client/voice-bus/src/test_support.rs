@@ -1,15 +1,21 @@
-//! Test fixtures for the voice bus (x0151): a scriptable [`VoiceEnv`], simulated remote
-//! speakers that produce real signed + sealed envelopes, and an allocation counter.
+//! Test fixtures for the voice bus (x0151 / x0154): a scriptable [`VoiceEnv`], simulated remote
+//! speakers that produce real signed + sealed envelopes, and a shareable headless device.
 //!
-//! Test-only (`#[cfg(test)]` in `bus/mod.rs`). Keys here are fixed public constants.
+//! Compiled for unit tests and behind the `test-support` feature (integration tests, the Compose
+//! voice E2E probe, the client's unit tests). Non-test client code must not call into it (a
+//! workspace-wide build may still compile it in, unused). Keys here are fixed public constants.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use alchemy_audio_io::backend::{
+    AudioBackend, BackendKind, DeviceEvent, DeviceInfo, DeviceSelector, InputStream, OutputStream,
+};
 use alchemy_audio_io::codec::{EncoderConfig, OpusEncoder};
+use alchemy_audio_io::engine::{VoiceIo, VoiceIoConfig};
+use alchemy_audio_io::error::AudioError;
+use alchemy_audio_io::null::NullAudioBackend;
 use alchemy_audio_io::FRAME_SAMPLES;
 use alchemy_protocol::audio_wire::{
     sign_audio_checkpoint, sign_audio_frame, AudioSpanDigest, AudioStreamCtx,
@@ -19,66 +25,111 @@ use alchemy_protocol::wire_crypto::SigningKey;
 use alchemy_protocol::{audio_key, AudioCheckpoint, AudioCodec, AudioFrame, Message};
 use alchemy_voice_clip::{VoiceClipConfig, VoiceClipRingBuffer};
 
-use super::audio_env::{VoiceEnv, VoiceFingerprint, VoiceIdentity, VoiceSession};
-use crate::intent_session::AudioSignError;
+use crate::audio::VoiceIoFactory;
+use crate::audio_env::{AudioSignError, VoiceEnv, VoiceFingerprint, VoiceIdentity, VoiceSession};
+use crate::audio_rx::{DropReason, RxStats};
+/// Receive-pipeline internals, for the allocation-counting integration test only.
+pub use crate::audio_rx::{RingSlot, RxConfig, RxPipeline, RxVerdict};
 use crate::peer_presence::PeerSession;
-use crate::voice_control::{VoiceControl, VoiceRuntime};
+use crate::voice_control::{self, VoiceControl};
 
 /// Where a peer stands unless a test scripts otherwise: ordinary conversation distance, outside
 /// the 0.6 m personal-space threshold (so existing mix tests hear everyone at full gain).
 pub const DEFAULT_DISTANCE_M: f32 = 1.0;
 
-pub(crate) const ROOM: &str = "room-1";
-pub(crate) const WIRE_CAP: &str = "cap0";
-pub(crate) const LOCAL_SUB: &str = "local-sub";
-pub(crate) const EPOCH: u64 = 7;
-pub(crate) const ROOM_KEY: [u8; ROOM_KEY_LEN] = [0x5a; ROOM_KEY_LEN];
+pub const ROOM: &str = "room-1";
+pub const WIRE_CAP: &str = "cap0";
+pub const LOCAL_SUB: &str = "local-sub";
+pub const EPOCH: u64 = 7;
+pub const ROOM_KEY: [u8; ROOM_KEY_LEN] = [0x5a; ROOM_KEY_LEN];
 
-// ---- allocation counter (thread-local, so parallel tests do not disturb each other) ----------
+// ---- headless device + runtime -------------------------------------------------------------
 
-thread_local! {
-    // `const` init + no destructor: accessing this never allocates.
-    static ALLOCS: Cell<usize> = const { Cell::new(0) };
-}
+/// `Send` stand-in for a real device that claims to be hardware (so the transmit gate can be
+/// approved) while the caller keeps a handle to feed the "microphone" and read the "speaker".
+pub struct SharedDevice(Arc<Mutex<NullAudioBackend>>);
 
-struct CountingAlloc;
-
-// SAFETY: every method forwards unchanged to `System`, which upholds the `GlobalAlloc`
-// contract; the only extra work is bumping a thread-local, non-allocating counter.
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        // SAFETY: caller guarantees `layout` is valid per `GlobalAlloc::alloc`.
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` / `layout` come from a matching `alloc` call forwarded to `System`.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        // SAFETY: forwarded unchanged; caller upholds `GlobalAlloc::realloc` requirements.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        // SAFETY: caller guarantees `layout` is valid per `GlobalAlloc::alloc_zeroed`.
-        unsafe { System.alloc_zeroed(layout) }
+impl SharedDevice {
+    fn with<R>(&self, f: impl FnOnce(&mut NullAudioBackend) -> R) -> R {
+        f(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()))
     }
 }
 
-#[global_allocator]
-static GLOBAL: CountingAlloc = CountingAlloc;
+impl AudioBackend for SharedDevice {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Cpal
+    }
+    fn list_devices(&mut self) -> Result<Vec<DeviceInfo>, AudioError> {
+        self.with(|b| b.list_devices())
+    }
+    fn open_input(
+        &mut self,
+        sel: &DeviceSelector,
+        ring_samples: usize,
+    ) -> Result<InputStream, AudioError> {
+        self.with(|b| b.open_input(sel, ring_samples))
+    }
+    fn open_output(
+        &mut self,
+        sel: &DeviceSelector,
+        ring_samples: usize,
+    ) -> Result<OutputStream, AudioError> {
+        self.with(|b| b.open_output(sel, ring_samples))
+    }
+    fn close_input(&mut self) {
+        self.with(|b| b.close_input());
+    }
+    fn close_output(&mut self) {
+        self.with(|b| b.close_output());
+    }
+    fn poll_faults(&mut self, out: &mut Vec<DeviceEvent>) {
+        self.with(|b| b.poll_faults(out));
+    }
+    fn poll_events(&mut self, out: &mut Vec<DeviceEvent>) {
+        self.with(|b| b.poll_events(out));
+    }
+    fn device_latency_ms(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+}
 
-/// Allocations performed by **this thread** so far.
-pub(crate) fn allocs() -> usize {
-    ALLOCS.with(Cell::get)
+/// Device layer for [`crate::audio::spawn_audio_bus_with`] backed by `dev` (feed capture with
+/// [`NullAudioBackend::feed_capture`], read playback with [`NullAudioBackend::sunk_samples`]).
+pub fn shared_device_factory(dev: Arc<Mutex<NullAudioBackend>>) -> VoiceIoFactory {
+    Box::new(move || {
+        let (io, _report) = VoiceIo::open(
+            Box::new(SharedDevice(dev)),
+            DeviceSelector::Default,
+            DeviceSelector::Default,
+            VoiceIoConfig::default(),
+        );
+        io
+    })
+}
+
+/// Voice state a host keeps per account: policy + report ring (the client adds its report flow).
+pub struct TestRuntime {
+    pub control: VoiceControl,
+    pub ring: Arc<Mutex<VoiceClipRingBuffer>>,
+}
+
+impl TestRuntime {
+    pub fn with_ring(ring: VoiceClipRingBuffer) -> Self {
+        Self {
+            control: VoiceControl::default(),
+            ring: Arc::new(Mutex::new(ring)),
+        }
+    }
+
+    pub fn on_room_left(&self) {
+        voice_control::leave_room(&self.control, &self.ring);
+    }
 }
 
 // ---- environment ---------------------------------------------------------------------------
 
 /// Scriptable [`VoiceEnv`]: the local identity key signs, Presence is a plain map.
-pub(crate) struct MockEnv {
+pub struct MockEnv {
     pub sub: String,
     pub signer: SigningKey,
     generation: AtomicU64,
@@ -87,8 +138,10 @@ pub(crate) struct MockEnv {
     /// Scripted distance (m) to each remote `sub` (`None` = position unknown). A peer that was
     /// never scripted stands at conversation distance ([`DEFAULT_DISTANCE_M`]).
     distances: Mutex<HashMap<String, Option<f32>>>,
-    /// The production runtime type, so Leave is exercised through `on_room_left`.
-    pub voice: VoiceRuntime,
+    /// Leave goes through the same [`voice_control::leave_room`] the client calls.
+    pub voice: TestRuntime,
+    /// Every [`VoiceEnv::on_rx_stats`] hand-over, in order.
+    rx_stats: Mutex<Vec<RxStats>>,
 }
 
 impl MockEnv {
@@ -115,8 +168,24 @@ impl MockEnv {
             armed: Mutex::new(true),
             peers: Mutex::new(HashMap::new()),
             distances: Mutex::new(HashMap::new()),
-            voice: VoiceRuntime::with_ring(ring),
+            voice: TestRuntime::with_ring(ring),
+            rx_stats: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Frames played, summed over every receive-stats hand-over so far.
+    pub fn rx_played(&self) -> u64 {
+        self.rx_stats.lock().unwrap().iter().map(|s| s.played).sum()
+    }
+
+    /// Drops for `reason`, summed over every receive-stats hand-over so far.
+    pub fn rx_dropped(&self, reason: DropReason) -> u64 {
+        self.rx_stats
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.dropped(reason))
+            .sum()
     }
 
     /// This client as seen by another client's Presence.
@@ -243,12 +312,16 @@ impl VoiceEnv for MockEnv {
             .copied()
             .unwrap_or(Some(DEFAULT_DISTANCE_M))
     }
+
+    fn on_rx_stats(&self, stats: &RxStats) {
+        self.rx_stats.lock().unwrap().push(*stats);
+    }
 }
 
 // ---- remote speakers -----------------------------------------------------------------------
 
 /// A remote participant: own session key, signs frames for its `sub`, seals with the Room key.
-pub(crate) struct Remote {
+pub struct Remote {
     pub sub: String,
     pub signer: SigningKey,
 }
@@ -332,7 +405,7 @@ impl Remote {
 // ---- audio ---------------------------------------------------------------------------------
 
 /// Voiced-speech-like mic frame `k` (continuous across `k`).
-pub(crate) fn speech(k: usize) -> Vec<f32> {
+pub fn speech(k: usize) -> Vec<f32> {
     (0..FRAME_SAMPLES)
         .map(|i| {
             let t = (k * FRAME_SAMPLES + i) as f32 / 48_000.0;
@@ -344,7 +417,7 @@ pub(crate) fn speech(k: usize) -> Vec<f32> {
 }
 
 /// `n` consecutive Opus packets of [`speech`].
-pub(crate) fn opus_packets(n: usize) -> Vec<Vec<u8>> {
+pub fn opus_packets(n: usize) -> Vec<Vec<u8>> {
     let mut enc = OpusEncoder::new(EncoderConfig::default()).expect("encoder");
     let mut buf = [0u8; 1275];
     (0..n)
