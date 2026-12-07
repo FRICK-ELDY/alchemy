@@ -104,6 +104,7 @@ fn field_value(state: &DashState, field: HomeField) -> String {
     match field {
         HomeField::Identifier => state.home_identifier.clone(),
         HomeField::Password => "*".repeat(state.home_password.chars().count()),
+        HomeField::PasswordConfirm => "*".repeat(state.home_password_confirm.chars().count()),
         HomeField::Username => state.home_username.clone(),
         HomeField::Email => state.home_email.clone(),
         HomeField::Birthday => state.home_birthday.clone(),
@@ -763,6 +764,7 @@ mod tests {
             tab: DashTab::Home,
             shell: OnboardingShell::Step2Auth,
             home_password: "xr-local".into(),
+            home_password_confirm: "xr-confirm".into(),
             hotswitch_auto: false,
             hotswitch_available: false,
             home_session_actions_enabled: false,
@@ -784,6 +786,7 @@ mod tests {
         assert_eq!(dst.home_logged_in_as.as_deref(), Some("alice"));
         // Password + hotswitch stay per-surface / Gate - not in SharedDashLogic.
         assert_eq!(dst.home_password, "xr-local");
+        assert_eq!(dst.home_password_confirm, "xr-confirm");
         assert!(!dst.hotswitch_auto);
         assert!(!dst.hotswitch_available);
         assert!(!dst.home_session_actions_enabled);
@@ -793,6 +796,22 @@ mod tests {
         // Layout identity changed -> hover/pressed cleared.
         assert!(dst.hover.is_none());
         assert!(dst.pressed.is_none());
+    }
+
+    #[test]
+    fn peer_home_mode_switch_clears_local_confirm_password() {
+        let logic = SharedDashLogic {
+            home_mode: HomeMode::Login,
+            ..SharedDashLogic::default()
+        };
+        let mut dst = DashState {
+            home_mode: HomeMode::Register,
+            home_password_confirm: "stale".into(),
+            ..Default::default()
+        };
+        logic.apply_form_to(&mut dst);
+        assert_eq!(dst.home_mode, HomeMode::Login);
+        assert!(dst.home_password_confirm.is_empty());
     }
 
     #[test]

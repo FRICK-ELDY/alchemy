@@ -201,6 +201,7 @@ fn apply_auth_outcome(
             ui.state.home_logged_in_as = Some(username);
             sync_viewer_age_tier(ui, shared);
             ui.state.home_password.clear();
+            ui.state.home_password_confirm.clear();
             ui.state.home_create_open = false;
             ui.state.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
@@ -215,6 +216,7 @@ fn apply_auth_outcome(
             ui.state.home_logged_in_as = Some(username);
             sync_viewer_age_tier(ui, shared);
             ui.state.home_password.clear();
+            ui.state.home_password_confirm.clear();
             ui.state.home_create_open = false;
             ui.state.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
@@ -412,6 +414,19 @@ fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
     }
 }
 
+/// User-visible Login failure text (#503). 401 gets a recovery hint instead of the raw URL.
+///
+/// The auth server has `/forgot-password` + `/reset-password`, but the client has no UI for
+/// them yet, so the hint must not promise an in-app reset. Kept short: the status line is one
+/// clipped row.
+fn login_failure_message(err: &anyhow::Error) -> String {
+    if auth::is_http_status(err, 401) {
+        "wrong username/email or password (no in-app reset yet)".to_string()
+    } else {
+        format!("{err:#}")
+    }
+}
+
 /// Dash Sign in: `auth::login` on the auth worker (no auto-join).
 pub(super) fn auth_login(
     ui: &mut SystemUi,
@@ -473,7 +488,8 @@ pub(super) fn auth_login(
             }
             Err(err) => {
                 if shared_job.auth_work_is_current(epoch) {
-                    let _ = tx.send(AuthJobOutcome::LoginFailed(format!("{err:#}")));
+                    log::debug!("login failed (raw): {err:#}");
+                    let _ = tx.send(AuthJobOutcome::LoginFailed(login_failure_message(&err)));
                 }
             }
         }
@@ -2456,6 +2472,24 @@ mod tests {
     use crate::system_ui::{
         DashTab, MainHubTab, OnboardingShell, SystemUi, UiAction, WorldsPeerRequest,
     };
+
+    #[test]
+    fn login_401_message_is_actionable_and_hides_url() {
+        let resp = ureq::Response::new(401, "Unauthorized", "").expect("response");
+        let err = anyhow::Error::new(ureq::Error::Status(401, resp)).context("auth login failed");
+        let msg = super::login_failure_message(&err);
+        assert!(msg.contains("wrong username/email or password"), "{msg}");
+        assert!(msg.contains("no in-app reset"), "{msg}");
+        assert!(!msg.contains("http"), "{msg}");
+    }
+
+    #[test]
+    fn login_non_401_keeps_raw_error_chain() {
+        let resp = ureq::Response::new(500, "Server Error", "").expect("response");
+        let err = anyhow::Error::new(ureq::Error::Status(500, resp)).context("auth login failed");
+        let msg = super::login_failure_message(&err);
+        assert!(msg.contains("auth login failed"), "{msg}");
+    }
 
     fn token_for_tier(tier: &str) -> String {
         // {"sub":"u","age_tier":"adult"} / {"sub":"u","age_tier":"minor"}
