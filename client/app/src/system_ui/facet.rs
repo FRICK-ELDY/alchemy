@@ -188,6 +188,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::ReportPick3
         | WidgetId::ReportPick4
         | WidgetId::ReportPick5
+        | WidgetId::ReportPagePrev
+        | WidgetId::ReportPageNext
         | WidgetId::WorldsLeave
         | WidgetId::WorldsRejoin
         | WidgetId::WorldsHostRescue

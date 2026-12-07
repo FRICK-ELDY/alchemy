@@ -31,9 +31,10 @@ use alchemy_voice_clip::VoiceClipRingBuffer;
 
 use crate::voice_report_api::{self, Receipt, ReportRequest, SubmitFailure};
 
-/// Remembered participants (room + `sub` metadata only).
-pub const MAX_RECENT: usize = 24;
-/// Rows the picker shows (what fits the fixed Dash canvas).
+/// Remembered participants (room + `sub` metadata only). Above the 30-participant load target of
+/// x0154 so a full room does not evict anyone who has just left; a few bytes per entry.
+pub const MAX_RECENT: usize = 64;
+/// Rows one picker page shows (what fits the fixed Dash canvas); the picker pages beyond it.
 pub const PICK_ROWS: usize = 6;
 /// Duration of one voice frame (20 ms Opus, x0149).
 pub const FRAME_MS: u64 = 20;
@@ -120,6 +121,8 @@ struct Recent {
 /// Metadata of the draft held by the ring (the audio itself lives in the ring).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DraftMeta {
+    /// Identifies this kept draft, so a late send result can only release the draft it used.
+    id: u64,
     target: Target,
     include_own: bool,
     target_frames: usize,
@@ -131,6 +134,8 @@ struct Frozen {
     /// Encoded `VoiceReportClip`; empty = report without audio.
     body: Arc<Vec<u8>>,
     source: ClipSource,
+    /// `DraftMeta::id` of the kept draft this was cut from (`source == Draft`).
+    draft_id: Option<u64>,
     target_frames: usize,
     own_frames: usize,
 }
@@ -177,13 +182,18 @@ struct Session {
     step: Step,
     request_id: Option<String>,
     frozen: Option<Frozen>,
-    /// Bumped per send so a stale worker result never lands on a newer attempt.
+    /// `Inner::attempts` value of the send this session is waiting for (0 = none yet). Taken from
+    /// a counter that outlives sessions, so a late worker of a closed session can never match
+    /// the attempt of a later one.
     attempt: u64,
+    /// Picker page (0-based); clamped when read.
+    page: usize,
 }
 
 impl Session {
     fn new(target: Option<Target>) -> Self {
         Self {
+            page: 0,
             step: if target.is_some() {
                 Step::Details
             } else {
@@ -206,6 +216,10 @@ struct Inner {
     draft: Option<DraftMeta>,
     session: Option<Session>,
     ids_minted: u64,
+    /// Monotone across sessions (see `Session::attempt`).
+    attempts: u64,
+    /// Monotone id source for kept drafts (see `DraftMeta::id`).
+    drafts_kept: u64,
 }
 
 /// Step shown by the modal.
@@ -243,8 +257,11 @@ pub struct ReportView {
     pub in_room: bool,
     pub frozen: Option<FrozenView>,
     pub dest: String,
-    /// Picker rows (Pick step).
+    /// Picker rows of the current page (Pick step).
     pub rows: Vec<RecentRow>,
+    /// Current picker page (0-based) and the total number of pages (≥ 1).
+    pub page: usize,
+    pub pages: usize,
 }
 
 /// What the always-visible entry (Settings → Safety) paints.
@@ -276,7 +293,8 @@ pub struct SendJob {
     request: OwnedRequest,
     body: Arc<Vec<u8>>,
     attempt: u64,
-    used_draft: bool,
+    /// Id of the kept draft the body was cut from; only that draft is released on success.
+    used_draft: Option<u64>,
 }
 
 struct OwnedRequest {
@@ -349,9 +367,27 @@ impl ReportFlow {
         self.ring().release_draft();
     }
 
-    /// Picker rows: present first, then most recently seen; at most [`PICK_ROWS`].
+    /// Every remembered participant: present first, then most recently seen. The picker shows
+    /// them [`PICK_ROWS`] at a time.
     pub fn recent_rows(&self) -> Vec<RecentRow> {
-        rows_of(&self.inner().recent)
+        sorted_rows(&self.inner().recent)
+    }
+
+    /// Picker: next / previous page (only while the picker is showing; clamped).
+    pub fn turn_page(&self, forward: bool) -> Result<(), Refused> {
+        let mut g = self.inner();
+        let pages = pages_for(g.recent.len());
+        let s = g.session.as_mut().ok_or(Refused::NoSession)?;
+        if s.step != Step::Pick {
+            return Err(Refused::WrongStep);
+        }
+        let cur = s.page.min(pages - 1);
+        s.page = if forward {
+            (cur + 1).min(pages - 1)
+        } else {
+            cur.saturating_sub(1)
+        };
+        Ok(())
     }
 
     // ---- session ---------------------------------------------------------------------------
@@ -508,7 +544,10 @@ impl ReportFlow {
         ring.begin_draft(&target.sub, own, now)
             .map_err(|_| Refused::NothingToKeep)?;
         drop(ring);
+        g.drafts_kept += 1;
+        let id = g.drafts_kept;
         g.draft = Some(DraftMeta {
+            id,
             target,
             include_own: own,
             target_frames,
@@ -580,6 +619,7 @@ impl ReportFlow {
         let none = || Frozen {
             body: Arc::new(Vec::new()),
             source: ClipSource::None,
+            draft_id: None,
             target_frames: 0,
             own_frames: 0,
         };
@@ -606,6 +646,11 @@ impl ReportFlow {
         Frozen {
             body: Arc::new(clip.encode_to_vec()),
             source: avail.source,
+            draft_id: g
+                .draft
+                .as_ref()
+                .map(|m| m.id)
+                .filter(|_| avail.source == ClipSource::Draft),
             target_frames: tf,
             own_frames: of,
         }
@@ -616,7 +661,9 @@ impl ReportFlow {
     /// Confirm (or a retryable Failed) → Sending. Returns the job to run off the UI thread.
     /// `Err(WrongStep)` for every other step, so a double click cannot start two sends.
     pub fn begin_send(&self, world_url: String, access_token: String) -> Result<SendJob, Refused> {
-        let mut g = self.inner();
+        let mut guard = self.inner();
+        let g: &mut Inner = &mut guard;
+        let attempt = g.attempts + 1;
         let s = g.session.as_mut().ok_or(Refused::NoSession)?;
         let ok = match &s.step {
             Step::Confirm => true,
@@ -644,21 +691,32 @@ impl ReportFlow {
                 request_id,
             },
             body: Arc::clone(&frozen.body),
-            attempt: s.attempt + 1,
-            used_draft: frozen.source == ClipSource::Draft,
+            attempt,
+            used_draft: frozen
+                .draft_id
+                .filter(|_| frozen.source == ClipSource::Draft),
         };
-        s.attempt = job.attempt;
+        s.attempt = attempt;
         s.step = Step::Sending;
+        g.attempts = attempt;
         Ok(job)
     }
 
-    /// Apply a worker result. A success always releases a draft that was part of the send; the
-    /// dialog only follows when it still shows this attempt.
-    pub fn finish(&self, attempt: u64, used_draft: bool, result: Result<Receipt, SubmitFailure>) {
+    /// Apply a worker result. A success releases the kept draft that was part of the send (and
+    /// only that one: a newer draft kept meanwhile stays); the dialog only follows when it still
+    /// shows this attempt.
+    pub fn finish(
+        &self,
+        attempt: u64,
+        used_draft: Option<u64>,
+        result: Result<Receipt, SubmitFailure>,
+    ) {
         let mut g = self.inner();
-        if result.is_ok() && used_draft {
-            g.draft = None;
-            self.ring().release_draft();
+        if let (Ok(_), Some(id)) = (&result, used_draft) {
+            if g.draft.as_ref().is_some_and(|m| m.id == id) {
+                g.draft = None;
+                self.ring().release_draft();
+            }
         }
         let Some(s) = g.session.as_mut() else {
             return;
@@ -707,7 +765,28 @@ impl ReportFlow {
 
     /// State for painting. `world_url` is shown as the destination.
     pub fn snapshot(&self, world_url: &str, now: Instant) -> ReportSnapshot {
-        let g = self.inner();
+        self.snapshot_with(|| world_url.to_owned(), now)
+    }
+
+    /// [`Self::snapshot`] where the destination is only produced while a dialog is open (the
+    /// periodic UI pull runs every 100 ms and must not clone the URL when nothing is shown).
+    pub fn snapshot_with(
+        &self,
+        world_url: impl FnOnce() -> String,
+        now: Instant,
+    ) -> ReportSnapshot {
+        let mut g = self.inner();
+        {
+            // After Leave the audio threads (the only other pruners) are gone, so this periodic
+            // pull is what frees an expired kept draft: without it the audio would outlive its
+            // 5 minutes until the next join / sign-out.
+            let mut ring = self.ring();
+            ring.prune(now);
+            if g.draft.is_some() && !ring.has_draft(now) {
+                g.draft = None;
+            }
+        }
+        let g = g;
         let draft = g.draft.as_ref().and_then(|m| {
             let secs = self.ring().draft_remaining(now)?.as_secs();
             Some((short(&m.target.sub), secs))
@@ -744,6 +823,11 @@ impl ReportFlow {
                     .iter()
                     .any(|r| r.present && r.room_id == t.room_id && r.sub == t.sub)
             });
+            let (rows, page, pages) = if s.step == Step::Pick {
+                rows_page(&g.recent, s.page)
+            } else {
+                (Vec::new(), 0, 1)
+            };
             ReportView {
                 step: match &s.step {
                     Step::Pick => StepView::Pick,
@@ -777,12 +861,10 @@ impl ReportFlow {
                     own_frames: f.own_frames,
                     bytes: f.body.len(),
                 }),
-                dest: world_url.trim_end_matches('/').to_owned(),
-                rows: if s.step == Step::Pick {
-                    rows_of(&g.recent)
-                } else {
-                    Vec::new()
-                },
+                dest: world_url().trim_end_matches('/').to_owned(),
+                rows,
+                page,
+                pages,
             }
         });
         ReportSnapshot { entry, modal }
@@ -846,7 +928,25 @@ fn upsert_recent(recent: &mut Vec<Recent>, room_id: &str, sub: &str, now: Instan
     });
 }
 
-fn rows_of(recent: &[Recent]) -> Vec<RecentRow> {
+/// Number of picker pages for `n` remembered participants (at least one).
+fn pages_for(n: usize) -> usize {
+    n.div_ceil(PICK_ROWS).max(1)
+}
+
+/// One picker page (clamped into range) and the total page count.
+fn rows_page(recent: &[Recent], page: usize) -> (Vec<RecentRow>, usize, usize) {
+    let pages = pages_for(recent.len());
+    let page = page.min(pages - 1);
+    let rows = sorted_rows(recent)
+        .into_iter()
+        .skip(page * PICK_ROWS)
+        .take(PICK_ROWS)
+        .collect();
+    (rows, page, pages)
+}
+
+/// All remembered participants: present first, then most recently seen.
+fn sorted_rows(recent: &[Recent]) -> Vec<RecentRow> {
     let mut v: Vec<&Recent> = recent.iter().collect();
     // Present first, then newest first; ties broken by identity so the order is stable.
     v.sort_by(|a, b| {
@@ -857,7 +957,6 @@ fn rows_of(recent: &[Recent]) -> Vec<RecentRow> {
             .then(a.room_id.cmp(&b.room_id))
     });
     v.into_iter()
-        .take(PICK_ROWS)
         .map(|r| RecentRow {
             room_id: r.room_id.clone(),
             sub: r.sub.clone(),
@@ -1287,7 +1386,7 @@ mod tests {
         let first = r.flow.begin_send("w".into(), "t".into()).unwrap();
         r.flow.finish(
             first.attempt,
-            false,
+            None,
             Err(SubmitFailure {
                 retryable: true,
                 summary: "x".into(),
@@ -1297,7 +1396,7 @@ mod tests {
         // The first worker reports again late: ignored.
         r.flow.finish(
             first.attempt,
-            false,
+            None,
             Err(SubmitFailure {
                 retryable: false,
                 summary: "late".into(),
@@ -1316,7 +1415,7 @@ mod tests {
         let first_id = job.request_id().to_owned();
         r.flow.finish(
             job.attempt,
-            false,
+            None,
             Err(SubmitFailure {
                 retryable: false,
                 summary: "no".into(),
@@ -1356,6 +1455,82 @@ mod tests {
     }
 
     #[test]
+    fn the_periodic_pull_frees_an_expired_draft_after_leave() {
+        let r = rig();
+        feed(&r, "bob", Origin::Received, 50);
+        let now = at(&r, 1_200);
+        r.flow.open(Some(bob()), now);
+        r.flow.keep_draft(now).unwrap();
+        r.ring.lock().unwrap().leave_room();
+        r.flow.on_room_left();
+        assert!(r.flow.snapshot("w", now).entry.draft.is_some());
+        let late = now + Duration::from_secs(6 * 60);
+        // Only the UI pull runs here (the audio threads that normally prune are gone).
+        assert_eq!(r.flow.snapshot("w", late).entry.draft, None);
+        // Freed, not merely hidden: even an earlier clock no longer finds it.
+        assert!(!r.ring.lock().unwrap().has_draft(now));
+    }
+
+    #[test]
+    fn a_late_result_of_a_closed_session_never_lands_on_the_next_one() {
+        let r = rig();
+        let now = at(&r, 1_000);
+        to_confirm(&r, now);
+        let old = r.flow.begin_send("w".into(), "t".into()).unwrap();
+        r.flow.close();
+        to_confirm(&r, now);
+        let new = r.flow.begin_send("w".into(), "t".into()).unwrap();
+        assert_ne!(old.attempt, new.attempt, "attempts outlive sessions");
+        r.flow.finish(
+            old.attempt,
+            old.used_draft,
+            Ok(Receipt {
+                report_id: None,
+                has_clip: false,
+                integrity: None,
+            }),
+        );
+        assert_eq!(
+            step(&r, now),
+            StepView::Sending,
+            "the new send is untouched"
+        );
+    }
+
+    #[test]
+    fn a_late_success_releases_only_the_draft_its_send_used() {
+        let r = rig();
+        feed(&r, "bob", Origin::Received, 50);
+        let now = at(&r, 1_200);
+        r.flow.open(Some(bob()), now);
+        r.flow.keep_draft(now).unwrap();
+        r.ring.lock().unwrap().leave_room();
+        to_confirm(&r, now);
+        let job = r.flow.begin_send("w".into(), "t".into()).unwrap();
+        assert!(job.used_draft.is_some());
+        r.flow.close();
+        // A newer draft is kept while the first send is still in flight.
+        r.ring.lock().unwrap().set_room(ROOM).unwrap();
+        feed(&r, "bob", Origin::Received, 50);
+        r.flow.open(Some(bob()), now);
+        r.flow.keep_draft(now).unwrap();
+        r.flow.finish(
+            job.attempt,
+            job.used_draft,
+            Ok(Receipt {
+                report_id: None,
+                has_clip: true,
+                integrity: None,
+            }),
+        );
+        assert!(
+            r.flow.snapshot("w", now).entry.draft.is_some(),
+            "the newer draft stays"
+        );
+        assert!(r.ring.lock().unwrap().has_draft(now));
+    }
+
+    #[test]
     fn request_ids_satisfy_the_server_charset_and_are_unique() {
         let t = bob();
         let a = mint_request_id(&t, 1);
@@ -1382,7 +1557,46 @@ mod tests {
         let all: Vec<&str> = subs.iter().map(String::as_str).collect();
         r.flow.note_presence(ROOM, all.into_iter(), at(&r, 1_000));
         assert_eq!(r.flow.snapshot("w", at(&r, 0)).entry.recents, MAX_RECENT);
-        assert!(r.flow.recent_rows().len() <= PICK_ROWS);
+        assert_eq!(r.flow.recent_rows().len(), MAX_RECENT);
+    }
+
+    #[test]
+    fn a_full_30_person_room_keeps_everyone_who_leaves_and_the_picker_pages_to_them() {
+        let r = rig();
+        let subs: Vec<String> = (0..30).map(|i| format!("p{i:02}")).collect();
+        let all = || subs.iter().map(String::as_str);
+        r.flow.note_presence(ROOM, all(), at(&r, 0));
+        // p00 leaves first; the other 29 are still in the room and hide it on page one.
+        r.flow
+            .note_presence(ROOM, all().filter(|s| *s != "p00"), at(&r, 100));
+        assert_eq!(r.flow.recent_rows().len(), 30, "nobody was evicted");
+
+        r.flow.open(None, at(&r, 200));
+        let v = r.flow.snapshot("w", at(&r, 200)).modal.unwrap();
+        assert_eq!((v.page, v.pages, v.rows.len()), (0, 5, PICK_ROWS));
+        assert!(v.rows.iter().all(|x| x.sub != "p00"));
+        for _ in 0..10 {
+            r.flow.turn_page(true).unwrap();
+        }
+        let v = r.flow.snapshot("w", at(&r, 200)).modal.unwrap();
+        assert_eq!((v.page, v.pages), (4, 5), "clamped at the last page");
+        assert_eq!(v.rows.len(), 30 - 4 * PICK_ROWS);
+        assert!(
+            v.rows.iter().any(|x| x.sub == "p00" && !x.present),
+            "the one who left is reachable"
+        );
+        for _ in 0..10 {
+            r.flow.turn_page(false).unwrap();
+        }
+        assert_eq!(r.flow.snapshot("w", at(&r, 200)).modal.unwrap().page, 0);
+    }
+
+    #[test]
+    fn paging_only_works_in_the_picker() {
+        let r = rig();
+        assert_eq!(r.flow.turn_page(true), Err(Refused::NoSession));
+        r.flow.open(Some(bob()), at(&r, 0));
+        assert_eq!(r.flow.turn_page(true), Err(Refused::WrongStep));
     }
 
     #[test]

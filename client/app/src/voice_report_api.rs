@@ -32,7 +32,7 @@ pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Parameters of one report request (everything except the body).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ReportRequest<'a> {
     pub world_url: &'a str,
     pub access_token: &'a str,
@@ -42,6 +42,19 @@ pub struct ReportRequest<'a> {
     pub reason: &'a str,
     /// Client-chosen idempotency key (8-64 chars `[A-Za-z0-9_.-]`).
     pub request_id: &'a str,
+}
+
+impl std::fmt::Debug for ReportRequest<'_> {
+    // `access_token` is a bearer credential: it never reaches a log line.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReportRequest")
+            .field("world_url", &self.world_url)
+            .field("room_id", &self.room_id)
+            .field("target_sub", &self.target_sub)
+            .field("reason", &self.reason)
+            .field("request_id", &self.request_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the server answered for an accepted report.
@@ -110,9 +123,16 @@ pub fn submit(req: &ReportRequest<'_>, body: &[u8]) -> Result<Receipt, SubmitFai
             let parsed: Option<CreatedBody> = resp.into_json().ok();
             let report = parsed.and_then(|b| b.report);
             Ok(Receipt {
-                report_id: report.as_ref().and_then(|r| r.report_id.clone()),
+                // A custom world server controls these strings and they are painted.
+                report_id: report
+                    .as_ref()
+                    .and_then(|r| r.report_id.as_deref())
+                    .map(sanitize),
                 has_clip: report.as_ref().is_some_and(|r| r.has_clip),
-                integrity: report.and_then(|r| r.integrity),
+                integrity: report
+                    .and_then(|r| r.integrity)
+                    .map(|s| sanitize(&s))
+                    .filter(|s| !s.is_empty()),
             })
         }
         Err(ureq::Error::Status(code, resp)) => {

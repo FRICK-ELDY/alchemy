@@ -20,6 +20,11 @@ pub fn accepts_text_input(state: &DashState) -> bool {
     if !state.open {
         return false;
     }
+    // The report dialog (x0154) has no text field and covers the page behind it: nothing typed
+    // or composed may reach a field hidden under it.
+    if state.report.modal.is_some() {
+        return false;
+    }
     if state.shell == OnboardingShell::Step1Operator {
         // Step1 edits easy host or Advanced endpoint fields. Stale `home_focus` must not
         // accept text (#362).

@@ -307,7 +307,10 @@ impl SystemUi {
         };
         // Report dialog + Settings entry (x0154). Taken outside the Presence lock (it only needs
         // the flow's own lock and the ring).
-        let report = shared.voice.reports.snapshot(&shared.get_world_url(), now);
+        let report = shared
+            .voice
+            .reports
+            .snapshot_with(|| shared.get_world_url(), now);
         if view == self.state.voice && report == self.state.report {
             return false;
         }
@@ -326,6 +329,12 @@ impl SystemUi {
     /// Returns `true` when `op` was [`ReportOp::KeepDraft`] and audio was actually kept.
     pub fn apply_report_op(&mut self, shared: &SharedState, op: ReportOp) -> bool {
         let now = std::time::Instant::now();
+        if matches!(op, ReportOp::OpenSelected | ReportOp::OpenPicker) {
+            // Opening the dialog blurs any text field of the page under it.
+            self.state.home_focus = None;
+            self.clear_settings_connection_focus();
+            self.clear_ime_paint();
+        }
         let kept = {
             let room = shared.get_room_id();
             let token = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
@@ -734,6 +743,10 @@ impl SystemUi {
     /// Positive `delta_y` scrolls content up (reveal lower widgets / later rooms).
     pub fn on_scroll(&mut self, px: f32, py: f32, delta_y: f32) {
         if !self.state.open {
+            return;
+        }
+        // The report dialog is not scrollable and covers the page behind it (x0154).
+        if self.state.report.modal.is_some() {
             return;
         }
         if self.state.tab == DashTab::Settings {
@@ -1292,6 +1305,21 @@ impl SystemUi {
             }
             return UiAction::None;
         }
+        // The report dialog covers the page: a navigation press dismisses it rather than changing
+        // the tab hidden behind it (a second press then navigates). Exit stays reachable.
+        if self.state.report.modal.is_some()
+            && matches!(
+                hit,
+                WidgetId::TabHome
+                    | WidgetId::TabInventory
+                    | WidgetId::TabRoom
+                    | WidgetId::TabSettings
+                    | WidgetId::TabWorlds
+                    | WidgetId::TabExit
+            )
+        {
+            return UiAction::Report(ReportOp::Close);
+        }
         match hit {
             // Retired from top chrome (x0140); keep arm for exhaustiveness.
             WidgetId::CloseSession => UiAction::None,
@@ -1467,6 +1495,8 @@ impl SystemUi {
             | WidgetId::ReportPick4
             | WidgetId::ReportPick5 => dash::report_pick_index(hit)
                 .map_or(UiAction::None, |i| UiAction::Report(ReportOp::Pick(i))),
+            WidgetId::ReportPagePrev => UiAction::Report(ReportOp::PagePrev),
+            WidgetId::ReportPageNext => UiAction::Report(ReportOp::PageNext),
             WidgetId::ReportToggleTarget => UiAction::Report(ReportOp::ToggleTarget),
             WidgetId::ReportToggleOwn => UiAction::Report(ReportOp::ToggleOwn),
             WidgetId::ReportReview => UiAction::Report(ReportOp::Review),
@@ -2557,7 +2587,7 @@ impl SystemUi {
     }
 
     pub fn on_home_tab_key(&mut self) {
-        if !self.state.open {
+        if !self.state.open || self.state.report.modal.is_some() {
             return;
         }
         if !matches!(
@@ -2578,7 +2608,8 @@ impl SystemUi {
 
     /// Enter on Home/Step2: login/register when signed out; Start session on create panel.
     pub fn on_home_enter(&mut self) -> UiAction {
-        if !self.state.open {
+        // Enter must not fire a page action hidden under the report dialog (x0154).
+        if !self.state.open || self.state.report.modal.is_some() {
             return UiAction::None;
         }
         if self.state.shell == OnboardingShell::Step1Operator
@@ -2798,6 +2829,52 @@ mod tests {
             ui.state.scroll_settings_by(48.0);
             ui.rebuild();
         }
+    }
+
+    fn ui_with_report_modal() -> SystemUi {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        // A text field of the page underneath holds focus when the dialog opens.
+        ui.state.home_focus = Some(HomeField::RoomId);
+        let ring = std::sync::Arc::new(Mutex::new(alchemy_voice_clip::VoiceClipRingBuffer::new(
+            alchemy_voice_clip::VoiceClipConfig::default(),
+        )));
+        let flow = crate::voice_report::ReportFlow::new(ring);
+        let now = std::time::Instant::now();
+        flow.open(None, now);
+        ui.state.report = flow.snapshot("http://w", now);
+        ui.rebuild();
+        ui
+    }
+
+    #[test]
+    fn report_dialog_blocks_typing_scrolling_and_enter_behind_it() {
+        let mut ui = ui_with_report_modal();
+        assert!(ui.state.report.modal.is_some());
+        assert!(!ui.accepts_text_input(), "no text reaches a hidden field");
+        assert!(!ui.wants_ime());
+        let before = ui.state.settings_scroll;
+        ui.on_scroll(480.0, 270.0, 200.0);
+        assert_eq!(ui.state.settings_scroll, before);
+        assert_eq!(ui.on_home_enter(), UiAction::None);
+    }
+
+    #[test]
+    fn a_bottom_tab_press_dismisses_the_report_dialog_instead_of_navigating() {
+        let mut ui = ui_with_report_modal();
+        let rect = chrome_hit_rect(&ui, WidgetId::TabSettings).expect("settings tab");
+        let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
+        assert_eq!(action, UiAction::Report(ReportOp::Close));
+        assert_eq!(
+            ui.state.tab,
+            DashTab::Settings,
+            "the hidden tab is untouched"
+        );
     }
 
     fn chrome_has_hit(ui: &SystemUi, id: WidgetId) -> bool {

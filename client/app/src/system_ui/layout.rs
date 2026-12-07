@@ -80,6 +80,9 @@ pub enum WidgetId {
     ReportPick3,
     ReportPick4,
     ReportPick5,
+    /// Picker paging (more than one page of recent participants).
+    ReportPagePrev,
+    ReportPageNext,
     /// Worlds catalog (x007c).
     TabWorlds,
     InventoryRefresh,

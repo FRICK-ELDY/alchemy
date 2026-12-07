@@ -198,12 +198,43 @@ fn pick_step(
         );
         y += BTN_H + 2.0;
     }
+    let cancel_w = 160.0_f32.min(cw);
     close_button(
         view,
         state,
-        Rect::new(cx, y + 10.0, 160.0_f32.min(cw), BTN_H + 4.0),
+        Rect::new(cx, y + 10.0, cancel_w, BTN_H + 4.0),
         "Cancel",
     );
+    if v.pages > 1 {
+        // Same line as Cancel, so more pages cost no extra height.
+        let (py, ph) = (y + 10.0, BTN_H + 4.0);
+        let prev = Rect::new(cx + cancel_w + 16.0, py, 96.0, ph);
+        let next = Rect::new(prev.x + prev.w + 96.0, py, 96.0, ph);
+        button(
+            view,
+            state,
+            WidgetId::ReportPagePrev,
+            prev,
+            "< Prev",
+            BTN,
+            v.page > 0,
+        );
+        view.push_label(
+            Rect::new(prev.x + prev.w + 8.0, py + 10.0, 84.0, 18.0),
+            format!("{} / {}", v.page + 1, v.pages),
+            MUTED,
+            1.0,
+        );
+        button(
+            view,
+            state,
+            WidgetId::ReportPageNext,
+            next,
+            "Next >",
+            BTN,
+            v.page + 1 < v.pages,
+        );
+    }
 }
 
 fn details_step(
@@ -587,6 +618,8 @@ mod tests {
             frozen: None,
             dest: "http://world.test".into(),
             rows: Vec::new(),
+            page: 0,
+            pages: 1,
         }
     }
 
@@ -744,6 +777,37 @@ mod tests {
         assert_eq!(report_pick_index(WidgetId::ReportPick2), Some(2));
         assert_eq!(report_pick_index(WidgetId::ReportClose), None);
         assert_eq!(report_reason_index(WidgetId::ReportReason3), Some(3));
+    }
+
+    #[test]
+    fn picker_pages_only_offer_the_directions_that_exist() {
+        let mut v = view_with(StepView::Pick);
+        v.target = None;
+        v.rows = (0..crate::voice_report::PICK_ROWS)
+            .map(|i| RecentRow {
+                room_id: "room-a".into(),
+                sub: format!("sub-{i}"),
+                present: false,
+            })
+            .collect();
+        // One page: no paging controls.
+        let out = layout_of(v.clone()).1;
+        assert!(!has_hit(&out, WidgetId::ReportPagePrev));
+        assert!(!has_hit(&out, WidgetId::ReportPageNext));
+        // First of three: only Next.
+        v.pages = 3;
+        let out = layout_of(v.clone()).1;
+        assert!(!has_hit(&out, WidgetId::ReportPagePrev));
+        assert!(has_hit(&out, WidgetId::ReportPageNext));
+        // Middle: both; last: only Prev. Cancel stays everywhere.
+        v.page = 1;
+        let out = layout_of(v.clone()).1;
+        assert!(has_hit(&out, WidgetId::ReportPagePrev) && has_hit(&out, WidgetId::ReportPageNext));
+        v.page = 2;
+        let out = layout_of(v).1;
+        assert!(has_hit(&out, WidgetId::ReportPagePrev));
+        assert!(!has_hit(&out, WidgetId::ReportPageNext));
+        assert!(has_hit(&out, WidgetId::ReportClose));
     }
 
     #[test]

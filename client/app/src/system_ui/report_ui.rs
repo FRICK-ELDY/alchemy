@@ -27,8 +27,11 @@ pub enum ReportOp {
     OpenSelected,
     /// Settings → Safety: the picker of recent participants.
     OpenPicker,
-    /// Choose picker row `i`.
+    /// Choose picker row `i` (of the page shown).
     Pick(usize),
+    /// Picker: previous / next page of recent participants.
+    PagePrev,
+    PageNext,
     /// Choose reason `i` (index into [`Reason::ALL`]).
     Reason(usize),
     ToggleTarget,
@@ -75,6 +78,12 @@ pub fn apply_op(flow: &Arc<ReportFlow>, op: ReportOp, ctx: &OpCtx<'_>, now: Inst
                     sub: row.sub.clone(),
                 });
             }
+        }
+        ReportOp::PagePrev => {
+            let _ = flow.turn_page(false);
+        }
+        ReportOp::PageNext => {
+            let _ = flow.turn_page(true);
         }
         ReportOp::Reason(i) => {
             if let Some(reason) = Reason::ALL.get(i) {

@@ -106,6 +106,7 @@ pub(crate) fn spawn_presence_subscriber(
                         let Ok(mut rev_slot) = shared.presence_gen_rev.lock() else {
                             break 'sample;
                         };
+                        let mut report_subs: Option<Vec<String>> = None;
                         let manifest_gen = shared
                             .manifest_gen_rev
                             .lock()
@@ -147,13 +148,12 @@ pub(crate) fn spawn_presence_subscriber(
                                 }
                                 if let Ok(mut slot) = shared.presence_peer_entities.lock() {
                                     *slot = build_peer_entities(known, &local_sub);
-                                    // x0154: remember who was here (metadata only) so a report
-                                    // stays possible after they or we leave.
-                                    shared.voice.reports.note_presence(
-                                        &shared.get_room_id(),
-                                        slot.keys().map(String::as_str),
-                                        std::time::Instant::now(),
-                                    );
+                                    // x0154: copy the sub list (Presence rate, not audio rate) and
+                                    // hand it to the report flow **after** the Presence locks are
+                                    // released: the audio threads take `ring` → `presence_gen_rev`
+                                    // and the UI takes `ReportFlow` → `ring`, so calling into the
+                                    // flow while holding `presence_gen_rev` would close a cycle.
+                                    report_subs = Some(slot.keys().cloned().collect());
                                 }
                                 *rev_slot = Some(incoming);
                                 // Keepalive even when Frame net_tick is idle (empty deltas · x0024).
@@ -173,6 +173,15 @@ pub(crate) fn spawn_presence_subscriber(
                             }
                         }
                         drop(rev_slot);
+                        if let Some(subs) = report_subs {
+                            // Remember who was here (metadata only) so a report stays possible
+                            // after they or we leave.
+                            shared.voice.reports.note_presence(
+                                &shared.get_room_id(),
+                                subs.iter().map(String::as_str),
+                                std::time::Instant::now(),
+                            );
+                        }
                         if local_sub.is_empty() {
                             if shared.local_user_root() != LOCAL_USER_ROOT_UNSET {
                                 shared.set_local_user_root(LOCAL_USER_ROOT_UNSET);
