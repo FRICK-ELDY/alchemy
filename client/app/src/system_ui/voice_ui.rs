@@ -231,10 +231,13 @@ mod tests {
         assert!(c.mic_muted(), "fresh control is muted");
         apply_op(&c, VoiceUiOp::ToggleMic, None);
         assert!(!c.mic_muted());
-        assert!(c.take_transmit_approval_request());
-        apply_op(&c, VoiceUiOp::ToggleMic, None);
-        assert!(c.mic_muted());
-        assert!(!c.take_transmit_approval_request());
+        assert!(c.transmit_approval_pending());
+
+        let live = VoiceControl::default();
+        live.set_mic_muted(false);
+        apply_op(&live, VoiceUiOp::ToggleMic, None);
+        assert!(live.mic_muted());
+        assert!(!live.transmit_approval_pending());
     }
 
     #[test]
@@ -255,7 +258,7 @@ mod tests {
         let c = VoiceControl::default();
         apply_op(&c, VoiceUiOp::ToggleShield, None);
         assert!(c.shield_effective(), "minor: locked on");
-        c.set_viewer_tier(AgeTier::Adult);
+        c.set_viewer_tier(AgeTier::Adult.into());
         apply_op(&c, VoiceUiOp::ToggleShield, None);
         assert!(!c.shield_effective(), "adult opted out");
         apply_op(&c, VoiceUiOp::ToggleShield, None);

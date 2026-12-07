@@ -1,0 +1,31 @@
+[package]
+name = "voice-e2e-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Compose WAN voice E2E probe (x0154 Phase 2a): real Zenoh mTLS + Room Token + voice bus gate + report upload"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "voice-e2e-probe"
+path = "src/main.rs"
+
+[dependencies]
+# In-repo crates plus external crates already in the lockfile (`e2e-probe` / `trust`; no new
+# package).
+alchemy-audio-io = { workspace = true }
+alchemy-protocol = { workspace = true }
+alchemy-voice-bus = { workspace = true, features = ["test-support"] }
+alchemy-voice-clip = { workspace = true }
+anyhow = { workspace = true }
+base64 = "0.22"
+env_logger = { workspace = true }
+log = { workspace = true }
+zenoh = { workspace = true }
+zenoh-connect = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }

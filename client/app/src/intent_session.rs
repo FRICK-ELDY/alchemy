@@ -6,7 +6,7 @@
 //! inventory JSON helpers) reuse the same key with a separate `control_seq` — no Room Token on Zenoh.
 //! Non-guarantees: host acceptance ack (Zenoh put ≠ verify); key persistence across restart.
 
-use alchemy_protocol::audio_wire::{sign_audio_checkpoint, sign_audio_frame, AudioWireError};
+use alchemy_protocol::audio_wire::{sign_audio_checkpoint, sign_audio_frame};
 use alchemy_protocol::control_plane::{self, ControlPose};
 use alchemy_protocol::edit_op::Op;
 use alchemy_protocol::wire_crypto::{
@@ -17,17 +17,8 @@ use alchemy_protocol::{
     AudioCheckpoint, AudioFrame, EditDespawn, EditOp, EditProposal, EditSave, EditSpawn,
     InputEvent, InspectorPosScrub,
 };
+pub use alchemy_voice_bus::audio_env::AudioSignError;
 use base64::Engine;
-
-/// Why a voice frame / checkpoint was not signed (x0151).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AudioSignError {
-    /// No Intent session is installed (Leave / not joined).
-    NoSession,
-    /// The Intent session key changed since the caller's snapshot (host-generation rotate).
-    KeyRotated,
-    Wire(AudioWireError),
-}
 
 /// Successful Zenoh puts that must still include `room_token` after join / refresh.
 /// Covers put failure retries and brief host reject windows without an ack channel.

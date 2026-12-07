@@ -1,6 +1,6 @@
 # x0154 — 当事者音声通報 UI と WAN 音声・未成年保護 E2E
 
-> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1 done · Phase 2a–2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
+> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1・2a done · Phase 2b–2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
 
 体感 1 文: 相手の声を先に止め、退出後でも音声あり・なしを選んで通報できる。
 
@@ -26,7 +26,7 @@
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
 | 1 | Dash 音声通報 UI + 非同期 HTTP 送信 + 単体テスト | **done** |
-| 2a | 音声受信系の lib クレート切り出し + `e2e-probe` / Compose WAN E2E 5 シナリオ（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系） | planned |
+| 2a | 音声受信系の lib クレート切り出し（`alchemy-voice-bus`）+ `voice-e2e-probe` / Compose WAN E2E 5 シナリオ（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系） | **done** |
 | 2b | Relay 切断（直接通信へフォールバックしない・再接続で自マイク再開しない）・鍵世代切替・規約版切替後の再提示 E2E | planned |
 | 2c | 30人／同時発話5人の負荷・遅延計測（`tc netem` でロス／混雑）＋ 親計画書 §6.2 へ記録 | planned |
 | 2d | 正本文書（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）と目次のクローズ | planned |
@@ -89,12 +89,43 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 
 | 論点 | 決定 | 理由 |
 |:---|:---|:---|
-| E2E が通すクライアントコード | 署名検証・ミュート再照合・ミキサー投入を `client/app/src/bus/` から lib クレートへ切り出し、`e2e-probe` から本番コードを呼ぶ | `client/app` は bin 専用で外から呼べない。protocol 直叩きの再実装では「本番クライアントがすり抜けを破棄する」こと・待機音／ミキサー出力（完了条件 5）・旧鍵不受理（同 7）を証明できない |
+| E2E が通すクライアントコード | 署名検証・ミュート再照合・ミキサー投入を `client/app/src/bus/` から lib クレートへ切り出し、probe から本番コードを呼ぶ（実装は既存 `e2e-probe` と分けて `voice-e2e-probe`。音声依存（Opus / ALSA）を hermetic ジョブに持ち込まない） | `client/app` は bin 専用で外から呼べない。protocol 直叩きの再実装では「本番クライアントがすり抜けを破棄する」こと・待機音／ミキサー出力（完了条件 5）・旧鍵不受理（同 7）を証明できない |
 | 負荷・遅延計測の CI 上の扱い | `workflow_dispatch`／nightly の記録専用ジョブ。閾値で落とさない | 共有ランナー（2〜4 vCPU）では p95・検証 CPU がぶれる。PR ゲートは 2a／2b の機能 E2E のみ |
 | ロス／混雑の再現 | `tc netem`（対象コンテナに `NET_ADMIN`） | 新規イメージ依存を増やさない |
 | 実機（Desktop・実 HMD）の口から耳まで・実ミュート停止 | Phase 2 の完了条件に含めない。§6.2 は Compose の値と「実機未計測」で閉じる | §6.4 のとおり実機・実 WAN の実測は公開判定側の作業 |
 | 完了条件 7 の後半（公開判定） | Phase 2 の対象外 | §6.4 で公開前の後続スライス／リリース作業と定義済み |
 | 未成年テストユーザー | `auth-server/priv/repo/seeds.exs` に `minnie`（シード時点で 15 歳 → `age_tier: "minor"`、パスワード `Password1`）を追加済み | 固定日付だと数年で成人になるため、実行日から 15 年前を誕生日にする。CI は `down -v` で毎回作り直す |
 | `ConnectionAuditLog` の確認経路 | `docker compose exec world` 経由で読む（HTTP 取得口は足さない） | 監査ログを外部 API に晒さない。E2E スクリプトは `exec` の結果だけを判定に使う |
+
+## Phase 2a 実装メモ（done）
+
+完了条件 **3**（5 シナリオ）を満たす。2b（切断・鍵世代・規約版）、2c（負荷）、2d（正本文書）は未着手。
+
+### 何を保証するか（Phase 2a）
+
+- **本番コードを通す**: 受信ゲート（Fast Discard → AEAD → Ed25519 → リプレイ → 可聴性再照合 → ジッタ → ミキサー）、送信経路、音声スレッドは `client/voice-bus`（`alchemy-voice-bus`, MPL-2.0, `forbid(unsafe_code)`）へ移した。GUI クライアントと `voice-e2e-probe` は同じ `spawn_audio_bus_with` を呼ぶ。クライアントに残るのは `SharedState` の `VoiceEnv` 実装、本番デバイス選択（`bus/audio.rs`）、通報フロー込みの `VoiceRuntime`。
+- **5 シナリオ**（`client/voice-e2e-probe`、`smoke-compose-wan-e2e.sh` の trust-probe 後に `.scripts/smoke-voice-wan-e2e.sh` から実行。mTLS zenohd・本物の world / auth、専用ルーム `wanv`）:
+  1. alice のマイク → 送信経路 → Relay → bob の受信ゲート → bob の通報リングとスピーカー（ヘッドレスデバイス）に届く。
+  2. carol（room key 保持）が alice のキー式へ自分の鍵で署名したフレームを流す → bob で `BadSig` が増え、再生数・リングは増えない。
+  3. minnie の access token の `age_tier` が `"minor"`（alice は `"adult"`。world が年齢層を導く claim を未検証で覗く）で、全参加者（minnie を含む）の Room Token 発行応答が `allow_p2p == false`（応答 JSON のフィールド。署名済み JWT の claim ではない）。minnie の発行は `docker compose exec world mix world.audit.issuances`（帰属項目のみ・IP 等は出さない）で `(sub, room, session_pub, epoch)` 行を引き、Token の `jti` と一致を確認する。
+  4. bob がリングから alice のクリップを切り出して通報 → 201 / `has_clip`。ペイロード 1 バイト改ざんは `invalid_signature`、未発行鍵を名乗るクリップは `attribution_mismatch` で 422。
+  5. bob が carol をミュート（直前に carol の正規フレームが再生されることを確認）→ carol 自身のキー式は `Silenced`、alice のキー式は `BadSig`。どちらも再生数・リングに入らない。
+- **判定はゲート計数で行う**: 新しい `VoiceEnv::on_rx_stats`（既定は無視）で 5 s ごとの受信ゲート計数を受け取り、`played`（ジッタバッファ投入数＝再生経路）と破棄理由で肯定・否定を判定する。肯定系のスピーカー到達は `NullAudioBackend::sunk_samples`（ミキサーが有音を出したときだけ増える）で見る。
+- **ゼロアロケーション検査**は `client/voice-bus/tests/hot_path_no_alloc.rs`（計数アロケータは `unsafe` が要るので統合テストに隔離）。
+
+### 保証しない（Phase 2a）
+
+- Presence / host-server 経由の鍵配布（probe は自分で発行した Token の `session_pub` を peer に入れる。Presence 配送は voice bus の非保証のまま）。
+- WAN 品質（遅延・ロス・混雑は 2c）、切断・再接続・鍵世代切替（2b）、再生音の中身（到達のみ）。
+
+### 構成（触ったファイル）
+
+| 層 | ファイル | 責務 |
+|:---|:---|:---|
+| lib | `client/voice-bus/src/{audio,audio_env,audio_rx,audio_tx,voice_control,friend_cache,peer_presence,test_support}.rs` | ゲート・送信・スレッド・ポリシー。`test_support` は `test-support` feature（client は単体テストの dev-dependency でのみ要求。workspace 一括ビルドでは feature 統合で混入しうるが、client の非テストコードから呼ばない） |
+| client | `client/app/src/bus/{audio,audio_env}.rs` · `voice_control.rs` · `content_rating.rs` | 本番デバイス選択、`SharedState` の `VoiceEnv`、`VoiceRuntime`（`leave_room` / `sign_out` + 通報フロー）、`AgeTier` → DSP 層の変換 |
+| probe | `client/voice-e2e-probe/src/main.rs` | 5 シナリオ（新規外部パッケージなし。`base64` は lockfile 既存） |
+| world | `world-server/lib/mix/tasks/world.audit.issuances.ex` | 監査行の帰属項目だけを JSON 行で出す運用タスク |
+| CI | `.scripts/smoke-voice-wan-e2e.sh` · `smoke-compose-wan-e2e.sh` · `check-wan-acl-e2e-coverage.sh` · `e2e-compose.yml` · `rust-ci.yml` | 実行・タグ検査・パスフィルタ・`cmake` / `libasound2-dev`・forbid 一覧 |
 
 ← [目次](../README.md) · [x014f](x014f-client-voice-ring-buffer.md) · [x0152](x0152-client-personal-space-and-voice-ui.md) · [x0153](x0153-world-voice-report-api.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

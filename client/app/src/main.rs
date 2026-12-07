@@ -27,7 +27,6 @@ mod content_rating;
 mod context_radial;
 mod epoch_mirror;
 mod epoch_view;
-mod friend_cache;
 mod friend_refresh;
 mod host_supervisor;
 mod ime_candidates;
@@ -40,7 +39,6 @@ mod metrics;
 mod mvcc_mirror;
 mod operator_prefs;
 mod owned_prediction;
-mod peer_presence;
 mod pending_local_ops;
 mod personal_space;
 mod place_read;
@@ -63,6 +61,8 @@ mod voice_report_api;
 mod world_api;
 mod world_hit;
 mod world_token;
+
+use alchemy_voice_bus::{friend_cache, peer_presence};
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex};

@@ -13,7 +13,6 @@ defmodule Mix.Tasks.World.VoiceReport.Close do
 
   use Mix.Task
 
-  alias Mix.Tasks.World.VoiceReport.Fetch
   alias World.Moderation.VoiceReports
 
   @impl Mix.Task
@@ -23,7 +22,7 @@ defmodule Mix.Tasks.World.VoiceReport.Close do
     with [report_id] <- rest,
          [] <- invalid,
          operator when is_binary(operator) <- opts[:operator] do
-      Fetch.boot()
+      World.MixBoot.boot()
 
       case VoiceReports.close(report_id, operator) do
         {:ok, :deleted} ->

@@ -27,6 +27,7 @@ alchemy-ui-text = { workspace = true, features = ["tier2"] }
 # x0151: voice bus (DSP core / device + Opus boundary / RAM-only report ring; in-repo crates).
 alchemy-audio-core = { workspace = true }
 alchemy-audio-io = { workspace = true }
+alchemy-voice-bus = { workspace = true }
 alchemy-voice-clip = { workspace = true }
 anyhow = { workspace = true }
 blake3 = { workspace = true }
@@ -69,3 +70,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_TextServices",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+# Unit tests only: read-only voice-bus accessors (x0154); the shipped binary never requests it.
+alchemy-voice-bus = { workspace = true, features = ["test-support"] }
