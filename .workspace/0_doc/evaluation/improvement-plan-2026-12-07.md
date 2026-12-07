@@ -51,7 +51,12 @@
   2. テストは環境変数 `ALCHEMY_PROTOCOL_TESTDATA` を優先し、未設定時は相対パスを探し、どちらも無ければ「場所が分からない」と明示して落とす。
   3. `rg 'Path.expand\("\.\./\.\./\.\.'` で、同種のサービス外読み取りを棚卸しする。
 - **完了条件**: `ci.sh world` で 437 件が全件通る。
-
+- **実装状況（2026-12-07）**:
+  - `world-server/docker-compose.yml` に `../protocol/testdata:/protocol/testdata:ro` を追加。`.scripts/ci.sh` の world ステップで `ALCHEMY_PROTOCOL_TESTDATA=/protocol/testdata` を渡す。
+  - 場所の解決は test 専用の `World.TestProtocolTestdata`（`test/support/protocol_testdata.ex`）に分離。env → リポジトリ相対の順で解決し、env が設定済みで存在しない場合はフォールバックせず落とす。どちらも無ければ、試したパスと env 名を示して落とす（skip しない）。この解決順の 4 経路は `protocol_testdata_test.exs` で固定（fixture に依存しない）。`World.AudioWireVectorTest` は `setup_all` で 1 回だけ解決する。
+  - コンテナ内ではマウント先（`/protocol/testdata`）がリポジトリ相対の解決先と一致する（Dockerfile の `WORKDIR /app` が前提）。env は、この前提やマウント欠落をフォールバックで見逃さないための明示指定。
+  - **棚卸し**（`rg 'Path.expand\("\.\./\.\./\.\.'` と `Path.expand(` 全般を `auth-server`・`assets-server`・`world-server`・`shared` で確認。別形式の相対パスは正規表現では拾えない）: fixture 読み取りは当該テストのみ。`lib` 側の `../../../..`（assets 2 件・world 1 件）はバイナリ探索で対象外。`test_helper.exs`・各 worker・`voice_report_port.ex` は、env → `CARGO_TARGET_DIR` → 相対 `target/` → `PATH`（Docker イメージに同梱）の順で探す。
+  - **検証**: Docker で `hex.audit`・`format`・`compile --warnings-as-errors`・`credo --strict`・`mix test`（実測 446 件、437 件の基準に P1-2 と本件のテストが加わる）が green。完了条件の「437 件」は基準値で、以降は実測が増える。
 ### 4. 依存監査の赤（W4 · -1 · **人に回す**）
 
 - **現状**: `hex.audit` が `ash 3.39.1` の LOW 勧告（EEF-CVE-2026-137446）で失敗する（auth・world）。悪用経路は確認されていない（generic action・policies 未使用）。

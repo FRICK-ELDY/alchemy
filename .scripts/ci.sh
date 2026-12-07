@@ -134,9 +134,14 @@ run_world_docker() {
   # x0114 / P1-3: named alchemy-ci-world-{deps,build} (not compose world_{deps,build}).
   # Same hermetic pattern as assets (x00d1 / x010b) / auth above.
   # MSYS_NO_PATHCONV=1: Git Bash must not rewrite `/app/deps` and `/app/_build`.
+  # P1-3: protocol/testdata is mounted read-only by world-server/docker-compose.yml at
+  # /protocol/testdata (with WORKDIR /app the mount alone also satisfies the test's repo-relative lookup).
+  # ALCHEMY_PROTOCOL_TESTDATA is set on purpose: a missing mount then fails loudly instead of
+  # the test passing via a fallback.
   step "world mix checks (Docker)" env MSYS_NO_PATHCONV=1 docker compose -f "$compose" run --rm --entrypoint "" \
     -v alchemy-ci-world-deps:/app/deps \
     -v alchemy-ci-world-build:/app/_build \
+    -e ALCHEMY_PROTOCOL_TESTDATA=/protocol/testdata \
     -e MIX_ENV=test \
     -e WORLD_DATABASE_PATH=/tmp/alchemy-world-test-must-ignore.db \
     -e ASSETS_JWKS_URL=http://127.0.0.1:4004/.well-known/jwks.json \
