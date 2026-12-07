@@ -4,7 +4,8 @@ defmodule World.Moderation.VoiceReportPurger do
   `pending` rows).
 
   Guarantees: each tick deletes the clip **before** the row and keeps the row when the object
-  delete fails, so the next tick retries; the first tick fires shortly after boot (capped by the
+  delete fails, so the next tick retries; each tick also retries every orphan-object tombstone
+  (an object whose row is already gone) until its delete succeeds; the first tick fires shortly after boot (capped by the
   interval) so frequent restarts cannot starve the sweep. No Oban / new dependency.
 
   Config `:world, :voice_report_purge_ms` (default 3_600_000; `0` or non-positive disables the
@@ -57,11 +58,14 @@ defmodule World.Moderation.VoiceReportPurger do
 
   defp sweep do
     case VoiceReports.purge() do
-      {:ok, %{deleted: 0, failed: 0}} ->
+      {:ok, %{deleted: 0, failed: 0, orphans_deleted: 0, orphans_failed: 0}} ->
         :ok
 
-      {:ok, %{deleted: deleted, failed: failed}} ->
-        Logger.info("voice report purge: deleted=#{deleted} deferred=#{failed}")
+      {:ok, counts} ->
+        Logger.info(
+          "voice report purge: deleted=#{counts.deleted} deferred=#{counts.failed} " <>
+            "orphans_deleted=#{counts.orphans_deleted} orphans_deferred=#{counts.orphans_failed}"
+        )
 
       {:error, reason} ->
         Logger.warning("voice report purge failed: #{inspect(reason)}")
