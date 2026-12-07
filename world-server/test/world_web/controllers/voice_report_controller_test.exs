@@ -80,6 +80,59 @@ defmodule WorldWeb.VoiceReportControllerTest do
     def delete(key), do: ClipStore.Local.delete(key)
   end
 
+  defmodule PurgedUndeletableStore do
+    @moduledoc "Row deleted mid-flight (purge) AND the object delete fails (orphan race)."
+    @behaviour World.Moderation.ClipStore
+    alias World.Moderation.ClipStore
+
+    def put(key, bytes) do
+      World.Repo.query!("DELETE FROM voice_reports")
+      ClipStore.Local.put(key, bytes)
+    end
+
+    def get(key), do: ClipStore.Local.get(key)
+    def delete(_key), do: {:error, {:backend, :down}}
+  end
+
+  defmodule ClosedUndeletableStore do
+    @moduledoc "Case closed mid-flight (operator close) AND the object delete fails."
+    @behaviour World.Moderation.ClipStore
+    alias World.Moderation.ClipStore
+
+    def put(key, bytes) do
+      World.Repo.query!("UPDATE voice_reports SET closed_at = '2026-01-01T00:00:00Z'")
+      ClipStore.Local.put(key, bytes)
+    end
+
+    def get(key), do: ClipStore.Local.get(key)
+    def delete(_key), do: {:error, {:backend, :down}}
+  end
+
+  defmodule RetombstoningStore do
+    @moduledoc """
+    A concurrent identical retry re-tombstones the key (revision bump) while the sweep is
+    deleting the object.
+    """
+    @behaviour World.Moderation.ClipStore
+    alias World.Moderation.ClipStore
+
+    def put(key, bytes), do: ClipStore.Local.put(key, bytes)
+    def get(key), do: ClipStore.Local.get(key)
+
+    def delete(key) do
+      # Same upsert statement as `VoiceReports.record_tombstone/2`.
+      World.Repo.query!(
+        "INSERT INTO voice_report_clip_tombstones (clip_key, reason, attempts, created_at) " <>
+          "VALUES (?, 'closed_mid_flight', 1, '2026-01-02T00:00:00Z') " <>
+          "ON CONFLICT (clip_key) DO UPDATE SET revision = revision + 1, " <>
+          "reason = excluded.reason, last_attempt_at = NULL",
+        [key]
+      )
+
+      ClipStore.Local.delete(key)
+    end
+  end
+
   # -- helpers --------------------------------------------------------------------------
 
   defp spk({pub, _priv}), do: Base.url_encode64(pub, padding: false)
@@ -847,6 +900,133 @@ defmodule WorldWeb.VoiceReportControllerTest do
       conn = report(conn, signer, body)
       assert json_response(conn, 503)
       assert count("voice_reports") == 0
+      assert stored_objects(dir) == []
+    end
+
+    test "purged mid-flight and the object delete fails: a tombstone is kept and the sweep removes the object",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+
+      Application.put_env(:world, :voice_report_clip_store, PurgedUndeletableStore)
+      assert json_response(report(conn, signer, body), 503)
+
+      # No row any more, yet the object is still there: only the tombstone can find it.
+      assert count("voice_reports") == 0
+      assert [object] = stored_objects(dir)
+      assert count("voice_report_clip_tombstones") == 1
+
+      assert %{rows: [[key, "row_gone", 1, nil]]} =
+               Repo.query!(
+                 "SELECT clip_key, reason, attempts, last_attempt_at FROM voice_report_clip_tombstones"
+               )
+
+      assert key == "voice_reports/" <> object
+
+      # Delete keeps failing: the tombstone stays and counts the attempt.
+      assert {:ok, %{orphans_deleted: 0, orphans_failed: 1}} = VoiceReports.purge()
+      assert [_] = stored_objects(dir)
+
+      assert %{rows: [[2, last_attempt_at]]} =
+               Repo.query!("SELECT attempts, last_attempt_at FROM voice_report_clip_tombstones")
+
+      assert is_binary(last_attempt_at)
+
+      # Store recovers: the next sweep deletes the object and the tombstone.
+      Application.put_env(:world, :voice_report_clip_store, ClipStore.Local)
+      assert {:ok, %{orphans_deleted: 1, orphans_failed: 0}} = VoiceReports.purge()
+      assert stored_objects(dir) == []
+      assert count("voice_report_clip_tombstones") == 0
+
+      assert {:ok, %{deleted: 0, failed: 0, orphans_deleted: 0, orphans_failed: 0}} =
+               VoiceReports.purge()
+    end
+
+    test "closed mid-flight and the object delete fails: purge removes row, object and tombstone",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+
+      Application.put_env(:world, :voice_report_clip_store, ClosedUndeletableStore)
+      assert %{"error" => "report_closed"} = json_response(report(conn, signer, body), 409)
+
+      assert count("voice_reports") == 1
+      assert [_] = stored_objects(dir)
+
+      assert %{rows: [["closed_mid_flight"]]} =
+               Repo.query!("SELECT reason FROM voice_report_clip_tombstones")
+
+      # Delete still down: the closed row and the tombstone both stay.
+      assert {:ok, %{deleted: 0, failed: 1, orphans_deleted: 0, orphans_failed: 1}} =
+               VoiceReports.purge()
+
+      assert count("voice_reports") == 1
+      assert count("voice_report_clip_tombstones") == 1
+
+      Application.put_env(:world, :voice_report_clip_store, ClipStore.Local)
+
+      assert {:ok, %{deleted: 1, failed: 0, orphans_deleted: 1, orphans_failed: 0}} =
+               VoiceReports.purge()
+
+      assert count("voice_reports") == 0
+      assert count("voice_report_clip_tombstones") == 0
+      assert stored_objects(dir) == []
+    end
+
+    test "an orphan whose delete succeeds leaves no tombstone",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+
+      Application.put_env(:world, :voice_report_clip_store, PurgingStore)
+      assert json_response(report(conn, signer, body), 503)
+      assert stored_objects(dir) == []
+      assert count("voice_report_clip_tombstones") == 0
+    end
+
+    test "a tombstone bumped while the sweep deletes the object is not erased by that sweep",
+         %{dir: dir} do
+      key = ClipStore.key_for("22222222-2222-4222-8222-222222222222")
+      :ok = ClipStore.Local.put(key, "orphan")
+      assert [_] = stored_objects(dir)
+
+      Repo.query!(
+        "INSERT INTO voice_report_clip_tombstones (clip_key, reason, attempts, created_at) VALUES (?, 'row_gone', 1, '2026-01-01T00:00:00Z')",
+        [key]
+      )
+
+      Application.put_env(:world, :voice_report_clip_store, RetombstoningStore)
+
+      assert {:ok, %{orphans_deleted: 0, orphans_failed: 1}} = VoiceReports.purge()
+
+      # The newer delete obligation (revision 2, not yet attempted) survives the sweep.
+      assert %{rows: [[2, "closed_mid_flight", nil]]} =
+               Repo.query!(
+                 "SELECT revision, reason, last_attempt_at FROM voice_report_clip_tombstones"
+               )
+
+      # The "concurrent retry" re-created the object after the sweep deleted it.
+      :ok = ClipStore.Local.put(key, "orphan again")
+      assert [_] = stored_objects(dir)
+
+      Application.put_env(:world, :voice_report_clip_store, ClipStore.Local)
+      assert {:ok, %{orphans_deleted: 1, orphans_failed: 0}} = VoiceReports.purge()
+      assert count("voice_report_clip_tombstones") == 0
+      assert stored_objects(dir) == []
+    end
+
+    test "a tombstone for an object that is already gone is completed idempotently",
+         %{dir: dir} do
+      Repo.query!(
+        "INSERT INTO voice_report_clip_tombstones (clip_key, reason, attempts, created_at) VALUES (?, 'row_gone', 1, '2026-01-01T00:00:00Z')",
+        [ClipStore.key_for("11111111-1111-4111-8111-111111111111")]
+      )
+
+      assert {:ok, %{orphans_deleted: 1, orphans_failed: 0}} = VoiceReports.purge()
+      assert count("voice_report_clip_tombstones") == 0
       assert stored_objects(dir) == []
     end
 
