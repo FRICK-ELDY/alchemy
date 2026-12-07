@@ -57,7 +57,15 @@ pub(crate) fn spawn_presence_subscriber(
             let mut dropped_limits: u64 = 0;
             let mut dropped_aead: u64 = 0;
             let mut last_gate_log = Instant::now();
-            while let Ok(sample) = subscriber.recv() {
+            loop {
+                // x0154: the stay-in-room counter is read **before** blocking for the next
+                // sample, so a Leave that happens anywhere between receiving, decrypting and
+                // handing over the peer list makes the flow drop that list. No Presence lock is
+                // held here (the flow lock is never taken while holding one).
+                let report_epoch = shared.voice.reports.room_epoch();
+                let Ok(sample) = subscriber.recv() else {
+                    break;
+                };
                 'sample: {
                 let bytes: ZBytes = sample.payload().clone();
                 let payload = match open_zenoh_payload(&shared, AeadKind::Presence, &bytes) {
@@ -103,9 +111,6 @@ pub(crate) fn spawn_presence_subscriber(
                         // generation is read under it: a Presence that passed the gate for an old
                         // generation cannot commit after a newer Manifest already moved on (x0151).
                         // Lock order here: presence_gen_rev → manifest_gen_rev (never the reverse).
-                        // x0154: read before any Presence lock (the flow lock is never taken while
-                        // holding one), compared when the peer list is handed over.
-                        let report_epoch = shared.voice.reports.room_epoch();
                         let Ok(mut rev_slot) = shared.presence_gen_rev.lock() else {
                             break 'sample;
                         };
@@ -178,10 +183,9 @@ pub(crate) fn spawn_presence_subscriber(
                         drop(rev_slot);
                         if let Some(subs) = report_subs {
                             // Remember who was here (metadata only) so a report stays possible
-                            // after they or we leave. The stay counter was read before this
-                            // Presence was evaluated: a Leave in between bumps it, and the flow
-                            // then drops this peer list instead of marking the old room's peers
-                            // present again.
+                            // after they or we leave. `report_epoch` predates the receive: a
+                            // Leave since then bumped it, and the flow drops this peer list
+                            // instead of marking the old room's peers present again.
                             shared.voice.reports.note_presence_at(
                                 report_epoch,
                                 &shared.get_room_id(),

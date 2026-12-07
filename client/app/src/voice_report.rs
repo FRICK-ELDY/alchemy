@@ -190,12 +190,15 @@ struct Session {
     attempt: u64,
     /// Picker page (0-based); clamped when read.
     page: usize,
+    /// One-line reason shown on Details (e.g. the chosen audio is no longer available).
+    notice: Option<String>,
 }
 
 impl Session {
     fn new(target: Option<Target>) -> Self {
         Self {
             page: 0,
+            notice: None,
             step: if target.is_some() {
                 Step::Details
             } else {
@@ -267,6 +270,8 @@ pub struct ReportView {
     /// Current picker page (0-based) and the total number of pages (≥ 1).
     pub page: usize,
     pub pages: usize,
+    /// Why the dialog went back to Details by itself (the audio it had frozen is gone).
+    pub notice: Option<String>,
 }
 
 /// What the always-visible entry (Settings → Safety) paints.
@@ -524,6 +529,7 @@ impl ReportFlow {
         let s = g.session.as_mut().ok_or(Refused::NoSession)?;
         s.frozen = Some(frozen);
         s.request_id = Some(request_id);
+        s.notice = None;
         s.step = Step::Confirm;
         Ok(())
     }
@@ -537,6 +543,7 @@ impl ReportFlow {
             Step::Confirm | Step::Failed { .. } => {
                 s.frozen = None;
                 s.request_id = None;
+                s.notice = None;
                 s.step = Step::Details;
                 Ok(())
             }
@@ -700,7 +707,12 @@ impl ReportFlow {
     pub fn begin_send(&self, world_url: String, access_token: String) -> Result<SendJob, Refused> {
         let mut guard = self.inner();
         let g: &mut Inner = &mut guard;
-        // A copy whose source is gone is dropped here too, so a stale Retry cannot send it.
+        // A copy whose source is gone is dropped here too, so a stale Retry cannot send it. The
+        // ring is asked first: it frees an expired (or already replaced) draft on its own clock,
+        // possibly before the next UI pull noticed.
+        if g.draft.is_some() && !self.ring().has_draft(Instant::now()) {
+            g.draft = None;
+        }
         unfreeze_unbacked(g);
         let attempt = g.attempts + 1;
         let s = g.session.as_mut().ok_or(Refused::NoSession)?;
@@ -909,6 +921,7 @@ impl ReportFlow {
                 rows,
                 page,
                 pages,
+                notice: s.notice.clone(),
             }
         });
         ReportSnapshot { entry, modal }
@@ -985,23 +998,33 @@ fn upsert_recent(recent: &mut Vec<Recent>, room_id: &str, sub: &str, now: Instan
 /// The destination as painted: `scheme://host[:port]/path` without userinfo, query or fragment
 /// (a custom endpoint may carry credentials; they must never reach the screen).
 fn display_dest(url: &str) -> String {
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    // With or without a scheme: `[scheme://][userinfo@]host[:port][/path]`.
-    let (scheme, rest) = url.split_once("://").map_or(("", url), |(s, r)| (s, r));
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let mut shown = String::new();
-    if !scheme.is_empty() {
-        shown.push_str(scheme);
-        shown.push_str("://");
-    }
-    shown.push_str(host);
-    if !path.is_empty() {
-        shown.push('/');
-        shown.push_str(path);
-    }
+    // Whatever the input looks like, nothing before the **last** `@` is ever shown: userinfo may
+    // contain `/`, `:`, `?`, `#` or even `://`, so no structural parse is trusted to find where
+    // it ends, and the query is cut only after it. (A path or query containing `@` loses its
+    // prefix too - the safe direction.)
+    let (scheme, rest) = match url.split_once("://") {
+        Some((s, r))
+            if !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) =>
+        {
+            (s, r)
+        }
+        _ => ("", url),
+    };
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, after)| after);
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let shown = if scheme.is_empty() {
+        rest.to_owned()
+    } else {
+        format!("{scheme}://{rest}")
+    };
     shown.trim_end_matches('/').to_owned()
 }
+
+/// Shown on Details after the audio a dialog had frozen disappeared.
+const UNFROZEN_NOTICE: &str =
+    "The audio chosen for this report is no longer available. Review again to send without it.";
 
 /// Own voice can be attached only when the source actually holds some.
 fn own_selectable_in(a: &Avail) -> bool {
@@ -1037,6 +1060,7 @@ fn unfreeze_unbacked(g: &mut Inner) {
         s.frozen = None;
         s.request_id = None;
         s.step = Step::Details;
+        s.notice = Some(UNFROZEN_NOTICE.to_owned());
     }
 }
 
@@ -1606,10 +1630,20 @@ mod tests {
         let v = r.flow.snapshot("w", now).modal.unwrap();
         assert_eq!(v.step, StepView::Details, "the live copy is not kept");
         assert!(v.frozen.is_none());
+        assert_eq!(
+            v.notice.as_deref(),
+            Some(UNFROZEN_NOTICE),
+            "the user is told why"
+        );
         assert!(matches!(
             r.flow.begin_send("w".into(), "t".into()),
             Err(Refused::WrongStep)
         ));
+        // Reviewing again clears the notice (and now freezes "no audio").
+        r.flow.review(now).unwrap();
+        let v = r.flow.snapshot("w", now).modal.unwrap();
+        assert_eq!(v.notice, None);
+        assert_eq!(v.frozen.map(|f| f.source), Some(ClipSource::None));
 
         // A kept draft frozen at Confirm survives the leave, but not its own expiry.
         let r = rig();
@@ -1643,6 +1677,20 @@ mod tests {
             "world.test/api",
             "also without a scheme"
         );
+        // Userinfo is never located structurally: odd characters in it must not leak a prefix.
+        for odd in [
+            "//user:pass@host/api",
+            "user:pa/ss@host",
+            "https://u:p?x#y@host",
+            "https://u:p://x@host",
+        ] {
+            let shown = display_dest(odd);
+            assert!(
+                !shown.contains("user") && !shown.contains("pa/ss") && !shown.contains("u:p"),
+                "{odd} -> {shown}"
+            );
+            assert!(shown.contains("host"), "{odd} -> {shown}");
+        }
     }
     #[test]
     fn a_live_copy_does_not_survive_a_leave_that_happened_while_it_was_sending() {
@@ -1710,6 +1758,29 @@ mod tests {
         // A fresh read after the Leave is accepted again.
         r.flow.note_presence(ROOM, ["bob"].into_iter(), at(&r, 20));
         assert!(r.flow.recent_rows()[0].present);
+    }
+
+    #[test]
+    fn a_draft_the_ring_already_freed_cannot_be_sent_before_the_next_pull() {
+        let r = rig();
+        feed(&r, "bob", Origin::Received, 50);
+        let now = at(&r, 1_200);
+        r.flow.open(Some(bob()), now);
+        r.flow.keep_draft(now).unwrap();
+        r.ring.lock().unwrap().leave_room();
+        r.flow.on_room_left();
+        to_confirm(&r, now);
+        assert_eq!(step(&r, now), StepView::Confirm);
+        // The ring frees the expired draft on its own clock (e.g. housekeeping on ingest).
+        r.ring
+            .lock()
+            .unwrap()
+            .prune(now + Duration::from_secs(6 * 60));
+        assert!(matches!(
+            r.flow.begin_send("w".into(), "t".into()),
+            Err(Refused::WrongStep)
+        ));
+        assert_eq!(step(&r, now), StepView::Details);
     }
 
     #[test]

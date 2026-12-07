@@ -322,11 +322,19 @@ fn details_step(
     );
     y += BTN_H + 6.0;
 
-    let hint = match v.draft_secs {
-        Some(s) => format!("Kept audio is discarded in {} (memory only).", clock(s)),
-        None => "Audio stays in memory and is not uploaded until you confirm.".to_owned(),
+    // A notice (the audio this report had chosen vanished) wins over the usual hint.
+    let (hint, hint_color) = match (&v.notice, v.draft_secs) {
+        (Some(n), _) => (n.clone(), WARN),
+        (None, Some(s)) => (
+            format!("Kept audio is discarded in {} (memory only).", clock(s)),
+            MUTED,
+        ),
+        (None, None) => (
+            "Audio stays in memory and is not uploaded until you confirm.".to_owned(),
+            MUTED,
+        ),
     };
-    view.push_label(Rect::new(cx, y, cw, 18.0), hint, MUTED, 1.0);
+    view.push_label(Rect::new(cx, y, cw, 18.0), hint, hint_color, 1.0);
     y += 24.0;
 
     // Keep for later / discard.
@@ -604,6 +612,7 @@ mod tests {
             rows: Vec::new(),
             page: 0,
             pages: 1,
+            notice: None,
         }
     }
 
