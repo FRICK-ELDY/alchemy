@@ -53,7 +53,7 @@ flowchart TB
     end
 
     subgraph CoreRust["② 必須コア Rust (MPL-2.0)"]
-        clientWs["client/<br/>app · host-server · shared-sim · …"]:::rust
+        clientWs["client/<br/>app · host-server · shared-sim · audio/voice 帯 · …"]:::rust
     end
 
     subgraph Edge["入口設定のみ"]
@@ -71,3 +71,18 @@ flowchart TB
 
 **保証（この図）**: 実装済みトップレベル箱と主な依存矢印。  
 **非保証**: デプロイトポロジ、未実装の market / billing、Cloudflare R2 本体。
+
+---
+
+## この地図を更新するとき
+
+「コード実態ベース」を保つため、次を **足す・変える・消す** スライス／PR は、同じ変更でこの `current/` を更新する（ロードマップの[管理ルール](../../../roadmap/README.md#管理ルール)にも同じ条件を置いている）。
+
+| 変更 | 更新先 |
+|:---|:---|
+| クレート（`client/*`・`protocol/` の bin など）の追加・削除、依存の向きの変更 | `01_repo_map.md` · `09_client_workspace.md`（または対象サービスの文書） |
+| サーバの `lib` 直下モジュール群・Application の子プロセス・HTTP ルートの追加・削除 | `04`〜`06`（対象サービス） |
+| `.proto` や `protocol/src` の公開モジュールの追加・削除 | `07_protocol.md` |
+| 実行時経路（HTTP・Zenoh キー族・IPC・Port）の追加・変更・削除 | `02_runtime_flows.md` |
+
+保証表（`../client.md` など）は別文書。ここは「何がどこに繋がっているか」だけを持つ。

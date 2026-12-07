@@ -410,3 +410,5 @@ depends_on: [x0006]
 - ブランチ名は `feat/xNNNN-slug`
 - アーキテクチャ正本へのリンクは `../../0_doc/architecture/`（slices 内から）を使う
 - 新しい Zenoh キー族・HTTP 門番・IPC を足す／変えるスライスは、完了条件に **[trust-boundary.md](../0_doc/architecture/trust-boundary.md) の該当行**（追記または現状防御・非保証の更新）を含める
+- クレート（`client/*`・`protocol/` の bin 等。依存の向きの変更を含む）、サーバの `lib` 直下モジュール群・Application の子プロセス・HTTP ルート、`.proto` と `protocol/src` の公開モジュール、実行時経路（HTTP・Zenoh キー族・IPC・Port）を増やす／変える／削除するスライスは、完了条件に **[現行コード地図 `architecture/current/`](../0_doc/architecture/current/README.md) の該当箇所の更新**を含める（更新先は同 README の表）
+- 保証表（`architecture/*.md` の「保証する / しない」）は **「現行の範囲」と「まだ保証しない UX・運用水準」を分けて書く**。実装が入ったら、その経路を指す「非保証」を同じスライスで直す（残すのは、まだ実装されていない範囲だけ）

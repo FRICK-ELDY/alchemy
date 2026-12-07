@@ -12,7 +12,12 @@ client/
 ├── trust/              # Manifest/Presence 信頼ゲート
 ├── ui-core/ · ui-text/ # Dash 用 UI 基盤
 ├── vcs-store/          # ローカル Spatial VCS（app 未リンク）
+├── audio-core/         # 音声 DSP 安全コア（純ロジック）
+├── audio-io/           # デバイス I/O（cpal）+ Opus 境界
+├── voice-clip/         # 通報用 RAM 60 秒リング + 下書き
+├── voice-bus/          # Zenoh 音声バス（受信ゲート・送信・ミックス）
 ├── e2e-probe/          # 試験用
+├── voice-e2e-probe/    # 音声 WAN E2E 試験用
 └── fixtures/
 ```
 
@@ -38,14 +43,27 @@ flowchart TB
     uiCore["ui-core"]:::lib
     uiText["ui-text"]:::lib
     vcs["vcs-store"]:::lib
+    audCore["audio-core"]:::lib
+    audIo["audio-io"]:::lib
+    vClip["voice-clip"]:::lib
+    vBus["voice-bus"]:::lib
+    vProbe["voice-e2e-probe"]:::bin
 
-    protocol --> app & host & sim & zc & trust & vcs & probe
+    protocol --> app & host & sim & zc & trust & vcs & probe & audIo & vClip & vBus & vProbe
     sim --> app & host
     zc --> app & host & trust & probe
     trust --> app
     uiCore --> app & uiText
     uiText --> app
+    audCore --> audIo & vBus & app
+    audIo --> vBus & app
+    vClip --> vBus & app
+    vBus --> app & vProbe
+    audIo & vClip --> vProbe
+    zc --> vProbe
 ```
+
+音声帯は `host-server` にリンクしない（音声は端末同士が Relay 経由で送受信し、空間ホストは通らない）。
 
 ---
 
@@ -78,6 +96,13 @@ flowchart LR
 | `ui-core/` | Dash 非依存の決定的 UI view |
 | `ui-text/` | フォント atlas / shaper（`ui-core` 上） |
 | `vcs-store/` | ローカル VCS + assets push クライアント |
+| `audio-core/` | 音声 DSP の安全側（ハードリミッタ・ジッタバッファ・VAD/DTX・距離減衰・パーソナルスペース・ミキサー）。`forbid(unsafe_code)`・外部依存なし・ホットパスは割り当てなし |
+| `audio-io/` | OS デバイス（`cpal`）と Opus（`opus`）をフレーム境界（48 kHz・20 ms）に閉じる。デバイス変更で送信を止める transmit gate、ヘッドレス用 `NullAudioBackend` |
+| `voice-clip/` | 通報用の RAM 専用リング（直近 60 秒）と明示下書き（最大 5 分）。ディスク・ネットワーク I/O を持たない |
+| `voice-bus/` | Zenoh 音声バス: 受信ゲート（Fast Discard → AEAD → Ed25519 → replay → ミュート再照合）・送信（符号化 → 署名 → 封緘）・音声スレッド・ミュート/ブロック方針。GUI・部屋・HTTP を知らず、鍵・Presence・署名は組み込み側（`app` の `bus/audio_env.rs`、`voice-e2e-probe`）が `VoiceEnv` で渡す |
+| `voice-e2e-probe/` | Compose の WAN 音声 E2E（なりすまし・改ざん・ミュートすり抜けの否定系を含む）。`voice-bus` を `test-support` で呼び、本番と同じゲートを通す |
 | `e2e-probe/` | ワイヤ結合試験 |
+
+通報フロー（`ReportFlow`）と HTTP は音声クレートではなく `app/src/voice_report*.rs` にある。`app` の音声結線は `bus/audio*.rs`・`voice_control.rs`（Voice パネルは `system_ui/dash/room.rs`・`system_ui/voice_ui.rs`、通報ダイアログは `system_ui/dash/report.rs`・`report_ui.rs`・`click/voice_report.rs`、シールド用のフレンド取得は `friend_refresh.rs`）。
 
 深掘り: [10_client_app.md](10_client_app.md) · [11_host_server.md](11_host_server.md) · [12_shared_sim.md](12_shared_sim.md)

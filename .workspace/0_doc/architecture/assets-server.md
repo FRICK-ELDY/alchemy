@@ -22,12 +22,12 @@
 | 保証する | 保証しない |
 |:---|:---|
 | メタ（CasObject / BlobRef / BlobGrant / QuotaLedger）を SQLite に置く | GLB/KTX2 本体を DB に置く |
-| 不変バイナリを CAS（BLAKE3 キー）に置く。ダイジェストは常駐 `blake3-hash --serve` Port プール（x0075 / **x008d**；`PartitionSupervisor`；既定は **起動ホスト** `schedulers_online` / `BLAKE3_HASH_PARTITIONS`；リクエスト毎 CLI なし） | Folder / Commit（Spatial VCS）・Group Vault；パーティション数超の並列・ストリーミング NIF；release ビルドホスト CPU 数の焼き付き |
+| 不変バイナリを CAS（BLAKE3 キー）に置く。ダイジェストは常駐 `blake3-hash --serve` Port プール（x0075 / **x008d**；`PartitionSupervisor`；既定は **起動ホスト** `schedulers_online` / `BLAKE3_HASH_PARTITIONS`；リクエスト毎 CLI なし） | Group Vault；パーティション数超の並列・ストリーミング NIF；release ビルドホスト CPU 数の焼き付き |
 | Spatial VCS: 決定的 CBOR codec（x00c8）+ assets `vcs-object` Port プール + 内容アドレス DB（`vcs_objects` / `commit_hash`）+ `promote_prefab`→Tree/Commit/`main`（**x00c9**）+ Origin Cert v2 Authorship/Release + `vcs_blob_origins`（**x00ca**）+ `visibility` / `vcs_repo_blobs` / RepoRead / ItemRef 読取・private 404（**x00cb**）+ `negotiate`/`push`/`protected`（**x00cc**）+ HTTP negotiate/push + client `vcs-store` 最小（**x00cd** / [assets-vcs-draft.md](assets-vcs-draft.md) §18.6） | fork / PR（§18.8+）；clone/fetch；Save UI；販売ロック拒否・market 照合；未ログイン public 閲覧 |
 | `Assets.Vault.personal/1` が Quota と一致する used/reserved/limit を返す（vault_id=`owner_sub` 暫定・x0058） | UUID vault_id 移行・`:read_only`・課金プラン連動 |
 | `CasObject`（物理・所有者なし・size/mime のみ）と `BlobRef`（owner×blake3）を分離（x003f / x006f） | StorageVault / `:purchased` / `:mail_temp` |
 | PUT finalize で uploader に `:owned` `BlobGrant`（x004f） | room スコープ grant・Manifest 連動付与以外の Grant 種別 |
-| `POST /api/v1/inventory/blobs` は inventory 用パス契約（x0054）。中身は通常 PUT と同じ（常に owned Grant・x006f） | DriveNode / Prefab / Vault 表・client UI |
+| `POST /api/v1/inventory/blobs` は inventory 用パス契約（x0054）。中身は通常 PUT と同じ（常に owned Grant・x006f） | Vault 専用の表（現状は Quota 上の Personal ビューのみ・x0058） |
 | Drive `take_out`（x007f / x00b5）: blob → 単一 blake3；prefab → Payload 子 mesh（`blake3`+`local_id`+任意 `trs`）。payload + 各子に Grant。欠落は全体 `:no_grant`。`room_id` 指定時は SpawnTicket 同梱（RS256・Origin Cert 鍵と分離）。単体 `POST /api/v1/spawn_tickets`。`save_prefab` / `create_prefab_node` / `promote_prefab` は子 Grant 必須（x00b4；拒否時 Quota/CAS 非消費；HTTP put_back は 403 `no_grant`）。`ItemRef` `repo_rev` は RepoRead + `vcs_repo_blobs`（x00cb；private 非オーナーは `:not_found`；索引欠落は `:incomplete_index`） | folder / vcs_repo take-out；payload blake3 を blobs に載せる；host 一括 spawn；鍵ローテーション自動化 |
 | 同一 blake3 を `/blobs` と `/inventory/blobs` から別 owner が PUT しても共存（x006f） | mime/size 先勝ちの変更；CasObject あり・refcount=0 の GC |
 | local GET は常に `application/octet-stream` + `nosniff`（x008b） | S3 オブジェクト側 Content-Type の強制；表示用 mime のサーバー配信 |
@@ -37,7 +37,8 @@
 | `ASSETS_CAS_BACKEND=local\|s3` で置き場切替（x001c）。**test では runtime が CAS env を無視**（x001e） | 公開バケット・CDN カスタムドメイン |
 | test: ReservedReaper / OrphanGc は **起動しない**（`*_start: false`）。CAS 書き込み suite は `use …, cas: true`（tmp_dir + `Assets.CasTmp`・**async: false**）で隔離（x0086）。`run_now/0` 単体は継続。x001e boot `cas_path` 正本は `TestEnvIsolationTest` | 全 suite の async: true；`put_env` の数学的排他；並列フレーク 0 の証明 |
 | s3 時 GET は短命署名 URL へ 302（x001d） | Upload の署名 URL 直 PUT |
-| Quota 超過のアップロード拒否（既定 1GiB；`used + reserved`） | 課金連動 Quota / pgvector / Origin Cert / Ash 本格 |
+| PUT の軽量ヘッダ検疫: `Assets.Quarantine.Worker` Behaviour を `:assets, :quarantine_worker` で差し込む。既定の `HeaderCheckWorker` は明示的な glTF Binary MIME に対するマジックバイト（`glTF`）検査のみ。拒否理由は `Quarantine.public_reason/1` の許可リストで固定コードに写し、未知・独自の理由は `"rejected"` に畳む | メッシュ整合性・深い形式検査；盗品判定・知覚ハッシュ・pgvector 類似度（Proprietary 層。この OSS ツリーには置かない） |
+| Quota 超過のアップロード拒否（既定 1GiB；`used + reserved`） | **現行の範囲外**: 課金連動 Quota；pgvector 類似検疫（Proprietary。この OSS ツリーには実装しない）。**まだ保証しない運用水準**: Origin Cert の本番鍵管理（署名・検証の実装自体は x0096 / x00ca で現行の範囲）；Ash 本格導入 |
 | auth `sub` を **PUT・Quota の所有者キー**、Grant の `grantee_sub` として使う | — |
 | GET は常に **当該 `auth_sub` の BlobGrant**、またはカバーする **PlaceRead**（x006b / x006c） | License Token / market Webhook；Bearer 単独の認証済み capability |
 | PlaceRead 検証は world JWKS（`WORLD_JWKS_URL` / `WORLD_JWT_ISSUER`）。`sub` 一致必須。hash ∈ **seal-time scene** のみ（`extra_blake3` 無効）。place_hashes 応答の identity 照合 | PlaceRead TTL 専用 UI；連合ミラー；extra による inventory バイパス |
@@ -135,7 +136,7 @@ bash .scripts/smoke-assets-glb.sh   # Coin fixture → CAS
 
 ## 後続
 
-- **インベントリラダー（B+2→C+3）**: [inventory-ladder.md](../roadmap/inventory-ladder.md)。Wave 0–4 **done**（x0054–x0065）。**x006d** take-out + **x006e** put-back UI + **x007b** scene despawn + **x007f** Prefab 多子展開 / Live Inventory / XR→Desktop 委譲。
+- **インベントリラダー（B+2→C+3）**: [inventory-ladder.md](../../roadmap/inventory-ladder.md)。Wave 0–4 **done**（x0054–x0065）。**x006d** take-out + **x006e** put-back UI + **x007b** scene despawn + **x007f** Prefab 多子展開 / Live Inventory / XR→Desktop 委譲。
 - **PlaceRead（x006b）+ 案 B（x006c）+ access 列廃止（x006f）**: **done**。PlaceRead TTL UI / take-out `extra_blake3` は後続
 - [assets-server-draft.md](assets-server-draft.md) の Vault / purchased / 5 層
 - [assets-threat-model.md](assets-threat-model.md) 目標列（予約期限ジョブ・Immutable Tag・配信ドメイン分離・Safe HTTP・jti 等）
