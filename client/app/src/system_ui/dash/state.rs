@@ -127,6 +127,8 @@ pub enum HomeMode {
 pub enum HomeField {
     Identifier,
     Password,
+    /// Register-only re-entry of Password (#503). Secret like Password.
+    PasswordConfirm,
     Username,
     Email,
     Birthday,
@@ -141,7 +143,7 @@ pub enum HomeField {
 impl HomeField {
     /// Secret fields never route through OS IME / SendInput (P0-1).
     pub const fn is_secret(self) -> bool {
-        matches!(self, Self::Password)
+        matches!(self, Self::Password | Self::PasswordConfirm)
     }
 }
 
@@ -220,6 +222,8 @@ pub struct DashState {
     pub field_select_all: bool,
     pub home_identifier: String,
     pub home_password: String,
+    /// Register confirm field (#503). Per-surface like home_password; never in SharedDashLogic.
+    pub home_password_confirm: String,
     pub home_username: String,
     pub home_email: String,
     pub home_birthday: String,
@@ -402,6 +406,7 @@ impl Default for DashState {
             field_select_all: false,
             home_identifier: String::new(),
             home_password: String::new(),
+            home_password_confirm: String::new(),
             home_username: String::new(),
             home_email: String::new(),
             // Empty + placeholder; select-all on focus replaces without backspacing (#362).
@@ -500,7 +505,7 @@ impl Default for DashState {
 ///
 /// Not shared (per-surface): `time_label` / `fps_label` / `canvas_*` / `hover` /
 /// `pressed` / `home_session_actions_enabled` / `hotswitch_available` /
-/// derived `hotswitch_label` / `home_password` /
+/// derived `hotswitch_label` / `home_password` / `home_password_confirm` /
 /// `in_session_peer` / `inventory_live_peer` / poll timers /
 /// enter wait Instant fields (not the modal chrome itself).
 /// Catalog `worlds_rooms` / status travel Desktop→XR via [`crate::system_ui::WorldsMirror`]
@@ -1017,6 +1022,8 @@ impl SharedDashLogic {
         let mut changed = false;
         if s.home_mode != self.home_mode {
             s.home_mode = self.home_mode;
+            // Same rule as the local Login/Register buttons: confirm never survives a switch (#503).
+            s.home_password_confirm.clear();
             changed = true;
         }
         if s.home_focus != self.home_focus {
@@ -1378,6 +1385,7 @@ impl DashState {
         let target = match field {
             HomeField::Identifier => &mut self.home_identifier,
             HomeField::Password => &mut self.home_password,
+            HomeField::PasswordConfirm => &mut self.home_password_confirm,
             HomeField::Username => &mut self.home_username,
             HomeField::Email => &mut self.home_email,
             HomeField::Birthday => &mut self.home_birthday,
@@ -1452,6 +1460,7 @@ impl DashState {
         let target = match field {
             HomeField::Identifier => &mut self.home_identifier,
             HomeField::Password => &mut self.home_password,
+            HomeField::PasswordConfirm => &mut self.home_password_confirm,
             HomeField::Username => &mut self.home_username,
             HomeField::Email => &mut self.home_email,
             HomeField::Birthday => &mut self.home_birthday,
@@ -1502,6 +1511,7 @@ impl DashState {
             // Logged-in hub has no account fields.
             HomeField::Identifier
             | HomeField::Password
+            | HomeField::PasswordConfirm
             | HomeField::Username
             | HomeField::Email
             | HomeField::Birthday => false,
@@ -1522,6 +1532,7 @@ impl DashState {
                 HomeField::Username,
                 HomeField::Email,
                 HomeField::Password,
+                HomeField::PasswordConfirm,
                 HomeField::Birthday,
             ],
         };

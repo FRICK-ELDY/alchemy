@@ -214,6 +214,7 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         WidgetId::TabHome
         | WidgetId::HomeFieldIdentifier
         | WidgetId::HomeFieldPassword
+        | WidgetId::HomeFieldPasswordConfirm
         | WidgetId::HomeFieldUsername
         | WidgetId::HomeFieldEmail
         | WidgetId::HomeFieldBirthday

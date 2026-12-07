@@ -4,6 +4,13 @@
 //! Non-guarantees: create-panel art swap.
 
 use super::*;
+
+/// Home Login/Register checkbox row widths (Register inlines both when `fw` allows).
+const REMEMBER_W: f32 = 220.0;
+const TOS_W: f32 = 280.0;
+/// Horizontal gap between the Remember me and ToS checkboxes (Register).
+const CHECK_GAP: f32 = 8.0;
+
 pub(crate) fn build_exit_view(out: &mut AdaptedLayout, state: &DashState) {
     let body = page_body_rect(state);
     let cx = body.x;
@@ -237,20 +244,33 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
                     HomeField::Password,
                     WidgetId::HomeFieldPassword,
                 );
-                let y_bday = view.push_field(
+                // #503: re-entry catches typos before they become an unrecoverable account.
+                let y_confirm = view.push_field(
                     state,
                     x + col_w + col_gap,
+                    y,
+                    col_w,
+                    "Confirm password",
+                    HomeField::PasswordConfirm,
+                    WidgetId::HomeFieldPasswordConfirm,
+                );
+                y = y_pass.max(y_confirm);
+                y = view.push_field(
+                    state,
+                    x,
                     y,
                     col_w,
                     "Birthday (YYYY-MM-DD)",
                     HomeField::Birthday,
                     WidgetId::HomeFieldBirthday,
                 );
-                y = y_pass.max(y_bday);
             }
         }
 
-        let remember = Rect::new(x, y, 220.0, 28.0);
+        // Remember me row. Register puts the ToS checkbox on the same row so the extra
+        // Confirm password row still fits the default 960x540 panel (x00fc / #503).
+        let register = matches!(state.home_mode, HomeMode::Register);
+        let remember = Rect::new(x, y, REMEMBER_W, 28.0);
         let rem_label = if state.home_remember_me {
             "[x] Remember me"
         } else {
@@ -264,10 +284,13 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
             1.0,
         );
         view.register_hit(WidgetId::HomeRememberMe, remember);
-        y += 36.0;
 
-        if matches!(state.home_mode, HomeMode::Register) {
-            let tos = Rect::new(x, y, 280.0, 28.0);
+        if register {
+            // Never overlaps Remember me; only the default 960x540 canvas is guaranteed to keep
+            // the full label inside the box (narrower canvases clip per panel, not per box).
+            let tos_x = x + REMEMBER_W + CHECK_GAP;
+            let tos_w = (fw - REMEMBER_W - CHECK_GAP).clamp(0.0, TOS_W);
+            let tos = Rect::new(tos_x, y, tos_w, 28.0);
             let tos_label = if state.home_tos_agreed {
                 "[x] I agree to the Terms of Service"
             } else {
@@ -275,17 +298,14 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
             };
             view.push_rect(tos, state.interact(WidgetId::HomeTosAgreed, BTN));
             view.push_label(
-                Rect::new(x + 8.0, y + 6.0, 260.0, 18.0),
+                Rect::new(tos.x + 8.0, y + 6.0, (tos_w - 20.0).max(0.0), 18.0),
                 tos_label,
                 TEXT,
                 1.0,
             );
             view.register_hit(WidgetId::HomeTosAgreed, tos);
-            y += 40.0;
-        } else {
-            y += 4.0;
         }
-
+        y += 40.0;
         let submit = Rect::new(x, y, 200.0, 44.0);
         let submit_label = if step2 {
             match state.home_mode {

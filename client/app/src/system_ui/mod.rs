@@ -2211,6 +2211,14 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
+            WidgetId::HomeFieldPasswordConfirm => {
+                let prev_focus = self.state.home_focus;
+                self.state.focus_home_field(HomeField::PasswordConfirm);
+                self.maybe_enter_secret_focus(prev_focus);
+                self.mark_dash_form_dirty();
+                self.rebuild();
+                UiAction::None
+            }
             WidgetId::HomeFieldUsername => {
                 self.state.focus_home_field(HomeField::Username);
                 self.mark_dash_form_dirty();
@@ -2244,8 +2252,9 @@ impl SystemUi {
             WidgetId::HomeModeLogin => {
                 self.state.home_mode = HomeMode::Login;
                 self.state.focus_home_field(HomeField::Identifier);
-                // Do not carry Register checkbox across mode switches.
+                // Do not carry Register checkbox / confirm password across mode switches.
                 self.state.home_tos_agreed = false;
+                self.state.home_password_confirm.clear();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -2254,18 +2263,17 @@ impl SystemUi {
                 self.state.home_mode = HomeMode::Register;
                 self.state.focus_home_field(HomeField::Username);
                 self.state.home_tos_agreed = false;
+                self.state.home_password_confirm.clear();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
             }
-            WidgetId::HomeSubmit => match self.state.home_mode {
-                HomeMode::Login => UiAction::AuthLogin,
-                HomeMode::Register => UiAction::AuthRegister,
-            },
+            WidgetId::HomeSubmit => self.home_submit_action(),
             WidgetId::ChromeLoginRegister => {
                 self.clear_settings_room_focus();
                 self.state.home_create_open = false;
                 self.state.home_mode = HomeMode::Login;
+                self.state.home_password_confirm.clear();
                 self.state.tab = DashTab::Home;
                 self.state.focus_home_field(HomeField::Identifier);
                 if self.state.shell == OnboardingShell::Step1Operator
@@ -2639,9 +2647,35 @@ impl SystemUi {
             }
             return UiAction::None;
         }
+        self.home_submit_action()
+    }
+
+    /// Signed-out Submit / Enter: Login, or Register once both password fields agree (#503).
+    ///
+    /// Checked here, not in Desktop `auth_register`: `home_password_confirm` is per-surface,
+    /// so on an XR hand-off Desktop's confirm is empty and would reject every valid register.
+    /// Both-empty counts as equal; an empty password is rejected by the auth server.
+    /// On mismatch both fields are cleared (masked, so the user cannot tell which is wrong)
+    /// and focus returns to Password.
+    fn home_submit_action(&mut self) -> UiAction {
         match self.state.home_mode {
             HomeMode::Login => UiAction::AuthLogin,
-            HomeMode::Register => UiAction::AuthRegister,
+            HomeMode::Register => {
+                if self.state.home_password == self.state.home_password_confirm {
+                    UiAction::AuthRegister
+                } else {
+                    self.state.home_password.clear();
+                    self.state.home_password_confirm.clear();
+                    let prev_focus = self.state.home_focus;
+                    self.state.focus_home_field(HomeField::Password);
+                    self.maybe_enter_secret_focus(prev_focus);
+                    self.state.home_status =
+                        "Passwords do not match - enter both password fields again".into();
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                    UiAction::None
+                }
+            }
         }
     }
 
@@ -4493,6 +4527,152 @@ mod tests {
         assert!(ui.settings_overlay().is_none());
     }
 
+    fn register_ui() -> SystemUi {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step2Auth;
+        ui.state.home_mode = HomeMode::Register;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        ui
+    }
+
+    fn hit_rect(ui: &SystemUi, id: WidgetId) -> [f32; 4] {
+        ui.page_overlay()
+            .expect("page overlay")
+            .hits
+            .iter()
+            .find(|h| h.widget == id)
+            .unwrap_or_else(|| panic!("{id:?} hit"))
+            .rect
+    }
+
+    #[test]
+    fn register_confirm_field_and_checkbox_row_fit_default_panel() {
+        let ui = register_ui();
+        let body = ui.state.settings_panel_rect();
+        let panel_bottom = body.y + body.h.min(420.0);
+        let confirm = hit_rect(&ui, WidgetId::HomeFieldPasswordConfirm);
+        let password = hit_rect(&ui, WidgetId::HomeFieldPassword);
+        let remember = hit_rect(&ui, WidgetId::HomeRememberMe);
+        let tos = hit_rect(&ui, WidgetId::HomeTosAgreed);
+        let submit = hit_rect(&ui, WidgetId::HomeSubmit);
+        // Confirm sits beside Password (same row), not overlapping it.
+        assert!((confirm[1] - password[1]).abs() < 0.5);
+        assert!(confirm[0] >= password[0] + password[2]);
+        // Remember me and ToS share one row without overlap.
+        assert!((remember[1] - tos[1]).abs() < 0.5);
+        assert!(tos[0] >= remember[0] + remember[2]);
+        // Hits are registered after clip: a clipped Submit would lose height.
+        assert!((submit[3] - 44.0).abs() < 0.5, "Submit clipped: {submit:?}");
+        for (name, r) in [("tos", tos), ("submit", submit), ("confirm", confirm)] {
+            assert!(
+                r[1] + r[3] <= panel_bottom + 0.5,
+                "{name} past panel: {r:?} bottom={panel_bottom}"
+            );
+        }
+        // Login keeps a single password field.
+        let mut login = register_ui();
+        login.state.home_mode = HomeMode::Login;
+        login.rebuild();
+        assert!(!login
+            .page_overlay()
+            .expect("login overlay")
+            .hits
+            .iter()
+            .any(|h| h.widget == WidgetId::HomeFieldPasswordConfirm));
+    }
+
+    #[test]
+    fn register_tab_cycle_visits_confirm_between_password_and_birthday() {
+        let mut ui = register_ui();
+        ui.state.focus_home_field(HomeField::Password);
+        ui.state.cycle_home_focus();
+        assert_eq!(ui.state.home_focus, Some(HomeField::PasswordConfirm));
+        ui.state.cycle_home_focus();
+        assert_eq!(ui.state.home_focus, Some(HomeField::Birthday));
+    }
+
+    #[test]
+    fn register_submit_blocked_on_password_mismatch() {
+        let mut ui = register_ui();
+        // Mismatch from a non-secret field must run the secret-focus IME cancel (P0-1).
+        ui.state.focus_home_field(HomeField::Birthday);
+        let _ = ui.drain_ime_injects();
+        ui.state.home_password = "abc12345".into();
+        ui.state.home_password_confirm = "abc1234".into();
+        assert_eq!(ui.on_home_enter(), UiAction::None);
+        assert!(
+            ui.state.home_status.contains("do not match"),
+            "{}",
+            ui.state.home_status
+        );
+        assert!(
+            ui.drain_ime_injects()
+                .iter()
+                .any(|i| matches!(i, ImeKeyInject::CancelComposition)),
+            "entering Password on mismatch must queue CancelComposition"
+        );
+        // Both fields are cleared and focus returns to Password.
+        assert!(ui.state.home_password.is_empty());
+        assert!(ui.state.home_password_confirm.is_empty());
+        assert_eq!(ui.state.home_focus, Some(HomeField::Password));
+        // Password set but confirm left empty is a mismatch too.
+        ui.state.home_password = "abc12345".into();
+        assert_eq!(ui.on_home_enter(), UiAction::None);
+    }
+
+    #[test]
+    fn register_submit_click_blocked_on_password_mismatch() {
+        let mut ui = register_ui();
+        ui.state.home_password = "abc12345".into();
+        ui.state.home_password_confirm = "different".into();
+        let r = hit_rect(&ui, WidgetId::HomeSubmit);
+        assert_eq!(
+            ui.on_click(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5),
+            UiAction::None
+        );
+        assert!(ui.state.home_status.contains("do not match"));
+    }
+
+    #[test]
+    fn register_submit_allowed_when_passwords_match() {
+        let mut ui = register_ui();
+        ui.state.home_password = "abc12345".into();
+        ui.state.home_password_confirm = "abc12345".into();
+        assert_eq!(ui.on_home_enter(), UiAction::AuthRegister);
+    }
+
+    #[test]
+    fn login_submit_ignores_confirm_field() {
+        let mut ui = register_ui();
+        ui.state.home_mode = HomeMode::Login;
+        ui.state.home_password = "abc12345".into();
+        ui.state.home_password_confirm.clear();
+        assert_eq!(ui.on_home_enter(), UiAction::AuthLogin);
+    }
+
+    #[test]
+    fn confirm_field_is_secret_and_cleared_on_mode_switch() {
+        let mut ui = register_ui();
+        ui.state.focus_home_field(HomeField::PasswordConfirm);
+        assert!(ui.focus_is_secret());
+        ui.on_text_input("typed");
+        assert_eq!(ui.state.home_password_confirm, "typed");
+        let r = ui
+            .page_overlay()
+            .expect("register overlay")
+            .hits
+            .iter()
+            .find(|h| h.widget == WidgetId::HomeModeLogin)
+            .expect("HomeModeLogin hit")
+            .rect;
+        let _ = ui.on_click(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        assert_eq!(ui.state.home_mode, HomeMode::Login);
+        assert!(ui.state.home_password_confirm.is_empty());
+    }
+
     #[test]
     fn step2_auth_overlay_hits_match_paint_and_not_settings() {
         let mut ui = SystemUi::new();
@@ -4525,6 +4705,7 @@ mod tests {
             WidgetId::HomeFieldUsername,
             WidgetId::HomeFieldEmail,
             WidgetId::HomeFieldPassword,
+            WidgetId::HomeFieldPasswordConfirm,
             WidgetId::HomeFieldBirthday,
         ] {
             let hit = overlay

@@ -182,6 +182,16 @@ pub fn hard_expire_deadline(expires_in: u64) -> Option<Instant> {
     Some(Instant::now() + Duration::from_secs(expires_in))
 }
 
+/// True when any cause in `err` is an HTTP response with `status` (e.g. login 401).
+pub(crate) fn is_http_status(err: &anyhow::Error, status: u16) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ureq::Error>(),
+            Some(ureq::Error::Status(code, _)) if *code == status
+        )
+    })
+}
+
 pub fn login(
     auth_url: &str,
     identifier: &str,
@@ -367,6 +377,18 @@ pub fn try_silent_session(auth_url: &str) -> Result<Option<AuthSession>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn status_err(code: u16) -> anyhow::Error {
+        let resp = ureq::Response::new(code, "status", "").expect("response");
+        anyhow::Error::new(ureq::Error::Status(code, resp)).context("auth login failed")
+    }
+
+    #[test]
+    fn is_http_status_matches_only_the_given_code_through_context() {
+        assert!(is_http_status(&status_err(401), 401));
+        assert!(!is_http_status(&status_err(500), 401));
+        assert!(!is_http_status(&anyhow::anyhow!("network down"), 401));
+    }
 
     #[test]
     fn auth_gate_clear_resets_join() {

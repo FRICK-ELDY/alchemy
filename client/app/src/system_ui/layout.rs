@@ -156,6 +156,8 @@ pub enum WidgetId {
     /// Home / account shell (x0018).
     HomeFieldIdentifier,
     HomeFieldPassword,
+    /// Register-only confirm password (#503).
+    HomeFieldPasswordConfirm,
     HomeFieldUsername,
     HomeFieldEmail,
     HomeFieldBirthday,
