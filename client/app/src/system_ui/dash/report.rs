@@ -119,12 +119,7 @@ pub(crate) fn build_report_view(out: &mut AdaptedLayout, state: &DashState) {
         return;
     };
     let body = page_body_rect(state);
-    let (cx, cy0, cw, ch) = (
-        body.x + 24.0,
-        body.y + 12.0,
-        (body.w - 48.0).max(120.0),
-        body.h,
-    );
+    let (cx, cy0, cw) = (body.x + 24.0, body.y + 12.0, (body.w - 48.0).max(120.0));
     let mut view = PageViewBuilder::new(out);
     view.push_center_board(state, body);
     view.with_clip(body, |view| match &v.step {
@@ -138,16 +133,7 @@ pub(crate) fn build_report_view(out: &mut AdaptedLayout, state: &DashState) {
         StepView::Done {
             has_clip,
             integrity,
-        } => done_step(
-            view,
-            state,
-            *has_clip,
-            integrity.as_deref(),
-            cx,
-            cy0,
-            cw,
-            ch,
-        ),
+        } => done_step(view, state, *has_clip, integrity.as_deref(), cx, cy0, cw),
     });
 }
 
@@ -549,7 +535,6 @@ fn failed_step(
     );
 }
 
-#[allow(clippy::too_many_arguments)] // paint helper: view + state + step data + rect
 fn done_step(
     view: &mut PageViewBuilder<'_>,
     state: &DashState,
@@ -558,7 +543,6 @@ fn done_step(
     cx: f32,
     y0: f32,
     cw: f32,
-    _ch: f32,
 ) {
     title(view, cx, y0, cw, "Report received");
     view.push_label(
@@ -874,6 +858,61 @@ mod tests {
                 .unwrap_or_else(|| panic!("{id:?} reachable"));
             assert!(hit.rect[3] >= BTN_H - 0.5, "{id:?} fully inside the body");
         }
+    }
+
+    #[test]
+    fn a_full_picker_page_and_the_failed_step_keep_their_buttons_whole_on_the_canvas() {
+        let full_height = |step: StepView, tweak: &dyn Fn(&mut ReportView), ids: &[WidgetId]| {
+            let mut v = view_with(step);
+            tweak(&mut v);
+            let mut state = state_of(v);
+            state.canvas_w = 960.0;
+            state.canvas_h = 540.0;
+            let mut out = AdaptedLayout::default();
+            build_report_view(&mut out, &state);
+            for id in ids {
+                let hit = out
+                    .hits
+                    .iter()
+                    .find(|h| h.widget == *id)
+                    .unwrap_or_else(|| panic!("{id:?} reachable"));
+                // Picker rows are `BTN_H - 2` tall by design; a clipped button would be shorter.
+                assert!(hit.rect[3] >= BTN_H - 2.5, "{id:?} fully inside the body");
+            }
+        };
+        full_height(
+            StepView::Pick,
+            &|v| {
+                v.target = None;
+                v.pages = 3;
+                v.page = 1;
+                v.rows = (0..crate::voice_report::PICK_ROWS)
+                    .map(|i| RecentRow {
+                        room_id: "room-a".into(),
+                        sub: format!("sub-{i}"),
+                        present: false,
+                    })
+                    .collect();
+            },
+            &[
+                WidgetId::ReportPick5,
+                WidgetId::ReportClose,
+                WidgetId::ReportPagePrev,
+                WidgetId::ReportPageNext,
+            ],
+        );
+        full_height(
+            StepView::Failed {
+                retryable: true,
+                summary: "could not reach the world server".into(),
+            },
+            &|_| {},
+            &[
+                WidgetId::ReportSend,
+                WidgetId::ReportBack,
+                WidgetId::ReportClose,
+            ],
+        );
     }
 
     #[test]

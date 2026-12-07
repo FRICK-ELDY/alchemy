@@ -12,7 +12,13 @@
 //!   showed (selected row / picker row), never guessed.
 //!
 //! Non-guarantees: that the picked person is still present (a report may concern someone who has
-//! left), and token refresh (the current access token is read per send).
+//! left), token refresh (the current access token is read per send), and visibility of an outcome
+//! after the dialog was closed mid-send (the send still finishes and releases the draft it used,
+//! but a failure is not shown; reporting again mints a new request id).
+//!
+//! Unlike the other XR operations, Send runs on whichever surface got the click (the XR surface
+//! included): it only needs the access token and the world URL held in `SharedState` and a
+//! short-lived worker thread, so there is no peer round-trip to delegate to Desktop.
 
 use std::sync::Arc;
 use std::time::Instant;

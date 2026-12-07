@@ -351,11 +351,16 @@ impl ReportFlow {
         }
     }
 
-    /// Leave: nobody is present any more; the metadata stays so a report remains possible.
+    /// Leave: nobody is present any more; the metadata stays so a report remains possible. A
+    /// dialog that had frozen the live buffer (Confirm / Failed) goes back to Details without
+    /// audio: only an explicitly kept draft may outlive the room. (A send already in flight keeps
+    /// its bytes until it finishes, at most one HTTP timeout.)
     pub fn on_room_left(&self) {
-        for r in &mut self.inner().recent {
+        let mut g = self.inner();
+        for r in &mut g.recent {
             r.present = false;
         }
+        unfreeze_unbacked(&mut g, false, true);
     }
 
     /// Sign-out / account switch: forget everything of the previous account.
@@ -494,7 +499,8 @@ impl ReportFlow {
         Ok(())
     }
 
-    /// Confirm / Failed / Done → Details: the frozen bytes and request id are dropped.
+    /// Confirm / Failed → Details: the frozen bytes and request id are dropped (a later Review
+    /// mints a new id, so an edited report is never mistaken for a retry).
     pub fn back(&self) -> Result<(), Refused> {
         let mut g = self.inner();
         let s = g.session.as_mut().ok_or(Refused::NoSession)?;
@@ -535,12 +541,15 @@ impl ReportFlow {
         };
         let mut ring = self.ring();
         let (target_frames, own_frames) = ring.held_frames(&target.sub, now);
-        ring.release_draft();
-        g.draft = None;
-        if ring.room_id() != Some(target.room_id.as_str()) {
+        // Validate before touching anything: a failed keep must not cost an earlier draft.
+        if ring.room_id() != Some(target.room_id.as_str()) || target_frames == 0 {
             return Err(Refused::NothingToKeep);
         }
         let own = own && own_frames > 0;
+        // The ring holds one draft; this replaces the earlier one (a failure here, e.g. the cut
+        // being too large, is the only way to lose it).
+        ring.release_draft();
+        g.draft = None;
         ring.begin_draft(&target.sub, own, now)
             .map_err(|_| Refused::NothingToKeep)?;
         drop(ring);
@@ -562,6 +571,7 @@ impl ReportFlow {
         let mut g = self.inner();
         g.draft = None;
         self.ring().release_draft();
+        unfreeze_unbacked(&mut g, true, false);
     }
 
     // ---- freeze / availability -------------------------------------------------------------
@@ -599,12 +609,7 @@ impl ReportFlow {
     }
 
     fn own_selectable(&self, g: &Inner, t: &Target, now: Instant) -> bool {
-        let a = self.avail(g, t, now);
-        match a.source {
-            ClipSource::Live => a.own_frames > 0,
-            ClipSource::Draft => a.own_frames > 0,
-            ClipSource::None => false,
-        }
+        own_selectable_in(&self.avail(g, t, now))
     }
 
     /// One cut + encode. Never fails: no audio (or an unusable cut) freezes as "no audio".
@@ -786,6 +791,9 @@ impl ReportFlow {
                 g.draft = None;
             }
         }
+        // An expired draft takes the copy frozen from it along.
+        let draft_ok = g.draft.is_some();
+        unfreeze_unbacked(&mut g, true, draft_ok);
         let g = g;
         let draft = g.draft.as_ref().and_then(|m| {
             let secs = self.ring().draft_remaining(now)?.as_secs();
@@ -805,7 +813,9 @@ impl ReportFlow {
                         .draft_for(&g, t, now)
                         .and_then(|_| self.ring().draft_remaining(now))
                         .map(|d| d.as_secs());
-                    (a, secs, in_room, self.own_selectable(&g, t, now))
+                    // One cut-size scan per pull (the ring lock is shared with the audio threads).
+                    let own = own_selectable_in(&a);
+                    (a, secs, in_room, own)
                 }
                 None => (
                     Avail {
@@ -861,7 +871,7 @@ impl ReportFlow {
                     own_frames: f.own_frames,
                     bytes: f.body.len(),
                 }),
-                dest: world_url().trim_end_matches('/').to_owned(),
+                dest: display_dest(&world_url()),
                 rows,
                 page,
                 pages,
@@ -928,6 +938,56 @@ fn upsert_recent(recent: &mut Vec<Recent>, room_id: &str, sub: &str, now: Instan
     });
 }
 
+/// The destination as painted: `scheme://host[:port]/path` without userinfo, query or fragment
+/// (a custom endpoint may carry credentials; they must never reach the screen).
+fn display_dest(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    let shown = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            if path.is_empty() {
+                format!("{scheme}://{host}")
+            } else {
+                format!("{scheme}://{host}/{path}")
+            }
+        }
+        None => url.to_owned(),
+    };
+    shown.trim_end_matches('/').to_owned()
+}
+/// Own voice can be attached only when the source actually holds some.
+fn own_selectable_in(a: &Avail) -> bool {
+    match a.source {
+        ClipSource::Live | ClipSource::Draft => a.own_frames > 0,
+        ClipSource::None => false,
+    }
+}
+
+/// A frozen attachment is only valid while its source still exists: the live buffer until Leave,
+/// a kept draft until it is discarded or expires. When the source is gone, a dialog waiting at
+/// Confirm / Failed drops the frozen copy (wiped) and its request id and returns to Details, so
+/// the user re-reviews (now without that audio) instead of sending bytes the guarantees no longer
+/// cover.
+fn unfreeze_unbacked(g: &mut Inner, live_ok: bool, draft_ok: bool) {
+    let Some(s) = g.session.as_mut() else {
+        return;
+    };
+    if !matches!(s.step, Step::Confirm | Step::Failed { .. }) {
+        return;
+    }
+    let backed = match s.frozen.as_ref().map(|f| f.source) {
+        None | Some(ClipSource::None) => true,
+        Some(ClipSource::Live) => live_ok,
+        Some(ClipSource::Draft) => draft_ok,
+    };
+    if !backed {
+        s.frozen = None;
+        s.request_id = None;
+        s.step = Step::Details;
+    }
+}
+
 /// Number of picker pages for `n` remembered participants (at least one).
 fn pages_for(n: usize) -> usize {
     n.div_ceil(PICK_ROWS).max(1)
@@ -937,16 +997,30 @@ fn pages_for(n: usize) -> usize {
 fn rows_page(recent: &[Recent], page: usize) -> (Vec<RecentRow>, usize, usize) {
     let pages = pages_for(recent.len());
     let page = page.min(pages - 1);
-    let rows = sorted_rows(recent)
+    // Sort references and clone only the rows of this page (the pull runs every 100 ms).
+    let rows = sorted_refs(recent)
         .into_iter()
         .skip(page * PICK_ROWS)
         .take(PICK_ROWS)
+        .map(row_of)
         .collect();
     (rows, page, pages)
 }
 
+fn row_of(r: &Recent) -> RecentRow {
+    RecentRow {
+        room_id: r.room_id.clone(),
+        sub: r.sub.clone(),
+        present: r.present,
+    }
+}
+
 /// All remembered participants: present first, then most recently seen.
 fn sorted_rows(recent: &[Recent]) -> Vec<RecentRow> {
+    sorted_refs(recent).into_iter().map(row_of).collect()
+}
+
+fn sorted_refs(recent: &[Recent]) -> Vec<&Recent> {
     let mut v: Vec<&Recent> = recent.iter().collect();
     // Present first, then newest first; ties broken by identity so the order is stable.
     v.sort_by(|a, b| {
@@ -956,13 +1030,7 @@ fn sorted_rows(recent: &[Recent]) -> Vec<RecentRow> {
             .then(a.sub.cmp(&b.sub))
             .then(a.room_id.cmp(&b.room_id))
     });
-    v.into_iter()
-        .map(|r| RecentRow {
-            room_id: r.room_id.clone(),
-            sub: r.sub.clone(),
-            present: r.present,
-        })
-        .collect()
+    v
 }
 
 /// `(frames of target_sub, frames of every other stream)`.
@@ -1005,7 +1073,7 @@ pub fn clock(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-/// Approximate seconds of audio in `frames` 20 ms frames (rounded up to 0.1 s is not needed).
+/// Seconds of audio in `frames` 20 ms frames (the UI prints one decimal).
 pub fn frames_secs(frames: usize) -> f32 {
     Duration::from_millis(frames as u64 * FRAME_MS).as_secs_f32()
 }
@@ -1464,11 +1532,77 @@ mod tests {
         r.ring.lock().unwrap().leave_room();
         r.flow.on_room_left();
         assert!(r.flow.snapshot("w", now).entry.draft.is_some());
+        assert!(r.ring.lock().unwrap().draft_in_memory());
         let late = now + Duration::from_secs(6 * 60);
         // Only the UI pull runs here (the audio threads that normally prune are gone).
         assert_eq!(r.flow.snapshot("w", late).entry.draft, None);
-        // Freed, not merely hidden: even an earlier clock no longer finds it.
-        assert!(!r.ring.lock().unwrap().has_draft(now));
+        // Freed, not merely hidden.
+        assert!(!r.ring.lock().unwrap().draft_in_memory());
+    }
+
+    #[test]
+    fn leaving_drops_a_frozen_live_copy_but_keeps_a_frozen_draft_until_it_expires() {
+        // Live freeze at Confirm, then the room is left (kick / host end): back to Details.
+        let r = rig();
+        feed(&r, "bob", Origin::Received, 50);
+        let now = at(&r, 1_200);
+        to_confirm(&r, now);
+        let f = r.flow.snapshot("w", now).modal.unwrap().frozen.unwrap();
+        assert_eq!(f.source, ClipSource::Live);
+        r.ring.lock().unwrap().leave_room();
+        r.flow.on_room_left();
+        let v = r.flow.snapshot("w", now).modal.unwrap();
+        assert_eq!(v.step, StepView::Details, "the live copy is not kept");
+        assert!(v.frozen.is_none());
+        assert!(matches!(
+            r.flow.begin_send("w".into(), "t".into()),
+            Err(Refused::WrongStep)
+        ));
+
+        // A kept draft frozen at Confirm survives the leave, but not its own expiry.
+        let r = rig();
+        feed(&r, "bob", Origin::Received, 50);
+        r.flow.open(Some(bob()), now);
+        r.flow.keep_draft(now).unwrap();
+        r.ring.lock().unwrap().leave_room();
+        r.flow.on_room_left();
+        to_confirm(&r, now);
+        assert_eq!(step(&r, now), StepView::Confirm);
+        let late = now + Duration::from_secs(6 * 60);
+        let v = r.flow.snapshot("w", late).modal.unwrap();
+        assert_eq!(
+            v.step,
+            StepView::Details,
+            "the expired draft takes its copy along"
+        );
+        assert!(v.frozen.is_none());
+    }
+
+    #[test]
+    fn the_destination_never_shows_credentials_or_a_query() {
+        assert_eq!(display_dest("https://world.test/"), "https://world.test");
+        assert_eq!(
+            display_dest("https://user:secret@world.test:8443/api/?token=abc#x"),
+            "https://world.test:8443/api"
+        );
+        assert_eq!(display_dest("http://w"), "http://w");
+    }
+    #[test]
+    fn a_failed_keep_does_not_cost_an_earlier_draft() {
+        let r = rig();
+        feed(&r, "bob", Origin::Received, 50);
+        let now = at(&r, 1_200);
+        r.flow.open(Some(bob()), now);
+        r.flow.keep_draft(now).unwrap();
+        // Someone with no audio in the ring: nothing to keep, the old draft stays.
+        let carol = Target {
+            room_id: ROOM.into(),
+            sub: "carol".into(),
+        };
+        r.flow.open(Some(carol), now);
+        assert_eq!(r.flow.keep_draft(now), Err(Refused::NothingToKeep));
+        assert!(r.flow.snapshot("w", now).entry.draft.is_some());
+        assert!(r.ring.lock().unwrap().has_draft(now));
     }
 
     #[test]

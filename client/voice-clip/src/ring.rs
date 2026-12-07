@@ -139,6 +139,12 @@ impl VoiceClipRingBuffer {
             .is_some_and(|d| !d.is_expired(now, self.config.draft_ttl))
     }
 
+    /// A draft is still **in memory**, expired or not (what [`Self::prune`] / [`Self::draft`] /
+    /// ingest free). For callers that must confirm the audio is really gone.
+    pub fn draft_in_memory(&self) -> bool {
+        self.draft.is_some()
+    }
+
     /// Time left before the held draft expires at `now`; `None` without a draft or once expired.
     /// Read-only (an expired draft is freed by the next ingest / `prune` / `draft`).
     pub fn draft_remaining(&self, now: Instant) -> Option<std::time::Duration> {

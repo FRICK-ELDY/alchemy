@@ -1306,7 +1306,7 @@ impl SystemUi {
             return UiAction::None;
         }
         // The report dialog covers the page: a navigation press dismisses it rather than changing
-        // the tab hidden behind it (a second press then navigates). Exit stays reachable.
+        // the tab hidden behind it (a second press then navigates, Exit included).
         if self.state.report.modal.is_some()
             && matches!(
                 hit,
