@@ -1,0 +1,206 @@
+//! Pointer, scroll, canvas size, toggle and clock / FPS tick entry points.
+//!
+//! Guarantees: hover / press state is cleared on close; the Report modal blocks scroll behind it.
+//! Non-guarantees: click dispatch lives in `click`.
+
+use super::*;
+
+impl SystemUi {
+    /// Set logical **Dash** canvas size for layout / hit (x00f8 S3: fixed board px, not window).
+    /// Official KB keeps its own [`crate::virtual_keyboard::KB_CANVAS_*`] (XR board · x0101).
+    pub fn set_canvas_size(&mut self, width: u32, height: u32) {
+        self.state.canvas_w = width.max(1) as f32;
+        self.state.canvas_h = height.max(1) as f32;
+        self.state.clamp_settings_scroll();
+        self.state.clamp_organizing_scroll();
+        self.rebuild();
+    }
+
+    pub fn toggle(&mut self) {
+        self.state.open = !self.state.open;
+        // Local Esc/Menu owns open/closed; first Live Frame must not force-close (#446).
+        self.state.session_enter_close_dash_on_live = false;
+        if !self.state.open {
+            self.state.hover = None;
+            self.state.pressed = None;
+        }
+        self.mark_dash_chrome_dirty();
+        self.rebuild();
+    }
+
+    /// Organizing: continuous body scroll first; at the end, page My worlds rows (wheel + ↑↓).
+    /// Returns true when either stage moved.
+    pub(super) fn scroll_organizing_with_row_fallback(&mut self, delta_y: f32) -> bool {
+        if self.state.organizing_max_scroll() > 0.0 {
+            let before = self.state.organizing_scroll;
+            self.state.scroll_organizing_by(delta_y);
+            if self.state.organizing_scroll != before {
+                return true;
+            }
+        }
+        self.state.worlds_organizing_max_scroll() > 0
+            && self.state.scroll_worlds_catalog_pixels(delta_y)
+    }
+
+    /// Mouse wheel / trackpad scroll (canvas pixels).
+    /// Settings / Organizing: continuous pixel scroll. Participation catalog: discrete row steps.
+    /// Positive `delta_y` scrolls content up (reveal lower widgets / later rooms).
+    pub fn on_scroll(&mut self, px: f32, py: f32, delta_y: f32) {
+        if !self.state.open {
+            return;
+        }
+        // The report dialog is not scrollable and covers the page behind it (x0154).
+        if self.state.report.modal.is_some() {
+            return;
+        }
+        if self.state.tab == DashTab::Settings {
+            if !self.state.settings_panel_rect().contains(px, py) {
+                return;
+            }
+            if self.state.settings_max_scroll() <= 0.0 {
+                return;
+            }
+            self.state.scroll_settings_by(delta_y);
+            self.rebuild();
+            return;
+        }
+        if self.state.shell != OnboardingShell::MainHub
+            || self.state.home_logged_in_as.is_none()
+            || self.state.session_shell_active()
+        {
+            return;
+        }
+        match self.state.main_hub_tab {
+            MainHubTab::Organizing => {
+                if !self.state.server_operator {
+                    return;
+                }
+                let body = self.state.organizing_body_rect();
+                if !body.contains(px, py) {
+                    return;
+                }
+                if self.scroll_organizing_with_row_fallback(delta_y) {
+                    self.rebuild();
+                }
+            }
+            MainHubTab::Participation => {
+                if self.state.worlds_active_catalog_max_scroll() == 0 {
+                    return;
+                }
+                if !self.state.worlds_catalog_list_rect().contains(px, py) {
+                    return;
+                }
+                if self.state.scroll_worlds_catalog_pixels(delta_y) {
+                    self.rebuild();
+                }
+            }
+        }
+    }
+
+    /// Pointer / laser UV in **Dash** canvas pixels. `primary_down` = mouse LMB or XR Select.
+    /// Surfaces pass coordinates only - this module does not know OpenXR / winit.
+    /// Official KB is a separate board — use [`Self::on_keyboard_pointer`] (XR).
+    pub fn on_pointer(&mut self, px: f32, py: f32, primary_down: bool) {
+        if !self.state.open {
+            if self.state.hover.is_some() || self.state.pressed.is_some() {
+                self.state.hover = None;
+                self.state.pressed = None;
+                self.rebuild();
+            }
+            return;
+        }
+        let hit = self.hit_test(px, py);
+        let pressed = if primary_down { hit } else { None };
+        if hit != self.state.hover || pressed != self.state.pressed {
+            self.state.hover = hit;
+            self.state.pressed = pressed;
+            self.rebuild();
+        }
+    }
+
+    /// XR: pointer on the official keyboard board (dedicated canvas · x0101).
+    /// Clears Dash widget hover while the ray is on the KB.
+    pub fn on_keyboard_pointer(&mut self, px: f32, py: f32) {
+        if !self.keyboard.visible {
+            return;
+        }
+        let kb_dirty = self.keyboard.set_pointer(px, py);
+        if self.state.hover.is_some() || self.state.pressed.is_some() {
+            self.state.hover = None;
+            self.state.pressed = None;
+            if self.state.open {
+                self.rebuild();
+            }
+        } else if kb_dirty {
+            self.sync_keyboard_view();
+        }
+    }
+
+    /// XR: Select click on the official keyboard board UV.
+    pub fn on_keyboard_click(&mut self, px: f32, py: f32) -> UiAction {
+        match self.keyboard.press(px, py) {
+            PressResult::Consumed(Some(ev)) => self.apply_keyboard_event(ev),
+            PressResult::Consumed(None) => {
+                if self.keyboard.needs_paint() {
+                    self.sync_keyboard_view();
+                }
+                UiAction::None
+            }
+            PressResult::Miss => UiAction::None,
+        }
+    }
+
+    /// XR: ray left the keyboard board onto Dash / empty space.
+    pub fn clear_keyboard_pointer(&mut self) {
+        if self.keyboard.clear_pointer() {
+            self.sync_keyboard_view();
+        }
+    }
+
+    pub fn clear_pointer(&mut self) {
+        let had_widget = self.state.hover.is_some() || self.state.pressed.is_some();
+        let kb_cleared = self.keyboard.clear_pointer();
+        let cand_cleared = self.candidates.clear_pointer();
+        if cand_cleared {
+            build_candidates_view(&mut self.candidates_view, &mut self.candidates);
+        }
+        if had_widget {
+            self.state.hover = None;
+            self.state.pressed = None;
+            if self.state.open {
+                self.rebuild();
+            } else if kb_cleared {
+                self.sync_keyboard_view();
+            }
+        } else if kb_cleared {
+            self.sync_keyboard_view();
+        }
+    }
+
+    pub fn set_time_now(&mut self) {
+        let now = chrono_lite_now();
+        if self.state.time_label != now {
+            self.state.time_label = now;
+            if self.state.open {
+                self.rebuild_chrome_only();
+            }
+        }
+    }
+
+    pub fn tick_fps(&mut self) {
+        self.frames_in_window += 1;
+        let elapsed = self.last_fps_instant.elapsed();
+        if elapsed >= std::time::Duration::from_secs(1) {
+            self.fps = self.frames_in_window as f32 / elapsed.as_secs_f32();
+            self.frames_in_window = 0;
+            self.last_fps_instant = std::time::Instant::now();
+            let label = format!("{:.0} FPS", self.fps);
+            if self.state.fps_label != label {
+                self.state.fps_label = label;
+                if self.state.open {
+                    self.rebuild_chrome_only();
+                }
+            }
+        }
+    }
+}

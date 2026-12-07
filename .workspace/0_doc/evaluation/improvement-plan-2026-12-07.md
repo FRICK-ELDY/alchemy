@@ -107,6 +107,10 @@
 - **現状**: `client/app/src/system_ui/mod.rs` が 6,645 行。`dash/state.rs` も接続・資格情報・入室の状態遷移が一つの可変状態に並ぶ。
 - **対応**: 画面ごと（Step1・Home・Dash・Report・Voice）の状態機械に分け、テストは `system_ui/tests/` に移す。目安は本体 1,500 行以下。
 - **完了条件**: 本体行数の目安を満たし、既存テストが全件通る。
+- **実装状況（2026-12-07）**:
+  - **分割（挙動は変えない機械的な移動）**: `system_ui/mod.rs` は 6,972 行 → 307 行（いずれも空行込みの物理行数。上の「6,645 行」は空行を除いた数）（`SystemUi` 構造体・`new`・`prepare_dash_frame`・`UiAction`・時計ヘルパ）。残りは `impl SystemUi` を責務ごとの子モジュールへ移した: `pull.rs`（Epoch・階層・ミラー・音声・通報の取り込み）、`dash_sync.rs`（`SharedDashStore` の pull / push・chrome CAS）、`pointer.rs`、`rebuild.rs`、`overlay_ime.rs`（オーバーレイ・公式キーボード・XR IME）、`text_input.rs`、`connection.rs`（接続プロファイル操作とセッション中のナビ門番）、`click/`（`on_click` の前処理と、画面別ハンドラ `nav`・`voice_report`・`worlds`・`step1`・`settings`・`home`）。
+  - **テスト**: 130 件を `system_ui/tests/{report,voice,create,layout,step1,settings,keyboard_ime,sync,nav,chrome,auth_form}.rs` へ移し、共有ヘルパは `tests/mod.rs`。移動前後でクライアント全体 793 件（`system_ui` 以外を含む。移動前も 793 件を実測）が全件通り、網羅性の代替テスト `tests/click_coverage.rs` を足して 794 件。
+  - **非保証（残件）**: ① `on_click` は画面別ハンドラを順に試す形になり、`WidgetId` の網羅性をコンパイラが検査しなくなった。代わりに `click_coverage` が、全 `WidgetId` が `click/` のどこかに載っていることをソース走査で確認する（アームの中身の正しさまでは保証しない）。未処理の ID は no-op クリックになる。② 画面ごとに状態を持つ状態機械への分割ではなく、`SystemUi`（1 つの可変状態）に対する責務別 `impl` の分割にとどまる。`dash/state.rs`（空行込み 2,053 行）の接続・資格情報・入室の状態遷移は未着手で、`surface/desktop/` の肥大も本件の範囲外。
 
 ### 8. 状態表現の並走を縮める（W7 · -1）
 
