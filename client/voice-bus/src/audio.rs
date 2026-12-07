@@ -16,15 +16,19 @@
 //!   caller.
 //! - Rejections are aggregated and logged every [`GATE_LOG_INTERVAL`] (counts only; no audio,
 //!   keys or URLs); the same counters go to [`VoiceEnv::on_rx_stats`].
+//! - A lost or unavailable playback stream is reopened by the voice thread (backoff) and its
+//!   loss / reopen is logged; see `OutputWatch`.
 //!
 //! Non-guarantees: delivery or ordering on the wire, latency over WAN (TCP), device selection UI
-//! (x0152), that the OS grants microphone access, and `ZENOH` ACL decisions.
+//! (x0152), that the OS grants microphone access, `ZENOH` ACL decisions, and microphone recovery
+//! (a lost capture stream is logged only; reopening it needs a new transmit approval).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use alchemy_audio_io::backend::{DeviceEvent, OutputHealth};
 use alchemy_audio_io::engine::VoiceIo;
 use alchemy_audio_io::FRAME_SAMPLES;
 use alchemy_protocol::{
@@ -241,6 +245,7 @@ pub(crate) fn run_voice_loop(
     let mut ticks = 0u32;
     let mut next = Instant::now();
     let mut next_log = Instant::now() + GATE_LOG_INTERVAL;
+    let mut output = OutputWatch::new(Instant::now());
     loop {
         if env.control().lifecycle() != id || stop.load(Ordering::Acquire) {
             break;
@@ -259,10 +264,11 @@ pub(crate) fn run_voice_loop(
         }
         ticks = ticks.wrapping_add(1);
         if ticks.is_multiple_of(MAINTENANCE_TICKS) {
-            maintenance(env, &rx, &mut io);
+            maintenance(env, &rx, &mut io, &mut output);
         }
         if Instant::now() >= next_log {
             next_log = Instant::now() + GATE_LOG_INTERVAL;
+            output.log_status(&io, Instant::now());
             let t = tx.take_stats();
             if t.frames_sent
                 + t.checkpoints_sent
@@ -322,9 +328,154 @@ pub(crate) fn voice_tick(
     step
 }
 
-fn maintenance(env: &dyn VoiceEnv, rx: &Mutex<RxPipeline>, io: &mut VoiceIo) {
-    let _ = io.service();
+/// First wait after a playback reopen attempt; doubles per attempt up to [`REOPEN_BACKOFF_MAX`].
+const REOPEN_BACKOFF_MIN: Duration = Duration::from_secs(1);
+const REOPEN_BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// A reopened stream resets the backoff only after it stayed up this long, so a stream that
+/// opens fine and dies again at once cannot make the thread reopen it in a tight loop.
+const REOPEN_STABLE: Duration = Duration::from_secs(30);
+/// Minimum spacing of the "playback counters moved" status line.
+const STATUS_LOG_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Keeps playback alive and visible (#497). Owned by the voice thread.
+///
+/// Guarantees: a lost or unavailable playback stream is reopened (the first attempt at once,
+/// then with exponential backoff up to [`REOPEN_BACKOFF_MAX`], also between reopens that
+/// succeed but do not last, see [`REOPEN_STABLE`]); loss is logged at WARN where it is noticed
+/// (with the dead stream's counters), a failed first reopen at WARN, a reopen at INFO; while
+/// playback is up, moved xrun / transient-error counters are logged at most once per
+/// [`STATUS_LOG_INTERVAL`].
+///
+/// Non-guarantees: that a reopen succeeds (no device, host down), that audio queued for the lost
+/// stream is replayed (it is dropped), and capture recovery: a lost microphone is only logged,
+/// because reopening it needs a new explicit transmit approval ([`VoiceIo::reopen_input`]).
+struct OutputWatch {
+    /// Reopen attempts since playback last stayed up for [`REOPEN_STABLE`].
+    attempts: u32,
+    next_try: Instant,
+    reopened: u64,
+    /// When the last successful reopen happened, until it counted as stable.
+    up_since: Option<Instant>,
+    logged: OutputHealth,
+    /// The value of `reopened` when the stream `logged` belongs to was opened.
+    logged_generation: u64,
+    next_status: Instant,
+}
+
+impl OutputWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            attempts: 0,
+            next_try: now,
+            reopened: 0,
+            up_since: None,
+            logged: OutputHealth::default(),
+            logged_generation: 0,
+            next_status: now,
+        }
+    }
+
+    /// Wait after attempt number `attempts` (1 = the first): 1 s, 2 s, 4 s, … up to the maximum.
+    fn backoff(attempts: u32) -> Duration {
+        REOPEN_BACKOFF_MIN
+            .saturating_mul(1u32 << attempts.saturating_sub(1).min(5))
+            .min(REOPEN_BACKOFF_MAX)
+    }
+
+    /// Reopen playback when it is down and its retry time has come (maintenance tick).
+    fn recover(&mut self, io: &mut VoiceIo, now: Instant) {
+        if io.output_state().is_active() {
+            if self
+                .up_since
+                .is_some_and(|t| now.saturating_duration_since(t) >= REOPEN_STABLE)
+            {
+                self.attempts = 0;
+                self.up_since = None;
+                self.next_try = now;
+            }
+            return;
+        }
+        self.up_since = None;
+        if now < self.next_try {
+            return;
+        }
+        self.attempts += 1;
+        self.next_try = now + Self::backoff(self.attempts);
+        match io.reopen_output() {
+            Ok(()) => {
+                self.reopened += 1;
+                self.up_since = Some(now);
+                log::info!(
+                    "voice io: playback stream reopened (output_active=true reopened={})",
+                    self.reopened
+                );
+            }
+            Err(err) => {
+                // The first failure is the news; the retries every <= 30 s are not.
+                if self.attempts == 1 {
+                    log::warn!("voice io: playback reopen failed ({err}); will keep retrying");
+                } else {
+                    log::debug!(
+                        "voice io: playback reopen failed ({err}); attempt {}",
+                        self.attempts
+                    );
+                }
+            }
+        }
+    }
+
+    /// Log the playback counters when they moved (at most once per [`STATUS_LOG_INTERVAL`]).
+    fn log_status(&mut self, io: &VoiceIo, now: Instant) {
+        let health = io.output_health();
+        // A reopened stream counts from zero again: that is a new baseline, not news.
+        if self.logged_generation != self.reopened {
+            self.logged = OutputHealth::default();
+            self.logged_generation = self.reopened;
+        }
+        let moved = health.xruns > self.logged.xruns
+            || health.transient_errors > self.logged.transient_errors;
+        if !io.output_state().is_active() || !moved || now < self.next_status {
+            return;
+        }
+        self.logged = health;
+        self.next_status = now + STATUS_LOG_INTERVAL;
+        log::info!(
+            "voice io: output_active=true xruns={} transient_errors={} reopened={}",
+            health.xruns,
+            health.transient_errors,
+            self.reopened
+        );
+    }
+}
+
+fn maintenance(
+    env: &dyn VoiceEnv,
+    rx: &Mutex<RxPipeline>,
+    io: &mut VoiceIo,
+    output: &mut OutputWatch,
+) {
+    let (mut output_lost, mut input_lost) = (false, false);
+    for ev in io.service() {
+        match ev {
+            DeviceEvent::OutputLost => output_lost = true,
+            DeviceEvent::InputLost => input_lost = true,
+            _ => {}
+        }
+    }
+    // Playback loss used to be silent: listeners just heard nothing (#497).
+    if output_lost {
+        let h = io.output_health();
+        log::warn!(
+            "voice io: playback stream lost (xruns={} transient_errors={})",
+            h.xruns,
+            h.transient_errors
+        );
+    }
+    if input_lost {
+        log::warn!("voice io: capture stream lost");
+    }
     let now = Instant::now();
+    output.recover(io, now);
     rx.lock().unwrap_or_else(|p| p.into_inner()).gc(env, now);
     env.ring()
         .lock()
@@ -337,8 +488,114 @@ mod tests {
     use super::*;
     use crate::test_support::{shared_device_factory as factory, speech, MockEnv};
     use crate::voice_control::SilenceReason;
+    use alchemy_audio_io::error::DeviceFault;
     use alchemy_audio_io::null::NullAudioBackend;
 
+    /// A `VoiceIo` on a shared headless device that claims to be hardware, plus the device.
+    fn io_with_device() -> (VoiceIo, Arc<Mutex<NullAudioBackend>>) {
+        let dev = Arc::new(Mutex::new(NullAudioBackend::new()));
+        let io = factory(Arc::clone(&dev))();
+        (io, dev)
+    }
+
+    fn lose_output(io: &mut VoiceIo, dev: &Mutex<NullAudioBackend>) {
+        dev.lock()
+            .unwrap()
+            .inject_event(alchemy_audio_io::backend::DeviceEvent::OutputLost);
+        io.service();
+        assert!(!io.output_state().is_active());
+    }
+
+    #[test]
+    fn lost_playback_is_reopened_at_once() {
+        // #497: a lost output stream used to stay lost for the rest of the session.
+        let (mut io, dev) = io_with_device();
+        lose_output(&mut io, &dev);
+        let t0 = Instant::now();
+        let mut watch = OutputWatch::new(t0);
+        watch.recover(&mut io, t0);
+        assert!(io.output_state().is_active());
+        assert_eq!(watch.reopened, 1);
+        // Nothing to do while playback is up.
+        watch.recover(&mut io, t0 + Duration::from_secs(1));
+        assert_eq!(watch.reopened, 1);
+    }
+
+    #[test]
+    fn failed_playback_reopens_back_off_and_then_succeed() {
+        let (mut io, dev) = io_with_device();
+        lose_output(&mut io, &dev);
+        dev.lock()
+            .unwrap()
+            .fail_opens_with(Some(DeviceFault::NotFound));
+        let t0 = Instant::now();
+        let mut watch = OutputWatch::new(t0);
+
+        watch.recover(&mut io, t0);
+        assert_eq!(watch.attempts, 1);
+        watch.recover(&mut io, t0 + REOPEN_BACKOFF_MIN / 2);
+        assert_eq!(watch.attempts, 1, "not retried before the backoff elapsed");
+        let t1 = t0 + OutputWatch::backoff(1);
+        watch.recover(&mut io, t1);
+        assert_eq!(watch.attempts, 2);
+        assert!(!io.output_state().is_active());
+
+        dev.lock().unwrap().fail_opens_with(None);
+        watch.recover(&mut io, t1 + OutputWatch::backoff(2));
+        assert!(io.output_state().is_active());
+        assert_eq!(watch.reopened, 1);
+    }
+
+    #[test]
+    fn a_reopen_that_does_not_last_keeps_the_backoff() {
+        // Opens fine, dies again at once: must not turn into a reopen every tick.
+        let (mut io, dev) = io_with_device();
+        let t0 = Instant::now();
+        let mut watch = OutputWatch::new(t0);
+        let mut now = t0;
+        let mut reopens = Vec::new();
+        for _ in 0..4 {
+            lose_output(&mut io, &dev);
+            // The next maintenance ticks, 1 s apart, until the watch reopens.
+            let mut ticks = 0;
+            while !io.output_state().is_active() {
+                watch.recover(&mut io, now);
+                if !io.output_state().is_active() {
+                    now += Duration::from_secs(1);
+                    ticks += 1;
+                }
+            }
+            reopens.push(ticks);
+        }
+        // Immediate for the first loss, then the backoff of 1 s, 2 s and 4 s (ticks 1 s apart).
+        assert_eq!(reopens, [0, 1, 2, 4], "{reopens:?}");
+        assert_eq!(watch.reopened, 4);
+    }
+
+    #[test]
+    fn a_reopen_that_stays_up_resets_the_backoff() {
+        let (mut io, dev) = io_with_device();
+        let t0 = Instant::now();
+        let mut watch = OutputWatch::new(t0);
+        lose_output(&mut io, &dev);
+        watch.recover(&mut io, t0);
+        assert_eq!(watch.attempts, 1);
+        watch.recover(&mut io, t0 + REOPEN_STABLE / 2);
+        assert_eq!(watch.attempts, 1, "not stable yet");
+        let t1 = t0 + REOPEN_STABLE;
+        watch.recover(&mut io, t1);
+        assert_eq!(watch.attempts, 0, "stayed up: healthy again");
+        lose_output(&mut io, &dev);
+        watch.recover(&mut io, t1);
+        assert!(io.output_state().is_active(), "reopened at once again");
+    }
+
+    #[test]
+    fn reopen_backoff_is_bounded() {
+        assert_eq!(OutputWatch::backoff(1), REOPEN_BACKOFF_MIN);
+        assert_eq!(OutputWatch::backoff(2), 2 * REOPEN_BACKOFF_MIN);
+        assert_eq!(OutputWatch::backoff(u32::MAX), REOPEN_BACKOFF_MAX);
+    }
     fn peer_config(listen_port: Option<u16>, connect_port: Option<u16>) -> zenoh::Config {
         let mut config = zenoh::Config::default();
         config.insert_json5("mode", r#""peer""#).expect("mode");

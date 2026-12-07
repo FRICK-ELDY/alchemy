@@ -31,8 +31,8 @@
 use alchemy_audio_core::limiter::{LimiterConfig, PeakLimiter};
 
 use crate::backend::{
-    AudioBackend, BackendKind, DeviceEvent, DeviceInfo, DeviceSelector, InputStream, OutputStream,
-    StreamInfo,
+    AudioBackend, BackendKind, DeviceEvent, DeviceInfo, DeviceSelector, InputStream, OutputHealth,
+    OutputStream, StreamInfo,
 };
 use crate::cpal_backend::CpalBackend;
 use crate::error::{AudioError, CodecError, DeviceFault};
@@ -462,6 +462,19 @@ impl VoiceIo {
     pub fn select_output(&mut self, sel: DeviceSelector) -> Result<(), AudioError> {
         self.output_sel = sel.clone();
         self.apply_output(&sel)
+    }
+
+    /// Rebuild the playback stream with the current selection (recovery after loss). Playback
+    /// has no gate: nothing leaves the machine through it.
+    pub fn reopen_output(&mut self) -> Result<(), AudioError> {
+        let sel = self.output_sel.clone();
+        self.apply_output(&sel)
+    }
+
+    /// Counters of the playback stream, still readable after it was lost (see
+    /// [`AudioBackend::output_health`]).
+    pub fn output_health(&self) -> OutputHealth {
+        self.backend.output_health()
     }
 
     /// Explicit user approval to transmit. Refused without an active, real input stream.
@@ -1209,6 +1222,22 @@ mod tests {
         assert_eq!(io.gate_state(), GateState::Open);
         let f = vec![0.0; FRAME_SAMPLES];
         assert!(!io.play_stereo(&f, &f));
+    }
+
+    #[test]
+    fn lost_output_can_be_reopened_without_touching_the_gate() {
+        // #497: after OutputLost the voice thread reopens playback itself.
+        let (mut io, _r, dev) = open_fake(None);
+        io.approve_transmit().unwrap();
+        dev.with(|b| b.inject_event(DeviceEvent::OutputLost));
+        io.service();
+        assert!(!io.output_state().is_active());
+
+        io.reopen_output().unwrap();
+        assert!(io.output_state().is_active());
+        assert_eq!(io.gate_state(), GateState::Open, "playback has no gate");
+        let f = vec![0.0; FRAME_SAMPLES];
+        assert!(io.play_stereo(&f, &f), "playback works again");
     }
 
     #[test]
