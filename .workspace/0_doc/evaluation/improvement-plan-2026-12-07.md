@@ -60,6 +60,10 @@
   2. Ash の修正版への更新は、**人の承認を得てから**行う。認可に関わるため、更新 PR は自動で作らない。
   3. 更新後、既存テストと監査を両サービスで再実行する。監査ゲートは緩めない。
 - **完了条件**: 両サービスの `hex.audit` が通る（承認後）。
+- **対応状況（2026-12-07・承認済み）**:
+  - **影響判定**: 対象は `Ash.Actions.Action`（generic action の実行）。`world-server/lib`・`auth-server/lib` に `action :name, :type` 形式の generic action は無く、`policies` ブロックも無い。現行コードでは該当経路を通らない（悪用経路なし）。
+  - **更新**: 修正版は `ash 3.39.2`（`mix.exs` の `~> 3.39` の範囲内）。`mix deps.update ash` で world・auth の `mix.lock` のみ更新（`ash 3.39.1 → 3.39.2`、推移依存 `spark 2.7.10 → 2.7.11`）。`mix.exs`・監査ゲートは変更なし。
+  - **検証**: 両サービスで `mix hex.audit`（勧告なし）・`format`・`compile --warnings-as-errors`・`credo --strict`・`mix test`（auth 200 件 green。world は P1-3 の既知 3 件のみ）。
 
 ### 5. OpenSSL・cmake の前提を揃える（W3 · -2、W12 · -1）
 
