@@ -2867,7 +2867,8 @@ mod tests {
     #[test]
     fn a_bottom_tab_press_dismisses_the_report_dialog_instead_of_navigating() {
         let mut ui = ui_with_report_modal();
-        let rect = chrome_hit_rect(&ui, WidgetId::TabSettings).expect("settings tab");
+        // A tab other than the current one: navigating would change `state.tab`.
+        let rect = chrome_hit_rect(&ui, WidgetId::TabHome).expect("home tab");
         let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
         assert_eq!(action, UiAction::Report(ReportOp::Close));
         assert_eq!(

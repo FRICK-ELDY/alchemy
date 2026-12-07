@@ -171,15 +171,22 @@ impl VoiceClipRingBuffer {
         let window = self.config.window;
         let (mut target, mut own) = (0usize, 0usize);
         for s in &self.streams {
+            // Only streams that count are scanned (a room of 30 holds mostly unrelated ones).
+            let counted = match s.origin {
+                Origin::Received => s.sender_sub == target_sender_sub,
+                Origin::Sent => true,
+            };
+            if !counted {
+                continue;
+            }
             let n = s
                 .frames
                 .iter()
                 .filter(|f| !expired(now, f.arrived, window))
                 .count();
             match s.origin {
-                Origin::Received if s.sender_sub == target_sender_sub => target += n,
+                Origin::Received => target += n,
                 Origin::Sent => own += n,
-                Origin::Received => {}
             }
         }
         (target, own)

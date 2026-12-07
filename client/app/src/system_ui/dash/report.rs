@@ -481,7 +481,7 @@ fn failed_step(
     title(view, cx, y0, cw, "Report not sent");
     view.push_label(
         Rect::new(cx, y0 + 32.0, cw, 20.0),
-        format!("Reason: {summary}"),
+        format!("Problem: {summary}"),
         WARN,
         1.1,
     );

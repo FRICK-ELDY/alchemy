@@ -136,6 +136,8 @@ struct Frozen {
     source: ClipSource,
     /// `DraftMeta::id` of the kept draft this was cut from (`source == Draft`).
     draft_id: Option<u64>,
+    /// `Inner::room_epoch` when cut: a live cut is only valid within that stay in the room.
+    room_epoch: u64,
     target_frames: usize,
     own_frames: usize,
 }
@@ -220,6 +222,9 @@ struct Inner {
     attempts: u64,
     /// Monotone id source for kept drafts (see `DraftMeta::id`).
     drafts_kept: u64,
+    /// Bumped on every Leave / sign-out. Live cuts and Presence reads carry the value they were
+    /// taken at, so neither can outlive the stay in the room they belong to.
+    room_epoch: u64,
 }
 
 /// Step shown by the modal.
@@ -339,10 +344,32 @@ impl ReportFlow {
         subs: impl Iterator<Item = &'a str>,
         now: Instant,
     ) {
+        let epoch = self.room_epoch();
+        self.note_presence_at(epoch, room_id, subs, now);
+    }
+
+    /// The current stay-in-room counter; read it **before** collecting what Presence says and
+    /// hand it to [`Self::note_presence_at`].
+    pub fn room_epoch(&self) -> u64 {
+        self.inner().room_epoch
+    }
+
+    /// [`Self::note_presence`] for a Presence read at `epoch`: when the room was left since, the
+    /// stale peer list is dropped instead of marking the old room's peers present again.
+    pub fn note_presence_at<'a>(
+        &self,
+        epoch: u64,
+        room_id: &str,
+        subs: impl Iterator<Item = &'a str>,
+        now: Instant,
+    ) {
         if room_id.is_empty() {
             return;
         }
         let mut g = self.inner();
+        if g.room_epoch != epoch {
+            return;
+        }
         for r in g.recent.iter_mut().filter(|r| r.room_id == room_id) {
             r.present = false;
         }
@@ -357,15 +384,17 @@ impl ReportFlow {
     /// its bytes until it finishes, at most one HTTP timeout.)
     pub fn on_room_left(&self) {
         let mut g = self.inner();
+        g.room_epoch += 1;
         for r in &mut g.recent {
             r.present = false;
         }
-        unfreeze_unbacked(&mut g, false, true);
+        unfreeze_unbacked(&mut g);
     }
 
     /// Sign-out / account switch: forget everything of the previous account.
     pub fn reset(&self) {
         let mut g = self.inner();
+        g.room_epoch += 1;
         g.recent.clear();
         g.draft = None;
         g.session = None; // drops (and wipes) a frozen body
@@ -571,7 +600,7 @@ impl ReportFlow {
         let mut g = self.inner();
         g.draft = None;
         self.ring().release_draft();
-        unfreeze_unbacked(&mut g, true, false);
+        unfreeze_unbacked(&mut g);
     }
 
     // ---- freeze / availability -------------------------------------------------------------
@@ -621,10 +650,12 @@ impl ReportFlow {
         own: bool,
         now: Instant,
     ) -> Frozen {
+        let room_epoch = g.room_epoch;
         let none = || Frozen {
             body: Arc::new(Vec::new()),
             source: ClipSource::None,
             draft_id: None,
+            room_epoch,
             target_frames: 0,
             own_frames: 0,
         };
@@ -656,6 +687,7 @@ impl ReportFlow {
                 .as_ref()
                 .map(|m| m.id)
                 .filter(|_| avail.source == ClipSource::Draft),
+            room_epoch,
             target_frames: tf,
             own_frames: of,
         }
@@ -668,6 +700,8 @@ impl ReportFlow {
     pub fn begin_send(&self, world_url: String, access_token: String) -> Result<SendJob, Refused> {
         let mut guard = self.inner();
         let g: &mut Inner = &mut guard;
+        // A copy whose source is gone is dropped here too, so a stale Retry cannot send it.
+        unfreeze_unbacked(g);
         let attempt = g.attempts + 1;
         let s = g.session.as_mut().ok_or(Refused::NoSession)?;
         let ok = match &s.step {
@@ -791,9 +825,9 @@ impl ReportFlow {
                 g.draft = None;
             }
         }
-        // An expired draft takes the copy frozen from it along.
-        let draft_ok = g.draft.is_some();
-        unfreeze_unbacked(&mut g, true, draft_ok);
+        // An expired draft, or a live cut of a room since left (a send that was in flight during
+        // the Leave and then failed), takes its frozen copy along.
+        unfreeze_unbacked(&mut g);
         let g = g;
         let draft = g.draft.as_ref().and_then(|m| {
             let secs = self.ring().draft_remaining(now)?.as_secs();
@@ -881,6 +915,16 @@ impl ReportFlow {
     }
 }
 
+impl Drop for SendJob {
+    fn drop(&mut self) {
+        // The worker usually holds the last reference once the dialog released its frozen copy
+        // (success): wipe the bytes then. A failed send leaves the dialog's copy alive for Retry.
+        if let Some(v) = Arc::get_mut(&mut self.body) {
+            v.fill(0);
+        }
+    }
+}
+
 impl SendJob {
     /// Run the HTTP call and report the result into `flow`. Blocking: call off the UI thread.
     pub fn run(self, flow: &ReportFlow) {
@@ -942,20 +986,23 @@ fn upsert_recent(recent: &mut Vec<Recent>, room_id: &str, sub: &str, now: Instan
 /// (a custom endpoint may carry credentials; they must never reach the screen).
 fn display_dest(url: &str) -> String {
     let url = url.split(['?', '#']).next().unwrap_or_default();
-    let shown = match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            if path.is_empty() {
-                format!("{scheme}://{host}")
-            } else {
-                format!("{scheme}://{host}/{path}")
-            }
-        }
-        None => url.to_owned(),
-    };
+    // With or without a scheme: `[scheme://][userinfo@]host[:port][/path]`.
+    let (scheme, rest) = url.split_once("://").map_or(("", url), |(s, r)| (s, r));
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let mut shown = String::new();
+    if !scheme.is_empty() {
+        shown.push_str(scheme);
+        shown.push_str("://");
+    }
+    shown.push_str(host);
+    if !path.is_empty() {
+        shown.push('/');
+        shown.push_str(path);
+    }
     shown.trim_end_matches('/').to_owned()
 }
+
 /// Own voice can be attached only when the source actually holds some.
 fn own_selectable_in(a: &Avail) -> bool {
     match a.source {
@@ -969,17 +1016,22 @@ fn own_selectable_in(a: &Avail) -> bool {
 /// Confirm / Failed drops the frozen copy (wiped) and its request id and returns to Details, so
 /// the user re-reviews (now without that audio) instead of sending bytes the guarantees no longer
 /// cover.
-fn unfreeze_unbacked(g: &mut Inner, live_ok: bool, draft_ok: bool) {
+fn unfreeze_unbacked(g: &mut Inner) {
+    let (epoch, draft_id) = (g.room_epoch, g.draft.as_ref().map(|m| m.id));
     let Some(s) = g.session.as_mut() else {
         return;
     };
     if !matches!(s.step, Step::Confirm | Step::Failed { .. }) {
         return;
     }
-    let backed = match s.frozen.as_ref().map(|f| f.source) {
-        None | Some(ClipSource::None) => true,
-        Some(ClipSource::Live) => live_ok,
-        Some(ClipSource::Draft) => draft_ok,
+    let backed = match s.frozen.as_ref() {
+        None => true,
+        Some(f) => match f.source {
+            ClipSource::None => true,
+            ClipSource::Live => f.room_epoch == epoch,
+            // Gone (discarded / expired) or replaced by another kept draft.
+            ClipSource::Draft => f.draft_id.is_some() && f.draft_id == draft_id,
+        },
     };
     if !backed {
         s.frozen = None;
@@ -1586,7 +1638,80 @@ mod tests {
             "https://world.test:8443/api"
         );
         assert_eq!(display_dest("http://w"), "http://w");
+        assert_eq!(
+            display_dest("user:secret@world.test/api"),
+            "world.test/api",
+            "also without a scheme"
+        );
     }
+    #[test]
+    fn a_live_copy_does_not_survive_a_leave_that_happened_while_it_was_sending() {
+        let r = rig();
+        feed(&r, "bob", Origin::Received, 50);
+        let now = at(&r, 1_200);
+        to_confirm(&r, now);
+        let job = r.flow.begin_send("w".into(), "t".into()).unwrap();
+        // Kicked mid-send: nothing to unfreeze yet (the bytes are in flight).
+        r.ring.lock().unwrap().leave_room();
+        r.flow.on_room_left();
+        assert_eq!(step(&r, now), StepView::Sending);
+        // The send then fails: the copy of the room we are no longer in goes with it.
+        job.abort(
+            &r.flow,
+            SubmitFailure {
+                retryable: true,
+                summary: "down".into(),
+            },
+        );
+        let v = r.flow.snapshot("w", now).modal.unwrap();
+        assert_eq!(v.step, StepView::Details);
+        assert!(v.frozen.is_none());
+        assert!(matches!(
+            r.flow.begin_send("w".into(), "t".into()),
+            Err(Refused::WrongStep)
+        ));
+    }
+
+    #[test]
+    fn a_retry_that_beats_the_pull_still_cannot_send_a_stale_live_copy() {
+        let r = rig();
+        feed(&r, "bob", Origin::Received, 50);
+        let now = at(&r, 1_200);
+        to_confirm(&r, now);
+        let job = r.flow.begin_send("w".into(), "t".into()).unwrap();
+        r.ring.lock().unwrap().leave_room();
+        r.flow.on_room_left();
+        job.abort(
+            &r.flow,
+            SubmitFailure {
+                retryable: true,
+                summary: "down".into(),
+            },
+        );
+        // No snapshot in between: begin_send itself refuses.
+        assert!(matches!(
+            r.flow.begin_send("w".into(), "t".into()),
+            Err(Refused::WrongStep)
+        ));
+    }
+
+    #[test]
+    fn a_presence_read_before_a_leave_does_not_mark_the_old_room_present_again() {
+        let r = rig();
+        r.flow.note_presence(ROOM, ["bob"].into_iter(), at(&r, 0));
+        let epoch = r.flow.room_epoch();
+        r.flow.on_room_left();
+        // The peer list read at `epoch` arrives after the Leave.
+        r.flow
+            .note_presence_at(epoch, ROOM, ["bob"].into_iter(), at(&r, 10));
+        let rows = r.flow.recent_rows();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].present, "stale Presence is dropped");
+        // A fresh read after the Leave is accepted again.
+        r.flow.note_presence(ROOM, ["bob"].into_iter(), at(&r, 20));
+        assert!(r.flow.recent_rows()[0].present);
+    }
+
     #[test]
     fn a_failed_keep_does_not_cost_an_earlier_draft() {
         let r = rig();

@@ -103,6 +103,9 @@ pub(crate) fn spawn_presence_subscriber(
                         // generation is read under it: a Presence that passed the gate for an old
                         // generation cannot commit after a newer Manifest already moved on (x0151).
                         // Lock order here: presence_gen_rev → manifest_gen_rev (never the reverse).
+                        // x0154: read before any Presence lock (the flow lock is never taken while
+                        // holding one), compared when the peer list is handed over.
+                        let report_epoch = shared.voice.reports.room_epoch();
                         let Ok(mut rev_slot) = shared.presence_gen_rev.lock() else {
                             break 'sample;
                         };
@@ -175,21 +178,16 @@ pub(crate) fn spawn_presence_subscriber(
                         drop(rev_slot);
                         if let Some(subs) = report_subs {
                             // Remember who was here (metadata only) so a report stays possible
-                            // after they or we leave. Leave clears the watermark: a Presence that
-                            // passed the gate but lost the race with a Leave must not mark the
-                            // old room's peers present again.
-                            let still_current = shared
-                                .presence_gen_rev
-                                .lock()
-                                .ok()
-                                .is_some_and(|g| *g == Some(incoming));
-                            if still_current {
-                                shared.voice.reports.note_presence(
-                                    &shared.get_room_id(),
-                                    subs.iter().map(String::as_str),
-                                    std::time::Instant::now(),
-                                );
-                            }
+                            // after they or we leave. The stay counter was read before this
+                            // Presence was evaluated: a Leave in between bumps it, and the flow
+                            // then drops this peer list instead of marking the old room's peers
+                            // present again.
+                            shared.voice.reports.note_presence_at(
+                                report_epoch,
+                                &shared.get_room_id(),
+                                subs.iter().map(String::as_str),
+                                std::time::Instant::now(),
+                            );
                         }
                         if local_sub.is_empty() {
                             if shared.local_user_root() != LOCAL_USER_ROOT_UNSET {
