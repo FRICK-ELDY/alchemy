@@ -7,7 +7,12 @@
 //! prefs (x0129); disk prefs for operator choice, optional `refresh_vault_key`
 //! (OS vault id only), last_login_at (7-day gate); no secrets in logs; prefs
 //! JSON never serializes refresh secret (x00cf).
-//! Non-guarantees: Federation directory; profile JSON / deep-link paste;
+//! Custom scheme-less input never defaults to plaintext for a remote host: only loopback / LAN
+//! hosts keep `http` / `tcp`; everything else expands to `https` / `tls`
+//! ([`expand_custom`]). Explicit remote `http://` / `tcp/` is detectable via the pure
+//! [`endpoint_is_cleartext_remote`] so the UI can require confirmation.
+//! Non-guarantees: Federation directory; DNS-based locality (a hostname resolving to a
+//! private address is still "remote"); profile JSON / deep-link paste;
 //! host-server env sync; vault availability (headless → session-only); Custom
 //! inventing auth./world. subdomains (Official-only layout).
 //!
@@ -18,6 +23,7 @@
 use crate::refresh_vault::{self, RefreshVault};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -156,76 +162,213 @@ impl Endpoints {
     }
 }
 
+/// Split `host[:port]` (authority only: no scheme, no path).
+///
+/// Returns the host in URL form (IPv6 is bracketed) and the raw port text, if any.
+/// Accepts `[::1]:4002`, bare `::1`, and the usual `host` / `host:port`.
+fn split_authority(authority: &str) -> (String, Option<&str>) {
+    // Userinfo (`@`), percent-escapes and backslashes make URL parsers disagree on where the
+    // host is (`192.168.1.5%2eevil.example`, `192.168.1.5:80@evil.example`). Do not guess:
+    // hand back the whole text as an unparseable host so it is never classified as local.
+    if authority.contains(['@', '%', '\\']) {
+        return (authority.to_string(), None);
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        if let Some(close) = after_open.find(']') {
+            let host = format!("[{}]", &after_open[..close]);
+            let rest = &after_open[close + 1..];
+            // Only nothing or `:port` may follow `]` (`[::1]evil.example` is not `[::1]`).
+            return match rest.strip_prefix(':') {
+                Some(port) => (host, Some(port)),
+                None if rest.is_empty() => (host, None),
+                None => (authority.to_string(), None),
+            };
+        }
+    }
+    if authority.matches(':').count() > 1 {
+        // Unbracketed IPv6 literal: no port can be expressed.
+        return (format!("[{authority}]"), None);
+    }
+    match authority.split_once(':') {
+        Some((host, port)) => (host.to_string(), Some(port)),
+        None => (authority.to_string(), None),
+    }
+}
+
+fn ipv4_is_loopback_or_lan(addr: Ipv4Addr) -> bool {
+    // is_private = RFC 1918; is_link_local = 169.254/16.
+    addr.is_loopback() || addr.is_private() || addr.is_link_local()
+}
+
+/// True when `host` (bare or bracketed) is loopback or a LAN address, i.e. a place where
+/// plain http/tcp does not cross the public internet.
+///
+/// Guarantees: only literal `localhost`, loopback (`127/8`, `::1`), RFC 1918, link-local
+/// (`169.254/16`, `fe80::/10`) and IPv6 unique-local (`fc00::/7`) addresses return true.
+/// Fail-closed: anything that is not exactly one of those literals (other hostnames,
+/// `user@host`, percent-escapes, IPv6 zone ids such as `%eth0`, empty) returns false.
+/// Non-guarantees: no DNS resolution — a hostname that resolves to a private address is
+/// still treated as remote.
+pub fn host_is_loopback_or_lan(host: &str) -> bool {
+    let host = host.trim();
+    // Brackets are valid only around an IPv6 literal (`[192.168.1.5]` is not a URL host).
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return inner.parse::<Ipv6Addr>().is_ok_and(ipv6_is_loopback_or_lan);
+    }
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => ipv4_is_loopback_or_lan(a),
+        Ok(IpAddr::V6(a)) => ipv6_is_loopback_or_lan(a),
+        Err(_) => false,
+    }
+}
+
+fn ipv6_is_loopback_or_lan(addr: Ipv6Addr) -> bool {
+    if let Some(v4) = addr.to_ipv4_mapped() {
+        return ipv4_is_loopback_or_lan(v4);
+    }
+    let seg0 = addr.segments()[0];
+    // ::1 · link-local fe80::/10 · unique-local fc00::/7
+    addr.is_loopback() || (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xfe00) == 0xfc00
+}
+
+/// Case-insensitive scheme strip (`HTTPS://` is still https).
+fn strip_scheme_ci<'a>(raw: &'a str, scheme: &str) -> Option<&'a str> {
+    let head = raw.get(..scheme.len())?;
+    head.eq_ignore_ascii_case(scheme)
+        .then(|| &raw[scheme.len()..])
+}
+
+/// Build the four endpoints for one host. `explicit_auth` is the Auth URL when the user
+/// gave a non-default port; world/assets then use the sibling `CUSTOM_*` ports.
+fn endpoints_from_parts(https: bool, host: &str, explicit_auth: Option<String>) -> Endpoints {
+    let http_scheme = if https { "https" } else { "http" };
+    let zenoh_scheme = if https { "tls" } else { "tcp" };
+    let zenoh_connect = format!("{zenoh_scheme}/{host}:{CUSTOM_ZENOH_PORT}");
+    if let Some(auth_url) = explicit_auth {
+        return Endpoints {
+            auth_url,
+            world_url: format!("{http_scheme}://{host}:{CUSTOM_WORLD_PORT}"),
+            assets_url: format!("{http_scheme}://{host}:{CUSTOM_ASSETS_PORT}"),
+            zenoh_connect,
+        };
+    }
+    // Host-only (or default 443/80): http keeps local-dev ports; https = same origin.
+    // Custom does not invent auth./world./assets. subdomains (Official-only layout).
+    if https {
+        return Endpoints {
+            auth_url: format!("https://{host}"),
+            world_url: format!("https://{host}"),
+            assets_url: format!("https://{host}"),
+            zenoh_connect,
+        };
+    }
+    Endpoints {
+        auth_url: format!("http://{host}:{CUSTOM_AUTH_PORT}"),
+        world_url: format!("http://{host}:{CUSTOM_WORLD_PORT}"),
+        assets_url: format!("http://{host}:{CUSTOM_ASSETS_PORT}"),
+        zenoh_connect,
+    }
+}
+
 /// Expand CUSTOM host or Auth base URL into the four service endpoints.
+///
+/// Scheme-less input (`host` / `host:port`) defaults to **encrypted** `https` / `tls`
+/// unless the host is loopback or LAN ([`host_is_loopback_or_lan`]); only those keep the
+/// plain `http` / `tcp` local-dev default. An explicit `http://` is honored as typed —
+/// the caller must gate remote cleartext with [`endpoint_is_cleartext_remote`].
 pub fn expand_custom(input: &str) -> Endpoints {
     let raw = input.trim();
     if raw.is_empty() {
         return Endpoints::custom_localhost();
     }
-    if let Some(rest) = raw
-        .strip_prefix("https://")
-        .or_else(|| raw.strip_prefix("http://"))
-    {
-        let https = raw.starts_with("https://");
-        let host_port = rest.split('/').next().unwrap_or(rest);
-        let host = host_port.split(':').next().unwrap_or(host_port);
-        let port = host_port.split(':').nth(1);
+    let scheme_rest = strip_scheme_ci(raw, "https://")
+        .map(|rest| (true, rest))
+        .or_else(|| strip_scheme_ci(raw, "http://").map(|rest| (false, rest)));
+    if let Some((https, rest)) = scheme_rest {
+        let authority = rest.split('/').next().unwrap_or(rest);
+        let (host, port) = split_authority(authority);
         // :443 / :80 count as "no explicit port" (same-origin reverse-proxy style).
         let default_port = matches!((https, port), (true, Some("443")) | (false, Some("80")));
-        let explicit_non_default_port = port.is_some() && !default_port;
-        let zenoh_scheme = if https { "tls" } else { "tcp" };
-        if explicit_non_default_port {
+        let explicit_auth = (port.is_some() && !default_port)
             // Explicit non-default port: keep auth URL; sibling ports for world/assets.
-            let auth_url = raw.trim_end_matches('/').to_string();
-            return Endpoints {
-                auth_url,
-                world_url: format!(
-                    "http{}://{host}:{CUSTOM_WORLD_PORT}",
-                    if https { "s" } else { "" }
-                ),
-                assets_url: format!(
-                    "http{}://{host}:{CUSTOM_ASSETS_PORT}",
-                    if https { "s" } else { "" }
-                ),
-                zenoh_connect: format!("{zenoh_scheme}/{host}:{CUSTOM_ZENOH_PORT}"),
-            };
-        }
-        // Host-only (or default 443/80): http keeps local-dev ports; https = same origin.
-        // Custom does not invent auth./world./assets. subdomains (Official-only layout).
-        if https {
-            return Endpoints {
-                auth_url: format!("https://{host}"),
-                world_url: format!("https://{host}"),
-                assets_url: format!("https://{host}"),
-                zenoh_connect: format!("{zenoh_scheme}/{host}:{CUSTOM_ZENOH_PORT}"),
-            };
-        }
-        return Endpoints {
-            auth_url: format!("http://{host}:{CUSTOM_AUTH_PORT}"),
-            world_url: format!("http://{host}:{CUSTOM_WORLD_PORT}"),
-            assets_url: format!("http://{host}:{CUSTOM_ASSETS_PORT}"),
-            zenoh_connect: format!("{zenoh_scheme}/{host}:{CUSTOM_ZENOH_PORT}"),
-        };
+            .then(|| raw.trim_end_matches('/').to_string());
+        return endpoints_from_parts(https, &host, explicit_auth);
     }
     // Bare host or `host:port` (no scheme). Explicit port is kept on auth only;
     // world/assets/zenoh still use CUSTOM_* ports on the same host.
-    if let Some((host, port)) = raw.split_once(':') {
-        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
-            return Endpoints {
-                auth_url: format!("http://{host}:{port}"),
-                world_url: format!("http://{host}:{CUSTOM_WORLD_PORT}"),
-                assets_url: format!("http://{host}:{CUSTOM_ASSETS_PORT}"),
-                zenoh_connect: format!("tcp/{host}:{CUSTOM_ZENOH_PORT}"),
-            };
+    let (host, port) = split_authority(raw);
+    let https = !host_is_loopback_or_lan(&host);
+    let http_scheme = if https { "https" } else { "http" };
+    let explicit_auth = port
+        .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        // `host:443` over https is the same-origin default, like an explicit `https://host:443`.
+        .filter(|p| !(https && *p == "443"))
+        .map(|p| format!("{http_scheme}://{host}:{p}"));
+    endpoints_from_parts(https, &host, explicit_auth)
+}
+
+/// Relay locator protocols that encrypt the link (zenoh `tls` / `quic` / `wss`).
+fn zenoh_proto_is_encrypted(proto: &str) -> bool {
+    ["tls", "quic", "wss"]
+        .iter()
+        .any(|p| proto.eq_ignore_ascii_case(p))
+}
+
+/// Host part of a zenoh locator such as `tcp/host:7447` (metadata after `#`/`?` ignored).
+/// Returns `(protocol, host)`.
+fn zenoh_locator_parts(locator: &str) -> Option<(&str, String)> {
+    let locator = locator.split(['#', '?']).next().unwrap_or(locator);
+    let (proto, addr) = locator.trim().split_once('/')?;
+    let (host, _port) = split_authority(addr);
+    Some((proto, host))
+}
+
+/// True when a service URL is not recognizably encrypted and not recognizably local.
+fn service_url_is_cleartext_remote(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() || strip_scheme_ci(url, "https://").is_some() {
+        return false;
+    }
+    match strip_scheme_ci(url, "http://") {
+        Some(rest) => {
+            let authority = rest.split('/').next().unwrap_or(rest);
+            !host_is_loopback_or_lan(&split_authority(authority).0)
         }
+        // `http:evil`, `http:\\evil`, `ws://…`, scheme-less: URL parsers may still read these
+        // as plain http, so anything that is not clearly https is treated as cleartext.
+        None => true,
     }
-    let host = raw.split(':').next().unwrap_or(raw);
-    Endpoints {
-        auth_url: format!("http://{host}:{CUSTOM_AUTH_PORT}"),
-        world_url: format!("http://{host}:{CUSTOM_WORLD_PORT}"),
-        assets_url: format!("http://{host}:{CUSTOM_ASSETS_PORT}"),
-        zenoh_connect: format!("tcp/{host}:{CUSTOM_ZENOH_PORT}"),
+}
+
+/// True when a relay locator is not recognizably encrypted and not recognizably local.
+fn relay_locator_is_cleartext_remote(locator: &str) -> bool {
+    if locator.trim().is_empty() {
+        return false;
     }
+    match zenoh_locator_parts(locator) {
+        Some((proto, host)) => !zenoh_proto_is_encrypted(proto) && !host_is_loopback_or_lan(&host),
+        None => true,
+    }
+}
+
+/// True when connecting with `ep` could send credentials in the clear (login, `/tokens`,
+/// voice reports, relay) to a host that is neither loopback nor LAN.
+///
+/// Guarantees: pure and **allow-list based**. Only `https://` service URLs, `tls` / `quic` /
+/// `wss` relay locators, and literal loopback / LAN hosts (see [`host_is_loopback_or_lan`])
+/// are accepted without confirmation; every other form (`http://` to a remote host, `tcp/` /
+/// `udp/` / `ws/` relay, unknown or malformed scheme, unparseable host) is flagged. Empty
+/// fields are ignored (nothing would be sent).
+/// Non-guarantees: certificate trust for `https` / `tls` is the HTTP / TLS stack's job; no
+/// DNS resolution.
+pub fn endpoint_is_cleartext_remote(ep: &Endpoints) -> bool {
+    [&ep.auth_url, &ep.world_url, &ep.assets_url]
+        .into_iter()
+        .any(|url| service_url_is_cleartext_remote(url))
+        || relay_locator_is_cleartext_remote(&ep.zenoh_connect)
 }
 
 /// Resolve endpoints for Connect / Apply.
@@ -825,6 +968,315 @@ mod tests {
         assert_eq!(ep.auth_url, "http://192.168.1.5:9999");
         assert_eq!(ep.world_url, "http://192.168.1.5:4003");
         assert_eq!(ep.zenoh_connect, "tcp/192.168.1.5:7447");
+    }
+
+    #[test]
+    fn expand_bare_remote_host_defaults_to_https_not_cleartext() {
+        for input in ["example.com", "203.0.113.7", "8.8.8.8", "frick-eldy.com"] {
+            let ep = expand_custom(input);
+            assert!(
+                ep.auth_url.starts_with("https://")
+                    && ep.world_url.starts_with("https://")
+                    && ep.assets_url.starts_with("https://"),
+                "{input}: scheme-less remote host must default to https, got {ep:?}"
+            );
+            assert!(
+                ep.zenoh_connect.starts_with("tls/"),
+                "{input}: scheme-less remote host must default to tls relay, got {ep:?}"
+            );
+            assert!(
+                !endpoint_is_cleartext_remote(&ep),
+                "{input}: default expansion must never be cleartext-remote"
+            );
+        }
+        let ep = expand_custom("example.com");
+        assert_eq!(ep.auth_url, "https://example.com");
+        assert_eq!(ep.zenoh_connect, "tls/example.com:7447");
+    }
+
+    #[test]
+    fn expand_bare_remote_host_with_port_keeps_port_over_https() {
+        let ep = expand_custom("example.com:8443");
+        assert_eq!(ep.auth_url, "https://example.com:8443");
+        assert_eq!(ep.world_url, "https://example.com:4003");
+        assert_eq!(ep.assets_url, "https://example.com:4004");
+        assert_eq!(ep.zenoh_connect, "tls/example.com:7447");
+    }
+
+    #[test]
+    fn expand_bare_local_and_lan_hosts_keep_plain_dev_default() {
+        for input in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.5.5.5",
+            "10.0.0.8",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.10",
+            "169.254.10.20",
+            "::1",
+            "[::1]",
+            "fe80::1",
+            "fd00::5",
+        ] {
+            let ep = expand_custom(input);
+            assert!(
+                ep.auth_url.starts_with("http://"),
+                "{input}: loopback/LAN keeps http dev default, got {ep:?}"
+            );
+            assert!(
+                ep.zenoh_connect.starts_with("tcp/"),
+                "{input}: loopback/LAN keeps tcp relay default, got {ep:?}"
+            );
+            assert!(
+                !endpoint_is_cleartext_remote(&ep),
+                "{input}: loopback/LAN is not cleartext-remote"
+            );
+        }
+    }
+
+    #[test]
+    fn expand_bare_ipv6_loopback_is_bracketed() {
+        let ep = expand_custom("::1");
+        assert_eq!(ep.auth_url, "http://[::1]:4002");
+        assert_eq!(ep.zenoh_connect, "tcp/[::1]:7447");
+        let ep = expand_custom("[::1]:9999");
+        assert_eq!(ep.auth_url, "http://[::1]:9999");
+        assert_eq!(ep.world_url, "http://[::1]:4003");
+    }
+
+    #[test]
+    fn expand_non_rfc1918_neighbours_are_remote() {
+        // Just outside 172.16/12, 192.168/16, 10/8 and 169.254/16; public ranges near them.
+        for input in [
+            "172.15.0.1",
+            "172.32.0.1",
+            "192.169.0.1",
+            "11.0.0.1",
+            "169.253.0.1",
+            "100.64.0.1",
+            "2001:db8::1",
+        ] {
+            let ep = expand_custom(input);
+            assert!(
+                ep.auth_url.starts_with("https://"),
+                "{input}: must be treated as remote (https), got {ep:?}"
+            );
+            assert!(ep.zenoh_connect.starts_with("tls/"), "{input}: {ep:?}");
+        }
+    }
+
+    #[test]
+    fn expand_lookalike_hostnames_are_remote() {
+        for input in [
+            "localhost.evil.example",
+            "127.0.0.1.evil.example",
+            "127.0.0.1@evil.example",
+            "foo.localhost.example",
+        ] {
+            let ep = expand_custom(input);
+            assert!(
+                ep.auth_url.starts_with("https://"),
+                "{input}: lookalike must not get the plain default, got {ep:?}"
+            );
+            assert!(!endpoint_is_cleartext_remote(&ep), "{input}: {ep:?}");
+        }
+    }
+
+    #[test]
+    fn host_parsing_tricks_never_classify_as_local() {
+        // URL parsers read these as a remote host; the LAN prefix is only userinfo / escape.
+        for host in [
+            "192.168.1.5%2eevil.example",
+            "127.0.0.1%2eevil.example",
+            "192.168.1.5:80@evil.example",
+            "192.168.1.5:4002@evil.example",
+            "127.0.0.1@evil.example",
+            "fe80::1%eth0",
+            "[192.168.1.5]",
+            "[localhost]",
+            "[::1]evil.example:4002",
+            "[::1]evil.example",
+            "192.168.1.5\\@evil.example",
+            "",
+            " ",
+        ] {
+            assert!(
+                !host_is_loopback_or_lan(&split_authority(host).0),
+                "{host:?} must not be local"
+            );
+        }
+    }
+
+    #[test]
+    fn parsing_tricks_in_explicit_http_urls_are_flagged_cleartext_remote() {
+        for input in [
+            "http://192.168.1.5:4002@evil.example",
+            "http://192.168.1.5:80@evil.example/",
+            "http://127.0.0.1%2eevil.example",
+            "http://192.168.1.5\\@evil.example",
+            "http://[::1]evil.example:4002",
+        ] {
+            assert!(
+                endpoint_is_cleartext_remote(&expand_custom(input)),
+                "{input} must require confirmation"
+            );
+        }
+    }
+
+    #[test]
+    fn parsing_tricks_in_bare_input_default_to_https() {
+        for input in [
+            "192.168.1.5%2eevil.example",
+            "192.168.1.5:80@evil.example",
+            "127.0.0.1@evil.example:4002",
+        ] {
+            let ep = expand_custom(input);
+            assert!(ep.auth_url.starts_with("https://"), "{input}: got {ep:?}");
+            assert!(ep.zenoh_connect.starts_with("tls/"), "{input}: {ep:?}");
+            assert!(!endpoint_is_cleartext_remote(&ep), "{input}: {ep:?}");
+        }
+    }
+
+    #[test]
+    fn cleartext_remote_is_allow_list_based_for_service_urls() {
+        let base = expand_custom("https://example.com");
+        for url in [
+            "http:evil.example",
+            "http:/evil.example",
+            "http:\\\\evil.example",
+            "ws://evil.example",
+            "ftp://evil.example",
+            "evil.example",
+            "//evil.example",
+        ] {
+            let mut ep = base.clone();
+            ep.auth_url = url.into();
+            assert!(
+                endpoint_is_cleartext_remote(&ep),
+                "{url} is not recognizably https/local and must be flagged"
+            );
+        }
+        let mut ep = base.clone();
+        ep.auth_url = "HTTPS://example.com".into();
+        assert!(!endpoint_is_cleartext_remote(&ep));
+        ep.auth_url = "https://example.com:8443/x".into();
+        assert!(!endpoint_is_cleartext_remote(&ep));
+    }
+
+    #[test]
+    fn cleartext_remote_is_allow_list_based_for_relay_locators() {
+        let base = expand_custom("https://example.com");
+        for locator in [
+            "ws/relay.example.com:7447",
+            "unknown/relay.example.com:7447",
+            "relay.example.com:7447",
+            "tcp/relay.example.com:7447#iface=eth0",
+        ] {
+            let mut ep = base.clone();
+            ep.zenoh_connect = locator.into();
+            assert!(
+                endpoint_is_cleartext_remote(&ep),
+                "{locator} must be flagged"
+            );
+        }
+        for locator in [
+            "tls/relay.example.com:7447",
+            "TLS/relay.example.com:7447",
+            "quic/relay.example.com:7447",
+            "wss/relay.example.com:7447",
+            "tcp/127.0.0.1:7447",
+            "tcp/[::1]:7447",
+            "ws/192.168.1.5:7447",
+        ] {
+            let mut ep = base.clone();
+            ep.zenoh_connect = locator.into();
+            assert!(
+                !endpoint_is_cleartext_remote(&ep),
+                "{locator} must not need confirmation"
+            );
+        }
+    }
+
+    #[test]
+    fn expand_bare_remote_host_443_is_same_origin_like_explicit_https() {
+        assert_eq!(
+            expand_custom("example.com:443"),
+            expand_custom("https://example.com:443")
+        );
+        assert_eq!(
+            expand_custom("example.com:443").world_url,
+            "https://example.com"
+        );
+    }
+
+    #[test]
+    fn expand_explicit_scheme_is_case_insensitive() {
+        assert_eq!(
+            expand_custom("HTTPS://Example.com"),
+            expand_custom("https://Example.com")
+        );
+        assert!(expand_custom("HTTP://127.0.0.1")
+            .auth_url
+            .starts_with("http://"));
+    }
+
+    #[test]
+    fn cleartext_remote_flags_explicit_http_to_remote_hosts() {
+        let ep = expand_custom("http://example.com");
+        assert_eq!(ep.auth_url, "http://example.com:4002");
+        assert!(endpoint_is_cleartext_remote(&ep));
+        assert!(endpoint_is_cleartext_remote(&expand_custom(
+            "http://203.0.113.7:4002"
+        )));
+        assert!(endpoint_is_cleartext_remote(&expand_custom(
+            "http://[2001:db8::1]:4002"
+        )));
+    }
+
+    #[test]
+    fn cleartext_remote_allows_explicit_http_to_local_and_lan() {
+        for input in [
+            "http://127.0.0.1",
+            "http://localhost:4002",
+            "http://192.168.1.5:4002",
+            "http://10.1.2.3",
+            "http://[::1]:4002",
+        ] {
+            assert!(
+                !endpoint_is_cleartext_remote(&expand_custom(input)),
+                "{input} should not need confirmation"
+            );
+        }
+    }
+
+    #[test]
+    fn cleartext_remote_flags_remote_relay_even_with_https_services() {
+        let mut ep = expand_custom("https://example.com");
+        assert!(!endpoint_is_cleartext_remote(&ep));
+        ep.zenoh_connect = "tcp/relay.example.com:7447".into();
+        assert!(endpoint_is_cleartext_remote(&ep));
+        ep.zenoh_connect = "udp/203.0.113.7:7447".into();
+        assert!(endpoint_is_cleartext_remote(&ep));
+        ep.zenoh_connect = "tcp/192.168.1.5:7447".into();
+        assert!(!endpoint_is_cleartext_remote(&ep));
+        ep.zenoh_connect = "tls/relay.example.com:7447".into();
+        assert!(!endpoint_is_cleartext_remote(&ep));
+    }
+
+    #[test]
+    fn cleartext_remote_is_false_for_official_and_default() {
+        assert!(!endpoint_is_cleartext_remote(&Endpoints::official()));
+        assert!(!endpoint_is_cleartext_remote(&Endpoints::custom_localhost()));
+    }
+
+    #[test]
+    fn cleartext_remote_flags_mixed_manual_endpoints() {
+        // Advanced individual mode: one plain remote service is enough.
+        let mut ep = expand_custom("https://example.com");
+        ep.assets_url = "http://assets.example.com".into();
+        assert!(endpoint_is_cleartext_remote(&ep));
     }
 
     #[test]

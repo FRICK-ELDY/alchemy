@@ -436,6 +436,12 @@ impl SystemUi {
             self.state.custom_advanced_open = false;
             self.state.refresh_custom_endpoints_from_host();
         }
+        // Remote plain http/tcp: stay on Step1 until the user confirms (P0-1).
+        if self.state.block_unconfirmed_cleartext_remote() {
+            self.mark_dash_form_dirty();
+            self.rebuild();
+            return UiAction::None;
+        }
         self.state.custom_host_focus = false;
         self.state.custom_endpoint_focus = None;
         self.state.shell = OnboardingShell::Step2Auth;
@@ -514,6 +520,12 @@ impl SystemUi {
             self.state.custom_advanced_open = false;
             self.state.refresh_custom_endpoints_from_host();
         }
+        // Remote plain http/tcp: stay on Settings until the user confirms (P0-1).
+        if self.state.block_unconfirmed_cleartext_remote() {
+            self.mark_dash_form_dirty();
+            self.rebuild();
+            return UiAction::None;
+        }
         self.state.custom_host_focus = false;
         self.state.custom_endpoint_focus = None;
         let need_reauth = self.state.home_logged_in_as.is_some();
@@ -554,12 +566,22 @@ impl SystemUi {
         let Some(profile) = self.state.connection_profiles.get(index).cloned() else {
             return UiAction::None;
         };
+        let draft = self.state.connection_draft();
         self.state.operator = OperatorKind::Custom;
         self.state.custom_endpoints_manual = true;
         self.state.custom_advanced_open = false;
         self.state.custom_host = profile.auth_url.clone();
         self.state.set_custom_endpoints(&profile.endpoints());
-        self.apply_settings_connection_profile()
+        let action = self.apply_settings_connection_profile();
+        if action == UiAction::None {
+            // Blocked (unconfirmed remote cleartext): the selection was not applied, so
+            // "Current" must keep showing the real connection. Pressing Use again resolves
+            // to the same endpoints and passes the gate.
+            self.state.restore_connection_draft(draft);
+            self.mark_dash_form_dirty();
+            self.rebuild();
+        }
+        action
     }
 
     /// Pull from a dash store (testable without full [`SharedState`]).
@@ -910,6 +932,7 @@ impl SystemUi {
     }
 
     fn rebuild_dash(&mut self, rebuild_page_overlay: bool) {
+        self.state.discard_cleartext_remote_if_off_screen();
         self.state.clamp_settings_scroll();
         self.state.clamp_organizing_scroll();
         // Heal itself lives in build_chrome_view; we only notice stale Room so
@@ -3337,6 +3360,310 @@ mod tests {
             crate::operator_prefs::expand_custom("192.168.1.10"),
             "Direct connect must keep expand_custom host expansion"
         );
+    }
+
+    fn step1_direct_connect_ui(host: &str) -> (SystemUi, f32, f32) {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.custom_host = host.into();
+        ui.rebuild();
+        let rect = page_hit_rect(&ui, WidgetId::OperatorCustom).expect("direct connect");
+        (ui, rect.x + 1.0, rect.y + 1.0)
+    }
+
+    #[test]
+    fn step1_direct_connect_bare_remote_host_is_https_without_confirmation() {
+        let (mut ui, x, y) = step1_direct_connect_ui("example.com");
+        let action = ui.on_click(x, y);
+        assert_eq!(action, UiAction::ApplyOperatorEndpoints);
+        assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+        let ep = ui.state.current_connection_endpoints();
+        assert_eq!(ep.auth_url, "https://example.com");
+        assert!(ui.state.cleartext_remote_pending.is_none());
+    }
+
+    #[test]
+    fn step1_direct_connect_explicit_remote_http_needs_second_press() {
+        let (mut ui, x, y) = step1_direct_connect_ui("http://example.com");
+        let first = ui.on_click(x, y);
+        assert_eq!(
+            first,
+            UiAction::None,
+            "remote http must not connect at once"
+        );
+        assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+        assert!(ui.state.cleartext_remote_pending.is_some());
+        assert!(ui.state.cleartext_remote_warning().is_some());
+        ui.rebuild();
+        // Step1 does not draw `home_status`: the warning must be painted on the page itself.
+        assert!(
+            page_label_contains(&ui, "Press again to confirm"),
+            "blocked Connect must show a visible warning on Step1"
+        );
+        let rect = page_hit_rect(&ui, WidgetId::OperatorCustom).expect("direct connect");
+        let second = ui.on_click(rect.x + 1.0, rect.y + 1.0);
+        assert_eq!(second, UiAction::ApplyOperatorEndpoints);
+        assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+        assert!(ui.state.cleartext_remote_pending.is_none());
+    }
+
+    fn page_label_contains(ui: &SystemUi, needle: &str) -> bool {
+        ui.page_overlay().is_some_and(|p| {
+            p.meta.iter().any(|m| {
+                m.label
+                    .as_ref()
+                    .is_some_and(|l| l.text.as_str().contains(needle))
+            })
+        })
+    }
+
+    #[test]
+    fn step1_enter_key_on_remote_http_needs_second_press() {
+        let (mut ui, _, _) = step1_direct_connect_ui("http://example.com");
+        ui.state.operator = OperatorKind::Custom;
+        assert_eq!(ui.on_home_enter(), UiAction::None);
+        assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+        assert_eq!(ui.on_home_enter(), UiAction::ApplyOperatorEndpoints);
+        assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+    }
+
+    #[test]
+    fn step1_recent_profile_with_remote_http_needs_second_press() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Step1Operator;
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
+            id: "auth:http://plain.example:4002".into(),
+            display_name: "Plain".into(),
+            auth_url: "http://plain.example:4002".into(),
+            world_url: "http://plain.example:4003".into(),
+            assets_url: "http://plain.example:4004".into(),
+            zenoh_connect: "tcp/plain.example:7447".into(),
+            last_used: 1,
+        }];
+        ui.rebuild();
+        let rect = page_hit_rect(&ui, WidgetId::OperatorRecentConnect0).expect("recent connect");
+        assert_eq!(ui.on_click(rect.x + 1.0, rect.y + 1.0), UiAction::None);
+        assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+        ui.rebuild();
+        let rect = page_hit_rect(&ui, WidgetId::OperatorRecentConnect0).expect("recent connect");
+        assert_eq!(
+            ui.on_click(rect.x + 1.0, rect.y + 1.0),
+            UiAction::ApplyOperatorEndpoints
+        );
+        assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+    }
+
+    #[test]
+    fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_session_actions_enabled = true;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.custom_host = "http://lab.example".into();
+        ui.state.refresh_custom_endpoints_from_host();
+        // Recent rows push Apply well below the section header.
+        ui.state.connection_profiles = (0..3)
+            .map(|i| crate::operator_prefs::ConnectionProfile {
+                id: format!("auth:https://r{i}.example"),
+                display_name: format!("R{i}"),
+                auth_url: format!("https://r{i}.example"),
+                world_url: format!("https://r{i}.example"),
+                assets_url: format!("https://r{i}.example"),
+                zenoh_connect: format!("tls/r{i}.example:7447"),
+                last_used: i as u64,
+            })
+            .collect();
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.scroll_settings_by(720.0);
+        ui.rebuild();
+        let apply = |ui: &SystemUi| {
+            ui.settings_overlay()
+                .expect("settings")
+                .hits
+                .iter()
+                .find(|h| h.widget == WidgetId::SettingsConnApply)
+                .map(|h| h.rect)
+                .expect("apply")
+        };
+        let r = apply(&ui);
+        assert_eq!(ui.on_click(r[0] + 1.0, r[1] + 1.0), UiAction::None);
+        assert_eq!(ui.state.shell, OnboardingShell::Dash);
+        ui.rebuild();
+        // The warning must sit right above the Apply row (Recent rows can push Apply far
+        // below the section header), not just exist somewhere in the page.
+        let settings = ui.settings_overlay().expect("settings");
+        let apply_rect = apply(&ui);
+        let near_apply = settings
+            .paint
+            .prims
+            .iter()
+            .zip(settings.meta.iter())
+            .filter(|(_, m)| {
+                m.label
+                    .as_ref()
+                    .is_some_and(|l| l.text.as_str().contains("Press again to confirm"))
+            })
+            .any(|(p, _)| {
+                let gap = apply_rect[1] - p.rect[1];
+                (0.0..=40.0).contains(&gap)
+            });
+        assert!(
+            near_apply,
+            "blocked Apply must show its warning within 40px above the Apply row"
+        );
+        let r = apply(&ui);
+        assert_eq!(
+            ui.on_click(r[0] + 1.0, r[1] + 1.0),
+            UiAction::ApplyOperatorEndpoints
+        );
+    }
+
+    #[test]
+    fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_session_actions_enabled = true;
+        ui.state.operator = OperatorKind::Official;
+        ui.state.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
+            id: "auth:http://plain.example:4002".into(),
+            display_name: "Plain".into(),
+            auth_url: "http://plain.example:4002".into(),
+            world_url: "http://plain.example:4003".into(),
+            assets_url: "http://plain.example:4004".into(),
+            zenoh_connect: "tcp/plain.example:7447".into(),
+            last_used: 1,
+        }];
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.state.scroll_settings_by(720.0);
+        ui.rebuild();
+        let use_rect = |ui: &SystemUi| {
+            ui.settings_overlay()
+                .expect("settings")
+                .hits
+                .iter()
+                .find(|h| h.widget == WidgetId::SettingsConnRecent0)
+                .map(|h| h.rect)
+                .expect("recent use")
+        };
+        let before = ui.state.current_connection_endpoints();
+        let r = use_rect(&ui);
+        assert_eq!(ui.on_click(r[0] + 1.0, r[1] + 1.0), UiAction::None);
+        assert_eq!(
+            ui.state.current_connection_endpoints(),
+            before,
+            "a blocked Use must not change what Current shows"
+        );
+        assert_eq!(ui.state.operator, OperatorKind::Official);
+        assert!(ui.state.cleartext_remote_pending.is_some());
+        ui.rebuild();
+        let row_has_warning = ui
+            .settings_overlay()
+            .expect("settings")
+            .meta
+            .iter()
+            .any(|m| {
+                m.label
+                    .as_ref()
+                    .is_some_and(|l| l.text.as_str().contains("Press again to confirm"))
+            });
+        assert!(row_has_warning, "blocked Recent row must show the warning");
+        let r = use_rect(&ui);
+        assert_eq!(
+            ui.on_click(r[0] + 1.0, r[1] + 1.0),
+            UiAction::ApplyOperatorEndpoints,
+            "second Use on the same row confirms"
+        );
+        assert_eq!(ui.state.operator, OperatorKind::Custom);
+    }
+
+    #[test]
+    fn cleartext_confirmation_does_not_survive_leaving_and_returning() {
+        let mut ui = SystemUi::new();
+        ui.state.open = true;
+        ui.state.shell = OnboardingShell::Dash;
+        ui.state.tab = DashTab::Settings;
+        ui.state.home_session_actions_enabled = true;
+        ui.state.operator = OperatorKind::Custom;
+        ui.state.custom_host = "http://lab.example".into();
+        ui.state.refresh_custom_endpoints_from_host();
+        ui.state.canvas_w = 960.0;
+        ui.state.canvas_h = 540.0;
+        ui.rebuild();
+        assert!(ui.state.block_unconfirmed_cleartext_remote());
+        ui.state.tab = DashTab::Home;
+        ui.rebuild();
+        assert!(ui.state.cleartext_remote_pending.is_none());
+        ui.state.tab = DashTab::Settings;
+        ui.rebuild();
+        assert!(
+            ui.state.cleartext_remote_warning().is_none(),
+            "returning must not revive an old confirmation"
+        );
+        assert!(ui.state.block_unconfirmed_cleartext_remote());
+    }
+
+    #[test]
+    fn cleartext_confirmation_is_discarded_by_edit_and_other_screen_starts_over() {
+        let mut state = DashState {
+            operator: OperatorKind::Custom,
+            custom_host: "http://example.com".into(),
+            ..DashState::default()
+        };
+        state.refresh_custom_endpoints_from_host();
+        assert!(state.block_unconfirmed_cleartext_remote());
+        assert!(state.cleartext_remote_warning().is_some());
+        // Edit then revert: the earlier warning must not count as a confirmation.
+        state.custom_host_focus = true;
+        state.field_select_all = false;
+        state.shell = OnboardingShell::Step1Operator;
+        state.append_home_text("x");
+        state.home_backspace();
+        assert!(state.cleartext_remote_pending.is_none());
+        assert!(
+            state.block_unconfirmed_cleartext_remote(),
+            "re-warns after edit"
+        );
+        // Different screen: not shown there and a press there starts over.
+        state.shell = OnboardingShell::Dash;
+        state.tab = DashTab::Settings;
+        assert!(state.cleartext_remote_warning().is_none());
+        assert!(state.block_unconfirmed_cleartext_remote());
+        assert!(!state.block_unconfirmed_cleartext_remote());
+    }
+
+    #[test]
+    fn step1_direct_connect_editing_host_invalidates_cleartext_confirmation() {
+        let (mut ui, x, y) = step1_direct_connect_ui("http://example.com");
+        assert_eq!(ui.on_click(x, y), UiAction::None);
+        // Different remote host: the earlier confirmation must not carry over.
+        ui.state.custom_host = "http://other.example".into();
+        ui.rebuild();
+        let rect = page_hit_rect(&ui, WidgetId::OperatorCustom).expect("direct connect");
+        assert_eq!(
+            ui.on_click(rect.x + 1.0, rect.y + 1.0),
+            UiAction::None,
+            "changed endpoints need their own confirmation"
+        );
+        assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+    }
+
+    #[test]
+    fn step1_direct_connect_lan_http_needs_no_confirmation() {
+        let (mut ui, x, y) = step1_direct_connect_ui("http://192.168.1.10");
+        assert_eq!(ui.on_click(x, y), UiAction::ApplyOperatorEndpoints);
+        assert!(ui.state.cleartext_remote_pending.is_none());
     }
 
     #[test]

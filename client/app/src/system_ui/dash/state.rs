@@ -13,6 +13,7 @@ use crate::operator_prefs::{
 use crate::spatial_lens::{InteractionLaserConfig, LaserFloatParam};
 use crate::system_ui::voice_ui::VoiceView;
 use crate::turn::{TurnSettings, DEFAULT_SMOOTH_TURN_DEG_PER_SEC, DEFAULT_SNAP_DEGREES};
+
 /// Full-screen onboarding / hub phases (before or instead of classic Dash tabs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnboardingShell {
@@ -186,6 +187,32 @@ impl CustomEndpointField {
     }
 }
 
+/// Warning shown on the Step1 subtitle / directly above the Settings Apply row (and on the
+/// blocked Recent row) while a remote unencrypted connection awaits its confirming second
+/// press.
+pub const CLEARTEXT_REMOTE_WARNING: &str =
+    "Unencrypted link to a remote host. Press again to confirm.";
+
+/// One unconfirmed remote-cleartext Connect / Apply, bound to the screen it was shown on
+/// (see [`DashState::block_unconfirmed_cleartext_remote`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CleartextRemotePending {
+    shell: OnboardingShell,
+    tab: DashTab,
+    endpoints: Endpoints,
+}
+
+/// Connection selection captured before a Settings Use press (see
+/// [`DashState::connection_draft`]).
+#[derive(Clone, Debug)]
+pub struct ConnectionDraft {
+    operator: OperatorKind,
+    custom_host: String,
+    manual: bool,
+    advanced_open: bool,
+    endpoints: Endpoints,
+}
+
 #[derive(Clone, Debug)]
 pub struct DashState {
     pub open: bool,
@@ -267,6 +294,10 @@ pub struct DashState {
     pub custom_zenoh_connect: String,
     /// Focus among Advanced Auth/World/Assets/Relay fields (mutually exclusive with host).
     pub custom_endpoint_focus: Option<CustomEndpointField>,
+    /// Remote cleartext endpoints the user was warned about and has not yet confirmed.
+    /// A repeated Connect / Apply proceeds only with the identical resolved endpoints on the
+    /// same screen; editing any connection field discards it. Never persisted.
+    pub cleartext_remote_pending: Option<CleartextRemotePending>,
     /// Step1 Recent rows (x0128). Not mirrored via SharedDashLogic — each surface
     /// reloads from prefs (Desktop boot/logout/Connect; XR should call
     /// [`DashState::reload_connection_profiles`] when entering Step1).
@@ -435,6 +466,7 @@ impl Default for DashState {
             custom_assets_url: custom_ep.assets_url,
             custom_zenoh_connect: custom_ep.zenoh_connect,
             custom_endpoint_focus: None,
+            cleartext_remote_pending: None,
             connection_profiles: Vec::new(),
             server_operator: false,
             inventory_nodes: Vec::new(),
@@ -1092,6 +1124,18 @@ impl SharedDashLogic {
             s.home_room_id = self.home_room_id.clone();
             changed = true;
         }
+        // A peer surface changed the connection fields: a pending cleartext confirmation
+        // was for the old values.
+        if s.operator != self.operator
+            || s.custom_host != self.custom_host
+            || s.custom_endpoints_manual != self.custom_endpoints_manual
+            || s.custom_auth_url != self.custom_auth_url
+            || s.custom_world_url != self.custom_world_url
+            || s.custom_assets_url != self.custom_assets_url
+            || s.custom_zenoh_connect != self.custom_zenoh_connect
+        {
+            s.cleartext_remote_pending = None;
+        }
         if s.operator != self.operator {
             s.operator = self.operator;
             changed = true;
@@ -1233,6 +1277,8 @@ impl DashState {
 
     /// Easy-host edit path: re-expand 4 fields and leave individual mode (x0127).
     pub fn refresh_custom_endpoints_from_host(&mut self) {
+        // Any edit that re-expands the endpoints discards a pending cleartext confirmation.
+        self.cleartext_remote_pending = None;
         let ep = expand_custom(&self.custom_host);
         self.set_custom_endpoints(&ep);
         self.custom_endpoints_manual = false;
@@ -1274,6 +1320,84 @@ impl DashState {
             self.custom_endpoints_manual,
             &manual,
         )
+    }
+
+    /// Confirmation gate before Connect / Apply (P0-1 · unencrypted link to a remote host).
+    ///
+    /// **Mutates state** (records / consumes [`Self::cleartext_remote_pending`]). Returns
+    /// `true` when the action must **stop** here: the first attempt with remote cleartext
+    /// endpoints ([`crate::operator_prefs::endpoint_is_cleartext_remote`]) is recorded and the
+    /// page shows [`CLEARTEXT_REMOTE_WARNING`] (see [`Self::cleartext_remote_warning`]).
+    /// Repeating on the **same screen** with the identical resolved endpoints proceeds (and
+    /// consumes the confirmation). A confirmation is not shared across screens, and any edit
+    /// that re-expands or changes the endpoint fields discards it. Endpoints that are not
+    /// flagged never block and clear any pending confirmation.
+    pub fn block_unconfirmed_cleartext_remote(&mut self) -> bool {
+        let endpoints = self.current_connection_endpoints();
+        if !crate::operator_prefs::endpoint_is_cleartext_remote(&endpoints) {
+            self.cleartext_remote_pending = None;
+            return false;
+        }
+        let attempt = CleartextRemotePending {
+            shell: self.shell,
+            tab: self.tab,
+            endpoints,
+        };
+        if self.cleartext_remote_pending.as_ref() == Some(&attempt) {
+            self.cleartext_remote_pending = None;
+            return false;
+        }
+        self.cleartext_remote_pending = Some(attempt);
+        true
+    }
+
+    /// Warning to render while a remote-cleartext confirmation is pending on this screen.
+    pub fn cleartext_remote_warning(&self) -> Option<&'static str> {
+        self.cleartext_remote_pending
+            .as_ref()
+            .filter(|p| p.shell == self.shell && p.tab == self.tab)
+            .map(|_| CLEARTEXT_REMOTE_WARNING)
+    }
+
+    /// Like [`Self::cleartext_remote_warning`], but only when the pending confirmation is
+    /// for exactly `ep` (marks the one Recent row that was blocked).
+    pub fn cleartext_remote_warning_for(&self, ep: &Endpoints) -> Option<&'static str> {
+        self.cleartext_remote_pending
+            .as_ref()
+            .filter(|p| p.shell == self.shell && p.tab == self.tab && p.endpoints == *ep)
+            .map(|_| CLEARTEXT_REMOTE_WARNING)
+    }
+
+    /// Drop a pending confirmation once the user is no longer on the screen it was shown on
+    /// (called on every UI rebuild), so returning later starts over.
+    pub fn discard_cleartext_remote_if_off_screen(&mut self) {
+        if self
+            .cleartext_remote_pending
+            .as_ref()
+            .is_some_and(|p| p.shell != self.shell || p.tab != self.tab)
+        {
+            self.cleartext_remote_pending = None;
+        }
+    }
+
+    /// Snapshot of the editable connection selection (Settings Use reverts it when blocked).
+    pub fn connection_draft(&self) -> ConnectionDraft {
+        ConnectionDraft {
+            operator: self.operator,
+            custom_host: self.custom_host.clone(),
+            manual: self.custom_endpoints_manual,
+            advanced_open: self.custom_advanced_open,
+            endpoints: self.custom_endpoints(),
+        }
+    }
+
+    /// Restore a [`ConnectionDraft`] **without** touching a pending cleartext confirmation.
+    pub fn restore_connection_draft(&mut self, draft: ConnectionDraft) {
+        self.operator = draft.operator;
+        self.custom_host = draft.custom_host;
+        self.custom_endpoints_manual = draft.manual;
+        self.custom_advanced_open = draft.advanced_open;
+        self.set_custom_endpoints(&draft.endpoints);
     }
 
     /// Focus Step1 / Settings easy host field (clears Advanced field focus).
@@ -1373,6 +1497,7 @@ impl DashState {
                     }
                 }
                 self.custom_endpoints_manual = true;
+                self.cleartext_remote_pending = None;
                 return;
             }
         }
@@ -1447,6 +1572,7 @@ impl DashState {
                 }
                 if changed {
                     self.custom_endpoints_manual = true;
+                    self.cleartext_remote_pending = None;
                 }
                 return;
             }
