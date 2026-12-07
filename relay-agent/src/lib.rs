@@ -9,12 +9,15 @@
 //! Under loopback/tunnel, peer IP is often `127.0.0.1` so the IP axis is process-wide. Optional
 //! loopback `/metrics` + `room_jti` log correlation (x007a).
 //!
-//! JWKS fetch uses **ureq** (x00d3 / P2-7; no curl subprocess). OpenSSL remains for CSR signing.
+//! JWKS fetch uses **ureq** (x00d3 / P2-7; no curl subprocess). OpenSSL remains for CSR signing
+//! and must be **3.4+** (`x509 -not_before/-not_after`); startup refuses an older or unknown
+//! binary with an explicit error (P1-5, see `openssl_version`).
 //!
 //! Non-guarantees: CCU/QoS, multi-relay discovery, L7 Zenoh proxy, TLS-terminated non-loopback,
 //! distributed rate counters, `X-Forwarded-For`.
 
 mod metrics;
+mod openssl_version;
 mod throughput;
 
 use anyhow::{anyhow, Context, Result};
@@ -305,6 +308,11 @@ pub fn run() -> Result<()> {
         unknown_kid_until: Mutex::new(HashMap::new()),
         throughput: Mutex::new(SubjectThroughput::from_env()),
     });
+
+    // P1-5: fail before serving, not on the first Allocation (older OpenSSL rejects the flags).
+    let openssl_version =
+        openssl_version::ensure_supported(&state.openssl).context("OpenSSL requirement not met")?;
+    log::info!("openssl {openssl_version} ({})", state.openssl.display());
 
     if !state.client_ca_cert.is_file() || !state.client_ca_key.is_file() {
         anyhow::bail!(
@@ -891,25 +899,39 @@ mod tests {
     use std::process::Command;
     use throughput::ThroughputLimits;
 
+    /// Resolve (and version-check) once per test process; each probe spawns a subprocess.
     fn openssl_bin() -> PathBuf {
+        static BIN: OnceLock<PathBuf> = OnceLock::new();
+        BIN.get_or_init(resolve_openssl_bin).clone()
+    }
+
+    fn resolve_openssl_bin() -> PathBuf {
+        // P1-5: never skip — an unusable OpenSSL fails the run with the reason (found version,
+        // requirement, OPENSSL_BIN), instead of an opaque `openssl failed` deep in a sign test.
         if let Ok(p) = std::env::var("OPENSSL_BIN") {
-            return PathBuf::from(p);
+            let bin = PathBuf::from(p);
+            if let Err(e) = openssl_version::ensure_supported(&bin) {
+                panic!("OPENSSL_BIN is unusable for relay-agent tests: {e:#}");
+            }
+            return bin;
         }
-        for cand in [
-            "openssl",
-            r"C:\Program Files\Git\usr\bin\openssl.exe",
-            r"C:\Program Files\OpenSSL-Win64\bin\openssl.exe",
-        ] {
-            if Command::new(cand)
-                .arg("version")
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-            {
-                return PathBuf::from(cand);
+        let mut tried = Vec::new();
+        let mut cands = vec!["openssl"];
+        if cfg!(windows) {
+            cands.push(r"C:\Program Files\Git\usr\bin\openssl.exe");
+            cands.push(r"C:\Program Files\OpenSSL-Win64\bin\openssl.exe");
+        }
+        for cand in cands {
+            match openssl_version::ensure_supported(Path::new(cand)) {
+                Ok(_) => return PathBuf::from(cand),
+                Err(e) => tried.push(format!("  {cand}: {e:#}")),
             }
         }
-        panic!("openssl not found; set OPENSSL_BIN");
+        panic!(
+            "no usable OpenSSL {}+ found; set OPENSSL_BIN. Tried:\n{}",
+            openssl_version::MIN_VERSION,
+            tried.join("\n")
+        );
     }
 
     #[test]
