@@ -123,7 +123,7 @@ MTLS_CA_KEY_PATH=/etc/alchemy/mtls/client-ca-key.pem
 # MTLS_CA_KEY_PEM="$(cat /etc/alchemy/mtls/client-ca-key.pem)"
 ```
 
-署名は openssl CLI（Elixir に x509 パッケージは足さない）。`openssl` が PATH に無いときは `OPENSSL_BIN` で実行ファイルを指定する。未設定、または CA が読めないとき、world は `csr_pem` を無視して Token だけ返し、`mtls` フィールドは付けない。
+署名は openssl CLI（Elixir に x509 パッケージは足さない）。`openssl` が PATH に無いときは `OPENSSL_BIN` で実行ファイルを指定する。署名の `-not_before` / `-not_after` は **OpenSSL 3.4+** のみ対応（Ubuntu 24.04 既定の 3.0 系や Git for Windows 同梱 3.2.3 は不可）。world には起動時の版ゲートが無い（warmup は CA 設定時に `openssl version` をログに出すだけ）。CA 設定済みで版が未満のとき、`csr_pem` 付きの `/tokens` は署名が `openssl_failed` になり fail-closed で 5xx を返す（`csr_pem` 無しの `/tokens` は影響を受けない）ので、Docker イメージの版をログで確認する。互換フォールバックの relay-agent は起動時に版を確認して未満なら停止する（[relay-agent/README.md](../../../relay-agent/README.md)）。未設定、または CA が読めないとき、world は `csr_pem` を無視して Token だけ返し、`mtls` フィールドは付けない。
 
 **Docker prod**（`world-server/docker-compose.prod.yml`）: host の `world-server/priv/mtls/` をコンテナの **`/etc/alchemy/mtls:ro`** に bind する（`/var/lib/world` 配下は entrypoint の `chown` と `:ro` が衝突するため使わない）。`.env.prod` で `MTLS_CA_*_PATH=/etc/alchemy/mtls/…` をセットする。秘密鍵はコンテナ user `world` から読めること（`:ro` では entrypoint が直せない）。Room Token PEM / SQLite は引き続き named volume `world_prod_keys`（`/var/lib/world`）。
 
@@ -203,9 +203,12 @@ world に `MTLS_CA_*` が無い既存構成向け。推奨経路（world が `mt
 
 `POST /v1/allocate` は world と同じく **client CSR 必須・応答に秘密鍵無し**（P0-4）。`RELAY_AGENT_LISTEN` は **loopback のみ**（`0.0.0.0` 等の cleartext は起動拒否）。WAN の host / client から届けるときは SSH トンネルや sidecar で VPS の `127.0.0.1:7450` に寄せる。
 
+**OpenSSL 3.4+ 必須**（`x509 -not_before` / `-not_after`）。Ubuntu 24.04 の VPS は既定が 3.0 系なので、3.4+ を別途入れて `OPENSSL_BIN` で指す。未満だと起動時に見つかった版と要件を示して停止する（[relay-agent/README.md](../../../relay-agent/README.md)）。
+
 ```bash
 cd relay-agent
 cargo build --release
+# OPENSSL_BIN=/opt/openssl-3.4/bin/openssl   # 3.4+（既定の openssl が 3.4 未満のとき）
 # WORLD_JWKS_URL=https://world…/.well-known/jwks.json
 # RELAY_TLS_DIR=/etc/alchemy/tls   # client-ca-cert.pem と client-ca-key.pem
 # RELAY_AGENT_LISTEN=127.0.0.1:7450

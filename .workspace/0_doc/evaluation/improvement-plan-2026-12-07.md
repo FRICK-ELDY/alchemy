@@ -80,6 +80,11 @@
   2. relay-agent の README に「OpenSSL 3.4+」を明記し、起動時に `openssl version` を確認して未満なら明示エラーで止める。
   3. テストは skip ではなく、失敗理由を出して落とす。
 - **完了条件**: 新規の Windows・Ubuntu 24.04 環境で README 通りに `ci.sh` の該当ステップが動く。
+- **実装状況（2026-12-07）**:
+  - **起動ゲート**: `relay-agent/src/openssl_version.rs`。`<OPENSSL_BIN> version` を解析し、OpenSSL 3.4 未満・LibreSSL・実行不能・解析不能のとき、見つかった版と要件と `OPENSSL_BIN` を示して起動を拒否する（`run()` で CA・JWKS・bind より前）。プローブは 5 秒で打ち切り、`3.4.0-alpha1`・`3.1.5+quic` のような接尾辞付きの版も fail-closed で拒否する。判定は版番号のみ（フラグの実機プローブはしない）で、期限・CN の検証は変えていない。
+  - **テスト**: 版の解析・判定は純関数テスト（3.2.3・3.0.13・LibreSSL・不正入力の否定系を含む）で固定。テスト用の `openssl_bin()` は、使えない OpenSSL なら skip せず理由付きで panic する（成功した結果は 1 プロセスにつき 1 回だけ確認してキャッシュ。失敗は保持せず、openssl を使う各テストが理由付きで落ちる）。プローブは子プロセスを kill して回収する（プロセスツリーまでは対象外）。
+  - **文書**: ルート `README.md` の前提表・Windows 手順・Linux 手順に C/C++ ツールチェーン・cmake・`libasound2-dev`・OpenSSL 3.4+ を追記。`.scripts/wsl-setup.sh` の apt に `cmake`・`libasound2-dev` を追加し、終了時に OpenSSL が 3.4 未満なら警告する。`relay-agent/README.md` に OpenSSL 3.4+ の前提表を追加（`relay-server-wan.md` にも注記）。
+  - **残る制約**: Ubuntu 24.04 の apt 版 OpenSSL は 3.0 系のため、`ci.sh relay` は 3.4+ を別途用意して `OPENSSL_BIN` で指す必要がある（README に明記）。完了条件の「README 通りに動く」は、この一手間を含む。新規の Windows・Ubuntu 24.04 環境での通し確認は未実施（手元は Windows＋Git 同梱 OpenSSL 3.5.9 で `cargo test` 46 件 green のみ）。world-server の `MtlsIssuer` は Docker イメージの OpenSSL に依存し、本ゲートの対象外。
 
 ---
 

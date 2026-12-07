@@ -367,7 +367,7 @@ defmodule World.MtlsIssuer do
     not_after = DateTime.add(now, ttl_seconds, :second) |> asn1_utc()
 
     # -subj replaces CSR subject (do not trust client-supplied CN).
-    # -not_after overrides -days (OpenSSL 3+); fail-closed if unsupported.
+    # -not_before/-not_after need OpenSSL 3.4+ (override -days); fail-closed if unsupported.
     args = [
       "x509",
       "-req",

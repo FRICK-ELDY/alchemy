@@ -33,10 +33,13 @@ P3 軽量衛生 **[x0073](.workspace/roadmap/slices/x0073-p3-hygiene-easy.md)** 
 
 ## Windows（ネイティブ）
 
-1. [rustup](https://rustup.rs/) で Rust stable
-2. Docker Desktop（auth / world / assets）
-3. `cargo install zenohd`（または同等の zenohd）
-4. XR 手通しは Windows + SteamVR / OpenXR（WSL は実 HMD 非保証）
+1. [rustup](https://rustup.rs/) で Rust stable（MSVC ターゲット）
+2. **C/C++ ツールチェーン**: Visual Studio Build Tools の「C++ によるデスクトップ開発」（`opusic-sys` の同梱 libopus ビルド、relay-agent の `ring` が C コンパイラを使う。Rust の MSVC リンカーにも必要）
+3. **cmake**: `winget install Kitware.CMake`（新しいシェルで `cmake --version` が通ること。`client` の `opusic-sys` が同梱 libopus を cmake でビルドする）
+4. Docker Desktop（auth / world / assets）
+5. `cargo install zenohd`（または同等の zenohd）
+6. relay-agent を動かす／テストする場合（`make ci` / `ci-relay` を含む）は **OpenSSL 3.4+**（`x509 -not_before` / `-not_after`）。Git for Windows 同梱版が 3.4 未満なら、新しい OpenSSL を入れて `OPENSSL_BIN` で指す（[relay-agent/README.md](relay-agent/README.md)）
+7. XR 手通しは Windows + SteamVR / OpenXR（WSL は実 HMD 非保証）
 
 PowerShell から `make` / `bash .scripts/*.sh` を使う場合は Git Bash 等の bash が必要。Elixir 系 CI は Docker 既定のためホストの `mix` は不要。
 
@@ -49,7 +52,7 @@ wsl --install -d Ubuntu-26.04
 wsl -d Ubuntu-26.04
 ```
 
-WSL 内で `bash .scripts/wsl-setup.sh`（build-essential / wgpu 用ライブラリ / rustup / zenohd）。Docker Desktop の **WSL Integration** で当該ディストロを有効化。リポジトリは WSL 側パス（`\\wsl$\...`）の方が I/O が速い。
+WSL 内で `bash .scripts/wsl-setup.sh`（build-essential / cmake / `libasound2-dev` / wgpu 用ライブラリ / rustup / zenohd）。上で入れる Ubuntu 26.04 の既定 OpenSSL は relay-agent の要件（3.4+）を満たす。Ubuntu 24.04 の既定（3.0 系）は使えない（下記）。Docker Desktop の **WSL Integration** で当該ディストロを有効化。リポジトリは WSL 側パス（`\\wsl$\...`）の方が I/O が速い。
 
 ## 前提ツール（macOS / Linux / Windows）
 
@@ -57,6 +60,10 @@ WSL 内で `bash .scripts/wsl-setup.sh`（build-essential / wgpu 用ライブラ
 |:---|:---|:---|
 | Rust (stable) | client / host-server / protocol | [rustup](https://rustup.rs/)（任意で `wsl-setup.sh`） |
 | Docker / Docker Compose | auth / world / assets | Desktop、または Linux ネイティブ |
+| C/C++ ツールチェーン | `client` の音声（`opusic-sys` が libopus をビルド）、relay-agent（`ring`） | Windows: VS Build Tools（C++）／Linux: `build-essential`／macOS: Xcode CLT |
+| cmake | `client` の音声（`opusic-sys` の cmake ビルド） | Windows: `winget install Kitware.CMake`／Linux: `apt install cmake`／macOS: `brew install cmake` |
+| `libasound2-dev`（Linux のみ） | `client` の音声デバイス I/O（`cpal` の ALSA） | `apt install libasound2-dev` |
+| OpenSSL **3.4+**（relay-agent。`make ci` も含む。ホスト直実行の world `MtlsIssuer` も同じフラグ） | CSR 署名（`x509 -not_before` / `-not_after`） | 未満だと relay-agent は起動拒否・テスト失敗（world は起動するが `csr_pem` 付き `/tokens` が 5xx）。`OPENSSL_BIN` で指す（[relay-agent/README.md](relay-agent/README.md)） |
 | zenohd | ローカルリレー（relay-server） | `cargo install zenohd` |
 
 任意: Elixir 1.19 / OTP 28（ホスト直実行したい場合のみ）。
@@ -64,9 +71,12 @@ WSL 内で `bash .scripts/wsl-setup.sh`（build-essential / wgpu 用ライブラ
 Linux（および任意の WSL）で `client` をビルドする場合の例（`wsl-setup.sh` に含む）:
 
 ```bash
-sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev \
+sudo apt-get install -y build-essential cmake pkg-config libasound2-dev \
+  libxkbcommon-dev libwayland-dev \
   libx11-dev libxcursor-dev libxi-dev libxrandr-dev
 ```
+
+relay-agent の `make ci-relay`（`./.scripts/ci.sh relay`）は OpenSSL 3.4+ が前提。Ubuntu 24.04 の apt 版（3.0 系）では動かないため、3.4+ を用意して `OPENSSL_BIN=/path/to/openssl` を渡す（Ubuntu 26.04 以降は既定で可）。
 
 ## Desktop 手通し（x0020・正本）
 
@@ -190,6 +200,7 @@ GitHub Actions と同じゲートを手元で実行します。**Elixir 系は�
 chmod +x .scripts/ci.sh   # 初回のみ
 make ci
 make ci-rust
+make ci-relay    # x0068 relay-agent（OpenSSL 3.4+ が必要）
 make ci-protocol
 make ci-auth
 make ci-world
@@ -208,6 +219,7 @@ SHARED_CI_HOST=1 ./.scripts/ci.sh shared
 | Target | 内容 |
 |:---|:---|
 | `rust` | `client/` で fmt / clippy / build / test |
+| `relay` | `relay-agent/` で fmt / clippy / deny / build / test（OpenSSL 3.4+ 必須。未満は理由付きで失敗） |
 | `protocol` | `protocol/` で `cargo test`（`protoc` があれば schema も） |
 | `auth` | Docker で format / compile / credo / ecto / `mix test` |
 | `world` | Docker で format / compile / credo / `mix test` |

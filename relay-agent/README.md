@@ -21,7 +21,25 @@ WAN 推奨経路は world 発行 mTLS（[x0066](../.workspace/roadmap/slices/x00
 | JWT 成功後・openssl 前に **sub + peer IP** の epoch 固定窓（`unix_ms/period_ms`、Elixir `AlchemyRateLimit` 同型。既定 10s: sub≤3 / IP≤8、60s: sub≤10 / IP≤30）。超過は **429** + `Retry-After`（[x0088](../.workspace/roadmap/slices/x0088-allocation-subject-throughput.md)） | 分散共有カウンタ；token-bucket；`X-Forwarded-For` |
 | loopback / SSH tunnel 配備では peer がほぼ `127.0.0.1` のため **IP 軸は事実上プロセス全体上限**（sub 軸が主体別の本命） | 実クライアント IP の推定 |
 | 任意 loopback `GET /metrics`（`throttled_total{axis}`；429 は `errors_total` にも加算） | `sub` / IP を metrics label 値に載せること |
+| **起動時に `openssl version` を確認**し、OpenSSL 3.4 未満・LibreSSL・取得不能なら見つかった版と要件を示して起動拒否（fail-closed。期限・CN の検証は緩めない） | フラグ対応の実機プローブ（版番号のみ判定。3.4 未満へ機能だけ移植した配布物も拒否される） |
 | `GET /health`；`make ci-relay` / GitHub Actions | |
+
+## 前提: OpenSSL 3.4+
+
+署名は `openssl x509 -req -not_before … -not_after …` を使う。これらのフラグは OpenSSL **3.4** 以降にしか無い。
+
+| 環境 | 既定の OpenSSL | 対応 |
+|:---|:---|:---|
+| Ubuntu 24.04 | 3.0.x（**不可**） | 3.4+ を別途用意し `OPENSSL_BIN` で指す（ソースビルド等）。または Ubuntu 26.04 以降を使う |
+| Ubuntu 26.04 | 3.4+ | そのまま可。GitHub Actions `ubuntu-latest` では、ゲート導入前から実署名テスト（`-not_before` / `-not_after`）が通っており、3.4+ であることを確認済み（runner の版は固定していない。変われば新ゲートが理由付きで CI を落とす） |
+| Windows（Git for Windows 同梱） | 同梱版に依存（3.2.3 は**不可**）。標準インストールは `Git\usr\bin` を PATH に出さないため、PowerShell では `openssl` が見つからない | Git を更新するか 3.4+ を入れ、`OPENSSL_BIN`（例: `C:\Program Files\Git\usr\bin\openssl.exe`）を**明示**。`cargo test` は Git / OpenSSL-Win64 の既定パスも探すが、`cargo run` は PATH の `openssl` か `OPENSSL_BIN` のみ |
+| macOS | 既定 `/usr/bin/openssl` は LibreSSL（**不可**）。Homebrew の `openssl@3` は keg-only で既定では PATH に出ないため、何も設定しないと常に LibreSSL が使われる | `brew install openssl@3` のうえ、**`OPENSSL_BIN=$(brew --prefix openssl@3)/bin/openssl` を明示**（版は 3.4+ か要確認） |
+
+確認: `"${OPENSSL_BIN:-openssl}" version`（`OpenSSL 3.4.0` 以上）。未満で `cargo run` / `cargo test` すると、見つかった版と要件を示して止まる（テストは skip せず失敗理由を出して落ちる）。world-server の `MtlsIssuer` も同じフラグを使う（こちらは Docker イメージの `openssl` に依存し、本ゲートの対象外）。
+
+## 前提: ビルド
+
+Rust stable と **C コンパイラ**（依存の `ring` が C をビルドする。Linux は `build-essential`、Windows は VS Build Tools の C++）が要る。cmake・`libasound2-dev` は不要（`client/` の音声クレート向け。ルート [README](../README.md) の前提表を参照）。
 
 ## 環境変数
 
@@ -32,7 +50,7 @@ WAN 推奨経路は world 発行 mTLS（[x0066](../.workspace/roadmap/slices/x00
 | `RELAY_ID` | `alchemy-official` | Token `relay_id` 一致 |
 | `RELAY_TLS_DIR` | `/etc/alchemy/tls` | `client-ca-cert.pem` / `client-ca-key.pem` |
 | `RELAY_AGENT_WORK_DIR` | `/tmp/alchemy-relay-agent` | 一時 CSR / 署名作業 |
-| `OPENSSL_BIN` | `openssl` | openssl パス（OpenSSL 3+ / `-not_after`） |
+| `OPENSSL_BIN` | `openssl` | openssl パス（**OpenSSL 3.4+ 必須**。`x509 -not_before` / `-not_after` が 3.4 で入った） |
 | `RELAY_ALLOCATE_SHORT_WINDOW_SECS` | `10` | sub/IP 短窓 |
 | `RELAY_ALLOCATE_LONG_WINDOW_SECS` | `60` | sub/IP 長窓 |
 | `RELAY_ALLOCATE_SUB_SHORT_LIMIT` | `3` | 短窓あたり sub 上限 |

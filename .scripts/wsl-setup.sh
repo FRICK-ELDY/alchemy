@@ -8,7 +8,8 @@ set -euo pipefail
 echo "==> apt packages (build / wgpu / docker CLI peers)"
 sudo apt-get update
 sudo apt-get install -y \
-  build-essential pkg-config curl ca-certificates git \
+  build-essential cmake pkg-config curl ca-certificates git \
+  libasound2-dev openssl \
   libxkbcommon-dev libwayland-dev \
   libx11-dev libxcursor-dev libxi-dev libxrandr-dev
 
@@ -34,6 +35,12 @@ else
 fi
 
 echo ""
+# relay-agent (make ci-relay) needs OpenSSL 3.4+ (x509 -not_before/-not_after); Ubuntu 24.04 ships 3.0.
+if ! openssl version | awk '{split($2, v, "."); exit !(v[1] > 3 || (v[1] == 3 && v[2] >= 4))}'; then
+  echo "WARN: $(openssl version) is older than 3.4 — relay-agent / make ci-relay will refuse it."
+  echo "      Install OpenSSL 3.4+ and export OPENSSL_BIN=/path/to/openssl (see relay-agent/README.md)."
+fi
+
 echo "Setup done. Next:"
 echo "  cd <alchemy-repo>"
 echo "  chmod +x .scripts/ci.sh && make ci-rust"
