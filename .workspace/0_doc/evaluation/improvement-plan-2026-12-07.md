@@ -132,8 +132,14 @@
 
 ### 10. ローカル CAS の読取障害を分類する（W10 · -1）
 
-- **現状**: `assets-server/lib/assets/blobs.ex` L490-552 で、`CAS.read` の失敗を一律 `:not_found` に潰す。
+- **現状（評価時点・実装前）**: `assets-server/lib/assets/blobs.ex` L490-552 で、`CAS.read` の失敗を一律 `:not_found` に潰す。→ 下の実装状況で解消。
 - **対応**: 欠損（恒久 404）と I/O 障害（リトライ可能な応答・別メトリクス）を分ける。読取認可の判定順序は変えない。
+- **実装状況（2026-12-08）**:
+  - `Blobs.fetch_local` が `CAS.read` の結果を分類する。`{:error, :not_found}` は従来どおり 404 `not_found`。それ以外（`eio`・`eacces`・`eisdir` 等）は新設の `{:error, :storage_unavailable}` → 503 `storage_unavailable` + `Retry-After: 5`。理由は error ログ（blake3 と理由）のみで応答に出さない。
+  - メトリクス: `alchemy_cas_get_storage_errors_total` を新設し、I/O 障害を別集計する。`alchemy_cas_get_errors_total` は既存アラート維持のため I/O 障害も含む（部分集合）。403 はどちらにも計上しない（従来どおり）。
+  - 判定順（行の有無 → Grant / PlaceRead / RepoRead → 読取）は不変。テストで、I/O 障害中でも無権限は 403 のままであることを固定した。
+  - **テスト**: 欠損 → 404（`Retry-After` なし・別カウンタ不加算）、I/O 障害（パスにディレクトリを置いて `eisdir`）→ 503・ヘッダ・別カウンタ・理由が応答に出ない、`Blobs.fetch` の分類と認可順、行なし（ストレージ破損下でも）→ 404、PlaceRead 通過は 503・非カバーは 403。assets 256 件 green（`format`・`compile --warnings-as-errors`・`credo --strict`・`hex.audit` 含む）。
+  - **非保証（残件）**: ① 一時障害と恒久的なディスク破損は区別しない（どちらも 503。`eacces` 等は再試行で直らない）。② `Retry-After` は固定値で、クライアントの自動リトライは対象外。③ `cas_get_errors_total` から欠損だけを引く専用カウンタは置かない。④ s3 の `presign_failed`（500）は再分類していない。⑤ `Assets.Vcs` / `Assets.Drive` の内部 `CAS.read` の失敗処理は本件の範囲外。⑥ 読取失敗の error ログは 1 リクエスト 1 行で、集約・レート制限はしない。⑦ RepoRead 経路の 503 は専用テストなし（PlaceRead と同じ `fetch_object` を通る共通分岐）。
 
 ---
 

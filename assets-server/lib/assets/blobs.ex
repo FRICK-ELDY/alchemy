@@ -482,11 +482,11 @@ defmodule Assets.Blobs do
   @spec fetch(String.t(), String.t()) ::
           {:ok, binary(), CasObject.t()}
           | {:redirect, String.t(), CasObject.t()}
-          | {:error, :not_found | :forbidden | :presign_failed}
+          | {:error, :not_found | :forbidden | :presign_failed | :storage_unavailable}
   @spec fetch(String.t(), String.t(), keyword()) ::
           {:ok, binary(), CasObject.t()}
           | {:redirect, String.t(), CasObject.t()}
-          | {:error, :not_found | :forbidden | :presign_failed}
+          | {:error, :not_found | :forbidden | :presign_failed | :storage_unavailable}
   def fetch(blake3, auth_sub, opts \\ [])
 
   def fetch(blake3, auth_sub, opts)
@@ -530,6 +530,14 @@ defmodule Assets.Blobs do
   defp record_fetch_metrics({:redirect, _, _}), do: Metrics.inc(:cas_get_total)
   # Expected authz denial is not an infra/get error.
   defp record_fetch_metrics({:error, :forbidden}), do: :ok
+
+  # Storage faults are a subset of `cas_get_errors_total` (existing alerts keep firing);
+  # `cas_get_storage_errors_total` separates retryable I/O faults from permanent misses.
+  defp record_fetch_metrics({:error, :storage_unavailable}) do
+    Metrics.inc(:cas_get_storage_errors_total)
+    Metrics.inc(:cas_get_errors_total)
+  end
+
   defp record_fetch_metrics({:error, _}), do: Metrics.inc(:cas_get_errors_total)
 
   defp fetch_object(object, blake3) do
@@ -539,10 +547,31 @@ defmodule Assets.Blobs do
     end
   end
 
+  # Runs only after DB meta + read authorization (BlobGrant / PlaceRead / RepoRead) passed,
+  # so neither outcome below widens who may learn the object exists.
+  #
+  # - `:not_found` — CasObject row exists but bytes are absent: permanent 404 (repairable
+  #   by re-upload of the same bytes).
+  # - anything else — I/O fault (eio / eacces / eisdir / ...): `:storage_unavailable`,
+  #   surfaced as a retryable 503 and counted separately. Reason is logged, never returned.
   defp fetch_local(object, blake3) do
     case CAS.read(blake3) do
-      {:ok, data} -> {:ok, data, object}
-      {:error, _} -> {:error, :not_found}
+      {:ok, data} ->
+        {:ok, data, object}
+
+      {:error, :not_found} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        Logger.error(
+          inspect(%{
+            event: "assets.cas_local.read_failed",
+            blake3: blake3,
+            reason: inspect(reason)
+          })
+        )
+
+        {:error, :storage_unavailable}
     end
   end
 
