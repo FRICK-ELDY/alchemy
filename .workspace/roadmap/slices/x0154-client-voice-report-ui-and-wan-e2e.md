@@ -1,6 +1,6 @@
 # x0154 — 当事者音声通報 UI と WAN 音声・未成年保護 E2E
 
-> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `planned` · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
+> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1 done · Phase 2 planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
 
 体感 1 文: 相手の声を先に止め、退出後でも音声あり・なしを選んで通報できる。
 
@@ -25,7 +25,7 @@
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
-| 1 | Dash 音声通報 UI + 非同期 HTTP 送信 + 単体テスト | planned |
+| 1 | Dash 音声通報 UI + 非同期 HTTP 送信 + 単体テスト | **done** |
 | 2 | `e2e-probe` / Compose WAN E2E（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系）+ 負荷・遅延計測 + 正本文書クローズ | planned |
 
 ## 完了条件
@@ -38,5 +38,48 @@
 6. アーキテクチャ正本（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）とロードマップ目次の状態が最新化される。
 7. クローズドαの E2E では、鍵世代変更を検知した端末が停止し、新世代へ切替後に旧鍵の音声を受理しないことを確認する。公開判定では別に、昇格拒否／別ルーム化、キック時の停止境界、空間ホストからの鍵分離と帰属、未成年向け可聴範囲、通報審査の運用を [親文書 §6.4](../Protection_of_Minors_in_Calling_Services.md#64-公開音声の判定条件) に沿って検証する。
 8. 規約を提示した版と同意先が一致すること、版切替後の再提示を検証する。対象ユーザーの音声がない場合でもミュート／ブロック／通報は使え、規約再同意待ちで直近の被害を報告できなくならないことを確認する。
+
+---
+
+## Phase 1 実装メモ（done）
+
+完了条件のうち **1・2 と、5・8 の client 側（UI・送信経路）** を満たす。**3・4・6・7 と 5・8 の WAN／実接続側は Phase 2**。
+
+### 何を保証するか（Phase 1）
+
+- **確定前の送信ゼロ**: `ReportFlow` は `Confirm` 段階（または再試行可能な `Failed`）以外の `Send` を `Refused` で拒否する。確定画面を経ずに HTTP に到達する経路はない。
+- **冪等再試行**: `Confirm` で本文（`VoiceReportClip` protobuf）と `request_id` を凍結し、再試行は同一バイト・同一 `request_id`。`Back` で新しい `request_id`。x0153 の `(reporter_sub, request_id)` + 内容指紋で重複受付しない。
+- **音声の明示性**: 対象音声は既定 ON（保持時）、本人音声は既定 OFF かつ対象音声と併せてのみ ON にできる。確定画面に対象・添付範囲（秒）・本人音声・送信先を表示。
+- **退出後の通報**: 直近参加者メタデータ（`≤ 64`・30 人部屋で退出者を追い出さない上限、同ログイン内のメモリのみ）から音声なし通報に進める。ピッカーは 6 件ずつページ送りし、先に退出した人にも到達できる。「通報用に保持して退出」を明示した場合のみ対象の RAM 下書き（≤ 5 分）が退出後も残り、期限切れは UI の定期 pull（`prune`）が解放する。サインアウトで全て破棄。
+- **凍結コピーの寿命**: Confirm／Failed で凍結した添付は、元（ライブ buffer は退出まで、保持下書きは破棄・期限切れまで）が消えた時点で破棄して Details に戻す（再確認で音声なしになる）。送信中（≤ HTTP タイムアウト 45 s）のバイトだけは完了まで残る。Details に戻った理由は 1 行の通知で示す。Presence の最近参加者更新も、受信前に読んだ「入室区間カウンタ」が Leave で変わっていれば破棄する。
+- **送信結果の帰属**: 試行番号と下書き ID はセッションをまたいで単調増加。閉じたダイアログの遅れた結果は新しい送信にも新しい下書きにも作用しない。
+- **モーダル下の入力遮断**: 通報ダイアログ表示中は背後ページへの文字入力・IME・スクロール・Enter を通さず、下部タブ押下はダイアログを閉じるだけ（遷移は 2 回目）。
+- **トークン無し・失敗**: アクセストークン欠落や通信失敗は見える再試行可能な失敗として表示し、秘密（トークン・URL クエリ）は表示・ログに出さない。
+
+### 保証しない
+
+- 送信中にダイアログを閉じた後の失敗表示（送信自体は完走し使った下書きは解放するが、失敗は見えず、再通報は新しい `request_id`）。再試行可能な失敗から Back した後の `request_id` 再利用（内容が変わり得るため新規採番）。
+- 凍結元が消えて自動的に Details へ戻った場合（退出・下書き破棄・期限切れ）の `request_id` 再利用。直前の試行が実は受理済みで応答だけ失われていた場合、再確認後の送信（音声なし）は別件として受理され得る。
+- 通報用に切り出した中間コピー（`freeze` 内の下書き複製）のゼロ埋め。凍結本文は送信成功時／破棄時にベストエフォートで消す。
+- 退出後の期限切れ下書きの解放は UI の定期 pull（描画ループ）に依存する（描画停止中は次の pull／入室／サインアウトまで残るが、`has_draft` で使用はできない）。
+- 送信の到達性（サーバ側の受理は x0153 の責務）。実マイク／実 WAN での挙動は Phase 2 / 実機計測。
+- 通報審査結果の通知、ディスク保存、同席した第三者全員の一括添付。
+
+### 構成（触ったファイル）
+
+| 層 | ファイル | 責務 |
+|:---|:---|:---|
+| 状態機械 | `client/app/src/voice_report.rs` | `ReportFlow`（最近の参加者・段階・凍結添付・送信スレッド・スナップショット）。UI は状態を持たず pull する |
+| HTTP | `client/app/src/voice_report_api.rs` | `submit`（ureq・45 s・再試行可否分類・メッセージの無害化）。新規依存なし |
+| UI | `client/app/src/system_ui/dash/report.rs` · `report_ui.rs` | モーダル描画とヒット→`ReportOp` の適用。Voice パネルの `Report...`、Settings の Safety 欄から開く |
+| 配線 | `system_ui/mod.rs` · `surface/desktop` · `surface/xr/core.rs` | `UiAction::Report` / `ReportKeepAndLeave`（保持してから既存の Leave） |
+| ring | `client/voice-clip/src/ring.rs` | `held_frames`（コピー無しの件数）・`draft_remaining` |
+| 結線 | `bus/presence.rs` · `voice_control.rs` | Presence から最近の参加者を更新、Leave / sign-out で破棄範囲を分ける |
+
+ロック順: `ReportFlow.inner` → ring（音声スレッドは `ring` → `presence_gen_rev` を取る）。Presence スレッドは sub 一覧をコピーして **Presence 系ロックをすべて解放した後に** `note_presence` を呼ぶ（保持したまま呼ぶと 3 スレッド循環になる）。音声スレッドは flow ロックを取らない。
+
+### Phase 2 に残すもの
+
+Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2e-probe`・`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md` と親計画書 §6 の最終整合・鍵世代変更の E2E。
 
 ← [目次](../README.md) · [x014f](x014f-client-voice-ring-buffer.md) · [x0152](x0152-client-personal-space-and-voice-ui.md) · [x0153](x0153-world-voice-report-api.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

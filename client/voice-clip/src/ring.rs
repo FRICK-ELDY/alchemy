@@ -139,6 +139,59 @@ impl VoiceClipRingBuffer {
             .is_some_and(|d| !d.is_expired(now, self.config.draft_ttl))
     }
 
+    /// A draft is still **in memory**, expired or not (what [`Self::prune`] / [`Self::draft`] /
+    /// ingest free). For callers that must confirm the audio is really gone.
+    pub fn draft_in_memory(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    /// Time left before the held draft expires at `now`; `None` without a draft or once expired.
+    /// Read-only (an expired draft is freed by the next ingest / `prune` / `draft`).
+    pub fn draft_remaining(&self, now: Instant) -> Option<std::time::Duration> {
+        let now = self.effective_now(now);
+        let draft = self.draft.as_ref()?;
+        if draft.is_expired(now, self.config.draft_ttl) {
+            return None;
+        }
+        Some(
+            self.config
+                .draft_ttl
+                .saturating_sub(now.saturating_duration_since(draft.created)),
+        )
+    }
+
+    /// Frames a cut would select right now, as `(frames of target_sender_sub, frames of the
+    /// local user's own sent streams)`. Counts only (no copy), so a UI can show what is held
+    /// without cloning audio. Same window rule as [`Self::extract`]; `(0, 0)` without a room.
+    pub fn held_frames(&self, target_sender_sub: &str, now: Instant) -> (usize, usize) {
+        if self.room_id.is_none() {
+            return (0, 0);
+        }
+        let now = self.effective_now(now);
+        let window = self.config.window;
+        let (mut target, mut own) = (0usize, 0usize);
+        for s in &self.streams {
+            // Only streams that count are scanned (a room of 30 holds mostly unrelated ones).
+            let counted = match s.origin {
+                Origin::Received => s.sender_sub == target_sender_sub,
+                Origin::Sent => true,
+            };
+            if !counted {
+                continue;
+            }
+            let n = s
+                .frames
+                .iter()
+                .filter(|f| !expired(now, f.arrived, window))
+                .count();
+            match s.origin {
+                Origin::Received => target += n,
+                Origin::Sent => own += n,
+            }
+        }
+        (target, own)
+    }
+
     pub fn room_id(&self) -> Option<&str> {
         self.room_id.as_deref()
     }

@@ -116,6 +116,7 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::LaserPrimaryMinInc
         | WidgetId::SettingsScrollUp
         | WidgetId::SettingsScrollDown
+        | WidgetId::SettingsReportOpen
         | WidgetId::SettingsRoomId
         | WidgetId::SettingsJoinRoom
         | WidgetId::SettingsStartSession
@@ -168,6 +169,27 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::VoicePeerRow5
         | WidgetId::VoiceMuteSelected
         | WidgetId::VoiceBlockSelected
+        | WidgetId::VoiceReportOpen
+        | WidgetId::ReportReason0
+        | WidgetId::ReportReason1
+        | WidgetId::ReportReason2
+        | WidgetId::ReportReason3
+        | WidgetId::ReportToggleTarget
+        | WidgetId::ReportToggleOwn
+        | WidgetId::ReportReview
+        | WidgetId::ReportBack
+        | WidgetId::ReportSend
+        | WidgetId::ReportClose
+        | WidgetId::ReportKeepLeave
+        | WidgetId::ReportDiscardDraft
+        | WidgetId::ReportPick0
+        | WidgetId::ReportPick1
+        | WidgetId::ReportPick2
+        | WidgetId::ReportPick3
+        | WidgetId::ReportPick4
+        | WidgetId::ReportPick5
+        | WidgetId::ReportPagePrev
+        | WidgetId::ReportPageNext
         | WidgetId::WorldsLeave
         | WidgetId::WorldsRejoin
         | WidgetId::WorldsHostRescue

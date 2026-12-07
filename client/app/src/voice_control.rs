@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use alchemy_audio_core::shield::{
@@ -32,6 +32,7 @@ use alchemy_voice_clip::{VoiceClipConfig, VoiceClipRingBuffer};
 
 use crate::content_rating::AgeTier;
 use crate::friend_cache::FriendCache;
+use crate::voice_report::ReportFlow;
 
 /// Why a peer is silenced locally. Several reasons may hold at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,19 +330,28 @@ impl VoiceControl {
 pub struct VoiceRuntime {
     pub control: VoiceControl,
     /// RAM-only last-60 s ring for the report flow (x014f / x0154). Cleared on Leave.
-    pub ring: Mutex<VoiceClipRingBuffer>,
+    pub ring: Arc<Mutex<VoiceClipRingBuffer>>,
+    /// Party-initiated report flow (x0154): recent participants, dialog, frozen attachment.
+    pub reports: Arc<ReportFlow>,
 }
 
 impl Default for VoiceRuntime {
     fn default() -> Self {
-        Self {
-            control: VoiceControl::default(),
-            ring: Mutex::new(VoiceClipRingBuffer::new(VoiceClipConfig::default())),
-        }
+        Self::with_ring(VoiceClipRingBuffer::new(VoiceClipConfig::default()))
     }
 }
 
 impl VoiceRuntime {
+    /// A runtime around `ring` (the report flow cuts from the same ring the voice bus fills).
+    pub fn with_ring(ring: VoiceClipRingBuffer) -> Self {
+        let ring = Arc::new(Mutex::new(ring));
+        Self {
+            control: VoiceControl::default(),
+            reports: Arc::new(ReportFlow::new(Arc::clone(&ring))),
+            ring,
+        }
+    }
+
     /// Leave: stop voice threads, free the live report ring, forget per-room range silencing.
     /// Explicit local mute / block survive (they are per `sub`, not per room).
     pub fn on_room_left(&self) {
@@ -356,6 +366,9 @@ impl VoiceRuntime {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .leave_room();
+        // Recent participants stay (metadata only) so a report remains possible after Leave; a
+        // kept draft survives too, by design (explicit "keep for report and leave").
+        self.reports.on_room_left();
     }
 
     /// Sign-out / account switch: everything of [`Self::on_room_left`], plus the per-account local
@@ -367,6 +380,8 @@ impl VoiceRuntime {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .sign_out();
+        // Participants, kept draft and dialog belong to the account that just signed out.
+        self.reports.reset();
     }
 }
 
@@ -631,5 +646,26 @@ mod tests {
         rt.on_sign_out();
         assert_eq!(rt.control.viewer_tier(), AgeTier::Minor);
         assert!(rt.control.shield_effective());
+    }
+
+    #[test]
+    fn leaving_keeps_report_participants_and_sign_out_forgets_them() {
+        let rt = VoiceRuntime::default();
+        let now = Instant::now();
+        rt.reports.note_presence("room-a", ["bob"].into_iter(), now);
+        assert_eq!(rt.reports.recent_rows().len(), 1);
+        rt.on_room_left();
+        let rows = rt.reports.recent_rows();
+        assert_eq!(
+            rows.len(),
+            1,
+            "Leave keeps metadata so a report stays possible"
+        );
+        assert!(!rows[0].present, "but nobody is present any more");
+        rt.on_sign_out();
+        assert!(
+            rt.reports.recent_rows().is_empty(),
+            "participants belong to the signed-out account"
+        );
     }
 }

@@ -115,10 +115,7 @@ impl MockEnv {
             armed: Mutex::new(true),
             peers: Mutex::new(HashMap::new()),
             distances: Mutex::new(HashMap::new()),
-            voice: VoiceRuntime {
-                control: VoiceControl::default(),
-                ring: Mutex::new(ring),
-            },
+            voice: VoiceRuntime::with_ring(ring),
         })
     }
 

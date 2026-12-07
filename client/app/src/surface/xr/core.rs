@@ -1121,7 +1121,14 @@ impl XrFrameCore {
                 self.ui.mark_dash_logic_dirty();
                 self.ui.rebuild();
             }
-            UiAction::WorldsLeave => {
+            UiAction::WorldsLeave | UiAction::ReportKeepAndLeave => {
+                // x0154: "keep audio for report and leave" keeps the explicit draft first; when
+                // nothing could be kept the user still leaves (and can report without audio).
+                if action == UiAction::ReportKeepAndLeave {
+                    let _ = self
+                        .ui
+                        .apply_report_op(shared, crate::system_ui::ReportOp::KeepDraft);
+                }
                 shared.presentation.request_session_leave();
                 self.ui.state.end_session_enter();
                 self.ui.state.worlds_waiting_host = false;
@@ -1209,6 +1216,9 @@ impl XrFrameCore {
                 self.ui.apply_hierarchy_relayout(shared);
             }
             UiAction::Voice(op) => self.ui.apply_voice_op(shared, op),
+            UiAction::Report(op) => {
+                let _ = self.ui.apply_report_op(shared, op);
+            }
             UiAction::GrabRadialSave(_) => {}
             // x014a: the re-consent prompt is opened only by the Desktop auth flow and is
             // never mirrored to XR, so this action cannot originate here.
