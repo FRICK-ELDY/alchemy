@@ -322,7 +322,7 @@ alwaysApply: false
 
 次回評価時、前回分を `.workspace/0_doc/evaluation/opus/archive/YYYY-MM-DD/` へ移す。
 
-### 第2評価者（GPT-5.6 Sol）
+### 第2評価者（GPT-6.2 Sol）
 
 当日分は `.workspace/0_doc/evaluation/gpt/` 直下に置く。第1評価者の `opus/` 配下は読まない。
 

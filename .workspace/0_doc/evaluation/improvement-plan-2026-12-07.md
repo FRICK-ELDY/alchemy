@@ -1,0 +1,132 @@
+# Alchemy — 改善計画（2026-12-07）
+
+- **根拠**: [まとめ 2026-12-07](evaluation-2026-12-07.md) · [マイナス点の統合一覧](specific-weaknesses-2026-12-07.md)
+- **方針**: 門番・署名・検証・品質ゲートは緩めない。依存の追加・更新と、認可・暗号に関わる更新は人に回す（[guardrails.mdc](../../../.cursor/rules/guardrails.mdc)）。テストは消さず、直す。
+
+---
+
+## 優先度の考え方
+
+| 優先 | 基準 |
+|:---:|:---|
+| **P0** | 資格情報・秘密・証拠の経路が弱い。すぐ塞ぐ |
+| **P1** | 品質ゲートや CI が赤のまま。または運用で詰まる |
+| **P2** | 設計の集中・文書の追随。次の拡張の前に片付ける |
+
+---
+
+## P0 — 資格情報・証拠の経路
+
+### 1. Custom 接続の平文既定をやめる（W1 · -2）
+
+- **現状**: `expand_custom`（`client/app/src/operator_prefs.rs` L159-229）が、スキーム無しの入力を無条件に `http://` / `tcp/` に展開する。ログイン・`/tokens`・音声通報が平文で飛ぶ。
+- **対応**:
+  1. 非ループバック・非 RFC1918 のスキーム無し入力は `https://` に展開する。
+  2. ループバック（`127.0.0.0/8`・`::1`・`localhost`）と LAN（RFC1918・リンクローカル）だけ http 既定を維持する。
+  3. 非ループバックの `http://` 明示時は Connect 前に確認を挟む。判定は純関数（例: `endpoint_is_cleartext_remote`）に切り出してテストする。
+  4. [trust-boundary.md](../architecture/trust-boundary.md) に「client → auth / world の輸送路」の行を足す。
+- **完了条件**: 既存の `expand_*` テスト（L814-870）を更新し、非ループバックの平文既定が無いことを否定系テストで固定する。
+- **担当**: client/app（修正量は小さい）。
+
+### 2. 通報証拠の削除再試行（W2 · -2）
+
+- **現状**: `settle_lost_flip`（`world-server/lib/world/moderation/voice_reports.ex` L414-430）で `ClipStore.delete` の結果を捨てる。削除も失敗すると、行を起点とする purge が拾えない。
+- **対応**:
+  1. 削除失敗時は、行の消失後でも「削除待ち」の墓標（キーと理由と試行回数）を永続化する。
+  2. purge の対象に墓標を含め、成功するまで再試行する。
+  3. 保存と purge／close の競合、かつストア削除が失敗する組み合わせのテストを追加する。
+- **完了条件**: 競合・削除失敗の組み合わせで、最終的に私有ストアの残存オブジェクトが 0 になることをテストで確認する。
+- **注意**: 証拠の削除契約に関わるため、設計変更は先に差分を提示してレビューを受ける。
+
+---
+
+## P1 — 品質ゲートと前提の整合
+
+### 3. world の音声ベクタ fixture をローカル CI に通す（W5 · -1）
+
+- **現状**: `World.AudioWireVectorTest` が `../../../protocol/testdata/audio` を読み、`world-server/docker-compose.yml` は `protocol/` をマウントしない。ローカル CI で 3 件が必ず失敗する。
+- **対応**:
+  1. `world-server/docker-compose.yml` と `.scripts/ci.sh` に `protocol/testdata` の読み取り専用マウントを足す。
+  2. テストは環境変数 `ALCHEMY_PROTOCOL_TESTDATA` を優先し、未設定時は相対パスを探し、どちらも無ければ「場所が分からない」と明示して落とす。
+  3. `rg 'Path.expand\("\.\./\.\./\.\.'` で、同種のサービス外読み取りを棚卸しする。
+- **完了条件**: `ci.sh world` で 437 件が全件通る。
+
+### 4. 依存監査の赤（W4 · -1 · **人に回す**）
+
+- **現状**: `hex.audit` が `ash 3.39.1` の LOW 勧告（EEF-CVE-2026-137446）で失敗する（auth・world）。悪用経路は確認されていない（generic action・policies 未使用）。
+- **対応**:
+  1. 影響判定の記録（使っている機能の確認）を残す。
+  2. Ash の修正版への更新は、**人の承認を得てから**行う。認可に関わるため、更新 PR は自動で作らない。
+  3. 更新後、既存テストと監査を両サービスで再実行する。監査ゲートは緩めない。
+- **完了条件**: 両サービスの `hex.audit` が通る（承認後）。
+
+### 5. OpenSSL・cmake の前提を揃える（W3 · -2、W12 · -1）
+
+- **現状**:
+  - relay-agent は `openssl x509 -not_before` / `-not_after` を使うが、README は「OpenSSL 3+」としか書かず、Git 同梱の 3.2.3 で失敗する（`relay-agent/README.md` L35）。
+  - `opusic-sys` の cmake・C ツールチェーン・`libasound2-dev` が README と `wsl-setup.sh` に無い。
+- **対応**:
+  1. README の前提表と Windows・Linux 手順に cmake・C コンパイラ・`libasound2-dev` を書く（`wsl-setup.sh` にも同じ apt を入れる）。
+  2. relay-agent の README に「OpenSSL 3.4+」を明記し、起動時に `openssl version` を確認して未満なら明示エラーで止める。
+  3. テストは skip ではなく、失敗理由を出して落とす。
+- **完了条件**: 新規の Windows・Ubuntu 24.04 環境で README 通りに `ci.sh` の該当ステップが動く。
+
+---
+
+## P2 — 設計の集中と文書の追随
+
+### 6. オーバーレイ脱スポーンの収束経路（W11 · -1）
+
+- **現状**: 事前検査・world DELETE・ローカル適用が一つの処理に囲われず、共有シーンに行が残る競合では `Reject` とローカル印の解除で終わる（`client/host-server/src/inventory_despawn.rs` L299-361、`host_loop.rs` L521-618）。
+- **対応**: `Reject` 後に正本を再取得し、対象 ID の共有ビュー・Scene Store・物理を世代付きで再投影する。競合のテストを追加する。
+- **完了条件**: 競合を再現するテストで、Reject 後に Scene Store・物理・共有ビューが一致する。
+
+### 7. UI 状態の集中を分割する（W6 · -1）
+
+- **現状**: `client/app/src/system_ui/mod.rs` が 6,645 行。`dash/state.rs` も接続・資格情報・入室の状態遷移が一つの可変状態に並ぶ。
+- **対応**: 画面ごと（Step1・Home・Dash・Report・Voice）の状態機械に分け、テストは `system_ui/tests/` に移す。目安は本体 1,500 行以下。
+- **完了条件**: 本体行数の目安を満たし、既存テストが全件通る。
+
+### 8. 状態表現の並走を縮める（W7 · -1）
+
+- **現状**: 既定 tick で EpochSheet → SimArena の写しが常時動く（`client/host-server/src/sim/mod.rs` L202-208）。期日（Ring3 化 2027-01-31 以降）は文書化されている。
+- **対応**: 期日どおり x0117 を開け、まず `Work` への直接書きを dual-write で入れ、sheet との差分をテストで比較する。延期する場合は理由を `scene_store_sim_arena.md` §9 に書く。
+
+### 9. 現行コード地図と保証表を追随させる（W8・W9 · -1 each）
+
+- **現状**: `architecture/current/` に音声帯が無い。`client.md` と `assets-server.md` の非保証に、実装済みの経路が残っている。
+- **対応**:
+  1. `current/` の `01`・`02`・`06`・`07`・`09` に音声帯を足す。
+  2. 横断スライスの完了条件に「クレート・lib 直下モジュールを増やしたら `current/` を更新」を加える。
+  3. 保証表は「現行の範囲」と「まだ保証しない UX・運用水準」を分けて書く。
+
+### 10. ローカル CAS の読取障害を分類する（W10 · -1）
+
+- **現状**: `assets-server/lib/assets/blobs.ex` L490-552 で、`CAS.read` の失敗を一律 `:not_found` に潰す。
+- **対応**: 欠損（恒久 404）と I/O 障害（リトライ可能な応答・別メトリクス）を分ける。読取認可の判定順序は変えない。
+
+---
+
+## クローズ状況（前回改善計画との対応）
+
+| 前回の対応 | 状況 |
+|:---|:---|
+| XR キーボードの前景確認・秘密欄の分離 | closed |
+| kick × active host の原子化 | closed |
+| Dispatcher の単一タイマー・outbox メトリクス | closed |
+| despawn の補償・存在集合の一致 | partial（→ #6） |
+| Verifier の B 案への更新 | closed |
+| lod / edit E2E・ACL CI | closed |
+| auth / world の CI ボリューム | closed（当日の失敗は別原因） |
+| trust-boundary の行追加 | closed（輸送路の行は #1 で追加） |
+| `system_ui` の分割 | partial（→ #7） |
+| 状態並走の期日・計測 | partial（→ #8） |
+
+---
+
+## 次回評価で確認すること
+
+- #1（Custom 平文）・#2（通報の削除再試行）が、コードの該当箇所で closed になっているか。
+- `ci.sh all` が緑に戻っているか（#3・#4 の承認後）。
+- `system_ui/mod.rs` の行数が推移しているか。
+- 第2評価者のモデル変更（GPT-5.6 Sol → GPT-6.2 Sol）による GPT 側の採点の差。今回は基準（採点表・観点）の変更ではないため、基準回帰（ルール B）の対象外とした。次回、同一モデルで評価を続けたときの差を見て判断する。
