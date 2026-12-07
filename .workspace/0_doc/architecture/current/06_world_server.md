@@ -4,8 +4,9 @@
 
 ```
 world-server/
-├── lib/world/         # 部屋・Token・Verifier・Zenoh・Seal …
+├── lib/world/         # 部屋・Token・Verifier・Zenoh・Seal・moderation・audit …
 ├── lib/world_web/     # HTTP
+├── lib/mix/tasks/     # 運用タスク（通報の取得・クローズ、発行監査の参照）
 ├── config/
 └── priv/
 ```
@@ -24,6 +25,7 @@ flowchart TB
         router["router.ex"]:::web
         roomCtrl["controllers/room_controller.ex"]:::web
         relCtrl["controllers/relation_controller.ex"]:::web
+        vrCtrl["controllers/voice_report_controller.ex<br/>（本文は voice_report_body で認証後に読む）"]:::web
         plugs["plugs/"]:::web
     end
 
@@ -34,18 +36,24 @@ flowchart TB
         ver["verifier/"]:::guard
         seal["manifest_seal* · host_attestation"]:::dom
         auth["auth/ · assets/ · auth_access"]:::dom
+        gates["tos_version · age_tier · content_rating · voice_routing"]:::guard
+        modr["moderation/ · audit/"]:::dom
     end
 
     authSrv["auth-server"]
     assetsSrv["assets-server"]
     zenohd["relay-server"]
     protoBin["protocol/manifest-seal-hash"]
+    intakeBin["protocol/voice-report-intake"]
+    clipBackend["私有クリップストア<br/>Local / R2"]
 
-    router --> roomCtrl & relCtrl --> plugs --> dom
+    router --> roomCtrl & relCtrl & vrCtrl --> plugs --> dom
     auth -->|"JWKS / access S2S"| authSrv
     auth -->|"SpawnTicket JWKS"| assetsSrv
     net --> zenohd
     seal --> protoBin
+    modr --> intakeBin
+    modr --> clipBackend
 ```
 
 ---
@@ -56,6 +64,7 @@ flowchart TB
 flowchart TB
     subgraph userJwt["Bearer User JWT"]
         roomsCRUD["GET/POST /rooms<br/>tokens · visibility · eligible_hosts<br/>denied · kick · handover · takeover<br/>room_key/rotate"]
+        voiceReport["POST /moderation/voice_reports<br/>（音声通報。本文は認証とレート制限の後に読む）"]
     end
 
     subgraph roomTok["Bearer Room Token（+ PoP あり）"]
@@ -125,6 +134,62 @@ flowchart TB
 
 ---
 
+## 音声・未成年保護帯（x0146〜x014c・x0153）
+
+world は **音声そのものを中継しない**（音声は Relay 経由で端末同士）。担当は「入れてよいか」「誰が発行を受けたか」「通報を検証して保管するか」。
+
+```mermaid
+flowchart TB
+    classDef guard fill:#1b4332,stroke:#74c69d,color:#fff
+    classDef dom fill:#4e2a8e,stroke:#d0bfff,color:#fff
+    classDef store fill:#1d3557,stroke:#a8dadc,color:#fff
+
+    subgraph gates["Token / Allocation 発行時の門番"]
+        tos["tos_version.ex<br/>JWT の規約版 = 要求版"]:::guard
+        age["age_tier.ex<br/>claim 欠落 → minor"]:::guard
+        rating["content_rating.ex<br/>minor × 成人向け部屋を拒否"]:::guard
+        p2p["voice_routing.ex<br/>allow_p2p は常に false"]:::guard
+    end
+
+    subgraph auditPkg["audit/"]
+        log["connection_audit_log.ex<br/>発行メタデータ（本文なし）"]:::dom
+        purgeLog["connection_log_purger.ex<br/>90 日保持"]:::dom
+    end
+
+    subgraph modPkg["moderation/"]
+        reports["voice_reports.ex<br/>pending → accepted・冪等"]:::dom
+        parse["voice_report_intake.ex<br/>Port の戻り値の解釈"]:::dom
+        verifier["voice_report_verifier.ex<br/>発行台帳との帰属 + Ed25519"]:::dom
+        intake["voice_report_port.ex<br/>voice-report-intake Port"]:::dom
+        slots["verify_slots.ex<br/>検証の同時実行上限"]:::dom
+        windows["issuance_windows.ex<br/>発行区間の演算"]:::dom
+        clip["clip_store.ex<br/>Local / R2 / Unconfigured"]:::store
+        purger["voice_report_purger.ex<br/>保持期限・墓標の再試行"]:::dom
+    end
+
+    gates -.->|"通過後に room_controller が記録"| log
+    log --> purgeLog
+    reports --> intake --> parse
+    reports --> verifier
+    parse --> verifier
+    verifier --> log & slots & windows
+    reports --> clip
+    purger --> reports
+```
+
+主な箱のみを載せる（バックエンド補助の `voice_report_config` · `sig_v4` · `private_file` は省略）。
+
+| 箱 | 責務の単位 | 保証しないこと |
+|:---|:---|:---|
+| `tos_version` / `age_tier` / `content_rating` / `voice_routing` | Token・Allocation 発行時の fail-closed 判定（誤設定は拒否側に倒す） | 年齢の証明（`age_tier` は自己申告の誕生日由来）、P2P 実接続（未実装） |
+| `audit/connection_audit_log` | 発行ごとに、帰属項目（`user_id`・room・`jti`・`session_pub`・epoch・発行／失効時刻）と詳細項目（IP・port・証明書指紋・レーティング）を永続化。通常の参照・通報の検証は帰属項目だけを読み、詳細項目は専用の関数からしか読めない | 入室・発話の事実（発行は在室の証拠ではない） |
+| `moderation/voice_reports` + `verifier` | 検証してから保存し、受理 = 永続。`(reporter, request_id)` で冪等 | 在室・聴取の証明、検証者に対する秘匿（E2EE ではない） |
+| `moderation/clip_store` | 検疫専用の私有ストア（公開 CAS と別系統・HTTP の読出口なし） | バックエンド側の保存時暗号化と権限の最小化（運用項目） |
+
+運用タスク: `mix world.audit.issuances`（帰属項目のみ。IP・port・証明書指紋・レーティングは出さない）・`mix world.voice_report.fetch`・`mix world.voice_report.close`。
+
+---
+
 ## Application 子ども（起動時の箱）
 
 `world/application.ex` が並べる主な子:
@@ -138,10 +203,13 @@ flowchart LR
     placeH["PlaceHashes"]
     rotator["RoomKeyRotator"]
     sweeper["HostLeaseSweeper"]
+    auditPurge["Audit.ConnectionLogPurger"]
     sealPool["ManifestSealHash Partitioner"]
+    vrPool["VoiceReportPort Partitioner"]
+    vrPurge["VoiceReportPurger"]
     zenoh["Zenoh Adapter"]
     ep["WorldWeb.Endpoint"]
     metrics["Metrics.Server"]
 
-    repo & keys & authJ & assetsJ & placeH & rotator & sweeper & sealPool & zenoh & metrics & ep
+    repo & keys & authJ & assetsJ & placeH & rotator & sweeper & auditPurge & sealPool & vrPool & vrPurge & zenoh & metrics & ep
 ```
