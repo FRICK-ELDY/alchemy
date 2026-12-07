@@ -77,7 +77,8 @@ need_tag "${PROBE_TRUST}" 'probe_audio_delivery' 'trust-probe audio relay helper
 need_tag "${PROBE_TRUST}" 'audio_wildcard_key' 'trust-probe audio wildcard subscribe'
 need_tag "${PROBE_TRUST}" 'guest→host' 'trust-probe guest→host audio'
 
-# x0154 Phase 2a: voice bus end to end over the same audio ACL (gate + report + audit).
+# x0154 Phase 2a+2b: voice bus end to end over the same audio ACL (gate + report + audit +
+# key epoch / Relay disconnect / ToS re-prompt).
 PROBE_VOICE="${ROOT}/client/voice-e2e-probe/src/main.rs"
 VOICE_SH="${ROOT}/.scripts/smoke-voice-wan-e2e.sh"
 [[ -f "${PROBE_VOICE}" ]] || die "missing ${PROBE_VOICE}"
@@ -87,6 +88,9 @@ need_tag "${PROBE_VOICE}" 'DropReason::BadSig' 'voice-e2e-probe spoof rejected b
 need_tag "${PROBE_VOICE}" 'DropReason::Silenced' 'voice-e2e-probe mute Fast Discard'
 need_tag "${PROBE_VOICE}" 'allow_p2p' 'voice-e2e-probe relay-only voice'
 need_tag "${PROBE_VOICE}" 'attribution_mismatch' 'voice-e2e-probe unissued report key'
+need_tag "${PROBE_VOICE}" 'stopping zenohd' 'voice-e2e-probe Relay disconnect'
+need_tag "${PROBE_VOICE}" 'room_key/rotate' 'voice-e2e-probe room key epoch rotate'
+need_tag "${PROBE_VOICE}" 'tos_reconsent_required' 'voice-e2e-probe ToS re-prompt gate'
 need_tag "${VOICE_SH}" 'world.audit.issuances' 'voice smoke audit ledger check'
 
 # SpawnTicket double-claim is hermetic (compose + world claim), not WAN ACL.

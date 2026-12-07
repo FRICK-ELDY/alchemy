@@ -1,6 +1,6 @@
 # x0154 — 当事者音声通報 UI と WAN 音声・未成年保護 E2E
 
-> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1・2a done · Phase 2b–2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
+> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1・2a・2b done · Phase 2c–2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
 
 体感 1 文: 相手の声を先に止め、退出後でも音声あり・なしを選んで通報できる。
 
@@ -27,7 +27,7 @@
 | 0 | Slice + 目次 | **done** |
 | 1 | Dash 音声通報 UI + 非同期 HTTP 送信 + 単体テスト | **done** |
 | 2a | 音声受信系の lib クレート切り出し（`alchemy-voice-bus`）+ `voice-e2e-probe` / Compose WAN E2E 5 シナリオ（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系） | **done** |
-| 2b | Relay 切断（直接通信へフォールバックしない・再接続で自マイク再開しない）・鍵世代切替・規約版切替後の再提示 E2E | planned |
+| 2b | Relay 切断（直接通信へフォールバックしない・再接続で自マイク再開しない）・鍵世代切替・規約版切替後の再提示 E2E | **done** |
 | 2c | 30人／同時発話5人の負荷・遅延計測（`tc netem` でロス／混雑）＋ 親計画書 §6.2 へ記録 | planned |
 | 2d | 正本文書（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）と目次のクローズ | planned |
 
@@ -127,5 +127,33 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 | probe | `client/voice-e2e-probe/src/main.rs` | 5 シナリオ（新規外部パッケージなし。`base64` は lockfile 既存） |
 | world | `world-server/lib/mix/tasks/world.audit.issuances.ex` | 監査行の帰属項目だけを JSON 行で出す運用タスク |
 | CI | `.scripts/smoke-voice-wan-e2e.sh` · `smoke-compose-wan-e2e.sh` · `check-wan-acl-e2e-coverage.sh` · `e2e-compose.yml` · `rust-ci.yml` | 実行・タグ検査・パスフィルタ・`cmake` / `libasound2-dev`・forbid 一覧 |
+
+## Phase 2b 実装メモ（done）
+
+完了条件 **5**（Relay 切断時の実接続先・自マイク非再開）、**7** のクローズドα側（鍵世代検知停止・旧鍵不受理）、**8**（規約提示版一致・版切替再提示・再同意待ちでも音声なし通報可）を満たす。2c（負荷）・2d（正本文書）は未着手。
+
+### 何を保証するか（Phase 2b）
+
+- **切断でミュート**: 一度でも `routers_zid` を見たあと空になったら（およびライブ中の `put` `Failed`）`VoiceControl::on_relay_lost` でマイクをミュートし pending 承認を捨て、送信ゲートを `RelayLost` で閉じる。自動再接続だけでは送らない（明示 unmute + approve が要る）。peer モード単体試験は router を見ないのでこの門は発火しない。
+- **P2P へ落ちない**: 切断中・再接続後とも `session.info().peers_zid()` は空（Router のみ）。音声バスは渡された Relay セッション以外に接続を開かない。
+- **鍵世代**: owner の `POST …/room_key/rotate` → probe が unarmed（停止）→ 新 epoch の Token で commit → 旧 AEAD は `Aead` 破棄、新 AEAD は再生・リング到達。
+- **規約版**: auth が非 test でも `TOS_VERSION`/`TOS_URL` を読めるようにし、Compose で auth→world 順に版 B を recreate。提示 A の POST は 409+B、旧 JWT の `/tokens` は 403 `tos_reconsent_required`、空ボディ通報は 201、B 同意後に Token 再発行可。終了時に版を組み込み既定へ戻す。
+
+### 保証しない（Phase 2b）
+
+- Desktop/XR の規約ダイアログ描画そのもの（HTTP 契約とサーバ門番のみ。UI は x014a 単体テスト済み）。
+- Presence / Manifest 経由の本番 epoch 検知ループ（probe は unarmed→commit で同じ停止／切替境界を脚本）。
+- 切断中に `recv` がセッション終了扱いに倒れた場合のバス再生成（本シナリオは `routers_zid` 空→ミュートを主経路とする）。
+- tick 間に完了する極短の切断／再接続で empty sample が取れない場合のミュート（非保証として音声バスに記載）。
+
+### 構成（触ったファイル）
+
+| 層 | ファイル | 責務 |
+|:---|:---|:---|
+| audio-io | `gate.rs` · `engine.rs` | `BlockReason::RelayLost`、`revoke_transmit` |
+| voice-bus | `voice_control.rs` · `audio_tx.rs` · `audio.rs` | `on_relay_lost`、`TxStep::RelayLost`、gate 閉鎖 |
+| probe | `voice-e2e-probe/src/main.rs` | シナリオ 6–8（rotate / zenohd stop-start / ToS bump） |
+| auth | `config/runtime.exs` | 非 test でも `TOS_VERSION`/`TOS_URL` |
+| compose / CI | `docker-compose.e2e.yml` · `smoke-voice-wan-e2e.sh` · `check-wan-acl-e2e-coverage.sh` | env 配線・COMPOSE_* export・カバレッジタグ |
 
 ← [目次](../README.md) · [x014f](x014f-client-voice-ring-buffer.md) · [x0152](x0152-client-personal-space-and-voice-ui.md) · [x0153](x0153-world-voice-report-api.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

@@ -31,6 +31,9 @@ pub enum BlockReason {
     InputRouteChanged,
     /// No capture device is available (headless / `NullAudioBackend`).
     NoInputDevice,
+    /// The Relay / Zenoh transport was lost while transmitting (x0154 Phase 2b).
+    /// Reconnect must not reopen the mic; only an explicit approve may.
+    RelayLost,
 }
 
 impl BlockReason {
