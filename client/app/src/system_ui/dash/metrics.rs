@@ -111,9 +111,12 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
     } else {
         120.0
     };
-    // join/start row + status + Hierarchy + optional X-Ray + bottom pad
-    btn + 48.0 + 18.0 + hierarchy + xray + 12.0
+    // join/start row + status + Safety (x0154) + Hierarchy + optional X-Ray + bottom pad
+    btn + 48.0 + 18.0 + SETTINGS_SAFETY_H + hierarchy + xray + 12.0
 }
+
+/// Settings Safety block (title + report button + hint), placed under the Join / Start status.
+pub(super) const SETTINGS_SAFETY_H: f32 = 100.0;
 
 /// Center body metrics for Dash page overlays (Settings / Home / Exit /
 /// MainHub / Room / Inventory). Step1 / Federation stub use

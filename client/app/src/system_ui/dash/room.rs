@@ -521,8 +521,19 @@ fn build_voice_view(
         BTN_DANGER,
         has_sel,
     );
+    // Report (x0154): always available (a selected row → details, otherwise the picker of
+    // people met recently, who may already have left).
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoiceReportOpen,
+        Rect::new(cx + 380.0, y, 110.0, btn_h),
+        "Report...",
+        BTN_DANGER,
+        true,
+    );
     view.push_label(
-        Rect::new(cx + 384.0, y + 9.0, (cw - 384.0).max(0.0), 18.0),
+        Rect::new(cx + 504.0, y + 9.0, (cw - 504.0).max(0.0), 18.0),
         match selected_row {
             Some(p) => format!("Selected: {}", short_sub(&p.sub)),
             None => "Select someone below".to_owned(),

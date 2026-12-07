@@ -352,6 +352,8 @@ pub struct DashState {
     pub voice: VoiceView,
     /// Peer chosen in the Voice list (`sub`; cleared when the peer leaves).
     pub voice_selected: Option<String>,
+    /// Report dialog + Settings entry snapshot, pulled from `ReportFlow` (x0154; per surface).
+    pub report: crate::voice_report::ReportSnapshot,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.
     pub settings_scroll: f32,
     /// MainHub Organizing body scroll offset (px); same continuous model as Settings.
@@ -461,6 +463,7 @@ impl Default for DashState {
             room_kick_status: String::new(),
             voice: VoiceView::default(),
             voice_selected: None,
+            report: Default::default(),
             worlds_key_stale: false,
             session_enter_active: false,
             tos_reconsent: None,

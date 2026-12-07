@@ -147,6 +147,13 @@ pub(crate) fn spawn_presence_subscriber(
                                 }
                                 if let Ok(mut slot) = shared.presence_peer_entities.lock() {
                                     *slot = build_peer_entities(known, &local_sub);
+                                    // x0154: remember who was here (metadata only) so a report
+                                    // stays possible after they or we leave.
+                                    shared.voice.reports.note_presence(
+                                        &shared.get_room_id(),
+                                        slot.keys().map(String::as_str),
+                                        std::time::Instant::now(),
+                                    );
                                 }
                                 *rev_slot = Some(incoming);
                                 // Keepalive even when Frame net_tick is idle (empty deltas · x0024).

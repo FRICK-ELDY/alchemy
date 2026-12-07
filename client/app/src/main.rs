@@ -58,6 +58,8 @@ mod tos_gate;
 mod turn;
 mod virtual_keyboard;
 mod voice_control;
+mod voice_report;
+mod voice_report_api;
 mod world_api;
 mod world_hit;
 mod world_token;

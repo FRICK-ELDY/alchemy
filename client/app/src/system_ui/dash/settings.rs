@@ -799,6 +799,57 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
             MUTED,
             1.0,
         );
+
+        // Safety (x0154): report someone met recently, also after leaving the room.
+        let safety_y = btn_y + 76.0;
+        view.push_label(
+            Rect::new(cx + 24.0, safety_y, cw - 48.0, 22.0),
+            "Safety",
+            TEXT,
+            1.8,
+        );
+        let entry = &state.report.entry;
+        let can_report = entry.recents > 0;
+        let report_btn = Rect::new(cx + 24.0, safety_y + 28.0, (cw - 48.0).min(420.0), 36.0);
+        view.push_rect(
+            report_btn,
+            if can_report {
+                state.interact(WidgetId::SettingsReportOpen, BTN_DANGER)
+            } else {
+                Color::rgba(0.18, 0.18, 0.20, 0.85)
+            },
+        );
+        view.push_label(
+            Rect::new(
+                report_btn.x + 14.0,
+                report_btn.y + 9.0,
+                report_btn.w - 28.0,
+                18.0,
+            ),
+            "Report a recent participant...",
+            if can_report { TEXT } else { MUTED },
+            1.2,
+        );
+        if can_report {
+            view.register_hit(WidgetId::SettingsReportOpen, report_btn);
+        }
+        let safety_hint = match &entry.draft {
+            Some((who, secs)) => format!(
+                "Kept audio of {who}: {} left (memory only).",
+                crate::voice_report::clock(*secs)
+            ),
+            None if can_report => {
+                "Works after leaving a room, with or without audio. Names only are remembered."
+                    .to_owned()
+            }
+            None => "Nobody to report yet (people you meet in a room appear here).".to_owned(),
+        };
+        view.push_label(
+            Rect::new(cx + 24.0, safety_y + 70.0, cw - 48.0, 18.0),
+            safety_hint,
+            MUTED,
+            1.0,
+        );
     });
 
     if max_scroll > 1.0 {

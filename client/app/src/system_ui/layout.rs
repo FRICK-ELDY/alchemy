@@ -57,6 +57,29 @@ pub enum WidgetId {
     /// Room → Voice: mute / block the selected peer.
     VoiceMuteSelected,
     VoiceBlockSelected,
+    /// Room → Voice: open the report dialog for the selected peer (picker without a selection).
+    VoiceReportOpen,
+    /// Settings → Safety: open the report picker (recent participants).
+    SettingsReportOpen,
+    /// Report dialog (x0154): reason choice, attachment toggles, step buttons, picker rows.
+    ReportReason0,
+    ReportReason1,
+    ReportReason2,
+    ReportReason3,
+    ReportToggleTarget,
+    ReportToggleOwn,
+    ReportReview,
+    ReportBack,
+    ReportSend,
+    ReportClose,
+    ReportKeepLeave,
+    ReportDiscardDraft,
+    ReportPick0,
+    ReportPick1,
+    ReportPick2,
+    ReportPick3,
+    ReportPick4,
+    ReportPick5,
     /// Worlds catalog (x007c).
     TabWorlds,
     InventoryRefresh,

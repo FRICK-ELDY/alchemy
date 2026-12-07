@@ -1023,3 +1023,55 @@ fn documented_per_stream_byte_cap_bound_holds_at_192_bytes_and_not_at_256() {
     let clip = r.extract("alice", false, at(t0, 3_000 * 20)).unwrap();
     assert_eq!(*seqs(&clip, 0).last().unwrap(), 3_000);
 }
+
+#[test]
+fn held_frames_counts_target_and_own_within_the_window_without_copying() {
+    let t0 = Instant::now();
+    let mut r = ring();
+    let a = Speaker::new("alice", 1);
+    let b = Speaker::new("bob", 1);
+    let me = Speaker::new("me", 1);
+    for seq in 0..10u64 {
+        let f = a.frame(seq, 0, 60);
+        a.push(&mut r, Origin::Received, &f, at(t0, seq * 20));
+    }
+    for seq in 0..4u64 {
+        let f = b.frame(seq, 0, 60);
+        b.push(&mut r, Origin::Received, &f, at(t0, seq * 20));
+        let m = me.frame(seq, 0, 60);
+        me.push(&mut r, Origin::Sent, &m, at(t0, seq * 20 + 10));
+    }
+    assert_eq!(r.held_frames("alice", at(t0, 500)), (10, 4));
+    assert_eq!(r.held_frames("bob", at(t0, 500)), (4, 4));
+    assert_eq!(r.held_frames("carol", at(t0, 500)), (0, 4));
+    // Same window rule as `extract`: past 60 s after arrival nothing is counted.
+    assert_eq!(r.held_frames("alice", at(t0, 61_000)), (0, 0));
+    // Leaving unbinds the room: nothing is held for a report.
+    r.leave_room();
+    assert_eq!(r.held_frames("alice", at(t0, 500)), (0, 0));
+}
+
+#[test]
+fn draft_remaining_counts_down_and_ends_at_expiry() {
+    let t0 = Instant::now();
+    let mut r = ring();
+    let a = Speaker::new("alice", 1);
+    let f = a.frame(0, 0, 60);
+    a.push(&mut r, Origin::Received, &f, t0);
+    assert_eq!(r.draft_remaining(t0), None, "no draft yet");
+    r.begin_draft("alice", false, at(t0, 10)).unwrap();
+    let created = at(t0, 10);
+    assert_eq!(r.draft_remaining(created), Some(DRAFT_TTL_CEILING));
+    assert_eq!(
+        r.draft_remaining(created + Duration::from_secs(100)),
+        Some(DRAFT_TTL_CEILING - Duration::from_secs(100))
+    );
+    assert_eq!(
+        r.draft_remaining(created + DRAFT_TTL_CEILING),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(
+        r.draft_remaining(created + DRAFT_TTL_CEILING + Duration::from_millis(1)),
+        None
+    );
+}

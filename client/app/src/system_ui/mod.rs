@@ -31,6 +31,7 @@ mod inventory_peer;
 mod keyboard_sink;
 mod layout;
 pub mod paint;
+mod report_ui;
 mod ui_bridge;
 pub mod voice_ui;
 mod worlds_peer;
@@ -51,6 +52,7 @@ pub use inventory_peer::{
     rematch_inventory_selection, rematch_scene_selection, InventoryMirror, InventoryPeerRequest,
 };
 pub use layout::{Color, Rect, WidgetId};
+pub use report_ui::ReportOp;
 pub use voice_ui::VoiceUiOp;
 pub use worlds_peer::{rematch_worlds_selection, WorldsMirror, WorldsPeerRequest};
 
@@ -303,7 +305,10 @@ impl SystemUi {
             ),
             Err(_) => voice_ui::VoiceView::capture(&shared.voice.control, std::iter::empty(), now),
         };
-        if view == self.state.voice {
+        // Report dialog + Settings entry (x0154). Taken outside the Presence lock (it only needs
+        // the flow's own lock and the ring).
+        let report = shared.voice.reports.snapshot(&shared.get_world_url(), now);
+        if view == self.state.voice && report == self.state.report {
             return false;
         }
         // A selection that left the room must not keep Mute / Block armed on a stranger row.
@@ -313,7 +318,35 @@ impl SystemUi {
             }
         }
         self.state.voice = view;
+        self.state.report = report;
         true
+    }
+
+    /// Run a report dialog button against the shared flow, then refresh the snapshot (x0154).
+    /// Returns `true` when `op` was [`ReportOp::KeepDraft`] and audio was actually kept.
+    pub fn apply_report_op(&mut self, shared: &SharedState, op: ReportOp) -> bool {
+        let now = std::time::Instant::now();
+        let kept = {
+            let room = shared.get_room_id();
+            let token = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
+            let rows = self
+                .state
+                .report
+                .modal
+                .as_ref()
+                .map_or(&[][..], |m| m.rows.as_slice());
+            let ctx = report_ui::OpCtx {
+                room_id: &room,
+                selected: self.state.voice_selected.as_deref(),
+                pick_rows: rows,
+                world_url: shared.get_world_url(),
+                access_token: token,
+            };
+            report_ui::apply_op(&shared.voice.reports, op, &ctx, now)
+        };
+        self.pull_voice_now(shared, now);
+        self.rebuild();
+        kept
     }
 
     /// Run a voice button against the shared voice state, then refresh the snapshot.
@@ -1418,6 +1451,30 @@ impl SystemUi {
                 }
                 UiAction::None
             }
+            // x0154 report dialog. The Send hit only exists on Confirm / a retryable failure
+            // (see `dash::report`), and `ReportFlow` refuses it in any other step as well.
+            WidgetId::VoiceReportOpen => UiAction::Report(ReportOp::OpenSelected),
+            WidgetId::SettingsReportOpen => UiAction::Report(ReportOp::OpenPicker),
+            WidgetId::ReportReason0
+            | WidgetId::ReportReason1
+            | WidgetId::ReportReason2
+            | WidgetId::ReportReason3 => dash::report_reason_index(hit)
+                .map_or(UiAction::None, |i| UiAction::Report(ReportOp::Reason(i))),
+            WidgetId::ReportPick0
+            | WidgetId::ReportPick1
+            | WidgetId::ReportPick2
+            | WidgetId::ReportPick3
+            | WidgetId::ReportPick4
+            | WidgetId::ReportPick5 => dash::report_pick_index(hit)
+                .map_or(UiAction::None, |i| UiAction::Report(ReportOp::Pick(i))),
+            WidgetId::ReportToggleTarget => UiAction::Report(ReportOp::ToggleTarget),
+            WidgetId::ReportToggleOwn => UiAction::Report(ReportOp::ToggleOwn),
+            WidgetId::ReportReview => UiAction::Report(ReportOp::Review),
+            WidgetId::ReportBack => UiAction::Report(ReportOp::Back),
+            WidgetId::ReportSend => UiAction::Report(ReportOp::Send),
+            WidgetId::ReportClose => UiAction::Report(ReportOp::Close),
+            WidgetId::ReportKeepLeave => UiAction::ReportKeepAndLeave,
+            WidgetId::ReportDiscardDraft => UiAction::Report(ReportOp::DiscardDraft),
             WidgetId::WorldsRefresh => UiAction::WorldsRefresh,
             // x014a: explicit consent only; the flow sends the version currently displayed.
             WidgetId::TosReconsentAgree => UiAction::TosReconsentAccept,
@@ -2637,6 +2694,12 @@ pub enum UiAction {
     /// Voice panel / chrome mic button (x0152). Applied against `SharedState::voice` by whichever
     /// surface received the click (Desktop and XR both can; no peer round-trip).
     Voice(VoiceUiOp),
+    /// Voice report dialog button (x0154); applied against `SharedState::voice.reports` by
+    /// whichever surface received the click. Only its Send step reaches the network.
+    Report(ReportOp),
+    /// "Keep audio for report and leave room" (x0154): keep the target's audio as the explicit
+    /// draft, then Leave exactly like [`Self::WorldsLeave`].
+    ReportKeepAndLeave,
 }
 
 /// Format wall-clock components as zero-padded `HH:MM:SS`.
@@ -2718,6 +2781,23 @@ mod tests {
 
     fn page_has_hit(ui: &SystemUi, id: WidgetId) -> bool {
         page_hit_rect(ui, id).is_some()
+    }
+
+    /// Scroll Settings from the top in wheel-sized steps until `id` has a hit (the Safety block
+    /// of x0154 lengthens the page, so "scrolled to the very bottom" no longer shows every row).
+    fn scroll_settings_until_hit(ui: &mut SystemUi, id: WidgetId) {
+        ui.state.scroll_settings_by(-ui.state.settings_max_scroll());
+        ui.rebuild();
+        while ui.state.settings_scroll < ui.state.settings_max_scroll() {
+            let visible = ui
+                .settings_overlay()
+                .is_some_and(|v| v.hits.iter().any(|hit| hit.widget == id));
+            if visible {
+                return;
+            }
+            ui.state.scroll_settings_by(48.0);
+            ui.rebuild();
+        }
     }
 
     fn chrome_has_hit(ui: &SystemUi, id: WidgetId) -> bool {
@@ -4885,8 +4965,7 @@ mod tests {
             .iter()
             .any(|hit| hit.widget == WidgetId::SettingsStartSession));
         // Laser + Connection profile (x0129) push Server Operator below the first page.
-        ui.state.scroll_settings_by(ui.state.settings_max_scroll());
-        ui.rebuild();
+        scroll_settings_until_hit(&mut ui, WidgetId::ServerOperatorToggle);
         let settings_view = ui
             .settings_overlay()
             .expect("settings overlay after scroll");
@@ -5231,8 +5310,7 @@ mod tests {
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         // Laser + Connection profile (x0129) push Server Operator below the first page.
-        ui.state.scroll_settings_by(ui.state.settings_max_scroll());
-        ui.rebuild();
+        scroll_settings_until_hit(&mut ui, WidgetId::ServerOperatorToggle);
         let rect = ui
             .settings_overlay()
             .expect("settings overlay")

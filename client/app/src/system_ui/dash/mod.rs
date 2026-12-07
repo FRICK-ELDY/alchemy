@@ -17,6 +17,7 @@ mod chrome;
 mod home;
 mod inventory;
 mod metrics;
+mod report;
 mod room;
 mod settings;
 mod state;
@@ -44,6 +45,7 @@ use self::metrics::{
     organizing_content_height, page_body_rect, settings_content_height, step1_content_rect,
     step1_float_shell_rect,
 };
+pub(crate) use self::report::{build_report_view, report_pick_index, report_reason_index};
 #[cfg(test)]
 use self::room::room_save_status_is_progress;
 pub use self::room::INTENT_BIND_PENDING_STATUS;
@@ -256,12 +258,18 @@ pub(crate) enum PageOverlayKind {
     Step1FederationStub,
     /// Terms re-consent after world `tos_reconsent_required` (x014a).
     TosReconsent,
+    /// Party-initiated voice report dialog (x0154).
+    VoiceReport,
 }
 
 /// Which page body (if any) should occupy the single page overlay slot.
 pub(crate) fn page_overlay_kind(state: &DashState) -> Option<PageOverlayKind> {
     if !state.open || state.session_enter_active {
         return None;
+    }
+    // x0154: an open report dialog owns the page slot (its own Cancel is always reachable).
+    if state.report.modal.is_some() {
+        return Some(PageOverlayKind::VoiceReport);
     }
     // x014a: the prompt only makes sense for a signed-in user (consent needs their access JWT).
     // Settings (endpoint / sign-out) and Exit stay reachable while the prompt is open.
@@ -308,6 +316,7 @@ pub(crate) fn build_page_view(out: &mut AdaptedLayout, state: &DashState, kind: 
         PageOverlayKind::Step1Operator => build_step1_operator_view(out, state),
         PageOverlayKind::Step1FederationStub => build_federation_stub_view(out, state),
         PageOverlayKind::TosReconsent => build_tos_reconsent_view(out, state),
+        PageOverlayKind::VoiceReport => build_report_view(out, state),
     }
 }
 

@@ -2522,6 +2522,15 @@ fn handle_ui_action(
             ui.apply_hierarchy_relayout(shared);
         }
         UiAction::Voice(op) => ui.apply_voice_op(shared, op),
+        UiAction::Report(op) => {
+            let _ = ui.apply_report_op(shared, op);
+        }
+        UiAction::ReportKeepAndLeave => {
+            // x0154: keep the explicit draft first; if nothing could be kept the user still
+            // leaves (and can report without audio from the recent participants).
+            let _ = ui.apply_report_op(shared, crate::system_ui::ReportOp::KeepDraft);
+            session_flow::worlds_leave(ui, shared, zenoh, auth_job, room_bind);
+        }
         UiAction::None => {}
     }
 }
