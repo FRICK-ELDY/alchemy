@@ -95,6 +95,12 @@
 - **現状**: 事前検査・world DELETE・ローカル適用が一つの処理に囲われず、共有シーンに行が残る競合では `Reject` とローカル印の解除で終わる（`client/host-server/src/inventory_despawn.rs` L299-361、`host_loop.rs` L521-618）。
 - **対応**: `Reject` 後に正本を再取得し、対象 ID の共有ビュー・Scene Store・物理を世代付きで再投影する。競合のテストを追加する。
 - **完了条件**: 競合を再現するテストで、Reject 後に Scene Store・物理・共有ビューが一致する。
+- **実装状況（2026-12-07）**:
+  - **経路**: overlay DELETE 成功後に shared install が stale で行が残る場合（`host_loop.rs`）、edit 経路は従来どおり Reject。そのうえで overlay 印を**残したまま**、専用ワーカー（`overlay-despawn-resync`・有界キュー）が world 正本を再取得し、`DespawnPrepare::Resync` として despawn inbox へ戻す（HTTP は物理スレッドに置かない）。
+  - **収束**: 物理スレッドが `apply_overlay_resync`（`inventory_despawn.rs`）で、共有ビュー → Scene Store（`LiveEditLedger::forget_world_absent_entity`。overlay 印が途中で失われても Save の `pending_despawns` を作らない）→ XPBD → reseal の順に揃える。
+  - **世代ガード**: 判定は純関数 `plan_overlay_resync`。取得世代より新しい共有ビューは上書きしない（行が無ければ台帳・物理だけ収束、行が残るなら `Superseded` で再取得。最大 `MAX_RESYNC_ROUNDS`=3）。同世代で行だけ残る場合に限り、判定と行の除去を単一の write ロック下で行う（判定〜除去の間に別 install が割り込まない）。
+  - **非保証**: 再取得できない（HTTP 失敗・キュー満杯）場合は、共有ビューが既に行を持たなければ共有ビューを正本として同経路で台帳・物理を収束し、行を持つ・共有が常に新しい場合は overlay 印を保ったまま（次の despawn が CanonicalHide に誤誘導され Save が壊れない）諦める。world と共有 seal のずれは次の成功 install まで残りうる。world が当該 ID をまだ列挙する場合は何も除かない（`StillListed`）。Reject 済みの edit は、収束後に行が消えても Accept へ覆さない。world は末尾の overlay ID を再利用しうるため、旧保持者の Resync が新保持者の overlay 印を先に消す窓があり、spawn 適用時（`finish_spawn_physics_ok`）に、Resync が忘れた印に限って再設定して塞ぐ（Save が正当に外した印は復活させない）。同じ窓で新保持者の despawn edit が先に適用されると `NoteLiveDespawn::Failed` として APPLY 拒否に誤倒れしうる（非保証・世代トークンは未導入）。また、再利用 ID の spawn が XPBD 衝突でロールバックし補償 DELETE と Resync が交錯する多重競合では、Scene Store に旧行が残りうる（spawn 側補償経路の既存挙動との相互作用・本件の範囲外。ID 再利用が world の仕様かの確認と世代トークン導入は別課題）。
+  - **テスト**: 競合再現（`apply_ready_despawn` が Reject → `apply_overlay_resync`）で共有・台帳・物理が一致、世代の各分岐、`HostLoop::tick` 経由の競合 Reject（印維持・再取得要求を記録・物理と共有は未収束）→ Resync 適用での収束、Superseded の再取得ラウンド上限（`overlay_resync_converges_scene_store_physics_and_shared_view`）。
 
 ### 7. UI 状態の集中を分割する（W6 · -1）
 

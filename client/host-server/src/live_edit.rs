@@ -111,6 +111,10 @@ pub struct LiveEditLedger {
     /// Session overlay entity ids — registered at **overlay CAS success** (before physics).
     /// Despawn → overlay DELETE + SessionRecycled; Save / successful compensate DELETE → cleared.
     pub overlay_entity_ids: HashSet<u32>,
+    /// Ids whose overlay mark a lost-race resync forgot ([Self::forget_world_absent_entity]);
+    /// a world-reused id's in-flight spawn re-asserts the mark on apply
+    /// ([Self::reassert_overlay_if_forgotten]). Cleared on Save.
+    resync_forgot_overlay: HashSet<u32>,
     /// Save-body `despawns` projection for canonical entities moved to trash
     /// (1b→1c bridge; live SSoT is TRASH MoveNode + [`TrashStore`]).
     pub pending_despawns: HashSet<u32>,
@@ -659,6 +663,8 @@ impl LiveEditLedger {
         self.reserved.remove(&entity_id);
         self.pending_despawns.remove(&entity_id);
         self.pending_spawns.remove(&entity_id);
+        // A fresh CAS supersedes any older resync memory; a forget *after* this re-inserts.
+        self.resync_forgot_overlay.remove(&entity_id);
         self.overlay_entity_ids.insert(entity_id);
     }
 
@@ -669,6 +675,7 @@ impl LiveEditLedger {
     /// Drop overlay membership after world DELETE compensate / failed spawn cleanup.
     pub fn clear_overlay_entity(&mut self, entity_id: u32) {
         self.overlay_entity_ids.remove(&entity_id);
+        self.resync_forgot_overlay.remove(&entity_id);
     }
 
     /// Drop a reserved id when spawn never reaches physics-ok (x00b9); return to freelist.
@@ -718,6 +725,7 @@ impl LiveEditLedger {
     #[must_use = "outcome distinguishes trash / recycle / failure for tip Accept"]
     pub fn note_live_despawn(&mut self, entity_id: u32) -> NoteLiveDespawn {
         self.reserved.remove(&entity_id);
+        self.resync_forgot_overlay.remove(&entity_id);
         let session_cancel = self.pending_spawns.remove(&entity_id).is_some()
             || self.overlay_entity_ids.remove(&entity_id);
         if session_cancel {
@@ -747,6 +755,39 @@ impl LiveEditLedger {
         }
     }
 
+    /// Drop every session trace of an id that the **world already lacks** (overlay DELETE
+    /// committed; P2-6 resync). Never records a Save `pending_despawns` projection — the
+    /// canonical world has nothing to delete, so projecting one would make Save fail.
+    ///
+    /// Overlay / pending-spawn ids take the [`Self::note_live_despawn`] session path
+    /// (freelist recycle). If the overlay mark was already lost (concurrent Save /
+    /// compensate), the row is hard-removed without touching the freelist.
+    pub fn forget_world_absent_entity(&mut self, entity_id: u32) {
+        let was_overlay = self.overlay_entity_ids.contains(&entity_id);
+        if was_overlay || self.pending_spawns.contains_key(&entity_id) {
+            let _ = self.note_live_despawn(entity_id);
+            if was_overlay {
+                // After the despawn (which clears stale memory): remember this forget.
+                self.resync_forgot_overlay.insert(entity_id);
+            }
+            return;
+        }
+        self.reserved.remove(&entity_id);
+        self.pending_despawns.remove(&entity_id);
+        let _ = self.store.remove_node_sparse(entity_id);
+        self.trash.forget(entity_id);
+        self.soft_leases.clear(entity_id);
+        self.prune_undo_for_entity(entity_id);
+    }
+
+    /// Re-mark an overlay spawn **only if** a resync forgot its mark between CAS and physics
+    /// apply (world-reused id, P2-6). Unlike an unconditional [`Self::note_overlay_spawn`] this
+    /// never revives a mark that Save legitimately cleared (the row became canonical).
+    pub fn reassert_overlay_if_forgotten(&mut self, entity_id: u32) {
+        if self.resync_forgot_overlay.remove(&entity_id) {
+            self.note_overlay_spawn(entity_id);
+        }
+    }
     /// True when Failed-path must put the mesh back so SceneStore live ↔ XPBD
     /// existence stay aligned (x0110). Pure decision for HostLoop + tests.
     #[inline]
@@ -766,6 +807,7 @@ impl LiveEditLedger {
     pub fn clear_save_pending(&mut self) {
         self.pending_spawns.clear();
         self.overlay_entity_ids.clear();
+        self.resync_forgot_overlay.clear();
         for entity_id in self.pending_despawns.drain() {
             let _ = self.store.remove_node_sparse(entity_id);
             self.trash.forget(entity_id);
@@ -1605,6 +1647,74 @@ mod tests {
         assert_eq!(led.note_live_despawn(201), NoteLiveDespawn::SessionRecycled);
     }
 
+    #[test]
+    fn forget_world_absent_entity_never_projects_save_despawn() {
+        // overlay path
+        let mut led = LiveEditLedger::default();
+        assert!(led.note_spawn_with_parent(100, 0, 0, [1.0; 4], String::new()));
+        led.note_overlay_spawn(100);
+        led.forget_world_absent_entity(100);
+        assert!(!led.contains_entity(100));
+        assert!(!led.is_overlay_entity(100));
+        assert!(!led.pending_despawns.contains(&100));
+
+        // overlay mark already lost (Save / compensate raced): still hard-removed
+        assert!(led.note_spawn_with_parent(101, 0, 0, [1.0; 4], String::new()));
+        led.forget_world_absent_entity(101);
+        assert!(!led.contains_entity(101));
+        assert!(!led.pending_despawns.contains(&101));
+
+        // unknown id is a no-op
+        led.forget_world_absent_entity(999);
+        assert!(!led.pending_despawns.contains(&999));
+    }
+
+    #[test]
+    fn reassert_overlay_only_after_resync_forgot_it() {
+        let mut led = LiveEditLedger::default();
+        // Old holder's row, then new holder's CAS (world reused the id), then the old
+        // holder's resync forgets, then the new holder's physics apply re-asserts.
+        assert!(led.note_spawn_with_parent(100, 0, 0, [1.0; 4], String::new()));
+        led.note_overlay_spawn(100);
+        led.note_overlay_spawn(100); // new holder's CAS
+        led.forget_world_absent_entity(100);
+        assert!(!led.is_overlay_entity(100));
+        assert!(led.note_spawn_with_parent(100, 0, 0, [1.0; 4], String::new()));
+        led.reassert_overlay_if_forgotten(100);
+        assert!(led.is_overlay_entity(100));
+
+        // Never forgotten → no-op.
+        led.reassert_overlay_if_forgotten(777);
+        assert!(!led.is_overlay_entity(777));
+    }
+
+    #[test]
+    fn reassert_does_not_revive_marks_cleared_by_save_or_other_paths() {
+        // Save clears the mark after a forget: no revival.
+        let mut led = LiveEditLedger::default();
+        led.note_overlay_spawn(100);
+        led.forget_world_absent_entity(100);
+        led.clear_save_pending();
+        led.reassert_overlay_if_forgotten(100);
+        assert!(!led.is_overlay_entity(100));
+
+        // A stale forget older than the next CAS is superseded by it.
+        led.note_overlay_spawn(101);
+        led.forget_world_absent_entity(101);
+        led.note_overlay_spawn(101); // later CAS (new holder), no forget since
+        led.clear_overlay_entity(101); // compensate DELETE legitimately dropped it
+        led.reassert_overlay_if_forgotten(101);
+        assert!(!led.is_overlay_entity(101));
+
+        // Normal despawn also drops stale memory.
+        led.note_overlay_spawn(102);
+        led.forget_world_absent_entity(102);
+        assert!(led.note_spawn_with_parent(102, 0, 0, [1.0; 4], String::new()));
+        led.note_overlay_spawn(102);
+        let _ = led.note_live_despawn(102);
+        led.reassert_overlay_if_forgotten(102);
+        assert!(!led.is_overlay_entity(102));
+    }
     #[test]
     fn note_live_despawn_failed_leaves_store_existence_unchanged() {
         // Completion (x0110): Failed 後の SceneStore 存在集合は変わらない

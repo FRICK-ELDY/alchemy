@@ -1010,6 +1010,7 @@ fn main() -> Result<()> {
     let http_auth: SharedHostHttpAuth = creds.http_auth.clone();
     let (spawn_tx, spawn_inbox) = inventory_spawn::SpawnInbox::pair();
     let (despawn_tx, despawn_inbox) = inventory_despawn::DespawnInbox::pair();
+    let despawn_resync_tx = despawn_tx.clone();
     let (live_tx, live_inbox) = live_edit::LiveEditInbox::pair();
     let live_edit = live_edit::new_shared_live_edit();
     // Seed working-tree mirrors from composed scene (parent / flags / color / blake3 · x00b8).
@@ -1383,6 +1384,7 @@ fn main() -> Result<()> {
         publish_snapshot: Arc::clone(&publish_snapshot),
         spawn_inbox,
         despawn_inbox,
+        despawn_resync_tx,
         live_inbox,
         live_edit: Arc::clone(&live_edit),
         live_commit,
