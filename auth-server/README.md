@@ -266,7 +266,7 @@ curl -X POST http://localhost:4002/api/v1/auth/login `
   -d '{"identifier":"tester","password":"Secret123"}'
 ```
 
-Docker 起動時はシード（`priv/repo/seeds.exs`）によりデバッグ用アカウント（`alice` / `bob` / `carol` / `admin`、パスワードはいずれも `Password1`）が自動作成される。
+Docker 起動時はシード（`priv/repo/seeds.exs`）によりデバッグ用アカウント（成人 `alice` / `bob` / `carol` / `admin`、未成年 `minnie`（シード時点で 15 歳）、パスワードはいずれも `Password1`）が自動作成される。
 
 ## 環境変数
 
