@@ -13,8 +13,14 @@
 //! **HTTP failure after `control_seq` commit** (seq stays advanced); evaluate→rate→commit
 //! のあいだの host→guest 降格で rate のみ消費；`owner_sub` 未取得時の owner 経路;
 //! overlay DELETE 成功後に shared install が stale で entity が共有面に残る場合、HostLoop は
-//! `clear_overlay_entity`＋reject し **world と ManifestSeal(shared) のずれは次の成功 install
-//! まで残りうる**.
+//! reject（edit 経路）した上で world 正本を非同期に再取得して収束させる（P2-6）:
+//! `DespawnPrepare::Resync` を受けた物理スレッドが、共有ビュー（世代ガード付き）・
+//! Scene Store（`LiveEditLedger`）・XPBD を正本に揃えて reseal する。再取得できないとき
+//! （HTTP 失敗・キュー満杯）は、共有ビューが既に行を持たなければ共有ビューを正本として同経路で
+//! 収束し、行を持つなら overlay 印を保ったまま諦める（印を外すと次の despawn が CanonicalHide
+//! に誤誘導され Save が壊れる）。**world と ManifestSeal(shared) のずれは次の成功 install まで
+//! 残りうる**。収束の保証は「再取得できた正本の世代に対して」のみ。再取得〜適用のあいだに別
+//! install が進んだ場合は再取得を繰り返し（最大 `MAX_RESYNC_ROUNDS` 回）、尽きたら上記の諦め経路。
 
 use alchemy_protocol::control_plane;
 use alchemy_protocol::inventory_despawn_key;
@@ -44,6 +50,9 @@ pub enum DespawnPrepare {
     Overlay { scene: RoomScene },
     /// Canonical row: hide in XPBD / ledger only (no shared_scene / reseal).
     CanonicalHide,
+    /// Re-fetched world scene after an overlay DELETE lost the install race (P2-6).
+    /// Produced by the resync worker; consumed by HostLoop via [`apply_overlay_resync`].
+    Resync { world: RoomScene, round: u32 },
 }
 
 /// Ready for physics: overlay install path or canonical hide.
@@ -415,9 +424,312 @@ pub fn apply_ready_despawn(
                 overlay_removed: false,
             })
         }
+        DespawnPrepare::Resync { .. } => Err(anyhow!(
+            "Resync is not an apply path; use apply_overlay_resync"
+        )),
     }
 }
 
+/// Max re-fetch rounds per lost overlay despawn (a round = one world GET + one apply).
+pub const MAX_RESYNC_ROUNDS: u32 = 3;
+/// HTTP attempts for a single round's world GET before the round counts as failed.
+const MAX_RESYNC_FETCH_ATTEMPTS: u32 = 3;
+
+/// Verdict of comparing a re-fetched world scene with the shared view (pure).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResyncPlan {
+    /// World (or a newer shared generation) no longer lists the id: converge to absent.
+    /// `strip_shared_row`: shared is at the *same* generation yet still lists it.
+    Absent { strip_shared_row: bool },
+    /// World still lists the id: nothing to remove.
+    Present,
+    /// Shared moved past the fetched generation and still lists the id — the fetch
+    /// cannot judge it. Caller re-fetches.
+    Superseded,
+}
+
+/// Decide after `world` was offered to `install_shared_scene_if_newer`.
+///
+/// Generation rule: a fetched scene is only authoritative for shared views at **its own
+/// revision or older**. A newer shared that still lists the id is not overridden.
+pub fn plan_overlay_resync(
+    world_revision: u64,
+    world_lists: bool,
+    shared_revision: u64,
+    shared_lists: bool,
+) -> ResyncPlan {
+    use std::cmp::Ordering as Ord;
+    match shared_revision.cmp(&world_revision) {
+        Ord::Greater if shared_lists => ResyncPlan::Superseded,
+        Ord::Greater => ResyncPlan::Absent {
+            strip_shared_row: false,
+        },
+        Ord::Equal if world_lists => ResyncPlan::Present,
+        Ord::Equal => ResyncPlan::Absent {
+            strip_shared_row: shared_lists,
+        },
+        // install_shared_scene_if_newer guarantees shared >= world; treat as retryable.
+        Ord::Less => ResyncPlan::Superseded,
+    }
+}
+
+/// Result of [`apply_overlay_resync`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResyncOutcome {
+    /// Shared view / Scene Store / physics now agree the id is gone.
+    Removed { physics_removed: bool },
+    /// World still lists the id; shared adopted the fetched generation when newer.
+    StillListed,
+    /// Fetched generation too old to judge; caller should re-fetch.
+    Superseded,
+}
+
+/// Judge and (when same-generation) strip under **one** write lock, so a concurrent install
+/// cannot slip between the generation check and the row removal.
+fn settle_shared_view(
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    world_revision: u64,
+    world_lists: bool,
+    entity_id: u32,
+) -> Result<(ResyncPlan, bool)> {
+    let mut guard = shared_scene
+        .write()
+        .map_err(|_| anyhow!("shared scene RwLock poisoned"))?;
+    let shared_lists = guard.entries.iter().any(|e| e.entity_id == entity_id);
+    let plan = plan_overlay_resync(world_revision, world_lists, guard.revision, shared_lists);
+    let mut stripped = false;
+    if matches!(
+        plan,
+        ResyncPlan::Absent {
+            strip_shared_row: true
+        }
+    ) {
+        guard.entries.retain(|e| e.entity_id != entity_id);
+        stripped = true;
+    }
+    Ok((plan, stripped))
+}
+
+/// Converge shared view → Scene Store → physics onto a re-fetched world scene (no HTTP).
+///
+/// Runs on the physics thread after a lost overlay-despawn install race. Order:
+/// install (strictly newer) → atomic judge+strip of the shared row → ledger forget →
+/// XPBD remove → reseal. The ledger never records a Save `pending_despawns` projection
+/// (the world already lacks the id), even when the overlay mark was lost meanwhile.
+///
+/// Non-guarantee: after the shared lock is released a later install may re-list the id
+/// (e.g. id reuse); that is a new generation and is handled by its own path.
+pub fn apply_overlay_resync(
+    world: RoomScene,
+    entity_id: u32,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    force_reseal: &AtomicBool,
+    remove_mesh: impl FnOnce(u32) -> bool,
+) -> Result<ResyncOutcome> {
+    let world_revision = world.revision;
+    let world_lists = world.entries.iter().any(|e| e.entity_id == entity_id);
+    let installed = install_shared_scene_if_newer(shared_scene, world)?;
+    let (plan, stripped) =
+        settle_shared_view(shared_scene, world_revision, world_lists, entity_id)?;
+    // Any change to the shared view must reach the seal, whatever the verdict.
+    if installed || stripped {
+        force_reseal.store(true, Ordering::SeqCst);
+    }
+    match plan {
+        ResyncPlan::Superseded => Ok(ResyncOutcome::Superseded),
+        ResyncPlan::Present => Ok(ResyncOutcome::StillListed),
+        ResyncPlan::Absent { .. } => {
+            live_edit
+                .lock()
+                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
+                .forget_world_absent_entity(entity_id);
+            Ok(ResyncOutcome::Removed {
+                physics_removed: remove_mesh(entity_id),
+            })
+        }
+    }
+}
+
+/// What to do after a [`ResyncOutcome::Superseded`] at `round`: re-fetch at the returned
+/// round, or `None` to abandon (bounded by [`MAX_RESYNC_ROUNDS`]).
+#[must_use]
+pub fn next_resync_round(round: u32) -> Option<u32> {
+    let next = round.saturating_add(1);
+    (next < MAX_RESYNC_ROUNDS).then_some(next)
+}
+
+/// Last resort when the world scene cannot be re-fetched / judged and the shared view still
+/// lists the id: **log only**. The overlay mark is kept on purpose — clearing it while shared
+/// lists the id would route the next despawn to `CanonicalHide` and poison Save with a
+/// non-canonical `pending_despawns` entry (same rule as
+/// [`crate::inventory_spawn::should_clear_overlay_after_compensate`]). Skew between world and
+/// shared / Scene Store / XPBD may remain until the next successful install.
+pub fn abandon_overlay_resync(entity_id: u32, reason: &str) {
+    log::warn!(
+        "overlay despawn resync abandoned entity_id={entity_id} ({reason}); overlay mark kept; world/shared skew may remain until next successful install"
+    );
+}
+
+/// Snapshot of the shared view to converge on when the world could not be re-fetched but the
+/// shared view **already lacks** the id (a newer install removed it). `None` while shared
+/// still lists the id (nothing can be concluded) or is poisoned.
+fn shared_view_if_absent(
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    entity_id: u32,
+) -> Option<RoomScene> {
+    let guard = shared_scene.read().ok()?;
+    (!guard.entries.iter().any(|e| e.entity_id == entity_id)).then(|| guard.clone())
+}
+
+/// World re-fetch impossible: converge Scene Store / XPBD on the shared view if it already
+/// lacks the id (physics thread, same [`DespawnPrepare::Resync`] path), else abandon.
+fn fallback_to_shared_view(
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    tx: &Sender<ReadyDespawn>,
+    entity_id: u32,
+    round: u32,
+    reason: &str,
+) {
+    match shared_view_if_absent(shared_scene, entity_id) {
+        Some(world) => {
+            let ready = ReadyDespawn {
+                entity_id,
+                // Keep the caller's round: if shared re-lists the id before the physics thread
+                // applies this, Superseded still has the remaining re-fetch rounds.
+                prepare: DespawnPrepare::Resync { world, round },
+                edit_proposal: None,
+                compensate_entry: None,
+            };
+            if tx.send(ready).is_err() {
+                abandon_overlay_resync(entity_id, "despawn inbox closed");
+            } else {
+                log::warn!(
+                    "overlay despawn resync entity_id={entity_id} ({reason}); converging on shared view that already lacks the id"
+                );
+            }
+        }
+        None => abandon_overlay_resync(entity_id, reason),
+    }
+}
+
+struct ResyncJob {
+    world_url: String,
+    room_id: String,
+    http_auth: SharedHostHttpAuth,
+    shared_scene: Arc<RwLock<RoomScene>>,
+    tx: Sender<ReadyDespawn>,
+    entity_id: u32,
+    round: u32,
+}
+
+/// Cap burst memory if many lost-race despawns queue at once.
+const RESYNC_QUEUE_CAP: usize = 32;
+
+fn resync_tx() -> &'static mpsc::SyncSender<ResyncJob> {
+    use std::sync::OnceLock;
+    static TX: OnceLock<mpsc::SyncSender<ResyncJob>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<ResyncJob>(RESYNC_QUEUE_CAP);
+        thread::Builder::new()
+            .name("overlay-despawn-resync".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    run_resync_job(job);
+                }
+            })
+            .expect("spawn overlay-despawn-resync worker");
+        tx
+    })
+}
+
+fn fetch_world_scene(job: &ResyncJob) -> Result<RoomScene> {
+    let mut last_err = anyhow!("no fetch attempt");
+    for attempt in 1..=MAX_RESYNC_FETCH_ATTEMPTS {
+        let auth = match job.http_auth.snapshot() {
+            Ok(a) => a,
+            Err(e) => {
+                last_err = e.context("http_auth snapshot");
+                break;
+            }
+        };
+        match host_server::room_token::fetch_room_scene(
+            &job.world_url,
+            &job.room_id,
+            &auth.token,
+            &auth.pop_key,
+        ) {
+            Ok(scene) => return Ok(scene),
+            Err(e) => {
+                last_err = e;
+                if attempt < MAX_RESYNC_FETCH_ATTEMPTS {
+                    thread::sleep(std::time::Duration::from_millis(u64::from(attempt) * 50));
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn run_resync_job(job: ResyncJob) {
+    let entity_id = job.entity_id;
+    match fetch_world_scene(&job) {
+        Ok(world) => {
+            let ready = ReadyDespawn {
+                entity_id,
+                prepare: DespawnPrepare::Resync {
+                    world,
+                    round: job.round,
+                },
+                edit_proposal: None,
+                compensate_entry: None,
+            };
+            if job.tx.send(ready).is_err() {
+                abandon_overlay_resync(entity_id, "despawn inbox closed");
+            }
+        }
+        Err(err) => fallback_to_shared_view(
+            &job.shared_scene,
+            &job.tx,
+            entity_id,
+            job.round,
+            &format!("world scene fetch failed: {err:#}"),
+        ),
+    }
+}
+
+/// Queue a world re-fetch for a lost overlay-despawn race (off the physics thread).
+///
+/// `round` is 0 for the first request; callers pass [`next_resync_round`] after
+/// [`ResyncOutcome::Superseded`] and stop when it returns `None`.
+pub fn enqueue_overlay_despawn_resync(
+    world_url: String,
+    room_id: String,
+    http_auth: SharedHostHttpAuth,
+    shared_scene: Arc<RwLock<RoomScene>>,
+    tx: Sender<ReadyDespawn>,
+    entity_id: u32,
+    round: u32,
+) {
+    let job = ResyncJob {
+        world_url,
+        room_id,
+        http_auth,
+        shared_scene: Arc::clone(&shared_scene),
+        tx: tx.clone(),
+        entity_id,
+        round,
+    };
+    match resync_tx().try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::TrySendError::Full(_)) => {
+            fallback_to_shared_view(&shared_scene, &tx, entity_id, round, "resync queue full")
+        }
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            fallback_to_shared_view(&shared_scene, &tx, entity_id, round, "resync queue closed")
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,6 +841,380 @@ mod tests {
         assert!(!force.load(Ordering::SeqCst));
     }
 
+    fn mesh_entry(entity_id: u32) -> alchemy_protocol::SceneEntry {
+        alchemy_protocol::SceneEntry {
+            entity_id,
+            blake3: "aa".repeat(32),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            half_extent: 0.0,
+            flags: 0,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 1.0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
+            parent_entity_id: 0,
+        }
+    }
+
+    fn scene_with(revision: u64, ids: &[u32]) -> RoomScene {
+        RoomScene {
+            revision,
+            entries: ids.iter().map(|&id| mesh_entry(id)).collect(),
+            locomotion: None,
+            owner_sub: None,
+        }
+    }
+
+    /// Ledger with `id` as a live overlay entity (Scene Store row + overlay mark).
+    fn ledger_with_overlay(id: u32) -> crate::live_edit::SharedLiveEdit {
+        let live = crate::live_edit::new_shared_live_edit();
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(id, 0, 0, [1.0; 4], String::new()));
+            led.note_overlay_spawn(id);
+        }
+        live
+    }
+
+    #[test]
+    fn plan_overlay_resync_generation_table() {
+        use ResyncPlan::*;
+        // world newer/equal and lacks id
+        assert_eq!(
+            plan_overlay_resync(7, false, 7, true),
+            Absent {
+                strip_shared_row: true
+            }
+        );
+        assert_eq!(
+            plan_overlay_resync(7, false, 7, false),
+            Absent {
+                strip_shared_row: false
+            }
+        );
+        // world lists id at same generation
+        assert_eq!(plan_overlay_resync(7, true, 7, true), Present);
+        // shared moved on: lacks → absent (never strip a newer view); lists → cannot judge
+        assert_eq!(
+            plan_overlay_resync(7, true, 9, false),
+            Absent {
+                strip_shared_row: false
+            }
+        );
+        assert_eq!(plan_overlay_resync(7, false, 9, true), Superseded);
+        // impossible after install, but must not converge on it
+        assert_eq!(plan_overlay_resync(9, false, 7, true), Superseded);
+    }
+
+    #[test]
+    fn resync_after_lost_install_race_converges_scene_store_physics_and_shared() {
+        // Race (P2-6): world DELETE committed at rev 6 (no id 100), but shared already sits
+        // at rev 6 *with* 100 (another install won the same generation).
+        let shared = Arc::new(RwLock::new(scene_with(6, &[100, 200])));
+        let live = ledger_with_overlay(100);
+        let force = AtomicBool::new(false);
+
+        let ready = ReadyDespawn {
+            entity_id: 100,
+            prepare: DespawnPrepare::Overlay {
+                scene: scene_with(6, &[200]),
+            },
+            edit_proposal: None,
+            compensate_entry: None,
+        };
+        let mut removed_during_apply = false;
+        let out = apply_ready_despawn(ready, &shared, &force, |_| {
+            removed_during_apply = true;
+            true
+        })
+        .unwrap();
+        // Reject: nothing was converged by the apply path itself.
+        assert!(!out.scene_applied && out.overlay_removed);
+        assert!(!removed_during_apply);
+        assert!(shared
+            .read()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.entity_id == 100));
+        assert!(live.lock().unwrap().is_overlay_entity(100));
+
+        // Resync with the re-fetched canonical scene.
+        let mut physics_removed_ids = Vec::new();
+        let outcome =
+            apply_overlay_resync(scene_with(6, &[200]), 100, &shared, &live, &force, |id| {
+                physics_removed_ids.push(id);
+                true
+            })
+            .unwrap();
+        assert_eq!(
+            outcome,
+            ResyncOutcome::Removed {
+                physics_removed: true
+            }
+        );
+        // shared view
+        let ids: Vec<u32> = shared
+            .read()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.entity_id)
+            .collect();
+        assert_eq!(ids, vec![200]);
+        assert_eq!(shared.read().unwrap().revision, 6);
+        // Scene Store: hard-removed (SessionRecycled), no Save despawn projection
+        {
+            let led = live.lock().unwrap();
+            assert!(!led.contains_entity(100));
+            assert!(!led.is_overlay_entity(100));
+            assert!(!led.pending_despawns.contains(&100));
+        }
+        // physics
+        assert_eq!(physics_removed_ids, vec![100]);
+        assert!(force.load(Ordering::SeqCst), "seal must be refreshed");
+    }
+
+    #[test]
+    fn resync_installs_newer_world_and_removes() {
+        let shared = Arc::new(RwLock::new(scene_with(5, &[100])));
+        let live = ledger_with_overlay(100);
+        let force = AtomicBool::new(false);
+        let outcome =
+            apply_overlay_resync(scene_with(8, &[]), 100, &shared, &live, &force, |_| true)
+                .unwrap();
+        assert!(matches!(outcome, ResyncOutcome::Removed { .. }));
+        assert_eq!(shared.read().unwrap().revision, 8);
+        assert!(shared.read().unwrap().entries.is_empty());
+        assert!(!live.lock().unwrap().contains_entity(100));
+        assert!(force.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn resync_does_not_override_newer_shared_that_still_lists_id() {
+        let shared = Arc::new(RwLock::new(scene_with(9, &[100])));
+        let live = ledger_with_overlay(100);
+        let force = AtomicBool::new(false);
+        let mut called = false;
+        let outcome = apply_overlay_resync(scene_with(6, &[]), 100, &shared, &live, &force, |_| {
+            called = true;
+            true
+        })
+        .unwrap();
+        assert_eq!(outcome, ResyncOutcome::Superseded);
+        assert!(!called);
+        assert_eq!(shared.read().unwrap().entries.len(), 1);
+        assert_eq!(shared.read().unwrap().revision, 9);
+        let led = live.lock().unwrap();
+        assert!(led.contains_entity(100) && led.is_overlay_entity(100));
+        assert!(!force.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn resync_newer_shared_without_id_still_converges_ledger_and_physics() {
+        let shared = Arc::new(RwLock::new(scene_with(9, &[200])));
+        let live = ledger_with_overlay(100);
+        let force = AtomicBool::new(false);
+        let mut called = false;
+        let outcome =
+            apply_overlay_resync(scene_with(6, &[100]), 100, &shared, &live, &force, |_| {
+                called = true;
+                true
+            })
+            .unwrap();
+        assert!(matches!(outcome, ResyncOutcome::Removed { .. }));
+        assert!(called);
+        assert_eq!(shared.read().unwrap().revision, 9, "newer shared untouched");
+        assert!(!live.lock().unwrap().contains_entity(100));
+    }
+
+    #[test]
+    fn resync_keeps_state_when_world_still_lists_id() {
+        let shared = Arc::new(RwLock::new(scene_with(6, &[100])));
+        let live = ledger_with_overlay(100);
+        let force = AtomicBool::new(false);
+        let mut called = false;
+        let outcome =
+            apply_overlay_resync(scene_with(6, &[100]), 100, &shared, &live, &force, |_| {
+                called = true;
+                true
+            })
+            .unwrap();
+        assert_eq!(outcome, ResyncOutcome::StillListed);
+        assert!(!called);
+        assert_eq!(shared.read().unwrap().entries.len(), 1);
+        let led = live.lock().unwrap();
+        assert!(led.contains_entity(100) && led.is_overlay_entity(100));
+        assert!(!force.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn settle_shared_view_strips_only_same_generation_rows() {
+        // same generation, row still listed → stripped atomically with the verdict
+        let shared = Arc::new(RwLock::new(scene_with(7, &[100, 200])));
+        let (plan, stripped) = settle_shared_view(&shared, 7, false, 100).unwrap();
+        assert_eq!(
+            plan,
+            ResyncPlan::Absent {
+                strip_shared_row: true
+            }
+        );
+        assert!(stripped);
+        assert_eq!(shared.read().unwrap().entries.len(), 1);
+
+        // newer shared still listing the id is never stripped
+        let shared = Arc::new(RwLock::new(scene_with(9, &[100])));
+        let (plan, stripped) = settle_shared_view(&shared, 7, false, 100).unwrap();
+        assert_eq!(plan, ResyncPlan::Superseded);
+        assert!(!stripped);
+        assert_eq!(shared.read().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn resync_present_after_install_requests_reseal() {
+        // install advances shared (rev 8) and the world still lists the id: nothing is removed,
+        // but the install itself changed the shared view, so the seal must be refreshed.
+        let shared = Arc::new(RwLock::new(scene_with(5, &[100])));
+        let live = ledger_with_overlay(100);
+        let force = AtomicBool::new(false);
+        let outcome =
+            apply_overlay_resync(scene_with(8, &[100]), 100, &shared, &live, &force, |_| true)
+                .unwrap();
+        assert_eq!(outcome, ResyncOutcome::StillListed);
+        assert_eq!(shared.read().unwrap().revision, 8);
+        assert!(force.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn resync_never_projects_save_despawn_even_if_overlay_mark_was_lost() {
+        let shared = Arc::new(RwLock::new(scene_with(6, &[100])));
+        let live = ledger_with_overlay(100);
+        // Concurrent Save / compensate dropped the mark; the row is still in the store.
+        live.lock().unwrap().clear_overlay_entity(100);
+        let force = AtomicBool::new(false);
+        let outcome =
+            apply_overlay_resync(scene_with(6, &[]), 100, &shared, &live, &force, |_| true)
+                .unwrap();
+        assert!(matches!(outcome, ResyncOutcome::Removed { .. }));
+        let led = live.lock().unwrap();
+        assert!(!led.contains_entity(100));
+        assert!(
+            !led.pending_despawns.contains(&100),
+            "world lacks the id: Save must not be asked to delete it"
+        );
+        assert!(shared.read().unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn next_resync_round_is_bounded() {
+        assert_eq!(next_resync_round(0), Some(1));
+        assert_eq!(
+            next_resync_round(MAX_RESYNC_ROUNDS - 2),
+            Some(MAX_RESYNC_ROUNDS - 1)
+        );
+        assert_eq!(next_resync_round(MAX_RESYNC_ROUNDS - 1), None);
+        assert_eq!(next_resync_round(u32::MAX), None);
+    }
+    #[test]
+    fn apply_ready_despawn_rejects_resync_prepare() {
+        let shared = Arc::new(RwLock::new(empty_scene(1)));
+        let force = AtomicBool::new(false);
+        let ready = ReadyDespawn {
+            entity_id: 1,
+            prepare: DespawnPrepare::Resync {
+                world: empty_scene(2),
+                round: 0,
+            },
+            edit_proposal: None,
+            compensate_entry: None,
+        };
+        assert!(apply_ready_despawn(ready, &shared, &force, |_| true).is_err());
+    }
+
+    #[test]
+    fn shared_view_fallback_only_when_shared_lacks_id() {
+        let listed = Arc::new(RwLock::new(scene_with(6, &[100])));
+        assert!(shared_view_if_absent(&listed, 100).is_none());
+
+        let absent = Arc::new(RwLock::new(scene_with(8, &[200])));
+        let snap = shared_view_if_absent(&absent, 100).expect("absent in shared");
+        assert_eq!(snap.revision, 8);
+
+        // The fallback Ready converges ledger + physics via the normal Resync apply.
+        let live = ledger_with_overlay(100);
+        let force = AtomicBool::new(false);
+        let mut removed = false;
+        let out = apply_overlay_resync(snap, 100, &absent, &live, &force, |_| {
+            removed = true;
+            true
+        })
+        .unwrap();
+        assert!(matches!(out, ResyncOutcome::Removed { .. }));
+        assert!(removed);
+        let led = live.lock().unwrap();
+        assert!(!led.contains_entity(100) && !led.pending_despawns.contains(&100));
+    }
+
+    #[test]
+    fn fallback_sends_resync_only_when_shared_lacks_id() {
+        let (tx, rx) = mpsc::channel();
+        let listed = Arc::new(RwLock::new(scene_with(6, &[100])));
+        fallback_to_shared_view(&listed, &tx, 100, 1, "test");
+        assert!(
+            rx.try_recv().is_err(),
+            "shared still lists: keep mark, no converge"
+        );
+
+        let absent = Arc::new(RwLock::new(scene_with(8, &[200])));
+        fallback_to_shared_view(&absent, &tx, 100, 1, "test");
+        let ready = rx.try_recv().expect("resync queued");
+        assert!(matches!(
+            ready.prepare,
+            DespawnPrepare::Resync { round: 1, .. }
+        ));
+    }
+    #[test]
+    fn resync_job_fetch_failure_falls_back_to_shared_view_with_round() {
+        // Loopback server that drops every connection: fast deterministic failure on all
+        // bounded retries, no external network and no reliance on a closed port.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Detached on purpose: never block the test if fewer attempts are made.
+        thread::spawn(move || {
+            for _ in 0..MAX_RESYNC_FETCH_ATTEMPTS {
+                let _ = listener.accept();
+            }
+        });
+        let shared = Arc::new(RwLock::new(scene_with(8, &[200])));
+        let (tx, rx) = mpsc::channel();
+        run_resync_job(ResyncJob {
+            world_url: format!("http://{addr}"),
+            room_id: "room".into(),
+            http_auth: SharedHostHttpAuth::new(
+                "tok".into(),
+                alchemy_protocol::wire_crypto::generate_signing_key(),
+                "sub".into(),
+            ),
+            shared_scene: Arc::clone(&shared),
+            tx,
+            entity_id: 100,
+            round: 2,
+        });
+        let ready = rx.try_recv().expect("fallback Resync from shared view");
+        assert!(matches!(
+            ready.prepare,
+            DespawnPrepare::Resync { round: 2, ref world } if world.revision == 8
+        ));
+    }
     #[test]
     fn despawn_intent_overlay_without_shared_presence() {
         assert_eq!(
