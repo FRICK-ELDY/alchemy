@@ -1,6 +1,6 @@
 # x0154 — 当事者音声通報 UI と WAN 音声・未成年保護 E2E
 
-> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1 done · Phase 2 planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
+> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1 done · Phase 2a–2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
 
 体感 1 文: 相手の声を先に止め、退出後でも音声あり・なしを選んで通報できる。
 
@@ -26,7 +26,10 @@
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
 | 1 | Dash 音声通報 UI + 非同期 HTTP 送信 + 単体テスト | **done** |
-| 2 | `e2e-probe` / Compose WAN E2E（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系）+ 負荷・遅延計測 + 正本文書クローズ | planned |
+| 2a | 音声受信系の lib クレート切り出し + `e2e-probe` / Compose WAN E2E 5 シナリオ（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系） | planned |
+| 2b | Relay 切断（直接通信へフォールバックしない・再接続で自マイク再開しない）・鍵世代切替・規約版切替後の再提示 E2E | planned |
+| 2c | 30人／同時発話5人の負荷・遅延計測（`tc netem` でロス／混雑）＋ 親計画書 §6.2 へ記録 | planned |
+| 2d | 正本文書（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）と目次のクローズ | planned |
 
 ## 完了条件
 
@@ -81,5 +84,17 @@
 ### Phase 2 に残すもの
 
 Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2e-probe`・`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md` と親計画書 §6 の最終整合・鍵世代変更の E2E。
+
+## Phase 2 設計判断
+
+| 論点 | 決定 | 理由 |
+|:---|:---|:---|
+| E2E が通すクライアントコード | 署名検証・ミュート再照合・ミキサー投入を `client/app/src/bus/` から lib クレートへ切り出し、`e2e-probe` から本番コードを呼ぶ | `client/app` は bin 専用で外から呼べない。protocol 直叩きの再実装では「本番クライアントがすり抜けを破棄する」こと・待機音／ミキサー出力（完了条件 5）・旧鍵不受理（同 7）を証明できない |
+| 負荷・遅延計測の CI 上の扱い | `workflow_dispatch`／nightly の記録専用ジョブ。閾値で落とさない | 共有ランナー（2〜4 vCPU）では p95・検証 CPU がぶれる。PR ゲートは 2a／2b の機能 E2E のみ |
+| ロス／混雑の再現 | `tc netem`（対象コンテナに `NET_ADMIN`） | 新規イメージ依存を増やさない |
+| 実機（Desktop・実 HMD）の口から耳まで・実ミュート停止 | Phase 2 の完了条件に含めない。§6.2 は Compose の値と「実機未計測」で閉じる | §6.4 のとおり実機・実 WAN の実測は公開判定側の作業 |
+| 完了条件 7 の後半（公開判定） | Phase 2 の対象外 | §6.4 で公開前の後続スライス／リリース作業と定義済み |
+| 未成年テストユーザー | `auth-server/priv/repo/seeds.exs` に `minnie`（シード時点で 15 歳 → `age_tier: "minor"`、パスワード `Password1`）を追加済み | 固定日付だと数年で成人になるため、実行日から 15 年前を誕生日にする。CI は `down -v` で毎回作り直す |
+| `ConnectionAuditLog` の確認経路 | `docker compose exec world` 経由で読む（HTTP 取得口は足さない） | 監査ログを外部 API に晒さない。E2E スクリプトは `exec` の結果だけを判定に使う |
 
 ← [目次](../README.md) · [x014f](x014f-client-voice-ring-buffer.md) · [x0152](x0152-client-personal-space-and-voice-ui.md) · [x0153](x0153-world-voice-report-api.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

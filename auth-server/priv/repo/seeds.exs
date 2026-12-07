@@ -11,11 +11,17 @@
 if Mix.env() == :prod do
   IO.puts("seeds: skipped (prod environment)")
 else
+  adult_birthday = ~D[2000-01-01]
+  # Age 15 at seed time (13..17 → `age_tier: "minor"`). Re-seeding skips existing rows, so a
+  # long-lived dev DB ages this account into "adult" after ~3 years; recreate the volume then.
+  minor_birthday = Date.shift(Date.utc_today(), year: -15)
+
   debug_users = [
-    %{username: "alice", email: "alice@example.com"},
-    %{username: "bob", email: "bob@example.com"},
-    %{username: "carol", email: "carol@example.com"},
-    %{username: "admin", email: "admin@example.com"}
+    %{username: "alice", email: "alice@example.com", birthday: adult_birthday},
+    %{username: "bob", email: "bob@example.com", birthday: adult_birthday},
+    %{username: "carol", email: "carol@example.com", birthday: adult_birthday},
+    %{username: "admin", email: "admin@example.com", birthday: adult_birthday},
+    %{username: "minnie", email: "minnie@example.com", birthday: minor_birthday}
   ]
 
   # Satisfies password complexity: 8+ chars, 1 digit, 1 lowercase, 1 uppercase.
@@ -31,7 +37,7 @@ else
                username: attrs.username,
                email: attrs.email,
                password: password,
-               birthday: ~D[2000-01-01],
+               birthday: attrs.birthday,
                promo_code: nil,
                tos_agreed: true
              }) do

@@ -77,7 +77,7 @@ docker compose up -d
 **公開 / Tunnel（x001e）:** `docker-compose.prod.yml`（release）のみ。`MIX_ENV=dev` を Cloudflare の後ろに置かない（`/dev/mailbox` 乗っ取り経路）。手順: [`edge/cloudflared/README.md`](../../../edge/cloudflared/README.md)。  
 **prod S2S（x003b）:** `.env.prod` に `AUTH_INTERNAL_TOKEN`（world と一致）。`make smoke-prod-compose` で compose config を検証。
 
-シードアカウント（`priv/repo/seeds.exs`・**dev のみ**）: `alice` / `bob` / `carol` / `admin`、パスワード `Password1`。prod compose は seed しない。
+シードアカウント（`priv/repo/seeds.exs`・**dev のみ**）: 成人 `alice` / `bob` / `carol` / `admin`、未成年 `minnie`（シード時点で 15 歳 → `age_tier: "minor"`。既存行はスキップするため約 3 年でボリューム再作成が必要）、パスワード `Password1`。prod compose は seed しない。
 
 **推奨起動は全 OS とも Docker Compose**。  
 Windows ホスト直の `mix compile` は `argon2_elixir` に Visual C++ Build Tools（nmake）が必要。
