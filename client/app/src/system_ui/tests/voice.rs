@@ -187,10 +187,29 @@ fn the_chrome_mic_mode_menu_selects_mute_normal_and_stubs_stay_gray() {
     assert!(ui.state.mic_mode_menu_open);
     assert!(chrome_has_hit(&ui, WidgetId::MicModeMute));
     assert!(chrome_has_hit(&ui, WidgetId::MicModeNormal));
+    let mute = chrome_hit_rect(&ui, WidgetId::MicModeMute).expect("mute row");
+    // Row inset is 4dp inside the menu panel anchored at the mic x.
+    assert!(
+        (mute.x - (open.x + 4.0)).abs() < 1.0,
+        "menu should open under the mic (mute.x={}, open.x={})",
+        mute.x,
+        open.x
+    );
+    assert!(
+        mute.y >= open.y + open.h,
+        "menu should sit below the mic (mute.y={}, open bottom={})",
+        mute.y,
+        open.y + open.h
+    );
+    assert!(
+        mute.y < open.y + open.h + 48.0,
+        "menu should be just under the top bar, not mid-canvas (mute.y={})",
+        mute.y
+    );
     // Whisper / Shout / Broadcast share MicModeStub (gray; click is a no-op).
     let stub_hits = ui
-        .chrome_overlay()
-        .expect("chrome")
+        .popup_overlay()
+        .expect("popup")
         .hits
         .iter()
         .filter(|h| h.widget == WidgetId::MicModeStub)
@@ -237,6 +256,30 @@ fn the_chrome_speaker_opens_room_voice() {
     assert_eq!(ui.on_click(r.x + 1.0, r.y + 1.0), UiAction::None);
     assert_eq!(ui.state.tab, DashTab::Room);
     assert_eq!(ui.state.room_sub_tab, RoomSubTab::Voice);
+}
+
+#[test]
+fn open_mic_menu_dismiss_swallows_speaker_until_closed() {
+    let mut ui = voice_room_ui();
+    ui.state.tab = DashTab::Home;
+    ui.rebuild();
+    let open = chrome_hit_rect(&ui, WidgetId::MicModeOpen).expect("mic");
+    ui.on_click(open.x + 1.0, open.y + 1.0);
+    assert!(ui.state.mic_mode_menu_open);
+    let speaker = chrome_hit_rect(&ui, WidgetId::Volume).expect("speaker");
+    assert_eq!(
+        ui.on_click(speaker.x + 1.0, speaker.y + 1.0),
+        UiAction::None
+    );
+    assert!(
+        !ui.state.mic_mode_menu_open,
+        "speaker click hits full-canvas dismiss and closes the menu"
+    );
+    assert_eq!(
+        ui.state.tab,
+        DashTab::Home,
+        "does not navigate while dismissing"
+    );
 }
 
 #[test]

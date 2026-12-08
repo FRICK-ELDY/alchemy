@@ -248,6 +248,56 @@ mod tests {
     }
 
     #[test]
+    fn mic_icons_have_ink_in_lower_half() {
+        // Regression: sd_mic_mode used min() on already-negated fields and clipped the
+        // capsule to the arc/X overlap (only the top arch baked).
+        let atlas = raster_atlas_rgba();
+        let count_ink = |slot: u32, y0: u32, y1: u32| -> u32 {
+            let col = slot % GRID;
+            let row = slot / GRID;
+            let col0 = col * CELL;
+            let row0 = row * CELL;
+            let mut n = 0u32;
+            for y in y0..y1 {
+                for x in CELL_PAD..(CELL - CELL_PAD) {
+                    let i = ((row0 + y) * ATLAS_SIZE + (col0 + x)) * 4;
+                    if atlas[i as usize] > 32 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        for id in [
+            IconId::MicMute,
+            IconId::MicWhisper,
+            IconId::MicNormal,
+            IconId::MicShout,
+            IconId::MicBroadcast,
+        ] {
+            let slot = id.slot();
+            let lower = count_ink(slot, CELL / 2, CELL - CELL_PAD);
+            assert!(
+                lower >= 8,
+                "{id:?} should paint cradle/stem in lower half (ink_px={lower})"
+            );
+        }
+        // Mute X / range arcs live in the upper band (mic body sits lower).
+        assert!(
+            count_ink(IconId::MicMute.slot(), CELL_PAD, CELL / 2) >= 4,
+            "MicMute should keep X ink in the upper half"
+        );
+        assert!(
+            count_ink(IconId::MicNormal.slot(), CELL_PAD, CELL / 2) >= 4,
+            "MicNormal should keep range-arc ink in the upper half"
+        );
+        assert!(
+            count_ink(IconId::Speaker.slot(), CELL_PAD, CELL - CELL_PAD) >= 16,
+            "Speaker cone+waves should bake ink"
+        );
+    }
+
+    #[test]
     fn direct_number_uv_matches_ascii_tight() {
         for code in 0..12u32 {
             let ch = direct_number_char(code);

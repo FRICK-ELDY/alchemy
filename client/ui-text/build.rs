@@ -475,14 +475,15 @@ fn icon_sdf(icon: u32, x: f32, y: f32) -> f32 {
         17 => sd_mic_mode(x, y, MicArcStyle::Shout),
         // MicBroadcast: 3 wider arcs with end ticks.
         18 => sd_mic_mode(x, y, MicArcStyle::Broadcast),
-        // Speaker: cone + waves (Windows-style output).
+        // Speaker: cone + waves (Windows-style output); hairline to match mic SW.
         19 => {
-            let cone1 = dist_to_segment(x, y, 0.22, 0.38, 0.38, 0.28) - 0.045;
-            let cone2 = dist_to_segment(x, y, 0.22, 0.62, 0.38, 0.72) - 0.045;
-            let cone3 = dist_to_segment(x, y, 0.22, 0.38, 0.22, 0.62) - 0.05;
-            let face = dist_to_segment(x, y, 0.38, 0.28, 0.38, 0.72) - 0.045;
-            let w1 = sd_arc_right(x, y, 0.42, 0.50, 0.14, 0.045);
-            let w2 = sd_arc_right(x, y, 0.42, 0.50, 0.26, 0.045);
+            const SW: f32 = 0.034;
+            let cone1 = dist_to_segment(x, y, 0.20, 0.36, 0.40, 0.26) - SW;
+            let cone2 = dist_to_segment(x, y, 0.20, 0.64, 0.40, 0.74) - SW;
+            let cone3 = dist_to_segment(x, y, 0.20, 0.36, 0.20, 0.64) - SW;
+            let face = dist_to_segment(x, y, 0.40, 0.26, 0.40, 0.74) - SW;
+            let w1 = sd_arc_right(x, y, 0.44, 0.50, 0.14, SW);
+            let w2 = sd_arc_right(x, y, 0.44, 0.50, 0.26, SW);
             -cone1.min(cone2).min(cone3).min(face).min(w1).min(w2)
         }
         // Shield: kite outline (Safe Mode).
@@ -508,51 +509,60 @@ enum MicArcStyle {
 }
 
 /// Resonite-like mic capsule + range arcs (or mute X).
+///
+/// Stroke SDFs are negative near ink; we `min` them (union) then negate once so the
+/// bake sees positive coverage. Combining already-negated fields with `min` would
+/// intersect and clip the capsule to only the arc/X overlap (bottom half missing).
 fn sd_mic_mode(x: f32, y: f32, style: MicArcStyle) -> f32 {
-    // Capsule body (vertical pill) sitting in a U cradle.
-    let body = sd_capsule_v(x, y, 0.50, 0.52, 0.11, 0.20);
-    let cradle_l = dist_to_segment(x, y, 0.34, 0.68, 0.34, 0.78) - 0.045;
-    let cradle_b = dist_to_segment(x, y, 0.34, 0.78, 0.66, 0.78) - 0.045;
-    let cradle_r = dist_to_segment(x, y, 0.66, 0.78, 0.66, 0.68) - 0.045;
-    let stem = dist_to_segment(x, y, 0.50, 0.78, 0.50, 0.88) - 0.04;
-    let base = -body.min(cradle_l).min(cradle_b).min(cradle_r).min(stem);
+    // Hairline stroke; mic sits low so X / range arcs have clear air above the capsule.
+    const SW: f32 = 0.034;
+    // Capsule top ≈ 0.64-0.14-0.11 = 0.39; ornaments stay in y≲0.30.
+    let body = sd_capsule_v(x, y, 0.50, 0.64, 0.11, 0.14, SW);
+    let cradle_l = dist_to_segment(x, y, 0.34, 0.76, 0.34, 0.84) - SW;
+    let cradle_b = dist_to_segment(x, y, 0.34, 0.84, 0.66, 0.84) - SW;
+    let cradle_r = dist_to_segment(x, y, 0.66, 0.84, 0.66, 0.76) - SW;
+    let stem = dist_to_segment(x, y, 0.50, 0.84, 0.50, 0.94) - SW;
+    let mic = body.min(cradle_l).min(cradle_b).min(cradle_r).min(stem);
 
-    match style {
+    // Arc pivots sit above the capsule; radii step ~0.10 so rings stay separable.
+    const ARC_CY: f32 = 0.28;
+    let stroke = match style {
         MicArcStyle::Mute => {
-            let x1 = dist_to_segment(x, y, 0.34, 0.14, 0.66, 0.34) - 0.05;
-            let x2 = dist_to_segment(x, y, 0.66, 0.14, 0.34, 0.34) - 0.05;
-            base.min(-x1.min(x2))
+            let x1 = dist_to_segment(x, y, 0.28, 0.06, 0.72, 0.28) - SW;
+            let x2 = dist_to_segment(x, y, 0.72, 0.06, 0.28, 0.28) - SW;
+            mic.min(x1).min(x2)
         }
         MicArcStyle::Whisper => {
-            let a1 = sd_arc_top(x, y, 0.50, 0.42, 0.16, 0.045);
-            base.min(-a1)
+            let a1 = sd_arc_top(x, y, 0.50, ARC_CY, 0.14, SW);
+            mic.min(a1)
         }
         MicArcStyle::Normal => {
-            let a1 = sd_arc_top(x, y, 0.50, 0.42, 0.14, 0.045);
-            let a2 = sd_arc_top(x, y, 0.50, 0.42, 0.24, 0.045);
-            base.min(-a1.min(a2))
+            let a1 = sd_arc_top(x, y, 0.50, ARC_CY, 0.12, SW);
+            let a2 = sd_arc_top(x, y, 0.50, ARC_CY, 0.22, SW);
+            mic.min(a1).min(a2)
         }
         MicArcStyle::Shout => {
-            let a1 = sd_arc_top(x, y, 0.50, 0.40, 0.12, 0.04);
-            let a2 = sd_arc_top(x, y, 0.50, 0.40, 0.20, 0.04);
-            let a3 = sd_arc_top(x, y, 0.50, 0.40, 0.28, 0.04);
-            base.min(-a1.min(a2).min(a3))
+            let a1 = sd_arc_top(x, y, 0.50, ARC_CY, 0.10, SW);
+            let a2 = sd_arc_top(x, y, 0.50, ARC_CY, 0.20, SW);
+            let a3 = sd_arc_top(x, y, 0.50, ARC_CY, 0.30, SW);
+            mic.min(a1).min(a2).min(a3)
         }
         MicArcStyle::Broadcast => {
-            let a1 = sd_arc_top(x, y, 0.50, 0.38, 0.14, 0.04);
-            let a2 = sd_arc_top(x, y, 0.50, 0.38, 0.24, 0.04);
-            let a3 = sd_arc_top(x, y, 0.50, 0.38, 0.34, 0.04);
-            let t1 = dist_to_segment(x, y, 0.18, 0.30, 0.18, 0.38) - 0.035;
-            let t2 = dist_to_segment(x, y, 0.82, 0.30, 0.82, 0.38) - 0.035;
-            base.min(-a1.min(a2).min(a3).min(t1).min(t2))
+            let a1 = sd_arc_top(x, y, 0.50, ARC_CY, 0.12, SW);
+            let a2 = sd_arc_top(x, y, 0.50, ARC_CY, 0.22, SW);
+            let a3 = sd_arc_top(x, y, 0.50, ARC_CY, 0.32, SW);
+            let t1 = dist_to_segment(x, y, 0.18, 0.10, 0.18, 0.20) - SW;
+            let t2 = dist_to_segment(x, y, 0.82, 0.10, 0.82, 0.20) - SW;
+            mic.min(a1).min(a2).min(a3).min(t1).min(t2)
         }
-    }
+    };
+    -stroke
 }
 
-/// Vertical capsule centered at (cx, cy); `half_h` along y, `r` radius.
-fn sd_capsule_v(x: f32, y: f32, cx: f32, cy: f32, r: f32, half_h: f32) -> f32 {
+/// Vertical capsule outline centered at (cx, cy); `half_h` along y, `r` radius.
+fn sd_capsule_v(x: f32, y: f32, cx: f32, cy: f32, r: f32, half_h: f32, half_w: f32) -> f32 {
     let y0 = (y - cy).clamp(-half_h, half_h);
-    ((x - cx).hypot(y - cy - y0) - r).abs() - 0.045
+    ((x - cx).hypot(y - cy - y0) - r).abs() - half_w
 }
 
 /// Right-opening arc (speaker waves); uses the right half of a ring (x ≥ cx).

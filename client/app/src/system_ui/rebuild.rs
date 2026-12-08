@@ -22,11 +22,12 @@ impl SystemUi {
         // Heal itself lives in build_chrome_view; we only notice stale Room so
         // Desktop↔XR chrome sync gets a dirty push (x00b6).
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
-        build_chrome_view(&mut self.chrome_view, &mut self.state);
+        build_chrome_view(&mut self.chrome_view, &mut self.popup_view, &mut self.state);
         self.chrome_view_epoch = self.chrome_view_epoch.saturating_add(1);
         // Enter modal lives at the end of chrome and must win paint+hit. Page overlay
-        // is skipped while enter is active (x00fb / x00fc). Rebuild when forced, empty,
-        // or kind changed so chrome-only ticks never keep a stale page body.
+        // is skipped while enter is active (x00fb / x00fc). Mic-mode menu lives in
+        // `popup_view` (packed after page). Rebuild when forced, empty, or kind
+        // changed so chrome-only ticks never keep a stale page body.
         match page_overlay_kind(&self.state) {
             None => {
                 self.page_view.clear();
@@ -117,12 +118,13 @@ impl SystemUi {
         prim_start: u32,
     ) -> bool {
         let key = self.dash_pack_key(canvas_w, canvas_h, canvas_w, canvas_h);
-        let (chrome, page) = self.dash_pack_mut();
+        let (chrome, page, popup) = self.dash_pack_mut();
         pack.pack_dash_screen(
             chrome,
             canvas_w,
             canvas_h,
             page,
+            popup,
             panel_index,
             prim_start,
             key,
@@ -132,8 +134,16 @@ impl SystemUi {
     /// Disjoint borrows for [`Self::pack_dash_screen`] (Desktop).
     ///
     /// Not `pub`: callers must use [`Self::pack_dash_screen`] (Desktop) or [`Self::dash_pack_ref`] (XR).
-    pub(super) fn dash_pack_mut(&mut self) -> (&mut AdaptedLayout, Option<&mut AdaptedLayout>) {
+    pub(super) fn dash_pack_mut(
+        &mut self,
+    ) -> (
+        &mut AdaptedLayout,
+        Option<&mut AdaptedLayout>,
+        Option<&mut AdaptedLayout>,
+    ) {
         let has_page = !self.page_view.paint.prims.is_empty();
+        // Popup must carry paint (not hit-only): empty paint would skip pack and desync hit.
+        let has_popup = !self.popup_view.paint.prims.is_empty();
         (
             &mut self.chrome_view,
             if has_page {
@@ -141,14 +151,26 @@ impl SystemUi {
             } else {
                 None
             },
+            if has_popup {
+                Some(&mut self.popup_view)
+            } else {
+                None
+            },
         )
     }
 
     /// Shared refs for XR Dash pack (no in-place snap). KB packs separately via [`Self::keyboard_overlay`].
-    pub fn dash_pack_ref(&self) -> (&AdaptedLayout, Option<&AdaptedLayout>) {
+    pub fn dash_pack_ref(
+        &self,
+    ) -> (
+        &AdaptedLayout,
+        Option<&AdaptedLayout>,
+        Option<&AdaptedLayout>,
+    ) {
         (
             &self.chrome_view,
             (!self.page_view.paint.prims.is_empty()).then_some(&self.page_view),
+            (!self.popup_view.paint.prims.is_empty()).then_some(&self.popup_view),
         )
     }
 }

@@ -3,7 +3,8 @@
 //! Guarantees: Room-tab heal stays single-site inside build_chrome_view;
 //! top/bottom bars + tab strip built via [`alchemy_ui_core::UiBuilder`] + Theme;
 //! voice cluster (mic mode / meter / speaker) + Safe Mode shield via AdaptedViewBuilder;
-//! Step1/Sign in locked strip is the common 5 tabs (x0143);
+//! mic-mode dropdown paints into a chrome **popup** layer (packed after page so the center
+//! board does not occlude it); Step1/Sign in locked strip is the common 5 tabs (x0143);
 //! Session Enter overlay remains AdaptedViewBuilder absolute layout.
 //! Non-guarantees: Whisper/Shout/Broadcast range; noise-gate drag.
 
@@ -34,7 +35,14 @@ const METER_H: f32 = 14.0;
 const MENU_ROW_H: f32 = 30.0;
 const MENU_W: f32 = 168.0;
 
-pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) {
+/// Build top/bottom chrome into `out`. Mic-mode dropdown (and future chrome popups) go to
+/// `popup` so pack can draw them **after** the page board (page would occlude chrome-only paint).
+pub(crate) fn build_chrome_view(
+    out: &mut AdaptedLayout,
+    popup: &mut AdaptedLayout,
+    state: &mut DashState,
+) {
+    popup.clear();
     if !state.open {
         out.clear();
         return;
@@ -202,13 +210,9 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
     }
 
     if state.mic_mode_menu_open {
-        // After bottom tabs so MicModeMenuDismiss / rows beat Tab* in reverse hit order.
-        let mut menu = AdaptedLayout::default();
-        {
-            let mut view = AdaptedViewBuilder::new(&mut menu);
-            paint_mic_mode_menu(&mut view, state, mic_menu_anchor_x, edge_dp, w, h);
-        }
-        append_adapted_layout(out, &menu);
+        // Popup layer (packed after page): dismiss/rows must not sit under the center board.
+        let mut view = AdaptedViewBuilder::new(popup);
+        paint_mic_mode_menu(&mut view, state, mic_menu_anchor_x, edge_dp, w, h);
     }
 
     if state.session_enter_active {

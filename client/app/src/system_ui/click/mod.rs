@@ -1,9 +1,10 @@
 //! Click dispatch: hit-test, cross-cutting preamble, then per-screen handlers.
 //!
-//! Guarantees: page body wins over chrome on overlap, except while the chrome mic-mode menu is
-//! open (MicMode* hits prefer chrome so the dropdown is usable over the page); a navigation
-//! press behind the Report dialog dismisses it instead of navigating. Non-guarantees: no
-//! network; effects are returned as `UiAction`.
+//! Guarantees: page body wins over chrome on overlap, except while the mic-mode menu is open
+//! (popup MicMode rows / full-canvas dismiss beat page+chrome — clicking the mic again closes
+//! via dismiss); Volume etc. wait until the menu closes; a navigation press behind the Report
+//! dialog dismisses it instead of navigating. Non-guarantees: no network; effects are returned
+//! as `UiAction`.
 
 use super::*;
 
@@ -39,13 +40,12 @@ impl SystemUi {
                 })
                 .map(|hit| hit.widget)
         };
-        // Mic-mode dropdown lives on chrome but overlaps the page; prefer those hits while open.
+        // Mic-mode popup (packed after page). Full-canvas dismiss covers MicModeOpen / Volume.
         if self.state.mic_mode_menu_open {
-            if let Some(id) = hit_in(&self.chrome_view.hits).filter(|id| {
+            if let Some(id) = hit_in(&self.popup_view.hits).filter(|id| {
                 matches!(
                     id,
-                    WidgetId::MicModeOpen
-                        | WidgetId::MicModeMute
+                    WidgetId::MicModeMute
                         | WidgetId::MicModeNormal
                         | WidgetId::MicModeStub
                         | WidgetId::MicModeMenuDismiss

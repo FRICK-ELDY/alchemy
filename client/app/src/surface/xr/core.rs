@@ -930,7 +930,7 @@ impl XrFrameCore {
             self.dash_pack.begin_boards_tier2_frame();
         }
         let draw_ui_panels = if self.ui.state.open {
-            let (chrome, page) = self.ui.dash_pack_ref();
+            let (chrome, page, popup) = self.ui.dash_pack_ref();
             self.dash_pack.pack_dash(
                 chrome,
                 ui_cw,
@@ -938,6 +938,7 @@ impl XrFrameCore {
                 head_pos,
                 head_orient,
                 page,
+                popup,
                 0,
                 0,
                 dash_key,
