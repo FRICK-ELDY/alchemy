@@ -28,6 +28,8 @@
 //!   remove wins). Room same-tick override remains for the Room opt-out path / unit tests
 //! - **x00c6c**: `NeedResync` / snapshot cooldown must not stop MoveIntent publish or owned
 //!   prediction ticks (those run on other threads / input paths; this module only applies wire)
+//! - Cell mainline exits when `session.is_closed()` (#525): `_tx_keep` would otherwise keep the
+//!   mpsc alive after Zenoh callbacks drop, spamming `snapshot get failed: session closed`
 //! - **x00c7c**: mid-band Avatar sync LOD — LodCell Moore ≤27 on `frame_lod_key`, ≤5 Hz host
 //!   puts. Lod apply does **not** advance `last_frame_tick`. Near wins for the same
 //!   `entity_id`. Near exit prune keeps remote `user_root` still inside lod Moore; lod exit
@@ -1004,7 +1006,15 @@ pub(crate) fn spawn_cell_interest_subscriber(
             let mut last_aoi_prune_at: Option<Instant> = None;
 
             // Drain backlog without blocking (critical after sync snapshot get).
+            // `_tx_keep` keeps the mpsc alive after Zenoh callbacks drop on `session.close()`,
+            // so Timeout alone never ends the loop — exit explicitly on closed (#525).
             loop {
+                if session.is_closed() {
+                    log::warn!(
+                        "cell interest: session closed; stopping (wait for bus rebind)"
+                    );
+                    break;
+                }
                 let wait = next_eval_at.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(wait) {
                     Ok(bytes) => {
@@ -1063,6 +1073,12 @@ pub(crate) fn spawn_cell_interest_subscriber(
                 ) {
                     EnterSnapAction::Idle | EnterSnapAction::WaitCooldown => {}
                     EnterSnapAction::FetchNow => {
+                        if session.is_closed() {
+                            log::warn!(
+                                "cell interest: session closed before enter snapshot; stopping"
+                            );
+                            break;
+                        }
                         resync_cooldown_until = Instant::now() + SNAPSHOT_GAP_RESYNC_COOLDOWN;
                         let applied = if let Some(cap) = shared.wire_cap() {
                             fetch_snapshot_interest(

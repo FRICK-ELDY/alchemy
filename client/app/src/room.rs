@@ -12,7 +12,8 @@
 //! - Frame subscribe is exclusive (x00c5/x00c6): default Moore per-key ≤27 cell mainline
 //!   (Room frame **not** subscribed; wire center follow + enter snapshot + exit prune).
 //!   `ALCHEMY_ROOM_FRAME=1` opts into Room `…/frame` only
-//! - Reopen after join only when `mtls_reopen_pending` or session was dropped (x0068)
+//! - Reopen after join when `mtls_reopen_pending`, session slot empty, **or** held session
+//!   is already `is_closed()` (x0068 / #525 — closed Some must not skip open)
 //! - While `room_bus_started`, soft refresh skips CSR and disk PEM rewrite (Token / epoch
 //!   only). PEMs apply on next open / Leave→Join / `mtls_reopen` — mid-flight reopen is
 //!   not done (full close orphans Intent → Presence TTL / liveliness Delete). NotAfter hang
@@ -509,18 +510,24 @@ pub(crate) fn ensure_room_bus(
 
 /// After Home→Join / StartSession: apply mTLS via reopen if needed, then start room bus + liveliness.
 ///
-/// Reopen when `mtls_reopen_pending` (fresh allocate) **or** session was dropped on Leave.
-/// Persisted `ZENOH_TLS_*` env alone must not reopen — that orphans an already-attached bus.
+/// Reopen when `mtls_reopen_pending` (fresh allocate), session slot empty, **or** held session
+/// is already `is_closed()` (#525). Persisted `ZENOH_TLS_*` env alone must not reopen — that
+/// orphans an already-attached bus.
+///
+/// On Err after consuming mTLS pending **or** entering with `Some(closed)`, restores
+/// `mtls_reopen_pending` so desktop `poll_mtls_reopen` can retry even if `close_zenoh` left
+/// the slot `None` (poll does not treat intentional Join-time `None` as dead).
 pub fn bind_room_after_join(
     shared: &Arc<SharedState>,
     zenoh: &mut Option<zenoh::Session>,
 ) -> Result<()> {
-    // Consume pending up front; restore on *any* Err so poll_mtls_reopen can retry (x0068).
+    // Consume pending up front; restore on Err so poll can retry (x0068 / #525).
     let mtls_pending = shared.mtls_reopen_pending.swap(false, Ordering::SeqCst);
+    let closed_at_entry = zenoh.as_ref().is_some_and(zenoh::Session::is_closed);
     match bind_room_after_join_inner(shared, zenoh, mtls_pending) {
         Ok(()) => Ok(()),
         Err(err) => {
-            if mtls_pending {
+            if mtls_pending || closed_at_entry {
                 shared.mtls_reopen_pending.store(true, Ordering::SeqCst);
             }
             Err(err)
@@ -533,15 +540,22 @@ fn bind_room_after_join_inner(
     zenoh: &mut Option<zenoh::Session>,
     mtls_pending: bool,
 ) -> Result<()> {
-    if mtls_pending || zenoh.is_none() {
+    // `Some(closed)` must reopen: mTLS refresh / host-generation close leaves a dead handle
+    // that would otherwise keep `room_bus_started` true with no live subscribers (#525).
+    let session_closed = zenoh.as_ref().is_some_and(zenoh::Session::is_closed);
+    if mtls_pending || zenoh.is_none() || session_closed {
         // Match Leave / orphan path: always close before replace (not only Drop-on-overwrite).
         close_zenoh(zenoh);
         let session = open_zenoh_for(shared).context("zenoh open/reopen after join")?;
         *zenoh = Some(session);
         shared.room_bus_started.store(false, Ordering::SeqCst);
         log::info!(
-            "zenoh session {} after join (mtls_pending={mtls_pending}) endpoint={}",
-            if mtls_pending { "reopened" } else { "opened" },
+            "zenoh session {} after join (mtls_pending={mtls_pending} was_closed={session_closed}) endpoint={}",
+            if mtls_pending || session_closed {
+                "reopened"
+            } else {
+                "opened"
+            },
             shared.get_zenoh_connect()
         );
     }

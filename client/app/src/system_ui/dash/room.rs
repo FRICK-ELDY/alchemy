@@ -51,7 +51,7 @@ fn build_session_shell_view(
         y += btn_h + gap;
     } else if state.worlds_waiting_host {
         let wait_msg = if state.worlds_host_disconnect {
-            "Host connection lost - wait for return or Leave."
+            HOST_CONNECTION_LOST_MSG
         } else {
             "Waiting for host - ticket OK; space starts when a host publishes."
         };
@@ -139,7 +139,12 @@ fn build_session_shell_view(
         y += btn_h + gap;
     }
 
-    if !state.worlds_status.is_empty() {
+    // #525: skip only when status mirrors the disconnect banner. Other status text
+    // written while disconnected (host-rescue / takeover errors) must still show.
+    let skip_status_dup = state.worlds_waiting_host
+        && state.worlds_host_disconnect
+        && state.worlds_status == HOST_CONNECTION_LOST_MSG;
+    if !state.worlds_status.is_empty() && !skip_status_dup {
         view.push_label(Rect::new(cx, y, cw, 20.0), &state.worlds_status, MUTED, 1.0);
         y += 24.0;
     }
@@ -185,6 +190,10 @@ fn build_session_shell_view(
 /// Soft-gate status while Intent bind is pending (Inventory / Room Save share this copy).
 /// Room Save progress paint matches this constant exactly — not free-text English probes.
 pub const INTENT_BIND_PENDING_STATUS: &str = "Intent bind in progress — wait a moment";
+
+/// Live → WaitingHost after host-alive stall (x007c). ASCII hyphen so Room body and
+/// status mirrors stay one string (#525; avoid em-dash / hyphen twin lines).
+pub const HOST_CONNECTION_LOST_MSG: &str = "Host connection lost - wait for return or Leave.";
 
 /// Status line paint for Save Changes (#329): MUTED help / green saved / yellow progress / orange fail.
 fn room_save_status_paint(status: &str) -> (Color, f32) {

@@ -232,7 +232,9 @@ pub(crate) fn spawn_presence_subscriber(
                                         .map(|g| g.is_joined())
                                         .unwrap_or(false);
                                     if joined {
-                                        shared.request_intent_rebind();
+                                        shared.request_intent_rebind(
+                                            "Presence missing while steady",
+                                        );
                                     }
                                 }
                             }
