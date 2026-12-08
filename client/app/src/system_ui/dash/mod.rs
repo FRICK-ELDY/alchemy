@@ -48,8 +48,8 @@ use self::metrics::{
 pub(crate) use self::report::{build_report_view, report_pick_index, report_reason_index};
 #[cfg(test)]
 use self::room::room_save_status_is_progress;
-pub use self::room::INTENT_BIND_PENDING_STATUS;
 pub(crate) use self::room::{build_room_view, voice_peer_row_index};
+pub use self::room::{HOST_CONNECTION_LOST_MSG, INTENT_BIND_PENDING_STATUS};
 pub(crate) use self::settings::{
     build_settings_view, settings_input_device_index, settings_output_device_index,
 };

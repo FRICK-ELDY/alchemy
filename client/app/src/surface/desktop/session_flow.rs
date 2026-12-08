@@ -16,7 +16,9 @@ use crate::auth;
 use crate::operator_prefs::{self, endpoints_for, OperatorKind};
 use crate::room::install_host_inventory_token;
 use crate::scene::SharedState;
-use crate::system_ui::{DashTab, MainHubTab, OnboardingShell, SystemUi, WorldsPeerRequest};
+use crate::system_ui::{
+    DashTab, MainHubTab, OnboardingShell, SystemUi, WorldsPeerRequest, HOST_CONNECTION_LOST_MSG,
+};
 use crate::world_api;
 use crate::{bind_room_after_join, close_zenoh, join_room_with_access, leave_room};
 
@@ -1266,11 +1268,16 @@ pub(super) fn tick_worlds_session_ui(
     {
         // One-shot recovery: Presence may be invisible if RX stalled; still
         // re-bind Intent + liveliness so a transient liveliness Delete can heal.
-        shared.request_intent_rebind();
+        let stall_secs = FRAME_STALL.as_secs();
+        log::warn!(
+            "Host connection lost: no accepted Frame/Presence/Manifest for >{stall_secs}s; requesting Intent+liveliness rebind"
+        );
+        shared.request_intent_rebind("host alive stall");
         ui.state.worlds_waiting_host = true;
         ui.state.worlds_host_disconnect = true;
-        ui.state.worlds_status = "Host connection lost — wait for return or Leave".into();
-        ui.state.home_status = "Host connection lost — wait for return or Leave".into();
+        // Single canonical copy (#525); Room body paints it — status mirrors for Settings.
+        ui.state.worlds_status = HOST_CONNECTION_LOST_MSG.into();
+        ui.state.home_status = HOST_CONNECTION_LOST_MSG.into();
         // Inventory is Live-only (x007f): stall → Waiting opens Room so
         // Leave / host CTA stay reachable (x00b6). Settings may stay.
         if matches!(
@@ -2442,7 +2449,12 @@ pub(super) fn apply_operator_endpoints(
     );
 }
 
-/// x0068: Token refresh installed new mTLS PEMs → reopen Zenoh while joined.
+/// x0068 / #525: while joined, reopen + rebind the room bus when mTLS PEMs rotated
+/// (`mtls_reopen_pending`) **or** the held session is already closed.
+///
+/// Name keeps the historical mTLS entry point; closed-session recovery and Err retry
+/// (pending restored after `Some(closed)` failure) share this poll. Join-time `None`
+/// is not treated as dead here — deferred bind owns that slot until first open.
 pub(super) fn poll_mtls_reopen(shared: &Arc<SharedState>, zenoh: &mut Option<zenoh::Session>) {
     let joined = shared
         .auth
@@ -2453,16 +2465,27 @@ pub(super) fn poll_mtls_reopen(shared: &Arc<SharedState>, zenoh: &mut Option<zen
     if !joined {
         return;
     }
-    if !shared
+    let mtls_pending = shared
         .mtls_reopen_pending
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
+        .load(std::sync::atomic::Ordering::SeqCst);
+    // Only `Some(closed)` — not bare `None`. Join leaves `None` until deferred bind
+    // paints "Binding…"; treating None as dead would race that path every frame.
+    // Failed closed-recovery restores `mtls_reopen_pending` so retry still works after
+    // `close_zenoh` left None (see `bind_room_after_join`).
+    let session_closed = zenoh.as_ref().is_some_and(zenoh::Session::is_closed);
+    if !mtls_pending && !session_closed {
         return;
     }
     match bind_room_after_join(shared, zenoh) {
-        Ok(()) => log::info!("mTLS refresh: Zenoh reopened + room bus rebound"),
+        Ok(()) => {
+            if mtls_pending {
+                log::info!("mTLS refresh: Zenoh reopened + room bus rebound");
+            } else {
+                log::info!("zenoh closed while joined: session reopened + room bus rebound");
+            }
+        }
         // pending restore is owned by bind_room_after_join (leave_room clears it).
-        Err(err) => log::warn!("mTLS refresh reopen failed (will retry): {err:#}"),
+        Err(err) => log::warn!("zenoh reopen while joined failed (will retry): {err:#}"),
     }
 }
 
