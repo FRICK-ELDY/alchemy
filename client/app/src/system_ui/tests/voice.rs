@@ -239,6 +239,26 @@ fn speaking_and_muted_peers_paint_status_markers() {
 }
 
 #[test]
+fn relay_halt_notice_paints_reason_and_restore_guidance() {
+    use crate::voice_control::TransmitHaltNotice;
+
+    let mut ui = voice_room_ui();
+    ui.state.voice.transmit_halt = TransmitHaltNotice::RelayLost;
+    ui.rebuild();
+    assert!(
+        page_label_contains(&ui, "Relay disconnected"),
+        "relay loss must explain why the mic stopped (#526)"
+    );
+
+    ui.state.voice.transmit_halt = TransmitHaltNotice::RelayRestored;
+    ui.rebuild();
+    assert!(
+        page_label_contains(&ui, "Relay is back"),
+        "relay restore must invite unmute + re-approve (#526)"
+    );
+}
+
+#[test]
 fn settings_voice_rows_map_to_ops() {
     use crate::voice_control::{DeviceRow, DeviceSnapshot, TalkMode};
 
