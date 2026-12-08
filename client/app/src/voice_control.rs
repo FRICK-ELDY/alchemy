@@ -11,7 +11,10 @@
 use std::sync::{Arc, Mutex};
 
 use alchemy_voice_bus::voice_control::{leave_room, sign_out};
-pub use alchemy_voice_bus::voice_control::{SilenceReason, VoiceControl, OUTPUT_VOLUME_MAX_PCT};
+pub use alchemy_voice_bus::voice_control::{
+    DeviceRow, DeviceSelectRequest, DeviceSnapshot, SelfMicState, SilenceReason, TalkMode,
+    VoiceControl, OUTPUT_VOLUME_MAX_PCT,
+};
 use alchemy_voice_clip::{VoiceClipConfig, VoiceClipRingBuffer};
 
 use crate::voice_report::ReportFlow;

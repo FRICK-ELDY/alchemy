@@ -50,7 +50,9 @@ pub(crate) use self::report::{build_report_view, report_pick_index, report_reaso
 use self::room::room_save_status_is_progress;
 pub use self::room::INTENT_BIND_PENDING_STATUS;
 pub(crate) use self::room::{build_room_view, voice_peer_row_index};
-pub(crate) use self::settings::build_settings_view;
+pub(crate) use self::settings::{
+    build_settings_view, settings_input_device_index, settings_output_device_index,
+};
 pub(crate) use self::tos::build_tos_reconsent_view;
 pub(crate) use self::worlds::{
     build_federation_stub_view, build_main_hub_view, build_step1_operator_view,

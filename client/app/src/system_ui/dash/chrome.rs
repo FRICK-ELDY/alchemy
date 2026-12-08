@@ -83,12 +83,13 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
                         map.bind(nk, WidgetId::ChromeLoginRegister);
                         ui.button_ex(nk, "Login / Register", ButtonVariant::Primary);
                     }
-                    // One mic slot showing the live state (x0152); both ids toggle the same
-                    // microphone, the id only follows the icon that is painted.
-                    let mic = if state.voice.mic_muted {
-                        ("mic_off", WidgetId::MicOff)
-                    } else {
+                    // One mic slot (x0152 Phase 2): mic when SelfMicState is live (Ready /
+                    // Transmitting = 送信中 once gate is open); mic_off for Muted / Unavailable.
+                    // Both ids toggle the same microphone; the id only follows the painted icon.
+                    let mic = if state.voice.self_mic.is_live() {
                         ("mic", WidgetId::Mic)
+                    } else {
+                        ("mic_off", WidgetId::MicOff)
                     };
                     for (name, id) in [
                         mic,

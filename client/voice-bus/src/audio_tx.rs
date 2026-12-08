@@ -181,17 +181,22 @@ impl TxPath {
         let session = self.session.clone();
         let muted = session.is_none() || env.control().mic_muted();
 
+        let mut local_speaking = false;
         match io.process_capture(&mut self.sender, muted, &mut self.payload) {
             Ok(Some(SendOutcome::Encoded {
                 seq,
                 capture_tick,
                 len,
-                ..
+                speaking,
             })) => {
+                local_speaking = speaking;
                 if let Some(s) = session.as_deref() {
                     match self.send_frame(env, sink, s, seq, capture_tick, len, now) {
                         TxStep::Continue => {}
-                        other => return other,
+                        other => {
+                            env.control().set_local_speaking(local_speaking);
+                            return other;
+                        }
                     }
                 }
             }
@@ -200,6 +205,11 @@ impl TxPath {
             Ok(None) => {}
             Err(_) => self.stats.codec_errors += 1,
         }
+        // Even when muted / DTX, clear the indicator so chrome does not stick on "送信中".
+        if muted {
+            local_speaking = false;
+        }
+        env.control().set_local_speaking(local_speaking);
 
         if let (Some(s), Some(started)) = (session.as_deref(), self.span_started) {
             if now.saturating_duration_since(started) >= CHECKPOINT_INTERVAL {

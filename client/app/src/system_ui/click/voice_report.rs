@@ -28,6 +28,13 @@ impl SystemUi {
             WidgetId::VoiceVolumeInc => {
                 UiAction::Voice(VoiceUiOp::VolumeStep(voice_ui::VOLUME_STEP_PCT))
             }
+            WidgetId::VoicePeerVolumeDec if self.state.voice_selected.is_some() => {
+                UiAction::Voice(VoiceUiOp::PeerVolumeStep(-voice_ui::VOLUME_STEP_PCT))
+            }
+            WidgetId::VoicePeerVolumeInc if self.state.voice_selected.is_some() => {
+                UiAction::Voice(VoiceUiOp::PeerVolumeStep(voice_ui::VOLUME_STEP_PCT))
+            }
+            WidgetId::VoicePeerVolumeDec | WidgetId::VoicePeerVolumeInc => UiAction::None,
             WidgetId::VoiceMuteSelected if self.state.voice_selected.is_some() => {
                 UiAction::Voice(VoiceUiOp::ToggleMuteSelected)
             }
@@ -35,6 +42,34 @@ impl SystemUi {
                 UiAction::Voice(VoiceUiOp::ToggleBlockSelected)
             }
             WidgetId::VoiceMuteSelected | WidgetId::VoiceBlockSelected => UiAction::None,
+            WidgetId::SettingsTalkModeToggle => UiAction::Voice(VoiceUiOp::ToggleTalkMode),
+            WidgetId::SettingsMicTestToggle => UiAction::Voice(VoiceUiOp::ToggleMicTest),
+            WidgetId::SettingsInputDefault => {
+                UiAction::Voice(VoiceUiOp::SelectInput(voice_ui::DEVICE_DEFAULT_INDEX))
+            }
+            WidgetId::SettingsOutputDefault => {
+                UiAction::Voice(VoiceUiOp::SelectOutput(voice_ui::DEVICE_DEFAULT_INDEX))
+            }
+            WidgetId::SettingsInputDevice0
+            | WidgetId::SettingsInputDevice1
+            | WidgetId::SettingsInputDevice2
+            | WidgetId::SettingsInputDevice3
+            | WidgetId::SettingsInputDevice4
+            | WidgetId::SettingsInputDevice5
+            | WidgetId::SettingsInputDevice6
+            | WidgetId::SettingsInputDevice7 => dash::settings_input_device_index(hit)
+                .map_or(UiAction::None, |i| UiAction::Voice(VoiceUiOp::SelectInput(i))),
+            WidgetId::SettingsOutputDevice0
+            | WidgetId::SettingsOutputDevice1
+            | WidgetId::SettingsOutputDevice2
+            | WidgetId::SettingsOutputDevice3
+            | WidgetId::SettingsOutputDevice4
+            | WidgetId::SettingsOutputDevice5
+            | WidgetId::SettingsOutputDevice6
+            | WidgetId::SettingsOutputDevice7 => dash::settings_output_device_index(hit)
+                .map_or(UiAction::None, |i| {
+                    UiAction::Voice(VoiceUiOp::SelectOutput(i))
+                }),
             WidgetId::VoicePeerRow0
             | WidgetId::VoicePeerRow1
             | WidgetId::VoicePeerRow2

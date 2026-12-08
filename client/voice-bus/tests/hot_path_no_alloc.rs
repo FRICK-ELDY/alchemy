@@ -94,3 +94,35 @@ fn steady_state_ingest_and_mix_do_not_allocate() {
         "steady-state ingest + mix allocated at (frame, allocs): {offenders:?}"
     );
 }
+
+/// Speaking / peer-volume SSoT reads+writes used by UI pull and mix must not allocate
+/// once the peer row already exists (x0152 Phase 2).
+#[test]
+fn speaking_and_peer_volume_hot_path_do_not_allocate() {
+    use alchemy_voice_bus::voice_control::VoiceControl;
+
+    let control = VoiceControl::default();
+    let t0 = Instant::now();
+    // Warm: first note may insert into the speaking / policy maps.
+    control.note_peer_speaking("bob", t0);
+    control.set_peer_volume_pct("bob", 80);
+    control.publish_self_mic(true, false, true);
+
+    let before = allocs();
+    for i in 0..256 {
+        let now = t0 + STEP * i;
+        let _ = control.peer_speaking("bob", now);
+        let _ = control.peer_volume_pct("bob");
+        let _ = control.peer_user_volume("bob");
+        let _ = control.self_mic_state();
+        let _ = control.local_speaking();
+        control.set_local_speaking(i % 2 == 0);
+        control.note_peer_speaking("bob", now);
+        control.publish_self_mic(true, false, i % 3 == 0);
+    }
+    let spent = allocs() - before;
+    assert_eq!(
+        spent, 0,
+        "speaking / volume hot path allocated {spent} times after warm-up"
+    );
+}

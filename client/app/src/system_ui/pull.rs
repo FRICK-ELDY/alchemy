@@ -142,6 +142,17 @@ impl SystemUi {
     /// Both surfaces call this every frame, so it re-reads at most every [`VOICE_PULL_EVERY`]
     /// (the snapshot owns a few `String`s); button presses refresh immediately instead.
     pub fn pull_voice(&mut self, shared: &SharedState) -> bool {
+        // Enumerate devices once when Settings opens (and after select — see apply_voice_op).
+        // Re-arming every frame would list_devices ~every maintenance tick and stall the voice thread.
+        let settings_voice = self.state.open && self.state.tab == DashTab::Settings;
+        if settings_voice {
+            if !self.voice_devices_refresh_armed {
+                shared.voice.control.request_device_refresh();
+                self.voice_devices_refresh_armed = true;
+            }
+        } else {
+            self.voice_devices_refresh_armed = false;
+        }
         let now = std::time::Instant::now();
         if self
             .voice_pulled_at
@@ -154,15 +165,22 @@ impl SystemUi {
 
     pub(super) fn pull_voice_now(&mut self, shared: &SharedState, now: std::time::Instant) -> bool {
         self.voice_pulled_at = Some(now);
+        let include_devices = self.state.open && self.state.tab == DashTab::Settings;
         // Presence is read under its lock and the policy locks are taken inside it (lock order
         // Presence → voice policy → friend cache, same as avatar rendering).
         let view = match shared.presence_peer_entities.lock() {
-            Ok(peers) => voice_ui::VoiceView::capture(
+            Ok(peers) => voice_ui::VoiceView::capture_with_devices(
                 &shared.voice.control,
                 peers.keys().map(String::as_str),
                 now,
+                include_devices,
             ),
-            Err(_) => voice_ui::VoiceView::capture(&shared.voice.control, std::iter::empty(), now),
+            Err(_) => voice_ui::VoiceView::capture_with_devices(
+                &shared.voice.control,
+                std::iter::empty(),
+                now,
+                include_devices,
+            ),
         };
         // Report dialog + Settings entry (x0154). Taken outside the Presence lock (it only needs
         // the flow's own lock and the ring).
@@ -219,11 +237,19 @@ impl SystemUi {
 
     /// Run a voice button against the shared voice state, then refresh the snapshot.
     pub fn apply_voice_op(&mut self, shared: &SharedState, op: VoiceUiOp) {
+        let device_op = matches!(
+            op,
+            VoiceUiOp::SelectInput(_) | VoiceUiOp::SelectOutput(_)
+        );
         voice_ui::apply_op(
             &shared.voice.control,
             op,
             self.state.voice_selected.as_deref(),
         );
+        if device_op {
+            // Select already queues VoiceIo work; re-list so Settings rows match the new device.
+            shared.voice.control.request_device_refresh();
+        }
         self.pull_voice_now(shared, std::time::Instant::now());
         self.rebuild();
     }
