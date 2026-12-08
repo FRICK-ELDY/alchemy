@@ -237,10 +237,7 @@ impl SystemUi {
 
     /// Run a voice button against the shared voice state, then refresh the snapshot.
     pub fn apply_voice_op(&mut self, shared: &SharedState, op: VoiceUiOp) {
-        let device_op = matches!(
-            op,
-            VoiceUiOp::SelectInput(_) | VoiceUiOp::SelectOutput(_)
-        );
+        let device_op = matches!(op, VoiceUiOp::SelectInput(_) | VoiceUiOp::SelectOutput(_));
         voice_ui::apply_op(
             &shared.voice.control,
             op,

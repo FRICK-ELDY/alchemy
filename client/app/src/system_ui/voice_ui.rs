@@ -210,10 +210,8 @@ pub fn apply_op(control: &VoiceControl, op: VoiceUiOp, selected: Option<&str>) {
             };
             let next = i16::from(control.peer_volume_pct(sub)) + i16::from(delta);
             let clamped = next.clamp(0, i16::from(OUTPUT_VOLUME_MAX_PCT));
-            control.set_peer_volume_pct(
-                sub,
-                u8::try_from(clamped).unwrap_or(OUTPUT_VOLUME_MAX_PCT),
-            );
+            control
+                .set_peer_volume_pct(sub, u8::try_from(clamped).unwrap_or(OUTPUT_VOLUME_MAX_PCT));
         }
         VoiceUiOp::ToggleMuteSelected => {
             if let Some(sub) = selected {
@@ -298,11 +296,7 @@ mod tests {
         c.set_peer_volume_pct("aaaa", 40);
         let now = Instant::now();
         c.note_peer_speaking("bbbb", now);
-        let v = VoiceView::capture(
-            &c,
-            ["cccc", "aaaa", "bbbb", "aaaa"].into_iter(),
-            now,
-        );
+        let v = VoiceView::capture(&c, ["cccc", "aaaa", "bbbb", "aaaa"].into_iter(), now);
         let got: Vec<_> = v
             .peers
             .iter()
@@ -384,11 +378,7 @@ mod tests {
         let c = VoiceControl::default();
         apply_op(&c, VoiceUiOp::PeerVolumeStep(-VOLUME_STEP_PCT), None);
         assert_eq!(c.peer_volume_pct("bob"), OUTPUT_VOLUME_MAX_PCT);
-        apply_op(
-            &c,
-            VoiceUiOp::PeerVolumeStep(-VOLUME_STEP_PCT),
-            Some("bob"),
-        );
+        apply_op(&c, VoiceUiOp::PeerVolumeStep(-VOLUME_STEP_PCT), Some("bob"));
         assert_eq!(c.peer_volume_pct("bob"), 90);
     }
 

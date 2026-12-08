@@ -29,5 +29,5 @@ pub mod limiter;
 pub mod mixer;
 pub mod send;
 pub mod shield;
-pub mod speaking;
 pub mod spatial;
+pub mod speaking;

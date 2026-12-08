@@ -58,7 +58,9 @@ impl SystemUi {
             | WidgetId::SettingsInputDevice5
             | WidgetId::SettingsInputDevice6
             | WidgetId::SettingsInputDevice7 => dash::settings_input_device_index(hit)
-                .map_or(UiAction::None, |i| UiAction::Voice(VoiceUiOp::SelectInput(i))),
+                .map_or(UiAction::None, |i| {
+                    UiAction::Voice(VoiceUiOp::SelectInput(i))
+                }),
             WidgetId::SettingsOutputDevice0
             | WidgetId::SettingsOutputDevice1
             | WidgetId::SettingsOutputDevice2

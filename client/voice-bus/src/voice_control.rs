@@ -572,7 +572,8 @@ impl VoiceControl {
             SelfMicState::Ready
         };
         self.self_mic.store(state as u8, Ordering::Release);
-        self.local_speaking.store(speaking && gate_open && !unavailable, Ordering::Release);
+        self.local_speaking
+            .store(speaking && gate_open && !unavailable, Ordering::Release);
     }
 
     pub fn mic_test_wanted(&self) -> bool {
@@ -586,10 +587,7 @@ impl VoiceControl {
     /// Queue an input-device change. Always mutes and clears Hold / approval — the new
     /// device starts with a closed gate until the user explicitly unmutes again.
     pub fn request_select_input(&self, req: DeviceSelectRequest) {
-        *self
-            .pending_input
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(req);
+        *self.pending_input.lock().unwrap_or_else(|p| p.into_inner()) = Some(req);
         // Device change must never resume send across the closed gate (Toggle or Hold).
         // `prefer_default_input` is set only after a successful VoiceIo select.
         self.release_ptt();
@@ -685,12 +683,10 @@ impl VoiceControl {
         self.speaking_map().clear();
         self.viewer_adult.store(false, Ordering::Release);
         self.shield_enabled.store(true, Ordering::Release);
-        self.talk_mode.store(TalkMode::Toggle as u8, Ordering::Release);
+        self.talk_mode
+            .store(TalkMode::Toggle as u8, Ordering::Release);
         *self.devices_lock() = DeviceSnapshot::default();
-        *self
-            .pending_input
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
+        *self.pending_input.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self
             .pending_output
             .lock()

@@ -109,7 +109,10 @@ fn paint_settings_voice(
         TalkMode::Hold => "Talk mode: Hold to talk (V / XR context) — click for Toggle",
     };
     let talk = Rect::new(cx + 24.0, y, (cw - 48.0).min(640.0), 36.0);
-    view.push_rect(talk, state.interact(WidgetId::SettingsTalkModeToggle, ACCENT));
+    view.push_rect(
+        talk,
+        state.interact(WidgetId::SettingsTalkModeToggle, ACCENT),
+    );
     view.push_label(
         Rect::new(talk.x + 14.0, talk.y + 9.0, talk.w - 28.0, 18.0),
         talk_label,
@@ -168,14 +171,21 @@ fn paint_settings_voice(
         .take(MAX_SETTINGS_DEVICE_ROWS)
     {
         let rect = Rect::new(cx + 24.0, y, (cw - 48.0).min(520.0), 26.0);
-        let selected = !in_selected_default
-            && v.devices.selected_input_id.as_deref() == Some(row.id.as_str());
+        let selected =
+            !in_selected_default && v.devices.selected_input_id.as_deref() == Some(row.id.as_str());
         let label = if row.is_default {
             format!("{} (default)", row.name)
         } else {
             row.name.clone()
         };
-        view.push_rect(rect, if selected { ACCENT } else { state.interact(id, BTN) });
+        view.push_rect(
+            rect,
+            if selected {
+                ACCENT
+            } else {
+                state.interact(id, BTN)
+            },
+        );
         view.push_label(
             Rect::new(rect.x + 12.0, rect.y + 5.0, rect.w - 24.0, 16.0),
             label,
@@ -227,7 +237,14 @@ fn paint_settings_voice(
         } else {
             row.name.clone()
         };
-        view.push_rect(rect, if selected { ACCENT } else { state.interact(id, BTN) });
+        view.push_rect(
+            rect,
+            if selected {
+                ACCENT
+            } else {
+                state.interact(id, BTN)
+            },
+        );
         view.push_label(
             Rect::new(rect.x + 12.0, rect.y + 5.0, rect.w - 24.0, 16.0),
             label,

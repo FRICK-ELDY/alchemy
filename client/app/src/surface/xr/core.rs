@@ -539,8 +539,7 @@ impl XrFrameCore {
         // right button is reserved for PTT and does not open the context radial. Edge-trigger
         // so switching into Hold while context is already down cannot start send without a
         // fresh press. Toggle must not call release_ptt on context edges.
-        let hold_talk =
-            shared.voice.control.talk_mode() == crate::voice_control::TalkMode::Hold;
+        let hold_talk = shared.voice.control.talk_mode() == crate::voice_control::TalkMode::Hold;
         if hold_talk {
             if ctx_r && !self.context_was_down_r {
                 shared.voice.control.set_ptt_held(true);
@@ -1015,8 +1014,7 @@ impl XrFrameCore {
         // `boards_tier2` already began the Tier2 atlas when KB / candidates / context packed.
         let mut boards_tier2_begun = boards_tier2;
         let anchors = shared.remote_nameplate_anchors();
-        let plates =
-            crate::nameplate::collect_from_shared(shared, &anchors, head_pos);
+        let plates = crate::nameplate::collect_from_shared(shared, &anchors, head_pos);
         let has_nameplates = !plates.is_empty();
         crate::nameplate::pack_nameplates_into(
             &mut self.dash_pack,

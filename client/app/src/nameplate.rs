@@ -142,7 +142,11 @@ pub fn build_nameplates(
         // Match fully hidden avatars only. Soft personal-space fade still shows the plate so
         // talking / mute markers remain readable (avatar opacity is a separate cue).
         let distance_m = (pos - eye).length();
-        if control.peer_shield(&sub, Some(distance_m), now).avatar_opacity <= 0.0 {
+        if control
+            .peer_shield(&sub, Some(distance_m), now)
+            .avatar_opacity
+            <= 0.0
+        {
             continue;
         }
         let spec = NameplateSpec {
@@ -268,7 +272,9 @@ mod tests {
     fn build_skips_blocked_and_caps_count() {
         let control = VoiceControl::default();
         control.toggle("blocked-user", SilenceReason::Blocked);
-        let remotes: Vec<(u32, Vec3)> = (0..20).map(|i| (i, Vec3::new(i as f32, 0.0, 0.0))).collect();
+        let remotes: Vec<(u32, Vec3)> = (0..20)
+            .map(|i| (i, Vec3::new(i as f32, 0.0, 0.0)))
+            .collect();
         let plates = build_nameplates(
             active_provider(),
             &control,

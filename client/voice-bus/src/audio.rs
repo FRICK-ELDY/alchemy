@@ -384,11 +384,8 @@ fn publish_self_mic_from_io(env: &dyn VoiceEnv, io: &VoiceIo) {
         | GateState::Closed(BlockReason::RelayLost) => true,
         _ => !io.input_state().is_active() && !env.control().mic_muted(),
     };
-    env.control().publish_self_mic(
-        gate_open,
-        unavailable,
-        env.control().local_speaking(),
-    );
+    env.control()
+        .publish_self_mic(gate_open, unavailable, env.control().local_speaking());
 }
 
 fn to_device_selector(req: DeviceSelectRequest) -> DeviceSelector {
