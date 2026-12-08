@@ -26,7 +26,7 @@ alwaysApply: false
    - `Task` でレビュー専用サブエージェントを起動し [`code-review.mdc`](code-review.mdc) に従わせる
    - 親は指摘に従って修正する（レビュー側に修正コードを書かせない）
    - **🔴 ゼロ**で次へ。**🟡 は原則取り込む**（スコープ外・コスト不相応など正当理由があるときだけスキップし、完了報告に理由を残す）
-3. ブランチ → commit → push → **Ready** の `gh pr create`
+3. ブランチ → commit → push → **Ready** の `gh pr create`（タイトル・本文は日本語。[`pr-japanese.mdc`](pr-japanese.mdc)）
 4. CI 監視 → 失敗ならログを読んで修正 → push（guardrails 遵守）
 5. ユーザーに **PR URL** と最終状態を返す
 

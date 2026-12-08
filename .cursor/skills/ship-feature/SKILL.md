@@ -59,15 +59,15 @@ roadmap / improvement-plan 等に完了条件があり分岐が1つで、出荷�
 1. 必要なら機能ブランチを作成（未作成なら）
 2. 関連ファイルを stage → commit
 3. `git push -u origin HEAD`
-4. **Ready for review** で作成（`--draft` を付けない）:
+4. **Ready for review** で作成（`--draft` を付けない）。タイトル・本文は日本語（[`pr-japanese.mdc`](../../rules/pr-japanese.mdc)）:
 
 ```powershell
-gh pr create --title "..." --body "$( @'
-## Summary
-- ...
+gh pr create --title "日本語のタイトル" --body "$( @'
+## 概要
+- …
 
-## Test plan
-- [ ] ...
+## テスト計画
+- [ ] …
 '@ )"
 ```
 
