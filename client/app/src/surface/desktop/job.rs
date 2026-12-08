@@ -26,9 +26,15 @@ pub(super) enum AuthJobOutcome {
     },
     RegisterOk {
         username: String,
+        /// When false, UI tells the user to check email (#527).
+        email_verified: bool,
     },
     LoginFailed(String),
-    RegisterFailed(String),
+    /// `field_key` is the first auth-server `errors.fields` key when present (#527).
+    RegisterFailed {
+        message: String,
+        field_key: Option<String>,
+    },
     /// Mid-flight Create/Join/Host progress (does not clear `auth_job`).
     EnterProgress {
         progress: f32,

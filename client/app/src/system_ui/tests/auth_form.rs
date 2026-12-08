@@ -214,3 +214,88 @@ fn default_birthday_starts_empty_for_easy_overwrite() {
         "Step1 default must not arm Identifier"
     );
 }
+
+#[test]
+fn birthday_rejects_password_like_paste() {
+    let mut ui = register_ui();
+    ui.state.focus_home_field(HomeField::Birthday);
+    ui.state.home_birthday.clear();
+    ui.state.field_select_all = false;
+    // Lagged Ctrl+V while Birthday still focused must not show a password in cleartext (#527).
+    ui.on_text_input("SecretPassw0rd!");
+    assert!(
+        ui.state.home_birthday.is_empty(),
+        "non-date paste must not land in Birthday: {:?}",
+        ui.state.home_birthday
+    );
+    ui.on_text_input("2000-01-01");
+    assert_eq!(ui.state.home_birthday, "2000-01-01");
+}
+
+#[test]
+fn birthday_rejected_paste_keeps_select_all_contents() {
+    let mut ui = register_ui();
+    ui.state.focus_home_field(HomeField::Birthday);
+    ui.state.home_birthday = "2000-01-01".into();
+    ui.state.field_select_all = true;
+    ui.on_text_input("SecretPassw0rd!");
+    assert_eq!(ui.state.home_birthday, "2000-01-01");
+    assert!(
+        ui.state.field_select_all,
+        "rejected paste must not clear select-all"
+    );
+}
+
+#[test]
+fn register_mode_status_is_not_sign_in_prompt() {
+    let mut ui = register_ui();
+    let r = ui
+        .page_overlay()
+        .expect("register overlay")
+        .hits
+        .iter()
+        .find(|h| h.widget == WidgetId::HomeModeRegister)
+        .expect("HomeModeRegister hit")
+        .rect;
+    let _ = ui.on_click(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+    assert!(
+        ui.state.home_status.to_ascii_lowercase().contains("create"),
+        "Register tab status should describe account creation, got {:?}",
+        ui.state.home_status
+    );
+    assert!(!ui
+        .state
+        .home_status
+        .to_ascii_lowercase()
+        .contains("sign in"));
+}
+
+#[test]
+fn register_labels_mark_required_fields() {
+    let ui = register_ui();
+    let labels: Vec<&str> = ui
+        .page_overlay()
+        .expect("register overlay")
+        .meta
+        .iter()
+        .filter_map(|m| m.label.as_ref().map(|l| l.text.as_str()))
+        .collect();
+    for needle in ["Email *", "Username *", "Password *", "Birthday *"] {
+        assert!(
+            labels.iter().any(|t| t.contains(needle)),
+            "missing required marker {needle} in {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn field_error_clears_when_user_types() {
+    let mut ui = register_ui();
+    ui.state
+        .set_home_field_error(HomeField::Email, "Email is required");
+    ui.state.focus_home_field(HomeField::Email);
+    ui.state.field_select_all = false;
+    ui.on_text_input("a@b.c");
+    assert!(ui.state.home_field_error.is_none());
+    assert_eq!(ui.state.home_email, "a@b.c");
+}

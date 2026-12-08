@@ -1,12 +1,14 @@
 //! Auth-server HTTP session shell (x0018 / x0021).
 //!
 //! Guarantees: login / register / logout / refresh against existing `/api/v1/auth/*`;
-//! refresh deadlines at ~80% of `expires_in` for access and Room Token.
-//! Non-guarantees: email verify UI, OAuth, OpenXR keyboard.
+//! refresh deadlines at ~80% of `expires_in` for access and Room Token;
+//! 422 bodies surface `errors.detail` / `errors.fields` as human-readable copy (#527).
+//! Non-guarantees: in-app email verify token entry, OAuth, OpenXR keyboard.
 //! Remember-me refresh body lives in OS vault (`refresh_vault` / x00cf); prefs keep key id.
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 pub use crate::tos_gate::TosInfo;
@@ -19,6 +21,9 @@ pub struct AuthUser {
     pub user_id: String,
     pub username: String,
     pub email: String,
+    /// From auth session payload; absent / false → treat as unverified (#527).
+    #[serde(default)]
+    pub email_verified: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -182,14 +187,176 @@ pub fn hard_expire_deadline(expires_in: u64) -> Option<Instant> {
     Some(Instant::now() + Duration::from_secs(expires_in))
 }
 
+/// Auth HTTP failure with a human message and the original status (#527).
+///
+/// Kept in the `anyhow` chain so [`is_http_status`] still sees 401 for login recovery copy.
+/// `field_keys` preserves JSON object order from `errors.fields` for UI focus.
+#[derive(Debug)]
+pub struct AuthHttpError {
+    pub status: u16,
+    pub message: String,
+    /// Wire field names in response order (`email`, `password`, …). Empty when only `detail`.
+    pub field_keys: Vec<String>,
+}
+
+impl std::fmt::Display for AuthHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AuthHttpError {}
+
 /// True when any cause in `err` is an HTTP response with `status` (e.g. login 401).
 pub(crate) fn is_http_status(err: &anyhow::Error, status: u16) -> bool {
     err.chain().any(|cause| {
+        if let Some(e) = cause.downcast_ref::<AuthHttpError>() {
+            return e.status == status;
+        }
         matches!(
             cause.downcast_ref::<ureq::Error>(),
             Some(ureq::Error::Status(code, _)) if *code == status
         )
     })
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthErrorEnvelope {
+    errors: AuthErrorBody,
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthErrorBody {
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    fields: BTreeMap<String, Vec<String>>,
+}
+
+/// Register form / client-gate order for focus + message join (left-to-right, then Birthday).
+const FIELD_FOCUS_ORDER: &[&str] = &[
+    "username",
+    "email",
+    "password",
+    "birthday",
+    "tos_agreed",
+    "identifier",
+];
+
+const AUTH_ERROR_MESSAGE_MAX: usize = 160;
+
+/// Turn auth-server JSON error bodies into short UI copy (#527).
+///
+/// Prefers per-field messages (`email` → "Email is required"); falls back to `detail`,
+/// then a bare status code. Never returns the request URL (ureq's default Display).
+#[cfg(test)]
+pub(crate) fn format_auth_http_error(status: u16, body: &str) -> String {
+    parse_auth_http_error(status, body).message
+}
+
+/// Parse status + body into [`AuthHttpError`] (message + ordered field keys).
+pub fn parse_auth_http_error(status: u16, body: &str) -> AuthHttpError {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return AuthHttpError {
+            status,
+            message: truncate_ui(format!("request failed (HTTP {status})")),
+            field_keys: Vec::new(),
+        };
+    }
+    if let Ok(parsed) = serde_json::from_str::<AuthErrorEnvelope>(trimmed) {
+        let mut field_keys = Vec::new();
+        let mut parts = Vec::new();
+        for key in FIELD_FOCUS_ORDER {
+            if let Some(messages) = parsed.errors.fields.get(*key) {
+                if messages.is_empty() {
+                    continue;
+                }
+                field_keys.push((*key).to_string());
+                for msg in messages {
+                    parts.push(humanize_field_error(key, msg));
+                }
+            }
+        }
+        for (field, messages) in &parsed.errors.fields {
+            if messages.is_empty() || field_keys.iter().any(|k| k == field) {
+                continue;
+            }
+            field_keys.push(field.clone());
+            for msg in messages {
+                parts.push(humanize_field_error(field, msg));
+            }
+        }
+        if !parts.is_empty() {
+            return AuthHttpError {
+                status,
+                message: truncate_ui(parts.join("; ")),
+                field_keys,
+            };
+        }
+        if let Some(detail) = parsed
+            .errors
+            .detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            return AuthHttpError {
+                status,
+                message: truncate_ui(detail.to_string()),
+                field_keys,
+            };
+        }
+    }
+    AuthHttpError {
+        status,
+        message: truncate_ui(format!("request failed (HTTP {status})")),
+        field_keys: Vec::new(),
+    }
+}
+
+fn truncate_ui(mut s: String) -> String {
+    if s.chars().count() > AUTH_ERROR_MESSAGE_MAX {
+        s = s.chars().take(AUTH_ERROR_MESSAGE_MAX).collect();
+        s.push_str("...");
+    }
+    s
+}
+
+fn humanize_field_error(field: &str, message: &str) -> String {
+    let label = match field {
+        "email" => "Email",
+        "username" => "Username",
+        "password" => "Password",
+        "birthday" => "Birthday",
+        "tos_agreed" => "Terms of Service",
+        "identifier" => "Username or email",
+        other => other,
+    };
+    let msg = message.trim();
+    if msg.is_empty() {
+        return label.to_string();
+    }
+    // "is required" → "Email is required"; keep longer validator text as-is after the label.
+    if msg.eq_ignore_ascii_case("is required") || msg.eq_ignore_ascii_case("required") {
+        format!("{label} is required")
+    } else {
+        format!("{label}: {msg}")
+    }
+}
+
+fn send_auth_json(url: &str, body: serde_json::Value, action: &str) -> Result<ureq::Response> {
+    match ureq::post(url)
+        .set("content-type", "application/json")
+        .send_json(body)
+    {
+        Ok(resp) => Ok(resp),
+        Err(ureq::Error::Status(code, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            Err(parse_auth_http_error(code, &body).into())
+        }
+        Err(err) => Err(err).with_context(|| format!("auth {action} failed")),
+    }
 }
 
 pub fn login(
@@ -200,14 +367,15 @@ pub fn login(
 ) -> Result<AuthSession> {
     let base = auth_url.trim_end_matches('/');
     let url = format!("{base}/api/v1/auth/login");
-    let resp = ureq::post(&url)
-        .set("content-type", "application/json")
-        .send_json(serde_json::json!({
+    let resp = send_auth_json(
+        &url,
+        serde_json::json!({
             "identifier": identifier,
             "password": password,
             "remember_me": remember_me,
-        }))
-        .context("auth login failed")?;
+        }),
+        "login",
+    )?;
     parse_session(resp)
 }
 
@@ -221,21 +389,22 @@ pub fn register(
     remember_me: bool,
 ) -> Result<AuthSession> {
     if !tos_agreed {
-        bail!("tos_agreed required");
+        bail!("Agree to the Terms of Service to register");
     }
     let base = auth_url.trim_end_matches('/');
     let url = format!("{base}/api/v1/auth/register");
-    let resp = ureq::post(&url)
-        .set("content-type", "application/json")
-        .send_json(serde_json::json!({
+    let resp = send_auth_json(
+        &url,
+        serde_json::json!({
             "username": username,
             "email": email,
             "password": password,
             "birthday": birthday,
             "tos_agreed": tos_agreed,
             "remember_me": remember_me,
-        }))
-        .context("auth register failed")?;
+        }),
+        "register",
+    )?;
     parse_session(resp)
 }
 
@@ -345,6 +514,7 @@ pub fn try_silent_session(auth_url: &str) -> Result<Option<AuthSession>> {
                     user_id: "env".into(),
                     username: std::env::var("AUTH_USER").unwrap_or_else(|_| "env".into()),
                     email: String::new(),
+                    email_verified: false,
                 },
             }));
         }
@@ -388,6 +558,29 @@ mod tests {
         assert!(is_http_status(&status_err(401), 401));
         assert!(!is_http_status(&status_err(500), 401));
         assert!(!is_http_status(&anyhow::anyhow!("network down"), 401));
+        let auth_http = anyhow::Error::new(AuthHttpError {
+            status: 401,
+            message: "invalid credentials".into(),
+            field_keys: Vec::new(),
+        });
+        assert!(is_http_status(&auth_http, 401));
+        assert!(!is_http_status(&auth_http, 422));
+    }
+
+    #[test]
+    fn parse_auth_http_error_keeps_field_order_for_focus() {
+        let body = r#"{"errors":{"detail":"x","fields":{"email":["is required"],"password":["is required"]}}}"#;
+        let parsed = parse_auth_http_error(422, body);
+        assert_eq!(parsed.field_keys, vec!["email", "password"]);
+        assert!(parsed.message.starts_with("Email is required"));
+    }
+
+    #[test]
+    fn parse_auth_http_error_skips_empty_field_arrays() {
+        let body = r#"{"errors":{"fields":{"email":[],"username":["is required"]}}}"#;
+        let parsed = parse_auth_http_error(422, body);
+        assert_eq!(parsed.field_keys, vec!["username"]);
+        assert_eq!(parsed.message, "Username is required");
     }
 
     #[test]
@@ -402,6 +595,7 @@ mod tests {
                 user_id: "u".into(),
                 username: "alice".into(),
                 email: "a@b.c".into(),
+                email_verified: true,
             },
         });
         g.apply_room("rt".into(), "sub".into(), 300, true);
@@ -449,8 +643,33 @@ mod tests {
                 user_id: "u".into(),
                 username: "alice".into(),
                 email: "a@b.c".into(),
+                email_verified: true,
             },
         }
+    }
+
+    #[test]
+    fn format_auth_http_error_prefers_field_messages() {
+        let body = r#"{"errors":{"detail":"email required","fields":{"email":["is required"]}}}"#;
+        assert_eq!(format_auth_http_error(422, body), "Email is required");
+        let multi = r#"{"errors":{"fields":{"email":["is required"],"username":["is required"]}}}"#;
+        assert_eq!(
+            format_auth_http_error(422, multi),
+            "Username is required; Email is required"
+        );
+        assert_eq!(
+            format_auth_http_error(422, r#"{"errors":{"detail":"could not create account"}}"#),
+            "could not create account"
+        );
+        assert_eq!(format_auth_http_error(422, ""), "request failed (HTTP 422)");
+    }
+
+    #[test]
+    fn auth_user_defaults_email_verified_false() {
+        let user: AuthUser =
+            serde_json::from_str(r#"{"user_id":"u","username":"a","email":"a@b.c"}"#)
+                .expect("AuthUser");
+        assert!(!user.email_verified);
     }
 
     #[test]

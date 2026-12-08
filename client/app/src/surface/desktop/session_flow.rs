@@ -205,6 +205,7 @@ fn apply_auth_outcome(
             ui.state.home_password.clear();
             ui.state.home_password_confirm.clear();
             ui.state.home_create_open = false;
+            ui.state.clear_home_field_error();
             ui.state.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
             ui.state.home_status = "Signed in — join a public session".into();
@@ -212,7 +213,10 @@ fn apply_auth_outcome(
             ui.rebuild();
             log::info!("auth login ok (no auto-join)");
         }
-        AuthJobOutcome::RegisterOk { username } => {
+        AuthJobOutcome::RegisterOk {
+            username,
+            email_verified,
+        } => {
             ui.state.tos_reconsent = None;
             persist_session_prefs(ui, shared, &username);
             ui.state.home_logged_in_as = Some(username);
@@ -220,24 +224,31 @@ fn apply_auth_outcome(
             ui.state.home_password.clear();
             ui.state.home_password_confirm.clear();
             ui.state.home_create_open = false;
+            ui.state.clear_home_field_error();
             ui.state.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
-            ui.state.home_status = "Account created — join a public session".into();
+            ui.state.home_status = if email_verified {
+                "Account created — join a public session".into()
+            } else {
+                "Account created — check your email to verify, then join a public session".into()
+            };
             ui.mark_dash_logic_dirty();
             ui.rebuild();
-            log::info!("auth register ok (no auto-join)");
+            log::info!("auth register ok (no auto-join, email_verified={email_verified})");
         }
         AuthJobOutcome::LoginFailed(err) => {
             ui.state.home_status = format!("Login failed: {err}");
+            ui.state.clear_home_field_error();
             ui.mark_dash_form_dirty();
             ui.rebuild();
             log::warn!("login failed: {err}");
         }
-        AuthJobOutcome::RegisterFailed(err) => {
-            ui.state.home_status = format!("Register failed: {err}");
+        AuthJobOutcome::RegisterFailed { message, field_key } => {
+            ui.state.home_status = format!("Register failed: {message}");
+            apply_register_field_error(ui, &message, field_key.as_deref());
             ui.mark_dash_form_dirty();
             ui.rebuild();
-            log::warn!("register failed: {err}");
+            log::warn!("register failed: {message}");
         }
         AuthJobOutcome::StartSession { visibility, join } => {
             apply_start_session_result(
@@ -520,18 +531,28 @@ pub(super) fn auth_register(
     let birthday = ui.state.home_birthday.clone();
     let remember = ui.state.home_remember_me;
     let tos_agreed = ui.state.home_tos_agreed;
+    // Required fields before ToS so empty forms surface field hints first (#527 review).
+    // PasswordConfirm mismatch is gated earlier in `home_submit_action` (per-surface confirm).
+    if let Some((field, msg)) = register_client_gate(&username, &email, &password, &birthday) {
+        ui.state.set_home_field_error(field, msg.clone());
+        ui.state.home_status = msg;
+        let prev_focus = ui.state.home_focus;
+        ui.state.focus_home_field(field);
+        if field.is_secret() {
+            ui.maybe_enter_secret_focus(prev_focus);
+        }
+        ui.mark_dash_form_dirty();
+        ui.rebuild();
+        return;
+    }
     if !tos_agreed {
+        ui.state.clear_home_field_error();
         ui.state.home_status = "Agree to the Terms of Service to register".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
     }
-    if birthday.trim().is_empty() {
-        ui.state.home_status = "Enter birthday as YYYY-MM-DD".into();
-        ui.mark_dash_form_dirty();
-        ui.rebuild();
-        return;
-    }
+    ui.state.clear_home_field_error();
     let auth_url = shared.get_auth_url();
     let shared_job = Arc::clone(shared);
     ui.state.home_status = "Creating account…".into();
@@ -548,6 +569,7 @@ pub(super) fn auth_register(
                     return;
                 }
                 let username = session.user.username.clone();
+                let email_verified = session.user.email_verified;
                 let applied_access = session.access_token.clone();
                 // Clone push payload under lock, then release before IPC retry (x009f).
                 let push = {
@@ -576,15 +598,108 @@ pub(super) fn auth_register(
                     }
                     return;
                 }
-                let _ = tx.send(AuthJobOutcome::RegisterOk { username });
+                let _ = tx.send(AuthJobOutcome::RegisterOk {
+                    username,
+                    email_verified,
+                });
             }
             Err(err) => {
                 if shared_job.auth_work_is_current(epoch) {
-                    let _ = tx.send(AuthJobOutcome::RegisterFailed(format!("{err:#}")));
+                    let (message, field_key) = register_failure_parts(&err);
+                    let _ = tx.send(AuthJobOutcome::RegisterFailed { message, field_key });
                 }
             }
         }
     });
+}
+
+/// Local required-field gate before the auth HTTP call (#527).
+///
+/// Empty Username/Email/Password/Birthday only. Confirm mismatch lives in
+/// `SystemUi::home_submit_action` (per-surface confirm must not run on Desktop after XR hand-off).
+fn register_client_gate(
+    username: &str,
+    email: &str,
+    password: &str,
+    birthday: &str,
+) -> Option<(crate::system_ui::HomeField, String)> {
+    use crate::system_ui::HomeField;
+    if username.trim().is_empty() {
+        return Some((HomeField::Username, "Username is required".into()));
+    }
+    if email.trim().is_empty() {
+        return Some((HomeField::Email, "Email is required".into()));
+    }
+    if password.is_empty() {
+        return Some((HomeField::Password, "Password is required".into()));
+    }
+    if birthday.trim().is_empty() {
+        return Some((
+            HomeField::Birthday,
+            "Birthday is required (YYYY-MM-DD)".into(),
+        ));
+    }
+    None
+}
+
+/// Prefer [`auth::AuthHttpError`] message + first field key; else full chain (`{#}`) (#527).
+fn register_failure_parts(err: &anyhow::Error) -> (String, Option<String>) {
+    if let Some(http) = err.downcast_ref::<auth::AuthHttpError>() {
+        (
+            http.message.clone(),
+            http.field_keys.iter().find_map(|k| {
+                home_field_from_wire(k)?;
+                Some(k.clone())
+            }),
+        )
+    } else {
+        (format!("{err:#}"), None)
+    }
+}
+
+fn home_field_from_wire(key: &str) -> Option<crate::system_ui::HomeField> {
+    use crate::system_ui::HomeField;
+    match key {
+        "email" => Some(HomeField::Email),
+        "username" => Some(HomeField::Username),
+        "password" => Some(HomeField::Password),
+        "birthday" => Some(HomeField::Birthday),
+        _ => None,
+    }
+}
+
+/// Focus / annotate from wire field key when present; else first message segment (#527).
+fn apply_register_field_error(ui: &mut SystemUi, message: &str, field_key: Option<&str>) {
+    let hint = message
+        .split(';')
+        .next()
+        .unwrap_or(message)
+        .trim()
+        .to_string();
+    let field = field_key.and_then(home_field_from_wire).or_else(|| {
+        let lower = hint.to_ascii_lowercase();
+        if lower.starts_with("email") {
+            Some(crate::system_ui::HomeField::Email)
+        } else if lower.starts_with("username") {
+            Some(crate::system_ui::HomeField::Username)
+        } else if lower.starts_with("password") {
+            Some(crate::system_ui::HomeField::Password)
+        } else if lower.starts_with("birthday") {
+            Some(crate::system_ui::HomeField::Birthday)
+        } else {
+            None
+        }
+    });
+    if let Some(field) = field {
+        ui.state.set_home_field_error(field, hint);
+        let prev_focus = ui.state.home_focus;
+        ui.state.focus_home_field(field);
+        if field.is_secret() {
+            ui.maybe_enter_secret_focus(prev_focus);
+        }
+    } else {
+        ui.state.clear_home_field_error();
+    }
 }
 
 /// Sign out: bump epoch, Leave, stop supervised host, clear session + refresh vault key.
@@ -2660,5 +2775,13 @@ mod tests {
         );
         assert_eq!(action, Some(UiAction::RoomKick));
         assert_eq!(ui.state.room_kick_sub, "bad-sub");
+    }
+
+    #[test]
+    fn register_client_gate_requires_email() {
+        use crate::system_ui::HomeField;
+        let miss = super::register_client_gate("alice", "", "Password1", "2000-01-01");
+        assert_eq!(miss, Some((HomeField::Email, "Email is required".into())));
+        assert!(super::register_client_gate("alice", "a@b.c", "Password1", "2000-01-01").is_none());
     }
 }

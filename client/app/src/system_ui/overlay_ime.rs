@@ -71,7 +71,7 @@ impl SystemUi {
     }
 
     /// If `home_focus` just became secret, run [`Self::enter_secret_focus`].
-    pub(super) fn maybe_enter_secret_focus(&mut self, prev_focus: Option<HomeField>) {
+    pub(crate) fn maybe_enter_secret_focus(&mut self, prev_focus: Option<HomeField>) {
         if focus::secret_focus_entered(prev_focus, self.state.home_focus) {
             self.enter_secret_focus();
         }
