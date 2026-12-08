@@ -368,20 +368,25 @@ pub(crate) fn run() -> Result<()> {
         cfg.room_id
     );
 
+    // Room must exist before Room Token mint. voice01 logs in once to create, then every
+    // participant (including voice01) joins — with load-overlay limits (60/10s) the extra
+    // login is fine; retries cover residual 429.
     let owner_name = load_user(1);
-    let owner_access = login(&cfg.auth_url, &owner_name, &cfg.password)
+    let owner_access = login_with_retry(&cfg.auth_url, &owner_name, &cfg.password)
         .with_context(|| format!("login {owner_name} (is seeds voice01..voice30 present?)"))?;
-    create_room(&cfg.world_url, &owner_access, &cfg.room_id)?;
+    create_room_with_retry(&cfg.world_url, &owner_access, &cfg.room_id)?;
 
     let mut participants = Vec::with_capacity(PARTICIPANTS);
     for n in 1..=PARTICIPANTS {
         let name = load_user(n);
-        // Pace past short-window IP rate limits on login / room_token when defaults are tight.
+        // Pace past short-window IP limits if overlay is missing; with overlay (60/10s)
+        // this stays polite and reduces login burn on join retries.
         if n > 1 {
             thread::sleep(Duration::from_millis(350));
         }
-        participants
-            .push(Participant::join(&cfg, &name, true).with_context(|| format!("join {name}"))?);
+        participants.push(join_with_retry(&cfg, &name).with_context(|| {
+            format!("join {name} (load overlay AUTH_/WORLD_RATE_LIMIT_* required on Mix.env=dev)")
+        })?);
     }
     for p in &participants {
         ensure!(!p.allow_p2p, "{}: allow_p2p must be false", p.name);
@@ -500,5 +505,84 @@ fn condition_name(raw: &str) -> Result<&'static str> {
         "loss" => Ok("loss"),
         "congested" => Ok("congested"),
         other => bail!("VOICE_LOAD_CONDITION unknown: {other} (baseline|loss|congested)"),
+    }
+}
+
+fn is_rate_limited(err: &anyhow::Error) -> bool {
+    // ureq 2.x Display: "<url>: status code 429"
+    format!("{err:#}").contains("status code 429")
+}
+
+/// Login with backoff on HTTP 429 (Compose short-window IP limit).
+fn login_with_retry(auth_url: &str, user: &str, password: &str) -> Result<String> {
+    const ATTEMPTS: u32 = 8;
+    let mut last_429 = None;
+    for attempt in 1..=ATTEMPTS {
+        match login(auth_url, user, password) {
+            Ok(tok) => return Ok(tok),
+            Err(err) if is_rate_limited(&err) => {
+                last_429 = Some(err);
+                if attempt < ATTEMPTS {
+                    let wait = Duration::from_millis(500 * u64::from(attempt));
+                    log::warn!("login {user}: 429, retry {attempt}/{ATTEMPTS} after {wait:?}");
+                    thread::sleep(wait);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    match last_429 {
+        Some(err) => Err(err).context(format!("login {user}: exhausted 429 retries")),
+        None => bail!("login {user}: exhausted retries without error"),
+    }
+}
+
+fn create_room_with_retry(world_url: &str, access: &str, room_id: &str) -> Result<()> {
+    const ATTEMPTS: u32 = 8;
+    let mut last_429 = None;
+    for attempt in 1..=ATTEMPTS {
+        match create_room(world_url, access, room_id) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_rate_limited(&err) => {
+                last_429 = Some(err);
+                if attempt < ATTEMPTS {
+                    let wait = Duration::from_millis(500 * u64::from(attempt));
+                    log::warn!(
+                        "create room {room_id}: 429, retry {attempt}/{ATTEMPTS} after {wait:?}"
+                    );
+                    thread::sleep(wait);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    match last_429 {
+        Some(err) => Err(err).context(format!("create room {room_id}: exhausted 429 retries")),
+        None => bail!("create room {room_id}: exhausted retries without error"),
+    }
+}
+
+/// [`Participant::join`] with backoff on login / room-token 429.
+/// Retries the whole join (login + token); join pacing above keeps login burn low.
+fn join_with_retry(cfg: &Config, name: &str) -> Result<Participant> {
+    const ATTEMPTS: u32 = 8;
+    let mut last_429 = None;
+    for attempt in 1..=ATTEMPTS {
+        match Participant::join(cfg, name, true) {
+            Ok(p) => return Ok(p),
+            Err(err) if is_rate_limited(&err) => {
+                last_429 = Some(err);
+                if attempt < ATTEMPTS {
+                    let wait = Duration::from_millis(750 * u64::from(attempt));
+                    log::warn!("join {name}: 429, retry {attempt}/{ATTEMPTS} after {wait:?}");
+                    thread::sleep(wait);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    match last_429 {
+        Some(err) => Err(err).context(format!("join {name}: exhausted 429 retries")),
+        None => bail!("join {name}: exhausted retries without error"),
     }
 }

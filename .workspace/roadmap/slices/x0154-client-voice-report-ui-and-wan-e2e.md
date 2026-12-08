@@ -1,6 +1,6 @@
 # x0154 — 当事者音声通報 UI と WAN 音声・未成年保護 E2E
 
-> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1・2a・2b done · Phase 2c instrumented／結果記入待ち · Phase 2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
+> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1・2a・2b・2c done · Phase 2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
 
 体感 1 文: 相手の声を先に止め、退出後でも音声あり・なしを選んで通報できる。
 
@@ -158,7 +158,7 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 
 ## Phase 2c
 
-計測ハーネスとシード・記録専用 CI は本 PR。下表の数値は記録ジョブの初回成功後に記入し、記入をもって Phase 2c **done**（完了条件 **4**）。2d は未着手。
+計測ハーネス・シード・記録専用 CI と下表の初回数値記入まで完了（Phase 2c **done**／完了条件 **4**）。記録 run: [47999171865](https://github.com/FRICK-ELDY/alchemy/actions/runs/47999171865)（fix branch → overlay 適用後）。2d は未着手。
 
 ### 何を保証するか（Phase 2c）
 
@@ -191,9 +191,9 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 
 | 条件 | 参加者 / 発話 | 測定窓 | samples | p50 (ms) | p95 (ms) | played | jitter_drops | recv KiB/s /rx | verify CPU ≈% /rx | 備考 |
 |:---|:---|:---|---:|---:|---:|---:|---:|---:|---:|:---|
-| baseline | 30 / 5 | 20 s | _CI 初回実行後に記入_ | | | | | | | |
-| loss (5%) | 30 / 5 | 20 s | | | | | | | | ロスは主に played 減で見える |
-| congested (50±20 ms + 2% loss) | 30 / 5 | 20 s | | | | | | | | netem は Relay IF 双方向に乗るため片道ラベルより大きく見えうる |
+| baseline | 30 / 5 | 20 s | 1805 | 6020 | 11269 | 1898 | 5968 | 2.390 | 117.7 | shared runner・合成。公開 SLA には使わない |
+| loss (5%) | 30 / 5 | 20 s | 1835 | 5078 | 5652 | 1934 | 6163 | 2.444 | 117.0 | ロスは主に played／drops で見える |
+| congested (50±20 ms + 2% loss) | 30 / 5 | 20 s | 1450 | 7965 | 9687 | 1553 | 6587 | 2.468 | 118.0 | netem は Relay IF 双方向に乗るため片道ラベルより大きく見えうる |
 
 表の帯域・verify % は **受信パイプライン 1 本あたり**（30 本合算を人数で割った値）。`jitter_drops` は NotPlayable/OutOfOrder/Codec のみ（ワイヤ未達は含まない）。
 
