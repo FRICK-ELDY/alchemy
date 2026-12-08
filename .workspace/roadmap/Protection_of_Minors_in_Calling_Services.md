@@ -182,12 +182,15 @@ enum AgeTier {
    - Elixir 側・Rust 側ともに、既存の依存クレートで実装可能な部分（リングバッファ、ACL、Ash リソース拡張、DSP リミッター計算等）は新規依存を追加せずに実装すること。もし Opus エンコード/デコード等で新規クレートが必要な場合は、実装前に人間に承認を求めること。
 
 ### 推奨する実装順序
-- **Step 1（ゾーニング完了・音声発行済）**: `alchemy-protocol` に `ContentRating`, `AgeTier` → [x0144](slices/x0144-zoning-wire-enums.md)（done）；`AudioFrame`・`PresenceAssignment.session_pub`・Ed25519 署名・音声キー式 → [x0149](slices/x0149-audio-wire-contract.md)。
-- **Step 2（ゾーニング完了・規約発行済）**: `auth-server` に13歳未満ブロック・`age_tier` JWT → [x0145](slices/x0145-auth-age-tier-jwt.md)（done）；`tos_version` 強制・再同意ゲート → [x014a](slices/x014a-auth-tos-version-gate.md)。
-- **Step 3a（ゾーニング完了）**: `world-server` に3段階ゾーニング（一覧フィルタ・入室ハードゲート）→ [x0146](slices/x0146-world-content-rating-gate.md)（done）、途中昇格時の鍵回転と再発行拒否 → [x0147](slices/x0147-world-rating-promote-evict.md)（done）。
-- **Step 3b（音声・監査・通報発行済）**: P2P 許可判定（`allow_p2p: false` 門番）→ [x014b](slices/x014b-world-voice-p2p-gate.md)、90日接続監査ログ＋自動パージ → [x014c](slices/x014c-world-connection-audit-log.md)、`zenohd` 音声 ACL＋Presence `session_pub` → [x014d](slices/x014d-relay-audio-acl-and-presence-spk.md)、当事者録音通報受付 API＋帰属検証 → [x0153](slices/x0153-world-voice-report-api.md)。
-- **Step 4a（ゾーニング完了）**: `alchemy-client` に未成年 UI フィルタ → [x0148](slices/x0148-client-minor-zoning-ui.md)（done）。
-- **Step 4b（音声・DSP・通報発行済）**: Pure Rust DSP セーフティコア → [x014e](slices/x014e-client-audio-dsp-safety-core.md)、60秒オンメモリリングバッファ → [x014f](slices/x014f-client-voice-ring-buffer.md)、音声 I/O＋Opus 境界（依存承認済み）→ [x0150](slices/x0150-client-audio-io-opus-backend.md)、Zenoh 音声送受信＋受信・再生時ミュート → [x0151](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md)、近接シールド描画連動＋音声 UI → [x0152](slices/x0152-client-personal-space-and-voice-ui.md)、通報 UI＋WAN E2E → [x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md)。
+
+各スライスの進捗はリンク先を参照。
+
+- **Step 1（ワイヤ）**: `alchemy-protocol` に `ContentRating`, `AgeTier` → [x0144](slices/x0144-zoning-wire-enums.md)；`AudioFrame`・`PresenceAssignment.session_pub`・Ed25519 署名・音声キー式 → [x0149](slices/x0149-audio-wire-contract.md)。
+- **Step 2（認証・規約）**: `auth-server` に13歳未満ブロック・`age_tier` JWT → [x0145](slices/x0145-auth-age-tier-jwt.md)；`tos_version` 強制・再同意ゲート → [x014a](slices/x014a-auth-tos-version-gate.md)。
+- **Step 3a（ゾーニング）**: `world-server` に3段階ゾーニング（一覧フィルタ・入室ハードゲート）→ [x0146](slices/x0146-world-content-rating-gate.md)、途中昇格時の鍵回転と再発行拒否 → [x0147](slices/x0147-world-rating-promote-evict.md)。
+- **Step 3b（音声・監査・通報）**: P2P 許可判定（`allow_p2p: false` 門番）→ [x014b](slices/x014b-world-voice-p2p-gate.md)、90日接続監査ログ＋自動パージ → [x014c](slices/x014c-world-connection-audit-log.md)、`zenohd` 音声 ACL＋Presence `session_pub` → [x014d](slices/x014d-relay-audio-acl-and-presence-spk.md)、当事者録音通報受付 API＋帰属検証 → [x0153](slices/x0153-world-voice-report-api.md)。
+- **Step 4a（ゾーニング UI）**: `alchemy-client` に未成年 UI フィルタ → [x0148](slices/x0148-client-minor-zoning-ui.md)。
+- **Step 4b（音声・DSP・通報 UI）**: Pure Rust DSP セーフティコア → [x014e](slices/x014e-client-audio-dsp-safety-core.md)、60秒オンメモリリングバッファ → [x014f](slices/x014f-client-voice-ring-buffer.md)、音声 I/O＋Opus 境界（依存承認済み）→ [x0150](slices/x0150-client-audio-io-opus-backend.md)、Zenoh 音声送受信＋受信・再生時ミュート → [x0151](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md)、近接シールド描画連動＋音声 UI → [x0152](slices/x0152-client-personal-space-and-voice-ui.md)、通報 UI＋WAN E2E → [x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md)。
 
 ---
 
@@ -195,13 +198,13 @@ enum AgeTier {
 
 第1波は **AgeTier / ContentRating / 門番 / minor UI**。
 
-| ID | slug | 状態 | 要約 |
-|:---|:---|:---|:---|
-| [x0144](slices/x0144-zoning-wire-enums.md) | `zoning-wire-enums` | done | protocol に `AgeTier` / `ContentRating`（音声スキーマなし） |
-| [x0145](slices/x0145-auth-age-tier-jwt.md) | `auth-age-tier-jwt` | done | 13歳未満拒否・JWT `age_tier`（`p2p_allowed` なし） |
-| [x0146](slices/x0146-world-content-rating-gate.md) | `world-content-rating-gate` | done | Room `content_rating`・カタログ除外・入室 Hard AccessGate |
-| [x0147](slices/x0147-world-rating-promote-evict.md) | `world-rating-promote-evict` | done | 昇格時 `room_key` epoch 回転 → 再発行で minor 拒否 |
-| [x0148](slices/x0148-client-minor-zoning-ui.md) | `client-minor-zoning-ui` | done | minor UI 非表示・adult レーティング選択（最小） |
+| スライス | 要約 |
+|:---|:---|
+| [x0144](slices/x0144-zoning-wire-enums.md) | protocol に `AgeTier` / `ContentRating`（音声スキーマなし） |
+| [x0145](slices/x0145-auth-age-tier-jwt.md) | 13歳未満拒否・JWT `age_tier`（`p2p_allowed` なし） |
+| [x0146](slices/x0146-world-content-rating-gate.md) | Room `content_rating`・カタログ除外・入室 Hard AccessGate |
+| [x0147](slices/x0147-world-rating-promote-evict.md) | 昇格時 `room_key` epoch 回転 → 再発行で minor 拒否 |
+| [x0148](slices/x0148-client-minor-zoning-ui.md) | minor UI 非表示・adult レーティング選択（最小） |
 
 依存: `x0144` → `x0145` → `x0146` → `x0147`；`x0148` は `x0145`+`x0146`。
 
@@ -209,20 +212,20 @@ enum AgeTier {
 
 第2波は **Zenoh Relay 音声通話・Ed25519 署名・ローカル自衛・90日資格発行ログ・任意の音声付き通報**。この12本の完了は信頼できるホストでのクローズドαの目安であり、公開可否は [§6.4](#64-公開音声の判定条件) で別に判定する。P2P と連合リモートカタログは後続波。
 
-| ID | slug | 状態 | 要約 |
-|:---|:---|:---|:---|
-| [x0149](slices/x0149-audio-wire-contract.md) | `audio-wire-contract` | done | `AudioFrame`（再構成可能フィールドはワイヤ非搭載）/ `AudioCheckpoint` / `VoiceReportClip`・`PresenceAssignment.session_pub`・`AeadKind::Audio`・Ed25519 署名・音声キー式 |
-| [x014a](slices/x014a-auth-tos-version-gate.md) | `auth-tos-version-gate` | done | JWT `tos_version`・再同意 API・world `required_tos_version` 入室ゲート・client 再同意導線 |
-| [x014b](slices/x014b-world-voice-p2p-gate.md) | `world-voice-p2p-gate` | done | `World.VoiceRouting` 定数 `false`（本判定述語は P2P 実装波）＋ `/tokens` `allow_p2p: false` 刻印 |
-| [x014c](slices/x014c-world-connection-audit-log.md) | `world-connection-audit-log` | done | `ConnectionAuditLog`（IP / mTLS fingerprint / `session_pub_spk`）＋ 90日定期パージ GenServer |
-| [x014d](slices/x014d-relay-audio-acl-and-presence-spk.md) | `relay-audio-acl-and-presence-spk` | done | `zenohd` `…/audio/*` ACL（非保存中継）＋ host/client `PresenceAssignment.session_pub` 配信 |
-| [x014e](slices/x014e-client-audio-dsp-safety-core.md) | `client-audio-dsp-safety-core` | done | Pure Rust DSP（ジッターバッファ＋隠蔽フック・VAD/DTX・距離減衰・非フレンド `0.6m` 近接減衰・`-1.0 dBFS` リミッター） |
-| [x014f](slices/x014f-client-voice-ring-buffer.md) | `client-voice-ring-buffer` | done | アプリ内 RAM の最大60秒リング・明示した通報下書き |
-| [x0150](slices/x0150-client-audio-io-opus-backend.md) | `client-audio-io-opus-backend` | done | 【依存承認済み 2026-12-06: `cpal` / `opus`（libopus FFI）】OS 音声 I/O ＋ 48kHz 20ms Opus 境界（`NullAudioBackend` 付） |
-| [x0151](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md) | `client-zenoh-voice-bus-and-fast-mute` | done | Zenoh 音声 Pub/Sub・署名と世代検証・受信と最終ミックスでのミュート |
-| [x0152](slices/x0152-client-personal-space-and-voice-ui.md) | `client-personal-space-and-voice-ui` | planned（Phase 1 done） | フレンド判定連動の近接シールド（声＋アバター減衰）・話者インジケータ・PTT・参加者別音量・Safe Mode・ローカル永続ブロック・minor ロック Dash UI |
-| [x0153](slices/x0153-world-voice-report-api.md) | `world-voice-report-api` | done | 隔離ストレージ `ClipStore` ＋ OTP Ed25519 / 監査台帳帰属検証付き `POST /api/v1/moderation/voice_reports` |
-| [x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md) | `client-voice-report-ui-and-wan-e2e` | active（Phase 1 done · Phase 2 planned） | 音声なし・明示添付の通報 UI（Phase 1 done）、WAN E2E と実機計測（Phase 2 planned） |
+| スライス | 要約 |
+|:---|:---|
+| [x0149](slices/x0149-audio-wire-contract.md) | `AudioFrame`（再構成可能フィールドはワイヤ非搭載）/ `AudioCheckpoint` / `VoiceReportClip`・`PresenceAssignment.session_pub`・`AeadKind::Audio`・Ed25519 署名・音声キー式 |
+| [x014a](slices/x014a-auth-tos-version-gate.md) | JWT `tos_version`・再同意 API・world `required_tos_version` 入室ゲート・client 再同意導線 |
+| [x014b](slices/x014b-world-voice-p2p-gate.md) | `World.VoiceRouting` 定数 `false`（本判定述語は P2P 実装波）＋ `/tokens` `allow_p2p: false` 刻印 |
+| [x014c](slices/x014c-world-connection-audit-log.md) | `ConnectionAuditLog`（IP / mTLS fingerprint / `session_pub_spk`）＋ 90日定期パージ GenServer |
+| [x014d](slices/x014d-relay-audio-acl-and-presence-spk.md) | `zenohd` `…/audio/*` ACL（非保存中継）＋ host/client `PresenceAssignment.session_pub` 配信 |
+| [x014e](slices/x014e-client-audio-dsp-safety-core.md) | Pure Rust DSP（ジッターバッファ＋隠蔽フック・VAD/DTX・距離減衰・非フレンド `0.6m` 近接減衰・`-1.0 dBFS` リミッター） |
+| [x014f](slices/x014f-client-voice-ring-buffer.md) | アプリ内 RAM の最大60秒リング・明示した通報下書き |
+| [x0150](slices/x0150-client-audio-io-opus-backend.md) | 【依存承認済み 2026-12-06: `cpal` / `opus`（libopus FFI）】OS 音声 I/O ＋ 48kHz 20ms Opus 境界（`NullAudioBackend` 付） |
+| [x0151](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md) | Zenoh 音声 Pub/Sub・署名と世代検証・受信と最終ミックスでのミュート |
+| [x0152](slices/x0152-client-personal-space-and-voice-ui.md) | フレンド判定連動の近接シールド（声＋アバター減衰）・話者インジケータ・PTT・参加者別音量・Safe Mode・ローカル永続ブロック・minor ロック Dash UI |
+| [x0153](slices/x0153-world-voice-report-api.md) | 隔離ストレージ `ClipStore` ＋ OTP Ed25519 / 監査台帳帰属検証付き `POST /api/v1/moderation/voice_reports` |
+| [x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md) | 音声なし・明示添付の通報 UI、WAN E2E と Compose での負荷計測 |
 
 依存:
 - ワイヤ・中継: `x0144` → `x0149` → `x014d`
@@ -317,16 +320,16 @@ enum AgeTier {
 | VR 音声 UX の欠落 | [x0152](slices/x0152-client-personal-space-and-voice-ui.md) | 話者インジケータ（通報対象の特定に必須）、自マイク状態の常時表示、PTT、参加者別音量、Safe Mode、ローカル永続ブロック |
 | 過剰実装 | [x014b](slices/x014b-world-voice-p2p-gate.md) | P2P が存在しない本波では `allow_p2p` を定数 `false` とし、`/tokens` にフレンド照会（S2S）を足さない |
 
-### 6.2 数値目標（第2波で計測・記録）
+### 6.2 数値目標と計測範囲
 
 | 指標 | 目標 | 計測 |
 |:---|:---|:---|
-| 口から耳までの遅延 p95（同一リージョン・ロスなし） | `≤ 200ms` | [x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md) Desktop・実 HMD での実測。Compose の送信→ミキサー投入は別指標 |
+| 口から耳までの遅延 p95（同一リージョン・ロスなし） | `≤ 200ms` | [公開判定（§6.4）](#64-公開音声の判定条件)で Desktop・実 HMD を実測。Compose の送信→ミキサー投入は別指標 |
 | ローカル処理遅延（デバイスバッファ＋エンコード＋デコード） | `≤ 60ms` | [x0150](slices/x0150-client-audio-io-opus-backend.md) |
 | 負荷シナリオ | 30人・同時発話5人。通常・ロス／混雑下の p50 / p95、途切れ、受信帯域、署名検証 CPU、空間同期への影響を記録 | [x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md) |
-| ミュート操作→音停止 | 次のアプリ内ミックスから対象を除外。実機の OS バッファ分を含めた停止時間も記録 | [x0151](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md)・[x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md) |
+| ミュート操作→音停止 | 次のアプリ内ミックスから対象を除外。実機の OS バッファ分を含めた停止時間も記録 | アプリ内の挙動は [x0151](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md)・[x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md)、実機の停止時間は[公開判定（§6.4）](#64-公開音声の判定条件)で実測 |
 
-計測結果: （未計測）
+Compose の計測結果は [x0154 の負荷・遅延計測](slices/x0154-client-voice-report-ui-and-wan-e2e.md#phase-2c)を参照。Desktop・実 HMD / 実 WAN の測定と公開判定は §6.4 の対象。
 
 ### 6.3 後続波の論点（第2波では非保証）
 

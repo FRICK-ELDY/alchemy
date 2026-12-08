@@ -3,7 +3,7 @@
 * **種別**: 体験本線 **U 帯の設計やり直し**（x00f6 / 未マージ U0.1 を戻したあと）
 * **前提**: [feel_edit_experience.md](feel_edit_experience.md) · Lens 正本 · G0 `glass.rs`（色トークンは残置）
 * **動機**: VR プラットフォームでいちばん見られる面が Dash。ここを Dual（Desktop=overlay / XR=板＋CPU 重ね）で妥協しない
-* **空きスライス**: 実装着手時は **`x00f7`** 以降を新規発行（旧 U0.1 草稿は採用しない）
+* **新規スライス**: [ロードマップ管理ルール](README.md#管理ルール)に従う（旧 U0.1 草稿は採用しない）。
 
 ---
 
@@ -80,7 +80,7 @@ SharedDashLogic / LayoutTree   （定義・ヒット・状態 — 単一）
 
 ## 4. 段階（スライス案・未発行）
 
-番号は発行時に `x00f7+` を振る。Wave 名は仮。
+以下の Wave 名は計画内の仮称で、スライス ID とは別。
 
 | 段階 | 内容 | DoD 要約 |
 |:---|:---|:---|
@@ -112,8 +112,6 @@ SharedDashLogic / LayoutTree   （定義・ヒット・状態 — 単一）
 
 > **2026-11-29 改訂**: 段階は [dash_ui_foundation.md](dash_ui_foundation.md) §13 の F0〜F5 に置き換えた（U-R との対応は同表に記載）。
 
-1. 本文書と [dash_ui_foundation.md](dash_ui_foundation.md) を feel 「次の着手」から参照する（U-R0 / F0）  
-2. **foundation F1** [x00f7](slices/x00f7-ui-core-f1.md) **done**。**F2** [x00f8](slices/x00f8-ui-instanced-f2.md) **done**。**F2.5** [x00f9](slices/x00f9-ui-text-f2.5.md) **done**。**F3** [x00fa](slices/x00fa-ui-desktop-hit-f3.md) **done**。**F4.1** [x00fb](slices/x00fb-ui-settings-view-f4.md) **done**。**F4.2** [x00fc](slices/x00fc-ui-home-exit-view-f4.md) **done**。**F4.3** [x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) **done**。**T2** [x00fe](slices/x00fe-ui-text-cjk-t2.md) **done**。**F4 完了** [x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) **done**。[x0100](slices/x0100-ui-context-radial-view.md) radial view **done**。[x0101](slices/x0101-ui-official-virtual-keyboard.md) 公式仮想 KB **done**。[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md) XR IME **done**。[x0103](slices/x0103-ui-spatial-lens-view-f5.md) F5.1 Lens view **done**。[x0104](slices/x0104-ui-lod1-bake-f5.md) F5.2 LOD1 **done**。次は体験本線後続（Inspector ネット揮発 / Grab 離し / F2 AvatarRig）
-3. 旧案の U-R1（Desktop 空間クアッド統一）は foundation F3（Desktop の画面空間描画・`hit.rs` 共有）に吸収した  
+旧案の U-R1（Desktop 空間クアッド統一）は foundation F3（Desktop の画面空間描画・`hit.rs` 共有）に吸収した。関連スライスと今後の着手候補は[体験本線](feel_edit_experience.md#関連スライスと後続候補)を参照。
 
 ← [feel 正本](feel_edit_experience.md) · [目次](README.md)

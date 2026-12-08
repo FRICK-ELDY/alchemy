@@ -16,7 +16,7 @@
 | ミュート／ブロックは送信確認なしで使える。退出前に「通報用に保持して退出」を明示操作した場合のみ、対象の RAM 下書きを退出後も最大5分使える。保持しなかった場合や期限切れ後も、直近の参加者メタデータから音声なし通報に進める。最近の参加者は同じログイン内の有界なメモリ履歴とする | 自動録音延長・ディスク保存、通報審査結果の通知センター |
 | Hermetic Compose WAN E2E で、(1) `zenohd` 経由の AEAD + Ed25519 署名付き音声送受信、(2) 同室参加者による `sender_sub` 詐称フレームの署名検証破棄、(3) `minor` の `allow_p2p == false` と `ConnectionAuditLog` 記録、(4) 当事者通報の `world-server` 帰属検証成功と偽造クリップ拒否、(5) ミュート済みユーザーが他人のキー式で送るすり抜けの破棄を自動検証する | 実マイク・実スピーカーハードウェアを伴う CI 実行（E2E は合成フレーム／ヘッドレスバックエンドで検証） |
 | **負荷・遅延の計測**: Compose は時刻基準を共有した合成入力の送信→ミキサー投入を測る。参加者30人・同時発話5人を負荷シナリオとし、ロス／混雑下も含め p50 / p95、音切れ、帯域、署名検証 CPU、空間同期への影響を記録する。口から耳まで・実際のミュート停止は Desktop と実 HMD の別計測とする | 合成値による実機音質の保証、未計測の30人を公開上限とすること |
-| 親計画書 [Protection_of_Minors_in_Calling_Services.md](../Protection_of_Minors_in_Calling_Services.md) と [trust-boundary.md](../../0_doc/architecture/trust-boundary.md) の最終整合を更新する | ダイレクト P2P 実接続（後続波）・連合リモートカタログ |
+| 現行の保証・非保証を [trust-boundary.md](../../0_doc/architecture/trust-boundary.md) などの正本に反映し、計測結果を[本スライス](#phase-2c)に記録する | ダイレクト P2P 実接続（後続波）・連合リモートカタログ |
 
 ---
 
@@ -28,17 +28,17 @@
 | 1 | Dash 音声通報 UI + 非同期 HTTP 送信 + 単体テスト | **done** |
 | 2a | 音声受信系の lib クレート切り出し（`alchemy-voice-bus`）+ `voice-e2e-probe` / Compose WAN E2E 5 シナリオ（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系） | **done** |
 | 2b | Relay 切断（直接通信へフォールバックしない・再接続で自マイク再開しない）・鍵世代切替・規約版切替後の再提示 E2E | **done** |
-| 2c | 30人／同時発話5人の負荷・遅延計測（`tc netem` でロス／混雑）＋ 親計画書 §6.2 へ記録 | planned |
-| 2d | 正本文書（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）と目次のクローズ | planned |
+| 2c | 30人／同時発話5人の負荷・遅延計測（`tc netem` でロス／混雑）＋ [本スライス](#phase-2c)へ記録 | planned |
+| 2d | 正本文書（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）の最終整合と本スライスのクローズ | planned |
 
 ## 完了条件
 
 1. ユーザーが明示的に通報確定を押さない限り、`POST /api/v1/moderation/voice_reports` が一度も呼ばれない。
 2. 相手の退出後、自分の退出後（下書きあり／なし）、下書き期限切れで意図どおりの添付または音声なし通報ができる。エラー時は送信内容を示し、再試行で重複受付しない。確定画面に対象、添付範囲、本人音声の有無、送信先を表示する。
 3. WAN E2E スクリプトで上記 5 シナリオ（正常通話中継・同室なりすまし破棄・minor P2P 無効＋監査ログ・通報成功＋偽造拒否・ミュートすり抜け破棄）がすべて緑で通る。
-4. 負荷・遅延 E2E が p50 / p95 遅延・帯域・検証 CPU 時間を出力し、結果が親計画書 §6 の数値目標欄に記録される。
+4. 負荷・遅延 E2E が p50 / p95 遅延・帯域・検証 CPU 時間を出力し、[親計画書 §6.2](../Protection_of_Minors_in_Calling_Services.md#62-数値目標と計測範囲)の計測条件に沿った結果が[本スライス](#phase-2c)に記録される。
 5. 通常時・Relay 切断時に実接続先を確認し、直接通信へフォールバックしないこと、再接続で自マイクが再開しないことを検証する。ミュート時は受信数だけでなく待機音・ミキサー出力も検証する。
-6. アーキテクチャ正本（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）とロードマップ目次の状態が最新化される。
+6. アーキテクチャ正本（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）に現行の保証・非保証を反映し、本スライスの状態を更新する。
 7. クローズドαの E2E では、鍵世代変更を検知した端末が停止し、新世代へ切替後に旧鍵の音声を受理しないことを確認する。公開判定では別に、昇格拒否／別ルーム化、キック時の停止境界、空間ホストからの鍵分離と帰属、未成年向け可聴範囲、通報審査の運用を [親文書 §6.4](../Protection_of_Minors_in_Calling_Services.md#64-公開音声の判定条件) に沿って検証する。
 8. 規約を提示した版と同意先が一致すること、版切替後の再提示を検証する。対象ユーザーの音声がない場合でもミュート／ブロック／通報は使え、規約再同意待ちで直近の被害を報告できなくならないことを確認する。
 
@@ -83,7 +83,7 @@
 
 ### Phase 2 に残すもの
 
-Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2e-probe`・`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md` と親計画書 §6 の最終整合・鍵世代変更の E2E。
+Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2e-probe`・`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md` の最終整合・鍵世代変更の E2E。
 
 ## Phase 2 設計判断
 
@@ -92,7 +92,7 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 | E2E が通すクライアントコード | 署名検証・ミュート再照合・ミキサー投入を `client/app/src/bus/` から lib クレートへ切り出し、probe から本番コードを呼ぶ（実装は既存 `e2e-probe` と分けて `voice-e2e-probe`。音声依存（Opus / ALSA）を hermetic ジョブに持ち込まない） | `client/app` は bin 専用で外から呼べない。protocol 直叩きの再実装では「本番クライアントがすり抜けを破棄する」こと・待機音／ミキサー出力（完了条件 5）・旧鍵不受理（同 7）を証明できない |
 | 負荷・遅延計測の CI 上の扱い | `workflow_dispatch`／nightly の記録専用ジョブ。閾値で落とさない | 共有ランナー（2〜4 vCPU）では p95・検証 CPU がぶれる。PR ゲートは 2a／2b の機能 E2E のみ |
 | ロス／混雑の再現 | `tc netem`（対象コンテナに `NET_ADMIN`） | 新規イメージ依存を増やさない |
-| 実機（Desktop・実 HMD）の口から耳まで・実ミュート停止 | Phase 2 の完了条件に含めない。§6.2 は Compose の値と「実機未計測」で閉じる | §6.4 のとおり実機・実 WAN の実測は公開判定側の作業 |
+| 実機（Desktop・実 HMD）の口から耳まで・実ミュート停止 | Phase 2 の完了条件に含めない。本スライスには Compose の値を実機計測と区別して記録する | §6.4 のとおり実機・実 WAN の実測は公開判定側の作業 |
 | 完了条件 7 の後半（公開判定） | Phase 2 の対象外 | §6.4 で公開前の後続スライス／リリース作業と定義済み |
 | 未成年テストユーザー | `auth-server/priv/repo/seeds.exs` に `minnie`（シード時点で 15 歳 → `age_tier: "minor"`、パスワード `Password1`）を追加済み | 固定日付だと数年で成人になるため、実行日から 15 年前を誕生日にする。CI は `down -v` で毎回作り直す |
 | `ConnectionAuditLog` の確認経路 | `docker compose exec world` 経由で読む（HTTP 取得口は足さない） | 監査ログを外部 API に晒さない。E2E スクリプトは `exec` の結果だけを判定に使う |
@@ -155,5 +155,9 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 | probe | `voice-e2e-probe/src/main.rs` | シナリオ 6–8（rotate / zenohd stop-start / ToS bump） |
 | auth | `config/runtime.exs` | 非 test でも `TOS_VERSION`/`TOS_URL` |
 | compose / CI | `docker-compose.e2e.yml` · `smoke-voice-wan-e2e.sh` · `check-wan-acl-e2e-coverage.sh` | env 配線・COMPOSE_* export・カバレッジタグ |
+
+## Phase 2c
+
+Compose の負荷・遅延計測結果: 未計測。条件は[親計画書 §6.2](../Protection_of_Minors_in_Calling_Services.md#62-数値目標と計測範囲)を参照。
 
 ← [目次](../README.md) · [x014f](x014f-client-voice-ring-buffer.md) · [x0152](x0152-client-personal-space-and-voice-ui.md) · [x0153](x0153-world-voice-report-api.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

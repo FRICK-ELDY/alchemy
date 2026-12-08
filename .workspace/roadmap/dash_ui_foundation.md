@@ -438,20 +438,20 @@ Quest 級の GPU は目標値として扱い、ビルドができた時点で計
 
 ---
 
-## 13. 段階（スライス案・未発行）
+## 13. 設計段階と対応スライス
 
-番号は発行時に `x00f7` 以降を振る。
+F0〜F5 は設計段階の名称。進捗はリンク先を参照し、新規スライスの ID は[ロードマップ管理ルール](README.md#管理ルール)に従う。
 
 | 段階 | 内容 | DoD 要約 | 対応する U-R |
 |:---|:---|:---|:---|
 | **F0** | この正本と、切り出した 2 文書 | roadmap から参照される | U-R0 |
-| **F1** | ui-core（Theme に `glass.rs` を吸収、UiBuilder、Interaction、トゥイーン表、`Resp<T>`、`TextShaper` トレイト） | wasm ビルドが CI で通る・PaintList スナップショットテスト | — |
-| **F2** | 共通のインスタンス描画（LOD0 / LOD2）、旧レイアウト用アダプタ、旧 CPU Canvas の削除、Spatial Lens の prim ループ廃止、dirty/partial upload — [x00f8](slices/x00f8-ui-instanced-f2.md) **done** | 描画経路が 1 本・dirty でないフレームの GPU 転送ゼロ | U-R2・U-R3 |
-| **F2.5** | `ui-text` の T1、同梱の既定フォント（MSDF とラスタ）、フォントチェーンの口 — [x00f9](slices/x00f9-ui-text-f2.5.md) **done** | 5x7 ビットマップの廃止 | U-R3 |
-| **F3** | Desktop の画面空間描画（画素一致）、`hit.rs` の共有、Desktop の IME の受け口 — [x00fa](slices/x00fa-ui-desktop-hit-f3.md) **done** | Desktop と XR で入力契約が同じ | U-R1 |
-| **F4** | ページを `view` に書き直す（Settings から）→ アダプタの削除。[x00fb](slices/x00fb-ui-settings-view-f4.md) **F4.1 done**。[x00fc](slices/x00fc-ui-home-exit-view-f4.md) **F4.2 done**。[x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) **F4.3 done**。[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) **F4 完了 done** | ヒット = 描画矩形のテスト・性能予算を満たす | U-R4 |
-| **F5.1** | `extract.rs` → AdaptedLayout（[x0103](slices/x0103-ui-spatial-lens-view-f5.md) **done**） | Spatial Lens も Dash と同型 view/pack | U-R5 前半 |
-| **F5.2** | LOD1、ワールド内パネル仕上げ — [x0104](slices/x0104-ui-lod1-bake-f5.md) **done** | 中距離ベイク 1 quad | U-R5 後半 |
+| **F1** | ui-core（Theme に `glass.rs` を吸収、UiBuilder、Interaction、トゥイーン表、`Resp<T>`、`TextShaper` トレイト） — [x00f7](slices/x00f7-ui-core-f1.md) | wasm ビルドが CI で通る・PaintList スナップショットテスト | — |
+| **F2** | 共通のインスタンス描画（LOD0 / LOD2）、旧レイアウト用アダプタ、旧 CPU Canvas の削除、Spatial Lens の prim ループ廃止、dirty/partial upload — [x00f8](slices/x00f8-ui-instanced-f2.md) | 描画経路が 1 本・dirty でないフレームの GPU 転送ゼロ | U-R2・U-R3 |
+| **F2.5** | `ui-text` の T1、同梱の既定フォント（MSDF とラスタ）、フォントチェーンの口 — [x00f9](slices/x00f9-ui-text-f2.5.md) | 5x7 ビットマップの廃止 | U-R3 |
+| **F3** | Desktop の画面空間描画（画素一致）、`hit.rs` の共有、Desktop の IME の受け口 — [x00fa](slices/x00fa-ui-desktop-hit-f3.md) | Desktop と XR で入力契約が同じ | U-R1 |
+| **F4** | ページを `view` に書き直す（Settings から）→ アダプタの削除。[F4.1](slices/x00fb-ui-settings-view-f4.md)・[F4.2](slices/x00fc-ui-home-exit-view-f4.md)・[F4.3](slices/x00fd-ui-mainhub-room-inventory-f4.md)・[アダプタ削除](slices/x00ff-ui-paint-adapter-removal-f4.md) | ヒット = 描画矩形のテスト・性能予算を満たす | U-R4 |
+| **F5.1** | `extract.rs` → AdaptedLayout（[x0103](slices/x0103-ui-spatial-lens-view-f5.md)） | Spatial Lens も Dash と同型 view/pack | U-R5 前半 |
+| **F5.2** | LOD1、ワールド内パネル仕上げ — [x0104](slices/x0104-ui-lod1-bake-f5.md) | 中距離ベイク 1 quad | U-R5 後半 |
 
 別計画: [user_font_plan.md](user_font_plan.md)、[web_surface_plan.md](web_surface_plan.md)、T2（`rustybuzz`・XR 仮想キーボード、人の承認が必要）。
 
