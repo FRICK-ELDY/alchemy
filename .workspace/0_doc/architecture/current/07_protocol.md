@@ -16,24 +16,9 @@ protocol/
 
 ## 誰が参照するか
 
-```mermaid
-flowchart TB
-    proto["protocol/"]
+`alchemy-protocol` をリンクする個別のクレートは [client workspace の依存グラフ](09_client_workspace.md#クレート依存グラフ)を参照。
 
-    proto --> app["client/app"]
-    proto --> host["client/host-server"]
-    proto --> sim["client/shared-sim"]
-    proto --> zc["client/zenoh-connect"]
-    proto --> trust["client/trust"]
-    proto --> vcs["client/vcs-store"]
-    proto --> probe["client/e2e-probe"]
-    proto --> audio["client/audio-io<br/>voice-clip · voice-bus<br/>voice-e2e-probe"]
-
-    proto -->|"Port bins"| assets["assets-server"]
-    proto -->|"Port bins"| world["world-server"]
-```
-
-Elixir はクレートをリンクせず、`blake3-hash` / `vcs-object` / `manifest-seal-hash` / `voice-report-intake` を Port で呼ぶ（`voice-report-intake` は world のみ）。
+Elixir はクレートをリンクせず、`blake3-hash` / `vcs-object` / `manifest-seal-hash` / `voice-report-intake` を `{:packet, 4}` の Port で呼ぶ（利用箇所: [assets](05_assets_server.md)・[world](06_world_server.md)）。
 
 ---
 

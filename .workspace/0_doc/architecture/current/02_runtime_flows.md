@@ -2,7 +2,7 @@
 
 [← リポジトリ地図](01_repo_map.md) · [次: shared →](03_shared.md)
 
-ビルド依存ではなく、**プロセスが実際に話す経路**。
+ビルド依存ではなく、**どのプロセス同士が、どの経路で話すか**を俯瞰する。個々の HTTP ルート、Zenoh キー族、IPC メッセージの詳細は、サービス別・経路別の文書を参照。
 
 ---
 
@@ -12,8 +12,8 @@
 flowchart TB
     classDef elx fill:#4e2a8e,stroke:#d0bfff,color:#fff
     classDef rust fill:#b7410e,stroke:#ffd8a8,color:#fff
+    classDef cfg fill:#374151,stroke:#596477,color:#fff
     classDef wire fill:#005f73,stroke:#94d2bd,color:#fff
-    classDef cfg fill:#374151,stroke:#9ca3af,color:#fff
 
     client["client/app<br/>(親プロセス)"]:::rust
     host["client/host-server<br/>(子プロセス)"]:::rust
@@ -23,27 +23,31 @@ flowchart TB
     zenohd["relay-server<br/>(zenohd)"]:::cfg
     agent["relay-agent"]:::wire
 
-    client -->|"① HTTPS JWT / social"| auth
-    client -->|"② HTTPS blobs / drive / VCS / spawn_tickets"| assets
-    client -->|"③ HTTPS rooms / tokens / scene / place_read<br/>moderation/voice_reports（音声通報）"| world
-    host -->|"④ HTTPS Room Token 経路<br/>host_keys · seal · scene · PoP"| world
+    client -->|"① HTTPS 認証・社交 API"| auth
+    client -->|"② HTTPS アセット API"| assets
+    client -->|"③ HTTPS ルーム・モデレーション API"| world
+    host -->|"④ HTTPS Room Token・ホスト API"| world
     host -->|"⑤ JWKS 取得"| world
     host -->|"⑥ SpawnTicket / Place 関連で JWKS"| assets
 
-    auth -->|"⑦ S2S internal<br/>/internal/v1/relation_changed"| world
-    world -->|"⑧ S2S internal<br/>/internal/v1/access"| auth
+    auth -->|"⑦ S2S 社交関係の変更通知"| world
+    world -->|"⑧ S2S アクセス照会"| auth
     world -->|"⑨ JWKS fetch"| auth
     world -->|"⑩ JWKS fetch (SpawnTicket)"| assets
     assets -->|"⑪ JWKS fetch"| auth
     assets -->|"⑫ JWKS fetch (PlaceRead 等)"| world
 
     client -->|"⑬ spawn / loopback IPC"| host
-    client <-->|"⑭ Zenoh Session<br/>(zenoh-connect)<br/>音声は …/audio/{sender_sub}（host を経由しない）"| zenohd
-    host <-->|"⑮ Zenoh Publish/Sub<br/>frame · intent · edit …"| zenohd
+    client <-->|"⑭ Zenoh Session<br/>(zenoh-connect)"| zenohd
+    host <-->|"⑮ Zenoh Publish/Sub"| zenohd
     world <-->|"⑯ zenohex アダプタ"| zenohd
     client & host -.->|"⑰ RELAY_ALLOCATE_URL<br/>短命 mTLS"| agent
     agent -->|"⑱ JWKS / Allocation Token 検証"| world
 ```
+
+`assets-server` と `world-server` は、Elixir から [protocol の外部バイナリ](07_protocol.md)も Port で呼ぶ。各 HTTP ルートや Port の利用箇所は [auth](04_auth_server.md)・[assets](05_assets_server.md)・[world](06_world_server.md)・[relay](08_relay.md) の文書を参照。
+
+外向け HTTPS 入口の例は [Cloudflare Tunnel](../../../../edge/cloudflared/README.md)（auth・world・assets 向け）。デプロイ構成の全体はこの地図の対象外。
 
 ---
 
@@ -90,60 +94,7 @@ flowchart TB
 
 ## 音声パス（x0149〜x0154）
 
-音声は **空間ホストを通らない**。端末が Relay（zenohd・純中継）経由で `…/audio/{sender_sub}` に Opus フレームを流す。ワイヤ契約は `protocol/proto/audio.proto` と `protocol/src/audio_wire.rs`。
-
-```mermaid
-flowchart TB
-    classDef elx fill:#4e2a8e,stroke:#d0bfff,color:#fff
-    classDef rust fill:#b7410e,stroke:#ffd8a8,color:#fff
-    classDef cfg fill:#374151,stroke:#9ca3af,color:#fff
-    classDef store fill:#1b4332,stroke:#74c69d,color:#fff
-
-    subgraph sender["送信端末 client/app"]
-        mic["audio-io<br/>mic → Opus"]:::rust
-        tx["voice-bus 送信<br/>Ed25519 署名 → Room-key AEAD"]:::rust
-    end
-
-    zenohd["relay-server (zenohd)<br/>ACL audio-peer（CN 単位）"]:::cfg
-
-    subgraph receiver["受信端末 client/app"]
-        rx["voice-bus 受信ゲート<br/>Fast Discard → AEAD → 署名 → replay"]:::rust
-        jit["audio-core<br/>jitter · shield · mixer · limiter"]:::rust
-        spk["audio-io<br/>スピーカー"]:::rust
-        ring["voice-clip<br/>RAM 60 秒リング"]:::rust
-        flow["app/voice_report*.rs<br/>ReportFlow（2 段階確認）+ HTTP"]:::rust
-    end
-
-    subgraph worldSide["world-server"]
-        tokenIssue["POST …/tokens<br/>tos_version / age_tier / content_rating 門番<br/>allow_p2p=false"]:::elx
-        audit["Audit.ConnectionAuditLog<br/>発行メタデータのみ"]:::elx
-        report["POST /api/v1/moderation/voice_reports"]:::elx
-        port["Moderation.VoiceReportPort<br/>voice-report-intake (Port)"]:::elx
-        clip["Moderation.ClipStore<br/>私有ストア（Local / R2）"]:::store
-    end
-
-    mic --> tx -->|"put"| zenohd -->|"sub"| rx
-    rx --> jit --> spk
-    rx --> ring
-    tx -.->|"自分の送信フレーム<br/>（本人音声を添付する場合）"| ring
-    tokenIssue --> audit
-    ring --> flow
-    flow -->|"明示確定後のみ<br/>VoiceReportClip"| report
-    report --> port
-    report -->|"発行台帳と照合"| audit
-    report --> clip
-```
-
-| 経路 | 方向 | 内容 | 出典 |
-|:---|:---|:---|:---|
-| 音声ストリーム | client ↔ zenohd ↔ client | `…/audio/{sender_sub}`（Room 鍵 AEAD・送信者の Ed25519 署名）。`session_pub` は Presence から得る | `voice-bus` · `audio_wire.rs` |
-| 通報アップロード | client → world（HTTPS） | `VoiceReportClip`（音声なし通報は空本文）。Bearer は auth JWT | `app/src/voice_report_api.rs` · `voice_report_controller.ex` |
-| 通報の検証 | world 内（Port + OTP） | Port が境界検査と digest を作り、OTP が `ConnectionAuditLog` との帰属照合と `:crypto` Ed25519 検証を行う | `voice_report_intake` · `voice_report_verifier.ex` |
-| 通報の保管 | world → 私有ストア | 検証後に `voice_reports/<uuid>.bin` として保管。公開 CAS（assets-server）とは別系統で、HTTP の読出口は無い | `clip_store.ex` |
-| 接続メタデータ | world 内 | Room Token 発行ごとに、帰属項目と詳細項目（IP・port・証明書指紋・レーティング）を監査ログへ保存する。通常の参照と通報の検証は帰属項目だけを読む。音声・チャット本文は載らない | `audit/connection_audit_log.ex` |
-
-**保証（この図）**: 実装済みの音声送受信・通報・保管の経路と、host を経由しない点。  
-**非保証**: 実際の遅延・損失・混雑下の挙動（負荷・遅延計測は x0154 Phase 2c）、ダイレクト P2P（`allow_p2p` は常に false）、Relay の Zenoh ACL による送信者なりすましの防止（ACL は CN 単位。署名検証が認証の根拠）。
+クライアント間の音声は Relay 経由、通報はクライアントから world への HTTPS。[音声通話・当事者通報の実行時経路](flows/voice-safety.md)に詳細を置く。
 
 ---
 

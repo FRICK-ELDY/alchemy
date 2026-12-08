@@ -7,7 +7,7 @@
 * **拡張ギャップ（ヒッチ・IME）**: [memo/alchemy-expansion.md](memo/alchemy-expansion.md)（**E1 / E2** — 本線番号と非共有）
 * **アバター見た目・ダンス**: [memo/avatar-animation-ux.md](memo/avatar-animation-ux.md)（本線番号と非共有）
 * **既存 Facet 最小**: [slices/x000f-dash-facet-minimal.md](slices/x000f-dash-facet-minimal.md)（公式語彙のみ。**Fc 拡張は deferred** — §4.5）
-* **空きスライス ID**: **`x0105`** 以降（発行時は [README.md](README.md) と当該 `slices/` を更新）
+* **新規スライス**: [ロードマップ管理ルール](README.md#管理ルール)に従い、GitHub Issue 番号を ID に使う。以下の F / L / T / G などは計画内の区分であり、スライス ID とは別。
 * **Dash 差し替え正本**: [dash_single_board_plan.md](dash_single_board_plan.md)（x00f6 Dual 撤回後の単一空間板）
 
 ### 番号規約
@@ -79,7 +79,7 @@ L1  Settings ↔ InteractionLaserConfig（Resonite LaserSettings 写像）
 F1  Inspector Commit / SoftLease 見える化 / ドラッグ揮発↔Commit
 L2  XR ビームへ角度変調スムージング本配線
 U0  XR 板＋CPU 重ね Dual ← **reverted**（[x00f6](slices/x00f6-dash-plate-u0.md)）
-U-R* 単一空間板差し替え ← **次**（[dash_single_board_plan.md](dash_single_board_plan.md)・第一実装は U-R1）
+U-R* 単一空間板差し替えの旧段階名（Dash UI 土台の F0〜F5 に置換）
 T2   CJK＋IME（人承認）— 板計画と並走可
 U1  公式 UI データ駆動（単一経路のあと）
 F2  AvatarRig host 配線 / アバター見た目 A / 剛体は別決
@@ -90,7 +90,7 @@ E1  ヒッチ根絶（スキニング / Async PSO / LOD builder）
 Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 ```
 
-**次の着手:** Grab 離し姿勢 Commit、または **F2** AvatarRig host 配線。[x012a](slices/x012a-inspector-net-volatile-scrub.md) Inspector ネット揮発 **done**。[x0104](slices/x0104-ui-lod1-bake-f5.md) F5.2 LOD1 **done**。[x0103](slices/x0103-ui-spatial-lens-view-f5.md) F5.1 **done**。F1–F5 / L0–L2 / T1–T2 / G0 **done**。[x00f6](slices/x00f6-dash-plate-u0.md) **reverted**。**Fc 拡張は deferred**（枠は §4.5）。
+**次の着手候補**は[関連スライスと後続候補](#関連スライスと後続候補)を参照。**Fc 拡張は deferred**（枠は §4.5）。
 
 ---
 
@@ -330,34 +330,35 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 
 ## 5. スライス発行ルール
 
-1. **1 Wave 項目 ≈ 1 `slices/xNNNN-slug.md`**（必要なら F0-1 のようにサブ ID を slug に含める）。
+1. **1 Wave 項目 ≈ 1 スライス**。[ロードマップ管理ルール](README.md#管理ルール)に従い、必要なら F0-1 のような計画内の区分は slug に含める。
 2. 各スライスに **保証する / しない** を必ず書く。体感で何が直るか **1 文**を目標に含める。
 3. **新規依存クレート**（例: `cosmic-text`, `etagere`, `taffy`, rapier）は guardrails どおり **人承認**。未承認で足さない。
 4. `shared-sim` に OS スレッド・`Instant`・wgpu・ソケットを持ち込まない。
 5. セキュリティ境界（Room Token / ManifestSeal / actor_id / AEAD）を弱めない。
-6. 発行したら [README.md](README.md) 目次・本節「次の着手」・必要なら品質本線の「次の着手」一文を更新する。
+6. 発行と進捗の記録は個別スライスに閉じる。本計画と品質本線は、体験の方針や優先順位そのものを変更するときに更新する。
 
-### 推奨次スライス案
+### 関連スライスと後続候補
 
-| 候補 ID | slug | Wave | 状態 / DoD 要約 |
-|:---|:---|:---|:---|
-| **x00f6** | [dash-plate-u0](slices/x00f6-dash-plate-u0.md) | **U0** | **reverted** — Dual 板撤回 |
-| **x00f7** | [ui-core-f1](slices/x00f7-ui-core-f1.md) | **foundation F1** | **done** — ui-core 新設・Theme←glass・PaintList・wasm CI |
-| **x00f8** | [ui-instanced-f2](slices/x00f8-ui-instanced-f2.md) | **foundation F2** | **done** |
-| **x00f9** | [ui-text-f2.5](slices/x00f9-ui-text-f2.5.md) | **foundation F2.5** | **done** — `ui-text` T1・同梱フォント・5x7 廃止 |
-| **x00fa** | [ui-desktop-hit-f3](slices/x00fa-ui-desktop-hit-f3.md) | **foundation F3** | **done** — Desktop 画面空間・hit 共有・IME 受け口 |
-| **x00fb** | [ui-settings-view-f4](slices/x00fb-ui-settings-view-f4.md) | **foundation F4.1** | **done** — Settings `view` overlay・chrome dirty skip・ヒット＝描画 |
-| **x00fc** | [ui-home-exit-view-f4](slices/x00fc-ui-home-exit-view-f4.md) | **foundation F4.2** | **done** — Home / Exit `view` overlay |
-| **x00fd** | [ui-mainhub-room-inventory-f4](slices/x00fd-ui-mainhub-room-inventory-f4.md) | **foundation F4.3** | **done** — MainHub / Room / Inventory / Step1 `view` |
-| **x00fe** | [ui-text-cjk-t2](slices/x00fe-ui-text-cjk-t2.md) | **T2 / E2-1 描画** | **done** — cosmic-text+etagere・クライアント同梱 Noto Sans JP |
-| **x00ff** | [ui-paint-adapter-removal-f4](slices/x00ff-ui-paint-adapter-removal-f4.md) | **foundation F4 完了** | **done** — chrome/enter `view`・`paint_adapter`→`paint` |
-| **x0100** | [ui-context-radial-view](slices/x0100-ui-context-radial-view.md) | **radial view** | **done** — context_radial `AdaptedLayout` 直構築 |
-| **x0101** | [ui-official-virtual-keyboard](slices/x0101-ui-official-virtual-keyboard.md) | **公式仮想 KB** | **done** — VR 独立ボード・Active Focus 文字供給（Desktop は OS/IME） |
-| **x0102** | [ui-xr-ime-candidate-bridge](slices/x0102-ui-xr-ime-candidate-bridge.md) | **XR IME** | **done** — OS 候補 strip・VR KB→IME inject（Windows IMM） |
-| **x0103** | [ui-spatial-lens-view-f5](slices/x0103-ui-spatial-lens-view-f5.md) | **F5.1** | **done** — Lens → AdaptedLayout |
-| **x0104** | [ui-lod1-bake-f5](slices/x0104-ui-lod1-bake-f5.md) | **F5.2** | **done** — LOD1 ベイク |
-| **x012a** | [inspector-net-volatile-scrub](slices/x012a-inspector-net-volatile-scrub.md) | **F1-3 後続** | **done** — Desktop `…/scrub` → Frame overlay |
-| **x0144+** | （未定） | 後続 | Grab 離し Commit / F2 AvatarRig 等 |
+| スライス | Wave | 要約 |
+|:---|:---|:---|
+| [x00f6](slices/x00f6-dash-plate-u0.md) | U0 | Dual 板撤回 |
+| [x00f7](slices/x00f7-ui-core-f1.md) | foundation F1 | ui-core 新設・Theme←glass・PaintList・wasm CI |
+| [x00f8](slices/x00f8-ui-instanced-f2.md) | foundation F2 | 共通インスタンス描画 |
+| [x00f9](slices/x00f9-ui-text-f2.5.md) | foundation F2.5 | `ui-text` T1・同梱フォント・5x7 廃止 |
+| [x00fa](slices/x00fa-ui-desktop-hit-f3.md) | foundation F3 | Desktop 画面空間・hit 共有・IME 受け口 |
+| [x00fb](slices/x00fb-ui-settings-view-f4.md) | foundation F4.1 | Settings `view` overlay・chrome dirty skip・ヒット＝描画 |
+| [x00fc](slices/x00fc-ui-home-exit-view-f4.md) | foundation F4.2 | Home / Exit `view` overlay |
+| [x00fd](slices/x00fd-ui-mainhub-room-inventory-f4.md) | foundation F4.3 | MainHub / Room / Inventory / Step1 `view` |
+| [x00fe](slices/x00fe-ui-text-cjk-t2.md) | T2 / E2-1 描画 | cosmic-text+etagere・クライアント同梱 Noto Sans JP |
+| [x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md) | foundation F4 | chrome/enter `view`・`paint_adapter`→`paint` |
+| [x0100](slices/x0100-ui-context-radial-view.md) | radial view | context_radial `AdaptedLayout` 直構築 |
+| [x0101](slices/x0101-ui-official-virtual-keyboard.md) | 公式仮想 KB | VR 独立ボード・Active Focus 文字供給（Desktop は OS/IME） |
+| [x0102](slices/x0102-ui-xr-ime-candidate-bridge.md) | XR IME | OS 候補 strip・VR KB→IME inject（Windows IMM） |
+| [x0103](slices/x0103-ui-spatial-lens-view-f5.md) | F5.1 | Lens → AdaptedLayout |
+| [x0104](slices/x0104-ui-lod1-bake-f5.md) | F5.2 | LOD1 ベイク |
+| [x012a](slices/x012a-inspector-net-volatile-scrub.md) | F1-3 後続 | Desktop `…/scrub` → Frame overlay |
+
+後続候補: Grab 離し姿勢 Commit、または F2 AvatarRig の host 配線。
 
 ---
 

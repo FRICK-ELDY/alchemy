@@ -1,6 +1,6 @@
 # Roadmap（移動済み）
 
-Roadmap はフォルダ化しました。**目次はこちら:**
+**スライス運用ルールと入口はこちら:**
 
 → **[roadmap/README.md](roadmap/README.md)**
 

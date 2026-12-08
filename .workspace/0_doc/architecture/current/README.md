@@ -30,59 +30,24 @@
 
 ## L0 — リポジトリ全体（箱だけ）
 
-```mermaid
-flowchart TB
-    classDef wire fill:#005f73,stroke:#94d2bd,color:#fff
-    classDef core fill:#4e2a8e,stroke:#d0bfff,color:#fff
-    classDef rust fill:#b7410e,stroke:#ffd8a8,color:#fff
-    classDef shared fill:#3c096c,stroke:#e0aaff,color:#fff
-    classDef edge fill:#f48120,stroke:#ffd166,color:#fff
-    classDef cfg fill:#374151,stroke:#9ca3af,color:#fff
-
-    subgraph Wire["① ワイヤ・中継 (Apache-2.0)"]
-        protocol["protocol/"]:::wire
-        relayServer["relay-server/<br/>(zenohd 設定)"]:::cfg
-        relayAgent["relay-agent/"]:::wire
-    end
-
-    subgraph CoreElixir["② 必須コア Elixir (MPL-2.0)"]
-        auth["auth-server/"]:::core
-        assets["assets-server/"]:::core
-        world["world-server/"]:::core
-        sharedElx["shared/<br/>alchemy_*"]:::shared
-    end
-
-    subgraph CoreRust["② 必須コア Rust (MPL-2.0)"]
-        clientWs["client/<br/>app · host-server · shared-sim · audio/voice 帯 · …"]:::rust
-    end
-
-    subgraph Edge["入口設定のみ"]
-        edge["edge/cloudflared/"]:::edge
-    end
-
-    protocol -.->|"Cargo path"| clientWs
-    protocol -.->|"Port bins"| assets & world
-    sharedElx --> auth & assets & world
-    relayAgent -.->|"Allocation JWT / JWKS"| world
-    clientWs -->|"HTTPS"| auth & assets & world
-    clientWs -->|"Zenoh"| relayServer
-    edge -.->|"Tunnel 先"| auth & assets & world
-```
-
-**保証（この図）**: 実装済みトップレベル箱と主な依存矢印。  
-**非保証**: デプロイトポロジ、未実装の market / billing、Cloudflare R2 本体。
+実装済みのフォルダ・ライセンス層・ビルド依存は [01_repo_map.md](01_repo_map.md)、実行時のつながりは [02_runtime_flows.md](02_runtime_flows.md) を参照。入口には依存や接続の図を重ねて置かない。
 
 ---
 
 ## この地図を更新するとき
 
-「コード実態ベース」を保つため、次を **足す・変える・消す** スライス／PR は、同じ変更でこの `current/` を更新する（ロードマップの[管理ルール](../../../roadmap/README.md#管理ルール)にも同じ条件を置いている）。
+次の事実を足す・変える・消す PR は、**その事実を持つ文書をコードと同じ PR で更新する**。概要に詳細を転記せず、必要なら更新先へリンクする。一つの変更が構成と保証の両方を変える場合は、それぞれの正本を更新する。
 
-| 変更 | 更新先 |
+| 変わる事実 | 更新先 |
 |:---|:---|
-| クレート（`client/*`・`protocol/` の bin など）の追加・削除、依存の向きの変更 | `01_repo_map.md` · `09_client_workspace.md`（または対象サービスの文書） |
-| サーバの `lib` 直下モジュール群・Application の子プロセス・HTTP ルートの追加・削除 | `04`〜`06`（対象サービス） |
-| `.proto` や `protocol/src` の公開モジュールの追加・削除 | `07_protocol.md` |
-| 実行時経路（HTTP・Zenoh キー族・IPC・Port）の追加・変更・削除 | `02_runtime_flows.md` |
+| トップレベルフォルダの役割・主要なビルド依存 | [01_repo_map.md](01_repo_map.md) |
+| `client/` 内のクレートや依存、`shared/` 内のパッケージや取り込み先 | [09_client_workspace.md](09_client_workspace.md)、[03_shared.md](03_shared.md) のうち対象の文書。トップレベルの依存が変わらなければ `01` は更新しない |
+| サーバの `lib` 直下モジュール群・Application の子プロセス・HTTP ルート | 対象サービス: [auth](04_auth_server.md)・[assets](05_assets_server.md)・[world](06_world_server.md)・[relay-agent](08_relay.md) |
+| Relay の zenohd 設定（ACL・リスナーなど） | [08_relay.md](08_relay.md) |
+| `.proto`・`protocol/src` の公開モジュール・Port 用バイナリ | [07_protocol.md](07_protocol.md) |
+| プロセス間の接続先・方向・通信手段 | [02_runtime_flows.md](02_runtime_flows.md)。既存接続上のルートやメッセージだけが変わる場合は、該当のサービス文書・ワイヤ契約・経路詳細を更新する |
+| 機能横断の具体的な処理順序・データの流れ | 経路別の詳細文書（例: [音声通話・当事者通報](flows/voice-safety.md)） |
+| 脅威・防御責任・非保証 | [信頼境界](../trust-boundary.md)。特に Zenoh キー族・HTTP 門番・IPC の新設や変更は、該当行の更新をスライスの完了条件に含める |
+| コンポーネントの保証・非保証 | 対応する保証表（例: [client.md](../client.md)）。実装済みの範囲と、なお未保証の UX・運用水準を分け、変更した経路の非保証を同じ PR で直す |
 
-保証表（`../client.md` など）は別文書。ここは「何がどこに繋がっているか」だけを持つ。
+`current/` の地図は「何がどこに繋がっているか」を持つ。信頼境界と保証表は `architecture/` 側の正本を参照。
