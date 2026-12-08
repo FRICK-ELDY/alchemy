@@ -93,6 +93,15 @@ need_tag "${PROBE_VOICE}" 'room_key/rotate' 'voice-e2e-probe room key epoch rota
 need_tag "${PROBE_VOICE}" 'tos_reconsent_required' 'voice-e2e-probe ToS re-prompt gate'
 need_tag "${VOICE_SH}" 'world.audit.issuances' 'voice smoke audit ledger check'
 
+# x0154 Phase 2c: load / latency is recording-only (not a PR gate) but must keep the probe path.
+PROBE_VOICE_LOAD="${ROOT}/client/voice-e2e-probe/src/load.rs"
+VOICE_LOAD_SH="${ROOT}/.scripts/smoke-compose-voice-load-e2e.sh"
+[[ -f "${PROBE_VOICE_LOAD}" ]] || die "missing ${PROBE_VOICE_LOAD}"
+[[ -f "${VOICE_LOAD_SH}" ]] || die "missing ${VOICE_LOAD_SH}"
+need_tag "${PROBE_VOICE}" 'VOICE_E2E_MODE=load' 'voice-e2e-probe load mode entry'
+need_tag "${PROBE_VOICE_LOAD}" 'PARTICIPANTS' 'voice load 30 peers'
+need_tag "${VOICE_LOAD_SH}" 'netem' 'voice load tc netem conditions'
+
 # SpawnTicket double-claim is hermetic (compose + world claim), not WAN ACL.
 SPAWN_SH="${ROOT}/.scripts/smoke-spawn-ticket-double-claim.sh"
 [[ -f "${SPAWN_SH}" ]] || die "missing SpawnTicket hermetic helper ${SPAWN_SH}"

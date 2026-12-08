@@ -1,6 +1,6 @@
 # x0154 — 当事者音声通報 UI と WAN 音声・未成年保護 E2E
 
-> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1・2a・2b done · Phase 2c–2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
+> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1・2a・2b done · Phase 2c instrumented／結果記入待ち · Phase 2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
 
 体感 1 文: 相手の声を先に止め、退出後でも音声あり・なしを選んで通報できる。
 
@@ -28,7 +28,7 @@
 | 1 | Dash 音声通報 UI + 非同期 HTTP 送信 + 単体テスト | **done** |
 | 2a | 音声受信系の lib クレート切り出し（`alchemy-voice-bus`）+ `voice-e2e-probe` / Compose WAN E2E 5 シナリオ（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系） | **done** |
 | 2b | Relay 切断（直接通信へフォールバックしない・再接続で自マイク再開しない）・鍵世代切替・規約版切替後の再提示 E2E | **done** |
-| 2c | 30人／同時発話5人の負荷・遅延計測（`tc netem` でロス／混雑）＋ [本スライス](#phase-2c)へ記録 | planned |
+| 2c | 30人／同時発話5人の負荷・遅延計測（`tc netem` でロス／混雑）＋ [本スライス](#phase-2c)へ記録 | instrumented（結果は CI artifact 反映後に **done**） |
 | 2d | 正本文書（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）の最終整合と本スライスのクローズ | planned |
 
 ## 完了条件
@@ -99,7 +99,7 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 
 ## Phase 2a 実装メモ（done）
 
-完了条件 **3**（5 シナリオ）を満たす。2b（切断・鍵世代・規約版）、2c（負荷）、2d（正本文書）は未着手。
+完了条件 **3**（5 シナリオ）を満たす。2b（切断・鍵世代・規約版）は done。2c（負荷）は計測ハーネスまで、2d（正本文書）は未着手。
 
 ### 何を保証するか（Phase 2a）
 
@@ -130,7 +130,7 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 
 ## Phase 2b 実装メモ（done）
 
-完了条件 **5**（Relay 切断時の実接続先・自マイク非再開）、**7** のクローズドα側（鍵世代検知停止・旧鍵不受理）、**8**（規約提示版一致・版切替再提示・再同意待ちでも音声なし通報可）を満たす。2c（負荷）・2d（正本文書）は未着手。
+完了条件 **5**（Relay 切断時の実接続先・自マイク非再開）、**7** のクローズドα側（鍵世代検知停止・旧鍵不受理）、**8**（規約提示版一致・版切替再提示・再同意待ちでも音声なし通報可）を満たす。2c（負荷）は計測ハーネスまで、2d（正本文書）は未着手。
 
 ### 何を保証するか（Phase 2b）
 
@@ -158,6 +158,47 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 
 ## Phase 2c
 
-Compose の負荷・遅延計測結果: 未計測。条件は[親計画書 §6.2](../Protection_of_Minors_in_Calling_Services.md#62-数値目標と計測範囲)を参照。
+計測ハーネスとシード・記録専用 CI は本 PR。下表の数値は記録ジョブの初回成功後に記入し、記入をもって Phase 2c **done**（完了条件 **4**）。2d は未着手。
+
+### 何を保証するか（Phase 2c）
+
+- **計測単位**: 同一ホスト上の `voice-e2e-probe`（`VOICE_E2E_MODE=load`）が、共有壁時計の `AudioFrame.timestamp_ms` → 受信ゲートのミキサー投入（`VoiceEnv::on_frame_played`）を測る。口から耳まで・実機ミュート停止は含めない（§6.4）。
+- **シナリオ**: シード済み `voice01`…`voice30` が同室 join（計測中の `/register` なし）。同時発話 5（`voice01`–`voice05`）、残りは受信のみ。本番と同じ `spawn_audio_bus_with`。
+- **条件**: `baseline`（netem なし）／`loss`（`tc netem loss 5%`）／`congested`（`delay 50ms 20ms` + `loss 2%`）。`tc` は zenohd の netns に alpine sidecar で適用（`NET_ADMIN` は load overlay）。
+- **出力**: p50／p95（ms）、played／dropout、受信帯域（KiB/s 換算）、Ed25519 verify CPU（区間合計 ns → 測定壁時計に対する概算 %）。JSON 1 行（`VOICE_LOAD_JSON=…`）を記録専用ジョブが artifact 化。
+- **CI**: `.github/workflows/voice-load-e2e.yml` は `workflow_dispatch`／nightly のみ。**閾値で落とさない**（PR ゲートは 2a／2b の機能 E2E）。
+
+### 保証しない（Phase 2c）
+
+- 合成値を公開人数上限や口→耳 SLA とみなすこと。共有ランナー（2〜4 vCPU）では p95・verify CPU がぶれる。
+- host-server Frame との同時走行による空間同期レイテンシ（本プローブは音声バスのみ。空間同期への影響は「Frame 非併走・未計測」と記録）。
+- Presence 配送・実マイク／実 HMD。
+
+### 構成
+
+| 層 | ファイル | 責務 |
+|:---|:---|:---|
+| seeds | `auth-server/priv/repo/seeds.exs` | `voice01`…`voice30`（adult・`Password1`） |
+| voice-bus | `audio_env` / `audio_rx` | `on_frame_played`、`RxStats.{bytes_opened,verify_ns,verify_count}` |
+| probe | `voice-e2e-probe/src/load.rs` | 30 人負荷・条件別 JSON |
+| compose | `docker-compose.e2e.wan.load.yml` | `NET_ADMIN` + 短窓レート緩和（load 専用） |
+| scripts | `smoke-compose-voice-load-e2e.sh` · `smoke-voice-load-e2e.sh` | netem 3 条件＋計測 |
+| CI | `.github/workflows/voice-load-e2e.yml` | 記録専用 |
+
+### Compose 計測結果
+
+条件は[親計画書 §6.2](../Protection_of_Minors_in_Calling_Services.md#62-数値目標と計測範囲)。数値は **GitHub-hosted `ubuntu-latest` 上の Compose**（合成入力・ヘッドレス）。口→耳や公開判定には使わない。
+
+| 条件 | 参加者 / 発話 | 測定窓 | samples | p50 (ms) | p95 (ms) | played | jitter_drops | recv KiB/s /rx | verify CPU ≈% /rx | 備考 |
+|:---|:---|:---|---:|---:|---:|---:|---:|---:|---:|:---|
+| baseline | 30 / 5 | 20 s | _CI 初回実行後に記入_ | | | | | | | |
+| loss (5%) | 30 / 5 | 20 s | | | | | | | | ロスは主に played 減で見える |
+| congested (50±20 ms + 2% loss) | 30 / 5 | 20 s | | | | | | | | netem は Relay IF 双方向に乗るため片道ラベルより大きく見えうる |
+
+表の帯域・verify % は **受信パイプライン 1 本あたり**（30 本合算を人数で割った値）。`jitter_drops` は NotPlayable/OutOfOrder/Codec のみ（ワイヤ未達は含まない）。
+
+空間同期への影響: **本プローブでは Frame 経路を併走させていない**（未計測）。音声側の指標のみ上表。
+
+再計測: `gh workflow run "Voice load E2E (x0154 Phase 2c)"` → artifact `voice-load-results`。ローカルは `bash .scripts/smoke-compose-voice-load-e2e.sh`（Linux／Docker＋`NET_ADMIN`）。
 
 ← [目次](../README.md) · [x014f](x014f-client-voice-ring-buffer.md) · [x0152](x0152-client-personal-space-and-voice-ui.md) · [x0153](x0153-world-voice-report-api.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)

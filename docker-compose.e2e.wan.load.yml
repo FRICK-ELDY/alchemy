@@ -1,0 +1,29 @@
+# x0154 Phase 2c — voice load overlay (NET_ADMIN for tc netem + raised short-window rate limits).
+# Usage (after WAN certs exist under E2E_TLS_DIR):
+#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.wan.yml \
+#     -f docker-compose.e2e.wan.load.yml up -d --build
+#
+# Guarantees: zenohd can run `tc netem`; auth/world allow 30 consecutive login+token from one IP.
+# Non-guarantees: production rate limits; mouth-to-ear; host-server Frame co-schedule.
+
+name: alchemy-e2e
+
+services:
+  zenohd:
+    cap_add:
+      - NET_ADMIN
+
+  auth:
+    environment:
+      # Load probe logs in voice01..voice30 from one host IP; keep prod defaults elsewhere.
+      AUTH_RATE_LIMIT_LOGIN_IP_LIMIT: "120"
+      AUTH_RATE_LIMIT_LOGIN_IP_PERIOD_MS: "60000"
+      AUTH_RATE_LIMIT_LOGIN_IP_SHORT_LIMIT: "60"
+      AUTH_RATE_LIMIT_LOGIN_IP_SHORT_PERIOD_MS: "10000"
+
+  world:
+    environment:
+      WORLD_RATE_LIMIT_ROOM_TOKEN_IP_LIMIT: "120"
+      WORLD_RATE_LIMIT_ROOM_TOKEN_IP_PERIOD_MS: "60000"
+      WORLD_RATE_LIMIT_ROOM_TOKEN_IP_SHORT_LIMIT: "60"
+      WORLD_RATE_LIMIT_ROOM_TOKEN_IP_SHORT_PERIOD_MS: "10000"
