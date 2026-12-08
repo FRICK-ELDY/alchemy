@@ -676,22 +676,20 @@ fn apply_register_field_error(ui: &mut SystemUi, message: &str, field_key: Optio
         .unwrap_or(message)
         .trim()
         .to_string();
-    let field = field_key
-        .and_then(home_field_from_wire)
-        .or_else(|| {
-            let lower = hint.to_ascii_lowercase();
-            if lower.starts_with("email") {
-                Some(crate::system_ui::HomeField::Email)
-            } else if lower.starts_with("username") {
-                Some(crate::system_ui::HomeField::Username)
-            } else if lower.starts_with("password") {
-                Some(crate::system_ui::HomeField::Password)
-            } else if lower.starts_with("birthday") {
-                Some(crate::system_ui::HomeField::Birthday)
-            } else {
-                None
-            }
-        });
+    let field = field_key.and_then(home_field_from_wire).or_else(|| {
+        let lower = hint.to_ascii_lowercase();
+        if lower.starts_with("email") {
+            Some(crate::system_ui::HomeField::Email)
+        } else if lower.starts_with("username") {
+            Some(crate::system_ui::HomeField::Username)
+        } else if lower.starts_with("password") {
+            Some(crate::system_ui::HomeField::Password)
+        } else if lower.starts_with("birthday") {
+            Some(crate::system_ui::HomeField::Birthday)
+        } else {
+            None
+        }
+    });
     if let Some(field) = field {
         ui.state.set_home_field_error(field, hint);
         let prev_focus = ui.state.home_focus;
@@ -2783,10 +2781,7 @@ mod tests {
     fn register_client_gate_requires_email() {
         use crate::system_ui::HomeField;
         let miss = super::register_client_gate("alice", "", "Password1", "2000-01-01");
-        assert_eq!(
-            miss,
-            Some((HomeField::Email, "Email is required".into()))
-        );
+        assert_eq!(miss, Some((HomeField::Email, "Email is required".into())));
         assert!(super::register_client_gate("alice", "a@b.c", "Password1", "2000-01-01").is_none());
     }
 }

@@ -1566,7 +1566,11 @@ impl DashState {
                 target.push(ch);
             }
         }
-        if self.home_field_error.as_ref().is_some_and(|(f, _)| *f == field) {
+        if self
+            .home_field_error
+            .as_ref()
+            .is_some_and(|(f, _)| *f == field)
+        {
             self.clear_home_field_error();
         }
     }

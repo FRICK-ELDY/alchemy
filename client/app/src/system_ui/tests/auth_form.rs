@@ -263,7 +263,11 @@ fn register_mode_status_is_not_sign_in_prompt() {
         "Register tab status should describe account creation, got {:?}",
         ui.state.home_status
     );
-    assert!(!ui.state.home_status.to_ascii_lowercase().contains("sign in"));
+    assert!(!ui
+        .state
+        .home_status
+        .to_ascii_lowercase()
+        .contains("sign in"));
 }
 
 #[test]
@@ -287,7 +291,8 @@ fn register_labels_mark_required_fields() {
 #[test]
 fn field_error_clears_when_user_types() {
     let mut ui = register_ui();
-    ui.state.set_home_field_error(HomeField::Email, "Email is required");
+    ui.state
+        .set_home_field_error(HomeField::Email, "Email is required");
     ui.state.focus_home_field(HomeField::Email);
     ui.state.field_select_all = false;
     ui.on_text_input("a@b.c");

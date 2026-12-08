@@ -569,8 +569,7 @@ mod tests {
 
     #[test]
     fn parse_auth_http_error_keeps_field_order_for_focus() {
-        let body =
-            r#"{"errors":{"detail":"x","fields":{"email":["is required"],"password":["is required"]}}}"#;
+        let body = r#"{"errors":{"detail":"x","fields":{"email":["is required"],"password":["is required"]}}}"#;
         let parsed = parse_auth_http_error(422, body);
         assert_eq!(parsed.field_keys, vec!["email", "password"]);
         assert!(parsed.message.starts_with("Email is required"));
@@ -662,18 +661,14 @@ mod tests {
             format_auth_http_error(422, r#"{"errors":{"detail":"could not create account"}}"#),
             "could not create account"
         );
-        assert_eq!(
-            format_auth_http_error(422, ""),
-            "request failed (HTTP 422)"
-        );
+        assert_eq!(format_auth_http_error(422, ""), "request failed (HTTP 422)");
     }
 
     #[test]
     fn auth_user_defaults_email_verified_false() {
-        let user: AuthUser = serde_json::from_str(
-            r#"{"user_id":"u","username":"a","email":"a@b.c"}"#,
-        )
-        .expect("AuthUser");
+        let user: AuthUser =
+            serde_json::from_str(r#"{"user_id":"u","username":"a","email":"a@b.c"}"#)
+                .expect("AuthUser");
         assert!(!user.email_verified);
     }
 
