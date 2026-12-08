@@ -330,16 +330,24 @@ if config_env() == :prod do
         ]
   end
 
-  # x0071: Room per-owner cap + HTTP rate limits (optional env override).
+  if max_rooms = System.get_env("WORLD_MAX_ROOMS_PER_OWNER") do
+    config :world, max_rooms_per_owner: String.to_integer(max_rooms)
+  end
+end
+
+# Rate limits: prod always applies (env or baked defaults). Compose `MIX_ENV=dev` applies
+# only when WORLD_RATE_LIMIT_* is present (x0154 Phase 2c load overlay) so config/dev.exs
+# long windows stay intact for ordinary e2e / local DX. Test keeps config/test.exs only.
+rate_limit_env_present? =
+  System.get_env()
+  |> Enum.any?(fn {k, _} -> String.starts_with?(k, "WORLD_RATE_LIMIT_") end)
+
+if config_env() == :prod or (config_env() != :test and rate_limit_env_present?) do
   rate_limit_env_integer = fn name, default ->
     case System.get_env(name) do
       nil -> default
       value -> String.to_integer(value)
     end
-  end
-
-  if max_rooms = System.get_env("WORLD_MAX_ROOMS_PER_OWNER") do
-    config :world, max_rooms_per_owner: String.to_integer(max_rooms)
   end
 
   # x010f: long + optional short (burst) for token / catalog.
