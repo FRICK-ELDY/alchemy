@@ -326,7 +326,7 @@ enum AgeTier {
 |:---|:---|:---|
 | 口から耳までの遅延 p95（同一リージョン・ロスなし） | `≤ 200ms` | [公開判定（§6.4）](#64-公開音声の判定条件)で Desktop・実 HMD を実測。Compose の送信→ミキサー投入は別指標 |
 | ローカル処理遅延（デバイスバッファ＋エンコード＋デコード） | `≤ 60ms` | [x0150](slices/x0150-client-audio-io-opus-backend.md) |
-| 負荷シナリオ | 30人・同時発話5人。通常・ロス／混雑下の p50 / p95、途切れ、受信帯域、署名検証 CPU、空間同期への影響を記録 | [x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md) |
+| 負荷シナリオ | 30人・同時発話5人。通常・ロス／混雑下の p50 / p95、途切れ、受信帯域、署名検証 CPU を Compose で記録。空間同期への影響は Frame 非併走のため**未計測**と明記 | [x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md#phase-2c) |
 | ミュート操作→音停止 | 次のアプリ内ミックスから対象を除外。実機の OS バッファ分を含めた停止時間も記録 | アプリ内の挙動は [x0151](slices/x0151-client-zenoh-voice-bus-and-fast-mute.md)・[x0154](slices/x0154-client-voice-report-ui-and-wan-e2e.md)、実機の停止時間は[公開判定（§6.4）](#64-公開音声の判定条件)で実測 |
 
 Compose の計測結果は [x0154 の負荷・遅延計測](slices/x0154-client-voice-report-ui-and-wan-e2e.md#phase-2c)を参照。Desktop・実 HMD / 実 WAN の測定と公開判定は §6.4 の対象。

@@ -1,6 +1,6 @@
 # x0154 — 当事者音声通報 UI と WAN 音声・未成年保護 E2E
 
-> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `active`（Phase 1・2a・2b・2c done · Phase 2d planned） · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
+> **ID:** `x0154` · **slug:** `client-voice-report-ui-and-wan-e2e` · **status:** `done` · **area:** `[client, system_ui, world, relay, ci, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014a, x014f, x0152, x0153]`
 
 体感 1 文: 相手の声を先に止め、退出後でも音声あり・なしを選んで通報できる。
 
@@ -15,7 +15,7 @@
 | Desktop / VR の参加者行・最近の参加者から対象と理由を選び、2段階確認を経て、音声なし、または最大60秒の対象音声を添えて非同期送信できる。本人の送信音声は別の明示選択（既定 OFF）にする | 確定前のアップロード、同席した第三者全員の録音の一括添付 |
 | ミュート／ブロックは送信確認なしで使える。退出前に「通報用に保持して退出」を明示操作した場合のみ、対象の RAM 下書きを退出後も最大5分使える。保持しなかった場合や期限切れ後も、直近の参加者メタデータから音声なし通報に進める。最近の参加者は同じログイン内の有界なメモリ履歴とする | 自動録音延長・ディスク保存、通報審査結果の通知センター |
 | Hermetic Compose WAN E2E で、(1) `zenohd` 経由の AEAD + Ed25519 署名付き音声送受信、(2) 同室参加者による `sender_sub` 詐称フレームの署名検証破棄、(3) `minor` の `allow_p2p == false` と `ConnectionAuditLog` 記録、(4) 当事者通報の `world-server` 帰属検証成功と偽造クリップ拒否、(5) ミュート済みユーザーが他人のキー式で送るすり抜けの破棄を自動検証する | 実マイク・実スピーカーハードウェアを伴う CI 実行（E2E は合成フレーム／ヘッドレスバックエンドで検証） |
-| **負荷・遅延の計測**: Compose は時刻基準を共有した合成入力の送信→ミキサー投入を測る。参加者30人・同時発話5人を負荷シナリオとし、ロス／混雑下も含め p50 / p95、音切れ、帯域、署名検証 CPU、空間同期への影響を記録する。口から耳まで・実際のミュート停止は Desktop と実 HMD の別計測とする | 合成値による実機音質の保証、未計測の30人を公開上限とすること |
+| **負荷・遅延の計測**: Compose は時刻基準を共有した合成入力の送信→ミキサー投入を測る。参加者30人・同時発話5人を負荷シナリオとし、ロス／混雑下も含め p50 / p95、音切れ、帯域、署名検証 CPU を[本スライス](#phase-2c)に記録する。空間同期への影響は Frame 非併走のため**未計測**と明記する。口から耳まで・実際のミュート停止は Desktop と実 HMD の別計測（§6.4）とする | 合成値による実機音質の保証、未計測の30人を公開上限とすること、Frame 併走の空間同期影響を測ったとみなすこと |
 | 現行の保証・非保証を [trust-boundary.md](../../0_doc/architecture/trust-boundary.md) などの正本に反映し、計測結果を[本スライス](#phase-2c)に記録する | ダイレクト P2P 実接続（後続波）・連合リモートカタログ |
 
 ---
@@ -28,8 +28,8 @@
 | 1 | Dash 音声通報 UI + 非同期 HTTP 送信 + 単体テスト | **done** |
 | 2a | 音声受信系の lib クレート切り出し（`alchemy-voice-bus`）+ `voice-e2e-probe` / Compose WAN E2E 5 シナリオ（肯定系＋なりすまし／改ざん／ミュートすり抜け否定系） | **done** |
 | 2b | Relay 切断（直接通信へフォールバックしない・再接続で自マイク再開しない）・鍵世代切替・規約版切替後の再提示 E2E | **done** |
-| 2c | 30人／同時発話5人の負荷・遅延計測（`tc netem` でロス／混雑）＋ [本スライス](#phase-2c)へ記録 | instrumented（結果は CI artifact 反映後に **done**） |
-| 2d | 正本文書（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）の最終整合と本スライスのクローズ | planned |
+| 2c | 30人／同時発話5人の負荷・遅延計測（`tc netem` でロス／混雑）＋ [本スライス](#phase-2c)へ記録 | **done** |
+| 2d | 正本文書（`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md`）の最終整合と本スライスのクローズ | **done** |
 
 ## 完了条件
 
@@ -65,7 +65,7 @@
 - 凍結元が消えて自動的に Details へ戻った場合（退出・下書き破棄・期限切れ）の `request_id` 再利用。直前の試行が実は受理済みで応答だけ失われていた場合、再確認後の送信（音声なし）は別件として受理され得る。
 - 通報用に切り出した中間コピー（`freeze` 内の下書き複製）のゼロ埋め。凍結本文は送信成功時／破棄時にベストエフォートで消す。
 - 退出後の期限切れ下書きの解放は UI の定期 pull（描画ループ）に依存する（描画停止中は次の pull／入室／サインアウトまで残るが、`has_draft` で使用はできない）。
-- 送信の到達性（サーバ側の受理は x0153 の責務）。実マイク／実 WAN での挙動は Phase 2 / 実機計測。
+- 送信の到達性（サーバ側の受理は x0153 の責務）。実マイク／実 HMD／実 WAN は Compose Phase 2 の対象外（公開判定は §6.4）。
 - 通報審査結果の通知、ディスク保存、同席した第三者全員の一括添付。
 
 ### 構成（触ったファイル）
@@ -81,9 +81,9 @@
 
 ロック順: `ReportFlow.inner` → ring（音声スレッドは `ring` → `presence_gen_rev` を取る）。Presence スレッドは sub 一覧をコピーして **Presence 系ロックをすべて解放した後に** `note_presence` を呼ぶ（保持したまま呼ぶと 3 スレッド循環になる）。音声スレッドは flow ロックを取らない。
 
-### Phase 2 に残すもの
+### Phase 2 に残すもの（当時）
 
-Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2e-probe`・`trust-boundary.md` / `world-server.md` / `relay-server.md` / `client.md` の最終整合・鍵世代変更の E2E。
+Hermetic Compose WAN E2E・30 人負荷／遅延計測・正本整合・鍵世代変更の E2E → Phase 2a–2d で完了。公開判定（§6.4）は本スライス外。
 
 ## Phase 2 設計判断
 
@@ -99,7 +99,7 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 
 ## Phase 2a 実装メモ（done）
 
-完了条件 **3**（5 シナリオ）を満たす。2b（切断・鍵世代・規約版）は done。2c（負荷）は計測ハーネスまで、2d（正本文書）は未着手。
+完了条件 **3**（5 シナリオ）を満たす。2b・2c・2d はそれぞれ後続メモ参照。
 
 ### 何を保証するか（Phase 2a）
 
@@ -130,7 +130,7 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 
 ## Phase 2b 実装メモ（done）
 
-完了条件 **5**（Relay 切断時の実接続先・自マイク非再開）、**7** のクローズドα側（鍵世代検知停止・旧鍵不受理）、**8**（規約提示版一致・版切替再提示・再同意待ちでも音声なし通報可）を満たす。2c（負荷）は計測ハーネスまで、2d（正本文書）は未着手。
+完了条件 **5**（Relay 切断時の実接続先・自マイク非再開）、**7** のクローズドα側（鍵世代検知停止・旧鍵不受理）、**8**（規約提示版一致・版切替再提示・再同意待ちでも音声なし通報可）を満たす。2c・2d は後続メモ参照。
 
 ### 何を保証するか（Phase 2b）
 
@@ -158,7 +158,9 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 
 ## Phase 2c
 
-計測ハーネス・シード・記録専用 CI と下表の初回数値記入まで完了（Phase 2c **done**／完了条件 **4**）。記録 run: [47999171865](https://github.com/FRICK-ELDY/alchemy/actions/runs/47999171865)（fix branch → overlay 適用後）。2d は未着手。
+<a id="phase-2c"></a>
+
+実装メモ（**done**／完了条件 **4**）。計測ハーネス・シード・記録専用 CI と下表の初回数値記入まで完了。記録 run: [47999171865](https://github.com/FRICK-ELDY/alchemy/actions/runs/47999171865)。
 
 ### 何を保証するか（Phase 2c）
 
@@ -200,5 +202,22 @@ Hermetic Compose WAN E2E（5 シナリオ）・30 人負荷／遅延計測・`e2
 空間同期への影響: **本プローブでは Frame 経路を併走させていない**（未計測）。音声側の指標のみ上表。
 
 再計測: `gh workflow run "Voice load E2E (x0154 Phase 2c)"` → artifact `voice-load-results`。ローカルは `bash .scripts/smoke-compose-voice-load-e2e.sh`（Linux／Docker＋`NET_ADMIN`）。
+
+## Phase 2d 実装メモ（done）
+
+完了条件 **6**（正本への保証・非保証反映と本スライスのクローズ）を満たす。完了条件 **7** 後半・**§6.4 公開判定**は対象外のまま（親文書どおり後続／リリース作業）。
+
+### 何を保証するか（Phase 2d）
+
+- [trust-boundary.md](../../0_doc/architecture/trust-boundary.md) に `…/audio/*`・x014a／x014b／x0151／x0153 行を x0154 実装後の事実へ更新し、**x0154 HTTP 行**と参照スライス（x0152–x0154）を追加した。
+- [world-server.md](../../0_doc/architecture/world-server.md) から「未配線の通報 UI」「Relay 観測は world の宿題」表現を除去し、定数 `allow_p2p`・ToS・通報の Compose 検証範囲を client／本スライス参照に寄せた。
+- [relay-server.md](../../0_doc/architecture/relay-server.md) は帯域／低遅延／空間同期を非保証のまま、Compose 音声遅延は記録のみ・Frame 非併走・P2P 禁止は client／world の責務と明記した。
+- [client.md](../../0_doc/architecture/client.md) で 2b／2c を「まだ保証しない」から保証列へ昇格し、非保証を実機・§6.4・Frame 併走・永続ミュート等に限定した。`voice-bus`／`voice-e2e-probe` をレイアウト表へ追加した。
+
+### 保証しない（Phase 2d）
+
+- Compose 数値の正本へのコピーや公開 SLA 化。
+- 「空間同期への影響を計測した」「zenohd が P2P を禁止した」といった製品主張。
+- §6.4（実 HMD／実 WAN・公開人数・審査運用など）のクローズ。
 
 ← [目次](../README.md) · [x014f](x014f-client-voice-ring-buffer.md) · [x0152](x0152-client-personal-space-and-voice-ui.md) · [x0153](x0153-world-voice-report-api.md) · [親文書](../Protection_of_Minors_in_Calling_Services.md)
