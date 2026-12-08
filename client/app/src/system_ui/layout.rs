@@ -9,10 +9,21 @@
 /// Stable id for hit targets and dirty tracking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WidgetId {
+    /// Top chrome: open / close the mic-mode dropdown (Mute / Normal; stubs gray).
+    MicModeOpen,
+    /// Mic-mode menu: select Mute.
+    MicModeMute,
+    /// Mic-mode menu: select Normal.
+    MicModeNormal,
+    /// Mic-mode menu: gray stub row (Whisper / Shout / Broadcast); keeps menu open.
+    MicModeStub,
+    /// Mic-mode menu: dismiss (full-canvas catcher behind the list).
+    MicModeMenuDismiss,
+    /// Legacy aliases kept so older hit maps compile during the chrome voice UI cutover.
     Mic,
     MicOff,
     Volume,
-    /// Top chrome: Safe Mode panic toggle (x0152 Phase 3); works without opening Room → Voice.
+    /// Top chrome: Safe Mode panic toggle (shield icon · FPS left); works without Room → Voice.
     Hearing,
     /// Top chrome: not signed in → open login/register.
     ChromeLoginRegister,

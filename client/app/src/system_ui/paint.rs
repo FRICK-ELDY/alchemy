@@ -893,6 +893,13 @@ fn map_dash_icon(name: &str) -> Option<IconId> {
         "wifi" | "streaming" => Some(IconId::Wifi),
         "shop" | "shopping_bag" => Some(IconId::Shop),
         "market" | "storefront" => Some(IconId::Market),
+        "mic_mute" | "mic_off" => Some(IconId::MicMute),
+        "mic_whisper" => Some(IconId::MicWhisper),
+        "mic_normal" | "mic" => Some(IconId::MicNormal),
+        "mic_shout" => Some(IconId::MicShout),
+        "mic_broadcast" => Some(IconId::MicBroadcast),
+        "volume_up" | "speaker" => Some(IconId::Speaker),
+        "shield" | "hearing" => Some(IconId::Shield),
         _ => None,
     }
 }

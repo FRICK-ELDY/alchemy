@@ -33,7 +33,7 @@
 //! ring (the client's report flow is its own).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -293,6 +293,8 @@ pub struct VoiceControl {
     safe_mode: AtomicBool,
     /// Flush epoch stamped when Safe Mode was last entered (queued audio of newly silenced peers).
     safe_mode_epoch: AtomicU64,
+    /// Chrome input meter packed as `(level_pct << 8) | gate_mark_pct` (`0..=100` each).
+    input_meter_u16: AtomicU16,
 }
 
 impl Default for VoiceControl {
@@ -323,6 +325,8 @@ impl Default for VoiceControl {
             devices: Mutex::new(DeviceSnapshot::default()),
             safe_mode: AtomicBool::new(false),
             safe_mode_epoch: AtomicU64::new(0),
+            // Default gate mark ≈17 for vad_threshold_dbfs = -50 on the -60..=0 scale.
+            input_meter_u16: AtomicU16::new(17),
         }
     }
 }
@@ -578,6 +582,28 @@ impl VoiceControl {
     /// Voice thread: publish the local VAD speaking flag.
     pub fn set_local_speaking(&self, speaking: bool) {
         self.local_speaking.store(speaking, Ordering::Release);
+    }
+
+    /// Chrome mic meter `(level_pct, gate_mark_pct)`, both `0..=100`.
+    pub fn input_meter_pct(&self) -> (u8, u8) {
+        let packed = self.input_meter_u16.load(Ordering::Acquire);
+        ((packed >> 8) as u8, (packed & 0xff) as u8)
+    }
+
+    /// Chrome mic meter fill (`0..=100`).
+    pub fn input_level_pct(&self) -> u8 {
+        self.input_meter_pct().0
+    }
+
+    /// Chrome noise-gate mark (`0..=100`).
+    pub fn gate_mark_pct(&self) -> u8 {
+        self.input_meter_pct().1
+    }
+
+    /// Voice thread: publish the chrome input meter (raw mic RMS + VAD threshold mark).
+    pub fn publish_input_meter(&self, level_pct: u8, gate_mark_pct: u8) {
+        let packed = (u16::from(level_pct.min(100)) << 8) | u16::from(gate_mark_pct.min(100));
+        self.input_meter_u16.store(packed, Ordering::Release);
     }
 
     /// Whether `sub` is currently marked speaking (receiver hangover).

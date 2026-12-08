@@ -30,6 +30,66 @@ pub const MAX_PEER_ROWS: usize = 6;
 /// Output / peer volume step of the `-` / `+` buttons, in percent.
 pub const VOLUME_STEP_PCT: i8 = 10;
 
+/// Chrome mic-mode menu entries (Resonite-style range labels).
+///
+/// Only [`Self::Mute`] and [`Self::Normal`] are backed by [`VoiceControl`] today;
+/// Whisper / Shout / Broadcast are painted gray and are not selectable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicVoiceMode {
+    Mute,
+    Whisper,
+    Normal,
+    Shout,
+    Broadcast,
+}
+
+impl MicVoiceMode {
+    pub const ALL: [Self; 5] = [
+        Self::Mute,
+        Self::Whisper,
+        Self::Normal,
+        Self::Shout,
+        Self::Broadcast,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mute => "Mute",
+            Self::Whisper => "Whisper",
+            Self::Normal => "Normal",
+            Self::Shout => "Shout",
+            Self::Broadcast => "Broadcast",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Mute => "mic_mute",
+            Self::Whisper => "mic_whisper",
+            Self::Normal => "mic_normal",
+            Self::Shout => "mic_shout",
+            Self::Broadcast => "mic_broadcast",
+        }
+    }
+
+    /// Selectable in the chrome menu (others are stubs).
+    pub fn is_selectable(self) -> bool {
+        matches!(self, Self::Mute | Self::Normal)
+    }
+
+    /// Derive the painted mode from the user's mute latch (stubs never stick).
+    ///
+    /// Uses `mic_muted` (not [`SelfMicState::is_live`]) so an unmuted-but-gate-closed
+    /// approval wait still shows Normal, matching what Mute/Normal menu rows apply.
+    pub fn from_mic_muted(mic_muted: bool) -> Self {
+        if mic_muted {
+            Self::Mute
+        } else {
+            Self::Normal
+        }
+    }
+}
+
 /// Device rows Settings can show per direction (matches [`crate::voice_control`] snapshot cap).
 pub const MAX_SETTINGS_DEVICE_ROWS: usize = 8;
 
@@ -67,6 +127,10 @@ pub struct VoiceView {
     /// Relay halt / restore banner (#526); `None` when idle.
     pub transmit_halt: TransmitHaltNotice,
     pub volume_pct: u8,
+    /// Chrome input level meter fill (`0..=100`).
+    pub input_level_pct: u8,
+    /// Chrome noise-gate mark (`0..=100`); visual only (not draggable yet).
+    pub gate_mark_pct: u8,
     /// The shield applies to the viewer right now.
     pub shield_effective: bool,
     /// The shield cannot be switched off (minor viewer).
@@ -89,6 +153,8 @@ impl Default for VoiceView {
             self_mic: SelfMicState::Muted,
             transmit_halt: TransmitHaltNotice::None,
             volume_pct: OUTPUT_VOLUME_MAX_PCT,
+            input_level_pct: 0,
+            gate_mark_pct: 17,
             shield_effective: true,
             shield_locked: true,
             safe_mode: false,
@@ -102,6 +168,22 @@ impl Default for VoiceView {
 }
 
 impl VoiceView {
+    /// Policy / list equality ignoring the chrome input meter (high-churn RMS).
+    pub fn same_except_meter(&self, other: &Self) -> bool {
+        self.mic_muted == other.mic_muted
+            && self.self_mic == other.self_mic
+            && self.transmit_halt == other.transmit_halt
+            && self.volume_pct == other.volume_pct
+            && self.shield_effective == other.shield_effective
+            && self.shield_locked == other.shield_locked
+            && self.safe_mode == other.safe_mode
+            && self.talk_mode == other.talk_mode
+            && self.mic_test == other.mic_test
+            && self.devices == other.devices
+            && self.peers == other.peers
+            && self.peers_hidden == other.peers_hidden
+    }
+
     /// Snapshot `control` for the peers currently in the room.
     pub fn capture<'a>(
         control: &VoiceControl,
@@ -142,11 +224,14 @@ impl VoiceView {
         } else {
             DeviceSnapshot::default()
         };
+        let (input_level_pct, gate_mark_pct) = control.input_meter_pct();
         Self {
             mic_muted: control.mic_muted(),
             self_mic: control.self_mic_state(),
             transmit_halt: control.transmit_halt_notice(),
             volume_pct: control.output_volume_pct(),
+            input_level_pct,
+            gate_mark_pct,
             shield_effective: control.shield_effective(),
             shield_locked: control.shield_locked(),
             safe_mode: control.safe_mode(),
@@ -165,6 +250,8 @@ impl VoiceView {
 pub enum VoiceUiOp {
     /// Flip the microphone; unmuting also asks the voice thread to reopen the transmit gate.
     ToggleMic,
+    /// Absolute mute latch (chrome mic-mode menu). Unmuting requests transmit approval.
+    SetMicMuted(bool),
     /// Flip the adult opt-out of the personal-space shield (no effect for minors).
     ToggleShield,
     /// Change the output volume by this many percent (clamped).
@@ -202,6 +289,18 @@ pub fn apply_op(control: &VoiceControl, op: VoiceUiOp, selected: Option<&str>) {
                 // Clear a stuck Hold first (no-op when Toggle and not held), then mute.
                 control.release_ptt();
                 control.set_mic_muted(true);
+            }
+        }
+        VoiceUiOp::SetMicMuted(want_muted) => {
+            if control.mic_muted() == want_muted {
+                return;
+            }
+            if want_muted {
+                control.release_ptt();
+                control.set_mic_muted(true);
+            } else {
+                control.set_mic_muted(false);
+                control.request_transmit_approval();
             }
         }
         VoiceUiOp::ToggleShield => {

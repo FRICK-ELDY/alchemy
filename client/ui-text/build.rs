@@ -23,7 +23,7 @@ const CELL: u32 = 32;
 const CELL_PAD: u32 = 2;
 const ASCII_BASE: u8 = 0x20;
 const ASCII_COUNT: u32 = 95;
-const ICON_COUNT: u32 = 14;
+const ICON_COUNT: u32 = 21;
 /// Fixed bake resolution: 1 em = this many texels (aspect preserved).
 const PX_PER_EM: f64 = 20.0;
 const RANGE: f64 = 3.0;
@@ -465,7 +465,103 @@ fn icon_sdf(icon: u32, x: f32, y: f32) -> f32 {
             let smile = dist_to_segment(x, y, 0.40, 0.66, 0.60, 0.66) - 0.045;
             -body.min(h1).min(h2).min(eye1).min(eye2).min(smile)
         }
+        // MicMute: capsule + cradle + X (chrome voice).
+        14 => sd_mic_mode(x, y, MicArcStyle::Mute),
+        // MicWhisper: 1 arc.
+        15 => sd_mic_mode(x, y, MicArcStyle::Whisper),
+        // MicNormal: 2 arcs.
+        16 => sd_mic_mode(x, y, MicArcStyle::Normal),
+        // MicShout: 3 arcs.
+        17 => sd_mic_mode(x, y, MicArcStyle::Shout),
+        // MicBroadcast: 3 wider arcs with end ticks.
+        18 => sd_mic_mode(x, y, MicArcStyle::Broadcast),
+        // Speaker: cone + waves (Windows-style output).
+        19 => {
+            let cone1 = dist_to_segment(x, y, 0.22, 0.38, 0.38, 0.28) - 0.045;
+            let cone2 = dist_to_segment(x, y, 0.22, 0.62, 0.38, 0.72) - 0.045;
+            let cone3 = dist_to_segment(x, y, 0.22, 0.38, 0.22, 0.62) - 0.05;
+            let face = dist_to_segment(x, y, 0.38, 0.28, 0.38, 0.72) - 0.045;
+            let w1 = sd_arc_right(x, y, 0.42, 0.50, 0.14, 0.045);
+            let w2 = sd_arc_right(x, y, 0.42, 0.50, 0.26, 0.045);
+            -cone1.min(cone2).min(cone3).min(face).min(w1).min(w2)
+        }
+        // Shield: kite outline (Safe Mode).
+        20 => {
+            let top = dist_to_segment(x, y, 0.22, 0.28, 0.78, 0.28) - 0.055;
+            let r = dist_to_segment(x, y, 0.78, 0.28, 0.62, 0.72) - 0.055;
+            let tip = dist_to_segment(x, y, 0.62, 0.72, 0.50, 0.86) - 0.055;
+            let tip2 = dist_to_segment(x, y, 0.50, 0.86, 0.38, 0.72) - 0.055;
+            let l = dist_to_segment(x, y, 0.38, 0.72, 0.22, 0.28) - 0.055;
+            -top.min(r).min(tip).min(tip2).min(l)
+        }
         _ => -1.0, // outside; keep in sync with ICON_COUNT
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MicArcStyle {
+    Mute,
+    Whisper,
+    Normal,
+    Shout,
+    Broadcast,
+}
+
+/// Resonite-like mic capsule + range arcs (or mute X).
+fn sd_mic_mode(x: f32, y: f32, style: MicArcStyle) -> f32 {
+    // Capsule body (vertical pill) sitting in a U cradle.
+    let body = sd_capsule_v(x, y, 0.50, 0.52, 0.11, 0.20);
+    let cradle_l = dist_to_segment(x, y, 0.34, 0.68, 0.34, 0.78) - 0.045;
+    let cradle_b = dist_to_segment(x, y, 0.34, 0.78, 0.66, 0.78) - 0.045;
+    let cradle_r = dist_to_segment(x, y, 0.66, 0.78, 0.66, 0.68) - 0.045;
+    let stem = dist_to_segment(x, y, 0.50, 0.78, 0.50, 0.88) - 0.04;
+    let base = -body.min(cradle_l).min(cradle_b).min(cradle_r).min(stem);
+
+    match style {
+        MicArcStyle::Mute => {
+            let x1 = dist_to_segment(x, y, 0.34, 0.14, 0.66, 0.34) - 0.05;
+            let x2 = dist_to_segment(x, y, 0.66, 0.14, 0.34, 0.34) - 0.05;
+            base.min(-x1.min(x2))
+        }
+        MicArcStyle::Whisper => {
+            let a1 = sd_arc_top(x, y, 0.50, 0.42, 0.16, 0.045);
+            base.min(-a1)
+        }
+        MicArcStyle::Normal => {
+            let a1 = sd_arc_top(x, y, 0.50, 0.42, 0.14, 0.045);
+            let a2 = sd_arc_top(x, y, 0.50, 0.42, 0.24, 0.045);
+            base.min(-a1.min(a2))
+        }
+        MicArcStyle::Shout => {
+            let a1 = sd_arc_top(x, y, 0.50, 0.40, 0.12, 0.04);
+            let a2 = sd_arc_top(x, y, 0.50, 0.40, 0.20, 0.04);
+            let a3 = sd_arc_top(x, y, 0.50, 0.40, 0.28, 0.04);
+            base.min(-a1.min(a2).min(a3))
+        }
+        MicArcStyle::Broadcast => {
+            let a1 = sd_arc_top(x, y, 0.50, 0.38, 0.14, 0.04);
+            let a2 = sd_arc_top(x, y, 0.50, 0.38, 0.24, 0.04);
+            let a3 = sd_arc_top(x, y, 0.50, 0.38, 0.34, 0.04);
+            let t1 = dist_to_segment(x, y, 0.18, 0.30, 0.18, 0.38) - 0.035;
+            let t2 = dist_to_segment(x, y, 0.82, 0.30, 0.82, 0.38) - 0.035;
+            base.min(-a1.min(a2).min(a3).min(t1).min(t2))
+        }
+    }
+}
+
+/// Vertical capsule centered at (cx, cy); `half_h` along y, `r` radius.
+fn sd_capsule_v(x: f32, y: f32, cx: f32, cy: f32, r: f32, half_h: f32) -> f32 {
+    let y0 = (y - cy).clamp(-half_h, half_h);
+    ((x - cx).hypot(y - cy - y0) - r).abs() - 0.045
+}
+
+/// Right-opening arc (speaker waves); uses the right half of a ring (x ≥ cx).
+fn sd_arc_right(x: f32, y: f32, cx: f32, cy: f32, r: f32, half_w: f32) -> f32 {
+    let ring = sd_ring(x, y, cx, cy, r, half_w);
+    if x < cx {
+        ring + (cx - x)
+    } else {
+        ring
     }
 }
 

@@ -511,14 +511,14 @@ fn build_voice_view(
     if v.shield_locked {
         view.push_label(
             Rect::new(cx, y, cw, 18.0),
-            "P2P OFF (relay). Non-friends <~0.6 m fade. Safe Mode: Hearing / F6 / both context.",
+            "P2P OFF (relay). Non-friends <~0.6 m fade. Safe Mode: shield / F6 / both context.",
             MUTED,
             1.0,
         );
     } else {
         view.push_label(
             Rect::new(cx, y, cw, 18.0),
-            "Non-friends <~0.6 m fade. Safe Mode: Hearing icon / F6 / XR both context.",
+            "Non-friends <~0.6 m fade. Safe Mode: shield icon / F6 / XR both context.",
             MUTED,
             1.0,
         );

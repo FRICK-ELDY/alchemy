@@ -129,6 +129,11 @@ impl SendPreprocessor {
         self.noise_floor_db
     }
 
+    /// Absolute VAD floor used for the chrome noise-gate mark (UI only).
+    pub fn vad_threshold_dbfs(&self) -> f32 {
+        self.cfg.vad_threshold_dbfs
+    }
+
     /// Forget the voice-activity hangover: the talk spurt ended abruptly because the audio was
     /// cut (mute, mic test, closed gate), so the next frames must be judged on their own.
     /// Noise-floor and AGC state are kept (same microphone).

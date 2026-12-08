@@ -28,6 +28,20 @@ pub enum IconId {
     Shop = 12,
     /// Storefront / Market bag (Market mock · x0141).
     Market = 13,
+    /// Mic muted (capsule + X · chrome voice).
+    MicMute = 14,
+    /// Mic whisper (1 arc · stub mode).
+    MicWhisper = 15,
+    /// Mic normal (2 arcs).
+    MicNormal = 16,
+    /// Mic shout (3 arcs · stub mode).
+    MicShout = 17,
+    /// Mic broadcast (wide arcs · stub mode).
+    MicBroadcast = 18,
+    /// Speaker / output (Windows-style · chrome).
+    Speaker = 19,
+    /// Shield (Safe Mode · chrome).
+    Shield = 20,
 }
 
 impl IconId {

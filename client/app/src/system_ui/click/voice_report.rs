@@ -9,10 +9,52 @@ use super::super::*;
 impl SystemUi {
     pub(super) fn click_voice_report(&mut self, hit: WidgetId) -> Option<UiAction> {
         Some(match hit {
-            // Microphone: chrome icon (either state) and the Voice panel button.
+            // Safe Mode: chrome shield (FPS left) and the Voice panel button.
             WidgetId::Hearing | WidgetId::VoiceSafeModeToggle => {
                 UiAction::Voice(VoiceUiOp::ToggleSafeMode)
             }
+            // Chrome mic-mode dropdown open / dismiss (Mute↔Normal applied via menu rows).
+            WidgetId::MicModeOpen => {
+                self.state.mic_mode_menu_open = !self.state.mic_mode_menu_open;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::MicModeMenuDismiss => {
+                self.state.mic_mode_menu_open = false;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
+                UiAction::None
+            }
+            WidgetId::MicModeStub => {
+                // Gray stub row: swallow the click so dismiss does not close the menu.
+                UiAction::None
+            }
+            WidgetId::MicModeMute => {
+                self.state.mic_mode_menu_open = false;
+                self.mark_dash_chrome_dirty();
+                if !self.state.room_tab_allowed() {
+                    self.state.worlds_status = "Join a room to use the microphone".into();
+                    self.state.home_status = "Join a room to use the microphone".into();
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                    return Some(UiAction::None);
+                }
+                return Some(UiAction::Voice(VoiceUiOp::SetMicMuted(true)));
+            }
+            WidgetId::MicModeNormal => {
+                self.state.mic_mode_menu_open = false;
+                self.mark_dash_chrome_dirty();
+                if !self.state.room_tab_allowed() {
+                    self.state.worlds_status = "Join a room to use the microphone".into();
+                    self.state.home_status = "Join a room to use the microphone".into();
+                    self.mark_dash_form_dirty();
+                    self.rebuild();
+                    return Some(UiAction::None);
+                }
+                return Some(UiAction::Voice(VoiceUiOp::SetMicMuted(false)));
+            }
+            // Voice panel mic button (and legacy chrome Mic/MicOff ids).
             WidgetId::Mic | WidgetId::MicOff | WidgetId::VoiceMicToggle => {
                 if !self.state.room_tab_allowed() {
                     // The mic only exists inside a room (a new voice bus starts muted anyway).

@@ -148,37 +148,67 @@ fn the_shield_button_is_live_only_for_adults() {
 }
 
 #[test]
-fn safe_mode_is_reachable_from_voice_and_chrome_hearing() {
+fn safe_mode_is_reachable_from_voice_and_chrome_shield() {
     let mut ui = voice_room_ui();
     let safe = page_hit_rect(&ui, WidgetId::VoiceSafeModeToggle).expect("safe mode");
     assert_eq!(
         ui.on_click(safe.x + 1.0, safe.y + 1.0),
         UiAction::Voice(VoiceUiOp::ToggleSafeMode)
     );
-    let hearing = chrome_hit_rect(&ui, WidgetId::Hearing).expect("hearing");
+    let shield = chrome_hit_rect(&ui, WidgetId::Hearing).expect("shield");
+    let chrome = ui.chrome_overlay().expect("chrome");
+    let fps = chrome
+        .meta
+        .iter()
+        .zip(chrome.paint.prims.iter())
+        .find(|(m, _)| {
+            m.label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str().contains("FPS"))
+        })
+        .map(|(_, p)| p.rect)
+        .expect("fps label");
+    assert!(
+        shield.x + shield.w <= fps[0] + 1.0,
+        "shield should sit left of FPS"
+    );
     assert_eq!(
-        ui.on_click(hearing.x + 1.0, hearing.y + 1.0),
+        ui.on_click(shield.x + 1.0, shield.y + 1.0),
         UiAction::Voice(VoiceUiOp::ToggleSafeMode)
     );
 }
 
 #[test]
-fn the_chrome_mic_follows_the_state_and_needs_a_room() {
+fn the_chrome_mic_mode_menu_selects_mute_normal_and_stubs_stay_gray() {
     let mut ui = voice_room_ui();
-    // Muted (default): the muted icon is the live target; either id toggles the mic.
-    let r = chrome_hit_rect(&ui, WidgetId::MicOff).expect("muted icon");
-    assert!(!chrome_has_hit(&ui, WidgetId::Mic));
-    assert_eq!(
-        ui.on_click(r.x + 1.0, r.y + 1.0),
-        UiAction::Voice(VoiceUiOp::ToggleMic)
-    );
-    ui.state.voice.mic_muted = false;
-    ui.state.voice.self_mic = crate::voice_control::SelfMicState::Ready;
-    ui.rebuild();
-    assert!(chrome_has_hit(&ui, WidgetId::Mic));
-    assert!(!chrome_has_hit(&ui, WidgetId::MicOff));
+    let open = chrome_hit_rect(&ui, WidgetId::MicModeOpen).expect("mic mode");
+    assert!(!ui.state.mic_mode_menu_open);
+    assert_eq!(ui.on_click(open.x + 1.0, open.y + 1.0), UiAction::None);
+    assert!(ui.state.mic_mode_menu_open);
+    assert!(chrome_has_hit(&ui, WidgetId::MicModeMute));
+    assert!(chrome_has_hit(&ui, WidgetId::MicModeNormal));
+    // Whisper / Shout / Broadcast share MicModeStub (gray; click is a no-op).
+    let stub_hits = ui
+        .chrome_overlay()
+        .expect("chrome")
+        .hits
+        .iter()
+        .filter(|h| h.widget == WidgetId::MicModeStub)
+        .count();
+    assert_eq!(stub_hits, 3, "three stub modes");
+    let stub = chrome_hit_rect(&ui, WidgetId::MicModeStub).expect("stub");
+    assert_eq!(ui.on_click(stub.x + 1.0, stub.y + 1.0), UiAction::None);
+    assert!(ui.state.mic_mode_menu_open, "stub click keeps the menu open");
 
-    // Outside a room the mic does not exist: no action, with an explanation.
+    // Selecting Normal while muted unmutes.
+    let normal = chrome_hit_rect(&ui, WidgetId::MicModeNormal).expect("normal");
+    assert_eq!(
+        ui.on_click(normal.x + 1.0, normal.y + 1.0),
+        UiAction::Voice(VoiceUiOp::SetMicMuted(false))
+    );
+    assert!(!ui.state.mic_mode_menu_open);
+
+    // Outside a room: open menu, pick Normal → status, no voice op.
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
@@ -187,8 +217,10 @@ fn the_chrome_mic_follows_the_state_and_needs_a_room() {
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
-    let r = chrome_hit_rect(&ui, WidgetId::MicOff).expect("icon");
-    assert_eq!(ui.on_click(r.x + 1.0, r.y + 1.0), UiAction::None);
+    let open = chrome_hit_rect(&ui, WidgetId::MicModeOpen).expect("icon");
+    ui.on_click(open.x + 1.0, open.y + 1.0);
+    let normal = chrome_hit_rect(&ui, WidgetId::MicModeNormal).expect("normal");
+    assert_eq!(ui.on_click(normal.x + 1.0, normal.y + 1.0), UiAction::None);
     assert!(ui.state.home_status.contains("Join a room"));
 }
 

@@ -8,6 +8,18 @@ use super::super::*;
 
 impl SystemUi {
     pub(super) fn click_nav(&mut self, hit: WidgetId) -> Option<UiAction> {
+        if matches!(
+            hit,
+            WidgetId::TabHome
+                | WidgetId::TabInventory
+                | WidgetId::TabRoom
+                | WidgetId::TabSettings
+                | WidgetId::TabWorlds
+                | WidgetId::TabExit
+                | WidgetId::Volume
+        ) {
+            self.state.mic_mode_menu_open = false;
+        }
         Some(match hit {
             // Retired from top chrome (x0140); keep arm for exhaustiveness.
             WidgetId::CloseSession => UiAction::None,

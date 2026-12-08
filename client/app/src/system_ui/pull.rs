@@ -188,7 +188,20 @@ impl SystemUi {
             .voice
             .reports
             .snapshot_with(|| shared.get_world_url(), now);
-        if view == self.state.voice && report == self.state.report {
+        let report_same = report == self.state.report;
+        let policy_same = view.same_except_meter(&self.state.voice);
+        let meter_same = view.input_level_pct == self.state.voice.input_level_pct
+            && view.gate_mark_pct == self.state.voice.gate_mark_pct;
+        if policy_same && report_same {
+            if meter_same {
+                return false;
+            }
+            // Meter-only: refresh chrome paint without rebuilding the page body (~10 Hz RMS).
+            self.state.voice.input_level_pct = view.input_level_pct;
+            self.state.voice.gate_mark_pct = view.gate_mark_pct;
+            if self.state.open {
+                self.rebuild_chrome_only();
+            }
             return false;
         }
         // A selection that left the room must not keep Mute / Block armed on a stranger row.
