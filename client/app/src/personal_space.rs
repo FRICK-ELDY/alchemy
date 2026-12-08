@@ -11,7 +11,8 @@
 //!   and adults who opted out are exempt; a minor cannot opt out. A non-finite pose is the same.
 //! - Avatar opacity uses the **same** friend trust, viewer tier and shield policy as the voice gain
 //!   ([`VoiceControl::peer_shield`]); a locally **blocked** peer is fully hidden (`0.0`), a muted
-//!   peer is not (mute is audio only).
+//!   peer is not (mute is audio only). **Safe Mode** (x0152 Phase 3) also hides non-friends
+//!   (`0.0`) without writing block bits.
 //! - An entity that Presence does not map to a `sub` is treated as a non-friend, not blocked.
 //!
 //! Non-guarantees: hiding a blocked peer before Presence has mapped its entity (a blocked peer
@@ -26,23 +27,21 @@ use crate::voice_control::VoiceControl;
 
 /// Avatar opacity (`0.0..=1.0`) for a peer already resolved to `sub` (if any).
 ///
-/// `0.0` for a blocked peer regardless of distance; otherwise the proximity shield's
-/// `avatar_opacity` (`0.0` for a non-friend when `distance_m` is `None`: fail-closed).
+/// `0.0` for a blocked peer or a non-friend under Safe Mode, regardless of distance; otherwise
+/// the proximity shield's `avatar_opacity` (`0.0` for a non-friend when `distance_m` is `None`:
+/// fail-closed).
 pub(crate) fn avatar_opacity_for(
     control: &VoiceControl,
     sub: Option<&str>,
     distance_m: Option<f32>,
     now: Instant,
 ) -> f32 {
-    if let Some(sub) = sub {
-        if control.peer_explicit(sub).blocked {
-            return 0.0;
-        }
+    let sub = sub.unwrap_or("");
+    if control.peer_explicit(sub).blocked || control.safe_mode_hides(sub, now) {
+        return 0.0;
     }
     // Unknown identity: friend status cannot be proven, so the cache answers NonFriend.
-    control
-        .peer_shield(sub.unwrap_or(""), distance_m, now)
-        .avatar_opacity
+    control.peer_shield(sub, distance_m, now).avatar_opacity
 }
 
 impl SharedState {
@@ -179,6 +178,19 @@ mod tests {
         assert_eq!(avatar_opacity_for(&c, Some("bob"), Some(5.0), now), 0.0);
         c.restore("bob", SilenceReason::Blocked);
         assert_eq!(avatar_opacity_for(&c, Some("bob"), Some(5.0), now), 1.0);
+    }
+
+    #[test]
+    fn safe_mode_hides_non_friends_but_not_friends() {
+        let c = VoiceControl::default();
+        let now = Instant::now();
+        befriend(&c, "bob", now);
+        c.enter_safe_mode();
+        assert_eq!(avatar_opacity_for(&c, Some("bob"), Some(5.0), now), 1.0);
+        assert_eq!(avatar_opacity_for(&c, Some("carol"), Some(5.0), now), 0.0);
+        assert_eq!(avatar_opacity_for(&c, None, Some(5.0), now), 0.0);
+        c.exit_safe_mode();
+        assert_eq!(avatar_opacity_for(&c, Some("carol"), Some(5.0), now), 1.0);
     }
 
     #[test]

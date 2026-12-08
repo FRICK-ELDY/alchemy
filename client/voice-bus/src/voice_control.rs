@@ -20,11 +20,14 @@
 //!   A peer's friend status comes from [`FriendCache`] (fail-closed: unknown / expired = non-friend).
 //! - Phase 2 (x0152): per-peer volume, speaker flags, talk mode (toggle / hold), self-mic state
 //!   published by the voice thread, and device / mic-test requests consumed on that thread.
+//! - Phase 3 (x0152): Safe Mode overlays non-friend silence (voice + avatar hide) without writing
+//!   individual mute / block bits; exit keeps those choices and leaves the mic OFF. Local block
+//!   persistence is the client's prefs file (this crate only owns the RAM policy).
 //!
-//! Non-guarantees: persistence of mute / block / devices / talk mode (phase 3 for block; devices
-//! stay RAM-only), audio already handed to the OS, unmuting sending audio that was never captured,
-//! where peers stand (callers pass the distance), and host-side state beyond policy + ring
-//! (the client's report flow is its own).
+//! Non-guarantees: persistence of mute / devices / talk mode (RAM only; block persistence lives
+//! outside this crate), audio already handed to the OS, unmuting sending audio that was never
+//! captured, where peers stand (callers pass the distance), and host-side state beyond policy +
+//! ring (the client's report flow is its own).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -32,7 +35,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub use alchemy_audio_core::shield::AgeTier;
-use alchemy_audio_core::shield::{proximity_shield, ProximityShield, ProximityShieldConfig};
+use alchemy_audio_core::shield::{
+    proximity_shield, PeerTrust, ProximityShield, ProximityShieldConfig,
+};
 use alchemy_voice_clip::VoiceClipRingBuffer;
 
 use crate::friend_cache::FriendCache;
@@ -247,6 +252,10 @@ pub struct VoiceControl {
     pending_input: Mutex<Option<DeviceSelectRequest>>,
     pending_output: Mutex<Option<DeviceSelectRequest>>,
     devices: Mutex<DeviceSnapshot>,
+    /// Panic overlay (x0152 Phase 3): non-friends silenced without touching explicit bits.
+    safe_mode: AtomicBool,
+    /// Flush epoch stamped when Safe Mode was last entered (queued audio of newly silenced peers).
+    safe_mode_epoch: AtomicU64,
 }
 
 impl Default for VoiceControl {
@@ -274,6 +283,8 @@ impl Default for VoiceControl {
             pending_input: Mutex::new(None),
             pending_output: Mutex::new(None),
             devices: Mutex::new(DeviceSnapshot::default()),
+            safe_mode: AtomicBool::new(false),
+            safe_mode_epoch: AtomicU64::new(0),
         }
     }
 }
@@ -677,7 +688,7 @@ impl VoiceControl {
     }
 
     /// Forget every local policy entry (sign-out: mute / block are per account) and fall back to
-    /// the fail-closed viewer defaults: minor tier, shield ON.
+    /// the fail-closed viewer defaults: minor tier, shield ON. Clears Safe Mode too (account switch).
     fn reset_policies(&self) {
         self.peers().clear();
         self.speaking_map().clear();
@@ -685,6 +696,8 @@ impl VoiceControl {
         self.shield_enabled.store(true, Ordering::Release);
         self.talk_mode
             .store(TalkMode::Toggle as u8, Ordering::Release);
+        self.safe_mode.store(false, Ordering::Release);
+        self.safe_mode_epoch.store(0, Ordering::Release);
         *self.devices_lock() = DeviceSnapshot::default();
         *self.pending_input.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self
@@ -693,14 +706,71 @@ impl VoiceControl {
             .unwrap_or_else(|p| p.into_inner()) = None;
     }
 
+    // ---- Safe Mode (x0152 Phase 3) -----------------------------------------------------------
+
+    pub fn safe_mode(&self) -> bool {
+        self.safe_mode.load(Ordering::Acquire)
+    }
+
+    /// Panic enter: mute self, end Hold, silence every non-friend (overlay; no explicit bits).
+    /// Idempotent when already on (still forces mic OFF).
+    pub fn enter_safe_mode(&self) {
+        if !self.safe_mode.swap(true, Ordering::AcqRel) {
+            let epoch = self.clock.fetch_add(1, Ordering::AcqRel) + 1;
+            self.safe_mode_epoch.store(epoch, Ordering::Release);
+        }
+        self.release_ptt();
+        self.set_mic_muted(true);
+        self.approve_requested.store(false, Ordering::Release);
+    }
+
+    /// Leave Safe Mode. Explicit mute / block / volumes stay; Hold ends and the microphone is
+    /// forced OFF so exit / a stuck PTT cannot resume send.
+    pub fn exit_safe_mode(&self) {
+        self.safe_mode.store(false, Ordering::Release);
+        self.release_ptt();
+        self.set_mic_muted(true);
+        self.approve_requested.store(false, Ordering::Release);
+    }
+
+    /// Flip Safe Mode; returns whether it is on afterwards.
+    pub fn toggle_safe_mode(&self) -> bool {
+        if self.safe_mode() {
+            self.exit_safe_mode();
+            false
+        } else {
+            self.enter_safe_mode();
+            true
+        }
+    }
+
+    /// Whether Safe Mode currently hides / silences `sub` (non-friend under the overlay).
+    pub fn safe_mode_hides(&self, sub: &str, now: Instant) -> bool {
+        self.safe_mode() && self.friends.trust(sub, now) != PeerTrust::Friend
+    }
+
     pub fn peer_audibility(&self, sub: &str) -> PeerAudibility {
-        match self.peers().get(sub) {
+        let base = match self.peers().get(sub) {
             Some(p) => PeerAudibility {
                 silenced: p.bits != 0,
                 flush_epoch: p.flush_epoch,
                 volume_pct: p.volume_pct,
             },
             None => PeerAudibility::default(),
+        };
+        if !self.safe_mode() {
+            return base;
+        }
+        // Overlay: unknown / non-friend are silenced. Friends keep their explicit bits only.
+        // Lock order: peers (above) released before friends.trust — never hold both.
+        if self.friends.trust(sub, Instant::now()) == PeerTrust::Friend {
+            return base;
+        }
+        let safe_epoch = self.safe_mode_epoch.load(Ordering::Acquire);
+        PeerAudibility {
+            silenced: true,
+            flush_epoch: base.flush_epoch.max(safe_epoch),
+            volume_pct: base.volume_pct,
         }
     }
 
@@ -723,17 +793,18 @@ impl VoiceControl {
 }
 
 /// Leave: stop voice threads, free the live report ring, forget per-room range silencing.
-/// Explicit local mute / block survive (they are per `sub`, not per room). A kept report draft
-/// survives too, by design (explicit "keep for report and leave").
+/// Explicit local mute / block and Safe Mode survive (panic must not clear itself on Leave).
+/// A kept report draft survives too, by design (explicit "keep for report and leave").
 pub fn leave_room(control: &VoiceControl, ring: &Mutex<VoiceClipRingBuffer>) {
     control.end_lifecycle();
     // The next room starts muted with a closed gate (matches a fresh VoiceIo).
     control.reset_transmit();
     control.clear_reason(SilenceReason::OutOfRange);
     // Friend answers belong to the peers of the room that just ended; an in-flight fetch of
-    // it must not repopulate the cache either (x0152).
+    // it must not repopulate the cache either (x0152). Safe Mode then treats everyone as a
+    // non-friend until the next room's fetch confirms friends again (fail-closed).
     control.friends.clear();
-    // Speaking flags are room-local; mute / block / peer volume survive like before.
+    // Speaking flags are room-local; mute / block / peer volume / Safe Mode survive like before.
     control.speaking_map().clear();
     ring.lock().unwrap_or_else(|p| p.into_inner()).leave_room();
 }
@@ -1124,5 +1195,63 @@ mod tests {
         assert!(c.mic_muted());
         assert!(!c.transmit_approval_pending());
         assert!(!c.ptt_held());
+    }
+
+    fn befriend(c: &VoiceControl, sub: &str, now: Instant) {
+        let tok = c.friends.begin_fetch();
+        assert!(c
+            .friends
+            .commit(tok, &[sub.to_owned()], &[sub.to_owned()], now));
+    }
+
+    #[test]
+    fn safe_mode_silences_non_friends_keeps_friends_and_stamps_a_flush() {
+        let c = VoiceControl::default();
+        let now = Instant::now();
+        befriend(&c, "friend", now);
+        c.set_mic_muted(false);
+        c.request_transmit_approval();
+        let before = c.peer_audibility("stranger").flush_epoch;
+        c.enter_safe_mode();
+        assert!(c.safe_mode());
+        assert!(c.mic_muted());
+        assert!(!c.transmit_approval_pending());
+        let stranger = c.peer_audibility("stranger");
+        assert!(stranger.silenced);
+        assert!(stranger.flush_epoch > before);
+        assert!(
+            !c.peer_audibility("friend").silenced,
+            "friends stay audible under Safe Mode"
+        );
+        assert!(!c.peer_explicit("stranger").blocked);
+        assert!(!c.peer_explicit("stranger").muted);
+    }
+
+    #[test]
+    fn exiting_safe_mode_keeps_blocks_and_leaves_the_mic_off() {
+        let c = VoiceControl::default();
+        c.silence("rude", SilenceReason::Blocked);
+        c.set_mic_muted(false);
+        c.enter_safe_mode();
+        // A Toggle unmute during Safe Mode must still end muted on exit.
+        c.set_mic_muted(false);
+        c.exit_safe_mode();
+        assert!(!c.safe_mode());
+        assert!(c.mic_muted(), "exit forces mic OFF");
+        assert!(c.peer_explicit("rude").blocked);
+        assert!(c.peer_audibility("rude").silenced);
+        assert!(!c.peer_audibility("stranger").silenced);
+    }
+
+    #[test]
+    fn leave_keeps_safe_mode_sign_out_clears_it() {
+        let rt = Rt::new();
+        rt.control.enter_safe_mode();
+        rt.on_room_left();
+        assert!(rt.control.safe_mode(), "Leave must not clear panic");
+        assert!(rt.control.peer_audibility("anyone").silenced);
+        rt.on_sign_out();
+        assert!(!rt.control.safe_mode());
+        assert!(!rt.control.peer_audibility("anyone").silenced);
     }
 }

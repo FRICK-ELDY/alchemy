@@ -136,7 +136,7 @@ pub fn build_nameplates(
             continue;
         };
         let explicit = control.peer_explicit(&sub);
-        if explicit.blocked {
+        if explicit.blocked || control.safe_mode_hides(&sub, now) {
             continue;
         }
         // Match fully hidden avatars only. Soft personal-space fade still shows the plate so

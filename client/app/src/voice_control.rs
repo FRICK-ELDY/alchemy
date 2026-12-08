@@ -2,11 +2,12 @@
 //!
 //! Guarantees: [`VoiceRuntime::on_room_left`] ends every running voice thread and frees the report
 //! ring ([`alchemy_voice_bus::voice_control::leave_room`]) while recent report participants stay;
-//! [`VoiceRuntime::on_sign_out`] additionally forgets the per-account policy, the ring's draft
-//! ([`alchemy_voice_bus::voice_control::sign_out`]) and the report flow. Policy semantics are
-//! [`VoiceControl`]'s.
+//! [`VoiceRuntime::on_sign_out`] additionally forgets the per-account RAM policy, the ring's draft
+//! ([`alchemy_voice_bus::voice_control::sign_out`]) and the report flow. Persisted blocks are
+//! re-applied on sign-in via [`VoiceRuntime::apply_persisted_blocks`] (x0152 Phase 3). Policy
+//! semantics are [`VoiceControl`]'s.
 //!
-//! Non-guarantees: persistence across restarts (RAM only).
+//! Non-guarantees: mute / Safe Mode / devices across restarts (per-account block list only).
 
 use std::sync::{Arc, Mutex};
 
@@ -17,6 +18,7 @@ pub use alchemy_voice_bus::voice_control::{
 };
 use alchemy_voice_clip::{VoiceClipConfig, VoiceClipRingBuffer};
 
+use crate::voice_block_prefs;
 use crate::voice_report::ReportFlow;
 
 /// Everything the voice bus keeps in [`crate::scene::SharedState`].
@@ -46,7 +48,7 @@ impl VoiceRuntime {
     }
 
     /// Leave: stop voice threads, free the live report ring, forget per-room range silencing.
-    /// Explicit local mute / block survive (they are per `sub`, not per room).
+    /// Explicit local mute / block and Safe Mode survive (they are per `sub` / panic overlay).
     pub fn on_room_left(&self) {
         leave_room(&self.control, &self.ring);
         // Recent participants stay (metadata only) so a report remains possible after Leave; a
@@ -54,12 +56,18 @@ impl VoiceRuntime {
         self.reports.on_room_left();
     }
 
-    /// Sign-out / account switch: everything of [`Self::on_room_left`], plus the per-account local
-    /// policy and any explicit report draft held by the ring.
+    /// Sign-out / account switch: everything of [`Self::on_room_left`], plus the per-account RAM
+    /// policy and any explicit report draft held by the ring. Disk blocks stay under that account
+    /// key and are applied again only on the next sign-in.
     pub fn on_sign_out(&self) {
         sign_out(&self.control, &self.ring);
         // Participants, kept draft and dialog belong to the account that just signed out.
         self.reports.reset();
+    }
+
+    /// Load this account's persisted blocks into RAM (call on sign-in / age-tier latch).
+    pub fn apply_persisted_blocks(&self, account_sub: &str) {
+        voice_block_prefs::apply_to(&self.control, account_sub);
     }
 }
 
@@ -102,5 +110,16 @@ mod tests {
         rt.on_sign_out();
         assert_eq!(rt.control.viewer_tier(), AgeTier::Minor);
         assert!(!rt.control.peer_explicit("bob").muted);
+    }
+
+    #[test]
+    fn sign_out_does_not_reapply_blocks_without_sign_in() {
+        let rt = VoiceRuntime::default();
+        rt.control.silence("bob", SilenceReason::Blocked);
+        rt.on_sign_out();
+        assert!(
+            !rt.control.peer_explicit("bob").blocked,
+            "RAM clear only; disk apply waits for the next account sign-in"
+        );
     }
 }

@@ -12,6 +12,7 @@ pub enum WidgetId {
     Mic,
     MicOff,
     Volume,
+    /// Top chrome: Safe Mode panic toggle (x0152 Phase 3); works without opening Room → Voice.
     Hearing,
     /// Top chrome: not signed in → open login/register.
     ChromeLoginRegister,
@@ -44,6 +45,8 @@ pub enum WidgetId {
     VoiceMicToggle,
     /// Room → Voice: personal-space shield toggle (adult opt-out; locked for minors).
     VoiceShieldToggle,
+    /// Room → Voice: Safe Mode panic toggle (x0152 Phase 3).
+    VoiceSafeModeToggle,
     /// Room → Voice: output volume `-` / `+`.
     VoiceVolumeDec,
     VoiceVolumeInc,
