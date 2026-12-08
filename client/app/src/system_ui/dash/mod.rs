@@ -50,7 +50,9 @@ pub(crate) use self::report::{build_report_view, report_pick_index, report_reaso
 use self::room::room_save_status_is_progress;
 pub use self::room::INTENT_BIND_PENDING_STATUS;
 pub(crate) use self::room::{build_room_view, voice_peer_row_index};
-pub(crate) use self::settings::build_settings_view;
+pub(crate) use self::settings::{
+    build_settings_view, settings_input_device_index, settings_output_device_index,
+};
 pub(crate) use self::tos::build_tos_reconsent_view;
 pub(crate) use self::worlds::{
     build_federation_stub_view, build_main_hub_view, build_step1_operator_view,
@@ -437,6 +439,15 @@ mod tests {
             .any(|hit| hit.widget == WidgetId::HomeJoinRoom));
     }
 
+    /// Scroll so Advanced room (RoomId / Join / Start) stays in the clipped panel.
+    /// Safety + Voice sit below that block (x0152), so `settings_max_scroll()` alone
+    /// parks the viewport on Voice and clips Advanced away.
+    fn scroll_settings_to_advanced_room(state: &mut DashState) {
+        let max = state.settings_max_scroll();
+        let tail = metrics::SETTINGS_SAFETY_H + metrics::settings_voice_h(state) + 24.0;
+        state.settings_scroll = (max - tail).clamp(0.0, max);
+    }
+
     #[test]
     fn settings_advanced_has_join_start_when_signed_in() {
         let mut state = DashState {
@@ -448,7 +459,7 @@ mod tests {
             home_logged_in_as: Some("alice".into()),
             ..Default::default()
         };
-        state.settings_scroll = state.settings_max_scroll();
+        scroll_settings_to_advanced_room(&mut state);
         let view = settings_view(&state);
         assert!(view
             .hits
@@ -481,7 +492,7 @@ mod tests {
             home_session_actions_enabled: false,
             ..Default::default()
         };
-        state.settings_scroll = state.settings_max_scroll();
+        scroll_settings_to_advanced_room(&mut state);
         let view = settings_view(&state);
         assert!(view
             .hits

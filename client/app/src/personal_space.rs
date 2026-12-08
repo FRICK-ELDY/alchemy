@@ -66,6 +66,46 @@ impl SharedState {
         self.distance_to_entity_m(entity_id)
     }
 
+    /// World positions of remote `user_root` entities for nameplates (x0152 Phase 2).
+    ///
+    /// Walks Presence peers (bounded) rather than every world entity. Uses display poses when
+    /// available so the plate tracks what is drawn. Local root excluded.
+    pub(crate) fn remote_nameplate_anchors(&self) -> Vec<(u32, glam::Vec3)> {
+        let local_root = self.local_user_root();
+        let ids: Vec<u32> = {
+            let Ok(peers) = self.presence_peer_entities.lock() else {
+                return Vec::new();
+            };
+            peers
+                .values()
+                .copied()
+                .filter(|&id| {
+                    crate::scene::is_user_root_entity(id)
+                        && (local_root == crate::scene::LOCAL_USER_ROOT_UNSET || id != local_root)
+                })
+                .collect()
+        };
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let wires: Vec<(u32, crate::scene::EntityPose)> = {
+            let Ok(world) = self.world.lock() else {
+                return Vec::new();
+            };
+            ids.into_iter()
+                .filter_map(|id| world.entities.get(&id).map(|wire| (id, *wire)))
+                .collect()
+        };
+        wires
+            .into_iter()
+            .filter_map(|(id, wire)| {
+                let (display, _) = self.display_pose_for_draw(id, wire);
+                let p = display.position();
+                p.is_finite().then_some((id, p))
+            })
+            .collect()
+    }
+
     /// Opacity to draw the remote avatar `entity_id` with, given its current display distance to
     /// the local viewpoint. See the module docs for the rules.
     ///

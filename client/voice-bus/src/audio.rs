@@ -31,8 +31,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use alchemy_audio_io::backend::{DeviceEvent, OutputHealth};
-use alchemy_audio_io::engine::VoiceIo;
+use alchemy_audio_io::backend::{DeviceEvent, DeviceSelector, OutputHealth};
+use alchemy_audio_io::engine::{StreamState, VoiceIo};
+use alchemy_audio_io::error::Direction;
+use alchemy_audio_io::gate::GateState;
 use alchemy_audio_io::FRAME_SAMPLES;
 use alchemy_protocol::{
     audio_key, audio_wildcard_key, validate_audio_sender_sub, validate_room_id, validate_wire_cap,
@@ -47,6 +49,7 @@ use alchemy_audio_io::gate::BlockReason;
 use crate::audio_env::VoiceEnv;
 use crate::audio_rx::{DropReason, RingSlot, RxConfig, RxPipeline};
 use crate::audio_tx::{AudioSink, SinkError, TxPath, TxStep};
+use crate::voice_control::{DeviceRow, DeviceSelectRequest, DeviceSnapshot, MAX_DEVICE_ROWS};
 use crate::GATE_LOG_INTERVAL;
 
 /// Room-wide receive queue (samples). Full ⇒ the oldest sample is dropped.
@@ -342,6 +345,10 @@ pub(crate) fn voice_tick(
             log::warn!("voice: transmit approval refused: {err}");
         }
     }
+    let want_test = env.control().mic_test_wanted();
+    if io.mic_test() != want_test {
+        io.set_mic_test(want_test);
+    }
     let step = tx.step(io, env, sink, Instant::now());
     if step == TxStep::RelayLost {
         // Put failed while live: control is already muted; close the gate so reconnect + unmute
@@ -363,7 +370,65 @@ pub(crate) fn voice_tick(
     if active {
         io.play_stereo(out_l, out_r);
     }
+    publish_self_mic_from_io(env, io);
     step
+}
+
+fn publish_self_mic_from_io(env: &dyn VoiceEnv, io: &VoiceIo) {
+    let gate = io.gate_state();
+    let gate_open = matches!(gate, GateState::Open);
+    let unavailable = match gate {
+        GateState::Closed(BlockReason::InputDeviceLost)
+        | GateState::Closed(BlockReason::PermissionDenied)
+        | GateState::Closed(BlockReason::NoInputDevice)
+        | GateState::Closed(BlockReason::RelayLost) => true,
+        _ => !io.input_state().is_active() && !env.control().mic_muted(),
+    };
+    env.control()
+        .publish_self_mic(gate_open, unavailable, env.control().local_speaking());
+}
+
+fn to_device_selector(req: DeviceSelectRequest) -> DeviceSelector {
+    match req {
+        DeviceSelectRequest::Default => DeviceSelector::Default,
+        DeviceSelectRequest::ById(id) => DeviceSelector::ById(id),
+    }
+}
+
+fn refresh_device_snapshot(env: &dyn VoiceEnv, io: &mut VoiceIo) {
+    let Ok(list) = io.list_devices() else {
+        return;
+    };
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for d in list {
+        let row = DeviceRow {
+            id: d.id,
+            name: d.name,
+            is_default: d.is_default,
+        };
+        match d.direction {
+            Direction::Input if inputs.len() < MAX_DEVICE_ROWS => inputs.push(row),
+            Direction::Output if outputs.len() < MAX_DEVICE_ROWS => outputs.push(row),
+            _ => {}
+        }
+    }
+    let selected_input_id = match io.input_state() {
+        StreamState::Active(info) => Some(info.device_id.clone()),
+        _ => None,
+    };
+    let selected_output_id = match io.output_state() {
+        StreamState::Active(info) => Some(info.device_id.clone()),
+        _ => None,
+    };
+    env.control().publish_devices(DeviceSnapshot {
+        inputs,
+        outputs,
+        selected_input_id,
+        selected_output_id,
+        mic_test: io.mic_test(),
+        ..DeviceSnapshot::default()
+    });
 }
 
 /// First wait after a playback reopen attempt; doubles per attempt up to [`REOPEN_BACKOFF_MAX`].
@@ -544,6 +609,32 @@ fn maintenance(
     }
     if input_lost {
         log::warn!("voice io: capture stream lost");
+        env.control().release_ptt();
+        env.control().set_mic_muted(true);
+    }
+    let mut need_devices = env.control().take_device_refresh();
+    if let Some(req) = env.control().take_pending_input() {
+        let prefer_default = matches!(req, DeviceSelectRequest::Default);
+        match io.select_input(to_device_selector(req)) {
+            Ok(()) => env.control().set_prefer_default_input(prefer_default),
+            Err(err) => log::warn!("voice: select_input failed: {err}"),
+        }
+        // Gate closes on input change; Toggle and Hold must both re-unmute explicitly.
+        env.control().release_ptt();
+        env.control().set_mic_muted(true);
+        need_devices = true;
+    }
+    if let Some(req) = env.control().take_pending_output() {
+        let prefer_default = matches!(req, DeviceSelectRequest::Default);
+        match io.select_output(to_device_selector(req)) {
+            Ok(()) => env.control().set_prefer_default_output(prefer_default),
+            Err(err) => log::warn!("voice: select_output failed: {err}"),
+        }
+        need_devices = true;
+    }
+    // `list_devices` is not real-time safe — only when Settings asked or after a select.
+    if need_devices {
+        refresh_device_snapshot(env, io);
     }
     if let Some(session) = session_watch {
         relay.poll(session, env, io);
@@ -555,6 +646,7 @@ fn maintenance(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .prune(now);
+    publish_self_mic_from_io(env, io);
 }
 
 #[cfg(test)]

@@ -118,6 +118,8 @@ pub struct SystemUi {
     worlds_mirror_rev: u64,
     /// When [`Self::pull_voice`] last re-read the voice state (frame-rate throttle).
     voice_pulled_at: Option<std::time::Instant>,
+    /// Settings Voice already asked for one `list_devices` this open (avoid per-frame re-arm).
+    voice_devices_refresh_armed: bool,
     /// Desktop IME composition buffer (x00fa). Painted as field suffix (x0102).
     ime_preedit: String,
     /// Last applied [`ImeSnapshot::generation`] (XR pull).
@@ -150,6 +152,7 @@ impl SystemUi {
             inventory_mirror_rev: 0,
             worlds_mirror_rev: 0,
             voice_pulled_at: None,
+            voice_devices_refresh_armed: false,
             ime_preedit: String::new(),
             ime_snap_gen: 0,
             pending_ime_injects: Vec::new(),

@@ -158,6 +158,7 @@ fn the_chrome_mic_follows_the_state_and_needs_a_room() {
         UiAction::Voice(VoiceUiOp::ToggleMic)
     );
     ui.state.voice.mic_muted = false;
+    ui.state.voice.self_mic = crate::voice_control::SelfMicState::Ready;
     ui.rebuild();
     assert!(chrome_has_hit(&ui, WidgetId::Mic));
     assert!(!chrome_has_hit(&ui, WidgetId::MicOff));
@@ -186,4 +187,89 @@ fn the_chrome_speaker_opens_room_voice() {
     assert_eq!(ui.on_click(r.x + 1.0, r.y + 1.0), UiAction::None);
     assert_eq!(ui.state.tab, DashTab::Room);
     assert_eq!(ui.state.room_sub_tab, RoomSubTab::Voice);
+}
+
+#[test]
+fn selected_peer_volume_buttons_map_to_ops() {
+    let mut ui = voice_room_ui();
+    ui.state.voice_selected = Some("aaaaaaaa-1".into());
+    ui.state.voice.peers[0].volume_pct = 50;
+    ui.rebuild();
+    let dec = page_hit_rect(&ui, WidgetId::VoicePeerVolumeDec).expect("peer vol -");
+    assert_eq!(
+        ui.on_click(dec.x + 1.0, dec.y + 1.0),
+        UiAction::Voice(VoiceUiOp::PeerVolumeStep(-voice_ui::VOLUME_STEP_PCT))
+    );
+    let inc = page_hit_rect(&ui, WidgetId::VoicePeerVolumeInc).expect("peer vol +");
+    assert_eq!(
+        ui.on_click(inc.x + 1.0, inc.y + 1.0),
+        UiAction::Voice(VoiceUiOp::PeerVolumeStep(voice_ui::VOLUME_STEP_PCT))
+    );
+}
+
+#[test]
+fn speaking_and_muted_peers_paint_status_markers() {
+    let mut ui = voice_room_ui();
+    ui.state.voice.peers[0].speaking = true;
+    ui.state.voice.peers[1].muted = true;
+    ui.rebuild();
+    assert!(
+        page_label_contains(&ui, "[talking]"),
+        "speaking peer must show [talking]"
+    );
+    assert!(
+        page_label_contains(&ui, "[muted]"),
+        "muted peer must show [muted]"
+    );
+}
+
+#[test]
+fn settings_voice_rows_map_to_ops() {
+    use crate::voice_control::{DeviceRow, DeviceSnapshot, TalkMode};
+
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.state.voice.talk_mode = TalkMode::Toggle;
+    ui.state.voice.devices = DeviceSnapshot {
+        inputs: vec![DeviceRow {
+            id: "in-1".into(),
+            name: "Mic A".into(),
+            is_default: true,
+        }],
+        outputs: vec![DeviceRow {
+            id: "out-1".into(),
+            name: "Speakers".into(),
+            is_default: true,
+        }],
+        selected_input_id: None,
+        selected_output_id: None,
+        mic_test: false,
+        ..DeviceSnapshot::default()
+    };
+    scroll_settings_until_hit(&mut ui, WidgetId::SettingsTalkModeToggle);
+
+    let talk = page_hit_rect(&ui, WidgetId::SettingsTalkModeToggle).expect("talk mode");
+    assert_eq!(
+        ui.on_click(talk.x + 1.0, talk.y + 1.0),
+        UiAction::Voice(VoiceUiOp::ToggleTalkMode)
+    );
+    scroll_settings_until_hit(&mut ui, WidgetId::SettingsMicTestToggle);
+    let mic_test = page_hit_rect(&ui, WidgetId::SettingsMicTestToggle).expect("mic test");
+    assert_eq!(
+        ui.on_click(mic_test.x + 1.0, mic_test.y + 1.0),
+        UiAction::Voice(VoiceUiOp::ToggleMicTest)
+    );
+    scroll_settings_until_hit(&mut ui, WidgetId::SettingsInputDefault);
+    assert!(page_has_hit(&ui, WidgetId::SettingsInputDefault));
+    scroll_settings_until_hit(&mut ui, WidgetId::SettingsInputDevice0);
+    assert!(page_has_hit(&ui, WidgetId::SettingsInputDevice0));
+    scroll_settings_until_hit(&mut ui, WidgetId::SettingsOutputDefault);
+    assert!(page_has_hit(&ui, WidgetId::SettingsOutputDefault));
+    scroll_settings_until_hit(&mut ui, WidgetId::SettingsOutputDevice0);
+    assert!(page_has_hit(&ui, WidgetId::SettingsOutputDevice0));
 }

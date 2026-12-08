@@ -408,10 +408,13 @@ fn build_voice_view(
     let mut y = y0;
 
     // Row A: microphone (left) and output volume `[-] 70% [+]` (right).
-    let (mic_label, mic_color) = if v.mic_muted {
-        ("Mic: MUTED - click to unmute", BTN)
-    } else {
-        ("Mic: LIVE - click to mute", ACCENT)
+    // Match chrome: SelfMicState (unmute ∧ gate open), not mic_muted alone.
+    use crate::voice_control::SelfMicState;
+    let (mic_label, mic_color) = match v.self_mic {
+        SelfMicState::Unavailable => ("Mic: UNAVAILABLE", BTN),
+        SelfMicState::Muted => ("Mic: MUTED - click to unmute", BTN),
+        SelfMicState::Ready => ("Mic: READY - click to mute", ACCENT),
+        SelfMicState::Transmitting => ("Mic: SENDING - click to mute", ACCENT),
     };
     push_voice_button(
         view,
@@ -497,8 +500,9 @@ fn build_voice_view(
         None => ("Mute", "Block"),
     };
     let has_sel = selected_row.is_some();
+    let peer_vol = selected_row.map(|p| p.volume_pct).unwrap_or(100);
     view.push_label(
-        Rect::new(cx, y + 9.0, 130.0, 18.0),
+        Rect::new(cx, y + 9.0, 100.0, 18.0),
         format!("In room ({})", v.peers.len() + v.peers_hidden),
         TEXT,
         1.2,
@@ -507,7 +511,7 @@ fn build_voice_view(
         view,
         state,
         WidgetId::VoiceMuteSelected,
-        Rect::new(cx + 140.0, y, 110.0, btn_h),
+        Rect::new(cx + 110.0, y, 88.0, btn_h),
         mute_label,
         BTN,
         has_sel,
@@ -516,7 +520,7 @@ fn build_voice_view(
         view,
         state,
         WidgetId::VoiceBlockSelected,
-        Rect::new(cx + 260.0, y, 110.0, btn_h),
+        Rect::new(cx + 206.0, y, 88.0, btn_h),
         block_label,
         BTN_DANGER,
         has_sel,
@@ -527,19 +531,40 @@ fn build_voice_view(
         view,
         state,
         WidgetId::VoiceReportOpen,
-        Rect::new(cx + 380.0, y, 110.0, btn_h),
+        Rect::new(cx + 302.0, y, 88.0, btn_h),
         "Report...",
         BTN_DANGER,
         true,
     );
     view.push_label(
-        Rect::new(cx + 504.0, y + 9.0, (cw - 504.0).max(0.0), 18.0),
-        match selected_row {
-            Some(p) => format!("Selected: {}", short_sub(&p.sub)),
-            None => "Select someone below".to_owned(),
-        },
+        Rect::new(cx + 400.0, y + 9.0, 36.0, 18.0),
+        "Vol",
         MUTED,
         1.0,
+    );
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoicePeerVolumeDec,
+        Rect::new(cx + 436.0, y, 36.0, btn_h),
+        "-",
+        BTN,
+        has_sel && peer_vol > 0,
+    );
+    view.push_label(
+        Rect::new(cx + 476.0, y + 9.0, 44.0, 18.0),
+        format!("{peer_vol}%"),
+        TEXT,
+        1.0,
+    );
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoicePeerVolumeInc,
+        Rect::new(cx + 520.0, y, 36.0, btn_h),
+        "+",
+        BTN,
+        has_sel && peer_vol < crate::voice_control::OUTPUT_VOLUME_MAX_PCT,
     );
     y += btn_h + 4.0;
 
@@ -560,11 +585,15 @@ fn build_voice_view(
         if peer.friend {
             text.push_str("  [friend]");
         }
-        if peer.muted {
-            text.push_str("  [muted]");
-        }
         if peer.blocked {
             text.push_str("  [blocked]");
+        } else if peer.muted {
+            text.push_str("  [muted]");
+        } else if peer.speaking {
+            text.push_str("  [talking]");
+        }
+        if peer.volume_pct != 100 {
+            text.push_str(&format!("  {}%", peer.volume_pct));
         }
         push_voice_button(view, state, id, rect, text, base, true);
         y += row_h;

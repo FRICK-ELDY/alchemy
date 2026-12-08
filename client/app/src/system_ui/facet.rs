@@ -116,6 +116,26 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::LaserPrimaryMinInc
         | WidgetId::SettingsScrollUp
         | WidgetId::SettingsScrollDown
+        | WidgetId::SettingsTalkModeToggle
+        | WidgetId::SettingsMicTestToggle
+        | WidgetId::SettingsInputDefault
+        | WidgetId::SettingsOutputDefault
+        | WidgetId::SettingsInputDevice0
+        | WidgetId::SettingsInputDevice1
+        | WidgetId::SettingsInputDevice2
+        | WidgetId::SettingsInputDevice3
+        | WidgetId::SettingsInputDevice4
+        | WidgetId::SettingsInputDevice5
+        | WidgetId::SettingsInputDevice6
+        | WidgetId::SettingsInputDevice7
+        | WidgetId::SettingsOutputDevice0
+        | WidgetId::SettingsOutputDevice1
+        | WidgetId::SettingsOutputDevice2
+        | WidgetId::SettingsOutputDevice3
+        | WidgetId::SettingsOutputDevice4
+        | WidgetId::SettingsOutputDevice5
+        | WidgetId::SettingsOutputDevice6
+        | WidgetId::SettingsOutputDevice7
         | WidgetId::SettingsReportOpen
         | WidgetId::SettingsRoomId
         | WidgetId::SettingsJoinRoom
@@ -161,6 +181,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::VoiceShieldToggle
         | WidgetId::VoiceVolumeDec
         | WidgetId::VoiceVolumeInc
+        | WidgetId::VoicePeerVolumeDec
+        | WidgetId::VoicePeerVolumeInc
         | WidgetId::VoicePeerRow0
         | WidgetId::VoicePeerRow1
         | WidgetId::VoicePeerRow2

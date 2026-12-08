@@ -1065,11 +1065,15 @@ impl RxPipeline {
                 } else {
                     1.0
                 };
+                let user_volume = control.peer_user_volume(&st.sub);
+                if st.audible && alchemy_audio_core::speaking::pcm_indicates_speech(&st.pcm) {
+                    control.note_peer_speaking(&st.sub, now);
+                }
                 view.push(PeerFrame {
                     slot,
                     samples: if st.audible { &st.pcm } else { &[] },
                     params: PeerMixParams {
-                        user_volume: 1.0,
+                        user_volume,
                         spatial: CENTER,
                         shield_gain,
                         muted: !st.audible,
@@ -1552,6 +1556,34 @@ mod tests {
             "half {half} must be well below full {full}"
         );
         assert_eq!(peak_at(0), 0.0, "volume 0 is silence");
+    }
+
+    #[test]
+    fn peer_volume_scales_the_final_mix() {
+        fn peak_at(pct: u8) -> f32 {
+            let mut rig = Rig::new();
+            let bob = rig.peer("bob", 2);
+            rig.play(&bob, 0..12);
+            rig.env.control().set_peer_volume_pct("bob", pct);
+            let master = rig.env.control().master_volume();
+            let mut peak = 0.0f32;
+            for _ in 0..12 {
+                rig.rx
+                    .mix_frame(&*rig.env, master, &mut rig.out_l, &mut rig.out_r);
+                for v in rig.out_l.iter().chain(rig.out_r.iter()) {
+                    peak = peak.max(v.abs());
+                }
+            }
+            peak
+        }
+        let full = peak_at(100);
+        let half = peak_at(50);
+        assert!(full > 0.01, "full {full}");
+        assert!(
+            half < full * 0.75,
+            "half {half} must be well below full {full}"
+        );
+        assert_eq!(peak_at(0), 0.0, "peer volume 0 is silence");
     }
 
     #[test]

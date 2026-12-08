@@ -47,6 +47,9 @@ pub enum WidgetId {
     /// Room → Voice: output volume `-` / `+`.
     VoiceVolumeDec,
     VoiceVolumeInc,
+    /// Room → Voice: selected peer volume `-` / `+`.
+    VoicePeerVolumeDec,
+    VoicePeerVolumeInc,
     /// Room → Voice: select a nearby peer (index into the bounded peer list).
     VoicePeerRow0,
     VoicePeerRow1,
@@ -59,6 +62,31 @@ pub enum WidgetId {
     VoiceBlockSelected,
     /// Room → Voice: open the report dialog for the selected peer (picker without a selection).
     VoiceReportOpen,
+    /// Settings → Voice: Toggle ↔ Hold talk mode.
+    SettingsTalkModeToggle,
+    /// Settings → Voice: local mic-test loopback.
+    SettingsMicTestToggle,
+    /// Settings → Voice: pick OS-default input / output.
+    SettingsInputDefault,
+    SettingsOutputDefault,
+    /// Settings → Voice: input device rows (index into the snapshot).
+    SettingsInputDevice0,
+    SettingsInputDevice1,
+    SettingsInputDevice2,
+    SettingsInputDevice3,
+    SettingsInputDevice4,
+    SettingsInputDevice5,
+    SettingsInputDevice6,
+    SettingsInputDevice7,
+    /// Settings → Voice: output device rows.
+    SettingsOutputDevice0,
+    SettingsOutputDevice1,
+    SettingsOutputDevice2,
+    SettingsOutputDevice3,
+    SettingsOutputDevice4,
+    SettingsOutputDevice5,
+    SettingsOutputDevice6,
+    SettingsOutputDevice7,
     /// Settings → Safety: open the report picker (recent participants).
     SettingsReportOpen,
     /// Report dialog (x0154): reason choice, attachment toggles, step buttons, picker rows.

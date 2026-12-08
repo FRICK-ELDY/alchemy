@@ -535,6 +535,18 @@ impl XrFrameCore {
 
         let ctx_l = input.context[0];
         let ctx_r = input.context[1];
+        // Hold-to-talk on the right context button (x0152 Phase 2). When Hold is active the
+        // right button is reserved for PTT and does not open the context radial. Edge-trigger
+        // so switching into Hold while context is already down cannot start send without a
+        // fresh press. Toggle must not call release_ptt on context edges.
+        let hold_talk = shared.voice.control.talk_mode() == crate::voice_control::TalkMode::Hold;
+        if hold_talk {
+            if ctx_r && !self.context_was_down_r {
+                shared.voice.control.set_ptt_held(true);
+            } else if !ctx_r {
+                shared.voice.control.release_ptt();
+            }
+        }
         if !self.ui.state.open {
             if ctx_l && !self.context_was_down_l {
                 let same_hand_close =
@@ -557,7 +569,7 @@ impl XrFrameCore {
                         Some((HandSide::Left, CONTEXT_AIM_PENDING_FRAMES));
                 }
             }
-            if ctx_r && !self.context_was_down_r {
+            if ctx_r && !self.context_was_down_r && !hold_talk {
                 let same_hand_close =
                     self.context_radial.open && self.context_radial.owner == Some(HandSide::Right);
                 if same_hand_close {
@@ -997,6 +1009,21 @@ impl XrFrameCore {
         } else {
             false
         };
+
+        // Official default nameplates (x0152 Phase 2): world-space, Dash-independent.
+        // `boards_tier2` already began the Tier2 atlas when KB / candidates / context packed.
+        let mut boards_tier2_begun = boards_tier2;
+        let anchors = shared.remote_nameplate_anchors();
+        let plates = crate::nameplate::collect_from_shared(shared, &anchors, head_pos);
+        let has_nameplates = !plates.is_empty();
+        crate::nameplate::pack_nameplates_into(
+            &mut self.dash_pack,
+            &plates,
+            &mut self.ui_upload_headers,
+            &mut self.ui_upload_prims,
+            &mut boards_tier2_begun,
+        );
+        let draw_ui_panels = draw_ui_panels || has_nameplates;
 
         let highlight = self.held_grab.or(world_hit_id);
 

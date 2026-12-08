@@ -183,6 +183,7 @@ impl DesktopGpu {
     fn render(
         &mut self,
         ui: &mut SystemUi,
+        shared: &crate::scene::SharedState,
         highlight_entity: Option<u32>,
         lens: &SpatialLensState,
         lens_headers: &[crate::spatial_lens::GpuPanelHeader],
@@ -238,7 +239,8 @@ impl DesktopGpu {
         let ch = UI_CANVAS_H as f32;
         let mut dash_screen_storage: Option<u32> = None;
 
-        // Dash and boards Tier2 atlases are separate (issue #316); begin only the one packing.
+        // Dash and boards Tier2 atlases are separate (issue #316); begin boards at most once.
+        let mut boards_tier2_begun = false;
         if ui.state.open {
             let key = ui.dash_pack_key(cw, ch, cw, ch);
             let panel_index = upload_headers.len() as u16;
@@ -254,6 +256,7 @@ impl DesktopGpu {
             upload_prims.extend_from_slice(&dash_pack.prims);
         } else if let (Some(layout), Some((center, orient))) = (context_view, context_board) {
             dash_pack.begin_boards_tier2_frame();
+            boards_tier2_begun = true;
             let (bw, bh) = context_radial::context_board_size(cw, ch);
             let panel_index = upload_headers.len() as u16;
             let prim_start = upload_prims.len() as u32;
@@ -271,6 +274,20 @@ impl DesktopGpu {
                 upload_headers.push(h);
             }
             upload_prims.extend_from_slice(&dash_pack.prims);
+        }
+
+        // Official default nameplates (x0152 Phase 2): world-space boards, Dash-independent.
+        {
+            let anchors = shared.remote_nameplate_anchors();
+            let eye_pos = eye.position();
+            let plates = crate::nameplate::collect_from_shared(shared, &anchors, eye_pos);
+            crate::nameplate::pack_nameplates_into(
+                dash_pack,
+                &plates,
+                upload_headers,
+                upload_prims,
+                &mut boards_tier2_begun,
+            );
         }
 
         let mut encoder =
@@ -765,6 +782,8 @@ impl App {
         self.clear_grab_attach();
         self.grab_down = false;
         self.keys_down.clear();
+        // Held PTT must not survive Desktop↔XR ownership flips (x0152 Phase 2).
+        self.shared.voice.control.release_ptt();
         self.ui.clear_pointer();
         self.shared.clear_move_intent();
         #[cfg(feature = "xr-emulator")]
@@ -1784,6 +1803,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.set_look_capture(false);
+                // Hold-to-talk must not keep transmitting after focus loss (x0152 Phase 2).
+                self.shared.voice.control.release_ptt();
                 // Companion + active text focus: focus flickers during SendInput / HMD
                 // overlay. Keep preedit + candidate strip so XR does not lose the band.
                 // Solo / no-focus: clear as before (stale composition must not linger).
@@ -1985,6 +2006,36 @@ impl ApplicationHandler for App {
                         self.keys_down.insert(code);
                     } else {
                         self.keys_down.remove(&code);
+                    }
+                    // Talk binding (x0152): V while Dash is not accepting text (paste keeps V).
+                    // Hold: press unmute+approve, release clears. Toggle: edge ToggleMic.
+                    // Release always clears Hold so Ctrl/text-focus mid-press cannot stick transmit.
+                    if code == KeyCode::KeyV {
+                        if pressed
+                            && self.owns_input()
+                            && !shortcut_chord
+                            && !self.ui.accepts_text_input()
+                        {
+                            use crate::system_ui::voice_ui::{self, VoiceUiOp};
+                            use crate::voice_control::TalkMode;
+                            match self.shared.voice.control.talk_mode() {
+                                // Ignore OS key-repeat: release_ptt from focus/device loss must
+                                // not be undone by a repeat while V is still physically down.
+                                TalkMode::Hold if !event.repeat => {
+                                    self.shared.voice.control.set_ptt_held(true);
+                                }
+                                TalkMode::Toggle if !event.repeat => {
+                                    voice_ui::apply_op(
+                                        &self.shared.voice.control,
+                                        VoiceUiOp::ToggleMic,
+                                        None,
+                                    );
+                                }
+                                TalkMode::Hold | TalkMode::Toggle => {}
+                            }
+                        } else if !pressed {
+                            self.shared.voice.control.release_ptt();
+                        }
                     }
                     if pressed && shortcut_chord {
                         let dash_text = self.ui.state.open
@@ -2303,6 +2354,7 @@ impl ApplicationHandler for App {
                     let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
                     match gpu.render(
                         &mut self.ui,
+                        &self.shared,
                         highlight,
                         &self.spatial_lens,
                         &self.spatial_headers,

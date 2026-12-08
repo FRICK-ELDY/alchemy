@@ -32,7 +32,7 @@
 |:---|:---|:---|
 | 0 | Slice + 目次 | **done** |
 | 1 | フレンド判定キャッシュ + 近接シールド描画／音声結合 + Dash 音声／ミュート／minor ロック UI + テスト | **done** |
-| 2 | 話者インジケータ + 自マイク常時表示 + PTT / デバイス選択 / マイクテスト + 参加者別音量 + テスト | planned |
+| 2 | 話者インジケータ + Dash マイク状態拡張 + PTT / デバイス選択 / マイクテスト + 参加者別音量 + 既定ネームプレート + テスト | **done** |
 | 3 | Safe Mode + ローカル永続ブロック + テスト | planned |
 
 ### Phase 1 実装メモ（done）
@@ -52,11 +52,29 @@
 - Mute は音声のみ、Block は音声＋アバター非表示。いずれも `sub` 単位でサインアウトまで保持（永続化は Phase 3）。
 - 参加者リストは 6 行まで（960×540 の固定キャンバスに収まる数）（超過分は件数のみ）。表示名は Presence に無いため `sub` 先頭 8 文字。
 
+### Phase 2 実装メモ（done）
+
+**入れたもの**
+
+- **話者インジケータ**: 送信側は VAD `speaking`、受信側はフレーム到着＋ PCM RMS（`audio-core::speaking`）。`VoiceControl` が hangover 付きで公開し、Dash 参加者行に `[talking]` / `[muted]`、公式既定ネームプレート（ワールド空間ビルボード・`sub` 先頭 8 文字）にも反映する。
+- **自マイク状態**: voice スレッドが gate / デバイス / speaking から `SelfMicState`（Muted / Ready / Transmitting / Unavailable）を publish。Dash 上部バーのマイクアイコンが追従（送信中＝ unmute ∧ gate Open）。Desktop 常時 HUD は作らない。
+- **PTT**: `TalkMode::{Toggle,Hold}`。Desktop `V`（テキスト入力中は無効；Toggle 時は edge `ToggleMic`、Hold 時は press/release）、XR 右 `context`（Hold 時は edge で PTT・ラジアル抑止）。Hold 切替時は mute し直し、既に押下中の context では送信を開始しない。chrome / Room のマイクボタンは Hold 中もラッチ unmute 可能（明示操作；PTT と併存）。フォーカス喪失・ownership 切替・デバイス切替・Leave / RelayLost で Hold 解除＋マイク mute（再開しない）。
+- **デバイス選択・マイクテスト**: Settings の Voice 節。UI → `VoiceControl` リクエスト → voice スレッド maintenance が `VoiceIo` を操作。マイクテストは送信経路に載せない（既存 audio-io 契約）。
+- **参加者別音量**: `0..=100%`、選択行の `-` / `+`。最終ミックスの `user_volume` に配線。Leave では保持、sign-out で破棄。
+- **ネームプレート差し替えフック**: `NameplateProvider` + `DefaultNameplateProvider`。近い順に最大 8。ブロック／shield 完全非表示（opacity 0）はプレートなし；近接の半透明フェード中は talking/mute 可読のためプレートを残す。Inspector / CustomUIX からのユーザー作成は **Feel U2 へ委譲**（本 Phase では公式既定のみ）。
+
+**意図的な非スコープ**
+
+- Safe Mode・ローカル永続ブロック（Phase 3）。
+- Desktop 画面へのユーザーコンポーネント HUD・カスタムネームプレート（U2）。
+- デバイス／TalkMode の永続化（RAM のみ）。
+- 「未成年の公開音声は相互フレンド限定」（公開時要件・クローズドαでは送信側を絞れない）。
+- ステレオ定位・距離ロールオフ（`SpatialParams` は中央固定のまま）。
+
 **未実装（後続 Phase / 公開前要件）**
 
-- Phase 2 / 3 の全項目（話者インジケータ・マイク常時表示・PTT・デバイス選択・参加者別音量・Safe Mode・永続ブロック）。
-- 「未成年の公開音声は相互フレンド限定」は公開時要件であり、クローズドα（部屋共有鍵）では送信側を絞れないため本 Phase では**実装しない**（保証しない欄のとおり）。
-- ステレオ定位・距離ロールオフ（`SpatialParams` は中央固定のまま。シールドのみ掛ける）。
+- Phase 3（Safe Mode・永続ブロック）。
+- CustomUIX によるネームプレート／Desktop HUD のユーザー作成。
 
 ## 完了条件
 

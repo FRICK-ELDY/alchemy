@@ -37,6 +37,7 @@ mod laser_prefs;
 mod mesh;
 mod metrics;
 mod mvcc_mirror;
+mod nameplate;
 mod operator_prefs;
 mod owned_prediction;
 mod pending_local_ops;

@@ -4,6 +4,7 @@
 //! - [`limiter`]: peak hard limiter (`-1.0 dBFS`) + `NaN`/`Inf` zeroing
 //! - [`jitter`]: per-peer ordered jitter buffer + [`jitter::ConcealSource`] hook
 //! - [`send`]: VAD + noise gate + simple AGC + DTX decision
+//! - [`speaking`]: receiver-side RMS speech flag for the speaker indicator (x0152)
 //! - [`spatial`]: 3D distance attenuation + stereo pan
 //! - [`shield`]: non-friend proximity shield (voice gain / avatar opacity), minor-forced
 //! - [`mixer`]: per-peer / master volume, ramped gains, immediate mute, final limiter
@@ -29,3 +30,4 @@ pub mod mixer;
 pub mod send;
 pub mod shield;
 pub mod spatial;
+pub mod speaking;

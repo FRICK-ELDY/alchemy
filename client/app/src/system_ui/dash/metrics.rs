@@ -111,12 +111,48 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
     } else {
         120.0
     };
-    // join/start row + status + Safety (x0154) + Hierarchy + optional X-Ray + bottom pad
-    btn + 48.0 + 18.0 + SETTINGS_SAFETY_H + hierarchy + xray + 12.0
+    // join/start row + status + Safety (x0154) + Voice (x0152) + Hierarchy + optional X-Ray + bottom pad
+    btn + 48.0 + 18.0 + SETTINGS_SAFETY_H + settings_voice_h(state) + hierarchy + xray + 12.0
 }
 
 /// Settings Safety block (title + report button + hint), placed under the Join / Start status.
 pub(super) const SETTINGS_SAFETY_H: f32 = 100.0;
+
+/// Shared with Settings Voice paint (`paint_settings_voice`) so scroll height cannot drift.
+pub(super) const SETTINGS_VOICE_TITLE_H: f32 = 28.0;
+pub(super) const SETTINGS_VOICE_TOGGLE_H: f32 = 44.0;
+pub(super) const SETTINGS_VOICE_SECTION_LABEL_H: f32 = 22.0;
+pub(super) const SETTINGS_VOICE_DEFAULT_ROW_H: f32 = 32.0;
+pub(super) const SETTINGS_VOICE_DEVICE_ROW_H: f32 = 28.0;
+pub(super) const SETTINGS_VOICE_SECTION_GAP: f32 = 8.0;
+
+/// Settings Voice block height (talk mode, mic test, device lists) under Safety (x0152 Phase 2).
+/// Must match [`super::settings`] paint: title + 2 toggles + default rows + painted device rows.
+pub(super) fn settings_voice_h(state: &DashState) -> f32 {
+    use crate::system_ui::voice_ui::MAX_SETTINGS_DEVICE_ROWS;
+    let n_in = state
+        .voice
+        .devices
+        .inputs
+        .len()
+        .min(MAX_SETTINGS_DEVICE_ROWS) as f32;
+    let n_out = state
+        .voice
+        .devices
+        .outputs
+        .len()
+        .min(MAX_SETTINGS_DEVICE_ROWS) as f32;
+    SETTINGS_VOICE_TITLE_H
+        + SETTINGS_VOICE_TOGGLE_H
+        + SETTINGS_VOICE_TOGGLE_H
+        + SETTINGS_VOICE_SECTION_LABEL_H
+        + SETTINGS_VOICE_DEFAULT_ROW_H
+        + n_in * SETTINGS_VOICE_DEVICE_ROW_H
+        + SETTINGS_VOICE_SECTION_GAP
+        + SETTINGS_VOICE_SECTION_LABEL_H
+        + SETTINGS_VOICE_DEFAULT_ROW_H
+        + n_out * SETTINGS_VOICE_DEVICE_ROW_H
+}
 
 /// Center body metrics for Dash page overlays (Settings / Home / Exit /
 /// MainHub / Room / Inventory). Step1 / Federation stub use
