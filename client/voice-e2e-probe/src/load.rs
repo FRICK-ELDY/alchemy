@@ -110,7 +110,10 @@ impl LoadEnv {
     }
 
     fn take_latencies(&self) -> Vec<u32> {
-        let n = self.lat_len.swap(0, Ordering::AcqRel).min(MAX_LATENCY_SAMPLES);
+        let n = self
+            .lat_len
+            .swap(0, Ordering::AcqRel)
+            .min(MAX_LATENCY_SAMPLES);
         let mut out = Vec::with_capacity(n);
         for slot in self.lat_slots.iter().take(n) {
             out.push(slot.load(Ordering::Relaxed));
@@ -205,8 +208,7 @@ impl VoiceEnv for LoadEnv {
         );
         self.bytes_opened
             .fetch_add(stats.bytes_opened, Ordering::Relaxed);
-        self.verify_ns
-            .fetch_add(stats.verify_ns, Ordering::Relaxed);
+        self.verify_ns.fetch_add(stats.verify_ns, Ordering::Relaxed);
         self.verify_count
             .fetch_add(stats.verify_count, Ordering::Relaxed);
     }
@@ -249,11 +251,7 @@ fn percentile(sorted: &[u32], p: f64) -> u32 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn summarize(
-    name: &'static str,
-    envs: &[Arc<LoadEnv>],
-    measure: Duration,
-) -> ConditionReport {
+fn summarize(name: &'static str, envs: &[Arc<LoadEnv>], measure: Duration) -> ConditionReport {
     let mut all = Vec::new();
     let mut played = 0u64;
     let mut dropout = 0u64;
@@ -317,10 +315,7 @@ fn print_report(r: &ConditionReport) {
     );
 }
 
-fn feed_speakers(
-    devices: &[Arc<Mutex<NullAudioBackend>>],
-    for_how_long: Duration,
-) -> Result<()> {
+fn feed_speakers(devices: &[Arc<Mutex<NullAudioBackend>>], for_how_long: Duration) -> Result<()> {
     let end = Instant::now() + for_how_long;
     let mut k = 0usize;
     while Instant::now() < end {
@@ -365,10 +360,7 @@ pub(crate) fn run() -> Result<()> {
             .context("VOICE_LOAD_MEASURE_SECS")?,
     );
     let condition = env_or("VOICE_LOAD_CONDITION", "baseline");
-    ensure!(
-        PARTICIPANTS >= SPEAKERS,
-        "PARTICIPANTS must be ≥ SPEAKERS"
-    );
+    ensure!(PARTICIPANTS >= SPEAKERS, "PARTICIPANTS must be ≥ SPEAKERS");
 
     log::info!(
         "voice-e2e-probe load (x0154 2c): zenoh={} room={} peers={PARTICIPANTS} speakers={SPEAKERS} condition={condition}",
@@ -388,10 +380,8 @@ pub(crate) fn run() -> Result<()> {
         if n > 1 {
             thread::sleep(Duration::from_millis(350));
         }
-        participants.push(
-            Participant::join(&cfg, &name, true)
-                .with_context(|| format!("join {name}"))?,
-        );
+        participants
+            .push(Participant::join(&cfg, &name, true).with_context(|| format!("join {name}"))?);
     }
     for p in &participants {
         ensure!(!p.allow_p2p, "{}: allow_p2p must be false", p.name);
