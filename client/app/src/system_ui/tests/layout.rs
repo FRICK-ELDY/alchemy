@@ -90,8 +90,62 @@ fn bottom_bar_omits_worlds_tab() {
     assert!(chrome_has_hit(&ui, WidgetId::TabHome));
     assert!(chrome_has_hit(&ui, WidgetId::TabInventory));
     assert!(chrome_has_hit(&ui, WidgetId::TabRoom));
-    assert!(chrome_has_hit(&ui, WidgetId::TabSettings));
     assert!(chrome_has_hit(&ui, WidgetId::TabExit));
+    // Settings is top-right gear (not a bottom tab).
+    assert!(chrome_has_hit(&ui, WidgetId::TabSettings));
+}
+
+#[test]
+fn settings_gear_sits_top_right_of_chrome() {
+    use super::dash::{CHROME_EDGE, TOP_H};
+
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.time_label = "14:45".into();
+    ui.state.fps_label = "FPS 90".into();
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+    let settings = chrome_hit_rect(&ui, WidgetId::TabSettings).expect("settings gear");
+    let exit = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit tab");
+    assert!(
+        settings.y < CHROME_EDGE + TOP_H,
+        "Settings must be on the top bar"
+    );
+    assert!(
+        exit.y > ui.state.canvas_h * 0.5,
+        "Exit must remain on the bottom bar"
+    );
+    assert!(
+        (settings.x + settings.w - (ui.state.canvas_w - CHROME_EDGE - 12.0)).abs() < 0.5,
+        "Settings hit must sit at the far right of the top bar"
+    );
+    assert!(
+        (settings.w - (super::dash::BOTTOM_H - 8.0)).abs() < 0.5
+            && (settings.h - (super::dash::BOTTOM_H - 8.0)).abs() < 0.5,
+        "Settings hit should match bottom-tab hit height (glyph stays 28)"
+    );
+    let chrome = ui.chrome_overlay().expect("chrome");
+    let time = chrome
+        .meta
+        .iter()
+        .zip(chrome.paint.prims.iter())
+        .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "14:45"))
+        .map(|(_, p)| p.rect)
+        .expect("time");
+    let shield = chrome
+        .meta
+        .iter()
+        .zip(chrome.paint.prims.iter())
+        .find(|(m, _)| m.icon == Some("shield"))
+        .map(|(_, p)| p.rect)
+        .expect("shield");
+    assert!(
+        time[0] + time[2] <= shield[0] - 11.5,
+        "clock must clear the right chrome cluster (shield)"
+    );
 }
 
 #[test]
@@ -146,9 +200,22 @@ fn top_chrome_omits_synced_close_session_and_x() {
         } else {
             0.0
         };
+        let settings_icon = chrome
+            .meta
+            .iter()
+            .zip(chrome.paint.prims.iter())
+            .find(|(m, _)| m.icon == Some("settings"))
+            .map(|(_, p)| p.rect)
+            .expect("settings gear");
+        let bar_right = ui.state.canvas_w - edge - 12.0;
         assert!(
-            fps[0] + fps[2] >= ui.state.canvas_w - edge - 20.0,
-            "{shell:?}: FPS should hug the chrome bar right edge"
+            settings_icon[0] + settings_icon[2] <= bar_right + 0.5
+                && settings_icon[0] + settings_icon[2] >= bar_right - 5.0,
+            "{shell:?}: Settings gear should hug the chrome bar right edge"
+        );
+        assert!(
+            fps[0] + fps[2] <= settings_icon[0] + 0.5,
+            "{shell:?}: FPS should sit left of the Settings gear"
         );
     }
 }

@@ -894,7 +894,7 @@ impl<'a> UiBuilder<'a> {
     /// Bottom / top tab strip.
     pub fn tab_strip(&mut self, key: NodeKey, tabs: &[TabItem]) {
         let tab_w = 100.0;
-        let gap = 10.0_f32; // chrome contract: 100×5 + 10×4
+        let gap = 10.0_f32; // chrome contract: tab_w × n + gap × (n−1)
         let icon_s = 20.0;
         let pad_x = 6.0_f32;
         // Match chrome strip: hit height BOTTOM_H-8=36, inset +4; label box 18dp.

@@ -1,6 +1,6 @@
 //! Official default Facet set layout (x000f + x0018 Home + x0037 create panel).
 //!
-//! Facets: Chrome (top) - Home - Inventory - Room - Settings - Exit (Pinned).
+//! Facets: Chrome (top, Settings gear far-right) - Home - Inventory - Room - Exit (Pinned).
 //! Home holds account / create-world form strings only - no auth/world HTTP here.
 //! Create panel visuals are placeholders (swap later).
 //! Onboarding shell: Step1 operator -> Step2 auth -> MainHub (Participation | Organizing).

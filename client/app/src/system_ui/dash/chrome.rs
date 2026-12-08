@@ -2,9 +2,11 @@
 //!
 //! Guarantees: Room-tab heal stays single-site inside build_chrome_view;
 //! top/bottom bars + tab strip built via [`alchemy_ui_core::UiBuilder`] + Theme;
-//! voice cluster (mic mode / meter / speaker) + Safe Mode shield via AdaptedViewBuilder;
+//! voice cluster (mic mode / meter / speaker) + Safe Mode shield + Settings gear
+//! (top-right, icon-only) via AdaptedViewBuilder;
 //! mic-mode dropdown paints into a chrome **popup** layer (packed after page so the center
-//! board does not occlude it); Step1/Sign in locked strip is the common 5 tabs (x0143);
+//! board does not occlude it); Step1/Sign in locked strip is Home/Inventory/Room/Exit
+//! (Settings lives on the top bar; locked = muted, no hit);
 //! Session Enter overlay remains AdaptedViewBuilder absolute layout.
 //! Non-guarantees: Whisper/Shout/Broadcast range; noise-gate drag.
 
@@ -78,7 +80,7 @@ pub(crate) fn build_chrome_view(
         *out = backdrop;
     }
 
-    // Top chrome bar: login + clock/fps via UiBuilder; voice cluster + shield absolute.
+    // Top chrome bar: login + clock/fps via UiBuilder; voice + shield + Settings absolute.
     // Mic-mode menu is painted after bottom tabs so dismiss/rows win reverse hit order.
     let mic_menu_anchor_x;
     {
@@ -133,7 +135,14 @@ pub(crate) fn build_chrome_view(
         {
             let mut view = AdaptedViewBuilder::new(&mut voice);
             mic_menu_anchor_x = paint_voice_cluster(&mut view, state, login_right + 8.0, edge_dp);
-            place_shield_and_recenter_clock(&mut top, &mut view, state, w, edge_dp, login_right);
+            place_top_right_chrome_and_recenter_clock(
+                &mut top,
+                &mut view,
+                state,
+                w,
+                edge_dp,
+                login_right,
+            );
         }
         append_adapted_layout(&mut top, &voice);
         append_adapted_layout(out, &top);
@@ -162,19 +171,13 @@ pub(crate) fn build_chrome_view(
                 DashTab::Room,
             ),
             (
-                WidgetId::TabSettings,
-                "settings",
-                FacetId::Settings.label(),
-                DashTab::Settings,
-            ),
-            (
                 WidgetId::TabExit,
                 "power",
                 FacetId::Exit.label(),
                 DashTab::Exit,
             ),
         ];
-        let mut items = Vec::with_capacity(5);
+        let mut items = Vec::with_capacity(4);
         for (id, icon, label, tab) in tabs {
             let nk = widget_key(id);
             map.bind(nk, id);
@@ -341,8 +344,12 @@ fn paint_mic_mode_menu(
     }
 }
 
-/// Place Safe Mode shield left of FPS; clamp the clock away from left voice / right shield.
-fn place_shield_and_recenter_clock(
+/// Place Settings gear (far right) + Safe Mode shield (left of FPS); clamp the clock
+/// away from left voice / right shield.
+///
+/// Absolute icons (Settings / shield) intentionally match each other: tint-only feedback
+/// (no UiBuilder Hot). Settings hit is larger than the gear glyph for comfort.
+fn place_top_right_chrome_and_recenter_clock(
     chrome: &mut AdaptedLayout,
     voice: &mut AdaptedViewBuilder<'_>,
     state: &DashState,
@@ -363,17 +370,49 @@ fn place_shield_and_recenter_clock(
         }
     }
 
+    let icon_y = edge + (TOP_H - ICON_SIDE) * 0.5;
+    // Match bottom-tab hit height; glyph stays ICON_SIDE.
+    let settings_hit_side = BOTTOM_H - 8.0;
+
+    // Far-right Settings gear (icon-only; was a bottom-tab label+icon).
+    let settings_hit_x = bar_right - settings_hit_side;
+    let settings_icon = Rect::new(
+        settings_hit_x + (settings_hit_side - ICON_SIDE) * 0.5,
+        icon_y,
+        ICON_SIDE,
+        ICON_SIDE,
+    );
+    let settings_hit = Rect::new(
+        settings_hit_x,
+        edge + (TOP_H - settings_hit_side) * 0.5,
+        settings_hit_side,
+        settings_hit_side,
+    );
+    let settings_locked = state.shell.locks_nav_tabs();
+    let settings_tint = if settings_locked {
+        MUTED
+    } else if state.tab == DashTab::Settings {
+        ACCENT
+    } else {
+        TEXT
+    };
+    // Transparent pad so hit == paint (P3) while the glyph stays ICON_SIDE.
+    voice.push_rect(settings_hit, Color::rgba(0.0, 0.0, 0.0, 0.0));
+    voice.push_icon_colored(settings_icon, "settings", settings_tint);
+    if !settings_locked {
+        voice.register_hit(WidgetId::TabSettings, settings_hit);
+    }
+
     let fps_w = fps_idx
         .map(|i| chrome.paint.prims[i].rect[2])
         .unwrap_or(48.0);
-    let fps_x = bar_right - fps_w;
+    let fps_x = settings_hit_x - 8.0 - fps_w;
     if let Some(i) = fps_idx {
         chrome.paint.prims[i].rect[0] = fps_x;
     }
 
-    let shield_y = edge + (TOP_H - ICON_SIDE) * 0.5;
     let shield_x = fps_x - 8.0 - ICON_SIDE;
-    let shield = Rect::new(shield_x, shield_y, ICON_SIDE, ICON_SIDE);
+    let shield = Rect::new(shield_x, icon_y, ICON_SIDE, ICON_SIDE);
     let shield_tint = if state.voice.safe_mode {
         Color::rgba(0.95, 0.35, 0.35, 1.0)
     } else {
@@ -387,6 +426,7 @@ fn place_shield_and_recenter_clock(
         let mut x = (canvas_w - tw) * 0.5;
         let left_end = login_right + 8.0 + ICON_SIDE + 6.0 + METER_W + 6.0 + ICON_SIDE;
         x = x.max(left_end + 16.0);
+        // Right cluster grew by Settings; keep clock clear of shield (leftmost right icon).
         x = x.min(shield_x - 12.0 - tw);
         chrome.paint.prims[i].rect[0] = x;
     }
