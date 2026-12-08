@@ -89,10 +89,8 @@ impl SystemUi {
         // (`access_level_from_widget` / `rating_from_widget`); a press that those helpers reject
         // (e.g. a minor on an adult band) intentionally lands here as a no-op.
         // `SyncBadge` is retired from top chrome (x0140); kept only so the id stays valid.
-        if matches!(
-            hit,
-            WidgetId::Hearing | WidgetId::SyncBadge | WidgetId::SettingsPlaceholder
-        ) {
+        // `Hearing` is handled in `voice_report` (Safe Mode).
+        if matches!(hit, WidgetId::SyncBadge | WidgetId::SettingsPlaceholder) {
             log::info!("system_ui stub click");
         }
         UiAction::None

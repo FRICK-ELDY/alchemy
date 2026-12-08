@@ -238,11 +238,28 @@ impl SystemUi {
     /// Run a voice button against the shared voice state, then refresh the snapshot.
     pub fn apply_voice_op(&mut self, shared: &SharedState, op: VoiceUiOp) {
         let device_op = matches!(op, VoiceUiOp::SelectInput(_) | VoiceUiOp::SelectOutput(_));
+        let block_op = matches!(op, VoiceUiOp::ToggleBlockSelected);
+        let selected = self.state.voice_selected.clone();
         voice_ui::apply_op(
             &shared.voice.control,
             op,
-            self.state.voice_selected.as_deref(),
+            selected.as_deref(),
         );
+        if block_op {
+            // Per-account local persistence (x0152 Phase 3); mute stays RAM-only.
+            if let Some(peer) = selected.as_deref() {
+                let blocked = shared.voice.control.peer_explicit(peer).blocked;
+                if let Some(account) = shared
+                    .auth
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.access_token.clone())
+                    .and_then(|t| crate::jwt_sub::sub_unverified(&t).ok())
+                {
+                    crate::voice_block_prefs::set_blocked(&account, peer, blocked);
+                }
+            }
+        }
         if device_op {
             // Select already queues VoiceIo work; re-list so Settings rows match the new device.
             shared.voice.control.request_device_refresh();

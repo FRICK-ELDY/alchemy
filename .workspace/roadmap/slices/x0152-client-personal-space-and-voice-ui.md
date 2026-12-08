@@ -1,6 +1,6 @@
 # x0152 — パーソナルスペース減衰連動と音声・ミュート Dash UI（未成年セーフティロック）
 
-> **ID:** `x0152` · **slug:** `client-personal-space-and-voice-ui` · **status:** `planned` · **area:** `[client, system_ui, auth, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014e, x0151]`
+> **ID:** `x0152` · **slug:** `client-personal-space-and-voice-ui` · **status:** `done` · **area:** `[client, system_ui, auth, docs]` · **surface:** `[desktop, vr]` · **depends_on:** `[x014e, x0151]`
 
 体感 1 文: 誰が話しているかが見え、相手を指して声を止められ、危険を感じたら Dash を開かず退避できる。
 
@@ -33,7 +33,7 @@
 | 0 | Slice + 目次 | **done** |
 | 1 | フレンド判定キャッシュ + 近接シールド描画／音声結合 + Dash 音声／ミュート／minor ロック UI + テスト | **done** |
 | 2 | 話者インジケータ + Dash マイク状態拡張 + PTT / デバイス選択 / マイクテスト + 参加者別音量 + 既定ネームプレート + テスト | **done** |
-| 3 | Safe Mode + ローカル永続ブロック + テスト | planned |
+| 3 | Safe Mode + ローカル永続ブロック + テスト | **done** |
 
 ### Phase 1 実装メモ（done）
 
@@ -49,7 +49,7 @@
 - 相手の位置が不明（`None`・非有限値）のときは**距離 0＝接触扱い（fail-closed）**で、非フレンドは減衰する。位置を伏せるホストでシールドが無効化されないための選択。相手の同定は `presence_peer_entities`（entity → sub）で行い、Presence 未到達の間は「ブロック相手のアバター非表示」を保証しない（描画対象の同定ができないため）。host generation 切替では entity→sub 表も破棄する（未対応 entity は非フレンド）。同一世代内の entity_id 再利用で Frame が Presence より先に届く短い窓は保証しない。
 - **声とアバターの位置の扱いの差**: 声は自分または相手の位置が得られない間、非フレンドを無音にする（`distance_to_entity_m` が `None`）。cell mainline の LOD 帯外で world から prune された相手も同じ扱いで、**可聴範囲は関心領域（AOI）管理に結び付く**（フレンドは聞こえる）。アバター側は表示中の視点（自分の root が無いときは既定視点）からの距離で描く。
 - **`friends_among` のコスト**: 入力は ≤ 64 件だが、閲覧者の承認済みフレンドを全件読むためコストはフレンド数に比例する（専用レートバケット未導入と併せて非保証。候補 id に絞った DB 照会は後続）。
-- Mute は音声のみ、Block は音声＋アバター非表示。いずれも `sub` 単位でサインアウトまで保持（永続化は Phase 3）。
+- Mute は音声のみ、Block は音声＋アバター非表示。いずれも `sub` 単位（Mute はサインアウトまで RAM；Block のディスク永続は Phase 3）。
 - 参加者リストは 6 行まで（960×540 の固定キャンバスに収まる数）（超過分は件数のみ）。表示名は Presence に無いため `sub` 先頭 8 文字。
 
 ### Phase 2 実装メモ（done）
@@ -65,16 +65,28 @@
 
 **意図的な非スコープ**
 
-- Safe Mode・ローカル永続ブロック（Phase 3）。
 - Desktop 画面へのユーザーコンポーネント HUD・カスタムネームプレート（U2）。
-- デバイス／TalkMode の永続化（RAM のみ）。
+- デバイス／TalkMode／Mute／Safe Mode の永続化（RAM のみ；ブロックのみローカル永続）。
 - 「未成年の公開音声は相互フレンド限定」（公開時要件・クローズドαでは送信側を絞れない）。
 - ステレオ定位・距離ロールオフ（`SpatialParams` は中央固定のまま）。
 
-**未実装（後続 Phase / 公開前要件）**
+### Phase 3 実装メモ（done）
 
-- Phase 3（Safe Mode・永続ブロック）。
+**入れたもの**
+
+- **Safe Mode**: `VoiceControl` の overlay（個別 Mute/Block bits は汚さない）。入ると自マイク OFF・Hold 解除・非フレンドを `peer_audibility` / アバター opacity / ネームプレートで無音・非表示（フレンドは明示 bits のみ）。解除でも mic OFF を強制（Hold / 滞留 unmute を殺す）。Leave では維持（パニック継続）、sign-out で解除。操作: chrome `Hearing`、Room → Voice ボタン、Desktop `F6`（Dash 閉可・合成キー無視）、XR 両手 context 和音（Dash 閉・左押下中は Hold PTT 抑止）。
+- **ローカル永続ブロック**: `voice_block_prefs`（アカウント `sub` → peer `sub` 配列。`%APPDATA%/Alchemy/voice_blocks.json` / Unix `~/.config/alchemy/voice_blocks.json`）。Block トグルで当該アカウントへ保存（件数 ≤ 256）。**sign-in**（`sync_viewer_age_tier`）で再適用。sign-out は RAM のみクリア（他アカウントへ漏らさない）。別部屋・再起動後も、同じアカウントで入室した時点から Fast Discard / アバター非表示。
+
+**意図的な非保証**
+
+- サーバー側ブロック同期・端末間共有。
+- Safe Mode 中の自動退出。
+- Mute / devices / TalkMode / Safe Mode フラグのディスク永続化。
+
+**未実装（後続 / 公開前要件）**
+
 - CustomUIX によるネームプレート／Desktop HUD のユーザー作成。
+- 公開時の未成年「相互フレンド限定」送信。
 
 ## 完了条件
 

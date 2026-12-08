@@ -2007,6 +2007,23 @@ impl ApplicationHandler for App {
                     } else {
                         self.keys_down.remove(&code);
                     }
+                    // Safe Mode (x0152 Phase 3): F6 works with Dash closed (panic without Voice panel).
+                    // Ignore synthetic focus-restore presses (same as Escape). Text focus must not
+                    // block a panic key (F6 is not a character).
+                    if pressed
+                        && !event.repeat
+                        && !is_synthetic
+                        && code == KeyCode::F6
+                        && self.owns_input()
+                        && !shortcut_chord
+                    {
+                        use crate::system_ui::voice_ui::{self, VoiceUiOp};
+                        voice_ui::apply_op(
+                            &self.shared.voice.control,
+                            VoiceUiOp::ToggleSafeMode,
+                            None,
+                        );
+                    }
                     // Talk binding (x0152): V while Dash is not accepting text (paste keeps V).
                     // Hold: press unmute+approve, release clears. Toggle: edge ToggleMic.
                     // Release always clears Hold so Ctrl/text-focus mid-press cannot stick transmit.

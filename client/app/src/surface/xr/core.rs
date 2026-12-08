@@ -535,19 +535,37 @@ impl XrFrameCore {
 
         let ctx_l = input.context[0];
         let ctx_r = input.context[1];
+        // Safe Mode panic chord (x0152 Phase 3): both context buttons while Dash is closed —
+        // works without opening Dash. Edge on becoming both-held; skips radial open this frame.
+        // Hold PTT is suppressed while the left button is held and on the chord frame. A brief
+        // window remains if the right button is pressed first (PTT until left joins); exit/chord
+        // still force mic OFF.
+        let both_context = ctx_l && ctx_r;
+        let was_both_context = self.context_was_down_l && self.context_was_down_r;
+        let safe_mode_chord = !self.ui.state.open && both_context && !was_both_context;
         // Hold-to-talk on the right context button (x0152 Phase 2). When Hold is active the
         // right button is reserved for PTT and does not open the context radial. Edge-trigger
         // so switching into Hold while context is already down cannot start send without a
-        // fresh press. Toggle must not call release_ptt on context edges.
+        // fresh press. Left held / panic chord suppress PTT (Safe Mode territory).
         let hold_talk = shared.voice.control.talk_mode() == crate::voice_control::TalkMode::Hold;
         if hold_talk {
-            if ctx_r && !self.context_was_down_r {
+            if ctx_l || safe_mode_chord {
+                shared.voice.control.release_ptt();
+            } else if ctx_r && !self.context_was_down_r {
                 shared.voice.control.set_ptt_held(true);
             } else if !ctx_r {
                 shared.voice.control.release_ptt();
             }
         }
-        if !self.ui.state.open {
+        if safe_mode_chord {
+            use crate::system_ui::voice_ui::{self, VoiceUiOp};
+            voice_ui::apply_op(
+                &shared.voice.control,
+                VoiceUiOp::ToggleSafeMode,
+                None,
+            );
+        }
+        if !self.ui.state.open && !safe_mode_chord {
             if ctx_l && !self.context_was_down_l {
                 let same_hand_close =
                     self.context_radial.open && self.context_radial.owner == Some(HandSide::Left);

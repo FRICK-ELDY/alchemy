@@ -148,6 +148,21 @@ fn the_shield_button_is_live_only_for_adults() {
 }
 
 #[test]
+fn safe_mode_is_reachable_from_voice_and_chrome_hearing() {
+    let mut ui = voice_room_ui();
+    let safe = page_hit_rect(&ui, WidgetId::VoiceSafeModeToggle).expect("safe mode");
+    assert_eq!(
+        ui.on_click(safe.x + 1.0, safe.y + 1.0),
+        UiAction::Voice(VoiceUiOp::ToggleSafeMode)
+    );
+    let hearing = chrome_hit_rect(&ui, WidgetId::Hearing).expect("hearing");
+    assert_eq!(
+        ui.on_click(hearing.x + 1.0, hearing.y + 1.0),
+        UiAction::Voice(VoiceUiOp::ToggleSafeMode)
+    );
+}
+
+#[test]
 fn the_chrome_mic_follows_the_state_and_needs_a_room() {
     let mut ui = voice_room_ui();
     // Muted (default): the muted icon is the live target; either id toggles the mic.

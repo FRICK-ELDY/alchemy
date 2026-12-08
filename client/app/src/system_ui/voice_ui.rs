@@ -11,8 +11,8 @@
 //! - The peer list is bounded ([`MAX_PEER_ROWS`]); peers beyond it are counted, not listed.
 //!
 //! Non-guarantees: display names (Presence carries only `sub`), a stable order across peer
-//! joins (sorted by `sub`), persistence of any choice made here (RAM only in Phase 2), and
-//! CustomUIX / Inspector-authored nameplates (deferred).
+//! joins (sorted by `sub`), mute / devices / TalkMode persistence (block list is written by the
+//! caller via `voice_block_prefs`), and CustomUIX / Inspector-authored nameplates (deferred).
 
 use std::time::Instant;
 
@@ -69,6 +69,8 @@ pub struct VoiceView {
     pub shield_effective: bool,
     /// The shield cannot be switched off (minor viewer).
     pub shield_locked: bool,
+    /// Panic overlay: non-friends silenced / hidden. Enter / exit force mic OFF.
+    pub safe_mode: bool,
     pub talk_mode: TalkMode,
     pub mic_test: bool,
     pub devices: DeviceSnapshot,
@@ -86,6 +88,7 @@ impl Default for VoiceView {
             volume_pct: OUTPUT_VOLUME_MAX_PCT,
             shield_effective: true,
             shield_locked: true,
+            safe_mode: false,
             talk_mode: TalkMode::Toggle,
             mic_test: false,
             devices: DeviceSnapshot::default(),
@@ -142,6 +145,7 @@ impl VoiceView {
             volume_pct: control.output_volume_pct(),
             shield_effective: control.shield_effective(),
             shield_locked: control.shield_locked(),
+            safe_mode: control.safe_mode(),
             talk_mode: control.talk_mode(),
             // UI mirrors the user's requested loopback; io.mic_test can lag until maintenance.
             mic_test: control.mic_test_wanted(),
@@ -167,6 +171,8 @@ pub enum VoiceUiOp {
     ToggleMuteSelected,
     /// Flip the local block of the selected peer.
     ToggleBlockSelected,
+    /// Flip Safe Mode (panic overlay). Exit leaves the mic OFF.
+    ToggleSafeMode,
     /// Flip Toggle ↔ Hold talk mode.
     ToggleTalkMode,
     /// Flip local mic-test loopback (never reaches the send path).
@@ -222,6 +228,9 @@ pub fn apply_op(control: &VoiceControl, op: VoiceUiOp, selected: Option<&str>) {
             if let Some(sub) = selected {
                 control.toggle(sub, SilenceReason::Blocked);
             }
+        }
+        VoiceUiOp::ToggleSafeMode => {
+            control.toggle_safe_mode();
         }
         VoiceUiOp::ToggleTalkMode => {
             let next = match control.talk_mode() {
@@ -418,6 +427,18 @@ mod tests {
         assert_eq!(c.talk_mode(), TalkMode::Hold);
         apply_op(&c, VoiceUiOp::ToggleMicTest, None);
         assert!(c.mic_test_wanted());
+    }
+
+    #[test]
+    fn safe_mode_op_mutes_and_exit_keeps_mic_off() {
+        let c = VoiceControl::default();
+        c.set_mic_muted(false);
+        apply_op(&c, VoiceUiOp::ToggleSafeMode, None);
+        assert!(c.safe_mode());
+        assert!(c.mic_muted());
+        apply_op(&c, VoiceUiOp::ToggleSafeMode, None);
+        assert!(!c.safe_mode());
+        assert!(c.mic_muted());
     }
 
     #[test]

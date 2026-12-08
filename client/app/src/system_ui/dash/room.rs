@@ -470,21 +470,37 @@ fn build_voice_view(
         if v.shield_effective { ACCENT } else { BTN },
         !v.shield_locked,
     );
+    let safe_label = if v.safe_mode {
+        "Safe Mode: ON"
+    } else {
+        "Safe Mode: OFF"
+    };
+    let safe_w = (cw - 380.0).clamp(120.0, 200.0);
+    push_voice_button(
+        view,
+        state,
+        WidgetId::VoiceSafeModeToggle,
+        Rect::new(cx + 380.0, y, safe_w, btn_h),
+        safe_label,
+        if v.safe_mode { BTN_DANGER } else { BTN },
+        true,
+    );
+    y += btn_h + 4.0;
     if v.shield_locked {
         view.push_label(
-            Rect::new(cx + 380.0, y + 9.0, (cw - 380.0).max(0.0), 18.0),
-            "Direct P2P calls: OFF (relay only)",
+            Rect::new(cx, y, cw, 18.0),
+            "P2P OFF (relay). Non-friends <~0.6 m fade. Safe Mode: Hearing / F6 / both context.",
+            MUTED,
+            1.0,
+        );
+    } else {
+        view.push_label(
+            Rect::new(cx, y, cw, 18.0),
+            "Non-friends <~0.6 m fade. Safe Mode: Hearing icon / F6 / XR both context.",
             MUTED,
             1.0,
         );
     }
-    y += btn_h + 4.0;
-    view.push_label(
-        Rect::new(cx, y, cw, 18.0),
-        "Non-friends closer than about 0.6 m fade out and go quiet. Friends are exempt.",
-        MUTED,
-        1.0,
-    );
     y += 22.0;
 
     // Row C: list header with the actions for the selected peer.

@@ -179,6 +179,7 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::RoomSubVoice
         | WidgetId::VoiceMicToggle
         | WidgetId::VoiceShieldToggle
+        | WidgetId::VoiceSafeModeToggle
         | WidgetId::VoiceVolumeDec
         | WidgetId::VoiceVolumeInc
         | WidgetId::VoicePeerVolumeDec

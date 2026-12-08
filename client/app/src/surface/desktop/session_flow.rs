@@ -345,12 +345,14 @@ fn resolve_create_rating(
 /// a previous account's selection never carries over. The UI tier is **not** re-read on silent
 /// token refresh; sends and catalog filtering re-evaluate the token every time.
 pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
-    let tier = shared
+    let access = shared
         .auth
         .lock()
         .ok()
-        .and_then(|g| g.access_token.clone())
-        .map(|t| crate::jwt_sub::age_tier_unverified(&t))
+        .and_then(|g| g.access_token.clone());
+    let tier = access
+        .as_deref()
+        .map(crate::jwt_sub::age_tier_unverified)
         .unwrap_or_default();
     ui.state.home_content_rating = crate::content_rating::ContentRating::AllAges;
     ui.state.apply_viewer_age_tier(tier);
@@ -358,6 +360,12 @@ pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
     // is acceptable: a wrong claim can only change this client's own protection preference; the
     // default (no/unknown token) is Minor = shield forced on.
     shared.voice.control.set_viewer_tier(tier.into());
+    // Per-account persistent blocks (x0152 Phase 3): arm Fast Discard / avatar hide on sign-in.
+    if let Some(token) = access.as_deref() {
+        if let Ok(account) = crate::jwt_sub::sub_unverified(token) {
+            shared.voice.apply_persisted_blocks(&account);
+        }
+    }
 }
 
 fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {

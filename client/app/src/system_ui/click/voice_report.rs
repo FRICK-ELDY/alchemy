@@ -10,6 +10,9 @@ impl SystemUi {
     pub(super) fn click_voice_report(&mut self, hit: WidgetId) -> Option<UiAction> {
         Some(match hit {
             // Microphone: chrome icon (either state) and the Voice panel button.
+            WidgetId::Hearing | WidgetId::VoiceSafeModeToggle => {
+                UiAction::Voice(VoiceUiOp::ToggleSafeMode)
+            }
             WidgetId::Mic | WidgetId::MicOff | WidgetId::VoiceMicToggle => {
                 if !self.state.room_tab_allowed() {
                     // The mic only exists inside a room (a new voice bus starts muted anyway).
