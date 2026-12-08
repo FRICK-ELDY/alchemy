@@ -198,7 +198,10 @@ fn the_chrome_mic_mode_menu_selects_mute_normal_and_stubs_stay_gray() {
     assert_eq!(stub_hits, 3, "three stub modes");
     let stub = chrome_hit_rect(&ui, WidgetId::MicModeStub).expect("stub");
     assert_eq!(ui.on_click(stub.x + 1.0, stub.y + 1.0), UiAction::None);
-    assert!(ui.state.mic_mode_menu_open, "stub click keeps the menu open");
+    assert!(
+        ui.state.mic_mode_menu_open,
+        "stub click keeps the menu open"
+    );
 
     // Selecting Normal while muted unmutes.
     let normal = chrome_hit_rect(&ui, WidgetId::MicModeNormal).expect("normal");

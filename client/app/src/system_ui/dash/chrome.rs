@@ -125,14 +125,7 @@ pub(crate) fn build_chrome_view(out: &mut AdaptedLayout, state: &mut DashState) 
         {
             let mut view = AdaptedViewBuilder::new(&mut voice);
             mic_menu_anchor_x = paint_voice_cluster(&mut view, state, login_right + 8.0, edge_dp);
-            place_shield_and_recenter_clock(
-                &mut top,
-                &mut view,
-                state,
-                w,
-                edge_dp,
-                login_right,
-            );
+            place_shield_and_recenter_clock(&mut top, &mut view, state, w, edge_dp, login_right);
         }
         append_adapted_layout(&mut top, &voice);
         append_adapted_layout(out, &top);
@@ -271,12 +264,7 @@ fn paint_voice_cluster(
     mic_x
 }
 
-fn paint_level_meter(
-    view: &mut AdaptedViewBuilder<'_>,
-    meter: Rect,
-    level_pct: u8,
-    gate_pct: u8,
-) {
+fn paint_level_meter(view: &mut AdaptedViewBuilder<'_>, meter: Rect, level_pct: u8, gate_pct: u8) {
     // Dark green capsule track + bright fill + gate mark (visual only).
     view.push_rect(meter, Color::rgba(0.08, 0.18, 0.10, 0.95));
     let fill_w = meter.w * (f32::from(level_pct) / 100.0).clamp(0.0, 1.0);
@@ -327,11 +315,7 @@ fn paint_mic_mode_menu(
         if selected {
             view.push_rect(row, Color::rgba(0.20, 0.45, 0.25, 0.85));
         }
-        let tint = if selectable {
-            mode_tint(mode)
-        } else {
-            MUTED
-        };
+        let tint = if selectable { mode_tint(mode) } else { MUTED };
         let icon_r = Rect::new(row.x + 4.0, row.y + 3.0, 24.0, 24.0);
         view.push_icon_colored(icon_r, mode.icon(), tint);
         let label_color = if selectable { TEXT } else { MUTED };
@@ -375,7 +359,9 @@ fn place_shield_and_recenter_clock(
         }
     }
 
-    let fps_w = fps_idx.map(|i| chrome.paint.prims[i].rect[2]).unwrap_or(48.0);
+    let fps_w = fps_idx
+        .map(|i| chrome.paint.prims[i].rect[2])
+        .unwrap_or(48.0);
     let fps_x = bar_right - fps_w;
     if let Some(i) = fps_idx {
         chrome.paint.prims[i].rect[0] = fps_x;
@@ -395,13 +381,7 @@ fn place_shield_and_recenter_clock(
     if let Some(i) = time_idx {
         let tw = chrome.paint.prims[i].rect[2];
         let mut x = (canvas_w - tw) * 0.5;
-        let left_end = login_right
-            + 8.0
-            + ICON_SIDE
-            + 6.0
-            + METER_W
-            + 6.0
-            + ICON_SIDE;
+        let left_end = login_right + 8.0 + ICON_SIDE + 6.0 + METER_W + 6.0 + ICON_SIDE;
         x = x.max(left_end + 16.0);
         x = x.min(shield_x - 12.0 - tw);
         chrome.paint.prims[i].rect[0] = x;
