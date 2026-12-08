@@ -12,10 +12,10 @@
 | TCP リスナ `0.0.0.0:7447`（localhost + LAN、x0014） | CCU・帯域 QoS；**router max payload**（アプリ側 decode 上限は [protocol.md](protocol.md) x003b） |
 | WAN: ConoHa 上 zenohd の **TLS+mTLS** 待受（client CA で検証） | Billing / 第三者リレー / ACL ホットリロード |
 | WAN: role CN キー族 ACL（`alchemy-host` / `alchemy-guest`）+ default deny + **非対称 put**（guest sim: sub ingress + put egress、put ingress deny）+ **`declare_subscriber` egress**（`host-egress-declare` / `guest-egress-interest`）；`shared_memory` off | per-room 動的 subject；第1壁による部屋キー秘匿；`wire_cap` トピック名の秘匿（wildcard subscribe で列挙されうる） |
-| WAN: **音声（x014d）のみ対称** — `audio-peer` で host / guest 双方が `…/audio/*`（1 セグメント固定・`audio/**` 禁止）に `put`・`declare_subscriber`（ingress/egress）。Storage なしの純粋中継 | 音声のルーム間分離・帯域隔離・退室/キック判定；`{sender_sub}` セグメントの真正性；低遅延（`tls/` TCP の HoL）；受信予算（[x0151](../../roadmap/slices/x0151-client-zenoh-voice-bus-and-fast-mute.md)）と Relay / 空間同期への影響計測（[x0154](../../roadmap/slices/x0154-client-voice-report-ui-and-wan-e2e.md)） |
+| WAN: **音声（x014d）のみ対称** — `audio-peer` で host / guest 双方が `…/audio/*`（1 セグメント固定・`audio/**` 禁止）に `put`・`declare_subscriber`（ingress/egress）。Storage なしの純粋中継。Hermetic WAN E2E（[x0154](../../roadmap/slices/x0154-client-voice-report-ui-and-wan-e2e.md)）はこの ACL 上の mTLS zenohd 経由で走る | 音声のルーム間分離・帯域隔離・退室/キック判定；`{sender_sub}` セグメントの真正性；低遅延（`tls/` TCP の HoL）；帯域 QoS；受信予算（[x0151](../../roadmap/slices/x0151-client-zenoh-voice-bus-and-fast-mute.md)・client 側）；Compose で音声パイプライン遅延は [x0154 Phase 2c](../../roadmap/slices/x0154-client-voice-report-ui-and-wan-e2e.md#phase-2c) に**記録**するが **Frame 非併走のため空間同期影響は未計測**・口→耳／公開 SLA には使わない |
 | client/host の `ZENOH_CONNECT`（既定 localhost `tcp`；WAN は `tls/` + world `mtls` または allocate） | 送信元 IP allowlist（任意の追加硬化）；Relay Allocation の課金フィールド |
 
-**音声キー族（x014d）の非保証**: ACL は CN 単位のため、キー式末尾 `{sender_sub}` は偽装可能（真正性は送信者署名）。ライブ送信者帰属は host 信頼。入室資格・退室・キックの判定、ルーム間のトラフィック分離・帯域隔離、JWT 検証は zenohd では行わない。現行 WAN は `tls/`（TCP）のみで、パケットロス時のヘッドオブラインブロッキングにより**低遅延は保証しない**（QUIC 等は後続検証）。
+**音声キー族（x014d）の非保証**: ACL は CN 単位のため、キー式末尾 `{sender_sub}` は偽装可能（真正性は送信者署名）。ライブ送信者帰属は host 信頼。入室資格・退室・キックの判定、ルーム間のトラフィック分離・帯域隔離、JWT 検証は zenohd では行わない。現行 WAN は `tls/`（TCP）のみで、パケットロス時のヘッドオブラインブロッキングにより**低遅延は保証しない**（QUIC 等は後続検証）。切断時に peer を開かないこと・`allow_p2p: false` の遵守は **client / world の保証**であり、zenohd が P2P を「禁止した」とは書かない（偽 publish の防御責任は [trust-boundary.md](trust-boundary.md)）。
 
 部屋の**機密性**は **Room 鍵 AEAD**（第2壁・[x0069](../../roadmap/slices/x0069-room-key-aead.md)）+ アプリ署名。`wire_cap` はキー式ルーティング用。運用手順: [`manual/relay-server-wan.md`](../manual/relay-server-wan.md)
 
