@@ -141,4 +141,10 @@ pub trait VoiceEnv: Send + Sync + 'static {
     /// Runs **on the subscriber thread**: it must not block and must stay cheap (no I/O, no
     /// waiting on locks held across frames), or receive stalls for every peer.
     fn on_rx_stats(&self, _stats: &RxStats) {}
+
+    /// A frame just entered the jitter buffer (mixer path). `timestamp_ms` is the sender's
+    /// `AudioFrame.timestamp_ms` (wall clock). Default: ignored.
+    /// Runs **on the subscriber thread**: must stay cheap (no I/O, no long locks) or every peer
+    /// stalls. Used by the Compose load probe (x0154 Phase 2c) for send→mixer latency.
+    fn on_frame_played(&self, _timestamp_ms: u64) {}
 }

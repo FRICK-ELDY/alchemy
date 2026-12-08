@@ -27,16 +27,20 @@
 //!    with the old JWT still succeeds, and accepting B re-issues a JWT that can mint tokens again.
 //!
 //! Non-guarantees: Presence / host-server (peer session keys come from the issuance the probe
-//! performed itself — Presence delivery is a non-guarantee of the voice bus), latency or loss
-//! under WAN conditions (Phase 2c), real devices, playback *content* (only that audio reached
-//! the device), Desktop/XR ToS UI widgets (HTTP + server gates only here).
+//! performed itself — Presence delivery is a non-guarantee of the voice bus), real devices,
+//! playback *content* (only that audio reached the device), Desktop/XR ToS UI widgets
+//! (HTTP + server gates only here). Latency / loss under WAN conditions is Phase 2c
+//! (`VOICE_E2E_MODE=load`).
 //!
 //! Configuration (environment): `AUTH_URL`, `WORLD_URL`, `ZENOH_CONNECT` (`tls/…`),
 //! `ZENOH_TLS_ROOT_CA` (required by `zenoh-connect` for TLS), `VOICE_ROOM_ID` (default `wanv`),
 //! `AUTH_PASSWORD`, `VOICE_E2E_AUDIT_FILE`, `E2E_TIMEOUT_SECS`, `RUST_LOG`,
-//! `COMPOSE_FILE` + `COMPOSE_WAN` (required for scenarios 7–8; set by the WAN smoke script).
+//! `COMPOSE_FILE` + `COMPOSE_WAN` (required for scenarios 7–8; set by the WAN smoke script),
+//! `VOICE_E2E_MODE=load` (Phase 2c load / latency; default = functional 2a+2b).
 
 #![forbid(unsafe_code)]
+
+mod load;
 
 use std::collections::HashMap;
 use std::env;
@@ -134,11 +138,11 @@ struct ErrorBody {
     error: String,
 }
 
-fn env_or(key: &str, default: &str) -> String {
+pub(crate) fn env_or(key: &str, default: &str) -> String {
     env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
-fn client_time_ms() -> u64 {
+pub(crate) fn client_time_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -154,7 +158,7 @@ fn unique_suffix() -> String {
     format!("{}-{nanos:x}", std::process::id())
 }
 
-fn login(auth_url: &str, user: &str, password: &str) -> Result<String> {
+pub(crate) fn login(auth_url: &str, user: &str, password: &str) -> Result<String> {
     let base = auth_url.trim_end_matches('/');
     let resp: AuthSession = ureq::post(&format!("{base}/api/v1/auth/login"))
         .set("content-type", "application/json")
@@ -171,7 +175,7 @@ fn login(auth_url: &str, user: &str, password: &str) -> Result<String> {
     Ok(resp.access_token)
 }
 
-fn create_room(world_url: &str, access: &str, room_id: &str) -> Result<()> {
+pub(crate) fn create_room(world_url: &str, access: &str, room_id: &str) -> Result<()> {
     let base = world_url.trim_end_matches('/');
     match ureq::post(&format!("{base}/api/v1/rooms"))
         .set("authorization", &format!("Bearer {access}"))
@@ -520,22 +524,22 @@ impl VoiceEnv for ProbeEnv {
 }
 
 /// One logged-in user holding a guest Room Token (+ world-issued mTLS identity when `pems`).
-struct Participant {
-    name: &'static str,
+pub(crate) struct Participant {
+    pub(crate) name: String,
     access: String,
-    sub: String,
-    signer: SigningKey,
-    room_id: String,
-    wire_cap: String,
-    room_key: [u8; ROOM_KEY_LEN],
-    epoch: u64,
+    pub(crate) sub: String,
+    pub(crate) signer: SigningKey,
+    pub(crate) room_id: String,
+    pub(crate) wire_cap: String,
+    pub(crate) room_key: [u8; ROOM_KEY_LEN],
+    pub(crate) epoch: u64,
     token: String,
-    allow_p2p: bool,
+    pub(crate) allow_p2p: bool,
     pems: Option<TempPems>,
 }
 
 impl Participant {
-    fn join(cfg: &Config, name: &'static str, with_mtls: bool) -> Result<Self> {
+    pub(crate) fn join(cfg: &Config, name: &str, with_mtls: bool) -> Result<Self> {
         let access = login(&cfg.auth_url, name, &cfg.password)?;
         let signer = generate_signing_key();
         let eph = if with_mtls {
@@ -565,7 +569,7 @@ impl Participant {
             _ => None,
         };
         Ok(Self {
-            name,
+            name: name.to_owned(),
             access,
             sub: resp.sub,
             signer,
@@ -579,11 +583,11 @@ impl Participant {
         })
     }
 
-    fn session_pub(&self) -> [u8; PUBLIC_KEY_LENGTH] {
+    pub(crate) fn session_pub(&self) -> [u8; PUBLIC_KEY_LENGTH] {
         self.signer.verifying_key().to_bytes()
     }
 
-    fn open_zenoh(&self, endpoint: &str) -> Result<zenoh::Session> {
+    pub(crate) fn open_zenoh(&self, endpoint: &str) -> Result<zenoh::Session> {
         let pems = self
             .pems
             .as_ref()
@@ -684,18 +688,18 @@ struct SealKey<'a> {
 
 // ---- probe ---------------------------------------------------------------------------------
 
-struct Config {
-    auth_url: String,
-    world_url: String,
-    zenoh_connect: String,
-    room_id: String,
-    password: String,
-    timeout: Duration,
+pub(crate) struct Config {
+    pub(crate) auth_url: String,
+    pub(crate) world_url: String,
+    pub(crate) zenoh_connect: String,
+    pub(crate) room_id: String,
+    pub(crate) password: String,
+    pub(crate) timeout: Duration,
     audit_file: Option<PathBuf>,
 }
 
 impl Config {
-    fn from_env() -> Result<Self> {
+    pub(crate) fn from_env() -> Result<Self> {
         let room_id = env_or("VOICE_ROOM_ID", DEFAULT_ROOM_ID);
         validate_room_id(&room_id).map_err(|e| anyhow!("VOICE_ROOM_ID: {e}"))?;
         let zenoh_connect = env_or("ZENOH_CONNECT", DEFAULT_ZENOH_CONNECT);
@@ -736,6 +740,10 @@ fn settle() {
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let mode = env::var("VOICE_E2E_MODE").unwrap_or_default();
+    if mode.eq_ignore_ascii_case("load") {
+        return load::run();
+    }
     let cfg = Config::from_env()?;
     log::info!(
         "voice-e2e-probe (x0154 2a+2b): zenoh={} room={}",

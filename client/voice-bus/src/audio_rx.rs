@@ -126,6 +126,12 @@ pub enum RxVerdict {
 pub struct RxStats {
     pub played: u64,
     pub checkpoints: u64,
+    /// Wire bytes of envelopes that reached AEAD open (admitted past Fast Discard / budgets).
+    pub bytes_opened: u64,
+    /// Nanoseconds spent in Ed25519 frame / checkpoint verify this interval.
+    pub verify_ns: u64,
+    /// Ed25519 verify **attempts** this interval (frames + checkpoints; includes failures).
+    pub verify_count: u64,
     dropped: [u64; DropReason::COUNT],
 }
 
@@ -134,6 +140,9 @@ impl Default for RxStats {
         Self {
             played: 0,
             checkpoints: 0,
+            bytes_opened: 0,
+            verify_ns: 0,
+            verify_count: 0,
             dropped: [0; DropReason::COUNT],
         }
     }
@@ -712,6 +721,7 @@ impl RxPipeline {
         // 4. Audio-only AEAD, live key only. `open_buf` is moved out so the decoded view can
         // borrow it while per-peer state is mutated.
         let payload = fetch();
+        let wire_bytes = payload.len() as u64;
         let mut buf = std::mem::take(&mut self.open_buf);
         let verdict = match open_audio_envelope_into(
             &s.room_key[..],
@@ -725,16 +735,37 @@ impl RxPipeline {
             // Anything that moved while we decrypted (key switch, rotation in flight, host
             // generation, session key) invalidates this sample.
             Ok(_) if env.fingerprint() != s.fp => self.drop_sample(DropReason::Generation),
-            Ok((AudioEnvelopeKind::Frame, epoch)) => {
-                self.on_frame(env, &s, sub, &peer.session_pub, epoch, &buf, now, slot)
-            }
-            Ok((AudioEnvelopeKind::Checkpoint, epoch)) => {
-                self.on_checkpoint(env, &s, sub, &peer.session_pub, epoch, &buf, now, slot)
+            Ok((kind, epoch)) => {
+                self.stats.bytes_opened += wire_bytes;
+                match kind {
+                    AudioEnvelopeKind::Frame => {
+                        self.on_frame(env, &s, sub, &peer.session_pub, epoch, &buf, now, slot)
+                    }
+                    AudioEnvelopeKind::Checkpoint => {
+                        self.on_checkpoint(env, &s, sub, &peer.session_pub, epoch, &buf, now, slot)
+                    }
+                }
             }
         };
         buf.clear();
         self.open_buf = buf;
         verdict
+    }
+
+    /// Time an Ed25519 verify and fold the cost into [`RxStats`] (x0154 Phase 2c).
+    /// `Instant::now` stays on the default path: its cost is negligible next to the verify itself,
+    /// and the Compose load probe must observe CPU without a separate feature build.
+    fn verify_frame_view(
+        &mut self,
+        vk: &VerifyingKey,
+        ctx: &AudioStreamCtx<'_>,
+        view: &AudioFrameView<'_>,
+    ) -> bool {
+        let started = Instant::now();
+        let ok = verify_audio_frame_view_with(vk, ctx, view).is_ok();
+        self.stats.verify_ns += started.elapsed().as_nanos() as u64;
+        self.stats.verify_count = self.stats.verify_count.saturating_add(1);
+        ok
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -768,9 +799,14 @@ impl RxPipeline {
         });
         let slot = match existing {
             Some(slot) => {
-                let verified = self.streams[slot]
-                    .as_ref()
-                    .is_some_and(|st| verify_audio_frame_view_with(&st.vk, &ctx, &view).is_ok());
+                // Copy `vk` so the timed verify does not hold a borrow across `&mut self`.
+                let verified = {
+                    let Some(st) = self.streams[slot].as_ref() else {
+                        return self.drop_sample(DropReason::Codec);
+                    };
+                    let vk = st.vk;
+                    self.verify_frame_view(&vk, &ctx, &view)
+                };
                 if !verified {
                     return self.drop_sample(DropReason::BadSig);
                 }
@@ -780,7 +816,7 @@ impl RxPipeline {
                 let Ok(vk) = parse_session_pub(session_pub) else {
                     return self.drop_sample(DropReason::BadPeerKey);
                 };
-                if verify_audio_frame_view_with(&vk, &ctx, &view).is_err() {
+                if !self.verify_frame_view(&vk, &ctx, &view) {
                     return self.drop_sample(DropReason::BadSig);
                 }
                 // A verified frame the retired stream already covered is a replay: refuse it
@@ -832,6 +868,7 @@ impl RxPipeline {
                 // Only audio that actually entered playback is report evidence (x014f).
                 slot_out.flush_epoch = again.flush_epoch;
                 slot_out.stage_frame(s, &ctx, &view, now);
+                env.on_frame_played(view.timestamp_ms);
                 RxVerdict::Played
             }
             Ok(_) => self.drop_sample(DropReason::NotPlayable),
@@ -870,7 +907,11 @@ impl RxPipeline {
             session_pub,
             epoch,
         };
-        if verify_audio_checkpoint(&ctx, &ckpt).is_err() {
+        let started = Instant::now();
+        let ckpt_ok = verify_audio_checkpoint(&ctx, &ckpt).is_ok();
+        self.stats.verify_ns += started.elapsed().as_nanos() as u64;
+        self.stats.verify_count = self.stats.verify_count.saturating_add(1);
+        if !ckpt_ok {
             return self.drop_sample(DropReason::BadSig);
         }
         let again = env.control().peer_audibility(sub);

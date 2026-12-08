@@ -44,8 +44,8 @@ defmodule World.MixProject do
       {:remote_ip, "~> 1.2"},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
-      # 3.39.1+: hex.audit (EEF-CVE-2026-135701 / 126333 / 137159)
-      {:ash, "~> 3.39"},
+      # 3.40.0+: hex.audit (EEF-CVE-2026-141127 / prior 135701 / 126333 / 137159)
+      {:ash, "~> 3.40"},
       # 0.9.1+: hex.audit (EEF-CVE-2026-128360 tenant aggregate leak)
       {:ash_sql, "~> 0.9.1"},
       {:ash_sqlite, "~> 0.2"},

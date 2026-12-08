@@ -1,0 +1,67 @@
+# x0154 Phase 2c — Compose voice load / latency (recording only; never a PR gate).
+name: Voice load E2E (x0154 Phase 2c)
+
+on:
+  workflow_dispatch:
+    inputs:
+      condition:
+        description: "baseline | loss | congested | all"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - baseline
+          - loss
+          - congested
+  schedule:
+    # Nightly 15:00 UTC — shared runners; numbers are indicative only.
+    - cron: "0 15 * * *"
+
+concurrency:
+  group: voice-load-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  voice-load:
+    name: "Voice load / latency (record)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system packages
+        run: |
+          sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null \
+            | sudo xargs -r rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config curl openssl \
+            cmake libasound2-dev \
+            libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev
+
+      - name: Smoke voice load E2E
+        env:
+          HEALTH_WAIT_SECS: "300"
+          E2E_TIMEOUT_SECS: "180"
+          COMPOSE_DOWN: "1"
+          VOICE_LOAD_RESULTS_FILE: ${{ github.workspace }}/voice-load-results.json
+          VOICE_LOAD_ONLY_CONDITION: ${{ github.event.inputs.condition || 'all' }}
+        run: bash .scripts/smoke-compose-voice-load-e2e.sh
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-load-results
+          path: voice-load-results.json
+          if-no-files-found: ignore
+
+      - name: Compose logs on failure
+        if: failure()
+        run: >
+          docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.wan.yml
+          -f docker-compose.e2e.wan.load.yml logs --no-color --tail=200 || true
