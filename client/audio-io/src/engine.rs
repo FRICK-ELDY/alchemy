@@ -491,6 +491,15 @@ impl VoiceIo {
         Ok(())
     }
 
+    /// Close the transmit gate after a Relay / transport loss (x0154 Phase 2b).
+    ///
+    /// Queued microphone audio is discarded so a later reconnect cannot flush it. The gate stays
+    /// closed until [`Self::approve_transmit`] — never reopens by itself.
+    pub fn revoke_transmit(&mut self, reason: BlockReason) {
+        self.gate.block(reason);
+        self.reset_capture();
+    }
+
     /// Mic test: loop the microphone back to the local speakers (never sent).
     ///
     /// Switching it on or off discards queued microphone audio, so test audio is never encoded

@@ -10,6 +10,8 @@
 //!   therefore never resurrects audio that was queued before the mute.
 //! - The microphone is muted by default; the transmit gate (`audio-io`) stays closed until
 //!   [`VoiceControl::request_transmit_approval`] is honoured by the voice thread.
+//! - A live Relay / put failure calls [`VoiceControl::on_relay_lost`]: mute + clear pending
+//!   approval so an automatic Zenoh reconnect never resumes the mic by itself (x0154 Phase 2b).
 //! - [`leave_room`] ends every running voice thread (lifecycle bump) and frees the report ring;
 //!   [`sign_out`] does the same and additionally drops the per-account policy and the report draft.
 //!
@@ -284,6 +286,15 @@ impl VoiceControl {
     fn reset_transmit(&self) {
         self.mic_muted.store(true, Ordering::Release);
         self.approve_requested.store(false, Ordering::Release);
+    }
+
+    /// Relay / Zenoh put failed while the mic was live (x0154 Phase 2b).
+    ///
+    /// Mute and drop any pending transmit approval so an automatic reconnect cannot resume
+    /// sending. The voice thread also closes the audio-io transmit gate; only an explicit
+    /// unmute + approve may open it again. Idempotent when already muted.
+    pub fn on_relay_lost(&self) {
+        self.reset_transmit();
     }
 
     /// Forget every local policy entry (sign-out: mute / block are per account) and fall back to

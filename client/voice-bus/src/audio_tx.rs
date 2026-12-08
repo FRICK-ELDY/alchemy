@@ -86,6 +86,8 @@ pub(crate) enum TxStep {
     Continue,
     /// The sink reported [`SinkError::Closed`].
     Closed,
+    /// A live put failed: mic was reset; the voice tick must also close the transmit gate.
+    RelayLost,
 }
 
 pub(crate) struct TxPath {
@@ -187,9 +189,9 @@ impl TxPath {
                 ..
             })) => {
                 if let Some(s) = session.as_deref() {
-                    if self.send_frame(env, sink, s, seq, capture_tick, len, now) == TxStep::Closed
-                    {
-                        return TxStep::Closed;
+                    match self.send_frame(env, sink, s, seq, capture_tick, len, now) {
+                        TxStep::Continue => {}
+                        other => return other,
                     }
                 }
             }
@@ -200,10 +202,11 @@ impl TxPath {
         }
 
         if let (Some(s), Some(started)) = (session.as_deref(), self.span_started) {
-            if now.saturating_duration_since(started) >= CHECKPOINT_INTERVAL
-                && self.flush_checkpoint(env, sink, s, now) == TxStep::Closed
-            {
-                return TxStep::Closed;
+            if now.saturating_duration_since(started) >= CHECKPOINT_INTERVAL {
+                match self.flush_checkpoint(env, sink, s, now) {
+                    TxStep::Continue => {}
+                    other => return other,
+                }
             }
         }
         TxStep::Continue
@@ -255,6 +258,11 @@ impl TxPath {
             Err(SinkError::Closed) => return TxStep::Closed,
             Err(SinkError::Failed) => {
                 self.stats.sink_failed += 1;
+                // x0154 2b: never let an automatic reconnect resume a live mic.
+                if !env.control().mic_muted() {
+                    env.control().on_relay_lost();
+                    return TxStep::RelayLost;
+                }
                 return TxStep::Continue;
             }
         }
@@ -276,10 +284,11 @@ impl TxPath {
 
         // A checkpoint covers a contiguous span of frames that were actually published.
         if let Some((_, last)) = self.span.span() {
-            if seq != last.wrapping_add(1)
-                && self.flush_checkpoint(env, sink, s, now) == TxStep::Closed
-            {
-                return TxStep::Closed;
+            if seq != last.wrapping_add(1) {
+                match self.flush_checkpoint(env, sink, s, now) {
+                    TxStep::Continue => {}
+                    other => return other,
+                }
             }
         }
         let view = self.frame.view();
@@ -339,6 +348,10 @@ impl TxPath {
             Err(SinkError::Closed) => return TxStep::Closed,
             Err(SinkError::Failed) => {
                 self.stats.sink_failed += 1;
+                if !env.control().mic_muted() {
+                    env.control().on_relay_lost();
+                    return TxStep::RelayLost;
+                }
                 return TxStep::Continue;
             }
         }
@@ -385,12 +398,18 @@ mod tests {
     struct VecSink {
         puts: Vec<Vec<u8>>,
         closed: bool,
+        /// Next `put` returns [`SinkError::Failed`] once (Relay loss under test).
+        fail_next: bool,
     }
 
     impl AudioSink for VecSink {
         fn put(&mut self, envelope: &[u8]) -> Result<(), SinkError> {
             if self.closed {
                 return Err(SinkError::Closed);
+            }
+            if self.fail_next {
+                self.fail_next = false;
+                return Err(SinkError::Failed);
             }
             self.puts.push(envelope.to_vec());
             Ok(())
@@ -453,7 +472,7 @@ mod tests {
                 let now = self.t0 + Duration::from_millis(20) * self.k as u32;
                 last = self.tx.step(&mut self.io, &*self.env, &mut self.sink, now);
                 self.k += 1;
-                if last == TxStep::Closed {
+                if matches!(last, TxStep::Closed | TxStep::RelayLost) {
                     break;
                 }
             }
@@ -637,5 +656,55 @@ mod tests {
         rig.go_live();
         rig.sink.closed = true;
         assert_eq!(rig.run(30, true), TxStep::Closed);
+    }
+
+    #[test]
+    fn live_put_failure_mutes_and_does_not_resume_without_reapprove() {
+        // x0154 Phase 2b: a Failed put while live must mute; voice_tick then closes the gate.
+        // After the sink recovers, nothing is sent until an explicit unmute + approve.
+        use alchemy_audio_io::gate::BlockReason;
+
+        let mut rig = Rig::new();
+        rig.go_live();
+        assert_eq!(rig.run(20, true), TxStep::Continue);
+        let before = frames(&rig.sent()).len();
+        assert!(before > 0);
+
+        // Leave a pending approve so on_relay_lost must clear it (not only mute).
+        rig.env.control().request_transmit_approval();
+        assert!(rig.env.control().transmit_approval_pending());
+
+        rig.sink.fail_next = true;
+        assert_eq!(rig.run(5, true), TxStep::RelayLost);
+        assert!(
+            rig.env.control().mic_muted(),
+            "Relay loss must mute the mic"
+        );
+        assert!(
+            !rig.env.control().transmit_approval_pending(),
+            "pending approval must be cleared"
+        );
+        // Same as `voice_tick` on `TxStep::RelayLost` (production closes the gate there).
+        rig.io.revoke_transmit(BlockReason::RelayLost);
+
+        // Sink is healthy again (reconnect), but the mic stays muted → no new frames.
+        assert_eq!(rig.run(30, true), TxStep::Continue);
+        assert_eq!(frames(&rig.sent()).len(), before);
+
+        // Unmute alone is not enough while the gate stays closed.
+        rig.env.control().set_mic_muted(false);
+        assert_eq!(rig.run(20, true), TxStep::Continue);
+        assert_eq!(
+            frames(&rig.sent()).len(),
+            before,
+            "unmute without approve must not send"
+        );
+
+        rig.io.approve_transmit().expect("re-approve");
+        assert_eq!(rig.run(20, true), TxStep::Continue);
+        assert!(
+            frames(&rig.sent()).len() > before,
+            "explicit re-approve resumes send"
+        );
     }
 }

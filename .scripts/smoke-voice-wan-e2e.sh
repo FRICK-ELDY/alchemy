@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# x0154 Phase 2a: voice over the WAN stack — run voice-e2e-probe, then check the issuance ledger.
+# x0154 Phase 2a+2b: voice over the WAN stack — run voice-e2e-probe, then check the issuance ledger.
 # Called by smoke-compose-wan-e2e.sh while the stack (mTLS zenohd + world + auth) is up; needs the
 # same env (AUTH_URL, WORLD_URL, ZENOH_CONNECT, ZENOH_TLS_ROOT_CA, COMPOSE_FILE, COMPOSE_WAN).
+# Phase 2b scenarios stop/start zenohd and recreate auth/world for a ToS bump (then restore).
 # Guarantees: non-zero exit if any probe scenario fails or world has no audit row for the minor's
 # issuance (matched on session key + epoch, then on the token's jti).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.e2e.yml}"
-COMPOSE_WAN="${COMPOSE_WAN:-docker-compose.e2e.wan.yml}"
+# Absolute compose paths: the probe runs with cwd=`client/` and shells out to docker compose.
+COMPOSE_FILE="$(cd "${ROOT}" && realpath "${COMPOSE_FILE:-docker-compose.e2e.yml}")"
+COMPOSE_WAN="$(cd "${ROOT}" && realpath "${COMPOSE_WAN:-docker-compose.e2e.wan.yml}")"
 : "${ZENOH_TLS_ROOT_CA:?ZENOH_TLS_ROOT_CA required (WAN TLS root)}"
+export COMPOSE_FILE COMPOSE_WAN
 
 AUDIT_FILE="$(mktemp "${TMPDIR:-/tmp}/alchemy-voice-e2e-audit.XXXXXX")"
 trap 'rm -f "${AUDIT_FILE}"' EXIT
 export VOICE_E2E_AUDIT_FILE="${AUDIT_FILE}"
 
-echo "smoke-voice-wan-e2e: running voice-e2e-probe (hear / spoof / minor / report / mute) …"
+echo "smoke-voice-wan-e2e: running voice-e2e-probe (2a + key / disconnect / tos) …"
 (
   cd "${ROOT}/client"
   RUST_LOG="${RUST_LOG:-info}" cargo run -q -p voice-e2e-probe
@@ -40,4 +43,4 @@ if ! grep -F "\"room_jti\":\"${AUDIT_JTI}\"" <<<"${ROWS}" >/dev/null; then
   exit 1
 fi
 
-echo "smoke-voice-wan-e2e: ok (voice hear + spoof BadSig + allow_p2p=false + audit row + report verify + mute)"
+echo "smoke-voice-wan-e2e: ok (2a hear/spoof/minor/report/mute + 2b key/disconnect/tos + audit row)"

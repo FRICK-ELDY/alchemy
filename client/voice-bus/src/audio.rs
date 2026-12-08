@@ -21,7 +21,10 @@
 //!
 //! Non-guarantees: delivery or ordering on the wire, latency over WAN (TCP), device selection UI
 //! (x0152), that the OS grants microphone access, `ZENOH` ACL decisions, and microphone recovery
-//! (a lost capture stream is logged only; reopening it needs a new transmit approval).
+//! (a lost capture stream is logged only; reopening it needs a new transmit approval). Relay loss
+//! (x0154 Phase 2b) is detected by `routers_zid` going empty after a prior sighting (and by a
+//! Failed put while live); sub-tick flaps that never present an empty sample are not guaranteed
+//! to mute. Neither path opens a peer / P2P link.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,6 +41,8 @@ use anyhow::{Context, Result};
 use zenoh::handlers::RingChannel;
 use zenoh::qos::CongestionControl;
 use zenoh::Wait;
+
+use alchemy_audio_io::gate::BlockReason;
 
 use crate::audio_env::VoiceEnv;
 use crate::audio_rx::{DropReason, RingSlot, RxConfig, RxPipeline};
@@ -135,8 +140,10 @@ pub fn spawn_audio_bus_with<E: VoiceEnv>(
         .congestion_control(CongestionControl::Drop)
         .wait()
         .map_err(|e| anyhow::anyhow!("declare_publisher audio failed: {e}"))?;
-    // Handles hold WeakSession only; a strong clone kept here would keep the session open after
-    // the host closes it.
+    // Voice thread keeps a Session clone to poll `routers_zid` (a successful `put` does not mean
+    // the Relay is up — Zenoh may return Ok with nowhere to forward). Leave bumps lifecycle first;
+    // the voice thread then drops its clone. Pub/sub handles still hold only WeakSession.
+    let session_watch = session.clone();
     drop(session);
 
     let rx = Arc::new(Mutex::new(RxPipeline::new(RxConfig::default())));
@@ -217,7 +224,15 @@ pub fn spawn_audio_bus_with<E: VoiceEnv>(
         .spawn(move || {
             let io = io_factory();
             let mut sink = ZenohSink { publisher };
-            run_voice_loop(&*voice_env, rx, io, &mut sink, id, &stop);
+            run_voice_loop(
+                &*voice_env,
+                rx,
+                io,
+                &mut sink,
+                id,
+                &stop,
+                Some(session_watch),
+            );
             log::info!("voice thread stopped");
         })
         .context("spawn voice thread")?;
@@ -232,6 +247,7 @@ pub(crate) fn run_voice_loop(
     sink: &mut dyn AudioSink,
     id: u64,
     stop: &AtomicBool,
+    session_watch: Option<zenoh::Session>,
 ) {
     let mut tx = match TxPath::new() {
         Ok(tx) => tx,
@@ -246,6 +262,7 @@ pub(crate) fn run_voice_loop(
     let mut next = Instant::now();
     let mut next_log = Instant::now() + GATE_LOG_INTERVAL;
     let mut output = OutputWatch::new(Instant::now());
+    let mut relay = RelayWatch::default();
     loop {
         if env.control().lifecycle() != id || stop.load(Ordering::Acquire) {
             break;
@@ -259,12 +276,27 @@ pub(crate) fn run_voice_loop(
         if Instant::now() > next + TICK * 5 {
             next = Instant::now() + TICK;
         }
-        if voice_tick(env, &rx, &mut io, &mut tx, sink, &mut out_l, &mut out_r) == TxStep::Closed {
-            break;
+        match voice_tick(env, &rx, &mut io, &mut tx, sink, &mut out_l, &mut out_r) {
+            TxStep::Closed => break,
+            TxStep::Continue | TxStep::RelayLost => {}
+        }
+        // Poll every tick while live: a ~1 s maintenance gap would miss a short disconnect /
+        // reconnect and leave the mic open (x0154 Phase 2b).
+        if let Some(session) = session_watch.as_ref() {
+            if !env.control().mic_muted() {
+                relay.poll(session, env, &mut io);
+            }
         }
         ticks = ticks.wrapping_add(1);
         if ticks.is_multiple_of(MAINTENANCE_TICKS) {
-            maintenance(env, &rx, &mut io, &mut output);
+            maintenance(
+                env,
+                &rx,
+                &mut io,
+                &mut output,
+                session_watch.as_ref(),
+                &mut relay,
+            );
         }
         if Instant::now() >= next_log {
             next_log = Instant::now() + GATE_LOG_INTERVAL;
@@ -311,6 +343,12 @@ pub(crate) fn voice_tick(
         }
     }
     let step = tx.step(io, env, sink, Instant::now());
+    if step == TxStep::RelayLost {
+        // Put failed while live: control is already muted; close the gate so reconnect + unmute
+        // without a fresh approve cannot send (x0154 Phase 2b).
+        io.revoke_transmit(BlockReason::RelayLost);
+        log::info!("voice: Relay put failed — mic muted, transmit gate closed until re-approve");
+    }
 
     let mut pipe = rx.lock().unwrap_or_else(|p| p.into_inner());
     // A generation change must silence playback even when no sample arrives to trigger it.
@@ -448,11 +486,44 @@ impl OutputWatch {
     }
 }
 
+/// Tracks Relay sightings so an empty `routers_zid` mutes a live mic (x0154 Phase 2b).
+///
+/// Peer-mode unit tests never see a router (`routers_zid` stays empty): we must **not** mute
+/// until a router was observed at least once (WAN client / Compose path).
+#[derive(Debug, Default)]
+struct RelayWatch {
+    seen_router: bool,
+}
+
+impl RelayWatch {
+    /// Poll `routers_zid`. Empty **after** a prior sighting ⇒ mute + close the transmit gate.
+    /// Never opens a peer link. Sub-tick flaps with no empty sample are a non-guarantee.
+    fn poll(&mut self, session: &zenoh::Session, env: &dyn VoiceEnv, io: &mut VoiceIo) {
+        let routers = session.info().routers_zid().wait().count();
+        if routers > 0 {
+            self.seen_router = true;
+            return;
+        }
+        if !self.seen_router {
+            return;
+        }
+        if !env.control().mic_muted() || io.send_control(false).gate_closed.is_none() {
+            env.control().on_relay_lost();
+            io.revoke_transmit(BlockReason::RelayLost);
+            log::info!(
+                "voice: Relay routers_zid empty — mic muted, transmit gate closed until re-approve"
+            );
+        }
+    }
+}
+
 fn maintenance(
     env: &dyn VoiceEnv,
     rx: &Mutex<RxPipeline>,
     io: &mut VoiceIo,
     output: &mut OutputWatch,
+    session_watch: Option<&zenoh::Session>,
+    relay: &mut RelayWatch,
 ) {
     let (mut output_lost, mut input_lost) = (false, false);
     for ev in io.service() {
@@ -473,6 +544,9 @@ fn maintenance(
     }
     if input_lost {
         log::warn!("voice io: capture stream lost");
+    }
+    if let Some(session) = session_watch {
+        relay.poll(session, env, io);
     }
     let now = Instant::now();
     output.recover(io, now);

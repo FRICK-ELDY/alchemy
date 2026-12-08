@@ -50,6 +50,9 @@ services:
       DATABASE_URL: ecto://alchemy_auth:alchemy_auth@postgres:5432/alchemy_auth_dev
       JWT_PRIVATE_KEY_PATH: /app/priv/jwt_private.pem
       AUTH_FRONTEND_URL: http://localhost:4000
+      # x0154 Phase 2b: optional Terms publish override (empty = built-in pair).
+      TOS_VERSION: ${TOS_VERSION:-}
+      TOS_URL: ${TOS_URL:-}
     volumes:
       - ./auth-server:/app
       - ./shared/alchemy_client_ip:/shared/alchemy_client_ip
@@ -99,6 +102,8 @@ services:
       AUTH_JWKS_URL: http://auth:4002/.well-known/jwks.json
       ASSETS_JWKS_URL: http://assets:4004/.well-known/jwks.json
       WORLD_DATABASE_PATH: /app/priv/data/world_e2e.db
+      # x0154 Phase 2b: optional required Terms override (empty = built-in).
+      WORLD_REQUIRED_TOS_VERSION: ${WORLD_REQUIRED_TOS_VERSION:-}
     volumes:
       - ./world-server:/app
       - ./shared/alchemy_auth_client:/shared/alchemy_auth_client
