@@ -1152,13 +1152,26 @@ mod tests {
     #[test]
     fn unknown_icon_is_muted_placeholder() {
         let mut tree = LayoutTree::default();
-        tree.push_icon(Rect::new(0.0, 0.0, 24.0, 24.0), "mic");
+        tree.push_icon(Rect::new(0.0, 0.0, 24.0, 24.0), "not_an_icon");
         let mut adapted = AdaptedLayout::default();
         adapt_layout_tree(&tree, &mut adapted);
         let mut gpu = Vec::new();
         let mut spans = Vec::new();
         pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans, None);
         assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
+        assert_eq!(adapted.meta[0].icon, Some("not_an_icon"));
+    }
+
+    #[test]
+    fn mic_normal_icon_emits_msdf() {
+        let mut tree = LayoutTree::default();
+        tree.push_icon(Rect::new(0.0, 0.0, 24.0, 24.0), "mic");
+        let mut adapted = AdaptedLayout::default();
+        adapt_layout_tree(&tree, &mut adapted);
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 100.0, 100.0, 0, &mut gpu, &mut spans, None);
+        assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::MsdfGlyph);
         assert_eq!(adapted.meta[0].icon, Some("mic"));
     }
 
