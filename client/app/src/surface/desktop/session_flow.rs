@@ -345,11 +345,7 @@ fn resolve_create_rating(
 /// a previous account's selection never carries over. The UI tier is **not** re-read on silent
 /// token refresh; sends and catalog filtering re-evaluate the token every time.
 pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
-    let access = shared
-        .auth
-        .lock()
-        .ok()
-        .and_then(|g| g.access_token.clone());
+    let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let tier = access
         .as_deref()
         .map(crate::jwt_sub::age_tier_unverified)

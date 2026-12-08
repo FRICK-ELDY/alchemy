@@ -208,13 +208,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("voice_blocks.json");
-        *TEST_PREFS_PATH
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(path);
+        *TEST_PREFS_PATH.lock().unwrap_or_else(|p| p.into_inner()) = Some(path);
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-        *TEST_PREFS_PATH
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
+        *TEST_PREFS_PATH.lock().unwrap_or_else(|p| p.into_inner()) = None;
         let _ = fs::remove_dir_all(&dir);
         match out {
             Ok(v) => v,

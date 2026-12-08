@@ -240,11 +240,7 @@ impl SystemUi {
         let device_op = matches!(op, VoiceUiOp::SelectInput(_) | VoiceUiOp::SelectOutput(_));
         let block_op = matches!(op, VoiceUiOp::ToggleBlockSelected);
         let selected = self.state.voice_selected.clone();
-        voice_ui::apply_op(
-            &shared.voice.control,
-            op,
-            selected.as_deref(),
-        );
+        voice_ui::apply_op(&shared.voice.control, op, selected.as_deref());
         if block_op {
             // Per-account local persistence (x0152 Phase 3); mute stays RAM-only.
             if let Some(peer) = selected.as_deref() {

@@ -559,11 +559,7 @@ impl XrFrameCore {
         }
         if safe_mode_chord {
             use crate::system_ui::voice_ui::{self, VoiceUiOp};
-            voice_ui::apply_op(
-                &shared.voice.control,
-                VoiceUiOp::ToggleSafeMode,
-                None,
-            );
+            voice_ui::apply_op(&shared.voice.control, VoiceUiOp::ToggleSafeMode, None);
         }
         if !self.ui.state.open && !safe_mode_chord {
             if ctx_l && !self.context_was_down_l {
