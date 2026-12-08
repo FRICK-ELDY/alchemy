@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn settings_gear_has_tooth_ink_near_rim() {
-        // Regression: misaligned polar teeth / flank bugs collapsed the cog to a hub ring.
+        // Regression: outline-at-28px lost diagonal teeth; filled cog must keep all 8.
         let atlas = raster_atlas_rgba();
         let slot = IconId::Settings.slot();
         let col = slot % GRID;
@@ -310,14 +310,19 @@ mod tests {
             let i = ((row0 + ly) * ATLAS_SIZE + (col0 + lx)) * 4;
             atlas[i as usize]
         };
-        // Keep in sync with `sd_settings_gear` R_TIP (build.rs); 3×3 at each cardinal tip.
+        // Keep in sync with `sd_settings_gear` R_TIP (build.rs); 3×3 at each tip.
         let mid = CELL / 2;
-        let tip_r = ((CELL - 2 * CELL_PAD) as f32 * 0.40).round() as u32;
+        let tip_r = ((CELL - 2 * CELL_PAD) as f32 * 0.41).round() as u32;
+        let diag = ((tip_r as f32) * std::f32::consts::FRAC_1_SQRT_2).round() as u32;
         let tips = [
             (mid, mid.saturating_sub(tip_r)),
             (mid, mid + tip_r),
             (mid.saturating_sub(tip_r), mid),
             (mid + tip_r, mid),
+            (mid.saturating_sub(diag), mid.saturating_sub(diag)),
+            (mid + diag, mid.saturating_sub(diag)),
+            (mid.saturating_sub(diag), mid + diag),
+            (mid + diag, mid + diag),
         ];
         let tip_ink = |x: u32, y: u32| -> bool {
             for dy in 0..3u32 {
@@ -338,8 +343,8 @@ mod tests {
         };
         let inked = tips.iter().filter(|(x, y)| tip_ink(*x, *y)).count();
         assert_eq!(
-            inked, 4,
-            "Settings gear should paint all 4 cardinal tooth tips (got {inked})"
+            inked, 8,
+            "Settings gear should paint all 8 tooth tips (got {inked})"
         );
         assert!(
             sample(mid, mid) <= 32,

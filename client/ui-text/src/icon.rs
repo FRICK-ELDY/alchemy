@@ -18,7 +18,7 @@ pub enum IconId {
     Inventory = 7,
     /// Globe (bottom Worlds / Room · x0141).
     Public = 8,
-    /// 8-tooth cog outline (top chrome Settings · hairline SDF).
+    /// Filled 8-tooth cog with hub hole (top chrome Settings).
     Settings = 9,
     /// Power / Exit (bottom Exit · x0141).
     Power = 10,

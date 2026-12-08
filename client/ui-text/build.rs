@@ -423,7 +423,7 @@ fn icon_sdf(icon: u32, x: f32, y: f32) -> f32 {
             let vert = dist_to_segment(x, y, 0.50, 0.20, 0.50, 0.80) - 0.055;
             -ring.min(mer).min(eq).min(vert)
         }
-        // Settings: 8-tooth cog outline + hub hole (hairline · match mic SW).
+        // Settings: filled 8-tooth cog + hub hole (reads at ~28px).
         9 => sd_settings_gear(x, y),
         // Power / Exit: circle + vertical stem (x0141).
         10 => {
@@ -567,30 +567,28 @@ fn sd_arc_right(x: f32, y: f32, cx: f32, cy: f32, r: f32, half_w: f32) -> f32 {
     }
 }
 
-/// Settings cog: thin outline of an 8-tooth gear with center hole.
+/// Settings cog: filled 8-tooth gear with center hole.
 ///
-/// Polar radius is tip inside each tooth sector and root between them (smoothstep
-/// flanks), hub is cut out, then a hairline outline (same SW as mic) is taken so
-/// the glyph reads as a cog at ~28px instead of a thick ring with spokes.
+/// At ~28px an outline cog loses diagonal teeth (cardinals float as dots). A filled
+/// silhouette keeps all 8 teeth attached to the rim; hub stays open.
 fn sd_settings_gear(x: f32, y: f32) -> f32 {
-    const SW: f32 = 0.034;
     const CX: f32 = 0.50;
     const CY: f32 = 0.50;
     const N: f32 = 8.0;
-    const R_HOLE: f32 = 0.10;
-    const R_ROOT: f32 = 0.255;
-    const R_TIP: f32 = 0.40;
+    const R_HOLE: f32 = 0.11;
+    const R_ROOT: f32 = 0.27;
+    const R_TIP: f32 = 0.41;
     // Tooth width as a fraction of half-sector (0..=1).
-    const TOOTH_FRAC: f32 = 0.48;
+    const TOOTH_FRAC: f32 = 0.50;
     // Angular blend width (fraction of sector) for continuous flanks.
-    const FLANK_FRAC: f32 = 0.08;
+    const FLANK_FRAC: f32 = 0.10;
 
     let dx = x - CX;
     let dy = y - CY;
     let r = dx.hypot(dy);
     let ang = dy.atan2(dx);
     let sector = std::f32::consts::TAU / N;
-    // Center a tooth on each multiple of `sector` (including ±Y / ±X).
+    // Center a tooth on each multiple of `sector` (cardinals + diagonals).
     let local = (ang + sector * 0.5).rem_euclid(sector) - sector * 0.5;
     let tooth_half = sector * 0.5 * TOOTH_FRAC;
     let flank = sector * FLANK_FRAC;
@@ -598,8 +596,7 @@ fn sd_settings_gear(x: f32, y: f32) -> f32 {
     let s = t * t * (3.0 - 2.0 * t);
     let r_out = R_ROOT + (R_TIP - R_ROOT) * s;
     let solid = (r - r_out).max(R_HOLE - r);
-    let outline = solid.abs() - SW;
-    -outline
+    -solid
 }
 
 /// Signed distance to a ring (circle annulus). Negative near the stroke.
