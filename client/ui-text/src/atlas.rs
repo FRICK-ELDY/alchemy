@@ -298,6 +298,56 @@ mod tests {
     }
 
     #[test]
+    fn settings_gear_has_tooth_ink_near_rim() {
+        // Regression: misaligned polar teeth / flank bugs collapsed the cog to a hub ring.
+        let atlas = raster_atlas_rgba();
+        let slot = IconId::Settings.slot();
+        let col = slot % GRID;
+        let row = slot / GRID;
+        let col0 = col * CELL;
+        let row0 = row * CELL;
+        let sample = |lx: u32, ly: u32| -> u8 {
+            let i = ((row0 + ly) * ATLAS_SIZE + (col0 + lx)) * 4;
+            atlas[i as usize]
+        };
+        // Keep in sync with `sd_settings_gear` R_TIP (build.rs); 3×3 at each cardinal tip.
+        let mid = CELL / 2;
+        let tip_r = ((CELL - 2 * CELL_PAD) as f32 * 0.40).round() as u32;
+        let tips = [
+            (mid, mid.saturating_sub(tip_r)),
+            (mid, mid + tip_r),
+            (mid.saturating_sub(tip_r), mid),
+            (mid + tip_r, mid),
+        ];
+        let tip_ink = |x: u32, y: u32| -> bool {
+            for dy in 0..3u32 {
+                for dx in 0..3u32 {
+                    let px = x + dx - 1;
+                    let py = y + dy - 1;
+                    if px >= CELL_PAD
+                        && py >= CELL_PAD
+                        && px < CELL - CELL_PAD
+                        && py < CELL - CELL_PAD
+                        && sample(px, py) > 32
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        let inked = tips.iter().filter(|(x, y)| tip_ink(*x, *y)).count();
+        assert_eq!(
+            inked, 4,
+            "Settings gear should paint all 4 cardinal tooth tips (got {inked})"
+        );
+        assert!(
+            sample(mid, mid) <= 32,
+            "Settings gear hub hole must stay clear"
+        );
+    }
+
+    #[test]
     fn direct_number_uv_matches_ascii_tight() {
         for code in 0..12u32 {
             let ch = direct_number_char(code);
