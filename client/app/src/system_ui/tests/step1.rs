@@ -736,10 +736,10 @@ fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
             );
         }
         assert!(
-            !chrome
-                .meta
-                .iter()
-                .any(|m| m.label.as_ref().is_some_and(|l| l.text.as_str() == "Settings")),
+            !chrome.meta.iter().any(|m| m
+                .label
+                .as_ref()
+                .is_some_and(|l| l.text.as_str() == "Settings")),
             "{shell:?}: Settings must not keep a bottom-tab label"
         );
         for icon in ["home", "inventory_2", "public", "settings", "power"] {
