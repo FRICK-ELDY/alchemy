@@ -15,7 +15,7 @@ pub struct DashRoot;
 
 impl DashRoot {
     /// Official default Facet set shipped with the client (this Slice: code-defined).
-    #[allow(dead_code)] // Retained API; bottom strip is now a fixed 5-tab chrome set.
+    #[allow(dead_code)] // Retained API; bottom strip is Home/Inventory/Room/Exit (Settings = top gear).
     pub fn official_facets() -> &'static [FacetId] {
         OFFICIAL_DEFAULT_FACETS
     }

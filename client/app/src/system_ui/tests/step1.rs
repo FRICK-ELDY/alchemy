@@ -32,7 +32,8 @@ fn step1_shows_connection_list_without_next() {
     assert!(page_has_hit(&ui, WidgetId::OperatorFederation));
     assert!(!page_has_hit(&ui, WidgetId::Step1Next));
     assert!(!page_has_hit(&ui, WidgetId::Step1Back));
-    // x0139: bottom bar visible; Home〜Settings locked (no hit); Exit interactive.
+    // x0139: bottom bar visible; Home/Inventory/Room locked (no hit); Exit interactive.
+    // Settings gear stays on the top bar but is also locked (no hit) in Step1.
     assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
     assert!(!chrome_has_hit(&ui, WidgetId::TabInventory));
     assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
@@ -723,9 +724,9 @@ fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
         assert!(!chrome_has_hit(&ui, WidgetId::TabRoom));
         assert!(!chrome_has_hit(&ui, WidgetId::TabSettings));
         assert!(chrome_has_hit(&ui, WidgetId::TabExit));
-        // Locked common strip keeps the shared labels, but only Exit is live.
+        // Locked bottom strip keeps shared labels; Settings is top gear (icon-only, no label).
         let chrome = ui.chrome_overlay().expect("chrome");
-        for label in ["Home", "Inventory", "Room", "Settings", "Exit"] {
+        for label in ["Home", "Inventory", "Room", "Exit"] {
             assert!(
                 chrome
                     .meta
@@ -734,12 +735,34 @@ fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
                 "{shell:?}: missing locked tab label {label}"
             );
         }
+        assert!(
+            !chrome
+                .meta
+                .iter()
+                .any(|m| m.label.as_ref().is_some_and(|l| l.text.as_str() == "Settings")),
+            "{shell:?}: Settings must not keep a bottom-tab label"
+        );
         for icon in ["home", "inventory_2", "public", "settings", "power"] {
             assert!(
                 chrome.meta.iter().any(|m| m.icon == Some(icon)),
-                "{shell:?}: missing locked tab icon {icon}"
+                "{shell:?}: missing chrome icon {icon}"
             );
         }
+        let muted = crate::spatial_lens::glass::MUTED;
+        let settings_tint = chrome
+            .meta
+            .iter()
+            .zip(chrome.paint.prims.iter())
+            .find(|(m, _)| m.icon == Some("settings"))
+            .map(|(_, p)| p.color)
+            .expect("settings gear paint");
+        assert!(
+            (settings_tint.rgba[0] - muted.rgba[0]).abs() < 1e-3
+                && (settings_tint.rgba[1] - muted.rgba[1]).abs() < 1e-3
+                && (settings_tint.rgba[2] - muted.rgba[2]).abs() < 1e-3
+                && (settings_tint.rgba[3] - muted.rgba[3]).abs() < 1e-3,
+            "{shell:?}: locked Settings gear must use MUTED tint"
+        );
         for absent in ["Worlds", "Streaming", "My Shop", "Market"] {
             assert!(
                 !chrome
@@ -784,13 +807,14 @@ fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
             "{shell:?}: Inventory label should stay vertically centered"
         );
         let exit_before = chrome_hit_rect(&ui, WidgetId::TabExit).expect("exit");
+        // 4 bottom tabs (Home/Inventory/Room/Exit); Settings is top-right gear.
         let expected_exit_x = super::dash::CHROME_EDGE
-            + ((ui.state.canvas_w - 2.0 * super::dash::CHROME_EDGE) - (100.0 * 5.0 + 10.0 * 4.0))
+            + ((ui.state.canvas_w - 2.0 * super::dash::CHROME_EDGE) - (100.0 * 4.0 + 10.0 * 3.0))
                 * 0.5
-            + (100.0 + 10.0) * 4.0;
+            + (100.0 + 10.0) * 3.0;
         assert!(
             (exit_before.x - expected_exit_x).abs() < 0.5,
-            "{shell:?}: Exit must stay aligned to the shared 5-tab strip"
+            "{shell:?}: Exit must stay aligned to the shared 4-tab strip"
         );
         assert_eq!(
             ui.on_click(exit_before.x + 1.0, exit_before.y + 1.0),

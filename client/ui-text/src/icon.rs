@@ -18,7 +18,7 @@ pub enum IconId {
     Inventory = 7,
     /// Globe (bottom Worlds / Room · x0141).
     Public = 8,
-    /// Gear (bottom Settings · x0141).
+    /// Gear (top chrome Settings · was bottom tab · x0141).
     Settings = 9,
     /// Power / Exit (bottom Exit · x0141).
     Power = 10,

@@ -33,6 +33,7 @@ pub enum WidgetId {
     CloseSession,
     TabHome,
     TabExit,
+    /// Top chrome: Settings gear (far right; icon-only).
     TabSettings,
     /// Inventory take-out / put-back (x006d / x006e).
     TabInventory,

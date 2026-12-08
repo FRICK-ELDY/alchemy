@@ -1,4 +1,4 @@
-//! Navigation clicks: bottom / top tabs, Room sub-tabs, speaker shortcut, exit buttons.
+//! Navigation clicks: bottom tabs + top Settings gear, Room sub-tabs, speaker shortcut, exit.
 //!
 //! Each handler returns `None` (without side effects) when `hit` is not one of its widgets, so the
 //! dispatcher in `click` can try handlers in order. Exhaustiveness over `WidgetId` is not
@@ -23,7 +23,7 @@ impl SystemUi {
         Some(match hit {
             // Retired from top chrome (x0140); keep arm for exhaustiveness.
             WidgetId::CloseSession => UiAction::None,
-            // Server / Sign in: common strip keeps only Exit interactive.
+            // Server / Sign in: bottom nav + top Settings gear stay non-interactive; Exit only.
             WidgetId::TabHome
             | WidgetId::TabInventory
             | WidgetId::TabRoom

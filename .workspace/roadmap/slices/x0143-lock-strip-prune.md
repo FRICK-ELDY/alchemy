@@ -2,7 +2,7 @@
 
 > **ID:** `x0143` · **slug:** `lock-strip-prune` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0142]`
 
-体感 1 文: Server 選択と Sign in の下バーは通常と同じ `Home / Inventory / Room / Settings / Exit` になり、`Exit` 以外はグレーアウトして押せない。
+体感 1 文: Server 選択と Sign in の下バーは通常と同じナビになり、`Exit` 以外はグレーアウトして押せない（当時は 5 タブ。**後続**で Settings は上バー歯車へ移り、下バーは Home/Inventory/Room/Exit）。
 
 根拠: ユーザー要望 · [x0142](x0142-chrome-float-gaps.md)
 
@@ -13,8 +13,8 @@
 | 保証する | 保証しない |
 |:---|:---|
 | `Step1Operator` / `Step1FederationStub` / `Step2Auth` の locked strip から `Worlds` / `Streaming` / `My Shop` / `Market` を描かない | MainHub / Dash の実タブ構成変更 |
-| locked strip は通常と同じ `Home` / `Inventory` / `Room` / `Settings` / `Exit` を描く | ラベルの font metrics 自体の調整 |
-| `Home` / `Inventory` / `Room` / `Settings` は `MUTED`・非ヒット、`Exit` はヒットを残す | |
+| locked 下バーは `Home` / `Inventory` / `Room` / `Exit` を描く（**後続**: Settings は上バー右端歯車へ移設。locked 時は MUTED・非ヒットのまま） | ラベルの font metrics 自体の調整 |
+| `Home` / `Inventory` / `Room`（＋上バー Settings 歯車）は `MUTED`・非ヒット、`Exit` はヒットを残す | |
 | 下バーラベル rect を縦中央寄りにする | 上バーラベル配置の再設計 |
 
 ---
