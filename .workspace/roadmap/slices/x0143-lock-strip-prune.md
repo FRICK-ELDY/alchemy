@@ -1,6 +1,6 @@
 # x0143 — Step1/Sign in 下バーを共通5タブで無効表示
 
-> **ID:** `x0143` · **slug:** `lock-strip-prune` · **status:** `active` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0142]`
+> **ID:** `x0143` · **slug:** `lock-strip-prune` · **status:** `done` · **area:** `[client, system_ui, docs]` · **surface:** `[vr, desktop]` · **depends_on:** `[x0142]`
 
 体感 1 文: Server 選択と Sign in の下バーは通常と同じ `Home / Inventory / Room / Settings / Exit` になり、`Exit` 以外はグレーアウトして押せない。
 
@@ -24,7 +24,7 @@
 | Phase | 内容 | 状態 |
 |:---|:---|:---|
 | 0 | Slice + 目次 | done |
-| 1 | chrome / テスト | active |
+| 1 | chrome / テスト | done |
 
 ## 完了条件
 
@@ -36,6 +36,7 @@
 
 - `client/app/src/system_ui/dash/chrome.rs`
 - `client/app/src/system_ui/mod.rs`
-- `.workspace/roadmap/{README.md,slices/x0143-…}`
+- `client/ui-core/src/builder.rs`（locked tab strip / 非ヒット）
+- `.workspace/roadmap/slices/x0143-lock-strip-prune.md`
 
 ← [目次](../README.md) · [x0142](x0142-chrome-float-gaps.md)
