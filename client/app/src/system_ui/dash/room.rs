@@ -409,12 +409,17 @@ fn build_voice_view(
 
     // Row A: microphone (left) and output volume `[-] 70% [+]` (right).
     // Match chrome: SelfMicState (unmute ∧ gate open), not mic_muted alone.
-    use crate::voice_control::SelfMicState;
-    let (mic_label, mic_color) = match v.self_mic {
-        SelfMicState::Unavailable => ("Mic: UNAVAILABLE", BTN),
-        SelfMicState::Muted => ("Mic: MUTED - click to unmute", BTN),
-        SelfMicState::Ready => ("Mic: READY - click to mute", ACCENT),
-        SelfMicState::Transmitting => ("Mic: SENDING - click to mute", ACCENT),
+    // Relay loss keeps MUTED + halt banner (#526); device faults stay UNAVAILABLE.
+    use crate::voice_control::{SelfMicState, TransmitHaltNotice};
+    let (mic_label, mic_color) = match (v.self_mic, v.transmit_halt) {
+        (SelfMicState::Unavailable, _) => ("Mic: UNAVAILABLE", BTN),
+        (SelfMicState::Muted, TransmitHaltNotice::RelayLost) => ("Mic: MUTED", BTN),
+        (SelfMicState::Muted, TransmitHaltNotice::RelayRestored) => {
+            ("Mic: MUTED - click to unmute", ACCENT)
+        }
+        (SelfMicState::Muted, _) => ("Mic: MUTED - click to unmute", BTN),
+        (SelfMicState::Ready, _) => ("Mic: READY - click to mute", ACCENT),
+        (SelfMicState::Transmitting, _) => ("Mic: SENDING - click to mute", ACCENT),
     };
     push_voice_button(
         view,
@@ -452,6 +457,14 @@ fn build_voice_view(
         v.volume_pct < crate::voice_control::OUTPUT_VOLUME_MAX_PCT,
     );
     y += btn_h + gap;
+    if let Some(halt_msg) = v.transmit_halt.message() {
+        let halt_color = match v.transmit_halt {
+            TransmitHaltNotice::RelayRestored => Color::rgba(0.55, 0.85, 0.55, 1.0),
+            _ => Color::rgba(0.95, 0.75, 0.35, 1.0),
+        };
+        view.push_label(Rect::new(cx, y, cw, 18.0), halt_msg, halt_color, 1.0);
+        y += 22.0;
+    }
 
     // Row B: personal space. Adults may opt out; minors are locked on (and relay-only).
     let shield_label = if v.shield_locked {

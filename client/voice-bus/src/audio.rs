@@ -352,9 +352,9 @@ pub(crate) fn voice_tick(
     let step = tx.step(io, env, sink, Instant::now());
     if step == TxStep::RelayLost {
         // Put failed while live: control is already muted; close the gate so reconnect + unmute
-        // without a fresh approve cannot send (x0154 Phase 2b).
+        // without a fresh approve cannot send (x0154 Phase 2b / #526).
         io.revoke_transmit(BlockReason::RelayLost);
-        log::info!("voice: Relay put failed — mic muted, transmit gate closed until re-approve");
+        log::warn!("voice: Relay put failed — mic muted, transmit gate closed until re-approve");
     }
 
     let mut pipe = rx.lock().unwrap_or_else(|p| p.into_inner());
@@ -377,11 +377,12 @@ pub(crate) fn voice_tick(
 fn publish_self_mic_from_io(env: &dyn VoiceEnv, io: &VoiceIo) {
     let gate = io.gate_state();
     let gate_open = matches!(gate, GateState::Open);
+    // RelayLost is a policy mute with TransmitHaltNotice — keep SelfMicState::Muted so the
+    // Mic button stays an unmute affordance (#526). Device / permission faults stay Unavailable.
     let unavailable = match gate {
         GateState::Closed(BlockReason::InputDeviceLost)
         | GateState::Closed(BlockReason::PermissionDenied)
-        | GateState::Closed(BlockReason::NoInputDevice)
-        | GateState::Closed(BlockReason::RelayLost) => true,
+        | GateState::Closed(BlockReason::NoInputDevice) => true,
         _ => !io.input_state().is_active() && !env.control().mic_muted(),
     };
     env.control()
@@ -551,7 +552,7 @@ impl OutputWatch {
     }
 }
 
-/// Tracks Relay sightings so an empty `routers_zid` mutes a live mic (x0154 Phase 2b).
+/// Tracks Relay sightings so an empty `routers_zid` mutes a live mic (x0154 Phase 2b / #526).
 ///
 /// Peer-mode unit tests never see a router (`routers_zid` stays empty): we must **not** mute
 /// until a router was observed at least once (WAN client / Compose path).
@@ -562,20 +563,34 @@ struct RelayWatch {
 
 impl RelayWatch {
     /// Poll `routers_zid`. Empty **after** a prior sighting ⇒ mute + close the transmit gate.
-    /// Never opens a peer link. Sub-tick flaps with no empty sample are a non-guarantee.
+    /// Non-empty while [`TransmitHaltNotice::RelayLost`] (empty sample **or** live put failure)
+    /// ⇒ [`VoiceControl::on_relay_restored`] (UI only; no auto-send). Never opens a peer link.
+    /// Sub-tick flaps with no empty sample are a non-guarantee.
     fn poll(&mut self, session: &zenoh::Session, env: &dyn VoiceEnv, io: &mut VoiceIo) {
+        use crate::voice_control::TransmitHaltNotice;
+
         let routers = session.info().routers_zid().wait().count();
         if routers > 0 {
             self.seen_router = true;
+            // Covers routers_zid empty→back and put-Failed while routers stayed visible (#526).
+            if env.control().transmit_halt_notice() == TransmitHaltNotice::RelayLost {
+                env.control().on_relay_restored();
+                log::warn!("voice: Relay routers_zid restored — unmute + approve to resume send");
+            }
             return;
         }
         if !self.seen_router {
             return;
         }
-        if !env.control().mic_muted() || io.send_control(false).gate_closed.is_none() {
+        let notice = env.control().transmit_halt_notice();
+        // Re-empty after RelayRestored must refresh the notice (do not leave "Relay is back").
+        let need_halt = !env.control().mic_muted()
+            || io.send_control(false).gate_closed.is_none()
+            || notice == TransmitHaltNotice::RelayRestored;
+        if need_halt {
             env.control().on_relay_lost();
             io.revoke_transmit(BlockReason::RelayLost);
-            log::info!(
+            log::warn!(
                 "voice: Relay routers_zid empty — mic muted, transmit gate closed until re-approve"
             );
         }

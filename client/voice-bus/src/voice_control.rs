@@ -12,6 +12,9 @@
 //!   [`VoiceControl::request_transmit_approval`] is honoured by the voice thread.
 //! - A live Relay / put failure calls [`VoiceControl::on_relay_lost`]: mute + clear pending
 //!   approval so an automatic Zenoh reconnect never resumes the mic by itself (x0154 Phase 2b).
+//!   The chrome / Voice panel show **Muted** (not Unavailable) plus a
+//!   [`TransmitHaltNotice`] so the user sees why send stopped and can re-approve after
+//!   [`VoiceControl::on_relay_restored`].
 //! - [`leave_room`] ends every running voice thread (lifecycle bump) and frees the report ring;
 //!   [`sign_out`] does the same and additionally drops the per-account policy and the report draft.
 //!
@@ -150,8 +153,40 @@ pub enum SelfMicState {
     Ready = 1,
     /// Unmuted and gate open while speaking — chrome "送信中".
     Transmitting = 2,
-    /// Device / relay / permission prevents sending.
+    /// Device / permission prevents sending (not Relay loss — that stays [`Self::Muted`]
+    /// with a [`TransmitHaltNotice`]).
     Unavailable = 3,
+}
+
+/// Why the mic was force-muted / how to resume (UI copy; voice thread + RelayWatch publish).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum TransmitHaltNotice {
+    #[default]
+    None = 0,
+    /// Relay disappeared or a live put failed — mic stopped; do not auto-resume.
+    RelayLost = 1,
+    /// Router is visible again; user must unmute + approve to send.
+    RelayRestored = 2,
+}
+
+impl TransmitHaltNotice {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::RelayLost,
+            2 => Self::RelayRestored,
+            _ => Self::None,
+        }
+    }
+
+    /// One-line Voice-panel reason (English UI, same register as other Dash strings).
+    pub fn message(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::RelayLost => Some("Relay disconnected — mic stopped. Unmute after it returns."),
+            Self::RelayRestored => Some("Relay is back — unmute to resume sending."),
+        }
+    }
 }
 
 impl SelfMicState {
@@ -240,6 +275,8 @@ pub struct VoiceControl {
     local_speaking: AtomicBool,
     /// Published self-mic chrome state (voice thread).
     self_mic: AtomicU8,
+    /// Relay / put halt reason for the Voice panel (see [`TransmitHaltNotice`]).
+    transmit_halt: AtomicU8,
     /// Desired mic-test flag (UI → voice thread).
     mic_test_want: AtomicBool,
     /// Settings asked for a fresh `list_devices` (not polled every maintenance tick).
@@ -275,6 +312,7 @@ impl Default for VoiceControl {
             ptt_held: AtomicBool::new(false),
             local_speaking: AtomicBool::new(false),
             self_mic: AtomicU8::new(SelfMicState::Muted as u8),
+            transmit_halt: AtomicU8::new(TransmitHaltNotice::None as u8),
             mic_test_want: AtomicBool::new(false),
             devices_refresh: AtomicBool::new(false),
             prefer_default_input: AtomicBool::new(true),
@@ -311,6 +349,10 @@ impl VoiceControl {
         self.mic_muted.store(muted, Ordering::Release);
         if muted {
             self.local_speaking.store(false, Ordering::Release);
+        } else {
+            // Explicit unmute dismisses the Relay halt banner; if the Relay is still gone,
+            // maintenance will call `on_relay_lost` again and re-publish the notice.
+            self.set_transmit_halt(TransmitHaltNotice::None);
         }
     }
 
@@ -564,10 +606,19 @@ impl VoiceControl {
         SelfMicState::from_u8(self.self_mic.load(Ordering::Acquire))
     }
 
+    pub fn transmit_halt_notice(&self) -> TransmitHaltNotice {
+        TransmitHaltNotice::from_u8(self.transmit_halt.load(Ordering::Acquire))
+    }
+
+    fn set_transmit_halt(&self, notice: TransmitHaltNotice) {
+        self.transmit_halt.store(notice as u8, Ordering::Release);
+    }
+
     /// Voice thread: recompute chrome state from gate / device / speaking.
     ///
     /// `gate_open` and `unavailable` come from `VoiceIo` (Unavailable covers device loss,
-    /// permission denial, RelayLost, no input). Chrome "送信中" is unmute ∧ gate open
+    /// permission denial, no input — **not** RelayLost; that is a muted halt with
+    /// [`TransmitHaltNotice`]). Chrome "送信中" is unmute ∧ gate open
     /// ([`SelfMicState::Ready`] / [`SelfMicState::Transmitting`]).
     pub fn publish_self_mic(&self, gate_open: bool, unavailable: bool, speaking: bool) {
         let state = if unavailable {
@@ -672,19 +723,29 @@ impl VoiceControl {
         self.local_speaking.store(false, Ordering::Release);
         self.self_mic
             .store(SelfMicState::Muted as u8, Ordering::Release);
+        self.set_transmit_halt(TransmitHaltNotice::None);
         self.mic_test_want.store(false, Ordering::Release);
         self.devices_refresh.store(false, Ordering::Release);
     }
 
-    /// Relay / Zenoh put failed while the mic was live (x0154 Phase 2b).
+    /// Relay / Zenoh put failed while the mic was live (x0154 Phase 2b / #526).
     ///
     /// Mute and drop any pending transmit approval so an automatic reconnect cannot resume
     /// sending. The voice thread also closes the audio-io transmit gate; only an explicit
-    /// unmute + approve may open it again. Idempotent when already muted.
+    /// unmute + approve may open it again. Publishes [`TransmitHaltNotice::RelayLost`] and
+    /// keeps [`SelfMicState::Muted`] (not Unavailable) so the Mic button stays a clear unmute
+    /// affordance. Idempotent when already muted with the same notice.
     pub fn on_relay_lost(&self) {
         self.reset_transmit();
-        self.self_mic
-            .store(SelfMicState::Unavailable as u8, Ordering::Release);
+        self.set_transmit_halt(TransmitHaltNotice::RelayLost);
+    }
+
+    /// `routers_zid` is non-empty again after a loss. Does **not** unmute or reopen the gate;
+    /// only updates the UI notice so the user can re-approve from the Voice panel (#526).
+    pub fn on_relay_restored(&self) {
+        if self.transmit_halt_notice() == TransmitHaltNotice::RelayLost {
+            self.set_transmit_halt(TransmitHaltNotice::RelayRestored);
+        }
     }
 
     /// Forget every local policy entry (sign-out: mute / block are per account) and fall back to
@@ -1170,6 +1231,31 @@ mod tests {
         c.publish_self_mic(false, true, true);
         assert_eq!(c.self_mic_state(), SelfMicState::Unavailable);
         assert!(!c.self_mic_state().is_live());
+    }
+
+    #[test]
+    fn relay_lost_mutes_with_notice_not_unavailable() {
+        let c = VoiceControl::default();
+        c.set_mic_muted(false);
+        c.request_transmit_approval();
+        c.on_relay_lost();
+        assert!(c.mic_muted());
+        assert!(!c.transmit_approval_pending());
+        assert_eq!(c.self_mic_state(), SelfMicState::Muted);
+        assert_eq!(c.transmit_halt_notice(), TransmitHaltNotice::RelayLost);
+        assert!(c.transmit_halt_notice().message().is_some());
+
+        c.on_relay_restored();
+        assert_eq!(c.transmit_halt_notice(), TransmitHaltNotice::RelayRestored);
+        assert!(c.mic_muted(), "restore must not unmute");
+
+        // A second loss before unmute must not leave the "Relay is back" banner (#526 flap).
+        c.on_relay_lost();
+        assert_eq!(c.transmit_halt_notice(), TransmitHaltNotice::RelayLost);
+
+        c.on_relay_restored();
+        c.set_mic_muted(false);
+        assert_eq!(c.transmit_halt_notice(), TransmitHaltNotice::None);
     }
 
     #[test]

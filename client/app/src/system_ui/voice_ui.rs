@@ -19,8 +19,8 @@ use std::time::Instant;
 use alchemy_audio_core::shield::PeerTrust;
 
 use crate::voice_control::{
-    DeviceSelectRequest, DeviceSnapshot, SelfMicState, SilenceReason, TalkMode, VoiceControl,
-    OUTPUT_VOLUME_MAX_PCT,
+    DeviceSelectRequest, DeviceSnapshot, SelfMicState, SilenceReason, TalkMode, TransmitHaltNotice,
+    VoiceControl, OUTPUT_VOLUME_MAX_PCT,
 };
 
 /// Peer rows the panel can show and select: what fits above the footer on the fixed 960x540 Dash
@@ -64,6 +64,8 @@ pub struct VoiceView {
     pub mic_muted: bool,
     /// Chrome / self-mic state published by the voice thread.
     pub self_mic: SelfMicState,
+    /// Relay halt / restore banner (#526); `None` when idle.
+    pub transmit_halt: TransmitHaltNotice,
     pub volume_pct: u8,
     /// The shield applies to the viewer right now.
     pub shield_effective: bool,
@@ -85,6 +87,7 @@ impl Default for VoiceView {
         Self {
             mic_muted: true,
             self_mic: SelfMicState::Muted,
+            transmit_halt: TransmitHaltNotice::None,
             volume_pct: OUTPUT_VOLUME_MAX_PCT,
             shield_effective: true,
             shield_locked: true,
@@ -142,6 +145,7 @@ impl VoiceView {
         Self {
             mic_muted: control.mic_muted(),
             self_mic: control.self_mic_state(),
+            transmit_halt: control.transmit_halt_notice(),
             volume_pct: control.output_volume_pct(),
             shield_effective: control.shield_effective(),
             shield_locked: control.shield_locked(),
