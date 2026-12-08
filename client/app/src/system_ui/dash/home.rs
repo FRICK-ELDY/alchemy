@@ -221,7 +221,7 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
                     x,
                     y,
                     col_w,
-                    "Username",
+                    "Username *",
                     HomeField::Username,
                     WidgetId::HomeFieldUsername,
                 );
@@ -230,7 +230,7 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
                     x + col_w + col_gap,
                     y,
                     col_w,
-                    "Email",
+                    "Email *",
                     HomeField::Email,
                     WidgetId::HomeFieldEmail,
                 );
@@ -240,7 +240,7 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
                     x,
                     y,
                     col_w,
-                    "Password",
+                    "Password *",
                     HomeField::Password,
                     WidgetId::HomeFieldPassword,
                 );
@@ -250,7 +250,7 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
                     x + col_w + col_gap,
                     y,
                     col_w,
-                    "Confirm password",
+                    "Confirm password *",
                     HomeField::PasswordConfirm,
                     WidgetId::HomeFieldPasswordConfirm,
                 );
@@ -260,7 +260,7 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
                     x,
                     y,
                     col_w,
-                    "Birthday (YYYY-MM-DD)",
+                    "Birthday * (YYYY-MM-DD)",
                     HomeField::Birthday,
                     WidgetId::HomeFieldBirthday,
                 );

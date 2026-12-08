@@ -68,6 +68,8 @@ impl SystemUi {
                 // Do not carry Register checkbox / confirm password across mode switches.
                 self.state.home_tos_agreed = false;
                 self.state.home_password_confirm.clear();
+                self.state.clear_home_field_error();
+                self.state.home_status = "Sign in to continue".into();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -77,6 +79,9 @@ impl SystemUi {
                 self.state.focus_home_field(HomeField::Username);
                 self.state.home_tos_agreed = false;
                 self.state.home_password_confirm.clear();
+                self.state.clear_home_field_error();
+                // Register tab must not keep the Login prompt (#527 new-user notes).
+                self.state.home_status = "Create an account (* required)".into();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -117,6 +122,7 @@ impl SystemUi {
                 self.state.custom_host_focus = false;
                 self.state.custom_endpoint_focus = None;
                 self.state.field_select_all = false;
+                self.state.clear_home_field_error();
                 self.mark_dash_logic_dirty();
                 UiAction::AuthLogout
             }

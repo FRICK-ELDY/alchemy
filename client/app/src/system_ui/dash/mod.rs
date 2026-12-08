@@ -207,6 +207,7 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
         id: WidgetId,
     ) -> f32 {
         let h = 40.0;
+        let field_err = state.home_field_error_for(field);
         self.push_label(Rect::new(x, y, w, 16.0), label, MUTED, 1.0);
         let r = Rect::new(x, y + 16.0, w, h);
         let focused = state.home_focus == Some(field);
@@ -215,6 +216,9 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
             FIELD_SELECT
         } else if focused {
             FIELD_FOCUS
+        } else if field_err.is_some() {
+            // Soft highlight so the failing control is findable without shouting (#527).
+            Color::rgba(0.42, 0.22, 0.22, 1.0)
         } else {
             FIELD
         };
@@ -243,7 +247,13 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
             1.5,
         );
         self.register_hit(id, r);
-        y + 16.0 + h + 10.0
+        let mut next_y = y + 16.0 + h + 10.0;
+        if let Some(err) = field_err {
+            // Keep the hint inside the column width; do not overlap the next label.
+            self.push_label(Rect::new(x, next_y - 2.0, w, 12.0), err, DANGER, 0.85);
+            next_y += 14.0;
+        }
+        next_y
     }
 }
 

@@ -213,7 +213,10 @@ impl SystemUi {
     /// and focus returns to Password.
     pub(super) fn home_submit_action(&mut self) -> UiAction {
         match self.state.home_mode {
-            HomeMode::Login => UiAction::AuthLogin,
+            HomeMode::Login => {
+                self.state.clear_home_field_error();
+                UiAction::AuthLogin
+            }
             HomeMode::Register => {
                 if self.state.home_password == self.state.home_password_confirm {
                     UiAction::AuthRegister
@@ -223,6 +226,10 @@ impl SystemUi {
                     let prev_focus = self.state.home_focus;
                     self.state.focus_home_field(HomeField::Password);
                     self.maybe_enter_secret_focus(prev_focus);
+                    self.state.set_home_field_error(
+                        HomeField::Password,
+                        "Passwords do not match".to_string(),
+                    );
                     self.state.home_status =
                         "Passwords do not match - enter both password fields again".into();
                     self.mark_dash_form_dirty();

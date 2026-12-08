@@ -257,6 +257,8 @@ pub struct DashState {
     pub home_remember_me: bool,
     /// Register: ToS checkbox (must be true to submit; x P3 hygiene).
     pub home_tos_agreed: bool,
+    /// Per-field hint under the control (register validation · #527). Not in SharedDashLogic.
+    pub home_field_error: Option<(HomeField, String)>,
     pub home_status: String,
     pub home_logged_in_as: Option<String>,
     /// When true, Home shows create-world placeholder panel (x0037).
@@ -444,6 +446,7 @@ impl Default for DashState {
             home_birthday: String::new(),
             home_remember_me: true,
             home_tos_agreed: false,
+            home_field_error: None,
             home_status: "Sign in to create or join a world".into(),
             home_logged_in_as: None,
             home_create_open: false,
@@ -1454,6 +1457,21 @@ impl DashState {
         self.field_select_all = !same_field;
     }
 
+    pub fn set_home_field_error(&mut self, field: HomeField, message: impl Into<String>) {
+        self.home_field_error = Some((field, message.into()));
+    }
+
+    pub fn clear_home_field_error(&mut self) {
+        self.home_field_error = None;
+    }
+
+    pub fn home_field_error_for(&self, field: HomeField) -> Option<&str> {
+        self.home_field_error
+            .as_ref()
+            .filter(|(f, _)| *f == field)
+            .map(|(_, msg)| msg.as_str())
+    }
+
     pub fn append_home_text(&mut self, text: &str) {
         let has_insert = text.chars().any(|ch| !ch.is_control());
         if self.connection_endpoint_edit_active() && self.custom_host_focus {
@@ -1507,6 +1525,20 @@ impl DashState {
         let Some(field) = self.home_focus else {
             return;
         };
+        // Birthday only accepts date digits/hyphens. Any other character in the
+        // insert (typical of a lagged password Ctrl+V) rejects the whole write so
+        // digits inside a password cannot appear in cleartext (#527 / related #362).
+        // Checked before select-all clear so a rejected paste is side-effect free.
+        // Limit: digit/hyphen-only secrets can still land; letters in a password are the
+        // common case this blocks. IME preedit paint is separate and not a clipboard path.
+        if matches!(field, HomeField::Birthday) && has_insert {
+            let dirty = text
+                .chars()
+                .any(|ch| !ch.is_control() && !ch.is_ascii_digit() && ch != '-');
+            if dirty {
+                return;
+            }
+        }
         let target = match field {
             HomeField::Identifier => &mut self.home_identifier,
             HomeField::Password => &mut self.home_password,
@@ -1524,6 +1556,7 @@ impl DashState {
         }
         let max = match field {
             HomeField::SessionName => SESSION_NAME_MAX,
+            HomeField::Birthday => 10,
             HomeField::RoomId | HomeField::KickSub => HOME_ACCOUNT_FIELD_MAX,
             _ => HOME_ACCOUNT_FIELD_MAX,
         };
@@ -1532,6 +1565,9 @@ impl DashState {
             if !ch.is_control() && target.chars().count() < max {
                 target.push(ch);
             }
+        }
+        if self.home_field_error.as_ref().is_some_and(|(f, _)| *f == field) {
+            self.clear_home_field_error();
         }
     }
 
@@ -1583,6 +1619,7 @@ impl DashState {
         let Some(field) = self.home_focus else {
             return;
         };
+        let err_field = field;
         let target = match field {
             HomeField::Identifier => &mut self.home_identifier,
             HomeField::Password => &mut self.home_password,
@@ -1599,6 +1636,13 @@ impl DashState {
             self.field_select_all = false;
         } else {
             target.pop();
+        }
+        if self
+            .home_field_error
+            .as_ref()
+            .is_some_and(|(f, _)| *f == err_field)
+        {
+            self.clear_home_field_error();
         }
     }
 
