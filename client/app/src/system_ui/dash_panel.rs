@@ -216,7 +216,8 @@ impl DashPanelPack {
             .is_some_and(|c| c.key == key && !c.prims.is_empty())
     }
 
-    /// Pack Dash chrome (+ optional page overlay) for a head-locked board (XR meters).
+    /// Pack Dash chrome (+ optional page + popup) for a head-locked board (XR meters).
+    /// Draw order is chrome → page → popup (mic-mode menu must sit above the center board).
     /// Official KB packs via [`Self::pack_board`] (separate panel · x0101).
     ///
     /// Returns `true` when the previous pack was reused (issue #316).
@@ -229,6 +230,7 @@ impl DashPanelPack {
         head_pos: Vec3,
         head_orient: Quat,
         page: Option<&AdaptedLayout>,
+        popup: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
         key: DashPackKey,
@@ -243,6 +245,7 @@ impl DashPanelPack {
             QUAD_HEIGHT,
             QUAD_DISTANCE,
             page,
+            popup,
             panel_index,
             prim_start,
             key,
@@ -250,6 +253,7 @@ impl DashPanelPack {
     }
 
     /// Pack head-locked dash with explicit board meters (XR / spatial boards).
+    /// Same layer order as [`Self::pack_dash`]: chrome → page → popup.
     ///
     /// Returns `true` when the previous pack was reused (issue #316).
     #[allow(clippy::too_many_arguments)]
@@ -264,6 +268,7 @@ impl DashPanelPack {
         height_m: f32,
         distance_m: f32,
         page: Option<&AdaptedLayout>,
+        popup: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
         key: DashPackKey,
@@ -280,6 +285,7 @@ impl DashPanelPack {
             height_m,
             world,
             page,
+            popup,
             panel_index,
             prim_start,
             key,
@@ -289,10 +295,11 @@ impl DashPanelPack {
 
     /// Pack Desktop Dash for screen-space ortho (`world_matrix = I`, dims in canvas px).
     ///
-    /// Snaps **hit + draw** rects on chrome / page **in place** so pointer and pixels
-    /// share the grid (x00fa). Board flip of integer canvas rects stays integer — no
-    /// second GPU-side snap. Dirty frames still copy paint/meta via
-    /// [`append_adapted_layout`]; clean frames skip that path (issue #316).
+    /// Snaps **hit + draw** rects on chrome / page / popup **in place** so pointer and
+    /// pixels share the grid (x00fa). Layer order: chrome → page → popup. Board flip of
+    /// integer canvas rects stays integer — no second GPU-side snap. Dirty frames still
+    /// copy paint/meta via [`append_adapted_layout`]; clean frames skip that path
+    /// (issue #316).
     ///
     /// Returns `true` when the previous pack was reused.
     #[allow(clippy::too_many_arguments)]
@@ -302,6 +309,7 @@ impl DashPanelPack {
         canvas_w: f32,
         canvas_h: f32,
         mut page: Option<&mut AdaptedLayout>,
+        mut popup: Option<&mut AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
         key: DashPackKey,
@@ -313,6 +321,9 @@ impl DashPanelPack {
         if let Some(ref mut o) = page {
             snap_adapted_layout_pixels(o);
         }
+        if let Some(ref mut o) = popup {
+            snap_adapted_layout_pixels(o);
+        }
         self.pack_adapted_with_pose(
             chrome,
             canvas_w,
@@ -321,6 +332,7 @@ impl DashPanelPack {
             canvas_h,
             Mat4::IDENTITY,
             page.as_deref(),
+            popup.as_deref(),
             panel_index,
             prim_start,
             key,
@@ -413,6 +425,7 @@ impl DashPanelPack {
         height_m: f32,
         world_matrix: Mat4,
         page: Option<&AdaptedLayout>,
+        popup: Option<&AdaptedLayout>,
         panel_index: u16,
         prim_start: u32,
         key: DashPackKey,
@@ -421,6 +434,10 @@ impl DashPanelPack {
         append_adapted_layout(&mut self.adapted, chrome);
         if let Some(page) = page {
             append_adapted_layout(&mut self.adapted, page);
+        }
+        // Popup last: mic-mode menu must sit above the page center board.
+        if let Some(popup) = popup {
+            append_adapted_layout(&mut self.adapted, popup);
         }
         self.finish_pack(
             canvas_w,
@@ -561,6 +578,7 @@ mod tests {
             Vec3::ZERO,
             Quat::IDENTITY,
             None,
+            None,
             0,
             0,
             test_key(1, 960.0, 540.0, QUAD_WIDTH, QUAD_HEIGHT),
@@ -589,6 +607,7 @@ mod tests {
             DESKTOP_QUAD_WIDTH,
             DESKTOP_QUAD_HEIGHT,
             DESKTOP_QUAD_DISTANCE,
+            None,
             None,
             0,
             0,
@@ -620,6 +639,7 @@ mod tests {
             &mut chrome,
             960.0,
             540.0,
+            None::<&mut AdaptedLayout>,
             None::<&mut AdaptedLayout>,
             0,
             0,
@@ -701,6 +721,7 @@ mod tests {
             960.0,
             540.0,
             Some(&mut overlay),
+            None::<&mut AdaptedLayout>,
             0,
             0,
             test_key(1, 960.0, 540.0, 960.0, 540.0),
@@ -711,6 +732,38 @@ mod tests {
         assert_eq!(overlay.paint.prims[0].rect, [10.0, 21.0, 31.0, 16.0]);
         assert_eq!(overlay.hits[0].rect, [10.0, 21.0, 31.0, 16.0]);
         assert_eq!(pack.adapted.hits[0].rect, overlay.hits[0].rect);
+    }
+
+    #[test]
+    fn pack_dash_screen_appends_popup_after_page() {
+        // Occlusion fix: chrome → page → popup so mic-mode menu sits above the center board.
+        let mut chrome = chrome_rect(
+            Rect::new(0.0, 0.0, 40.0, 20.0),
+            Color::rgba(0.1, 0.1, 0.1, 0.9),
+        );
+        let mut page = chrome_rect(
+            Rect::new(10.0, 30.0, 40.0, 20.0),
+            Color::rgba(0.2, 0.2, 0.2, 0.9),
+        );
+        let mut popup = chrome_rect(
+            Rect::new(20.0, 40.0, 40.0, 20.0),
+            Color::rgba(0.3, 0.3, 0.3, 0.9),
+        );
+        let mut pack = DashPanelPack::default();
+        pack.pack_dash_screen(
+            &mut chrome,
+            960.0,
+            540.0,
+            Some(&mut page),
+            Some(&mut popup),
+            0,
+            0,
+            test_key(9, 960.0, 540.0, 960.0, 540.0),
+        );
+        assert_eq!(pack.adapted.paint.prims.len(), 3);
+        assert_eq!(pack.adapted.paint.prims[0].rect, [0.0, 0.0, 40.0, 20.0]);
+        assert_eq!(pack.adapted.paint.prims[1].rect, [10.0, 30.0, 40.0, 20.0]);
+        assert_eq!(pack.adapted.paint.prims[2].rect, [20.0, 40.0, 40.0, 20.0]);
     }
 
     #[test]
@@ -725,6 +778,7 @@ mod tests {
             &mut chrome,
             960.0,
             540.0,
+            None::<&mut AdaptedLayout>,
             None::<&mut AdaptedLayout>,
             0,
             0,
@@ -741,6 +795,7 @@ mod tests {
             &mut chrome,
             960.0,
             540.0,
+            None::<&mut AdaptedLayout>,
             None::<&mut AdaptedLayout>,
             0,
             0,
@@ -762,6 +817,7 @@ mod tests {
             960.0,
             540.0,
             None::<&mut AdaptedLayout>,
+            None::<&mut AdaptedLayout>,
             0,
             0,
             test_key(1, 960.0, 540.0, 960.0, 540.0),
@@ -770,6 +826,7 @@ mod tests {
             &mut chrome,
             960.0,
             540.0,
+            None::<&mut AdaptedLayout>,
             None::<&mut AdaptedLayout>,
             0,
             0,
@@ -791,6 +848,7 @@ mod tests {
             960.0,
             540.0,
             None::<&mut AdaptedLayout>,
+            None::<&mut AdaptedLayout>,
             0,
             0,
             key,
@@ -801,6 +859,7 @@ mod tests {
             &mut chrome,
             960.0,
             540.0,
+            None::<&mut AdaptedLayout>,
             None::<&mut AdaptedLayout>,
             2,
             10,
@@ -828,6 +887,7 @@ mod tests {
             Vec3::ZERO,
             Quat::IDENTITY,
             None,
+            None,
             0,
             0,
             key,
@@ -840,6 +900,7 @@ mod tests {
             540.0,
             Vec3::new(0.0, 0.0, 1.0),
             Quat::IDENTITY,
+            None,
             None,
             0,
             0,
@@ -894,6 +955,7 @@ mod tests {
             960.0,
             540.0,
             None::<&mut AdaptedLayout>,
+            None::<&mut AdaptedLayout>,
             0,
             0,
             key,
@@ -917,6 +979,7 @@ mod tests {
             &mut chrome,
             960.0,
             540.0,
+            None::<&mut AdaptedLayout>,
             None::<&mut AdaptedLayout>,
             0,
             0,

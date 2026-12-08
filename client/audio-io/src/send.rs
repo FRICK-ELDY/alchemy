@@ -18,12 +18,22 @@
 use std::time::Instant;
 
 use alchemy_audio_core::send::{SendConfig, SendPreprocessor};
+use alchemy_audio_core::speaking::pcm_rms_dbfs;
 
 use crate::codec::{EncoderConfig, OpusEncoder};
 use crate::error::CodecError;
 use crate::gate::BlockReason;
 use crate::latency::DurationStat;
 use crate::FRAME_SAMPLES;
+
+/// Map mic RMS / VAD threshold (dBFS) onto a 0..=100 chrome meter mark.
+///
+/// `-60 dBFS` → 0, `0 dBFS` → 100. Values outside the range clamp.
+pub fn dbfs_to_meter_pct(dbfs: f32) -> u8 {
+    let db = if dbfs.is_finite() { dbfs } else { -120.0 };
+    let t = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+    (t * 100.0).round() as u8
+}
 
 /// Why a frame was not processed at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +100,10 @@ pub struct VoiceSender {
     encode_timing: DurationStat,
     /// The previous call was suppressed (mute / mic test / closed gate).
     was_suppressed: bool,
+    /// Last raw-mic level for the chrome meter (`0..=100`), updated outside the send suppress path.
+    last_input_level_pct: u8,
+    /// Noise-gate mark (`0..=100`) from [`SendPreprocessor::vad_threshold_dbfs`].
+    gate_mark_pct: u8,
 }
 
 impl std::fmt::Debug for VoiceSender {
@@ -103,15 +117,35 @@ impl std::fmt::Debug for VoiceSender {
 
 impl VoiceSender {
     pub fn new(send: SendConfig, enc: EncoderConfig) -> Result<Self, CodecError> {
+        let pre = SendPreprocessor::new(send);
+        let gate_mark_pct = dbfs_to_meter_pct(pre.vad_threshold_dbfs());
         Ok(Self {
-            pre: SendPreprocessor::new(send),
+            pre,
             enc: OpusEncoder::new(enc)?,
             frame: vec![0.0; FRAME_SAMPLES],
             next_seq: 0,
             next_tick: 0,
             encode_timing: DurationStat::default(),
             was_suppressed: false,
+            last_input_level_pct: 0,
+            gate_mark_pct,
         })
+    }
+
+    /// Chrome input meter: `(level_pct, gate_mark_pct)`, both `0..=100`.
+    pub fn input_meter_pct(&self) -> (u8, u8) {
+        (self.last_input_level_pct, self.gate_mark_pct)
+    }
+
+    /// Update the chrome meter from a raw mic frame. Does not encode or affect suppression.
+    ///
+    /// Called by [`crate::engine::VoiceIo::process_capture`] so the level is visible even while
+    /// muted (the send path still never copies suppressed samples into the preprocessor).
+    pub fn update_input_meter(&mut self, mic: &[f32]) {
+        if mic.len() == FRAME_SAMPLES {
+            self.last_input_level_pct = dbfs_to_meter_pct(pcm_rms_dbfs(mic));
+        }
+        self.gate_mark_pct = dbfs_to_meter_pct(self.pre.vad_threshold_dbfs());
     }
 
     /// Wall time spent in Opus encode, for the latency instrument.
@@ -206,6 +240,16 @@ mod tests {
 
     fn loud(k: usize) -> Vec<f32> {
         voiced_frame(k).iter().map(|v| v * 1.5).collect()
+    }
+
+    #[test]
+    fn dbfs_to_meter_pct_maps_the_chrome_scale() {
+        assert_eq!(dbfs_to_meter_pct(-60.0), 0);
+        assert_eq!(dbfs_to_meter_pct(0.0), 100);
+        assert_eq!(dbfs_to_meter_pct(-120.0), 0);
+        assert_eq!(dbfs_to_meter_pct(f32::NAN), 0);
+        // Default SendConfig vad_threshold_dbfs = -50 → ≈17 on the -60..=0 scale.
+        assert_eq!(dbfs_to_meter_pct(-50.0), 17);
     }
 
     #[test]

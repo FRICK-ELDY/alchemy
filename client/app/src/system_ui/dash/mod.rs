@@ -387,7 +387,8 @@ mod tests {
             ..Default::default()
         };
         let mut chrome = AdaptedLayout::default();
-        build_chrome_view(&mut chrome, &mut state);
+        let mut popup = AdaptedLayout::default();
+        build_chrome_view(&mut chrome, &mut popup, &mut state);
         let view = exit_view(&state);
         assert!(view
             .hits
@@ -411,7 +412,8 @@ mod tests {
             ..Default::default()
         };
         let mut chrome = AdaptedLayout::default();
-        build_chrome_view(&mut chrome, &mut state);
+        let mut popup = AdaptedLayout::default();
+        build_chrome_view(&mut chrome, &mut popup, &mut state);
         let view = home_view(&state, false);
         assert!(view
             .hits
@@ -608,9 +610,12 @@ mod tests {
     fn closed_has_no_hits() {
         let mut closed = DashState::default();
         let mut chrome = AdaptedLayout::default();
-        build_chrome_view(&mut chrome, &mut closed);
+        let mut popup = AdaptedLayout::default();
+        build_chrome_view(&mut chrome, &mut popup, &mut closed);
         assert!(chrome.hits.is_empty());
         assert!(chrome.paint.prims.is_empty());
+        assert!(popup.hits.is_empty());
+        assert!(popup.paint.prims.is_empty());
     }
 
     #[test]
@@ -624,7 +629,8 @@ mod tests {
             ..Default::default()
         };
         let mut chrome = AdaptedLayout::default();
-        build_chrome_view(&mut chrome, &mut state);
+        let mut popup = AdaptedLayout::default();
+        build_chrome_view(&mut chrome, &mut popup, &mut state);
         assert_eq!(state.tab, DashTab::Home);
         assert_eq!(state.room_sub_tab, RoomSubTab::Settings);
         let home_hit = chrome

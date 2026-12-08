@@ -219,6 +219,12 @@ impl SystemUi {
         (!self.chrome_view.paint.prims.is_empty()).then_some(&self.chrome_view)
     }
 
+    /// Chrome popup layer (mic-mode menu, …) packed after page.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn popup_overlay(&self) -> Option<&AdaptedLayout> {
+        (!self.popup_view.paint.prims.is_empty()).then_some(&self.popup_view)
+    }
+
     /// Settings body only (not other page overlays). Prefer [`Self::page_overlay`] for pack/hit.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn settings_overlay(&self) -> Option<&AdaptedLayout> {

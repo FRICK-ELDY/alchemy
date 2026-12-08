@@ -17,6 +17,7 @@ use super::*;
 use crate::content_rating::AgeTier;
 use crate::spatial_lens::InteractionLaserConfig;
 use crate::system_ui::layout::Rect;
+use crate::system_ui::paint::AdaptedLayout;
 
 fn page_hit_rect(ui: &SystemUi, id: WidgetId) -> Option<Rect> {
     ui.page_overlay()?
@@ -51,20 +52,20 @@ fn scroll_settings_until_hit(ui: &mut SystemUi, id: WidgetId) {
 }
 
 fn chrome_has_hit(ui: &SystemUi, id: WidgetId) -> bool {
-    ui.chrome_overlay()
-        .map(|c| c.hits.iter().any(|hit| hit.widget == id))
-        .unwrap_or(false)
+    let in_layout = |layout: &AdaptedLayout| layout.hits.iter().any(|hit| hit.widget == id);
+    ui.chrome_overlay().is_some_and(in_layout) || ui.popup_overlay().is_some_and(in_layout)
 }
 
 fn chrome_hit_rect(ui: &SystemUi, id: WidgetId) -> Option<Rect> {
-    ui.chrome_overlay()?
-        .hits
-        .iter()
-        .find(|hit| hit.widget == id)
-        .map(|hit| {
+    let from = |layout: &AdaptedLayout| {
+        layout.hits.iter().find(|hit| hit.widget == id).map(|hit| {
             let [x, y, w, h] = hit.rect;
             Rect::new(x, y, w, h)
         })
+    };
+    ui.chrome_overlay()
+        .and_then(from)
+        .or_else(|| ui.popup_overlay().and_then(from))
 }
 
 fn chrome_label_contains(ui: &SystemUi, needle: &str) -> bool {

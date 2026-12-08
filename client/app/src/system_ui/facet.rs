@@ -322,6 +322,11 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::TosReconsentClose => FacetId::Home,
         WidgetId::Mic
         | WidgetId::MicOff
+        | WidgetId::MicModeOpen
+        | WidgetId::MicModeMute
+        | WidgetId::MicModeNormal
+        | WidgetId::MicModeStub
+        | WidgetId::MicModeMenuDismiss
         | WidgetId::Volume
         | WidgetId::Hearing
         | WidgetId::ChromeLoginRegister

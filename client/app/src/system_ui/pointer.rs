@@ -23,6 +23,7 @@ impl SystemUi {
         if !self.state.open {
             self.state.hover = None;
             self.state.pressed = None;
+            self.state.mic_mode_menu_open = false;
         }
         self.mark_dash_chrome_dirty();
         self.rebuild();

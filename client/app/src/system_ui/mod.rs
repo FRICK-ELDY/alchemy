@@ -83,6 +83,8 @@ pub struct SystemUi {
     pub state: DashState,
     /// Chrome (± enter modal) paint/hit (x00ff).
     chrome_view: AdaptedLayout,
+    /// Chrome popups (mic-mode menu, …) packed **after** page so the center board cannot occlude them.
+    popup_view: AdaptedLayout,
     /// Single page-body overlay (Settings / Home / Exit — x00fb / x00fc).
     page_view: AdaptedLayout,
     /// Kind currently baked into `page_view` (None when cleared).
@@ -133,6 +135,7 @@ impl SystemUi {
         Self {
             state: DashState::default(),
             chrome_view: AdaptedLayout::default(),
+            popup_view: AdaptedLayout::default(),
             page_view: AdaptedLayout::default(),
             page_view_kind: None,
             keyboard_view: AdaptedLayout::default(),

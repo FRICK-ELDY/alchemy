@@ -389,6 +389,8 @@ pub struct DashState {
     pub voice: VoiceView,
     /// Peer chosen in the Voice list (`sub`; cleared when the peer leaves).
     pub voice_selected: Option<String>,
+    /// Chrome mic-mode dropdown open (Mute / Normal selectable; stubs gray).
+    pub mic_mode_menu_open: bool,
     /// Report dialog + Settings entry snapshot, pulled from `ReportFlow` (x0154; per surface).
     pub report: crate::voice_report::ReportSnapshot,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.
@@ -503,6 +505,7 @@ impl Default for DashState {
             room_kick_status: String::new(),
             voice: VoiceView::default(),
             voice_selected: None,
+            mic_mode_menu_open: false,
             report: Default::default(),
             worlds_key_stale: false,
             session_enter_active: false,
@@ -916,6 +919,9 @@ impl SharedDashLogic {
         let mut changed = layout_changed;
         if s.open != self.open {
             s.open = self.open;
+            if !s.open {
+                s.mic_mode_menu_open = false;
+            }
             // Peer Menu/Esc toggled open during enter — Desktop must not auto-close on Live (#446).
             if s.home_session_actions_enabled && s.session_enter_active {
                 s.session_enter_close_dash_on_live = false;

@@ -632,6 +632,8 @@ impl VoiceIo {
         let mut mic = std::mem::take(&mut self.mic);
         let got = self.pop_capture_inner(&mut mic);
         let result = if got {
+            // Meter uses raw PCM only (never enters the send preprocessor while suppressed).
+            sender.update_input_meter(&mic);
             if self.mic_test && !muted {
                 self.loopback(&mic);
             }
