@@ -356,6 +356,12 @@ fn spawn_input_gate(
                                             overlay.aim_x = event.aim_x;
                                             overlay.aim_y = event.aim_y;
                                             overlay.aim_z = event.aim_z;
+                                            overlay.grab_rot = [
+                                                event.grab_rot_x,
+                                                event.grab_rot_y,
+                                                event.grab_rot_z,
+                                                event.grab_rot_w,
+                                            ];
                                             // Wire ack = applied overlay seq (not SessionBinding.last_seq).
                                             overlay.applied_intent_seq = event.intent_seq;
                                             overlay.release_vx = event.release_vx;

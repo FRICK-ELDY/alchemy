@@ -85,6 +85,7 @@ pub(crate) fn spawn_input_publisher(
                             aim_x: intent.aim_x,
                             aim_y: intent.aim_y,
                             aim_z: intent.aim_z,
+                            grab_rot: intent.grab_rot,
                             leave: false,
                             ..Default::default()
                         }

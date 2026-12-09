@@ -1679,8 +1679,11 @@ mod tests {
 
     #[test]
     fn grab_start_rejects_when_player_far() {
-        let mut world =
-            PhysicsWorld::from_entries(&demo_entries_for_test(), LocoMode::Noclip, 20.0);
+        let mut world = PhysicsWorld::from_entries(
+            &demo_entries_for_test(),
+            LocoMode::Noclip,
+            crate::finite::MAX_GRAB_START_DISTANCE * 0.6,
+        );
         let dt = 1.0 / 60.0;
         for _ in 0..120 {
             world.apply_user_intent(0, 1.0, 0.0, 0.0, dt);
@@ -1695,6 +1698,45 @@ mod tests {
         ));
         world.apply_grab(0, true, id, (bx, by, bz));
         assert!(world.grab_entity_id(0).is_none());
+    }
+
+    #[test]
+    fn grab_with_rot_applies_and_persists_across_both_backends() {
+        for backend in [SimBackendKind::EpochXpbd, SimBackendKind::MvccXpbd] {
+            let mut world = PhysicsWorld::from_entries_with_backend(
+                &demo_entries_for_test(),
+                LocoMode::Noclip,
+                DEFAULT_MOVE_SPEED,
+                backend,
+            )
+            .expect("from_entries_with_backend");
+            for _ in 0..10 {
+                world.step();
+            }
+            let id = 14u32;
+            let (bx, by, bz) = world.box_pose(4).0;
+            let half_angle = std::f32::consts::FRAC_PI_4;
+            let target_rot = [0.0, half_angle.sin(), 0.0, half_angle.cos()];
+            world.apply_grab_with_rot(0, true, id, (bx, by, bz), target_rot);
+            world.step();
+            let got = world.box_pose(4).1;
+            for i in 0..4 {
+                assert!(
+                    (got[i] - target_rot[i]).abs() < 1e-4,
+                    "backend={backend:?} rot[{i}] got={got:?} expected={target_rot:?}"
+                );
+            }
+            // Releasing preserves the rotated orientation.
+            world.apply_grab_with_rot(0, false, 0, (0.0, 0.0, 0.0), [0.0; 4]);
+            world.step();
+            let after_release = world.box_pose(4).1;
+            for i in 0..4 {
+                assert!(
+                    (after_release[i] - target_rot[i]).abs() < 1e-4,
+                    "backend={backend:?} after release rot[{i}] got={after_release:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2585,6 +2627,55 @@ mod tests {
         assert!(
             resumed.world.curr.readiness[row2].contains(ReadinessMask::SLEEPING),
             "SLEEPING must survive sim_state roundtrip"
+        );
+    }
+
+    #[test]
+    fn mvcc_rotation_only_grab_marks_wire_dirty_and_emits_rot() {
+        let mut world = test_world_mvcc();
+        for _ in 0..30 {
+            world.step();
+        }
+        let id = 10u32;
+        let (bx, by, bz) = world.box_pose(0).0;
+        // Move user_root near box 0 and grab without changing position.
+        world.teleport_user_root(0, (bx, by, bz + 1.0));
+        world.apply_grab_with_rot(0, true, id, (bx, by, bz), [0.0, 0.0, 0.0, 1.0]);
+        world.step();
+
+        let occupied = [Some("alice".into())];
+        let mut poses = Vec::new();
+        let _ = world.fill_wire_dirty_poses(&occupied, 1, &mut poses);
+        world.clear_all_wire_dirty_for_test();
+        assert_eq!(world.wire_dirty_active_count_for_test(), 0);
+
+        // Keep aim identical (zero position change), rotate 90 deg around +Y.
+        let half = std::f32::consts::FRAC_PI_4;
+        let target_rot = [0.0, half.sin(), 0.0, half.cos()];
+        let (bx_now, by_now, bz_now) = world.box_pose(0).0;
+        world.apply_grab_with_rot(0, true, id, (bx_now, by_now, bz_now), target_rot);
+        world.step();
+
+        poses.clear();
+        let inflight = world
+            .fill_wire_dirty_poses(&occupied, 1, &mut poses)
+            .expect("rotation-only grab update must produce wire dirty");
+        assert!(
+            inflight.iter().any(|&w| w != 0),
+            "inflight mask must be non-zero"
+        );
+        let (_, pose) = poses
+            .iter()
+            .find(|(eid, _)| *eid == id)
+            .expect("rotated entity must be emitted in wire dirty poses");
+        assert!(
+            (pose.qy - f64::from(target_rot[1])).abs() < 1e-4
+                && (pose.qw - f64::from(target_rot[3])).abs() < 1e-4,
+            "emitted wire rotation must match target_rot, got ({}, {}, {}, {})",
+            pose.qx,
+            pose.qy,
+            pose.qz,
+            pose.qw
         );
     }
 }

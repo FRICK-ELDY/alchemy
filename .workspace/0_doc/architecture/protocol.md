@@ -2,7 +2,7 @@
 
 > **正本**: [`protocol/`](../../../protocol/)  
 > **配送契約**: [`protocol/peer-delivery.md`](../../../protocol/peer-delivery.md)（x0024）  
-> **PROTOCOL_PIN**: `alchemy-protocol/0.27.0-x0149`（`PresenceAssignment.session_pub` + 音声ワイヤ `AudioFrame` / `AudioCheckpoint` on `…/audio/{sender_sub}` · x0149；`InspectorPosScrub` on `…/scrub` · x012a；`EditCommit.lease_holder_actor_id` SoftLease 見える化 · x00f3；`SceneEntry.parent_entity_id` + Save 時 parent/SetField 永続 · x00b8；`EditSave` overlay→canonical · x00b7；`EditSpawn.spawn_ticket` · x00b5；ライブ Reparent/SetField + `RenderFrame.scene_rev` · x00b3；`…/edit` · x00b2；`sim_tick` / `holder` / `release_*` · x00af；user_root 帯高位化 · x009b；制御面 session 署名 + HTTP PoP · x0081；x003b decode limits / x0055 ItemRef 草案は pin 非対象）。**x00b9**: ワイヤ `EditSpawn` 形は維持；`POST …/scene/save` JSON に `spawns`/`despawns`（PIN 非バンプ）
+> **PROTOCOL_PIN**: `alchemy-protocol/0.28.0-s562`（`InputEvent.grab_rot_{x,y,z,w}` · s-562；`PresenceAssignment.session_pub` + 音声ワイヤ `AudioFrame` / `AudioCheckpoint` on `…/audio/{sender_sub}` · x0149；`InspectorPosScrub` on `…/scrub` · x012a；`EditCommit.lease_holder_actor_id` SoftLease 見える化 · x00f3；`SceneEntry.parent_entity_id` + Save 時 parent/SetField 永続 · x00b8；`EditSave` overlay→canonical · x00b7；`EditSpawn.spawn_ticket` · x00b5；ライブ Reparent/SetField + `RenderFrame.scene_rev` · x00b3；`…/edit` · x00b2；`sim_tick` / `holder` / `release_*` · x00af；user_root 帯高位化 · x009b；制御面 session 署名 + HTTP PoP · x0081；x003b decode limits / x0055 ItemRef 草案は pin 非対象）。**x00b9**: ワイヤ `EditSpawn` 形は維持；`POST …/scene/save` JSON に `spawns`/`despawns`（PIN 非バンプ）
 
 ## 置き場の方針
 
@@ -62,7 +62,7 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 
 ### InputEvent（`proto/input_events.proto`）— Intent + session（x0023）+ capability（x002a）
 
-- `InputEvent { room_token, client_time_ms, move_*, buttons, grab_*, aim_*, leave, session_pub, intent_seq, intent_sig }`
+- `InputEvent { room_token, client_time_ms, move_*, buttons, grab_*, aim_*, grab_rot_*, leave, session_pub, intent_seq, intent_sig }`（`grab_rot_{x,y,z,w}` は Grab 中のワールド単位回転 quat。未指定・全ゼロ時は回転維持；`INTENT_GRAB` なし時は `mask_intent` で 0 クリア · s-562）
 - **Bind**: 有効 JWT（`cnf.spk` 必須・x003e）+ `session_pub`(32) が `cnf.spk` と一致 + 単調 `intent_seq` + `intent_sig`(64)。host は **同一 `sub` の他 pub を破棄**して pubkey→`(sub,jti,caps)` を記録（同一鍵の後勝ち・1 session/sub）
 - **Steady**: `room_token` 空。同じ `session_pub` + 進んだ `seq` + 有効 sig のみ受理（バスで拾った JWT だけではなりすませない）
 - **再 bind**: host 世代交代 → 新鍵は pending に保持し、旧鍵+旧 Token で Intent 継続 → Token 到着後に鍵+Token を一括 swap（x003e）；Presence reclaim → 同じ鍵で Token 付き Intent を再開

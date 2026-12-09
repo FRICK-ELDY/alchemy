@@ -491,6 +491,27 @@ mod tests {
     }
 
     #[test]
+    fn input_event_grab_rot_tamper_rejected() {
+        let key = generate_signing_key();
+        let mut ev = InputEvent {
+            session_pub: public_key_bytes(&key).to_vec(),
+            intent_seq: 1,
+            buttons: crate::input_buttons::GRAB,
+            grab_entity_id: 10,
+            grab_rot_x: 0.0,
+            grab_rot_y: std::f32::consts::FRAC_1_SQRT_2,
+            grab_rot_z: 0.0,
+            grab_rot_w: std::f32::consts::FRAC_1_SQRT_2,
+            ..Default::default()
+        };
+        sign_input(&key, &mut ev);
+        assert!(verify_input(&ev).is_ok());
+
+        ev.grab_rot_y = -std::f32::consts::FRAC_1_SQRT_2;
+        assert!(verify_input(&ev).is_err());
+    }
+
+    #[test]
     fn sim_entity_rejects_non_finite() {
         let mut e = SimEntity {
             id: 1,

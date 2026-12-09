@@ -10,7 +10,10 @@
 //! Non-guarantees: concave mesh GJK/EPA; asset-compiler SDF generation; exact OBB;
 //! Morton order freshness across ticks (depends on per-tick rebuild); Karras parallel build;
 //! GlobalAlloc / full-heap zero; LBVH `nodes`/radix/level scratch grows (x0106
-//! `hot_grows` counts overlap-pair scratch only — not rebuild buffers).
+//! `hot_grows` counts overlap-pair scratch only — not rebuild buffers);
+//! dynamic per-scene Morton bounds (default `SceneBounds` spans `±MAX_GRAB_HIT_DISTANCE` = ±10 km,
+//! so 10-bit Morton cells are ~19.5 m wide and dense clusters near the origin fall back to
+//! `leaf_index` tie-break while exact leaf AABBs keep collision queries accurate).
 //!
 //! Safety: `#![forbid(unsafe_code)]`.
 
@@ -94,9 +97,10 @@ pub struct SceneBounds {
 
 impl Default for SceneBounds {
     fn default() -> Self {
+        let r = crate::MAX_GRAB_HIT_DISTANCE;
         Self {
-            min: [-100.0, -100.0, -100.0],
-            max: [100.0, 100.0, 100.0],
+            min: [-r, -r, -r],
+            max: [r, r, r],
         }
     }
 }

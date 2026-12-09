@@ -71,6 +71,10 @@ pub fn mask_intent(caps: u32, event: &mut InputEvent) {
         event.release_wx = 0.0;
         event.release_wy = 0.0;
         event.release_wz = 0.0;
+        event.grab_rot_x = 0.0;
+        event.grab_rot_y = 0.0;
+        event.grab_rot_z = 0.0;
+        event.grab_rot_w = 0.0;
     }
     if !has_all(caps, INTENT_LEAVE) {
         event.leave = false;
@@ -128,6 +132,8 @@ mod tests {
         };
         event.release_vx = 3.0;
         event.release_wy = 1.0;
+        event.grab_rot_y = 0.707;
+        event.grab_rot_w = 0.707;
         mask_intent(INTENT_MOVE, &mut event);
         assert!((event.move_x - 1.0).abs() < f32::EPSILON);
         assert_eq!(event.buttons & input_buttons::GRAB, 0);
@@ -138,6 +144,8 @@ mod tests {
         assert_eq!(event.grab_entity_id, 0);
         assert_eq!(event.release_vx, 0.0);
         assert_eq!(event.release_wy, 0.0);
+        assert_eq!(event.grab_rot_y, 0.0);
+        assert_eq!(event.grab_rot_w, 0.0);
         assert!(!event.leave);
 
         event.leave = true;

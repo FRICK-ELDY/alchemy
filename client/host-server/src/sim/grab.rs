@@ -54,12 +54,24 @@ impl PhysicsWorld {
             .any(|(s, g)| s != slot && g.map(|ag| ag.index == box_index).unwrap_or(false))
     }
 
+    #[cfg(test)]
     pub fn apply_grab(
         &mut self,
         slot: usize,
         want_grab: bool,
         entity_id: u32,
         aim: (f32, f32, f32),
+    ) {
+        self.apply_grab_with_rot(slot, want_grab, entity_id, aim, [0.0; 4]);
+    }
+
+    pub fn apply_grab_with_rot(
+        &mut self,
+        slot: usize,
+        want_grab: bool,
+        entity_id: u32,
+        aim: (f32, f32, f32),
+        grab_rot: [f32; 4],
     ) {
         if slot >= self.user_root_slot_count() {
             return;
@@ -71,7 +83,8 @@ impl PhysicsWorld {
         let (ux, uy, uz) = self.user_root_translation(slot);
         let (ax, ay, az) = crate::finite::clamp_hold_aim((ux, uy, uz), aim);
         self.grab_aims[slot] = [ax, ay, az];
-        if self.grabs[slot].is_some() {
+        if let Some(active) = self.grabs[slot] {
+            self.apply_held_grab_rotation(active.index, grab_rot);
             return;
         }
         let Some(index) = self.entity_index(entity_id) else {
@@ -96,6 +109,27 @@ impl PhysicsWorld {
             offset: [ox, oy, oz],
         });
         self.set_grabbed_bit(held_id, true);
+        self.apply_held_grab_rotation(index, grab_rot);
+    }
+
+    fn apply_held_grab_rotation(&mut self, box_index: usize, grab_rot: [f32; 4]) {
+        let Some(q) = crate::finite::sanitize_grab_rotation(grab_rot) else {
+            return;
+        };
+        let Some(&held_id) = self.boxes.entity_ids.get(box_index) else {
+            return;
+        };
+        let Some(handle) = self.entity_rows.get(&held_id).copied() else {
+            return;
+        };
+        let idx = handle.row_id as usize;
+        if let Some(xf) = self.world.curr.world_transforms.get_mut(idx) {
+            if xf.rotation != q {
+                xf.rotation = q;
+                self.world.curr.mark_dirty(handle.row_id);
+                self.publish_dirty = true;
+            }
+        }
     }
 
     pub(super) fn set_grabbed_bit(&mut self, held_id: u32, grabbed: bool) {
