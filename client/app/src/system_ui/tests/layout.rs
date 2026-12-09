@@ -391,10 +391,7 @@ fn float_chrome_bars_inset_rounded_and_clear_center() {
             })
             .map(|(_, p)| p.rect)
             .collect();
-        assert!(
-            !boards.is_empty(),
-            "{shell:?}: center shell board missing"
-        );
+        assert!(!boards.is_empty(), "{shell:?}: center shell board missing");
         let top_bottom = CHROME_EDGE + TOP_H;
         let bot_top = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
         let mut left = f32::INFINITY;

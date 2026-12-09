@@ -1,6 +1,6 @@
 //! Step1 connection list / Federation stub / MainHub (Participation | Organizing) views.
 
-use super::home::{build_home_left_pane, home_split_rects};
+use super::home::{build_home_left_pane, home_split_rects, HOME_PANE_PAD};
 use super::*;
 
 fn recent_connect_id(index: usize) -> Option<WidgetId> {
@@ -598,7 +598,12 @@ pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
             }
             view.push_rect(logout, state.interact(WidgetId::HomeLogout, BTN_DANGER));
             view.push_label(
-                Rect::new(logout.x + 16.0, logout.y + 6.0, (logout_w - 32.0).max(0.0), 16.0),
+                Rect::new(
+                    logout.x + 16.0,
+                    logout.y + 6.0,
+                    (logout_w - 32.0).max(0.0),
+                    16.0,
+                ),
                 "Log out",
                 TEXT,
                 1.0,
@@ -609,7 +614,13 @@ pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
         } else {
             (cy0, ch)
         };
-        build_main_hub_view_inner(view, state, main_x, hub_y, main_w, hub_h);
+        // Same content inset as the left rail (`HOME_PANE_PAD`).
+        let pad = HOME_PANE_PAD;
+        let cx = main_x + pad;
+        let cy0 = hub_y + pad;
+        let cw = (main_w - pad * 2.0).max(1.0);
+        let ch = (hub_h - pad * 2.0).max(80.0);
+        build_main_hub_view_inner(view, state, cx, cy0, cw, ch);
     });
 }
 
@@ -625,9 +636,10 @@ fn build_main_hub_view_inner(
 
     let tab_y = cy0 + 28.0;
     let tab_h = 36.0;
-    let tab_w = (cw * 0.5 - 6.0).max(120.0);
+    let tab_gap = 12.0;
+    let tab_w = ((cw - tab_gap) * 0.5).max(120.0);
     let part = Rect::new(cx, tab_y, tab_w, tab_h);
-    let org = Rect::new(cx + tab_w + 12.0, tab_y, tab_w, tab_h);
+    let org = Rect::new(cx + tab_w + tab_gap, tab_y, tab_w, tab_h);
     let part_c = if state.main_hub_tab == MainHubTab::Participation {
         ACCENT
     } else {

@@ -14,6 +14,8 @@ const CHECK_GAP: f32 = 8.0;
 /// Profile / social rail width on Home / MainHub (mock: ~25%; friends land here later).
 pub(super) const HOME_LEFT_W: f32 = 240.0;
 pub(super) const HOME_PANE_GAP: f32 = 12.0;
+/// Content inset shared by left rail and main board (Home / MainHub).
+pub(super) const HOME_PANE_PAD: f32 = 16.0;
 /// Minimum main-board width before the left rail is dropped (auth form / hub CTAs).
 const HOME_MAIN_MIN_W: f32 = 360.0;
 
@@ -111,24 +113,15 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
 
 /// Profile + auth entry + friends stub (friends list is a later slice).
 /// Shared by Dash Home and MainHub so logout stays reachable after sign-in.
-pub(super) fn build_home_left_pane(
-    view: &mut PageViewBuilder<'_>,
-    state: &DashState,
-    pane: Rect,
-) {
-    let pad = 16.0;
+pub(super) fn build_home_left_pane(view: &mut PageViewBuilder<'_>, state: &DashState, pane: Rect) {
+    let pad = HOME_PANE_PAD;
     let x = pane.x + pad;
     let mut y = pane.y + pad;
     let iw = (pane.w - pad * 2.0).max(1.0);
 
     view.push_label(Rect::new(x, y, iw, 22.0), "alchemy", TEXT, 2.2);
     y += 22.0;
-    view.push_label(
-        Rect::new(x, y, iw, 16.0),
-        "CREATE TOGETHER",
-        MUTED,
-        0.9,
-    );
+    view.push_label(Rect::new(x, y, iw, 16.0), "CREATE TOGETHER", MUTED, 0.9);
     y += 28.0;
 
     // Avatar placeholder (circle approximated as square control).
@@ -153,10 +146,15 @@ pub(super) fn build_home_left_pane(
             0.9,
         );
         y += avatar + 12.0;
-        let logout = Rect::new(x, y, iw.min(140.0), 32.0);
+        let logout = Rect::new(x, y, iw, 32.0);
         view.push_rect(logout, state.interact(WidgetId::HomeLogout, BTN_DANGER));
         view.push_label(
-            Rect::new(logout.x + 16.0, logout.y + 8.0, logout.w - 24.0, 18.0),
+            Rect::new(
+                logout.x + 16.0,
+                logout.y + 8.0,
+                (logout.w - 32.0).max(0.0),
+                18.0,
+            ),
             "Log out",
             TEXT,
             1.1,
@@ -164,12 +162,7 @@ pub(super) fn build_home_left_pane(
         view.register_hit(WidgetId::HomeLogout, logout);
         y += 44.0;
     } else {
-        view.push_label(
-            Rect::new(name_x, y + 6.0, name_w, 20.0),
-            "Guest",
-            TEXT,
-            1.4,
-        );
+        view.push_label(Rect::new(name_x, y + 6.0, name_w, 20.0), "Guest", TEXT, 1.4);
         view.push_label(
             Rect::new(name_x, y + 26.0, name_w, 16.0),
             "Not signed in",
@@ -188,10 +181,7 @@ pub(super) fn build_home_left_pane(
         y += 40.0;
     }
 
-    view.push_rect(
-        Rect::new(x, y, iw, 1.0),
-        Color::rgba(0.28, 0.30, 0.36, 1.0),
-    );
+    view.push_rect(Rect::new(x, y, iw, 1.0), Color::rgba(0.28, 0.30, 0.36, 1.0));
     y += 12.0;
     view.push_label(Rect::new(x, y, iw, 18.0), "Friends", TEXT, 1.3);
     y += 22.0;
@@ -211,24 +201,30 @@ fn build_home_main_pane(
     panel: Rect,
     show_auth_entry_inline: bool,
 ) {
+    let pad = HOME_PANE_PAD;
     let cx = panel.x;
     let cy0 = panel.y;
     let cw = panel.w;
+    let content_w = (cw - pad * 2.0).max(1.0);
 
     let title = if step2 {
         "LOGIN & REGISTRATION"
     } else {
         "Home"
     };
-    let title_w = if step2 { cw - 48.0 - 100.0 } else { cw - 48.0 };
+    let title_w = if step2 {
+        (content_w - 100.0).max(120.0)
+    } else {
+        content_w
+    };
     view.push_label(
-        Rect::new(cx + 24.0, cy0 + 16.0, title_w.max(120.0), 24.0),
+        Rect::new(cx + pad, cy0 + pad, title_w, 24.0),
         title,
         TEXT,
         2.5,
     );
     if step2 {
-        let back = Rect::new(cx + cw - 24.0 - 88.0, cy0 + 12.0, 88.0, 32.0);
+        let back = Rect::new(cx + cw - pad - 88.0, cy0 + 12.0, 88.0, 32.0);
         view.push_rect(back, state.interact(WidgetId::Step2Back, BTN));
         view.push_label(
             Rect::new(back.x + 22.0, back.y + 8.0, 48.0, 18.0),
@@ -239,15 +235,15 @@ fn build_home_main_pane(
         view.register_hit(WidgetId::Step2Back, back);
     }
     view.push_label(
-        Rect::new(cx + 24.0, cy0 + 44.0, cw - 48.0, 18.0),
+        Rect::new(cx + pad, cy0 + pad + 28.0, content_w, 18.0),
         &state.home_status,
         MUTED,
         1.0,
     );
 
-    let x = cx + 24.0;
-    let mut y = cy0 + 72.0;
-    let fw = (cw - 48.0).min(520.0);
+    let x = cx + pad;
+    let mut y = cy0 + pad + 56.0;
+    let fw = content_w.min(520.0);
 
     if let Some(name) = state.home_logged_in_as.as_ref() {
         // Profile + logout live on the left rail when split; keep a short echo here.
@@ -300,7 +296,12 @@ fn build_home_main_pane(
         };
         view.push_rect(create, state.interact(WidgetId::HomeNewWorld, BTN));
         view.push_label(
-            Rect::new(create.x + 16.0, create.y + 14.0, (create_w - 32.0).max(0.0), 22.0),
+            Rect::new(
+                create.x + 16.0,
+                create.y + 14.0,
+                (create_w - 32.0).max(0.0),
+                22.0,
+            ),
             "Create world",
             TEXT,
             1.5,
