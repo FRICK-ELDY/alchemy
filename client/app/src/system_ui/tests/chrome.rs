@@ -1,59 +1,76 @@
-//! Top / bottom chrome: login / logout buttons.
+//! Top / bottom chrome: auth no longer lives here (Home left pane).
 
 use super::*;
 
 #[test]
-fn chrome_shows_login_when_signed_out_and_logout_when_signed_in() {
+fn chrome_does_not_host_login_or_logout() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
-    assert!(chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
+    assert!(!chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
     assert!(!chrome_has_hit(&ui, WidgetId::ChromeLogout));
-    // x0131: Login hit rect paints as G0 control (not merely any control on chrome).
-    let chrome = ui.chrome_overlay().expect("chrome");
-    let control = crate::spatial_lens::glass::control_payload();
-    let login_hit = chrome
-        .hits
-        .iter()
-        .find(|h| h.widget == WidgetId::ChromeLoginRegister)
-        .expect("login hit");
-    let login_meta = chrome
-        .paint
-        .prims
-        .iter()
-        .zip(chrome.meta.iter())
-        .find(|(p, _)| p.rect == login_hit.rect)
-        .map(|(_, m)| m)
-        .expect("login paint");
-    assert_eq!(login_meta.rounded_payload, Some(control));
 
     ui.state.home_logged_in_as = Some("alice".into());
     ui.state.shell = OnboardingShell::MainHub;
     ui.rebuild();
-    assert!(chrome_has_hit(&ui, WidgetId::ChromeLogout));
+    assert!(!chrome_has_hit(&ui, WidgetId::ChromeLogout));
     assert!(!chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
-    let chrome = ui.chrome_overlay().expect("chrome");
-    let logout_hit = chrome
-        .hits
-        .iter()
-        .find(|h| h.widget == WidgetId::ChromeLogout)
-        .expect("logout hit");
-    let logout_meta = chrome
-        .paint
-        .prims
-        .iter()
-        .zip(chrome.meta.iter())
-        .find(|(p, _)| p.rect == logout_hit.rect)
-        .map(|(_, m)| m)
-        .expect("logout paint");
-    assert_eq!(logout_meta.rounded_payload, Some(control));
 }
 
 #[test]
-fn chrome_logout_returns_auth_logout_action() {
+fn mainhub_left_pane_logout_returns_auth_logout_action() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.tab = DashTab::Home;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+    assert!(page_has_hit(&ui, WidgetId::HomeLogout));
+    assert!(!chrome_has_hit(&ui, WidgetId::ChromeLogout));
+    let rect = page_hit_rect(&ui, WidgetId::HomeLogout).expect("home logout");
+    let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
+    assert_eq!(action, UiAction::AuthLogout);
+    assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+}
+
+#[test]
+fn home_left_pane_shows_profile_stub_when_signed_out() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Step2Auth;
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+    // Auth form on the main board is the entry; left pane is profile + friends stub.
+    assert!(!page_has_hit(&ui, WidgetId::ChromeLoginRegister));
+    assert!(!chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
+    assert!(page_has_hit(&ui, WidgetId::HomeSubmit));
+    assert!(page_label_contains(&ui, "Friends"));
+    assert!(page_label_contains(&ui, "alchemy"));
+}
+
+#[test]
+fn narrow_mainhub_keeps_logout_hittable() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.canvas_w = 480.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+    assert!(page_has_hit(&ui, WidgetId::HomeLogout));
+    assert!(!chrome_has_hit(&ui, WidgetId::ChromeLogout));
+}
+
+#[test]
+fn mainhub_join_clears_bottom_pane_pad() {
+    use super::dash::{BOTTOM_H, CHROME_EDGE, CHROME_STACK_GAP, HOME_PANE_PAD};
+
     let mut ui = SystemUi::new();
     ui.state.open = true;
     ui.state.shell = OnboardingShell::MainHub;
@@ -61,8 +78,19 @@ fn chrome_logout_returns_auth_logout_action() {
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
-    let rect = chrome_hit_rect(&ui, WidgetId::ChromeLogout).expect("chrome logout");
-    let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
-    assert_eq!(action, UiAction::AuthLogout);
-    assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+    // Join is painted even when disabled (no hit); locate via label paint.
+    let page = ui.page_overlay().expect("page");
+    let join_bottom = page
+        .meta
+        .iter()
+        .zip(page.paint.prims.iter())
+        .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "Join"))
+        .map(|(_, p)| p.rect[1] + p.rect[3])
+        .expect("Join label");
+    let board_bottom = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H - CHROME_STACK_GAP;
+    // Content pad sits above the board edge; Join must not eat that air.
+    assert!(
+        join_bottom <= board_bottom - HOME_PANE_PAD + 0.5,
+        "Join bottom={join_bottom} board_bottom={board_bottom} pad={HOME_PANE_PAD}"
+    );
 }

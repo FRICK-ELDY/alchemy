@@ -296,7 +296,7 @@ fn chrome_bars_match_height_clock_centered_tabs_icon_name_row() {
         "icon and name should share one horizontal row"
     );
 
-    // Logged-in left chrome must not cover the clock (clamp · x0141).
+    // Voice cluster (left) must not cover the clock (clamp · x0141).
     ui.state.shell = OnboardingShell::Dash;
     ui.state.home_logged_in_as = Some("alice".into());
     ui.rebuild();
@@ -308,10 +308,10 @@ fn chrome_bars_match_height_clock_centered_tabs_icon_name_row() {
         .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "14:45"))
         .map(|(_, p)| p.rect)
         .expect("time label");
-    let logout = chrome_hit_rect(&ui, WidgetId::ChromeLogout).expect("logout");
+    let mic = chrome_hit_rect(&ui, WidgetId::MicModeOpen).expect("mic");
     assert!(
-        time[0] >= logout.x + logout.w - 0.5,
-        "clock must clear Logout when logged in"
+        time[0] >= mic.x + mic.w - 0.5,
+        "clock must clear voice cluster on the left"
     );
 }
 
@@ -380,30 +380,39 @@ fn float_chrome_bars_inset_rounded_and_clear_center() {
         }
 
         let overlay = ui.page_overlay().expect("page");
-        let center = overlay
+        // Home / MainHub / Step2 may paint a left rail + main board; union must still
+        // match the chrome bar width (x0142).
+        let boards: Vec<[f32; 4]> = overlay
             .meta
             .iter()
             .zip(overlay.paint.prims.iter())
-            .find(|(m, _)| {
+            .filter(|(m, _)| {
                 m.rounded_payload == Some(shell_payload) && m.border_rgba == Some(shell_border)
             })
             .map(|(_, p)| p.rect)
-            .unwrap_or_else(|| panic!("{shell:?}: center shell board missing"));
+            .collect();
+        assert!(!boards.is_empty(), "{shell:?}: center shell board missing");
         let top_bottom = CHROME_EDGE + TOP_H;
         let bot_top = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H;
+        let mut left = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        for board in &boards {
+            assert!(
+                board[1] >= top_bottom + CHROME_STACK_GAP - 0.5,
+                "{shell:?}: center must clear top bar + stack gap"
+            );
+            assert!(
+                board[1] + board[3] <= bot_top - CHROME_STACK_GAP + 0.5,
+                "{shell:?}: center must clear bottom bar + stack gap"
+            );
+            left = left.min(board[0]);
+            right = right.max(board[0] + board[2]);
+        }
         assert!(
-            center[1] >= top_bottom + CHROME_STACK_GAP - 0.5,
-            "{shell:?}: center must clear top bar + stack gap"
+            (right - left - bar_w(ui.state.canvas_w)).abs() < 0.5,
+            "{shell:?}: shell board union width must match chrome bars"
         );
-        assert!(
-            center[1] + center[3] <= bot_top - CHROME_STACK_GAP + 0.5,
-            "{shell:?}: center must clear bottom bar + stack gap"
-        );
-        assert!(
-            (center[2] - bar_w(ui.state.canvas_w)).abs() < 0.5,
-            "{shell:?}: center width must match chrome bars"
-        );
-        assert!((center[0] - CHROME_EDGE).abs() < 0.5);
+        assert!((left - CHROME_EDGE).abs() < 0.5);
     }
 }
 

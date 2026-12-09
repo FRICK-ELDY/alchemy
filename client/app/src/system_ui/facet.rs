@@ -247,6 +247,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::HomeModeRegister
         | WidgetId::HomeSubmit
         | WidgetId::HomeLogout
+        | WidgetId::ChromeLoginRegister
+        | WidgetId::ChromeLogout
         | WidgetId::HomeOpenWorlds
         | WidgetId::HomeNewWorld
         | WidgetId::HomeJoinRoom
@@ -329,8 +331,6 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::MicModeMenuDismiss
         | WidgetId::Volume
         | WidgetId::Hearing
-        | WidgetId::ChromeLoginRegister
-        | WidgetId::ChromeLogout
         | WidgetId::SyncBadge => FacetId::Chrome,
     }
 }
@@ -370,5 +370,7 @@ mod tests {
         assert_eq!(facet_of(WidgetId::TabHome), FacetId::Home);
         assert_eq!(facet_of(WidgetId::HomeSubmit), FacetId::Home);
         assert_eq!(facet_of(WidgetId::HomeLogout), FacetId::Home);
+        assert_eq!(facet_of(WidgetId::ChromeLoginRegister), FacetId::Home);
+        assert_eq!(facet_of(WidgetId::ChromeLogout), FacetId::Home);
     }
 }

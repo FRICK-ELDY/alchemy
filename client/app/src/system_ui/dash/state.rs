@@ -4,6 +4,7 @@
 //! Non-guarantees: UI art; further field renaming.
 
 use super::super::layout::{Color, Rect, WidgetId};
+use super::home::{home_split_rects, HOME_PANE_PAD};
 use super::metrics::{organizing_content_height, page_body_rect, settings_content_height};
 use crate::access_level::AccessLevel;
 use crate::content_rating::{AgeTier, ContentRating};
@@ -1975,21 +1976,39 @@ impl DashState {
 
     /// Friends stub + Public header height above the catalog list (single source for layout/scroll).
     pub const WORLDS_CATALOG_HEADER_H: f32 = 24.0 + 40.0 + 28.0; // title + friends + public header
-    /// Join bar reserve below the catalog list.
-    pub const WORLDS_CATALOG_JOIN_RESERVE: f32 = 52.0;
+    /// Gap above Join + Join button height (bottom pane pad is [`HOME_PANE_PAD`], not here).
+    pub const WORLDS_CATALOG_JOIN_RESERVE: f32 = 8.0 + 36.0;
+    /// MainHub chrome above Participation body: status + tabs + gap (matches `build_main_hub_view_inner`).
+    pub const WORLDS_HUB_CHROME_H: f32 = 80.0;
+    /// Narrow MainHub logout strip when the left rail is collapsed.
+    pub const WORLDS_NARROW_LOGOUT_STRIP_H: f32 = 36.0;
+
+    /// Participation content box inside the main board (split + [`HOME_PANE_PAD`]).
+    fn worlds_participation_content_rect(&self) -> Rect {
+        let panel = self.settings_panel_rect();
+        let (split, _, main) = home_split_rects(panel);
+        let pad = HOME_PANE_PAD;
+        let mut y = main.y + pad;
+        let mut h = (main.h - pad * 2.0).max(80.0);
+        if !split && self.home_logged_in_as.is_some() {
+            y += Self::WORLDS_NARROW_LOGOUT_STRIP_H;
+            h = (h - Self::WORLDS_NARROW_LOGOUT_STRIP_H).max(80.0);
+        }
+        Rect::new(main.x + pad, y, (main.w - pad * 2.0).max(1.0), h)
+    }
 
     /// Participation catalog list height (same offsets as `build_main_hub_participation_view`).
     pub fn worlds_catalog_list_h(&self) -> f32 {
-        let panel_h = self.settings_panel_rect().h;
-        let body_h = (panel_h - 80.0).max(80.0);
+        let content = self.worlds_participation_content_rect();
+        let body_h = (content.h - Self::WORLDS_HUB_CHROME_H).max(80.0);
         (body_h - Self::WORLDS_CATALOG_HEADER_H - Self::WORLDS_CATALOG_JOIN_RESERVE).max(72.0)
     }
 
     pub fn worlds_catalog_list_rect(&self) -> Rect {
-        let panel = self.settings_panel_rect();
-        let body_y = panel.y + 80.0;
+        let content = self.worlds_participation_content_rect();
+        let body_y = content.y + Self::WORLDS_HUB_CHROME_H;
         let list_y = body_y + Self::WORLDS_CATALOG_HEADER_H;
-        Rect::new(panel.x, list_y, panel.w, self.worlds_catalog_list_h())
+        Rect::new(content.x, list_y, content.w, self.worlds_catalog_list_h())
     }
 
     /// Organizing "My worlds" window size (matches `MAIN_MY_WORLD_ROW_IDS`).
