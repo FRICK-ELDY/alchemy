@@ -343,8 +343,7 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
     let fill_radius = crate::spatial_lens::glass::CONTROL_RADIUS
         .min(expected_fill_w * 0.5)
         .min(span_h * 0.5);
-    let fill_payload =
-        crate::spatial_lens::prim::rounded_box_payload(fill_radius, 0.0, 0.0);
+    let fill_payload = crate::spatial_lens::prim::rounded_box_payload(fill_radius, 0.0, 0.0);
     let fill = muted_meter
         .iter()
         .find(|(m, p)| {

@@ -300,7 +300,9 @@ fn paint_level_meter(
         view.push_rect_styled(
             Rect::new(span.x, span.y, fill_w, span.h),
             with_alpha(tint, 0.45),
-            Some(crate::spatial_lens::prim::rounded_box_payload(radius, 0.0, 0.0)),
+            Some(crate::spatial_lens::prim::rounded_box_payload(
+                radius, 0.0, 0.0,
+            )),
             None,
         );
     }
@@ -309,10 +311,14 @@ fn paint_level_meter(
     let gate_half = 0.75;
     let gate_lo = span.x + gate_half;
     let gate_hi = (span.x + span.w - gate_half).max(gate_lo);
-    let gate_x =
-        (span.x + span.w * (f32::from(gate_pct.min(100)) / 100.0)).clamp(gate_lo, gate_hi);
+    let gate_x = (span.x + span.w * (f32::from(gate_pct.min(100)) / 100.0)).clamp(gate_lo, gate_hi);
     view.push_rect(
-        Rect::new(gate_x - gate_half, span.y + 1.0, gate_half * 2.0, span.h - 2.0),
+        Rect::new(
+            gate_x - gate_half,
+            span.y + 1.0,
+            gate_half * 2.0,
+            span.h - 2.0,
+        ),
         Color::rgba(0.88, 0.90, 0.93, 0.95),
     );
 }
@@ -363,7 +369,12 @@ fn paint_meter_sparkline(view: &mut AdaptedViewBuilder<'_>, span: Rect, tint: Co
 
 fn push_line_dot(view: &mut AdaptedViewBuilder<'_>, x: f32, y: f32, thickness: f32, color: Color) {
     view.push_rect(
-        Rect::new(x - thickness * 0.5, y - thickness * 0.5, thickness, thickness),
+        Rect::new(
+            x - thickness * 0.5,
+            y - thickness * 0.5,
+            thickness,
+            thickness,
+        ),
         color,
     );
 }
