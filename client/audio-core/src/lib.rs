@@ -5,6 +5,7 @@
 //! - [`jitter`]: per-peer ordered jitter buffer + [`jitter::ConcealSource`] hook
 //! - [`send`]: VAD + noise gate + simple AGC + DTX decision
 //! - [`speaking`]: receiver-side RMS speech flag for the speaker indicator (x0152)
+//! - [`pitch`]: chrome-meter F0 estimate (autocorrelation; ~100–400 Hz @ 20 ms)
 //! - [`spatial`]: 3D distance attenuation + stereo pan
 //! - [`shield`]: non-friend proximity shield (voice gain / avatar opacity), minor-forced
 //! - [`mixer`]: per-peer / master volume, ramped gains, immediate mute, final limiter
@@ -18,7 +19,7 @@
 //! # Non-guarantees
 //! - OS audio devices and the Opus codec (x0150), Zenoh transport (x0151), UI / avatar
 //!   rendering (x0152).
-//! - HRTF, reverb, AEC, ML noise suppression.
+//! - HRTF, reverb, AEC, ML noise suppression; musical-instrument pitch accuracy.
 //! - Real sound pressure or hearing safety; only digital sample values are bounded.
 //! - Friend status and age verification (callers pass [`shield::PeerTrust`] / [`shield::AgeTier`]).
 
@@ -27,6 +28,7 @@
 pub mod jitter;
 pub mod limiter;
 pub mod mixer;
+pub mod pitch;
 pub mod send;
 pub mod shield;
 pub mod spatial;

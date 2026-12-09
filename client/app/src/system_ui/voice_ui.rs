@@ -30,7 +30,7 @@ pub const MAX_PEER_ROWS: usize = 6;
 /// Output / peer volume step of the `-` / `+` buttons, in percent.
 pub const VOLUME_STEP_PCT: i8 = 10;
 
-/// Chrome input meter waveform bins (newest on the left). Fed from RMS pulls.
+/// Chrome input meter waveform bins (newest on the left). Fed from pitch pulls.
 pub const INPUT_WAVE_BINS: usize = 32;
 
 /// Chrome mic-mode menu entries (Resonite-style range labels).
@@ -130,8 +130,10 @@ pub struct VoiceView {
     /// Relay halt / restore banner (#526); `None` when idle.
     pub transmit_halt: TransmitHaltNotice,
     pub volume_pct: u8,
-    /// Latest chrome mic RMS sample (`0..=100`); feeds the waveform ring on pull.
+    /// Latest chrome mic RMS sample (`0..=100`); drives the left→right fill.
     pub input_level_pct: u8,
+    /// Latest chrome mic pitch estimate (`0..=100`); feeds the waveform ring on pull.
+    pub input_pitch_pct: u8,
     /// Chrome noise-gate mark (`0..=100`); visual only (not draggable yet).
     pub gate_mark_pct: u8,
     /// The shield applies to the viewer right now.
@@ -157,6 +159,7 @@ impl Default for VoiceView {
             transmit_halt: TransmitHaltNotice::None,
             volume_pct: OUTPUT_VOLUME_MAX_PCT,
             input_level_pct: 0,
+            input_pitch_pct: 0,
             gate_mark_pct: 17,
             shield_effective: true,
             shield_locked: true,
@@ -171,7 +174,7 @@ impl Default for VoiceView {
 }
 
 impl VoiceView {
-    /// Policy / list equality ignoring the chrome input meter (high-churn RMS).
+    /// Policy / list equality ignoring the chrome input meter (RMS / pitch / gate).
     pub fn same_except_meter(&self, other: &Self) -> bool {
         self.mic_muted == other.mic_muted
             && self.self_mic == other.self_mic
@@ -228,12 +231,14 @@ impl VoiceView {
             DeviceSnapshot::default()
         };
         let (input_level_pct, gate_mark_pct) = control.input_meter_pct();
+        let input_pitch_pct = control.input_pitch_pct();
         Self {
             mic_muted: control.mic_muted(),
             self_mic: control.self_mic_state(),
             transmit_halt: control.transmit_halt_notice(),
             volume_pct: control.output_volume_pct(),
             input_level_pct,
+            input_pitch_pct,
             gate_mark_pct,
             shield_effective: control.shield_effective(),
             shield_locked: control.shield_locked(),
@@ -400,6 +405,16 @@ mod tests {
             VoiceView::capture(&c, std::iter::empty(), Instant::now()),
             VoiceView::default()
         );
+    }
+
+    #[test]
+    fn capture_reads_published_pitch_pct() {
+        let c = VoiceControl::default();
+        c.publish_input_meter(40, 17, 62);
+        let v = VoiceView::capture(&c, std::iter::empty(), Instant::now());
+        assert_eq!(v.input_level_pct, 40);
+        assert_eq!(v.gate_mark_pct, 17);
+        assert_eq!(v.input_pitch_pct, 62);
     }
 
     #[test]

@@ -295,6 +295,8 @@ pub struct VoiceControl {
     safe_mode_epoch: AtomicU64,
     /// Chrome input meter packed as `(level_pct << 8) | gate_mark_pct` (`0..=100` each).
     input_meter_u16: AtomicU16,
+    /// Chrome mic pitch estimate (`0..=100`); speech F0 mapped for the waveform.
+    input_pitch_pct: AtomicU8,
 }
 
 impl Default for VoiceControl {
@@ -327,6 +329,7 @@ impl Default for VoiceControl {
             safe_mode_epoch: AtomicU64::new(0),
             // Default gate mark ≈17 for vad_threshold_dbfs = -50 on the -60..=0 scale.
             input_meter_u16: AtomicU16::new(17),
+            input_pitch_pct: AtomicU8::new(0),
         }
     }
 }
@@ -590,7 +593,7 @@ impl VoiceControl {
         ((packed >> 8) as u8, (packed & 0xff) as u8)
     }
 
-    /// Chrome mic meter fill (`0..=100`).
+    /// Chrome mic meter fill / RMS (`0..=100`).
     pub fn input_level_pct(&self) -> u8 {
         self.input_meter_pct().0
     }
@@ -600,10 +603,20 @@ impl VoiceControl {
         self.input_meter_pct().1
     }
 
-    /// Voice thread: publish the chrome input meter (raw mic RMS + VAD threshold mark).
-    pub fn publish_input_meter(&self, level_pct: u8, gate_mark_pct: u8) {
+    /// Chrome mic pitch estimate (`0..=100`).
+    pub fn input_pitch_pct(&self) -> u8 {
+        self.input_pitch_pct.load(Ordering::Acquire)
+    }
+
+    /// Voice thread: publish the chrome input meter (RMS + VAD mark + pitch).
+    ///
+    /// Level/gate and pitch use separate atomics: a UI snapshot may observe them
+    /// one publish apart (acceptable for chrome cosmetics).
+    pub fn publish_input_meter(&self, level_pct: u8, gate_mark_pct: u8, pitch_pct: u8) {
         let packed = (u16::from(level_pct.min(100)) << 8) | u16::from(gate_mark_pct.min(100));
         self.input_meter_u16.store(packed, Ordering::Release);
+        self.input_pitch_pct
+            .store(pitch_pct.min(100), Ordering::Release);
     }
 
     /// Whether `sub` is currently marked speaking (receiver hangover).
