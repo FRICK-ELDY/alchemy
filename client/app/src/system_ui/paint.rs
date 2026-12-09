@@ -209,11 +209,17 @@ impl<'a> AdaptedViewBuilder<'a> {
         });
     }
 
+    /// Push a label run. Skips empty or whitespace-only text (just like clipped-out
+    /// rects) so blank fields do not fall back to a solid placeholder rect at pack time.
     pub fn push_label(&mut self, rect: Rect, text: impl Into<String>, color: Color, scale: f32) {
         let rect = match self.clip_rect(rect) {
             Some(rect) => rect,
             None => return,
         };
+        let text = text.into();
+        if text.trim().is_empty() {
+            return;
+        }
         let key = self.next_key();
         let start = self.out.paint.prims.len() as u32;
         self.out.paint.prims.push(PaintPrim {
@@ -233,7 +239,7 @@ impl<'a> AdaptedViewBuilder<'a> {
         self.out.meta.push(DrawMeta {
             clip: self.clip.map(rect_xywh),
             label: Some(LabelRun {
-                text: LabelText::Owned(text.into()),
+                text: LabelText::Owned(text),
                 scale,
             }),
             ..Default::default()
@@ -421,6 +427,9 @@ impl<'a> AdaptedViewBuilder<'a> {
             Some(rect) => rect,
             None => return,
         };
+        if text.as_str().trim().is_empty() {
+            return;
+        }
         let key = NodeKey::new(binding);
         let start = self.out.paint.prims.len() as u32;
         self.out.paint.prims.push(PaintPrim {
@@ -1227,6 +1236,45 @@ mod tests {
         pack_paint_to_gpu(&adapted, 50.0, 50.0, 0, &mut gpu, &mut spans, None);
         assert_eq!(gpu.len(), 1);
         assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::RoundedBox);
+    }
+
+    #[test]
+    fn view_builder_skips_empty_and_whitespace_labels() {
+        let mut adapted = AdaptedLayout::default();
+        {
+            let mut view = AdaptedViewBuilder::new(&mut adapted);
+            view.push_label(
+                Rect::new(0.0, 0.0, 100.0, 20.0),
+                "",
+                Color::rgba(1.0, 1.0, 1.0, 1.0),
+                1.0,
+            );
+            view.push_label(
+                Rect::new(0.0, 24.0, 100.0, 20.0),
+                "   ",
+                Color::rgba(1.0, 1.0, 1.0, 1.0),
+                1.0,
+            );
+            view.push_label_bound(
+                42,
+                Rect::new(0.0, 48.0, 100.0, 20.0),
+                LabelText::Static(""),
+                Color::rgba(1.0, 1.0, 1.0, 1.0),
+                1.0,
+                None,
+            );
+            view.push_label_bound(
+                43,
+                Rect::new(0.0, 72.0, 100.0, 20.0),
+                LabelText::Static("  \t "),
+                Color::rgba(1.0, 1.0, 1.0, 1.0),
+                1.0,
+                None,
+            );
+        }
+        assert!(adapted.paint.prims.is_empty());
+        assert!(adapted.meta.is_empty());
+        assert!(adapted.paint.ranges.is_empty());
     }
 
     #[test]
