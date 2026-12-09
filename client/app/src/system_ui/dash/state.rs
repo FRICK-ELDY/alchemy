@@ -1968,9 +1968,7 @@ impl DashState {
     }
 
     /// Current Settings scrollbar geometry, if content overflows.
-    pub(crate) fn settings_scrollbar_geom(
-        &self,
-    ) -> Option<super::metrics::SettingsScrollbarGeom> {
+    pub(crate) fn settings_scrollbar_geom(&self) -> Option<super::metrics::SettingsScrollbarGeom> {
         let panel = self.settings_panel_rect();
         super::metrics::settings_scrollbar_geom(
             panel,
