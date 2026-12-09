@@ -24,13 +24,14 @@ impl SystemUi {
             self.state.hover = None;
             self.state.pressed = None;
             self.state.clear_settings_scrollbar_drag();
+            self.state.clear_organizing_scrollbar_drag();
             self.state.mic_mode_menu_open = false;
         }
         self.mark_dash_chrome_dirty();
         self.rebuild();
     }
 
-    /// Organizing: continuous body scroll first; at the end, page My worlds rows (wheel + ↑↓).
+    /// Organizing: continuous body scroll first; at the end, page My worlds rows (wheel).
     /// Returns true when either stage moved.
     pub(super) fn scroll_organizing_with_row_fallback(&mut self, delta_y: f32) -> bool {
         if self.state.organizing_max_scroll() > 0.0 {
@@ -79,6 +80,8 @@ impl SystemUi {
         if self.state.shell != OnboardingShell::MainHub
             || self.state.home_logged_in_as.is_none()
             || self.state.session_shell_active()
+            // ToS re-consent covers the MainHub body (same gate as `on_pointer`).
+            || self.state.tos_reconsent.is_some()
         {
             return;
         }
@@ -91,7 +94,21 @@ impl SystemUi {
                 if !body.contains(px, py) {
                     return;
                 }
-                if self.scroll_organizing_with_row_fallback(delta_y) {
+                // Wheel wins over an in-progress grab so the next pointer apply
+                // does not snap back to the old absolute mapping.
+                let had_grab = self.state.organizing_scroll_drag.is_some();
+                self.state.clear_organizing_scrollbar_drag();
+                let pressed_bar = matches!(
+                    self.state.pressed,
+                    Some(WidgetId::OrganizingScrollThumb | WidgetId::OrganizingScrollTrack)
+                );
+                if pressed_bar {
+                    self.state.pressed = None;
+                }
+                let moved = self.scroll_organizing_with_row_fallback(delta_y);
+                // Rebuild even when the scroll offset is unchanged (edge): drag / press
+                // highlight must be cleared on screen.
+                if moved || had_grab || pressed_bar {
                     self.rebuild();
                 }
             }
@@ -117,17 +134,19 @@ impl SystemUi {
             if self.state.hover.is_some()
                 || self.state.pressed.is_some()
                 || self.state.settings_scroll_drag.is_some()
+                || self.state.organizing_scroll_drag.is_some()
             {
                 self.state.hover = None;
                 self.state.pressed = None;
                 self.state.clear_settings_scrollbar_drag();
+                self.state.clear_organizing_scrollbar_drag();
                 self.rebuild();
             }
             return;
         }
 
-        // Settings scrollbar: keep tracking while primary is held even if the ray
-        // leaves the thumb (Resonite-style grab).
+        // Settings / Organizing scrollbars: keep tracking while primary is held even if
+        // the ray leaves the thumb (Resonite-style grab).
         let mut scroll_dirty = false;
         if self.state.tab == DashTab::Settings {
             if primary_down {
@@ -153,11 +172,45 @@ impl SystemUi {
             self.state.clear_settings_scrollbar_drag();
         }
 
+        // Same gate as the Organizing body paint; a modal (Report / ToS) owns the pointer.
+        let organizing_active = self.state.shell == OnboardingShell::MainHub
+            && self.state.main_hub_tab == MainHubTab::Organizing
+            && self.state.server_operator
+            && self.state.home_logged_in_as.is_some()
+            && !self.state.session_shell_active()
+            && self.state.report.modal.is_none()
+            && self.state.tos_reconsent.is_none();
+        if organizing_active {
+            if primary_down {
+                if self.state.organizing_scroll_drag.is_some() {
+                    scroll_dirty |= self.state.apply_organizing_scrollbar_pointer(py);
+                } else {
+                    let hit = self.hit_test(px, py);
+                    match hit {
+                        Some(WidgetId::OrganizingScrollThumb) => {
+                            scroll_dirty |= self.state.begin_organizing_scrollbar_drag(py, true);
+                        }
+                        Some(WidgetId::OrganizingScrollTrack) => {
+                            scroll_dirty |= self.state.begin_organizing_scrollbar_drag(py, false);
+                        }
+                        _ => {}
+                    }
+                }
+            } else if self.state.organizing_scroll_drag.is_some() {
+                self.state.clear_organizing_scrollbar_drag();
+                scroll_dirty = true;
+            }
+        } else if self.state.organizing_scroll_drag.is_some() {
+            self.state.clear_organizing_scrollbar_drag();
+        }
+
         let hit = self.hit_test(px, py);
         let pressed = if primary_down {
             // Keep pressed on the thumb while dragging off-widget.
             if self.state.settings_scroll_drag.is_some() {
                 Some(WidgetId::SettingsScrollThumb)
+            } else if self.state.organizing_scroll_drag.is_some() {
+                Some(WidgetId::OrganizingScrollThumb)
             } else {
                 hit
             }
@@ -178,11 +231,13 @@ impl SystemUi {
             return;
         }
         let kb_dirty = self.keyboard.set_pointer(px, py);
-        let had_scroll_drag = self.state.settings_scroll_drag.is_some();
+        let had_scroll_drag = self.state.settings_scroll_drag.is_some()
+            || self.state.organizing_scroll_drag.is_some();
         if self.state.hover.is_some() || self.state.pressed.is_some() || had_scroll_drag {
             self.state.hover = None;
             self.state.pressed = None;
             self.state.clear_settings_scrollbar_drag();
+            self.state.clear_organizing_scrollbar_drag();
             if self.state.open {
                 self.rebuild();
             }
@@ -214,7 +269,8 @@ impl SystemUi {
 
     pub fn clear_pointer(&mut self) {
         let had_widget = self.state.hover.is_some() || self.state.pressed.is_some();
-        let had_scroll_drag = self.state.settings_scroll_drag.is_some();
+        let had_scroll_drag = self.state.settings_scroll_drag.is_some()
+            || self.state.organizing_scroll_drag.is_some();
         let kb_cleared = self.keyboard.clear_pointer();
         let cand_cleared = self.candidates.clear_pointer();
         if cand_cleared {
@@ -224,6 +280,7 @@ impl SystemUi {
             self.state.hover = None;
             self.state.pressed = None;
             self.state.clear_settings_scrollbar_drag();
+            self.state.clear_organizing_scrollbar_drag();
             if self.state.open {
                 self.rebuild();
             } else if kb_cleared {

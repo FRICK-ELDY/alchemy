@@ -993,25 +993,27 @@ fn build_main_hub_organizing_view(
         view.register_hit(WidgetId::MainHubCreateWorld, create);
     });
 
-    // Scroll affordance (wheel on Desktop; buttons for XR / no-wheel).
-    if max_body_scroll > 1.0 {
-        let up = Rect::new(cx + cw - 44.0, y0 + 8.0, 36.0, 28.0);
-        let down = Rect::new(cx + cw - 44.0, y0 + ch - 36.0, 36.0, 28.0);
-        view.push_rect(up, state.interact(WidgetId::OrganizingScrollUp, BTN));
-        view.push_label(
-            Rect::new(up.x + 10.0, up.y + 6.0, 16.0, 16.0),
-            "^",
-            TEXT,
-            1.2,
+    // Resonite-style scrollbar (outside content clip so the thumb stays visible).
+    if let Some(bar) = super::metrics::settings_scrollbar_geom(body, content_h, scroll) {
+        let track_base = Color::rgba(0.22, 0.24, 0.28, 1.0);
+        let thumb_base = Color::rgba(0.88, 0.90, 0.92, 1.0);
+        let pill = |r: Rect| {
+            let radius = 0.5 * r.w.min(r.h);
+            crate::spatial_lens::prim::rounded_box_payload(radius, 0.0, 0.0)
+        };
+        view.push_rect_styled(
+            bar.track,
+            state.interact(WidgetId::OrganizingScrollTrack, track_base),
+            Some(pill(bar.track)),
+            None,
         );
-        view.register_hit(WidgetId::OrganizingScrollUp, up);
-        view.push_rect(down, state.interact(WidgetId::OrganizingScrollDown, BTN));
-        view.push_label(
-            Rect::new(down.x + 10.0, down.y + 6.0, 16.0, 16.0),
-            "v",
-            TEXT,
-            1.2,
+        view.register_hit(WidgetId::OrganizingScrollTrack, bar.track);
+        view.push_rect_styled(
+            bar.thumb,
+            state.interact(WidgetId::OrganizingScrollThumb, thumb_base),
+            Some(pill(bar.thumb)),
+            None,
         );
-        view.register_hit(WidgetId::OrganizingScrollDown, down);
+        view.register_hit(WidgetId::OrganizingScrollThumb, bar.thumb);
     }
 }

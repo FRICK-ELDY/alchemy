@@ -96,9 +96,9 @@ impl SystemUi {
         {
             return UiAction::Report(ReportOp::Close);
         }
-        // Settings scrollbar needs pointer Y. Desktop/XR fire `on_click` on press
-        // right after `on_pointer`; if pointer already began a Track/Thumb drag,
-        // leave it alive for move / release instead of clearing here.
+        // Settings / Organizing scrollbars need pointer Y. Desktop/XR fire `on_click`
+        // on press right after `on_pointer`; if pointer already began a Track/Thumb
+        // drag, leave it alive for move / release instead of clearing here.
         if matches!(
             hit,
             WidgetId::SettingsScrollTrack | WidgetId::SettingsScrollThumb
@@ -107,6 +107,18 @@ impl SystemUi {
                 // Click-only path (tests that never drive primary `on_pointer`).
                 let _ = self.state.begin_settings_scrollbar_drag(py, false);
                 self.state.clear_settings_scrollbar_drag();
+                self.rebuild();
+            }
+            return UiAction::None;
+        }
+        if matches!(
+            hit,
+            WidgetId::OrganizingScrollTrack | WidgetId::OrganizingScrollThumb
+        ) {
+            if hit == WidgetId::OrganizingScrollTrack && self.state.organizing_scroll_drag.is_none()
+            {
+                let _ = self.state.begin_organizing_scrollbar_drag(py, false);
+                self.state.clear_organizing_scrollbar_drag();
                 self.rebuild();
             }
             return UiAction::None;

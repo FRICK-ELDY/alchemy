@@ -113,17 +113,6 @@ impl SystemUi {
                 );
                 UiAction::HotswitchAutoChanged
             }
-            WidgetId::OrganizingScrollUp => {
-                // Same path as wheel: body scroll, then My worlds row page at the end.
-                let _ = self.scroll_organizing_with_row_fallback(-48.0);
-                self.rebuild();
-                UiAction::None
-            }
-            WidgetId::OrganizingScrollDown => {
-                let _ = self.scroll_organizing_with_row_fallback(48.0);
-                self.rebuild();
-                UiAction::None
-            }
             WidgetId::SettingsConnSwitchFrick => self.settings_switch_frick_public(),
             WidgetId::SettingsConnRecent0
             | WidgetId::SettingsConnRecent1

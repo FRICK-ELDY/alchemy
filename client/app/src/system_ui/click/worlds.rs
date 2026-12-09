@@ -191,6 +191,7 @@ impl SystemUi {
                 let switched = self.state.main_hub_tab != MainHubTab::Participation;
                 if switched {
                     self.state.organizing_scroll = 0.0;
+                    self.state.clear_organizing_scrollbar_drag();
                 }
                 self.state.main_hub_tab = MainHubTab::Participation;
                 self.state.home_status = "Participation - join a public session".into();
@@ -214,6 +215,7 @@ impl SystemUi {
                 let switched = self.state.main_hub_tab != MainHubTab::Organizing;
                 if switched {
                     self.state.organizing_scroll = 0.0;
+                    self.state.clear_organizing_scrollbar_drag();
                 }
                 self.state.main_hub_tab = MainHubTab::Organizing;
                 self.state.home_status = "Organizing - create or host a world".into();

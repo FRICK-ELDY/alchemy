@@ -567,3 +567,92 @@ fn main_hub_organizing_scroll_reveals_create_when_list_full() {
     assert!(ui.state.home_create_open);
     assert_eq!(ui.state.shell, OnboardingShell::Dash);
 }
+
+fn organizing_ui_with_overflow() -> SystemUi {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.server_operator = true;
+    ui.state.main_hub_tab = MainHubTab::Organizing;
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.state.worlds_rooms = (0..8)
+        .map(|i| {
+            (
+                format!("room-{i}"),
+                "private".into(),
+                "owner".into(),
+                "alice".into(),
+            )
+        })
+        .collect();
+    ui.rebuild();
+    assert!(
+        ui.state.organizing_max_scroll() > 1.0,
+        "fixture needs overflow for the scrollbar"
+    );
+    ui
+}
+
+#[test]
+fn organizing_scrollbar_hits_appear_when_content_overflows() {
+    let ui = organizing_ui_with_overflow();
+    assert!(page_has_hit(&ui, WidgetId::OrganizingScrollTrack));
+    assert!(page_has_hit(&ui, WidgetId::OrganizingScrollThumb));
+}
+
+#[test]
+fn organizing_scrollbar_track_click_jumps_toward_pointer() {
+    let mut ui = organizing_ui_with_overflow();
+    let track = page_hit_rect(&ui, WidgetId::OrganizingScrollTrack).expect("track");
+    let before = ui.state.organizing_scroll;
+    let py = track.y + track.h * 0.9;
+    assert_eq!(ui.on_click(track.x + 1.0, py), UiAction::None);
+    assert!(
+        ui.state.organizing_scroll > before,
+        "track click should increase scroll (before={before}, after={})",
+        ui.state.organizing_scroll
+    );
+    assert!(ui.state.organizing_scroll_drag.is_none());
+}
+
+#[test]
+fn organizing_scrollbar_track_press_keeps_drag_after_onclick() {
+    // Desktop/XR: on_pointer(primary) then on_click on the same press must not
+    // clear a Track drag that pointer already started.
+    let mut ui = organizing_ui_with_overflow();
+    let track = page_hit_rect(&ui, WidgetId::OrganizingScrollTrack).expect("track");
+    let py = track.y + track.h * 0.75;
+    ui.on_pointer(track.x + 1.0, py, true);
+    assert!(ui.state.organizing_scroll_drag.is_some());
+    let after_pointer = ui.state.organizing_scroll;
+    assert_eq!(ui.on_click(track.x + 1.0, py), UiAction::None);
+    assert!(
+        ui.state.organizing_scroll_drag.is_some(),
+        "on_click must not clear an in-progress Track drag"
+    );
+    assert!((ui.state.organizing_scroll - after_pointer).abs() < 0.01);
+}
+
+#[test]
+fn organizing_scrollbar_thumb_drag_updates_scroll() {
+    let mut ui = organizing_ui_with_overflow();
+    let thumb = page_hit_rect(&ui, WidgetId::OrganizingScrollThumb).expect("thumb");
+    let track = page_hit_rect(&ui, WidgetId::OrganizingScrollTrack).expect("track");
+    let start_y = thumb.y + thumb.h * 0.5;
+    ui.on_pointer(thumb.x + 1.0, start_y, true);
+    assert!(ui.state.organizing_scroll_drag.is_some());
+    let before = ui.state.organizing_scroll;
+    let drag_y = track.y + track.h * 0.85;
+    ui.on_pointer(thumb.x + 1.0, drag_y, true);
+    assert!(
+        ui.state.organizing_scroll > before,
+        "thumb drag should increase scroll (before={before}, after={})",
+        ui.state.organizing_scroll
+    );
+    let held = ui.state.organizing_scroll;
+    ui.on_pointer(thumb.x + 1.0, drag_y, false);
+    assert!(ui.state.organizing_scroll_drag.is_none());
+    assert!((ui.state.organizing_scroll - held).abs() < 0.01);
+}

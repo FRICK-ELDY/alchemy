@@ -453,6 +453,8 @@ pub struct DashState {
     pub settings_scroll_drag: Option<f32>,
     /// MainHub Organizing body scroll offset (px); same continuous model as Settings.
     pub organizing_scroll: f32,
+    /// Grab offset from Organizing scrollbar thumb top while dragging (`None` = idle).
+    pub organizing_scroll_drag: Option<f32>,
     /// Tape / Bitmask X-Ray panel text (local; not mirrored Desktop↔XR).
     pub epoch_xray_text: String,
     /// Last X-Ray structure key used for Layout dirty (pose excluded).
@@ -578,6 +580,7 @@ impl Default for DashState {
             settings_scroll: 0.0,
             settings_scroll_drag: None,
             organizing_scroll: 0.0,
+            organizing_scroll_drag: None,
             epoch_xray_text: String::new(),
             epoch_xray_structure: crate::epoch_view::XrayStructureKey::default(),
             hierarchy_rows: Vec::new(),
@@ -1114,6 +1117,7 @@ impl SharedDashLogic {
             s.hover = None;
             s.pressed = None;
             s.clear_settings_scrollbar_drag();
+            s.clear_organizing_scrollbar_drag();
         }
         changed
     }
@@ -2087,11 +2091,10 @@ impl DashState {
 
     /// Organizing body panel (MainHub tabs + status reserved above `body_y`).
     pub fn organizing_body_rect(&self) -> Rect {
-        let panel = self.settings_panel_rect();
-        // Match `build_main_hub_view`: status 18 + gap -> tabs 36 + gap 16.
-        let body_y = panel.y + 28.0 + 36.0 + 16.0;
-        let body_h = (panel.y + panel.h - body_y).max(80.0);
-        Rect::new(panel.x, body_y, panel.w, body_h)
+        let content = self.worlds_participation_content_rect();
+        let body_y = content.y + Self::WORLDS_HUB_CHROME_H;
+        let body_h = (content.h - Self::WORLDS_HUB_CHROME_H).max(80.0);
+        Rect::new(content.x, body_y, content.w, body_h)
     }
 
     pub fn organizing_max_scroll(&self) -> f32 {
@@ -2109,6 +2112,65 @@ impl DashState {
         self.clamp_organizing_scroll();
         let max = self.organizing_max_scroll();
         self.organizing_scroll = (self.organizing_scroll + delta_y).clamp(0.0, max);
+    }
+
+    /// Current Organizing scrollbar geometry, if content overflows.
+    pub(crate) fn organizing_scrollbar_geom(
+        &self,
+    ) -> Option<super::metrics::SettingsScrollbarGeom> {
+        let body = self.organizing_body_rect();
+        super::metrics::settings_scrollbar_geom(
+            body,
+            organizing_content_height(self),
+            self.organizing_scroll,
+        )
+    }
+
+    /// Begin an Organizing scrollbar drag. Thumb keeps the press offset; track jumps so the
+    /// pointer sits on the thumb center. Returns `false` when there is no bar or no travel.
+    pub(crate) fn begin_organizing_scrollbar_drag(&mut self, py: f32, on_thumb: bool) -> bool {
+        let Some(geom) = self.organizing_scrollbar_geom() else {
+            self.organizing_scroll_drag = None;
+            return false;
+        };
+        if geom.travel <= 0.0 {
+            self.organizing_scroll_drag = None;
+            return false;
+        }
+        let grab = if on_thumb {
+            (py - geom.thumb.y).clamp(0.0, geom.thumb.h)
+        } else {
+            geom.thumb.h * 0.5
+        };
+        self.organizing_scroll_drag = Some(grab);
+        self.apply_organizing_scrollbar_pointer(py);
+        true
+    }
+
+    /// Update `organizing_scroll` from pointer Y while a drag is active.
+    /// Returns `true` when scroll changed.
+    pub(crate) fn apply_organizing_scrollbar_pointer(&mut self, py: f32) -> bool {
+        let Some(grab) = self.organizing_scroll_drag else {
+            return false;
+        };
+        let Some(geom) = self.organizing_scrollbar_geom() else {
+            self.organizing_scroll_drag = None;
+            return false;
+        };
+        let Some(next) = super::metrics::settings_scroll_from_pointer_y(&geom, py, grab) else {
+            self.organizing_scroll_drag = None;
+            return false;
+        };
+        if (next - self.organizing_scroll).abs() < 0.01 {
+            return false;
+        }
+        self.organizing_scroll = next.clamp(0.0, geom.max_scroll);
+        true
+    }
+
+    /// End Organizing scrollbar drag (pointer up / dash close / leave Organizing).
+    pub(crate) fn clear_organizing_scrollbar_drag(&mut self) {
+        self.organizing_scroll_drag = None;
     }
 
     /// How many Participation rows fit in `list_h` (matches `build_main_hub_participation_view`).
