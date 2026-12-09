@@ -114,6 +114,13 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::LaserStickInc
         | WidgetId::LaserPrimaryMinDec
         | WidgetId::LaserPrimaryMinInc
+        | WidgetId::SettingsCatLocomotion
+        | WidgetId::SettingsCatLaser
+        | WidgetId::SettingsCatVoice
+        | WidgetId::SettingsCatConnection
+        | WidgetId::SettingsCatServerOperator
+        | WidgetId::SettingsCatSafety
+        | WidgetId::SettingsCatDebug
         | WidgetId::SettingsScrollTrack
         | WidgetId::SettingsScrollThumb
         | WidgetId::SettingsTalkModeToggle

@@ -119,6 +119,55 @@ pub enum RoomSubTab {
     Voice,
 }
 
+/// Settings left-pane category (local per surface; not mirrored Desktop↔XR).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SettingsCategory {
+    #[default]
+    Locomotion,
+    Laser,
+    Voice,
+    Connection,
+    ServerOperator,
+    Safety,
+    Debug,
+}
+
+impl SettingsCategory {
+    pub const ALL: [Self; 7] = [
+        Self::Locomotion,
+        Self::Laser,
+        Self::Voice,
+        Self::Connection,
+        Self::ServerOperator,
+        Self::Safety,
+        Self::Debug,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Locomotion => "Locomotion",
+            Self::Laser => "Laser",
+            Self::Voice => "Voice",
+            Self::Connection => "Connection",
+            Self::ServerOperator => "Server Operator",
+            Self::Safety => "Safety",
+            Self::Debug => "Debug",
+        }
+    }
+
+    pub const fn widget_id(self) -> WidgetId {
+        match self {
+            Self::Locomotion => WidgetId::SettingsCatLocomotion,
+            Self::Laser => WidgetId::SettingsCatLaser,
+            Self::Voice => WidgetId::SettingsCatVoice,
+            Self::Connection => WidgetId::SettingsCatConnection,
+            Self::ServerOperator => WidgetId::SettingsCatServerOperator,
+            Self::Safety => WidgetId::SettingsCatSafety,
+            Self::Debug => WidgetId::SettingsCatDebug,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HomeMode {
     Login,
@@ -396,6 +445,8 @@ pub struct DashState {
     pub mic_mode_menu_open: bool,
     /// Report dialog + Settings entry snapshot, pulled from `ReportFlow` (x0154; per surface).
     pub report: crate::voice_report::ReportSnapshot,
+    /// Settings left-pane category (local per surface; not mirrored Desktop↔XR).
+    pub settings_category: SettingsCategory,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.
     pub settings_scroll: f32,
     /// Grab offset from scrollbar thumb top while dragging (`None` = idle).
@@ -523,6 +574,7 @@ impl Default for DashState {
             session_enter_wait_since: None,
             session_enter_seen_manifest: false,
             session_enter_last_detail_at: None,
+            settings_category: SettingsCategory::Locomotion,
             settings_scroll: 0.0,
             settings_scroll_drag: None,
             organizing_scroll: 0.0,
@@ -1330,10 +1382,12 @@ impl DashState {
         self.connection_profiles = crate::operator_prefs::load().recent_profiles();
     }
 
-    /// True when easy/Advanced connection fields accept text (Step1 or Settings · x0129).
+    /// True when easy/Advanced connection fields accept text (Step1 or Settings Connection · x0129).
     pub fn connection_endpoint_edit_active(&self) -> bool {
         self.shell == OnboardingShell::Step1Operator
-            || (self.shell == OnboardingShell::Dash && self.tab == DashTab::Settings)
+            || (self.shell == OnboardingShell::Dash
+                && self.tab == DashTab::Settings
+                && self.settings_category == SettingsCategory::Connection)
     }
 
     /// Display name for the currently selected connection (Settings Current · x0129).
@@ -1948,9 +2002,14 @@ impl DashState {
         page_body_rect(self)
     }
 
+    /// Settings right-pane content board (excludes the left category rail).
+    pub fn settings_content_rect(&self) -> Rect {
+        super::metrics::settings_split_rects(self.settings_panel_rect()).1
+    }
+
     /// Max Settings scroll for current canvas / bottom-tab chrome.
     pub fn settings_max_scroll(&self) -> f32 {
-        let panel_h = self.settings_panel_rect().h;
+        let panel_h = self.settings_content_rect().h;
         (settings_content_height(self) - panel_h).max(0.0)
     }
 
@@ -1969,7 +2028,7 @@ impl DashState {
 
     /// Current Settings scrollbar geometry, if content overflows.
     pub(crate) fn settings_scrollbar_geom(&self) -> Option<super::metrics::SettingsScrollbarGeom> {
-        let panel = self.settings_panel_rect();
+        let panel = self.settings_content_rect();
         super::metrics::settings_scrollbar_geom(
             panel,
             settings_content_height(self),

@@ -38,8 +38,8 @@ pub use self::state::interact_color;
 pub use self::state::{
     access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge,
     rating_from_widget, rating_widget, CustomEndpointField, DashState, DashTab, HomeField,
-    HomeMode, MainHubTab, OnboardingShell, RoomSubTab, SharedDashLogic, SharedDashStore,
-    SESSION_NAME_MAX,
+    HomeMode, MainHubTab, OnboardingShell, RoomSubTab, SettingsCategory, SharedDashLogic,
+    SharedDashStore, SESSION_NAME_MAX,
 };
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
@@ -455,27 +455,18 @@ mod tests {
             .any(|hit| hit.widget == WidgetId::HomeJoinRoom));
     }
 
-    /// Scroll so Advanced room (RoomId / Join / Start) stays in the clipped panel.
-    /// Safety + Voice sit below that block (x0152), so `settings_max_scroll()` alone
-    /// parks the viewport on Voice and clips Advanced away.
-    fn scroll_settings_to_advanced_room(state: &mut DashState) {
-        let max = state.settings_max_scroll();
-        let tail = metrics::SETTINGS_SAFETY_H + metrics::settings_voice_h(state) + 24.0;
-        state.settings_scroll = (max - tail).clamp(0.0, max);
-    }
-
     #[test]
     fn settings_advanced_has_join_start_when_signed_in() {
         let mut state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
+            settings_category: SettingsCategory::Debug,
             canvas_w: 960.0,
             canvas_h: 540.0,
             home_logged_in_as: Some("alice".into()),
             ..Default::default()
         };
-        scroll_settings_to_advanced_room(&mut state);
         let view = settings_view(&state);
         assert!(view
             .hits
@@ -489,11 +480,14 @@ mod tests {
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::SettingsStartSession));
-        assert!(view
+        // Laser category overflows 540p and shows the scrollbar.
+        state.settings_category = SettingsCategory::Laser;
+        let laser_view = settings_view(&state);
+        assert!(laser_view
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::SettingsScrollTrack));
-        assert!(view
+        assert!(laser_view
             .hits
             .iter()
             .any(|hit| hit.widget == WidgetId::SettingsScrollThumb));
@@ -502,17 +496,17 @@ mod tests {
     #[test]
     fn settings_advanced_keeps_join_and_start_when_desktop_actions_disabled() {
         // x0123 Start + x0124 Join: both PCVR-delegable (HTTP stays on Desktop).
-        let mut state = DashState {
+        let state = DashState {
             open: true,
             shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
+            settings_category: SettingsCategory::Debug,
             canvas_w: 960.0,
             canvas_h: 540.0,
             home_logged_in_as: Some("alice".into()),
             home_session_actions_enabled: false,
             ..Default::default()
         };
-        scroll_settings_to_advanced_room(&mut state);
         let view = settings_view(&state);
         assert!(view
             .hits
@@ -534,6 +528,7 @@ mod tests {
             open: true,
             shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
+            settings_category: SettingsCategory::Debug,
             canvas_w: 960.0,
             canvas_h: 540.0,
             home_logged_in_as: None,

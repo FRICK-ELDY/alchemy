@@ -9,6 +9,35 @@ use super::super::*;
 impl SystemUi {
     pub(super) fn click_settings(&mut self, hit: WidgetId) -> Option<UiAction> {
         Some(match hit {
+            WidgetId::SettingsCatLocomotion
+            | WidgetId::SettingsCatLaser
+            | WidgetId::SettingsCatVoice
+            | WidgetId::SettingsCatConnection
+            | WidgetId::SettingsCatServerOperator
+            | WidgetId::SettingsCatSafety
+            | WidgetId::SettingsCatDebug => {
+                let cat = match hit {
+                    WidgetId::SettingsCatLocomotion => SettingsCategory::Locomotion,
+                    WidgetId::SettingsCatLaser => SettingsCategory::Laser,
+                    WidgetId::SettingsCatVoice => SettingsCategory::Voice,
+                    WidgetId::SettingsCatConnection => SettingsCategory::Connection,
+                    WidgetId::SettingsCatServerOperator => SettingsCategory::ServerOperator,
+                    WidgetId::SettingsCatSafety => SettingsCategory::Safety,
+                    WidgetId::SettingsCatDebug => SettingsCategory::Debug,
+                    _ => unreachable!("settings category arm"),
+                };
+                // Leaving a category drops its text focus (incl. Connection / Debug room_id)
+                // and any pending cleartext confirmation: a return starts over (same as leaving
+                // the Settings tab).
+                self.clear_settings_room_focus();
+                self.clear_ime_paint();
+                self.state.cleartext_remote_pending = None;
+                self.state.settings_category = cat;
+                self.state.settings_scroll = 0.0;
+                self.state.clear_settings_scrollbar_drag();
+                self.rebuild();
+                UiAction::None
+            }
             WidgetId::TurnModeToggle => {
                 self.clear_settings_connection_focus();
                 self.state.toggle_turn_mode();

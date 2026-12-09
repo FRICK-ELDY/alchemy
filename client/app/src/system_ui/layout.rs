@@ -191,6 +191,14 @@ pub enum WidgetId {
     LaserStickInc,
     LaserPrimaryMinDec,
     LaserPrimaryMinInc,
+    /// Settings left-pane category buttons.
+    SettingsCatLocomotion,
+    SettingsCatLaser,
+    SettingsCatVoice,
+    SettingsCatConnection,
+    SettingsCatServerOperator,
+    SettingsCatSafety,
+    SettingsCatDebug,
     /// Settings panel scrollbar track (overflow above bottom tabs).
     SettingsScrollTrack,
     /// Settings panel scrollbar thumb (drag to scroll).

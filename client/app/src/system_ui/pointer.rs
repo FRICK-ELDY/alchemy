@@ -56,7 +56,8 @@ impl SystemUi {
             return;
         }
         if self.state.tab == DashTab::Settings {
-            if !self.state.settings_panel_rect().contains(px, py) {
+            // Wheel over the category rail does not scroll the content board.
+            if !self.state.settings_content_rect().contains(px, py) {
                 return;
             }
             if self.state.settings_max_scroll() <= 0.0 {

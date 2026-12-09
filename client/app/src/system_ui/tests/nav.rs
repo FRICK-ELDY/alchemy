@@ -357,7 +357,20 @@ fn session_allows_settings_and_host_rescue_enable() {
         UiAction::None
     );
     assert_eq!(ui.state.tab, DashTab::Settings);
+    // Join / Start live in the Debug category; the session guard must hide them there.
+    let debug_cat = page_hit_rect(&ui, WidgetId::SettingsCatDebug).expect("debug category");
+    assert_eq!(
+        ui.on_click(debug_cat.x + 1.0, debug_cat.y + 1.0),
+        UiAction::None
+    );
     let settings_view = ui.settings_overlay().expect("settings overlay");
+    assert!(
+        settings_view.meta.iter().any(|m| m
+            .label
+            .as_ref()
+            .is_some_and(|l| l.text.as_str().contains("Leave first"))),
+        "Debug category should show the Leave-first Join/Start labels during the session"
+    );
     assert!(!settings_view
         .hits
         .iter()
@@ -366,11 +379,12 @@ fn session_allows_settings_and_host_rescue_enable() {
         .hits
         .iter()
         .any(|hit| hit.widget == WidgetId::SettingsStartSession));
-    // Laser + Connection profile (x0129) push Server Operator below the first page.
-    scroll_settings_until_hit(&mut ui, WidgetId::ServerOperatorToggle);
+    let so_cat =
+        page_hit_rect(&ui, WidgetId::SettingsCatServerOperator).expect("server operator category");
+    assert_eq!(ui.on_click(so_cat.x + 1.0, so_cat.y + 1.0), UiAction::None);
     let settings_view = ui
         .settings_overlay()
-        .expect("settings overlay after scroll");
+        .expect("settings overlay after category switch");
     assert!(settings_view
         .hits
         .iter()

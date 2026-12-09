@@ -52,7 +52,8 @@ pub use dash::SharedDashLogic;
 pub use dash::{
     access_level_from_widget, fresh_create_room_id, rating_from_widget, CustomEndpointField,
     DashState, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab,
-    SharedDashStore, HOST_CONNECTION_LOST_MSG, INTENT_BIND_PENDING_STATUS, SESSION_NAME_MAX,
+    SettingsCategory, SharedDashStore, HOST_CONNECTION_LOST_MSG, INTENT_BIND_PENDING_STATUS,
+    SESSION_NAME_MAX,
 };
 #[allow(unused_imports)] // re-export for surfaces / tests
 pub use dash_panel::{DashPackKey, DashPanelPack};
