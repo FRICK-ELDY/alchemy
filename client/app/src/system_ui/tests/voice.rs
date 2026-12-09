@@ -247,7 +247,7 @@ fn the_chrome_mic_mode_menu_selects_mute_normal_and_stubs_stay_gray() {
 }
 
 #[test]
-fn push_meter_wave_shifts_and_snaps_silence() {
+fn push_meter_wave_shifts_and_drains_silence() {
     let mut ui = SystemUi::new();
     assert!(!ui.state.push_meter_wave(0), "empty silence is a no-op");
     assert!(ui.state.push_meter_wave(40));
@@ -266,7 +266,18 @@ fn push_meter_wave_shifts_and_snaps_silence() {
         !ui.state.push_meter_wave(70),
         "uniform ring ignores duplicate level"
     );
-    assert!(ui.state.push_meter_wave(0), "silence snaps the whole ring");
+    // Silence scrolls from the left; the previous peak walks right, then off.
+    assert!(ui.state.push_meter_wave(0));
+    assert_eq!(ui.state.meter_wave[0], 0);
+    assert_eq!(ui.state.meter_wave[1], 70);
+    assert!(ui.state.push_meter_wave(0));
+    assert_eq!(ui.state.meter_wave[0], 0);
+    assert_eq!(ui.state.meter_wave[1], 0);
+    assert_eq!(ui.state.meter_wave[2], 70);
+    // After the first silence insert, `INPUT_WAVE_BINS - 1` more zeros clear the ring.
+    for _ in 0..(voice_ui::INPUT_WAVE_BINS - 2) {
+        assert!(ui.state.push_meter_wave(0));
+    }
     assert!(ui.state.meter_wave.iter().all(|&v| v == 0));
     assert!(!ui.state.push_meter_wave(0));
 }

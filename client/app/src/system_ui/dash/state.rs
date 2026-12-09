@@ -1241,17 +1241,12 @@ impl DashState {
 
     /// Insert one chrome meter sample at the left. Returns whether any bin changed.
     ///
-    /// Silence snaps the ring to zeros in one step (avoids ~`INPUT_WAVE_BINS`
-    /// chrome rebuilds while draining a trailing waveform).
+    /// Silence (`0`) scrolls in from the left like any other sample so the
+    /// trailing waveform drains rightward instead of vanishing in one frame.
+    /// Cost: a full drain can trigger up to [`crate::system_ui::voice_ui::INPUT_WAVE_BINS`]
+    /// chrome-only rebuilds via pull (`wave_changed`).
     pub(crate) fn push_meter_wave(&mut self, level_pct: u8) -> bool {
         let level = level_pct.min(100);
-        if level == 0 {
-            if self.meter_wave.iter().all(|&v| v == 0) {
-                return false;
-            }
-            self.meter_wave = [0; crate::system_ui::voice_ui::INPUT_WAVE_BINS];
-            return true;
-        }
         let mut changed = false;
         let last = crate::system_ui::voice_ui::INPUT_WAVE_BINS - 1;
         // Shift older samples right so the newest appears on the left.
