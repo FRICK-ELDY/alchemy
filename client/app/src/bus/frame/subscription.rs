@@ -103,6 +103,9 @@ pub(crate) fn prune_entities_outside_moore(
         }
         false
     });
+    world
+        .entity_holders
+        .retain(|id, _| world.entities.contains_key(id));
 }
 
 pub(crate) fn snapshot_world_poses_for_epoch(
@@ -171,6 +174,9 @@ pub(crate) fn prune_lod_user_roots_outside(
         let lc = cell_to_lod_cell(fine[0], fine[1], fine[2]);
         lod.contains(&lc)
     });
+    world
+        .entity_holders
+        .retain(|id, _| world.entities.contains_key(id));
 }
 
 pub(crate) fn prune_shared_lod_outside(

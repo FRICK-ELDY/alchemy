@@ -139,6 +139,7 @@ fn apply_delta_entities(
 
     if replace_entities {
         world.entities.clear();
+        world.entity_holders.clear();
     }
     for e in upserts {
         world.entities.insert(
@@ -160,6 +161,7 @@ fn apply_delta_entities(
                 a: e.a,
             },
         );
+        world.entity_holders.insert(e.id, e.holder);
     }
     // Per-id membership for merge removes (avoid O(|removes|·|upserts|) scans).
     let upsert_ids_this_frame: std::collections::HashSet<u32> = if same_tick_cell_merge {
@@ -177,6 +179,7 @@ fn apply_delta_entities(
             continue;
         }
         world.entities.remove(id);
+        world.entity_holders.remove(id);
     }
 
     if !from_room && !replace_entities {
@@ -257,31 +260,33 @@ fn apply_frame(
             prune_entities_outside_moore(&mut world, near, interest_lod, keep_root);
         }
     }
-    // TRS-only copy under world lock; mirror after drop (avoid world ↔ epoch lock order).
-    let poses_for_epoch = if outcome == ApplyFrameOutcome::Applied {
-        Some(
-            world
-                .entities
-                .iter()
-                .map(|(&id, p)| {
-                    (
-                        id,
-                        crate::epoch_mirror::KinematicPose {
-                            x: p.x,
-                            y: p.y,
-                            z: p.z,
-                            qx: p.qx,
-                            qy: p.qy,
-                            qz: p.qz,
-                            qw: p.qw,
-                            sx: p.sx,
-                            sy: p.sy,
-                            sz: p.sz,
-                        },
-                    )
-                })
-                .collect::<std::collections::HashMap<_, _>>(),
-        )
+    // TRS + holder copy under world lock on Applied only; mirror after drop (avoid world ↔
+    // epoch/owned_prediction lock order and keep DropStale/NeedResync lock-free w.r.t. owned).
+    // Only clone `entity_holders` while a local Grab hold is active (0 alloc on non-grab frames).
+    let applied_snapshot = if outcome == ApplyFrameOutcome::Applied {
+        let poses = world
+            .entities
+            .iter()
+            .map(|(&id, p)| {
+                (
+                    id,
+                    crate::epoch_mirror::KinematicPose {
+                        x: p.x,
+                        y: p.y,
+                        z: p.z,
+                        qx: p.qx,
+                        qy: p.qy,
+                        qz: p.qz,
+                        qw: p.qw,
+                        sx: p.sx,
+                        sy: p.sy,
+                        sz: p.sz,
+                    },
+                )
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let holders = shared.has_held_grab().then(|| world.entity_holders.clone());
+        Some((poses, holders))
     } else {
         None
     };
@@ -308,7 +313,7 @@ fn apply_frame(
         ApplyFrameOutcome::Applied => {
             shared.metrics.note_frame_accepted();
             shared.note_host_alive();
-            if let Some(poses) = poses_for_epoch {
+            if let Some((poses, holders)) = applied_snapshot {
                 // Phase 3 will add wire `sim_tick`; until then net `tick` is the sim clock.
                 crate::epoch_mirror::ingest_applied_world(
                     &shared.epoch,
@@ -316,8 +321,10 @@ fn apply_frame(
                     frame.tick,
                     frame.host_time_ms,
                 );
-                // x00ab: reconcile held Grab on authority only (held id lookup inside).
-                shared.reconcile_held_on_authority(&poses);
+                // x00ab / #558: reconcile held Grab on authority with wire Entity.holder.
+                if let Some(holders) = holders.as_ref() {
+                    shared.reconcile_held_on_authority(&poses, holders, Some(frame.tick));
+                }
             }
         }
         _ => {}
@@ -525,6 +532,7 @@ fn apply_lod_delta_entities(
                 continue;
             }
             if entity_pose_unchanged(existing, e) {
+                world.entity_holders.insert(e.id, e.holder);
                 if merge {
                     upsert_guard.insert(e.id);
                 }
@@ -550,6 +558,7 @@ fn apply_lod_delta_entities(
                 a: e.a,
             },
         );
+        world.entity_holders.insert(e.id, e.holder);
         if merge {
             upsert_guard.insert(e.id);
         }
@@ -565,6 +574,7 @@ fn apply_lod_delta_entities(
             continue;
         }
         if world.entities.remove(&id).is_some() {
+            world.entity_holders.remove(&id);
             if merge {
                 upsert_guard.remove(&id);
             }
@@ -1291,6 +1301,7 @@ mod tests {
                 },
             )]
             .into(),
+            ..Default::default()
         };
         let before = world.entities.clone();
 
@@ -1309,6 +1320,7 @@ mod tests {
             last_frame_from_room: true,
             cell_tick_upsert_guard: Default::default(),
             entities: Default::default(),
+            ..Default::default()
         };
 
         let outcome =
@@ -1327,6 +1339,7 @@ mod tests {
             last_frame_from_room: true,
             cell_tick_upsert_guard: Default::default(),
             entities: Default::default(),
+            ..Default::default()
         };
         let e = alchemy_protocol::entity_trs(
             10,
@@ -1357,6 +1370,7 @@ mod tests {
             last_frame_from_room: true,
             cell_tick_upsert_guard: Default::default(),
             entities: [(1, EntityPose::default())].into(),
+            ..Default::default()
         };
 
         let outcome =
@@ -1695,6 +1709,7 @@ mod tests {
                 ),
             ]
             .into(),
+            ..Default::default()
         };
         let near = moore_cell_set(CellId([0, 0, 0]));
         prune_entities_outside_moore(&mut world, &near, None, 99);
@@ -1739,6 +1754,7 @@ mod tests {
                 ),
             ]
             .into(),
+            ..Default::default()
         };
         let near = moore_cell_set(CellId([0, 0, 0]));
         // Same prune used by the Interest-thread periodic sweep (AOI unchanged).
@@ -1775,6 +1791,7 @@ mod tests {
                 ),
             ]
             .into(),
+            ..Default::default()
         };
         let near = moore_cell_set(CellId([0, 0, 0]));
         let lod = moore_lod_set([0, 0, 0]);
@@ -1793,6 +1810,7 @@ mod tests {
             last_frame_from_room: false,
             cell_tick_upsert_guard: Default::default(),
             entities: Default::default(),
+            ..Default::default()
         };
         let near = moore_cell_set(CellId([0, 0, 0]));
         let near_root = alchemy_protocol::entity_trs(
@@ -1875,6 +1893,7 @@ mod tests {
                 },
             )]
             .into(),
+            ..Default::default()
         };
         let near = moore_cell_set(CellId([0, 0, 0]));
         let same = alchemy_protocol::entity_trs(
@@ -1920,6 +1939,7 @@ mod tests {
                 },
             )]
             .into(),
+            ..Default::default()
         };
         let near = moore_cell_set(CellId([0, 0, 0]));
         let mut guard = HashSet::new();
@@ -2001,6 +2021,7 @@ mod tests {
                 },
             )]
             .into(),
+            ..Default::default()
         };
         let near = moore_cell_set(CellId([0, 0, 0]));
         let moved = alchemy_protocol::entity_trs(
@@ -2044,6 +2065,7 @@ mod tests {
                 },
             )]
             .into(),
+            ..Default::default()
         };
         let near = moore_cell_set(CellId([0, 0, 0]));
         let stale = alchemy_protocol::entity_trs(
@@ -2150,6 +2172,7 @@ mod tests {
                 },
             )]
             .into(),
+            ..Default::default()
         };
         let before = world.entities.clone();
         let outcome =
@@ -2159,5 +2182,138 @@ mod tests {
         assert_eq!(world.last_frame_tick, Some(10));
         // Contract anchor: this module never takes `shared.intent` / owned_prediction locks
         // on the NeedResync path (see handle_frame_sample); MoveIntent publish continues.
+    }
+
+    #[test]
+    fn entity_holders_stay_in_sync_across_upsert_remove_replace_and_prune() {
+        let mut world = WorldView::default();
+        let mut e1 = sample_entity(1, 1.0);
+        e1.holder = alchemy_protocol::entity_holder_from_slot(0);
+        let mut e2 = sample_entity(2, 500.0);
+        e2.holder = alchemy_protocol::entity_holder_from_slot(2);
+
+        assert_eq!(
+            apply_delta_entities(&mut world, 1, &[e1, e2], &[], true, true),
+            ApplyFrameOutcome::Applied
+        );
+        assert_eq!(world.entity_holders.get(&1), Some(&e1.holder));
+        assert_eq!(world.entity_holders.get(&2), Some(&e2.holder));
+
+        // AOI prune drops far entity pose and its holder together.
+        let near = moore_cell_set(CellId([0, 0, 0]));
+        prune_entities_outside_moore(&mut world, &near, None, LOCAL_USER_ROOT_UNSET);
+        assert_eq!(world.entity_holders.get(&1), Some(&e1.holder));
+        assert!(!world.entity_holders.contains_key(&2));
+
+        // Remove clears both maps.
+        assert_eq!(
+            apply_delta_entities(&mut world, 2, &[], &[1], false, true),
+            ApplyFrameOutcome::Applied
+        );
+        assert!(!world.entities.contains_key(&1));
+        assert!(!world.entity_holders.contains_key(&1));
+
+        // Snapshot replace clears stale holders before inserting new ones.
+        world.entity_holders.insert(99, 7);
+        let mut e3 = sample_entity(3, 0.0);
+        e3.holder = alchemy_protocol::ENTITY_HOLDER_NONE;
+        assert_eq!(
+            apply_delta_entities(&mut world, 10, &[e3], &[], true, true),
+            ApplyFrameOutcome::Applied
+        );
+        assert!(!world.entity_holders.contains_key(&99));
+        assert_eq!(
+            world.entity_holders.get(&3),
+            Some(&alchemy_protocol::ENTITY_HOLDER_NONE)
+        );
+    }
+
+    #[test]
+    fn entity_holders_respect_same_tick_cell_merge_and_lod_sync() {
+        use super::subscription::prune_lod_user_roots_outside;
+        use alchemy_protocol::{entity_holder_from_slot, USER_ROOT_ENTITY_FIRST};
+
+        // 1. same_tick_cell_merge: cross-cell remove skips guarded upsert + keeps its holder.
+        let mut world = WorldView::default();
+        let mut e1 = sample_entity(1, 32.0);
+        e1.holder = entity_holder_from_slot(0);
+        assert_eq!(
+            apply_delta_entities(&mut world, 5, &[e1], &[], false, false),
+            ApplyFrameOutcome::Applied
+        );
+        assert_eq!(world.entity_holders.get(&1), Some(&e1.holder));
+        assert_eq!(
+            apply_delta_entities(&mut world, 5, &[], &[1], false, false),
+            ApplyFrameOutcome::Applied
+        );
+        assert!(world.entities.contains_key(&1));
+        assert_eq!(world.entity_holders.get(&1), Some(&e1.holder));
+
+        // Within-frame upsert ∩ remove: remove wins and clears entity_holders too.
+        assert_eq!(
+            apply_delta_entities(&mut world, 5, &[e1], &[1], false, false),
+            ApplyFrameOutcome::Applied
+        );
+        assert!(!world.entities.contains_key(&1));
+        assert!(!world.entity_holders.contains_key(&1));
+
+        // 2. apply_lod_delta_entities: pose unchanged + holder changed still updates entity_holders,
+        //    and prune_lod_user_roots_outside drops holder alongside entity.
+        let mid_id = USER_ROOT_ENTITY_FIRST + 1;
+        let mut lod_world = WorldView::default();
+        let near = moore_cell_set(CellId([0, 0, 0]));
+        let mut mid = alchemy_protocol::entity_trs(
+            mid_id,
+            192.0,
+            0.0,
+            0.0,
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            0.0,
+            1.0,
+            0.0,
+            1.0,
+        );
+        mid.holder = alchemy_protocol::ENTITY_HOLDER_NONE;
+        let mut guard = HashSet::new();
+        assert_eq!(
+            apply_lod_delta_entities(
+                &mut lod_world,
+                &[mid],
+                &[],
+                &near,
+                LOCAL_USER_ROOT_UNSET,
+                false,
+                &mut guard,
+            ),
+            1
+        );
+        assert_eq!(
+            lod_world.entity_holders.get(&mid_id),
+            Some(&alchemy_protocol::ENTITY_HOLDER_NONE)
+        );
+        // Same pose, different holder -> updates entity_holders without triggering a pose apply.
+        mid.holder = entity_holder_from_slot(3);
+        assert_eq!(
+            apply_lod_delta_entities(
+                &mut lod_world,
+                &[mid],
+                &[],
+                &near,
+                LOCAL_USER_ROOT_UNSET,
+                false,
+                &mut guard,
+            ),
+            0
+        );
+        assert_eq!(
+            lod_world.entity_holders.get(&mid_id),
+            Some(&entity_holder_from_slot(3))
+        );
+        // LOD prune outside far lod center drops both entity and holder.
+        let far_lod = moore_lod_set([10, 0, 0]);
+        prune_lod_user_roots_outside(&mut lod_world, &far_lod, &near, LOCAL_USER_ROOT_UNSET);
+        assert!(!lod_world.entities.contains_key(&mid_id));
+        assert!(!lod_world.entity_holders.contains_key(&mid_id));
     }
 }
