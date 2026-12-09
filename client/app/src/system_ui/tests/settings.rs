@@ -8,6 +8,7 @@ fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Connection;
     ui.state.home_session_actions_enabled = true;
     ui.state.operator = OperatorKind::Custom;
     ui.state.custom_host = "http://lab.example".into();
@@ -76,6 +77,7 @@ fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Connection;
     ui.state.home_session_actions_enabled = true;
     ui.state.operator = OperatorKind::Official;
     ui.state.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
@@ -137,11 +139,11 @@ fn settings_server_operator_toggle_persists_action() {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::ServerOperator;
     ui.state.home_logged_in_as = Some("alice".into());
     ui.state.server_operator = false;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    // Laser + Connection profile (x0129) push Server Operator below the first page.
     scroll_settings_until_hit(&mut ui, WidgetId::ServerOperatorToggle);
     let rect = ui
         .settings_overlay()
@@ -162,6 +164,7 @@ fn settings_connection_profile_switch_frick_applies_and_resigns() {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Connection;
     ui.state.home_logged_in_as = Some("alice".into());
     ui.state.home_session_actions_enabled = true;
     ui.state.operator = OperatorKind::Custom;
@@ -176,7 +179,7 @@ fn settings_connection_profile_switch_frick_applies_and_resigns() {
         });
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    // Laser ends ~706px; Connection Switch rows need more than a half-panel scroll.
+    // Switch rows sit below the Current summary; scroll them into the clipped panel.
     ui.state.scroll_settings_by(720.0);
     ui.rebuild();
     let settings = ui.settings_overlay().expect("settings");
@@ -283,6 +286,7 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Connection;
     ui.state.home_session_actions_enabled = true;
     ui.state.home_logged_in_as = None;
     ui.state.reload_connection_profiles();
@@ -363,6 +367,7 @@ fn settings_connection_profile_blocks_while_in_session() {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Connection;
     ui.state.home_logged_in_as = Some("alice".into());
     ui.state.home_session_actions_enabled = true;
     ui.state.worlds_in_room = true;
@@ -404,6 +409,7 @@ fn settings_connection_advanced_edit_accepts_text() {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Connection;
     ui.state.home_session_actions_enabled = true;
     ui.state.operator = OperatorKind::Custom;
     ui.state.custom_host = "https://lab.example".into();
@@ -452,6 +458,7 @@ fn settings_laser_show_in_desktop_and_nudge() {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Laser;
     ui.state.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -503,6 +510,7 @@ fn settings_ui_with_overflow() -> SystemUi {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Laser;
     ui.state.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -583,4 +591,107 @@ fn settings_scrollbar_thumb_drag_updates_scroll() {
     ui.on_pointer(thumb.x + 1.0, drag_y, false);
     assert!(ui.state.settings_scroll_drag.is_none());
     assert!((ui.state.settings_scroll - held).abs() < 0.01);
+}
+
+#[test]
+fn settings_left_pane_switches_category_and_resets_scroll() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+
+    // Default category is Locomotion; all category buttons are hittable on the left rail.
+    assert_eq!(ui.state.settings_category, SettingsCategory::Locomotion);
+    assert!(page_has_hit(&ui, WidgetId::TurnModeToggle));
+    assert!(!page_has_hit(&ui, WidgetId::LaserShowInDesktopToggle));
+    for cat in SettingsCategory::ALL {
+        assert!(
+            page_has_hit(&ui, cat.widget_id()),
+            "missing left-pane button for {cat:?}"
+        );
+    }
+
+    // Switch to Laser and scroll down.
+    let laser_btn = page_hit_rect(&ui, WidgetId::SettingsCatLaser).expect("laser cat");
+    assert_eq!(
+        ui.on_click(laser_btn.x + 1.0, laser_btn.y + 1.0),
+        UiAction::None
+    );
+    assert_eq!(ui.state.settings_category, SettingsCategory::Laser);
+    assert!(page_has_hit(&ui, WidgetId::LaserShowInDesktopToggle));
+    assert!(!page_has_hit(&ui, WidgetId::TurnModeToggle));
+    ui.state.scroll_settings_by(120.0);
+    assert!(ui.state.settings_scroll > 0.0);
+
+    // Switch to Voice -> scroll resets to 0 and Voice controls appear.
+    let voice_btn = page_hit_rect(&ui, WidgetId::SettingsCatVoice).expect("voice cat");
+    assert_eq!(
+        ui.on_click(voice_btn.x + 1.0, voice_btn.y + 1.0),
+        UiAction::None
+    );
+    assert_eq!(ui.state.settings_category, SettingsCategory::Voice);
+    assert_eq!(ui.state.settings_scroll, 0.0);
+    assert!(page_has_hit(&ui, WidgetId::SettingsTalkModeToggle));
+}
+
+#[test]
+fn settings_category_switch_drops_text_focus_and_shows_each_category() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Connection;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+
+    // Connection host focus accepts text only while Connection is shown.
+    ui.state.focus_custom_host();
+    assert!(ui.accepts_text_input());
+
+    // Switching category drops that focus so the hidden field stops taking text.
+    let laser_btn = page_hit_rect(&ui, WidgetId::SettingsCatLaser).expect("laser cat");
+    ui.on_click(laser_btn.x + 1.0, laser_btn.y + 1.0);
+    assert!(!ui.state.custom_host_focus);
+    assert!(!ui.accepts_text_input());
+
+    // The Advanced room_id field accepts text only on the Debug category.
+    ui.state.home_focus = Some(HomeField::RoomId);
+    assert!(!ui.accepts_text_input(), "Laser shows no room_id field");
+    let debug_btn = page_hit_rect(&ui, WidgetId::SettingsCatDebug).expect("debug cat");
+    ui.on_click(debug_btn.x + 1.0, debug_btn.y + 1.0);
+    ui.state.home_focus = Some(HomeField::RoomId);
+    assert!(ui.accepts_text_input(), "Debug shows the room_id field");
+    ui.on_click(laser_btn.x + 1.0, laser_btn.y + 1.0);
+    assert!(
+        ui.state.home_focus.is_none(),
+        "leaving Debug drops room_id focus"
+    );
+    assert!(!ui.accepts_text_input());
+
+    // Every category paints at least one of its own controls. Safety's report button only
+    // exists once someone is recent (x0154).
+    ui.state.report.entry.recents = 1;
+    let probes = [
+        (SettingsCategory::Locomotion, WidgetId::TurnModeToggle),
+        (SettingsCategory::Laser, WidgetId::LaserShowInDesktopToggle),
+        (SettingsCategory::Voice, WidgetId::SettingsTalkModeToggle),
+        (SettingsCategory::Connection, WidgetId::SettingsConnApply),
+        (
+            SettingsCategory::ServerOperator,
+            WidgetId::ServerOperatorToggle,
+        ),
+        (SettingsCategory::Safety, WidgetId::SettingsReportOpen),
+        (SettingsCategory::Debug, WidgetId::HierarchyScrollUp),
+    ];
+    for (cat, probe) in probes {
+        let btn = page_hit_rect(&ui, cat.widget_id()).expect("category button");
+        ui.on_click(btn.x + 1.0, btn.y + 1.0);
+        assert_eq!(ui.state.settings_category, cat);
+        assert!(page_has_hit(&ui, probe), "{cat:?} should expose {probe:?}");
+    }
 }

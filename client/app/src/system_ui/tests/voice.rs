@@ -533,6 +533,7 @@ fn settings_voice_rows_map_to_ops() {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Voice;
     ui.state.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;

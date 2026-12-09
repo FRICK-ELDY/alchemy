@@ -3,7 +3,7 @@
 //! Guarantees: secret detection and IME-want are pure over Dash focus fields.
 //! Non-guarantees: which widgets may become focused (SystemUi click / Tab own that).
 
-use super::dash::{DashState, DashTab, HomeField, OnboardingShell, RoomSubTab};
+use super::dash::{DashState, DashTab, HomeField, OnboardingShell, RoomSubTab, SettingsCategory};
 
 /// True when Active Focus is a secret field (password) — no IME / SendInput (P0-1).
 pub fn focus_is_secret(home_focus: Option<HomeField>) -> bool {
@@ -36,10 +36,12 @@ pub fn accepts_text_input(state: &DashState) -> bool {
     if state.shell != OnboardingShell::Dash {
         return false;
     }
-    if state.tab == DashTab::Settings
+    if state.connection_endpoint_edit_active()
         && (state.custom_host_focus || state.custom_endpoint_focus.is_some())
     {
         // Settings Connection profile edit (x0129) — same fields as Step1 Advanced.
+        // Gated on the visible category: `settings_category` is surface-local, while the
+        // focus flags are shared, so a peer surface may hold focus on another category.
         return true;
     }
     if allows_settings_room_edit(state) {
@@ -72,6 +74,7 @@ pub fn accepts_text_input(state: &DashState) -> bool {
 fn allows_settings_room_edit(state: &DashState) -> bool {
     state.shell == OnboardingShell::Dash
         && state.tab == DashTab::Settings
+        && state.settings_category == SettingsCategory::Debug
         && state.home_focus == Some(HomeField::RoomId)
 }
 

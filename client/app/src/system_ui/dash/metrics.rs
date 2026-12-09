@@ -4,14 +4,27 @@
 
 use super::*;
 
+/// Settings left-pane rail width and horizontal gap to the content board.
+pub(super) const SETTINGS_LEFT_W: f32 = 200.0;
+pub(super) const SETTINGS_PANE_GAP: f32 = 12.0;
+
+/// Split Settings panel into `(left_rail, right_content)`.
+pub(crate) fn settings_split_rects(panel: Rect) -> (Rect, Rect) {
+    let left_w = SETTINGS_LEFT_W.min((panel.w * 0.30).max(120.0));
+    let left = Rect::new(panel.x, panel.y, left_w, panel.h);
+    let right_x = panel.x + left_w + SETTINGS_PANE_GAP;
+    let right_w = (panel.w - left_w - SETTINGS_PANE_GAP).max(1.0);
+    let right = Rect::new(right_x, panel.y, right_w, panel.h);
+    (left, right)
+}
+
 /// Settings Laser layout (single SSoT for rebuild + content height - x00ee).
-pub(super) const SETTINGS_LASER_Y: f32 = 236.0;
-/// Offset from `SETTINGS_LASER_Y` to first float row (title + ShowInDesktop + gap).
+/// Offset from Laser section top to first float row (title + hint + ShowInDesktop + gap).
 pub(super) const SETTINGS_LASER_ROWS_TOP: f32 = 80.0;
 pub(super) const SETTINGS_LASER_ROW_H: f32 = 54.0;
 pub(super) const SETTINGS_LASER_PAD_AFTER: f32 = 12.0;
 
-/// Settings Connection profile block (x0129) — between Laser and Server Operator.
+/// Settings Connection profile block (x0129).
 pub(super) const SETTINGS_CONN_PAD_AFTER: f32 = 16.0;
 pub(super) const SETTINGS_CONN_SWITCH_ROW_H: f32 = 40.0;
 pub(super) const SETTINGS_CONN_SWITCH_GAP: f32 = 8.0;
@@ -43,10 +56,6 @@ pub(super) fn laser_show_reset_widths(row_w: f32) -> (f32, f32, f32) {
     (show_w, gap, reset_w)
 }
 
-pub(super) fn settings_connection_profile_y() -> f32 {
-    SETTINGS_LASER_Y + settings_laser_block_h()
-}
-
 /// Height of Connection profile section from its local y=0 (title → edit → pad).
 /// Keep in sync with [`super::settings::build_settings_view`] Connection profile offsets.
 pub(super) fn settings_connection_profile_block_h(state: &DashState) -> f32 {
@@ -74,10 +83,6 @@ pub(super) fn settings_connection_profile_block_h(state: &DashState) -> f32 {
     before_rows + frick + recent + edit_header + edit_body + SETTINGS_CONN_PAD_AFTER
 }
 
-pub(super) fn settings_server_operator_y(state: &DashState) -> f32 {
-    settings_connection_profile_y() + settings_connection_profile_block_h(state)
-}
-
 /// Organizing body content height (from body top). Keep in sync with
 /// [`build_main_hub_organizing_view`] offsets (Popular + My worlds window + Host + Create).
 pub(super) fn organizing_content_height(state: &DashState) -> f32 {
@@ -90,29 +95,40 @@ pub(super) fn organizing_content_height(state: &DashState) -> f32 {
     24.0 + 68.0 + 28.0 + list_h + 48.0 + 44.0 + 12.0
 }
 
-/// Local content height for Settings (from panel top). Derived from layout offsets -
-/// includes optional in-session status banner under Server Operator.
+/// Local content height for the active Settings category (from content board top).
 pub(super) fn settings_content_height(state: &DashState) -> f32 {
-    let so = settings_server_operator_y(state);
-    let adv = if state.session_shell_active() && !state.home_status.is_empty() {
-        so + 152.0
-    } else {
-        so + 124.0
-    };
-    let btn = adv + 108.0;
-    let hier_rows = if state.hierarchy_rows.is_empty() {
-        1.0
-    } else {
-        state.hierarchy_rows.len().min(8) as f32
-    };
-    let hierarchy = 36.0 + 32.0 + (hier_rows * 29.0) + 8.0;
-    let xray = if state.epoch_xray_text.is_empty() {
-        0.0
-    } else {
-        120.0
-    };
-    // join/start row + status + Safety (x0154) + Voice (x0152) + Hierarchy + optional X-Ray + bottom pad
-    btn + 48.0 + 18.0 + SETTINGS_SAFETY_H + settings_voice_h(state) + hierarchy + xray + 12.0
+    const TOP_PAD: f32 = 16.0;
+    match state.settings_category {
+        // Last row: hotswitch toggle at y0+168, 40px tall; y0 already includes TOP_PAD.
+        SettingsCategory::Locomotion => TOP_PAD + 168.0 + 40.0 + 16.0,
+        SettingsCategory::Laser => TOP_PAD + settings_laser_block_h() + 12.0,
+        SettingsCategory::Voice => TOP_PAD + settings_voice_h(state) + 16.0,
+        SettingsCategory::Connection => TOP_PAD + settings_connection_profile_block_h(state) + 12.0,
+        SettingsCategory::ServerOperator => {
+            let status_h = if state.session_shell_active() && !state.home_status.is_empty() {
+                36.0
+            } else {
+                0.0
+            };
+            TOP_PAD + 68.0 + 40.0 + status_h + 24.0
+        }
+        SettingsCategory::Safety => TOP_PAD + SETTINGS_SAFETY_H + 16.0,
+        SettingsCategory::Debug => {
+            let hier_rows = if state.hierarchy_rows.is_empty() {
+                1.0
+            } else {
+                state.hierarchy_rows.len().min(8) as f32
+            };
+            let hierarchy = 60.0 + (hier_rows * 29.0) + 8.0;
+            let xray = if state.epoch_xray_text.is_empty() {
+                0.0
+            } else {
+                120.0
+            };
+            // Hierarchy + optional X-Ray + Advanced room (title/hint/field/buttons/status) + pad
+            TOP_PAD + hierarchy + xray + 108.0 + 48.0 + 18.0 + 16.0
+        }
+    }
 }
 
 /// Settings Safety block (title + report button + hint), placed under the Join / Start status.

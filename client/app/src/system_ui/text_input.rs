@@ -33,10 +33,11 @@ impl SystemUi {
         }
     }
 
-    /// Settings Advanced room_id field is editable only while that tab is active.
+    /// Settings Advanced room_id field is editable only while the Debug category is shown.
     pub(super) fn allows_settings_room_edit(&self) -> bool {
         self.state.shell == OnboardingShell::Dash
             && self.state.tab == DashTab::Settings
+            && self.state.settings_category == SettingsCategory::Debug
             && self.state.home_focus == Some(HomeField::RoomId)
     }
 

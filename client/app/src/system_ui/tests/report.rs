@@ -7,6 +7,8 @@ fn ui_with_report_modal() -> SystemUi {
     ui.state.open = true;
     ui.state.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
+    // Debug shows the Advanced room_id field, so the focus is a real text target behind the dialog.
+    ui.state.settings_category = SettingsCategory::Debug;
     ui.state.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
