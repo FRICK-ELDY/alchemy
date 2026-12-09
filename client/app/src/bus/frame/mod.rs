@@ -313,6 +313,7 @@ fn apply_frame(
         ApplyFrameOutcome::Applied => {
             shared.metrics.note_frame_accepted();
             shared.note_host_alive();
+            shared.note_room_acked_intent_seq(&frame.acked_intent_seq);
             if let Some((poses, holders)) = applied_snapshot {
                 // Phase 3 will add wire `sim_tick`; until then net `tick` is the sim clock.
                 crate::epoch_mirror::ingest_applied_world(
@@ -321,9 +322,15 @@ fn apply_frame(
                     frame.tick,
                     frame.host_time_ms,
                 );
-                // x00ab / #558: reconcile held Grab on authority with wire Entity.holder.
+                // x00ab / #558 / #565: reconcile held Grab on authority with wire Entity.holder
+                // and local slot `acked_intent_seq`.
                 if let Some(holders) = holders.as_ref() {
-                    shared.reconcile_held_on_authority(&poses, holders, Some(frame.tick));
+                    shared.reconcile_held_on_authority(
+                        &poses,
+                        holders,
+                        Some(frame.tick),
+                        &frame.acked_intent_seq,
+                    );
                 }
             }
         }

@@ -50,6 +50,9 @@ use crate::mesh::CpuMesh;
 pub use alchemy_shared_sim::demo::DEMO_MESH_ENTITY_ID as MESH_ENTITY_ID;
 /// Sentinel: Presence has not assigned a local user_root yet.
 pub const LOCAL_USER_ROOT_UNSET: u32 = 0;
+
+/// Sentinel for [`SharedState::last_acked_intent_seq`] before any Room frame ack is observed (#565).
+pub const ACKED_INTENT_SEQ_UNSET: u64 = u64::MAX;
 /// Max cuboid draw UBOs (demo has 9; headroom for Manifest-driven scenes).
 pub const BOX_DRAW_SLOTS: usize = 16;
 /// Max remounted-GLB instances (primary coin + take-out meshes; x006d / x007f).
@@ -626,6 +629,12 @@ pub struct SharedState {
     pub dash: Mutex<crate::system_ui::SharedDashStore>,
     /// XR → Desktop Inventory ops with selection payloads (x007f). Desktop owns HTTP/Zenoh.
     pub inventory_peer_actions: Mutex<Vec<crate::system_ui::InventoryPeerRequest>>,
+    /// Queued Grab-release `POS_{X,Y,Z}` commits (Desktop / XR → Zenoh input publisher · #565).
+    pub grab_release_commits: Mutex<Vec<crate::spatial_lens::inspector_edit::GrabReleasePosCommit>>,
+    /// Last published `InputEvent.intent_seq` (used to floor `held_grab_min_seq` at Grab begin · #565).
+    pub last_intent_seq: std::sync::atomic::AtomicU64,
+    /// Last Room-frame `acked_intent_seq[local_slot]` (retained across Cell/LOD frames · #565).
+    pub last_acked_intent_seq: std::sync::atomic::AtomicU64,
     /// Desktop → XR Drive list + inventory status (x007f). Scene meshes stay on `scene_meshes`.
     pub inventory_mirror: Mutex<crate::system_ui::InventoryMirror>,
     /// XR → Desktop Worlds / Join / Kick ops with payloads (x0124). Desktop owns HTTP/Zenoh.
@@ -977,7 +986,11 @@ impl SharedState {
     }
 
     pub fn set_local_user_root(&self, entity_id: u32) {
-        self.local_user_root.store(entity_id, Ordering::Relaxed);
+        let prev = self.local_user_root.swap(entity_id, Ordering::Relaxed);
+        if prev != entity_id {
+            self.last_acked_intent_seq
+                .store(ACKED_INTENT_SEQ_UNSET, Ordering::Release);
+        }
         // Anchor changed — drop Redraw-frame eye cache until next begin_display_frame.
         if let Ok(mut slot) = self.eye_pose_cache.lock() {
             *slot = None;
@@ -1100,13 +1113,38 @@ impl SharedState {
         let Ok(mut owned) = self.owned_prediction.lock() else {
             return false;
         };
-        if !owned.begin_held(entity_id, pose) {
+        let min_seq = self
+            .last_intent_seq
+            .load(Ordering::Acquire)
+            .saturating_add(1);
+        if !owned.begin_held_with_min_seq(entity_id, pose, Some(min_seq)) {
             return false;
         }
         self.has_held_grab.store(true, Ordering::Release);
         drop(owned);
         self.pending_local.push_pose(entity_id, pose);
         true
+    }
+
+    /// Atomically read host-confirm for `entity_id` and clear the hold (#565).
+    /// Avoids double-locking `owned_prediction` and closes any TOCTOU window with Applied Frame reject.
+    pub fn take_held_grab_host_confirmed(&self, entity_id: u32) -> bool {
+        let (confirmed, cleared_id) = self
+            .owned_prediction
+            .lock()
+            .ok()
+            .map(|mut owned| {
+                let confirmed = owned.is_host_confirmed_for(entity_id);
+                let id = owned.held_entity;
+                owned.set_held(None);
+                self.has_held_grab.store(false, Ordering::Release);
+                (confirmed, id)
+            })
+            .unwrap_or((false, None));
+        if let Some(id) = cleared_id {
+            self.pending_local.clear(id);
+        }
+        confirmed
     }
 
     /// Drop prediction hold immediately (button release / dash). Keeps pending reject latch.
@@ -1170,20 +1208,78 @@ impl SharedState {
         entity_holder_for_user_root(self.local_user_root())
     }
 
+    /// Queue a Grab-release `POS_{X,Y,Z}` Scene Store commit when displacement exceeds epsilon (#565).
+    pub fn queue_grab_release_commit(
+        &self,
+        entity_id: u32,
+        start_xyz: [f64; 3],
+        end_xyz: [f64; 3],
+    ) {
+        if let Ok(mut q) = self.grab_release_commits.lock() {
+            queue_grab_release_commit_into(&mut q, entity_id, start_xyz, end_xyz);
+        }
+    }
+
+    /// Drain queued Grab-release `POS_{X,Y,Z}` commits except any currently active Grab entity (#565).
+    pub fn drain_grab_release_commits_except(
+        &self,
+        active_grab_entity_id: u32,
+    ) -> Vec<crate::spatial_lens::inspector_edit::GrabReleasePosCommit> {
+        let Ok(mut q) = self.grab_release_commits.lock() else {
+            return Vec::new();
+        };
+        drain_grab_release_commits_except_in(&mut q, active_grab_entity_id)
+    }
+
+    /// Update cached Room-frame `acked_intent_seq[local_slot]` on every Applied Frame (#565).
+    pub fn note_room_acked_intent_seq(&self, acked_intent_seq: &[u64]) {
+        if acked_intent_seq.is_empty() {
+            return;
+        }
+        let Some(slot) = self
+            .local_entity_holder()
+            .and_then(alchemy_protocol::entity_holder_slot)
+        else {
+            return;
+        };
+        if let Some(&seq) = acked_intent_seq.get(usize::from(slot)) {
+            self.last_acked_intent_seq.store(seq, Ordering::Release);
+        }
+    }
+
+    /// Record the first published Grab `InputEvent.intent_seq` for the active hold (#565).
+    /// Lock-free early return when no local Grab is active.
+    pub fn note_grab_intent_seq(&self, entity_id: u32, intent_seq: u64) {
+        if !self.has_held_grab() {
+            return;
+        }
+        if let Ok(mut owned) = self.owned_prediction.lock() {
+            owned.note_grab_intent_seq(entity_id, intent_seq);
+        }
+    }
+
     /// Reconcile held Grab against one kinematic authority sample (Applied Frame).
     ///
     /// Missing `held_id` in `authority` → force reject (despawn / gap).
     /// `entity_holders` carries the snapshot of [`WorldView::entity_holders`] from the same
     /// Applied Frame so `owned_prediction` never needs nested locking or pre-lock TOCTOU hints;
-    /// `frame_tick` deduplicates multi-cell merges within a single net tick (#558).
+    /// `frame_tick` deduplicates multi-cell merges within a single net tick (#558);
+    /// `acked_intent_seq` carries `RenderFrame.acked_intent_seq` so pre-regrab frames cannot
+    /// confirm or prematurely Snap a freshly started hold (#565).
     /// x00f1: keeps [`Self::pending_local`] in sync (Snap/reject clears; Keep/Blend updates).
     pub fn reconcile_held_on_authority(
         &self,
         authority: &std::collections::HashMap<u32, crate::epoch_mirror::KinematicPose>,
         entity_holders: &std::collections::HashMap<u32, u32>,
         frame_tick: Option<u64>,
+        acked_intent_seq: &[u64],
     ) {
         let local_holder = self.local_entity_holder();
+        let local_acked_seq = resolve_local_acked_intent_seq(
+            acked_intent_seq,
+            self.last_acked_intent_seq.load(Ordering::Acquire),
+            local_holder,
+        );
         let action = {
             let Ok(mut owned) = self.owned_prediction.lock() else {
                 return;
@@ -1194,6 +1290,7 @@ impl SharedState {
                 entity_holders,
                 local_holder,
                 frame_tick,
+                local_acked_seq,
             );
             if owned.held_entity.is_none() {
                 self.has_held_grab.store(false, Ordering::Release);
@@ -1652,6 +1749,15 @@ impl SharedState {
 
     pub fn leave_room_local(&self) {
         self.set_local_user_root(LOCAL_USER_ROOT_UNSET);
+        self.last_intent_seq.store(0, Ordering::Release);
+        self.last_acked_intent_seq
+            .store(ACKED_INTENT_SEQ_UNSET, Ordering::Release);
+        if let Ok(mut q) = self.grab_release_commits.lock() {
+            q.clear();
+        }
+        if let Ok(mut owned) = self.owned_prediction.lock() {
+            owned.reset_intent_seq_gate();
+        }
         if let Ok(mut intent) = self.intent.lock() {
             *intent = MoveIntent {
                 suppress: intent.suppress,
@@ -1789,6 +1895,14 @@ impl SharedState {
     /// flash mid-session). In-flight remount jobs (mesh **and** `remounted_blake3` write-back)
     /// are discarded via [`Self::invalidate_remount_for_host_generation`].
     pub fn reset_for_host_generation(&self) {
+        self.last_acked_intent_seq
+            .store(ACKED_INTENT_SEQ_UNSET, Ordering::Release);
+        if let Ok(mut q) = self.grab_release_commits.lock() {
+            q.clear();
+        }
+        if let Ok(mut owned) = self.owned_prediction.lock() {
+            owned.reset_intent_seq_gate();
+        }
         if let Ok(mut world) = self.world.lock() {
             *world = WorldView::default();
         }
@@ -2113,9 +2227,18 @@ impl SharedState {
         let room_key_epoch = guest.room_key_epoch;
         auth.apply_room_refresh(guest.token, local_sub, guest.expires_in, guest.allow_p2p);
         *sess = Some(new_sess);
+        self.last_intent_seq.store(0, Ordering::Release);
+        self.last_acked_intent_seq
+            .store(ACKED_INTENT_SEQ_UNSET, Ordering::Release);
         drop(pending);
         drop(sess);
         drop(auth);
+        if let Ok(mut q) = self.grab_release_commits.lock() {
+            q.clear();
+        }
+        if let Ok(mut owned) = self.owned_prediction.lock() {
+            owned.reset_intent_seq_gate();
+        }
         self.note_room_aead_from_refresh(room_key, room_key_epoch);
         self.clear_pending_token_backoff();
         true
@@ -3040,12 +3163,81 @@ enum PendingLocalReconcileAction {
     Push(u32, crate::owned_prediction::PredictionPose),
 }
 
+fn queue_grab_release_commit_into(
+    q: &mut Vec<crate::spatial_lens::inspector_edit::GrabReleasePosCommit>,
+    entity_id: u32,
+    start_xyz: [f64; 3],
+    end_xyz: [f64; 3],
+) {
+    use crate::spatial_lens::inspector_edit::{
+        has_dirty_pos_delta, GrabReleasePosCommit, GRAB_RELEASE_COMMIT_EPS_M,
+    };
+    if !has_dirty_pos_delta(start_xyz, end_xyz, GRAB_RELEASE_COMMIT_EPS_M) {
+        return;
+    }
+    if let Some(pos) = q.iter().position(|r| r.entity_id == entity_id) {
+        if has_dirty_pos_delta(q[pos].start_xyz, end_xyz, GRAB_RELEASE_COMMIT_EPS_M) {
+            q[pos].end_xyz = end_xyz;
+        } else {
+            q.remove(pos);
+        }
+        return;
+    }
+    const MAX_PENDING_GRAB_COMMITS: usize = 16;
+    if q.len() >= MAX_PENDING_GRAB_COMMITS {
+        q.remove(0);
+    }
+    q.push(GrabReleasePosCommit {
+        entity_id,
+        start_xyz,
+        end_xyz,
+    });
+}
+
+fn drain_grab_release_commits_except_in(
+    q: &mut Vec<crate::spatial_lens::inspector_edit::GrabReleasePosCommit>,
+    active_grab_entity_id: u32,
+) -> Vec<crate::spatial_lens::inspector_edit::GrabReleasePosCommit> {
+    if q.is_empty() {
+        return Vec::new();
+    }
+    if active_grab_entity_id == 0 {
+        return std::mem::take(q);
+    }
+    let mut ready = Vec::new();
+    let mut keep = Vec::new();
+    for item in q.drain(..) {
+        if item.entity_id == active_grab_entity_id {
+            keep.push(item);
+        } else {
+            ready.push(item);
+        }
+    }
+    *q = keep;
+    ready
+}
+
+fn resolve_local_acked_intent_seq(
+    acked_intent_seq: &[u64],
+    cached_room_ack: u64,
+    local_holder: Option<u32>,
+) -> Option<u64> {
+    let holder = local_holder?;
+    let slot = alchemy_protocol::entity_holder_slot(holder)?;
+    if acked_intent_seq.is_empty() {
+        (cached_room_ack != ACKED_INTENT_SEQ_UNSET).then_some(cached_room_ack)
+    } else {
+        acked_intent_seq.get(usize::from(slot)).copied()
+    }
+}
+
 fn reconcile_held_step(
     owned: &mut crate::owned_prediction::OwnedPrediction,
     authority: &std::collections::HashMap<u32, crate::epoch_mirror::KinematicPose>,
     entity_holders: &std::collections::HashMap<u32, u32>,
     local_holder: Option<u32>,
     frame_tick: Option<u64>,
+    acked_intent_seq: Option<u64>,
 ) -> PendingLocalReconcileAction {
     let Some(id) = owned.held_entity else {
         return PendingLocalReconcileAction::None;
@@ -3057,7 +3249,13 @@ fn reconcile_held_step(
     let auth =
         crate::owned_prediction::PredictionPose::xyz_quat(p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw);
     let wire_holder = entity_holders.get(&id).copied();
-    match owned.reconcile_held_with_holder(auth, wire_holder, local_holder, frame_tick) {
+    match owned.reconcile_held_with_holder_and_ack(
+        auth,
+        wire_holder,
+        local_holder,
+        frame_tick,
+        acked_intent_seq,
+    ) {
         Some((_, crate::owned_prediction::ReconcileMode::Snap)) => {
             PendingLocalReconcileAction::Clear(id)
         }
@@ -3824,8 +4022,14 @@ mod refresh_aead_tests {
         let unheld_holders = std::collections::HashMap::from([(42, ENTITY_HOLDER_NONE)]);
         for _ in 0..5 {
             owned.predict_held(42, pred);
-            let act =
-                reconcile_held_step(&mut owned, &auth, &unheld_holders, local_holder, Some(10));
+            let act = reconcile_held_step(
+                &mut owned,
+                &auth,
+                &unheld_holders,
+                local_holder,
+                Some(10),
+                None,
+            );
             assert_eq!(act, PendingLocalReconcileAction::Push(42, pred));
             apply_pending_local_reconcile_action(&pending, act);
             assert!(pending.display_override(42).is_some());
@@ -3837,8 +4041,14 @@ mod refresh_aead_tests {
         let mine_holders = std::collections::HashMap::from([(42, mine)]);
         for tick in 11..=14 {
             owned.predict_held(42, pred);
-            let act =
-                reconcile_held_step(&mut owned, &auth, &mine_holders, local_holder, Some(tick));
+            let act = reconcile_held_step(
+                &mut owned,
+                &auth,
+                &mine_holders,
+                local_holder,
+                Some(tick),
+                None,
+            );
             assert_eq!(act, PendingLocalReconcileAction::Push(42, pred));
             apply_pending_local_reconcile_action(&pending, act);
             assert!(pending.display_override(42).is_some());
@@ -3847,7 +4057,14 @@ mod refresh_aead_tests {
 
         // Another slot takes ownership -> Snap + Clear pending_local immediately.
         let other_holders = std::collections::HashMap::from([(42, other)]);
-        let act = reconcile_held_step(&mut owned, &auth, &other_holders, local_holder, Some(15));
+        let act = reconcile_held_step(
+            &mut owned,
+            &auth,
+            &other_holders,
+            local_holder,
+            Some(15),
+            None,
+        );
         assert_eq!(act, PendingLocalReconcileAction::Clear(42));
         apply_pending_local_reconcile_action(&pending, act);
         assert!(pending.display_override(42).is_none());
@@ -3856,10 +4073,62 @@ mod refresh_aead_tests {
         // Missing authority entity -> force_reject + Clear pending_local.
         assert!(owned.begin_held(99, pred));
         pending.push_pose(99, pred);
-        let act = reconcile_held_step(&mut owned, &auth, &mine_holders, local_holder, Some(16));
+        let act = reconcile_held_step(
+            &mut owned,
+            &auth,
+            &mine_holders,
+            local_holder,
+            Some(16),
+            None,
+        );
         assert_eq!(act, PendingLocalReconcileAction::Clear(99));
         apply_pending_local_reconcile_action(&pending, act);
         assert!(pending.display_override(99).is_none());
         assert!(owned.take_grab_rejected());
+    }
+
+    #[test]
+    fn grab_release_queue_merges_evicts_and_excludes_active_entity() {
+        use super::{drain_grab_release_commits_except_in, queue_grab_release_commit_into};
+        let mut q = Vec::new();
+        // Unmoved delta within epsilon is ignored.
+        queue_grab_release_commit_into(&mut q, 10, [1.0, 2.0, 3.0], [1.0, 2.0 + 1e-5, 3.0]);
+        assert!(q.is_empty());
+
+        // Same entity overwrite updates end_xyz; active entity stays queued during drain.
+        queue_grab_release_commit_into(&mut q, 10, [1.0, 2.0, 3.0], [2.0, 2.0, 3.0]);
+        queue_grab_release_commit_into(&mut q, 10, [2.0, 2.0, 3.0], [3.0, 2.0, 3.0]);
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].end_xyz, [3.0, 2.0, 3.0]);
+        assert!(drain_grab_release_commits_except_in(&mut q, 10).is_empty());
+        assert_eq!(q.len(), 1);
+
+        // Moving back to original start_xyz removes the pending entry.
+        queue_grab_release_commit_into(&mut q, 10, [3.0, 2.0, 3.0], [1.0, 2.0, 3.0]);
+        assert!(q.is_empty(), "returning to start_xyz removes entry");
+
+        // Capacity cap (16) evicts oldest FIFO.
+        for id in 1..=20u32 {
+            queue_grab_release_commit_into(&mut q, id, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        }
+        let all = drain_grab_release_commits_except_in(&mut q, 0);
+        assert_eq!(all.len(), 16);
+        assert_eq!(all.first().map(|r| r.entity_id), Some(5));
+        assert_eq!(all.last().map(|r| r.entity_id), Some(20));
+    }
+
+    #[test]
+    fn room_acked_intent_seq_zero_carries_over_to_cell_frames() {
+        use super::{resolve_local_acked_intent_seq, ACKED_INTENT_SEQ_UNSET};
+        let mine = Some(alchemy_protocol::entity_holder_from_slot(0));
+        // Before any Room ack: unset -> None.
+        assert_eq!(
+            resolve_local_acked_intent_seq(&[], ACKED_INTENT_SEQ_UNSET, mine),
+            None
+        );
+        // After Room ack == 0: Cell frame (&[]) carries over Some(0).
+        assert_eq!(resolve_local_acked_intent_seq(&[], 0, mine), Some(0));
+        // Without local_holder: always None even if cached.
+        assert_eq!(resolve_local_acked_intent_seq(&[5], 5, None), None);
     }
 }

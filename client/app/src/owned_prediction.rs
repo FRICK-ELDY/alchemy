@@ -1,14 +1,15 @@
-//! Local prediction for owned Grab entities (x00ab / #558).
+//! Local prediction for owned Grab entities (x00ab / #558 / #565).
 //!
 //! Guarantees: Keep / Blend / Snap reconcile against host authority; `Entity.holder`
 //! authority determines accept/reject when local slot holder and wire holder are known
 //! (fast swings with large predicted↔authority lag stay `Keep` while host reports our slot);
-//! Grab reject forces Snap; under Keep the display pose stays within `keep_threshold_m` of the
-//! predicted pose; [`display_override`] is consumed by hit ([`crate::scene::SharedState::grabbable_display_poses`])
+//! `acked_intent_seq` gating prevents pre-regrab frames from confirming or prematurely Snapping
+//! a fresh hold (bounded by `DEFAULT_STALE_ACK_MAX_FRAMES`); Grab reject forces Snap;
+//! under Keep the display pose stays within `keep_threshold_m` of the predicted pose;
+//! [`display_override`] is consumed by hit ([`crate::scene::SharedState::grabbable_display_poses`])
 //! and draw (`model_override` when pack would otherwise ignore CPU TRS).
-//! Non-guarantees: `acked_intent_seq` Snap wiring (when holder metadata is unavailable,
-//! falls back to authority-distance heuristic after grace);
-//! user_root loco prediction (Epoch eye path); rewriting Epoch GPU storage rows.
+//! Non-guarantees: user_root loco prediction (Epoch eye path); rewriting Epoch GPU storage rows
+//! (when holder metadata is unavailable, falls back to authority-distance heuristic after grace).
 //!
 //! Pose / nlerp / [`ReconcileMode`] / Keep–Blend thresholds are owned by
 //! [`crate::pending_local_ops`] (x00e6); this module re-exports them for Grab callers.
@@ -29,6 +30,9 @@ pub const DEFAULT_BLEND_ALPHA: f32 = crate::pending_local_ops::DEFAULT_BLEND_ALP
 /// eligible from frame `N+1` (`held_auth_frames <= N` → optimistic).
 /// Default 6 (~200ms at 30Hz) covers local + WAN RTT for initial `Entity.holder` ack.
 pub const DEFAULT_REJECT_GRACE_FRAMES: u32 = 6;
+/// Maximum consecutive stale-ack frames tolerated before falling through to normal holder
+/// reconciliation (~1s at 30Hz; prevents permanent `Keep` if an Intent is lost · #565).
+pub const DEFAULT_STALE_ACK_MAX_FRAMES: u32 = 30;
 
 /// Reconcile local prediction with host authority.
 ///
@@ -121,6 +125,20 @@ pub struct OwnedPrediction {
     last_reconciled_tick: Option<u64>,
     /// True once an Applied Frame reported `Entity.holder == local_holder` for this hold (#558).
     held_host_confirmed: bool,
+    /// First `InputEvent.intent_seq` published for the current hold (#565).
+    /// Frames with `acked_intent_seq[local_slot] < min_seq` predate this hold and must not
+    /// confirm or prematurely Snap it.
+    held_grab_min_seq: Option<u64>,
+    /// True once `note_grab_intent_seq` has locked in the actual published Grab `intent_seq`
+    /// (allowing the provisional `last_intent_seq + 1` floor from `begin_held_with_min_seq`
+    /// to be raised if a non-grab Intent was sent in between · #565).
+    held_grab_seq_confirmed: bool,
+    /// Consecutive stale-ack frames observed for the current hold (bounded by
+    /// `DEFAULT_STALE_ACK_MAX_FRAMES` so packet loss cannot freeze `Keep` forever · #565).
+    stale_ack_frames: u32,
+    /// Last `frame_tick` that incremented `stale_ack_frames` (kept separate from
+    /// `last_reconciled_tick` so a same-tick Cell→Room arrival still advances Room reconcile · #565).
+    last_stale_ack_tick: Option<u64>,
     pub reject_grace_frames: u32,
     /// Set when reconcile Snaps due to reject; Desktop clears local `held_grab`.
     grab_rejected: bool,
@@ -143,6 +161,10 @@ impl OwnedPrediction {
             held_auth_frames: 0,
             last_reconciled_tick: None,
             held_host_confirmed: false,
+            held_grab_min_seq: None,
+            held_grab_seq_confirmed: false,
+            stale_ack_frames: 0,
+            last_stale_ack_tick: None,
             reject_grace_frames: DEFAULT_REJECT_GRACE_FRAMES,
             grab_rejected: false,
             keep_threshold_m: DEFAULT_KEEP_THRESHOLD_M,
@@ -162,13 +184,44 @@ impl OwnedPrediction {
             self.held_auth_frames = 0;
             self.last_reconciled_tick = None;
             self.held_host_confirmed = false;
+            self.held_grab_min_seq = None;
+            self.held_grab_seq_confirmed = false;
+            self.stale_ack_frames = 0;
+            self.last_stale_ack_tick = None;
         }
         self.held_entity = id;
+    }
+
+    /// Whether the host has confirmed our ownership of `entity_id` (#565).
+    pub fn is_host_confirmed_for(&self, entity_id: u32) -> bool {
+        self.held_entity == Some(entity_id) && self.held_host_confirmed && !self.grab_rejected
+    }
+
+    /// Clear intent-seq gating state when a fresh `IntentSession` restarts `intent_seq` at 0 (#565).
+    pub fn reset_intent_seq_gate(&mut self) {
+        self.held_grab_min_seq = None;
+        self.held_grab_seq_confirmed = false;
+        self.stale_ack_frames = 0;
+        self.last_stale_ack_tick = None;
     }
 
     /// Begin a new local hold (Desktop Grab start).
     /// Returns `false` while `grab_rejected` is set (caller must not set local held state).
     pub fn begin_held(&mut self, entity_id: u32, pose: PredictionPose) -> bool {
+        self.begin_held_with_min_seq(entity_id, pose, None)
+    }
+
+    /// Begin a new local hold with an immediate minimum `intent_seq` floor (#565).
+    ///
+    /// Setting `min_seq` at grab begin closes the window before the 30Hz input publisher
+    /// sends the first Grab `InputEvent`, preventing stale pre-regrab frames from confirming
+    /// or prematurely Snapping the new hold.
+    pub fn begin_held_with_min_seq(
+        &mut self,
+        entity_id: u32,
+        pose: PredictionPose,
+        min_seq: Option<u64>,
+    ) -> bool {
         if self.grab_rejected {
             return false;
         }
@@ -177,7 +230,42 @@ impl OwnedPrediction {
         self.held_auth_frames = 0;
         self.last_reconciled_tick = None;
         self.held_host_confirmed = false;
+        self.held_grab_min_seq = min_seq.filter(|&s| s > 0);
+        self.held_grab_seq_confirmed = false;
+        self.stale_ack_frames = 0;
+        self.last_stale_ack_tick = None;
         true
+    }
+
+    /// Record the first published `InputEvent.intent_seq` for the currently held entity (#565).
+    /// Raises the provisional `begin_held_with_min_seq` floor if a non-grab Intent was sent first,
+    /// and never lowers the floor (ignores stale pre-regrab `intent_seq`).
+    pub fn note_grab_intent_seq(&mut self, entity_id: u32, intent_seq: u64) {
+        if !self.grab_rejected
+            && self.held_entity == Some(entity_id)
+            && !self.held_grab_seq_confirmed
+            && intent_seq > 0
+            && self
+                .held_grab_min_seq
+                .is_none_or(|floor| intent_seq >= floor)
+        {
+            self.held_grab_min_seq = Some(intent_seq);
+            self.held_grab_seq_confirmed = true;
+        }
+    }
+
+    /// Clear hold state and latch `grab_rejected`.
+    fn reject_hold(&mut self) {
+        self.grab_rejected = true;
+        self.held_entity = None;
+        self.held_pose = None;
+        self.held_auth_frames = 0;
+        self.last_reconciled_tick = None;
+        self.held_host_confirmed = false;
+        self.held_grab_min_seq = None;
+        self.held_grab_seq_confirmed = false;
+        self.stale_ack_frames = 0;
+        self.last_stale_ack_tick = None;
     }
 
     /// Update pose for the **existing** hold only. Never starts a hold and never
@@ -196,12 +284,7 @@ impl OwnedPrediction {
         if self.held_entity.is_none() && self.held_pose.is_none() {
             return;
         }
-        self.grab_rejected = true;
-        self.held_entity = None;
-        self.held_pose = None;
-        self.held_auth_frames = 0;
-        self.last_reconciled_tick = None;
-        self.held_host_confirmed = false;
+        self.reject_hold();
     }
 
     pub fn has_pending_reject(&self) -> bool {
@@ -233,7 +316,58 @@ impl OwnedPrediction {
         local_holder: Option<u32>,
         frame_tick: Option<u64>,
     ) -> Option<(PredictionPose, ReconcileMode)> {
+        self.reconcile_held_with_holder_and_ack(
+            authority,
+            wire_holder,
+            local_holder,
+            frame_tick,
+            None,
+        )
+    }
+
+    /// Authority reconcile on Applied Frame with optional wire `Entity.holder`, local holder,
+    /// wire `frame_tick`, and local slot `acked_intent_seq` (#558 / #565).
+    ///
+    /// When `held_grab_min_seq` is set and `acked_intent_seq` is present, frames are treated as
+    /// stale until `note_grab_intent_seq` confirms the published Grab Intent **and**
+    /// `acked_intent_seq >= held_grab_min_seq` (bounded by `DEFAULT_STALE_ACK_MAX_FRAMES`):
+    /// stale `wire_holder == local_holder` will not set `held_host_confirmed` and stale
+    /// `ENTITY_HOLDER_NONE` will not consume grace or Snap (another slot holding the entity or
+    /// an invalid `local_holder` still Snaps immediately).
+    pub fn reconcile_held_with_holder_and_ack(
+        &mut self,
+        authority: PredictionPose,
+        wire_holder: Option<u32>,
+        local_holder: Option<u32>,
+        frame_tick: Option<u64>,
+        acked_intent_seq: Option<u64>,
+    ) -> Option<(PredictionPose, ReconcileMode)> {
         let predicted = self.held_pose?;
+        let stale_ack = match (self.held_grab_min_seq, acked_intent_seq) {
+            (Some(min_seq), Some(acked)) => !self.held_grab_seq_confirmed || acked < min_seq,
+            _ => false,
+        };
+        if stale_ack && self.stale_ack_frames < DEFAULT_STALE_ACK_MAX_FRAMES {
+            // Frame predates our current hold's first Grab Intent.
+            // Still Snap immediately if local_holder is invalid or another slot holds the entity.
+            if let Some(mine) = local_holder {
+                let other_holder = wire_holder
+                    .is_some_and(|w| w != mine && w != alchemy_protocol::ENTITY_HOLDER_NONE);
+                if !is_valid_slot_holder(mine) || other_holder {
+                    self.reject_hold();
+                    return Some((authority, ReconcileMode::Snap));
+                }
+            }
+            let tick_advanced = match frame_tick {
+                Some(t) => self.last_stale_ack_tick != Some(t),
+                None => true,
+            };
+            if tick_advanced {
+                self.stale_ack_frames = self.stale_ack_frames.saturating_add(1);
+                self.last_stale_ack_tick = frame_tick;
+            }
+            return Some((predicted, ReconcileMode::Keep));
+        }
         let tick_advanced = match frame_tick {
             Some(t) => self.last_reconciled_tick != Some(t),
             None => true,
@@ -265,12 +399,7 @@ impl OwnedPrediction {
             ),
         };
         if !accepted {
-            self.grab_rejected = true;
-            self.held_entity = None;
-            self.held_pose = None;
-            self.held_auth_frames = 0;
-            self.last_reconciled_tick = None;
-            self.held_host_confirmed = false;
+            self.reject_hold();
             return Some((authority, ReconcileMode::Snap));
         }
         let err = predicted.distance_xyz(authority);
@@ -782,5 +911,193 @@ mod tests {
             .unwrap();
         assert_eq!(mode, ReconcileMode::Snap);
         assert!(owned.take_grab_rejected());
+    }
+
+    #[test]
+    fn regrab_ignores_stale_ack_confirm_and_stale_release_none() {
+        let mut owned = OwnedPrediction::new();
+        owned.reject_grace_frames = 2;
+        let mine = alchemy_protocol::entity_holder_from_slot(0);
+        let pred = PredictionPose::xyz(3.0, 0.0, 0.0);
+        let auth = PredictionPose::xyz(0.0, 0.0, 0.0);
+
+        // Fresh re-grab after release (seq 10 was release; seq 11 is the new grab).
+        assert!(owned.begin_held(42, pred));
+        owned.note_grab_intent_seq(42, 11);
+
+        // Stale frame (acked=9) still shows wire_holder == mine from the previous grab.
+        // Must NOT set held_host_confirmed or advance grace.
+        let (_, m1) = owned
+            .reconcile_held_with_holder_and_ack(auth, Some(mine), Some(mine), Some(100), Some(9))
+            .unwrap();
+        assert_eq!(m1, ReconcileMode::Keep);
+        assert_eq!(owned.held_auth_frames, 0);
+
+        // Stale release frame (acked=10) shows NONE. Because acked < 11, must NOT Snap.
+        let (_, m2) = owned
+            .reconcile_held_with_holder_and_ack(
+                auth,
+                Some(alchemy_protocol::ENTITY_HOLDER_NONE),
+                Some(mine),
+                Some(101),
+                Some(10),
+            )
+            .unwrap();
+        assert_eq!(m2, ReconcileMode::Keep);
+        assert!(!owned.has_pending_reject());
+        assert_eq!(owned.held_auth_frames, 0);
+
+        // Fresh frame (acked=11) confirms our new grab.
+        let (_, m3) = owned
+            .reconcile_held_with_holder_and_ack(auth, Some(mine), Some(mine), Some(102), Some(11))
+            .unwrap();
+        assert_eq!(m3, ReconcileMode::Keep);
+        assert_eq!(owned.held_auth_frames, 1);
+
+        // Subsequent host release (acked=12, NONE) after confirmation Snaps immediately.
+        let (_, m4) = owned
+            .reconcile_held_with_holder_and_ack(
+                auth,
+                Some(alchemy_protocol::ENTITY_HOLDER_NONE),
+                Some(mine),
+                Some(103),
+                Some(12),
+            )
+            .unwrap();
+        assert_eq!(m4, ReconcileMode::Snap);
+        assert!(owned.take_grab_rejected());
+    }
+
+    #[test]
+    fn stale_ack_still_snaps_immediately_when_another_slot_holds_entity() {
+        let mut owned = OwnedPrediction::new();
+        let mine = alchemy_protocol::entity_holder_from_slot(0);
+        let other = alchemy_protocol::entity_holder_from_slot(1);
+        assert!(owned.begin_held(42, PredictionPose::xyz(1.0, 0.0, 0.0)));
+        owned.note_grab_intent_seq(42, 11);
+
+        let (_, mode) = owned
+            .reconcile_held_with_holder_and_ack(
+                PredictionPose::xyz(0.0, 0.0, 0.0),
+                Some(other),
+                Some(mine),
+                Some(100),
+                Some(9),
+            )
+            .unwrap();
+        assert_eq!(mode, ReconcileMode::Snap);
+        assert!(owned.take_grab_rejected());
+    }
+
+    #[test]
+    fn begin_held_with_min_seq_blocks_stale_frames_before_first_input_publish() {
+        let mut owned = OwnedPrediction::new();
+        let mine = alchemy_protocol::entity_holder_from_slot(0);
+        let pred = PredictionPose::xyz(3.0, 0.0, 0.0);
+        let auth = PredictionPose::xyz(0.0, 0.0, 0.0);
+
+        // Immediate min_seq floor (= last_intent_seq + 1 = 11) before input thread publishes.
+        assert!(owned.begin_held_with_min_seq(42, pred, Some(11)));
+        // note_grab_intent_seq with 0, wrong entity, or below-floor stale seq must be ignored.
+        owned.note_grab_intent_seq(42, 0);
+        owned.note_grab_intent_seq(99, 20);
+        owned.note_grab_intent_seq(42, 10);
+
+        // Stale frame (acked=10, NONE) arrives before input publish -> ignored (Keep).
+        let (_, m1) = owned
+            .reconcile_held_with_holder_and_ack(
+                auth,
+                Some(alchemy_protocol::ENTITY_HOLDER_NONE),
+                Some(mine),
+                Some(100),
+                Some(10),
+            )
+            .unwrap();
+        assert_eq!(m1, ReconcileMode::Keep);
+        assert_eq!(owned.held_auth_frames, 0);
+
+        // First real Grab Intent publishes at seq=12 (e.g. a non-grab Intent took seq=11),
+        // raising the floor from 11 to 12; a subsequent seq=20 must not overwrite it.
+        owned.note_grab_intent_seq(42, 12);
+        owned.note_grab_intent_seq(42, 20);
+        let (_, m1b) = owned
+            .reconcile_held_with_holder_and_ack(
+                auth,
+                Some(alchemy_protocol::ENTITY_HOLDER_NONE),
+                Some(mine),
+                Some(101),
+                Some(11),
+            )
+            .unwrap();
+        assert_eq!(m1b, ReconcileMode::Keep);
+        assert_eq!(owned.held_auth_frames, 0);
+
+        // Missing acked_intent_seq (None, e.g. fallback without Room ack) runs normal holder check.
+        let (_, m2) = owned
+            .reconcile_held_with_holder_and_ack(auth, Some(mine), Some(mine), Some(102), None)
+            .unwrap();
+        assert_eq!(m2, ReconcileMode::Keep);
+        assert_eq!(owned.held_auth_frames, 1);
+    }
+
+    #[test]
+    fn stale_ack_cap_falls_through_to_normal_holder_reconcile() {
+        let mut owned = OwnedPrediction::new();
+        owned.reject_grace_frames = 0;
+        let mine = alchemy_protocol::entity_holder_from_slot(0);
+        let pred = PredictionPose::xyz(3.0, 0.0, 0.0);
+        let auth = PredictionPose::xyz(0.0, 0.0, 0.0);
+
+        assert!(owned.begin_held_with_min_seq(42, pred, Some(10)));
+        for tick in 1..=u64::from(DEFAULT_STALE_ACK_MAX_FRAMES) {
+            let (_, mode) = owned
+                .reconcile_held_with_holder_and_ack(
+                    auth,
+                    Some(alchemy_protocol::ENTITY_HOLDER_NONE),
+                    Some(mine),
+                    Some(tick),
+                    Some(9),
+                )
+                .unwrap();
+            assert_eq!(mode, ReconcileMode::Keep);
+        }
+        // Once the stale-ack cap is exhausted, normal holder reconcile runs and Snaps.
+        let (_, mode) = owned
+            .reconcile_held_with_holder_and_ack(
+                auth,
+                Some(alchemy_protocol::ENTITY_HOLDER_NONE),
+                Some(mine),
+                Some(u64::from(DEFAULT_STALE_ACK_MAX_FRAMES) + 1),
+                Some(9),
+            )
+            .unwrap();
+        assert_eq!(mode, ReconcileMode::Snap);
+        assert!(owned.take_grab_rejected());
+    }
+
+    #[test]
+    fn same_tick_cell_stale_ack_does_not_suppress_room_fresh_ack() {
+        let mut owned = OwnedPrediction::new();
+        let mine = alchemy_protocol::entity_holder_from_slot(0);
+        let pred = PredictionPose::xyz(0.2, 0.0, 0.0);
+        let auth = PredictionPose::xyz(0.0, 0.0, 0.0);
+
+        assert!(owned.begin_held_with_min_seq(42, pred, Some(10)));
+        owned.note_grab_intent_seq(42, 10);
+
+        // Cell frame (same tick 50) arrives with cached stale ack=9 -> Keep, does not set last_reconciled_tick.
+        let (_, cell_mode) = owned
+            .reconcile_held_with_holder_and_ack(auth, Some(mine), Some(mine), Some(50), Some(9))
+            .unwrap();
+        assert_eq!(cell_mode, ReconcileMode::Keep);
+        assert_eq!(owned.held_auth_frames, 0);
+
+        // Room frame (same tick 50) arrives with fresh ack=10 -> must advance held_auth_frames & Blend.
+        let (_, room_mode) = owned
+            .reconcile_held_with_holder_and_ack(auth, Some(mine), Some(mine), Some(50), Some(10))
+            .unwrap();
+        assert_eq!(room_mode, ReconcileMode::Blend);
+        assert_eq!(owned.held_auth_frames, 1);
+        assert!(owned.is_host_confirmed_for(42));
     }
 }

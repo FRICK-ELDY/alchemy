@@ -191,6 +191,29 @@ pub fn world_pos_xyz(epoch: &EpochViewState, row: u32) -> Option<[f64; 3]> {
     (p[0].is_finite() && p[1].is_finite() && p[2].is_finite()).then_some(p)
 }
 
+/// World XYZ (`f64`) on Curr for live wire `entity_id` (skips tombstones; all finite · #565).
+pub fn world_pos_xyz_for_entity(epoch: &EpochViewState, entity_id: u32) -> Option<[f64; 3]> {
+    if entity_id == 0 {
+        return None;
+    }
+    let curr = epoch.snapshots.load_curr();
+    let row = curr
+        .owner_scope
+        .iter()
+        .enumerate()
+        .find(|&(idx, &eid)| {
+            eid == entity_id
+                && curr
+                    .readiness
+                    .get(idx)
+                    .is_some_and(|r| !r.contains(alchemy_shared_sim::ReadinessMask::TOMBSTONE))
+        })
+        .map(|(idx, _)| idx)?;
+    let xf = curr.world_transforms.get(row)?;
+    let p = xf.position;
+    (p[0].is_finite() && p[1].is_finite() && p[2].is_finite()).then_some(p)
+}
+
 const ROW_H: f32 = 28.0;
 /// Preferred content margin from board edge (px).
 const PAD_MIN: f32 = 8.0;

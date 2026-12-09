@@ -120,6 +120,8 @@ struct DesktopHeldGrab {
     look_local: [f32; 3],
     /// Desired world-space orientation (xyzw), updated by `E` + mouse while grabbing (#562).
     world_rot: [f32; 4],
+    /// Entity display position at Grab begin (Scene Store release Commit baseline · #565).
+    start_xyz: [f64; 3],
 }
 
 /// Field order = drop order (Rust: struct fields drop **first → last**, not reverse).
@@ -824,7 +826,7 @@ impl App {
         self.last_owns_input = owns;
         self.refresh_window_title();
         // Ownership edge: drop look / Grab and zero shared Intent (no ghost WASD/stick).
-        self.clear_grab_attach();
+        self.clear_grab_attach(false);
         self.grab_down = false;
         self.keys_down.clear();
         // Held PTT must not survive Desktop↔XR ownership flips (x0152 Phase 2).
@@ -1024,7 +1026,7 @@ impl App {
     /// share this path so OS cursor UV can hit Leave / Join (#364).
     fn release_look_for_dash(&mut self) {
         self.set_look_capture(false);
-        self.clear_grab_attach();
+        self.clear_grab_attach(true);
         self.grab_down = false;
         self.ui.clear_pointer();
     }
@@ -1248,8 +1250,28 @@ impl App {
         self.shared.grabbable_display_poses()
     }
 
-    fn clear_grab_attach(&mut self) {
-        self.held_grab = None;
+    fn clear_grab_attach(&mut self, commit_release: bool) {
+        let prev = self.held_grab.take();
+        if let Some(held) = prev {
+            if commit_release {
+                let confirmed = self.shared.take_held_grab_host_confirmed(held.entity_id);
+                if confirmed {
+                    // Use host-authoritative live Epoch position (never uncollided client prediction)
+                    // so releasing against a wall/floor cannot teleport-commit through geometry (#565).
+                    if let Some(end_xyz) = crate::spatial_lens::extract::world_pos_xyz_for_entity(
+                        &self.shared.epoch,
+                        held.entity_id,
+                    ) {
+                        self.shared.queue_grab_release_commit(
+                            held.entity_id,
+                            held.start_xyz,
+                            end_xyz,
+                        );
+                    }
+                }
+                return;
+            }
+        }
         // Drop prediction override immediately (do not wait for next predict_held_grab(None)).
         self.shared.clear_held_grab_prediction();
     }
@@ -1602,8 +1624,8 @@ impl App {
     /// Spec (x00ab): after host reject, **re-Grab is forbidden until the grab button
     /// is released** (no press-and-hold retry loop / Intent spam).
     ///
-    /// x00f4 / F1-3: dense grab coords stay on Intent (not `…/edit`). Release does
-    /// **not** SetField-commit pose (Epoch/Frame SSoT; Grab release Commit = 後続).
+    /// x00f4 / F1-3: dense grab coords stay on Intent (not `…/edit`).
+    /// Normal release queues a 1-shot dirty `POS_{X,Y,Z}` `EditProposal` (#565); host reject does not.
     fn update_grab_hold(&mut self) {
         // Host reject Snap (Entity.holder authority via OwnedPrediction; distance heuristic fallback when holder unavailable, #558).
         let just_rejected = self
@@ -1614,14 +1636,14 @@ impl App {
             .is_some_and(|mut o| o.take_grab_rejected());
         if just_rejected && self.held_grab.is_some() {
             log::info!("desktop grab released (host reject)");
-            self.clear_grab_attach();
+            self.clear_grab_attach(false);
         }
         let button = self.grab_button_held();
         let may_start = desktop_grab_may_start(&mut self.grab_needs_release, button, just_rejected);
         if self.ui.state.open || !self.look_captured {
             if self.held_grab.is_some() {
                 log::info!("desktop grab released (dash/look)");
-                self.clear_grab_attach();
+                self.clear_grab_attach(true);
             }
             return;
         }
@@ -1657,10 +1679,20 @@ impl App {
                     // Only mirror Desktop held state when prediction begin succeeds
                     // (avoids Intent GRAB while grab_rejected made begin_held a no-op).
                     if self.shared.begin_held_grab(hit.entity_id, pred) {
+                        let start_xyz = crate::spatial_lens::extract::world_pos_xyz_for_entity(
+                            &self.shared.epoch,
+                            hit.entity_id,
+                        )
+                        .unwrap_or([
+                            display.x as f64,
+                            display.y as f64,
+                            display.z as f64,
+                        ]);
                         self.held_grab = Some(DesktopHeldGrab {
                             entity_id: hit.entity_id,
                             look_local: local,
                             world_rot: rot,
+                            start_xyz,
                         });
                         log::info!("desktop grab begin entity={}", hit.entity_id);
                     } else if self
@@ -1692,7 +1724,7 @@ impl App {
             }
         } else if self.held_grab.is_some() {
             log::info!("desktop grab released");
-            self.clear_grab_attach();
+            self.clear_grab_attach(true);
         }
     }
 
