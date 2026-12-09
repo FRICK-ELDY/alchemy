@@ -30,7 +30,7 @@ pub const MAX_PEER_ROWS: usize = 6;
 /// Output / peer volume step of the `-` / `+` buttons, in percent.
 pub const VOLUME_STEP_PCT: i8 = 10;
 
-/// Chrome input meter waveform bins (newest on the right). Fed from RMS pulls.
+/// Chrome input meter waveform bins (newest on the left). Fed from RMS pulls.
 pub const INPUT_WAVE_BINS: usize = 32;
 
 /// Chrome mic-mode menu entries (Resonite-style range labels).

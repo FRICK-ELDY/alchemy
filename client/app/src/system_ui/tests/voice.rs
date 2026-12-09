@@ -252,13 +252,12 @@ fn push_meter_wave_shifts_and_snaps_silence() {
     assert!(!ui.state.push_meter_wave(0), "empty silence is a no-op");
     assert!(ui.state.push_meter_wave(40));
     assert_eq!(
-        ui.state.meter_wave[voice_ui::INPUT_WAVE_BINS - 1],
-        40,
-        "newest sample lands on the right"
+        ui.state.meter_wave[0], 40,
+        "newest sample lands on the left"
     );
     assert!(ui.state.push_meter_wave(70));
-    assert_eq!(ui.state.meter_wave[voice_ui::INPUT_WAVE_BINS - 2], 40);
-    assert_eq!(ui.state.meter_wave[voice_ui::INPUT_WAVE_BINS - 1], 70);
+    assert_eq!(ui.state.meter_wave[0], 70);
+    assert_eq!(ui.state.meter_wave[1], 40);
     // Fill the ring with a constant level → further identical pushes are stable.
     for _ in 0..voice_ui::INPUT_WAVE_BINS {
         ui.state.push_meter_wave(70);

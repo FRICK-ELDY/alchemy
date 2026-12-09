@@ -388,7 +388,7 @@ pub struct DashState {
     pub room_kick_status: String,
     /// Voice panel snapshot, pulled from `VoiceControl` (local to each surface; x0152).
     pub voice: VoiceView,
-    /// Chrome mic waveform history (`0..=100` RMS samples; newest last).
+    /// Chrome mic waveform history (`0..=100` RMS samples; newest first / left).
     pub meter_wave: [u8; crate::system_ui::voice_ui::INPUT_WAVE_BINS],
     /// Peer chosen in the Voice list (`sub`; cleared when the peer leaves).
     pub voice_selected: Option<String>,
@@ -1239,7 +1239,7 @@ impl DashState {
         interact_color(base, self.hover == Some(id), self.pressed == Some(id))
     }
 
-    /// Shift in one chrome meter sample. Returns whether any bin changed.
+    /// Insert one chrome meter sample at the left. Returns whether any bin changed.
     ///
     /// Silence snaps the ring to zeros in one step (avoids ~`INPUT_WAVE_BINS`
     /// chrome rebuilds while draining a trailing waveform).
@@ -1254,16 +1254,17 @@ impl DashState {
         }
         let mut changed = false;
         let last = crate::system_ui::voice_ui::INPUT_WAVE_BINS - 1;
-        for i in 0..last {
-            if self.meter_wave[i] != self.meter_wave[i + 1] {
+        // Shift older samples right so the newest appears on the left.
+        for i in (1..=last).rev() {
+            if self.meter_wave[i] != self.meter_wave[i - 1] {
                 changed = true;
             }
-            self.meter_wave[i] = self.meter_wave[i + 1];
+            self.meter_wave[i] = self.meter_wave[i - 1];
         }
-        if self.meter_wave[last] != level {
+        if self.meter_wave[0] != level {
             changed = true;
         }
-        self.meter_wave[last] = level;
+        self.meter_wave[0] = level;
         changed
     }
 

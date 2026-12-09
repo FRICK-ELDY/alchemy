@@ -263,7 +263,7 @@ fn paint_voice_cluster(
     mic_x
 }
 
-/// Wide light-gray rounded track + mode border; center RMS waveform (newest right).
+/// Wide light-gray rounded track + mode border; center RMS waveform (newest left).
 fn paint_level_meter(
     view: &mut AdaptedViewBuilder<'_>,
     meter: Rect,
