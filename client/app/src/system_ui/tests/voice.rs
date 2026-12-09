@@ -247,6 +247,89 @@ fn the_chrome_mic_mode_menu_selects_mute_normal_and_stubs_stay_gray() {
 }
 
 #[test]
+fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
+    let mut ui = voice_room_ui();
+    ui.state.voice.mic_muted = true;
+    ui.state.voice.input_level_pct = 45;
+    ui.rebuild();
+
+    let mic = chrome_hit_rect(&ui, WidgetId::MicModeOpen).expect("mic");
+    let vol = chrome_hit_rect(&ui, WidgetId::Volume).expect("speaker");
+    let chrome = ui.chrome_overlay().expect("chrome");
+    let control = crate::spatial_lens::glass::control_payload();
+    let mute_border = crate::system_ui::paint::to_ui_color(Color::rgba(0.92, 0.28, 0.28, 1.0)).packed();
+
+    let meter_band = |p: &alchemy_ui_core::PaintPrim| {
+        p.rect[0] + 0.5 >= mic.x + mic.w
+            && p.rect[0] + p.rect[2] <= vol.x + 0.5
+            && p.rect[2] >= 40.0
+            && p.rect[3] <= 16.0
+    };
+    let muted_meter: Vec<_> = chrome
+        .meta
+        .iter()
+        .zip(chrome.paint.prims.iter())
+        .filter(|(_, p)| meter_band(p))
+        .collect();
+    let track = muted_meter
+        .iter()
+        .find(|(m, p)| m.rounded_payload == Some(control) && (p.rect[2] - 104.0).abs() < 0.5)
+        .expect("full-width rounded track");
+    assert_eq!(
+        track.0.border_rgba,
+        Some(mute_border),
+        "Mute track border should match mode tint"
+    );
+    let track_c = track.1.color.rgba;
+    // METER_TRACK (0.52/0.54/0.58) + 22% mute red → r rises above g/b while staying mid-gray.
+    assert!(
+        track_c[0] > track_c[1] && track_c[0] > track_c[2] && track_c[1] > 0.40,
+        "Mute track should keep a light-gray base with red wash baked in: {track_c:?}"
+    );
+    assert!(
+        muted_meter.iter().any(|(m, p)| {
+            m.rounded_payload == Some(control)
+                && p.rect[2] < 100.0
+                && p.color.rgba[0] > p.color.rgba[1] + 0.15
+        }),
+        "level fill should be rounded and red-dominant when muted"
+    );
+    assert!(
+        muted_meter.iter().any(|(_, p)| {
+            (p.rect[3] - 1.0).abs() < 0.1
+                && p.color.rgba[0] > p.color.rgba[1] + 0.15
+                && p.color.rgba[0] > p.color.rgba[2] + 0.15
+        }),
+        "center waveform hairline should be red-dominant"
+    );
+
+    ui.state.voice.mic_muted = false;
+    ui.rebuild();
+    let chrome = ui.chrome_overlay().expect("chrome");
+    let live_meter: Vec<_> = chrome
+        .meta
+        .iter()
+        .zip(chrome.paint.prims.iter())
+        .filter(|(_, p)| meter_band(p))
+        .collect();
+    let normal_border =
+        crate::system_ui::paint::to_ui_color(Color::rgba(0.35, 0.85, 0.45, 1.0)).packed();
+    assert!(
+        live_meter
+            .iter()
+            .any(|(m, _)| m.border_rgba == Some(normal_border)),
+        "Normal track border should match mode tint"
+    );
+    assert!(
+        live_meter.iter().any(|(_, p)| {
+            let c = p.color.rgba;
+            c[1] > c[0] + 0.15 && c[1] > c[2] + 0.10
+        }),
+        "Normal meter fill/line should be green-dominant"
+    );
+}
+
+#[test]
 fn the_chrome_speaker_opens_room_voice() {
     let mut ui = voice_room_ui();
     ui.state.tab = DashTab::Home;

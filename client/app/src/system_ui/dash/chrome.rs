@@ -9,7 +9,9 @@
 //! board does not occlude it); Step1/Sign in locked strip is Home/Inventory/Room/Exit
 //! (Settings lives on the top bar; locked = muted, no hit);
 //! Session Enter overlay remains AdaptedViewBuilder absolute layout.
-//! Non-guarantees: Whisper/Shout/Broadcast range; noise-gate drag.
+//! Non-guarantees: Whisper/Shout/Broadcast selection (stubs). Live meter tint follows
+//! [`MicVoiceMode::from_mic_muted`] (Mute/Normal only); `mode_tint` keeps stub colors ready.
+//! Noise-gate drag is visual-only.
 
 use alchemy_ui_core::{
     NodeKey, PanelSize, TabItem, TabState, TextColor, TextSize, Theme, UiBuilder, UiFrame,
@@ -32,10 +34,13 @@ fn widget_key(id: WidgetId) -> NodeKey {
 }
 
 const ICON_SIDE: f32 = 28.0;
-const METER_W: f32 = 88.0;
-const METER_H: f32 = 14.0;
+/// Chrome input meter: wide thin capsule between mic mode and speaker.
+const METER_W: f32 = 104.0;
+const METER_H: f32 = 12.0;
 const MENU_ROW_H: f32 = 30.0;
 const MENU_W: f32 = 168.0;
+/// Light gray track under mode wash / level fill / center waveform.
+const METER_TRACK: Color = Color::rgba(0.52, 0.54, 0.58, 0.90);
 
 /// Build top/bottom chrome into `out`. Mic-mode dropdown (and future chrome popups) go to
 /// `popup` so pack can draw them **after** the page board (page would occlude chrome-only paint).
@@ -209,6 +214,20 @@ fn mode_tint(mode: MicVoiceMode) -> Color {
     }
 }
 
+fn with_alpha(c: Color, a: f32) -> Color {
+    Color::rgba(c.r, c.g, c.b, a)
+}
+
+/// Soft mode wash baked into the gray track so the capsule SDF stays clean.
+fn meter_track_color(tint: Color) -> Color {
+    Color::rgba(
+        METER_TRACK.r * 0.78 + tint.r * 0.22,
+        METER_TRACK.g * 0.78 + tint.g * 0.22,
+        METER_TRACK.b * 0.78 + tint.b * 0.22,
+        METER_TRACK.a,
+    )
+}
+
 /// Mic mode button + level meter + speaker. Returns the mic button x (menu anchor).
 fn paint_voice_cluster(
     view: &mut AdaptedViewBuilder<'_>,
@@ -230,6 +249,7 @@ fn paint_voice_cluster(
     paint_level_meter(
         view,
         meter,
+        mode,
         state.voice.input_level_pct,
         state.voice.gate_mark_pct,
     );
@@ -242,25 +262,47 @@ fn paint_voice_cluster(
     mic_x
 }
 
-fn paint_level_meter(view: &mut AdaptedViewBuilder<'_>, meter: Rect, level_pct: u8, gate_pct: u8) {
-    // Dark green capsule track + bright fill + gate mark (visual only).
-    view.push_rect(meter, Color::rgba(0.08, 0.18, 0.10, 0.95));
-    let fill_w = meter.w * (f32::from(level_pct) / 100.0).clamp(0.0, 1.0);
+/// Wide light-gray rounded track + mode border/fill; center waveform hairline.
+fn paint_level_meter(
+    view: &mut AdaptedViewBuilder<'_>,
+    meter: Rect,
+    mode: MicVoiceMode,
+    level_pct: u8,
+    gate_pct: u8,
+) {
+    let tint = mode_tint(mode);
+    let control = crate::spatial_lens::glass::control_payload();
+    // Track + fill share control radius so the capsule ends stay round (no flat overlay bleed).
+    view.push_rect_styled(
+        meter,
+        meter_track_color(tint),
+        Some(control),
+        Some(super::super::paint::to_ui_color(tint).packed()),
+    );
+    let inset = Rect::new(meter.x + 1.0, meter.y + 1.0, meter.w - 2.0, meter.h - 2.0);
+    let fill_w = inset.w * (f32::from(level_pct) / 100.0).clamp(0.0, 1.0);
     if fill_w > 0.5 {
-        view.push_rect(
-            Rect::new(meter.x, meter.y, fill_w, meter.h),
-            Color::rgba(0.22, 0.55, 0.28, 0.95),
+        view.push_rect_styled(
+            Rect::new(inset.x, inset.y, fill_w, inset.h),
+            with_alpha(tint, 0.58),
+            Some(control),
+            None,
         );
     }
-    // Center hairline.
-    view.push_rect(
-        Rect::new(meter.x, meter.y + meter.h * 0.5 - 0.5, meter.w, 1.0),
-        Color::rgba(0.35, 0.85, 0.45, 0.85),
-    );
+    // Center waveform hairline (mode-colored; 1dp line needs no radius).
+    let line_pad = 3.0;
+    let line_w = (meter.w - line_pad * 2.0).max(0.0);
+    if line_w > 0.5 {
+        view.push_rect(
+            Rect::new(meter.x + line_pad, meter.y + meter.h * 0.5 - 0.5, line_w, 1.0),
+            with_alpha(tint, 0.95),
+        );
+    }
+    // Gate mark (visual only).
     let gate_x = meter.x + meter.w * (f32::from(gate_pct.min(100)) / 100.0);
     view.push_rect(
-        Rect::new(gate_x - 0.75, meter.y, 1.5, meter.h),
-        Color::rgba(0.45, 0.95, 0.55, 1.0),
+        Rect::new(gate_x - 0.75, meter.y + 2.0, 1.5, meter.h - 4.0),
+        Color::rgba(0.88, 0.90, 0.93, 0.95),
     );
 }
 
