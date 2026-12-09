@@ -215,6 +215,72 @@ pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
 /// Tighter than 28 so one Recent row still fits under the bottom bar at 540p (x0139).
 pub(super) const STEP1_SHELL_PAD: f32 = 12.0;
 
+/// Settings Resonite-style scrollbar (track + pill thumb) — paint / pointer / click SSoT.
+pub(crate) const SETTINGS_SCROLLBAR_W: f32 = 14.0;
+pub(crate) const SETTINGS_SCROLLBAR_MARGIN: f32 = 8.0;
+pub(crate) const SETTINGS_SCROLLBAR_MIN_THUMB_H: f32 = 32.0;
+
+/// Track + thumb geometry for Settings body overflow.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SettingsScrollbarGeom {
+    pub track: Rect,
+    pub thumb: Rect,
+    pub max_scroll: f32,
+    /// Vertical room the thumb can travel (`track.h - thumb.h`).
+    pub travel: f32,
+}
+
+/// `None` when content fits the panel (no bar).
+pub(crate) fn settings_scrollbar_geom(
+    panel: Rect,
+    content_h: f32,
+    scroll: f32,
+) -> Option<SettingsScrollbarGeom> {
+    let max_scroll = (content_h - panel.h).max(0.0);
+    if max_scroll <= 1.0 {
+        return None;
+    }
+    let track_h = (panel.h - 2.0 * SETTINGS_SCROLLBAR_MARGIN).max(1.0);
+    let track = Rect::new(
+        panel.x + panel.w - SETTINGS_SCROLLBAR_MARGIN - SETTINGS_SCROLLBAR_W,
+        panel.y + SETTINGS_SCROLLBAR_MARGIN,
+        SETTINGS_SCROLLBAR_W,
+        track_h,
+    );
+    let visible_ratio = (panel.h / content_h.max(1.0)).clamp(0.0, 1.0);
+    let thumb_h = (track.h * visible_ratio)
+        .max(SETTINGS_SCROLLBAR_MIN_THUMB_H)
+        .min(track.h);
+    let travel = (track.h - thumb_h).max(0.0);
+    let t = if max_scroll > 0.0 {
+        (scroll / max_scroll).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let thumb = Rect::new(track.x, track.y + t * travel, track.w, thumb_h);
+    Some(SettingsScrollbarGeom {
+        track,
+        thumb,
+        max_scroll,
+        travel,
+    })
+}
+
+/// Map pointer Y to scroll using grab offset from the thumb's top edge.
+/// `None` when the thumb cannot travel (degenerate track).
+pub(crate) fn settings_scroll_from_pointer_y(
+    geom: &SettingsScrollbarGeom,
+    py: f32,
+    grab_offset_y: f32,
+) -> Option<f32> {
+    if geom.travel <= 0.0 || geom.max_scroll <= 0.0 {
+        return None;
+    }
+    let thumb_top = py - grab_offset_y;
+    let t = ((thumb_top - geom.track.y) / geom.travel).clamp(0.0, 1.0);
+    Some(t * geom.max_scroll)
+}
+
 pub(super) fn step1_content_rect(shell: Rect) -> Rect {
     let p = STEP1_SHELL_PAD;
     Rect::new(

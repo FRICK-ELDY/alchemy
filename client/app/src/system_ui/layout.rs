@@ -191,9 +191,10 @@ pub enum WidgetId {
     LaserStickInc,
     LaserPrimaryMinDec,
     LaserPrimaryMinInc,
-    /// Settings panel scroll (overflow above bottom tabs).
-    SettingsScrollUp,
-    SettingsScrollDown,
+    /// Settings panel scrollbar track (overflow above bottom tabs).
+    SettingsScrollTrack,
+    /// Settings panel scrollbar thumb (drag to scroll).
+    SettingsScrollThumb,
     /// MainHub Organizing body scroll (same continuous model as Settings; distinct ids).
     OrganizingScrollUp,
     OrganizingScrollDown,

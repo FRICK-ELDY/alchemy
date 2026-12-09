@@ -84,16 +84,6 @@ impl SystemUi {
                 );
                 UiAction::HotswitchAutoChanged
             }
-            WidgetId::SettingsScrollUp => {
-                self.state.scroll_settings_by(-48.0);
-                self.rebuild();
-                UiAction::None
-            }
-            WidgetId::SettingsScrollDown => {
-                self.state.scroll_settings_by(48.0);
-                self.rebuild();
-                UiAction::None
-            }
             WidgetId::OrganizingScrollUp => {
                 // Same path as wheel: body scroll, then My worlds row page at the end.
                 let _ = self.scroll_organizing_with_row_fallback(-48.0);

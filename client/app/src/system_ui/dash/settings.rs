@@ -1071,24 +1071,27 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
         paint_settings_voice(view, state, cx, voice_y, cw);
     });
 
-    if max_scroll > 1.0 {
-        let up = Rect::new(cx + cw - 44.0, cy0 + 8.0, 36.0, 28.0);
-        let down = Rect::new(cx + cw - 44.0, cy0 + panel_h - 36.0, 36.0, 28.0);
-        view.push_rect(up, state.interact(WidgetId::SettingsScrollUp, BTN));
-        view.push_label(
-            Rect::new(up.x + 10.0, up.y + 6.0, 16.0, 16.0),
-            "^",
-            TEXT,
-            1.2,
+    // Resonite-style scrollbar (outside content clip so the thumb stays visible).
+    if let Some(bar) = super::metrics::settings_scrollbar_geom(panel, content_h, scroll) {
+        let track_base = Color::rgba(0.22, 0.24, 0.28, 1.0);
+        let thumb_base = Color::rgba(0.88, 0.90, 0.92, 1.0);
+        let pill = |r: Rect| {
+            let radius = 0.5 * r.w.min(r.h);
+            crate::spatial_lens::prim::rounded_box_payload(radius, 0.0, 0.0)
+        };
+        view.push_rect_styled(
+            bar.track,
+            state.interact(WidgetId::SettingsScrollTrack, track_base),
+            Some(pill(bar.track)),
+            None,
         );
-        view.register_hit(WidgetId::SettingsScrollUp, up);
-        view.push_rect(down, state.interact(WidgetId::SettingsScrollDown, BTN));
-        view.push_label(
-            Rect::new(down.x + 10.0, down.y + 6.0, 16.0, 16.0),
-            "v",
-            TEXT,
-            1.2,
+        view.register_hit(WidgetId::SettingsScrollTrack, bar.track);
+        view.push_rect_styled(
+            bar.thumb,
+            state.interact(WidgetId::SettingsScrollThumb, thumb_base),
+            Some(pill(bar.thumb)),
+            None,
         );
-        view.register_hit(WidgetId::SettingsScrollDown, down);
+        view.register_hit(WidgetId::SettingsScrollThumb, bar.thumb);
     }
 }

@@ -398,6 +398,8 @@ pub struct DashState {
     pub report: crate::voice_report::ReportSnapshot,
     /// Settings body scroll offset (px); content above bottom tabs is clipped.
     pub settings_scroll: f32,
+    /// Grab offset from scrollbar thumb top while dragging (`None` = idle).
+    pub settings_scroll_drag: Option<f32>,
     /// MainHub Organizing body scroll offset (px); same continuous model as Settings.
     pub organizing_scroll: f32,
     /// Tape / Bitmask X-Ray panel text (local; not mirrored Desktop↔XR).
@@ -522,6 +524,7 @@ impl Default for DashState {
             session_enter_seen_manifest: false,
             session_enter_last_detail_at: None,
             settings_scroll: 0.0,
+            settings_scroll_drag: None,
             organizing_scroll: 0.0,
             epoch_xray_text: String::new(),
             epoch_xray_structure: crate::epoch_view::XrayStructureKey::default(),
@@ -1058,6 +1061,7 @@ impl SharedDashLogic {
         if layout_changed || !s.open {
             s.hover = None;
             s.pressed = None;
+            s.clear_settings_scrollbar_drag();
         }
         changed
     }
@@ -1961,6 +1965,67 @@ impl DashState {
         self.clamp_settings_scroll();
         let max = self.settings_max_scroll();
         self.settings_scroll = (self.settings_scroll + delta_y).clamp(0.0, max);
+    }
+
+    /// Current Settings scrollbar geometry, if content overflows.
+    pub(crate) fn settings_scrollbar_geom(
+        &self,
+    ) -> Option<super::metrics::SettingsScrollbarGeom> {
+        let panel = self.settings_panel_rect();
+        super::metrics::settings_scrollbar_geom(
+            panel,
+            settings_content_height(self),
+            self.settings_scroll,
+        )
+    }
+
+    /// Begin a scrollbar drag. Thumb keeps the press offset; track jumps so the
+    /// pointer sits on the thumb center. Returns `false` when there is no bar
+    /// or the thumb cannot travel.
+    pub(crate) fn begin_settings_scrollbar_drag(&mut self, py: f32, on_thumb: bool) -> bool {
+        let Some(geom) = self.settings_scrollbar_geom() else {
+            self.settings_scroll_drag = None;
+            return false;
+        };
+        if geom.travel <= 0.0 {
+            self.settings_scroll_drag = None;
+            return false;
+        }
+        let grab = if on_thumb {
+            (py - geom.thumb.y).clamp(0.0, geom.thumb.h)
+        } else {
+            geom.thumb.h * 0.5
+        };
+        self.settings_scroll_drag = Some(grab);
+        self.apply_settings_scrollbar_pointer(py);
+        true
+    }
+
+    /// Update `settings_scroll` from pointer Y while a drag is active.
+    /// Returns `true` when scroll changed.
+    pub(crate) fn apply_settings_scrollbar_pointer(&mut self, py: f32) -> bool {
+        let Some(grab) = self.settings_scroll_drag else {
+            return false;
+        };
+        let Some(geom) = self.settings_scrollbar_geom() else {
+            self.settings_scroll_drag = None;
+            return false;
+        };
+        let Some(next) = super::metrics::settings_scroll_from_pointer_y(&geom, py, grab) else {
+            // Degenerate track: drop the grab so we do not eat other hits.
+            self.settings_scroll_drag = None;
+            return false;
+        };
+        if (next - self.settings_scroll).abs() < 0.01 {
+            return false;
+        }
+        self.settings_scroll = next.clamp(0.0, geom.max_scroll);
+        true
+    }
+
+    /// End scrollbar drag (pointer up / dash close / leave Settings).
+    pub(crate) fn clear_settings_scrollbar_drag(&mut self) {
+        self.settings_scroll_drag = None;
     }
 
     /// Organizing body panel (MainHub tabs + status reserved above `body_y`).

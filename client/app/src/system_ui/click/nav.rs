@@ -35,6 +35,7 @@ impl SystemUi {
             }
             WidgetId::TabExit => {
                 self.clear_settings_room_focus();
+                self.state.clear_settings_scrollbar_drag();
                 self.state.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Exit;
                 self.mark_dash_chrome_dirty();
@@ -46,6 +47,7 @@ impl SystemUi {
                 self.state.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Settings;
                 self.state.settings_scroll = 0.0;
+                self.state.clear_settings_scrollbar_drag();
                 // Connection profile list + Current summary (x0129) share prefs with Step1.
                 self.state.reload_connection_profiles();
                 self.mark_dash_chrome_dirty();
@@ -54,6 +56,7 @@ impl SystemUi {
             }
             WidgetId::TabWorlds => {
                 // Worlds bottom tab removed - route to MainHub catalog (not during session).
+                self.state.clear_settings_scrollbar_drag();
                 if self.block_nav_while_session("Leave session before opening Main hub") {
                     return Some(UiAction::None);
                 }
@@ -67,6 +70,7 @@ impl SystemUi {
                 UiAction::WorldsRefresh
             }
             WidgetId::TabInventory => {
+                self.state.clear_settings_scrollbar_drag();
                 if self.block_nav_while_session("Inventory is available when Live (x007f)") {
                     return Some(UiAction::None);
                 }
@@ -79,6 +83,7 @@ impl SystemUi {
                 UiAction::InventoryOpen
             }
             WidgetId::TabRoom => {
+                self.state.clear_settings_scrollbar_drag();
                 if !self.state.room_tab_allowed() {
                     self.state.worlds_status = "Join a room to open Room".into();
                     self.state.home_status = "Join a room to open Room".into();
@@ -117,6 +122,7 @@ impl SystemUi {
             }
             // Chrome speaker icon: shortcut to Room → Voice (volume / personal space live there).
             WidgetId::Volume => {
+                self.state.clear_settings_scrollbar_drag();
                 if !self.state.room_tab_allowed() {
                     self.state.worlds_status = "Join a room to open Voice".into();
                     self.state.home_status = "Join a room to open Voice".into();
@@ -134,6 +140,7 @@ impl SystemUi {
             }
             WidgetId::TabHome => {
                 self.clear_settings_room_focus();
+                self.state.clear_settings_scrollbar_drag();
                 // In-room: stay on Dash Home (hint to use Room tab); do not open MainHub.
                 if self.state.session_shell_active() {
                     self.state.shell = OnboardingShell::Dash;

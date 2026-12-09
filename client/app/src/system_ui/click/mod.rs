@@ -96,6 +96,21 @@ impl SystemUi {
         {
             return UiAction::Report(ReportOp::Close);
         }
+        // Settings scrollbar needs pointer Y. Desktop/XR fire `on_click` on press
+        // right after `on_pointer`; if pointer already began a Track/Thumb drag,
+        // leave it alive for move / release instead of clearing here.
+        if matches!(
+            hit,
+            WidgetId::SettingsScrollTrack | WidgetId::SettingsScrollThumb
+        ) {
+            if hit == WidgetId::SettingsScrollTrack && self.state.settings_scroll_drag.is_none() {
+                // Click-only path (tests that never drive primary `on_pointer`).
+                let _ = self.state.begin_settings_scrollbar_drag(py, false);
+                self.state.clear_settings_scrollbar_drag();
+                self.rebuild();
+            }
+            return UiAction::None;
+        }
         for handler in CLICK_HANDLERS {
             if let Some(action) = handler(self, hit) {
                 return action;
