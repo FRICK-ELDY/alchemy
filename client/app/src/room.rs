@@ -321,9 +321,22 @@ pub fn join_room_with_access(
         // Lock order: auth → intent_session → pending (same as generation commit).
         if let Ok(mut slot) = shared.intent_session.lock() {
             *slot = Some(session);
+            shared
+                .last_intent_seq
+                .store(0, std::sync::atomic::Ordering::Release);
+            shared.last_acked_intent_seq.store(
+                crate::scene::ACKED_INTENT_SEQ_UNSET,
+                std::sync::atomic::Ordering::Release,
+            );
             if let Ok(mut pending) = shared.pending_intent_session.lock() {
                 *pending = None;
             }
+        }
+        if let Ok(mut q) = shared.grab_release_commits.lock() {
+            q.clear();
+        }
+        if let Ok(mut owned) = shared.owned_prediction.lock() {
+            owned.reset_intent_seq_gate();
         }
         if let Ok(mut retry) = shared.pending_retry.lock() {
             *retry = None;

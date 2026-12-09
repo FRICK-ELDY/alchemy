@@ -1,10 +1,11 @@
-//! Inspector POS scrub → `…/scrub` volatile + `…/edit` SetField Commit (x00f2 / x00f4 / x012a).
+//! Inspector POS scrub & Grab release → `…/scrub` volatile + `…/edit` SetField Commit (x00f2 / x00f4 / x012a / #565).
 //!
 //! Guarantees: build signed SetField(s) from Epoch expected hash; one Commit per release;
 //! dirty axes only in one proposal (1..=3 POS ops · x00f4); drag-time `…/scrub` put
-//! (throttled by caller · x012a) without touching SoftLease / CRDT.
+//! (throttled by caller · x012a) without touching SoftLease / CRDT; Desktop/XR Grab release
+//! commits dirty `POS_{X,Y,Z}` once via the same multi-axis proposal path (#565).
 //! Non-guarantees: SoftLease chrome (→ extract / x00f3); XR scrub; Save pose fold;
-//! Grab release pose Commit.
+//! host-side auto-commit on client disconnect or post-throw resting pose.
 
 #![forbid(unsafe_code)]
 
@@ -23,12 +24,65 @@ use crate::intent_session::IntentSession;
 #[cfg(test)]
 use alchemy_protocol::EditProposal;
 
+/// Minimum per-axis displacement (meters) required to emit a Grab-release `SetField` Commit (#565).
+pub const GRAB_RELEASE_COMMIT_EPS_M: f64 = 1e-4;
+
+/// Queued Grab-release position commit (Desktop / XR → Zenoh input publisher thread · #565).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrabReleasePosCommit {
+    pub entity_id: u32,
+    pub start_xyz: [f64; 3],
+    pub end_xyz: [f64; 3],
+}
+
 /// One dirty axis ready for Commit (wire field + draft + expected hash).
 #[derive(Clone, Debug)]
 pub struct PosAxisCommit {
     pub field_id: u32,
     pub value: f64,
     pub expected_hash: [u8; 32],
+}
+
+/// Lightweight check for whether any finite axis moved beyond `eps` (no alloc / no hash · #565).
+pub fn has_dirty_pos_delta(start_xyz: [f64; 3], end_xyz: [f64; 3], eps: f64) -> bool {
+    (0..3).any(|axis| {
+        let s = start_xyz[axis];
+        let e = end_xyz[axis];
+        s.is_finite() && e.is_finite() && (e - s).abs() > eps
+    })
+}
+
+/// Collect dirty `POS_{X,Y,Z}` axes between `start_xyz` and `end_xyz` (skips non-finite / unchanged).
+///
+/// `expected_xyz` must be the live authority Epoch position so host `prepare_pos_queue`
+/// precondition hashing matches the current Epoch row (#565).
+pub fn dirty_pos_commits_from_delta(
+    start_xyz: [f64; 3],
+    end_xyz: [f64; 3],
+    expected_xyz: [f64; 3],
+    eps: f64,
+) -> Vec<PosAxisCommit> {
+    let mut out = Vec::with_capacity(3);
+    for axis in 0..3 {
+        let start = start_xyz[axis];
+        let end = end_xyz[axis];
+        let expected = expected_xyz[axis];
+        if !start.is_finite() || !end.is_finite() || !expected.is_finite() {
+            continue;
+        }
+        if (end - start).abs() <= eps {
+            continue;
+        }
+        let Some(field_id) = pos_field_id_for_axis(axis) else {
+            continue;
+        };
+        out.push(PosAxisCommit {
+            field_id,
+            value: end,
+            expected_hash: hash_f64(expected),
+        });
+    }
+    out
 }
 
 /// Collect dirty axes from a finished scrub (skips non-finite drafts).
@@ -54,13 +108,14 @@ pub fn dirty_pos_commits(scrub: &InspectorScrub) -> Vec<PosAxisCommit> {
     out
 }
 
-/// Sign + put SetField(s) for a finished Inspector scrub (one proposal · x00f4).
-pub fn publish_inspector_pos_commit(
+/// Sign + put multi-axis `POS_{X,Y,Z}` SetField proposal (one proposal · x00f4 / #565).
+pub fn publish_pos_commit_axes(
     shared: &SharedState,
     zenoh: &zenoh::Session,
-    scrub: &InspectorScrub,
+    entity_id: u32,
+    axes: &[PosAxisCommit],
+    source: &str,
 ) -> Result<()> {
-    let axes = dirty_pos_commits(scrub);
     if axes.is_empty() {
         return Ok(());
     }
@@ -84,7 +139,7 @@ pub fn publish_inspector_pos_commit(
             .ok()
             .and_then(|g| *g)
             .unwrap_or(0);
-        intent.sign_edit_set_fields_pos(room_id.as_ref(), base_scene_rev, scrub.entity_id, &axes)
+        intent.sign_edit_set_fields_pos(room_id.as_ref(), base_scene_rev, entity_id, axes)
     };
     publish_edit_proposal(
         zenoh,
@@ -95,12 +150,41 @@ pub fn publish_inspector_pos_commit(
         &proposal,
     )?;
     log::info!(
-        "inspector SetField POS entity={} axes={} op_id={}",
-        scrub.entity_id,
+        "{source} SetField POS entity={entity_id} axes={} op_id={}",
         axes.len(),
         proposal.op_id
     );
     Ok(())
+}
+
+/// Sign + put SetField(s) for a finished Inspector scrub (one proposal · x00f4).
+pub fn publish_inspector_pos_commit(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    scrub: &InspectorScrub,
+) -> Result<()> {
+    let axes = dirty_pos_commits(scrub);
+    publish_pos_commit_axes(shared, zenoh, scrub.entity_id, &axes, "inspector")
+}
+
+/// Sign + put SetField(s) for a normal Grab release (one proposal · #565).
+///
+/// Uses `req.end_xyz` (the host-authoritative live Epoch `f64` captured at release) as both
+/// the committed value and the optimistic `expected_hash` baseline, so any concurrent edit or
+/// post-release movement before arrival is rejected as `STALE_PRECONDITION` rather than
+/// overwritten with a stale snapshot.
+pub fn publish_grab_release_pos_commit(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    req: &GrabReleasePosCommit,
+) -> Result<()> {
+    let axes = dirty_pos_commits_from_delta(
+        req.start_xyz,
+        req.end_xyz,
+        req.end_xyz,
+        GRAB_RELEASE_COMMIT_EPS_M,
+    );
+    publish_pos_commit_axes(shared, zenoh, req.entity_id, &axes, "grab-release")
 }
 
 /// Sign + put volatile POS preview on `…/scrub` (x012a; no SoftLease / no CRDT).
@@ -288,5 +372,42 @@ mod tests {
         // control_seq untouched (still 0 until edit).
         let p = sign_inspector_pos_for_test(&mut intent, "room", &scrub).expect("edit");
         assert_eq!(p.control_seq, 1);
+    }
+
+    #[test]
+    fn grab_release_delta_emits_only_moved_finite_axes() {
+        let unchanged = dirty_pos_commits_from_delta(
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0 + 5e-5, 3.0],
+            [1.0, 2.0 + 5e-5, 3.0],
+            GRAB_RELEASE_COMMIT_EPS_M,
+        );
+        assert!(unchanged.is_empty());
+
+        let moved = dirty_pos_commits_from_delta(
+            [1.0, 2.0, 3.0],
+            [1.5, 2.0, 3.25],
+            [1.45, 2.0, 3.2],
+            GRAB_RELEASE_COMMIT_EPS_M,
+        );
+        assert_eq!(moved.len(), 2);
+        assert_eq!(moved[0].field_id, alchemy_protocol::edit_field_id::POS_X);
+        assert_eq!(moved[0].value, 1.5);
+        assert_eq!(moved[0].expected_hash, hash_f64(1.45));
+        assert_eq!(moved[1].field_id, alchemy_protocol::edit_field_id::POS_Z);
+        assert_eq!(moved[1].value, 3.25);
+        assert_eq!(moved[1].expected_hash, hash_f64(3.2));
+
+        let non_finite = dirty_pos_commits_from_delta(
+            [1.0, f64::NAN, 3.0],
+            [f64::INFINITY, 2.0, 4.0],
+            [1.0, 2.0, 3.9],
+            GRAB_RELEASE_COMMIT_EPS_M,
+        );
+        assert_eq!(non_finite.len(), 1);
+        assert_eq!(
+            non_finite[0].field_id,
+            alchemy_protocol::edit_field_id::POS_Z
+        );
     }
 }

@@ -90,7 +90,11 @@ pub(crate) fn spawn_input_publisher(
                             ..Default::default()
                         }
                     };
-                    Some(session.signed_intent(Some(&room_token), body))
+                    let ev = session.signed_intent(Some(&room_token), body);
+                    shared
+                        .last_intent_seq
+                        .store(ev.intent_seq, std::sync::atomic::Ordering::Release);
+                    Some(ev)
                 })() else {
                     continue;
                 };
@@ -120,6 +124,21 @@ pub(crate) fn spawn_input_publisher(
                     log::warn!("input publish failed: {err}");
                     // Keep bind_pending so the next Intent still carries room_token.
                     continue;
+                }
+                if event.grab_entity_id != 0 {
+                    shared.note_grab_intent_seq(event.grab_entity_id, event.intent_seq);
+                }
+                for req in shared.drain_grab_release_commits_except(event.grab_entity_id) {
+                    if let Err(err) =
+                        crate::spatial_lens::inspector_edit::publish_grab_release_pos_commit(
+                            &shared, &session, &req,
+                        )
+                    {
+                        log::warn!(
+                            "grab-release SetField POS failed entity={}: {err:#}",
+                            req.entity_id
+                        );
+                    }
                 }
                 if was_bind {
                     if let Ok(mut slot) = shared.intent_session.lock() {

@@ -283,6 +283,8 @@ pub struct HeldGrabState {
     /// Last active world-space target aim; frozen while Context Radial is open so radial aiming
     /// never whips the held entity around.
     pub last_world_aim: Vec3,
+    /// Entity display position at Grab begin (Scene Store release Commit baseline · #565).
+    pub start_xyz: [f64; 3],
 }
 
 fn clamp_grab_distance(distance: f32) -> f32 {
@@ -409,6 +411,9 @@ fn build_held_grab_state(
             }
         })
         .unwrap_or(Vec3::ZERO);
+    let start_xyz = matched_pose
+        .map(|pose| [pose.x as f64, pose.y as f64, pose.z as f64])
+        .unwrap_or([hit_world.x as f64, hit_world.y as f64, hit_world.z as f64]);
     HeldGrabState {
         entity_id: hit.entity_id,
         hand,
@@ -416,6 +421,7 @@ fn build_held_grab_state(
         local_anchor,
         world_rot,
         last_world_aim: hit_world,
+        start_xyz,
     }
 }
 
@@ -921,7 +927,7 @@ impl XrFrameCore {
         grip_analog: [f32; 2],
         world_hits: [Option<HeldGrabState>; 2],
         gate: GrabGate,
-    ) {
+    ) -> Option<HeldGrabState> {
         let prev = self.grip_held;
         let next = [
             update_grip_hysteresis(prev[0], grip_analog[0]),
@@ -931,8 +937,9 @@ impl XrFrameCore {
 
         match gate {
             GrabGate::Blocked => {
-                if self.held_grab.take().is_some() {
+                if let Some(released) = self.held_grab.take() {
                     log::info!("XR Grab hold release (blocked)");
+                    return Some(released);
                 }
             }
             GrabGate::Frozen => {}
@@ -941,8 +948,9 @@ impl XrFrameCore {
                     if !next[hand_index(held.hand)] {
                         self.held_grab = None;
                         log::info!("XR Grab hold release hand={:?}", held.hand);
+                        return Some(held);
                     }
-                    return;
+                    return None;
                 }
                 for hand in [HandSide::Right, HandSide::Left] {
                     let idx = hand_index(hand);
@@ -955,29 +963,31 @@ impl XrFrameCore {
                                 candidate.entity_id,
                                 candidate.distance
                             );
-                            return;
+                            return None;
                         }
                     }
                 }
             }
         }
+        None
     }
 
     /// Applies world Grab state directly from an [`XrInputSample`], ensuring only
     /// `input.grab` drives Grab (never `input.trigger` or `input.select`) and honoring
     /// Dash / Context / hotswitch-resume gates (#560).
+    /// Returns the released [`HeldGrabState`] when a hold ends (#565).
     fn apply_grab_from_sample(
         &mut self,
         input: &XrInputSample,
         world_hits: [Option<HeldGrabState>; 2],
         resuming_from_yield: bool,
-    ) {
+    ) -> Option<HeldGrabState> {
         let gate = select_grab_gate(
             self.ui.state.open,
             self.context_radial.open,
             resuming_from_yield,
         );
-        self.apply_grab_hold(input.grab, world_hits, gate);
+        self.apply_grab_hold(input.grab, world_hits, gate)
     }
 
     #[cfg(test)]
@@ -1232,7 +1242,42 @@ impl XrFrameCore {
             world_hit_pairs[0].map(|(_, state)| state),
             world_hit_pairs[1].map(|(_, state)| state),
         ];
-        self.apply_grab_from_sample(input, grab_candidates, resuming_from_yield);
+        let prev_held_id = self.held_grab.map(|h| h.entity_id);
+        if let Some(released) =
+            self.apply_grab_from_sample(input, grab_candidates, resuming_from_yield)
+        {
+            if !resuming_from_yield {
+                let host_confirmed = shared.local_entity_holder().is_some_and(|mine| {
+                    shared
+                        .world
+                        .lock()
+                        .ok()
+                        .and_then(|w| w.entity_holders.get(&released.entity_id).copied())
+                        == Some(mine)
+                });
+                if host_confirmed {
+                    if let Some(end_xyz) = crate::spatial_lens::extract::world_pos_xyz_for_entity(
+                        &shared.epoch,
+                        released.entity_id,
+                    ) {
+                        shared.queue_grab_release_commit(
+                            released.entity_id,
+                            released.start_xyz,
+                            end_xyz,
+                        );
+                    }
+                }
+            }
+        } else if prev_held_id.is_none() {
+            if let Some(started) = self.held_grab.as_mut() {
+                if let Some(epoch_xyz) = crate::spatial_lens::extract::world_pos_xyz_for_entity(
+                    &shared.epoch,
+                    started.entity_id,
+                ) {
+                    started.start_xyz = epoch_xyz;
+                }
+            }
+        }
         if !self.ui.state.open && !self.context_radial.open && !resuming_from_yield {
             if let Some(held) = self.held_grab.as_mut() {
                 apply_stick_grab_manipulate(held, input.stick[hand_index(held.hand)], dt);
@@ -2355,6 +2400,7 @@ mod tests {
             local_anchor: Vec3::new(0.1, 0.0, 0.2),
             world_rot: Quat::IDENTITY,
             last_world_aim: Vec3::new(0.0, 1.0, -2.0),
+            start_xyz: [0.0, 1.0, -2.0],
         }
     }
 
@@ -2840,6 +2886,7 @@ mod tests {
             local_anchor: Vec3::ZERO,
             world_rot: Quat::IDENTITY,
             last_world_aim: Vec3::new(0.0, 1.0, -4.0),
+            start_xyz: [0.0, 1.0, -4.0],
         };
         let input = XrInputSample {
             grab: [0.0, 1.0],
@@ -3492,5 +3539,32 @@ mod tests {
             !core.laser.is_ui_press_locked(HandSide::Right),
             "switching active hand must clear inactive hand stickiness/press-lock"
         );
+    }
+
+    #[test]
+    fn apply_grab_hold_returns_released_state_on_normal_and_blocked_only() {
+        let mut core = core_for_logic_tests();
+        let active = select_grab_gate(false, false, false);
+        let frozen = select_grab_gate(false, true, false);
+        let blocked = select_grab_gate(true, false, false);
+
+        assert!(core
+            .apply_grab_hold([0.0, 1.0], [None, Some(sample_grab(7))], active)
+            .is_none());
+        assert!(core
+            .apply_grab_hold([0.0, 0.0], [None, None], frozen)
+            .is_none());
+        assert_eq!(core.held_grab(), Some(7));
+
+        let released = core.apply_grab_hold([0.0, 0.0], [None, None], active);
+        assert_eq!(released.map(|r| r.entity_id), Some(7));
+        assert!(core.held_grab().is_none());
+
+        assert!(core
+            .apply_grab_hold([0.0, 1.0], [None, Some(sample_grab(9))], active)
+            .is_none());
+        let blocked_release = core.apply_grab_hold([0.0, 1.0], [None, None], blocked);
+        assert_eq!(blocked_release.map(|r| r.entity_id), Some(9));
+        assert!(core.held_grab().is_none());
     }
 }

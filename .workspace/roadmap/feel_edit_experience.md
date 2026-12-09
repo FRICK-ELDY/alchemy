@@ -116,7 +116,7 @@ Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 | 候補 | 内容 | 注意 |
 |:---|:---|:---|
 | Inspector ネット揮発スクラブ（[x012a](slices/x012a-inspector-net-volatile-scrub.md) **done**） | ドラッグ中 `…/scrub` → host Frame 一時 overlay（他者可視）。離しは従来どおり CRDT/`…/edit` 1 回 | CRDT には載せない。SoftLease/Grab SSoT 非破壊 |
-| Grab 離し姿勢の構造 Commit（未発行） | 物理 Grab 手放しで姿勢を Scene Store へ 1 回確定 | 現行は Epoch/Frame が pose SSoT。必須化は契約変更 |
+| Grab 離し姿勢の構造 Commit（[s-565](slices/world-editing/s-565-grab-release-commit-acked-seq.md) **done**） | Desktop / XR の通常 Grab 手放しで dirty `POS_{X,Y,Z}` をクライアント発 `EditProposal` で Scene Store へ 1 回確定 | 案 A（既存権限・SoftLease 経路）。切断時自動 Commit・回転は非保証 |
 
 ### 4.2 L — Laser（Resonite 流）
 
