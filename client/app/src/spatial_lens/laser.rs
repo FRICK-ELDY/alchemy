@@ -1,16 +1,17 @@
 //! Resonite-style interaction laser state (x00bd Stickiness / press-lock; x00ea Primary gate;
-//! x00ee Settings ↔ prefs; x00f5 XR smooth wiring).
+//! x00ee Settings ↔ prefs; x00f5 XR smooth wiring; s-554 quadratic Bezier curve).
 //!
 //! Guarantees: angle-modulated smooth + sticky UV lock without heap alloc;
 //! Primary visibility gate (`laser_show_primary_min`, default 0.1) separate from Grab≈0.7;
 //! Settings-exposed fields + clamp/step for L1 prefs UI;
 //! XR session applies `update_smoothed_direction` to world/UI beam aim (x00f5);
+//! quadratic Bezier curve helper (`QuadraticBezier3`) from muzzle raw aim → smoothed/locked tip (s-554);
 //! Default baseline（Alchemy XR/Dash 体感）: Smooth **0**（生向きパススルー）/
 //! Start 0° / End 18° / Exp 1.8 / Mul 8 / Stick 0（Reset 先もこの値）。
 //! `SmoothSpeed <= 0` → raw パススルー。レゾマガの「全フィールド 0」は Resonite 出荷既定と
 //! みなさない（不正確の可能性）。Resonite 実機プリセットは未ピン止め。
-//! Non-guarantees: bezier laser draw; haptics; double-click;
-//! Desktop beam overlay when `show_lasers_in_desktop_mode` (→ L3); XR Stickiness 本配線.
+//! Non-guarantees: haptics; double-click;
+//! Desktop beam overlay when `show_lasers_in_desktop_mode` (#556); XR Stickiness 本配線 (#556).
 //! Inspector POS scrub UV is **not** driven by this module (Desktop uses panel hit /
 //! `last_uv`; press-lock here stays for Hierarchy/click stickiness · x00f2).
 
@@ -334,6 +335,153 @@ impl HandLaserState {
     }
 }
 
+/// Fraction of `|target - origin|` placed along `raw_dir` for the quadratic Bezier control point.
+///
+/// At 0.5, when `raw_dir` aligns with `target - origin`, the curve reduces cleanly to a straight
+/// line with uniform parameterization; when they diverge, the beam exits along `raw_dir` and
+/// bends smoothly like a fishing rod into `target`.
+pub const LASER_BEZIER_CONTROL_RATIO: f32 = 0.5;
+
+/// 3D quadratic Bezier curve representing a flexed interaction laser beam (s-554).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QuadraticBezier3 {
+    /// Muzzle position (P0).
+    pub origin: [f32; 3],
+    /// Control point along raw aim direction (P1).
+    pub control: [f32; 3],
+    /// Smoothed hit point or locked grab anchor (P2).
+    pub target: [f32; 3],
+}
+
+impl QuadraticBezier3 {
+    /// Builds a curve that exits `origin` along `raw_dir` and lands at `target`.
+    ///
+    /// Falls back to a straight line (midpoint control) when `raw_dir` is near-zero or
+    /// non-finite, or when `origin` and `target` coincide. Non-finite inputs are replaced
+    /// with zero so downstream geometry never receives NaN/Inf.
+    #[must_use]
+    pub fn from_raw_aim(origin: [f32; 3], raw_dir: [f32; 3], target: [f32; 3]) -> Self {
+        let origin = sanitize_vec3(origin);
+        let target = sanitize_vec3(target);
+        let midpoint = [
+            origin[0] * 0.5 + target[0] * 0.5,
+            origin[1] * 0.5 + target[1] * 0.5,
+            origin[2] * 0.5 + target[2] * 0.5,
+        ];
+        let dx = target[0] - origin[0];
+        let dy = target[1] - origin[1];
+        let dz = target[2] - origin[2];
+        let chord_len_sq = dx * dx + dy * dy + dz * dz;
+        if !chord_len_sq.is_finite() || chord_len_sq < 1e-12 {
+            return Self {
+                origin,
+                control: midpoint,
+                target,
+            };
+        }
+        let chord_len = chord_len_sq.sqrt();
+        let dir_finite = raw_dir[0].is_finite() && raw_dir[1].is_finite() && raw_dir[2].is_finite();
+        let dir_len_sq =
+            raw_dir[0] * raw_dir[0] + raw_dir[1] * raw_dir[1] + raw_dir[2] * raw_dir[2];
+        if !dir_finite || !dir_len_sq.is_finite() || dir_len_sq < 1e-12 {
+            return Self {
+                origin,
+                control: midpoint,
+                target,
+            };
+        }
+        let scale = (chord_len * LASER_BEZIER_CONTROL_RATIO) / dir_len_sq.sqrt();
+        let control = [
+            origin[0] + raw_dir[0] * scale,
+            origin[1] + raw_dir[1] * scale,
+            origin[2] + raw_dir[2] * scale,
+        ];
+        let control = if control.iter().all(|c| c.is_finite()) {
+            control
+        } else {
+            midpoint
+        };
+        Self {
+            origin,
+            control,
+            target,
+        }
+    }
+
+    /// Evaluates the curve at `t` clamped to `[0, 1]`.
+    #[must_use]
+    pub fn sample(self, t: f32) -> [f32; 3] {
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let u = 1.0 - t;
+        let w0 = u * u;
+        let w1 = 2.0 * u * t;
+        let w2 = t * t;
+        [
+            w0 * self.origin[0] + w1 * self.control[0] + w2 * self.target[0],
+            w0 * self.origin[1] + w1 * self.control[1] + w2 * self.target[1],
+            w0 * self.origin[2] + w1 * self.control[2] + w2 * self.target[2],
+        ]
+    }
+
+    /// Evaluates the unnormalized derivative `B'(t)` at `t` clamped to `[0, 1]`.
+    ///
+    /// Falls back to `target - origin` (or `[0, 0, -1]` if non-finite) when the local
+    /// derivative is degenerate or overflows.
+    #[must_use]
+    pub fn tangent(self, t: f32) -> [f32; 3] {
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let u = 1.0 - t;
+        let d0x = self.control[0] - self.origin[0];
+        let d0y = self.control[1] - self.origin[1];
+        let d0z = self.control[2] - self.origin[2];
+        let d1x = self.target[0] - self.control[0];
+        let d1y = self.target[1] - self.control[1];
+        let d1z = self.target[2] - self.control[2];
+        let tx = 2.0 * u * d0x + 2.0 * t * d1x;
+        let ty = 2.0 * u * d0y + 2.0 * t * d1y;
+        let tz = 2.0 * u * d0z + 2.0 * t * d1z;
+        let len_sq = tx * tx + ty * ty + tz * tz;
+        if tx.is_finite()
+            && ty.is_finite()
+            && tz.is_finite()
+            && len_sq.is_finite()
+            && len_sq >= 1e-12
+        {
+            return [tx, ty, tz];
+        }
+        let cx = self.target[0] - self.origin[0];
+        let cy = self.target[1] - self.origin[1];
+        let cz = self.target[2] - self.origin[2];
+        let chord_sq = cx * cx + cy * cy + cz * cz;
+        if cx.is_finite()
+            && cy.is_finite()
+            && cz.is_finite()
+            && chord_sq.is_finite()
+            && chord_sq >= 1e-12
+        {
+            [cx, cy, cz]
+        } else {
+            [0.0, 0.0, -1.0]
+        }
+    }
+}
+
+fn sanitize_vec3(v: [f32; 3]) -> [f32; 3] {
+    [
+        if v[0].is_finite() { v[0] } else { 0.0 },
+        if v[1].is_finite() { v[1] } else { 0.0 },
+        if v[2].is_finite() { v[2] } else { 0.0 },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,5 +675,61 @@ mod tests {
         assert_eq!(cfg.laser_smooth_speed, d.laser_smooth_speed);
         assert_eq!(cfg.laser_stickiness, d.laser_stickiness);
         assert_eq!(cfg, cfg); // PartialEq stable after clamp
+    }
+
+    #[test]
+    fn bezier_straight_when_raw_aligns_with_target() {
+        let curve =
+            QuadraticBezier3::from_raw_aim([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, -4.0]);
+        let mid = curve.sample(0.5);
+        assert!(mid[0].abs() < 1e-5 && mid[1].abs() < 1e-5);
+        assert!((mid[2] - (-2.0)).abs() < 1e-5);
+        assert_eq!(curve.sample(0.0), [0.0, 0.0, 0.0]);
+        assert_eq!(curve.sample(1.0), [0.0, 0.0, -4.0]);
+    }
+
+    #[test]
+    fn bezier_bends_toward_raw_aim_and_lands_on_target() {
+        // Muzzle already swung toward +X while smoothed/locked tip is still at -Z.
+        let curve =
+            QuadraticBezier3::from_raw_aim([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -2.0]);
+        assert_eq!(curve.sample(0.0), [0.0, 0.0, 0.0]);
+        assert_eq!(curve.sample(1.0), [0.0, 0.0, -2.0]);
+        let mid = curve.sample(0.5);
+        // Midpoint bows toward +X (raw aim) while staying between z=0 and z=-2.
+        assert!(mid[0] > 0.4, "mid={mid:?}");
+        assert!(mid[2] < -0.4 && mid[2] > -1.0, "mid={mid:?}");
+        // Tangent at origin aligns with raw_dir (+X).
+        let t0 = curve.tangent(0.0);
+        assert!(t0[0] > 0.0 && t0[1].abs() < 1e-5 && t0[2].abs() < 1e-5);
+    }
+
+    #[test]
+    fn bezier_handles_degenerate_and_non_finite_inputs() {
+        let zero_dir =
+            QuadraticBezier3::from_raw_aim([1.0, 2.0, 3.0], [0.0, 0.0, 0.0], [1.0, 2.0, 1.0]);
+        let mid = zero_dir.sample(0.5);
+        assert!((mid[2] - 2.0).abs() < 1e-5);
+
+        let nan_in = QuadraticBezier3::from_raw_aim(
+            [f32::NAN, 0.0, 0.0],
+            [0.0, f32::INFINITY, 0.0],
+            [0.0, 0.0, -1.0],
+        );
+        let p = nan_in.sample(0.5);
+        assert!(p.iter().all(|c| c.is_finite()));
+        let t = nan_in.tangent(f32::NAN);
+        assert!(t.iter().all(|c| c.is_finite()));
+
+        // Extreme finite coordinates must not overflow midpoint or tangent to Inf.
+        let huge = QuadraticBezier3::from_raw_aim(
+            [-f32::MAX * 0.75, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [f32::MAX * 0.75, 0.0, 0.0],
+        );
+        assert!(huge.control.iter().all(|c| c.is_finite()));
+        assert!(huge.tangent(0.0).iter().all(|c| c.is_finite()));
+        assert!(huge.tangent(0.5).iter().all(|c| c.is_finite()));
+        assert!(huge.tangent(1.0).iter().all(|c| c.is_finite()));
     }
 }

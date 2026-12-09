@@ -19,7 +19,7 @@ use openxr as xr;
 
 use super::super::hotswitch::{HotswitchConfig, HotswitchController};
 use super::core::XrFrameCore;
-use super::input::openxr_pose_to_isometry;
+use super::input::{openxr_pose_to_isometry, LASER_RADIUS};
 use super::math::{projection_from_fov_default, view_from_pose};
 use super::render_model::{enable_if_available, RenderModelCache};
 use super::sample::{XrEyeView, XrInputSample};
@@ -419,7 +419,9 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
 
         let floor_model = draw.floor_model;
         let highlight = draw.highlight;
-        let laser_draw = draw.laser_model;
+        let laser_ready = draw
+            .laser_beam
+            .is_some_and(|curve| overlays.prepare_laser_curve(curve, LASER_RADIUS));
 
         for eye in 0..VIEW_COUNT as usize {
             let view_stage = view_from_pose(views[eye].pose);
@@ -471,17 +473,15 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                     proj,
                 );
             }
-            if let Some(model) = laser_draw {
-                overlays.draw_laser(
+            if laser_ready {
+                overlays.draw_prepared_laser_curve(
                     &mut encoder,
                     &eyes[eye],
                     depths[eye],
                     view_proj_stage,
-                    model,
                 );
             }
             bridge.queue().submit(Some(encoder.finish()));
-            overlays.recycle_solid_scratch();
         }
 
         let _ = bridge.device().poll(wgpu::Maintain::Wait);

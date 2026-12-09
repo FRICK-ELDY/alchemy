@@ -101,6 +101,7 @@ fn local_half_extents(half: f32, pose: EntityPose) -> Vec3 {
 }
 
 /// Nearest grabbable box along `ray` (caller pre-filters the set; uniform Manifest half).
+#[cfg(test)]
 pub fn ray_hit_grabbable_boxes(
     ray: Ray,
     boxes: &[(u32, EntityPose)],
@@ -204,6 +205,7 @@ pub fn screen_cursor_ray(mx: f32, my: f32, width: f32, height: f32, view: Mat4, 
 }
 
 /// Convenience: hit using default [`BOX_HALF_EXTENT`].
+#[cfg(test)]
 pub fn pick_grabbable(ray: Ray, boxes: &[(u32, EntityPose)]) -> Option<BoxHit> {
     ray_hit_grabbable_boxes(ray, boxes, BOX_HALF_EXTENT)
 }

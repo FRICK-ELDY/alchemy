@@ -6,11 +6,19 @@
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
+use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::{CpuSubmesh, CpuTexturedMesh};
+use crate::spatial_lens::QuadraticBezier3;
 
 pub const LASER_COLOR: [f32; 4] = [0.15, 0.95, 1.0, 1.0];
+
+/// Segment count for the quadratic Bezier laser tube (s-554).
+pub const LASER_BEZIER_SEGMENTS: usize = 16;
+const LASER_CURVE_RINGS: usize = LASER_BEZIER_SEGMENTS + 1;
+const LASER_CURVE_SIDES: usize = 4;
+pub(crate) const LASER_CURVE_VERTICES: usize = LASER_CURVE_RINGS * LASER_CURVE_SIDES;
+const LASER_CURVE_INDICES: usize = LASER_BEZIER_SEGMENTS * LASER_CURVE_SIDES * 6;
 
 const TEX_WGSL: &str = r#"
 struct Uniforms {
@@ -109,12 +117,19 @@ pub struct XrOverlays {
     tex_pipeline: wgpu::RenderPipeline,
     flat_pipeline: wgpu::RenderPipeline,
     tex_bgl: wgpu::BindGroupLayout,
+    #[cfg(feature = "xr-emulator")]
     flat_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white_tex: wgpu::Texture,
     white_view: wgpu::TextureView,
-    laser_mesh: GpuMesh,
+    #[cfg(feature = "xr-emulator")]
+    proxy_box_mesh: GpuMesh,
+    laser_curve_vbo: wgpu::Buffer,
+    laser_curve_ibo: wgpu::Buffer,
+    laser_curve_ubo: wgpu::Buffer,
+    laser_curve_bg: wgpu::BindGroup,
     /// Owned UBO/BG for in-flight `draw_solid` commands (cleared after submit).
+    #[cfg(feature = "xr-emulator")]
     solid_keep: std::sync::Mutex<Vec<(wgpu::Buffer, wgpu::BindGroup)>>,
 }
 
@@ -279,7 +294,10 @@ impl XrOverlays {
         let (white_tex, white_view) =
             create_rgba_texture(&device, &queue, &[255, 255, 255, 255], 1, 1);
 
-        let laser_mesh = upload_pos_mesh(&device, &laser_beam_submesh())?;
+        #[cfg(feature = "xr-emulator")]
+        let proxy_box_mesh = upload_pos_mesh(&device, &unit_proxy_box_submesh())?;
+        let (laser_curve_vbo, laser_curve_ibo, laser_curve_ubo, laser_curve_bg) =
+            create_laser_curve_resources(&device, &flat_bgl);
 
         Ok(Self {
             device,
@@ -287,16 +305,24 @@ impl XrOverlays {
             tex_pipeline,
             flat_pipeline,
             tex_bgl,
+            #[cfg(feature = "xr-emulator")]
             flat_bgl,
             sampler,
             white_tex,
             white_view,
-            laser_mesh,
+            #[cfg(feature = "xr-emulator")]
+            proxy_box_mesh,
+            laser_curve_vbo,
+            laser_curve_ibo,
+            laser_curve_ubo,
+            laser_curve_bg,
+            #[cfg(feature = "xr-emulator")]
             solid_keep: std::sync::Mutex::new(Vec::new()),
         })
     }
 
     /// Drop ephemeral solid UBO/BG after the encoder that used them has been submitted.
+    #[cfg(feature = "xr-emulator")]
     pub fn recycle_solid_scratch(&self) {
         if let Ok(mut slot) = self.solid_keep.lock() {
             slot.clear();
@@ -388,28 +414,45 @@ impl XrOverlays {
         });
     }
 
-    pub fn draw_laser(
+    /// Uploads the stage-space Bezier tube vertices once per frame before the per-eye loop (s-554).
+    ///
+    /// Returns `true` when the curve is finite and non-degenerate and ready for
+    /// [`Self::draw_prepared_laser_curve`].
+    pub fn prepare_laser_curve(&self, curve: QuadraticBezier3, radius: f32) -> bool {
+        if !laser_curve_is_drawable(curve, radius) {
+            return false;
+        }
+        let verts = build_laser_curve_vertices(curve, radius);
+        self.queue
+            .write_buffer(&self.laser_curve_vbo, 0, bytemuck::cast_slice(&verts));
+        true
+    }
+
+    /// Draws the curve uploaded by [`Self::prepare_laser_curve`] for one eye's `view_proj` (s-554).
+    ///
+    /// Callers submit one encoder per eye before writing the next eye's `view_proj`, so reusing
+    /// the pre-allocated UBO avoids per-frame GPU buffer allocations without eye races.
+    pub fn draw_prepared_laser_curve(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
         view_proj: Mat4,
-        model: Mat4,
     ) {
-        self.draw_solid(
-            encoder,
-            color_view,
-            depth_view,
-            view_proj,
-            model,
-            LASER_COLOR,
-        );
+        write_uniforms(&self.queue, &self.laser_curve_ubo, view_proj, LASER_COLOR);
+        let mut pass = begin_load_pass(encoder, color_view, depth_view, "xr-overlay-laser-curve");
+        pass.set_pipeline(&self.flat_pipeline);
+        pass.set_bind_group(0, &self.laser_curve_bg, &[]);
+        pass.set_vertex_buffer(0, self.laser_curve_vbo.slice(..));
+        pass.set_index_buffer(self.laser_curve_ibo.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..LASER_CURVE_INDICES as u32, 0, 0..1);
     }
 
-    /// Flat-shaded proxy mesh (laser unit box). Used by XR laser + emulator hand proxies.
+    /// Flat-shaded proxy mesh (unit box). Used by XR emulator hand proxies.
     ///
     /// Each call creates a fresh uniform buffer so multiple solids in one encoder keep
     /// distinct transforms/colors. Call [`Self::recycle_solid_scratch`] after submit.
+    #[cfg(feature = "xr-emulator")]
     pub fn draw_solid(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -443,9 +486,9 @@ impl XrOverlays {
             let mut pass = begin_load_pass(encoder, color_view, depth_view, "xr-overlay-solid");
             pass.set_pipeline(&self.flat_pipeline);
             pass.set_bind_group(0, &bg, &[]);
-            pass.set_vertex_buffer(0, self.laser_mesh.vbo.slice(..));
-            pass.set_index_buffer(self.laser_mesh.ibo.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.laser_mesh.index_count, 0, 0..1);
+            pass.set_vertex_buffer(0, self.proxy_box_mesh.vbo.slice(..));
+            pass.set_index_buffer(self.proxy_box_mesh.ibo.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.proxy_box_mesh.index_count, 0, 0..1);
         }
         if let Ok(mut slot) = self.solid_keep.lock() {
             slot.push((uniform, bg));
@@ -558,6 +601,7 @@ fn upload_textured_mesh(device: &wgpu::Device, sub: &CpuSubmesh) -> Result<GpuMe
     })
 }
 
+#[cfg(feature = "xr-emulator")]
 fn upload_pos_mesh(device: &wgpu::Device, sub: &CpuSubmesh) -> Result<GpuMesh> {
     use wgpu::util::DeviceExt;
     let vbo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -577,8 +621,9 @@ fn upload_pos_mesh(device: &wgpu::Device, sub: &CpuSubmesh) -> Result<GpuMesh> {
     })
 }
 
-/// Unit box along local -Z from z=0 to z=-1.
-fn laser_beam_submesh() -> CpuSubmesh {
+/// Unit box along local -Z from z=0 to z=-1 (emulator hand proxy).
+#[cfg(feature = "xr-emulator")]
+fn unit_proxy_box_submesh() -> CpuSubmesh {
     let positions = vec![
         [-0.5, -0.5, 0.0],
         [0.5, -0.5, 0.0],
@@ -600,5 +645,224 @@ fn laser_beam_submesh() -> CpuSubmesh {
         base_color: None,
         base_color_factor: LASER_COLOR,
         node_index: 0,
+    }
+}
+
+fn create_laser_curve_resources(
+    device: &wgpu::Device,
+    flat_bgl: &wgpu::BindGroupLayout,
+) -> (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
+    use wgpu::util::DeviceExt;
+    let vbo = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("xr-overlay-laser-curve-vbo"),
+        size: (LASER_CURVE_VERTICES * std::mem::size_of::<[f32; 3]>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let indices = laser_curve_indices();
+    let ibo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("xr-overlay-laser-curve-ibo"),
+        contents: bytemuck::cast_slice(&indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    let ubo = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("xr-overlay-laser-curve-ubo"),
+        size: std::mem::size_of::<OverlayUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("xr-overlay-laser-curve-bg"),
+        layout: flat_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ubo.as_entire_binding(),
+        }],
+    });
+    (vbo, ibo, ubo, bg)
+}
+
+fn laser_curve_indices() -> [u32; LASER_CURVE_INDICES] {
+    let mut out = [0u32; LASER_CURVE_INDICES];
+    let mut cursor = 0;
+    for seg in 0..LASER_BEZIER_SEGMENTS {
+        let a = (seg * LASER_CURVE_SIDES) as u32;
+        let b = ((seg + 1) * LASER_CURVE_SIDES) as u32;
+        for side in 0..LASER_CURVE_SIDES {
+            let next = ((side + 1) % LASER_CURVE_SIDES) as u32;
+            let s = side as u32;
+            let a0 = a + s;
+            let a1 = a + next;
+            let b0 = b + s;
+            let b1 = b + next;
+            out[cursor] = a0;
+            out[cursor + 1] = a1;
+            out[cursor + 2] = b1;
+            out[cursor + 3] = a0;
+            out[cursor + 4] = b1;
+            out[cursor + 5] = b0;
+            cursor += 6;
+        }
+    }
+    out
+}
+
+fn basis_from_tangent(tan: Vec3) -> (Vec3, Vec3) {
+    let ref_up = if tan.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let right = tan.cross(ref_up).normalize_or_zero();
+    let up = right.cross(tan).normalize_or_zero();
+    (right, up)
+}
+
+fn laser_curve_is_drawable(curve: QuadraticBezier3, radius: f32) -> bool {
+    if !radius.is_finite() || radius <= 0.0 {
+        return false;
+    }
+    if !curve.origin.iter().all(|c| c.is_finite())
+        || !curve.control.iter().all(|c| c.is_finite())
+        || !curve.target.iter().all(|c| c.is_finite())
+    {
+        return false;
+    }
+    let span = Vec3::from_array(curve.target) - Vec3::from_array(curve.origin);
+    let len_sq = span.length_squared();
+    span.is_finite() && len_sq.is_finite() && len_sq >= 1e-8
+}
+
+/// Generates a 4-sided tube along `curve` in stage space without heap allocation (s-554).
+///
+/// Uses parallel transport between adjacent tangents so the cross-section never flips
+/// when the laser sweeps past ±Y poles.
+pub(crate) fn build_laser_curve_vertices(
+    curve: QuadraticBezier3,
+    radius: f32,
+) -> [[f32; 3]; LASER_CURVE_VERTICES] {
+    let mut verts = [[0.0f32; 3]; LASER_CURVE_VERTICES];
+    let chord = Vec3::from_array(curve.target) - Vec3::from_array(curve.origin);
+    let chord_len_sq = chord.length_squared();
+    let fallback_tan = if chord.is_finite() && chord_len_sq.is_finite() && chord_len_sq > 1e-12 {
+        chord.normalize()
+    } else {
+        Vec3::NEG_Z
+    };
+
+    let mut prev_tan = Vec3::ZERO;
+    let mut right = Vec3::X;
+
+    for ring in 0..LASER_CURVE_RINGS {
+        let t = ring as f32 / LASER_BEZIER_SEGMENTS as f32;
+        let center = Vec3::from_array(curve.sample(t));
+        let raw_tan = Vec3::from_array(curve.tangent(t));
+        let raw_tan_len_sq = raw_tan.length_squared();
+        let tan = if raw_tan.is_finite() && raw_tan_len_sq.is_finite() && raw_tan_len_sq > 1e-12 {
+            raw_tan.normalize()
+        } else {
+            fallback_tan
+        };
+
+        let up = if ring == 0 {
+            let (r, u) = basis_from_tangent(tan);
+            right = r;
+            u
+        } else {
+            let dot = prev_tan.dot(tan).clamp(-1.0, 1.0);
+            if dot < -0.999 {
+                let (r, u) = basis_from_tangent(tan);
+                right = r;
+                u
+            } else {
+                let transported = Quat::from_rotation_arc(prev_tan, tan) * right;
+                let u = transported.cross(tan).normalize_or_zero();
+                if u.length_squared() > 1e-12 {
+                    right = tan.cross(u).normalize_or_zero();
+                    u
+                } else {
+                    let (r, u) = basis_from_tangent(tan);
+                    right = r;
+                    u
+                }
+            }
+        };
+        prev_tan = tan;
+
+        let rx = right * radius;
+        let uy = up * radius;
+        let base = ring * LASER_CURVE_SIDES;
+        verts[base] = (center - rx - uy).to_array();
+        verts[base + 1] = (center + rx - uy).to_array();
+        verts[base + 2] = (center + rx + uy).to_array();
+        verts[base + 3] = (center - rx + uy).to_array();
+    }
+    verts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ring_centroid(verts: &[[f32; 3]; LASER_CURVE_VERTICES], ring: usize) -> Vec3 {
+        let base = ring * LASER_CURVE_SIDES;
+        let mut sum = Vec3::ZERO;
+        for i in 0..LASER_CURVE_SIDES {
+            sum += Vec3::from_array(verts[base + i]);
+        }
+        sum / LASER_CURVE_SIDES as f32
+    }
+
+    #[test]
+    fn laser_curve_vertices_match_endpoints_and_bend_at_mid() {
+        let curve =
+            QuadraticBezier3::from_raw_aim([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, -2.0]);
+        let radius = 0.004;
+        let verts = build_laser_curve_vertices(curve, radius);
+        assert!(verts.iter().all(|v| v.iter().all(|c| c.is_finite())));
+
+        let start = ring_centroid(&verts, 0);
+        let end = ring_centroid(&verts, LASER_BEZIER_SEGMENTS);
+        let mid = ring_centroid(&verts, LASER_BEZIER_SEGMENTS / 2);
+        assert!((start - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-5);
+        assert!((end - Vec3::new(0.0, 1.0, -2.0)).length() < 1e-5);
+        assert!(mid.x > 0.4, "expected bend toward +X, mid={mid:?}");
+
+        // Corner distance from ring center equals sqrt(2) * radius.
+        let corner0 = Vec3::from_array(verts[0]);
+        let expected_corner = radius * std::f32::consts::SQRT_2;
+        assert!(
+            ((corner0 - start).length() - expected_corner).abs() < 1e-5,
+            "corner distance mismatch"
+        );
+    }
+
+    #[test]
+    fn laser_curve_vertices_handle_vertical_and_reversal_curves() {
+        for (raw_dir, target) in [
+            ([0.0, 1.0, 0.0], [0.0, 3.0, 0.0]),
+            ([0.0, -1.0, 0.0], [0.0, 3.0, 0.0]),
+            ([0.0, 0.0, 1.0], [0.0, 0.0, -2.0]),
+        ] {
+            let curve = QuadraticBezier3::from_raw_aim([0.0, 0.0, 0.0], raw_dir, target);
+            let verts = build_laser_curve_vertices(curve, 0.005);
+            assert!(verts.iter().all(|v| v.iter().all(|c| c.is_finite())));
+        }
+    }
+
+    #[test]
+    fn laser_curve_indices_in_bounds() {
+        let idx = laser_curve_indices();
+        assert!(idx.iter().all(|&i| (i as usize) < LASER_CURVE_VERTICES));
+    }
+
+    #[test]
+    fn laser_curve_drawable_rejects_non_finite_control_or_radius() {
+        let valid =
+            QuadraticBezier3::from_raw_aim([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, -2.0]);
+        assert!(laser_curve_is_drawable(valid, 0.004));
+        assert!(!laser_curve_is_drawable(valid, 0.0));
+        assert!(!laser_curve_is_drawable(valid, f32::NAN));
+        let bad_ctrl = QuadraticBezier3 {
+            control: [0.0, f32::NAN, 0.0],
+            ..valid
+        };
+        assert!(!laser_curve_is_drawable(bad_ctrl, 0.004));
     }
 }

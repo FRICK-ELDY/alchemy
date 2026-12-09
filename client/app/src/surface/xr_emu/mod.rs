@@ -277,7 +277,9 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
 
         let floor_model = draw.floor_model;
         let highlight = draw.highlight;
-        let laser_draw = draw.laser_model;
+        let laser_ready = draw.laser_beam.is_some_and(|curve| {
+            overlays.prepare_laser_curve(curve, crate::surface::xr::input::LASER_RADIUS)
+        });
 
         for (color, depth, eye) in eye_passes {
             let (pos, ori) = eye.pose;
@@ -323,8 +325,8 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
             if draw.draw_ui_panels && !frame_core.ui_upload_headers.is_empty() {
                 spatial_lens_gpu.draw(&mut encoder, &offer.queue, color, depth, view_stage, proj);
             }
-            if let Some(model) = laser_draw {
-                overlays.draw_laser(&mut encoder, color, depth, view_proj_stage, model);
+            if laser_ready {
+                overlays.draw_prepared_laser_curve(&mut encoder, color, depth, view_proj_stage);
             }
             offer.queue.submit(Some(encoder.finish()));
             overlays.recycle_solid_scratch();

@@ -13,21 +13,21 @@ use glam::{Mat4, Quat, Vec3};
 
 use super::input::{
     aim_orient_from_smoothed_dir, classify_context_board_ray, freeze_context_board,
-    laser_length_context_board, laser_length_dash_keyboard_candidates, laser_length_world,
-    laser_model, pick_open_dash_ui_board, pose_to_ray, ContextBoardRayHit, Ray, UiBoardHitKind,
+    laser_length_context_board, laser_length_dash_keyboard_candidates, laser_length_from_world_hit,
+    pick_open_dash_ui_board, pose_to_ray, ContextBoardRayHit, Ray, UiBoardHitKind,
 };
 use super::loco::{combine_turn_axes, intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
 use super::sample::XrInputSample;
 use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialState, HandSide};
-use crate::scene::{MoveIntent, SharedState, BOX_HALF_EXTENT};
-use crate::spatial_lens::{HandLaserState, InteractionLaserConfig};
+use crate::scene::{EntityPose, MoveIntent, SharedState, BOX_HALF_EXTENT};
+use crate::spatial_lens::{HandLaserState, InteractionLaserConfig, QuadraticBezier3};
 use crate::system_ui::dash_panel::{
     context_board_world_matrix, DashPanelPack, QUAD_HEIGHT, QUAD_WIDTH,
 };
 use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::{InventoryPeerRequest, SystemUi, UiAction, WorldsPeerRequest};
 use crate::turn::{update_turn_yaw, TURN_DEADZONE};
-use crate::world_hit::ray_hit_grabbable_boxes_with_extents;
+use crate::world_hit::{ray_hit_grabbable_boxes_with_extents, BoxHit, MAX_HIT_DISTANCE};
 
 pub const UI_CANVAS_W: u32 = 960;
 pub const UI_CANVAS_H: u32 = 540;
@@ -151,12 +151,185 @@ fn ray_to_world(stage_ray: Ray, floor_model: Mat4) -> Ray {
     Ray { origin, dir }
 }
 
+/// Minimum clamp distance for laser-tip grab (meters) so zero-distance hits stay stable.
+const MIN_GRAB_DISTANCE: f32 = 0.05;
+
+/// Active XR world grab state: target entity, owning hand, laser distance, unscaled local anchor,
+/// and frozen world aim (s-554).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldGrabState {
+    pub entity_id: u32,
+    pub hand: HandSide,
+    pub distance: f32,
+    /// Grab contact offset in the entity's unscaled local frame (multiplied by `pose.scale()`).
+    pub local_anchor: Vec3,
+    /// Last active world-space target aim; frozen while Context Radial is open so radial aiming
+    /// never whips the held entity around.
+    pub last_world_aim: Vec3,
+}
+
+fn clamp_grab_distance(distance: f32) -> f32 {
+    if distance.is_finite() {
+        distance.clamp(MIN_GRAB_DISTANCE, MAX_HIT_DISTANCE)
+    } else {
+        MIN_GRAB_DISTANCE
+    }
+}
+
+/// Builds [`HeldGrabState`] from a world-space ray hit and the displayed grabbable poses.
+fn build_held_grab_state(
+    hit: BoxHit,
+    hand: HandSide,
+    world_ray: Ray,
+    grabbable_boxes: &[(u32, EntityPose)],
+) -> HeldGrabState {
+    let distance = clamp_grab_distance(hit.t);
+    let hit_world = point_along_ray_clamped(world_ray, distance);
+    let local_anchor = grabbable_boxes
+        .iter()
+        .find(|(id, _)| *id == hit.entity_id)
+        .map(|(_, pose)| {
+            let center = Vec3::new(pose.x, pose.y, pose.z);
+            let rotated = pose.rotation().inverse() * (hit_world - center);
+            let scale = pose.scale();
+            let unscaled = Vec3::new(
+                if scale.x.abs() > 1e-6 {
+                    rotated.x / scale.x
+                } else {
+                    0.0
+                },
+                if scale.y.abs() > 1e-6 {
+                    rotated.y / scale.y
+                } else {
+                    0.0
+                },
+                if scale.z.abs() > 1e-6 {
+                    rotated.z / scale.z
+                } else {
+                    0.0
+                },
+            );
+            if unscaled.is_finite() {
+                unscaled
+            } else {
+                Vec3::ZERO
+            }
+        })
+        .unwrap_or(Vec3::ZERO);
+    HeldGrabState {
+        entity_id: hit.entity_id,
+        hand,
+        distance,
+        local_anchor,
+        last_world_aim: hit_world,
+    }
+}
+
+/// Evaluates `ray.origin + ray.dir * distance` with clamped distance and finite fallback (s-554).
+///
+/// Coordinate-space neutral: callers use it in world space for Grab aim and in stage space
+/// for the held-anchor fallback ray.
+fn point_along_ray_clamped(ray: Ray, distance: f32) -> Vec3 {
+    let dist = clamp_grab_distance(distance);
+    let tip = ray.origin + ray.dir * dist;
+    if tip.is_finite() {
+        tip
+    } else {
+        ray.origin
+    }
+}
+
+/// Resolves the stage-space locked laser tip on the held entity's current display pose (s-554).
+fn grab_anchor_stage_pos(
+    held: HeldGrabState,
+    grabbable_boxes: &[(u32, EntityPose)],
+    floor_model: Mat4,
+    fallback_stage_ray: Ray,
+) -> Vec3 {
+    if let Some((_, pose)) = grabbable_boxes.iter().find(|(id, _)| *id == held.entity_id) {
+        let center = Vec3::new(pose.x, pose.y, pose.z);
+        let anchor_world = center + pose.rotation() * (held.local_anchor * pose.scale());
+        let anchor_stage = floor_model.transform_point3(anchor_world);
+        if anchor_stage.is_finite() {
+            return anchor_stage;
+        }
+    }
+    point_along_ray_clamped(fallback_stage_ray, held.distance)
+}
+
+/// Updates `held_grab` and computes the `(entity_id, world_aim)` to emit in `InputEvent` (s-554).
+///
+/// - While `context_open` is true, `last_world_aim` is frozen so radial selection never swings the
+///   held entity or drops the hold during transient tracking glitches.
+/// - Outside Context Radial, tracking loss on the owning hand clears `held_grab` immediately so
+///   client and host stay in sync instead of sending `GRAB = 0` while retaining a stale local hold.
+fn resolve_held_grab_world_aim(
+    held_grab: &mut Option<HeldGrabState>,
+    context_open: bool,
+    smooth_left: Option<(Vec3, Quat)>,
+    smooth_right: Option<(Vec3, Quat)>,
+    floor_model: Mat4,
+) -> Option<(u32, Vec3)> {
+    let mut held = (*held_grab)?;
+    if context_open {
+        return Some((held.entity_id, held.last_world_aim));
+    }
+    let owning_pose = match held.hand {
+        HandSide::Left => smooth_left,
+        HandSide::Right => smooth_right,
+    };
+    let Some((aim_pos, aim_orient)) = owning_pose else {
+        log::info!(
+            "XR Grab hold release (owning hand {:?} tracking lost)",
+            held.hand
+        );
+        *held_grab = None;
+        return None;
+    };
+    let world_ray = ray_to_world(pose_to_ray(aim_pos, aim_orient), floor_model);
+    let world_tip = point_along_ray_clamped(world_ray, held.distance);
+    held.last_world_aim = world_tip;
+    *held_grab = Some(held);
+    Some((held.entity_id, world_tip))
+}
+
+/// Selects the active hand whose laser should be drawn this frame.
+fn select_laser_hand(
+    context_open: bool,
+    context_owner: Option<HandSide>,
+    held_hand: Option<HandSide>,
+    smooth_left: Option<(Vec3, Quat)>,
+    smooth_right: Option<(Vec3, Quat)>,
+) -> Option<HandSide> {
+    if context_open {
+        match context_owner {
+            Some(HandSide::Left) if smooth_left.is_some() => return Some(HandSide::Left),
+            Some(HandSide::Right) if smooth_right.is_some() => return Some(HandSide::Right),
+            Some(_) => return None,
+            None => {}
+        }
+    } else if let Some(hand) = held_hand {
+        return match hand {
+            HandSide::Left if smooth_left.is_some() => Some(HandSide::Left),
+            HandSide::Right if smooth_right.is_some() => Some(HandSide::Right),
+            _ => None,
+        };
+    }
+    if smooth_right.is_some() {
+        Some(HandSide::Right)
+    } else if smooth_left.is_some() {
+        Some(HandSide::Left)
+    } else {
+        None
+    }
+}
+
 /// CPU-side draw instructions for the OpenXR / emu submit path.
 #[derive(Clone, Copy, Debug)]
 pub struct XrFrameDraw {
     pub floor_model: Mat4,
     pub highlight: Option<u32>,
-    pub laser_model: Option<Mat4>,
+    pub laser_beam: Option<QuadraticBezier3>,
     pub draw_ui_panels: bool,
     #[allow(dead_code)] // Reserved for post-present click timing experiments / emu HUD.
     pub head: (Vec3, Quat),
@@ -184,7 +357,7 @@ pub struct XrFrameCore {
     context_save_corr_seq: u64,
     context_save_owner: Option<HandSide>,
     context_save_started_at: Option<Instant>,
-    held_grab: Option<u32>,
+    held_grab: Option<HeldGrabState>,
     view_yaw: f32,
     snap_armed: bool,
     was_vr_active: bool,
@@ -302,6 +475,7 @@ impl XrFrameCore {
                     self.context_save_correlation = None;
                     self.context_save_started_at = None;
                     if ok {
+                        self.held_grab = None;
                         self.context_radial.close();
                         self.context_board = None;
                         self.context_leave_miss = 0;
@@ -432,7 +606,7 @@ impl XrFrameCore {
     pub fn apply_grab_hold(
         &mut self,
         grab_down: bool,
-        world_hit_id: Option<u32>,
+        world_hit: Option<HeldGrabState>,
         allow_grab: bool,
     ) {
         if !allow_grab {
@@ -441,9 +615,13 @@ impl XrFrameCore {
         }
         if grab_down {
             if self.held_grab.is_none() {
-                self.held_grab = world_hit_id;
-                if let Some(id) = self.held_grab {
-                    log::info!("XR Grab hold begin entity={id}");
+                self.held_grab = world_hit;
+                if let Some(held) = self.held_grab {
+                    log::info!(
+                        "XR Grab hold begin entity={} dist={:.2}",
+                        held.entity_id,
+                        held.distance
+                    );
                 }
             }
         } else if self.held_grab.take().is_some() {
@@ -453,7 +631,7 @@ impl XrFrameCore {
 
     #[cfg(test)]
     pub fn held_grab(&self) -> Option<u32> {
-        self.held_grab
+        self.held_grab.map(|g| g.entity_id)
     }
 
     /// Full active-frame logic. Caller must only invoke this when
@@ -637,14 +815,25 @@ impl XrFrameCore {
         self.context_was_down_l = ctx_l;
         self.context_was_down_r = ctx_r;
 
+        let aim_hand = if smooth_right.is_some() {
+            Some(HandSide::Right)
+        } else if smooth_left.is_some() {
+            Some(HandSide::Left)
+        } else {
+            None
+        };
         let mut smooth_aim_pose = smooth_right.or(smooth_left);
         let mut smooth_owner_aim = match self.context_radial.owner {
             Some(HandSide::Left) => smooth_left,
             Some(HandSide::Right) => smooth_right,
             None => smooth_aim_pose,
         };
-        let world_hit_id = if !self.ui.state.open && !self.context_radial.open {
-            smooth_aim_pose.and_then(|(aim_pos, aim_orient)| {
+        let world_hit_pair = if !self.ui.state.open && !self.context_radial.open {
+            aim_hand.and_then(|hand| {
+                let (aim_pos, aim_orient) = match hand {
+                    HandSide::Left => smooth_left?,
+                    HandSide::Right => smooth_right?,
+                };
                 let stage_ray = pose_to_ray(aim_pos, aim_orient);
                 let world_ray = ray_to_world(stage_ray, floor_model);
                 ray_hit_grabbable_boxes_with_extents(world_ray, &grabbable_boxes, |id| {
@@ -654,11 +843,19 @@ impl XrFrameCore {
                         .copied()
                         .unwrap_or(BOX_HALF_EXTENT)
                 })
-                .map(|h| h.entity_id)
+                .map(|hit| {
+                    (
+                        hit,
+                        build_held_grab_state(hit, hand, world_ray, &grabbable_boxes),
+                    )
+                })
             })
         } else {
             None
         };
+        let world_hit_raw = world_hit_pair.map(|(hit, _)| hit);
+        let world_hit = world_hit_pair.map(|(_, state)| state);
+        let world_hit_id = world_hit.map(|h| h.entity_id);
 
         let select_bool = input.select;
         let trigger_l = input.trigger[0];
@@ -683,17 +880,22 @@ impl XrFrameCore {
             self.context_pending_anchor = None;
         } else if !self.context_radial.open {
             let grab_down = grip_down || select_down_for_ui;
-            self.apply_grab_hold(grab_down, world_hit_id, true);
+            self.apply_grab_hold(grab_down, world_hit, true);
         }
+        let held_intent = resolve_held_grab_world_aim(
+            &mut self.held_grab,
+            self.context_radial.open,
+            smooth_left,
+            smooth_right,
+            floor_model,
+        );
         if let Ok(mut slot) = shared.intent.lock() {
-            if let (Some(id), Some((aim_pos, aim_orient))) = (self.held_grab, smooth_aim_pose) {
-                let world_origin =
-                    ray_to_world(pose_to_ray(aim_pos, aim_orient), floor_model).origin;
+            if let Some((entity_id, world_tip)) = held_intent {
                 slot.buttons |= input_buttons::GRAB;
-                slot.grab_entity_id = id;
-                slot.aim_x = world_origin.x;
-                slot.aim_y = world_origin.y;
-                slot.aim_z = world_origin.z;
+                slot.grab_entity_id = entity_id;
+                slot.aim_x = world_tip.x;
+                slot.aim_y = world_tip.y;
+                slot.aim_z = world_tip.z;
             } else {
                 slot.buttons &= !input_buttons::GRAB;
                 slot.grab_entity_id = 0;
@@ -704,6 +906,7 @@ impl XrFrameCore {
         }
 
         let mut context_save_eid: Option<u32> = None;
+        let mut context_closed_this_frame = false;
         if self.context_radial.open && !self.ui.state.open {
             if self.context_board.is_none() {
                 let late_hand = match self.context_radial.owner {
@@ -735,12 +938,12 @@ impl XrFrameCore {
                     }
                 }
             }
-            let save_ok = self.held_grab.is_some_and(|eid| {
+            let save_ok = self.held_grab.is_some_and(|held| {
                 !self.ui.state.inventory_blocked()
                     && shared
                         .scene_meshes()
                         .iter()
-                        .any(|(id, b)| *id == eid && b.len() == 64)
+                        .any(|(id, b)| *id == held.entity_id && b.len() == 64)
             });
             self.context_radial
                 .set_items(context_radial::build_items(save_ok));
@@ -777,6 +980,7 @@ impl XrFrameCore {
                 }
             }
             if leave_close {
+                context_closed_this_frame = true;
                 self.context_radial.close();
                 self.context_board = None;
                 self.context_leave_miss = 0;
@@ -784,7 +988,7 @@ impl XrFrameCore {
             } else if let ContextEvent::Fired(ContextItemId::Save) =
                 self.context_radial.tick_interaction()
             {
-                context_save_eid = self.held_grab;
+                context_save_eid = self.held_grab.map(|g| g.entity_id);
             }
             if self.context_radial.dirty {
                 context_radial::build_context_view(&mut self.context_view, &self.context_radial);
@@ -825,50 +1029,66 @@ impl XrFrameCore {
             }
         }
 
-        let laser_draw = {
+        let laser_draw = if context_closed_this_frame {
+            // Avoid a 1-frame mismatch where world_hit_raw and grab hold ran while Context was
+            // still open before leave_close cleared context_board.
+            None
+        } else {
             let spatial_laser_cfg = self.ui.state.laser;
-            let laser_aim = if self.context_radial.open {
-                smooth_owner_aim
-            } else {
-                smooth_aim_pose
-            };
-            let laser_primary = match (self.context_radial.open, self.context_radial.owner) {
-                (true, Some(HandSide::Left)) => trigger_l,
-                (true, Some(HandSide::Right)) => trigger_r,
-                _ => {
-                    if aim_right_pose.is_some() {
-                        trigger_r
-                    } else {
-                        trigger_l
-                    }
+            let laser_hand = select_laser_hand(
+                self.context_radial.open,
+                self.context_radial.owner,
+                self.held_grab.map(|g| g.hand),
+                smooth_left,
+                smooth_right,
+            );
+            laser_hand.and_then(|hand| {
+                let (aim_pos, aim_orient) = match hand {
+                    HandSide::Left => smooth_left?,
+                    HandSide::Right => smooth_right?,
+                };
+                let raw_orient = match hand {
+                    HandSide::Left => aim_left_pose.map(|(_, o)| o).unwrap_or(aim_orient),
+                    HandSide::Right => aim_right_pose.map(|(_, o)| o).unwrap_or(aim_orient),
+                };
+                let laser_primary = match hand {
+                    HandSide::Left => trigger_l,
+                    HandSide::Right => trigger_r,
+                };
+                let show_beam = (!self.context_radial.open && self.held_grab.is_some())
+                    || spatial_laser_cfg.beam_visible(laser_primary);
+                if !show_beam {
+                    return None;
                 }
-            };
-            if spatial_laser_cfg.beam_visible(laser_primary) {
-                laser_aim.map(|(aim_pos, aim_orient)| {
-                    let stage_ray = pose_to_ray(aim_pos, aim_orient);
-                    let len = if self.ui.state.open {
-                        laser_length_dash_keyboard_candidates(
-                            head_pos,
-                            head_orient,
-                            stage_ray,
-                            UI_CANVAS_W as f32,
-                            UI_CANVAS_H as f32,
-                            self.ui.keyboard.visible,
-                            self.ui.candidates.visible,
-                        )
-                    } else if let (true, Some((c, o))) =
-                        (self.context_radial.open, self.context_board)
-                    {
-                        laser_length_context_board(c, o, stage_ray)
-                    } else {
-                        let world_ray = ray_to_world(stage_ray, floor_model);
-                        laser_length_world(world_ray, &grabbable_boxes)
-                    };
-                    laser_model(aim_pos, aim_orient, len)
-                })
-            } else {
-                None
-            }
+                let stage_ray = pose_to_ray(aim_pos, aim_orient);
+                let raw_dir = pose_to_ray(aim_pos, raw_orient).dir;
+                let target_stage = if self.ui.state.open {
+                    let len = laser_length_dash_keyboard_candidates(
+                        head_pos,
+                        head_orient,
+                        stage_ray,
+                        UI_CANVAS_W as f32,
+                        UI_CANVAS_H as f32,
+                        self.ui.keyboard.visible,
+                        self.ui.candidates.visible,
+                    );
+                    stage_ray.origin + stage_ray.dir * len
+                } else if let (true, Some((c, o))) = (self.context_radial.open, self.context_board)
+                {
+                    let len = laser_length_context_board(c, o, stage_ray);
+                    stage_ray.origin + stage_ray.dir * len
+                } else if let Some(held) = self.held_grab {
+                    grab_anchor_stage_pos(held, &grabbable_boxes, floor_model, stage_ray)
+                } else {
+                    let len = laser_length_from_world_hit(world_hit_raw);
+                    stage_ray.origin + stage_ray.dir * len
+                };
+                Some(QuadraticBezier3::from_raw_aim(
+                    aim_pos.to_array(),
+                    raw_dir.to_array(),
+                    target_stage.to_array(),
+                ))
+            })
         };
 
         if self.ui.state.open {
@@ -1040,7 +1260,7 @@ impl XrFrameCore {
         );
         let draw_ui_panels = draw_ui_panels || has_nameplates;
 
-        let highlight = self.held_grab.or(world_hit_id);
+        let highlight = self.held_grab.map(|g| g.entity_id).or(world_hit_id);
 
         // Select click (CPU UI) — same timing relative to logic as before present-path move.
         if select_down_for_ui && !self.select_was_down {
@@ -1083,7 +1303,7 @@ impl XrFrameCore {
         XrFrameDraw {
             floor_model,
             highlight,
-            laser_model: laser_draw,
+            laser_beam: laser_draw,
             draw_ui_panels,
             head: (head_pos, head_orient),
             smooth_aim: smooth_aim_pose,
@@ -1500,22 +1720,147 @@ mod tests {
         assert!(!core.ui.state.open);
     }
 
+    fn sample_grab(entity_id: u32) -> HeldGrabState {
+        HeldGrabState {
+            entity_id,
+            hand: HandSide::Right,
+            distance: 2.0,
+            local_anchor: Vec3::new(0.1, 0.0, 0.2),
+            last_world_aim: Vec3::new(0.0, 1.0, -2.0),
+        }
+    }
+
     #[test]
     fn grab_squeeze_threshold_starts_and_releases_hold() {
         let mut core = core_for_logic_tests();
-        core.apply_grab_hold(false, Some(7), true);
+        core.apply_grab_hold(false, Some(sample_grab(7)), true);
         assert!(core.held_grab().is_none());
-        core.apply_grab_hold(true, Some(7), true);
+        core.apply_grab_hold(true, Some(sample_grab(7)), true);
         assert_eq!(core.held_grab(), Some(7));
-        core.apply_grab_hold(false, Some(7), true);
+        // While held, a different hover hit does not steal or reset the held grab.
+        core.apply_grab_hold(true, Some(sample_grab(9)), true);
+        assert_eq!(core.held_grab(), Some(7));
+        core.apply_grab_hold(false, Some(sample_grab(7)), true);
         assert!(core.held_grab().is_none());
     }
 
     #[test]
     fn grab_blocked_when_dash_open_path() {
         let mut core = core_for_logic_tests();
-        core.apply_grab_hold(true, Some(3), false);
+        core.apply_grab_hold(true, Some(sample_grab(3)), false);
         assert!(core.held_grab().is_none());
+    }
+
+    #[test]
+    fn grab_tip_world_aim_moves_with_wrist_rotation() {
+        let origin = Vec3::new(0.0, 1.2, 0.0);
+        let forward = Ray {
+            origin,
+            dir: Vec3::NEG_Z,
+        };
+        let rotated = Ray {
+            origin,
+            dir: Vec3::new(1.0, 0.0, -1.0).normalize(),
+        };
+        let tip_a = point_along_ray_clamped(forward, 3.0);
+        let tip_b = point_along_ray_clamped(rotated, 3.0);
+        assert!((tip_a - Vec3::new(0.0, 1.2, -3.0)).length() < 1e-5);
+        assert!(tip_b.x > 2.0, "tip_b={tip_b:?}");
+        assert!(((tip_b - origin).length() - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn grab_anchor_locks_laser_tip_to_moved_box_pose() {
+        let initial_pose = EntityPose {
+            x: 0.0,
+            y: 1.0,
+            z: -2.0,
+            ..EntityPose::default()
+        };
+        let world_ray = Ray {
+            origin: Vec3::new(0.0, 1.0, 0.0),
+            dir: Vec3::NEG_Z,
+        };
+        let hit = BoxHit {
+            entity_id: 11,
+            t: 1.75,
+        };
+        let held = build_held_grab_state(hit, HandSide::Right, world_ray, &[(11, initial_pose)]);
+        assert!((held.distance - 1.75).abs() < 1e-5);
+        assert!((held.local_anchor - Vec3::new(0.0, 0.0, 0.25)).length() < 1e-5);
+
+        // Box lags behind after wrist swings right and scales up 2x; locked tip stays on box face.
+        let moved_pose = EntityPose {
+            x: 0.8,
+            y: 1.0,
+            z: -1.9,
+            sx: 2.0,
+            sy: 2.0,
+            sz: 2.0,
+            ..initial_pose
+        };
+        let floor_model = Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0));
+        let fallback_ray = Ray {
+            origin: Vec3::new(0.0, 1.0, 1.0),
+            dir: Vec3::X,
+        };
+        let locked_stage =
+            grab_anchor_stage_pos(held, &[(11, moved_pose)], floor_model, fallback_ray);
+        let expected_stage = floor_model.transform_point3(Vec3::new(0.8, 1.0, -1.4));
+        assert!(
+            (locked_stage - expected_stage).length() < 1e-5,
+            "locked={locked_stage:?} expected={expected_stage:?}"
+        );
+    }
+
+    #[test]
+    fn held_grab_freezes_aim_during_context_radial_and_releases_on_owning_hand_loss() {
+        let mut held = Some(sample_grab(42));
+        let left_pose = Some((Vec3::new(-0.3, 1.0, 0.0), Quat::from_rotation_y(0.7)));
+        let right_swung = Some((Vec3::new(0.3, 1.0, 0.0), Quat::from_rotation_y(-0.9)));
+
+        // While Context Radial is open, swinging the wrist must NOT move the held aim target.
+        let frozen =
+            resolve_held_grab_world_aim(&mut held, true, left_pose, right_swung, Mat4::IDENTITY);
+        assert_eq!(frozen, Some((42, Vec3::new(0.0, 1.0, -2.0))));
+        assert!(held.is_some());
+
+        // Outside Context Radial, losing the owning hand (Right) clears held_grab instead of
+        // jumping to the Left hand or desyncing from host.
+        let lost = resolve_held_grab_world_aim(&mut held, false, left_pose, None, Mat4::IDENTITY);
+        assert_eq!(lost, None);
+        assert!(held.is_none());
+    }
+
+    #[test]
+    fn select_laser_hand_prefers_context_owner_then_held_hand_then_right() {
+        let p = Some((Vec3::ZERO, Quat::IDENTITY));
+        assert_eq!(
+            select_laser_hand(false, None, None, p, p),
+            Some(HandSide::Right)
+        );
+        assert_eq!(
+            select_laser_hand(false, None, None, p, None),
+            Some(HandSide::Left)
+        );
+        // Left-hand grab stays locked to Left even when Right is tracked.
+        assert_eq!(
+            select_laser_hand(false, None, Some(HandSide::Left), p, p),
+            Some(HandSide::Left)
+        );
+        // Right-hand grab does not jump to Left when Right tracking drops.
+        assert_eq!(
+            select_laser_hand(false, None, Some(HandSide::Right), p, None),
+            None
+        );
+        assert_eq!(
+            select_laser_hand(true, Some(HandSide::Left), Some(HandSide::Right), p, p),
+            Some(HandSide::Left)
+        );
+        assert_eq!(
+            select_laser_hand(true, Some(HandSide::Left), None, None, p),
+            None
+        );
     }
 
     #[test]
