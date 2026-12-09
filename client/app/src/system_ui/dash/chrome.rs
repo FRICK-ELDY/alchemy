@@ -294,7 +294,12 @@ fn paint_level_meter(
     let line_w = (meter.w - line_pad * 2.0).max(0.0);
     if line_w > 0.5 {
         view.push_rect(
-            Rect::new(meter.x + line_pad, meter.y + meter.h * 0.5 - 0.5, line_w, 1.0),
+            Rect::new(
+                meter.x + line_pad,
+                meter.y + meter.h * 0.5 - 0.5,
+                line_w,
+                1.0,
+            ),
             with_alpha(tint, 0.95),
         );
     }

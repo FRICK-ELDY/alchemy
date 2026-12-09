@@ -257,7 +257,8 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
     let vol = chrome_hit_rect(&ui, WidgetId::Volume).expect("speaker");
     let chrome = ui.chrome_overlay().expect("chrome");
     let control = crate::spatial_lens::glass::control_payload();
-    let mute_border = crate::system_ui::paint::to_ui_color(Color::rgba(0.92, 0.28, 0.28, 1.0)).packed();
+    let mute_border =
+        crate::system_ui::paint::to_ui_color(Color::rgba(0.92, 0.28, 0.28, 1.0)).packed();
 
     let meter_band = |p: &alchemy_ui_core::PaintPrim| {
         p.rect[0] + 0.5 >= mic.x + mic.w
