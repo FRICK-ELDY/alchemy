@@ -25,9 +25,10 @@ pub enum WidgetId {
     Volume,
     /// Top chrome: Safe Mode panic toggle (shield icon · FPS left); works without Room → Voice.
     Hearing,
-    /// Top chrome: not signed in → open login/register.
+    /// Navigate to login/register (was top chrome; Step1 Connect is the primary path).
+    /// Not painted on Home/Step2 while the auth form is already visible.
     ChromeLoginRegister,
-    /// Top chrome: signed in → logout.
+    /// Legacy logout id (was top chrome). Prefer [`HomeLogout`]; no longer painted.
     ChromeLogout,
     SyncBadge,
     CloseSession,

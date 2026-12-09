@@ -4,6 +4,7 @@
 //! top/bottom bars + tab strip built via [`alchemy_ui_core::UiBuilder`] + Theme;
 //! voice cluster (mic mode / meter / speaker) + Safe Mode shield + Settings gear
 //! (top-right, icon-only) via AdaptedViewBuilder;
+//! auth login/logout/register are **not** on top chrome (Home left pane);
 //! mic-mode dropdown paints into a chrome **popup** layer (packed after page so the center
 //! board does not occlude it); Step1/Sign in locked strip is Home/Inventory/Room/Exit
 //! (Settings lives on the top bar; locked = muted, no hit);
@@ -11,8 +12,7 @@
 //! Non-guarantees: Whisper/Shout/Broadcast range; noise-gate drag.
 
 use alchemy_ui_core::{
-    ButtonVariant, NodeKey, PanelSize, TabItem, TabState, TextColor, TextSize, Theme, UiBuilder,
-    UiFrame,
+    NodeKey, PanelSize, TabItem, TabState, TextColor, TextSize, Theme, UiBuilder, UiFrame,
 };
 use alchemy_ui_text::DefaultShaper;
 
@@ -80,7 +80,8 @@ pub(crate) fn build_chrome_view(
         *out = backdrop;
     }
 
-    // Top chrome bar: login + clock/fps via UiBuilder; voice + shield + Settings absolute.
+    // Top chrome bar: clock/fps via UiBuilder; voice + shield + Settings absolute.
+    // Auth (login / logout / register) lives on the Home left pane, not here.
     // Mic-mode menu is painted after bottom tabs so dismiss/rows win reverse hit order.
     let mic_menu_anchor_x;
     {
@@ -89,21 +90,7 @@ pub(crate) fn build_chrome_view(
         {
             let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
             ui.bar(NodeKey::new(20)).height(TOP_H).pad_x(3).show(|ui| {
-                ui.row(NodeKey::new(21)).gap(3).items_center().show(|ui| {
-                    if let Some(name) = state.home_logged_in_as.as_ref() {
-                        ui.text(NodeKey::new(22), name.clone())
-                            .size(TextSize::Sm)
-                            .color(TextColor::Content)
-                            .show();
-                        let nk = widget_key(WidgetId::ChromeLogout);
-                        map.bind(nk, WidgetId::ChromeLogout);
-                        ui.button_ex(nk, "Logout", ButtonVariant::Danger);
-                    } else {
-                        let nk = widget_key(WidgetId::ChromeLoginRegister);
-                        map.bind(nk, WidgetId::ChromeLoginRegister);
-                        ui.button_ex(nk, "Login / Register", ButtonVariant::Primary);
-                    }
-                });
+                // Auth lives on the Home left pane; voice cluster is absolute-painted below.
                 ui.text(NodeKey::new(30), state.time_label.clone())
                     .size(TextSize::Base)
                     .color(TextColor::Content)
@@ -119,29 +106,18 @@ pub(crate) fn build_chrome_view(
         adapted_from_ui_frame(&frame, &map, &mut top);
         offset_adapted_layout(&mut top, edge_dp, edge_dp);
 
-        let login_right = top
-            .hits
-            .iter()
-            .filter(|h| {
-                matches!(
-                    h.widget,
-                    WidgetId::ChromeLogout | WidgetId::ChromeLoginRegister
-                )
-            })
-            .map(|h| h.rect[0] + h.rect[2])
-            .fold(edge_dp + 12.0, f32::max);
-
+        let voice_left = edge_dp + 12.0;
         let mut voice = AdaptedLayout::default();
         {
             let mut view = AdaptedViewBuilder::new(&mut voice);
-            mic_menu_anchor_x = paint_voice_cluster(&mut view, state, login_right + 8.0, edge_dp);
+            mic_menu_anchor_x = paint_voice_cluster(&mut view, state, voice_left, edge_dp);
             place_top_right_chrome_and_recenter_clock(
                 &mut top,
                 &mut view,
                 state,
                 w,
                 edge_dp,
-                login_right,
+                voice_left,
             );
         }
         append_adapted_layout(&mut top, &voice);
@@ -355,7 +331,8 @@ fn place_top_right_chrome_and_recenter_clock(
     state: &DashState,
     canvas_w: f32,
     edge: f32,
-    login_right: f32,
+    // `voice_left`: left edge of the voice cluster (auth is on Home, not chrome).
+    voice_left: f32,
 ) {
     let bar_right = canvas_w - edge - 12.0;
     let mut time_idx = None;
@@ -424,7 +401,7 @@ fn place_top_right_chrome_and_recenter_clock(
     if let Some(i) = time_idx {
         let tw = chrome.paint.prims[i].rect[2];
         let mut x = (canvas_w - tw) * 0.5;
-        let left_end = login_right + 8.0 + ICON_SIDE + 6.0 + METER_W + 6.0 + ICON_SIDE;
+        let left_end = voice_left + ICON_SIDE + 6.0 + METER_W + 6.0 + ICON_SIDE;
         x = x.max(left_end + 16.0);
         // Right cluster grew by Settings; keep clock clear of shield (leftmost right icon).
         x = x.min(shield_x - 12.0 - tw);

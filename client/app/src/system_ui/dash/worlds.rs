@@ -1,5 +1,6 @@
 //! Step1 connection list / Federation stub / MainHub (Participation | Organizing) views.
 
+use super::home::{build_home_left_pane, home_split_rects};
 use super::*;
 
 fn recent_connect_id(index: usize) -> Option<WidgetId> {
@@ -566,13 +567,50 @@ const MAIN_MY_WORLD_ROW_IDS: [WidgetId; 8] = [
 
 pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
     let body = page_body_rect(state);
-    let cx = body.x;
-    let cy0 = body.y;
-    let cw = body.w;
-    let ch = body.h;
+    let (split, left, main) = home_split_rects(body);
+    let main_x = main.x;
+    let cy0 = main.y;
+    let main_w = main.w;
+    let ch = main.h;
+
     let mut view = PageViewBuilder::new(out);
-    view.push_center_board(state, body);
-    build_main_hub_view_inner(&mut view, state, cx, cy0, cw, ch);
+    if split {
+        view.push_center_board(state, left);
+        view.with_clip(left, |view| {
+            build_home_left_pane(view, state, left);
+        });
+    }
+    view.push_center_board(state, main);
+    view.with_clip(main, |view| {
+        // Narrow hub: keep logout reachable without the left rail.
+        let (hub_y, hub_h) = if !split && state.home_logged_in_as.is_some() {
+            let logout_w = 132.0_f32.min(main_w);
+            let logout = Rect::new(main_x + main_w - logout_w, cy0 + 2.0, logout_w, 28.0);
+            let name_w = (logout.x - main_x - 16.0).max(0.0);
+            if name_w >= 40.0 {
+                let name = state.home_logged_in_as.as_deref().unwrap_or("");
+                view.push_label(
+                    Rect::new(main_x + 8.0, cy0 + 4.0, name_w, 18.0),
+                    name,
+                    TEXT,
+                    1.0,
+                );
+            }
+            view.push_rect(logout, state.interact(WidgetId::HomeLogout, BTN_DANGER));
+            view.push_label(
+                Rect::new(logout.x + 16.0, logout.y + 6.0, (logout_w - 32.0).max(0.0), 16.0),
+                "Log out",
+                TEXT,
+                1.0,
+            );
+            view.register_hit(WidgetId::HomeLogout, logout);
+            let y = cy0 + 36.0;
+            (y, (ch - 36.0).max(80.0))
+        } else {
+            (cy0, ch)
+        };
+        build_main_hub_view_inner(view, state, main_x, hub_y, main_w, hub_h);
+    });
 }
 
 fn build_main_hub_view_inner(
