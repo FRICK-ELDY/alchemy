@@ -25,7 +25,9 @@ mod tos;
 mod worlds;
 
 pub(crate) use self::chrome::build_chrome_view;
-pub(crate) use self::home::{build_exit_view, build_home_view, HOME_PANE_PAD};
+#[cfg(test)]
+pub(crate) use self::home::HOME_PANE_PAD;
+pub(crate) use self::home::{build_exit_view, build_home_view};
 pub(crate) use self::inventory::build_inventory_view;
 #[cfg(test)]
 pub(crate) use self::state::fold_chrome_ascii_punct;
