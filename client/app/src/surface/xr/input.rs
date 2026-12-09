@@ -2,13 +2,12 @@
 //!
 //! system_ui stays device-agnostic; this module maps XR poses → canvas pixels.
 //! Dash plane hits share [`crate::spatial_lens::hit`] OBB→UV (x00fa F3).
-//! Laser beam model matrices are pure here (session only draws).
+//! Laser beam length / ray math live here; Bezier curve draw is in `wgpu_overlays` (s-554).
 //! World OBB hits live in [`crate::world_hit`] (shared with Desktop Grab; x002b).
 //! Grab hold Intent (entity + world aim) is written in wgpu_session (x0011).
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Quat, Vec3};
 
-use crate::scene::EntityPose;
 use crate::spatial_lens::{ray_dash_canvas_uv, GpuPanelHeader};
 use crate::system_ui::dash_panel::dash_board_world_matrix_at;
 pub use crate::system_ui::dash_panel::{
@@ -21,7 +20,7 @@ use crate::world_hit::MAX_HIT_DISTANCE as LASER_MAX_LENGTH;
 /// Stop the beam this far short of the dash plane so the tip sits in front (same projection as UI).
 pub const LASER_TIP_GAP: f32 = 0.02;
 
-/// Half-extent of the unit laser box on X/Y before scale (meters at length=1 → scaled by radius).
+/// Half-width (radius) of the 4-sided Bezier laser tube cross-section in meters (s-554).
 pub const LASER_RADIUS: f32 = 0.004;
 
 /// Which head-locked / Dash board won the nearest-ray pick (x0102).
@@ -297,10 +296,9 @@ pub fn ray_hit_candidates_board(
     Some(DashQuadHit { t, px, py })
 }
 
-/// Beam length against grabbable box AABBs (dash closed / world pointer, x0010).
-pub fn laser_length_world(ray: Ray, boxes: &[(u32, EntityPose)]) -> f32 {
-    crate::world_hit::pick_grabbable(ray, boxes)
-        .map(|h| (h.t - LASER_TIP_GAP).max(0.01))
+/// Beam length from an already-computed world grabbable OBB hit (dash closed / world pointer).
+pub fn laser_length_from_world_hit(hit: Option<crate::world_hit::BoxHit>) -> f32 {
+    hit.map(|h| (h.t - LASER_TIP_GAP).max(0.01))
         .unwrap_or(LASER_MAX_LENGTH)
         .clamp(0.01, LASER_MAX_LENGTH)
 }
@@ -435,19 +433,6 @@ fn context_board_hit_local(
     Some((t, local.dot(right), local.dot(up)))
 }
 
-/// Model for a unit laser box along local -Z from origin to length 1, scaled to `length`.
-///
-/// Mesh is expected as a box from z=0 .. z=-1 (aim forward = -Z), cross-section ±0.5 on X/Y
-/// before `LASER_RADIUS` scale (so radius = LASER_RADIUS when half-extent was 0.5).
-pub fn laser_model(origin: Vec3, orient: Quat, length: f32) -> Mat4 {
-    let len = length.max(0.01);
-    Mat4::from_scale_rotation_translation(
-        Vec3::new(LASER_RADIUS * 2.0, LASER_RADIUS * 2.0, len),
-        orient,
-        origin,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,18 +502,6 @@ mod tests {
         assert!(
             (laser_length(head_pos, head_orient, ray, 100.0, 100.0) - LASER_MAX_LENGTH).abs()
                 < 1e-5
-        );
-    }
-
-    #[test]
-    fn laser_model_places_origin_at_aim() {
-        let origin = Vec3::new(1.0, 2.0, 3.0);
-        let m = laser_model(origin, Quat::IDENTITY, 2.0);
-        let tip_local = Vec3::new(0.0, 0.0, -1.0);
-        let tip = m.transform_point3(tip_local);
-        assert!(
-            (tip - Vec3::new(1.0, 2.0, 1.0)).length() < 1e-4,
-            "tip={tip:?}"
         );
     }
 
