@@ -1505,7 +1505,7 @@ impl App {
     /// x00f4 / F1-3: dense grab coords stay on Intent (not `…/edit`). Release does
     /// **not** SetField-commit pose (Epoch/Frame SSoT; Grab release Commit = 後続).
     fn update_grab_hold(&mut self) {
-        // Host reject Snap (x00ab heuristic until Phase 3 acked_intent_seq / holder).
+        // Host reject Snap (Entity.holder authority via OwnedPrediction; distance heuristic fallback when holder unavailable, #558).
         let just_rejected = self
             .shared
             .owned_prediction

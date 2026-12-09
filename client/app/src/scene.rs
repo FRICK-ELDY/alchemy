@@ -431,6 +431,10 @@ pub struct WorldView {
     /// 時は dirty 予算と合わせて見直す).
     pub cell_tick_upsert_guard: std::collections::HashSet<u32>,
     pub entities: std::collections::HashMap<u32, EntityPose>,
+    /// Latest wire `Entity.holder` per Frame/Snapshot-applied entity id (synced on upsert /
+    /// remove / replace / prune / LOD; Manifest-only initial seeds before first Frame stay absent
+    /// and fall back to the distance heuristic; #558).
+    pub entity_holders: std::collections::HashMap<u32, u32>,
 }
 
 /// Side effect for [`SharedState::try_apply_world_remount`] (x007d / #354).
@@ -643,6 +647,9 @@ pub struct SharedState {
     pub epoch: crate::epoch_view::EpochViewState,
     /// Local user_root / Grab prediction vs host authority (x00ab).
     pub owned_prediction: Mutex<crate::owned_prediction::OwnedPrediction>,
+    /// Lock-free Release/Acquire hint for whether a local Grab hold is active (#558; skips
+    /// `WorldView::entity_holders` clone and `owned_prediction` lock on non-grab frames).
+    pub has_held_grab: AtomicBool,
     /// Grab-agnostic pending local ops + Release/Acquire emptiness gate (x00e6).
     /// Display only; never mutates Published / EpochSnapshotPair.
     /// Sole mutation API: [`crate::pending_local_ops::PendingLocalGate`] methods.
@@ -1094,6 +1101,7 @@ impl SharedState {
         if !owned.begin_held(entity_id, pose) {
             return false;
         }
+        self.has_held_grab.store(true, Ordering::Release);
         drop(owned);
         self.pending_local.push_pose(entity_id, pose);
         true
@@ -1104,6 +1112,7 @@ impl SharedState {
         let cleared_id = self.owned_prediction.lock().ok().and_then(|mut owned| {
             let id = owned.held_entity;
             owned.set_held(None);
+            self.has_held_grab.store(false, Ordering::Release);
             id
         });
         if let Some(id) = cleared_id {
@@ -1139,6 +1148,7 @@ impl SharedState {
             (None, _) => {
                 let prev = owned.held_entity;
                 owned.set_held(None);
+                self.has_held_grab.store(false, Ordering::Release);
                 drop(owned);
                 if let Some(id) = prev {
                     self.pending_local.clear(id);
@@ -1148,40 +1158,47 @@ impl SharedState {
         }
     }
 
+    /// Lock-free hint of whether a local Grab hold is active (#558).
+    pub fn has_held_grab(&self) -> bool {
+        self.has_held_grab.load(Ordering::Acquire)
+    }
+
+    /// Wire `Entity.holder` value for our local Presence slot, or `None` when unset/out of range (#558).
+    pub fn local_entity_holder(&self) -> Option<u32> {
+        entity_holder_for_user_root(self.local_user_root())
+    }
+
     /// Reconcile held Grab against one kinematic authority sample (Applied Frame).
     ///
     /// Missing `held_id` in `authority` → force reject (despawn / gap).
+    /// `entity_holders` carries the snapshot of [`WorldView::entity_holders`] from the same
+    /// Applied Frame so `owned_prediction` never needs nested locking or pre-lock TOCTOU hints;
+    /// `frame_tick` deduplicates multi-cell merges within a single net tick (#558).
     /// x00f1: keeps [`Self::pending_local`] in sync (Snap/reject clears; Keep/Blend updates).
     pub fn reconcile_held_on_authority(
         &self,
         authority: &std::collections::HashMap<u32, crate::epoch_mirror::KinematicPose>,
+        entity_holders: &std::collections::HashMap<u32, u32>,
+        frame_tick: Option<u64>,
     ) {
-        let Ok(mut owned) = self.owned_prediction.lock() else {
-            return;
-        };
-        let Some(id) = owned.held_entity else {
-            return;
-        };
-        let Some(p) = authority.get(&id).copied() else {
-            owned.force_reject();
-            drop(owned);
-            self.pending_local.clear(id);
-            return;
-        };
-        let auth = crate::owned_prediction::PredictionPose::xyz_quat(
-            p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw,
-        );
-        let result = owned.reconcile_held(auth);
-        drop(owned);
-        match result {
-            Some((_, crate::owned_prediction::ReconcileMode::Snap)) => {
-                self.pending_local.clear(id);
+        let local_holder = self.local_entity_holder();
+        let action = {
+            let Ok(mut owned) = self.owned_prediction.lock() else {
+                return;
+            };
+            let act = reconcile_held_step(
+                &mut owned,
+                authority,
+                entity_holders,
+                local_holder,
+                frame_tick,
+            );
+            if owned.held_entity.is_none() {
+                self.has_held_grab.store(false, Ordering::Release);
             }
-            Some((pose, _)) => {
-                self.pending_local.push_pose(id, pose);
-            }
-            None => {}
-        }
+            act
+        };
+        apply_pending_local_reconcile_action(&self.pending_local, action);
     }
 
     /// Wire Curr for a specific `user_root` id (unset → default eye). Not for draw/Grab/view.
@@ -2998,6 +3015,64 @@ fn resolve_user_root_display_pose(
         .unwrap_or(wire)
 }
 
+/// Wire `Entity.holder` value corresponding to a `user_root` entity id, or `None` when unset / out of range (#558).
+pub fn entity_holder_for_user_root(user_root_entity_id: u32) -> Option<u32> {
+    if user_root_entity_id == LOCAL_USER_ROOT_UNSET
+        || user_root_entity_id < alchemy_protocol::USER_ROOT_ENTITY_FIRST
+    {
+        return None;
+    }
+    let slot = user_root_entity_id - alchemy_protocol::USER_ROOT_ENTITY_FIRST;
+    if slot >= alchemy_protocol::USER_ROOT_SLOTS_MAX as u32 {
+        return None;
+    }
+    Some(alchemy_protocol::entity_holder_from_slot(slot as u8))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PendingLocalReconcileAction {
+    None,
+    Clear(u32),
+    Push(u32, crate::owned_prediction::PredictionPose),
+}
+
+fn reconcile_held_step(
+    owned: &mut crate::owned_prediction::OwnedPrediction,
+    authority: &std::collections::HashMap<u32, crate::epoch_mirror::KinematicPose>,
+    entity_holders: &std::collections::HashMap<u32, u32>,
+    local_holder: Option<u32>,
+    frame_tick: Option<u64>,
+) -> PendingLocalReconcileAction {
+    let Some(id) = owned.held_entity else {
+        return PendingLocalReconcileAction::None;
+    };
+    let Some(p) = authority.get(&id).copied() else {
+        owned.force_reject();
+        return PendingLocalReconcileAction::Clear(id);
+    };
+    let auth =
+        crate::owned_prediction::PredictionPose::xyz_quat(p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw);
+    let wire_holder = entity_holders.get(&id).copied();
+    match owned.reconcile_held_with_holder(auth, wire_holder, local_holder, frame_tick) {
+        Some((_, crate::owned_prediction::ReconcileMode::Snap)) => {
+            PendingLocalReconcileAction::Clear(id)
+        }
+        Some((pose, _)) => PendingLocalReconcileAction::Push(id, pose),
+        None => PendingLocalReconcileAction::None,
+    }
+}
+
+fn apply_pending_local_reconcile_action(
+    pending_local: &crate::pending_local_ops::PendingLocalGate,
+    action: PendingLocalReconcileAction,
+) {
+    match action {
+        PendingLocalReconcileAction::None => {}
+        PendingLocalReconcileAction::Clear(id) => pending_local.clear(id),
+        PendingLocalReconcileAction::Push(id, pose) => pending_local.push_pose(id, pose),
+    }
+}
+
 /// Hit only when cached anchor id still equals current `local_user_root`.
 fn eye_cache_hit(cached: Option<(u32, EntityPose)>, current_id: u32) -> Option<EntityPose> {
     match cached {
@@ -3670,5 +3745,117 @@ mod refresh_aead_tests {
             None
         );
         assert!(pending.is_some());
+    }
+
+    #[test]
+    fn entity_holder_for_user_root_maps_valid_slots_and_rejects_unset_or_oob() {
+        use super::{entity_holder_for_user_root, LOCAL_USER_ROOT_UNSET};
+        use alchemy_protocol::{
+            entity_holder_from_slot, USER_ROOT_ENTITY_FIRST, USER_ROOT_SLOTS_MAX,
+        };
+        assert_eq!(entity_holder_for_user_root(LOCAL_USER_ROOT_UNSET), None);
+        assert_eq!(entity_holder_for_user_root(0), None);
+        assert_eq!(
+            entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST - 1),
+            None
+        );
+        assert_eq!(
+            entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST),
+            Some(entity_holder_from_slot(0))
+        );
+        let last_slot = (USER_ROOT_SLOTS_MAX - 1) as u8;
+        assert_eq!(
+            entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST + u32::from(last_slot)),
+            Some(entity_holder_from_slot(last_slot))
+        );
+        assert_eq!(
+            entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST + USER_ROOT_SLOTS_MAX as u32),
+            None
+        );
+    }
+
+    #[test]
+    fn reconcile_held_step_wires_local_root_holders_tick_dedup_and_pending_local() {
+        use super::{
+            apply_pending_local_reconcile_action, entity_holder_for_user_root, reconcile_held_step,
+            PendingLocalReconcileAction,
+        };
+        use crate::epoch_mirror::KinematicPose;
+        use crate::owned_prediction::{OwnedPrediction, PredictionPose};
+        use crate::pending_local_ops::PendingLocalGate;
+        use alchemy_protocol::{
+            entity_holder_from_slot, ENTITY_HOLDER_NONE, USER_ROOT_ENTITY_FIRST,
+        };
+
+        let local_holder = entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST + 2);
+        let mine = entity_holder_from_slot(2);
+        let other = entity_holder_from_slot(5);
+        assert_eq!(local_holder, Some(mine));
+
+        let mut owned = OwnedPrediction::new();
+        owned.reject_grace_frames = 1;
+        let pending = PendingLocalGate::new();
+
+        let pred = PredictionPose::xyz(4.0, 1.0, 0.0);
+        assert!(owned.begin_held(42, pred));
+        pending.push_pose(42, pred);
+
+        let auth = std::collections::HashMap::from([(
+            42,
+            KinematicPose {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                qx: 0.0,
+                qy: 0.0,
+                qz: 0.0,
+                qw: 1.0,
+                sx: 1.0,
+                sy: 1.0,
+                sz: 1.0,
+            },
+        )]);
+
+        // Same net tick arriving across 5 cells while wire_holder == NONE consumes only 1 grace frame.
+        let unheld_holders = std::collections::HashMap::from([(42, ENTITY_HOLDER_NONE)]);
+        for _ in 0..5 {
+            owned.predict_held(42, pred);
+            let act =
+                reconcile_held_step(&mut owned, &auth, &unheld_holders, local_holder, Some(10));
+            assert_eq!(act, PendingLocalReconcileAction::Push(42, pred));
+            apply_pending_local_reconcile_action(&pending, act);
+            assert!(pending.display_override(42).is_some());
+            assert!(!owned.has_pending_reject());
+        }
+        assert_eq!(owned.held_auth_frames, 1);
+
+        // Subsequent ticks far from authority while wire holder == mine -> Keep + pending_local kept.
+        let mine_holders = std::collections::HashMap::from([(42, mine)]);
+        for tick in 11..=14 {
+            owned.predict_held(42, pred);
+            let act =
+                reconcile_held_step(&mut owned, &auth, &mine_holders, local_holder, Some(tick));
+            assert_eq!(act, PendingLocalReconcileAction::Push(42, pred));
+            apply_pending_local_reconcile_action(&pending, act);
+            assert!(pending.display_override(42).is_some());
+            assert!(!owned.has_pending_reject());
+        }
+
+        // Another slot takes ownership -> Snap + Clear pending_local immediately.
+        let other_holders = std::collections::HashMap::from([(42, other)]);
+        let act = reconcile_held_step(&mut owned, &auth, &other_holders, local_holder, Some(15));
+        assert_eq!(act, PendingLocalReconcileAction::Clear(42));
+        apply_pending_local_reconcile_action(&pending, act);
+        assert!(pending.display_override(42).is_none());
+        assert!(owned.take_grab_rejected());
+
+        // Missing authority entity -> force_reject + Clear pending_local.
+        assert!(owned.begin_held(99, pred));
+        pending.push_pose(99, pred);
+        let act = reconcile_held_step(&mut owned, &auth, &mine_holders, local_holder, Some(16));
+        assert_eq!(act, PendingLocalReconcileAction::Clear(99));
+        apply_pending_local_reconcile_action(&pending, act);
+        assert!(pending.display_override(99).is_none());
+        assert!(owned.take_grab_rejected());
     }
 }

@@ -281,6 +281,7 @@ fn main() -> Result<()> {
         voice: crate::voice_control::VoiceRuntime::default(),
         epoch: crate::epoch_view::EpochViewState::new(),
         owned_prediction: Mutex::new(crate::owned_prediction::OwnedPrediction::new()),
+        has_held_grab: AtomicBool::new(false),
         pending_local: crate::pending_local_ops::PendingLocalGate::new(),
         eye_pose_cache: Mutex::new(None),
     });
