@@ -114,8 +114,8 @@ pub fn facet_of(widget: WidgetId) -> FacetId {
         | WidgetId::LaserStickInc
         | WidgetId::LaserPrimaryMinDec
         | WidgetId::LaserPrimaryMinInc
-        | WidgetId::SettingsScrollUp
-        | WidgetId::SettingsScrollDown
+        | WidgetId::SettingsScrollTrack
+        | WidgetId::SettingsScrollThumb
         | WidgetId::SettingsTalkModeToggle
         | WidgetId::SettingsMicTestToggle
         | WidgetId::SettingsInputDefault

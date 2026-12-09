@@ -497,3 +497,90 @@ fn settings_laser_show_in_desktop_and_nudge() {
     );
     assert_eq!(ui.state.laser, InteractionLaserConfig::default());
 }
+
+fn settings_ui_with_overflow() -> SystemUi {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+    assert!(
+        ui.state.settings_max_scroll() > 1.0,
+        "fixture needs overflow for the scrollbar"
+    );
+    ui
+}
+
+#[test]
+fn settings_scrollbar_hits_appear_when_content_overflows() {
+    let ui = settings_ui_with_overflow();
+    assert!(page_has_hit(&ui, WidgetId::SettingsScrollTrack));
+    assert!(page_has_hit(&ui, WidgetId::SettingsScrollThumb));
+}
+
+#[test]
+fn settings_scrollbar_track_click_jumps_toward_pointer() {
+    let mut ui = settings_ui_with_overflow();
+    let track = page_hit_rect(&ui, WidgetId::SettingsScrollTrack).expect("track");
+    let before = ui.state.settings_scroll;
+    // Click near the bottom of the track → should scroll toward the end.
+    let py = track.y + track.h * 0.9;
+    assert_eq!(ui.on_click(track.x + 1.0, py), UiAction::None);
+    assert!(
+        ui.state.settings_scroll > before,
+        "track click should increase scroll (before={before}, after={})",
+        ui.state.settings_scroll
+    );
+    assert!(ui.state.settings_scroll_drag.is_none());
+}
+
+#[test]
+fn settings_scrollbar_track_press_keeps_drag_after_onclick() {
+    // Desktop/XR: on_pointer(primary) then on_click on the same press must not
+    // clear a Track drag that pointer already started.
+    let mut ui = settings_ui_with_overflow();
+    let track = page_hit_rect(&ui, WidgetId::SettingsScrollTrack).expect("track");
+    let py = track.y + track.h * 0.75;
+    ui.on_pointer(track.x + 1.0, py, true);
+    assert!(ui.state.settings_scroll_drag.is_some());
+    let after_pointer = ui.state.settings_scroll;
+    assert_eq!(ui.on_click(track.x + 1.0, py), UiAction::None);
+    assert!(
+        ui.state.settings_scroll_drag.is_some(),
+        "on_click must not clear an in-progress Track drag"
+    );
+    assert!((ui.state.settings_scroll - after_pointer).abs() < 0.01);
+    // Continue dragging toward the bottom.
+    ui.on_pointer(track.x + 1.0, track.y + track.h * 0.95, true);
+    assert!(
+        ui.state.settings_scroll > after_pointer,
+        "continued Track drag should increase scroll further"
+    );
+}
+
+#[test]
+fn settings_scrollbar_thumb_drag_updates_scroll() {
+    let mut ui = settings_ui_with_overflow();
+    let thumb = page_hit_rect(&ui, WidgetId::SettingsScrollThumb).expect("thumb");
+    let track = page_hit_rect(&ui, WidgetId::SettingsScrollTrack).expect("track");
+    let start_y = thumb.y + thumb.h * 0.5;
+    ui.on_pointer(thumb.x + 1.0, start_y, true);
+    assert!(ui.state.settings_scroll_drag.is_some());
+    let before = ui.state.settings_scroll;
+    // Drag toward the bottom of the track while primary stays down.
+    let drag_y = track.y + track.h * 0.85;
+    ui.on_pointer(thumb.x + 1.0, drag_y, true);
+    assert!(
+        ui.state.settings_scroll > before,
+        "thumb drag should increase scroll (before={before}, after={})",
+        ui.state.settings_scroll
+    );
+    // Release clears drag; scroll stays.
+    let held = ui.state.settings_scroll;
+    ui.on_pointer(thumb.x + 1.0, drag_y, false);
+    assert!(ui.state.settings_scroll_drag.is_none());
+    assert!((ui.state.settings_scroll - held).abs() < 0.01);
+}

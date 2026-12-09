@@ -492,7 +492,11 @@ mod tests {
         assert!(view
             .hits
             .iter()
-            .any(|hit| hit.widget == WidgetId::SettingsScrollUp));
+            .any(|hit| hit.widget == WidgetId::SettingsScrollTrack));
+        assert!(view
+            .hits
+            .iter()
+            .any(|hit| hit.widget == WidgetId::SettingsScrollThumb));
     }
 
     #[test]
