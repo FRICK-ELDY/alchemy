@@ -705,7 +705,7 @@ fn build_main_hub_participation_view(
     cx: f32,
     y0: f32,
     cw: f32,
-    _ch: f32,
+    ch: f32,
 ) {
     let mut y = y0;
     view.push_label(
@@ -745,7 +745,12 @@ fn build_main_hub_participation_view(
     view.register_hit(WidgetId::MainHubRefresh, refresh);
     y += 28.0;
 
-    let list_h = state.worlds_catalog_list_h();
+    // Keep Join inside the content box so bottom [`HOME_PANE_PAD`] stays clear of the board edge.
+    let join_gap = 8.0;
+    let join_h = 36.0;
+    let list_h = (ch - (y - y0) - join_gap - join_h)
+        .max(72.0)
+        .min(state.worlds_catalog_list_h());
     let list = Rect::new(cx, y, cw, list_h);
     view.push_rect(list, Color::rgba(0.10, 0.11, 0.14, 1.0));
 
@@ -803,8 +808,8 @@ fn build_main_hub_participation_view(
         };
     }
 
-    let join_y = y + list_h + 8.0;
-    let join = Rect::new(cx, join_y, cw.min(280.0), 36.0);
+    let join_y = y + list_h + join_gap;
+    let join = Rect::new(cx, join_y, cw.min(280.0), join_h);
     let join_enabled = state
         .worlds_selected
         .as_ref()

@@ -15,7 +15,7 @@ const CHECK_GAP: f32 = 8.0;
 pub(super) const HOME_LEFT_W: f32 = 240.0;
 pub(super) const HOME_PANE_GAP: f32 = 12.0;
 /// Content inset shared by left rail and main board (Home / MainHub).
-pub(super) const HOME_PANE_PAD: f32 = 16.0;
+pub(crate) const HOME_PANE_PAD: f32 = 16.0;
 /// Minimum main-board width before the left rail is dropped (auth form / hub CTAs).
 const HOME_MAIN_MIN_W: f32 = 360.0;
 

@@ -66,3 +66,31 @@ fn narrow_mainhub_keeps_logout_hittable() {
     assert!(page_has_hit(&ui, WidgetId::HomeLogout));
     assert!(!chrome_has_hit(&ui, WidgetId::ChromeLogout));
 }
+
+#[test]
+fn mainhub_join_clears_bottom_pane_pad() {
+    use super::dash::{BOTTOM_H, CHROME_EDGE, CHROME_STACK_GAP, HOME_PANE_PAD};
+
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+    // Join is painted even when disabled (no hit); locate via label paint.
+    let page = ui.page_overlay().expect("page");
+    let join_bottom = page
+        .meta
+        .iter()
+        .zip(page.paint.prims.iter())
+        .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "Join"))
+        .map(|(_, p)| p.rect[1] + p.rect[3])
+        .expect("Join label");
+    let board_bottom = ui.state.canvas_h - CHROME_EDGE - BOTTOM_H - CHROME_STACK_GAP;
+    // Content pad sits above the board edge; Join must not eat that air.
+    assert!(
+        join_bottom <= board_bottom - HOME_PANE_PAD + 0.5,
+        "Join bottom={join_bottom} board_bottom={board_bottom} pad={HOME_PANE_PAD}"
+    );
+}
