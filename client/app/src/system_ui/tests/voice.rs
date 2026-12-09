@@ -289,7 +289,7 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
     ui.state.voice.input_level_pct = 45;
     ui.state.voice.gate_mark_pct = 25;
     ui.state.voice.input_pitch_pct = 60;
-    // Seed a varied pitch history so the waveform is taller than the silent midline.
+    // Seed a varied pitch history so the sparkline leaves the silence floor.
     for pct in [10, 40, 75, 55, 90, 30, 60, 45] {
         ui.state.push_meter_wave(pct);
     }
@@ -332,24 +332,33 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
         track_c[0] > track_c[1] && track_c[0] > track_c[2] && track_c[1] > 0.40,
         "Mute track should keep a light-gray base with red wash baked in: {track_c:?}"
     );
-    // Fill/gate share the capsule-flat span (CONTROL_RADIUS pad), same as the waveform.
-    let pad_x = crate::spatial_lens::glass::CONTROL_RADIUS.max(3.0);
-    let span_w = dash::METER_W - pad_x * 2.0;
+    // Fill/gate use the border-inset span (not CONTROL_RADIUS gap). Sparkline X is tighter.
+    let inset = crate::spatial_lens::glass::CONTROL_BORDER_T.max(1.0);
+    let span_w = dash::METER_W - inset * 2.0;
+    let span_h = dash::METER_H - inset * 2.0;
+    let spark_cap = (crate::spatial_lens::glass::CONTROL_RADIUS - inset).max(1.5);
+    let spark_left = track.1.rect[0] + inset + spark_cap;
+    let spark_right = track.1.rect[0] + dash::METER_W - inset - spark_cap;
     let expected_fill_w = span_w * 0.45;
+    let fill_radius = crate::spatial_lens::glass::CONTROL_RADIUS
+        .min(expected_fill_w * 0.5)
+        .min(span_h * 0.5);
+    let fill_payload = crate::spatial_lens::prim::rounded_box_payload(fill_radius, 0.0, 0.0);
     let fill = muted_meter
         .iter()
         .find(|(m, p)| {
-            m.rounded_payload.is_none()
+            m.rounded_payload == Some(fill_payload)
+                && m.border_rgba.is_none()
                 && (p.rect[2] - expected_fill_w).abs() < 2.0
-                && (p.rect[3] - (dash::METER_H - 2.0)).abs() < 1.0
+                && (p.rect[3] - span_h).abs() < 0.5
                 && p.color.rgba[0] > p.color.rgba[1] + 0.15
         })
-        .expect("level fill should be ~45% of the track");
+        .expect("level fill should be ~45% of the inner span");
     assert!(
-        (fill.1.rect[0] - (track.1.rect[0] + pad_x)).abs() < 1.0,
-        "fill should start at the capsule-flat left of the track"
+        (fill.1.rect[0] - (track.1.rect[0] + inset)).abs() < 0.5,
+        "fill should start at the border-inset left (no radius gap)"
     );
-    let expected_gate_x = track.1.rect[0] + pad_x + span_w * 0.25;
+    let expected_gate_x = track.1.rect[0] + inset + span_w * 0.25;
     assert!(
         muted_meter.iter().any(|(m, p)| {
             m.rounded_payload.is_none()
@@ -358,18 +367,42 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
         }),
         "gate mark should sit at 25% of the same span as the fill"
     );
-    let wave_bars = muted_meter
+    // Pitch sparkline: red stroke prims with varied Y (F0 contour, not a flat silence floor).
+    let wave_stroke: Vec<_> = muted_meter
         .iter()
         .filter(|(_, p)| {
-            p.rect[2] <= 5.0
-                && p.rect[3] > 1.5
+            p.rect[3] <= 2.0
+                && p.rect[2] >= 1.0
+                && p.rect[3] >= 1.0
                 && p.color.rgba[0] > p.color.rgba[1] + 0.15
                 && p.color.rgba[0] > p.color.rgba[2] + 0.15
         })
-        .count();
+        .collect();
     assert!(
-        wave_bars >= 3,
-        "Mute pitch waveform should paint several red-dominant bars, got {wave_bars}"
+        wave_stroke.len() >= 8,
+        "Mute pitch sparkline should paint several red-dominant strokes, got {}",
+        wave_stroke.len()
+    );
+    let ys: Vec<f32> = wave_stroke
+        .iter()
+        .map(|(_, p)| p.rect[1] + p.rect[3] * 0.5)
+        .collect();
+    let y_min = ys.iter().cloned().fold(f32::INFINITY, f32::min);
+    let y_max = ys.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        y_max - y_min > 4.0,
+        "varied pitch bins should spread the sparkline vertically, span={}",
+        y_max - y_min
+    );
+    let xs: Vec<f32> = wave_stroke
+        .iter()
+        .map(|(_, p)| p.rect[0] + p.rect[2] * 0.5)
+        .collect();
+    let x_min = xs.iter().cloned().fold(f32::INFINITY, f32::min);
+    let x_max = xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        x_min + 0.5 >= spark_left && x_max - 0.5 <= spark_right,
+        "sparkline X should stay inside residual-radius pad [{spark_left}, {spark_right}], got [{x_min}, {x_max}]"
     );
 
     ui.state.voice.mic_muted = false;
@@ -392,9 +425,13 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
     assert!(
         live_meter.iter().any(|(_, p)| {
             let c = p.color.rgba;
-            p.rect[2] <= 5.0 && p.rect[3] > 1.5 && c[1] > c[0] + 0.15 && c[1] > c[2] + 0.10
+            p.rect[3] <= 2.0
+                && p.rect[2] >= 1.0
+                && p.rect[3] >= 1.0
+                && c[1] > c[0] + 0.15
+                && c[1] > c[2] + 0.10
         }),
-        "Normal pitch waveform bars should be green-dominant"
+        "Normal pitch sparkline stroke should be green-dominant"
     );
 }
 
