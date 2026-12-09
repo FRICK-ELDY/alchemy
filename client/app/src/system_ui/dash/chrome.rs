@@ -35,7 +35,7 @@ fn widget_key(id: WidgetId) -> NodeKey {
 
 const ICON_SIDE: f32 = 28.0;
 /// Chrome input meter: wide capsule between mic mode and speaker.
-const METER_W: f32 = 104.0;
+const METER_W: f32 = 156.0;
 /// ~2× prior thin bar so the RMS waveform has vertical room.
 const METER_H: f32 = 24.0;
 const MENU_ROW_H: f32 = 30.0;
@@ -301,7 +301,8 @@ fn paint_meter_waveform(view: &mut AdaptedViewBuilder<'_>, meter: Rect, tint: Co
     let mid_y = meter.y + meter.h * 0.5;
     let max_amp = (meter.h * 0.5 - pad_y).max(1.0);
     let step = span_w / n as f32;
-    let bar_w = (step * 0.72).clamp(1.0, 3.0);
+    // Scale with meter width; keep a gap between bins (`step` is the pitch).
+    let bar_w = (step * 0.72).clamp(1.0, step);
     let stroke = with_alpha(tint, 0.95);
     for (i, &pct) in wave.iter().enumerate() {
         let amp = (f32::from(pct) / 100.0).clamp(0.0, 1.0) * max_amp;

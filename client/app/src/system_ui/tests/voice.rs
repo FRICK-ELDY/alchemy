@@ -315,7 +315,7 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
         .iter()
         .find(|(m, p)| {
             m.rounded_payload == Some(control)
-                && (p.rect[2] - 104.0).abs() < 0.5
+                && (p.rect[2] - 156.0).abs() < 0.5
                 && (p.rect[3] - 24.0).abs() < 0.5
         })
         .expect("full-width rounded track");
