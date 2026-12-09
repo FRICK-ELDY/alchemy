@@ -576,7 +576,7 @@ fn suggest_bindings(
     aim_action: &xr::Action<xr::Posef>,
     thumbstick_action: &xr::Action<xr::Vector2f>,
 ) -> Result<()> {
-    // simple_controller: Context non-guaranteed (no second face button).
+    // simple_controller: Context and Grip Grab non-guaranteed (no second face button or /input/squeeze; #560).
     xr_instance.suggest_interaction_profile_bindings(
         xr_instance.string_to_path("/interaction_profiles/khr/simple_controller")?,
         &[
@@ -634,6 +634,7 @@ fn suggest_bindings(
                 trigger_action,
                 xr_instance.string_to_path("/user/hand/right/input/trigger/value")?,
             ),
+            // Oculus Touch: physical analog grip button (0.0 at rest, 1.0 pressed).
             xr::Binding::new(
                 grab_action,
                 xr_instance.string_to_path("/user/hand/left/input/squeeze/value")?,
@@ -695,13 +696,15 @@ fn suggest_bindings(
                 trigger_action,
                 xr_instance.string_to_path("/user/hand/right/input/trigger/value")?,
             ),
+            // Valve Index: /squeeze/value is capacitive finger-touch (often >=0.7 simply
+            // while holding the controller); use /squeeze/force for intentional grip (#560).
             xr::Binding::new(
                 grab_action,
-                xr_instance.string_to_path("/user/hand/left/input/squeeze/value")?,
+                xr_instance.string_to_path("/user/hand/left/input/squeeze/force")?,
             ),
             xr::Binding::new(
                 grab_action,
-                xr_instance.string_to_path("/user/hand/right/input/squeeze/value")?,
+                xr_instance.string_to_path("/user/hand/right/input/squeeze/force")?,
             ),
             xr::Binding::new(
                 aim_action,
