@@ -455,16 +455,6 @@ pub struct DashState {
     pub organizing_scroll: f32,
     /// Grab offset from Organizing scrollbar thumb top while dragging (`None` = idle).
     pub organizing_scroll_drag: Option<f32>,
-    /// Tape / Bitmask X-Ray panel text (local; not mirrored Desktop↔XR).
-    pub epoch_xray_text: String,
-    /// Last X-Ray structure key used for Layout dirty (pose excluded).
-    pub epoch_xray_structure: crate::epoch_view::XrayStructureKey,
-    /// Hierarchy virtual lens rows (x0094; local; not mirrored Desktop↔XR).
-    pub hierarchy_rows: Vec<crate::epoch_view::HierarchyRowView>,
-    /// Window start into the virtual Hierarchy list.
-    pub hierarchy_scroll: usize,
-    /// Selected Hierarchy `row_id` (drives X-Ray). Collapse set lives on EpochViewState.
-    pub hierarchy_selected: Option<u32>,
 }
 
 impl Default for DashState {
@@ -581,11 +571,6 @@ impl Default for DashState {
             settings_scroll_drag: None,
             organizing_scroll: 0.0,
             organizing_scroll_drag: None,
-            epoch_xray_text: String::new(),
-            epoch_xray_structure: crate::epoch_view::XrayStructureKey::default(),
-            hierarchy_rows: Vec::new(),
-            hierarchy_scroll: 0,
-            hierarchy_selected: None,
         }
     }
 }

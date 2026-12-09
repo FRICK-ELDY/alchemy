@@ -14,10 +14,8 @@
 //! Pitch bins are F0 history from pulls (sparkline contour); L→R fill is RMS level.
 //! Noise-gate drag is visual-only.
 
-use alchemy_ui_core::{
-    NodeKey, PanelSize, TabItem, TabState, TextColor, TextSize, Theme, UiBuilder, UiFrame,
-};
-use alchemy_ui_text::DefaultShaper;
+use alchemy_ui_core::{NodeKey, PanelSize, TabItem, TabState, Theme, UiBuilder, UiFrame};
+use alchemy_ui_text::{measure_line, DefaultShaper};
 
 use super::super::paint::{append_adapted_layout, AdaptedLayout, AdaptedViewBuilder};
 use super::super::ui_bridge::{
@@ -39,13 +37,66 @@ const ICON_SIDE: f32 = 28.0;
 pub(crate) const METER_W: f32 = 156.0;
 /// ~2× prior thin bar so the pitch sparkline has vertical room.
 pub(crate) const METER_H: f32 = 24.0;
+/// Reserved width for the top-right FPS readout so the Safe Mode shield never shifts horizontally
+/// when FPS digits change (and static chrome does not depend on live FPS text).
+const FPS_SLOT_W: f32 = 64.0;
 const MENU_ROW_H: f32 = 30.0;
 const MENU_W: f32 = 168.0;
 /// Light gray track under mode-colored L→R level fill + pitch sparkline.
 const METER_TRACK: Color = Color::rgba(0.52, 0.54, 0.58, 0.90);
 
-/// Build top/bottom chrome into `out`. Mic-mode dropdown (and future chrome popups) go to
+/// Shared geometry for top-bar static chrome and dynamic HUD (SSoT so clock/FPS/meter
+/// align with mic/speaker/shield/Settings without rebuilding static chrome).
+struct TopBarHudLayout {
+    canvas_w: f32,
+    edge_dp: f32,
+    voice_left: f32,
+    icon_y: f32,
+    meter_rect: Rect,
+    settings_hit_side: f32,
+    settings_hit_x: f32,
+    fps_slot_right: f32,
+    shield_x: f32,
+}
+
+impl TopBarHudLayout {
+    fn compute(state: &DashState) -> Self {
+        let canvas_w = state.canvas_w.max(1.0);
+        let float_bars = state.shell.float_chrome_bars();
+        let edge_dp = if float_bars { CHROME_EDGE } else { 0.0 };
+        let bar_right = canvas_w - edge_dp - 12.0;
+        let icon_y = edge_dp + (TOP_H - ICON_SIDE) * 0.5;
+        let voice_left = edge_dp + 12.0;
+        let meter_x = voice_left + ICON_SIDE + 6.0;
+        let meter_rect = Rect::new(
+            meter_x,
+            icon_y + (ICON_SIDE - METER_H) * 0.5,
+            METER_W,
+            METER_H,
+        );
+        // Match bottom-tab hit height; glyph stays ICON_SIDE.
+        let settings_hit_side = BOTTOM_H - 8.0;
+        let settings_hit_x = bar_right - settings_hit_side;
+        let fps_slot_right = settings_hit_x - 8.0;
+        let shield_x = fps_slot_right - FPS_SLOT_W - 8.0 - ICON_SIDE;
+        Self {
+            canvas_w,
+            edge_dp,
+            voice_left,
+            icon_y,
+            meter_rect,
+            settings_hit_side,
+            settings_hit_x,
+            fps_slot_right,
+            shield_x,
+        }
+    }
+}
+
+/// Build static top/bottom chrome into `out`. Mic-mode dropdown (and future chrome popups) go to
 /// `popup` so pack can draw them **after** the page board (page would occlude chrome-only paint).
+/// Dynamic indicators (clock, FPS, voice meter) live in [`build_chrome_hud_view`] so 1–10 Hz
+/// updates never invalidate the retained static chrome + page layer (#574).
 pub(crate) fn build_chrome_view(
     out: &mut AdaptedLayout,
     popup: &mut AdaptedLayout,
@@ -66,7 +117,8 @@ pub(crate) fn build_chrome_view(
     let float_bars = state.shell.float_chrome_bars();
     let show_bottom_tabs = state.shell.shows_bottom_tabs();
     let tabs_locked = state.shell.locks_nav_tabs();
-    let edge_dp = if float_bars { CHROME_EDGE } else { 0.0 };
+    let hud = TopBarHudLayout::compute(state);
+    let edge_dp = hud.edge_dp;
     let bar_w = (w - 2.0 * edge_dp).max(1.0);
 
     let mut shaper = DefaultShaper::default();
@@ -87,40 +139,27 @@ pub(crate) fn build_chrome_view(
         *out = backdrop;
     }
 
-    // Top chrome bar: clock/fps via UiBuilder; voice + shield + Settings absolute.
+    // Top chrome bar shell via UiBuilder; static icons (mic, speaker, shield, Settings) absolute.
+    // Dynamic HUD (clock, FPS, meter) is built separately by `build_chrome_hud_view`.
     // Auth (login / logout / register) lives on the Home left pane, not here.
-    // Mic-mode menu is painted after bottom tabs so dismiss/rows win reverse hit order.
     let mic_menu_anchor_x;
     {
         let mut frame = UiFrame::new(Theme::DEFAULT);
         let panel = PanelSize::new(bar_w, TOP_H);
         {
             let mut ui = UiBuilder::begin(&mut frame, panel, 0, &mut shaper);
-            ui.bar(NodeKey::new(20)).height(TOP_H).pad_x(3).show(|ui| {
-                // Auth lives on the Home left pane; voice cluster is absolute-painted below.
-                ui.text(NodeKey::new(30), state.time_label.clone())
-                    .size(TextSize::Base)
-                    .color(TextColor::Content)
-                    .show();
-                ui.text(NodeKey::new(31), state.fps_label.clone())
-                    .size(TextSize::Base)
-                    .color(TextColor::Muted)
-                    .show();
-            });
+            ui.bar(NodeKey::new(20)).height(TOP_H).pad_x(3).show(|_| {});
         }
         apply_host_interaction(&mut frame, &map, state.hover, state.pressed);
         let mut top = AdaptedLayout::default();
         adapted_from_ui_frame(&frame, &map, &mut top);
         offset_adapted_layout(&mut top, edge_dp, edge_dp);
 
-        let voice_left = edge_dp + 12.0;
         let mut voice = AdaptedLayout::default();
         {
             let mut view = AdaptedViewBuilder::new(&mut voice);
-            mic_menu_anchor_x = paint_voice_cluster(&mut view, state, voice_left, edge_dp);
-            place_top_right_chrome_and_recenter_clock(
-                &mut top, &mut view, state, w, edge_dp, voice_left,
-            );
+            mic_menu_anchor_x = paint_voice_cluster_static(&mut view, state, &hud);
+            place_top_right_chrome(&mut view, state, &hud);
         }
         append_adapted_layout(&mut top, &voice);
         append_adapted_layout(out, &top);
@@ -230,39 +269,74 @@ fn meter_track_color(tint: Color) -> Color {
     )
 }
 
-/// Mic mode button + level meter + speaker. Returns the mic button x (menu anchor).
-fn paint_voice_cluster(
-    view: &mut AdaptedViewBuilder<'_>,
-    state: &DashState,
-    start_x: f32,
-    edge_dp: f32,
-) -> f32 {
-    let y = edge_dp + (TOP_H - ICON_SIDE) * 0.5;
-    let mut x = start_x;
+/// Build the dynamic top-bar HUD overlay (clock, FPS, voice input level meter) into `out`.
+///
+/// Separated from [`build_chrome_view`] so 1 Hz clock/FPS ticks and 10 Hz voice meter
+/// updates never rebuild or re-upload the static chrome + page layer (#574).
+/// Empty when Dash is closed or while the full-canvas Session Enter modal is active.
+pub(crate) fn build_chrome_hud_view(out: &mut AdaptedLayout, state: &DashState) {
+    out.clear();
+    if !state.open || state.session_enter_active {
+        return;
+    }
+    let hud = TopBarHudLayout::compute(state);
     let mode = MicVoiceMode::from_mic_muted(state.voice.mic_muted);
+    let base_dp = Theme::DEFAULT
+        .text
+        .base
+        .max(Theme::DEFAULT.density.min_text_dp());
+    let scale = (base_dp / 12.0).max(0.5);
 
-    let mic = Rect::new(x, y, ICON_SIDE, ICON_SIDE);
-    view.push_icon_colored(mic, mode.icon(), mode_tint(mode));
-    view.register_hit(WidgetId::MicModeOpen, mic);
-    let mic_x = x;
-    x += ICON_SIDE + 6.0;
-
-    let meter = Rect::new(x, y + (ICON_SIDE - METER_H) * 0.5, METER_W, METER_H);
+    let mut view = AdaptedViewBuilder::new(out);
     paint_level_meter(
-        view,
-        meter,
+        &mut view,
+        hud.meter_rect,
         mode,
         state.voice.input_level_pct,
         &state.meter_wave,
         state.voice.gate_mark_pct,
     );
-    x += METER_W + 6.0;
 
-    let speaker = Rect::new(x, y, ICON_SIDE, ICON_SIDE);
+    if !state.fps_label.is_empty() {
+        let m = measure_line(&state.fps_label, base_dp);
+        let fw = m.width.clamp(1.0, FPS_SLOT_W);
+        let fh = m.line_height.max(base_dp);
+        let fx = (hud.fps_slot_right - fw).max(hud.shield_x + ICON_SIDE + 8.0);
+        let fy = hud.edge_dp + (TOP_H - fh) * 0.5;
+        view.push_label(Rect::new(fx, fy, fw, fh), &state.fps_label, MUTED, scale);
+    }
+
+    if !state.time_label.is_empty() {
+        let m = measure_line(&state.time_label, base_dp);
+        let tw = m.width.max(1.0);
+        let th = m.line_height.max(base_dp);
+        let left_end = hud.voice_left + ICON_SIDE + 6.0 + METER_W + 6.0 + ICON_SIDE;
+        let tx = ((hud.canvas_w - tw) * 0.5)
+            .max(left_end + 16.0)
+            .min(hud.shield_x - 12.0 - tw);
+        let ty = hud.edge_dp + (TOP_H - th) * 0.5;
+        view.push_label(Rect::new(tx, ty, tw, th), &state.time_label, TEXT, scale);
+    }
+}
+
+/// Static voice icons (mic mode button + speaker); dynamic meter lives in [`build_chrome_hud_view`].
+/// Returns the mic button x (menu anchor).
+fn paint_voice_cluster_static(
+    view: &mut AdaptedViewBuilder<'_>,
+    state: &DashState,
+    hud: &TopBarHudLayout,
+) -> f32 {
+    let mode = MicVoiceMode::from_mic_muted(state.voice.mic_muted);
+    let mic = Rect::new(hud.voice_left, hud.icon_y, ICON_SIDE, ICON_SIDE);
+    view.push_icon_colored(mic, mode.icon(), mode_tint(mode));
+    view.register_hit(WidgetId::MicModeOpen, mic);
+
+    let speaker_x = hud.meter_rect.x + hud.meter_rect.w + 6.0;
+    let speaker = Rect::new(speaker_x, hud.icon_y, ICON_SIDE, ICON_SIDE);
     view.push_icon_colored(speaker, "volume_up", TEXT);
     view.register_hit(WidgetId::Volume, speaker);
 
-    mic_x
+    hud.voice_left
 }
 
 /// Wide light-gray rounded track + mode border; L→R RMS fill; pitch sparkline (newest left).
@@ -459,50 +533,27 @@ fn paint_mic_mode_menu(
     }
 }
 
-/// Place Settings gear (far right) + Safe Mode shield (left of FPS); clamp the clock
-/// away from left voice / right shield.
+/// Place Settings gear (far right) + Safe Mode shield (left of the fixed FPS slot).
 ///
 /// Absolute icons (Settings / shield) intentionally match each other: tint-only feedback
 /// (no UiBuilder Hot). Settings hit is larger than the gear glyph for comfort.
-fn place_top_right_chrome_and_recenter_clock(
-    chrome: &mut AdaptedLayout,
+fn place_top_right_chrome(
     voice: &mut AdaptedViewBuilder<'_>,
     state: &DashState,
-    canvas_w: f32,
-    edge: f32,
-    // `voice_left`: left edge of the voice cluster (auth is on Home, not chrome).
-    voice_left: f32,
+    hud: &TopBarHudLayout,
 ) {
-    let bar_right = canvas_w - edge - 12.0;
-    let mut time_idx = None;
-    let mut fps_idx = None;
-    for (i, meta) in chrome.meta.iter().enumerate() {
-        if let Some(label) = &meta.label {
-            if label.text.as_str() == state.time_label {
-                time_idx = Some(i);
-            } else if label.text.as_str() == state.fps_label {
-                fps_idx = Some(i);
-            }
-        }
-    }
-
-    let icon_y = edge + (TOP_H - ICON_SIDE) * 0.5;
-    // Match bottom-tab hit height; glyph stays ICON_SIDE.
-    let settings_hit_side = BOTTOM_H - 8.0;
-
     // Far-right Settings gear (icon-only; was a bottom-tab label+icon).
-    let settings_hit_x = bar_right - settings_hit_side;
     let settings_icon = Rect::new(
-        settings_hit_x + (settings_hit_side - ICON_SIDE) * 0.5,
-        icon_y,
+        hud.settings_hit_x + (hud.settings_hit_side - ICON_SIDE) * 0.5,
+        hud.icon_y,
         ICON_SIDE,
         ICON_SIDE,
     );
     let settings_hit = Rect::new(
-        settings_hit_x,
-        edge + (TOP_H - settings_hit_side) * 0.5,
-        settings_hit_side,
-        settings_hit_side,
+        hud.settings_hit_x,
+        hud.edge_dp + (TOP_H - hud.settings_hit_side) * 0.5,
+        hud.settings_hit_side,
+        hud.settings_hit_side,
     );
     let settings_locked = state.shell.locks_nav_tabs();
     let settings_tint = if settings_locked {
@@ -519,16 +570,7 @@ fn place_top_right_chrome_and_recenter_clock(
         voice.register_hit(WidgetId::TabSettings, settings_hit);
     }
 
-    let fps_w = fps_idx
-        .map(|i| chrome.paint.prims[i].rect[2])
-        .unwrap_or(48.0);
-    let fps_x = settings_hit_x - 8.0 - fps_w;
-    if let Some(i) = fps_idx {
-        chrome.paint.prims[i].rect[0] = fps_x;
-    }
-
-    let shield_x = fps_x - 8.0 - ICON_SIDE;
-    let shield = Rect::new(shield_x, icon_y, ICON_SIDE, ICON_SIDE);
+    let shield = Rect::new(hud.shield_x, hud.icon_y, ICON_SIDE, ICON_SIDE);
     let shield_tint = if state.voice.safe_mode {
         Color::rgba(0.95, 0.35, 0.35, 1.0)
     } else {
@@ -536,16 +578,6 @@ fn place_top_right_chrome_and_recenter_clock(
     };
     voice.push_icon_colored(shield, "shield", shield_tint);
     voice.register_hit(WidgetId::Hearing, shield);
-
-    if let Some(i) = time_idx {
-        let tw = chrome.paint.prims[i].rect[2];
-        let mut x = (canvas_w - tw) * 0.5;
-        let left_end = voice_left + ICON_SIDE + 6.0 + METER_W + 6.0 + ICON_SIDE;
-        x = x.max(left_end + 16.0);
-        // Right cluster grew by Settings; keep clock clear of shield (leftmost right icon).
-        x = x.min(shield_x - 12.0 - tw);
-        chrome.paint.prims[i].rect[0] = x;
-    }
 }
 
 /// Modal covering Create/Join/Host until first host frame (or Cancel).

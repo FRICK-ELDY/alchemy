@@ -1,4 +1,4 @@
-//! Epoch / hierarchy / mirror / voice / report pulls from `SharedState` into `DashState`.
+//! Mirror / voice / report pulls from `SharedState` into `DashState`.
 //!
 //! Guarantees: each pull is idempotent against its own revision counter and only reports
 //! layout-dirty when painted state changed. Non-guarantees: no paint, no network; callers
@@ -7,86 +7,6 @@
 use super::*;
 
 impl SystemUi {
-    /// Pull Bitmask / Tape X-Ray from shared Epoch snapshots (Settings panel).
-    ///
-    /// Layout dirty is **structure-only** (row/mask/depth). Pose text is formatted
-    /// only when `refresh_text` is true (HierarchyRelayout) or structure changed -
-    /// Redraw paths pass `false` to avoid per-frame string alloc while Settings is open.
-    ///
-    /// Note: Settings-open Redraw still computes [`XrayStructureKey`] (cheap; may take
-    /// topology lock). Pose formatting is the expensive path and stays gated.
-    pub fn pull_epoch_xray(&mut self, shared: &SharedState, refresh_text: bool) -> bool {
-        if !self.state.open || self.state.tab != DashTab::Settings {
-            return false;
-        }
-        let _ = crate::epoch_view::ensure_xray_row(&shared.epoch);
-        let structure =
-            crate::epoch_view::xray_structure_key_from_state(&shared.epoch).unwrap_or_default();
-        let structure_dirty = self.state.epoch_xray_structure != structure;
-        if structure_dirty || refresh_text {
-            self.state.epoch_xray_text =
-                crate::epoch_view::xray_text_from_state(&shared.epoch).unwrap_or_default();
-        }
-        if !structure_dirty {
-            return false;
-        }
-        self.state.epoch_xray_structure = structure;
-        true
-    }
-
-    /// Pull Hierarchy virtual window from Epoch topology (Settings - x0094).
-    ///
-    /// Layout dirty is structure-only (`HierarchyRowView` Eq). Pose stays in X-Ray.
-    /// When Settings is closed, skip the walk so Redraw does not touch hierarchy.
-    pub fn pull_hierarchy(&mut self, shared: &SharedState) -> bool {
-        if !self.state.open || self.state.tab != DashTab::Settings {
-            return false;
-        }
-        // Collapse scrub runs on ingest (`clear` + `scrub`); no per-pull scrub.
-        if let Some(row) = self.state.hierarchy_selected {
-            let curr = shared.epoch.snapshots.load_curr();
-            let live = curr
-                .readiness
-                .get(row as usize)
-                .is_some_and(|m| !m.contains(alchemy_shared_sim::ReadinessMask::TOMBSTONE));
-            if live {
-                shared.epoch.set_xray_row(Some(row));
-            } else {
-                self.state.hierarchy_selected = None;
-            }
-        }
-        let mut scroll = self.state.hierarchy_scroll;
-        let mut next = crate::epoch_view::hierarchy_panel_rows(&shared.epoch, scroll, 8);
-        while next.is_empty() && scroll > 0 {
-            scroll -= 1;
-            next = crate::epoch_view::hierarchy_panel_rows(&shared.epoch, scroll, 8);
-        }
-        self.state.hierarchy_scroll = scroll;
-        if self.state.hierarchy_rows == next {
-            return false;
-        }
-        self.state.hierarchy_rows = next;
-        true
-    }
-
-    /// Shared Desktop / XR path for Hierarchy scroll / select / collapse (x0094).
-    pub fn apply_hierarchy_relayout(&mut self, shared: &SharedState) {
-        let _ = self.pull_hierarchy(shared);
-        let _ = self.pull_epoch_xray(shared, true);
-        self.rebuild();
-    }
-
-    pub fn apply_hierarchy_collapse_toggle(&mut self, shared: &SharedState, row: u32) {
-        if let Ok(mut collapsed) = shared.epoch.hierarchy_collapsed.lock() {
-            if collapsed.contains(&row) {
-                collapsed.remove(&row);
-            } else {
-                collapsed.insert(row);
-            }
-        }
-        self.apply_hierarchy_relayout(shared);
-    }
-
     /// XR: adopt Desktop Drive list + inventory status when mirror advances.
     ///
     /// Returns `(layout_dirty, put_back)` where `put_back` is `Some((ok, correlation))`
@@ -199,12 +119,13 @@ impl SystemUi {
             if meter_same && !wave_changed {
                 return false;
             }
-            // Meter-only: refresh chrome paint without rebuilding the page body (~10 Hz).
+            // Meter-only: refresh dynamic HUD overlay only (~10 Hz) without invalidating
+            // static chrome or page surface caches (#574).
             self.state.voice.input_level_pct = view.input_level_pct;
             self.state.voice.input_pitch_pct = view.input_pitch_pct;
             self.state.voice.gate_mark_pct = view.gate_mark_pct;
             if self.state.open {
-                self.rebuild_chrome_only();
+                self.rebuild_hud_only();
             }
             return false;
         }

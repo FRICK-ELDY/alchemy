@@ -24,7 +24,7 @@ mod state;
 mod tos;
 mod worlds;
 
-pub(crate) use self::chrome::build_chrome_view;
+pub(crate) use self::chrome::{build_chrome_hud_view, build_chrome_view};
 #[cfg(test)]
 pub(crate) use self::chrome::{METER_H, METER_W};
 #[cfg(test)]

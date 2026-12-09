@@ -56,7 +56,7 @@ pub use dash::{
     SESSION_NAME_MAX,
 };
 #[allow(unused_imports)] // re-export for surfaces / tests
-pub use dash_panel::{DashPackKey, DashPanelPack};
+pub use dash_panel::{DashHudKey, DashPackKey, DashPanelPack};
 pub use inventory_peer::{
     rematch_inventory_selection, rematch_scene_selection, InventoryMirror, InventoryPeerRequest,
 };
@@ -76,14 +76,20 @@ use crate::virtual_keyboard::{
     apply_keyboard_hover_colors, build_keyboard_view, KeyboardEvent, PaintDirty, PressResult,
     VirtualKeyboardState,
 };
-use dash::{build_chrome_view, build_page_view, page_overlay_kind, PageOverlayKind};
+use dash::{
+    build_chrome_hud_view, build_chrome_view, build_page_view, page_overlay_kind, PageOverlayKind,
+};
 use paint::AdaptedLayout;
 
 /// Owns dash state + retained chrome/page paint (GPU paint lives in SpatialLensGpu).
 pub struct SystemUi {
     pub state: DashState,
-    /// Chrome (± enter modal) paint/hit (x00ff).
+    /// Static chrome (± enter modal) paint/hit (x00ff).
     chrome_view: AdaptedLayout,
+    /// Dynamic top-bar HUD overlay (clock, FPS, voice input meter — #574).
+    /// Rebuilt independently from static chrome / page so 1–10 Hz ticks never invalidate
+    /// the retained surface cache or re-upload page prims.
+    hud_view: AdaptedLayout,
     /// Chrome popups (mic-mode menu, …) packed **after** page so the center board cannot occlude them.
     popup_view: AdaptedLayout,
     /// Single page-body overlay (Settings / Home / Exit — x00fb / x00fc).
@@ -102,8 +108,12 @@ pub struct SystemUi {
     /// Bumped only when `build_page_view` runs (x00fb S2 / x00fc).
     #[cfg_attr(not(test), allow(dead_code))]
     page_view_epoch: u64,
-    /// Bumped whenever `build_chrome_view` runs (issue #316 pack cache).
+    /// Bumped whenever `build_chrome_view` runs (issue #316 / #574 static pack cache).
     chrome_view_epoch: u64,
+    /// Bumped whenever `build_chrome_hud_view` runs (issue #574 dynamic HUD pack cache).
+    hud_view_epoch: u64,
+    /// Cached UNIX second of the last `set_time_now` formatting (avoids per-frame OS clock/alloc).
+    last_clock_unix_sec: u64,
     last_fps_instant: std::time::Instant,
     frames_in_window: u32,
     fps: f32,
@@ -136,6 +146,7 @@ impl SystemUi {
         Self {
             state: DashState::default(),
             chrome_view: AdaptedLayout::default(),
+            hud_view: AdaptedLayout::default(),
             popup_view: AdaptedLayout::default(),
             page_view: AdaptedLayout::default(),
             page_view_kind: None,
@@ -146,6 +157,8 @@ impl SystemUi {
             vr_keyboard_enabled: false,
             page_view_epoch: 0,
             chrome_view_epoch: 0,
+            hud_view_epoch: 0,
+            last_clock_unix_sec: 0,
             last_fps_instant: std::time::Instant::now(),
             frames_in_window: 0,
             fps: 0.0,
@@ -170,6 +183,7 @@ impl SystemUi {
     /// Avoids `set_time_now` immediately re-rebuilding chrome on the recovery frame.
     pub fn prepare_dash_frame(&mut self) {
         if self.state.open && self.chrome_view.paint.prims.is_empty() {
+            self.last_clock_unix_sec = current_unix_sec();
             self.state.time_label = chrono_lite_now();
             self.rebuild();
             // Count this frame toward FPS without a second chrome rebuild.
@@ -236,10 +250,6 @@ pub enum UiAction {
     RoomSaveChanges,
     /// Room -> Users: owner kick (x0105).
     RoomKick,
-    /// Hierarchy scroll / row select: surface pull_hierarchy + pull_epoch_xray -> rebuild.
-    HierarchyRelayout,
-    /// Toggle collapse for `row_id` on EpochViewState, then same as HierarchyRelayout.
-    HierarchyCollapseToggle(u32),
     /// Voice panel / chrome mic button (x0152). Applied against `SharedState::voice` by whichever
     /// surface received the click (Desktop and XR both can; no peer round-trip).
     Voice(VoiceUiOp),
@@ -249,6 +259,15 @@ pub enum UiAction {
     /// "Keep audio for report and leave room" (x0154): keep the target's audio as the explicit
     /// draft, then Leave exactly like [`Self::WorldsLeave`].
     ReportKeepAndLeave,
+}
+
+/// Current UNIX timestamp in whole seconds (used to gate 1 Hz clock formatting).
+pub(super) fn current_unix_sec() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Format wall-clock components as zero-padded `HH:MM:SS`.

@@ -134,6 +134,8 @@ struct DesktopGpu {
     laser: LaserBeamOverlay,
     depth_view: wgpu::TextureView,
     config: wgpu::SurfaceConfiguration,
+    /// Billboard nameplate pack cache (#574; pure CPU memory).
+    nameplate_cache: crate::nameplate::NameplateCache,
     /// Outlives `surface` (must not be dropped at end of `new`).
     _instance: wgpu::Instance,
     /// Device/queue owner — declared last so it drops last.
@@ -178,6 +180,7 @@ impl DesktopGpu {
             laser,
             depth_view,
             config,
+            nameplate_cache: crate::nameplate::NameplateCache::default(),
             _instance: instance,
             scene,
             #[cfg(feature = "xr-emulator")]
@@ -254,23 +257,62 @@ impl DesktopGpu {
         // Same fixed board px as hit (`UI_CANVAS_*`); avoid drifting from ui.state.
         let cw = UI_CANVAS_W as f32;
         let ch = UI_CANVAS_H as f32;
-        let mut dash_screen_storage: Option<u32> = None;
+        let fb_w = self.config.width as f32;
+        let fb_h = self.config.height as f32;
+        let mut dash_static_storage: Option<u32> = None;
+        let mut dash_hud_storage: Option<u32> = None;
+        let mut pending_surface_bake: Option<(
+            crate::spatial_lens::GpuPanelHeader,
+            crate::spatial_lens::SurfaceCacheKey,
+        )> = None;
 
         // Dash and boards Tier2 atlases are separate (issue #316); begin boards at most once.
         let mut boards_tier2_begun = false;
         if ui.state.open {
-            let key = ui.dash_pack_key(cw, ch, cw, ch);
-            let panel_index = upload_headers.len() as u16;
-            let prim_start = upload_prims.len() as u32;
-            if !dash_pack.can_reuse_dash(key) {
+            let fit = crate::system_ui::dash_panel::desktop_dash_screen_fit(fb_w, fb_h, cw, ch);
+            let fit_pw = (fit.pw as u32).max(1);
+            let fit_ph = (fit.ph as u32).max(1);
+            let static_key = ui.dash_pack_key(cw, ch, cw, ch);
+            let surface_key = ui.dash_static_surface_key(cw, ch, fit_pw, fit_ph);
+            let need_static_pack = !dash_pack.can_reuse_dash(static_key);
+            let need_surface_bake = !self.spatial_lens.surface_cache_matches(surface_key);
+            if need_static_pack {
                 dash_pack.begin_dash_tier2_frame();
             }
-            ui.pack_dash_screen(dash_pack, cw, ch, panel_index, prim_start);
-            if let Some(h) = dash_pack.header.take() {
-                dash_screen_storage = Some(upload_headers.len() as u32);
-                upload_headers.push(h);
+            if need_static_pack || need_surface_bake {
+                let (static_hdr, _) = ui.ensure_dash_static_screen(dash_pack, cw, ch);
+                pending_surface_bake = Some((static_hdr, surface_key));
             }
-            upload_prims.extend_from_slice(&dash_pack.prims);
+            // Static layer composites from the 1:1 sRGB offscreen surface cache (1 quad;
+            // clean frames skip static prim copy/upload/SDF shading — #574).
+            dash_static_storage = Some(upload_headers.len() as u32);
+            upload_headers.push(crate::spatial_lens::GpuPanelHeader {
+                world_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                dimensions: [cw, ch, cw, ch],
+                prim_start_index: 0,
+                prim_count: 0,
+                lod_level: 0,
+                _pad: 0,
+            });
+            // Dynamic top-bar HUD overlay (clock / FPS / voice meter): tiny direct overlay
+            // composited on top without invalidating the static surface cache (#574).
+            if ui.dash_hud_ref().is_some() {
+                let hud_panel_index = upload_headers.len() as u16;
+                let hud_prim_start = upload_prims.len() as u32;
+                let hud_prims = ui.ensure_dash_hud_screen(dash_pack, cw, ch, hud_panel_index);
+                if !hud_prims.is_empty() {
+                    dash_hud_storage = Some(upload_headers.len() as u32);
+                    upload_headers.push(crate::spatial_lens::GpuPanelHeader {
+                        world_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                        dimensions: [cw, ch, cw, ch],
+                        prim_start_index: hud_prim_start,
+                        prim_count: hud_prims.len() as u32,
+                        lod_level: 0,
+                        _pad: 0,
+                    });
+                    upload_prims.extend_from_slice(hud_prims);
+                }
+            }
         } else if let (Some(layout), Some((center, orient))) = (context_view, context_board) {
             dash_pack.begin_boards_tier2_frame();
             boards_tier2_begun = true;
@@ -297,10 +339,11 @@ impl DesktopGpu {
         {
             let anchors = shared.remote_nameplate_anchors();
             let eye_pos = eye.position();
-            let plates = crate::nameplate::collect_from_shared(shared, &anchors, eye_pos);
-            crate::nameplate::pack_nameplates_into(
+            let _ = self.nameplate_cache.pack_from_shared(
+                shared,
                 dash_pack,
-                &plates,
+                &anchors,
+                eye_pos,
                 upload_headers,
                 upload_prims,
                 &mut boards_tier2_begun,
@@ -344,20 +387,59 @@ impl DesktopGpu {
                 &boards_dirty,
                 crate::spatial_lens::Tier2GpuSlot::Boards,
             );
+            let surface_cache_panel = if let Some((static_hdr, surface_key)) = pending_surface_bake
+            {
+                let baked = self.spatial_lens.ensure_surface_cache(
+                    &self.scene.device,
+                    &self.scene.queue,
+                    &mut encoder,
+                    &static_hdr,
+                    dash_pack.cached_dash_prims(),
+                    surface_key,
+                );
+                if baked {
+                    dash_static_storage
+                } else {
+                    // Fallback to direct instanced rendering if offscreen baking failed (#574).
+                    if let Some(static_idx) = dash_static_storage {
+                        let fallback_prims = dash_pack.cached_dash_prims();
+                        if !fallback_prims.is_empty() {
+                            let prim_start = upload_prims.len() as u32;
+                            let panel_idx = static_idx as u16;
+                            upload_prims.extend(fallback_prims.iter().map(|p| {
+                                let mut q = *p;
+                                q.panel_and_kind =
+                                    (q.panel_and_kind & !0xffff) | u32::from(panel_idx);
+                                q
+                            }));
+                            if let Some(hdr) = upload_headers.get_mut(static_idx as usize) {
+                                hdr.prim_start_index = prim_start;
+                                hdr.prim_count = fallback_prims.len() as u32;
+                            }
+                        }
+                    }
+                    None
+                }
+            } else {
+                dash_static_storage
+            };
             self.spatial_lens.upload(
                 &self.scene.device,
                 &self.scene.queue,
                 upload_headers,
                 upload_prims,
             );
-            let fb_w = self.config.width as f32;
-            let fb_h = self.config.height as f32;
-            let screen_override =
-                dash_screen_storage.map(|idx| (idx, desktop_dash_view_proj(fb_w, fb_h, cw, ch)));
-            let overrides: &[(u32, glam::Mat4)] = match &screen_override {
-                Some(pair) => std::slice::from_ref(pair),
-                None => &[],
-            };
+            let dash_vp = desktop_dash_view_proj(fb_w, fb_h, cw, ch);
+            let mut screen_overrides = [(0u32, glam::Mat4::IDENTITY); 2];
+            let mut override_len = 0usize;
+            if let Some(idx) = dash_static_storage {
+                screen_overrides[override_len] = (idx, dash_vp);
+                override_len += 1;
+            }
+            if let Some(idx) = dash_hud_storage {
+                screen_overrides[override_len] = (idx, dash_vp);
+                override_len += 1;
+            }
             self.spatial_lens.draw_with_overrides(
                 &mut encoder,
                 &self.scene.queue,
@@ -365,7 +447,8 @@ impl DesktopGpu {
                 &self.depth_view,
                 view,
                 proj,
-                overrides,
+                &screen_overrides[..override_len],
+                surface_cache_panel,
             );
         }
 
@@ -466,6 +549,10 @@ struct App {
     spatial_lens_fresh_pack: bool,
     /// Prior-frame `primary_down` for Inspector scrub rising-edge begin (x00f2).
     inspector_scrub_primary_was_down: bool,
+    /// Optional frame pacing interval from `ALCHEMY_MAX_FPS` (default `None` = Poll · #574).
+    frame_interval: Option<std::time::Duration>,
+    /// Next scheduled redraw deadline when `frame_interval` is active.
+    next_redraw_at: Option<std::time::Instant>,
 }
 
 impl App {
@@ -2589,10 +2676,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 self.ui.pull_dash_logic(&self.shared);
-                let hier = self.ui.pull_hierarchy(&self.shared);
-                let xray = self.ui.pull_epoch_xray(&self.shared, false);
-                let voice = self.ui.pull_voice(&self.shared);
-                if hier || xray || voice {
+                if self.ui.pull_voice(&self.shared) {
                     self.ui.rebuild();
                 }
                 session_flow::tick_worlds_session_ui(
@@ -2712,7 +2796,9 @@ impl ApplicationHandler for App {
                 self.ui.push_dash_logic(&self.shared);
                 // After context / UI actions that may change focus this frame.
                 self.sync_ime_allowed();
-                if let Some(window) = self.window.as_ref() {
+                if let Some(interval) = self.frame_interval {
+                    self.next_redraw_at = Some(std::time::Instant::now() + interval);
+                } else if let Some(window) = self.window.as_ref() {
                     window.request_redraw();
                 }
             }
@@ -2776,7 +2862,22 @@ impl ApplicationHandler for App {
             // Publish before next Redraw so XR cannot interleave an older push.
             self.ui.push_dash_logic(&self.shared);
         }
-        if let Some(window) = self.window.as_ref() {
+        if let Some(interval) = self.frame_interval {
+            let now = std::time::Instant::now();
+            match self.next_redraw_at {
+                Some(deadline) if now < deadline => {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                }
+                _ => {
+                    let next = now + interval;
+                    self.next_redraw_at = Some(next);
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+                    if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
+                    }
+                }
+            }
+        } else if let Some(window) = self.window.as_ref() {
             window.request_redraw();
         }
     }
@@ -2896,12 +2997,6 @@ fn handle_ui_action(
         UiAction::InventoryDespawn => inventory_flow::inventory_despawn(ui, shared, zenoh),
         UiAction::RoomSaveChanges => inventory_flow::room_save_changes(ui, shared, zenoh),
         UiAction::RoomKick => session_flow::room_kick(ui, shared),
-        UiAction::HierarchyCollapseToggle(row) => {
-            ui.apply_hierarchy_collapse_toggle(shared, row);
-        }
-        UiAction::HierarchyRelayout => {
-            ui.apply_hierarchy_relayout(shared);
-        }
         UiAction::Voice(op) => ui.apply_voice_op(shared, op),
         UiAction::Report(op) => {
             let _ = ui.apply_report_op(shared, op);
@@ -2916,6 +3011,20 @@ fn handle_ui_action(
     }
 }
 
+/// Parse optional `ALCHEMY_MAX_FPS` env value into a per-frame pacing interval (#574).
+///
+/// Unset, empty, `0`, or non-numeric returns `None` (default uncapped `ControlFlow::Poll`).
+fn parse_max_fps_interval(raw: Option<&str>) -> Option<std::time::Duration> {
+    let fps: u32 = raw?.trim().parse().ok()?;
+    if fps == 0 {
+        return None;
+    }
+    let clamped = fps.min(1000);
+    Some(std::time::Duration::from_nanos(
+        1_000_000_000 / u64::from(clamped),
+    ))
+}
+
 pub fn run(
     mesh: CpuMesh,
     shared: Arc<SharedState>,
@@ -2925,8 +3034,19 @@ pub fn run(
 ) -> Result<()> {
     // Dev target/: refresh sibling host-server.exe off the UI/Auth path when stale.
     host_supervisor::spawn_warm_dev_host_bin();
+    let frame_interval = parse_max_fps_interval(std::env::var("ALCHEMY_MAX_FPS").ok().as_deref());
+    if let Some(iv) = frame_interval {
+        log::info!(
+            "desktop frame pacing enabled: ALCHEMY_MAX_FPS (~{:.1} ms/frame)",
+            iv.as_secs_f64() * 1000.0
+        );
+    }
     let event_loop = EventLoop::new()?;
-    event_loop.set_control_flow(ControlFlow::Poll);
+    if let Some(iv) = frame_interval {
+        event_loop.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + iv));
+    } else {
+        event_loop.set_control_flow(ControlFlow::Poll);
+    }
     let mut ui = SystemUi::new();
     ui.state.home_room_id = shared.get_room_id().to_string();
     let prefs = operator_prefs::load();
@@ -3053,6 +3173,8 @@ pub fn run(
         spatial_lens_last_tick: None,
         spatial_lens_fresh_pack: false,
         inspector_scrub_primary_was_down: false,
+        frame_interval,
+        next_redraw_at: None,
     };
     // silent / remember-me MainHub entry — same catalog load as LoginOk / RegisterOk.
     if boot_catalog {
@@ -3360,5 +3482,20 @@ mod tests {
         .expect("context radial");
         assert_eq!(ctx.cursor, LaserCursorKind::Interaction);
         assert!(ctx.curve.target[0] > 0.1, "target={:?}", ctx.curve.target);
+    }
+
+    #[test]
+    fn parse_max_fps_interval_handles_unset_zero_and_positive() {
+        assert_eq!(parse_max_fps_interval(None), None);
+        assert_eq!(parse_max_fps_interval(Some("")), None);
+        assert_eq!(parse_max_fps_interval(Some("0")), None);
+        assert_eq!(parse_max_fps_interval(Some("-30")), None);
+        assert_eq!(parse_max_fps_interval(Some("abc")), None);
+
+        let iv60 = parse_max_fps_interval(Some(" 60 ")).expect("60 fps");
+        assert_eq!(iv60, std::time::Duration::from_nanos(1_000_000_000 / 60));
+
+        let clamped = parse_max_fps_interval(Some("5000")).expect("clamped");
+        assert_eq!(clamped, std::time::Duration::from_millis(1));
     }
 }

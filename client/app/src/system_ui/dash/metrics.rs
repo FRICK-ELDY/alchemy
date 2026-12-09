@@ -114,19 +114,8 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
         }
         SettingsCategory::Safety => TOP_PAD + SETTINGS_SAFETY_H + 16.0,
         SettingsCategory::Debug => {
-            let hier_rows = if state.hierarchy_rows.is_empty() {
-                1.0
-            } else {
-                state.hierarchy_rows.len().min(8) as f32
-            };
-            let hierarchy = 60.0 + (hier_rows * 29.0) + 8.0;
-            let xray = if state.epoch_xray_text.is_empty() {
-                0.0
-            } else {
-                120.0
-            };
-            // Hierarchy + optional X-Ray + Advanced room (title/hint/field/buttons/status) + pad
-            TOP_PAD + hierarchy + xray + 108.0 + 48.0 + 18.0 + 16.0
+            // Advanced room (title/hint/field/buttons/status) + pad.
+            TOP_PAD + 108.0 + 48.0 + 18.0 + 16.0
         }
     }
 }

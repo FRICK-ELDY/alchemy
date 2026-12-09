@@ -648,7 +648,8 @@ pub struct HierarchyRowView {
 }
 
 impl HierarchyRowView {
-    /// Stable label for LayoutTree (no per-frame pose).
+    /// Stable label for LayoutTree (no per-frame pose). Retained for future Inspector integration.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn label(&self) -> String {
         let mark = if self.has_children {
             if self.collapsed {
@@ -816,6 +817,8 @@ pub fn hierarchy_panel_rows(
 }
 
 /// Layout-dirty key for X-Ray (row / mask / depth only — no pose, no morton).
+/// Retained for future Inspector integration (removed from Dash Settings in #574).
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct XrayStructureKey {
     pub row_id: u32,
@@ -824,6 +827,7 @@ pub struct XrayStructureKey {
     pub valid: bool,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn xray_structure_key(row_id: u32, curr: &EpochSheet, topo: &FlatTopology) -> XrayStructureKey {
     let idx = row_id as usize;
     if idx >= curr.readiness.len() {
@@ -840,7 +844,8 @@ pub fn xray_structure_key(row_id: u32, curr: &EpochSheet, topo: &FlatTopology) -
     }
 }
 
-/// Format Bitmask / Tape X-Ray panel text for System UI (includes live pose + morton).
+/// Format Bitmask / Tape X-Ray panel text for Inspector (includes live pose + morton).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn format_xray_panel(
     row_id: u32,
     prev: &EpochSheet,
@@ -902,6 +907,7 @@ fn depth_via_parents(topo: &FlatTopology, row_id: u32) -> u32 {
 }
 
 /// If no X-Ray row is selected (or selection is dead), pick the first active Curr row.
+#[allow(dead_code)] // retained for future Inspector integration
 pub fn ensure_xray_row(state: &EpochViewState) -> Option<u32> {
     scrub_xray_row(state);
     if let Some(r) = state.xray_row() {
@@ -913,6 +919,7 @@ pub fn ensure_xray_row(state: &EpochViewState) -> Option<u32> {
 }
 
 /// Full X-Ray panel text (structure + pose). Prefer [`xray_structure_key_from_state`] for dirty.
+#[allow(dead_code)] // retained for future Inspector integration
 pub fn xray_text_from_state(state: &EpochViewState) -> Option<String> {
     let row = state.xray_row()?;
     let faces = state.snapshots.load_pair();
@@ -928,6 +935,7 @@ pub fn xray_text_from_state(state: &EpochViewState) -> Option<String> {
 }
 
 /// Structure-only X-Ray key for Layout dirty (excludes live pose / morton).
+#[allow(dead_code)] // retained for future Inspector integration
 pub fn xray_structure_key_from_state(state: &EpochViewState) -> Option<XrayStructureKey> {
     let row = state.xray_row()?;
     let faces = state.snapshots.load_pair();

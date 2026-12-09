@@ -636,6 +636,7 @@ pub struct XrFrameDraw {
 pub struct XrFrameCore {
     pub ui: SystemUi,
     pub dash_pack: DashPanelPack,
+    nameplate_cache: crate::nameplate::NameplateCache,
     pub ui_upload_headers: Vec<crate::spatial_lens::GpuPanelHeader>,
     pub ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim>,
     menu_was_down: bool,
@@ -706,6 +707,7 @@ impl XrFrameCore {
         Self {
             ui,
             dash_pack: DashPanelPack::default(),
+            nameplate_cache: crate::nameplate::NameplateCache::default(),
             ui_upload_headers: Vec::new(),
             ui_upload_prims: Vec::new(),
             menu_was_down: false,
@@ -752,12 +754,10 @@ impl XrFrameCore {
             self.ui.mark_dash_chrome_dirty();
             self.ui.rebuild();
         }
-        let hier = self.ui.pull_hierarchy(shared);
-        let xray = self.ui.pull_epoch_xray(shared, false);
         let voice = self.ui.pull_voice(shared);
         let (mirror_dirty, put_back) = self.ui.pull_inventory_mirror(shared);
         let worlds_mirror_dirty = self.ui.pull_worlds_mirror(shared);
-        let mut inventory_ui_dirty = mirror_dirty || hier || xray || worlds_mirror_dirty || voice;
+        let mut inventory_ui_dirty = mirror_dirty || worlds_mirror_dirty || voice;
         if self.ui.state.tab == crate::system_ui::DashTab::Inventory {
             inventory_ui_dirty |= self.ui.sync_inventory_scene_meshes(shared);
         }
@@ -1566,6 +1566,7 @@ impl XrFrameCore {
         let ui_cw = UI_CANVAS_W as f32;
         let ui_ch = UI_CANVAS_H as f32;
         let dash_key = self.ui.dash_pack_key(ui_cw, ui_ch, QUAD_WIDTH, QUAD_HEIGHT);
+        let dash_hud_key = self.ui.dash_hud_key(ui_cw, ui_ch, QUAD_WIDTH, QUAD_HEIGHT);
         let boards_tier2 = self.ui.keyboard_overlay().is_some()
             || self.ui.candidates_overlay().is_some()
             || self.context_radial.open;
@@ -1578,7 +1579,8 @@ impl XrFrameCore {
         }
         let draw_ui_panels = if self.ui.state.open {
             let (chrome, page, popup) = self.ui.dash_pack_ref();
-            self.dash_pack.pack_dash(
+            let hud = self.ui.dash_hud_ref();
+            self.dash_pack.pack_dash_with_hud_into(
                 chrome,
                 ui_cw,
                 ui_ch,
@@ -1586,15 +1588,14 @@ impl XrFrameCore {
                 head_orient,
                 page,
                 popup,
+                hud,
                 0,
                 0,
                 dash_key,
+                dash_hud_key,
+                &mut self.ui_upload_headers,
+                &mut self.ui_upload_prims,
             );
-            if let Some(h) = self.dash_pack.header.take() {
-                self.ui_upload_headers.push(h);
-            }
-            self.ui_upload_prims
-                .extend_from_slice(&self.dash_pack.prims);
             if let Some(kb) = self.ui.keyboard_overlay() {
                 use crate::virtual_keyboard::{
                     keyboard_board_size, keyboard_board_world_matrix, KB_CANVAS_H, KB_CANVAS_W,
@@ -1676,11 +1677,11 @@ impl XrFrameCore {
         // `boards_tier2` already began the Tier2 atlas when KB / candidates / context packed.
         let mut boards_tier2_begun = boards_tier2;
         let anchors = shared.remote_nameplate_anchors();
-        let plates = crate::nameplate::collect_from_shared(shared, &anchors, head_pos);
-        let has_nameplates = !plates.is_empty();
-        crate::nameplate::pack_nameplates_into(
+        let has_nameplates = self.nameplate_cache.pack_from_shared(
+            shared,
             &mut self.dash_pack,
-            &plates,
+            &anchors,
+            head_pos,
             &mut self.ui_upload_headers,
             &mut self.ui_upload_prims,
             &mut boards_tier2_begun,
@@ -2138,12 +2139,6 @@ impl XrFrameCore {
             UiAction::LaserConfigChanged => {
                 crate::laser_prefs::save(&self.ui.state.laser);
             }
-            UiAction::HierarchyCollapseToggle(row) => {
-                self.ui.apply_hierarchy_collapse_toggle(shared, row);
-            }
-            UiAction::HierarchyRelayout => {
-                self.ui.apply_hierarchy_relayout(shared);
-            }
             UiAction::Voice(op) => self.ui.apply_voice_op(shared, op),
             UiAction::Report(op) => {
                 let _ = self.ui.apply_report_op(shared, op);
@@ -2348,6 +2343,7 @@ mod tests {
         XrFrameCore {
             ui,
             dash_pack: DashPanelPack::default(),
+            nameplate_cache: crate::nameplate::NameplateCache::default(),
             ui_upload_headers: Vec::new(),
             ui_upload_prims: Vec::new(),
             menu_was_down: false,

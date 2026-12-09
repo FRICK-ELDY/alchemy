@@ -219,6 +219,12 @@ impl SystemUi {
         (!self.chrome_view.paint.prims.is_empty()).then_some(&self.chrome_view)
     }
 
+    /// Dynamic top-bar HUD overlay (clock, FPS, voice input meter — #574).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn hud_overlay(&self) -> Option<&AdaptedLayout> {
+        (!self.hud_view.paint.prims.is_empty()).then_some(&self.hud_view)
+    }
+
     /// Chrome popup layer (mic-mode menu, …) packed after page.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn popup_overlay(&self) -> Option<&AdaptedLayout> {

@@ -156,11 +156,11 @@ fn safe_mode_is_reachable_from_voice_and_chrome_shield() {
         UiAction::Voice(VoiceUiOp::ToggleSafeMode)
     );
     let shield = chrome_hit_rect(&ui, WidgetId::Hearing).expect("shield");
-    let chrome = ui.chrome_overlay().expect("chrome");
-    let fps = chrome
+    let hud = ui.hud_overlay().expect("hud");
+    let fps = hud
         .meta
         .iter()
-        .zip(chrome.paint.prims.iter())
+        .zip(hud.paint.prims.iter())
         .find(|(m, _)| {
             m.label
                 .as_ref()
@@ -297,7 +297,7 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
 
     let mic = chrome_hit_rect(&ui, WidgetId::MicModeOpen).expect("mic");
     let vol = chrome_hit_rect(&ui, WidgetId::Volume).expect("speaker");
-    let chrome = ui.chrome_overlay().expect("chrome");
+    let hud = ui.hud_overlay().expect("hud");
     let control = crate::spatial_lens::glass::control_payload();
     let mute_border =
         crate::system_ui::paint::to_ui_color(Color::rgba(0.92, 0.28, 0.28, 1.0)).packed();
@@ -307,10 +307,10 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
             && p.rect[0] + p.rect[2] <= vol.x + 0.5
             && p.rect[3] <= 28.0
     };
-    let muted_meter: Vec<_> = chrome
+    let muted_meter: Vec<_> = hud
         .meta
         .iter()
-        .zip(chrome.paint.prims.iter())
+        .zip(hud.paint.prims.iter())
         .filter(|(_, p)| between_mic_vol(p))
         .collect();
     let track = muted_meter
@@ -407,11 +407,11 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
 
     ui.state.voice.mic_muted = false;
     ui.rebuild();
-    let chrome = ui.chrome_overlay().expect("chrome");
-    let live_meter: Vec<_> = chrome
+    let hud = ui.hud_overlay().expect("hud");
+    let live_meter: Vec<_> = hud
         .meta
         .iter()
-        .zip(chrome.paint.prims.iter())
+        .zip(hud.paint.prims.iter())
         .filter(|(_, p)| between_mic_vol(p))
         .collect();
     let normal_border =

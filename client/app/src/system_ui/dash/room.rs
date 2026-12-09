@@ -189,7 +189,7 @@ fn build_session_shell_view(
 
 /// Soft-gate status while Intent bind is pending (Inventory / Room Save share this copy).
 /// Room Save progress paint matches this constant exactly — not free-text English probes.
-pub const INTENT_BIND_PENDING_STATUS: &str = "Intent bind in progress — wait a moment";
+pub const INTENT_BIND_PENDING_STATUS: &str = "Intent bind in progress - wait a moment";
 
 /// Live → WaitingHost after host-alive stall (x007c). ASCII hyphen so Room body and
 /// status mirrors stay one string (#525; avoid em-dash / hyphen twin lines).

@@ -353,6 +353,12 @@ fn fs_prim(in: VsOut) -> @location(0) vec4<f32> {
         let atlas_uv = mix(uv_rect.xy, uv_rect.zw, clamp(uv, vec2(0.0), vec2(1.0)));
         let s = textureSampleLevel(msdf_atlas, msdf_samp, atlas_uv, 0.0);
         color = vec4(s.rgb * s.a, s.a);
+    } else if (kind == 5u) {
+        // Axis-aligned solid fill without rounded SDF / border / glow (#574).
+        let fill = unpack_rgba(prim.color_rgba);
+        let grad = mix(0.94, 1.06, clamp(in.local_uv.y, 0.0, 1.0));
+        let fill_a = fill.a;
+        color = vec4(fill.rgb * grad * fill_a, fill_a);
     }
     return color * in_clip;
 }

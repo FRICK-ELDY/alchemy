@@ -128,10 +128,11 @@ fn settings_gear_sits_top_right_of_chrome() {
         "Settings hit should match bottom-tab hit height (glyph stays 28)"
     );
     let chrome = ui.chrome_overlay().expect("chrome");
-    let time = chrome
+    let hud = ui.hud_overlay().expect("hud");
+    let time = hud
         .meta
         .iter()
-        .zip(chrome.paint.prims.iter())
+        .zip(hud.paint.prims.iter())
         .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "14:45"))
         .map(|(_, p)| p.rect)
         .expect("time");
@@ -184,10 +185,11 @@ fn top_chrome_omits_synced_close_session_and_x() {
             !chrome.meta.iter().any(|m| m.icon == Some("close")),
             "{shell:?}: close (×) icon must not remain on top chrome"
         );
-        let fps = chrome
+        let hud = ui.hud_overlay().expect("hud");
+        let fps = hud
             .meta
             .iter()
-            .zip(chrome.paint.prims.iter())
+            .zip(hud.paint.prims.iter())
             .find(|(m, _)| {
                 m.label
                     .as_ref()
@@ -236,10 +238,11 @@ fn chrome_bars_match_height_clock_centered_tabs_icon_name_row() {
     ui.rebuild();
 
     let chrome = ui.chrome_overlay().expect("chrome");
-    let time = chrome
+    let hud = ui.hud_overlay().expect("hud");
+    let time = hud
         .meta
         .iter()
-        .zip(chrome.paint.prims.iter())
+        .zip(hud.paint.prims.iter())
         .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "14:45"))
         .map(|(_, p)| p.rect)
         .expect("time label");
@@ -300,11 +303,11 @@ fn chrome_bars_match_height_clock_centered_tabs_icon_name_row() {
     ui.state.shell = OnboardingShell::Dash;
     ui.state.home_logged_in_as = Some("alice".into());
     ui.rebuild();
-    let chrome = ui.chrome_overlay().expect("chrome");
-    let time = chrome
+    let hud = ui.hud_overlay().expect("hud");
+    let time = hud
         .meta
         .iter()
-        .zip(chrome.paint.prims.iter())
+        .zip(hud.paint.prims.iter())
         .find(|(m, _)| m.label.as_ref().is_some_and(|l| l.text.as_str() == "14:45"))
         .map(|(_, p)| p.rect)
         .expect("time label");
@@ -789,4 +792,36 @@ fn step1_and_mainhub_overlay_skips_rebuild_on_clock_tick() {
     ui.set_time_now();
     assert_eq!(ui.page_view_epoch, epoch);
     assert!(ui.page_overlay().is_some());
+}
+
+#[test]
+fn clock_and_hud_updates_do_not_bump_static_chrome_or_page_epochs() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Home;
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.rebuild();
+
+    let chrome_ep = ui.chrome_view_epoch;
+    let page_ep = ui.page_view_epoch;
+    let hud_ep = ui.hud_view_epoch;
+    assert!(ui.hud_overlay().is_some());
+
+    // Clock tick updates HUD only without invalidating static chrome or page (#574).
+    ui.state.time_label = "not-now".into();
+    ui.last_clock_unix_sec = 0;
+    ui.set_time_now();
+    assert_eq!(ui.chrome_view_epoch, chrome_ep);
+    assert_eq!(ui.page_view_epoch, page_ep);
+    assert!(ui.hud_view_epoch > hud_ep);
+
+    // Session Enter modal must hide HUD so top-bar indicators never draw over the modal.
+    ui.state.session_enter_active = true;
+    ui.rebuild();
+    assert!(
+        ui.hud_overlay().is_none(),
+        "HUD must stay hidden while Session Enter modal is active"
+    );
 }

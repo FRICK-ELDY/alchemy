@@ -123,7 +123,7 @@ use super::paint::{
     GpuPrimSpan,
 };
 
-/// Identity of a Dash chrome+page GPU pack (issue #316).
+/// Identity of a Dash chrome+page GPU pack (issue #316 / #574 static layer).
 ///
 /// When this matches the previous successful Dash pack, CPU paint → prim conversion is
 /// skipped. `width_m` / `height_m` distinguish screen-space vs head-locked boards.
@@ -131,6 +131,16 @@ use super::paint::{
 pub struct DashPackKey {
     pub chrome_epoch: u64,
     pub page_epoch: u64,
+    pub canvas_w: f32,
+    pub canvas_h: f32,
+    pub width_m: f32,
+    pub height_m: f32,
+}
+
+/// Identity of the dynamic top-bar HUD overlay GPU pack (clock / FPS / voice meter · #574).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DashHudKey {
+    pub hud_epoch: u64,
     pub canvas_w: f32,
     pub canvas_h: f32,
     pub width_m: f32,
@@ -146,6 +156,13 @@ struct DashPackCache {
     dimensions: [f32; 4],
 }
 
+struct DashHudCache {
+    key: DashHudKey,
+    prims: Vec<GpuUiPrim>,
+    spans: Vec<GpuPrimSpan>,
+    panel_index: u16,
+}
+
 /// Scratch reused across frames (avoid per-frame alloc churn before S4 pools).
 ///
 /// Two [`Tier2Atlas`] instances isolate Dash pin epochs from KB/Context (issue #316).
@@ -159,8 +176,10 @@ pub struct DashPanelPack {
     pub tier2_dash: Tier2Atlas,
     /// KB / candidates / Context Tier2 atlas (shared pin epoch among boards).
     pub tier2_boards: Tier2Atlas,
-    /// Retained Dash GPU pack; survives [`Self::clear`] / [`Self::pack_board`] (issue #316).
+    /// Retained Dash static GPU pack; survives [`Self::clear`] / [`Self::pack_board`] (issue #316).
     dash_cache: Option<DashPackCache>,
+    /// Retained dynamic HUD GPU pack (clock / FPS / voice meter · #574).
+    hud_cache: Option<DashHudCache>,
     /// Set by the last Dash pack call (`true` = reused cache, no CPU paint).
     #[cfg(test)]
     last_dash_pack_skipped: bool,
@@ -176,6 +195,7 @@ impl Default for DashPanelPack {
             tier2_dash: Tier2Atlas::new(),
             tier2_boards: Tier2Atlas::new(),
             dash_cache: None,
+            hud_cache: None,
             #[cfg(test)]
             last_dash_pack_skipped: false,
         }
@@ -192,8 +212,11 @@ impl DashPanelPack {
     }
 
     /// Open the Dash Tier2 pin epoch (call only when Dash will CPU-pack this frame).
+    /// Also invalidates `hud_cache` so any Tier2 glyphs referenced by the HUD are re-pinned
+    /// within the new pin epoch (#574).
     pub fn begin_dash_tier2_frame(&mut self) {
         self.tier2_dash.begin_frame();
+        self.hud_cache = None;
     }
 
     /// Open the boards Tier2 pin epoch (KB / candidates / Context packs).
@@ -216,11 +239,231 @@ impl DashPanelPack {
             .is_some_and(|c| c.key == key && !c.prims.is_empty())
     }
 
+    /// Content key hits the retained dynamic HUD pack (#574).
+    #[cfg(test)]
+    #[inline]
+    pub fn can_reuse_hud(&self, key: DashHudKey) -> bool {
+        self.hud_cache.as_ref().is_some_and(|c| c.key == key)
+    }
+
+    /// Borrow the retained static Dash GPU prims without copying (#574).
+    #[inline]
+    pub fn cached_dash_prims(&self) -> &[GpuUiPrim] {
+        self.dash_cache
+            .as_ref()
+            .map_or(&[][..], |c| c.prims.as_slice())
+    }
+
+    /// Ensure the Desktop static Dash layer (`chrome + page + popup`) is packed into `dash_cache`
+    /// and return `(header, prims_slice)` without copying `prims` into `self.prims` (#574).
+    ///
+    /// Intended for baking into `SpatialLensGpu::ensure_surface_cache` when dirty.
+    pub fn ensure_dash_static_screen(
+        &mut self,
+        chrome: &mut AdaptedLayout,
+        canvas_w: f32,
+        canvas_h: f32,
+        page: Option<&mut AdaptedLayout>,
+        popup: Option<&mut AdaptedLayout>,
+        key: DashPackKey,
+    ) -> (GpuPanelHeader, &[GpuUiPrim]) {
+        if !self.can_reuse_dash(key) {
+            self.pack_dash_screen(chrome, canvas_w, canvas_h, page, popup, 0, 0, key);
+        } else if let Some(cache) = self.dash_cache.as_mut() {
+            if cache.panel_index != 0 {
+                restamp_panel_index(&mut cache.prims, cache.panel_index, 0);
+                cache.panel_index = 0;
+            }
+        }
+        let Some(cache) = self.dash_cache.as_ref() else {
+            return (
+                GpuPanelHeader {
+                    world_matrix: Mat4::IDENTITY.to_cols_array_2d(),
+                    dimensions: [canvas_w, canvas_h, canvas_w, canvas_h],
+                    prim_start_index: 0,
+                    prim_count: 0,
+                    lod_level: 0,
+                    _pad: 0,
+                },
+                &[],
+            );
+        };
+        (
+            GpuPanelHeader {
+                world_matrix: Mat4::IDENTITY.to_cols_array_2d(),
+                dimensions: cache.dimensions,
+                prim_start_index: 0,
+                prim_count: cache.prims.len() as u32,
+                lod_level: 0,
+                _pad: 0,
+            },
+            cache.prims.as_slice(),
+        )
+    }
+
+    /// Ensure the dynamic HUD layer (clock / FPS / voice meter) is packed for Desktop screen-space
+    /// and return a direct slice into `hud_cache` (zero extra copy · #574).
+    pub fn ensure_dash_hud_screen(
+        &mut self,
+        hud: &mut AdaptedLayout,
+        canvas_w: f32,
+        canvas_h: f32,
+        panel_index: u16,
+        key: DashHudKey,
+    ) -> &[GpuUiPrim] {
+        let hit = self.hud_cache.as_ref().is_some_and(|c| c.key == key);
+        if hit {
+            if let Some(cache) = self.hud_cache.as_mut() {
+                if cache.panel_index != panel_index {
+                    restamp_panel_index(&mut cache.prims, cache.panel_index, panel_index);
+                    cache.panel_index = panel_index;
+                }
+            }
+        } else {
+            snap_adapted_layout_pixels(hud);
+            let cache = self.hud_cache.get_or_insert_with(|| DashHudCache {
+                key,
+                prims: Vec::new(),
+                spans: Vec::new(),
+                panel_index,
+            });
+            cache.key = key;
+            cache.panel_index = panel_index;
+            if hud.paint.prims.is_empty() {
+                cache.prims.clear();
+                cache.spans.clear();
+            } else {
+                pack_paint_to_gpu(
+                    hud,
+                    canvas_w,
+                    canvas_h,
+                    panel_index,
+                    &mut cache.prims,
+                    &mut cache.spans,
+                    Some((&mut self.tier2_dash, Tier2GpuSlot::Dash)),
+                );
+            }
+        }
+        self.hud_cache
+            .as_ref()
+            .map_or(&[][..], |c| c.prims.as_slice())
+    }
+
+    /// Pack XR Dash static layer (`chrome + page + popup`) + dynamic HUD (`clock / FPS / meter`)
+    /// into a single head-locked panel header and append prims directly into `upload_prims` (#574).
+    ///
+    /// Static prims stay at `[prim_start .. prim_start + N]` and HUD prims sit at the tail
+    /// `[prim_start + N .. prim_start + N + M]`, so 1–10 Hz HUD ticks never repack static layers
+    /// and `SpatialLensGpu::upload` sends `PrimUploadPlan::Partial` for HUD updates while
+    /// keeping 100% crisp `LOD0` MSDF rendering with zero coplanar Z-fighting.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pack_dash_with_hud_into(
+        &mut self,
+        chrome: &AdaptedLayout,
+        canvas_w: f32,
+        canvas_h: f32,
+        head_pos: Vec3,
+        head_orient: Quat,
+        page: Option<&AdaptedLayout>,
+        popup: Option<&AdaptedLayout>,
+        hud: Option<&AdaptedLayout>,
+        panel_index: u16,
+        prim_start: u32,
+        static_key: DashPackKey,
+        hud_key: DashHudKey,
+        upload_headers: &mut Vec<GpuPanelHeader>,
+        upload_prims: &mut Vec<GpuUiPrim>,
+    ) {
+        let world = dash_board_world_matrix_at(head_pos, head_orient, QUAD_DISTANCE);
+        if !self.can_reuse_dash(static_key) {
+            self.pack_adapted_with_pose(
+                chrome,
+                canvas_w,
+                canvas_h,
+                QUAD_WIDTH,
+                QUAD_HEIGHT,
+                world,
+                page,
+                popup,
+                panel_index,
+                prim_start,
+                static_key,
+            );
+        } else if let Some(cache) = self.dash_cache.as_mut() {
+            if cache.panel_index != panel_index {
+                restamp_panel_index(&mut cache.prims, cache.panel_index, panel_index);
+                cache.panel_index = panel_index;
+            }
+            cache.prim_start = prim_start;
+            #[cfg(test)]
+            {
+                self.last_dash_pack_skipped = true;
+            }
+        }
+
+        let hud_hit = self.hud_cache.as_ref().is_some_and(|c| c.key == hud_key);
+        if hud_hit {
+            if let Some(cache) = self.hud_cache.as_mut() {
+                if cache.panel_index != panel_index {
+                    restamp_panel_index(&mut cache.prims, cache.panel_index, panel_index);
+                    cache.panel_index = panel_index;
+                }
+            }
+        } else {
+            let cache = self.hud_cache.get_or_insert_with(|| DashHudCache {
+                key: hud_key,
+                prims: Vec::new(),
+                spans: Vec::new(),
+                panel_index,
+            });
+            cache.key = hud_key;
+            cache.panel_index = panel_index;
+            match hud {
+                Some(h) if !h.paint.prims.is_empty() => {
+                    pack_paint_to_gpu(
+                        h,
+                        canvas_w,
+                        canvas_h,
+                        panel_index,
+                        &mut cache.prims,
+                        &mut cache.spans,
+                        Some((&mut self.tier2_dash, Tier2GpuSlot::Dash)),
+                    );
+                }
+                _ => {
+                    cache.prims.clear();
+                    cache.spans.clear();
+                }
+            }
+        }
+
+        let static_slice = self
+            .dash_cache
+            .as_ref()
+            .map_or(&[][..], |c| c.prims.as_slice());
+        let hud_slice = self
+            .hud_cache
+            .as_ref()
+            .map_or(&[][..], |c| c.prims.as_slice());
+        let total = (static_slice.len() + hud_slice.len()) as u32;
+        upload_headers.push(GpuPanelHeader {
+            world_matrix: world.to_cols_array_2d(),
+            dimensions: [canvas_w, canvas_h, QUAD_WIDTH, QUAD_HEIGHT],
+            prim_start_index: prim_start,
+            prim_count: total,
+            lod_level: 0,
+            _pad: 0,
+        });
+        upload_prims.extend_from_slice(static_slice);
+        upload_prims.extend_from_slice(hud_slice);
+    }
+
     /// Pack Dash chrome (+ optional page + popup) for a head-locked board (XR meters).
     /// Draw order is chrome → page → popup (mic-mode menu must sit above the center board).
     /// Official KB packs via [`Self::pack_board`] (separate panel · x0101).
     ///
     /// Returns `true` when the previous pack was reused (issue #316).
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash(
         &mut self,
@@ -256,6 +499,7 @@ impl DashPanelPack {
     /// Same layer order as [`Self::pack_dash`]: chrome → page → popup.
     ///
     /// Returns `true` when the previous pack was reused (issue #316).
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     pub fn pack_dash_meters(
         &mut self,
@@ -1027,5 +1271,90 @@ mod tests {
             let flags = ((p.panel_and_kind >> 24) & 0xff) as u8;
             flags & FLAG_TIER2 != 0 && flags & FLAG_TIER2_DASH == 0
         }));
+    }
+
+    #[test]
+    fn hud_layer_packs_independently_of_static_dash_cache() {
+        let mut pack = DashPanelPack::default();
+        let chrome = chrome_rect(
+            Rect::new(0.0, 0.0, 960.0, 540.0),
+            Color::rgba(0.1, 0.1, 0.1, 1.0),
+        );
+        let hud1 = chrome_rect(
+            Rect::new(200.0, 10.0, 80.0, 20.0),
+            Color::rgba(0.8, 0.8, 0.8, 1.0),
+        );
+        let hud2 = chrome_rect(
+            Rect::new(200.0, 10.0, 90.0, 20.0),
+            Color::rgba(0.9, 0.2, 0.2, 1.0),
+        );
+
+        let static_key = DashPackKey {
+            chrome_epoch: 1,
+            page_epoch: 1,
+            canvas_w: 960.0,
+            canvas_h: 540.0,
+            width_m: QUAD_WIDTH,
+            height_m: QUAD_HEIGHT,
+        };
+        let hud_key1 = DashHudKey {
+            hud_epoch: 1,
+            canvas_w: 960.0,
+            canvas_h: 540.0,
+            width_m: QUAD_WIDTH,
+            height_m: QUAD_HEIGHT,
+        };
+        let hud_key2 = DashHudKey {
+            hud_epoch: 2,
+            ..hud_key1
+        };
+
+        let mut headers = Vec::new();
+        let mut prims = Vec::new();
+        pack.pack_dash_with_hud_into(
+            &chrome,
+            960.0,
+            540.0,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            None,
+            None,
+            Some(&hud1),
+            0,
+            0,
+            static_key,
+            hud_key1,
+            &mut headers,
+            &mut prims,
+        );
+        assert!(!pack.last_dash_pack_skipped());
+        assert_eq!(headers.len(), 1);
+        assert_eq!(prims.len(), 2, "1 static + 1 hud");
+        assert!(pack.can_reuse_hud(hud_key1));
+
+        // Bumping only hud_epoch must reuse static cache and replace only the tail HUD prim.
+        let first_static = prims[0];
+        headers.clear();
+        prims.clear();
+        pack.pack_dash_with_hud_into(
+            &chrome,
+            960.0,
+            540.0,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            None,
+            None,
+            Some(&hud2),
+            0,
+            0,
+            static_key,
+            hud_key2,
+            &mut headers,
+            &mut prims,
+        );
+        assert!(pack.last_dash_pack_skipped(), "static pack must be reused");
+        assert_eq!(prims.len(), 2);
+        assert_eq!(prims[0], first_static, "static prefix stays bit-identical");
+        assert_ne!(prims[1].color_rgba, 0);
     }
 }
