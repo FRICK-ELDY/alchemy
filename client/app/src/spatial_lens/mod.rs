@@ -33,6 +33,8 @@ pub use extract::{
 };
 pub use glass::GlassColor;
 pub use gpu::{SpatialLensGpu, Tier2GpuSlot};
-pub use hit::{pick_panel, ray_dash_canvas_uv};
-pub use laser::{HandLaserState, InteractionLaserConfig, LaserFloatParam, QuadraticBezier3};
+pub use hit::{canvas_uv_to_world_pos, pick_panel, ray_dash_canvas_uv};
+pub use laser::{
+    HandLaserState, InteractionLaserConfig, LaserCursorKind, LaserFloatParam, QuadraticBezier3,
+};
 pub use prim::{GpuPanelHeader, GpuUiPrim};

@@ -9,9 +9,24 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
 
 use crate::mesh::{CpuSubmesh, CpuTexturedMesh};
-use crate::spatial_lens::QuadraticBezier3;
+use crate::spatial_lens::{LaserCursorKind, QuadraticBezier3};
 
 pub const LASER_COLOR: [f32; 4] = [0.15, 0.95, 1.0, 1.0];
+
+/// CPU-side draw description for a Bezier laser beam and its context-sensitive tip cursor (#556).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaserBeamDraw {
+    pub curve: QuadraticBezier3,
+    pub cursor: LaserCursorKind,
+}
+
+/// Frame-local handle returned by [`LaserBeamOverlay::prepare`] for per-eye / desktop draw.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedLaser {
+    tip_pos: Vec3,
+    cursor_radius: f32,
+    cursor_color: [f32; 4],
+}
 
 /// Segment count for the quadratic Bezier laser tube (s-554).
 pub const LASER_BEZIER_SEGMENTS: usize = 16;
@@ -19,6 +34,7 @@ const LASER_CURVE_RINGS: usize = LASER_BEZIER_SEGMENTS + 1;
 const LASER_CURVE_SIDES: usize = 4;
 pub(crate) const LASER_CURVE_VERTICES: usize = LASER_CURVE_RINGS * LASER_CURVE_SIDES;
 const LASER_CURVE_INDICES: usize = LASER_BEZIER_SEGMENTS * LASER_CURVE_SIDES * 6;
+const LASER_CURSOR_INDICES: usize = 24;
 
 const TEX_WGSL: &str = r#"
 struct Uniforms {
@@ -110,11 +126,110 @@ pub struct GpuController {
     submeshes: Vec<TexturedSubGpu>,
 }
 
+/// Standalone pre-allocated Bezier laser + tip cursor overlay (shared by XR and Desktop · #556).
+pub struct LaserBeamOverlay {
+    queue: wgpu::Queue,
+    flat_pipeline: wgpu::RenderPipeline,
+    curve_vbo: wgpu::Buffer,
+    curve_ibo: wgpu::Buffer,
+    curve_ubo: wgpu::Buffer,
+    curve_bg: wgpu::BindGroup,
+    cursor_vbo: wgpu::Buffer,
+    cursor_ibo: wgpu::Buffer,
+    cursor_ubo: wgpu::Buffer,
+    cursor_bg: wgpu::BindGroup,
+}
+
+impl LaserBeamOverlay {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let flat_bgl = create_flat_bgl(device);
+        let flat_pipeline = create_flat_pipeline(device, &flat_bgl, format);
+        Self::from_flat_pipeline(device, queue.clone(), &flat_bgl, flat_pipeline)
+    }
+
+    fn from_flat_pipeline(
+        device: &wgpu::Device,
+        queue: wgpu::Queue,
+        flat_bgl: &wgpu::BindGroupLayout,
+        flat_pipeline: wgpu::RenderPipeline,
+    ) -> Self {
+        let (curve_vbo, curve_ibo, curve_ubo, curve_bg) =
+            create_laser_curve_resources(device, flat_bgl);
+        let (cursor_vbo, cursor_ibo, cursor_ubo, cursor_bg) =
+            create_laser_cursor_resources(device, flat_bgl);
+        Self {
+            queue,
+            flat_pipeline,
+            curve_vbo,
+            curve_ibo,
+            curve_ubo,
+            curve_bg,
+            cursor_vbo,
+            cursor_ibo,
+            cursor_ubo,
+            cursor_bg,
+        }
+    }
+
+    /// Uploads the Bezier tube vertices once per frame and returns cursor metadata for draw.
+    pub fn prepare(&self, draw: LaserBeamDraw, radius: f32) -> Option<PreparedLaser> {
+        if !laser_curve_is_drawable(draw.curve, radius) {
+            return None;
+        }
+        let verts = build_laser_curve_vertices(draw.curve, radius);
+        self.queue
+            .write_buffer(&self.curve_vbo, 0, bytemuck::cast_slice(&verts));
+        let origin = Vec3::from_array(draw.curve.origin);
+        let tip_pos = Vec3::from_array(draw.curve.target);
+        let dist = (tip_pos - origin).length();
+        Some(PreparedLaser {
+            tip_pos,
+            cursor_radius: draw.cursor.tip_radius(dist),
+            cursor_color: draw.cursor.color(),
+        })
+    }
+
+    /// Draws the curve and context-scaled tip cursor prepared by [`Self::prepare`].
+    pub fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        view_proj: Mat4,
+        prepared: PreparedLaser,
+    ) {
+        write_uniforms(&self.queue, &self.curve_ubo, view_proj, LASER_COLOR);
+        let cursor_model = Mat4::from_scale_rotation_translation(
+            Vec3::splat(prepared.cursor_radius),
+            Quat::IDENTITY,
+            prepared.tip_pos,
+        );
+        write_uniforms(
+            &self.queue,
+            &self.cursor_ubo,
+            view_proj * cursor_model,
+            prepared.cursor_color,
+        );
+        let mut pass = begin_load_pass(encoder, color_view, depth_view, "overlay-laser-beam");
+        pass.set_pipeline(&self.flat_pipeline);
+        pass.set_bind_group(0, &self.curve_bg, &[]);
+        pass.set_vertex_buffer(0, self.curve_vbo.slice(..));
+        pass.set_index_buffer(self.curve_ibo.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..LASER_CURVE_INDICES as u32, 0, 0..1);
+
+        pass.set_bind_group(0, &self.cursor_bg, &[]);
+        pass.set_vertex_buffer(0, self.cursor_vbo.slice(..));
+        pass.set_index_buffer(self.cursor_ibo.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..LASER_CURSOR_INDICES as u32, 0, 0..1);
+    }
+}
+
 /// Pipelines + laser geometry for XR overlays (Dash is SpatialLensGpu).
 pub struct XrOverlays {
     device: wgpu::Device,
     queue: wgpu::Queue,
     tex_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "xr-emulator")]
     flat_pipeline: wgpu::RenderPipeline,
     tex_bgl: wgpu::BindGroupLayout,
     #[cfg(feature = "xr-emulator")]
@@ -124,10 +239,7 @@ pub struct XrOverlays {
     white_view: wgpu::TextureView,
     #[cfg(feature = "xr-emulator")]
     proxy_box_mesh: GpuMesh,
-    laser_curve_vbo: wgpu::Buffer,
-    laser_curve_ibo: wgpu::Buffer,
-    laser_curve_ubo: wgpu::Buffer,
-    laser_curve_bg: wgpu::BindGroup,
+    laser: LaserBeamOverlay,
     /// Owned UBO/BG for in-flight `draw_solid` commands (cleared after submit).
     #[cfg(feature = "xr-emulator")]
     solid_keep: std::sync::Mutex<Vec<(wgpu::Buffer, wgpu::BindGroup)>>,
@@ -173,19 +285,7 @@ impl XrOverlays {
                 },
             ],
         });
-        let flat_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("xr-overlay-flat-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
+        let flat_bgl = create_flat_bgl(&device);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("xr-overlay-samp"),
@@ -198,19 +298,10 @@ impl XrOverlays {
             label: Some("xr-overlay-tex"),
             source: wgpu::ShaderSource::Wgsl(TEX_WGSL.into()),
         });
-        let flat_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("xr-overlay-flat"),
-            source: wgpu::ShaderSource::Wgsl(FLAT_WGSL.into()),
-        });
 
         let tex_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("xr-overlay-tex-pl"),
             bind_group_layouts: &[&tex_bgl],
-            push_constant_ranges: &[],
-        });
-        let flat_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("xr-overlay-flat-pl"),
-            bind_group_layouts: &[&flat_bgl],
             push_constant_ranges: &[],
         });
 
@@ -251,58 +342,35 @@ impl XrOverlays {
                 cull_mode: None,
                 ..Default::default()
             },
-            depth_stencil: depth_stencil.clone(),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
-
-        let flat_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("xr-overlay-flat-pipe"),
-            layout: Some(&flat_pl),
-            vertex: wgpu::VertexState {
-                module: &flat_shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 12,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                }],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &flat_shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
             depth_stencil,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
             cache: None,
         });
 
+        let flat_pipeline = create_flat_pipeline(&device, &flat_bgl, format);
+        #[cfg(feature = "xr-emulator")]
+        let laser_flat_pipeline = flat_pipeline.clone();
+        #[cfg(not(feature = "xr-emulator"))]
+        let laser_flat_pipeline = flat_pipeline;
+
         let (white_tex, white_view) =
             create_rgba_texture(&device, &queue, &[255, 255, 255, 255], 1, 1);
 
         #[cfg(feature = "xr-emulator")]
         let proxy_box_mesh = upload_pos_mesh(&device, &unit_proxy_box_submesh())?;
-        let (laser_curve_vbo, laser_curve_ibo, laser_curve_ubo, laser_curve_bg) =
-            create_laser_curve_resources(&device, &flat_bgl);
+        let laser = LaserBeamOverlay::from_flat_pipeline(
+            &device,
+            queue.clone(),
+            &flat_bgl,
+            laser_flat_pipeline,
+        );
 
         Ok(Self {
             device,
             queue,
             tex_pipeline,
+            #[cfg(feature = "xr-emulator")]
             flat_pipeline,
             tex_bgl,
             #[cfg(feature = "xr-emulator")]
@@ -312,10 +380,7 @@ impl XrOverlays {
             white_view,
             #[cfg(feature = "xr-emulator")]
             proxy_box_mesh,
-            laser_curve_vbo,
-            laser_curve_ibo,
-            laser_curve_ubo,
-            laser_curve_bg,
+            laser,
             #[cfg(feature = "xr-emulator")]
             solid_keep: std::sync::Mutex::new(Vec::new()),
         })
@@ -414,38 +479,29 @@ impl XrOverlays {
         });
     }
 
-    /// Uploads the stage-space Bezier tube vertices once per frame before the per-eye loop (s-554).
+    /// Uploads the stage-space Bezier tube vertices once per frame before the per-eye loop (s-554 / #556).
     ///
-    /// Returns `true` when the curve is finite and non-degenerate and ready for
-    /// [`Self::draw_prepared_laser_curve`].
-    pub fn prepare_laser_curve(&self, curve: QuadraticBezier3, radius: f32) -> bool {
-        if !laser_curve_is_drawable(curve, radius) {
-            return false;
-        }
-        let verts = build_laser_curve_vertices(curve, radius);
-        self.queue
-            .write_buffer(&self.laser_curve_vbo, 0, bytemuck::cast_slice(&verts));
-        true
+    /// Returns [`Some`] when the curve is finite and non-degenerate and ready for
+    /// [`Self::draw_prepared_laser`].
+    pub fn prepare_laser(&self, draw: LaserBeamDraw, radius: f32) -> Option<PreparedLaser> {
+        self.laser.prepare(draw, radius)
     }
 
-    /// Draws the curve uploaded by [`Self::prepare_laser_curve`] for one eye's `view_proj` (s-554).
+    /// Draws the curve and context-scaled tip cursor uploaded by [`Self::prepare_laser`]
+    /// for one eye's `view_proj` (s-554 / #556).
     ///
     /// Callers submit one encoder per eye before writing the next eye's `view_proj`, so reusing
     /// the pre-allocated UBO avoids per-frame GPU buffer allocations without eye races.
-    pub fn draw_prepared_laser_curve(
+    pub fn draw_prepared_laser(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
         view_proj: Mat4,
+        prepared: PreparedLaser,
     ) {
-        write_uniforms(&self.queue, &self.laser_curve_ubo, view_proj, LASER_COLOR);
-        let mut pass = begin_load_pass(encoder, color_view, depth_view, "xr-overlay-laser-curve");
-        pass.set_pipeline(&self.flat_pipeline);
-        pass.set_bind_group(0, &self.laser_curve_bg, &[]);
-        pass.set_vertex_buffer(0, self.laser_curve_vbo.slice(..));
-        pass.set_index_buffer(self.laser_curve_ibo.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..LASER_CURVE_INDICES as u32, 0, 0..1);
+        self.laser
+            .draw(encoder, color_view, depth_view, view_proj, prepared);
     }
 
     /// Flat-shaded proxy mesh (unit box). Used by XR emulator hand proxies.
@@ -646,6 +702,127 @@ fn unit_proxy_box_submesh() -> CpuSubmesh {
         base_color_factor: LASER_COLOR,
         node_index: 0,
     }
+}
+
+fn create_flat_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("xr-overlay-flat-bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
+fn create_flat_pipeline(
+    device: &wgpu::Device,
+    flat_bgl: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let flat_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("xr-overlay-flat"),
+        source: wgpu::ShaderSource::Wgsl(FLAT_WGSL.into()),
+    });
+    let flat_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("xr-overlay-flat-pl"),
+        bind_group_layouts: &[flat_bgl],
+        push_constant_ranges: &[],
+    });
+    let depth_stencil = Some(wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth32Float,
+        depth_write_enabled: true,
+        depth_compare: wgpu::CompareFunction::Less,
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("xr-overlay-flat-pipe"),
+        layout: Some(&flat_pl),
+        vertex: wgpu::VertexState {
+            module: &flat_shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            }],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &flat_shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn laser_cursor_octahedron() -> ([[f32; 3]; 6], [u32; LASER_CURSOR_INDICES]) {
+    let verts = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let indices = [
+        0, 2, 4, 4, 2, 1, 1, 2, 5, 5, 2, 0, // upper hemisphere
+        4, 3, 0, 1, 3, 4, 5, 3, 1, 0, 3, 5, // lower hemisphere
+    ];
+    (verts, indices)
+}
+
+fn create_laser_cursor_resources(
+    device: &wgpu::Device,
+    flat_bgl: &wgpu::BindGroupLayout,
+) -> (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
+    use wgpu::util::DeviceExt;
+    let (verts, indices) = laser_cursor_octahedron();
+    let vbo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("overlay-laser-cursor-vbo"),
+        contents: bytemuck::cast_slice(&verts),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let ibo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("overlay-laser-cursor-ibo"),
+        contents: bytemuck::cast_slice(&indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    let ubo = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("overlay-laser-cursor-ubo"),
+        size: std::mem::size_of::<OverlayUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("overlay-laser-cursor-bg"),
+        layout: flat_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ubo.as_entire_binding(),
+        }],
+    });
+    (vbo, ibo, ubo, bg)
 }
 
 fn create_laser_curve_resources(
@@ -864,5 +1041,12 @@ mod tests {
             ..valid
         };
         assert!(!laser_curve_is_drawable(bad_ctrl, 0.004));
+    }
+
+    #[test]
+    fn laser_cursor_octahedron_indices_in_bounds() {
+        let (verts, indices) = laser_cursor_octahedron();
+        assert!(indices.iter().all(|&i| (i as usize) < verts.len()));
+        assert!(verts.iter().all(|v| v.iter().all(|c| c.is_finite())));
     }
 }

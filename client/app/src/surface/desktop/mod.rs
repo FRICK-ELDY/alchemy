@@ -72,12 +72,14 @@ use crate::spatial_lens::inspector_edit::{
 use crate::spatial_lens::{
     decode_hierarchy_binding, decode_inspector_pos_binding, pack_personal_lens,
     place_in_front_of_eye, row_is_live, scrub_selected_row, HandLaserState, InteractionLaserConfig,
-    SpatialLensGpu, SpatialLensState,
+    LaserCursorKind, QuadraticBezier3, SpatialLensGpu, SpatialLensState,
 };
 use crate::surface::hotswitch::DesktopRole;
 use crate::surface::xr::input::{
-    classify_context_board_ray, freeze_context_board, ContextBoardRayHit,
+    classify_context_board_ray, freeze_context_board, laser_length_context_board,
+    ContextBoardRayHit, LASER_RADIUS, LASER_TIP_GAP, OPEN_AIR_LASER_LENGTH,
 };
+use crate::surface::xr::wgpu_overlays::{LaserBeamDraw, LaserBeamOverlay};
 use crate::system_ui::dash_panel::{
     context_board_world_matrix, desktop_dash_pointer_from_cursor, desktop_dash_view_proj,
     DashPanelPack,
@@ -126,6 +128,8 @@ struct DesktopGpu {
     surface: wgpu::Surface<'static>,
     /// Spatial Lens Uber-SDF pipeline (x00ba); personal panels only.
     spatial_lens: SpatialLensGpu,
+    /// Desktop ShowInDesktop laser beam + tip cursor overlay (#556).
+    laser: LaserBeamOverlay,
     depth_view: wgpu::TextureView,
     config: wgpu::SurfaceConfiguration,
     /// Outlives `surface` (must not be dropped at end of `new`).
@@ -165,9 +169,11 @@ impl DesktopGpu {
         let depth_view = create_depth_view(&device, config.width, config.height);
         let scene = SceneGpu::from_device(device, queue, format, mesh, shared)?;
         let spatial_lens = SpatialLensGpu::new(&scene.device, &scene.queue, scene.surface_format)?;
+        let laser = LaserBeamOverlay::new(&scene.device, &scene.queue, scene.surface_format);
         Ok(Self {
             surface,
             spatial_lens,
+            laser,
             depth_view,
             config,
             _instance: instance,
@@ -201,6 +207,7 @@ impl DesktopGpu {
         context_board: Option<(glam::Vec3, glam::Quat)>,
         upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
         upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
+        laser_draw: Option<LaserBeamDraw>,
         #[cfg(feature = "xr-emulator")] emu_sbs: Option<&wgpu::TextureView>,
     ) -> Result<()> {
         let frame = self
@@ -360,6 +367,16 @@ impl DesktopGpu {
             );
         }
 
+        if let Some(prepared) = laser_draw.and_then(|beam| self.laser.prepare(beam, LASER_RADIUS)) {
+            self.laser.draw(
+                &mut encoder,
+                &frame_view,
+                &self.depth_view,
+                proj * view,
+                prepared,
+            );
+        }
+
         self.scene.queue.submit(Some(encoder.finish()));
         frame.present();
         Ok(())
@@ -440,8 +457,8 @@ struct App {
     spatial_laser_cfg: InteractionLaserConfig,
     spatial_headers: Vec<crate::spatial_lens::GpuPanelHeader>,
     spatial_prims: Vec<crate::spatial_lens::GpuUiPrim>,
-    /// Look ray currently intersects the Lens board (blocks world Grab start).
-    spatial_lens_hit_panel: bool,
+    /// Look ray hit distance on the Lens board (blocks world Grab start + drives Desktop beam).
+    spatial_lens_hit_t: Option<f32>,
     spatial_lens_last_tick: Option<std::time::Instant>,
     /// `I` open already packed this frame — skip the next tick pack (avoid double walk).
     spatial_lens_fresh_pack: bool,
@@ -696,25 +713,29 @@ impl App {
         }
     }
 
+    /// Ray used against the frozen Context board: look-forward when captured, else screen cursor ray.
+    fn context_aim_ray(&self) -> Option<Ray> {
+        let (eye, look) = self.eye_and_look();
+        if self.look_captured {
+            return Some(desktop_look_ray(eye, look));
+        }
+        let gpu = self.gpu.as_ref()?;
+        let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
+        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
+        Some(screen_cursor_ray(
+            self.cursor.0 as f32,
+            self.cursor.1 as f32,
+            gpu.config.width as f32,
+            gpu.config.height as f32,
+            view,
+            proj,
+        ))
+    }
+
     /// Aim vs frozen Context board: look-forward when captured, else screen cursor ray.
     fn classify_context_aim(&self) -> Option<ContextBoardRayHit> {
-        let gpu = self.gpu.as_ref()?;
         let (center, orient) = self.context_board?;
-        let (eye, look) = self.eye_and_look();
-        let ray = if self.look_captured {
-            desktop_look_ray(eye, look)
-        } else {
-            let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
-            let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
-            screen_cursor_ray(
-                self.cursor.0 as f32,
-                self.cursor.1 as f32,
-                gpu.config.width as f32,
-                gpu.config.height as f32,
-                view,
-                proj,
-            )
-        };
+        let ray = self.context_aim_ray()?;
         Some(classify_context_board_ray(
             center,
             orient,
@@ -1098,17 +1119,74 @@ impl App {
         self.grab_down || (self.primary_down && self.lmb_grab_armed)
     }
 
-    fn aim_highlight(&self) -> Option<u32> {
+    /// Returns `(highlight_entity, world_hit_distance)` in a single grabbable-box pass.
+    fn aim_highlight_and_hit(&self) -> (Option<u32>, Option<f32>) {
         if let Some(g) = self.held_grab {
-            return Some(g.entity_id);
+            return (Some(g.entity_id), None);
         }
         if !self.look_captured || self.ui.state.open {
-            return None;
+            return (None, None);
         }
         let (eye, look) = self.eye_and_look();
         let ray = desktop_look_ray(eye, look);
         let (boxes, defs) = self.grabbable_boxes();
-        pick_grabbable_desktop(ray, &boxes, &defs.half_extents).map(|h| h.entity_id)
+        match pick_grabbable_desktop(ray, &boxes, &defs.half_extents) {
+            Some(hit) => (Some(hit.entity_id), Some(hit.t)),
+            None => (None, None),
+        }
+    }
+
+    /// Computes the Desktop 3D laser beam + tip cursor when `show_lasers_in_desktop_mode` is on (#556).
+    fn desktop_laser_draw(&self, world_hit_t: Option<f32>) -> Option<LaserBeamDraw> {
+        let (eye, look) = self.eye_and_look();
+        let look_ray = desktop_look_ray(eye, look);
+        let context_board = if self.context_radial.open {
+            self.context_board
+        } else {
+            None
+        };
+        let context_ray = context_board.map(|_| self.context_aim_ray().unwrap_or(look_ray));
+        let held_aim = self
+            .held_grab
+            .map(|held| glam::Vec3::from_array(desktop_grab_world_aim(eye, look, held.look_local)));
+        let spatial_lens_hit = if self.spatial_lens.visible {
+            self.spatial_lens_hit_t.map(|t| {
+                let smooth_dir =
+                    glam::Vec3::from_array(self.spatial_laser.smoothed_dir).normalize_or_zero();
+                let dir = if smooth_dir.length_squared() > 1e-6 {
+                    smooth_dir
+                } else {
+                    look_ray.dir
+                };
+                let kind = if self.spatial_lens.scrub.is_some()
+                    || decode_inspector_pos_binding(self.spatial_lens.hovered_binding).is_some()
+                {
+                    LaserCursorKind::Slider
+                } else if self.spatial_lens.hovered_binding != 0 {
+                    LaserCursorKind::Interaction
+                } else {
+                    LaserCursorKind::Default
+                };
+                (dir, t, kind)
+            })
+        } else {
+            None
+        };
+        resolve_desktop_laser_draw(DesktopLaserInput {
+            show_in_desktop: self.ui.state.laser.show_lasers_in_desktop_mode,
+            owns_input: self.owns_input(),
+            dash_open: self.ui.state.open,
+            look_captured: self.look_captured,
+            spatial_lens_visible: self.spatial_lens.visible,
+            context_open: self.context_radial.open,
+            context_hover: self.context_radial.hover.is_some(),
+            context_board,
+            context_ray,
+            held_aim,
+            spatial_lens_hit,
+            world_hit_t,
+            look_ray,
+        })
     }
 
     fn on_cursor_moved_look(&mut self, x: f64, y: f64) {
@@ -1186,7 +1264,7 @@ impl App {
             self.spatial_headers.clear();
             self.spatial_prims.clear();
             self.spatial_lens.hovered_binding = 0;
-            self.spatial_lens_hit_panel = false;
+            self.spatial_lens_hit_t = None;
             self.spatial_lens_last_tick = None;
             self.spatial_lens_fresh_pack = false;
             self.inspector_scrub_primary_was_down = false;
@@ -1241,7 +1319,7 @@ impl App {
         };
         let hit =
             crate::spatial_lens::pick_panel(smooth_ray, &self.spatial_headers, &self.spatial_prims);
-        self.spatial_lens_hit_panel = hit.is_some();
+        self.spatial_lens_hit_t = hit.as_ref().map(|h| h.t);
         let (raw_uv, hovered, rect) = match hit {
             Some(h) => (h.uv_px, h.binding_id, h.rect_px),
             None => ([0.0, 0.0], 0, [0.0; 4]),
@@ -1553,7 +1631,7 @@ impl App {
         }
         if button {
             // Looking at Spatial Lens board: do not start world Grab through the panel.
-            if self.held_grab.is_none() && may_start && !self.spatial_lens_hit_panel {
+            if self.held_grab.is_none() && may_start && self.spatial_lens_hit_t.is_none() {
                 let (eye, look) = self.eye_and_look();
                 let ray = desktop_look_ray(eye, look);
                 let (boxes, defs) = self.grabbable_boxes();
@@ -1757,6 +1835,92 @@ fn adjust_desktop_grab_local_distance(local: [f32; 3], scroll_steps: f32) -> [f3
         out.to_array()
     } else {
         local
+    }
+}
+
+struct DesktopLaserInput {
+    show_in_desktop: bool,
+    owns_input: bool,
+    dash_open: bool,
+    look_captured: bool,
+    spatial_lens_visible: bool,
+    context_open: bool,
+    context_hover: bool,
+    context_board: Option<(glam::Vec3, glam::Quat)>,
+    context_ray: Option<Ray>,
+    held_aim: Option<glam::Vec3>,
+    /// `(smoothed_dir, hit_t, cursor_kind)` for Desktop Personal Lens.
+    /// Desktop Lens uses `pick_panel`'s `t` directly (magnetic UV bending is XR-only).
+    spatial_lens_hit: Option<(glam::Vec3, f32, LaserCursorKind)>,
+    world_hit_t: Option<f32>,
+    look_ray: Ray,
+}
+
+/// Pure resolver for Desktop `show_lasers_in_desktop_mode` gating, target priority, and cursor (#556).
+///
+/// Priority: Context Radial > Held Grab (matches XR tip lock) > Spatial Lens > World Hit > Open Air.
+fn resolve_desktop_laser_draw(input: DesktopLaserInput) -> Option<LaserBeamDraw> {
+    if !input.show_in_desktop || !input.owns_input || input.dash_open {
+        return None;
+    }
+    if !input.look_captured && !input.spatial_lens_visible && !input.context_open {
+        return None;
+    }
+    let (beam_ray, target, cursor) =
+        if let (true, Some((c, o))) = (input.context_open, input.context_board) {
+            let ctx_ray = input.context_ray.unwrap_or(input.look_ray);
+            let len = laser_length_context_board(c, o, ctx_ray);
+            let kind = if input.context_hover {
+                LaserCursorKind::Interaction
+            } else {
+                LaserCursorKind::Default
+            };
+            (ctx_ray, ctx_ray.origin + ctx_ray.dir * len, kind)
+        } else if let Some(aim) = input.held_aim {
+            (input.look_ray, aim, LaserCursorKind::Grab)
+        } else if let Some((dir, lens_t, kind)) = input.spatial_lens_hit {
+            let tip = input.look_ray.origin + dir * (lens_t - LASER_TIP_GAP).max(0.01);
+            (input.look_ray, tip, kind)
+        } else if let Some(t) = input.world_hit_t {
+            let len = (t - LASER_TIP_GAP).clamp(0.01, MAX_HIT_DISTANCE);
+            (
+                input.look_ray,
+                input.look_ray.origin + input.look_ray.dir * len,
+                LaserCursorKind::Grab,
+            )
+        } else {
+            (
+                input.look_ray,
+                input.look_ray.origin + input.look_ray.dir * OPEN_AIR_LASER_LENGTH,
+                LaserCursorKind::Default,
+            )
+        };
+    Some(build_desktop_laser_draw(beam_ray, target, cursor))
+}
+
+/// Builds a Desktop 3D laser beam starting from a slight lower-right hand offset so the
+/// tube never clips the near plane at screen center (#556).
+fn build_desktop_laser_draw(
+    eye_ray: Ray,
+    target: glam::Vec3,
+    cursor: LaserCursorKind,
+) -> LaserBeamDraw {
+    let fwd = eye_ray.dir.normalize_or_zero();
+    let ref_up = if fwd.y.abs() < 0.9 {
+        glam::Vec3::Y
+    } else {
+        glam::Vec3::X
+    };
+    let right = fwd.cross(ref_up).normalize_or_zero();
+    let up = right.cross(fwd).normalize_or_zero();
+    let beam_origin = eye_ray.origin + right * 0.16 - up * 0.14 + fwd * 0.12;
+    LaserBeamDraw {
+        curve: QuadraticBezier3::from_raw_aim(
+            beam_origin.to_array(),
+            fwd.to_array(),
+            target.to_array(),
+        ),
+        cursor,
     }
 }
 
@@ -2248,12 +2412,12 @@ impl ApplicationHandler for App {
                                     .normalize_or_zero(),
                             };
                             // Same forward as place/snap — Grab gate from real pick, not assumed.
-                            self.spatial_lens_hit_panel = crate::spatial_lens::pick_panel(
+                            self.spatial_lens_hit_t = crate::spatial_lens::pick_panel(
                                 smooth_ray,
                                 &self.spatial_headers,
                                 &self.spatial_prims,
                             )
-                            .is_some();
+                            .map(|h| h.t);
                             self.spatial_lens_fresh_pack = true;
                             self.spatial_lens_last_tick = Some(std::time::Instant::now());
                         } else {
@@ -2263,7 +2427,7 @@ impl ApplicationHandler for App {
                             self.inspector_scrub_primary_was_down = false;
                             self.spatial_headers.clear();
                             self.spatial_prims.clear();
-                            self.spatial_lens_hit_panel = false;
+                            self.spatial_lens_hit_t = None;
                             self.spatial_lens_last_tick = None;
                             self.spatial_lens_fresh_pack = false;
                         }
@@ -2459,10 +2623,10 @@ impl ApplicationHandler for App {
                 }
                 // Mirror while VR-active is intentional (non-guarantee GPU cost).
                 // Emulator path blits SBS instead of world mirror.
-                let highlight = if self.owns_input() {
-                    self.aim_highlight()
+                let (highlight, world_hit_t) = if self.owns_input() {
+                    self.aim_highlight_and_hit()
                 } else {
-                    None
+                    (None, None)
                 };
                 let context_view = if self.context_radial.open && !self.ui.state.open {
                     Some(&self.context_view)
@@ -2470,6 +2634,7 @@ impl ApplicationHandler for App {
                     None
                 };
                 let context_board = self.context_board;
+                let laser_draw = self.desktop_laser_draw(world_hit_t);
                 #[cfg(feature = "xr-emulator")]
                 let emu_sbs_holder: Option<
                     Arc<crate::surface::xr_emu::EmuFrameSlot>,
@@ -2495,6 +2660,7 @@ impl ApplicationHandler for App {
                         context_board,
                         &mut self.ui_upload_headers,
                         &mut self.ui_upload_prims,
+                        laser_draw,
                         #[cfg(feature = "xr-emulator")]
                         emu_sbs,
                     ) {
@@ -2851,7 +3017,7 @@ pub fn run(
         spatial_laser_cfg: laser_cfg,
         spatial_headers: Vec::new(),
         spatial_prims: Vec::new(),
-        spatial_lens_hit_panel: false,
+        spatial_lens_hit_t: None,
         spatial_lens_last_tick: None,
         spatial_lens_fresh_pack: false,
         inspector_scrub_primary_was_down: false,
@@ -3044,5 +3210,123 @@ mod tests {
             sanitize_desktop_grab_rot([f32::NAN, 0.0, 0.0, 1.0]),
             [0.0, 0.0, 0.0, 1.0]
         );
+    }
+
+    #[test]
+    fn desktop_laser_draw_starts_at_hand_offset_and_preserves_target_and_cursor() {
+        let eye_ray = Ray {
+            origin: glam::Vec3::new(0.0, 1.6, 0.0),
+            dir: glam::Vec3::NEG_Z,
+        };
+        let target = glam::Vec3::new(0.0, 1.6, -3.0);
+        let draw = build_desktop_laser_draw(eye_ray, target, LaserCursorKind::Grab);
+        assert_eq!(draw.cursor, LaserCursorKind::Grab);
+        assert_eq!(draw.curve.target, target.to_array());
+        // Lower-right forward hand offset: +X, -Y, -Z from eye.
+        assert!(draw.curve.origin[0] > 0.1, "origin={:?}", draw.curve.origin);
+        assert!(draw.curve.origin[1] < 1.5, "origin={:?}", draw.curve.origin);
+        assert!(
+            draw.curve.origin[2] < -0.05,
+            "origin={:?}",
+            draw.curve.origin
+        );
+        assert!(draw.curve.control.iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn desktop_laser_resolver_gates_and_prioritizes_targets() {
+        let look_ray = Ray {
+            origin: glam::Vec3::new(0.0, 1.6, 0.0),
+            dir: glam::Vec3::NEG_Z,
+        };
+        let base = || DesktopLaserInput {
+            show_in_desktop: true,
+            owns_input: true,
+            dash_open: false,
+            look_captured: true,
+            spatial_lens_visible: false,
+            context_open: false,
+            context_hover: false,
+            context_board: None,
+            context_ray: None,
+            held_aim: None,
+            spatial_lens_hit: None,
+            world_hit_t: None,
+            look_ray,
+        };
+
+        // Gating checks: off / !owns_input / dash_open / idle uncaptured all return None.
+        assert!(resolve_desktop_laser_draw(DesktopLaserInput {
+            show_in_desktop: false,
+            ..base()
+        })
+        .is_none());
+        assert!(resolve_desktop_laser_draw(DesktopLaserInput {
+            owns_input: false,
+            ..base()
+        })
+        .is_none());
+        assert!(resolve_desktop_laser_draw(DesktopLaserInput {
+            dash_open: true,
+            ..base()
+        })
+        .is_none());
+        assert!(resolve_desktop_laser_draw(DesktopLaserInput {
+            look_captured: false,
+            ..base()
+        })
+        .is_none());
+
+        // Open air -> Default cursor at OPEN_AIR_LASER_LENGTH.
+        let open = resolve_desktop_laser_draw(base()).expect("open air");
+        assert_eq!(open.cursor, LaserCursorKind::Default);
+        assert!((open.curve.target[2] - (-OPEN_AIR_LASER_LENGTH)).abs() < 1e-4);
+
+        // World hit -> Grab cursor.
+        let world = resolve_desktop_laser_draw(DesktopLaserInput {
+            world_hit_t: Some(2.5),
+            ..base()
+        })
+        .expect("world hit");
+        assert_eq!(world.cursor, LaserCursorKind::Grab);
+
+        // Held grab takes priority over Spatial Lens panel hit (matches XR tip lock).
+        let held_target = glam::Vec3::new(0.5, 1.5, -2.0);
+        let held = resolve_desktop_laser_draw(DesktopLaserInput {
+            held_aim: Some(held_target),
+            spatial_lens_visible: true,
+            spatial_lens_hit: Some((glam::Vec3::NEG_Z, 1.0, LaserCursorKind::Slider)),
+            ..base()
+        })
+        .expect("held grab");
+        assert_eq!(held.cursor, LaserCursorKind::Grab);
+        assert_eq!(held.curve.target, held_target.to_array());
+
+        // Spatial Lens slider hit -> Slider cursor.
+        let lens = resolve_desktop_laser_draw(DesktopLaserInput {
+            look_captured: false,
+            spatial_lens_visible: true,
+            spatial_lens_hit: Some((glam::Vec3::NEG_Z, 1.2, LaserCursorKind::Slider)),
+            ..base()
+        })
+        .expect("lens hit");
+        assert_eq!(lens.cursor, LaserCursorKind::Slider);
+
+        // Uncaptured Context Radial uses context_ray (screen cursor ray) and Interaction cursor.
+        let ctx_ray = Ray {
+            origin: glam::Vec3::new(0.0, 1.6, 0.0),
+            dir: glam::Vec3::new(0.2, 0.0, -1.0).normalize(),
+        };
+        let ctx = resolve_desktop_laser_draw(DesktopLaserInput {
+            look_captured: false,
+            context_open: true,
+            context_hover: true,
+            context_board: Some((glam::Vec3::new(0.0, 1.6, -1.2), glam::Quat::IDENTITY)),
+            context_ray: Some(ctx_ray),
+            ..base()
+        })
+        .expect("context radial");
+        assert_eq!(ctx.cursor, LaserCursorKind::Interaction);
+        assert!(ctx.curve.target[0] > 0.1, "target={:?}", ctx.curve.target);
     }
 }

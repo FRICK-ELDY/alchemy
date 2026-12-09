@@ -198,7 +198,7 @@ pub fn ray_hit_dash_quad_meters(
 
 /// Beam length for drawing: hit distance minus [`LASER_TIP_GAP`], or [`OPEN_AIR_LASER_LENGTH`] on miss.
 /// Prefer [`laser_length_dash_and_keyboard`] when the official KB board may be visible.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn laser_length(
     head_pos: Vec3,
     head_orient: Quat,
@@ -210,6 +210,7 @@ pub fn laser_length(
 }
 
 /// Dash ± optional official keyboard board (closer hit wins · x0101).
+#[cfg(test)]
 pub fn laser_length_dash_and_keyboard(
     head_pos: Vec3,
     head_orient: Quat,
@@ -230,6 +231,7 @@ pub fn laser_length_dash_and_keyboard(
 }
 
 /// Beam length vs Dash + official KB + IME candidate strip (x0101 / x0102).
+#[cfg(test)]
 pub fn laser_length_dash_keyboard_candidates(
     head_pos: Vec3,
     head_orient: Quat,
