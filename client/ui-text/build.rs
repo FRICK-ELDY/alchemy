@@ -467,15 +467,18 @@ fn icon_sdf(icon: u32, x: f32, y: f32) -> f32 {
         17 => sd_mic_mode(x, y, MicArcStyle::Shout),
         // MicBroadcast: 3 wider arcs with end ticks.
         18 => sd_mic_mode(x, y, MicArcStyle::Broadcast),
-        // Speaker: cone + waves (Windows-style output); hairline to match mic SW.
+        // Speaker: cone + waves (Windows-style output).
+        // Intentionally a hair thinner than mic SW (0.034): cone reads as outline at ~28px
+        // without looking bold next to the level meter. Whole cone shifts left so the face
+        // clears the first wave (pivot 0.52) without crowding the cell.
         19 => {
-            const SW: f32 = 0.034;
-            let cone1 = dist_to_segment(x, y, 0.20, 0.36, 0.40, 0.26) - SW;
-            let cone2 = dist_to_segment(x, y, 0.20, 0.64, 0.40, 0.74) - SW;
-            let cone3 = dist_to_segment(x, y, 0.20, 0.36, 0.20, 0.64) - SW;
-            let face = dist_to_segment(x, y, 0.40, 0.26, 0.40, 0.74) - SW;
-            let w1 = sd_arc_right(x, y, 0.44, 0.50, 0.14, SW);
-            let w2 = sd_arc_right(x, y, 0.44, 0.50, 0.26, SW);
+            const SW: f32 = 0.026;
+            let cone1 = dist_to_segment(x, y, 0.18, 0.36, 0.38, 0.26) - SW;
+            let cone2 = dist_to_segment(x, y, 0.18, 0.64, 0.38, 0.74) - SW;
+            let cone3 = dist_to_segment(x, y, 0.18, 0.36, 0.18, 0.64) - SW;
+            let face = dist_to_segment(x, y, 0.38, 0.26, 0.38, 0.74) - SW;
+            let w1 = sd_arc_right(x, y, 0.52, 0.50, 0.14, SW);
+            let w2 = sd_arc_right(x, y, 0.52, 0.50, 0.28, SW);
             -cone1.min(cone2).min(cone3).min(face).min(w1).min(w2)
         }
         // Shield: kite outline (Safe Mode).
