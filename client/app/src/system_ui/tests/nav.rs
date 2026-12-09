@@ -598,8 +598,22 @@ fn organizing_ui_with_overflow() -> SystemUi {
 #[test]
 fn organizing_scrollbar_hits_appear_when_content_overflows() {
     let ui = organizing_ui_with_overflow();
-    assert!(page_has_hit(&ui, WidgetId::OrganizingScrollTrack));
+    let track = page_hit_rect(&ui, WidgetId::OrganizingScrollTrack).expect("track");
     assert!(page_has_hit(&ui, WidgetId::OrganizingScrollThumb));
+    let refresh = page_hit_rect(&ui, WidgetId::MainHubRefresh).expect("refresh");
+    assert!(
+        refresh.x + refresh.w <= track.x,
+        "Refresh must not overlap scrollbar track (refresh right={}, track.x={})",
+        refresh.x + refresh.w,
+        track.x
+    );
+    let row0 = page_hit_rect(&ui, WidgetId::MainMyWorldRow0).expect("row0");
+    assert!(
+        row0.x + row0.w <= track.x,
+        "My worlds row must not overlap scrollbar track (row right={}, track.x={})",
+        row0.x + row0.w,
+        track.x
+    );
 }
 
 #[test]
