@@ -299,3 +299,57 @@ fn field_error_clears_when_user_types() {
     assert!(ui.state.home_field_error.is_none());
     assert_eq!(ui.state.home_email, "a@b.c");
 }
+
+#[test]
+fn empty_unfocused_login_fields_do_not_emit_empty_labels() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Home;
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    ui.state.home_mode = HomeMode::Login;
+    ui.state.home_focus = None;
+    ui.state.home_identifier.clear();
+    ui.state.home_password.clear();
+    ui.rebuild();
+
+    let overlay = ui.page_overlay().expect("login overlay");
+    let empty_labels: Vec<&str> = overlay
+        .meta
+        .iter()
+        .filter_map(|m| m.label.as_ref().map(|l| l.text.as_str()))
+        .filter(|t| t.trim().is_empty())
+        .collect();
+    assert!(
+        empty_labels.is_empty(),
+        "empty unfocused fields must not emit blank labels (renders white placeholder bar): {empty_labels:?}"
+    );
+
+    // Whitespace-only unfocused input also must not emit a blank label.
+    ui.state.home_identifier = "   ".into();
+    ui.rebuild();
+    let overlay = ui.page_overlay().expect("login overlay");
+    assert!(
+        overlay
+            .meta
+            .iter()
+            .filter_map(|m| m.label.as_ref())
+            .all(|l| !l.text.as_str().trim().is_empty()),
+        "whitespace-only unfocused field must not emit blank label"
+    );
+
+    // Focused empty field still shows the "_" caret.
+    ui.state.home_identifier.clear();
+    ui.state.focus_home_field(HomeField::Identifier);
+    ui.rebuild();
+    let overlay = ui.page_overlay().expect("login overlay");
+    assert!(
+        overlay
+            .meta
+            .iter()
+            .filter_map(|m| m.label.as_ref())
+            .any(|l| l.text.as_str() == "_"),
+        "focused empty field should still render caret"
+    );
+}
