@@ -17,6 +17,7 @@
 
 use std::time::Instant;
 
+use alchemy_audio_core::pitch::estimate_pitch_meter_pct;
 use alchemy_audio_core::send::{SendConfig, SendPreprocessor};
 use alchemy_audio_core::speaking::pcm_rms_dbfs;
 
@@ -24,7 +25,7 @@ use crate::codec::{EncoderConfig, OpusEncoder};
 use crate::error::CodecError;
 use crate::gate::BlockReason;
 use crate::latency::DurationStat;
-use crate::FRAME_SAMPLES;
+use crate::{FRAME_SAMPLES, SAMPLE_RATE};
 
 /// Map mic RMS / VAD threshold (dBFS) onto a 0..=100 chrome meter mark.
 ///
@@ -102,6 +103,8 @@ pub struct VoiceSender {
     was_suppressed: bool,
     /// Last raw-mic level for the chrome meter (`0..=100`), updated outside the send suppress path.
     last_input_level_pct: u8,
+    /// Last raw-mic pitch estimate for the chrome waveform (`0..=100`).
+    last_input_pitch_pct: u8,
     /// Noise-gate mark (`0..=100`) from [`SendPreprocessor::vad_threshold_dbfs`].
     gate_mark_pct: u8,
 }
@@ -128,22 +131,33 @@ impl VoiceSender {
             encode_timing: DurationStat::default(),
             was_suppressed: false,
             last_input_level_pct: 0,
+            last_input_pitch_pct: 0,
             gate_mark_pct,
         })
     }
 
-    /// Chrome input meter: `(level_pct, gate_mark_pct)`, both `0..=100`.
+    /// Chrome input meter: `(level_pct, gate_mark_pct)`, each `0..=100`.
+    ///
+    /// Pitch is separate ([`Self::input_pitch_pct`]) to match `VoiceControl`.
     pub fn input_meter_pct(&self) -> (u8, u8) {
         (self.last_input_level_pct, self.gate_mark_pct)
     }
 
+    /// Chrome pitch estimate (`0..=100`).
+    pub fn input_pitch_pct(&self) -> u8 {
+        self.last_input_pitch_pct
+    }
+
     /// Update the chrome meter from a raw mic frame. Does not encode or affect suppression.
     ///
-    /// Called by [`crate::engine::VoiceIo::process_capture`] so the level is visible even while
-    /// muted (the send path still never copies suppressed samples into the preprocessor).
+    /// Called by [`crate::engine::VoiceIo::process_capture`] so the level / pitch are visible
+    /// even while muted (the send path still never copies suppressed samples into the
+    /// preprocessor). Pitch ACF runs every 20 ms chrome frame; energy gate inside
+    /// `estimate_pitch_meter_pct` short-circuits silence.
     pub fn update_input_meter(&mut self, mic: &[f32]) {
         if mic.len() == FRAME_SAMPLES {
             self.last_input_level_pct = dbfs_to_meter_pct(pcm_rms_dbfs(mic));
+            self.last_input_pitch_pct = estimate_pitch_meter_pct(mic, SAMPLE_RATE);
         }
         self.gate_mark_pct = dbfs_to_meter_pct(self.pre.vad_threshold_dbfs());
     }
@@ -250,6 +264,25 @@ mod tests {
         assert_eq!(dbfs_to_meter_pct(f32::NAN), 0);
         // Default SendConfig vad_threshold_dbfs = -50 → ≈17 on the -60..=0 scale.
         assert_eq!(dbfs_to_meter_pct(-50.0), 17);
+    }
+
+    #[test]
+    fn update_input_meter_publishes_pitch_for_a_tone() {
+        let mut s = sender();
+        let sr = SAMPLE_RATE;
+        let hz = 220.0f32;
+        let w = std::f32::consts::TAU * hz / sr as f32;
+        let pcm: Vec<f32> = (0..FRAME_SAMPLES)
+            .map(|i| 0.3 * (w * i as f32).sin())
+            .collect();
+        s.update_input_meter(&pcm);
+        let (level, _gate) = s.input_meter_pct();
+        let pitch = s.input_pitch_pct();
+        assert!(level > 0, "level={level}");
+        assert!(
+            (pitch as i16 - 40).abs() <= 8,
+            "expected ~40% for 220 Hz, got {pitch}"
+        );
     }
 
     #[test]

@@ -195,7 +195,11 @@ impl TxPath {
                         TxStep::Continue => {}
                         other => {
                             let (lvl, gate) = self.sender.input_meter_pct();
-                            env.control().publish_input_meter(lvl, gate);
+                            env.control().publish_input_meter(
+                                lvl,
+                                gate,
+                                self.sender.input_pitch_pct(),
+                            );
                             env.control().set_local_speaking(local_speaking);
                             return other;
                         }
@@ -209,7 +213,8 @@ impl TxPath {
         }
         // Meter follows raw capture even while muted (gate mark is visual-only).
         let (lvl, gate) = self.sender.input_meter_pct();
-        env.control().publish_input_meter(lvl, gate);
+        env.control()
+            .publish_input_meter(lvl, gate, self.sender.input_pitch_pct());
         // Even when muted / DTX, clear the indicator so chrome does not stick on "送信中".
         if muted {
             local_speaking = false;

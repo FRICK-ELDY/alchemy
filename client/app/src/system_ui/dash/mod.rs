@@ -26,6 +26,8 @@ mod worlds;
 
 pub(crate) use self::chrome::build_chrome_view;
 #[cfg(test)]
+pub(crate) use self::chrome::{METER_H, METER_W};
+#[cfg(test)]
 pub(crate) use self::home::HOME_PANE_PAD;
 pub(crate) use self::home::{build_exit_view, build_home_view};
 pub(crate) use self::inventory::build_inventory_view;

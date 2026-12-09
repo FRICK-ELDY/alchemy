@@ -247,6 +247,158 @@ fn the_chrome_mic_mode_menu_selects_mute_normal_and_stubs_stay_gray() {
 }
 
 #[test]
+fn push_meter_wave_shifts_and_drains_silence() {
+    let mut ui = SystemUi::new();
+    assert!(!ui.state.push_meter_wave(0), "empty silence is a no-op");
+    assert!(ui.state.push_meter_wave(40));
+    assert_eq!(
+        ui.state.meter_wave[0], 40,
+        "newest sample lands on the left"
+    );
+    assert!(ui.state.push_meter_wave(70));
+    assert_eq!(ui.state.meter_wave[0], 70);
+    assert_eq!(ui.state.meter_wave[1], 40);
+    // Fill the ring with a constant pitch → further identical pushes are stable.
+    for _ in 0..voice_ui::INPUT_WAVE_BINS {
+        ui.state.push_meter_wave(70);
+    }
+    assert!(
+        !ui.state.push_meter_wave(70),
+        "uniform ring ignores duplicate pitch"
+    );
+    // Silence scrolls from the left; the previous peak walks right, then off.
+    assert!(ui.state.push_meter_wave(0));
+    assert_eq!(ui.state.meter_wave[0], 0);
+    assert_eq!(ui.state.meter_wave[1], 70);
+    assert!(ui.state.push_meter_wave(0));
+    assert_eq!(ui.state.meter_wave[0], 0);
+    assert_eq!(ui.state.meter_wave[1], 0);
+    assert_eq!(ui.state.meter_wave[2], 70);
+    // After the first silence insert, `INPUT_WAVE_BINS - 1` more zeros clear the ring.
+    for _ in 0..(voice_ui::INPUT_WAVE_BINS - 2) {
+        assert!(ui.state.push_meter_wave(0));
+    }
+    assert!(ui.state.meter_wave.iter().all(|&v| v == 0));
+    assert!(!ui.state.push_meter_wave(0));
+}
+
+#[test]
+fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
+    let mut ui = voice_room_ui();
+    ui.state.voice.mic_muted = true;
+    ui.state.voice.input_level_pct = 45;
+    ui.state.voice.gate_mark_pct = 25;
+    ui.state.voice.input_pitch_pct = 60;
+    // Seed a varied pitch history so the waveform is taller than the silent midline.
+    for pct in [10, 40, 75, 55, 90, 30, 60, 45] {
+        ui.state.push_meter_wave(pct);
+    }
+    ui.rebuild();
+
+    let mic = chrome_hit_rect(&ui, WidgetId::MicModeOpen).expect("mic");
+    let vol = chrome_hit_rect(&ui, WidgetId::Volume).expect("speaker");
+    let chrome = ui.chrome_overlay().expect("chrome");
+    let control = crate::spatial_lens::glass::control_payload();
+    let mute_border =
+        crate::system_ui::paint::to_ui_color(Color::rgba(0.92, 0.28, 0.28, 1.0)).packed();
+
+    let between_mic_vol = |p: &alchemy_ui_core::PaintPrim| {
+        p.rect[0] + 0.5 >= mic.x + mic.w
+            && p.rect[0] + p.rect[2] <= vol.x + 0.5
+            && p.rect[3] <= 28.0
+    };
+    let muted_meter: Vec<_> = chrome
+        .meta
+        .iter()
+        .zip(chrome.paint.prims.iter())
+        .filter(|(_, p)| between_mic_vol(p))
+        .collect();
+    let track = muted_meter
+        .iter()
+        .find(|(m, p)| {
+            m.rounded_payload == Some(control)
+                && (p.rect[2] - dash::METER_W).abs() < 0.5
+                && (p.rect[3] - dash::METER_H).abs() < 0.5
+        })
+        .expect("full-width rounded track");
+    assert_eq!(
+        track.0.border_rgba,
+        Some(mute_border),
+        "Mute track border should match mode tint"
+    );
+    let track_c = track.1.color.rgba;
+    // METER_TRACK (0.52/0.54/0.58) + 22% mute red → r rises above g/b while staying mid-gray.
+    assert!(
+        track_c[0] > track_c[1] && track_c[0] > track_c[2] && track_c[1] > 0.40,
+        "Mute track should keep a light-gray base with red wash baked in: {track_c:?}"
+    );
+    // Fill/gate share the capsule-flat span (CONTROL_RADIUS pad), same as the waveform.
+    let pad_x = crate::spatial_lens::glass::CONTROL_RADIUS.max(3.0);
+    let span_w = dash::METER_W - pad_x * 2.0;
+    let expected_fill_w = span_w * 0.45;
+    let fill = muted_meter
+        .iter()
+        .find(|(m, p)| {
+            m.rounded_payload.is_none()
+                && (p.rect[2] - expected_fill_w).abs() < 2.0
+                && (p.rect[3] - (dash::METER_H - 2.0)).abs() < 1.0
+                && p.color.rgba[0] > p.color.rgba[1] + 0.15
+        })
+        .expect("level fill should be ~45% of the track");
+    assert!(
+        (fill.1.rect[0] - (track.1.rect[0] + pad_x)).abs() < 1.0,
+        "fill should start at the capsule-flat left of the track"
+    );
+    let expected_gate_x = track.1.rect[0] + pad_x + span_w * 0.25;
+    assert!(
+        muted_meter.iter().any(|(m, p)| {
+            m.rounded_payload.is_none()
+                && (p.rect[2] - 1.5).abs() < 0.3
+                && (p.rect[0] + p.rect[2] * 0.5 - expected_gate_x).abs() < 1.5
+        }),
+        "gate mark should sit at 25% of the same span as the fill"
+    );
+    let wave_bars = muted_meter
+        .iter()
+        .filter(|(_, p)| {
+            p.rect[2] <= 5.0
+                && p.rect[3] > 1.5
+                && p.color.rgba[0] > p.color.rgba[1] + 0.15
+                && p.color.rgba[0] > p.color.rgba[2] + 0.15
+        })
+        .count();
+    assert!(
+        wave_bars >= 3,
+        "Mute pitch waveform should paint several red-dominant bars, got {wave_bars}"
+    );
+
+    ui.state.voice.mic_muted = false;
+    ui.rebuild();
+    let chrome = ui.chrome_overlay().expect("chrome");
+    let live_meter: Vec<_> = chrome
+        .meta
+        .iter()
+        .zip(chrome.paint.prims.iter())
+        .filter(|(_, p)| between_mic_vol(p))
+        .collect();
+    let normal_border =
+        crate::system_ui::paint::to_ui_color(Color::rgba(0.35, 0.85, 0.45, 1.0)).packed();
+    assert!(
+        live_meter
+            .iter()
+            .any(|(m, _)| m.border_rgba == Some(normal_border)),
+        "Normal track border should match mode tint"
+    );
+    assert!(
+        live_meter.iter().any(|(_, p)| {
+            let c = p.color.rgba;
+            p.rect[2] <= 5.0 && p.rect[3] > 1.5 && c[1] > c[0] + 0.15 && c[1] > c[2] + 0.10
+        }),
+        "Normal pitch waveform bars should be green-dominant"
+    );
+}
+
+#[test]
 fn the_chrome_speaker_opens_room_voice() {
     let mut ui = voice_room_ui();
     ui.state.tab = DashTab::Home;
