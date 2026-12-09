@@ -388,6 +388,8 @@ pub struct DashState {
     pub room_kick_status: String,
     /// Voice panel snapshot, pulled from `VoiceControl` (local to each surface; x0152).
     pub voice: VoiceView,
+    /// Chrome mic waveform history (`0..=100` RMS samples; newest last).
+    pub meter_wave: [u8; crate::system_ui::voice_ui::INPUT_WAVE_BINS],
     /// Peer chosen in the Voice list (`sub`; cleared when the peer leaves).
     pub voice_selected: Option<String>,
     /// Chrome mic-mode dropdown open (Mute / Normal selectable; stubs gray).
@@ -505,6 +507,7 @@ impl Default for DashState {
             room_kick_sub: String::new(),
             room_kick_status: String::new(),
             voice: VoiceView::default(),
+            meter_wave: [0; crate::system_ui::voice_ui::INPUT_WAVE_BINS],
             voice_selected: None,
             mic_mode_menu_open: false,
             report: Default::default(),
@@ -1234,6 +1237,34 @@ pub fn interact_color(base: Color, hovered: bool, pressed: bool) -> Color {
 impl DashState {
     pub(crate) fn interact(&self, id: WidgetId, base: Color) -> Color {
         interact_color(base, self.hover == Some(id), self.pressed == Some(id))
+    }
+
+    /// Shift in one chrome meter sample. Returns whether any bin changed.
+    ///
+    /// Silence snaps the ring to zeros in one step (avoids ~`INPUT_WAVE_BINS`
+    /// chrome rebuilds while draining a trailing waveform).
+    pub(crate) fn push_meter_wave(&mut self, level_pct: u8) -> bool {
+        let level = level_pct.min(100);
+        if level == 0 {
+            if self.meter_wave.iter().all(|&v| v == 0) {
+                return false;
+            }
+            self.meter_wave = [0; crate::system_ui::voice_ui::INPUT_WAVE_BINS];
+            return true;
+        }
+        let mut changed = false;
+        let last = crate::system_ui::voice_ui::INPUT_WAVE_BINS - 1;
+        for i in 0..last {
+            if self.meter_wave[i] != self.meter_wave[i + 1] {
+                changed = true;
+            }
+            self.meter_wave[i] = self.meter_wave[i + 1];
+        }
+        if self.meter_wave[last] != level {
+            changed = true;
+        }
+        self.meter_wave[last] = level;
+        changed
     }
 
     pub fn refresh_turn_labels(&mut self) {

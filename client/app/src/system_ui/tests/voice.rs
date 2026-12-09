@@ -247,10 +247,40 @@ fn the_chrome_mic_mode_menu_selects_mute_normal_and_stubs_stay_gray() {
 }
 
 #[test]
+fn push_meter_wave_shifts_and_snaps_silence() {
+    let mut ui = SystemUi::new();
+    assert!(!ui.state.push_meter_wave(0), "empty silence is a no-op");
+    assert!(ui.state.push_meter_wave(40));
+    assert_eq!(
+        ui.state.meter_wave[voice_ui::INPUT_WAVE_BINS - 1],
+        40,
+        "newest sample lands on the right"
+    );
+    assert!(ui.state.push_meter_wave(70));
+    assert_eq!(ui.state.meter_wave[voice_ui::INPUT_WAVE_BINS - 2], 40);
+    assert_eq!(ui.state.meter_wave[voice_ui::INPUT_WAVE_BINS - 1], 70);
+    // Fill the ring with a constant level → further identical pushes are stable.
+    for _ in 0..voice_ui::INPUT_WAVE_BINS {
+        ui.state.push_meter_wave(70);
+    }
+    assert!(
+        !ui.state.push_meter_wave(70),
+        "uniform ring ignores duplicate level"
+    );
+    assert!(ui.state.push_meter_wave(0), "silence snaps the whole ring");
+    assert!(ui.state.meter_wave.iter().all(|&v| v == 0));
+    assert!(!ui.state.push_meter_wave(0));
+}
+
+#[test]
 fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
     let mut ui = voice_room_ui();
     ui.state.voice.mic_muted = true;
     ui.state.voice.input_level_pct = 45;
+    // Seed a varied RMS history so the waveform is taller than the silent midline.
+    for pct in [10, 40, 75, 55, 90, 30, 60, 45] {
+        ui.state.push_meter_wave(pct);
+    }
     ui.rebuild();
 
     let mic = chrome_hit_rect(&ui, WidgetId::MicModeOpen).expect("mic");
@@ -260,21 +290,24 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
     let mute_border =
         crate::system_ui::paint::to_ui_color(Color::rgba(0.92, 0.28, 0.28, 1.0)).packed();
 
-    let meter_band = |p: &alchemy_ui_core::PaintPrim| {
+    let between_mic_vol = |p: &alchemy_ui_core::PaintPrim| {
         p.rect[0] + 0.5 >= mic.x + mic.w
             && p.rect[0] + p.rect[2] <= vol.x + 0.5
-            && p.rect[2] >= 40.0
-            && p.rect[3] <= 16.0
+            && p.rect[3] <= 28.0
     };
     let muted_meter: Vec<_> = chrome
         .meta
         .iter()
         .zip(chrome.paint.prims.iter())
-        .filter(|(_, p)| meter_band(p))
+        .filter(|(_, p)| between_mic_vol(p))
         .collect();
     let track = muted_meter
         .iter()
-        .find(|(m, p)| m.rounded_payload == Some(control) && (p.rect[2] - 104.0).abs() < 0.5)
+        .find(|(m, p)| {
+            m.rounded_payload == Some(control)
+                && (p.rect[2] - 104.0).abs() < 0.5
+                && (p.rect[3] - 24.0).abs() < 0.5
+        })
         .expect("full-width rounded track");
     assert_eq!(
         track.0.border_rgba,
@@ -287,21 +320,18 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
         track_c[0] > track_c[1] && track_c[0] > track_c[2] && track_c[1] > 0.40,
         "Mute track should keep a light-gray base with red wash baked in: {track_c:?}"
     );
-    assert!(
-        muted_meter.iter().any(|(m, p)| {
-            m.rounded_payload == Some(control)
-                && p.rect[2] < 100.0
-                && p.color.rgba[0] > p.color.rgba[1] + 0.15
-        }),
-        "level fill should be rounded and red-dominant when muted"
-    );
-    assert!(
-        muted_meter.iter().any(|(_, p)| {
-            (p.rect[3] - 1.0).abs() < 0.1
+    let wave_bars = muted_meter
+        .iter()
+        .filter(|(_, p)| {
+            p.rect[2] <= 3.5
+                && p.rect[3] > 1.5
                 && p.color.rgba[0] > p.color.rgba[1] + 0.15
                 && p.color.rgba[0] > p.color.rgba[2] + 0.15
-        }),
-        "center waveform hairline should be red-dominant"
+        })
+        .count();
+    assert!(
+        wave_bars >= 3,
+        "Mute RMS waveform should paint several red-dominant bars, got {wave_bars}"
     );
 
     ui.state.voice.mic_muted = false;
@@ -311,7 +341,7 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
         .meta
         .iter()
         .zip(chrome.paint.prims.iter())
-        .filter(|(_, p)| meter_band(p))
+        .filter(|(_, p)| between_mic_vol(p))
         .collect();
     let normal_border =
         crate::system_ui::paint::to_ui_color(Color::rgba(0.35, 0.85, 0.45, 1.0)).packed();
@@ -324,9 +354,9 @@ fn chrome_voice_meter_is_rounded_and_tinted_by_mic_mode() {
     assert!(
         live_meter.iter().any(|(_, p)| {
             let c = p.color.rgba;
-            c[1] > c[0] + 0.15 && c[1] > c[2] + 0.10
+            p.rect[3] > 1.5 && c[1] > c[0] + 0.15 && c[1] > c[2] + 0.10
         }),
-        "Normal meter fill/line should be green-dominant"
+        "Normal RMS waveform bars should be green-dominant"
     );
 }
 

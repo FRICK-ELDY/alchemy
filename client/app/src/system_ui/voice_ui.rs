@@ -30,6 +30,9 @@ pub const MAX_PEER_ROWS: usize = 6;
 /// Output / peer volume step of the `-` / `+` buttons, in percent.
 pub const VOLUME_STEP_PCT: i8 = 10;
 
+/// Chrome input meter waveform bins (newest on the right). Fed from RMS pulls.
+pub const INPUT_WAVE_BINS: usize = 32;
+
 /// Chrome mic-mode menu entries (Resonite-style range labels).
 ///
 /// Only [`Self::Mute`] and [`Self::Normal`] are backed by [`VoiceControl`] today;
@@ -127,7 +130,7 @@ pub struct VoiceView {
     /// Relay halt / restore banner (#526); `None` when idle.
     pub transmit_halt: TransmitHaltNotice,
     pub volume_pct: u8,
-    /// Chrome input level meter fill (`0..=100`).
+    /// Latest chrome mic RMS sample (`0..=100`); feeds the waveform ring on pull.
     pub input_level_pct: u8,
     /// Chrome noise-gate mark (`0..=100`); visual only (not draggable yet).
     pub gate_mark_pct: u8,
