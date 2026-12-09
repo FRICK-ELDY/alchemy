@@ -339,6 +339,8 @@ pub struct MoveIntent {
     pub aim_x: f32,
     pub aim_y: f32,
     pub aim_z: f32,
+    /// Optional desired world-space quaternion (xyzw) while grabbing (all-zero = unchanged; #562).
+    pub grab_rot: [f32; 4],
 }
 
 #[repr(C)]
@@ -2614,7 +2616,9 @@ impl SceneGpu {
         .normalize();
         let eye_pos = Vec3::new(eye.x, eye.y, eye.z);
         let view = Mat4::look_at_rh(eye_pos, eye_pos + forward, Vec3::Y);
-        let proj = Mat4::perspective_rh(70.0_f32.to_radians(), aspect, 0.05, 200.0);
+        // Standard-Z depth (near=0.05, far=10_000.0). Non-guarantee: Reversed-Z is not yet
+        // adopted, so adjacent distant geometry (>1 km) may exhibit depth quantization / Z-fighting.
+        let proj = Mat4::perspective_rh(70.0_f32.to_radians(), aspect, 0.05, 10_000.0);
         (view, proj)
     }
 

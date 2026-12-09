@@ -7,8 +7,7 @@
 //! so hit matches draw (x0091). Wire Curr-only poses are **abolished** for this path
 //! (break alignment while α∈(0,1); see x0091「レガシー撤廃」).
 //! Non-guarantees: mesh triangles, Slot hierarchy, XR dash quad (stays in surface/xr);
-//! Grab aim rotation follow on host (translation only); host Rapier / grab-distance use
-//! `half_extent` only (client OBB may disagree when Frame scale ≠ 1 — x002c);
+//! host Rapier / grab-distance use `half_extent` only (client OBB may disagree when Frame scale ≠ 1 — x002c);
 //! eye origin (callers supply display eye via x0092 `user_root_pose`).
 
 use std::collections::HashMap;
@@ -17,8 +16,9 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::scene::{EntityPose, BOX_HALF_EXTENT};
 
-/// Max ray length for world pointer / Grab pick (meters). Matches XR open-air laser.
-/// SSoT: `alchemy_shared_sim::MAX_GRAB_HIT_DISTANCE` (x0030).
+/// Max ray length for world pointer / Grab pick (meters).
+/// XR open-air beam length stays separate (`OPEN_AIR_LASER_LENGTH`).
+/// SSoT: `alchemy_shared_sim::MAX_GRAB_HIT_DISTANCE` (x0030 / #562).
 pub use alchemy_shared_sim::MAX_GRAB_HIT_DISTANCE as MAX_HIT_DISTANCE;
 
 #[derive(Clone, Copy, Debug)]

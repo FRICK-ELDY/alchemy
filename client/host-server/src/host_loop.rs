@@ -834,11 +834,12 @@ impl HostLoop {
                 self.physics
                     .apply_user_intent(slot, overlay.x, overlay.y, overlay.z, self.dt);
             }
-            self.physics.apply_grab(
+            self.physics.apply_grab_with_rot(
                 slot,
                 overlay.grab,
                 overlay.grab_entity_id,
                 (overlay.aim_x, overlay.aim_y, overlay.aim_z),
+                overlay.grab_rot,
             );
         }
         let barrier_ok = self.physics.step_dt(self.dt).is_ok();

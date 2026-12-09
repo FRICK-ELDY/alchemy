@@ -15,7 +15,12 @@ pub use crate::system_ui::dash_panel::{
     QUAD_WIDTH,
 };
 pub use crate::world_hit::Ray;
-use crate::world_hit::MAX_HIT_DISTANCE as LASER_MAX_LENGTH;
+use crate::world_hit::MAX_HIT_DISTANCE;
+
+/// Open-air beam length when the laser is not hitting any board or grabbable object (meters).
+/// Separated from [`MAX_HIT_DISTANCE`] so world raycasts can reach distant objects (#562)
+/// without drawing a 10 km open-air beam on miss.
+pub const OPEN_AIR_LASER_LENGTH: f32 = 5.0;
 
 /// Stop the beam this far short of the dash plane so the tip sits in front (same projection as UI).
 pub const LASER_TIP_GAP: f32 = 0.02;
@@ -191,7 +196,7 @@ pub fn ray_hit_dash_quad_meters(
     Some(DashQuadHit { t, px, py })
 }
 
-/// Beam length for drawing: hit distance minus [`LASER_TIP_GAP`], or [`LASER_MAX_LENGTH`] on miss.
+/// Beam length for drawing: hit distance minus [`LASER_TIP_GAP`], or [`OPEN_AIR_LASER_LENGTH`] on miss.
 /// Prefer [`laser_length_dash_and_keyboard`] when the official KB board may be visible.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn laser_length(
@@ -252,8 +257,8 @@ pub fn laser_length_dash_keyboard_candidates(
         .reduce(f32::min);
     nearest
         .map(|t| (t - LASER_TIP_GAP).max(0.01))
-        .unwrap_or(LASER_MAX_LENGTH)
-        .clamp(0.01, LASER_MAX_LENGTH)
+        .unwrap_or(OPEN_AIR_LASER_LENGTH)
+        .clamp(0.01, MAX_HIT_DISTANCE)
 }
 
 /// Ray vs official keyboard head-locked board (separate from Dash · x0101).
@@ -298,9 +303,8 @@ pub fn ray_hit_candidates_board(
 
 /// Beam length from an already-computed world grabbable OBB hit (dash closed / world pointer).
 pub fn laser_length_from_world_hit(hit: Option<crate::world_hit::BoxHit>) -> f32 {
-    hit.map(|h| (h.t - LASER_TIP_GAP).max(0.01))
-        .unwrap_or(LASER_MAX_LENGTH)
-        .clamp(0.01, LASER_MAX_LENGTH)
+    hit.map(|h| (h.t - LASER_TIP_GAP).clamp(0.01, MAX_HIT_DISTANCE))
+        .unwrap_or(OPEN_AIR_LASER_LENGTH)
 }
 
 pub fn pose_to_ray(pos: Vec3, orient: Quat) -> Ray {
@@ -403,11 +407,11 @@ pub fn classify_context_board_ray(
     }
 }
 
-/// Laser length to the frozen Context board plane (or max if miss).
+/// Laser length to the frozen Context board plane (or open-air default if miss).
 pub fn laser_length_context_board(board_center: Vec3, board_orient: Quat, ray: Ray) -> f32 {
     match context_board_hit_local(board_center, board_orient, ray) {
         Some((t, _, _)) if t > 0.0 => (t - LASER_TIP_GAP).max(0.01),
-        _ => LASER_MAX_LENGTH,
+        _ => OPEN_AIR_LASER_LENGTH,
     }
 }
 
@@ -492,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn miss_uses_max_length() {
+    fn miss_uses_open_air_length_and_far_world_hit_reaches_target() {
         let head_pos = Vec3::ZERO;
         let head_orient = Quat::IDENTITY;
         let ray = Ray {
@@ -500,8 +504,16 @@ mod tests {
             dir: Vec3::X,
         };
         assert!(
-            (laser_length(head_pos, head_orient, ray, 100.0, 100.0) - LASER_MAX_LENGTH).abs()
+            (laser_length(head_pos, head_orient, ray, 100.0, 100.0) - OPEN_AIR_LASER_LENGTH).abs()
                 < 1e-5
+        );
+        assert!((laser_length_from_world_hit(None) - OPEN_AIR_LASER_LENGTH).abs() < 1e-5);
+        let far_hit = crate::world_hit::BoxHit {
+            entity_id: 99,
+            t: 2500.0,
+        };
+        assert!(
+            (laser_length_from_world_hit(Some(far_hit)) - (2500.0 - LASER_TIP_GAP)).abs() < 1e-3
         );
     }
 

@@ -10,7 +10,10 @@ use openxr as xr;
 use super::input::openxr_pose_to_isometry;
 
 const DEFAULT_NEAR: f32 = 0.05;
-const DEFAULT_FAR: f32 = 100.0;
+// Standard-Z far plane matched to `MAX_GRAB_HIT_DISTANCE` (#562).
+// Non-guarantee: Reversed-Z is not yet adopted; very distant overlapping geometry (>1 km)
+// may exhibit depth quantization / Z-fighting.
+const DEFAULT_FAR: f32 = 10_000.0;
 
 /// View matrix from stage-space pose (world/stage → eye).
 pub fn view_from_isometry(pos: Vec3, ori: Quat) -> Mat4 {

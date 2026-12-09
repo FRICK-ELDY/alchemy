@@ -98,7 +98,8 @@ pub use edit_field::{
 /// x012a: `InspectorPosScrub` on `…/scrub` (volatile Frame overlay; CRDT non-carriage).
 /// x0149: `PresenceAssignment.session_pub` (additive field 3) + audio wire (`AudioFrame` /
 ///        `AudioCheckpoint` on `…/audio/{sender_sub}`).
-pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.27.0-x0149";
+/// s-562: `InputEvent.grab_rot_{x,y,z,w}` (additive fields 21..24; signed in `sign_input`).
+pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.28.0-s562";
 
 /// `EditCommit.reject_reason` codes (x00b2 / x00b3 / x00b7).
 pub mod edit_reject {
@@ -1387,6 +1388,10 @@ mod tests {
             release_wx: 0.1,
             release_wy: 0.0,
             release_wz: 0.0,
+            grab_rot_x: 0.0,
+            grab_rot_y: 0.5,
+            grab_rot_z: 0.0,
+            grab_rot_w: 0.866_025_4,
         };
         let bytes = event.encode_to_vec();
         let decoded = InputEvent::decode(bytes.as_slice()).expect("decode");
@@ -1404,6 +1409,8 @@ mod tests {
         assert!((decoded.release_vx - 1.5).abs() < f32::EPSILON);
         assert!((decoded.release_vz - -0.25).abs() < f32::EPSILON);
         assert!((decoded.release_wx - 0.1).abs() < f32::EPSILON);
+        assert!((decoded.grab_rot_y - 0.5).abs() < f32::EPSILON);
+        assert!((decoded.grab_rot_w - 0.866_025_4).abs() < 1e-6);
     }
 
     #[test]

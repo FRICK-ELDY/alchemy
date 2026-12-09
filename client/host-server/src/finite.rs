@@ -4,7 +4,8 @@
 //! capped to unit ball; Grab start requires player↔entity within [`MAX_GRAB_START_DISTANCE`];
 //! hold aim / hold offset use **the same** radius (not a separate budget);
 //! release velocities are clamped (`sanitize_release_velocity`) before overlay store.
-//! Non-guarantees: Intent Hz (see `intent_rate` / x0040); Steal; rotation follow;
+//! Non-guarantees: Intent Hz (see `intent_rate` / x0040); Steal; automatic controller
+//! wrist-roll follow (explicit `grab_rot_*` IS sanitized and applied while held; #562);
 //! throw impulse apply from stored release (x00af stores on overlay only);
 //! final entity pose reprojected to ≤MAX (P1-6 allows up to ~2·MAX = aim球+offset).
 
@@ -33,6 +34,35 @@ pub fn input_event_is_finite(event: &InputEvent) -> bool {
         && event.release_wx.is_finite()
         && event.release_wy.is_finite()
         && event.release_wz.is_finite()
+        && event.grab_rot_x.is_finite()
+        && event.grab_rot_y.is_finite()
+        && event.grab_rot_z.is_finite()
+        && event.grab_rot_w.is_finite()
+}
+
+/// Validates and normalizes an optional wire Grab rotation quaternion (xyzw; #562).
+///
+/// Returns `None` when unset (proto3 all-zero / near-zero norm) or non-finite so callers
+/// leave the entity's existing rotation untouched.
+pub fn sanitize_grab_rotation(rot: [f32; 4]) -> Option<[f32; 4]> {
+    if !rot.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let len_sq = f64::from(rot[0]).powi(2)
+        + f64::from(rot[1]).powi(2)
+        + f64::from(rot[2]).powi(2)
+        + f64::from(rot[3]).powi(2);
+    if !len_sq.is_finite() || len_sq <= 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / len_sq.sqrt();
+    let out = [
+        (f64::from(rot[0]) * inv) as f32,
+        (f64::from(rot[1]) * inv) as f32,
+        (f64::from(rot[2]) * inv) as f32,
+        (f64::from(rot[3]) * inv) as f32,
+    ];
+    out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
 /// Clamp Intent release velocities in place (x00af). Non-finite → zero.
@@ -78,12 +108,14 @@ pub fn clamp_move_vector(mx: f32, my: f32, mz: f32) -> (f32, f32, f32) {
 }
 
 /// True when player (user_root) and entity are within Grab start distance.
+/// Computed in `f64` so long-range distances do not overflow `f32` squares (#562).
 pub fn within_grab_start_distance(player: (f32, f32, f32), entity: (f32, f32, f32)) -> bool {
-    let dx = player.0 - entity.0;
-    let dy = player.1 - entity.1;
-    let dz = player.2 - entity.2;
+    let dx = f64::from(player.0) - f64::from(entity.0);
+    let dy = f64::from(player.1) - f64::from(entity.1);
+    let dz = f64::from(player.2) - f64::from(entity.2);
     let dist_sq = dx * dx + dy * dy + dz * dz;
-    dist_sq.is_finite() && dist_sq <= MAX_GRAB_START_DISTANCE * MAX_GRAB_START_DISTANCE
+    let max = f64::from(MAX_GRAB_START_DISTANCE);
+    dist_sq.is_finite() && dist_sq <= max * max
 }
 
 /// Clamp hold aim so `|aim - user_root| ≤ [`MAX_GRAB_START_DISTANCE`]` (x0041).
@@ -182,25 +214,28 @@ mod tests {
 
     #[test]
     fn grab_distance_gate() {
-        assert!(within_grab_start_distance((0.0, 0.0, 0.0), (3.0, 0.0, 0.0)));
+        let max = MAX_GRAB_START_DISTANCE;
+        assert!(within_grab_start_distance(
+            (0.0, 0.0, 0.0),
+            (max * 0.5, 0.0, 0.0)
+        ));
+        assert!(within_grab_start_distance((0.0, 0.0, 0.0), (max, 0.0, 0.0)));
         assert!(!within_grab_start_distance(
             (0.0, 0.0, 0.0),
-            (6.0, 0.0, 0.0)
+            (max * 1.1, 0.0, 0.0)
         ));
     }
 
     #[test]
     fn clamp_hold_aim_projects_onto_sphere() {
         let root = (0.0, 0.0, 0.0);
+        let max = MAX_GRAB_START_DISTANCE;
         let inside = clamp_hold_aim(root, (3.0, 0.0, 0.0));
         assert!((inside.0 - 3.0).abs() < 1e-5);
 
-        let far = clamp_hold_aim(root, (100.0, 0.0, 0.0));
+        let far = clamp_hold_aim(root, (max * 20.0, 0.0, 0.0));
         let len = (far.0 * far.0 + far.1 * far.1 + far.2 * far.2).sqrt();
-        assert!(
-            (len - MAX_GRAB_START_DISTANCE).abs() < 1e-4,
-            "len={len} far={far:?}"
-        );
+        assert!((len - max).abs() < 1e-2, "len={len} far={far:?}");
         assert!(far.0 > 0.0 && far.1.abs() < 1e-5 && far.2.abs() < 1e-5);
     }
 
@@ -213,15 +248,29 @@ mod tests {
         let dy = far.1 - root.1;
         let dz = far.2 - root.2;
         let len = ((dx as f64).powi(2) + (dy as f64).powi(2) + (dz as f64).powi(2)).sqrt();
-        assert!((len - MAX_GRAB_START_DISTANCE as f64).abs() < 1e-3);
+        assert!((len - MAX_GRAB_START_DISTANCE as f64).abs() < 1e-2);
     }
 
     #[test]
     fn clamp_hold_offset_caps_length() {
-        let (ox, oy, oz) = clamp_hold_offset(12.0, 0.0, 0.0);
+        let max = MAX_GRAB_START_DISTANCE;
+        let (ox, oy, oz) = clamp_hold_offset(max * 2.5, 0.0, 0.0);
         let len = (ox * ox + oy * oy + oz * oz).sqrt();
-        assert!((len - MAX_GRAB_START_DISTANCE).abs() < 1e-4);
+        assert!((len - max).abs() < 1e-2);
         let short = clamp_hold_offset(1.0, 0.0, 0.0);
         assert!((short.0 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rejects_non_finite_grab_rot_and_sanitizes_quat() {
+        let mut e = sample(0.0, 0.0, 0.0);
+        e.grab_rot_w = f32::NAN;
+        assert!(!input_event_is_finite(&e));
+        assert_eq!(sanitize_grab_rotation([0.0, 0.0, 0.0, 0.0]), None);
+        assert_eq!(sanitize_grab_rotation([f32::NAN, 0.0, 0.0, 1.0]), None);
+        let q = sanitize_grab_rotation([0.0, 2.0, 0.0, 2.0]).expect("normalizes");
+        let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+        assert!((len - 1.0).abs() < 1e-5);
+        assert!((q[1] - q[3]).abs() < 1e-5);
     }
 }

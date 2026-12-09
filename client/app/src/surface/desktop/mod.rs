@@ -5,7 +5,8 @@
 //! system_ui `on_pointer` / click; winit IME Preedit/Commit receive hook;
 //! dash-closed LMB → cursor grab (`Confined` then `Locked`); mouse Δ → client-local
 //! `CameraLook`; WASD projected from current yaw; look-capture + aim-down then
-//! LMB/RMB/E hold → Grab via look-forward ray (x0013 / #307). Floor boxes need pitch down.
+//! LMB/RMB hold → Grab via look-forward ray (x0013 / #307 / #562); wheel adjusts distance,
+//! `E` + mouse rotates held object. Floor boxes need pitch down.
 //! Look yaw/pitch stay client-local (never on Zenoh); Desktop maps them into world
 //! `aim_*` so held objects follow gaze like XR controller aim.
 //! Auth login/register/logout and room start/join HTTP run on a worker thread; the UI
@@ -85,6 +86,7 @@ use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::{DashTab, OnboardingShell, SystemUi, UiAction};
 use crate::world_hit::{
     desktop_look_orient, desktop_look_ray, pick_grabbable_desktop, screen_cursor_ray, Ray,
+    MAX_HIT_DISTANCE,
 };
 
 /// Logical Dash / Context board pixels (same contract as XR · x00f8 S3).
@@ -98,8 +100,14 @@ use session_flow::{PendingRoomBind, RoomBindDefer, WaitingSessionSnapshot};
 const LOOK_SENSITIVITY: f32 = 0.0025;
 /// Match `SceneGpu::desktop_view_proj` pitch clamp (~±88°).
 const PITCH_LIMIT: f32 = 1.54;
+/// Minimum Desktop Grab distance from eye (meters; #562).
+const DESKTOP_MIN_GRAB_DISTANCE: f32 = 0.25;
+/// Exponential distance multiplier per mouse wheel notch (`exp(0.15) ≈ 1.16x`; #562).
+const DESKTOP_GRAB_SCROLL_LOG_STEP: f32 = 0.15;
+/// Object rotation sensitivity (radians per pixel) for `E` + mouse while grabbing (#562).
+const DESKTOP_GRAB_ROT_SENS: f32 = 0.005;
 
-/// Desktop held Grab: entity id paired with camera-local attach (#307).
+/// Desktop held Grab: entity id paired with camera-local attach (#307 / #562).
 ///
 /// Distinct from host `ActiveGrab.offset` (`entity − aim`, world-fixed). Desktop
 /// stores look-local attach and maps it to world `aim_*` each Intent frame.
@@ -108,7 +116,7 @@ struct DesktopHeldGrab {
     entity_id: u32,
     /// `inv(look) * (display − eye)` at begin; Intent aim = `eye + look * look_local`.
     look_local: [f32; 3],
-    /// World rotation frozen at begin (Desktop does not yet rotate-follow).
+    /// Desired world-space orientation (xyzw), updated by `E` + mouse while grabbing (#562).
     world_rot: [f32; 4],
 }
 
@@ -513,6 +521,14 @@ impl App {
         }
     }
 
+    fn is_grab_rotate_mode(&self) -> bool {
+        self.held_grab.is_some()
+            && self.keys_down.contains(&KeyCode::KeyE)
+            && self.look_captured
+            && !self.ui.state.open
+            && !self.context_radial.open
+    }
+
     fn apply_look_delta(&mut self, dx: f64, dy: f64) {
         if !self.owns_input() || self.ui.state.open {
             return;
@@ -523,6 +539,14 @@ impl App {
             return;
         }
         if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        if self.is_grab_rotate_mode() {
+            let look = self.shared.look.lock().ok().map(|g| *g).unwrap_or_default();
+            if let Some(held) = self.held_grab.as_mut() {
+                held.world_rot = apply_desktop_grab_mouse_rotate(held.world_rot, look, dx, dy);
+            }
+            self.rebuild_intent();
             return;
         }
         if let Ok(mut look) = self.shared.look.lock() {
@@ -631,7 +655,7 @@ impl App {
         self.sync_context_radial_items();
         self.context_radial.primary_down = self.primary_down;
 
-        // Leave suppress: entity held for Save (not LMB/RMB/E press). XR uses save-pending.
+        // Leave suppress: entity held for Save (not LMB/RMB press). XR uses save-pending.
         let hold_menu = self.held_grab.is_some();
         match self.classify_context_aim() {
             Some(ContextBoardRayHit::Inside { px, py })
@@ -1055,7 +1079,7 @@ impl App {
             self.skip_cursor_warp = false;
             self.warp_cursor_center(true);
             log::info!(
-                "mouse look capture on ({mode:?}); aim at a box (look down) then hold LMB/RMB/E"
+                "mouse look capture on ({mode:?}); aim at a box then hold LMB/RMB to Grab (wheel: distance, E+mouse: rotate)"
             );
         } else if self.look_captured {
             let _ = window.set_cursor_grab(CursorGrabMode::None);
@@ -1071,9 +1095,7 @@ impl App {
     }
 
     fn grab_button_held(&self) -> bool {
-        self.grab_down
-            || (self.primary_down && self.lmb_grab_armed)
-            || self.keys_down.contains(&KeyCode::KeyE)
+        self.grab_down || (self.primary_down && self.lmb_grab_armed)
     }
 
     fn aim_highlight(&self) -> Option<u32> {
@@ -1497,7 +1519,7 @@ pub(crate) fn desktop_grab_may_start(
 }
 
 impl App {
-    /// Update held Grab from LMB/RMB/E + look-forward pick (x0013).
+    /// Update held Grab from LMB/RMB + look-forward pick (x0013 / #562).
     ///
     /// Spec (x00ab): after host reject, **re-Grab is forbidden until the grab button
     /// is released** (no press-and-hold retry loop / Intent spam).
@@ -1549,7 +1571,8 @@ impl App {
                     // Camera-local attach so later look maps into world aim (#307).
                     // Host still uses aim + frozen offset; begin aim ≈ display → offset ≈ 0.
                     let local = desktop_grab_local_offset(eye, look, display);
-                    let rot = [display.qx, display.qy, display.qz, display.qw];
+                    let rot =
+                        sanitize_desktop_grab_rot([display.qx, display.qy, display.qz, display.qw]);
                     let pred = crate::owned_prediction::PredictionPose::xyz_quat(
                         display.x, display.y, display.z, rot[0], rot[1], rot[2], rot[3],
                     );
@@ -1584,7 +1607,7 @@ impl App {
                     if should_log {
                         self.last_grab_miss_log = Some(now);
                         log::info!(
-                            "desktop grab miss — look down at a floor box until it brightens, then hold LMB/RMB/E"
+                            "desktop grab miss — aim at a grabbable box until it brightens, then hold LMB/RMB"
                         );
                     }
                 }
@@ -1674,6 +1697,7 @@ impl App {
                 intent.aim_x = aim[0];
                 intent.aim_y = aim[1];
                 intent.aim_z = aim[2];
+                intent.grab_rot = held.world_rot;
             }
             intent.buttons = buttons;
         }
@@ -1705,6 +1729,81 @@ fn desktop_grab_local_offset(eye: EntityPose, look: CameraLook, display: EntityP
 fn desktop_grab_world_aim(eye: EntityPose, look: CameraLook, local: [f32; 3]) -> [f32; 3] {
     let world = desktop_look_orient(look) * glam::Vec3::from_array(local);
     [eye.x + world.x, eye.y + world.y, eye.z + world.z]
+}
+
+/// Scales camera-local Grab offset exponentially on mouse wheel scroll (#562).
+/// Negative scroll (`< 0`) pulls closer; positive scroll (`> 0`) pushes farther.
+fn adjust_desktop_grab_local_distance(local: [f32; 3], scroll_steps: f32) -> [f32; 3] {
+    if !scroll_steps.is_finite() || scroll_steps == 0.0 {
+        return local;
+    }
+    let v = glam::Vec3::from_array(local);
+    let len = v.length();
+    let dir = if len.is_finite() && len > 1e-4 {
+        v / len
+    } else {
+        glam::Vec3::NEG_Z
+    };
+    let base = if len.is_finite() {
+        len.clamp(DESKTOP_MIN_GRAB_DISTANCE, MAX_HIT_DISTANCE)
+    } else {
+        DESKTOP_MIN_GRAB_DISTANCE
+    };
+    let steps_clamped = scroll_steps.clamp(-20.0, 20.0);
+    let next_len = (base * (steps_clamped * DESKTOP_GRAB_SCROLL_LOG_STEP).exp())
+        .clamp(DESKTOP_MIN_GRAB_DISTANCE, MAX_HIT_DISTANCE);
+    let out = dir * next_len;
+    if out.is_finite() {
+        out.to_array()
+    } else {
+        local
+    }
+}
+
+/// Sanitizes a Desktop Grab world quaternion (finite & unit-normalized; identity fallback).
+fn sanitize_desktop_grab_rot(rot: [f32; 4]) -> [f32; 4] {
+    let q = glam::Quat::from_array(rot);
+    if q.is_finite() && q.length_squared() > 1e-8 {
+        q.normalize().to_array()
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// Rotates a Desktop-held object quaternion from mouse delta while holding `E` (#562).
+///
+/// - Horizontal delta (`dx > 0`, mouse right): rotate front face right (`+Y` world yaw).
+/// - Vertical delta (`dy > 0`, mouse down): rotate front face down around camera right axis.
+fn apply_desktop_grab_mouse_rotate(
+    world_rot: [f32; 4],
+    look: CameraLook,
+    dx: f64,
+    dy: f64,
+) -> [f32; 4] {
+    if !dx.is_finite() || !dy.is_finite() {
+        return world_rot;
+    }
+    let current = {
+        let q = glam::Quat::from_array(world_rot);
+        if q.is_finite() && q.length_squared() > 1e-8 {
+            q.normalize()
+        } else {
+            glam::Quat::IDENTITY
+        }
+    };
+    let yaw = glam::Quat::from_rotation_y((dx as f32) * DESKTOP_GRAB_ROT_SENS);
+    let cam_right = (desktop_look_orient(look) * glam::Vec3::X).normalize_or_zero();
+    let pitch = if cam_right.length_squared() > 1e-6 {
+        glam::Quat::from_axis_angle(cam_right, (dy as f32) * DESKTOP_GRAB_ROT_SENS)
+    } else {
+        glam::Quat::IDENTITY
+    };
+    let next = (yaw * pitch * current).normalize();
+    if next.is_finite() {
+        next.to_array()
+    } else {
+        current.to_array()
+    }
 }
 
 impl ApplicationHandler for App {
@@ -1753,7 +1852,7 @@ impl ApplicationHandler for App {
         self.sync_hotswitch_ui();
         self.ui.rebuild();
         log::info!(
-            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab LMB/RMB/E; WASD+Space+C"
+            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab LMB/RMB (wheel: distance, E+mouse: rotate); WASD+Space+C"
         );
     }
 
@@ -1876,6 +1975,21 @@ impl ApplicationHandler for App {
                     if let Some((px, py)) = self.dash_pointer_from_cursor() {
                         self.ui.on_scroll(px, py, dy);
                     }
+                } else if !self.context_radial.open
+                    && self.look_captured
+                    && self.owns_input()
+                    && self.held_grab.is_some()
+                {
+                    let scroll_steps = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        // Same 48 px/line conversion as Dash UI scroll above.
+                        MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 48.0,
+                    };
+                    if let Some(held) = self.held_grab.as_mut() {
+                        held.look_local =
+                            adjust_desktop_grab_local_distance(held.look_local, scroll_steps);
+                    }
+                    self.rebuild_intent();
                 } else if self.spatial_lens.visible {
                     let steps = match delta {
                         MouseScrollDelta::LineDelta(_, y) => {
@@ -2873,5 +2987,62 @@ mod tests {
         assert!((aim_eye[0] - (aim0[0] + 3.0)).abs() < 1e-5);
         assert!((aim_eye[1] - aim0[1]).abs() < 1e-5);
         assert!((aim_eye[2] - (aim0[2] - 1.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn desktop_grab_wheel_scroll_pulls_on_negative_and_pushes_on_positive() {
+        let start = [0.0, 0.0, -100.0];
+        let closer = adjust_desktop_grab_local_distance(start, -1.0);
+        assert!(closer[2] > -100.0 && closer[2] < 0.0, "closer={closer:?}");
+        // Positive scroll pushes back out symmetrically.
+        let back = adjust_desktop_grab_local_distance(closer, 1.0);
+        assert!((back[2] - start[2]).abs() < 1e-3, "back={back:?}");
+
+        let farther = adjust_desktop_grab_local_distance(start, 2.0);
+        assert!(farther[2] < -100.0, "farther={farther:?}");
+
+        // Clamps to DESKTOP_MIN_GRAB_DISTANCE and MAX_HIT_DISTANCE.
+        let min_clamped = adjust_desktop_grab_local_distance([0.0, 0.0, -0.3], -100.0);
+        assert!(
+            (glam::Vec3::from_array(min_clamped).length() - DESKTOP_MIN_GRAB_DISTANCE).abs() < 1e-4
+        );
+        let max_clamped = adjust_desktop_grab_local_distance([0.0, 0.0, -9000.0], 100.0);
+        assert!((glam::Vec3::from_array(max_clamped).length() - MAX_HIT_DISTANCE).abs() < 1e-2);
+
+        // Non-finite scroll leaves offset unchanged.
+        assert_eq!(adjust_desktop_grab_local_distance(start, f32::NAN), start);
+    }
+
+    #[test]
+    fn desktop_grab_e_mouse_rotate_turns_front_right_and_down() {
+        let look = CameraLook::default();
+        let id = [0.0, 0.0, 0.0, 1.0];
+        // Mouse right (+dx) rotates front face (+Z) toward +X (right).
+        let rot_r = apply_desktop_grab_mouse_rotate(id, look, 100.0, 0.0);
+        let front_r = glam::Quat::from_array(rot_r) * glam::Vec3::Z;
+        assert!(front_r.x > 0.3, "front_r={front_r:?}");
+
+        // Mouse down (+dy) rotates front face (+Z) toward -Y (down).
+        let rot_d = apply_desktop_grab_mouse_rotate(id, look, 0.0, 100.0);
+        let front_d = glam::Quat::from_array(rot_d) * glam::Vec3::Z;
+        assert!(front_d.y < -0.3, "front_d={front_d:?}");
+
+        // Non-finite delta preserves current rotation.
+        assert_eq!(
+            apply_desktop_grab_mouse_rotate(rot_r, look, f64::NAN, 0.0),
+            rot_r
+        );
+    }
+
+    #[test]
+    fn sanitize_desktop_grab_rot_normalizes_and_falls_back() {
+        let q = sanitize_desktop_grab_rot([0.0, 2.0, 0.0, 2.0]);
+        let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+        assert!((n - 1.0).abs() < 1e-5);
+        assert_eq!(sanitize_desktop_grab_rot([0.0; 4]), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            sanitize_desktop_grab_rot([f32::NAN, 0.0, 0.0, 1.0]),
+            [0.0, 0.0, 0.0, 1.0]
+        );
     }
 }

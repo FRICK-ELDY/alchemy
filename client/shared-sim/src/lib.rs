@@ -81,7 +81,9 @@ pub use slot_undo::{SlotTransition, SlotUndoStack, UndoError};
 
 /// Max Grab start / client pick / hold aim·offset distance (meters).
 /// Host `finite` (start gate + hold clamp x0041) + client `world_hit`.
-pub const MAX_GRAB_HIT_DISTANCE: f32 = 5.0;
+/// Maximum distance (meters) for Grab ray hit, start gate, and hold aim/offset (#562).
+/// Allows Resonite-style long-range raycast grabs (e.g. distant sky objects).
+pub const MAX_GRAB_HIT_DISTANCE: f32 = 10_000.0;
 
 /// Host mesh ball collider radius (client visual scale pairs with this).
 pub const PHYS_BALL_RADIUS: f32 = 0.25;

@@ -42,6 +42,12 @@ message InputEvent {
   float release_wx = 18;
   float release_wy = 19;
   float release_wz = 20;
+  // Desired world-space unit quaternion (xyzw) while GRAB + grab_entity_id != 0 (#562).
+  // All-zero (proto3 default) means "leave current rotation unchanged" (backward-compatible).
+  float grab_rot_x = 21;
+  float grab_rot_y = 22;
+  float grab_rot_z = 23;
+  float grab_rot_w = 24;
 }
 
 // Bit flags for InputEvent.buttons (Desktop x0009/x0013; VR Grab = grip / Select when dash closed).

@@ -156,11 +156,16 @@ fn ray_to_world(stage_ray: Ray, floor_model: Mat4) -> Ray {
     Ray { origin, dir }
 }
 
-/// Minimum clamp distance for laser-tip grab (meters) so zero-distance hits stay stable.
-const MIN_GRAB_DISTANCE: f32 = 0.05;
+/// Minimum clamp distance for laser-tip grab (meters) so objects never clip into the hand (#562).
+const MIN_GRAB_DISTANCE: f32 = 0.25;
+/// Exponential distance rate (1/sec) for XR thumbstick push/pull while grabbing (#562).
+/// `exp(1.2 * 1s) ≈ 3.32x` per second: smooth precision up close and fast pull from far away.
+const GRAB_STICK_DISTANCE_LOG_RATE: f32 = 1.2;
+/// Yaw rotation speed (rad/sec) for XR thumbstick left/right while grabbing (#562).
+const GRAB_STICK_ROT_RAD_PER_SEC: f32 = 2.0;
 
 /// Active XR world grab state: target entity, owning hand, laser distance, unscaled local anchor,
-/// and frozen world aim (s-554).
+/// desired world rotation, and frozen world aim (s-554 / #562).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeldGrabState {
     pub entity_id: u32,
@@ -168,6 +173,8 @@ pub struct HeldGrabState {
     pub distance: f32,
     /// Grab contact offset in the entity's unscaled local frame (multiplied by `pose.scale()`).
     pub local_anchor: Vec3,
+    /// Desired world-space orientation updated by owning-hand stick X while grabbing (#562).
+    pub world_rot: Quat,
     /// Last active world-space target aim; frozen while Context Radial is open so radial aiming
     /// never whips the held entity around.
     pub last_world_aim: Vec3,
@@ -181,6 +188,70 @@ fn clamp_grab_distance(distance: f32) -> f32 {
     }
 }
 
+/// Applies deadzone and rescales a 1D thumbstick axis into `[-1, 1]`.
+fn normalize_stick_axis(value: f32, deadzone: f32) -> f32 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    let dz = deadzone.clamp(0.0, 0.99);
+    let abs = value.abs();
+    if abs <= dz {
+        return 0.0;
+    }
+    value.signum() * ((abs - dz) / (1.0 - dz)).clamp(0.0, 1.0)
+}
+
+/// Adjusts held grab distance exponentially using stick Y (`< 0` pull closer, `> 0` push away; #562).
+pub fn adjust_grab_distance_continuous(distance: f32, norm_stick_y: f32, dt: f32) -> f32 {
+    let base = clamp_grab_distance(distance);
+    if !norm_stick_y.is_finite() || !dt.is_finite() || dt <= 0.0 || norm_stick_y == 0.0 {
+        return base;
+    }
+    let dt_clamped = dt.min(0.1);
+    let factor = (norm_stick_y * GRAB_STICK_DISTANCE_LOG_RATE * dt_clamped).exp();
+    clamp_grab_distance(base * factor)
+}
+
+/// Applies owning-hand thumbstick distance (Y) and yaw rotation (X) to an active grab (#562).
+///
+/// - Stick Y < 0 (pull toward user): bring object closer; Stick Y > 0 (push away): move farther.
+/// - Stick X > 0 (right): rotate right (`+Y` yaw); Stick X < 0 (left): rotate left (`-Y` yaw).
+fn apply_stick_grab_manipulate(held: &mut HeldGrabState, stick: glam::Vec2, dt: f32) {
+    if !dt.is_finite() || dt <= 0.0 {
+        return;
+    }
+    let dt_clamped = dt.min(0.1);
+    let ny = normalize_stick_axis(stick.y, STICK_DEADZONE);
+    if ny != 0.0 {
+        held.distance = adjust_grab_distance_continuous(held.distance, ny, dt_clamped);
+    }
+    let nx = normalize_stick_axis(stick.x, STICK_DEADZONE);
+    if nx != 0.0 {
+        let delta = Quat::from_rotation_y(nx * GRAB_STICK_ROT_RAD_PER_SEC * dt_clamped);
+        let next = (delta * held.world_rot).normalize();
+        if next.is_finite() {
+            held.world_rot = next;
+        }
+    }
+}
+
+/// Masks out the thumbstick of the hand currently holding a world grab so stick push/pull and
+/// yaw rotation do not simultaneously drive player locomotion or comfort turn (#562).
+fn mask_locomotion_sticks(
+    sticks: [glam::Vec2; 2],
+    held_hand: Option<HandSide>,
+    context_open: bool,
+) -> [glam::Vec2; 2] {
+    if context_open {
+        return sticks;
+    }
+    let mut out = sticks;
+    if let Some(hand) = held_hand {
+        out[hand_index(hand)] = glam::Vec2::ZERO;
+    }
+    out
+}
+
 /// Builds [`HeldGrabState`] from a world-space ray hit and the displayed grabbable poses.
 fn build_held_grab_state(
     hit: BoxHit,
@@ -190,12 +261,24 @@ fn build_held_grab_state(
 ) -> HeldGrabState {
     let distance = clamp_grab_distance(hit.t);
     let hit_world = point_along_ray_clamped(world_ray, distance);
-    let local_anchor = grabbable_boxes
+    let matched_pose = grabbable_boxes
         .iter()
         .find(|(id, _)| *id == hit.entity_id)
-        .map(|(_, pose)| {
+        .map(|(_, pose)| *pose);
+    let world_rot = matched_pose
+        .map(|pose| {
+            let q = pose.rotation();
+            if q.is_finite() && q.length_squared() > 1e-8 {
+                q.normalize()
+            } else {
+                Quat::IDENTITY
+            }
+        })
+        .unwrap_or(Quat::IDENTITY);
+    let local_anchor = matched_pose
+        .map(|pose| {
             let center = Vec3::new(pose.x, pose.y, pose.z);
-            let rotated = pose.rotation().inverse() * (hit_world - center);
+            let rotated = world_rot.inverse() * (hit_world - center);
             let scale = pose.scale();
             let unscaled = Vec3::new(
                 if scale.x.abs() > 1e-6 {
@@ -226,6 +309,7 @@ fn build_held_grab_state(
         hand,
         distance,
         local_anchor,
+        world_rot,
         last_world_aim: hit_world,
     }
 }
@@ -262,10 +346,10 @@ fn grab_anchor_stage_pos(
     point_along_ray_clamped(fallback_stage_ray, held.distance)
 }
 
-/// Updates `held_grab` and computes the `(entity_id, world_aim)` to emit in `InputEvent` (s-554).
+/// Updates `held_grab` and computes the `(entity_id, world_aim, world_rot)` to emit in `InputEvent` (s-554 / #562).
 ///
-/// - While `context_open` is true, `last_world_aim` is frozen so radial selection never swings the
-///   held entity or drops the hold during transient tracking glitches.
+/// - While `context_open` is true, `last_world_aim` and `world_rot` are frozen so radial selection
+///   never swings the held entity or drops the hold during transient tracking glitches.
 /// - Outside Context Radial, tracking loss on the owning hand clears `held_grab` immediately so
 ///   client and host stay in sync instead of sending `GRAB = 0` while retaining a stale local hold.
 fn resolve_held_grab_world_aim(
@@ -274,10 +358,10 @@ fn resolve_held_grab_world_aim(
     smooth_left: Option<(Vec3, Quat)>,
     smooth_right: Option<(Vec3, Quat)>,
     floor_model: Mat4,
-) -> Option<(u32, Vec3)> {
+) -> Option<(u32, Vec3, Quat)> {
     let mut held = (*held_grab)?;
     if context_open {
-        return Some((held.entity_id, held.last_world_aim));
+        return Some((held.entity_id, held.last_world_aim, held.world_rot));
     }
     let owning_pose = match held.hand {
         HandSide::Left => smooth_left,
@@ -295,7 +379,7 @@ fn resolve_held_grab_world_aim(
     let world_tip = point_along_ray_clamped(world_ray, held.distance);
     held.last_world_aim = world_tip;
     *held_grab = Some(held);
-    Some((held.entity_id, world_tip))
+    Some((held.entity_id, world_tip, held.world_rot))
 }
 
 fn hand_index(hand: HandSide) -> usize {
@@ -360,19 +444,21 @@ fn resolve_active_aim_pose(
 }
 
 /// Writes Grab hold state into `MoveIntent` (shared by `step` and regression tests).
-fn write_grab_intent(slot: &mut MoveIntent, held_intent: Option<(u32, Vec3)>) {
-    if let Some((entity_id, world_tip)) = held_intent {
+fn write_grab_intent(slot: &mut MoveIntent, held_intent: Option<(u32, Vec3, Quat)>) {
+    if let Some((entity_id, world_tip, world_rot)) = held_intent {
         slot.buttons |= input_buttons::GRAB;
         slot.grab_entity_id = entity_id;
         slot.aim_x = world_tip.x;
         slot.aim_y = world_tip.y;
         slot.aim_z = world_tip.z;
+        slot.grab_rot = world_rot.to_array();
     } else {
         slot.buttons &= !input_buttons::GRAB;
         slot.grab_entity_id = 0;
         slot.aim_x = 0.0;
         slot.aim_y = 0.0;
         slot.aim_z = 0.0;
+        slot.grab_rot = [0.0; 4];
     }
 }
 
@@ -649,8 +735,9 @@ impl XrFrameCore {
         self.ui.push_dash_logic(shared);
     }
 
-    /// Apply comfort turn + stick locomotion into `shared.intent` (dash-aware).
-    pub fn apply_locomotion(&mut self, input: &XrInputSample, dt: f32, shared: &SharedState) {
+    /// Computes this frame's locomotion `MoveIntent` and advances `self.view_yaw`
+    /// using the already-resolved `ui.state.open`, `held_grab`, and `context_radial.open`.
+    fn compute_locomotion_intent(&mut self, input: &XrInputSample, dt: f32) -> MoveIntent {
         let left_ori = input.aim[0].map(|(_, o)| o).unwrap_or(Quat::IDENTITY);
         let right_ori = input.aim[1].map(|(_, o)| o).unwrap_or(Quat::IDENTITY);
         let dash_open = self.ui.state.open;
@@ -661,7 +748,12 @@ impl XrFrameCore {
             ..Default::default()
         };
         if !dash_open {
-            let turn_axis = combine_turn_axes(input.stick[0].x, input.stick[1].x);
+            let loco_sticks = mask_locomotion_sticks(
+                input.stick,
+                self.held_grab.map(|g| g.hand),
+                self.context_radial.open,
+            );
+            let turn_axis = combine_turn_axes(loco_sticks[0].x, loco_sticks[1].x);
             self.view_yaw = update_turn_yaw(
                 self.view_yaw,
                 turn_axis,
@@ -672,9 +764,9 @@ impl XrFrameCore {
             );
             let stage_move = intent_from_sticks(
                 left_ori,
-                (input.stick[0].x, input.stick[0].y),
+                (loco_sticks[0].x, loco_sticks[0].y),
                 right_ori,
-                (input.stick[1].x, input.stick[1].y),
+                (loco_sticks[1].x, loco_sticks[1].y),
                 max_speed,
                 DEFAULT_MOVE_SPEED,
                 STICK_DEADZONE,
@@ -684,6 +776,12 @@ impl XrFrameCore {
             intent.move_y = v.y;
             intent.move_z = v.z;
         }
+        intent
+    }
+
+    /// Writes `MoveIntent` from thumbsticks + aim pose (or suppresses when Dash is open).
+    pub fn apply_locomotion(&mut self, input: &XrInputSample, dt: f32, shared: &SharedState) {
+        let intent = self.compute_locomotion_intent(input, dt);
         if let Ok(mut slot) = shared.intent.lock() {
             *slot = intent;
         }
@@ -809,16 +907,17 @@ impl XrFrameCore {
             self.pending_resume_snap = false;
         }
 
-        self.apply_locomotion(input, dt, shared);
-
         let box_defs = shared.box_defs_snapshot();
         shared.begin_display_frame();
         let user_root = shared.user_root_pose();
-        let yaw_q = Quat::from_rotation_y(self.view_yaw);
-        let floor_model = Mat4::from_rotation_translation(
-            yaw_q,
-            yaw_q * Vec3::new(-user_root.x, -user_root.y, -user_root.z),
-        );
+        let make_floor_model = |view_yaw: f32| {
+            let yaw_q = Quat::from_rotation_y(view_yaw);
+            Mat4::from_rotation_translation(
+                yaw_q,
+                yaw_q * Vec3::new(-user_root.x, -user_root.y, -user_root.z),
+            )
+        };
+        let pick_floor_model = make_floor_model(self.view_yaw);
         let (grabbable_boxes, _) = shared.grabbable_display_poses();
         let draw_box_count = shared
             .world
@@ -975,10 +1074,10 @@ impl XrFrameCore {
             Some(HandSide::Right) => smooth_right,
             None => smooth_aim_pose,
         };
-        let pick_hand_world_hit = |hand: HandSide, pose: Option<(Vec3, Quat)>| {
+        let pick_hand_world_hit = |hand: HandSide, pose: Option<(Vec3, Quat)>, fm: Mat4| {
             let (aim_pos, aim_orient) = pose?;
             let stage_ray = pose_to_ray(aim_pos, aim_orient);
-            let world_ray = ray_to_world(stage_ray, floor_model);
+            let world_ray = ray_to_world(stage_ray, fm);
             ray_hit_grabbable_boxes_with_extents(world_ray, &grabbable_boxes, |id| {
                 box_defs
                     .half_extents
@@ -993,14 +1092,14 @@ impl XrFrameCore {
                 )
             })
         };
-        let world_hit_pairs: [Option<(BoxHit, HeldGrabState)>; 2] = if !self.ui.state.open
+        let mut world_hit_pairs: [Option<(BoxHit, HeldGrabState)>; 2] = if !self.ui.state.open
             && !self.context_radial.open
             && self.held_grab.is_none()
             && !resuming_from_yield
         {
             [
-                pick_hand_world_hit(HandSide::Left, smooth_left),
-                pick_hand_world_hit(HandSide::Right, smooth_right),
+                pick_hand_world_hit(HandSide::Left, smooth_left, pick_floor_model),
+                pick_hand_world_hit(HandSide::Right, smooth_right, pick_floor_model),
             ]
         } else {
             [None, None]
@@ -1029,6 +1128,29 @@ impl XrFrameCore {
             world_hit_pairs[1].map(|(_, state)| state),
         ];
         self.apply_grab_from_sample(input, grab_candidates, resuming_from_yield);
+        if !self.ui.state.open && !self.context_radial.open && !resuming_from_yield {
+            if let Some(held) = self.held_grab.as_mut() {
+                apply_stick_grab_manipulate(held, input.stick[hand_index(held.hand)], dt);
+            }
+        }
+        // Run locomotion after this frame's Dash / Context / Grab state is resolved so stick
+        // masking matches the current frame with zero 1-frame lag or dual-action conflict (#562).
+        let pre_loco_yaw = self.view_yaw;
+        self.apply_locomotion(input, dt, shared);
+        let floor_model = make_floor_model(self.view_yaw);
+        if self.view_yaw.to_bits() != pre_loco_yaw.to_bits()
+            && !self.ui.state.open
+            && !self.context_radial.open
+            && self.held_grab.is_none()
+            && !resuming_from_yield
+        {
+            // Refresh open-air laser hit against the post-turn floor_model so rendered world,
+            // highlight, and laser tip stay aligned on turn frames with zero 1-frame lag.
+            world_hit_pairs = [
+                pick_hand_world_hit(HandSide::Left, smooth_left, floor_model),
+                pick_hand_world_hit(HandSide::Right, smooth_right, floor_model),
+            ];
+        }
         let held_intent = resolve_held_grab_world_aim(
             &mut self.held_grab,
             self.context_radial.open,
@@ -1873,6 +1995,7 @@ mod tests {
             hand,
             distance: 2.0,
             local_anchor: Vec3::new(0.1, 0.0, 0.2),
+            world_rot: Quat::IDENTITY,
             last_world_aim: Vec3::new(0.0, 1.0, -2.0),
         }
     }
@@ -2073,6 +2196,72 @@ mod tests {
     }
 
     #[test]
+    fn stick_y_pulls_closer_and_pushes_farther_across_long_range() {
+        let mut held = sample_grab(99);
+        held.distance = 1000.0;
+        // Pull toward user (negative Y) brings distant object closer.
+        apply_stick_grab_manipulate(&mut held, Vec2::new(0.0, -1.0), 0.1);
+        assert!(held.distance < 1000.0, "dist={}", held.distance);
+        let after_pull = held.distance;
+        // Push away (positive Y) moves it back out symmetrically.
+        apply_stick_grab_manipulate(&mut held, Vec2::new(0.0, 1.0), 0.1);
+        assert!(
+            (held.distance - 1000.0).abs() < 1e-3,
+            "expected symmetric return to 1000, got {} (after_pull={after_pull})",
+            held.distance
+        );
+        // Deadzone and non-finite inputs leave distance unchanged.
+        apply_stick_grab_manipulate(&mut held, Vec2::new(0.0, 0.1), 0.1);
+        assert!((held.distance - 1000.0).abs() < 1e-3);
+        apply_stick_grab_manipulate(&mut held, Vec2::new(f32::NAN, f32::INFINITY), 0.1);
+        assert!((held.distance - 1000.0).abs() < 1e-3);
+        // Clamps to MIN_GRAB_DISTANCE and MAX_HIT_DISTANCE.
+        held.distance = MIN_GRAB_DISTANCE;
+        apply_stick_grab_manipulate(&mut held, Vec2::new(0.0, -1.0), 0.1);
+        assert!((held.distance - MIN_GRAB_DISTANCE).abs() < 1e-5);
+        held.distance = MAX_HIT_DISTANCE;
+        apply_stick_grab_manipulate(&mut held, Vec2::new(0.0, 1.0), 0.1);
+        assert!((held.distance - MAX_HIT_DISTANCE).abs() < 1e-3);
+    }
+
+    #[test]
+    fn stick_x_rotates_held_object_right_and_left() {
+        let mut held = sample_grab(88);
+        // Front face (+Z toward viewer): right stick (+X) rotates front face toward +X (right).
+        apply_stick_grab_manipulate(&mut held, Vec2::new(1.0, 0.0), 0.1);
+        let front_right = held.world_rot * Vec3::Z;
+        assert!(front_right.x > 0.1, "front_right={front_right:?}");
+
+        // Equal left stick (-X) returns front face back to +Z.
+        apply_stick_grab_manipulate(&mut held, Vec2::new(-1.0, 0.0), 0.1);
+        let front_back = held.world_rot * Vec3::Z;
+        assert!(front_back.x.abs() < 1e-4 && front_back.z > 0.99);
+
+        // Further left stick rotates front face toward -X (left).
+        apply_stick_grab_manipulate(&mut held, Vec2::new(-1.0, 0.0), 0.1);
+        let front_left = held.world_rot * Vec3::Z;
+        assert!(front_left.x < -0.1, "front_left={front_left:?}");
+    }
+
+    #[test]
+    fn mask_locomotion_sticks_suppresses_only_owning_hand_while_grabbing() {
+        let sticks = [Vec2::new(0.5, 0.8), Vec2::new(-0.7, 0.9)];
+        let right_masked = mask_locomotion_sticks(sticks, Some(HandSide::Right), false);
+        assert_eq!(right_masked[0], sticks[0]);
+        assert_eq!(right_masked[1], Vec2::ZERO);
+
+        let left_masked = mask_locomotion_sticks(sticks, Some(HandSide::Left), false);
+        assert_eq!(left_masked[0], Vec2::ZERO);
+        assert_eq!(left_masked[1], sticks[1]);
+
+        // While Context Radial is open, grab manipulation is frozen so locomotion keeps sticks.
+        assert_eq!(
+            mask_locomotion_sticks(sticks, Some(HandSide::Right), true),
+            sticks
+        );
+    }
+
+    #[test]
     fn grab_tip_world_aim_moves_with_wrist_rotation() {
         let origin = Vec3::new(0.0, 1.2, 0.0);
         let forward = Ray {
@@ -2143,7 +2332,10 @@ mod tests {
         // While Context Radial is open, swinging the wrist must NOT move the held aim target.
         let frozen =
             resolve_held_grab_world_aim(&mut held, true, left_pose, right_swung, Mat4::IDENTITY);
-        assert_eq!(frozen, Some((42, Vec3::new(0.0, 1.0, -2.0))));
+        assert_eq!(
+            frozen,
+            Some((42, Vec3::new(0.0, 1.0, -2.0), Quat::IDENTITY))
+        );
         assert!(held.is_some());
 
         // Outside Context Radial, losing the owning hand (Right) clears held_grab instead of
@@ -2276,6 +2468,42 @@ mod tests {
             v.length_squared() > 0.0,
             "forward stick should produce non-zero stage move"
         );
+    }
+
+    #[test]
+    fn grab_begin_and_locomotion_same_frame_masks_grabbing_hand() {
+        let mut core = core_for_logic_tests();
+        core.ui.state.open = false;
+        let initial_yaw = core.view_yaw;
+        let candidate = HeldGrabState {
+            entity_id: 10,
+            hand: HandSide::Right,
+            distance: 4.0,
+            local_anchor: Vec3::ZERO,
+            world_rot: Quat::IDENTITY,
+            last_world_aim: Vec3::new(0.0, 1.0, -4.0),
+        };
+        let input = XrInputSample {
+            grab: [0.0, 1.0],
+            stick: [Vec2::ZERO, Vec2::new(1.0, 1.0)],
+            aim: [
+                Some((Vec3::ZERO, Quat::IDENTITY)),
+                Some((Vec3::ZERO, Quat::IDENTITY)),
+            ],
+            ..Default::default()
+        };
+        // Mirrors XrFrameCore::step order: grab state resolves before apply_locomotion.
+        core.apply_grab_from_sample(&input, [None, Some(candidate)], false);
+        assert!(core.held_grab.is_some());
+        let intent = core.compute_locomotion_intent(&input, 1.0 / 60.0);
+
+        assert_eq!(
+            core.view_yaw, initial_yaw,
+            "right-hand stick must not turn camera on the same frame right-hand Grab starts"
+        );
+        assert_eq!(intent.move_x, 0.0);
+        assert_eq!(intent.move_y, 0.0);
+        assert_eq!(intent.move_z, 0.0);
     }
 
     #[test]

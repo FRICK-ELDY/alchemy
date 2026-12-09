@@ -45,6 +45,8 @@ pub struct IntentBody {
     pub release_wx: f32,
     pub release_wy: f32,
     pub release_wz: f32,
+    /// Optional desired world-space unit quaternion (xyzw) while grabbing (all-zero = unchanged; #562).
+    pub grab_rot: [f32; 4],
 }
 
 /// Legacy inventory JSON control signature payload (x0081).
@@ -169,6 +171,10 @@ impl IntentSession {
             release_wx: body.release_wx,
             release_wy: body.release_wy,
             release_wz: body.release_wz,
+            grab_rot_x: body.grab_rot[0],
+            grab_rot_y: body.grab_rot[1],
+            grab_rot_z: body.grab_rot[2],
+            grab_rot_w: body.grab_rot[3],
         };
         sign_input(&self.key, &mut event);
         event

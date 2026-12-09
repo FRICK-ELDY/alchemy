@@ -46,6 +46,8 @@ pub(crate) struct PoseOverride {
     pub aim_x: f32,
     pub aim_y: f32,
     pub aim_z: f32,
+    /// Optional desired world-space quaternion (xyzw) while grabbing (all-zero = unchanged; #562).
+    pub grab_rot: [f32; 4],
     /// Last Intent `intent_seq` written into this overlay (wire `acked_intent_seq` · x00af).
     ///
     /// Distinct from `SessionBinding.last_seq` (auth/rate advance). Bumps only when
