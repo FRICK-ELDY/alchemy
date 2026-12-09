@@ -91,8 +91,8 @@ pub(super) fn organizing_content_height(state: &DashState) -> f32 {
     let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
     let shown = state.worlds_rooms.len().min(visible).max(1);
     let list_h = 8.0 + shown as f32 * (ROW_H + GAP) + 4.0;
-    // Popular title+card, My worlds header, list, Host row gap, Create, bottom pad.
-    24.0 + 68.0 + 28.0 + list_h + 48.0 + 44.0 + 12.0
+    // Popular title+card, My worlds header, list, list->Host gap (8), Host row (48), Create (44), bottom pad.
+    24.0 + 68.0 + 28.0 + list_h + 8.0 + 48.0 + 44.0 + 12.0
 }
 
 /// Local content height for the active Settings category (from content board top).

@@ -203,9 +203,10 @@ pub enum WidgetId {
     SettingsScrollTrack,
     /// Settings panel scrollbar thumb (drag to scroll).
     SettingsScrollThumb,
-    /// MainHub Organizing body scroll (same continuous model as Settings; distinct ids).
-    OrganizingScrollUp,
-    OrganizingScrollDown,
+    /// MainHub Organizing panel scrollbar track (overflow above bottom tabs).
+    OrganizingScrollTrack,
+    /// MainHub Organizing panel scrollbar thumb (drag to scroll).
+    OrganizingScrollThumb,
     /// Home / account shell (x0018).
     HomeFieldIdentifier,
     HomeFieldPassword,
