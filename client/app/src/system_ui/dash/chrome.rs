@@ -112,12 +112,7 @@ pub(crate) fn build_chrome_view(
             let mut view = AdaptedViewBuilder::new(&mut voice);
             mic_menu_anchor_x = paint_voice_cluster(&mut view, state, voice_left, edge_dp);
             place_top_right_chrome_and_recenter_clock(
-                &mut top,
-                &mut view,
-                state,
-                w,
-                edge_dp,
-                voice_left,
+                &mut top, &mut view, state, w, edge_dp, voice_left,
             );
         }
         append_adapted_layout(&mut top, &voice);
