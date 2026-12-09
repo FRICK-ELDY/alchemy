@@ -28,7 +28,8 @@ const CLICK_HANDLERS: [ClickHandler; 6] = [
 ];
 
 impl SystemUi {
-    pub(super) fn hit_test(&self, px: f32, py: f32) -> Option<WidgetId> {
+    /// Hit-test Dash chrome / page / popup and return `(WidgetId, [x, y, w, h])` in canvas px (#556).
+    pub fn hit_test_with_rect(&self, px: f32, py: f32) -> Option<(WidgetId, [f32; 4])> {
         // Page body wins over chrome when both hit; enter modal clears page_view
         // and registers last on chrome so Cancel/blocker win in reverse order.
         let hit_in = |hits: &[paint::AdaptedHit]| {
@@ -38,11 +39,11 @@ impl SystemUi {
                     let [x, y, w, h] = hit.rect;
                     px >= x && py >= y && px < x + w && py < y + h
                 })
-                .map(|hit| hit.widget)
+                .map(|hit| (hit.widget, hit.rect))
         };
         // Mic-mode popup (packed after page). Full-canvas dismiss covers MicModeOpen / Volume.
         if self.state.mic_mode_menu_open {
-            if let Some(id) = hit_in(&self.popup_view.hits).filter(|id| {
+            if let Some(pair) = hit_in(&self.popup_view.hits).filter(|(id, _)| {
                 matches!(
                     id,
                     WidgetId::MicModeMute
@@ -51,10 +52,14 @@ impl SystemUi {
                         | WidgetId::MicModeMenuDismiss
                 )
             }) {
-                return Some(id);
+                return Some(pair);
             }
         }
         hit_in(&self.page_view.hits).or_else(|| hit_in(&self.chrome_view.hits))
+    }
+
+    pub(super) fn hit_test(&self, px: f32, py: f32) -> Option<WidgetId> {
+        self.hit_test_with_rect(px, py).map(|(id, _)| id)
     }
 
     pub fn on_click(&mut self, px: f32, py: f32) -> UiAction {

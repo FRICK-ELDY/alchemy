@@ -63,6 +63,20 @@ pub fn ray_dash_canvas_uv(ray: Ray, header: &GpuPanelHeader) -> Option<(f32, f32
     Some((t, canvas[0], canvas[1]))
 }
 
+/// Inverse of [`ray_dash_canvas_uv`]: maps canvas pixel `(px, py)` (top-left / y-down)
+/// to a world-space point offset `tip_gap` meters in front of the panel's +Z face (#556).
+#[must_use]
+pub fn canvas_uv_to_world_pos(header: &GpuPanelHeader, px: f32, py: f32, tip_gap: f32) -> Vec3 {
+    let (center, rot, _) = panel_obb(header);
+    let w_px = header.dimensions[0].max(1.0);
+    let h_px = header.dimensions[1].max(1.0);
+    let w_m = header.dimensions[2];
+    let h_m = header.dimensions[3];
+    let local_x = (px / w_px - 0.5) * w_m;
+    let local_y = (0.5 - py / h_px) * h_m;
+    center + rot * Vec3::new(local_x, local_y, tip_gap)
+}
+
 /// Pick interactive prim under UV (top-most by list order = last wins).
 pub fn pick_binding_at(
     prims: &[GpuUiPrim],
@@ -181,5 +195,23 @@ mod tests {
         assert!(t > 1.0 && t < 2.0);
         assert!((px - 200.0).abs() < 5.0, "px={px}");
         assert!((py - 150.0).abs() < 5.0, "py={py}");
+    }
+
+    #[test]
+    fn canvas_uv_to_world_pos_roundtrips_ray_hit() {
+        let h = facing_panel();
+        // Top-left quadrant: px = 100 (u = 0.25 -> local_x = -0.2), py = 75 (v = 0.25 -> local_y = +0.15).
+        let pos = canvas_uv_to_world_pos(&h, 100.0, 75.0, 0.02);
+        assert!((pos.x - (-0.2)).abs() < 1e-4, "pos={pos:?}");
+        assert!((pos.y - 1.55).abs() < 1e-4, "pos={pos:?}");
+        assert!((pos.z - (-1.48)).abs() < 1e-4, "pos={pos:?}");
+
+        let ray = Ray {
+            origin: Vec3::new(pos.x, pos.y, 0.0),
+            dir: Vec3::NEG_Z,
+        };
+        let (_t, px, py) = ray_dash_canvas_uv(ray, &h).expect("roundtrip hit");
+        assert!((px - 100.0).abs() < 1e-3, "px={px}");
+        assert!((py - 75.0).abs() < 1e-3, "py={py}");
     }
 }

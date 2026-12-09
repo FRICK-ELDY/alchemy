@@ -1,17 +1,18 @@
 //! Resonite-style interaction laser state (x00bd Stickiness / press-lock; x00ea Primary gate;
-//! x00ee Settings ↔ prefs; x00f5 XR smooth wiring; s-554 quadratic Bezier curve).
+//! x00ee Settings ↔ prefs; x00f5 XR smooth wiring; s-554 quadratic Bezier curve;
+//! s-556 XR UI Stickiness/Press-Lock, context cursor scaling, Desktop ShowInDesktop beam).
 //!
 //! Guarantees: angle-modulated smooth + sticky UV lock without heap alloc;
 //! Primary visibility gate (`laser_show_primary_min`, default 0.1) separate from Grab≈0.7;
 //! Settings-exposed fields + clamp/step for L1 prefs UI;
 //! XR session applies `update_smoothed_direction` to world/UI beam aim (x00f5);
 //! quadratic Bezier curve helper (`QuadraticBezier3`) from muzzle raw aim → smoothed/locked tip (s-554);
+//! context-sensitive tip cursor kind & size multiplier (`LaserCursorKind`; s-556);
 //! Default baseline（Alchemy XR/Dash 体感）: Smooth **0**（生向きパススルー）/
 //! Start 0° / End 18° / Exp 1.8 / Mul 8 / Stick 0（Reset 先もこの値）。
 //! `SmoothSpeed <= 0` → raw パススルー。レゾマガの「全フィールド 0」は Resonite 出荷既定と
 //! みなさない（不正確の可能性）。Resonite 実機プリセットは未ピン止め。
 //! Non-guarantees: haptics; double-click;
-//! Desktop beam overlay when `show_lasers_in_desktop_mode` (#556); XR Stickiness 本配線 (#556).
 //! Inspector POS scrub UV is **not** driven by this module (Desktop uses panel hit /
 //! `last_uv`; press-lock here stays for Hierarchy/click stickiness · x00f2).
 
@@ -293,17 +294,21 @@ impl HandLaserState {
     ) -> ([f32; 2], u32) {
         let d_trig = trigger_analog - self.prev_trigger_val;
         self.prev_trigger_val = trigger_analog;
-        if trigger_analog > 0.08 && d_trig > 0.01 && self.sticky_target_binding != 0 {
-            self.press_lock_timer = 0.15;
-            self.locked_uv_px = raw_uv_px;
-        }
+
         if self.press_lock_timer > 0.0 {
             self.press_lock_timer = (self.press_lock_timer - dt).max(0.0);
             return (self.locked_uv_px, self.sticky_target_binding);
         }
 
-        let margin = cfg.laser_stickiness * 24.0;
-        if self.sticky_target_binding != 0 && cfg.laser_stickiness > 0.0 {
+        // Resolve the current frame's target (direct hover wins over prior margin;
+        // expanded margin only holds when drifting into empty space `hovered_binding == 0`).
+        let (resolved_uv, resolved_binding) = if hovered_binding != 0 {
+            self.sticky_target_binding = hovered_binding;
+            self.sticky_rect_px = hovered_rect;
+            self.locked_uv_px = raw_uv_px;
+            (raw_uv_px, hovered_binding)
+        } else if self.sticky_target_binding != 0 && cfg.laser_stickiness > 0.0 {
+            let margin = cfg.laser_stickiness * 24.0;
             let [rx, ry, rw, rh] = self.sticky_rect_px;
             let in_expanded = raw_uv_px[0] >= rx - margin
                 && raw_uv_px[0] <= rx + rw + margin
@@ -319,19 +324,127 @@ impl HandLaserState {
                     raw_uv_px[1] + (cy - raw_uv_px[1]) * k,
                 ];
                 self.locked_uv_px = uv;
-                return (uv, self.sticky_target_binding);
+                (uv, self.sticky_target_binding)
+            } else {
+                self.sticky_target_binding = 0;
+                (raw_uv_px, 0)
             }
-        }
-
-        if hovered_binding != 0 {
-            self.sticky_target_binding = hovered_binding;
-            self.sticky_rect_px = hovered_rect;
-            self.locked_uv_px = raw_uv_px;
-            (raw_uv_px, hovered_binding)
         } else {
             self.sticky_target_binding = 0;
             (raw_uv_px, 0)
+        };
+
+        // Engage 150ms press-lock on trigger rising edge only when a target is actively resolved.
+        if trigger_analog > 0.08 && d_trig > 0.01 && resolved_binding != 0 {
+            self.press_lock_timer = 0.15;
+            self.locked_uv_px = resolved_uv;
         }
+
+        (resolved_uv, resolved_binding)
+    }
+
+    /// Clears sticky hover / press-lock target without resetting `smoothed_dir`.
+    pub fn clear_stickiness(&mut self) {
+        self.sticky_target_binding = 0;
+        self.sticky_rect_px = [0.0; 4];
+        self.press_lock_timer = 0.0;
+    }
+
+    /// Synchronizes `prev_trigger_val` on frames that bypass `apply_stickiness_and_press_lock`
+    /// (board miss, slider drag, keyboard/candidates) so rising-edge detection never goes stale (#556).
+    pub fn sync_trigger(&mut self, trigger_analog: f32) {
+        self.prev_trigger_val = trigger_analog;
+    }
+
+    /// Returns true while trigger press-lock is actively holding a sticky target (#556).
+    #[must_use]
+    pub fn is_press_locked(&self) -> bool {
+        self.press_lock_timer > 0.0 && self.sticky_target_binding != 0
+    }
+
+    /// Clamps `uv_px` inside the active `sticky_rect_px` so UI hit-tests never miss
+    /// while magnetic stickiness or trigger press-lock holds a target (#556).
+    ///
+    /// Returns `uv_px` unchanged when no sticky target is active or the rect is degenerate.
+    #[must_use]
+    pub fn clamp_uv_to_sticky_rect(&self, uv_px: [f32; 2]) -> [f32; 2] {
+        if self.sticky_target_binding == 0 {
+            return uv_px;
+        }
+        let [rx, ry, rw, rh] = self.sticky_rect_px;
+        if !rx.is_finite()
+            || !ry.is_finite()
+            || !rw.is_finite()
+            || !rh.is_finite()
+            || rw <= 0.0
+            || rh <= 0.0
+        {
+            return uv_px;
+        }
+        // Inset slightly because `Rect::contains` uses half-open `< x + w` / `< y + h`.
+        let inset_x = (rw * 0.25).min(0.5);
+        let inset_y = (rh * 0.25).min(0.5);
+        [
+            uv_px[0].clamp(rx + inset_x, rx + rw - inset_x),
+            uv_px[1].clamp(ry + inset_y, ry + rh - inset_y),
+        ]
+    }
+}
+
+/// Base radius of the 3D laser tip cursor at reference distance (meters · #556).
+pub const BASE_LASER_CURSOR_RADIUS: f32 = 0.010;
+const CURSOR_REF_DISTANCE_M: f32 = 1.5;
+
+/// Context-sensitive hover category for the laser tip cursor (#556).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LaserCursorKind {
+    /// Open-air / non-interactive surface.
+    #[default]
+    Default,
+    /// Hovering or holding a grabbable world object.
+    Grab,
+    /// Hovering an interactive UI button, tab, row, or radial item.
+    Interaction,
+    /// Hovering a text input field, virtual keyboard, or IME candidate strip.
+    Text,
+    /// Hovering or dragging a scrollbar / slider control.
+    Slider,
+}
+
+impl LaserCursorKind {
+    /// Relative size multiplier applied to the tip cursor mesh (#556).
+    #[must_use]
+    pub const fn size_multiplier(self) -> f32 {
+        match self {
+            Self::Default => 1.0,
+            Self::Interaction => 1.35,
+            Self::Grab => 1.75,
+            Self::Text => 0.75,
+            Self::Slider => 1.5,
+        }
+    }
+
+    /// RGBA color for the tip cursor mesh so hover state is immediately readable.
+    #[must_use]
+    pub const fn color(self) -> [f32; 4] {
+        match self {
+            Self::Default => [0.15, 0.95, 1.0, 1.0],
+            Self::Grab => [1.0, 0.68, 0.18, 1.0],
+            Self::Interaction => [0.75, 1.0, 1.0, 1.0],
+            Self::Text => [0.45, 1.0, 0.72, 1.0],
+            Self::Slider => [1.0, 0.92, 0.35, 1.0],
+        }
+    }
+
+    /// World-space cursor radius at `distance_m` from muzzle to tip.
+    #[must_use]
+    pub fn tip_radius(self, distance_m: f32) -> f32 {
+        let dist_scale = if distance_m.is_finite() && distance_m > 0.0 {
+            (distance_m / CURSOR_REF_DISTANCE_M).clamp(0.6, 4.0)
+        } else {
+            1.0
+        };
+        BASE_LASER_CURSOR_RADIUS * dist_scale * self.size_multiplier()
     }
 }
 
@@ -549,6 +662,29 @@ mod tests {
         assert_eq!(id, 42);
         assert!(uv[0] < 55.0);
         assert!(uv[0] >= 50.0 - 1e-3);
+
+        // Pulling trigger from inside the stickiness margin keeps the pulled UV (no outward jump).
+        let (uv_lock, id_lock) =
+            h.apply_stickiness_and_press_lock([55.0, 20.0], 0, [0.0; 4], 0.2, &cfg, 1.0 / 60.0);
+        assert_eq!(id_lock, 42);
+        assert!(uv_lock[0] < 55.0 && uv_lock[0] >= 50.0 - 1e-3);
+
+        // Moving directly onto an adjacent widget switches immediately without being trapped.
+        let mut h2 = HandLaserState {
+            sticky_target_binding: 42,
+            sticky_rect_px: [10.0, 10.0, 40.0, 20.0],
+            ..Default::default()
+        };
+        let (uv_adj, id_adj) = h2.apply_stickiness_and_press_lock(
+            [55.0, 20.0],
+            99,
+            [52.0, 10.0, 40.0, 20.0],
+            0.0,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert_eq!(id_adj, 99);
+        assert_eq!(uv_adj, [55.0, 20.0]);
     }
 
     #[test]
@@ -574,6 +710,41 @@ mod tests {
         let (_uv2, id2) =
             h.apply_stickiness_and_press_lock([100.0, 100.0], 0, [0.0; 4], 0.5, &cfg, 0.01);
         assert_eq!(id2, 7);
+        // Continuing to pull the analog trigger while press-lock is active must NOT overwrite locked_uv_px.
+        let (uv3, id3) =
+            h.apply_stickiness_and_press_lock([120.0, 120.0], 0, [0.0; 4], 0.8, &cfg, 0.01);
+        assert_eq!(id3, 7);
+        assert_eq!(uv3, [5.0, 5.0]);
+
+        // Pulling trigger on the same frame as moving onto a different widget locks the NEW widget.
+        let mut h_adj = HandLaserState {
+            sticky_target_binding: 7,
+            sticky_rect_px: [0.0, 0.0, 10.0, 10.0],
+            ..Default::default()
+        };
+        let (uv_b, id_b) = h_adj.apply_stickiness_and_press_lock(
+            [25.0, 5.0],
+            8,
+            [20.0, 0.0, 10.0, 10.0],
+            0.2,
+            &cfg,
+            0.01,
+        );
+        assert_eq!(id_b, 8);
+        assert_eq!(uv_b, [25.0, 5.0]);
+        assert!(h_adj.press_lock_timer > 0.0);
+
+        // Pulling trigger after leaving to empty space (stickiness=0) does NOT lock the prior widget.
+        let mut h_miss = HandLaserState {
+            sticky_target_binding: 7,
+            sticky_rect_px: [0.0, 0.0, 10.0, 10.0],
+            ..Default::default()
+        };
+        let (uv_m, id_m) =
+            h_miss.apply_stickiness_and_press_lock([100.0, 100.0], 0, [0.0; 4], 0.2, &cfg, 0.01);
+        assert_eq!(id_m, 0);
+        assert_eq!(uv_m, [100.0, 100.0]);
+        assert_eq!(h_miss.press_lock_timer, 0.0);
     }
 
     #[test]
@@ -731,5 +902,44 @@ mod tests {
         assert!(huge.tangent(0.0).iter().all(|c| c.is_finite()));
         assert!(huge.tangent(0.5).iter().all(|c| c.is_finite()));
         assert!(huge.tangent(1.0).iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn cursor_kind_scales_and_handles_non_finite_distance() {
+        let d = 1.5;
+        let r_text = LaserCursorKind::Text.tip_radius(d);
+        let r_def = LaserCursorKind::Default.tip_radius(d);
+        let r_int = LaserCursorKind::Interaction.tip_radius(d);
+        let r_slider = LaserCursorKind::Slider.tip_radius(d);
+        let r_grab = LaserCursorKind::Grab.tip_radius(d);
+        assert!(r_text < r_def);
+        assert!(r_def < r_int);
+        assert!(r_int < r_slider);
+        assert!(r_slider < r_grab);
+        assert!(LaserCursorKind::Grab.tip_radius(f32::NAN).is_finite());
+        assert!(LaserCursorKind::Grab.tip_radius(-1.0) > 0.0);
+    }
+
+    #[test]
+    fn clamp_uv_to_sticky_rect_keeps_margin_hit_inside_half_open_rect() {
+        let h = HandLaserState {
+            sticky_target_binding: 9,
+            sticky_rect_px: [10.0, 20.0, 40.0, 30.0],
+            ..Default::default()
+        };
+        let clamped = h.clamp_uv_to_sticky_rect([58.0, 55.0]);
+        assert!(clamped[0] >= 10.0 && clamped[0] < 50.0);
+        assert!(clamped[1] >= 20.0 && clamped[1] < 50.0);
+
+        let cleared = HandLaserState::default();
+        assert_eq!(cleared.clamp_uv_to_sticky_rect([58.0, 55.0]), [58.0, 55.0]);
+
+        // Non-finite width/height must return uv unchanged instead of panicking in `f32::clamp`.
+        let nan_rect = HandLaserState {
+            sticky_target_binding: 9,
+            sticky_rect_px: [10.0, 20.0, f32::NAN, f32::INFINITY],
+            ..Default::default()
+        };
+        assert_eq!(nan_rect.clamp_uv_to_sticky_rect([58.0, 55.0]), [58.0, 55.0]);
     }
 }

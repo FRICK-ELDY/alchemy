@@ -184,6 +184,23 @@ impl ContextRadialState {
         }
     }
 
+    /// Returns `(binding_id, [x, y, w, h])` for the enabled radial item under `(px, py)` (#556).
+    ///
+    /// Uses the same polar Arc-band hit test as [`Self::tick_interaction`] and anchors the
+    /// stickiness rect around `(px, py)` itself so the laser tip stays smoothly at the aimed
+    /// annulus point instead of jumping across the ring to the label box.
+    pub fn hit_item_with_rect(&self, px: f32, py: f32) -> Option<(u32, [f32; 4])> {
+        let Zone::Arc(idx) = hit_zone(px, py, self.canvas_w, self.canvas_h, self.items.len())
+        else {
+            return None;
+        };
+        let item = self.items.get(idx)?;
+        if !item.enabled {
+            return None;
+        }
+        Some(((idx as u32) + 1, [px - 0.5, py - 0.5, 1.0, 1.0]))
+    }
+
     /// Arc button click on primary **release** (mouseup / trigger up).
     ///
     /// Release-to-click so Grab held with LMB/trigger can aim Save then let go (x00ce).
@@ -303,6 +320,23 @@ fn hit_zone(px: f32, py: f32, w: f32, h: f32, n_items: usize) -> Zone {
     Zone::Arc(idx)
 }
 
+fn item_button_rect(idx: usize, n_items: usize, w: f32, h: f32) -> Rect {
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let max_r = RING_DIAMETER * 0.5;
+    let inner = max_r * INNER_RATIO;
+    let outer = max_r * OUTER_RATIO;
+    let n = n_items.max(1);
+    let sector = std::f32::consts::TAU / n as f32;
+    let mid = -std::f32::consts::FRAC_PI_2 + (idx as f32 + 0.5) * sector;
+    let rr = (inner + outer) * 0.5;
+    let bx = cx + mid.cos() * rr;
+    let by = cy + mid.sin() * rr;
+    let bw = 110.0;
+    let bh = 44.0;
+    Rect::new(bx - bw * 0.5, by - bh * 0.5, bw, bh)
+}
+
 /// Fill an [`AdaptedLayout`] with radial visuals centered in `state.canvas_*` (x0100).
 pub fn build_context_view(out: &mut AdaptedLayout, state: &ContextRadialState) {
     let mut view = AdaptedViewBuilder::new(out);
@@ -321,14 +355,7 @@ pub fn build_context_view(out: &mut AdaptedLayout, state: &ContextRadialState) {
     );
 
     let n = state.items.len().max(1);
-    let sector = std::f32::consts::TAU / n as f32;
     for (i, item) in state.items.iter().enumerate() {
-        let mid = -std::f32::consts::FRAC_PI_2 + (i as f32 + 0.5) * sector;
-        let rr = (inner + outer) * 0.5;
-        let bx = cx + mid.cos() * rr;
-        let by = cy + mid.sin() * rr;
-        let bw = 110.0;
-        let bh = 44.0;
         let hovered = state.hover == Some(i);
         let color = if !item.enabled {
             Color::rgba(0.25, 0.25, 0.28, 0.9)
@@ -337,7 +364,7 @@ pub fn build_context_view(out: &mut AdaptedLayout, state: &ContextRadialState) {
         } else {
             Color::rgba(0.18, 0.32, 0.48, 0.95)
         };
-        let rect = Rect::new(bx - bw * 0.5, by - bh * 0.5, bw, bh);
+        let rect = item_button_rect(i, n, w, h);
         view.push_rect(rect, color);
         view.push_label(
             Rect::new(rect.x + 8.0, rect.y + 10.0, rect.w - 16.0, rect.h - 12.0),

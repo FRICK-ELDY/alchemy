@@ -58,8 +58,8 @@
 | Depth Bucket / bitmask edge | **done**（[x00ef](slices/x00ef-depth-bucket-hierarchy.md) / [x00f0](slices/x00f0-bitmask-edge-observer.md)） | 親子追従・Enabled ON 初速リセット |
 | AvatarRig / RigidSolver | 境界 **done**・host tick **未配線** | 揺れもの・剛体が画面に出ない |
 | Inspector（x00bc / [x00f2](slices/x00f2-inspector-setfield-commit.md) / [x00f3](slices/x00f3-soft-lease-visibility.md) / [x00f4](slices/x00f4-drag-volatile-commit.md) / [x012a](slices/x012a-inspector-net-volatile-scrub.md)） | Desktop POS 2D スクラブ → ネット揮発 + 多軸 1 Commit；SoftLease chrome | XR スクラブ・Presence 名は非保証 |
-| XR レーザー | **L0+L1+L2 done**（Primary＋Settings＋XR smooth） | ShowInDesktop 可視化ビームは → L3；XR Stickiness は非保証 |
-| `InteractionLaserConfig` | Settings 露出＋`laser.json` 永続（[x00ee](slices/x00ee-laser-settings-l1.md)） | Desktop ビーム描画本体（→ L3） |
+| XR レーザー | **L0+L1+L2+L3 done**（Primary＋Settings＋XR smooth＋ベジェ＋Stickiness/Press-Lock＋Cursor 倍率＋ShowInDesktop；[s-554](slices/world-editing/s-554-xr-laser-bezier-and-tip-grab.md) / [#556](https://github.com/FRICK-ELDY/alchemy/issues/556)） | Haptics 振動・ダブルクリック・他者常時同期は非保証 |
+| `InteractionLaserConfig` | Settings 露出＋`laser.json` 永続（[x00ee](slices/x00ee-laser-settings-l1.md)）＋ShowInDesktop 3D ビーム描画（[#556](https://github.com/FRICK-ELDY/alchemy/issues/556)） | Desktop Dash 開時は 2D 画面空間のため非描画 |
 | Dash | 共通インスタンス板（[x00f8](slices/x00f8-ui-instanced-f2.md)）＋ Desktop 画面空間（[x00fa](slices/x00fa-ui-desktop-hit-f3.md)）＋ 全本文＋chrome/enter `view`（[x00fb](slices/x00fb-ui-settings-view-f4.md)–[x00ff](slices/x00ff-ui-paint-adapter-removal-f4.md)）＋ radial `view`（[x0100](slices/x0100-ui-context-radial-view.md)）＋ VR 公式 KB（[x0101](slices/x0101-ui-official-virtual-keyboard.md)）＋ XR IME 候補（[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md)）＋ Lens AdaptedLayout（[x0103](slices/x0103-ui-spatial-lens-view-f5.md) **done**）＋ LOD1 bake（[x0104](slices/x0104-ui-lod1-bake-f5.md) **done**） | foundation F5 done |
 | Facet | 公式 `FacetId` / Pinned Exit のみ（[x000f](slices/x000f-dash-facet-minimal.md)） | **Fc 拡張は deferred**（§4.5）。グリッド装着・ユーザー追加は当面やらない |
 | 文字 | DirectNumber ＋ [x00f9](slices/x00f9-ui-text-f2.5.md) T1 ＋ [x00fe](slices/x00fe-ui-text-cjk-t2.md) Tier2 CJK（クライアント同梱）＋ VR 公式 KB（[x0101](slices/x0101-ui-official-virtual-keyboard.md)）＋ XR IME 候補ブリッジ（[x0102](slices/x0102-ui-xr-ime-candidate-bridge.md)） | 文言カタログ |
@@ -127,7 +127,7 @@ Fc0–Fc6  枠のみ・deferred（§4.5）。本線フローに入れない
 | **L0** | **Primary 表示ゲート** | `primary < laser_show_primary_min`（既定 **0.1**）でビーム非描画。`≥ 0.1` で表示。Grab/UI 二値しきい値（現行 ≈0.7）とは **別パラメータ** |
 | **L1** | Settings に Laser 項目を露出・永続化 | [x00ee](slices/x00ee-laser-settings-l1.md) **done**。下表写像 → `InteractionLaserConfig` / `laser.json` |
 | **L2** | XR ビーム向きに角度変調スムージング本配線（[x00f5](slices/x00f5-laser-xr-smooth-l2.md) **done**） | draw／Dash／Grab／Context 同一レイ；open は snap→smooth freeze |
-| **L3** | ベジェ描画・ShowInDesktop・Cursor 倍率 | x00bd 非保証の仕上げ |
+| **L3** | ベジェ描画（[s-554](slices/world-editing/s-554-xr-laser-bezier-and-tip-grab.md) **done**）・Stickiness/Press-Lock・Cursor 倍率・ShowInDesktop（[#556](https://github.com/FRICK-ELDY/alchemy/issues/556) **done**） | x00bd 非保証の仕上げ完了 |
 
 **L2 契約（[x00f5](slices/x00f5-laser-xr-smooth-l2.md)）**
 
@@ -438,4 +438,5 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-12-01 | [x0104](slices/x0104-ui-lod1-bake-f5.md) foundation F5.2 **ready**: LOD1 bake・距離ヒステリシス |
 | 2026-12-01 | [x0104](slices/x0104-ui-lod1-bake-f5.md) foundation F5.2 **done**: LOD1 bake・mip・Desktop Lens 距離 LOD。次 後続（ネット揮発 / Grab 離し / F2 AvatarRig） |
 | 2026-12-05 | [x012a](slices/x012a-inspector-net-volatile-scrub.md) Inspector ネット揮発スクラブ **done**: `…/scrub` → host Frame overlay・離しは x00f4 Commit |
+| 2026-12-09 | [#556](https://github.com/FRICK-ELDY/alchemy/issues/556) L3 仕上げ **done**: XR Dash/Context Stickiness・Press-Lock 本配線（吸着点へベジェしなり）、コンテキスト別先端カーソル倍率（Grab/Interaction/Text/Slider）、Desktop `show_lasers_in_desktop_mode` 3D ビームオーバーレイ描画 |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |

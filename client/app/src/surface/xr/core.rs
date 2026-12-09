@@ -12,20 +12,25 @@ use alchemy_protocol::{input_buttons, DEFAULT_MOVE_SPEED};
 use glam::{Mat4, Quat, Vec3};
 
 use super::input::{
-    aim_orient_from_smoothed_dir, classify_context_board_ray, freeze_context_board,
-    laser_length_context_board, laser_length_dash_keyboard_candidates, laser_length_from_world_hit,
-    pick_open_dash_ui_board, pose_to_ray, ContextBoardRayHit, Ray, UiBoardHitKind,
+    aim_orient_from_smoothed_dir, classify_context_board_ray, dash_hit_header,
+    freeze_context_board, laser_length_context_board, laser_length_from_world_hit,
+    pick_open_dash_ui_board, pose_to_ray, ContextBoardRayHit, Ray, UiBoardHitKind, LASER_TIP_GAP,
+    OPEN_AIR_LASER_LENGTH, QUAD_DISTANCE,
 };
 use super::loco::{combine_turn_axes, intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
 use super::sample::XrInputSample;
+use super::wgpu_overlays::LaserBeamDraw;
 use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialState, HandSide};
 use crate::scene::{EntityPose, MoveIntent, SharedState, BOX_HALF_EXTENT};
-use crate::spatial_lens::{HandLaserState, InteractionLaserConfig, QuadraticBezier3};
+use crate::spatial_lens::{
+    canvas_uv_to_world_pos, GpuPanelHeader, HandLaserState, InteractionLaserConfig,
+    LaserCursorKind, QuadraticBezier3,
+};
 use crate::system_ui::dash_panel::{
     context_board_world_matrix, DashPanelPack, QUAD_HEIGHT, QUAD_WIDTH,
 };
 use crate::system_ui::paint::AdaptedLayout;
-use crate::system_ui::{InventoryPeerRequest, SystemUi, UiAction, WorldsPeerRequest};
+use crate::system_ui::{InventoryPeerRequest, SystemUi, UiAction, WidgetId, WorldsPeerRequest};
 use crate::turn::{update_turn_yaw, TURN_DEADZONE};
 use crate::world_hit::{ray_hit_grabbable_boxes_with_extents, BoxHit, MAX_HIT_DISTANCE};
 
@@ -43,13 +48,37 @@ pub const GRAB_RELEASE_THRESHOLD: f32 = 0.3;
 const LASER_EMPTY_SNAP_FRAMES: u32 = 3;
 const CONTEXT_AIM_PENDING_FRAMES: u32 = 12;
 
-/// Per-session XR laser smooth state (both hands · x00f5).
+/// Which UI board currently owns a hand's sticky target (#556).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum UiStickySurface {
+    #[default]
+    None,
+    Dash,
+    Context,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct UiStickyResult {
+    visual_uv: [f32; 2],
+    hit_uv: [f32; 2],
+    binding: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DashClickTarget {
+    Candidates(f32, f32),
+    Keyboard(f32, f32),
+    Dash(f32, f32),
+}
+
+/// Per-session XR laser smooth + UI stickiness state (both hands · x00f5 / #556).
 #[derive(Default)]
 pub struct XrLaserHands {
     left: HandLaserState,
     right: HandLaserState,
     had_left: bool,
     had_right: bool,
+    sticky_surface: [UiStickySurface; 2],
     empty_streak: u32,
 }
 
@@ -57,6 +86,82 @@ impl XrLaserHands {
     pub fn clear_had(&mut self) {
         self.had_left = false;
         self.had_right = false;
+    }
+
+    fn hand_state_mut(&mut self, hand: HandSide) -> &mut HandLaserState {
+        match hand {
+            HandSide::Left => &mut self.left,
+            HandSide::Right => &mut self.right,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_ui_stickiness(
+        &mut self,
+        hand: HandSide,
+        surface: UiStickySurface,
+        raw_uv: [f32; 2],
+        hovered_binding: u32,
+        hovered_rect: [f32; 4],
+        trigger_analog: f32,
+        cfg: &InteractionLaserConfig,
+        dt: f32,
+    ) -> UiStickyResult {
+        let idx = hand_index(hand);
+        let switched = self.sticky_surface[idx] != surface;
+        self.sticky_surface[idx] = surface;
+        let state = self.hand_state_mut(hand);
+        if switched {
+            state.clear_stickiness();
+        }
+        let (visual_uv, binding) = state.apply_stickiness_and_press_lock(
+            raw_uv,
+            hovered_binding,
+            hovered_rect,
+            trigger_analog,
+            cfg,
+            dt,
+        );
+        let hit_uv = if binding != 0 {
+            state.clamp_uv_to_sticky_rect(visual_uv)
+        } else {
+            visual_uv
+        };
+        UiStickyResult {
+            visual_uv,
+            hit_uv,
+            binding,
+        }
+    }
+
+    fn clear_ui_stickiness(&mut self, hand: HandSide) {
+        let idx = hand_index(hand);
+        self.sticky_surface[idx] = UiStickySurface::None;
+        self.hand_state_mut(hand).clear_stickiness();
+    }
+
+    fn clear_other_hand_ui_stickiness(&mut self, active: HandSide) {
+        let other = match active {
+            HandSide::Left => HandSide::Right,
+            HandSide::Right => HandSide::Left,
+        };
+        self.clear_ui_stickiness(other);
+    }
+
+    fn sync_ui_trigger(&mut self, hand: HandSide, trigger_analog: f32) {
+        self.hand_state_mut(hand).sync_trigger(trigger_analog);
+    }
+
+    fn is_ui_press_locked(&self, hand: HandSide) -> bool {
+        match hand {
+            HandSide::Left => self.left.is_press_locked(),
+            HandSide::Right => self.right.is_press_locked(),
+        }
+    }
+
+    fn clear_all_ui_stickiness(&mut self) {
+        self.clear_ui_stickiness(HandSide::Left);
+        self.clear_ui_stickiness(HandSide::Right);
     }
 
     pub fn note_empty_frame(&mut self) {
@@ -513,7 +618,7 @@ fn select_laser_hand(
 pub struct XrFrameDraw {
     pub floor_model: Mat4,
     pub highlight: Option<u32>,
-    pub laser_beam: Option<QuadraticBezier3>,
+    pub laser_beam: Option<LaserBeamDraw>,
     pub draw_ui_panels: bool,
     #[allow(dead_code)] // Reserved for post-present click timing experiments / emu HUD.
     pub head: (Vec3, Quat),
@@ -1162,8 +1267,10 @@ impl XrFrameCore {
             write_grab_intent(&mut slot, held_intent);
         }
 
+        let spatial_laser_cfg = self.ui.state.laser;
         let mut context_save_eid: Option<u32> = None;
         let mut context_closed_this_frame = false;
+        let mut context_sticky_tip: Option<([f32; 2], bool)> = None;
         if self.context_radial.open && !self.ui.state.open {
             if self.context_board.is_none() {
                 let late_hand = match self.context_radial.owner {
@@ -1209,32 +1316,42 @@ impl XrFrameCore {
                 Some(HandSide::Right) => trigger_r >= PRIMARY_TRIGGER_THRESHOLD,
                 None => select_down_for_ui,
             };
+            let ctx_hand = select_laser_hand(
+                true,
+                self.context_radial.owner,
+                None,
+                smooth_left,
+                smooth_right,
+                input.trigger,
+                spatial_laser_cfg.laser_show_primary_min,
+            );
+            let ctx_trigger = match ctx_hand {
+                Some(HandSide::Left) => trigger_l.max(if select_bool { 1.0 } else { 0.0 }),
+                Some(HandSide::Right) => trigger_r.max(if select_bool { 1.0 } else { 0.0 }),
+                None => {
+                    if select_down_for_ui {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+            };
             let mut leave_close = false;
             if let (Some((board_center, board_orient)), Some((aim_pos, aim_orient))) =
                 (self.context_board, smooth_owner_aim)
             {
-                let ray = pose_to_ray(aim_pos, aim_orient);
-                match classify_context_board_ray(
+                let (sticky_tip, should_leave) = self.resolve_context_pointer_step(
                     board_center,
                     board_orient,
-                    ray,
-                    UI_CANVAS_W as f32,
-                    UI_CANVAS_H as f32,
-                ) {
-                    ContextBoardRayHit::Inside { px, py } | ContextBoardRayHit::Edge { px, py } => {
-                        self.context_radial.set_pointer(px, py);
-                        self.context_leave_miss = 0;
-                    }
-                    ContextBoardRayHit::Miss => {
-                        self.context_radial.clear_pointer();
-                        if !self.context_save_pending {
-                            self.context_leave_miss = self.context_leave_miss.saturating_add(1);
-                            if self.context_leave_miss >= context_radial::LEAVE_MISS_FRAMES {
-                                leave_close = true;
-                            }
-                        }
-                    }
-                }
+                    aim_pos,
+                    aim_orient,
+                    ctx_hand,
+                    ctx_trigger,
+                    &spatial_laser_cfg,
+                    dt,
+                );
+                context_sticky_tip = sticky_tip;
+                leave_close = should_leave;
             }
             if leave_close {
                 context_closed_this_frame = true;
@@ -1242,6 +1359,8 @@ impl XrFrameCore {
                 self.context_board = None;
                 self.context_leave_miss = 0;
                 self.context_pending_anchor = None;
+                context_sticky_tip = None;
+                self.laser.clear_all_ui_stickiness();
             } else if let ContextEvent::Fired(ContextItemId::Save) =
                 self.context_radial.tick_interaction()
             {
@@ -1286,7 +1405,6 @@ impl XrFrameCore {
             }
         }
 
-        let spatial_laser_cfg = self.ui.state.laser;
         let laser_hand = if context_closed_this_frame {
             // Avoid a 1-frame mismatch where world_hit_pairs and grab hold ran while Context was
             // still open before leave_close cleared context_board.
@@ -1308,6 +1426,22 @@ impl XrFrameCore {
         // Keep Dash UI hover / click ray and rendered laser hand unified (#560).
         smooth_aim_pose = resolve_active_aim_pose(laser_hand, smooth_left, smooth_right);
 
+        if self.ui.state.open {
+            self.ui.prepare_dash_frame();
+        }
+
+        let (dash_click_target, dash_tip_stage, dash_cursor_kind) = self.resolve_dash_pointer_step(
+            head_pos,
+            head_orient,
+            smooth_aim_pose,
+            laser_hand,
+            input.trigger,
+            select_bool,
+            select_down_for_ui,
+            &spatial_laser_cfg,
+            dt,
+        );
+
         let laser_draw = laser_hand.and_then(|hand| {
             let (aim_pos, aim_orient) = match hand {
                 HandSide::Left => smooth_left?,
@@ -1328,75 +1462,59 @@ impl XrFrameCore {
             }
             let stage_ray = pose_to_ray(aim_pos, aim_orient);
             let raw_dir = pose_to_ray(aim_pos, raw_orient).dir;
-            let target_stage = if self.ui.state.open {
-                let len = laser_length_dash_keyboard_candidates(
-                    head_pos,
-                    head_orient,
-                    stage_ray,
-                    UI_CANVAS_W as f32,
-                    UI_CANVAS_H as f32,
-                    self.ui.keyboard.visible,
-                    self.ui.candidates.visible,
-                );
-                stage_ray.origin + stage_ray.dir * len
+            let (target_stage, cursor) = if self.ui.state.open {
+                let tip = dash_tip_stage
+                    .unwrap_or_else(|| stage_ray.origin + stage_ray.dir * OPEN_AIR_LASER_LENGTH);
+                (tip, dash_cursor_kind)
             } else if let (true, Some((c, o))) = (self.context_radial.open, self.context_board) {
-                let len = laser_length_context_board(c, o, stage_ray);
-                stage_ray.origin + stage_ray.dir * len
+                if let Some((vis_uv, hovered)) = context_sticky_tip {
+                    let (bw, bh) =
+                        context_radial::context_board_size(UI_CANVAS_W as f32, UI_CANVAS_H as f32);
+                    let header = GpuPanelHeader {
+                        world_matrix: context_board_world_matrix(c, o).to_cols_array_2d(),
+                        dimensions: [UI_CANVAS_W as f32, UI_CANVAS_H as f32, bw, bh],
+                        prim_start_index: 0,
+                        prim_count: 0,
+                        lod_level: 0,
+                        _pad: 0,
+                    };
+                    let tip = canvas_uv_to_world_pos(&header, vis_uv[0], vis_uv[1], LASER_TIP_GAP);
+                    let kind = if hovered {
+                        LaserCursorKind::Interaction
+                    } else {
+                        LaserCursorKind::Default
+                    };
+                    (tip, kind)
+                } else {
+                    let len = laser_length_context_board(c, o, stage_ray);
+                    (
+                        stage_ray.origin + stage_ray.dir * len,
+                        LaserCursorKind::Default,
+                    )
+                }
             } else if let Some(held) = self.held_grab {
-                grab_anchor_stage_pos(held, &grabbable_boxes, floor_model, stage_ray)
+                (
+                    grab_anchor_stage_pos(held, &grabbable_boxes, floor_model, stage_ray),
+                    LaserCursorKind::Grab,
+                )
             } else {
                 let len = laser_length_from_world_hit(world_hit_raw);
-                stage_ray.origin + stage_ray.dir * len
+                let kind = if world_hit_id.is_some() {
+                    LaserCursorKind::Grab
+                } else {
+                    LaserCursorKind::Default
+                };
+                (stage_ray.origin + stage_ray.dir * len, kind)
             };
-            Some(QuadraticBezier3::from_raw_aim(
-                aim_pos.to_array(),
-                raw_dir.to_array(),
-                target_stage.to_array(),
-            ))
+            Some(LaserBeamDraw {
+                curve: QuadraticBezier3::from_raw_aim(
+                    aim_pos.to_array(),
+                    raw_dir.to_array(),
+                    target_stage.to_array(),
+                ),
+                cursor,
+            })
         });
-
-        if self.ui.state.open {
-            self.ui.prepare_dash_frame();
-        }
-
-        if self.ui.state.open {
-            if let Some((aim_pos, aim_orient)) = smooth_aim_pose {
-                let ray = pose_to_ray(aim_pos, aim_orient);
-                match pick_open_dash_ui_board(
-                    head_pos,
-                    head_orient,
-                    ray,
-                    UI_CANVAS_W as f32,
-                    UI_CANVAS_H as f32,
-                    self.ui.keyboard.visible,
-                    self.ui.candidates.visible,
-                ) {
-                    Some(n) if n.kind == UiBoardHitKind::Candidates => {
-                        self.ui.clear_keyboard_pointer();
-                        self.ui.on_candidates_pointer(n.hit.px, n.hit.py);
-                    }
-                    Some(n) if n.kind == UiBoardHitKind::Keyboard => {
-                        self.ui.clear_candidates_pointer();
-                        self.ui.on_keyboard_pointer(n.hit.px, n.hit.py);
-                    }
-                    Some(n) if n.kind == UiBoardHitKind::Dash => {
-                        self.ui.clear_keyboard_pointer();
-                        self.ui.clear_candidates_pointer();
-                        self.ui.on_pointer(n.hit.px, n.hit.py, select_down_for_ui);
-                    }
-                    _ => {
-                        self.ui.clear_pointer();
-                        self.ui.clear_candidates_pointer();
-                    }
-                }
-            } else {
-                self.ui.clear_pointer();
-                self.ui.clear_candidates_pointer();
-            }
-        } else {
-            self.ui.clear_pointer();
-            self.ui.clear_candidates_pointer();
-        }
 
         self.ui_upload_headers.clear();
         self.ui_upload_prims.clear();
@@ -1526,39 +1644,34 @@ impl XrFrameCore {
 
         let highlight = self.held_grab.map(|g| g.entity_id).or(world_hit_id);
 
-        // Select click (CPU UI) — same timing relative to logic as before present-path move.
+        // Select click (CPU UI) — reuses the stickiness / press-lock resolved UV (#556).
         if select_down_for_ui && !self.select_was_down {
-            if let Some((aim_pos, aim_orient)) = smooth_aim_pose {
-                let ray = pose_to_ray(aim_pos, aim_orient);
-                let action = match pick_open_dash_ui_board(
-                    head_pos,
-                    head_orient,
-                    ray,
-                    UI_CANVAS_W as f32,
-                    UI_CANVAS_H as f32,
-                    self.ui.keyboard.visible,
-                    self.ui.candidates.visible,
-                ) {
-                    Some(n) if n.kind == UiBoardHitKind::Candidates => {
-                        if let Some(idx) = self.ui.on_candidates_click(n.hit.px, n.hit.py) {
+            if let Some(target) = dash_click_target {
+                let action = match target {
+                    DashClickTarget::Candidates(px, py) => {
+                        if let Some(idx) = self.ui.on_candidates_click(px, py) {
                             shared.ime_bridge.request_candidate_select(idx);
                         }
                         UiAction::None
                     }
-                    Some(n) if n.kind == UiBoardHitKind::Keyboard => {
-                        let action = self.ui.on_keyboard_click(n.hit.px, n.hit.py);
+                    DashClickTarget::Keyboard(px, py) => {
+                        let action = self.ui.on_keyboard_click(px, py);
                         self.ui.flush_ime_injects_to_bridge(shared);
                         self.ui.push_dash_logic(shared);
                         action
                     }
-                    Some(n) if n.kind == UiBoardHitKind::Dash => {
-                        let action = self.ui.on_click(n.hit.px, n.hit.py);
+                    DashClickTarget::Dash(px, py) => {
+                        let action = self.ui.on_click(px, py);
                         self.ui.flush_ime_injects_to_bridge(shared);
                         action
                     }
-                    _ => UiAction::None,
                 };
                 self.dispatch_ui_action(action, shared);
+                // Clear stickiness / press-lock after click dispatch so tab switches, modals,
+                // or layout changes never inherit a stale sticky rect or 150ms lock (#556).
+                if let Some(hand) = laser_hand {
+                    self.laser.clear_ui_stickiness(hand);
+                }
             }
         }
         self.select_was_down = select_down_for_ui;
@@ -1571,6 +1684,251 @@ impl XrFrameCore {
             draw_ui_panels,
             head: (head_pos, head_orient),
             smooth_aim: smooth_aim_pose,
+        }
+    }
+
+    /// Resolves Context Radial pointer UV with magnetic stickiness and trigger press-lock (#556).
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_context_pointer_step(
+        &mut self,
+        board_center: Vec3,
+        board_orient: Quat,
+        aim_pos: Vec3,
+        aim_orient: Quat,
+        ctx_hand: Option<HandSide>,
+        ctx_trigger: f32,
+        cfg: &InteractionLaserConfig,
+        dt: f32,
+    ) -> (Option<([f32; 2], bool)>, bool) {
+        if let Some(hand) = ctx_hand {
+            self.laser.clear_other_hand_ui_stickiness(hand);
+        }
+        let ray = pose_to_ray(aim_pos, aim_orient);
+        match classify_context_board_ray(
+            board_center,
+            board_orient,
+            ray,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+        ) {
+            ContextBoardRayHit::Inside { px, py } | ContextBoardRayHit::Edge { px, py } => {
+                let (hovered_binding, hovered_rect) = self
+                    .context_radial
+                    .hit_item_with_rect(px, py)
+                    .unwrap_or((0, [0.0; 4]));
+                let (visual_uv, hit_uv, sticky_binding) = if let Some(hand) = ctx_hand {
+                    let res = self.laser.apply_ui_stickiness(
+                        hand,
+                        UiStickySurface::Context,
+                        [px, py],
+                        hovered_binding,
+                        hovered_rect,
+                        ctx_trigger,
+                        cfg,
+                        dt,
+                    );
+                    (res.visual_uv, res.hit_uv, res.binding)
+                } else {
+                    ([px, py], [px, py], hovered_binding)
+                };
+                // Keep the board crosshair aligned with the visual laser tip whenever `visual_uv`
+                // already lands in the same sticky item's arc; only fall back to the rect-clamped
+                // `hit_uv` when press-lock or margin stickiness holds the item from outside its arc.
+                let pointer_uv = if sticky_binding != 0
+                    && !self
+                        .context_radial
+                        .hit_item_with_rect(visual_uv[0], visual_uv[1])
+                        .is_some_and(|(b, _)| b == sticky_binding)
+                {
+                    hit_uv
+                } else {
+                    visual_uv
+                };
+                self.context_radial
+                    .set_pointer(pointer_uv[0], pointer_uv[1]);
+                self.context_leave_miss = 0;
+                (Some((visual_uv, sticky_binding != 0)), false)
+            }
+            ContextBoardRayHit::Miss => {
+                if let Some(hand) = ctx_hand {
+                    self.laser.clear_ui_stickiness(hand);
+                    self.laser.sync_ui_trigger(hand, ctx_trigger);
+                }
+                self.context_radial.clear_pointer();
+                let mut leave_close = false;
+                if !self.context_save_pending {
+                    self.context_leave_miss = self.context_leave_miss.saturating_add(1);
+                    if self.context_leave_miss >= context_radial::LEAVE_MISS_FRAMES {
+                        leave_close = true;
+                    }
+                }
+                (None, leave_close)
+            }
+        }
+    }
+
+    /// Resolves Dash / Keyboard / Candidates pointer UV, stickiness, press-lock, tip position,
+    /// and context-sensitive cursor kind (#556).
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_dash_pointer_step(
+        &mut self,
+        head_pos: Vec3,
+        head_orient: Quat,
+        smooth_aim_pose: Option<(Vec3, Quat)>,
+        laser_hand: Option<HandSide>,
+        trigger: [f32; 2],
+        select_bool: bool,
+        select_down_for_ui: bool,
+        cfg: &InteractionLaserConfig,
+        dt: f32,
+    ) -> (Option<DashClickTarget>, Option<Vec3>, LaserCursorKind) {
+        let dash_trigger = match laser_hand {
+            Some(HandSide::Left) => trigger[0],
+            Some(HandSide::Right) => trigger[1],
+            None => 0.0,
+        }
+        .max(if select_bool { 1.0 } else { 0.0 });
+        if !self.ui.state.open {
+            if !self.context_radial.open {
+                self.laser.clear_all_ui_stickiness();
+                self.laser.sync_ui_trigger(HandSide::Left, trigger[0]);
+                self.laser.sync_ui_trigger(HandSide::Right, trigger[1]);
+            }
+            self.ui.clear_pointer();
+            self.ui.clear_candidates_pointer();
+            return (None, None, LaserCursorKind::Default);
+        }
+        if let Some(hand) = laser_hand {
+            let other = match hand {
+                HandSide::Left => HandSide::Right,
+                HandSide::Right => HandSide::Left,
+            };
+            self.laser.clear_ui_stickiness(other);
+            self.laser
+                .sync_ui_trigger(other, trigger[hand_index(other)]);
+        }
+        let Some((aim_pos, aim_orient)) = smooth_aim_pose else {
+            self.laser.clear_all_ui_stickiness();
+            self.laser.sync_ui_trigger(HandSide::Left, trigger[0]);
+            self.laser.sync_ui_trigger(HandSide::Right, trigger[1]);
+            self.ui.clear_pointer();
+            self.ui.clear_candidates_pointer();
+            return (None, None, LaserCursorKind::Default);
+        };
+        let ray = pose_to_ray(aim_pos, aim_orient);
+        match pick_open_dash_ui_board(
+            head_pos,
+            head_orient,
+            ray,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+            self.ui.keyboard.visible,
+            self.ui.candidates.visible,
+        ) {
+            Some(n) if n.kind == UiBoardHitKind::Candidates => {
+                if let Some(hand) = laser_hand {
+                    self.laser.clear_ui_stickiness(hand);
+                    self.laser.sync_ui_trigger(hand, dash_trigger);
+                }
+                self.ui.clear_keyboard_pointer();
+                self.ui.on_candidates_pointer(n.hit.px, n.hit.py);
+                let len = (n.hit.t - LASER_TIP_GAP).max(0.01);
+                (
+                    Some(DashClickTarget::Candidates(n.hit.px, n.hit.py)),
+                    Some(ray.origin + ray.dir * len),
+                    LaserCursorKind::Text,
+                )
+            }
+            Some(n) if n.kind == UiBoardHitKind::Keyboard => {
+                if let Some(hand) = laser_hand {
+                    self.laser.clear_ui_stickiness(hand);
+                    self.laser.sync_ui_trigger(hand, dash_trigger);
+                }
+                self.ui.clear_candidates_pointer();
+                self.ui.on_keyboard_pointer(n.hit.px, n.hit.py);
+                let len = (n.hit.t - LASER_TIP_GAP).max(0.01);
+                (
+                    Some(DashClickTarget::Keyboard(n.hit.px, n.hit.py)),
+                    Some(ray.origin + ray.dir * len),
+                    LaserCursorKind::Text,
+                )
+            }
+            Some(n) if n.kind == UiBoardHitKind::Dash => {
+                let scroll_dragging = self.ui.state.settings_scroll_drag.is_some()
+                    || self.ui.state.organizing_scroll_drag.is_some();
+                let raw_hit = self.ui.hit_test_with_rect(n.hit.px, n.hit.py);
+                let on_slider =
+                    raw_hit.is_some_and(|(id, _)| id.cursor_kind() == LaserCursorKind::Slider);
+                let press_locked = laser_hand.is_some_and(|h| self.laser.is_ui_press_locked(h));
+                let (visual_uv, hit_uv) = if scroll_dragging || (on_slider && !press_locked) {
+                    if let Some(hand) = laser_hand {
+                        self.laser.clear_ui_stickiness(hand);
+                        self.laser.sync_ui_trigger(hand, dash_trigger);
+                    }
+                    ([n.hit.px, n.hit.py], [n.hit.px, n.hit.py])
+                } else {
+                    // Exclude non-interactive full-canvas sinks (Default) so blockers never steal
+                    // stickiness from foreground buttons; Slider widgets are handled above.
+                    let (hovered_binding, hovered_rect) = raw_hit
+                        .filter(|(id, _)| id.cursor_kind() != LaserCursorKind::Default)
+                        .map(|(id, r)| ((id as u32) + 1, r))
+                        .unwrap_or((0, [0.0; 4]));
+                    if let Some(hand) = laser_hand {
+                        let res = self.laser.apply_ui_stickiness(
+                            hand,
+                            UiStickySurface::Dash,
+                            [n.hit.px, n.hit.py],
+                            hovered_binding,
+                            hovered_rect,
+                            dash_trigger,
+                            cfg,
+                            dt,
+                        );
+                        (res.visual_uv, res.hit_uv)
+                    } else {
+                        ([n.hit.px, n.hit.py], [n.hit.px, n.hit.py])
+                    }
+                };
+                self.ui.clear_keyboard_pointer();
+                self.ui.clear_candidates_pointer();
+                self.ui.on_pointer(hit_uv[0], hit_uv[1], select_down_for_ui);
+                let dash_header = dash_hit_header(
+                    head_pos,
+                    head_orient,
+                    UI_CANVAS_W as f32,
+                    UI_CANVAS_H as f32,
+                    QUAD_WIDTH,
+                    QUAD_HEIGHT,
+                    QUAD_DISTANCE,
+                );
+                let tip =
+                    canvas_uv_to_world_pos(&dash_header, visual_uv[0], visual_uv[1], LASER_TIP_GAP);
+                let cursor = if self.ui.state.settings_scroll_drag.is_some()
+                    || self.ui.state.organizing_scroll_drag.is_some()
+                {
+                    LaserCursorKind::Slider
+                } else {
+                    self.ui
+                        .state
+                        .hover
+                        .map(WidgetId::cursor_kind)
+                        .unwrap_or(LaserCursorKind::Default)
+                };
+                (
+                    Some(DashClickTarget::Dash(hit_uv[0], hit_uv[1])),
+                    Some(tip),
+                    cursor,
+                )
+            }
+            _ => {
+                if let Some(hand) = laser_hand {
+                    self.laser.clear_ui_stickiness(hand);
+                    self.laser.sync_ui_trigger(hand, dash_trigger);
+                }
+                self.ui.clear_pointer();
+                self.ui.clear_candidates_pointer();
+                (None, None, LaserCursorKind::Default)
+            }
         }
     }
 
@@ -2514,5 +2872,625 @@ mod tests {
         assert!(b.menu);
         assert!(a.vr_active);
         assert!(a.should_render);
+    }
+
+    /// Aim orientation from `origin` toward canvas pixel `(px, py)` on a panel `header`.
+    fn aim_at_panel_uv(origin: Vec3, header: &GpuPanelHeader, px: f32, py: f32) -> (Vec3, Quat) {
+        let target = canvas_uv_to_world_pos(header, px, py, 0.0);
+        let dir = (target - origin).normalize();
+        let orient = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
+        (origin, orient)
+    }
+
+    /// Find any widget rect on the current Dash canvas by scanning `hit_test_with_rect`.
+    fn find_dash_widget_rect(ui: &SystemUi, target: WidgetId) -> [f32; 4] {
+        let (chrome, page, popup) = ui.dash_pack_ref();
+        for layout in [Some(chrome), page, popup].into_iter().flatten() {
+            if let Some(hit) = layout.hits.iter().rev().find(|h| h.widget == target) {
+                return hit.rect;
+            }
+        }
+        panic!("widget {target:?} not found on current Dash layout");
+    }
+
+    #[test]
+    fn xr_dash_stickiness_holds_hover_bends_tip_and_clicks_button() {
+        let mut core = core_for_logic_tests();
+        core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+        core.ui.state.open = true;
+        core.ui.state.shell = crate::system_ui::OnboardingShell::MainHub;
+        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.rebuild();
+        core.ui.prepare_dash_frame();
+
+        let rect = find_dash_widget_rect(&core.ui, WidgetId::TabSettings);
+        let cx = rect[0] + rect[2] * 0.5;
+        let cy = rect[1] + rect[3] * 0.5;
+        let header = dash_hit_header(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+            QUAD_WIDTH,
+            QUAD_HEIGHT,
+            QUAD_DISTANCE,
+        );
+        let cfg = InteractionLaserConfig {
+            laser_stickiness: 1.0,
+            ..Default::default()
+        };
+
+        // Frame 1: aim directly at the Settings tab center to acquire sticky target.
+        let aim_center = aim_at_panel_uv(Vec3::ZERO, &header, cx, cy);
+        let (_click1, _tip1, cursor1) = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_center),
+            Some(HandSide::Right),
+            [0.0, 0.0],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert_eq!(core.ui.state.hover, Some(WidgetId::TabSettings));
+        assert_eq!(cursor1, LaserCursorKind::Interaction);
+
+        // Frame 2: drift 10px past the button's left edge (inside 24px stickiness margin) while hovering.
+        let drifted_px = (rect[0] - 10.0).max(1.0);
+        let aim_drift = aim_at_panel_uv(Vec3::ZERO, &header, drifted_px, cy);
+        let raw_hit =
+            crate::spatial_lens::ray_dash_canvas_uv(pose_to_ray(aim_drift.0, aim_drift.1), &header)
+                .expect("raw drift hit");
+        let raw_tip = canvas_uv_to_world_pos(&header, raw_hit.1, raw_hit.2, LASER_TIP_GAP);
+        let (_click2, tip2, cursor2) = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_drift),
+            Some(HandSide::Right),
+            [0.0, 0.0],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert_eq!(core.ui.state.hover, Some(WidgetId::TabSettings));
+        assert_eq!(cursor2, LaserCursorKind::Interaction);
+        // Visual Bezier tip must be pulled back toward the button (+X) relative to raw drift.
+        let sticky_tip = tip2.expect("dash tip");
+        assert!(
+            sticky_tip.x > raw_tip.x + 1e-4,
+            "sticky_tip={sticky_tip:?} raw_tip={raw_tip:?}"
+        );
+
+        // Frame 3: click while still held by stickiness -> activates the Settings tab.
+        let (click3, _tip3, _cursor3) = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_drift),
+            Some(HandSide::Right),
+            [0.0, 0.8],
+            false,
+            true,
+            &cfg,
+            1.0 / 60.0,
+        );
+        let Some(DashClickTarget::Dash(click_x, click_y)) = click3 else {
+            panic!("expected DashClickTarget::Dash, got {click3:?}");
+        };
+        let _ = core.ui.on_click(click_x, click_y);
+        assert_eq!(core.ui.state.tab, crate::system_ui::DashTab::Settings);
+    }
+
+    #[test]
+    fn xr_dash_press_lock_prevents_click_slip_on_trigger_pull() {
+        let mut core = core_for_logic_tests();
+        core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+        core.ui.state.open = true;
+        core.ui.state.shell = crate::system_ui::OnboardingShell::MainHub;
+        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.rebuild();
+        core.ui.prepare_dash_frame();
+
+        let rect = find_dash_widget_rect(&core.ui, WidgetId::TabSettings);
+        let cx = rect[0] + rect[2] * 0.5;
+        let cy = rect[1] + rect[3] * 0.5;
+        let header = dash_hit_header(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+            QUAD_WIDTH,
+            QUAD_HEIGHT,
+            QUAD_DISTANCE,
+        );
+        let cfg = InteractionLaserConfig::default();
+
+        // Frame 1: hover button with trigger released.
+        let aim_center = aim_at_panel_uv(Vec3::ZERO, &header, cx, cy);
+        let _ = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_center),
+            Some(HandSide::Right),
+            [0.0, 0.0],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert_eq!(core.ui.state.hover, Some(WidgetId::TabSettings));
+
+        // Frame 2: begin pulling trigger (0.0 -> 0.2) to engage 150ms press-lock.
+        let (_click2, tip2, _cursor2) = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_center),
+            Some(HandSide::Right),
+            [0.0, 0.2],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        let locked_tip = tip2.expect("locked tip");
+
+        // Frame 3: muzzle jerks far off the button while trigger finishes pulling (0.2 -> 0.8).
+        // Press-lock must keep both the visual Bezier tip and click target locked.
+        let aim_slipped = aim_at_panel_uv(Vec3::ZERO, &header, 20.0, 20.0);
+        let (click, tip3, _cursor) = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_slipped),
+            Some(HandSide::Right),
+            [0.0, 0.8],
+            false,
+            true,
+            &cfg,
+            1.0 / 60.0,
+        );
+        let tip3 = tip3.expect("locked tip on pull");
+        assert!(
+            (tip3 - locked_tip).length() < 1e-4,
+            "visual tip must stay locked during trigger pull: tip3={tip3:?} locked_tip={locked_tip:?}"
+        );
+        assert_eq!(core.ui.state.hover, Some(WidgetId::TabSettings));
+        let Some(DashClickTarget::Dash(click_x, click_y)) = click else {
+            panic!("expected DashClickTarget::Dash, got {click:?}");
+        };
+        let _ = core.ui.on_click(click_x, click_y);
+        assert_eq!(core.ui.state.tab, crate::system_ui::DashTab::Settings);
+    }
+
+    #[test]
+    fn xr_context_radial_stickiness_and_press_lock_hold_save_item() {
+        let mut core = core_for_logic_tests();
+        core.context_radial.open = true;
+        core.context_radial.owner = Some(HandSide::Right);
+        core.context_radial
+            .set_items(context_radial::build_items(true));
+
+        let board_center = Vec3::new(0.0, 0.0, -1.2);
+        let board_orient = Quat::IDENTITY;
+        let (bw, bh) = context_radial::context_board_size(UI_CANVAS_W as f32, UI_CANVAS_H as f32);
+        let header = GpuPanelHeader {
+            world_matrix: context_board_world_matrix(board_center, board_orient).to_cols_array_2d(),
+            dimensions: [UI_CANVAS_W as f32, UI_CANVAS_H as f32, bw, bh],
+            prim_start_index: 0,
+            prim_count: 0,
+            lod_level: 0,
+            _pad: 0,
+        };
+        let cfg = InteractionLaserConfig {
+            laser_stickiness: 1.0,
+            ..Default::default()
+        };
+
+        // Frame 1: aim at Save item in the upper annulus.
+        let item_px = UI_CANVAS_W as f32 * 0.5;
+        let item_py = UI_CANVAS_H as f32 * 0.5 - 120.0;
+        let (p1, o1) = aim_at_panel_uv(Vec3::ZERO, &header, item_px, item_py);
+        let (tip1, leave1) = core.resolve_context_pointer_step(
+            board_center,
+            board_orient,
+            p1,
+            o1,
+            Some(HandSide::Right),
+            0.0,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert!(!leave1);
+        assert!(tip1.is_some_and(|(_, hovered)| hovered));
+        let _ = core.context_radial.tick_interaction();
+        assert_eq!(core.context_radial.hover, Some(0));
+
+        // Frame 2: begin trigger pull (press-lock engages without jumping across the ring).
+        let (tip2, _) = core.resolve_context_pointer_step(
+            board_center,
+            board_orient,
+            p1,
+            o1,
+            Some(HandSide::Right),
+            0.2,
+            &cfg,
+            1.0 / 60.0,
+        );
+        let (vis2, _) = tip2.expect("press-lock tip");
+        assert!(
+            (vis2[1] - item_py).abs() < 5.0,
+            "context press-lock tip must stay at aimed annulus point, got vis2={vis2:?} item_py={item_py}"
+        );
+
+        // Frame 3: slip aim into inner hub while completing trigger pull -> hover & tip stay locked.
+        let (p3, o3) = aim_at_panel_uv(
+            Vec3::ZERO,
+            &header,
+            UI_CANVAS_W as f32 * 0.5,
+            UI_CANVAS_H as f32 * 0.5,
+        );
+        let (tip3, leave3) = core.resolve_context_pointer_step(
+            board_center,
+            board_orient,
+            p3,
+            o3,
+            Some(HandSide::Right),
+            0.8,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert!(!leave3);
+        let (vis3, hovered3) = tip3.expect("locked tip");
+        assert!(hovered3);
+        assert!(
+            (vis3[0] - vis2[0]).abs() < 1e-4 && (vis3[1] - vis2[1]).abs() < 1e-4,
+            "tip must remain locked during trigger pull: vis3={vis3:?} vis2={vis2:?}"
+        );
+        core.context_radial.primary_down = true;
+        assert_eq!(core.context_radial.tick_interaction(), ContextEvent::None);
+        assert_eq!(core.context_radial.hover, Some(0));
+
+        // Frame 4: release trigger while press-lock still holds -> Save fires despite slipped aim.
+        let _ = core.resolve_context_pointer_step(
+            board_center,
+            board_orient,
+            p3,
+            o3,
+            Some(HandSide::Right),
+            0.0,
+            &cfg,
+            1.0 / 60.0,
+        );
+        core.context_radial.primary_down = false;
+        assert_eq!(
+            core.context_radial.tick_interaction(),
+            ContextEvent::Fired(ContextItemId::Save)
+        );
+    }
+
+    #[test]
+    fn xr_dash_cursor_kind_distinguishes_interaction_text_slider_and_default() {
+        assert_eq!(
+            WidgetId::TabSettings.cursor_kind(),
+            LaserCursorKind::Interaction
+        );
+        assert_eq!(
+            WidgetId::HomeFieldIdentifier.cursor_kind(),
+            LaserCursorKind::Text
+        );
+        assert_eq!(
+            WidgetId::SettingsScrollThumb.cursor_kind(),
+            LaserCursorKind::Slider
+        );
+        assert_eq!(
+            WidgetId::SettingsPlaceholder.cursor_kind(),
+            LaserCursorKind::Default
+        );
+    }
+
+    #[test]
+    fn xr_context_radial_disabled_item_does_not_stick_or_show_interaction_cursor() {
+        let mut core = core_for_logic_tests();
+        core.context_radial.open = true;
+        core.context_radial.owner = Some(HandSide::Right);
+        core.context_radial
+            .set_items(context_radial::build_items(false));
+
+        let board_center = Vec3::new(0.0, 0.0, -1.2);
+        let board_orient = Quat::IDENTITY;
+        let (bw, bh) = context_radial::context_board_size(UI_CANVAS_W as f32, UI_CANVAS_H as f32);
+        let header = GpuPanelHeader {
+            world_matrix: context_board_world_matrix(board_center, board_orient).to_cols_array_2d(),
+            dimensions: [UI_CANVAS_W as f32, UI_CANVAS_H as f32, bw, bh],
+            prim_start_index: 0,
+            prim_count: 0,
+            lod_level: 0,
+            _pad: 0,
+        };
+        let cfg = InteractionLaserConfig {
+            laser_stickiness: 1.0,
+            ..Default::default()
+        };
+        let item_px = UI_CANVAS_W as f32 * 0.5;
+        let item_py = UI_CANVAS_H as f32 * 0.5 - 120.0;
+        let (p1, o1) = aim_at_panel_uv(Vec3::ZERO, &header, item_px, item_py);
+        let (tip1, leave1) = core.resolve_context_pointer_step(
+            board_center,
+            board_orient,
+            p1,
+            o1,
+            Some(HandSide::Right),
+            0.0,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert!(!leave1);
+        assert!(
+            tip1.is_some_and(|(_, hovered)| !hovered),
+            "disabled Save item must not acquire stickiness or Interaction cursor"
+        );
+    }
+
+    #[test]
+    fn xr_dash_non_interactive_blocker_never_steals_stickiness_from_foreground_button() {
+        let mut core = core_for_logic_tests();
+        core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+        core.ui.state.open = true;
+        core.ui.state.shell = crate::system_ui::OnboardingShell::MainHub;
+        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.state.mic_mode_menu_open = true;
+        core.ui.rebuild();
+        core.ui.prepare_dash_frame();
+
+        let header = dash_hit_header(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+            QUAD_WIDTH,
+            QUAD_HEIGHT,
+            QUAD_DISTANCE,
+        );
+        let cfg = InteractionLaserConfig {
+            laser_stickiness: 1.0,
+            ..Default::default()
+        };
+
+        // Frame 1: aim at full-canvas MicModeMenuDismiss background.
+        let aim_bg = aim_at_panel_uv(Vec3::ZERO, &header, 40.0, 40.0);
+        let (_c1, _t1, cursor1) = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_bg),
+            Some(HandSide::Right),
+            [0.0, 0.0],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert_eq!(cursor1, LaserCursorKind::Default);
+
+        // Frame 2: move to foreground MicModeMute row -> must immediately acquire Interaction
+        // without being trapped by the full-canvas dismiss sink.
+        let mute_rect = find_dash_widget_rect(&core.ui, WidgetId::MicModeMute);
+        let aim_mute = aim_at_panel_uv(
+            Vec3::ZERO,
+            &header,
+            mute_rect[0] + mute_rect[2] * 0.5,
+            mute_rect[1] + mute_rect[3] * 0.5,
+        );
+        let (_c2, _t2, cursor2) = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_mute),
+            Some(HandSide::Right),
+            [0.0, 0.0],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert_eq!(core.ui.state.hover, Some(WidgetId::MicModeMute));
+        assert_eq!(cursor2, LaserCursorKind::Interaction);
+    }
+
+    #[test]
+    fn xr_dash_scrollbar_drag_bypasses_stickiness_and_press_lock() {
+        let mut core = core_for_logic_tests();
+        core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+        core.ui.state.open = true;
+        core.ui.state.shell = crate::system_ui::OnboardingShell::Dash;
+        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.state.tab = crate::system_ui::DashTab::Settings;
+        core.ui.state.settings_category = crate::system_ui::SettingsCategory::Laser;
+        core.ui.rebuild();
+        core.ui.prepare_dash_frame();
+
+        let thumb_rect = find_dash_widget_rect(&core.ui, WidgetId::SettingsScrollThumb);
+        let cx = thumb_rect[0] + thumb_rect[2] * 0.5;
+        let cy = thumb_rect[1] + thumb_rect[3] * 0.5;
+        let header = dash_hit_header(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+            QUAD_WIDTH,
+            QUAD_HEIGHT,
+            QUAD_DISTANCE,
+        );
+        let cfg = InteractionLaserConfig {
+            laser_stickiness: 1.0,
+            ..Default::default()
+        };
+
+        // Frame 1: press on scrollbar thumb.
+        let aim_start = aim_at_panel_uv(Vec3::ZERO, &header, cx, cy);
+        let (_c1, _t1, cursor1) = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_start),
+            Some(HandSide::Right),
+            [0.0, 0.8],
+            false,
+            true,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert_eq!(cursor1, LaserCursorKind::Slider);
+        assert!(core.ui.state.settings_scroll_drag.is_some());
+        let scroll_before = core.ui.state.settings_scroll;
+
+        // Frame 2: drag down by 12px (within 24px stickiness margin) -> scroll offset must advance.
+        let aim_drag = aim_at_panel_uv(Vec3::ZERO, &header, cx, cy + 12.0);
+        let (_c2, _t2, cursor2) = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_drag),
+            Some(HandSide::Right),
+            [0.0, 0.8],
+            false,
+            true,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert_eq!(cursor2, LaserCursorKind::Slider);
+        assert!(
+            core.ui.state.settings_scroll > scroll_before,
+            "scrollbar drag must not be clamped by stickiness/press-lock"
+        );
+    }
+
+    #[test]
+    fn xr_dash_trigger_sync_and_hand_switch_prevent_stale_press_lock() {
+        let mut core = core_for_logic_tests();
+        core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
+        core.ui.state.open = true;
+        core.ui.state.shell = crate::system_ui::OnboardingShell::Dash;
+        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.state.tab = crate::system_ui::DashTab::Settings;
+        core.ui.state.settings_category = crate::system_ui::SettingsCategory::Laser;
+        core.ui.rebuild();
+        core.ui.prepare_dash_frame();
+
+        let btn_rect = find_dash_widget_rect(&core.ui, WidgetId::TabHome);
+        let thumb_rect = find_dash_widget_rect(&core.ui, WidgetId::SettingsScrollThumb);
+        let header = dash_hit_header(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            UI_CANVAS_W as f32,
+            UI_CANVAS_H as f32,
+            QUAD_WIDTH,
+            QUAD_HEIGHT,
+            QUAD_DISTANCE,
+        );
+        let cfg = InteractionLaserConfig {
+            laser_stickiness: 1.0,
+            ..Default::default()
+        };
+
+        // 1. Trigger already held off-board -> entering a button must NOT spuriously press-lock.
+        let aim_miss = (
+            Vec3::ZERO,
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        );
+        let _ = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_miss),
+            Some(HandSide::Right),
+            [0.0, 0.9],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        let aim_btn = aim_at_panel_uv(
+            Vec3::ZERO,
+            &header,
+            btn_rect[0] + btn_rect[2] * 0.5,
+            btn_rect[1] + btn_rect[3] * 0.5,
+        );
+        let _ = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_btn),
+            Some(HandSide::Right),
+            [0.0, 0.9],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert!(
+            !core.laser.is_ui_press_locked(HandSide::Right),
+            "entering button with already-held trigger must not trigger press-lock"
+        );
+
+        // 2. Release trigger, then begin trigger pull on button -> press-lock engages and survives
+        //    a brief slip onto an adjacent slider widget.
+        let _ = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_btn),
+            Some(HandSide::Right),
+            [0.0, 0.0],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        let _ = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_btn),
+            Some(HandSide::Right),
+            [0.0, 0.25],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert!(core.laser.is_ui_press_locked(HandSide::Right));
+
+        let aim_thumb = aim_at_panel_uv(
+            Vec3::ZERO,
+            &header,
+            thumb_rect[0] + thumb_rect[2] * 0.5,
+            thumb_rect[1] + thumb_rect[3] * 0.5,
+        );
+        let _ = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_thumb),
+            Some(HandSide::Right),
+            [0.0, 0.8],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert_eq!(
+            core.ui.state.hover,
+            Some(WidgetId::TabHome),
+            "active press-lock must not be cancelled when aim slips onto a slider"
+        );
+
+        // 3. Switching laser hand to Left clears stale stickiness/press-lock on Right.
+        let _ = core.resolve_dash_pointer_step(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(aim_btn),
+            Some(HandSide::Left),
+            [0.0, 0.0],
+            false,
+            false,
+            &cfg,
+            1.0 / 60.0,
+        );
+        assert!(
+            !core.laser.is_ui_press_locked(HandSide::Right),
+            "switching active hand must clear inactive hand stickiness/press-lock"
+        );
     }
 }

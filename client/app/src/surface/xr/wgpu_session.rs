@@ -419,9 +419,9 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
 
         let floor_model = draw.floor_model;
         let highlight = draw.highlight;
-        let laser_ready = draw
+        let prepared_laser = draw
             .laser_beam
-            .is_some_and(|curve| overlays.prepare_laser_curve(curve, LASER_RADIUS));
+            .and_then(|beam| overlays.prepare_laser(beam, LASER_RADIUS));
 
         for eye in 0..VIEW_COUNT as usize {
             let view_stage = view_from_pose(views[eye].pose);
@@ -473,12 +473,13 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                     proj,
                 );
             }
-            if laser_ready {
-                overlays.draw_prepared_laser_curve(
+            if let Some(prepared) = prepared_laser {
+                overlays.draw_prepared_laser(
                     &mut encoder,
                     &eyes[eye],
                     depths[eye],
                     view_proj_stage,
+                    prepared,
                 );
             }
             bridge.queue().submit(Some(encoder.finish()));
