@@ -8,7 +8,7 @@
 //! XR_EXT_render_model controllers when runtime supports them (SteamVR 2.12+),
 //! embedded baseColor textures when present in the GLB (x000c),
 //! animatable node pose/visibility (x000d).
-//! Grab hold: squeeze (or Select when dash closed) → InputEvent GRAB + aim (x0011).
+//! Grab hold: per-hand controller grip rising edge → InputEvent GRAB + aim (x0011 / #560).
 //! XR 描画は wgpu SceneGpu + overlays 既定（x0052）。ash は Vulkan enable／hal interop のみ。
 //! x0053: session stays alive while Desktop companion presents; empty layers when
 //! `!vr_active`; `XR_EXT_user_presence` drives auto hotswitch when enabled.

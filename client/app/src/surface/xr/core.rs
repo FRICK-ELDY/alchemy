@@ -33,7 +33,12 @@ pub const UI_CANVAS_W: u32 = 960;
 pub const UI_CANVAS_H: u32 = 540;
 /// Context Save peer wait: Desktop stalled / unresponsive → fail-closed (x00ce).
 const CONTEXT_SAVE_TIMEOUT: Duration = Duration::from_secs(15);
-pub const GRAB_SQUEEZE_THRESHOLD: f32 = 0.7;
+/// Primary trigger click threshold (Dash / Context Radial UI click).
+pub const PRIMARY_TRIGGER_THRESHOLD: f32 = 0.7;
+/// Controller grip press threshold for world Grab rising edge (#560).
+pub const GRAB_PRESS_THRESHOLD: f32 = 0.5;
+/// Controller grip release threshold (hysteresis below `GRAB_PRESS_THRESHOLD`; #560).
+pub const GRAB_RELEASE_THRESHOLD: f32 = 0.3;
 /// Consecutive `!should_render` empties before clearing laser had-tracking (x00f5).
 const LASER_EMPTY_SNAP_FRAMES: u32 = 3;
 const CONTEXT_AIM_PENDING_FRAMES: u32 = 12;
@@ -293,6 +298,84 @@ fn resolve_held_grab_world_aim(
     Some((held.entity_id, world_tip))
 }
 
+fn hand_index(hand: HandSide) -> usize {
+    match hand {
+        HandSide::Left => 0,
+        HandSide::Right => 1,
+    }
+}
+
+/// Hysteresis update for a single hand's controller grip analog input (`input.grab[i]`).
+/// Non-finite values fail closed (`false`).
+pub fn update_grip_hysteresis(was_held: bool, analog: f32) -> bool {
+    if !analog.is_finite() {
+        return false;
+    }
+    if was_held {
+        analog >= GRAB_RELEASE_THRESHOLD
+    } else {
+        analog >= GRAB_PRESS_THRESHOLD
+    }
+}
+
+/// Gate controlling how `apply_grab_hold` interacts with `held_grab` while always
+/// keeping per-hand `grip_held` synchronized with live controller input (#560).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrabGate {
+    /// Normal world interaction: owning-hand release + rising-edge grab start.
+    Active,
+    /// Dash open / yield: release any held grab and disallow new grabs.
+    Blocked,
+    /// Context Radial open: keep existing `held_grab` frozen for Save, disallow new grabs.
+    Frozen,
+}
+
+/// Selects the [`GrabGate`] for the current active frame.
+///
+/// On the first rendered frame after a hotswitch yield/resume (`resuming_from_yield`),
+/// returns `Blocked` so `grip_held` synchronizes to the live controller state without
+/// firing a false rising-edge grab if the user was already squeezing on resume (#560).
+fn select_grab_gate(dash_open: bool, context_open: bool, resuming_from_yield: bool) -> GrabGate {
+    if dash_open || resuming_from_yield {
+        GrabGate::Blocked
+    } else if context_open {
+        GrabGate::Frozen
+    } else {
+        GrabGate::Active
+    }
+}
+
+/// Resolves the aim pose matching `laser_hand` (falling back to Right then Left) so
+/// Dash laser rendering, UI hover, and UI click always agree on the active hand (#560).
+fn resolve_active_aim_pose(
+    laser_hand: Option<HandSide>,
+    smooth_left: Option<(Vec3, Quat)>,
+    smooth_right: Option<(Vec3, Quat)>,
+) -> Option<(Vec3, Quat)> {
+    match laser_hand {
+        Some(HandSide::Left) => smooth_left,
+        Some(HandSide::Right) => smooth_right,
+        None => smooth_right.or(smooth_left),
+    }
+}
+
+/// Writes Grab hold state into `MoveIntent` (shared by `step` and regression tests).
+fn write_grab_intent(slot: &mut MoveIntent, held_intent: Option<(u32, Vec3)>) {
+    if let Some((entity_id, world_tip)) = held_intent {
+        slot.buttons |= input_buttons::GRAB;
+        slot.grab_entity_id = entity_id;
+        slot.aim_x = world_tip.x;
+        slot.aim_y = world_tip.y;
+        slot.aim_z = world_tip.z;
+    } else {
+        slot.buttons &= !input_buttons::GRAB;
+        slot.grab_entity_id = 0;
+        slot.aim_x = 0.0;
+        slot.aim_y = 0.0;
+        slot.aim_z = 0.0;
+    }
+}
+
 /// Selects the active hand whose laser should be drawn this frame.
 fn select_laser_hand(
     context_open: bool,
@@ -300,6 +383,8 @@ fn select_laser_hand(
     held_hand: Option<HandSide>,
     smooth_left: Option<(Vec3, Quat)>,
     smooth_right: Option<(Vec3, Quat)>,
+    trigger: [f32; 2],
+    trigger_min: f32,
 ) -> Option<HandSide> {
     if context_open {
         match context_owner {
@@ -314,6 +399,19 @@ fn select_laser_hand(
             HandSide::Right if smooth_right.is_some() => Some(HandSide::Right),
             _ => None,
         };
+    }
+    let trig_thresh = if trigger_min.is_finite() {
+        trigger_min.max(0.05)
+    } else {
+        0.05
+    };
+    let trig_r = trigger[1].is_finite() && trigger[1] >= trig_thresh;
+    let trig_l = trigger[0].is_finite() && trigger[0] >= trig_thresh;
+    if trig_r && smooth_right.is_some() {
+        return Some(HandSide::Right);
+    }
+    if trig_l && smooth_left.is_some() {
+        return Some(HandSide::Left);
     }
     if smooth_right.is_some() {
         Some(HandSide::Right)
@@ -358,6 +456,8 @@ pub struct XrFrameCore {
     context_save_owner: Option<HandSide>,
     context_save_started_at: Option<Instant>,
     held_grab: Option<HeldGrabState>,
+    /// Per-hand controller grip hysteresis state `[left, right]` (#560).
+    grip_held: [bool; 2],
     view_yaw: f32,
     snap_armed: bool,
     was_vr_active: bool,
@@ -426,6 +526,7 @@ impl XrFrameCore {
             context_save_owner: None,
             context_save_started_at: None,
             held_grab: None,
+            grip_held: [false; 2],
             view_yaw: 0.0,
             snap_armed: true,
             was_vr_active: true,
@@ -527,6 +628,7 @@ impl XrFrameCore {
         let resuming_vr = !self.was_vr_active && vr_active;
         if self.was_vr_active && !vr_active {
             self.held_grab = None;
+            self.grip_held = [false; 2];
             shared.clear_move_intent();
             self.laser.clear_had();
             self.laser.empty_streak = 0;
@@ -602,36 +704,87 @@ impl XrFrameCore {
         self.menu_was_down = menu_down;
     }
 
-    /// Grab hold from squeeze/select + world hit (dash/context closed).
+    /// Per-hand controller grip state machine for world Grab (#560).
+    ///
+    /// - World Grab is driven strictly by `input.grab` (controller grip), never by
+    ///   Primary trigger or `select`.
+    /// - Starting a grab requires a rising edge on that hand's grip while its ray
+    ///   hits a grabbable box (holding grip across a box or across Dash/Context
+    ///   transitions will not auto-grab).
+    /// - Releasing the owning hand's grip immediately drops `held_grab` regardless
+    ///   of the opposite hand's grip state.
     pub fn apply_grab_hold(
         &mut self,
-        grab_down: bool,
-        world_hit: Option<HeldGrabState>,
-        allow_grab: bool,
+        grip_analog: [f32; 2],
+        world_hits: [Option<HeldGrabState>; 2],
+        gate: GrabGate,
     ) {
-        if !allow_grab {
-            self.held_grab = None;
-            return;
-        }
-        if grab_down {
-            if self.held_grab.is_none() {
-                self.held_grab = world_hit;
-                if let Some(held) = self.held_grab {
-                    log::info!(
-                        "XR Grab hold begin entity={} dist={:.2}",
-                        held.entity_id,
-                        held.distance
-                    );
+        let prev = self.grip_held;
+        let next = [
+            update_grip_hysteresis(prev[0], grip_analog[0]),
+            update_grip_hysteresis(prev[1], grip_analog[1]),
+        ];
+        self.grip_held = next;
+
+        match gate {
+            GrabGate::Blocked => {
+                if self.held_grab.take().is_some() {
+                    log::info!("XR Grab hold release (blocked)");
                 }
             }
-        } else if self.held_grab.take().is_some() {
-            log::info!("XR Grab hold release");
+            GrabGate::Frozen => {}
+            GrabGate::Active => {
+                if let Some(held) = self.held_grab {
+                    if !next[hand_index(held.hand)] {
+                        self.held_grab = None;
+                        log::info!("XR Grab hold release hand={:?}", held.hand);
+                    }
+                    return;
+                }
+                for hand in [HandSide::Right, HandSide::Left] {
+                    let idx = hand_index(hand);
+                    if next[idx] && !prev[idx] {
+                        if let Some(candidate) = world_hits[idx] {
+                            self.held_grab = Some(candidate);
+                            log::info!(
+                                "XR Grab hold begin hand={:?} entity={} dist={:.2}",
+                                hand,
+                                candidate.entity_id,
+                                candidate.distance
+                            );
+                            return;
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    /// Applies world Grab state directly from an [`XrInputSample`], ensuring only
+    /// `input.grab` drives Grab (never `input.trigger` or `input.select`) and honoring
+    /// Dash / Context / hotswitch-resume gates (#560).
+    fn apply_grab_from_sample(
+        &mut self,
+        input: &XrInputSample,
+        world_hits: [Option<HeldGrabState>; 2],
+        resuming_from_yield: bool,
+    ) {
+        let gate = select_grab_gate(
+            self.ui.state.open,
+            self.context_radial.open,
+            resuming_from_yield,
+        );
+        self.apply_grab_hold(input.grab, world_hits, gate);
     }
 
     #[cfg(test)]
     pub fn held_grab(&self) -> Option<u32> {
         self.held_grab.map(|g| g.entity_id)
+    }
+
+    #[cfg(test)]
+    pub fn held_grab_hand(&self) -> Option<HandSide> {
+        self.held_grab.map(|g| g.hand)
     }
 
     /// Full active-frame logic. Caller must only invoke this when
@@ -650,6 +803,7 @@ impl XrFrameCore {
             "step requires active present; use on_empty_compositor_frame otherwise"
         );
         self.laser.note_rendered_frame();
+        let resuming_from_yield = self.pending_resume_snap;
         if self.pending_resume_snap {
             self.laser.clear_had();
             self.pending_resume_snap = false;
@@ -815,57 +969,49 @@ impl XrFrameCore {
         self.context_was_down_l = ctx_l;
         self.context_was_down_r = ctx_r;
 
-        let aim_hand = if smooth_right.is_some() {
-            Some(HandSide::Right)
-        } else if smooth_left.is_some() {
-            Some(HandSide::Left)
-        } else {
-            None
-        };
         let mut smooth_aim_pose = smooth_right.or(smooth_left);
         let mut smooth_owner_aim = match self.context_radial.owner {
             Some(HandSide::Left) => smooth_left,
             Some(HandSide::Right) => smooth_right,
             None => smooth_aim_pose,
         };
-        let world_hit_pair = if !self.ui.state.open && !self.context_radial.open {
-            aim_hand.and_then(|hand| {
-                let (aim_pos, aim_orient) = match hand {
-                    HandSide::Left => smooth_left?,
-                    HandSide::Right => smooth_right?,
-                };
-                let stage_ray = pose_to_ray(aim_pos, aim_orient);
-                let world_ray = ray_to_world(stage_ray, floor_model);
-                ray_hit_grabbable_boxes_with_extents(world_ray, &grabbable_boxes, |id| {
-                    box_defs
-                        .half_extents
-                        .get(&id)
-                        .copied()
-                        .unwrap_or(BOX_HALF_EXTENT)
-                })
-                .map(|hit| {
-                    (
-                        hit,
-                        build_held_grab_state(hit, hand, world_ray, &grabbable_boxes),
-                    )
-                })
+        let pick_hand_world_hit = |hand: HandSide, pose: Option<(Vec3, Quat)>| {
+            let (aim_pos, aim_orient) = pose?;
+            let stage_ray = pose_to_ray(aim_pos, aim_orient);
+            let world_ray = ray_to_world(stage_ray, floor_model);
+            ray_hit_grabbable_boxes_with_extents(world_ray, &grabbable_boxes, |id| {
+                box_defs
+                    .half_extents
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(BOX_HALF_EXTENT)
             })
-        } else {
-            None
+            .map(|hit| {
+                (
+                    hit,
+                    build_held_grab_state(hit, hand, world_ray, &grabbable_boxes),
+                )
+            })
         };
-        let world_hit_raw = world_hit_pair.map(|(hit, _)| hit);
-        let world_hit = world_hit_pair.map(|(_, state)| state);
-        let world_hit_id = world_hit.map(|h| h.entity_id);
+        let world_hit_pairs: [Option<(BoxHit, HeldGrabState)>; 2] = if !self.ui.state.open
+            && !self.context_radial.open
+            && self.held_grab.is_none()
+            && !resuming_from_yield
+        {
+            [
+                pick_hand_world_hit(HandSide::Left, smooth_left),
+                pick_hand_world_hit(HandSide::Right, smooth_right),
+            ]
+        } else {
+            [None, None]
+        };
 
         let select_bool = input.select;
         let trigger_l = input.trigger[0];
         let trigger_r = input.trigger[1];
         let trigger_down =
-            trigger_l >= GRAB_SQUEEZE_THRESHOLD || trigger_r >= GRAB_SQUEEZE_THRESHOLD;
+            trigger_l >= PRIMARY_TRIGGER_THRESHOLD || trigger_r >= PRIMARY_TRIGGER_THRESHOLD;
         let select_down_for_ui = select_bool || trigger_down;
-        let squeeze_l = input.grab[0];
-        let squeeze_r = input.grab[1];
-        let grip_down = squeeze_l >= GRAB_SQUEEZE_THRESHOLD || squeeze_r >= GRAB_SQUEEZE_THRESHOLD;
         if shared.overlay_asset_home_status(&mut self.ui.state.home_status) {
             self.ui.state.open = true;
             self.ui.state.tab = crate::system_ui::DashTab::Home;
@@ -873,15 +1019,16 @@ impl XrFrameCore {
             self.ui.rebuild();
         }
         if self.ui.state.open {
-            self.held_grab = None;
             self.context_radial.close();
             self.context_board = None;
             self.context_leave_miss = 0;
             self.context_pending_anchor = None;
-        } else if !self.context_radial.open {
-            let grab_down = grip_down || select_down_for_ui;
-            self.apply_grab_hold(grab_down, world_hit, true);
         }
+        let grab_candidates = [
+            world_hit_pairs[0].map(|(_, state)| state),
+            world_hit_pairs[1].map(|(_, state)| state),
+        ];
+        self.apply_grab_from_sample(input, grab_candidates, resuming_from_yield);
         let held_intent = resolve_held_grab_world_aim(
             &mut self.held_grab,
             self.context_radial.open,
@@ -890,19 +1037,7 @@ impl XrFrameCore {
             floor_model,
         );
         if let Ok(mut slot) = shared.intent.lock() {
-            if let Some((entity_id, world_tip)) = held_intent {
-                slot.buttons |= input_buttons::GRAB;
-                slot.grab_entity_id = entity_id;
-                slot.aim_x = world_tip.x;
-                slot.aim_y = world_tip.y;
-                slot.aim_z = world_tip.z;
-            } else {
-                slot.buttons &= !input_buttons::GRAB;
-                slot.grab_entity_id = 0;
-                slot.aim_x = 0.0;
-                slot.aim_y = 0.0;
-                slot.aim_z = 0.0;
-            }
+            write_grab_intent(&mut slot, held_intent);
         }
 
         let mut context_save_eid: Option<u32> = None;
@@ -948,8 +1083,8 @@ impl XrFrameCore {
             self.context_radial
                 .set_items(context_radial::build_items(save_ok));
             self.context_radial.primary_down = match self.context_radial.owner {
-                Some(HandSide::Left) => trigger_l >= GRAB_SQUEEZE_THRESHOLD,
-                Some(HandSide::Right) => trigger_r >= GRAB_SQUEEZE_THRESHOLD,
+                Some(HandSide::Left) => trigger_l >= PRIMARY_TRIGGER_THRESHOLD,
+                Some(HandSide::Right) => trigger_r >= PRIMARY_TRIGGER_THRESHOLD,
                 None => select_down_for_ui,
             };
             let mut leave_close = false;
@@ -1029,67 +1164,74 @@ impl XrFrameCore {
             }
         }
 
-        let laser_draw = if context_closed_this_frame {
-            // Avoid a 1-frame mismatch where world_hit_raw and grab hold ran while Context was
+        let spatial_laser_cfg = self.ui.state.laser;
+        let laser_hand = if context_closed_this_frame {
+            // Avoid a 1-frame mismatch where world_hit_pairs and grab hold ran while Context was
             // still open before leave_close cleared context_board.
             None
         } else {
-            let spatial_laser_cfg = self.ui.state.laser;
-            let laser_hand = select_laser_hand(
+            select_laser_hand(
                 self.context_radial.open,
                 self.context_radial.owner,
                 self.held_grab.map(|g| g.hand),
                 smooth_left,
                 smooth_right,
-            );
-            laser_hand.and_then(|hand| {
-                let (aim_pos, aim_orient) = match hand {
-                    HandSide::Left => smooth_left?,
-                    HandSide::Right => smooth_right?,
-                };
-                let raw_orient = match hand {
-                    HandSide::Left => aim_left_pose.map(|(_, o)| o).unwrap_or(aim_orient),
-                    HandSide::Right => aim_right_pose.map(|(_, o)| o).unwrap_or(aim_orient),
-                };
-                let laser_primary = match hand {
-                    HandSide::Left => trigger_l,
-                    HandSide::Right => trigger_r,
-                };
-                let show_beam = (!self.context_radial.open && self.held_grab.is_some())
-                    || spatial_laser_cfg.beam_visible(laser_primary);
-                if !show_beam {
-                    return None;
-                }
-                let stage_ray = pose_to_ray(aim_pos, aim_orient);
-                let raw_dir = pose_to_ray(aim_pos, raw_orient).dir;
-                let target_stage = if self.ui.state.open {
-                    let len = laser_length_dash_keyboard_candidates(
-                        head_pos,
-                        head_orient,
-                        stage_ray,
-                        UI_CANVAS_W as f32,
-                        UI_CANVAS_H as f32,
-                        self.ui.keyboard.visible,
-                        self.ui.candidates.visible,
-                    );
-                    stage_ray.origin + stage_ray.dir * len
-                } else if let (true, Some((c, o))) = (self.context_radial.open, self.context_board)
-                {
-                    let len = laser_length_context_board(c, o, stage_ray);
-                    stage_ray.origin + stage_ray.dir * len
-                } else if let Some(held) = self.held_grab {
-                    grab_anchor_stage_pos(held, &grabbable_boxes, floor_model, stage_ray)
-                } else {
-                    let len = laser_length_from_world_hit(world_hit_raw);
-                    stage_ray.origin + stage_ray.dir * len
-                };
-                Some(QuadraticBezier3::from_raw_aim(
-                    aim_pos.to_array(),
-                    raw_dir.to_array(),
-                    target_stage.to_array(),
-                ))
-            })
+                input.trigger,
+                spatial_laser_cfg.laser_show_primary_min,
+            )
         };
+        let active_world_hit = laser_hand.and_then(|hand| world_hit_pairs[hand_index(hand)]);
+        let world_hit_raw = active_world_hit.map(|(hit, _)| hit);
+        let world_hit_id = active_world_hit.map(|(_, state)| state.entity_id);
+        // Keep Dash UI hover / click ray and rendered laser hand unified (#560).
+        smooth_aim_pose = resolve_active_aim_pose(laser_hand, smooth_left, smooth_right);
+
+        let laser_draw = laser_hand.and_then(|hand| {
+            let (aim_pos, aim_orient) = match hand {
+                HandSide::Left => smooth_left?,
+                HandSide::Right => smooth_right?,
+            };
+            let raw_orient = match hand {
+                HandSide::Left => aim_left_pose.map(|(_, o)| o).unwrap_or(aim_orient),
+                HandSide::Right => aim_right_pose.map(|(_, o)| o).unwrap_or(aim_orient),
+            };
+            let laser_primary = match hand {
+                HandSide::Left => trigger_l,
+                HandSide::Right => trigger_r,
+            };
+            let show_beam = (!self.context_radial.open && self.held_grab.is_some())
+                || spatial_laser_cfg.beam_visible(laser_primary);
+            if !show_beam {
+                return None;
+            }
+            let stage_ray = pose_to_ray(aim_pos, aim_orient);
+            let raw_dir = pose_to_ray(aim_pos, raw_orient).dir;
+            let target_stage = if self.ui.state.open {
+                let len = laser_length_dash_keyboard_candidates(
+                    head_pos,
+                    head_orient,
+                    stage_ray,
+                    UI_CANVAS_W as f32,
+                    UI_CANVAS_H as f32,
+                    self.ui.keyboard.visible,
+                    self.ui.candidates.visible,
+                );
+                stage_ray.origin + stage_ray.dir * len
+            } else if let (true, Some((c, o))) = (self.context_radial.open, self.context_board) {
+                let len = laser_length_context_board(c, o, stage_ray);
+                stage_ray.origin + stage_ray.dir * len
+            } else if let Some(held) = self.held_grab {
+                grab_anchor_stage_pos(held, &grabbable_boxes, floor_model, stage_ray)
+            } else {
+                let len = laser_length_from_world_hit(world_hit_raw);
+                stage_ray.origin + stage_ray.dir * len
+            };
+            Some(QuadraticBezier3::from_raw_aim(
+                aim_pos.to_array(),
+                raw_dir.to_array(),
+                target_stage.to_array(),
+            ))
+        });
 
         if self.ui.state.open {
             self.ui.prepare_dash_frame();
@@ -1698,6 +1840,7 @@ mod tests {
             context_save_owner: None,
             context_save_started_at: None,
             held_grab: None,
+            grip_held: [false; 2],
             view_yaw: 0.0,
             snap_armed: true,
             was_vr_active: true,
@@ -1721,9 +1864,13 @@ mod tests {
     }
 
     fn sample_grab(entity_id: u32) -> HeldGrabState {
+        sample_grab_for_hand(entity_id, HandSide::Right)
+    }
+
+    fn sample_grab_for_hand(entity_id: u32, hand: HandSide) -> HeldGrabState {
         HeldGrabState {
             entity_id,
-            hand: HandSide::Right,
+            hand,
             distance: 2.0,
             local_anchor: Vec3::new(0.1, 0.0, 0.2),
             last_world_aim: Vec3::new(0.0, 1.0, -2.0),
@@ -1731,24 +1878,198 @@ mod tests {
     }
 
     #[test]
+    fn grip_hysteresis_threshold_and_non_finite_fail_closed() {
+        assert!(!update_grip_hysteresis(false, 0.0));
+        assert!(!update_grip_hysteresis(false, GRAB_PRESS_THRESHOLD - 0.01));
+        assert!(update_grip_hysteresis(false, GRAB_PRESS_THRESHOLD));
+        // Once held, stays held down to GRAB_RELEASE_THRESHOLD (hysteresis band).
+        assert!(update_grip_hysteresis(true, 0.35));
+        assert!(update_grip_hysteresis(true, GRAB_RELEASE_THRESHOLD));
+        assert!(!update_grip_hysteresis(true, GRAB_RELEASE_THRESHOLD - 0.01));
+        // Non-finite analog inputs fail closed.
+        assert!(!update_grip_hysteresis(false, f32::NAN));
+        assert!(!update_grip_hysteresis(true, f32::NAN));
+        assert!(!update_grip_hysteresis(true, f32::INFINITY));
+    }
+
+    #[test]
     fn grab_squeeze_threshold_starts_and_releases_hold() {
         let mut core = core_for_logic_tests();
-        core.apply_grab_hold(false, Some(sample_grab(7)), true);
+        core.apply_grab_hold([0.0, 0.0], [None, Some(sample_grab(7))], GrabGate::Active);
         assert!(core.held_grab().is_none());
-        core.apply_grab_hold(true, Some(sample_grab(7)), true);
+        core.apply_grab_hold([0.0, 0.8], [None, Some(sample_grab(7))], GrabGate::Active);
         assert_eq!(core.held_grab(), Some(7));
+        assert_eq!(core.held_grab_hand(), Some(HandSide::Right));
         // While held, a different hover hit does not steal or reset the held grab.
-        core.apply_grab_hold(true, Some(sample_grab(9)), true);
+        core.apply_grab_hold([0.0, 0.4], [None, Some(sample_grab(9))], GrabGate::Active);
         assert_eq!(core.held_grab(), Some(7));
-        core.apply_grab_hold(false, Some(sample_grab(7)), true);
+        // Dropping below release threshold immediately releases without opening Dash.
+        core.apply_grab_hold([0.0, 0.2], [None, Some(sample_grab(7))], GrabGate::Active);
+        assert!(core.held_grab().is_none());
+    }
+
+    #[test]
+    fn grab_requires_rising_edge_and_does_not_auto_grab_on_sweep_or_dash_close() {
+        let mut core = core_for_logic_tests();
+        // Holding grip in empty space, then sweeping laser onto a box must NOT auto-grab.
+        core.apply_grab_hold([0.0, 0.9], [None, None], GrabGate::Active);
+        assert!(core.held_grab().is_none());
+        core.apply_grab_hold([0.0, 0.9], [None, Some(sample_grab(5))], GrabGate::Active);
+        assert!(core.held_grab().is_none());
+        // Release and press again while aimed at the box → rising edge grabs.
+        core.apply_grab_hold([0.0, 0.0], [None, Some(sample_grab(5))], GrabGate::Active);
+        core.apply_grab_hold([0.0, 0.9], [None, Some(sample_grab(5))], GrabGate::Active);
+        assert_eq!(core.held_grab(), Some(5));
+
+        // Open Dash while still holding grip → releases grab and tracks grip_held = true.
+        core.apply_grab_hold([0.0, 0.9], [None, None], GrabGate::Blocked);
+        assert!(core.held_grab().is_none());
+        // Close Dash while grip is still held → must NOT re-grab on next active frame.
+        core.apply_grab_hold([0.0, 0.9], [None, Some(sample_grab(5))], GrabGate::Active);
+        assert!(core.held_grab().is_none());
+    }
+
+    #[test]
+    fn grab_releases_on_owning_hand_only_and_supports_left_hand() {
+        let mut core = core_for_logic_tests();
+        // Grab with Right hand while Left grip is already held.
+        core.apply_grab_hold([0.9, 0.0], [None, Some(sample_grab(7))], GrabGate::Active);
+        core.apply_grab_hold([0.9, 0.9], [None, Some(sample_grab(7))], GrabGate::Active);
+        assert_eq!(core.held_grab(), Some(7));
+        assert_eq!(core.held_grab_hand(), Some(HandSide::Right));
+        // Releasing Right hand immediately drops the grab even though Left grip stays held.
+        core.apply_grab_hold([0.9, 0.0], [None, Some(sample_grab(7))], GrabGate::Active);
+        assert!(core.held_grab().is_none());
+
+        // Left hand can independently grab and release its own target.
+        let left_hit = sample_grab_for_hand(12, HandSide::Left);
+        core.apply_grab_hold([0.0, 0.0], [Some(left_hit), None], GrabGate::Active);
+        core.apply_grab_hold([0.8, 0.0], [Some(left_hit), None], GrabGate::Active);
+        assert_eq!(core.held_grab(), Some(12));
+        assert_eq!(core.held_grab_hand(), Some(HandSide::Left));
+        core.apply_grab_hold([0.1, 0.9], [Some(left_hit), None], GrabGate::Active);
+        assert!(core.held_grab().is_none());
+    }
+
+    #[test]
+    fn grab_frozen_during_context_radial_then_releases_after_close_if_grip_dropped() {
+        let mut core = core_for_logic_tests();
+        core.apply_grab_hold([0.0, 0.8], [None, Some(sample_grab(15))], GrabGate::Active);
+        assert_eq!(core.held_grab(), Some(15));
+        // Context Radial opens and user releases grip while choosing Save → stays frozen.
+        core.apply_grab_hold([0.0, 0.0], [None, None], GrabGate::Frozen);
+        assert_eq!(core.held_grab(), Some(15));
+        // Context Radial closes while grip remains released → drops immediately on Active.
+        core.apply_grab_hold([0.0, 0.0], [None, Some(sample_grab(15))], GrabGate::Active);
         assert!(core.held_grab().is_none());
     }
 
     #[test]
     fn grab_blocked_when_dash_open_path() {
         let mut core = core_for_logic_tests();
-        core.apply_grab_hold(true, Some(sample_grab(3)), false);
+        core.apply_grab_hold([0.0, 0.9], [None, Some(sample_grab(3))], GrabGate::Blocked);
         assert!(core.held_grab().is_none());
+    }
+
+    #[test]
+    fn sample_trigger_and_select_never_set_move_intent_grab_bit() {
+        let mut core = core_for_logic_tests();
+        let right_pose = Some((Vec3::new(0.2, 1.0, 0.0), Quat::IDENTITY));
+        let hits = [None, Some(sample_grab(7))];
+
+        // Pulling both triggers and pressing Select must NEVER start a world Grab.
+        let trigger_only = XrInputSample {
+            select: true,
+            trigger: [1.0, 1.0],
+            grab: [0.0, 0.0],
+            aim: [None, right_pose],
+            ..Default::default()
+        };
+        core.apply_grab_from_sample(&trigger_only, hits, false);
+        let held_intent = resolve_held_grab_world_aim(
+            &mut core.held_grab,
+            false,
+            None,
+            right_pose,
+            Mat4::IDENTITY,
+        );
+        let mut intent = MoveIntent::default();
+        write_grab_intent(&mut intent, held_intent);
+        assert_eq!(intent.buttons & input_buttons::GRAB, 0);
+        assert_eq!(intent.grab_entity_id, 0);
+
+        // Rising edge on right controller grip starts Grab and sets GRAB intent bit.
+        let grip_press = XrInputSample {
+            grab: [0.0, 0.85],
+            aim: [None, right_pose],
+            ..Default::default()
+        };
+        core.apply_grab_from_sample(&grip_press, hits, false);
+        let held_intent = resolve_held_grab_world_aim(
+            &mut core.held_grab,
+            false,
+            None,
+            right_pose,
+            Mat4::IDENTITY,
+        );
+        write_grab_intent(&mut intent, held_intent);
+        assert_ne!(intent.buttons & input_buttons::GRAB, 0);
+        assert_eq!(intent.grab_entity_id, 7);
+
+        // Releasing right grip clears GRAB intent immediately without opening Dash.
+        let grip_release = XrInputSample {
+            select: true,
+            trigger: [1.0, 1.0],
+            grab: [0.0, 0.1],
+            aim: [None, right_pose],
+            ..Default::default()
+        };
+        core.apply_grab_from_sample(&grip_release, hits, false);
+        let held_intent = resolve_held_grab_world_aim(
+            &mut core.held_grab,
+            false,
+            None,
+            right_pose,
+            Mat4::IDENTITY,
+        );
+        write_grab_intent(&mut intent, held_intent);
+        assert_eq!(intent.buttons & input_buttons::GRAB, 0);
+        assert_eq!(intent.grab_entity_id, 0);
+    }
+
+    #[test]
+    fn hotswitch_resume_syncs_held_grip_without_false_rising_edge() {
+        let mut core = core_for_logic_tests();
+        let hits = [None, Some(sample_grab(21))];
+        // Simulate hotswitch yield reset followed by resume while user already squeezes grip.
+        core.grip_held = [false; 2];
+        let squeezing = XrInputSample {
+            grab: [0.0, 0.9],
+            ..Default::default()
+        };
+        // First rendered frame on resume (`resuming_from_yield = true`) syncs grip_held only.
+        core.apply_grab_from_sample(&squeezing, hits, true);
+        assert!(core.held_grab().is_none());
+        // Second frame still holding grip must NOT fire a false rising edge.
+        core.apply_grab_from_sample(&squeezing, hits, false);
+        assert!(core.held_grab().is_none());
+        // Release then squeeze again → deliberate rising edge grabs.
+        core.apply_grab_from_sample(&XrInputSample::default(), hits, false);
+        core.apply_grab_from_sample(&squeezing, hits, false);
+        assert_eq!(core.held_grab(), Some(21));
+    }
+
+    #[test]
+    fn dash_open_left_trigger_unifies_laser_hand_and_aim_pose() {
+        let left_pose = Some((Vec3::new(-0.3, 1.1, 0.0), Quat::from_rotation_y(0.4)));
+        let right_pose = Some((Vec3::new(0.3, 1.1, 0.0), Quat::from_rotation_y(-0.4)));
+        let laser_hand =
+            select_laser_hand(false, None, None, left_pose, right_pose, [0.8, 0.0], 0.1);
+        assert_eq!(laser_hand, Some(HandSide::Left));
+        assert_eq!(
+            resolve_active_aim_pose(laser_hand, left_pose, right_pose),
+            left_pose
+        );
     }
 
     #[test]
@@ -1833,32 +2154,50 @@ mod tests {
     }
 
     #[test]
-    fn select_laser_hand_prefers_context_owner_then_held_hand_then_right() {
+    fn select_laser_hand_prefers_context_owner_then_held_hand_then_trigger_then_right() {
         let p = Some((Vec3::ZERO, Quat::IDENTITY));
         assert_eq!(
-            select_laser_hand(false, None, None, p, p),
+            select_laser_hand(false, None, None, p, p, [0.0, 0.0], 0.1),
             Some(HandSide::Right)
         );
         assert_eq!(
-            select_laser_hand(false, None, None, p, None),
+            select_laser_hand(false, None, None, p, None, [0.0, 0.0], 0.1),
             Some(HandSide::Left)
         );
-        // Left-hand grab stays locked to Left even when Right is tracked.
+        // Pulling only the Left trigger switches the active laser to Left even when Right is tracked.
         assert_eq!(
-            select_laser_hand(false, None, Some(HandSide::Left), p, p),
+            select_laser_hand(false, None, None, p, p, [0.5, 0.0], 0.1),
+            Some(HandSide::Left)
+        );
+        // Pulling Left trigger also selects Left in always-on laser mode (trigger_min = 0.0).
+        assert_eq!(
+            select_laser_hand(false, None, None, p, p, [0.5, 0.0], 0.0),
+            Some(HandSide::Left)
+        );
+        // Left-hand grab stays locked to Left even when Right is tracked and pulling trigger.
+        assert_eq!(
+            select_laser_hand(false, None, Some(HandSide::Left), p, p, [0.0, 1.0], 0.1),
             Some(HandSide::Left)
         );
         // Right-hand grab does not jump to Left when Right tracking drops.
         assert_eq!(
-            select_laser_hand(false, None, Some(HandSide::Right), p, None),
+            select_laser_hand(false, None, Some(HandSide::Right), p, None, [1.0, 0.0], 0.1),
             None
         );
         assert_eq!(
-            select_laser_hand(true, Some(HandSide::Left), Some(HandSide::Right), p, p),
+            select_laser_hand(
+                true,
+                Some(HandSide::Left),
+                Some(HandSide::Right),
+                p,
+                p,
+                [0.0, 1.0],
+                0.1,
+            ),
             Some(HandSide::Left)
         );
         assert_eq!(
-            select_laser_hand(true, Some(HandSide::Left), None, None, p),
+            select_laser_hand(true, Some(HandSide::Left), None, None, p, [0.0, 1.0], 0.1),
             None
         );
     }
