@@ -722,10 +722,14 @@ pub const INSPECT_FIELD_READY: u32 = slot_attr_binding(SLOT_ATTR_READY, 0);
 pub const INSPECT_FIELD_NAME: u32 = slot_attr_binding(SLOT_ATTR_NAME, 0);
 pub const INSPECT_FIELD_ACTIVE: u32 = slot_attr_binding(SLOT_ATTR_ACTIVE, 0);
 pub const INSPECT_FIELD_ROT_X: u32 = slot_attr_binding(SLOT_ATTR_ROT, 0);
+#[allow(dead_code)]
 pub const INSPECT_FIELD_ROT_Y: u32 = slot_attr_binding(SLOT_ATTR_ROT, 1);
+#[allow(dead_code)]
 pub const INSPECT_FIELD_ROT_Z: u32 = slot_attr_binding(SLOT_ATTR_ROT, 2);
 pub const INSPECT_FIELD_SCALE_X: u32 = slot_attr_binding(SLOT_ATTR_SCALE, 0);
+#[allow(dead_code)]
 pub const INSPECT_FIELD_SCALE_Y: u32 = slot_attr_binding(SLOT_ATTR_SCALE, 1);
+#[allow(dead_code)]
 pub const INSPECT_FIELD_SCALE_Z: u32 = slot_attr_binding(SLOT_ATTR_SCALE, 2);
 
 /// Panel / pane chrome action bindings (structured S3 · §7.2).
@@ -2185,8 +2189,8 @@ mod tests {
             ..Default::default()
         };
 
-        // Light A = comp_slot 0, LIGHT_RANGE = field_idx 1.
-        let light_a_range = comp_field_binding(0, 1, 0);
+        // Light A = comp_slot 0, LIGHT_RANGE = field_idx 2 (0=Kind, 1=Color, 2=Range, 3=SpotAngles).
+        let light_a_range = comp_field_binding(0, 2, 0);
         let base = state
             .scalar_value_for_binding(light_a_range, &frame, &pending)
             .expect("Light A range");
@@ -2263,7 +2267,7 @@ mod tests {
         assert_eq!(n, 1);
         assert!(prims
             .iter()
-            .any(|p| p.binding_id == comp_field_binding(0, 1, 0)));
+            .any(|p| p.binding_id == comp_field_binding(0, 2, 0)));
 
         let mut packer = FrameLightsPacker::new_default();
         packer.pack_from_frame(&frame);
