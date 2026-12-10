@@ -166,7 +166,23 @@ pub fn publish_inspector_pos_commit(
     scrub: &InspectorScrub,
 ) -> Result<()> {
     let axes = dirty_pos_commits(scrub);
-    publish_pos_commit_axes(shared, zenoh, scrub.entity_id, &axes, "inspector")
+    publish_pos_commit_axes(shared, zenoh, scrub.entity_id, &axes, "inspector")?;
+    if !axes.is_empty() {
+        let mut batch = Vec::with_capacity(axes.len());
+        for a in &axes {
+            let axis_idx = match a.field_id {
+                alchemy_protocol::edit_field_id::POS_X => 0,
+                alchemy_protocol::edit_field_id::POS_Y => 1,
+                alchemy_protocol::edit_field_id::POS_Z => 2,
+                _ => continue,
+            };
+            batch.push((a.field_id, scrub.base_xyz[axis_idx], a.value));
+        }
+        if let Ok(mut stack) = shared.undo_stack.lock() {
+            stack.record_pos_axes(scrub.entity_id, &batch);
+        }
+    }
+    Ok(())
 }
 
 /// Sign + put SetField(s) for a normal Grab release (one proposal · #565).

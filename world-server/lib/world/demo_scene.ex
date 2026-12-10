@@ -54,7 +54,7 @@ defmodule World.DemoScene do
         "mode" => "noclip",
         "move_speed" => 4.0
       },
-      "entries" => coin_entry() ++ user_root_entries() ++ box_entries()
+      "entries" => coin_entry() ++ user_root_entries() ++ box_entries() ++ static_box_entry()
     }
   end
 
@@ -156,5 +156,27 @@ defmodule World.DemoScene do
         trs
       )
     end)
+  end
+
+  # Static (non-physics / non-grabbable) box for Inspector POS + Undo/Redo verification.
+  defp static_box_entry do
+    [
+      Map.merge(
+        %{
+          "entity_id" => 19,
+          "blake3" => "",
+          "x" => 1.8,
+          "y" => @box_half,
+          "z" => @box_center_z,
+          "half_extent" => @box_half,
+          "flags" => 0,
+          "r" => 0.85,
+          "g" => 0.85,
+          "b" => 0.90,
+          "a" => 1.0
+        },
+        identity_trs()
+      )
+    ]
   end
 end
