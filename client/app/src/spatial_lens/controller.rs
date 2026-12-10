@@ -36,7 +36,7 @@ use crate::spatial_lens::hit::pick_panel;
 use crate::spatial_lens::inspector_edit::expected_hash_for_axis;
 use crate::spatial_lens::laser::{HandLaserState, InteractionLaserConfig, LaserCursorKind};
 use crate::spatial_lens::prim::{GpuPanelHeader, GpuUiPrim};
-use crate::surface::Ray;
+use crate::world_hit::Ray;
 
 /// Minimum interval between volatile POS scrub puts (≤ 30 Hz · x012a).
 const SCRUB_PUT_MIN: Duration = Duration::from_nanos(1_000_000_000 / 30);

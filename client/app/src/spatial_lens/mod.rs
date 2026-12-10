@@ -32,18 +32,12 @@ pub mod property_schema;
 pub mod shaders;
 pub mod undo_stack;
 
-pub use controller::{
-    append_rebased_panels, SpatialLensCommand, SpatialLensController, SpatialLensPointerInput,
-};
-pub use extract::{
-    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
-    pack_personal_lens_with_frame, place_in_front_of_eye, place_in_front_of_ray, row_id_for_entity,
-    scrub_selected_entity, InspectorAction, InspectorScalarScrub, SpatialLensState,
-};
+pub use controller::{SpatialLensCommand, SpatialLensController, SpatialLensPointerInput};
+pub use extract::{InspectorAction, SpatialLensState};
 pub use frame_view::FrameViewPair;
 pub use glass::GlassColor;
 pub use gpu::{SpatialLensGpu, SurfaceCacheKey, Tier2GpuSlot};
-pub use hit::{canvas_uv_to_world_pos, pick_panel, ray_dash_canvas_uv};
+pub use hit::{canvas_uv_to_world_pos, ray_dash_canvas_uv};
 pub use laser::{
     HandLaserState, InteractionLaserConfig, LaserCursorKind, LaserFloatParam, QuadraticBezier3,
 };

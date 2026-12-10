@@ -3605,22 +3605,23 @@ impl SceneGpu {
                 Vec3::ZERO
             };
 
+            let local_actor_id = self.shared.local_actor_id();
+            let mut coedit_presence = self
+                .coedit_presence_buf
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Ok(mut hints) = self.shared.soft_lease_hints.lock() {
+                hints.fill_active_presence(
+                    std::time::Instant::now(),
+                    local_actor_id,
+                    &mut coedit_presence,
+                );
+            } else {
+                coedit_presence.clear();
+            }
+
             // MainHub / Leave empty shell: clear color only (no floor / world mesh; x007d).
             if !self.empty_shell {
-                let local_actor_id = self.shared.local_actor_id();
-                let mut coedit_presence = self
-                    .coedit_presence_buf
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                if let Ok(mut hints) = self.shared.soft_lease_hints.lock() {
-                    hints.fill_active_presence(
-                        std::time::Instant::now(),
-                        local_actor_id,
-                        &mut coedit_presence,
-                    );
-                } else {
-                    coedit_presence.clear();
-                }
                 let floor_uniforms =
                     Uniforms::with_model(view_proj, Mat4::IDENTITY, [0.22, 0.24, 0.28, 1.0])
                         .with_encode_srgb(!self.surface_format.is_srgb())
