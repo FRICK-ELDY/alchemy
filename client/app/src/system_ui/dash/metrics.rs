@@ -101,6 +101,7 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
     match state.settings_category {
         // Last row: hotswitch toggle at y0+168, 40px tall; y0 already includes TOP_PAD.
         SettingsCategory::Locomotion => TOP_PAD + 168.0 + 40.0 + 16.0,
+        SettingsCategory::Interface => TOP_PAD + 68.0 + 40.0 + 16.0,
         SettingsCategory::Laser => TOP_PAD + settings_laser_block_h() + 12.0,
         SettingsCategory::Voice => TOP_PAD + settings_voice_h(state) + 16.0,
         SettingsCategory::Connection => TOP_PAD + settings_connection_profile_block_h(state) + 12.0,

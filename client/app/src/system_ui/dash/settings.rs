@@ -341,6 +341,48 @@ fn paint_settings_locomotion(
     }
 }
 
+fn paint_settings_interface(
+    view: &mut PageViewBuilder<'_>,
+    state: &DashState,
+    cx: f32,
+    y0: f32,
+    cw: f32,
+) {
+    view.push_label(
+        Rect::new(cx + 24.0, y0, cw - 48.0, 22.0),
+        "Interface",
+        TEXT,
+        1.8,
+    );
+    view.push_label(
+        Rect::new(cx + 24.0, y0 + 26.0, cw - 48.0, 36.0),
+        "Show controls hint in Desktop 3D view after 3s idle (XR mode unaffected).",
+        MUTED,
+        1.0,
+    );
+    let btn = Rect::new(cx + 24.0, y0 + 68.0, (cw - 48.0).min(520.0), 40.0);
+    let base = if state.show_desktop_hud_help {
+        ACCENT
+    } else {
+        BTN
+    };
+    view.push_rect(
+        btn,
+        state.interact(WidgetId::SettingsDesktopHudHelpToggle, base),
+    );
+    view.push_label(
+        Rect::new(btn.x + 16.0, btn.y + 10.0, btn.w - 32.0, 22.0),
+        if state.show_desktop_hud_help {
+            "Idle controls hint (Desktop): ON"
+        } else {
+            "Idle controls hint (Desktop): OFF"
+        },
+        TEXT,
+        1.4,
+    );
+    view.register_hit(WidgetId::SettingsDesktopHudHelpToggle, btn);
+}
+
 fn paint_settings_laser(
     view: &mut PageViewBuilder<'_>,
     state: &DashState,
@@ -1032,6 +1074,7 @@ pub(crate) fn build_settings_view(out: &mut AdaptedLayout, state: &DashState) {
     view.push_center_board(state, right);
     view.with_clip(right, |view| match state.settings_category {
         SettingsCategory::Locomotion => paint_settings_locomotion(view, state, cx, y0, cw),
+        SettingsCategory::Interface => paint_settings_interface(view, state, cx, y0, cw),
         SettingsCategory::Laser => paint_settings_laser(view, state, cx, y0, cw),
         SettingsCategory::Voice => paint_settings_voice(view, state, cx, y0, cw),
         SettingsCategory::Connection => paint_settings_connection(view, state, cx, y0, cw),

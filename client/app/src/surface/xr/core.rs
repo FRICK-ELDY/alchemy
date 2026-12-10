@@ -688,6 +688,7 @@ impl XrFrameCore {
         {
             let prefs = crate::operator_prefs::load();
             ui.state.server_operator = prefs.server_operator;
+            ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
             ui.state.connection_profiles = prefs.recent_profiles();
         }
         ui.state.laser = crate::laser_prefs::load();
@@ -2139,6 +2140,12 @@ impl XrFrameCore {
                 let server_operator = self.ui.state.server_operator;
                 crate::operator_prefs::update_prefs(|prefs| {
                     prefs.server_operator = server_operator;
+                });
+            }
+            UiAction::DesktopHudHelpChanged => {
+                let show_desktop_hud_help = self.ui.state.show_desktop_hud_help;
+                crate::operator_prefs::update_prefs(|prefs| {
+                    prefs.show_desktop_hud_help = show_desktop_hud_help;
                 });
             }
             UiAction::LaserConfigChanged => {

@@ -678,6 +678,10 @@ fn settings_category_switch_drops_text_focus_and_shows_each_category() {
     ui.state.report.entry.recents = 1;
     let probes = [
         (SettingsCategory::Locomotion, WidgetId::TurnModeToggle),
+        (
+            SettingsCategory::Interface,
+            WidgetId::SettingsDesktopHudHelpToggle,
+        ),
         (SettingsCategory::Laser, WidgetId::LaserShowInDesktopToggle),
         (SettingsCategory::Voice, WidgetId::SettingsTalkModeToggle),
         (SettingsCategory::Connection, WidgetId::SettingsConnApply),
@@ -694,4 +698,38 @@ fn settings_category_switch_drops_text_focus_and_shows_each_category() {
         assert_eq!(ui.state.settings_category, cat);
         assert!(page_has_hit(&ui, probe), "{cat:?} should expose {probe:?}");
     }
+}
+
+#[test]
+fn settings_desktop_hud_help_toggle_persists_action() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Settings;
+    ui.state.settings_category = SettingsCategory::Interface;
+    ui.state.canvas_w = 960.0;
+    ui.state.canvas_h = 540.0;
+    assert!(ui.state.show_desktop_hud_help);
+    ui.rebuild();
+
+    let btn = page_hit_rect(&ui, WidgetId::SettingsDesktopHudHelpToggle)
+        .expect("desktop hud help toggle");
+    let action = ui.on_click(btn.x + 1.0, btn.y + 1.0);
+    assert_eq!(action, UiAction::DesktopHudHelpChanged);
+    assert!(!ui.state.show_desktop_hud_help);
+
+    let action2 = ui.on_click(btn.x + 1.0, btn.y + 1.0);
+    assert_eq!(action2, UiAction::DesktopHudHelpChanged);
+    assert!(ui.state.show_desktop_hud_help);
+
+    // Mirrors across Desktop <-> XR via SharedDashLogic chrome sync.
+    let mut peer = DashState::default();
+    assert!(peer.show_desktop_hud_help);
+    ui.state.show_desktop_hud_help = false;
+    let mut logic = SharedDashLogic::from_state(&peer);
+    assert!(!logic.chrome_eq(&ui.state));
+    logic.write_chrome_from(&ui.state);
+    assert!(logic.chrome_eq(&ui.state));
+    assert!(logic.apply_chrome_to(&mut peer));
+    assert!(!peer.show_desktop_hud_help);
 }

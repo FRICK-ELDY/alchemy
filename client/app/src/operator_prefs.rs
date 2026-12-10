@@ -396,6 +396,10 @@ pub fn endpoints_for(
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct OnboardingPrefs {
     pub operator_chosen: bool,
@@ -424,6 +428,10 @@ pub struct OnboardingPrefs {
     /// Default off — Participation-only until enabled in Settings.
     #[serde(default)]
     pub server_operator: bool,
+    /// Show Desktop 3D idle controls hint HUD after 3s of inactivity (issue #361).
+    /// Default on; XR mode ignores this setting.
+    #[serde(default = "default_true")]
+    pub show_desktop_hud_help: bool,
     /// Recent connection profiles (x0128). Current selection remains the top-level
     /// Endpoints fields (x0127); this array is history only.
     #[serde(default)]
@@ -447,6 +455,7 @@ impl Default for OnboardingPrefs {
             username: None,
             last_login_at: None,
             server_operator: false,
+            show_desktop_hud_help: true,
             profiles: Vec::new(),
         }
     }
@@ -1913,5 +1922,28 @@ mod tests {
             None => std::env::remove_var("HOME"),
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn show_desktop_hud_help_defaults_true_for_legacy_json() {
+        let legacy = r#"{
+            "operator_chosen": true,
+            "operator": "official",
+            "custom_host": "127.0.0.1",
+            "auth_url": "https://auth.frick-eldy.com",
+            "world_url": "https://world.frick-eldy.com",
+            "assets_url": "https://assets.frick-eldy.com",
+            "zenoh_connect": "tls/relay.frick-eldy.com:7447"
+        }"#;
+        let parsed: OnboardingPrefs = serde_json::from_str(legacy).expect("legacy prefs");
+        assert!(parsed.show_desktop_hud_help);
+
+        let disabled = OnboardingPrefs {
+            show_desktop_hud_help: false,
+            ..OnboardingPrefs::default()
+        };
+        let encoded = serde_json::to_string(&disabled).expect("encode prefs");
+        let round_trip: OnboardingPrefs = serde_json::from_str(&encoded).expect("decode prefs");
+        assert!(!round_trip.show_desktop_hud_help);
     }
 }

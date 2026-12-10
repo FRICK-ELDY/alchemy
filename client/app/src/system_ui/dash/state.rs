@@ -126,6 +126,7 @@ pub enum RoomSubTab {
 pub enum SettingsCategory {
     #[default]
     Locomotion,
+    Interface,
     Laser,
     Voice,
     Connection,
@@ -135,8 +136,9 @@ pub enum SettingsCategory {
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Locomotion,
+        Self::Interface,
         Self::Laser,
         Self::Voice,
         Self::Connection,
@@ -148,6 +150,7 @@ impl SettingsCategory {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Locomotion => "Locomotion",
+            Self::Interface => "Interface",
             Self::Laser => "Laser",
             Self::Voice => "Voice",
             Self::Connection => "Connection",
@@ -160,6 +163,7 @@ impl SettingsCategory {
     pub const fn widget_id(self) -> WidgetId {
         match self {
             Self::Locomotion => WidgetId::SettingsCatLocomotion,
+            Self::Interface => WidgetId::SettingsCatInterface,
             Self::Laser => WidgetId::SettingsCatLaser,
             Self::Voice => WidgetId::SettingsCatVoice,
             Self::Connection => WidgetId::SettingsCatConnection,
@@ -358,6 +362,8 @@ pub struct DashState {
     pub connection_profiles: Vec<ConnectionProfile>,
     /// Local host / Organizing gate (Settings). Distinct from Step1 [`OperatorKind`].
     pub server_operator: bool,
+    /// Show Desktop 3D idle controls hint HUD after 3s idle (Settings Interface · #361).
+    pub show_desktop_hud_help: bool,
     /// Inventory Drive rows (x006d); filled by surface after refresh.
     pub inventory_nodes: Vec<(String, String, String)>, // node_id, kind, name
     pub inventory_selected: Option<usize>,
@@ -525,6 +531,7 @@ impl Default for DashState {
             cleartext_remote_pending: None,
             connection_profiles: Vec::new(),
             server_operator: false,
+            show_desktop_hud_help: true,
             inventory_nodes: Vec::new(),
             inventory_selected: None,
             inventory_take_out_override: None,
@@ -642,6 +649,7 @@ pub struct SharedDashLogic {
     pub custom_zenoh_connect: String,
     pub custom_endpoint_focus: Option<CustomEndpointField>,
     pub server_operator: bool,
+    pub show_desktop_hud_help: bool,
     /// Desktop session shell active - XR uses this to block Inventory without local worlds_*.
     pub in_session: bool,
     /// Desktop Live (Inventory allowed - x007f). XR echoes into `inventory_live_peer`.
@@ -781,6 +789,7 @@ impl SharedDashLogic {
             custom_zenoh_connect: s.custom_zenoh_connect.clone(),
             custom_endpoint_focus: s.custom_endpoint_focus,
             server_operator: s.server_operator,
+            show_desktop_hud_help: s.show_desktop_hud_help,
             in_session: dash_in_session_for_store(s),
             inventory_live: dash_inventory_live_for_store(s),
             room_save_enabled: s.room_save_enabled,
@@ -856,6 +865,7 @@ impl SharedDashLogic {
             && self.smooth_turn_label == s.smooth_turn_label
             && self.laser == s.laser
             && self.server_operator == s.server_operator
+            && self.show_desktop_hud_help == s.show_desktop_hud_help
             && self.in_session == dash_in_session_for_store(s)
             && self.inventory_live == dash_inventory_live_for_store(s)
             && self.room_save_enabled == s.room_save_enabled
@@ -907,6 +917,7 @@ impl SharedDashLogic {
         self.smooth_turn_label = s.smooth_turn_label.clone();
         self.laser = s.laser;
         self.server_operator = s.server_operator;
+        self.show_desktop_hud_help = s.show_desktop_hud_help;
         self.in_session = dash_in_session_for_store(s);
         self.inventory_live = dash_inventory_live_for_store(s);
         self.room_save_enabled = s.room_save_enabled;
@@ -1099,6 +1110,10 @@ impl SharedDashLogic {
         }
         if s.server_operator != self.server_operator {
             s.server_operator = self.server_operator;
+            changed = true;
+        }
+        if s.show_desktop_hud_help != self.show_desktop_hud_help {
+            s.show_desktop_hud_help = self.show_desktop_hud_help;
             changed = true;
         }
         if layout_changed || !s.open {

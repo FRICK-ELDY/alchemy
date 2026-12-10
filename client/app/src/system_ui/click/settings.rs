@@ -10,6 +10,7 @@ impl SystemUi {
     pub(super) fn click_settings(&mut self, hit: WidgetId) -> Option<UiAction> {
         Some(match hit {
             WidgetId::SettingsCatLocomotion
+            | WidgetId::SettingsCatInterface
             | WidgetId::SettingsCatLaser
             | WidgetId::SettingsCatVoice
             | WidgetId::SettingsCatConnection
@@ -18,6 +19,7 @@ impl SystemUi {
             | WidgetId::SettingsCatDebug => {
                 let cat = match hit {
                     WidgetId::SettingsCatLocomotion => SettingsCategory::Locomotion,
+                    WidgetId::SettingsCatInterface => SettingsCategory::Interface,
                     WidgetId::SettingsCatLaser => SettingsCategory::Laser,
                     WidgetId::SettingsCatVoice => SettingsCategory::Voice,
                     WidgetId::SettingsCatConnection => SettingsCategory::Connection,
@@ -37,6 +39,21 @@ impl SystemUi {
                 self.state.clear_settings_scrollbar_drag();
                 self.rebuild();
                 UiAction::None
+            }
+            WidgetId::SettingsDesktopHudHelpToggle => {
+                self.clear_settings_connection_focus();
+                self.state.show_desktop_hud_help = !self.state.show_desktop_hud_help;
+                self.mark_dash_chrome_dirty();
+                self.rebuild();
+                log::info!(
+                    "desktop hud help -> {}",
+                    if self.state.show_desktop_hud_help {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                );
+                UiAction::DesktopHudHelpChanged
             }
             WidgetId::TurnModeToggle => {
                 self.clear_settings_connection_focus();
