@@ -21,6 +21,15 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
+use super::binding::{
+    action_binding, comp_field_binding, comp_header_binding, decode_inspector_binding,
+    encode_hierarchy_binding, slot_attr_binding, InspectorSection, ACTION_ATTACH_LIGHT,
+    ACTION_ATTACH_MATERIAL, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY, ACTION_CLEAR_SELECTION,
+    ACTION_CLOSE_PANEL, ACTION_OPEN_ROOT, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE,
+    COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS, SLOT_ATTR_READY,
+    SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
+};
+use super::frame_view::{FrameViewPair, InspectorDraft};
 use super::glass::{
     card_payload, control_payload, shell_payload, shell_rect_inset, ACCENT, CARD_FILL, CHROME_FILL,
     CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE, DANGER, FIELD_FOCUS, FIELD_IDLE, MUTED, ROW_SELECT,
@@ -242,6 +251,12 @@ pub struct SpatialLensState {
     /// Right-pane content height in px from the last build (scroll upper bound · I-1).
     pub inspector_content_h: f32,
     pub selected_row: Option<u32>,
+    /// Selected entity ID (SSoT for selection across hierarchy refreshes · S3).
+    pub selected_entity_id: Option<u32>,
+    /// Active unsubmitted UI edit draft (never mutates Published `SceneStore` · S3).
+    pub draft: Option<InspectorDraft>,
+    /// UI-only collapsed component IDs (S3).
+    pub collapsed_components: std::collections::HashSet<u64>,
     pub hovered_binding: u32,
     /// Last panel-space hover UV (px) for left/right pane wheel scroll routing (I-1).
     pub last_hover_uv: Option<[f32; 2]>,
@@ -297,6 +312,9 @@ impl Default for SpatialLensState {
             inspector_scroll: 0.0,
             inspector_content_h: 0.0,
             selected_row: None,
+            selected_entity_id: None,
+            draft: None,
+            collapsed_components: std::collections::HashSet::new(),
             hovered_binding: 0,
             last_hover_uv: None,
             name_editing: false,
@@ -462,25 +480,28 @@ impl SpatialLensState {
     }
 
     /// Select a hierarchy row and reset right-pane transient state (scroll, Name edit, Attach popup).
-    /// Shared by mouse click and the F-key activation path so both behave the same (I-1).
+    /// Shared by mouse click and the F-key activation path so both behave the same (I-1 / S3).
     pub fn select_row(&mut self, row: u32, epoch: &EpochViewState) {
         self.selected_row = Some(row);
+        self.selected_entity_id = entity_id_for_row(epoch, row);
         self.inspector_scroll = 0.0;
         self.reset_transient_ui();
         epoch.set_xray_row(Some(row));
     }
 
-    /// Drop transient Name typing, Attach popup, and scalar scrub. Used on row change and when the
-    /// Lens hides, so nothing carries over to the next open / selection (I-1).
+    /// Drop transient Name typing, Attach popup, active draft, and scalar scrub. Used on row change
+    /// and when the Lens hides, so nothing carries over to the next open / selection (I-1 / S3).
     pub fn reset_transient_ui(&mut self) {
         self.name_editing = false;
         self.attach_menu_open = false;
         self.scalar_scrub = None;
+        self.draft = None;
     }
 
     /// Clear the right-pane target: drop selection, X-Ray, scrubs, and transient edit/menu state.
     fn clear_selection(&mut self, epoch: &EpochViewState) {
         self.selected_row = None;
+        self.selected_entity_id = None;
         self.inspector_scroll = 0.0;
         self.reset_transient_ui();
         epoch.set_xray_row(None);
@@ -630,70 +651,71 @@ impl SpatialLensState {
     }
 }
 
-/// Binding id layout: `1 + row_id` for hierarchy rows; `0x8000_0000 | field` for inspector.
+/// Binding id layout: structured bit layout from [`super::binding`] (S3 · §7.2).
 pub fn hierarchy_binding(row_id: u32) -> u32 {
-    row_id.saturating_add(1)
+    encode_hierarchy_binding(row_id)
 }
 
 pub fn decode_hierarchy_binding(binding: u32) -> Option<u32> {
-    if binding == 0 || (binding & 0x8000_0000) != 0 {
-        None
-    } else {
-        Some(binding - 1)
-    }
+    super::binding::decode_hierarchy_binding(binding)
 }
 
-pub const INSPECT_FIELD_POS_X: u32 = 0x8000_0001;
-pub const INSPECT_FIELD_POS_Y: u32 = 0x8000_0002;
-pub const INSPECT_FIELD_POS_Z: u32 = 0x8000_0003;
-pub const INSPECT_FIELD_READY: u32 = 0x8000_0004;
+pub const INSPECT_FIELD_POS_X: u32 = slot_attr_binding(SLOT_ATTR_POS, 0);
+pub const INSPECT_FIELD_POS_Y: u32 = slot_attr_binding(SLOT_ATTR_POS, 1);
+pub const INSPECT_FIELD_POS_Z: u32 = slot_attr_binding(SLOT_ATTR_POS, 2);
+pub const INSPECT_FIELD_READY: u32 = slot_attr_binding(SLOT_ATTR_READY, 0);
 
-/// Basic slot property bindings (I-1).
-pub const INSPECT_FIELD_NAME: u32 = 0x8000_0010;
-pub const INSPECT_FIELD_ACTIVE: u32 = 0x8000_0011;
-pub const INSPECT_FIELD_ROT_X: u32 = 0x8000_0020;
-pub const INSPECT_FIELD_ROT_Y: u32 = 0x8000_0021;
-pub const INSPECT_FIELD_ROT_Z: u32 = 0x8000_0022;
-pub const INSPECT_FIELD_SCALE_X: u32 = 0x8000_0030;
-pub const INSPECT_FIELD_SCALE_Y: u32 = 0x8000_0031;
-pub const INSPECT_FIELD_SCALE_Z: u32 = 0x8000_0032;
+/// Basic slot property bindings (structured S3 · §7.2).
+pub const INSPECT_FIELD_NAME: u32 = slot_attr_binding(SLOT_ATTR_NAME, 0);
+pub const INSPECT_FIELD_ACTIVE: u32 = slot_attr_binding(SLOT_ATTR_ACTIVE, 0);
+pub const INSPECT_FIELD_ROT_X: u32 = slot_attr_binding(SLOT_ATTR_ROT, 0);
+pub const INSPECT_FIELD_ROT_Y: u32 = slot_attr_binding(SLOT_ATTR_ROT, 1);
+pub const INSPECT_FIELD_ROT_Z: u32 = slot_attr_binding(SLOT_ATTR_ROT, 2);
+pub const INSPECT_FIELD_SCALE_X: u32 = slot_attr_binding(SLOT_ATTR_SCALE, 0);
+pub const INSPECT_FIELD_SCALE_Y: u32 = slot_attr_binding(SLOT_ATTR_SCALE, 1);
+pub const INSPECT_FIELD_SCALE_Z: u32 = slot_attr_binding(SLOT_ATTR_SCALE, 2);
 
-/// Panel / pane chrome action bindings (I-1).
-pub const INSPECT_ACTION_CLOSE_PANEL: u32 = 0x8000_0300;
-pub const INSPECT_ACTION_CLEAR_HIERARCHY: u32 = 0x8000_0301;
-pub const INSPECT_ACTION_OPEN_ROOT: u32 = 0x8000_0302;
-pub const INSPECT_ACTION_CLEAR_SELECTION: u32 = 0x8000_0303;
-pub const INSPECT_ACTION_TOGGLE_ATTACH_MENU: u32 = 0x8000_0304;
-pub const INSPECT_ACTION_ATTACH_MATERIAL: u32 = 0x8000_0305;
-pub const INSPECT_ACTION_ATTACH_LIGHT: u32 = 0x8000_0306;
+/// Panel / pane chrome action bindings (structured S3 · §7.2).
+pub const INSPECT_ACTION_CLOSE_PANEL: u32 = action_binding(ACTION_CLOSE_PANEL);
+pub const INSPECT_ACTION_CLEAR_HIERARCHY: u32 = action_binding(ACTION_CLEAR_HIERARCHY);
+pub const INSPECT_ACTION_OPEN_ROOT: u32 = action_binding(ACTION_OPEN_ROOT);
+pub const INSPECT_ACTION_CLEAR_SELECTION: u32 = action_binding(ACTION_CLEAR_SELECTION);
+pub const INSPECT_ACTION_TOGGLE_ATTACH_MENU: u32 = action_binding(ACTION_TOGGLE_ATTACH_MENU);
+pub const INSPECT_ACTION_ATTACH_MATERIAL: u32 = action_binding(ACTION_ATTACH_MATERIAL);
+pub const INSPECT_ACTION_ATTACH_LIGHT: u32 = action_binding(ACTION_ATTACH_LIGHT);
 /// Attach popup background (non-zero so clicks do not fall through to controls behind it).
-pub const INSPECT_ACTION_ATTACH_MENU_BG: u32 = 0x8000_0307;
+pub const INSPECT_ACTION_ATTACH_MENU_BG: u32 = action_binding(ACTION_ATTACH_MENU_BG);
 
-/// Component card collapse / remove binding ranges (up to 64 components per entity · I-1).
-pub const INSPECT_COMP_TOGGLE_BASE: u32 = 0x8000_1000;
-pub const INSPECT_COMP_REMOVE_BASE: u32 = 0x8000_1100;
-const MAX_COMPONENT_BINDINGS: u32 = 64;
+const MAX_COMPONENT_BINDINGS: u32 = 4096;
 
 #[inline]
 pub fn comp_toggle_binding(idx: usize) -> u32 {
-    INSPECT_COMP_TOGGLE_BASE + (idx as u32).min(MAX_COMPONENT_BINDINGS - 1)
+    comp_header_binding(
+        (idx as u32).min(MAX_COMPONENT_BINDINGS - 1) as u16,
+        COMP_HEADER_COLLAPSE,
+    )
 }
 
 #[inline]
 pub fn comp_remove_binding(idx: usize) -> u32 {
-    INSPECT_COMP_REMOVE_BASE + (idx as u32).min(MAX_COMPONENT_BINDINGS - 1)
+    comp_header_binding(
+        (idx as u32).min(MAX_COMPONENT_BINDINGS - 1) as u16,
+        COMP_HEADER_REMOVE,
+    )
 }
 
 #[inline]
 fn decode_comp_toggle_binding(binding: u32) -> Option<usize> {
-    let off = binding.checked_sub(INSPECT_COMP_TOGGLE_BASE)?;
-    (off < MAX_COMPONENT_BINDINGS).then_some(off as usize)
+    let dec = decode_inspector_binding(binding)?;
+    (dec.section == InspectorSection::ComponentHeader && dec.sub_slot == COMP_HEADER_COLLAPSE)
+        .then_some(dec.comp_slot as usize)
 }
 
 #[inline]
 fn decode_comp_remove_binding(binding: u32) -> Option<usize> {
-    let off = binding.checked_sub(INSPECT_COMP_REMOVE_BASE)?;
-    (off < MAX_COMPONENT_BINDINGS).then_some(off as usize)
+    let dec = decode_inspector_binding(binding)?;
+    (dec.section == InspectorSection::ComponentHeader && dec.sub_slot == COMP_HEADER_REMOVE)
+        .then_some(dec.comp_slot as usize)
 }
 
 /// Meters of world translation per Lens UV pixel while scrubbing (x00f2).
@@ -762,10 +784,10 @@ const TRANSFORM_READY_DESC: PropertyDescriptor = PropertyDescriptor {
 const TRANSFORM_SCHEMA: &[PropertyDescriptor] = &[TRANSFORM_POS_DESC, TRANSFORM_READY_DESC];
 
 /// Inspector binding IDs for Material component properties (R1-4; MSB `0x8000_0000` set).
-pub const INSPECT_FIELD_MAT_SHADER: u32 = 0x8000_0100;
-pub const INSPECT_FIELD_MAT_METALLIC: u32 = 0x8000_0101;
-pub const INSPECT_FIELD_MAT_ROUGHNESS: u32 = 0x8000_0102;
-pub const INSPECT_FIELD_MAT_EMISSIVE: u32 = 0x8000_0110;
+pub const INSPECT_FIELD_MAT_SHADER: u32 = comp_field_binding(0, 0, 0);
+pub const INSPECT_FIELD_MAT_METALLIC: u32 = comp_field_binding(0, 1, 0);
+pub const INSPECT_FIELD_MAT_ROUGHNESS: u32 = comp_field_binding(0, 2, 0);
+pub const INSPECT_FIELD_MAT_EMISSIVE: u32 = comp_field_binding(0, 3, 0);
 
 /// Built-in Material component schema descriptors (R1-4).
 pub const MATERIAL_SCHEMA: &[PropertyDescriptor] = &[
@@ -811,9 +833,9 @@ pub const MATERIAL_SCHEMA: &[PropertyDescriptor] = &[
 ];
 
 /// Inspector binding IDs for Light component properties (R1-4; MSB `0x8000_0000` set).
-pub const INSPECT_FIELD_LIGHT_KIND: u32 = 0x8000_0200;
-pub const INSPECT_FIELD_LIGHT_RANGE: u32 = 0x8000_0201;
-pub const INSPECT_FIELD_LIGHT_COLOR: u32 = 0x8000_0210;
+pub const INSPECT_FIELD_LIGHT_KIND: u32 = comp_field_binding(1, 0, 0);
+pub const INSPECT_FIELD_LIGHT_RANGE: u32 = comp_field_binding(1, 1, 0);
+pub const INSPECT_FIELD_LIGHT_COLOR: u32 = comp_field_binding(1, 2, 0);
 
 /// Built-in Light component schema descriptors (R1-4).
 pub const LIGHT_SCHEMA: &[PropertyDescriptor] = &[
@@ -957,8 +979,10 @@ pub fn scrub_selected_row(state: &mut SpatialLensState, epoch: &EpochViewState) 
     if let Some(row) = state.selected_row {
         if !row_is_live(epoch, row) {
             state.selected_row = None;
+            state.selected_entity_id = None;
             state.name_editing = false;
             state.attach_menu_open = false;
+            state.draft = None;
         }
     }
     let drop_scrub = state
@@ -1752,6 +1776,17 @@ fn push_inspector_fields(
     }
     // Content height independent of scroll (used for the scroll upper bound).
     y - (clip_top + 4.0 - scroll_y)
+}
+
+/// Pack Hierarchy window + optional Inspector into prims (panel 0) using a frozen [`FrameViewPair`].
+pub fn pack_personal_lens_with_frame(
+    state: &mut SpatialLensState,
+    _frame: &FrameViewPair,
+    epoch: &EpochViewState,
+    out_headers: &mut Vec<GpuPanelHeader>,
+    out_prims: &mut Vec<GpuUiPrim>,
+) -> usize {
+    pack_personal_lens(state, epoch, out_headers, out_prims)
 }
 
 /// Pack Hierarchy window + optional Inspector into prims (panel 0).

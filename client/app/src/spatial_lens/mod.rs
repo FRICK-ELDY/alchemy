@@ -15,8 +15,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod binding;
 pub mod brand;
 pub mod extract;
+pub mod frame_view;
 pub mod glass;
 pub mod gpu;
 pub mod hit;
@@ -30,9 +32,10 @@ pub mod shaders;
 
 pub use extract::{
     decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
-    pack_personal_lens, place_in_front_of_eye, row_is_live, scrub_selected_row,
-    InspectorScalarScrub, LiveMaterialLightState, SpatialLensState,
+    pack_personal_lens, pack_personal_lens_with_frame, place_in_front_of_eye, row_is_live,
+    scrub_selected_row, InspectorScalarScrub, LiveMaterialLightState, SpatialLensState,
 };
+pub use frame_view::{FrameViewPair, InspectorDraft};
 pub use glass::GlassColor;
 pub use gpu::{SpatialLensGpu, SurfaceCacheKey, Tier2GpuSlot};
 pub use hit::{canvas_uv_to_world_pos, pick_panel, ray_dash_canvas_uv};
