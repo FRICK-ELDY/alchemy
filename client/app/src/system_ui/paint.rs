@@ -77,6 +77,8 @@ pub struct DrawMeta {
 pub enum LabelText {
     Static(&'static str),
     Owned(String),
+    /// Shared immutable text (`Arc` clone per frame; no heap alloc on pack · I-1 Name field).
+    Shared(std::sync::Arc<str>),
 }
 
 impl LabelText {
@@ -85,6 +87,7 @@ impl LabelText {
         match self {
             Self::Static(s) => s,
             Self::Owned(s) => s.as_str(),
+            Self::Shared(s) => s,
         }
     }
 }
@@ -255,6 +258,47 @@ impl<'a> AdaptedViewBuilder<'a> {
         // Default chrome tone (mapped icons used to force TEXT at pack · x0141).
         let t = TEXT.rgba;
         self.push_icon_colored(rect, name, Color::rgba(t[0], t[1], t[2], t[3]));
+    }
+
+    /// Icon with explicit tint and explicit `binding_id` (0 = decorative for Spatial Lens).
+    pub fn push_icon_bound(
+        &mut self,
+        binding_id: u32,
+        rect: Rect,
+        name: &'static str,
+        color: Color,
+    ) {
+        let rect = match self.clip_rect(rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+        let key = NodeKey(binding_id);
+        let start = self.out.paint.prims.len() as u32;
+        self.out.paint.prims.push(PaintPrim {
+            key,
+            kind: PaintKind::GlyphRun,
+            rect: rect_xywh(rect),
+            color: to_ui_color(color),
+            radius_dp: 0.0,
+            border_dp: 0.0,
+            // Only hit-bearing icons (binding_id != 0) participate in hover fill resolution.
+            interactive_control: binding_id != 0,
+            base_color: to_ui_color(color),
+        });
+        self.out
+            .paint
+            .extras
+            .push(alchemy_ui_core::PaintExtra::None);
+        self.out.meta.push(DrawMeta {
+            clip: self.clip.map(rect_xywh),
+            icon: Some(name),
+            ..Default::default()
+        });
+        self.out.paint.ranges.push(PrimRange {
+            key,
+            start,
+            count: 1,
+        });
     }
 
     /// Icon with explicit tint (locked tabs use MUTED · x0141).

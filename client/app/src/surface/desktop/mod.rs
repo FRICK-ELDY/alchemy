@@ -72,7 +72,7 @@ use crate::spatial_lens::inspector_edit::{
     expected_hash_for_axis, publish_inspector_pos_commit, publish_inspector_pos_volatile,
 };
 use crate::spatial_lens::{
-    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_mat_light_binding,
+    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
     pack_personal_lens, place_in_front_of_eye, row_is_live, scrub_selected_row, HandLaserState,
     InspectorScalarScrub, InteractionLaserConfig, LaserCursorKind, QuadraticBezier3,
     SpatialLensGpu, SpatialLensState,
@@ -1324,7 +1324,7 @@ impl App {
                 let kind = if self.spatial_lens.scrub.is_some()
                     || self.spatial_lens.scalar_scrub.is_some()
                     || decode_inspector_pos_binding(self.spatial_lens.hovered_binding).is_some()
-                    || is_inspector_mat_light_binding(self.spatial_lens.hovered_binding)
+                    || is_inspector_scalar_binding(self.spatial_lens.hovered_binding)
                 {
                     LaserCursorKind::Slider
                 } else if self.spatial_lens.hovered_binding != 0 {
@@ -1524,6 +1524,7 @@ impl App {
             dt,
         );
         self.spatial_lens.hovered_binding = binding;
+        self.spatial_lens.last_hover_uv = hit.as_ref().map(|h| h.uv_px);
         // Scrub UV is independent of stickiness/press-lock: panel hit → live UV;
         // miss while primary held → last-good UV (never miss sentinel `[0,0]`).
         let panel_hit = hit.as_ref().map(|h| (h.uv_px, h.binding_id));
@@ -1576,26 +1577,30 @@ impl App {
     fn tick_inspector_scrub(&mut self, panel_hit: Option<([f32; 2], u32)>) {
         let rising = self.primary_down && !self.inspector_scrub_primary_was_down;
         self.inspector_scrub_primary_was_down = self.primary_down;
+        // Click outside the Lens: leave Name typing and close the Attach popup (I-1).
+        if rising && panel_hit.is_none() {
+            self.spatial_lens.finish_name_edit();
+            self.spatial_lens.attach_menu_open = false;
+        }
 
-        // R1-5: live Material / Light Enum click & Float scalar scrub.
+        // R1-5 / I-1: discrete UI clicks (Home / Clear / Hierarchy / Active / Name / Attach / Enum)
+        // and horizontal scalar scrub (Rotation / Scale / Material / Light).
         if self.primary_down {
             if self.spatial_lens.scalar_scrub.is_none()
                 && self.spatial_lens.scrub.is_none()
                 && rising
             {
                 if let Some((uv, binding)) = panel_hit {
+                    if self.spatial_lens.handle_click(binding, &self.shared.epoch) {
+                        return;
+                    }
                     let selected_entity = self
                         .spatial_lens
                         .selected_row
                         .and_then(|row| entity_id_for_row(&self.shared.epoch, row));
-                    if self
+                    if let Some(base_value) = self
                         .spatial_lens
-                        .live_mat_light
-                        .apply_enum_click(binding, selected_entity)
-                    {
-                        return;
-                    }
-                    if let Some(base_value) = self.spatial_lens.live_mat_light.scalar_value(binding)
+                        .scalar_value_for_binding(binding, selected_entity)
                     {
                         self.spatial_lens.scalar_scrub = Some(InspectorScalarScrub {
                             field_binding: binding,
@@ -1609,8 +1614,13 @@ impl App {
             if let Some(s) = self.spatial_lens.scalar_scrub {
                 if let Some((uv, _)) = panel_hit {
                     let du_px = uv[0] - s.start_u;
-                    self.spatial_lens.live_mat_light.apply_scalar_drag(
+                    let selected_entity = self
+                        .spatial_lens
+                        .selected_row
+                        .and_then(|row| entity_id_for_row(&self.shared.epoch, row));
+                    self.spatial_lens.apply_scalar_drag_for_binding(
                         s.field_binding,
+                        selected_entity,
                         s.base_value,
                         du_px,
                     );
@@ -1790,8 +1800,7 @@ impl App {
                 if let Some(prev) = self.spatial_lens.scrub.take() {
                     self.shared.pending_local.clear(prev.entity_id);
                 }
-                self.spatial_lens.selected_row = Some(row);
-                self.shared.epoch.set_xray_row(Some(row));
+                self.spatial_lens.select_row(row, &self.shared.epoch);
                 log::info!("spatial_lens select row={row}");
             }
         }
@@ -1989,7 +1998,9 @@ impl App {
         self.update_grab_hold();
 
         // Context radial must not suppress locomotion (unlike Dash · x00ce).
-        let dash_open = self.ui.state.open;
+        // Dash and the Lens Name field both own the keyboard: no locomotion / action buttons
+        // while Name is being typed (I-1). Movement keys are still tracked in `keys_down`.
+        let dash_open = self.ui.state.open || self.spatial_lens.is_editing_name();
         let (eye, look) = self.eye_and_look();
         // One look→aim map per frame for Intent + prediction (#307 review).
         let held_world_aim = self
@@ -2474,9 +2485,8 @@ impl ApplicationHandler for App {
                         }
                     };
                     if steps != 0 {
-                        // Clamp happens inside the next `pack_personal_lens` walk.
-                        let next = self.spatial_lens.hierarchy_scroll as isize + steps;
-                        self.spatial_lens.hierarchy_scroll = next.max(0) as usize;
+                        // Route to left (Hierarchy) or right (Inspector) pane based on hover UV (I-1).
+                        self.spatial_lens.scroll_at_hover(steps);
                         // Open-frame `fresh_pack` would skip that walk — force a pack next tick.
                         self.spatial_lens_fresh_pack = false;
                     }
@@ -2629,6 +2639,7 @@ impl ApplicationHandler for App {
                             && self.owns_input()
                             && !shortcut_chord
                             && !self.ui.accepts_text_input()
+                            && !self.spatial_lens.is_editing_name()
                         {
                             use crate::system_ui::voice_ui::{self, VoiceUiOp};
                             use crate::voice_control::TalkMode;
@@ -2663,6 +2674,31 @@ impl ApplicationHandler for App {
                             }
                             _ => {}
                         }
+                    }
+                    // Name field capture (I-1): consume key *presses* only. Releases fall through so
+                    // held-key state (movement, PTT, grab) still clears when the key is let go.
+                    if pressed
+                        && !is_synthetic
+                        && !shortcut_chord
+                        && self.owns_input()
+                        && !self.ui.state.open
+                        && self.spatial_lens.is_editing_name()
+                    {
+                        match code {
+                            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape => {
+                                self.spatial_lens.finish_name_edit();
+                            }
+                            KeyCode::Backspace => {
+                                self.spatial_lens.on_name_backspace(&self.shared.epoch);
+                            }
+                            _ => {
+                                if let Some(text) = event.text.as_deref() {
+                                    self.spatial_lens
+                                        .on_name_text_input(text, &self.shared.epoch);
+                                }
+                            }
+                        }
+                        return;
                     }
                     if pressed && !event.repeat && code == KeyCode::F8 {
                         self.toggle_hotswitch_manual();
@@ -2732,6 +2768,7 @@ impl ApplicationHandler for App {
                             if let Some(prev) = self.spatial_lens.scrub.take() {
                                 self.shared.pending_local.clear(prev.entity_id);
                             }
+                            self.spatial_lens.reset_transient_ui();
                             self.inspector_scrub_primary_was_down = false;
                             self.spatial_headers.clear();
                             self.spatial_prims.clear();

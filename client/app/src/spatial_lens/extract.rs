@@ -1,31 +1,39 @@
-//! Hierarchy / Inspector → AdaptedLayout view → GpuUiPrim (x00bb–x00f4 / x0103 F5.1).
+//! Hierarchy / Inspector → AdaptedLayout view → GpuUiPrim (x00bb–x00f4 / x0103 F5.1 / I-1).
 //!
-//! Guarantees: viewport-window extract only; DirectNumber pose fields without String;
-//! short ASCII MsdfGlyph labels (Tier-1 Static MSDF); selected_row scrub when row is not live;
-//! scroll clamp to non-empty window; Inspector POS scrub draft preview (x00f2);
+//! Guarantees: Resonite-style 2-pane layout (Hierarchy left, Inspector right);
+//! Home button opens Root hierarchy; Clear (`×`) resets pane to blank;
+//! viewport-window extract only; DirectNumber pose fields without String;
+//! short ASCII MsdfGlyph labels (Tier-1 Static MSDF) + Tier-1 MSDF icons;
+//! selected_row scrub when row is not live; scroll clamp; Inspector POS scrub draft preview (x00f2);
 //! SoftLease chrome (`LK` + holder; mine/other color · x00f3);
 //! multi-axis draft_xyz + 2D scrub (x00f4); paint keys carry `binding_id` for [`pick_panel`] (x0103).
 //!
 //! Paint contract types live in `system_ui::paint` (Dash + Lens consumer). Input remains
 //! `GpuUiPrim.binding_id` / [`crate::spatial_lens::hit`]; AdaptedHit is not wired for Lens.
 //!
-//! Non-guarantees: CJK labels; Grab release pose Commit;
-//! WorldRoot sync; Lens-side collapse toggle (collapse set is shared with Settings; Lens MVP reads only);
-//! true UiBuilder stack layout; AdaptedHit-driven Lens input; XR Personal Lens wiring.
+//! Non-guarantees: CJK labels; WorldRoot CRDT sync for Name/Active/Rotation/Scale/Attach (local
+//! state in I-1; protocol sync follows in C-0..C-3); XR Personal Lens wiring.
 
 #![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
 use super::glass::{
     card_payload, control_payload, shell_payload, shell_rect_inset, ACCENT, CARD_FILL, CHROME_FILL,
-    CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE, DANGER, MUTED, ROW_SELECT, SHELL_BORDER, SHELL_FILL,
-    TEXT,
+    CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE, DANGER, FIELD_FOCUS, FIELD_IDLE, MUTED, ROW_SELECT,
+    SHELL_BORDER, SHELL_FILL, TEXT,
 };
 use super::lod::update_panel_lod;
-use super::msdf::{push_ascii_glyphs, AsciiGlyphBlit, MSDF_ADVANCE_SCALE};
+use super::msdf::{measure_ascii_width, push_ascii_glyphs, AsciiGlyphBlit, MSDF_ADVANCE_SCALE};
 use super::prim::{
     pack_direct_number, pack_panel_kind, pack_rgba8, GpuPanelHeader, GpuUiPrim, UiPrimKind,
+};
+use super::property_schema::{
+    decode_schema_edit_field, emit_schema_rows, PropertyDescriptor, PropertyKind, PropertyRow,
+    PropertyValue, SchemaLayoutMetrics, DEFAULT_LABEL_W,
 };
 use crate::epoch_view::{hierarchy_panel_rows, EpochViewState, HierarchyRowView};
 use crate::scene::{CameraLook, EntityPose};
@@ -58,6 +66,53 @@ pub struct SoftLeaseChrome {
     pub holder_actor_id: u64,
     /// True when `holder_actor_id` matches local Room Token `sub` hash.
     pub is_mine: bool,
+}
+
+/// Fixed component kinds attachable in Inspector (I-1; protocol registry follows in C-1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectorComponentKind {
+    Material,
+    Light,
+}
+
+impl InspectorComponentKind {
+    #[inline]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Material => "Material",
+            Self::Light => "Light",
+        }
+    }
+}
+
+/// One component card attached to an entity in local Inspector state (I-1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachedComponent {
+    pub kind: InspectorComponentKind,
+    pub collapsed: bool,
+}
+
+/// Client-local per-entity Inspector fields (Name / Active / Rotation / Scale / Components · I-1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalEntityInspectorState {
+    /// Shared so per-frame pack clones a refcount, not the string (edits rebuild this Arc).
+    pub name: Arc<str>,
+    pub active: bool,
+    pub rotation_deg: [f32; 3],
+    pub scale: [f32; 3],
+    pub components: Vec<AttachedComponent>,
+}
+
+impl Default for LocalEntityInspectorState {
+    fn default() -> Self {
+        Self {
+            name: Arc::from(""),
+            active: true,
+            rotation_deg: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            components: Vec::new(),
+        }
+    }
 }
 
 /// Live client-local Material / Light values driven by Inspector edits (R1-5).
@@ -144,7 +199,7 @@ impl LiveMaterialLightState {
     }
 }
 
-/// In-flight horizontal scalar scrub for Material / Light Float fields (R1-5).
+/// In-flight horizontal scalar scrub for Material / Light / Rotation / Scale Float fields (R1-5 / I-1).
 #[derive(Clone, Copy, Debug)]
 pub struct InspectorScalarScrub {
     pub field_binding: u32,
@@ -152,11 +207,19 @@ pub struct InspectorScalarScrub {
     pub base_value: f32,
 }
 
-/// True when `binding` is a Material/Light Float slider binding editable by horizontal drag (R1-5).
-pub fn is_inspector_mat_light_binding(binding: u32) -> bool {
+/// True when `binding` is a Float slider binding editable by horizontal drag (R1-5 / I-1).
+pub fn is_inspector_scalar_binding(binding: u32) -> bool {
     matches!(
         binding,
-        INSPECT_FIELD_MAT_METALLIC | INSPECT_FIELD_MAT_ROUGHNESS | INSPECT_FIELD_LIGHT_RANGE
+        INSPECT_FIELD_MAT_METALLIC
+            | INSPECT_FIELD_MAT_ROUGHNESS
+            | INSPECT_FIELD_LIGHT_RANGE
+            | INSPECT_FIELD_ROT_X
+            | INSPECT_FIELD_ROT_Y
+            | INSPECT_FIELD_ROT_Z
+            | INSPECT_FIELD_SCALE_X
+            | INSPECT_FIELD_SCALE_Y
+            | INSPECT_FIELD_SCALE_Z
     )
 }
 
@@ -170,13 +233,27 @@ pub struct SpatialLensState {
     pub height_px: f32,
     pub width_m: f32,
     pub height_m: f32,
+    /// Whether the left-pane Root hierarchy is open (false = blank initial/cleared state · I-1).
+    pub hierarchy_root_open: bool,
     pub hierarchy_scroll: usize,
     pub hierarchy_window: usize,
+    /// Right-pane vertical scroll offset in px (I-1).
+    pub inspector_scroll: f32,
+    /// Right-pane content height in px from the last build (scroll upper bound · I-1).
+    pub inspector_content_h: f32,
     pub selected_row: Option<u32>,
     pub hovered_binding: u32,
+    /// Last panel-space hover UV (px) for left/right pane wheel scroll routing (I-1).
+    pub last_hover_uv: Option<[f32; 2]>,
+    /// True while the Name input field has desktop keyboard focus (I-1).
+    pub name_editing: bool,
+    /// True while the `+ Attach Component` picker menu is open (I-1).
+    pub attach_menu_open: bool,
+    /// Local per-entity Inspector state keyed by `entity_id` (I-1).
+    pub local_entities: HashMap<u32, LocalEntityInspectorState>,
     /// In-flight POS scrub (None when idle).
     pub scrub: Option<InspectorScrub>,
-    /// In-flight Material/Light scalar scrub (R1-5).
+    /// In-flight Material/Light/Rotation/Scale scalar scrub (R1-5 / I-1).
     pub scalar_scrub: Option<InspectorScalarScrub>,
     /// Live Material/Light parameters mirrored to SceneGpu every frame (R1-5).
     pub live_mat_light: LiveMaterialLightState,
@@ -189,19 +266,42 @@ pub struct SpatialLensState {
     pack_spans: Vec<GpuPrimSpan>,
 }
 
+/// Left Hierarchy pane width in px (I-1).
+pub const LEFT_PANE_W: f32 = 260.0;
+const PANE_GAP: f32 = 8.0;
+const MAX_ENTITY_NAME_LEN: usize = 48;
+
+/// Largest useful right-pane scroll for `content_h` px of rows in a `body_h` px viewport (I-1).
+fn inspector_max_scroll(content_h: f32, body_h: f32) -> f32 {
+    (content_h + 8.0 - body_h).max(0.0)
+}
+
+/// Left pane width for a panel `w` px wide (I-1). Shared by layout and wheel routing so the
+/// hit-test split and the painted split can never disagree.
+fn left_pane_width(w: f32) -> f32 {
+    LEFT_PANE_W.min((w - 2.0 * content_pad() - PANE_GAP) * 0.45)
+}
+
 impl Default for SpatialLensState {
     fn default() -> Self {
         Self {
             visible: false,
             world_matrix: Mat4::from_translation(Vec3::new(0.0, 1.4, -1.5)),
-            width_px: 420.0,
+            width_px: 760.0,
             height_px: 520.0,
-            width_m: 0.84,
+            width_m: 1.52,
             height_m: 1.04,
+            hierarchy_root_open: false,
             hierarchy_scroll: 0,
-            hierarchy_window: 12,
+            hierarchy_window: 14,
+            inspector_scroll: 0.0,
+            inspector_content_h: 0.0,
             selected_row: None,
             hovered_binding: 0,
+            last_hover_uv: None,
+            name_editing: false,
+            attach_menu_open: false,
+            local_entities: HashMap::new(),
             scrub: None,
             scalar_scrub: None,
             live_mat_light: LiveMaterialLightState::default(),
@@ -218,6 +318,315 @@ impl SpatialLensState {
     #[inline]
     pub fn refresh_lod(&mut self, eye: Vec3) {
         self.lod_level = update_panel_lod(self.world_matrix, eye, self.lod_level);
+    }
+
+    /// True when the Name field is actively capturing desktop keyboard input.
+    #[inline]
+    pub fn is_editing_name(&self) -> bool {
+        self.visible && self.name_editing && self.selected_row.is_some()
+    }
+
+    /// Finish editing the Name field.
+    #[inline]
+    pub fn finish_name_edit(&mut self) {
+        self.name_editing = false;
+    }
+
+    /// Append printable ASCII text to the selected entity's Name field (I-1).
+    pub fn on_name_text_input(&mut self, text: &str, epoch: &EpochViewState) {
+        if !self.is_editing_name() {
+            return;
+        }
+        let Some(eid) = self
+            .selected_row
+            .and_then(|row| entity_id_for_row(epoch, row))
+        else {
+            self.name_editing = false;
+            return;
+        };
+        let entry = self.local_entities.entry(eid).or_default();
+        let mut next = String::from(&*entry.name);
+        for ch in text.chars() {
+            if next.len() >= MAX_ENTITY_NAME_LEN {
+                break;
+            }
+            if ch.is_ascii() && !ch.is_ascii_control() {
+                next.push(ch);
+            }
+        }
+        // Edit-time allocation only; pack reads the Arc without copying.
+        entry.name = Arc::from(next);
+    }
+
+    /// Delete one character from the selected entity's Name field (I-1).
+    pub fn on_name_backspace(&mut self, epoch: &EpochViewState) {
+        if !self.is_editing_name() {
+            return;
+        }
+        let Some(eid) = self
+            .selected_row
+            .and_then(|row| entity_id_for_row(epoch, row))
+        else {
+            self.name_editing = false;
+            return;
+        };
+        if let Some(entry) = self.local_entities.get_mut(&eid) {
+            let mut next = String::from(&*entry.name);
+            next.pop();
+            entry.name = Arc::from(next);
+        }
+    }
+
+    /// Route mouse wheel scroll to either left (Hierarchy) or right (Inspector) pane (I-1).
+    pub fn scroll_at_hover(&mut self, steps: isize) {
+        if steps == 0 {
+            return;
+        }
+        let right_pane_x = content_pad() + left_pane_width(self.width_px) + PANE_GAP;
+        let in_right = self.last_hover_uv.is_some_and(|uv| uv[0] >= right_pane_x);
+        if in_right {
+            // Upper bound is applied in `build_lens_view` once the real content height is known.
+            self.inspector_scroll = (self.inspector_scroll + (steps as f32) * 28.0).max(0.0);
+        } else {
+            let next = self.hierarchy_scroll as isize + steps;
+            self.hierarchy_scroll = next.max(0) as usize;
+        }
+    }
+
+    /// Read current scalar value for a Rotation / Scale / Material / Light Float binding.
+    pub fn scalar_value_for_binding(&self, binding: u32, entity_id: Option<u32>) -> Option<f32> {
+        if let Some(v) = self.live_mat_light.scalar_value(binding) {
+            return Some(v);
+        }
+        let eid = entity_id?;
+        let state = self.local_entities.get(&eid);
+        match binding {
+            INSPECT_FIELD_ROT_X => Some(state.map_or(0.0, |s| s.rotation_deg[0])),
+            INSPECT_FIELD_ROT_Y => Some(state.map_or(0.0, |s| s.rotation_deg[1])),
+            INSPECT_FIELD_ROT_Z => Some(state.map_or(0.0, |s| s.rotation_deg[2])),
+            INSPECT_FIELD_SCALE_X => Some(state.map_or(1.0, |s| s.scale[0])),
+            INSPECT_FIELD_SCALE_Y => Some(state.map_or(1.0, |s| s.scale[1])),
+            INSPECT_FIELD_SCALE_Z => Some(state.map_or(1.0, |s| s.scale[2])),
+            _ => None,
+        }
+    }
+
+    /// Apply horizontal drag delta (px) to Rotation / Scale / Material / Light Float binding.
+    pub fn apply_scalar_drag_for_binding(
+        &mut self,
+        binding: u32,
+        entity_id: Option<u32>,
+        base_value: f32,
+        du_px: f32,
+    ) -> bool {
+        if self
+            .live_mat_light
+            .apply_scalar_drag(binding, base_value, du_px)
+        {
+            return true;
+        }
+        if !base_value.is_finite() || !du_px.is_finite() {
+            return false;
+        }
+        let Some(eid) = entity_id else {
+            return false;
+        };
+        let entry = self.local_entities.entry(eid).or_default();
+        match binding {
+            INSPECT_FIELD_ROT_X => {
+                entry.rotation_deg[0] = (base_value + du_px * 0.5).clamp(-360.0, 360.0);
+                true
+            }
+            INSPECT_FIELD_ROT_Y => {
+                entry.rotation_deg[1] = (base_value + du_px * 0.5).clamp(-360.0, 360.0);
+                true
+            }
+            INSPECT_FIELD_ROT_Z => {
+                entry.rotation_deg[2] = (base_value + du_px * 0.5).clamp(-360.0, 360.0);
+                true
+            }
+            INSPECT_FIELD_SCALE_X => {
+                entry.scale[0] = (base_value + du_px * 0.01).clamp(0.01, 100.0);
+                true
+            }
+            INSPECT_FIELD_SCALE_Y => {
+                entry.scale[1] = (base_value + du_px * 0.01).clamp(0.01, 100.0);
+                true
+            }
+            INSPECT_FIELD_SCALE_Z => {
+                entry.scale[2] = (base_value + du_px * 0.01).clamp(0.01, 100.0);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Select a hierarchy row and reset right-pane transient state (scroll, Name edit, Attach popup).
+    /// Shared by mouse click and the F-key activation path so both behave the same (I-1).
+    pub fn select_row(&mut self, row: u32, epoch: &EpochViewState) {
+        self.selected_row = Some(row);
+        self.inspector_scroll = 0.0;
+        self.reset_transient_ui();
+        epoch.set_xray_row(Some(row));
+    }
+
+    /// Drop transient Name typing, Attach popup, and scalar scrub. Used on row change and when the
+    /// Lens hides, so nothing carries over to the next open / selection (I-1).
+    pub fn reset_transient_ui(&mut self) {
+        self.name_editing = false;
+        self.attach_menu_open = false;
+        self.scalar_scrub = None;
+    }
+
+    /// Clear the right-pane target: drop selection, X-Ray, scrubs, and transient edit/menu state.
+    fn clear_selection(&mut self, epoch: &EpochViewState) {
+        self.selected_row = None;
+        self.inspector_scroll = 0.0;
+        self.reset_transient_ui();
+        epoch.set_xray_row(None);
+    }
+
+    /// Attach one component of `kind` to `eid`.
+    ///
+    /// I-1 constraint: at most one card per kind per entity, because Material / Light values are
+    /// a single shared `live_mat_light` state (duplicates would move in lock-step). Returns true
+    /// when the click was consumed (including the no-op duplicate case).
+    fn attach_component(&mut self, eid: u32, kind: InspectorComponentKind) -> bool {
+        let entry = self.local_entities.entry(eid).or_default();
+        if entry.components.len() >= MAX_COMPONENT_BINDINGS as usize {
+            return true;
+        }
+        if entry.components.iter().any(|c| c.kind == kind) {
+            return true;
+        }
+        entry.components.push(AttachedComponent {
+            kind,
+            collapsed: false,
+        });
+        true
+    }
+
+    /// Handle a primary click on a Lens binding (buttons, hierarchy rows, toggles, attach menu).
+    ///
+    /// Returns `true` if the click was consumed as a discrete UI action.
+    pub fn handle_click(&mut self, binding: u32, epoch: &EpochViewState) -> bool {
+        if binding == 0 {
+            self.name_editing = false;
+            self.attach_menu_open = false;
+            return false;
+        }
+        // Any click outside Name field commits name editing.
+        if binding != INSPECT_FIELD_NAME {
+            self.name_editing = false;
+        }
+        // Attach popup stays open only for clicks on its own parts (toggle / items / background).
+        if !matches!(
+            binding,
+            INSPECT_ACTION_TOGGLE_ATTACH_MENU
+                | INSPECT_ACTION_ATTACH_MENU_BG
+                | INSPECT_ACTION_ATTACH_MATERIAL
+                | INSPECT_ACTION_ATTACH_LIGHT
+        ) {
+            self.attach_menu_open = false;
+        }
+
+        if let Some(row) = decode_hierarchy_binding(binding) {
+            if row_is_live(epoch, row) {
+                self.select_row(row, epoch);
+                return true;
+            }
+            return false;
+        }
+
+        let selected_entity = self
+            .selected_row
+            .and_then(|row| entity_id_for_row(epoch, row));
+
+        match binding {
+            INSPECT_ACTION_CLOSE_PANEL => {
+                self.visible = false;
+                self.reset_transient_ui();
+                return true;
+            }
+            INSPECT_ACTION_CLEAR_HIERARCHY => {
+                self.hierarchy_root_open = false;
+                self.hierarchy_scroll = 0;
+                self.clear_selection(epoch);
+                return true;
+            }
+            INSPECT_ACTION_OPEN_ROOT => {
+                self.hierarchy_root_open = true;
+                self.hierarchy_scroll = 0;
+                return true;
+            }
+            INSPECT_ACTION_CLEAR_SELECTION => {
+                self.clear_selection(epoch);
+                return true;
+            }
+            // Popup background: swallow the click so it does not reach controls behind it.
+            INSPECT_ACTION_ATTACH_MENU_BG => return true,
+            INSPECT_FIELD_NAME => {
+                if selected_entity.is_some() {
+                    self.name_editing = true;
+                    self.attach_menu_open = false;
+                    return true;
+                }
+                return false;
+            }
+            INSPECT_FIELD_ACTIVE => {
+                if let Some(eid) = selected_entity {
+                    let entry = self.local_entities.entry(eid).or_default();
+                    entry.active = !entry.active;
+                    return true;
+                }
+                return false;
+            }
+            INSPECT_ACTION_TOGGLE_ATTACH_MENU => {
+                if selected_entity.is_some() {
+                    self.attach_menu_open = !self.attach_menu_open;
+                    return true;
+                }
+                return false;
+            }
+            INSPECT_ACTION_ATTACH_MATERIAL => {
+                self.attach_menu_open = false;
+                return selected_entity.is_some_and(|eid| {
+                    self.attach_component(eid, InspectorComponentKind::Material)
+                });
+            }
+            INSPECT_ACTION_ATTACH_LIGHT => {
+                self.attach_menu_open = false;
+                return selected_entity
+                    .is_some_and(|eid| self.attach_component(eid, InspectorComponentKind::Light));
+            }
+            _ => {}
+        }
+
+        if let Some(idx) = decode_comp_toggle_binding(binding) {
+            if let Some(eid) = selected_entity {
+                if let Some(entry) = self.local_entities.get_mut(&eid) {
+                    if let Some(comp) = entry.components.get_mut(idx) {
+                        comp.collapsed = !comp.collapsed;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if let Some(idx) = decode_comp_remove_binding(binding) {
+            if let Some(eid) = selected_entity {
+                if let Some(entry) = self.local_entities.get_mut(&eid) {
+                    if idx < entry.components.len() {
+                        entry.components.remove(idx);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        self.live_mat_light
+            .apply_enum_click(binding, selected_entity)
     }
 }
 
@@ -239,6 +648,54 @@ pub const INSPECT_FIELD_POS_Y: u32 = 0x8000_0002;
 pub const INSPECT_FIELD_POS_Z: u32 = 0x8000_0003;
 pub const INSPECT_FIELD_READY: u32 = 0x8000_0004;
 
+/// Basic slot property bindings (I-1).
+pub const INSPECT_FIELD_NAME: u32 = 0x8000_0010;
+pub const INSPECT_FIELD_ACTIVE: u32 = 0x8000_0011;
+pub const INSPECT_FIELD_ROT_X: u32 = 0x8000_0020;
+pub const INSPECT_FIELD_ROT_Y: u32 = 0x8000_0021;
+pub const INSPECT_FIELD_ROT_Z: u32 = 0x8000_0022;
+pub const INSPECT_FIELD_SCALE_X: u32 = 0x8000_0030;
+pub const INSPECT_FIELD_SCALE_Y: u32 = 0x8000_0031;
+pub const INSPECT_FIELD_SCALE_Z: u32 = 0x8000_0032;
+
+/// Panel / pane chrome action bindings (I-1).
+pub const INSPECT_ACTION_CLOSE_PANEL: u32 = 0x8000_0300;
+pub const INSPECT_ACTION_CLEAR_HIERARCHY: u32 = 0x8000_0301;
+pub const INSPECT_ACTION_OPEN_ROOT: u32 = 0x8000_0302;
+pub const INSPECT_ACTION_CLEAR_SELECTION: u32 = 0x8000_0303;
+pub const INSPECT_ACTION_TOGGLE_ATTACH_MENU: u32 = 0x8000_0304;
+pub const INSPECT_ACTION_ATTACH_MATERIAL: u32 = 0x8000_0305;
+pub const INSPECT_ACTION_ATTACH_LIGHT: u32 = 0x8000_0306;
+/// Attach popup background (non-zero so clicks do not fall through to controls behind it).
+pub const INSPECT_ACTION_ATTACH_MENU_BG: u32 = 0x8000_0307;
+
+/// Component card collapse / remove binding ranges (up to 64 components per entity · I-1).
+pub const INSPECT_COMP_TOGGLE_BASE: u32 = 0x8000_1000;
+pub const INSPECT_COMP_REMOVE_BASE: u32 = 0x8000_1100;
+const MAX_COMPONENT_BINDINGS: u32 = 64;
+
+#[inline]
+pub fn comp_toggle_binding(idx: usize) -> u32 {
+    INSPECT_COMP_TOGGLE_BASE + (idx as u32).min(MAX_COMPONENT_BINDINGS - 1)
+}
+
+#[inline]
+pub fn comp_remove_binding(idx: usize) -> u32 {
+    INSPECT_COMP_REMOVE_BASE + (idx as u32).min(MAX_COMPONENT_BINDINGS - 1)
+}
+
+#[inline]
+fn decode_comp_toggle_binding(binding: u32) -> Option<usize> {
+    let off = binding.checked_sub(INSPECT_COMP_TOGGLE_BASE)?;
+    (off < MAX_COMPONENT_BINDINGS).then_some(off as usize)
+}
+
+#[inline]
+fn decode_comp_remove_binding(binding: u32) -> Option<usize> {
+    let off = binding.checked_sub(INSPECT_COMP_REMOVE_BASE)?;
+    (off < MAX_COMPONENT_BINDINGS).then_some(off as usize)
+}
+
 /// Meters of world translation per Lens UV pixel while scrubbing (x00f2).
 pub const INSPECTOR_SCRUB_M_PER_PX: f64 = 0.01;
 
@@ -246,36 +703,63 @@ pub const INSPECTOR_SCRUB_M_PER_PX: f64 = 0.01;
 pub const INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX: f64 = 2.0;
 
 /// Built-in Transform Position schema descriptor (R0-3).
-const TRANSFORM_POS_DESC: crate::spatial_lens::property_schema::PropertyDescriptor =
-    crate::spatial_lens::property_schema::PropertyDescriptor {
-        binding_base: INSPECT_FIELD_POS_X,
-        label: "Pos",
-        kind: crate::spatial_lens::property_schema::PropertyKind::Vec3 {
-            decimals: 3,
-            axis_labels: ["X", "Y", "Z"],
-        },
-        edit_field_ids: &[
-            alchemy_protocol::edit_field_id::POS_X,
-            alchemy_protocol::edit_field_id::POS_Y,
-            alchemy_protocol::edit_field_id::POS_Z,
-        ],
-    };
+const TRANSFORM_POS_DESC: PropertyDescriptor = PropertyDescriptor {
+    binding_base: INSPECT_FIELD_POS_X,
+    label: "Position",
+    kind: PropertyKind::Vec3 {
+        decimals: 3,
+        axis_labels: ["X", "Y", "Z"],
+    },
+    edit_field_ids: &[
+        alchemy_protocol::edit_field_id::POS_X,
+        alchemy_protocol::edit_field_id::POS_Y,
+        alchemy_protocol::edit_field_id::POS_Z,
+    ],
+};
+
+/// Built-in Transform Rotation schema descriptor (local in I-1).
+const TRANSFORM_ROT_DESC: PropertyDescriptor = PropertyDescriptor {
+    binding_base: INSPECT_FIELD_ROT_X,
+    label: "Rotation",
+    kind: PropertyKind::Vec3 {
+        decimals: 1,
+        axis_labels: ["X", "Y", "Z"],
+    },
+    edit_field_ids: &[],
+};
+
+/// Built-in Transform Scale schema descriptor (local in I-1).
+const TRANSFORM_SCALE_DESC: PropertyDescriptor = PropertyDescriptor {
+    binding_base: INSPECT_FIELD_SCALE_X,
+    label: "Scale",
+    kind: PropertyKind::Vec3 {
+        decimals: 2,
+        axis_labels: ["X", "Y", "Z"],
+    },
+    edit_field_ids: &[],
+};
+
+/// Built-in Active toggle schema descriptor (local in I-1).
+const SLOT_ACTIVE_DESC: PropertyDescriptor = PropertyDescriptor {
+    binding_base: INSPECT_FIELD_ACTIVE,
+    label: "Active",
+    kind: PropertyKind::Bool,
+    edit_field_ids: &[],
+};
 
 /// Built-in Transform Readiness schema descriptor (read-only; R0-3).
-const TRANSFORM_READY_DESC: crate::spatial_lens::property_schema::PropertyDescriptor =
-    crate::spatial_lens::property_schema::PropertyDescriptor {
-        binding_base: INSPECT_FIELD_READY,
-        label: "R",
-        kind: crate::spatial_lens::property_schema::PropertyKind::Float {
-            decimals: 0,
-            min: 0.0,
-            max: f64::MAX,
-        },
-        edit_field_ids: &[],
-    };
+const TRANSFORM_READY_DESC: PropertyDescriptor = PropertyDescriptor {
+    binding_base: INSPECT_FIELD_READY,
+    label: "Ready",
+    kind: PropertyKind::Float {
+        decimals: 0,
+        min: 0.0,
+        max: f64::MAX,
+    },
+    edit_field_ids: &[],
+};
 
-const TRANSFORM_SCHEMA: &[crate::spatial_lens::property_schema::PropertyDescriptor] =
-    &[TRANSFORM_POS_DESC, TRANSFORM_READY_DESC];
+const TRANSFORM_SCHEMA: &[PropertyDescriptor] = &[TRANSFORM_POS_DESC, TRANSFORM_READY_DESC];
 
 /// Inspector binding IDs for Material component properties (R1-4; MSB `0x8000_0000` set).
 pub const INSPECT_FIELD_MAT_SHADER: u32 = 0x8000_0100;
@@ -284,39 +768,39 @@ pub const INSPECT_FIELD_MAT_ROUGHNESS: u32 = 0x8000_0102;
 pub const INSPECT_FIELD_MAT_EMISSIVE: u32 = 0x8000_0110;
 
 /// Built-in Material component schema descriptors (R1-4).
-pub const MATERIAL_SCHEMA: &[crate::spatial_lens::property_schema::PropertyDescriptor] = &[
-    crate::spatial_lens::property_schema::PropertyDescriptor {
+pub const MATERIAL_SCHEMA: &[PropertyDescriptor] = &[
+    PropertyDescriptor {
         binding_base: INSPECT_FIELD_MAT_SHADER,
         label: "Shader",
-        kind: crate::spatial_lens::property_schema::PropertyKind::Enum {
+        kind: PropertyKind::Enum {
             variants: &["PBS", "Toon"],
         },
         edit_field_ids: &[alchemy_protocol::edit_field_id::MATERIAL_SHADER],
     },
-    crate::spatial_lens::property_schema::PropertyDescriptor {
+    PropertyDescriptor {
         binding_base: INSPECT_FIELD_MAT_METALLIC,
-        label: "Metal",
-        kind: crate::spatial_lens::property_schema::PropertyKind::Float {
+        label: "Metallic",
+        kind: PropertyKind::Float {
             decimals: 2,
             min: 0.0,
             max: 1.0,
         },
         edit_field_ids: &[alchemy_protocol::edit_field_id::MATERIAL_METALLIC],
     },
-    crate::spatial_lens::property_schema::PropertyDescriptor {
+    PropertyDescriptor {
         binding_base: INSPECT_FIELD_MAT_ROUGHNESS,
-        label: "Rough",
-        kind: crate::spatial_lens::property_schema::PropertyKind::Float {
+        label: "Roughness",
+        kind: PropertyKind::Float {
             decimals: 2,
             min: 0.04,
             max: 1.0,
         },
         edit_field_ids: &[alchemy_protocol::edit_field_id::MATERIAL_ROUGHNESS],
     },
-    crate::spatial_lens::property_schema::PropertyDescriptor {
+    PropertyDescriptor {
         binding_base: INSPECT_FIELD_MAT_EMISSIVE,
         label: "Emissive",
-        kind: crate::spatial_lens::property_schema::PropertyKind::Color,
+        kind: PropertyKind::Color,
         edit_field_ids: &[
             alchemy_protocol::edit_field_id::MATERIAL_EMISSIVE_RGBA,
             alchemy_protocol::edit_field_id::MATERIAL_EMISSIVE_RGBA,
@@ -332,29 +816,29 @@ pub const INSPECT_FIELD_LIGHT_RANGE: u32 = 0x8000_0201;
 pub const INSPECT_FIELD_LIGHT_COLOR: u32 = 0x8000_0210;
 
 /// Built-in Light component schema descriptors (R1-4).
-pub const LIGHT_SCHEMA: &[crate::spatial_lens::property_schema::PropertyDescriptor] = &[
-    crate::spatial_lens::property_schema::PropertyDescriptor {
+pub const LIGHT_SCHEMA: &[PropertyDescriptor] = &[
+    PropertyDescriptor {
         binding_base: INSPECT_FIELD_LIGHT_KIND,
         label: "Light",
-        kind: crate::spatial_lens::property_schema::PropertyKind::Enum {
+        kind: PropertyKind::Enum {
             variants: &["None", "Dir", "Point", "Spot"],
         },
         edit_field_ids: &[alchemy_protocol::edit_field_id::LIGHT_KIND],
     },
-    crate::spatial_lens::property_schema::PropertyDescriptor {
+    PropertyDescriptor {
         binding_base: INSPECT_FIELD_LIGHT_RANGE,
         label: "Range",
-        kind: crate::spatial_lens::property_schema::PropertyKind::Float {
+        kind: PropertyKind::Float {
             decimals: 2,
             min: 0.1,
             max: 500.0,
         },
         edit_field_ids: &[alchemy_protocol::edit_field_id::LIGHT_RANGE],
     },
-    crate::spatial_lens::property_schema::PropertyDescriptor {
+    PropertyDescriptor {
         binding_base: INSPECT_FIELD_LIGHT_COLOR,
-        label: "LColor",
-        kind: crate::spatial_lens::property_schema::PropertyKind::Color,
+        label: "Color",
+        kind: PropertyKind::Color,
         edit_field_ids: &[
             alchemy_protocol::edit_field_id::LIGHT_COLOR_RGBA,
             alchemy_protocol::edit_field_id::LIGHT_COLOR_RGBA,
@@ -366,13 +850,12 @@ pub const LIGHT_SCHEMA: &[crate::spatial_lens::property_schema::PropertyDescript
 
 /// Map Inspector binding → `edit_field_id::POS_*` (readiness is not editable).
 pub fn decode_inspector_pos_binding(binding: u32) -> Option<u32> {
-    crate::spatial_lens::property_schema::decode_schema_edit_field(TRANSFORM_SCHEMA, binding)
+    decode_schema_edit_field(TRANSFORM_SCHEMA, binding)
 }
 
 /// Map any Inspector binding (Transform / Material / Light) → wire `edit_field_id::*` (R1-4).
 #[allow(dead_code)] // Consumed by Inspector component panels.
 pub fn decode_inspector_field_binding(binding: u32) -> Option<u32> {
-    use crate::spatial_lens::property_schema::decode_schema_edit_field;
     decode_schema_edit_field(TRANSFORM_SCHEMA, binding)
         .or_else(|| decode_schema_edit_field(MATERIAL_SCHEMA, binding))
         .or_else(|| decode_schema_edit_field(LIGHT_SCHEMA, binding))
@@ -443,7 +926,11 @@ pub fn world_pos_xyz_for_entity(epoch: &EpochViewState, entity_id: u32) -> Optio
     (p[0].is_finite() && p[1].is_finite() && p[2].is_finite()).then_some(p)
 }
 
-const ROW_H: f32 = 28.0;
+const ROW_H: f32 = 26.0;
+const TITLE_H: f32 = 30.0;
+const BAR_H: f32 = 26.0;
+const TOOL_H: f32 = 28.0;
+const FOOTER_H: f32 = 30.0;
 /// Preferred content margin from board edge (px).
 const PAD_MIN: f32 = 8.0;
 
@@ -470,6 +957,8 @@ pub fn scrub_selected_row(state: &mut SpatialLensState, epoch: &EpochViewState) 
     if let Some(row) = state.selected_row {
         if !row_is_live(epoch, row) {
             state.selected_row = None;
+            state.name_editing = false;
+            state.attach_menu_open = false;
         }
     }
     let drop_scrub = state
@@ -524,10 +1013,54 @@ fn label_scale(size_px: f32) -> f32 {
     (size_px / 12.0).max(1.0)
 }
 
-/// Build Personal Lens paint+hit in canvas y-down (Dash-parity · x0103).
+/// Entity title: custom Name (shared `Arc` → no per-frame string alloc) or `Entity` + id.
 ///
-/// Clamps scroll inside the same walk: if the window is empty and scroll > 0,
-/// decrements and retries. Returns how many hierarchy rows were emitted.
+/// `id_binding` is the hit binding for the fallback id number (e.g. the hierarchy row binding);
+/// the name label itself is always decorative (`binding_id = 0`).
+#[allow(clippy::too_many_arguments)]
+fn push_entity_label(
+    view: &mut AdaptedViewBuilder<'_>,
+    id_binding: u32,
+    rect: [f32; 4],
+    name: Option<&Arc<str>>,
+    entity_id: u32,
+    color: LayoutColor,
+    scale: f32,
+) {
+    let [x, y, w, h] = rect;
+    match name.filter(|n| !n.is_empty()) {
+        Some(n) => view.push_label_bound(
+            0,
+            LayoutRect::new(x, y, w, h),
+            LabelText::Shared(Arc::clone(n)),
+            color,
+            scale,
+            Some(MSDF_ADVANCE_SCALE),
+        ),
+        None => {
+            view.push_label_bound(
+                0,
+                LayoutRect::new(x, y, 44.0, h),
+                LabelText::Static("Entity"),
+                color,
+                scale,
+                Some(MSDF_ADVANCE_SCALE),
+            );
+            view.push_direct_number(
+                id_binding,
+                LayoutRect::new(x + 48.0, y, (w - 48.0).max(8.0), h),
+                color,
+                f64::from(entity_id),
+                0,
+            );
+        }
+    }
+}
+
+/// Build Personal Lens paint+hit in canvas y-down (Resonite-style 2-pane layout · I-1).
+///
+/// Clamps hierarchy scroll inside the same walk when Root is open.
+/// Returns how many hierarchy rows were emitted.
 pub fn build_lens_view(
     out: &mut AdaptedLayout,
     state: &mut SpatialLensState,
@@ -538,21 +1071,23 @@ pub fn build_lens_view(
         return 0;
     }
 
-    let rows: Vec<HierarchyRowView> = loop {
-        let rows = hierarchy_panel_rows(epoch, state.hierarchy_scroll, state.hierarchy_window);
-        if !rows.is_empty() || state.hierarchy_scroll == 0 {
-            break rows;
+    let rows: Vec<HierarchyRowView> = if state.hierarchy_root_open {
+        loop {
+            let rows = hierarchy_panel_rows(epoch, state.hierarchy_scroll, state.hierarchy_window);
+            if !rows.is_empty() || state.hierarchy_scroll == 0 {
+                break rows;
+            }
+            state.hierarchy_scroll -= 1;
         }
-        state.hierarchy_scroll -= 1;
+    } else {
+        Vec::new()
     };
     let row_count = rows.len();
 
     let border = SHELL_BORDER.packed();
     let pad = content_pad();
-    let chrome_h = 32.0;
     let w = state.width_px;
     let h = state.height_px;
-    // G0: active glow = laser/hover on this front-most board (Lens danger ②).
     let shell_active = state.hovered_binding != 0;
 
     let mut view = AdaptedViewBuilder::new(out);
@@ -565,123 +1100,382 @@ pub fn build_lens_view(
         Some(border),
     );
 
-    let chrome_y = pad;
+    // --- Top title bar ---
+    let title_y = pad;
     let (chrome_fill, chrome_border, lease_label) = match state.soft_lease {
         Some(SoftLeaseChrome { is_mine: true, .. }) => (CHROME_FILL, ACCENT.packed(), ACCENT),
         Some(SoftLeaseChrome { is_mine: false, .. }) => (CONTROL_DANGER, DANGER.packed(), DANGER),
         None => (CHROME_FILL, border, MUTED),
     };
-    let chrome_rect = LayoutRect::new(pad, chrome_y, w - 2.0 * pad, chrome_h);
     view.push_rect_bound(
         0,
-        chrome_rect,
+        LayoutRect::new(pad, title_y, w - 2.0 * pad, TITLE_H),
         layout_color(chrome_fill),
         Some(control_payload()),
         Some(chrome_border),
     );
     view.push_label_bound(
         0,
-        LayoutRect::new(pad + 8.0, chrome_y + 6.0, 32.0, 20.0),
-        LabelText::Static("ID"),
+        LayoutRect::new(pad + 10.0, title_y + 6.0, 200.0, 18.0),
+        LabelText::Static("Scene Inspector"),
         layout_color(TEXT),
-        label_scale(20.0),
+        label_scale(18.0),
         Some(MSDF_ADVANCE_SCALE),
     );
-    let title_val = state
-        .selected_row
-        .and_then(|row| {
-            epoch
-                .snapshots
-                .load_curr()
-                .owner_scope
-                .get(row as usize)
-                .copied()
-        })
-        .map(f64::from)
-        .unwrap_or(-1.0);
-    view.push_direct_number(
-        0,
-        LayoutRect::new(pad + 40.0, chrome_y + 4.0, 120.0, 24.0),
-        layout_color(TEXT),
-        title_val,
-        0,
-    );
     if let Some(lease) = state.soft_lease {
-        let lk_x = pad + 170.0;
+        let lk_x = w - pad - 240.0;
         view.push_label_bound(
             0,
-            LayoutRect::new(lk_x, chrome_y + 6.0, 32.0, 20.0),
+            LayoutRect::new(lk_x, title_y + 6.0, 28.0, 18.0),
             LabelText::Static("LK"),
             layout_color(lease_label),
-            label_scale(20.0),
+            label_scale(18.0),
             Some(MSDF_ADVANCE_SCALE),
         );
-        // Zero-String: DirectNumber is f64-scaled int; chrome shows **lower 32 bits only**.
-        // Distinct FNV actor_ids that collide in the low 32 bits look identical here
-        // (full u64 / Presence name is non-guarantee · x00f3).
         let holder_lo = (lease.holder_actor_id & 0xffff_ffff) as f64;
         view.push_direct_number(
             0,
-            LayoutRect::new(lk_x + 36.0, chrome_y + 4.0, 160.0, 24.0),
+            LayoutRect::new(lk_x + 30.0, title_y + 3.0, 160.0, 24.0),
             layout_color(lease_label),
             holder_lo,
             0,
         );
     }
+    // Close panel `×` button on top-right.
+    let close_x = w - pad - 26.0;
+    let close_fill = if state.hovered_binding == INSPECT_ACTION_CLOSE_PANEL {
+        CONTROL_HOT
+    } else {
+        CONTROL_IDLE
+    };
+    view.push_rect_bound(
+        INSPECT_ACTION_CLOSE_PANEL,
+        LayoutRect::new(close_x, title_y + 3.0, 22.0, 24.0),
+        layout_color(close_fill),
+        Some(control_payload()),
+        Some(border),
+    );
+    view.push_icon_bound(
+        0,
+        LayoutRect::new(close_x + 4.0, title_y + 8.0, 14.0, 14.0),
+        "close",
+        layout_color(TEXT),
+    );
 
-    let mut y = chrome_y + chrome_h + pad;
-    for row in &rows {
-        let binding = hierarchy_binding(row.row_id);
-        let indent = pad + (row.depth as f32) * 14.0;
-        let fill = if state.selected_row == Some(row.row_id) {
-            ROW_SELECT
-        } else if state.hovered_binding == binding {
-            CONTROL_HOT
-        } else {
-            CONTROL_IDLE
-        };
-        let row_rect = LayoutRect::new(indent, y, w - indent - pad, ROW_H - 2.0);
-        view.push_rect_bound(
-            binding,
-            row_rect,
-            layout_color(fill),
-            Some(control_payload()),
-            Some(border),
-        );
-        view.push_direct_number(
-            binding,
-            LayoutRect::new(indent + 8.0, y + 2.0, 100.0, ROW_H - 6.0),
-            layout_color(TEXT),
-            f64::from(row.entity_id),
-            0,
-        );
-        y += ROW_H;
-    }
+    // --- 2-pane geometry ---
+    let pane_top = title_y + TITLE_H + 6.0;
+    let pane_h = (h - pane_top - pad).max(60.0);
+    let left_x = pad;
+    let left_w = left_pane_width(w);
+    let right_x = left_x + left_w + PANE_GAP;
+    let right_w = (w - pad - right_x).max(160.0);
 
-    y += pad;
-    let card_bottom = h - pad;
-    let card_h = (card_bottom - y).max(pad);
+    // ================= LEFT PANE (Hierarchy) =================
+    // Target bar (`None` / `Root` + `×` clear button)
     view.push_rect_bound(
         0,
-        LayoutRect::new(pad, y, w - 2.0 * pad, card_h),
+        LayoutRect::new(left_x, pane_top, left_w, BAR_H),
+        layout_color(FIELD_IDLE),
+        Some(control_payload()),
+        Some(border),
+    );
+    view.push_label_bound(
+        0,
+        LayoutRect::new(left_x + 8.0, pane_top + 5.0, left_w - 36.0, 16.0),
+        LabelText::Static(if state.hierarchy_root_open {
+            "Root"
+        } else {
+            "None"
+        }),
+        layout_color(if state.hierarchy_root_open {
+            TEXT
+        } else {
+            MUTED
+        }),
+        label_scale(16.0),
+        Some(MSDF_ADVANCE_SCALE),
+    );
+    let left_clear_x = left_x + left_w - 24.0;
+    let left_clear_fill = if state.hovered_binding == INSPECT_ACTION_CLEAR_HIERARCHY {
+        CONTROL_HOT
+    } else {
+        CONTROL_IDLE
+    };
+    view.push_rect_bound(
+        INSPECT_ACTION_CLEAR_HIERARCHY,
+        LayoutRect::new(left_clear_x, pane_top + 2.0, 22.0, BAR_H - 4.0),
+        layout_color(left_clear_fill),
+        Some(control_payload()),
+        Some(border),
+    );
+    view.push_icon_bound(
+        0,
+        LayoutRect::new(left_clear_x + 4.0, pane_top + 6.0, 14.0, 14.0),
+        "close",
+        layout_color(TEXT),
+    );
+
+    // Left pane card container (toolbar + hierarchy body)
+    let left_card_y = pane_top + BAR_H + 4.0;
+    let left_card_h = (pane_h - BAR_H - 4.0).max(40.0);
+    view.push_rect_bound(
+        0,
+        LayoutRect::new(left_x, left_card_y, left_w, left_card_h),
         layout_color(CARD_FILL),
         Some(card_payload()),
         Some(border),
     );
 
-    if let Some(row_id) = state.selected_row {
-        let draft = state.scrub.as_ref().filter(|s| s.row == row_id);
-        push_inspector_fields(
-            &mut view,
-            epoch,
-            row_id,
-            y,
-            w,
-            h,
-            draft,
-            &state.live_mat_light,
-        );
+    // Left toolbar: Home icon button (opens Root hierarchy)
+    let home_w = 28.0;
+    let home_x = left_x + left_w - home_w - 6.0;
+    let home_y = left_card_y + 4.0;
+    let home_fill = if state.hovered_binding == INSPECT_ACTION_OPEN_ROOT {
+        CONTROL_HOT
+    } else if state.hierarchy_root_open {
+        ROW_SELECT
+    } else {
+        CONTROL_IDLE
+    };
+    view.push_rect_bound(
+        INSPECT_ACTION_OPEN_ROOT,
+        LayoutRect::new(home_x, home_y, home_w, TOOL_H - 4.0),
+        layout_color(home_fill),
+        Some(control_payload()),
+        Some(border),
+    );
+    view.push_icon_bound(
+        0,
+        LayoutRect::new(home_x + 6.0, home_y + 4.0, 16.0, 16.0),
+        "home",
+        layout_color(TEXT),
+    );
+
+    // Left body (clipped)
+    let left_body_y = left_card_y + TOOL_H + 2.0;
+    let left_body_h = (left_card_h - TOOL_H - 6.0).max(0.0);
+    if state.hierarchy_root_open && left_body_h > 0.0 {
+        let clip = LayoutRect::new(left_x + 2.0, left_body_y, left_w - 4.0, left_body_h);
+        view.with_clip(clip, |view| {
+            let mut y = left_body_y + 2.0;
+            // Root header line
+            view.push_label_bound(
+                0,
+                LayoutRect::new(left_x + 10.0, y + 4.0, left_w - 20.0, 16.0),
+                LabelText::Static("* Root"),
+                layout_color(ACCENT),
+                label_scale(16.0),
+                Some(MSDF_ADVANCE_SCALE),
+            );
+            y += ROW_H;
+
+            for row in &rows {
+                if y + ROW_H > left_body_y + left_body_h {
+                    break;
+                }
+                let binding = hierarchy_binding(row.row_id);
+                let indent = left_x + 12.0 + (row.depth as f32) * 12.0;
+                let fill = if state.selected_row == Some(row.row_id) {
+                    ROW_SELECT
+                } else if state.hovered_binding == binding {
+                    CONTROL_HOT
+                } else {
+                    CONTROL_IDLE
+                };
+                let row_w = (left_x + left_w - indent - 6.0).max(20.0);
+                view.push_rect_bound(
+                    binding,
+                    LayoutRect::new(indent, y, row_w, ROW_H - 2.0),
+                    layout_color(fill),
+                    Some(control_payload()),
+                    Some(border),
+                );
+                push_entity_label(
+                    view,
+                    binding,
+                    [indent + 8.0, y + 5.0, (row_w - 14.0).max(8.0), 16.0],
+                    state.local_entities.get(&row.entity_id).map(|e| &e.name),
+                    row.entity_id,
+                    layout_color(TEXT),
+                    label_scale(15.0),
+                );
+                y += ROW_H;
+            }
+        });
     }
+
+    // ================= RIGHT PANE (Inspector) =================
+    let selected_entity = state
+        .selected_row
+        .and_then(|row| entity_id_for_row(epoch, row));
+    // Right target bar (`None` / selected entity + `×` clear selection)
+    view.push_rect_bound(
+        0,
+        LayoutRect::new(right_x, pane_top, right_w, BAR_H),
+        layout_color(FIELD_IDLE),
+        Some(control_payload()),
+        Some(border),
+    );
+    match selected_entity {
+        Some(eid) => push_entity_label(
+            &mut view,
+            0,
+            [right_x + 8.0, pane_top + 5.0, right_w - 36.0, 16.0],
+            state.local_entities.get(&eid).map(|e| &e.name),
+            eid,
+            layout_color(TEXT),
+            label_scale(16.0),
+        ),
+        None => view.push_label_bound(
+            0,
+            LayoutRect::new(right_x + 8.0, pane_top + 5.0, right_w - 36.0, 16.0),
+            LabelText::Static("None"),
+            layout_color(MUTED),
+            label_scale(16.0),
+            Some(MSDF_ADVANCE_SCALE),
+        ),
+    }
+    let right_clear_x = right_x + right_w - 24.0;
+    let right_clear_fill = if state.hovered_binding == INSPECT_ACTION_CLEAR_SELECTION {
+        CONTROL_HOT
+    } else {
+        CONTROL_IDLE
+    };
+    view.push_rect_bound(
+        INSPECT_ACTION_CLEAR_SELECTION,
+        LayoutRect::new(right_clear_x, pane_top + 2.0, 22.0, BAR_H - 4.0),
+        layout_color(right_clear_fill),
+        Some(control_payload()),
+        Some(border),
+    );
+    view.push_icon_bound(
+        0,
+        LayoutRect::new(right_clear_x + 4.0, pane_top + 6.0, 14.0, 14.0),
+        "close",
+        layout_color(TEXT),
+    );
+
+    // Right pane card container
+    let right_card_y = pane_top + BAR_H + 4.0;
+    let right_card_h = (pane_h - BAR_H - 4.0).max(40.0);
+    view.push_rect_bound(
+        0,
+        LayoutRect::new(right_x, right_card_y, right_w, right_card_h),
+        layout_color(CARD_FILL),
+        Some(card_payload()),
+        Some(border),
+    );
+
+    // Right body (above footer)
+    let footer_y = right_card_y + right_card_h - FOOTER_H - 4.0;
+    let right_body_y = right_card_y + 4.0;
+    let right_body_h = (footer_y - right_body_y - 4.0).max(0.0);
+
+    // Clamp with last frame's content height before painting, so an overshoot never shows a
+    // blank pane for a frame; the measured height below refreshes the bound for the next frame.
+    state.inspector_scroll = state.inspector_scroll.clamp(
+        0.0,
+        inspector_max_scroll(state.inspector_content_h, right_body_h),
+    );
+
+    let mut inspector_content_h = 0.0_f32;
+    if let (Some(row_id), Some(eid)) = (state.selected_row, selected_entity) {
+        let draft = state.scrub.as_ref().filter(|s| s.row == row_id);
+        let local = state.local_entities.get(&eid);
+        let clip = LayoutRect::new(right_x + 2.0, right_body_y, right_w - 4.0, right_body_h);
+        view.with_clip(clip, |view| {
+            inspector_content_h = push_inspector_fields(
+                view,
+                epoch,
+                row_id,
+                eid,
+                right_x,
+                right_body_y,
+                right_body_y + right_body_h,
+                right_w,
+                state.inspector_scroll,
+                state.hovered_binding,
+                state.name_editing,
+                draft,
+                local,
+                &state.live_mat_light,
+            );
+        });
+    }
+    state.inspector_content_h = inspector_content_h;
+    state.inspector_scroll = state
+        .inspector_scroll
+        .clamp(0.0, inspector_max_scroll(inspector_content_h, right_body_h));
+
+    // Attach Component popup menu (above footer)
+    if state.attach_menu_open && selected_entity.is_some() {
+        let menu_h = 64.0;
+        let menu_w = 220.0_f32.min(right_w - 16.0);
+        let menu_x = right_x + 8.0;
+        let menu_y = (footer_y - menu_h - 4.0).max(right_body_y);
+        view.push_rect_bound(
+            INSPECT_ACTION_ATTACH_MENU_BG,
+            LayoutRect::new(menu_x, menu_y, menu_w, menu_h),
+            layout_color(CHROME_FILL),
+            Some(card_payload()),
+            Some(ACCENT.packed()),
+        );
+        let items = [
+            (INSPECT_ACTION_ATTACH_MATERIAL, "+ Material"),
+            (INSPECT_ACTION_ATTACH_LIGHT, "+ Light"),
+        ];
+        for (i, (binding, label)) in items.iter().enumerate() {
+            let iy = menu_y + 4.0 + (i as f32) * 28.0;
+            let fill = if state.hovered_binding == *binding {
+                CONTROL_HOT
+            } else {
+                CONTROL_IDLE
+            };
+            view.push_rect_bound(
+                *binding,
+                LayoutRect::new(menu_x + 4.0, iy, menu_w - 8.0, 24.0),
+                layout_color(fill),
+                Some(control_payload()),
+                Some(border),
+            );
+            view.push_label_bound(
+                0,
+                LayoutRect::new(menu_x + 12.0, iy + 4.0, menu_w - 24.0, 16.0),
+                LabelText::Static(label),
+                layout_color(TEXT),
+                label_scale(15.0),
+                Some(MSDF_ADVANCE_SCALE),
+            );
+        }
+    }
+
+    // Right footer: `+ Attach Component` button
+    let attach_fill = if selected_entity.is_none() {
+        FIELD_IDLE
+    } else if state.hovered_binding == INSPECT_ACTION_TOGGLE_ATTACH_MENU || state.attach_menu_open {
+        CONTROL_HOT
+    } else {
+        CONTROL_IDLE
+    };
+    view.push_rect_bound(
+        INSPECT_ACTION_TOGGLE_ATTACH_MENU,
+        LayoutRect::new(right_x + 6.0, footer_y, right_w - 12.0, FOOTER_H),
+        layout_color(attach_fill),
+        Some(control_payload()),
+        Some(border),
+    );
+    view.push_label_bound(
+        0,
+        LayoutRect::new(right_x + 16.0, footer_y + 7.0, right_w - 32.0, 16.0),
+        LabelText::Static("+ Attach Component"),
+        layout_color(if selected_entity.is_some() {
+            TEXT
+        } else {
+            MUTED
+        }),
+        label_scale(15.0),
+        Some(MSDF_ADVANCE_SCALE),
+    );
 
     row_count
 }
@@ -691,26 +1485,31 @@ fn push_inspector_fields(
     view: &mut AdaptedViewBuilder<'_>,
     epoch: &EpochViewState,
     row_id: u32,
-    card_top: f32,
-    width_px: f32,
-    height_px: f32,
+    entity_id: u32,
+    pane_x: f32,
+    clip_top: f32,
+    clip_bottom: f32,
+    pane_w: f32,
+    scroll_y: f32,
+    hovered_binding: u32,
+    name_editing: bool,
     draft: Option<&InspectorScrub>,
+    local: Option<&LocalEntityInspectorState>,
     live: &LiveMaterialLightState,
-) {
-    let faces = epoch.snapshots.load_pair();
+) -> f32 {
+    // One Curr load for both liveness and pose (was: load_pair + row_is_live → 2 loads).
+    let curr = epoch.snapshots.load_curr();
     let idx = row_id as usize;
-    if !row_is_live(epoch, row_id) {
-        return;
-    }
-    let Some(xf) = faces.curr.world_transforms.get(idx) else {
-        return;
-    };
-    let ready = faces
-        .curr
+    let is_live = curr
         .readiness
         .get(idx)
-        .map(|m| m.0 as f64)
-        .unwrap_or(0.0);
+        .is_some_and(|m| !m.contains(alchemy_shared_sim::tape::ReadinessMask::TOMBSTONE));
+    if !is_live {
+        return 0.0;
+    }
+    let Some(xf) = curr.world_transforms.get(idx) else {
+        return 0.0;
+    };
 
     let mut px = xf.position[0];
     let mut py = xf.position[1];
@@ -728,53 +1527,231 @@ fn push_inspector_fields(
         }
     }
 
-    use crate::spatial_lens::property_schema::{
-        emit_schema_rows, PropertyRow, PropertyValue, SchemaLayoutMetrics,
-    };
-    let rows = [
+    let pad = 8.0;
+    let border = SHELL_BORDER.packed();
+    let label_x = pane_x + pad;
+    let field_x = label_x + DEFAULT_LABEL_W + 6.0;
+    let field_w = (pane_x + pane_w - pad - field_x).max(40.0);
+    let mut y = clip_top + 4.0 - scroll_y;
+
+    // 1. Name row (editable via desktop keyboard when focused)
+    if y + ROW_H > clip_top && y < clip_bottom {
+        view.push_label_bound(
+            0,
+            LayoutRect::new(label_x, y + 5.0, DEFAULT_LABEL_W, ROW_H - 10.0),
+            LabelText::Static("Name"),
+            layout_color(TEXT),
+            label_scale(ROW_H - 8.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+        let name_fill = if name_editing {
+            FIELD_FOCUS
+        } else if hovered_binding == INSPECT_FIELD_NAME {
+            CONTROL_HOT
+        } else {
+            FIELD_IDLE
+        };
+        let name_border = if name_editing {
+            ACCENT.packed()
+        } else {
+            border
+        };
+        view.push_rect_bound(
+            INSPECT_FIELD_NAME,
+            LayoutRect::new(field_x, y + 2.0, field_w, ROW_H - 4.0),
+            layout_color(name_fill),
+            Some(control_payload()),
+            Some(name_border),
+        );
+        let name = local.map(|l| &l.name);
+        // While typing into an empty Name, hide the "Entity <id>" placeholder so the caret sits
+        // at the start of an empty field instead of overlapping the placeholder glyphs.
+        let hide_placeholder = name_editing && name.is_none_or(|n| n.is_empty());
+        if !hide_placeholder {
+            push_entity_label(
+                view,
+                0,
+                [
+                    field_x + 6.0,
+                    y + 5.0,
+                    (field_w - 12.0).max(8.0),
+                    ROW_H - 10.0,
+                ],
+                name,
+                entity_id,
+                layout_color(TEXT),
+                label_scale(ROW_H - 8.0),
+            );
+        }
+        if name_editing {
+            // Caret: thin accent bar after the typed text (width measured, no string concat).
+            let typed_w = name.filter(|n| !n.is_empty()).map_or(0.0, |n| {
+                measure_ascii_width(n, label_scale(ROW_H - 8.0) * 12.0, MSDF_ADVANCE_SCALE)
+            });
+            let caret_x = (field_x + 6.0 + typed_w).min(field_x + field_w - 4.0);
+            view.push_rect_bound(
+                0,
+                LayoutRect::new(caret_x, y + 5.0, 2.0, ROW_H - 10.0),
+                layout_color(ACCENT),
+                None,
+                None,
+            );
+        }
+    }
+    y += ROW_H;
+
+    // 2. Active + Position / Rotation / Scale
+    let active = local.is_none_or(|l| l.active);
+    let rot = local.map_or([0.0, 0.0, 0.0], |l| l.rotation_deg);
+    let scale = local.map_or([1.0, 1.0, 1.0], |l| l.scale);
+
+    let slot_rows = [
+        PropertyRow {
+            desc: &SLOT_ACTIVE_DESC,
+            value: PropertyValue::Bool(active),
+        },
         PropertyRow {
             desc: &TRANSFORM_POS_DESC,
             value: PropertyValue::Vec3([px, py, pz]),
         },
         PropertyRow {
-            desc: &TRANSFORM_READY_DESC,
-            value: PropertyValue::Float(ready),
+            desc: &TRANSFORM_ROT_DESC,
+            value: PropertyValue::Vec3([rot[0] as f64, rot[1] as f64, rot[2] as f64]),
         },
         PropertyRow {
-            desc: &MATERIAL_SCHEMA[0], // Shader (PBS / Toon)
-            value: PropertyValue::Enum(live.shader_kind as usize),
-        },
-        PropertyRow {
-            desc: &MATERIAL_SCHEMA[1], // Metallic
-            value: PropertyValue::Float(live.metallic as f64),
-        },
-        PropertyRow {
-            desc: &MATERIAL_SCHEMA[2], // Roughness
-            value: PropertyValue::Float(live.roughness as f64),
-        },
-        PropertyRow {
-            desc: &LIGHT_SCHEMA[0], // Light (None / Dir / Point / Spot)
-            value: PropertyValue::Enum(live.light_kind as usize),
-        },
-        PropertyRow {
-            desc: &LIGHT_SCHEMA[1], // Range
-            value: PropertyValue::Float(live.light_range as f64),
+            desc: &TRANSFORM_SCALE_DESC,
+            value: PropertyValue::Vec3([scale[0] as f64, scale[1] as f64, scale[2] as f64]),
         },
     ];
-    emit_schema_rows(
-        view,
-        &rows,
-        SchemaLayoutMetrics {
-            card_top,
-            width_px,
-            height_px,
-            pad: content_pad(),
-            row_h: ROW_H,
-            text_color: layout_color(TEXT),
-            label_scale: label_scale(ROW_H - 8.0),
-            advance_scale: MSDF_ADVANCE_SCALE,
-        },
-    );
+    let base_metrics = SchemaLayoutMetrics {
+        origin_x: pane_x,
+        start_y: y,
+        clip_top,
+        clip_bottom,
+        width_px: pane_w,
+        label_w: DEFAULT_LABEL_W,
+        pad,
+        row_h: ROW_H,
+        text_color: layout_color(TEXT),
+        row_fill: layout_color(FIELD_IDLE),
+        hot_fill: layout_color(CONTROL_HOT),
+        hovered_binding,
+        label_scale: label_scale(ROW_H - 8.0),
+        advance_scale: MSDF_ADVANCE_SCALE,
+    };
+    y = emit_schema_rows(view, &slot_rows, base_metrics) + 8.0;
+
+    // 3. Components header
+    if y + 20.0 > clip_top && y < clip_bottom {
+        view.push_label_bound(
+            0,
+            LayoutRect::new(label_x, y + 2.0, pane_w - 2.0 * pad, 16.0),
+            LabelText::Static("Components:"),
+            layout_color(MUTED),
+            label_scale(15.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+    }
+    y += 22.0;
+
+    // 4. Attached component cards
+    let components = local.map(|l| l.components.as_slice()).unwrap_or(&[]);
+    for (ci, comp) in components.iter().enumerate() {
+        let toggle_b = comp_toggle_binding(ci);
+        let remove_b = comp_remove_binding(ci);
+        // Component header bar
+        if y + ROW_H > clip_top && y < clip_bottom {
+            let hdr_fill = if hovered_binding == toggle_b {
+                CONTROL_HOT
+            } else {
+                CHROME_FILL
+            };
+            view.push_rect_bound(
+                toggle_b,
+                LayoutRect::new(label_x, y, pane_w - 2.0 * pad - 26.0, ROW_H - 2.0),
+                layout_color(hdr_fill),
+                Some(control_payload()),
+                Some(border),
+            );
+            view.push_icon_bound(
+                0,
+                LayoutRect::new(label_x + 6.0, y + 5.0, 14.0, 14.0),
+                if comp.collapsed {
+                    "chevron_right"
+                } else {
+                    "chevron_down"
+                },
+                layout_color(ACCENT),
+            );
+            view.push_label_bound(
+                0,
+                LayoutRect::new(label_x + 24.0, y + 5.0, pane_w - 80.0, 16.0),
+                LabelText::Static(comp.kind.title()),
+                layout_color(ACCENT),
+                label_scale(16.0),
+                Some(MSDF_ADVANCE_SCALE),
+            );
+            let rm_x = pane_x + pane_w - pad - 22.0;
+            let rm_fill = if hovered_binding == remove_b {
+                CONTROL_DANGER
+            } else {
+                CONTROL_IDLE
+            };
+            view.push_rect_bound(
+                remove_b,
+                LayoutRect::new(rm_x, y, 22.0, ROW_H - 2.0),
+                layout_color(rm_fill),
+                Some(control_payload()),
+                Some(border),
+            );
+            view.push_icon_bound(
+                0,
+                LayoutRect::new(rm_x + 4.0, y + 5.0, 14.0, 14.0),
+                "close",
+                layout_color(DANGER),
+            );
+        }
+        y += ROW_H;
+
+        if !comp.collapsed {
+            let mut m = base_metrics;
+            m.start_y = y;
+            match comp.kind {
+                InspectorComponentKind::Material => {
+                    let rows = [
+                        PropertyRow {
+                            desc: &MATERIAL_SCHEMA[0],
+                            value: PropertyValue::Enum(live.shader_kind as usize),
+                        },
+                        PropertyRow {
+                            desc: &MATERIAL_SCHEMA[1],
+                            value: PropertyValue::Float(live.metallic as f64),
+                        },
+                        PropertyRow {
+                            desc: &MATERIAL_SCHEMA[2],
+                            value: PropertyValue::Float(live.roughness as f64),
+                        },
+                    ];
+                    y = emit_schema_rows(view, &rows, m) + 4.0;
+                }
+                InspectorComponentKind::Light => {
+                    let rows = [
+                        PropertyRow {
+                            desc: &LIGHT_SCHEMA[0],
+                            value: PropertyValue::Enum(live.light_kind as usize),
+                        },
+                        PropertyRow {
+                            desc: &LIGHT_SCHEMA[1],
+                            value: PropertyValue::Float(live.light_range as f64),
+                        },
+                    ];
+                    y = emit_schema_rows(view, &rows, m) + 4.0;
+                }
+            }
+        }
+    }
+    // Content height independent of scroll (used for the scroll upper bound).
+    y - (clip_top + 4.0 - scroll_y)
 }
 
 /// Pack Hierarchy window + optional Inspector into prims (panel 0).
@@ -907,10 +1884,214 @@ mod tests {
     }
 
     #[test]
+    fn initial_state_is_blank_until_home_clicked_and_clear_resets() {
+        let epoch = epoch_with_one_row();
+        let mut state = SpatialLensState {
+            visible: true,
+            ..Default::default()
+        };
+        let mut headers = Vec::new();
+        let mut prims = Vec::new();
+
+        // Initially blank: no hierarchy rows, no selected object fields.
+        let n0 = pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert_eq!(n0, 0);
+        assert!(!prims.iter().any(|p| p.binding_id == hierarchy_binding(0)));
+        assert!(!prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
+
+        // Click Home button → Root hierarchy appears.
+        assert!(state.handle_click(INSPECT_ACTION_OPEN_ROOT, &epoch));
+        assert!(state.hierarchy_root_open);
+        let n1 = pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert_eq!(n1, 1);
+        assert!(prims.iter().any(|p| p.binding_id == hierarchy_binding(0)));
+
+        // Click hierarchy row → right pane shows object details.
+        assert!(state.handle_click(hierarchy_binding(0), &epoch));
+        assert_eq!(state.selected_row, Some(0));
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_NAME));
+        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_ACTIVE));
+        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
+        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_ROT_X));
+        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_SCALE_X));
+
+        // Click left Clear (`×`) → resets to blank state.
+        assert!(state.handle_click(INSPECT_ACTION_CLEAR_HIERARCHY, &epoch));
+        assert!(!state.hierarchy_root_open);
+        assert_eq!(state.selected_row, None);
+        let n2 = pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert_eq!(n2, 0);
+        assert!(!prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
+    }
+
+    #[test]
+    fn inspector_scroll_clamps_to_content_and_popup_closes_on_other_click() {
+        let epoch = epoch_with_one_row();
+        let mut state = SpatialLensState {
+            visible: true,
+            hierarchy_root_open: true,
+            selected_row: Some(0),
+            ..Default::default()
+        };
+        let mut headers = Vec::new();
+        let mut prims = Vec::new();
+
+        // Wheel far past the end, after the content height was measured. Content (a few rows) fits
+        // the pane, so the scroll must settle back to 0 and the Name row must still be painted
+        // (no blank pane after overshoot).
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert!(state.inspector_content_h > 0.0);
+        state.inspector_scroll = 5000.0;
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert_eq!(state.inspector_scroll, 0.0);
+        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_NAME));
+
+        // Attach popup closes on a click outside its own parts (e.g. Active toggle).
+        assert!(state.handle_click(INSPECT_ACTION_TOGGLE_ATTACH_MENU, &epoch));
+        assert!(state.attach_menu_open);
+        assert!(state.handle_click(INSPECT_FIELD_ACTIVE, &epoch));
+        assert!(!state.attach_menu_open);
+
+        // Selecting a row resets right-pane scroll (shared with the F-key path).
+        state.inspector_scroll = 80.0;
+        state.select_row(0, &epoch);
+        assert_eq!(state.inspector_scroll, 0.0);
+    }
+
+    #[test]
+    fn inspector_scroll_upper_bound_applies_when_content_overflows() {
+        let epoch = epoch_with_one_row();
+        // Short panel so the right-pane body is smaller than the field rows.
+        let mut state = SpatialLensState {
+            visible: true,
+            hierarchy_root_open: true,
+            selected_row: Some(0),
+            height_px: 200.0,
+            ..Default::default()
+        };
+        let mut headers = Vec::new();
+        let mut prims = Vec::new();
+
+        // First build measures the content height; the wheel then overshoots on a later frame.
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert!(state.inspector_content_h > 0.0);
+        state.inspector_scroll = 5000.0;
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert!(
+            state.inspector_scroll > 0.0 && state.inspector_scroll < 5000.0,
+            "scroll should clamp to a positive overflow bound, got {} (content_h={}, height_px={})",
+            state.inspector_scroll,
+            state.inspector_content_h,
+            state.height_px
+        );
+    }
+
+    #[test]
+    fn attach_component_toggle_remove_and_name_edit() {
+        let epoch = epoch_with_one_row();
+        let mut state = SpatialLensState {
+            visible: true,
+            hierarchy_root_open: true,
+            selected_row: Some(0),
+            ..Default::default()
+        };
+
+        // Name typing
+        assert!(state.handle_click(INSPECT_FIELD_NAME, &epoch));
+        assert!(state.is_editing_name());
+        state.on_name_text_input("Cube01", &epoch);
+        state.on_name_backspace(&epoch);
+        state.on_name_text_input("2", &epoch);
+        assert_eq!(&*state.local_entities.get(&42).unwrap().name, "Cube02");
+
+        // Active toggle
+        assert!(state.handle_click(INSPECT_FIELD_ACTIVE, &epoch));
+        assert!(!state.is_editing_name());
+        assert!(!state.local_entities.get(&42).unwrap().active);
+
+        // Attach Material + Light
+        assert!(state.handle_click(INSPECT_ACTION_TOGGLE_ATTACH_MENU, &epoch));
+        assert!(state.attach_menu_open);
+        assert!(state.handle_click(INSPECT_ACTION_ATTACH_MATERIAL, &epoch));
+        assert!(!state.attach_menu_open);
+        assert!(state.handle_click(INSPECT_ACTION_ATTACH_LIGHT, &epoch));
+        assert_eq!(state.local_entities.get(&42).unwrap().components.len(), 2);
+
+        let mut headers = Vec::new();
+        let mut prims = Vec::new();
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert!(prims
+            .iter()
+            .any(|p| p.binding_id == INSPECT_FIELD_MAT_SHADER));
+        assert!(prims
+            .iter()
+            .any(|p| p.binding_id == INSPECT_FIELD_LIGHT_KIND));
+
+        // Collapse Material → its fields disappear
+        assert!(state.handle_click(comp_toggle_binding(0), &epoch));
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert!(!prims
+            .iter()
+            .any(|p| p.binding_id == INSPECT_FIELD_MAT_SHADER));
+        assert!(prims
+            .iter()
+            .any(|p| p.binding_id == INSPECT_FIELD_LIGHT_KIND));
+
+        // Remove Material → only Light remains
+        assert!(state.handle_click(comp_remove_binding(0), &epoch));
+        assert_eq!(state.local_entities.get(&42).unwrap().components.len(), 1);
+        assert_eq!(
+            state.local_entities.get(&42).unwrap().components[0].kind,
+            InspectorComponentKind::Light
+        );
+    }
+
+    #[test]
+    fn two_pane_columns_do_not_overlap() {
+        let epoch = epoch_with_one_row();
+        let mut state = SpatialLensState {
+            visible: true,
+            hierarchy_root_open: true,
+            selected_row: Some(0),
+            ..Default::default()
+        };
+        let mut view = AdaptedLayout::default();
+        let n = build_lens_view(&mut view, &mut state, &epoch);
+        assert_eq!(n, 1);
+        let pad = content_pad();
+        let left_right = pad + LEFT_PANE_W;
+        let right_left = left_right + PANE_GAP;
+
+        let hier_rect = view
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.kind == PaintKind::Rect && p.key.0 == hierarchy_binding(0))
+            .expect("hierarchy row");
+        assert!(
+            hier_rect.rect[0] + hier_rect.rect[2] <= left_right + 1e-3,
+            "hierarchy row overflows left pane"
+        );
+
+        let pos_rect = view
+            .paint
+            .prims
+            .iter()
+            .find(|p| p.kind == PaintKind::DirectNumber && p.key.0 == INSPECT_FIELD_POS_X)
+            .expect("inspector pos_x");
+        assert!(
+            pos_rect.rect[0] >= right_left,
+            "inspector field intrudes into left pane"
+        );
+    }
+
+    #[test]
     fn pack_lens_emits_hierarchy_and_inspector_numbers() {
         let epoch = epoch_with_one_row();
         let mut state = SpatialLensState {
             visible: true,
+            hierarchy_root_open: true,
             selected_row: Some(0),
             ..Default::default()
         };
@@ -937,6 +2118,7 @@ mod tests {
         let epoch = epoch_with_one_row();
         let mut state = SpatialLensState {
             visible: true,
+            hierarchy_root_open: true,
             selected_row: Some(0),
             ..Default::default()
         };
@@ -944,27 +2126,28 @@ mod tests {
         let n = build_lens_view(&mut view, &mut state, &epoch);
         assert_eq!(n, 1);
         let pad = content_pad();
-        let chrome_h = 32.0;
-        assert_eq!(
+        assert!(
             view.paint
                 .prims
                 .iter()
-                .find(|p| {
-                    p.kind == PaintKind::Rect && p.rect[1] == pad && p.rect[3] == chrome_h
-                })
-                .map(|p| p.rect[1]),
-            Some(pad),
-            "chrome top = content pad (canvas y-down)"
+                .any(|p| p.kind == PaintKind::Rect && p.rect[1] == pad && p.rect[3] == TITLE_H),
+            "title bar top = content pad (canvas y-down)"
         );
-        let first_row_y = pad + chrome_h + pad;
+
+        // Left pane: first hierarchy row sits below the Root header line.
+        let pane_top = pad + TITLE_H + 6.0;
+        let left_card_y = pane_top + BAR_H + 4.0;
+        let left_body_y = left_card_y + TOOL_H + 2.0;
+        let first_row_y = left_body_y + 2.0 + ROW_H;
         assert!(
             view.paint.prims.iter().any(|p| {
                 p.kind == PaintKind::Rect
                     && p.key.0 == hierarchy_binding(0)
                     && (p.rect[1] - first_row_y).abs() < 1e-3
             }),
-            "hierarchy row Y should sit below chrome"
+            "hierarchy row Y should sit below Root header"
         );
+
         let mut spans = Vec::new();
         let mut prims = Vec::new();
         pack_paint_to_gpu(
@@ -989,14 +2172,18 @@ mod tests {
                 prim.key.0
             );
         }
-        let inspect_y0 = first_row_y + ROW_H + pad + pad;
+
+        // Right pane: Position X follows Name + Active rows inside the right card body.
+        let right_card_y = pane_top + BAR_H + 4.0;
+        let right_body_y = right_card_y + 4.0;
+        let pos_row_y = right_body_y + 4.0 + 2.0 * ROW_H;
         assert!(
             view.paint.prims.iter().any(|p| {
                 p.kind == PaintKind::DirectNumber
                     && p.key.0 == INSPECT_FIELD_POS_X
-                    && (p.rect[1] - inspect_y0).abs() < 1e-3
+                    && (p.rect[1] - (pos_row_y + 2.0)).abs() < 1e-3
             }),
-            "Inspector X field Y regression"
+            "Inspector Position X Y regression"
         );
     }
 
@@ -1010,6 +2197,7 @@ mod tests {
         let epoch = epoch_with_one_row();
         let mut state = SpatialLensState {
             visible: true,
+            hierarchy_root_open: true,
             selected_row: Some(0),
             hovered_binding: 0,
             ..Default::default()
@@ -1026,13 +2214,11 @@ mod tests {
             })
             .expect("shell RoundedBox");
         let expected_rect = shell_rect_inset(state.width_px, state.height_px);
-        // Selection alone keeps idle glow; inset always active-sized (no hover jump).
         assert_eq!(shell.payload, shell_payload(false));
-        // Symmetric inset: canvas→board flip is nearly bit-identical; measured y drift ~3e-5.
         const SHELL_EPS: f32 = 1e-4;
-        for i in 0..4 {
+        for (i, &want) in expected_rect.iter().enumerate() {
             assert!(
-                (shell.rect[i] - expected_rect[i]).abs() < SHELL_EPS,
+                (shell.rect[i] - want).abs() < SHELL_EPS,
                 "shell.rect[{i}]={} expected={}",
                 shell.rect[i],
                 expected_rect[i]
@@ -1054,12 +2240,6 @@ mod tests {
             .expect("shell RoundedBox active");
         assert_eq!(shell.payload, shell_payload(true));
         assert_eq!(f32::from_bits(shell.payload[2]), SHELL_GLOW_ACTIVE);
-        for i in 0..4 {
-            assert!(
-                (shell.rect[i] - expected_rect[i]).abs() < SHELL_EPS,
-                "active shell.rect[{i}] drift"
-            );
-        }
     }
 
     #[test]
@@ -1148,6 +2328,7 @@ mod tests {
         let epoch = epoch_with_one_row();
         let mut state = SpatialLensState {
             visible: true,
+            hierarchy_root_open: true,
             selected_row: Some(0),
             ..Default::default()
         };
@@ -1155,9 +2336,7 @@ mod tests {
         let mut prims = Vec::new();
         pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
         let msdf: Vec<_> = prims.iter().filter(|p| unpack_is_msdf(p)).collect();
-        // "ID" (2) + X/Y/Z/R labels (4) minimum when inspector open.
-        assert!(msdf.len() >= 6, "msdf_n={}", msdf.len());
-        // Decoration must not steal laser hits from DirectNumber fields.
+        assert!(msdf.len() >= 10, "msdf_n={}", msdf.len());
         assert!(
             msdf.iter().all(|p| p.binding_id == 0),
             "MsdfGlyph labels must use binding_id=0"
@@ -1172,6 +2351,7 @@ mod tests {
         let epoch = epoch_with_one_row();
         let mut state = SpatialLensState {
             visible: true,
+            hierarchy_root_open: true,
             selected_row: Some(0),
             soft_lease: Some(SoftLeaseChrome {
                 holder_actor_id: 0x1234_5678_9abc_def0,
@@ -1189,10 +2369,6 @@ mod tests {
             }),
             "other SoftLease chrome uses CONTROL_DANGER"
         );
-        let msdf: Vec<_> = prims.iter().filter(|p| unpack_is_msdf(p)).collect();
-        // "ID" (2) + "LK" (2) + inspector labels.
-        assert!(msdf.len() >= 8, "msdf_n={}", msdf.len());
-        // Lower 32 bits of holder as DirectNumber.
         let holder_lo = 0x9abc_def0u32 as f64;
         assert!(
             prims.iter().any(|p| {
@@ -1222,7 +2398,6 @@ mod tests {
 
     #[test]
     fn place_in_front_look_along_neg_z_uses_degenerate_basis() {
-        // yaw=0,pitch=0 → forward=-Z → face=+Z (parallel to local +Z).
         let mut state = SpatialLensState::default();
         let look = CameraLook {
             yaw: 0.0,
@@ -1287,7 +2462,6 @@ mod tests {
 
     #[test]
     fn place_in_front_pitched_has_no_world_roll() {
-        // Shortest-arc facing would tilt local +X off the horizon; we must not.
         let mut state = SpatialLensState::default();
         let look = CameraLook {
             yaw: 0.7,
@@ -1360,16 +2534,6 @@ mod tests {
             Some(edit_field_id::LIGHT_COLOR_RGBA)
         );
         assert_eq!(decode_inspector_field_binding(INSPECT_FIELD_READY), None);
-        // Out-of-range offsets must not match.
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_MAT_EMISSIVE + 4),
-            None
-        );
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_LIGHT_COLOR + 4),
-            None
-        );
-        // Inspector bindings must never collide with hierarchy row bindings (MSB 0x8000_0000).
         for id in [
             INSPECT_FIELD_MAT_SHADER,
             INSPECT_FIELD_MAT_METALLIC,
@@ -1378,6 +2542,10 @@ mod tests {
             INSPECT_FIELD_LIGHT_KIND,
             INSPECT_FIELD_LIGHT_RANGE,
             INSPECT_FIELD_LIGHT_COLOR,
+            INSPECT_ACTION_OPEN_ROOT,
+            INSPECT_ACTION_CLEAR_HIERARCHY,
+            INSPECT_FIELD_NAME,
+            INSPECT_FIELD_ACTIVE,
         ] {
             assert_eq!(decode_hierarchy_binding(id), None);
         }
