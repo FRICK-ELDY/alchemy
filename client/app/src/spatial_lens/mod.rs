@@ -25,6 +25,7 @@ pub mod laser;
 pub mod lod;
 pub mod msdf;
 pub mod prim;
+pub mod property_schema;
 pub mod shaders;
 
 pub use extract::{
