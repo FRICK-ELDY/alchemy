@@ -538,7 +538,7 @@ pub enum SceneSaveError {
     Conflict,
     ParentCycle,
     InvalidEntry,
-    /// blake3 already present in merged scene (x00b9 spawn fold).
+    /// blake3 already present in merged scene (legacy world-server rolling compat).
     DuplicateBlake3,
     Other(anyhow::Error),
 }
@@ -632,13 +632,6 @@ pub fn append_local_scene_entry(
         .write()
         .map_err(|_| anyhow!("shared scene RwLock poisoned"))?;
     if scene.entries.iter().any(|e| e.entity_id == entry.entity_id) {
-        return Ok(false);
-    }
-    if scene
-        .entries
-        .iter()
-        .any(|e| e.blake3.eq_ignore_ascii_case(&entry.blake3))
-    {
         return Ok(false);
     }
     scene.entries.push(entry);

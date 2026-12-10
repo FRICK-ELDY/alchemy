@@ -6,7 +6,7 @@ defmodule World.SpawnTicket do
   Claim policy: `(jti, blake3)` is consumed before append; stored value is ticket `exp`
   (prune only after the JWT itself can no longer verify). **Only**
   `:scene_revision_conflict` releases the claim (host CAS retry). Other append failures
-  (`duplicate_blake3`, budget, storage, …) keep the claim burned — client must re-issue
+  (budget, storage, …) keep the claim burned — client must re-issue
   / re-take_out (intentional fail-closed; Prefab mid-fail needs a fresh ticket for that blake3).
   Non-guarantees: host-server honesty; persisting consume store across restart (re-issue tickets).
   """

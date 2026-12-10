@@ -54,8 +54,7 @@ defmodule WorldWeb.RoomController do
     :scene_bytes_exceeded,
     :invalid_scene_revision,
     :invalid_entry,
-    :parent_cycle,
-    :duplicate_blake3
+    :parent_cycle
   ]
 
   @scene_delete_passthrough [

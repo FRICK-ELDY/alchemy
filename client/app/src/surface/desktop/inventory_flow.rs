@@ -1256,7 +1256,7 @@ mod tests {
     fn spawn_feedback_blocks_terminal_and_busy_but_not_take_out_ellipsis() {
         assert!(inventory_status_blocks_spawn_feedback("placed"));
         assert!(inventory_status_blocks_spawn_feedback(
-            "spawn conflict (409)"
+            "spawn conflict — scene updated, try again"
         ));
         assert!(inventory_status_blocks_spawn_feedback(
             "busy — wait for auth/inventory job"
@@ -1265,7 +1265,7 @@ mod tests {
             "placed — take out again"
         ));
         assert!(inventory_status_blocks_spawn_feedback(
-            "spawn conflict (409) — take out again"
+            "spawn conflict — scene updated, try again — take out again"
         ));
         // Armed take_out… must still accept Progress / Done / sync for *this* job.
         assert!(!inventory_status_blocks_spawn_feedback("take_out…"));
@@ -1308,7 +1308,7 @@ mod tests {
             pending_op_ids: pending,
             puts_active: false,
             had_reject: true,
-            status: Some("spawn conflict (409)".into()),
+            status: Some("spawn conflict — scene updated, try again".into()),
             ..crate::scene::InventorySpawnBatch::default()
         };
         let generation = batch.generation.wrapping_add(1);

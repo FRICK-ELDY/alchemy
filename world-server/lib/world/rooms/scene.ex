@@ -131,7 +131,6 @@ defmodule World.Rooms.Scene do
              :invalid_room_id
              | :not_found
              | :invalid_entry
-             | :duplicate_blake3
              | :scene_revision_conflict
              | :invalid_scene_revision
              | :invalid_revision
@@ -153,7 +152,6 @@ defmodule World.Rooms.Scene do
            :ok <- match_expected_revision(current_canon, expected_canonical_revision),
            :ok <- ensure_revision_headroom(expected_overlay_revision),
            {:ok, normalized} <- normalize_mesh_entry(entry),
-           :ok <- reject_duplicate_blake3(composed_entries, normalized["blake3"]),
            {:ok, next_overlay} <-
              put_overlay_entry(overlay, composed_entries, normalized, expected_overlay_revision),
            :ok <-
@@ -336,7 +334,7 @@ defmodule World.Rooms.Scene do
     # x0109: overlay resets to 0 on canonical advance — only canon needs headroom.
     with :ok <- ensure_revision_headroom(canon_exp),
          {:ok, merged} <- build_merged_canonical_scene(scene, overlay_entries, canon_exp),
-         # x00b9: despawn before spawn so same-blake3 replace in one Save works.
+         # x00b9: despawn before spawn so deleted entities are removed before new spawns apply.
          {:ok, after_despawns} <- apply_save_despawns(scene_entries(merged), despawns),
          {:ok, after_spawns} <- apply_save_spawns(after_despawns, spawns),
          {:ok, patched_entries} <- apply_save_patches(after_spawns, parents, fields),
@@ -496,15 +494,11 @@ defmodule World.Rooms.Scene do
   # Parent must already exist in acc (prior entries or earlier spawns in this batch).
   defp reject_save_spawn_conflict(spawn, acc) do
     eid = spawn["entity_id"]
-    blake3 = spawn["blake3"]
     parent = spawn["parent_entity_id"] || 0
 
     cond do
       Enum.any?(acc, &entry_entity_id_eq?(&1, eid)) ->
         {:error, :invalid_entry}
-
-      Enum.any?(acc, fn e -> entry_string(e, "blake3") == blake3 end) ->
-        {:error, :duplicate_blake3}
 
       parent != 0 and is_nil(Enum.find(acc, &entry_entity_id_eq?(&1, parent))) ->
         {:error, :invalid_entry}
@@ -777,7 +771,6 @@ defmodule World.Rooms.Scene do
              :invalid_room_id
              | :not_found
              | :invalid_entry
-             | :duplicate_blake3
              | :scene_revision_conflict
              | :invalid_scene_revision
              | :invalid_revision
@@ -1032,14 +1025,6 @@ defmodule World.Rooms.Scene do
 
   defp scene_entries(_), do: []
 
-  defp reject_duplicate_blake3(entries, blake3) do
-    if Enum.any?(entries, fn e -> entry_string(e, "blake3") == blake3 end) do
-      {:error, :duplicate_blake3}
-    else
-      :ok
-    end
-  end
-
   defp put_overlay_entry(overlay, composed_entries, normalized, expected_revision) do
     next_id = next_entity_id(composed_entries)
     entry = Map.put(normalized, "entity_id", next_id)
@@ -1089,21 +1074,11 @@ defmodule World.Rooms.Scene do
 
   defp build_appended_scene(scene, normalized, expected_revision) when is_map(scene) do
     entries = Map.get(scene, "entries") || Map.get(scene, :entries) || []
-    append_normalized_entry(scene, entries, normalized, expected_revision)
-  end
 
-  defp append_normalized_entry(_scene, entries, _normalized, _expected_revision)
-       when not is_list(entries) do
-    {:error, :invalid_entry}
-  end
-
-  defp append_normalized_entry(scene, entries, normalized, expected_revision) do
-    blake3 = normalized["blake3"]
-
-    if Enum.any?(entries, fn e -> entry_string(e, "blake3") == blake3 end) do
-      {:error, :duplicate_blake3}
-    else
+    if is_list(entries) do
       put_appended_entry(scene, entries, normalized, expected_revision)
+    else
+      {:error, :invalid_entry}
     end
   end
 
