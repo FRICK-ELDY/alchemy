@@ -13,13 +13,19 @@
 
 #![forbid(unsafe_code)]
 
-use alchemy_shared_sim::{EntityId, PropValue};
+use alchemy_shared_sim::{ComponentId, EntityId, PropValue};
 
 /// One in-flight client edit waiting for host `EditCommit`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PendingEditOp {
     SetNodeField {
         entity_id: EntityId,
+        field_id: u32,
+        value: PropValue,
+    },
+    SetComponentField {
+        entity_id: EntityId,
+        component_id: ComponentId,
         field_id: u32,
         value: PropValue,
     },
@@ -71,6 +77,25 @@ impl PendingEditOverlay {
                 field_id: f,
                 value,
             } if *e == entity_id && *f == field_id => Some(value),
+            _ => None,
+        })
+    }
+
+    /// Latest uncommitted value for `(entity_id, component_id, field_id)`, if any.
+    #[allow(dead_code)]
+    pub fn component_field(
+        &self,
+        entity_id: EntityId,
+        component_id: ComponentId,
+        field_id: u32,
+    ) -> Option<&PropValue> {
+        self.ops.iter().rev().find_map(|(_, op)| match op {
+            PendingEditOp::SetComponentField {
+                entity_id: e,
+                component_id: c,
+                field_id: f,
+                value,
+            } if *e == entity_id && *c == component_id && *f == field_id => Some(value),
             _ => None,
         })
     }

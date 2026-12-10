@@ -1495,8 +1495,13 @@ impl App {
         if !skip_pack {
             let eye_pos = glam::Vec3::new(eye.x, eye.y, eye.z);
             self.spatial_lens.refresh_lod(eye_pos);
-            let _ = pack_personal_lens(
+            let frame = crate::spatial_lens::FrameViewPair::new(
+                self.shared.epoch.display_frame_snapshot(),
+                self.shared.scene_store.load(),
+            );
+            let _ = crate::spatial_lens::pack_personal_lens_with_frame(
                 &mut self.spatial_lens,
+                &frame,
                 &self.shared.epoch,
                 &mut self.spatial_headers,
                 &mut self.spatial_prims,

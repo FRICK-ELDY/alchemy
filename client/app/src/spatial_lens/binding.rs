@@ -1,0 +1,210 @@
+//! Structured `binding_id: u32` bit layout for Spatial Lens (S3 · §7.2).
+//!
+//! Guarantees:
+//! - Bit 31 (`is_inspector`): `0` = Hierarchy visible row (`1 + visible_row_index`),
+//!   `1` = Inspector element.
+//! - Bits 30..28 (`section`, 3 bits):
+//!   - `0` = Chrome / Action (`Close`, `Home`, `Clear`, `Attach Menu`, ...)
+//!   - `1` = Slot basic attribute (`Name`, `Active`, `Pos`, `Rot`, `Scale`, `Ready`)
+//!   - `2` = Component header (`sub_slot`: `0 = Collapse`, `1 = Enabled`, `2 = Remove`)
+//!   - `3` = Component field (`comp_slot`, `field_idx`, `sub_slot`)
+//! - Bits 27..16 (`comp_slot`, 12 bits): component display index within selected entity (0..4095).
+//! - Bits 15..4 (`field_idx`, 12 bits): field index within `ComponentSpec::fields` or action/slot id.
+//! - Bits 3..0 (`sub_slot`, 4 bits): Vec3 axis (`0..=2`), Color channel (`0..=3`), header button.
+//! - Two components of the same `ComponentKind` on the same entity have distinct `comp_slot`s,
+//!   so their `binding_id`s never collide.
+//!
+//! Non-guarantees:
+//! - More than 4096 components per entity or more than 4096 fields per component.
+
+#![forbid(unsafe_code)]
+
+/// Inspector bit flag (bit 31).
+pub const INSPECTOR_BIT: u32 = 0x8000_0000;
+
+/// Inspector section (bits 30..28).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum InspectorSection {
+    ChromeAction = 0,
+    SlotAttr = 1,
+    ComponentHeader = 2,
+    ComponentField = 3,
+}
+
+impl InspectorSection {
+    #[inline]
+    pub const fn from_bits(bits: u8) -> Option<Self> {
+        match bits {
+            0 => Some(Self::ChromeAction),
+            1 => Some(Self::SlotAttr),
+            2 => Some(Self::ComponentHeader),
+            3 => Some(Self::ComponentField),
+            _ => None,
+        }
+    }
+}
+
+/// Decoded structured Inspector `binding_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodedInspectorBinding {
+    pub section: InspectorSection,
+    pub comp_slot: u16,
+    pub field_idx: u16,
+    pub sub_slot: u8,
+}
+
+/// Encode a hierarchy visible row index (`0`-based) into a non-zero `binding_id`.
+#[inline]
+pub const fn encode_hierarchy_binding(visible_row_index: u32) -> u32 {
+    visible_row_index.saturating_add(1) & !INSPECTOR_BIT
+}
+
+/// Decode a hierarchy `binding_id` back to its `0`-based visible row index.
+#[inline]
+pub const fn decode_hierarchy_binding(binding: u32) -> Option<u32> {
+    if binding == 0 || (binding & INSPECTOR_BIT) != 0 {
+        None
+    } else {
+        Some(binding - 1)
+    }
+}
+
+/// Encode a structured Inspector `binding_id`.
+#[inline]
+pub const fn encode_inspector_binding(
+    section: InspectorSection,
+    comp_slot: u16,
+    field_idx: u16,
+    sub_slot: u8,
+) -> u32 {
+    INSPECTOR_BIT
+        | (((section as u32) & 0x7) << 28)
+        | (((comp_slot as u32) & 0x0FFF) << 16)
+        | (((field_idx as u32) & 0x0FFF) << 4)
+        | ((sub_slot as u32) & 0x0F)
+}
+
+/// Decode a structured Inspector `binding_id`.
+#[inline]
+pub const fn decode_inspector_binding(binding: u32) -> Option<DecodedInspectorBinding> {
+    if (binding & INSPECTOR_BIT) == 0 {
+        return None;
+    }
+    let section_bits = ((binding >> 28) & 0x7) as u8;
+    let Some(section) = InspectorSection::from_bits(section_bits) else {
+        return None;
+    };
+    Some(DecodedInspectorBinding {
+        section,
+        comp_slot: ((binding >> 16) & 0x0FFF) as u16,
+        field_idx: ((binding >> 4) & 0x0FFF) as u16,
+        sub_slot: (binding & 0x0F) as u8,
+    })
+}
+
+/// Action IDs for [`InspectorSection::ChromeAction`].
+pub const ACTION_CLOSE_PANEL: u16 = 0;
+pub const ACTION_CLEAR_HIERARCHY: u16 = 1;
+pub const ACTION_OPEN_ROOT: u16 = 2;
+pub const ACTION_CLEAR_SELECTION: u16 = 3;
+pub const ACTION_TOGGLE_ATTACH_MENU: u16 = 4;
+pub const ACTION_ATTACH_MATERIAL: u16 = 5;
+pub const ACTION_ATTACH_LIGHT: u16 = 6;
+pub const ACTION_ATTACH_MENU_BG: u16 = 7;
+
+/// Slot attribute IDs for [`InspectorSection::SlotAttr`].
+pub const SLOT_ATTR_POS: u16 = 0;
+pub const SLOT_ATTR_READY: u16 = 1;
+pub const SLOT_ATTR_NAME: u16 = 2;
+pub const SLOT_ATTR_ACTIVE: u16 = 3;
+pub const SLOT_ATTR_ROT: u16 = 4;
+pub const SLOT_ATTR_SCALE: u16 = 5;
+
+/// Sub-slot IDs for [`InspectorSection::ComponentHeader`].
+pub const COMP_HEADER_COLLAPSE: u8 = 0;
+#[allow(dead_code)]
+pub const COMP_HEADER_ENABLED: u8 = 1;
+pub const COMP_HEADER_REMOVE: u8 = 2;
+
+/// Helper: encode a Chrome/Action binding.
+#[inline]
+pub const fn action_binding(action_id: u16) -> u32 {
+    encode_inspector_binding(InspectorSection::ChromeAction, 0, action_id, 0)
+}
+
+/// Helper: encode a Slot basic attribute binding.
+#[inline]
+pub const fn slot_attr_binding(attr_id: u16, sub_slot: u8) -> u32 {
+    encode_inspector_binding(InspectorSection::SlotAttr, 0, attr_id, sub_slot)
+}
+
+/// Helper: encode a Component header button binding.
+#[inline]
+pub const fn comp_header_binding(comp_slot: u16, button: u8) -> u32 {
+    encode_inspector_binding(InspectorSection::ComponentHeader, comp_slot, 0, button)
+}
+
+/// Helper: encode a Component field binding.
+#[inline]
+pub const fn comp_field_binding(comp_slot: u16, field_idx: u16, sub_slot: u8) -> u32 {
+    encode_inspector_binding(
+        InspectorSection::ComponentField,
+        comp_slot,
+        field_idx,
+        sub_slot,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hierarchy_binding_roundtrips_and_never_sets_inspector_bit() {
+        for idx in [0u32, 1, 42, 1024] {
+            let b = encode_hierarchy_binding(idx);
+            assert_ne!(b, 0);
+            assert_eq!(b & INSPECTOR_BIT, 0);
+            assert_eq!(decode_hierarchy_binding(b), Some(idx));
+            assert_eq!(decode_inspector_binding(b), None);
+        }
+        assert_eq!(decode_hierarchy_binding(0), None);
+    }
+
+    #[test]
+    fn duplicate_component_slots_produce_distinct_bindings() {
+        let light0_range = comp_field_binding(0, 1, 0);
+        let light1_range = comp_field_binding(1, 1, 0);
+        assert_ne!(light0_range, light1_range);
+
+        let d0 = decode_inspector_binding(light0_range).expect("decode 0");
+        let d1 = decode_inspector_binding(light1_range).expect("decode 1");
+        assert_eq!(d0.section, InspectorSection::ComponentField);
+        assert_eq!(d0.comp_slot, 0);
+        assert_eq!(d0.field_idx, 1);
+        assert_eq!(d0.sub_slot, 0);
+        assert_eq!(d1.comp_slot, 1);
+        assert_eq!(d1.field_idx, 1);
+    }
+
+    #[test]
+    fn component_header_and_slot_attr_roundtrip() {
+        let collapse = comp_header_binding(3, COMP_HEADER_COLLAPSE);
+        let enabled = comp_header_binding(3, COMP_HEADER_ENABLED);
+        let remove = comp_header_binding(3, COMP_HEADER_REMOVE);
+        assert_ne!(collapse, enabled);
+        assert_ne!(enabled, remove);
+
+        let dec = decode_inspector_binding(remove).expect("decode remove");
+        assert_eq!(dec.section, InspectorSection::ComponentHeader);
+        assert_eq!(dec.comp_slot, 3);
+        assert_eq!(dec.sub_slot, COMP_HEADER_REMOVE);
+
+        let pos_y = slot_attr_binding(SLOT_ATTR_POS, 1);
+        let dec_pos = decode_inspector_binding(pos_y).expect("decode pos_y");
+        assert_eq!(dec_pos.section, InspectorSection::SlotAttr);
+        assert_eq!(dec_pos.field_idx, SLOT_ATTR_POS);
+        assert_eq!(dec_pos.sub_slot, 1);
+    }
+}
