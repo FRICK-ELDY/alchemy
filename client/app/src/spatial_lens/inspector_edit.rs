@@ -196,16 +196,10 @@ pub fn publish_grab_release_pos_commit(
                 alchemy_protocol::edit_field_id::POS_Z => 2,
                 _ => continue,
             };
-            batch.push((
-                req.entity_id,
-                0u64,
-                a.field_id,
-                Some(PropValue::F64(req.start_xyz[axis_idx])),
-                PropValue::F64(a.value),
-            ));
+            batch.push((a.field_id, req.start_xyz[axis_idx], a.value));
         }
         if let Ok(mut stack) = shared.undo_stack.lock() {
-            stack.record_batch(&batch);
+            stack.record_pos_axes(req.entity_id, &batch);
         }
     }
     Ok(())
@@ -527,36 +521,44 @@ fn publish_undo_or_redo_step(
     let mut pending_ops = Vec::with_capacity(ops.len());
     for step in ops {
         let expected_vec = step.expected_hash.to_vec();
-        let bytes =
-            match validate_and_encode_client_field(step.field_id, &step.value, &expected_vec) {
-                Ok(b) => b,
-                Err(err) => {
-                    let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
-                    match kind {
-                        crate::spatial_lens::undo_stack::UndoFlightKind::Undo => {
-                            stack.push_undo(rec)
+        let bytes = match step.value {
+            crate::spatial_lens::undo_stack::UndoStepValue::Prop(prop) => {
+                let b = match validate_and_encode_client_field(step.field_id, &prop, &expected_vec)
+                {
+                    Ok(b) => b,
+                    Err(err) => {
+                        let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
+                        match kind {
+                            crate::spatial_lens::undo_stack::UndoFlightKind::Undo => {
+                                stack.push_undo(rec)
+                            }
+                            crate::spatial_lens::undo_stack::UndoFlightKind::Redo => {
+                                stack.push_redo(rec)
+                            }
                         }
-                        crate::spatial_lens::undo_stack::UndoFlightKind::Redo => {
-                            stack.push_redo(rec)
-                        }
+                        return Err(err);
                     }
-                    return Err(err);
-                }
-            };
-        pending_ops.push(if step.component_id > 0 {
-            PendingEditOp::SetComponentField {
-                entity_id: step.entity_id,
-                component_id: step.component_id,
-                field_id: step.field_id,
-                value: step.value,
+                };
+                pending_ops.push(if step.component_id > 0 {
+                    PendingEditOp::SetComponentField {
+                        entity_id: step.entity_id,
+                        component_id: step.component_id,
+                        field_id: step.field_id,
+                        value: prop,
+                    }
+                } else {
+                    PendingEditOp::SetNodeField {
+                        entity_id: step.entity_id,
+                        field_id: step.field_id,
+                        value: prop,
+                    }
+                });
+                b
             }
-        } else {
-            PendingEditOp::SetNodeField {
-                entity_id: step.entity_id,
-                field_id: step.field_id,
-                value: step.value,
+            crate::spatial_lens::undo_stack::UndoStepValue::PosF64(v) => {
+                alchemy_protocol::encode_f64(v).to_vec()
             }
-        });
+        };
         wire_fields.push(alchemy_protocol::EditSetField {
             entity_id: step.entity_id,
             field_id: step.field_id,
