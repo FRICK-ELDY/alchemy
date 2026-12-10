@@ -545,7 +545,7 @@ fn publish_undo_or_redo_step(
                     expected_vec,
                 )
             } else {
-                intent.sign_edit_set_node_field(
+                intent.sign_edit_set_field(
                     room_id,
                     base_rev,
                     entity_id,
