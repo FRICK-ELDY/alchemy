@@ -151,7 +151,38 @@ pub fn demo_scene_entries() -> Vec<SceneEntry> {
         e
     });
 
-    std::iter::once(coin).chain(roots).chain(boxes).collect()
+    // Static (non-physics / non-grabbable) box for Inspector POS + Undo/Redo verification.
+    let static_box = {
+        let mut e = SceneEntry {
+            entity_id: DEMO_BOX_ENTITY_BASE + 9,
+            blake3: String::new(),
+            x: 1.8,
+            y: f64::from(DEFAULT_BOX_HALF_EXTENT),
+            z: 3.5,
+            half_extent: DEFAULT_BOX_HALF_EXTENT,
+            flags: 0,
+            r: 0.85,
+            g: 0.85,
+            b: 0.90,
+            a: 1.0,
+            qx: ENTITY_QUAT_IDENTITY[0],
+            qy: ENTITY_QUAT_IDENTITY[1],
+            qz: ENTITY_QUAT_IDENTITY[2],
+            qw: ENTITY_QUAT_IDENTITY[3],
+            sx: ENTITY_SCALE_ONE[0],
+            sy: ENTITY_SCALE_ONE[1],
+            sz: ENTITY_SCALE_ONE[2],
+            parent_entity_id: 0,
+        };
+        normalize_scene_entry_trs(&mut e);
+        e
+    };
+
+    std::iter::once(coin)
+        .chain(roots)
+        .chain(boxes)
+        .chain(std::iter::once(static_box))
+        .collect()
 }
 
 #[cfg(test)]

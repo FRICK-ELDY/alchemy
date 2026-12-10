@@ -1945,23 +1945,17 @@ impl App {
             return;
         }
 
-        // Release: refresh expected_hash from live Epoch (physics drift OK; Inspector
-        // absolute draft wins). SoftLease still serializes multi-actor structural edits;
-        // physical Grab is a separate SSoT (not detected by this hash).
-        let Some(mut scrub) = self.spatial_lens.scrub.take() else {
+        // Release: keep press-time `expected_hash` (computed from authoritative `base_xyz`
+        // before volatile `ScrubOverlay` modified incoming Frame poses · x012a).
+        // Refreshing from `shared.epoch` here would hash the overlaid preview pose instead
+        // of host `world.curr`, causing `prepare_pos_queue` to reject every scrub as stale.
+        let Some(scrub) = self.spatial_lens.scrub.take() else {
             return;
         };
         self.last_inspector_scrub_put = None;
         self.shared.pending_local.clear(scrub.entity_id);
         if !scrub.dirty.iter().any(|&d| d) {
             return;
-        }
-        if let Some(cur) = world_pos_xyz(&self.shared.epoch, scrub.row) {
-            for (i, &is_dirty) in scrub.dirty.iter().enumerate() {
-                if is_dirty {
-                    scrub.expected_hash[i] = expected_hash_for_axis(cur[i]);
-                }
-            }
         }
         let Some(zenoh) = self.zenoh.as_ref() else {
             log::warn!("inspector scrub commit skipped: no zenoh");

@@ -15,7 +15,7 @@ defmodule World.RoomsTest do
     assert {:ok, scene} = Rooms.scene("persist-a")
     assert scene["revision"] == 1
     assert is_list(scene["entries"])
-    assert length(scene["entries"]) == 14
+    assert length(scene["entries"]) == 15
   end
 
   test "create stores room_key hex and token encoding is 32 bytes (x0069)" do

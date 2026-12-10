@@ -166,7 +166,23 @@ pub fn publish_inspector_pos_commit(
     scrub: &InspectorScrub,
 ) -> Result<()> {
     let axes = dirty_pos_commits(scrub);
-    publish_pos_commit_axes(shared, zenoh, scrub.entity_id, &axes, "inspector")
+    publish_pos_commit_axes(shared, zenoh, scrub.entity_id, &axes, "inspector")?;
+    if !axes.is_empty() {
+        let mut batch = Vec::with_capacity(axes.len());
+        for a in &axes {
+            let axis_idx = match a.field_id {
+                alchemy_protocol::edit_field_id::POS_X => 0,
+                alchemy_protocol::edit_field_id::POS_Y => 1,
+                alchemy_protocol::edit_field_id::POS_Z => 2,
+                _ => continue,
+            };
+            batch.push((a.field_id, scrub.base_xyz[axis_idx], a.value));
+        }
+        if let Ok(mut stack) = shared.undo_stack.lock() {
+            stack.record_pos_axes(scrub.entity_id, &batch);
+        }
+    }
+    Ok(())
 }
 
 /// Sign + put SetField(s) for a normal Grab release (one proposal · #565).
@@ -186,7 +202,23 @@ pub fn publish_grab_release_pos_commit(
         req.end_xyz,
         GRAB_RELEASE_COMMIT_EPS_M,
     );
-    publish_pos_commit_axes(shared, zenoh, req.entity_id, &axes, "grab-release")
+    publish_pos_commit_axes(shared, zenoh, req.entity_id, &axes, "grab-release")?;
+    if !axes.is_empty() {
+        let mut batch = Vec::with_capacity(axes.len());
+        for a in &axes {
+            let axis_idx = match a.field_id {
+                alchemy_protocol::edit_field_id::POS_X => 0,
+                alchemy_protocol::edit_field_id::POS_Y => 1,
+                alchemy_protocol::edit_field_id::POS_Z => 2,
+                _ => continue,
+            };
+            batch.push((a.field_id, req.start_xyz[axis_idx], a.value));
+        }
+        if let Ok(mut stack) = shared.undo_stack.lock() {
+            stack.record_pos_axes(req.entity_id, &batch);
+        }
+    }
+    Ok(())
 }
 
 /// Sign + put volatile POS preview on `…/scrub` (x012a; no SoftLease / no CRDT).
@@ -260,13 +292,14 @@ where
         u64,
     ) -> alchemy_protocol::EditProposal,
 {
-    publish_signed_edit_inner(shared, zenoh, pending_op, None, build_proposal)
+    let pending_ops = pending_op.into_iter().collect();
+    publish_signed_edit_inner(shared, zenoh, pending_ops, None, build_proposal)
 }
 
 fn publish_signed_edit_inner<F>(
     shared: &SharedState,
     zenoh: &zenoh::Session,
-    pending_op: Option<PendingEditOp>,
+    pending_ops: Vec<PendingEditOp>,
     undo_flight: Option<(
         crate::spatial_lens::undo_stack::UndoFlightKind,
         crate::spatial_lens::undo_stack::UndoRecord,
@@ -319,13 +352,15 @@ where
         build_proposal(intent, room_id.as_ref(), base_scene_rev)
     };
     let op_id = proposal.op_id;
-    let has_pending = pending_op.is_some();
-    if let Some(op) = pending_op {
-        shared
+    let has_pending = !pending_ops.is_empty();
+    if has_pending {
+        let mut pending = shared
             .pending_edits
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(op_id, op);
+            .unwrap_or_else(|e| e.into_inner());
+        for op in pending_ops {
+            pending.push(op_id, op);
+        }
     }
     let has_undo_flight = undo_flight.is_some();
     if let Some((kind, rec)) = undo_flight {
@@ -496,65 +531,67 @@ fn publish_undo_or_redo_step(
     zenoh: &zenoh::Session,
     kind: crate::spatial_lens::undo_stack::UndoFlightKind,
     rec: crate::spatial_lens::undo_stack::UndoRecord,
-    value: PropValue,
-    expected_hash: [u8; 32],
+    ops: Vec<crate::spatial_lens::undo_stack::UndoStepOp>,
 ) -> Result<()> {
-    let expected_vec = expected_hash.to_vec();
-    let bytes = match validate_and_encode_client_field(rec.field_id, &value, &expected_vec) {
-        Ok(b) => b,
-        Err(err) => {
-            let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
-            match kind {
-                crate::spatial_lens::undo_stack::UndoFlightKind::Undo => stack.push_undo(rec),
-                crate::spatial_lens::undo_stack::UndoFlightKind::Redo => stack.push_redo(rec),
+    let mut wire_fields = Vec::with_capacity(ops.len());
+    let mut pending_ops = Vec::with_capacity(ops.len());
+    for step in ops {
+        let expected_vec = step.expected_hash.to_vec();
+        let bytes = match step.value {
+            crate::spatial_lens::undo_stack::UndoStepValue::Prop(prop) => {
+                let b = match validate_and_encode_client_field(step.field_id, &prop, &expected_vec)
+                {
+                    Ok(b) => b,
+                    Err(err) => {
+                        let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
+                        match kind {
+                            crate::spatial_lens::undo_stack::UndoFlightKind::Undo => {
+                                stack.push_undo(rec)
+                            }
+                            crate::spatial_lens::undo_stack::UndoFlightKind::Redo => {
+                                stack.push_redo(rec)
+                            }
+                        }
+                        return Err(err);
+                    }
+                };
+                pending_ops.push(if step.component_id > 0 {
+                    PendingEditOp::SetComponentField {
+                        entity_id: step.entity_id,
+                        component_id: step.component_id,
+                        field_id: step.field_id,
+                        value: prop,
+                    }
+                } else {
+                    PendingEditOp::SetNodeField {
+                        entity_id: step.entity_id,
+                        field_id: step.field_id,
+                        value: prop,
+                    }
+                });
+                b
             }
-            return Err(err);
-        }
-    };
-    let entity_id = rec.entity_id;
-    let component_id = rec.component_id;
-    let field_id = rec.field_id;
-    let pending_op = if component_id > 0 {
-        PendingEditOp::SetComponentField {
-            entity_id,
-            component_id,
-            field_id,
-            value,
-        }
-    } else {
-        PendingEditOp::SetNodeField {
-            entity_id,
-            field_id,
-            value,
-        }
-    };
+            crate::spatial_lens::undo_stack::UndoStepValue::PosF64(v) => {
+                alchemy_protocol::encode_f64(v).to_vec()
+            }
+        };
+        wire_fields.push(alchemy_protocol::EditSetField {
+            entity_id: step.entity_id,
+            field_id: step.field_id,
+            value: bytes,
+            expected_value_hash: expected_vec,
+            component_id: step.component_id,
+        });
+    }
+    if wire_fields.is_empty() {
+        return Ok(());
+    }
     let res = publish_signed_edit_inner(
         shared,
         zenoh,
-        Some(pending_op),
+        pending_ops,
         Some((kind, rec)),
-        |intent, room_id, base_rev| {
-            if component_id > 0 {
-                intent.sign_edit_set_component_field(
-                    room_id,
-                    base_rev,
-                    entity_id,
-                    component_id,
-                    field_id,
-                    bytes,
-                    expected_vec,
-                )
-            } else {
-                intent.sign_edit_set_field(
-                    room_id,
-                    base_rev,
-                    entity_id,
-                    field_id,
-                    bytes,
-                    expected_vec,
-                )
-            }
-        },
+        |intent, room_id, base_rev| intent.sign_edit_set_fields(room_id, base_rev, wire_fields),
     );
     res.map(|_| ())
 }
@@ -567,17 +604,10 @@ pub fn publish_undo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'st
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .pop_undo();
-    let Some((rec, restore_val, expected_hash)) = popped else {
+    let Some((rec, ops)) = popped else {
         return Ok("Nothing to Undo");
     };
-    publish_undo_or_redo_step(
-        shared,
-        zenoh,
-        UndoFlightKind::Undo,
-        rec,
-        restore_val,
-        expected_hash,
-    )?;
+    publish_undo_or_redo_step(shared, zenoh, UndoFlightKind::Undo, rec, ops)?;
     Ok("Undo sent")
 }
 
@@ -589,17 +619,10 @@ pub fn publish_redo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'st
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .pop_redo();
-    let Some((rec, reapply_val, expected_hash)) = popped else {
+    let Some((rec, ops)) = popped else {
         return Ok("Nothing to Redo");
     };
-    publish_undo_or_redo_step(
-        shared,
-        zenoh,
-        UndoFlightKind::Redo,
-        rec,
-        reapply_val,
-        expected_hash,
-    )?;
+    publish_undo_or_redo_step(shared, zenoh, UndoFlightKind::Redo, rec, ops)?;
     Ok("Redo sent")
 }
 

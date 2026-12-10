@@ -7,15 +7,19 @@ defmodule World.DemoSceneTest do
     scene = DemoScene.build()
     assert scene["revision"] == 1
     assert scene["locomotion"]["mode"] == "noclip"
-    assert length(scene["entries"]) == 1 + 4 + 9
+    assert length(scene["entries"]) == 1 + 4 + 9 + 1
 
     coin = Enum.find(scene["entries"], &(&1["entity_id"] == 1))
     assert is_binary(coin["blake3"])
     assert byte_size(coin["blake3"]) == 64
 
     boxes = Enum.filter(scene["entries"], &(&1["half_extent"] > 0))
-    assert length(boxes) == 9
-    assert Enum.all?(boxes, &(&1["flags"] == 1))
+    assert length(boxes) == 10
+    grabbable_boxes = Enum.filter(boxes, &(&1["flags"] == 1))
+    static_boxes = Enum.filter(boxes, &(&1["flags"] == 0))
+    assert length(grabbable_boxes) == 9
+    assert length(static_boxes) == 1
+    assert hd(static_boxes)["entity_id"] == 19
 
     assert Enum.all?(scene["entries"], fn e ->
              Map.has_key?(e, "qx") and Map.has_key?(e, "sx")

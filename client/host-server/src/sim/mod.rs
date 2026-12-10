@@ -980,10 +980,12 @@ mod tests {
     #[test]
     fn boxes_spawn_as_3x3_grabbable() {
         let world = test_world();
-        assert_eq!(world.boxes.len(), 9);
+        assert_eq!(world.boxes.len(), 10);
         assert_eq!(world.boxes.entity_ids[0], 10);
         assert_eq!(world.boxes.entity_ids[8], 18);
-        assert!(world.boxes.grabbable.iter().all(|&g| g));
+        assert_eq!(world.boxes.entity_ids[9], 19);
+        assert!(world.boxes.grabbable[..9].iter().all(|&g| g));
+        assert!(!world.boxes.grabbable[9]);
         let (x4, y4, z4) = world.box_pose(4).0;
         assert!((y4 - 0.25).abs() < 0.01);
         assert!(
