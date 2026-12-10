@@ -1765,6 +1765,23 @@ fn escape_toggles_dash(pressed: bool, repeat: bool, is_synthetic: bool) -> bool 
     pressed && !repeat && !is_synthetic
 }
 
+/// Ctrl/Cmd chords (without Alt) are shortcuts; AltGr = Ctrl+Alt keeps text (#362).
+///
+/// Checks both `ModifiersChanged` and `keys_down` so X11/Xvfb synthetic chords
+/// (e.g. `xdotool key ctrl+a`) still fire when `ModifiersChanged` lags or is omitted.
+fn is_shortcut_chord(modifiers: ModifiersState, keys_down: &HashSet<KeyCode>) -> bool {
+    let ctrl_or_super = modifiers.control_key()
+        || modifiers.super_key()
+        || keys_down.contains(&KeyCode::ControlLeft)
+        || keys_down.contains(&KeyCode::ControlRight)
+        || keys_down.contains(&KeyCode::SuperLeft)
+        || keys_down.contains(&KeyCode::SuperRight);
+    let alt = modifiers.alt_key()
+        || keys_down.contains(&KeyCode::AltLeft)
+        || keys_down.contains(&KeyCode::AltRight);
+    ctrl_or_super && !alt
+}
+
 /// Desktop UI latch (x00ab): after reject, block new Grab until the button is released.
 ///
 /// Kept on the surface layer (not prediction core) so XR can diverge later.
@@ -2288,6 +2305,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.set_look_capture(false);
+                self.keys_down.clear();
+                self.modifiers = ModifiersState::default();
                 // Hold-to-talk must not keep transmitting after focus loss (x0152 Phase 2).
                 self.shared.voice.control.release_ptt();
                 // Companion + active text focus: focus flickers during SendInput / HMD
@@ -2298,6 +2317,7 @@ impl ApplicationHandler for App {
                     self.shared.ime_bridge.clear_snapshot();
                 }
                 self.sync_ime_allowed();
+                self.rebuild_intent();
             }
             WindowEvent::Ime(ime) => match ime {
                 Ime::Enabled => {
@@ -2523,15 +2543,19 @@ impl ApplicationHandler for App {
                 if !is_synthetic && !self.ui.state.open {
                     self.hud_help.note_activity(std::time::Instant::now());
                 }
-                // Ctrl/Cmd chords (without Alt) are shortcuts; AltGr = Ctrl+Alt keeps text (#362).
-                let shortcut_chord = (self.modifiers.control_key() || self.modifiers.super_key())
-                    && !self.modifiers.alt_key();
-                if let PhysicalKey::Code(code) = event.physical_key {
-                    if pressed {
-                        self.keys_down.insert(code);
-                    } else {
-                        self.keys_down.remove(&code);
+                let physical_code = match event.physical_key {
+                    PhysicalKey::Code(code) => {
+                        if pressed {
+                            self.keys_down.insert(code);
+                        } else {
+                            self.keys_down.remove(&code);
+                        }
+                        Some(code)
                     }
+                    _ => None,
+                };
+                let shortcut_chord = is_shortcut_chord(self.modifiers, &self.keys_down);
+                if let Some(code) = physical_code {
                     // Safe Mode (x0152 Phase 3): F6 works with Dash closed (panic without Voice panel).
                     // Ignore synthetic focus-restore presses (same as Escape). Text focus must not
                     // block a panic key (F6 is not a character).
@@ -2579,28 +2603,17 @@ impl ApplicationHandler for App {
                             self.shared.voice.control.release_ptt();
                         }
                     }
-                    if pressed && shortcut_chord {
-                        let dash_text = self.ui.state.open
-                            && matches!(
-                                self.ui.state.shell,
-                                OnboardingShell::Step1Operator
-                                    | OnboardingShell::Step2Auth
-                                    | OnboardingShell::Dash
-                            )
-                            && matches!(self.ui.state.tab, DashTab::Home | DashTab::Settings);
-                        if dash_text && code == KeyCode::KeyA {
-                            self.ui.on_select_all();
-                        }
-                        // Ignore key-repeat: after first paste, select-all clears and
-                        // further repeats would append the same clipboard (#432).
-                        if dash_text
-                            && !event.repeat
-                            && code == KeyCode::KeyV
-                            && self.ui.accepts_text_input()
-                        {
-                            if let Some(text) = crate::clipboard::read_text() {
-                                self.ui.on_text_input(&text);
+                    if pressed && shortcut_chord && !event.repeat && self.ui.accepts_text_input() {
+                        // Ignore key-repeat: avoids redundant rebuilds on Ctrl+A and
+                        // duplicate clipboard appends on Ctrl+V (#362 / #432).
+                        match code {
+                            KeyCode::KeyA => self.ui.on_select_all(),
+                            KeyCode::KeyV => {
+                                if let Some(text) = crate::clipboard::read_text() {
+                                    self.ui.on_text_input(&text);
+                                }
                             }
+                            _ => {}
                         }
                     }
                     if pressed && !event.repeat && code == KeyCode::F8 {
@@ -2713,50 +2726,32 @@ impl ApplicationHandler for App {
                     {
                         self.toggle_context_radial();
                     }
-                    let dash_text = self.ui.state.open
-                        && matches!(
-                            self.ui.state.shell,
-                            OnboardingShell::Step1Operator
-                                | OnboardingShell::Step2Auth
-                                | OnboardingShell::Dash
-                        )
-                        && matches!(self.ui.state.tab, DashTab::Home | DashTab::Settings);
-                    if pressed && dash_text {
+                    if pressed {
                         match code {
-                            KeyCode::Backspace => {
+                            KeyCode::Backspace if self.ui.accepts_text_input() => {
                                 self.ui.on_home_backspace();
                             }
-                            KeyCode::Tab
-                                if matches!(
-                                    self.ui.state.shell,
-                                    OnboardingShell::Step2Auth | OnboardingShell::Dash
-                                ) && self.ui.state.tab == DashTab::Home =>
-                            {
+                            KeyCode::Tab if self.ui.state.open => {
                                 self.ui.on_home_tab_key();
                             }
                             KeyCode::Enter | KeyCode::NumpadEnter
-                                if !event.repeat
-                                    && matches!(
-                                        self.ui.state.shell,
-                                        OnboardingShell::Step1Operator
-                                            | OnboardingShell::Step2Auth
-                                            | OnboardingShell::Dash
-                                    )
-                                    && self.ui.state.tab == DashTab::Home =>
+                                if !event.repeat && self.ui.state.open =>
                             {
                                 let action = self.ui.on_home_enter();
-                                handle_ui_action(
-                                    action,
-                                    &mut self.ui,
-                                    &self.shared,
-                                    &mut self.zenoh,
-                                    &mut self.auth_job,
-                                    RoomBindDefer {
-                                        pending: &mut self.pending_room_bind,
-                                        painted: &mut self.room_bind_progress_painted,
-                                    },
-                                    event_loop,
-                                );
+                                if action != UiAction::None {
+                                    handle_ui_action(
+                                        action,
+                                        &mut self.ui,
+                                        &self.shared,
+                                        &mut self.zenoh,
+                                        &mut self.auth_job,
+                                        RoomBindDefer {
+                                            pending: &mut self.pending_room_bind,
+                                            painted: &mut self.room_bind_progress_painted,
+                                        },
+                                        event_loop,
+                                    );
+                                }
                             }
                             _ => {}
                         }
@@ -2764,9 +2759,7 @@ impl ApplicationHandler for App {
                 }
                 if pressed {
                     if let Some(text) = event.text.as_ref() {
-                        let dash_text = self.ui.state.open
-                            && matches!(self.ui.state.tab, DashTab::Home | DashTab::Settings);
-                        if dash_text
+                        if self.ui.accepts_text_input()
                             && !shortcut_chord
                             && text != "\u{8}"
                             && text != "\t"
@@ -3363,6 +3356,27 @@ mod tests {
         assert!(!escape_toggles_dash(true, true, false));
         assert!(!escape_toggles_dash(true, false, true));
         assert!(!escape_toggles_dash(false, false, false));
+    }
+
+    #[test]
+    fn shortcut_chord_handles_modifiers_and_keys_down() {
+        let empty = HashSet::new();
+        assert!(!is_shortcut_chord(ModifiersState::empty(), &empty));
+        assert!(is_shortcut_chord(ModifiersState::CONTROL, &empty));
+        assert!(is_shortcut_chord(ModifiersState::SUPER, &empty));
+        // AltGr (Ctrl+Alt) must keep text input rather than triggering shortcuts (#362).
+        assert!(!is_shortcut_chord(
+            ModifiersState::CONTROL | ModifiersState::ALT,
+            &empty
+        ));
+
+        // Synthetic X11/Xvfb chords may omit ModifiersChanged while ControlLeft is down (#362).
+        let mut ctrl_key = HashSet::new();
+        ctrl_key.insert(KeyCode::ControlLeft);
+        assert!(is_shortcut_chord(ModifiersState::empty(), &ctrl_key));
+
+        ctrl_key.insert(KeyCode::AltRight);
+        assert!(!is_shortcut_chord(ModifiersState::empty(), &ctrl_key));
     }
 
     #[test]

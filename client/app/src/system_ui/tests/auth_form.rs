@@ -353,3 +353,46 @@ fn empty_unfocused_login_fields_do_not_emit_empty_labels() {
         "focused empty field should still render caret"
     );
 }
+
+#[test]
+fn session_name_starts_empty_so_typing_does_not_append_default() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Dash;
+    ui.state.tab = DashTab::Home;
+    ui.state.home_logged_in_as = Some("bob".into());
+    ui.state.home_create_open = true;
+    assert!(
+        ui.state.home_session_name.is_empty(),
+        "Create world name must not prefill default text (#362)"
+    );
+    // Unfocused empty SessionName renders the default placeholder (#362).
+    ui.state.home_focus = None;
+    ui.rebuild();
+    let overlay = ui.page_overlay().expect("create overlay");
+    assert!(
+        overlay
+            .meta
+            .iter()
+            .filter_map(|m| m.label.as_ref())
+            .any(|l| l.text.as_str() == crate::system_ui::DEFAULT_SESSION_NAME),
+        "unfocused empty SessionName must show placeholder"
+    );
+
+    ui.state.focus_home_field(HomeField::SessionName);
+    ui.rebuild();
+    let overlay = ui.page_overlay().expect("create overlay focused");
+    assert!(
+        overlay
+            .meta
+            .iter()
+            .filter_map(|m| m.label.as_ref())
+            .any(|l| l.text.as_str() == "_"),
+        "focused empty SessionName must show caret"
+    );
+    // Re-clicking the already-focused field clears select-all; typing still starts clean.
+    ui.state.focus_home_field(HomeField::SessionName);
+    assert!(!ui.state.field_select_all);
+    ui.on_text_input("My Room");
+    assert_eq!(ui.state.home_session_name, "My Room");
+}
