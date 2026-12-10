@@ -145,19 +145,42 @@ Inspector の中身を充実させる作業は、R0〜R1 と一緒に進める�
 2. **R1 時点**: `Light` コンポーネント（種別・色・強度・Range・Spot 角度・影トグル）と `Material` コンポーネント（PBS / Toon の各パラメータ）を同じ Schema に載せるだけで、Inspector にそのまま編集 UI が生える。
 3. **R5 時点**: Dual-AST シェーダーが宣言したカスタムパラメータも同じ Schema へ出力されるため、ユーザー自作シェーダーも自動的に Inspector で編集可能になる。
 
-### R0〜R1 の詳細スライス分割（着手用）
+### R0〜R1 の詳細スライス分割（完了）
 
-1 スライス＝小さな 1 PR で検証・マージできるよう、現行コードベース（`client/app/src/mesh.rs`・`scene.rs`・`shader.wgsl`・`spatial_lens/extract.rs`・`protocol/src/lib.rs`）に即して R0〜R1 を以下 7 スライスに分割する。
+1 スライス＝小さな 1 PR で検証・マージできるよう、現行コードベース（`client/app/src/mesh.rs`・`scene.rs`・`shader.wgsl`・`spatial_lens/extract.rs`・`protocol/src/lib.rs`）に即して R0〜R1 を以下 8 スライス（ライブ体験用の R1-5 を追加）で実装済み。
 
-| スライス | 対象ファイル（主） | やること | 保証・テスト |
+| スライス | 対象ファイル（主） | やること | 状態 |
 |:---|:---|:---|:---|
-| **R0-1** | `client/app/src/mesh.rs`, `scene.rs`, `shader.wgsl` | 頂点属性を `position / normal / tangent / uv0`（`#[repr(C)]`）へ拡張。GLB に法線が無い場合は面法線フォールバック、床・ボックス生成も法線/UV 付きにする。`shader.wgsl` でワールド法線を計算し、固定方向の仮ライティングで立体表示を確認 | `naga` による `shader.wgsl` 検証、法線あり/なし GLB の `CpuMesh` パーステスト、`MeshVertex` レイアウト検証 |
-| **R0-2** | `client/app/src/mesh.rs`, `scene.rs`, `shader.wgsl` | Linear 計算 → ToneMap（ACES Filmic 等）→ sRGB 出力の契約を固定（`surface_format` の sRGB 有無を踏まえ二重ガンマ防止）。glTF `baseColorTexture`（`Rgba8UnormSrgb`）読み込み＋1×1 白デフォルトテクスチャを共通バインド | Linear↔sRGB / ToneMap 境界値テスト、テクスチャあり/なし GLB バインド切替テスト |
-| **R0-3** | `client/app/src/spatial_lens/extract.rs`, `inspector_edit.rs` | `INSPECT_FIELD_POS_X/Y/Z` ハードコードを `PropertySchema` / `PropertyKind`（`Float / Vec3 / Color / Bool / Enum`）駆動へ置換。既存の Transform（Position 2D スクラブ＋Commit、Readiness 表示）を互換維持 | 既存 `extract.rs` / `inspector_edit.rs` 全テスト通過＋Schema レイアウト/バインディング単体テスト |
-| **R1-1** | `client/app/src/lighting.rs`（新設）, `scene.rs`, `shader.wgsl` | `WorldLightsUniform`（Ambient＋主 Directional 1 灯）と `PunctualLight` 配列（Point/Spot 共通 `#[repr(C)]`、上限 N=16〜32、StorageBuffer）を定義。CPU 側ゼロアロケーションの `FrameLights` パッカを実装 | `#[repr(C)]` / WGSL アライメント整合テスト、ライト上限超過時の切り捨て・決定論テスト |
-| **R1-2** | `client/app/src/shader.wgsl`, `scene.rs` | `MaterialPbsUniform` と `SurfacePbr` → `eval_pbr_lighting(surface, frame_lights)`（Cook-Torrance GGX + Lambert）を実装。パラメータ変更は Uniform 更新のみ（PSO 再ビルドなし） | `naga` 検証、`roughness=0` / `metallic=1` 等のゼロ除算・NaN 防衛テスト |
-| **R1-3** | `client/app/src/shader_toon.wgsl`（新設）, `scene.rs` | 同じ `FrameLights` を読む `MaterialToonUniform`（主色・1影/境界・リム・MatCap・Emission・Outline）と Toon シェーダー＋裏面押し出し Outline パスを実装 | `naga` 検証、PBS と `FrameLights` バインドグループレイアウト共有の検証 |
-| **R1-4** | `protocol/src/lib.rs`, `client/host-server/`, `client/app/src/spatial_lens/` | `Light` と `Material` を Scene Store / `EditSetField`（`edit_field_id` 拡張）へ載せ、R0-3 の `PropertySchema` へ登録して Inspector からリアルタイム編集・共同同期 | `edit_field_id` エンコード/デコード、ホスト側 `SetField` 適用＋クライアント反映テスト |
+| **R0-1** | `client/app/src/mesh.rs`, `scene.rs`, `shader.wgsl` | 頂点属性を `position / normal / tangent / uv0`（`#[repr(C)]`）へ拡張。GLB に法線が無い場合は面法線フォールバック、床・ボックス生成も法線/UV 付き。`naga` 検証・レイアウトテスト | 完了（[#590](https://github.com/FRICK-ELDY/alchemy/pull/590)） |
+| **R0-2** | `client/app/src/mesh.rs`, `scene.rs`, `shader.wgsl` | Linear 計算 → ACES Filmic ToneMap → sRGB 出力契約を固定。glTF `baseColorTexture`（`Rgba8UnormSrgb`）＋1×1 白デフォルトテクスチャ共通バインド | 完了（[#591](https://github.com/FRICK-ELDY/alchemy/pull/591)） |
+| **R0-3** | `client/app/src/spatial_lens/property_schema.rs`, `extract.rs` | `PropertySchema` / `PropertyKind`（`Float / Vec3 / Color / Bool / Enum`）駆動へ置換。既存 Transform（2D スクラブ＋Commit）を互換維持 | 完了（[#592](https://github.com/FRICK-ELDY/alchemy/pull/592)） |
+| **R1-1** | `client/app/src/lighting.rs`, `scene.rs`, `shader.wgsl` | `WorldLightsUniform`（Ambient＋主 Directional 1 灯）と `PunctualLight` 配列（最大 32 灯、StorageBuffer）、ゼロアロケーション `FrameLightsPacker` | 完了（[#593](https://github.com/FRICK-ELDY/alchemy/pull/593)） |
+| **R1-2** | `client/app/src/material.rs`, `shader.wgsl`, `scene.rs` | `MaterialPbsUniform` と `SurfacePbr` → `eval_pbr_lighting`（Cook-Torrance GGX + Lambert）。Uniform 更新のみ（PSO 再ビルドなし） | 完了（[#594](https://github.com/FRICK-ELDY/alchemy/pull/594)） |
+| **R1-3** | `client/app/src/material.rs`, `shader_toon.wgsl`, `scene.rs` | 同じ `FrameLights` を読む `MaterialToonUniform`（主色・1影/境界・リム・MatCap・Emission・Outline）と Toon シェーダー＋裏面押し出し Outline パス | 完了（[#595](https://github.com/FRICK-ELDY/alchemy/pull/595)） |
+| **R1-4** | `protocol/src/lib.rs`, `client/host-server/`, `client/app/src/spatial_lens/` | `Light` と `Material` を Scene Store / `EditSetField`（`edit_field_id` 拡張）へ載せ、R0-3 の `PropertySchema` へ登録 | 完了（[#596](https://github.com/FRICK-ELDY/alchemy/pull/596)） |
+| **R1-5** | `client/app/src/spatial_lens/`, `scene.rs`, `surface/desktop/mod.rs` | Inspector へ Material / Light 行を表示し、クライアントローカルのライブ編集を GPU（PBS/Toon/Outline・FrameLights）へ即時反映 | 完了（[#597](https://github.com/FRICK-ELDY/alchemy/pull/597)） |
+
+### R2 着手前の拡張：Inspector UI 整頓（I-1）＋ Resonite 形式コンポーネント化（C-0〜C-5）
+
+R2（影：主 Directional CSM＋品質設定）の影 ON/OFF・解像度・バイアス等は `Light` コンポーネントのフィールドとして設計するのが自然なため、R2 着手前に **Inspector UI の整頓** と **Resonite 形式のコンポーネント化** を先行させる。
+
+- **方針**: 任意の利用者定義コンポーネント（未検証スクリプトの動的実行）は扱わず、**固定の型レジストリ（`Transform` / `Material` / `Light` 等）** に限定する。
+- **現状の課題**:
+  1. `property_schema.rs` の `label_w = 16.0` が 1 文字ラベル前提で、`"Shader"` / `"Metal"` 等が値欄と被る。
+  2. 縦長 1 ボード（`420×520px`）を Hierarchy と Inspector で上下分割しており、行が増えると途中で見切れる。
+  3. R1-5 の編集はクライアントローカル（`LiveMaterialLightState`）のみで、`EditSetField` による共同同期・エンティティ別保持・Save 永続化が未接続。
+
+| 順番 | スライス | 対象ファイル（主） | やること | 保証・テスト |
+|:---|:---|:---|:---|:---|
+| **1** | **I-1: Inspector レイアウト刷新** | `client/app/src/spatial_lens/{extract.rs, property_schema.rs}` | ・Hierarchy（左）と Inspector（右）の **2 カラム分割**（ボード幅拡張＋Inspector 縦スクロール）<br>・`label_w` を 16px → ラベルが被らない固定幅（88〜100px）へ変更<br>・コンポーネント単位のセクションヘッダ（Transform / Material / Light）と行背景・ホバー強調を追加 | ラベル非重複・2 カラム境界・クリップ/スクロールの単体テスト、既存 `spatial_lens::` 全テスト通過 |
+| **2** | **C-0: ライブ編集の `EditSetField` 接続** | `client/app/src/spatial_lens/`, `intent_session.rs`, `scene.rs` | ・Inspector の Material / Light 変更を `EditSetField`（R1-4 受け口）でホストへ送信し、`EditCommit` を受けて per-entity でローカル反映・描画 | クライアント→ホスト→全ピアの `EditSetField` 往復・楽観ロック整合テスト |
+| **3** | **C-1: コンポーネント型レジストリ** | `protocol/src/`, `client/host-server/` | ・固定の `ComponentKind`（`Transform` / `Material` / `Light` 等）とフィールド定義・値域検証を `protocol` 側へ集約し、ホストが型単位で検証できるようにする | レジストリ定義の決定論・範囲外値 `PAYLOAD` 拒否テスト |
+| **4** | **C-2: インスタンス ID 導入** | `protocol/`, `client/shared-sim/src/scene_store/`, `client/host-server/` | ・1 エンティティに同種コンポーネントを複数付与できるよう、コンポーネントインスタンス ID（`prop_key` 拡張または `EditSetField` の additive フィールド）を導入 | 複数インスタンス間の LWW 独立性・プロトコル後方互換・`Protobuf — schema compile` 通過 |
+| **5** | **C-3: Attach / Detach 操作＋UI 接続** | `protocol/`, `client/host-server/`, `client/app/src/spatial_lens/` | ・Resonite の Add / Remove Component 相当の LWW 操作を追加<br>・Inspector に `+ Attach Component` ボタン、各コンポーネントカードの `×` 削除・折りたたみトグルを接続 | Attach / Detach の LWW 収束・SoftLease・UI バインディングテスト |
+| **6** | **C-4: Save / Manifest 永続化** | `client/host-server/`, `protocol/` | ・既存の `x00b8` Save fold 経路へコンポーネント・プロパティを統合し、ルーム再入室・Manifest ロードで復元 | Save → Reload ラウンドトリップテスト |
+| **7** | **C-5: `FrameLightsPacker` の多灯収集** | `client/app/src/{lighting.rs, scene.rs}` | ・Scene Store 上の全 `Light` コンポーネントと `EpochSheet` TRS を毎フレーム ゼロアロケーションで `FrameLightsPacker`（上限 32 灯）へ収集・GPU 転送 | 多灯収集の決定論・上限超過時の切り捨て・ゼロアロケーション確認テスト |
+
+推奨実行順：**I-1 → C-0 → C-1〜C-2 →（R2 設計へ反映）→ C-3〜C-5 → R2（主 Directional CSM＋品質設定）→ R3 → R4**。
 
 ---
 
