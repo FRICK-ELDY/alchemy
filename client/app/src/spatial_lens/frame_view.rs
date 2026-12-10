@@ -16,8 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use alchemy_shared_sim::scene_store::registry::FieldSpec;
-use alchemy_shared_sim::{ComponentId, EntityId, PropValue, SceneStore};
+use alchemy_shared_sim::{ComponentId, EntityId, FieldSpec, PropValue, SceneStore};
 
 use crate::epoch_view::DisplayFrame;
 use crate::pending_edits::PendingEditOverlay;
@@ -241,26 +240,21 @@ pub fn resolve_node_active(
 mod tests {
     use super::*;
     use crate::pending_edits::PendingEditOp;
-    use alchemy_shared_sim::scene_store::registry::{lookup_field_spec, ComponentKind};
-    use alchemy_shared_sim::{CrdtOp, OpTimestamp};
+    use alchemy_shared_sim::{lookup_field_spec, ComponentKind, CrdtOp, OpTimestamp};
 
     fn ts(clock: u64) -> OpTimestamp {
-        OpTimestamp {
-            clock,
-            actor_id: 1,
-            op_id: clock,
-        }
+        OpTimestamp::new(1, clock)
     }
 
     #[test]
     fn switching_to_unedited_entity_never_leaks_previous_values() {
         let mut store = SceneStore::new();
-        store.apply(CrdtOp::AddNode {
+        store.apply(CrdtOp::SpawnNode {
             ts: ts(1),
             node: 1,
             parent: None,
         });
-        store.apply(CrdtOp::AddNode {
+        store.apply(CrdtOp::SpawnNode {
             ts: ts(2),
             node: 2,
             parent: None,
@@ -305,7 +299,7 @@ mod tests {
     #[test]
     fn reject_removes_pending_and_rolls_back_ui_immediately() {
         let mut store = SceneStore::new();
-        store.apply(CrdtOp::AddNode {
+        store.apply(CrdtOp::SpawnNode {
             ts: ts(1),
             node: 10,
             parent: None,
@@ -353,7 +347,7 @@ mod tests {
     #[test]
     fn two_components_of_same_kind_resolve_independently() {
         let mut store = SceneStore::new();
-        store.apply(CrdtOp::AddNode {
+        store.apply(CrdtOp::SpawnNode {
             ts: ts(1),
             node: 7,
             parent: None,
@@ -420,7 +414,7 @@ mod tests {
     fn frame_view_pair_freezes_single_scene_generation() {
         let snap = alchemy_shared_sim::SceneStoreSnapshot::new();
         let mut s1 = SceneStore::new();
-        s1.apply(CrdtOp::AddNode {
+        s1.apply(CrdtOp::SpawnNode {
             ts: ts(1),
             node: 1,
             parent: None,
@@ -432,12 +426,12 @@ mod tests {
 
         // Publish a newer generation while the frame is still being rendered.
         let mut s2 = SceneStore::new();
-        s2.apply(CrdtOp::AddNode {
+        s2.apply(CrdtOp::SpawnNode {
             ts: ts(1),
             node: 1,
             parent: None,
         });
-        s2.apply(CrdtOp::AddNode {
+        s2.apply(CrdtOp::SpawnNode {
             ts: ts(2),
             node: 2,
             parent: None,
@@ -451,17 +445,17 @@ mod tests {
     #[test]
     fn flatten_hierarchy_is_deterministic_and_cycle_safe() {
         let mut store = SceneStore::new();
-        store.apply(CrdtOp::AddNode {
+        store.apply(CrdtOp::SpawnNode {
             ts: ts(1),
             node: 2,
             parent: None,
         });
-        store.apply(CrdtOp::AddNode {
+        store.apply(CrdtOp::SpawnNode {
             ts: ts(2),
             node: 1,
             parent: None,
         });
-        store.apply(CrdtOp::AddNode {
+        store.apply(CrdtOp::SpawnNode {
             ts: ts(3),
             node: 3,
             parent: Some(1),
