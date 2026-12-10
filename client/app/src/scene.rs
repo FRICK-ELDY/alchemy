@@ -717,6 +717,11 @@ pub struct SharedState {
     pub pending_local: crate::pending_local_ops::PendingLocalGate,
     /// SoftLease chrome hints from EditCommit (x00f3). Display only; not physical Grab.
     pub soft_lease_hints: Mutex<crate::soft_lease_hint::SoftLeaseHintTable>,
+    /// Client read-only replica of Ring 1 sparse [`alchemy_shared_sim::SceneStore`] (S2).
+    /// Readers load once per frame lock-free; writers publish via `ArcSwap::store`.
+    pub scene_store: alchemy_shared_sim::SceneStoreSnapshot,
+    /// In-flight client edits awaiting host `EditCommit` (S2; Published non-pollution).
+    pub pending_edits: Mutex<crate::pending_edits::PendingEditOverlay>,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
     /// Keyed by `local_user_root` id so Presence races cannot serve a stale anchor.
     pub(crate) eye_pose_cache: Mutex<Option<(u32, EntityPose)>>,
@@ -1428,6 +1433,74 @@ impl SharedState {
         self.mesh_entity_id.store(mesh_id, Ordering::Relaxed);
     }
 
+    /// Non-destructively seed newly seen Manifest entries into [`Self::scene_store`] (S2).
+    ///
+    /// Existing live nodes (and any live-edited sparse properties / components /
+    /// `pending_edits`) are preserved across same-generation Manifest refreshes;
+    /// full resets happen only in [`Self::reset_scene_store_mirror`] on room leave
+    /// or host generation change.
+    pub fn seed_scene_store_from_manifest(&self, entries: &[alchemy_protocol::SceneEntry]) {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{
+            lookup_field_spec, scene_entry_color_rgba, CrdtOp, OpTimestamp, PropValue,
+        };
+
+        // Fast-path: skip cloning the entire SceneStore when all entries are already seeded.
+        let current = self.scene_store.load();
+        if entries.iter().all(|e| current.contains(e.entity_id)) {
+            return;
+        }
+        drop(current);
+
+        let blake3_spec = lookup_field_spec(edit_field_id::BLAKE3);
+        self.scene_store.update_if_changed(|store| {
+            let mut changed = false;
+            for e in entries {
+                if store.contains(e.entity_id) {
+                    continue;
+                }
+                let parent = (e.parent_entity_id != 0).then_some(e.parent_entity_id);
+                if !store.seed_node(e.entity_id, parent) {
+                    continue;
+                }
+                changed = true;
+                let ts = OpTimestamp::new(store.max_lamport().saturating_add(1), 0);
+                let _ = store.apply_sparse(CrdtOp::SetProperty {
+                    ts,
+                    node: e.entity_id,
+                    prop_key: edit_field_id::FLAGS,
+                    value: PropValue::U32(e.flags),
+                });
+                let _ = store.apply_sparse(CrdtOp::SetProperty {
+                    ts,
+                    node: e.entity_id,
+                    prop_key: edit_field_id::COLOR_RGBA,
+                    value: PropValue::F32x4(scene_entry_color_rgba(e).into()),
+                });
+                if let Some(value) =
+                    blake3_spec.and_then(|spec| spec.decode_and_validate(e.blake3.as_bytes()))
+                {
+                    let _ = store.apply_sparse(CrdtOp::SetProperty {
+                        ts,
+                        node: e.entity_id,
+                        prop_key: edit_field_id::BLAKE3,
+                        value,
+                    });
+                }
+            }
+            changed
+        });
+    }
+
+    /// Clear [`Self::scene_store`] and [`Self::pending_edits`] on room leave or host generation switch.
+    pub fn reset_scene_store_mirror(&self) {
+        self.scene_store
+            .publish(alchemy_shared_sim::SceneStore::new());
+        if let Ok(mut pending) = self.pending_edits.lock() {
+            pending.clear();
+        }
+    }
+
     /// Replace scene mesh list used by Inventory put-back (x006e).
     pub fn set_scene_meshes(&self, meshes: Vec<(u32, String)>) {
         if let Ok(mut slot) = self.scene_meshes.lock() {
@@ -1849,6 +1922,7 @@ impl SharedState {
             *nudge = None;
         }
         self.set_key_stale(false);
+        self.reset_scene_store_mirror();
         self.bump_bus_generation();
         // Callers must `session.close()` (see `leave_room` / `close_zenoh`); Drop alone is not
         // enough if any strong clone remains. This flag only gates re-attach on the next open/bind.
@@ -1964,6 +2038,7 @@ impl SharedState {
         }
         self.mesh_entity_id.store(0, Ordering::Relaxed);
         self.set_scene_meshes(Vec::new());
+        self.reset_scene_store_mirror();
         self.invalidate_remount_for_host_generation();
         if let Ok(mut seal) = self.last_world_seal.lock() {
             *seal = None;
