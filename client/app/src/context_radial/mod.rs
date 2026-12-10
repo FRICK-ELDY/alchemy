@@ -153,6 +153,10 @@ impl ContextRadialState {
                 .any(|(a, b)| a.id != b.id || a.enabled != b.enabled || a.label != b.label)
         {
             self.items = items;
+            // hover must always point at an enabled item (tick_interaction only sets enabled).
+            self.hover = self
+                .hover
+                .filter(|&i| self.items.get(i).is_some_and(|it| it.enabled));
             self.dirty = true;
         }
     }
@@ -277,10 +281,15 @@ pub fn pointer_left_menu(px: f32, py: f32, canvas_w: f32, canvas_h: f32) -> bool
     r > outer * MENU_LEAVE_PAD
 }
 
-/// Build Save item when grab target is Drive-saveable.
+/// Build context radial items from the grab state.
 ///
-/// `close_on_press: false` — caller closes on HTTP success so failures stay visible on the ring.
-pub fn build_items(save_enabled: bool) -> Vec<ContextItem> {
+/// - `None` (not grabbing): no items, so `Save` is hidden (#408).
+/// - `Some(save_enabled)` (grabbing): `Save` with `enabled` = whether the held target is
+///   Drive-saveable (`close_on_press: false` so HTTP failures stay visible on the ring).
+pub fn build_items(grab_save_enabled: Option<bool>) -> Vec<ContextItem> {
+    let Some(save_enabled) = grab_save_enabled else {
+        return Vec::new();
+    };
     vec![ContextItem {
         id: ContextItemId::Save,
         label: "Save",
@@ -433,7 +442,7 @@ mod tests {
         s.canvas_w = 1280.0;
         s.canvas_h = 720.0;
         s.open = true;
-        s.set_items(build_items(true));
+        s.set_items(build_items(Some(true)));
         s.set_pointer(640.0, 360.0 - 120.0);
         s.primary_down = true;
         assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -451,7 +460,7 @@ mod tests {
         s.canvas_w = 1280.0;
         s.canvas_h = 720.0;
         s.open = true;
-        s.set_items(build_items(false));
+        s.set_items(build_items(Some(false)));
         s.set_pointer(640.0, 360.0 - 120.0);
         s.primary_down = true;
         assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -468,7 +477,7 @@ mod tests {
         s.canvas_w = 1280.0;
         s.canvas_h = 720.0;
         s.open = true;
-        s.set_items(build_items(true));
+        s.set_items(build_items(Some(true)));
         s.primary_down = true;
         s.was_primary_down = true;
         s.set_pointer(640.0, 360.0);
@@ -535,7 +544,7 @@ mod tests {
         s.canvas_w = 960.0;
         s.canvas_h = 540.0;
         s.open = true;
-        s.set_items(build_items(true));
+        s.set_items(build_items(Some(true)));
         s.set_pointer(480.0, 270.0 - 120.0);
         s.primary_down = true;
         assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -555,7 +564,7 @@ mod tests {
         s.canvas_w = 960.0;
         s.canvas_h = 540.0;
         s.open = true;
-        s.set_items(build_items(false));
+        s.set_items(build_items(Some(false)));
         s.set_status("Saving…");
         s.set_pointer(480.0, 270.0);
         let mut view = AdaptedLayout::default();
@@ -595,5 +604,70 @@ mod tests {
         let tip = &view.paint.prims[7];
         assert!((tip.rect[0] - (480.0 - 3.0)).abs() < 0.1);
         assert!((tip.color.rgba[2] - 1.0).abs() < 0.01, "cyan tip");
+    }
+
+    #[test]
+    fn save_button_hidden_when_not_grabbing() {
+        assert!(build_items(None).is_empty());
+
+        let mut s = ContextRadialState::default();
+        s.canvas_w = 960.0;
+        s.canvas_h = 540.0;
+        s.open = true;
+        s.set_items(build_items(None));
+        s.set_pointer(480.0, 270.0 - 120.0);
+        assert!(s.hit_item_with_rect(480.0, 270.0 - 120.0).is_none());
+        s.primary_down = true;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        s.primary_down = false;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        assert!(s.hover.is_none());
+        assert!(s.status.is_empty());
+
+        let mut view = AdaptedLayout::default();
+        build_context_view(&mut view, &s);
+        // backdrop + hub + 3 crosshair rects (no Save rect/label)
+        assert_eq!(view.paint.prims.len(), 5);
+        assert!(view
+            .meta
+            .iter()
+            .all(|m| m.label.as_ref().map(|l| l.text.as_str()) != Some("Save")));
+    }
+
+    #[test]
+    fn hover_cleared_when_items_removed_while_hovering() {
+        let mut s = ContextRadialState::default();
+        s.canvas_w = 960.0;
+        s.canvas_h = 540.0;
+        s.open = true;
+        s.set_items(build_items(Some(true)));
+        s.set_pointer(480.0, 270.0 - 120.0);
+        s.primary_down = true;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        assert_eq!(s.hover, Some(0));
+
+        // Grab released while hovering Save: items become empty, hover must not dangle.
+        s.set_items(build_items(None));
+        assert!(s.hover.is_none());
+        s.primary_down = false;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        assert!(s.hover.is_none());
+    }
+
+    #[test]
+    fn hover_cleared_when_item_becomes_disabled_while_hovering() {
+        let mut s = ContextRadialState::default();
+        s.canvas_w = 960.0;
+        s.canvas_h = 540.0;
+        s.open = true;
+        s.set_items(build_items(Some(true)));
+        s.set_pointer(480.0, 270.0 - 120.0);
+        s.primary_down = true;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        assert_eq!(s.hover, Some(0));
+
+        // Same item count, but Save becomes disabled: hover must not point at a disabled item.
+        s.set_items(build_items(Some(false)));
+        assert!(s.hover.is_none());
     }
 }

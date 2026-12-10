@@ -1347,7 +1347,8 @@ impl XrFrameCore {
                     }
                 }
             }
-            let save_ok = self.held_grab.is_some_and(|held| {
+            // `None` = not grabbing (Save hidden, #408); `Some(ok)` = grabbing, `ok` = Save enabled.
+            let grab_save = self.held_grab.map(|held| {
                 !self.ui.state.inventory_blocked()
                     && shared
                         .scene_meshes()
@@ -1355,7 +1356,11 @@ impl XrFrameCore {
                         .any(|(id, b)| *id == held.entity_id && b.len() == 64)
             });
             self.context_radial
-                .set_items(context_radial::build_items(save_ok));
+                .set_items(context_radial::build_items(grab_save));
+            // Save is no longer disabled-while-grabbing: drop a stale "Save needs ..." hint (#408).
+            if grab_save != Some(false) && self.context_radial.status.starts_with("Save needs") {
+                self.context_radial.set_status("");
+            }
             self.context_radial.primary_down = match self.context_radial.owner {
                 Some(HandSide::Left) => trigger_l >= PRIMARY_TRIGGER_THRESHOLD,
                 Some(HandSide::Right) => trigger_r >= PRIMARY_TRIGGER_THRESHOLD,
@@ -3111,7 +3116,7 @@ mod tests {
         core.context_radial.open = true;
         core.context_radial.owner = Some(HandSide::Right);
         core.context_radial
-            .set_items(context_radial::build_items(true));
+            .set_items(context_radial::build_items(Some(true)));
 
         let board_center = Vec3::new(0.0, 0.0, -1.2);
         let board_orient = Quat::IDENTITY;
@@ -3237,7 +3242,7 @@ mod tests {
         core.context_radial.open = true;
         core.context_radial.owner = Some(HandSide::Right);
         core.context_radial
-            .set_items(context_radial::build_items(false));
+            .set_items(context_radial::build_items(Some(false)));
 
         let board_center = Vec3::new(0.0, 0.0, -1.2);
         let board_orient = Quat::IDENTITY;

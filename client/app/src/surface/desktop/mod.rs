@@ -661,7 +661,8 @@ impl App {
     }
 
     fn sync_context_radial_items(&mut self) {
-        let save_ok = self.held_grab.is_some_and(|g| {
+        // `None` = not grabbing (Save hidden, #408); `Some(ok)` = grabbing, `ok` = Save enabled.
+        let grab_save = self.held_grab.map(|g| {
             !self.ui.state.inventory_blocked()
                 && self
                     .shared
@@ -670,9 +671,9 @@ impl App {
                     .any(|(id, b)| *id == g.entity_id && b.len() == 64)
         });
         self.context_radial
-            .set_items(context_radial::build_items(save_ok));
+            .set_items(context_radial::build_items(grab_save));
         // Surface why Save is grey while Grab is held (cuboid / not Live / no blake3).
-        if self.context_radial.open && self.held_grab.is_some() && !save_ok {
+        if self.context_radial.open && grab_save == Some(false) {
             let hint = if self.ui.state.inventory_blocked() {
                 "Save needs Live session"
             } else {
@@ -683,6 +684,8 @@ impl App {
             {
                 self.context_radial.set_status(hint);
             }
+        } else if self.context_radial.status.starts_with("Save needs") {
+            self.context_radial.set_status("");
         }
     }
 
