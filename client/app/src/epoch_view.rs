@@ -767,6 +767,7 @@ pub fn hierarchy_visible_rows_filtered(
     out
 }
 
+#[allow(dead_code)]
 fn row_has_children(topo: &FlatTopology, row: u32) -> bool {
     let idx = row as usize;
     let Some(&tin) = topo.euler_tin.get(idx) else {
@@ -781,6 +782,7 @@ fn row_has_children(topo: &FlatTopology, row: u32) -> bool {
 /// Active-only Hierarchy window for Settings (skips tombstones via shared walk).
 ///
 /// Locks `hierarchy_collapsed` then `topology` briefly — no HashSet clone.
+#[allow(dead_code)]
 pub fn hierarchy_panel_rows(
     state: &EpochViewState,
     window_start: usize,

@@ -200,6 +200,7 @@ impl FrameLightsPacker {
     }
 
     /// Set primary directional light intensity (clamped to `>= 0.0`, non-finite → `0.0`).
+    #[allow(dead_code)]
     pub fn set_dir_intensity(&mut self, intensity: f32) {
         self.world.dir_color_intensity[3] = if intensity.is_finite() {
             intensity.max(0.0)

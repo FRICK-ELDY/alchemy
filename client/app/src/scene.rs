@@ -3460,54 +3460,45 @@ impl SceneGpu {
         }
     }
 
-    /// Apply live Inspector Material / Light parameters to GPU uniform buffers (R1-5).
+    /// Apply Material / Light parameters from the frozen per-frame [`FrameViewPair`] to GPU buffers (S7).
     ///
     /// Updates GPU uniform/storage buffers via `queue.write_buffer` only (no PSO rebuild).
-    pub fn apply_live_material_light(
-        &mut self,
-        live: &crate::spatial_lens::LiveMaterialLightState,
-    ) {
-        self.active_shader_kind = live.shader_kind;
+    pub fn apply_frame_material_light(&mut self, frame: &crate::spatial_lens::FrameViewPair) {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, PropValue};
+
+        let mut shader_kind: u32 = 0;
+        let mut metallic: f32 = 0.0;
+        let mut roughness: f32 = 0.5;
+        'mat: for &eid in frame.scene.entity_ids() {
+            for comp in frame.scene.entity_components(eid) {
+                if comp.kind == ComponentKind::Material && comp.enabled {
+                    if let Some(PropValue::U32(s)) = comp.property(edit_field_id::MATERIAL_SHADER) {
+                        shader_kind = *s;
+                    }
+                    if let Some(PropValue::F32(m)) = comp.property(edit_field_id::MATERIAL_METALLIC)
+                    {
+                        metallic = *m;
+                    }
+                    if let Some(PropValue::F32(r)) =
+                        comp.property(edit_field_id::MATERIAL_ROUGHNESS)
+                    {
+                        roughness = *r;
+                    }
+                    break 'mat;
+                }
+            }
+        }
+        self.active_shader_kind = shader_kind;
 
         let pbs = crate::material::MaterialPbsUniform {
-            pbr_params: [live.metallic, live.roughness, 1.0, 1.0],
+            pbr_params: [metallic, roughness, 1.0, 1.0],
             ..Default::default()
         };
         self.material_pbs_gpu.upload(&self.queue, pbs);
 
         let mut lights = crate::lighting::FrameLightsPacker::new_default();
-        match live.light_kind {
-            0 => {
-                // Ambient only (Directional disabled).
-                lights.set_dir_intensity(0.0);
-            }
-            1 => {
-                // Default primary Directional light.
-            }
-            2 | 3 => {
-                // Dim primary Directional so the Point / Spot light stands out clearly.
-                lights.set_dir_intensity(0.35);
-                let light_pos = live
-                    .light_entity_id
-                    .and_then(|eid| {
-                        let wv = self.shared.world.lock().ok()?;
-                        wv.entities.get(&eid).map(|p| p.position())
-                    })
-                    .unwrap_or(Vec3::new(0.0, 2.5, 0.0));
-                let kind = if live.light_kind == 3 {
-                    crate::lighting::LIGHT_KIND_SPOT
-                } else {
-                    crate::lighting::LIGHT_KIND_POINT
-                };
-                lights.push_punctual(crate::lighting::GpuPunctualLight {
-                    pos_range: [light_pos.x, light_pos.y, light_pos.z, live.light_range],
-                    color_intensity: [1.0, 0.92, 0.78, 8.0],
-                    dir_inner_cos: [0.0, -1.0, 0.0, 0.92],
-                    params: [kind, 0.75, -1.0, 0.0],
-                });
-            }
-            _ => {}
-        }
+        lights.pack_from_frame(frame);
         self.frame_lights_gpu.upload(&self.queue, &lights);
     }
 

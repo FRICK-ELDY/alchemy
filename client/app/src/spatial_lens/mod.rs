@@ -32,8 +32,8 @@ pub mod shaders;
 
 pub use extract::{
     decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
-    pack_personal_lens, pack_personal_lens_with_frame, place_in_front_of_eye, row_is_live,
-    scrub_selected_row, InspectorScalarScrub, LiveMaterialLightState, SpatialLensState,
+    pack_personal_lens_with_frame, place_in_front_of_eye, row_id_for_entity, scrub_selected_entity,
+    InspectorAction, InspectorScalarScrub, SpatialLensState,
 };
 pub use frame_view::FrameViewPair;
 pub use glass::GlassColor;
