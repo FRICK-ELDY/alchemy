@@ -65,7 +65,7 @@ use crate::scene::{
     SharedState,
 };
 use crate::spatial_lens::extract::{
-    entity_id_for_row, inspector_pos_axis, inspector_secondary_axis, world_pos_xyz, InspectorScrub,
+    inspector_pos_axis, inspector_secondary_axis, world_pos_xyz, InspectorScrub,
     INSPECTOR_SCRUB_M_PER_PX, INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX,
 };
 use crate::spatial_lens::inspector_edit::{
@@ -73,9 +73,9 @@ use crate::spatial_lens::inspector_edit::{
 };
 use crate::spatial_lens::{
     decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
-    pack_personal_lens, place_in_front_of_eye, row_is_live, scrub_selected_row, HandLaserState,
-    InspectorScalarScrub, InteractionLaserConfig, LaserCursorKind, QuadraticBezier3,
-    SpatialLensGpu, SpatialLensState,
+    pack_personal_lens_with_frame, place_in_front_of_eye, row_id_for_entity, scrub_selected_entity,
+    FrameViewPair, HandLaserState, InspectorAction, InspectorScalarScrub, InteractionLaserConfig,
+    LaserCursorKind, QuadraticBezier3, SpatialLensGpu, SpatialLensState,
 };
 use crate::surface::hotswitch::DesktopRole;
 use crate::surface::xr::input::{
@@ -234,6 +234,7 @@ impl DesktopGpu {
         ui: &mut SystemUi,
         shared: &crate::scene::SharedState,
         highlight_entity: Option<u32>,
+        frame_pair: &FrameViewPair,
         lens: &SpatialLensState,
         lens_headers: &[crate::spatial_lens::GpuPanelHeader],
         lens_prims: &[crate::spatial_lens::GpuUiPrim],
@@ -420,7 +421,7 @@ impl DesktopGpu {
 
         // Once per frame (not inside draw_world — XR shares that path per-eye).
         self.scene.sync_epoch_gpu(&mut encoder);
-        self.scene.apply_live_material_light(&lens.live_mat_light);
+        self.scene.apply_frame_material_light(frame_pair);
         self.scene.draw_world(
             &mut encoder,
             &frame_view,
@@ -1444,8 +1445,8 @@ impl App {
         self.shared.clear_held_grab_prediction();
     }
 
-    /// Pack Hierarchy/Inspector prims + Stickiness hover (x00bb–x00bd).
-    fn tick_spatial_lens(&mut self) {
+    /// Pack Hierarchy/Inspector prims + Stickiness hover (x00bb–x00bd / S7 pure Lens).
+    fn tick_spatial_lens(&mut self, frame: &FrameViewPair) {
         if !self.spatial_lens.visible {
             if let Some(prev) = self.spatial_lens.scrub.take() {
                 self.shared.pending_local.clear(prev.entity_id);
@@ -1468,14 +1469,16 @@ impl App {
             .clamp(1.0 / 240.0, 0.05);
         self.spatial_lens_last_tick = Some(now);
 
-        if let Some(eid) = scrub_selected_row(&mut self.spatial_lens, &self.shared.epoch) {
+        if let Some(eid) = scrub_selected_entity(&mut self.spatial_lens, frame) {
             self.shared.pending_local.clear(eid);
         }
         crate::epoch_view::scrub_xray_row(&self.shared.epoch);
         // Intentional: while Lens holds a live selection, it owns Tape X-Ray
         // (Settings Hierarchy click also writes xray_row; Lens wins each tick when selected).
-        if let Some(row) = self.spatial_lens.selected_row {
-            self.shared.epoch.set_xray_row(Some(row));
+        if let Some(eid) = self.spatial_lens.selected_entity_id {
+            if let Some(row) = row_id_for_entity(&self.shared.epoch, eid) {
+                self.shared.epoch.set_xray_row(Some(row));
+            }
         }
         self.refresh_soft_lease_chrome();
 
@@ -1495,13 +1498,15 @@ impl App {
         if !skip_pack {
             let eye_pos = glam::Vec3::new(eye.x, eye.y, eye.z);
             self.spatial_lens.refresh_lod(eye_pos);
-            let frame = crate::spatial_lens::FrameViewPair::new(
-                self.shared.epoch.display_frame_snapshot(),
-                self.shared.scene_store.load(),
-            );
-            let _ = crate::spatial_lens::pack_personal_lens_with_frame(
+            let pending = self
+                .shared
+                .pending_edits
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let _ = pack_personal_lens_with_frame(
                 &mut self.spatial_lens,
-                &frame,
+                frame,
+                &pending,
                 &self.shared.epoch,
                 &mut self.spatial_headers,
                 &mut self.spatial_prims,
@@ -1533,17 +1538,78 @@ impl App {
         // Scrub UV is independent of stickiness/press-lock: panel hit → live UV;
         // miss while primary held → last-good UV (never miss sentinel `[0,0]`).
         let panel_hit = hit.as_ref().map(|h| (h.uv_px, h.binding_id));
-        self.tick_inspector_scrub(panel_hit);
+        self.tick_inspector_scrub(frame, panel_hit);
+    }
+
+    /// Dispatch a pure [`InspectorAction`] to the S6 signed edit publisher (S7).
+    fn dispatch_inspector_action(&self, action: InspectorAction) {
+        let Some(ref zenoh) = self.zenoh else {
+            return;
+        };
+        let res = match action {
+            InspectorAction::AttachComponent {
+                entity_id,
+                component_id,
+                kind,
+            } => crate::spatial_lens::inspector_edit::publish_attach_component(
+                &self.shared,
+                zenoh,
+                entity_id,
+                component_id,
+                kind,
+            ),
+            InspectorAction::DetachComponent { component_id } => {
+                crate::spatial_lens::inspector_edit::publish_detach_component(
+                    &self.shared,
+                    zenoh,
+                    component_id,
+                )
+            }
+            InspectorAction::SetComponentEnabled {
+                component_id,
+                enabled,
+            } => crate::spatial_lens::inspector_edit::publish_set_component_enabled(
+                &self.shared,
+                zenoh,
+                component_id,
+                enabled,
+            ),
+            InspectorAction::SetComponentField {
+                entity_id,
+                component_id,
+                field_id,
+                value,
+            } => crate::spatial_lens::inspector_edit::publish_set_component_field(
+                &self.shared,
+                zenoh,
+                entity_id,
+                component_id,
+                field_id,
+                value,
+                vec![],
+            ),
+            InspectorAction::SetNodeField {
+                entity_id,
+                field_id,
+                value,
+            } => crate::spatial_lens::inspector_edit::publish_set_node_field(
+                &self.shared,
+                zenoh,
+                entity_id,
+                field_id,
+                value,
+                vec![],
+            ),
+        };
+        if let Err(err) = res {
+            log::warn!("inspector edit publish failed: {err}");
+        }
     }
 
     /// SoftLease chrome for selected entity (x00f3). Physical Grab 非対象.
     fn refresh_soft_lease_chrome(&mut self) {
         use crate::spatial_lens::extract::SoftLeaseChrome;
-        let Some(row) = self.spatial_lens.selected_row else {
-            self.spatial_lens.soft_lease = None;
-            return;
-        };
-        let Some(entity_id) = entity_id_for_row(&self.shared.epoch, row) else {
+        let Some(entity_id) = self.spatial_lens.selected_entity_id else {
             self.spatial_lens.soft_lease = None;
             return;
         };
@@ -1579,7 +1645,7 @@ impl App {
     /// with a real panel hit on a POS field.
     ///
     /// 2D scrub (x00f4): `Δu` → primary axis; `Δv` → cyclic next axis.
-    fn tick_inspector_scrub(&mut self, panel_hit: Option<([f32; 2], u32)>) {
+    fn tick_inspector_scrub(&mut self, frame: &FrameViewPair, panel_hit: Option<([f32; 2], u32)>) {
         let rising = self.primary_down && !self.inspector_scrub_primary_was_down;
         self.inspector_scrub_primary_was_down = self.primary_down;
         // Click outside the Lens: leave Name typing and close the Attach popup (I-1).
@@ -1588,24 +1654,35 @@ impl App {
             self.spatial_lens.attach_menu_open = false;
         }
 
-        // R1-5 / I-1: discrete UI clicks (Home / Clear / Hierarchy / Active / Name / Attach / Enum)
-        // and horizontal scalar scrub (Rotation / Scale / Material / Light).
+        // S7: discrete UI clicks (Home / Clear / Hierarchy / Name / Attach / Component Header / Enum)
+        // and horizontal scalar scrub (Component Float fields; drag updates draft, release commits).
         if self.primary_down {
             if self.spatial_lens.scalar_scrub.is_none()
                 && self.spatial_lens.scrub.is_none()
                 && rising
             {
                 if let Some((uv, binding)) = panel_hit {
-                    if self.spatial_lens.handle_click(binding, &self.shared.epoch) {
+                    let pending = self
+                        .shared
+                        .pending_edits
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    let (consumed, action) = self.spatial_lens.handle_click_with_frame(
+                        binding,
+                        frame,
+                        &pending,
+                        &self.shared.epoch,
+                    );
+                    if let Some(act) = action {
+                        self.dispatch_inspector_action(act);
+                    }
+                    if consumed {
                         return;
                     }
-                    let selected_entity = self
-                        .spatial_lens
-                        .selected_row
-                        .and_then(|row| entity_id_for_row(&self.shared.epoch, row));
                     if let Some(base_value) = self
                         .spatial_lens
-                        .scalar_value_for_binding(binding, selected_entity)
+                        .scalar_value_for_binding(binding, frame, &pending)
                     {
                         self.spatial_lens.scalar_scrub = Some(InspectorScalarScrub {
                             field_binding: binding,
@@ -1619,21 +1696,20 @@ impl App {
             if let Some(s) = self.spatial_lens.scalar_scrub {
                 if let Some((uv, _)) = panel_hit {
                     let du_px = uv[0] - s.start_u;
-                    let selected_entity = self
-                        .spatial_lens
-                        .selected_row
-                        .and_then(|row| entity_id_for_row(&self.shared.epoch, row));
                     self.spatial_lens.apply_scalar_drag_for_binding(
                         s.field_binding,
-                        selected_entity,
+                        frame,
                         s.base_value,
+                        s.start_u,
                         du_px,
                     );
                 }
                 return;
             }
-        } else {
-            self.spatial_lens.scalar_scrub = None;
+        } else if self.spatial_lens.scalar_scrub.is_some() {
+            if let Some(act) = self.spatial_lens.finish_scalar_drag() {
+                self.dispatch_inspector_action(act);
+            }
         }
 
         if self.primary_down {
@@ -1644,13 +1720,13 @@ impl App {
                 if decode_inspector_pos_binding(binding).is_none() {
                     return;
                 }
-                let Some(row) = self.spatial_lens.selected_row else {
+                let Some(entity_id) = self.spatial_lens.selected_entity_id else {
                     return;
                 };
                 if inspector_pos_axis(binding).is_none() {
                     return;
                 }
-                let Some(entity_id) = entity_id_for_row(&self.shared.epoch, row) else {
+                let Some(row) = row_id_for_entity(&self.shared.epoch, entity_id) else {
                     return;
                 };
                 let Some(base_xyz) = world_pos_xyz(&self.shared.epoch, row) else {
@@ -1796,17 +1872,26 @@ impl App {
 
     /// `F` while lens visible: select hierarchy row under sticky binding.
     fn activate_spatial_lens_binding(&mut self) {
-        if let Some(eid) = scrub_selected_row(&mut self.spatial_lens, &self.shared.epoch) {
+        let frame = FrameViewPair::new(
+            self.shared.epoch.display_frame_snapshot(),
+            self.shared.scene_store.load(),
+        );
+        if let Some(eid) = scrub_selected_entity(&mut self.spatial_lens, &frame) {
             self.shared.pending_local.clear(eid);
         }
         let binding = self.spatial_lens.hovered_binding;
-        if let Some(row) = decode_hierarchy_binding(binding) {
-            if row_is_live(&self.shared.epoch, row) {
+        if let Some(vis_idx) = decode_hierarchy_binding(binding) {
+            let target = self
+                .spatial_lens
+                .ensure_hierarchy_cache(&frame)
+                .get(vis_idx as usize)
+                .map(|r| r.entity_id);
+            if let Some(eid) = target {
                 if let Some(prev) = self.spatial_lens.scrub.take() {
                     self.shared.pending_local.clear(prev.entity_id);
                 }
-                self.spatial_lens.select_row(row, &self.shared.epoch);
-                log::info!("spatial_lens select row={row}");
+                self.spatial_lens.select_entity(eid, &self.shared.epoch);
+                log::info!("spatial_lens select entity={eid}");
             }
         }
     }
@@ -2694,12 +2779,11 @@ impl ApplicationHandler for App {
                                 self.spatial_lens.finish_name_edit();
                             }
                             KeyCode::Backspace => {
-                                self.spatial_lens.on_name_backspace(&self.shared.epoch);
+                                self.spatial_lens.on_name_backspace();
                             }
                             _ => {
                                 if let Some(text) = event.text.as_deref() {
-                                    self.spatial_lens
-                                        .on_name_text_input(text, &self.shared.epoch);
+                                    self.spatial_lens.on_name_text_input(text);
                                 }
                             }
                         }
@@ -2741,16 +2825,26 @@ impl ApplicationHandler for App {
                             let ray = desktop_look_ray(eye, look);
                             self.spatial_laser
                                 .snap_direction([ray.dir.x, ray.dir.y, ray.dir.z]);
-                            if let Some(eid) =
-                                scrub_selected_row(&mut self.spatial_lens, &self.shared.epoch)
+                            let frame = FrameViewPair::new(
+                                self.shared.epoch.display_frame_snapshot(),
+                                self.shared.scene_store.load(),
+                            );
+                            if let Some(eid) = scrub_selected_entity(&mut self.spatial_lens, &frame)
                             {
                                 self.shared.pending_local.clear(eid);
                             }
                             // SoftLease chrome before first pack (avoid 1–2 frame lag · x00f3).
                             // `place_in_front_of_eye` already reset lod_level=0 — no refresh_lod.
                             self.refresh_soft_lease_chrome();
-                            let _ = pack_personal_lens(
+                            let pending = self
+                                .shared
+                                .pending_edits
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            let _ = pack_personal_lens_with_frame(
                                 &mut self.spatial_lens,
+                                &frame,
+                                &pending,
                                 &self.shared.epoch,
                                 &mut self.spatial_headers,
                                 &mut self.spatial_prims,
@@ -2910,10 +3004,14 @@ impl ApplicationHandler for App {
                 self.drain_inventory_peer_actions(event_loop);
                 self.drain_worlds_peer_actions(event_loop);
                 self.poll_mtls_reopen();
-                // Freeze display α/PrevCurr before Grab + GPU sync (x0091 同一 α).
+                // Freeze display α/PrevCurr and SceneStore once per frame (S7 single FrameViewPair).
                 self.shared.begin_display_frame();
+                let frame_pair = FrameViewPair::new(
+                    self.shared.epoch.display_frame_snapshot(),
+                    self.shared.scene_store.load(),
+                );
                 // Lens hit before Grab so panel look blocks world pick this frame.
-                self.tick_spatial_lens();
+                self.tick_spatial_lens(&frame_pair);
                 if self.owns_input() {
                     self.maintain_look_capture();
                     self.rebuild_intent();
@@ -3000,6 +3098,7 @@ impl ApplicationHandler for App {
                         &mut self.ui,
                         &self.shared,
                         highlight,
+                        &frame_pair,
                         &self.spatial_lens,
                         &self.spatial_headers,
                         &self.spatial_prims,

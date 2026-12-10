@@ -4,7 +4,7 @@
 //! Home button opens Root hierarchy; Clear (`×`) resets pane to blank;
 //! viewport-window extract only; DirectNumber pose fields without String;
 //! short ASCII MsdfGlyph labels (Tier-1 Static MSDF) + Tier-1 MSDF icons;
-//! selected_row scrub when row is not live; scroll clamp; Inspector POS scrub draft preview (x00f2);
+//! selected_entity_id scrub when entity is not live; scroll clamp; Inspector POS scrub draft preview (x00f2);
 //! SoftLease chrome (`LK` + holder; mine/other color · x00f3);
 //! multi-axis draft_xyz + 2D scrub (x00f4); paint keys carry `binding_id` for [`pick_panel`] (x0103).
 //!
@@ -16,9 +16,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use alchemy_shared_sim::{ComponentKind, ComponentSpec, FieldSpec, FieldValueKind, PropValue};
 use glam::{Mat4, Vec3};
 
 use super::binding::{
@@ -26,10 +27,13 @@ use super::binding::{
     encode_hierarchy_binding, slot_attr_binding, InspectorSection, ACTION_ATTACH_LIGHT,
     ACTION_ATTACH_MATERIAL, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY, ACTION_CLEAR_SELECTION,
     ACTION_CLOSE_PANEL, ACTION_OPEN_ROOT, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE,
-    COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS, SLOT_ATTR_READY,
-    SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
+    COMP_HEADER_ENABLED, COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS,
+    SLOT_ATTR_READY, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
 };
-use super::frame_view::{FrameViewPair, InspectorDraft};
+use super::frame_view::{
+    flatten_scene_hierarchy, resolve_component_field, resolve_node_active, resolve_node_name,
+    FrameViewPair, HierarchyTreeRow, InspectorDraft, NODE_PROP_NAME,
+};
 use super::glass::{
     card_payload, control_payload, shell_payload, shell_rect_inset, ACCENT, CARD_FILL, CHROME_FILL,
     CONTROL_DANGER, CONTROL_HOT, CONTROL_IDLE, DANGER, FIELD_FOCUS, FIELD_IDLE, MUTED, ROW_SELECT,
@@ -44,7 +48,8 @@ use super::property_schema::{
     decode_schema_edit_field, emit_schema_rows, PropertyDescriptor, PropertyKind, PropertyRow,
     PropertyValue, SchemaLayoutMetrics, DEFAULT_LABEL_W,
 };
-use crate::epoch_view::{hierarchy_panel_rows, EpochViewState, HierarchyRowView};
+use crate::epoch_view::EpochViewState;
+use crate::pending_edits::PendingEditOverlay;
 use crate::scene::{CameraLook, EntityPose};
 use crate::system_ui::paint::{
     pack_paint_to_gpu, AdaptedLayout, AdaptedViewBuilder, GpuPrimSpan, LabelText,
@@ -77,138 +82,47 @@ pub struct SoftLeaseChrome {
     pub is_mine: bool,
 }
 
-/// Fixed component kinds attachable in Inspector (I-1; protocol registry follows in C-1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InspectorComponentKind {
-    Material,
-    Light,
-}
-
-impl InspectorComponentKind {
-    #[inline]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Material => "Material",
-            Self::Light => "Light",
-        }
-    }
-}
-
-/// One component card attached to an entity in local Inspector state (I-1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AttachedComponent {
-    pub kind: InspectorComponentKind,
-    pub collapsed: bool,
-}
-
-/// Client-local per-entity Inspector fields (Name / Active / Rotation / Scale / Components · I-1).
+/// Pure UI → network edit intent emitted by [`SpatialLensState`] (S7).
+///
+/// The Lens never holds Zenoh or signing keys; the surface layer dispatches these actions
+/// via [`crate::spatial_lens::inspector_edit`] (`publish_*`).
 #[derive(Clone, Debug, PartialEq)]
-pub struct LocalEntityInspectorState {
-    /// Shared so per-frame pack clones a refcount, not the string (edits rebuild this Arc).
-    pub name: Arc<str>,
-    pub active: bool,
-    pub rotation_deg: [f32; 3],
-    pub scale: [f32; 3],
-    pub components: Vec<AttachedComponent>,
+pub enum InspectorAction {
+    AttachComponent {
+        entity_id: u32,
+        component_id: u64,
+        kind: ComponentKind,
+    },
+    DetachComponent {
+        component_id: u64,
+    },
+    SetComponentEnabled {
+        component_id: u64,
+        enabled: bool,
+    },
+    SetComponentField {
+        entity_id: u32,
+        component_id: u64,
+        field_id: u32,
+        value: PropValue,
+    },
+    #[allow(dead_code)]
+    SetNodeField {
+        entity_id: u32,
+        field_id: u32,
+        value: PropValue,
+    },
 }
 
-impl Default for LocalEntityInspectorState {
-    fn default() -> Self {
-        Self {
-            name: Arc::from(""),
-            active: true,
-            rotation_deg: [0.0, 0.0, 0.0],
-            scale: [1.0, 1.0, 1.0],
-            components: Vec::new(),
-        }
+#[inline]
+const fn component_kind_title(kind: ComponentKind) -> &'static str {
+    match kind {
+        ComponentKind::Material => "Material",
+        ComponentKind::Light => "Light",
     }
 }
 
-/// Live client-local Material / Light values driven by Inspector edits (R1-5).
-#[derive(Clone, Debug, PartialEq)]
-pub struct LiveMaterialLightState {
-    /// `0 = PBS`, `1 = Toon` (with Outline pass).
-    pub shader_kind: u32,
-    /// PBS metallic `[0.0, 1.0]`.
-    pub metallic: f32,
-    /// PBS roughness `[0.04, 1.0]`.
-    pub roughness: f32,
-    /// `0 = None`, `1 = Directional`, `2 = Point`, `3 = Spot`.
-    pub light_kind: u32,
-    /// Point / Spot range in meters `[0.5, 100.0]`.
-    pub light_range: f32,
-    /// Entity whose world position drives the Point / Spot light (None = fallback above origin).
-    pub light_entity_id: Option<u32>,
-}
-
-impl Default for LiveMaterialLightState {
-    fn default() -> Self {
-        Self {
-            shader_kind: 0,
-            metallic: 0.0,
-            roughness: 0.5,
-            light_kind: 1,
-            light_range: 12.0,
-            light_entity_id: None,
-        }
-    }
-}
-
-impl LiveMaterialLightState {
-    /// Handle click on an Enum binding (`Shader` / `Light`). Returns true if handled.
-    pub fn apply_enum_click(&mut self, binding: u32, selected_entity: Option<u32>) -> bool {
-        match binding {
-            INSPECT_FIELD_MAT_SHADER => {
-                self.shader_kind = (self.shader_kind + 1) % 2;
-                true
-            }
-            INSPECT_FIELD_LIGHT_KIND => {
-                self.light_kind = (self.light_kind + 1) % 4;
-                self.light_entity_id = if self.light_kind >= 2 {
-                    selected_entity
-                } else {
-                    None
-                };
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Read current scalar value for a Material / Light Float binding.
-    pub fn scalar_value(&self, binding: u32) -> Option<f32> {
-        match binding {
-            INSPECT_FIELD_MAT_METALLIC => Some(self.metallic),
-            INSPECT_FIELD_MAT_ROUGHNESS => Some(self.roughness),
-            INSPECT_FIELD_LIGHT_RANGE => Some(self.light_range),
-            _ => None,
-        }
-    }
-
-    /// Apply horizontal drag delta (in panel pixels) to a Material / Light Float binding.
-    pub fn apply_scalar_drag(&mut self, binding: u32, base_value: f32, du_px: f32) -> bool {
-        if !base_value.is_finite() || !du_px.is_finite() {
-            return false;
-        }
-        match binding {
-            INSPECT_FIELD_MAT_METALLIC => {
-                self.metallic = (base_value + du_px * 0.005).clamp(0.0, 1.0);
-                true
-            }
-            INSPECT_FIELD_MAT_ROUGHNESS => {
-                self.roughness = (base_value + du_px * 0.005).clamp(0.04, 1.0);
-                true
-            }
-            INSPECT_FIELD_LIGHT_RANGE => {
-                self.light_range = (base_value + du_px * 0.1).clamp(0.5, 100.0);
-                true
-            }
-            _ => false,
-        }
-    }
-}
-
-/// In-flight horizontal scalar scrub for Material / Light / Rotation / Scale Float fields (R1-5 / I-1).
+/// In-flight horizontal scalar scrub for component Float fields (S7).
 #[derive(Clone, Copy, Debug)]
 pub struct InspectorScalarScrub {
     pub field_binding: u32,
@@ -216,23 +130,19 @@ pub struct InspectorScalarScrub {
     pub base_value: f32,
 }
 
-/// True when `binding` is a Float slider binding editable by horizontal drag (R1-5 / I-1).
+/// True when `binding` is a ComponentField or Rotation/Scale Float slider binding (S7).
 pub fn is_inspector_scalar_binding(binding: u32) -> bool {
-    matches!(
-        binding,
-        INSPECT_FIELD_MAT_METALLIC
-            | INSPECT_FIELD_MAT_ROUGHNESS
-            | INSPECT_FIELD_LIGHT_RANGE
-            | INSPECT_FIELD_ROT_X
-            | INSPECT_FIELD_ROT_Y
-            | INSPECT_FIELD_ROT_Z
-            | INSPECT_FIELD_SCALE_X
-            | INSPECT_FIELD_SCALE_Y
-            | INSPECT_FIELD_SCALE_Z
-    )
+    if let Some(dec) = decode_inspector_binding(binding) {
+        return match dec.section {
+            InspectorSection::ComponentField => true,
+            InspectorSection::SlotAttr => matches!(dec.field_idx, SLOT_ATTR_ROT | SLOT_ATTR_SCALE),
+            _ => false,
+        };
+    }
+    false
 }
 
-/// Personal spatial lens runtime (local only).
+/// Personal spatial lens runtime (pure Lens UI state only; no scene/material/light SSoT · S7).
 #[derive(Debug)]
 pub struct SpatialLensState {
     pub visible: bool,
@@ -250,14 +160,12 @@ pub struct SpatialLensState {
     pub inspector_scroll: f32,
     /// Right-pane content height in px from the last build (scroll upper bound · I-1).
     pub inspector_content_h: f32,
-    pub selected_row: Option<u32>,
-    /// Selected entity ID (SSoT for selection across hierarchy refreshes · S3).
+    /// Selected entity ID (single SSoT for selection across hierarchy refreshes · S7).
     pub selected_entity_id: Option<u32>,
-    /// Active unsubmitted UI edit draft (never mutates Published `SceneStore` · S3).
+    /// Active unsubmitted UI edit draft (never mutates Published `SceneStore` · S3 / S7).
     pub draft: Option<InspectorDraft>,
-    /// UI-only collapsed component IDs (S3).
-    #[allow(dead_code)]
-    pub collapsed_components: std::collections::HashSet<u64>,
+    /// UI-only collapsed component IDs (S3 / S7).
+    pub collapsed_components: HashSet<u64>,
     pub hovered_binding: u32,
     /// Last panel-space hover UV (px) for left/right pane wheel scroll routing (I-1).
     pub last_hover_uv: Option<[f32; 2]>,
@@ -265,18 +173,19 @@ pub struct SpatialLensState {
     pub name_editing: bool,
     /// True while the `+ Attach Component` picker menu is open (I-1).
     pub attach_menu_open: bool,
-    /// Local per-entity Inspector state keyed by `entity_id` (I-1).
-    pub local_entities: HashMap<u32, LocalEntityInspectorState>,
     /// In-flight POS scrub (None when idle).
     pub scrub: Option<InspectorScrub>,
-    /// In-flight Material/Light/Rotation/Scale scalar scrub (R1-5 / I-1).
+    /// In-flight component scalar scrub (None when idle).
     pub scalar_scrub: Option<InspectorScalarScrub>,
-    /// Live Material/Light parameters mirrored to SceneGpu every frame (R1-5).
-    pub live_mat_light: LiveMaterialLightState,
     /// SoftLease hint for current selection (None = unlocked / unknown).
     pub soft_lease: Option<SoftLeaseChrome>,
     /// Distance LOD hysteresis (x0104). Dash / head-lock boards do not use this.
     pub lod_level: u32,
+    /// Cached flattened Hierarchy rows (`(scene_ptr, max_lamport, len)` invalidation · S7).
+    hierarchy_cache_key: (usize, u64, usize),
+    hierarchy_cache: Vec<HierarchyTreeRow>,
+    /// Monotonic local component_id generator for AttachComponent proposals (S7).
+    next_local_component_id: u64,
     /// Reused AdaptedLayout / GPU spans across packs (foundation P4 · x0103).
     pack_view: AdaptedLayout,
     pack_spans: Vec<GpuPrimSpan>,
@@ -312,20 +221,20 @@ impl Default for SpatialLensState {
             hierarchy_window: 14,
             inspector_scroll: 0.0,
             inspector_content_h: 0.0,
-            selected_row: None,
             selected_entity_id: None,
             draft: None,
-            collapsed_components: std::collections::HashSet::new(),
+            collapsed_components: HashSet::new(),
             hovered_binding: 0,
             last_hover_uv: None,
             name_editing: false,
             attach_menu_open: false,
-            local_entities: HashMap::new(),
             scrub: None,
             scalar_scrub: None,
-            live_mat_light: LiveMaterialLightState::default(),
             soft_lease: None,
             lod_level: 0,
+            hierarchy_cache_key: (0, 0, 0),
+            hierarchy_cache: Vec::new(),
+            next_local_component_id: 1,
             pack_view: AdaptedLayout::default(),
             pack_spans: Vec::new(),
         }
@@ -339,60 +248,100 @@ impl SpatialLensState {
         self.lod_level = update_panel_lod(self.world_matrix, eye, self.lod_level);
     }
 
+    /// Refresh flattened Hierarchy cache only when `frame.scene` generation changed (S7).
+    pub fn ensure_hierarchy_cache(&mut self, frame: &FrameViewPair) -> &[HierarchyTreeRow] {
+        let key = (
+            Arc::as_ptr(&frame.scene) as usize,
+            frame.scene.max_lamport(),
+            frame.scene.len(),
+        );
+        if self.hierarchy_cache_key != key {
+            self.hierarchy_cache = flatten_scene_hierarchy(&frame.scene);
+            self.hierarchy_cache_key = key;
+        }
+        &self.hierarchy_cache
+    }
+
+    /// Allocate a non-zero component id for a new AttachComponent proposal.
+    fn alloc_component_id(&mut self, frame: &FrameViewPair) -> u64 {
+        let mut id = self.next_local_component_id.max(1);
+        while frame.scene.component(id).is_some() {
+            id = id.saturating_add(1).max(1);
+        }
+        self.next_local_component_id = id.saturating_add(1).max(1);
+        id
+    }
+
     /// True when the Name field is actively capturing desktop keyboard input.
     #[inline]
     pub fn is_editing_name(&self) -> bool {
-        self.visible && self.name_editing && self.selected_row.is_some()
+        self.visible && self.name_editing && self.selected_entity_id.is_some()
     }
 
     /// Finish editing the Name field.
     #[inline]
     pub fn finish_name_edit(&mut self) {
         self.name_editing = false;
+        if matches!(self.draft, Some(InspectorDraft::Text { .. })) {
+            self.draft = None;
+        }
     }
 
-    /// Append printable ASCII text to the selected entity's Name field (I-1).
-    pub fn on_name_text_input(&mut self, text: &str, epoch: &EpochViewState) {
+    /// Append printable ASCII text to the selected entity's Name draft (S7).
+    pub fn on_name_text_input(&mut self, text: &str) {
         if !self.is_editing_name() {
             return;
         }
-        let Some(eid) = self
-            .selected_row
-            .and_then(|row| entity_id_for_row(epoch, row))
-        else {
+        let Some(eid) = self.selected_entity_id else {
             self.name_editing = false;
             return;
         };
-        let entry = self.local_entities.entry(eid).or_default();
-        let mut next = String::from(&*entry.name);
+        let buf = match &mut self.draft {
+            Some(InspectorDraft::Text {
+                entity_id,
+                field_id,
+                text: cur,
+            }) if *entity_id == eid && *field_id == NODE_PROP_NAME => cur,
+            _ => {
+                self.draft = Some(InspectorDraft::Text {
+                    entity_id: eid,
+                    field_id: NODE_PROP_NAME,
+                    text: String::new(),
+                });
+                match &mut self.draft {
+                    Some(InspectorDraft::Text { text: cur, .. }) => cur,
+                    _ => unreachable!(),
+                }
+            }
+        };
         for ch in text.chars() {
-            if next.len() >= MAX_ENTITY_NAME_LEN {
+            if buf.len() >= MAX_ENTITY_NAME_LEN {
                 break;
             }
             if ch.is_ascii() && !ch.is_ascii_control() {
-                next.push(ch);
+                buf.push(ch);
             }
         }
-        // Edit-time allocation only; pack reads the Arc without copying.
-        entry.name = Arc::from(next);
     }
 
-    /// Delete one character from the selected entity's Name field (I-1).
-    pub fn on_name_backspace(&mut self, epoch: &EpochViewState) {
+    /// Delete one character from the selected entity's Name draft (S7).
+    pub fn on_name_backspace(&mut self) {
         if !self.is_editing_name() {
             return;
         }
-        let Some(eid) = self
-            .selected_row
-            .and_then(|row| entity_id_for_row(epoch, row))
-        else {
+        let Some(eid) = self.selected_entity_id else {
             self.name_editing = false;
             return;
         };
-        if let Some(entry) = self.local_entities.get_mut(&eid) {
-            let mut next = String::from(&*entry.name);
-            next.pop();
-            entry.name = Arc::from(next);
+        if let Some(InspectorDraft::Text {
+            entity_id,
+            field_id,
+            text,
+        }) = &mut self.draft
+        {
+            if *entity_id == eid && *field_id == NODE_PROP_NAME {
+                text.pop();
+            }
         }
     }
 
@@ -412,86 +361,130 @@ impl SpatialLensState {
         }
     }
 
-    /// Read current scalar value for a Rotation / Scale / Material / Light Float binding.
-    pub fn scalar_value_for_binding(&self, binding: u32, entity_id: Option<u32>) -> Option<f32> {
-        if let Some(v) = self.live_mat_light.scalar_value(binding) {
-            return Some(v);
+    /// Read current scalar value for a ComponentField Float binding from the 4-tier overlay (S7).
+    pub fn scalar_value_for_binding(
+        &self,
+        binding: u32,
+        frame: &FrameViewPair,
+        pending: &PendingEditOverlay,
+    ) -> Option<f32> {
+        let eid = self.selected_entity_id?;
+        let dec = decode_inspector_binding(binding)?;
+        if dec.section != InspectorSection::ComponentField {
+            return None;
         }
-        let eid = entity_id?;
-        let state = self.local_entities.get(&eid);
-        match binding {
-            INSPECT_FIELD_ROT_X => Some(state.map_or(0.0, |s| s.rotation_deg[0])),
-            INSPECT_FIELD_ROT_Y => Some(state.map_or(0.0, |s| s.rotation_deg[1])),
-            INSPECT_FIELD_ROT_Z => Some(state.map_or(0.0, |s| s.rotation_deg[2])),
-            INSPECT_FIELD_SCALE_X => Some(state.map_or(1.0, |s| s.scale[0])),
-            INSPECT_FIELD_SCALE_Y => Some(state.map_or(1.0, |s| s.scale[1])),
-            INSPECT_FIELD_SCALE_Z => Some(state.map_or(1.0, |s| s.scale[2])),
+        let comp = frame
+            .scene
+            .entity_components(eid)
+            .nth(dec.comp_slot as usize)?;
+        let spec = ComponentSpec::lookup(comp.kind)
+            .fields
+            .get(dec.field_idx as usize)?;
+        if !matches!(
+            spec.kind,
+            FieldValueKind::F32Range { .. } | FieldValueKind::F32Positive
+        ) {
+            return None;
+        }
+        match resolve_component_field(
+            &frame.scene,
+            pending,
+            self.draft.as_ref(),
+            eid,
+            comp.id,
+            spec,
+        ) {
+            PropValue::F32(v) => Some(v),
             _ => None,
         }
     }
 
-    /// Apply horizontal drag delta (px) to Rotation / Scale / Material / Light Float binding.
+    /// Apply horizontal drag delta (px) to a ComponentField Float draft (never mutates SceneStore · S7).
     pub fn apply_scalar_drag_for_binding(
         &mut self,
         binding: u32,
-        entity_id: Option<u32>,
+        frame: &FrameViewPair,
         base_value: f32,
+        start_u: f32,
         du_px: f32,
     ) -> bool {
-        if self
-            .live_mat_light
-            .apply_scalar_drag(binding, base_value, du_px)
-        {
-            return true;
-        }
         if !base_value.is_finite() || !du_px.is_finite() {
             return false;
         }
-        let Some(eid) = entity_id else {
+        let Some(eid) = self.selected_entity_id else {
             return false;
         };
-        let entry = self.local_entities.entry(eid).or_default();
-        match binding {
-            INSPECT_FIELD_ROT_X => {
-                entry.rotation_deg[0] = (base_value + du_px * 0.5).clamp(-360.0, 360.0);
-                true
+        let Some(dec) = decode_inspector_binding(binding) else {
+            return false;
+        };
+        if dec.section != InspectorSection::ComponentField {
+            return false;
+        }
+        let Some(comp) = frame
+            .scene
+            .entity_components(eid)
+            .nth(dec.comp_slot as usize)
+        else {
+            return false;
+        };
+        let Some(spec) = ComponentSpec::lookup(comp.kind)
+            .fields
+            .get(dec.field_idx as usize)
+        else {
+            return false;
+        };
+        let (step, min_v, max_v) = match spec.kind {
+            FieldValueKind::F32Range { min, max } => (0.005_f32, min, max),
+            FieldValueKind::F32Positive => (0.1_f32, 0.5_f32, 100.0_f32),
+            _ => return false,
+        };
+        let clamped = (base_value + du_px * step).clamp(min_v, max_v);
+        self.draft = Some(InspectorDraft::Scalar {
+            entity_id: eid,
+            component_id: Some(comp.id),
+            field_id: spec.field_id,
+            sub_slot: dec.sub_slot,
+            binding,
+            start_u,
+            base_value,
+            current_value: clamped,
+        });
+        true
+    }
+
+    /// Commit an active component scalar draft on mouse release (S7).
+    pub fn finish_scalar_drag(&mut self) -> Option<InspectorAction> {
+        self.scalar_scrub = None;
+        let draft = self.draft.take()?;
+        match draft {
+            InspectorDraft::Scalar {
+                entity_id,
+                component_id: Some(component_id),
+                field_id,
+                base_value,
+                current_value,
+                ..
+            } if (current_value - base_value).abs() > 1e-6 => {
+                Some(InspectorAction::SetComponentField {
+                    entity_id,
+                    component_id,
+                    field_id,
+                    value: PropValue::F32(current_value),
+                })
             }
-            INSPECT_FIELD_ROT_Y => {
-                entry.rotation_deg[1] = (base_value + du_px * 0.5).clamp(-360.0, 360.0);
-                true
-            }
-            INSPECT_FIELD_ROT_Z => {
-                entry.rotation_deg[2] = (base_value + du_px * 0.5).clamp(-360.0, 360.0);
-                true
-            }
-            INSPECT_FIELD_SCALE_X => {
-                entry.scale[0] = (base_value + du_px * 0.01).clamp(0.01, 100.0);
-                true
-            }
-            INSPECT_FIELD_SCALE_Y => {
-                entry.scale[1] = (base_value + du_px * 0.01).clamp(0.01, 100.0);
-                true
-            }
-            INSPECT_FIELD_SCALE_Z => {
-                entry.scale[2] = (base_value + du_px * 0.01).clamp(0.01, 100.0);
-                true
-            }
-            _ => false,
+            _ => None,
         }
     }
 
-    /// Select a hierarchy row and reset right-pane transient state (scroll, Name edit, Attach popup).
-    /// Shared by mouse click and the F-key activation path so both behave the same (I-1 / S3).
-    pub fn select_row(&mut self, row: u32, epoch: &EpochViewState) {
-        self.selected_row = Some(row);
-        self.selected_entity_id = entity_id_for_row(epoch, row);
+    /// Select an entity by `EntityId` and reset right-pane transient state (S7).
+    pub fn select_entity(&mut self, entity_id: u32, epoch: &EpochViewState) {
+        self.selected_entity_id = Some(entity_id);
         self.inspector_scroll = 0.0;
         self.reset_transient_ui();
-        epoch.set_xray_row(Some(row));
+        epoch.set_xray_row(row_id_for_entity(epoch, entity_id));
     }
 
-    /// Drop transient Name typing, Attach popup, active draft, and scalar scrub. Used on row change
-    /// and when the Lens hides, so nothing carries over to the next open / selection (I-1 / S3).
+    /// Drop transient Name typing, Attach popup, active draft, and scalar scrub.
     pub fn reset_transient_ui(&mut self) {
         self.name_editing = false;
         self.attach_menu_open = false;
@@ -501,47 +494,30 @@ impl SpatialLensState {
 
     /// Clear the right-pane target: drop selection, X-Ray, scrubs, and transient edit/menu state.
     fn clear_selection(&mut self, epoch: &EpochViewState) {
-        self.selected_row = None;
         self.selected_entity_id = None;
         self.inspector_scroll = 0.0;
         self.reset_transient_ui();
         epoch.set_xray_row(None);
     }
 
-    /// Attach one component of `kind` to `eid`.
+    /// Handle a primary click on a Lens binding using the frozen [`FrameViewPair`] (S7).
     ///
-    /// I-1 constraint: at most one card per kind per entity, because Material / Light values are
-    /// a single shared `live_mat_light` state (duplicates would move in lock-step). Returns true
-    /// when the click was consumed (including the no-op duplicate case).
-    fn attach_component(&mut self, eid: u32, kind: InspectorComponentKind) -> bool {
-        let entry = self.local_entities.entry(eid).or_default();
-        if entry.components.len() >= MAX_COMPONENT_BINDINGS as usize {
-            return true;
-        }
-        if entry.components.iter().any(|c| c.kind == kind) {
-            return true;
-        }
-        entry.components.push(AttachedComponent {
-            kind,
-            collapsed: false,
-        });
-        true
-    }
-
-    /// Handle a primary click on a Lens binding (buttons, hierarchy rows, toggles, attach menu).
-    ///
-    /// Returns `true` if the click was consumed as a discrete UI action.
-    pub fn handle_click(&mut self, binding: u32, epoch: &EpochViewState) -> bool {
+    /// Returns `(consumed, optional_network_action)`.
+    pub fn handle_click_with_frame(
+        &mut self,
+        binding: u32,
+        frame: &FrameViewPair,
+        pending: &PendingEditOverlay,
+        epoch: &EpochViewState,
+    ) -> (bool, Option<InspectorAction>) {
         if binding == 0 {
-            self.name_editing = false;
+            self.finish_name_edit();
             self.attach_menu_open = false;
-            return false;
+            return (false, None);
         }
-        // Any click outside Name field commits name editing.
         if binding != INSPECT_FIELD_NAME {
-            self.name_editing = false;
+            self.finish_name_edit();
         }
-        // Attach popup stays open only for clicks on its own parts (toggle / items / background).
         if !matches!(
             binding,
             INSPECT_ACTION_TOGGLE_ATTACH_MENU
@@ -552,103 +528,179 @@ impl SpatialLensState {
             self.attach_menu_open = false;
         }
 
-        if let Some(row) = decode_hierarchy_binding(binding) {
-            if row_is_live(epoch, row) {
-                self.select_row(row, epoch);
-                return true;
+        if let Some(vis_idx) = decode_hierarchy_binding(binding) {
+            self.ensure_hierarchy_cache(frame);
+            if let Some(row) = self.hierarchy_cache.get(vis_idx as usize).copied() {
+                self.select_entity(row.entity_id, epoch);
+                return (true, None);
             }
-            return false;
+            return (false, None);
         }
 
-        let selected_entity = self
-            .selected_row
-            .and_then(|row| entity_id_for_row(epoch, row));
+        let selected_entity = self.selected_entity_id;
 
         match binding {
             INSPECT_ACTION_CLOSE_PANEL => {
                 self.visible = false;
                 self.reset_transient_ui();
-                return true;
+                return (true, None);
             }
             INSPECT_ACTION_CLEAR_HIERARCHY => {
                 self.hierarchy_root_open = false;
                 self.hierarchy_scroll = 0;
                 self.clear_selection(epoch);
-                return true;
+                return (true, None);
             }
             INSPECT_ACTION_OPEN_ROOT => {
                 self.hierarchy_root_open = true;
                 self.hierarchy_scroll = 0;
-                return true;
+                return (true, None);
             }
             INSPECT_ACTION_CLEAR_SELECTION => {
                 self.clear_selection(epoch);
-                return true;
+                return (true, None);
             }
-            // Popup background: swallow the click so it does not reach controls behind it.
-            INSPECT_ACTION_ATTACH_MENU_BG => return true,
+            INSPECT_ACTION_ATTACH_MENU_BG => return (true, None),
             INSPECT_FIELD_NAME => {
-                if selected_entity.is_some() {
+                if let Some(eid) = selected_entity {
+                    let cur = resolve_node_name(&frame.scene, pending, self.draft.as_ref(), eid)
+                        .unwrap_or("")
+                        .to_string();
+                    self.draft = Some(InspectorDraft::Text {
+                        entity_id: eid,
+                        field_id: NODE_PROP_NAME,
+                        text: cur,
+                    });
                     self.name_editing = true;
                     self.attach_menu_open = false;
-                    return true;
+                    return (true, None);
                 }
-                return false;
-            }
-            INSPECT_FIELD_ACTIVE => {
-                if let Some(eid) = selected_entity {
-                    let entry = self.local_entities.entry(eid).or_default();
-                    entry.active = !entry.active;
-                    return true;
-                }
-                return false;
+                return (false, None);
             }
             INSPECT_ACTION_TOGGLE_ATTACH_MENU => {
                 if selected_entity.is_some() {
                     self.attach_menu_open = !self.attach_menu_open;
-                    return true;
+                    return (true, None);
                 }
-                return false;
+                return (false, None);
             }
             INSPECT_ACTION_ATTACH_MATERIAL => {
                 self.attach_menu_open = false;
-                return selected_entity.is_some_and(|eid| {
-                    self.attach_component(eid, InspectorComponentKind::Material)
-                });
+                if let Some(eid) = selected_entity {
+                    let cid = self.alloc_component_id(frame);
+                    return (
+                        true,
+                        Some(InspectorAction::AttachComponent {
+                            entity_id: eid,
+                            component_id: cid,
+                            kind: ComponentKind::Material,
+                        }),
+                    );
+                }
+                return (false, None);
             }
             INSPECT_ACTION_ATTACH_LIGHT => {
                 self.attach_menu_open = false;
-                return selected_entity
-                    .is_some_and(|eid| self.attach_component(eid, InspectorComponentKind::Light));
+                if let Some(eid) = selected_entity {
+                    let cid = self.alloc_component_id(frame);
+                    return (
+                        true,
+                        Some(InspectorAction::AttachComponent {
+                            entity_id: eid,
+                            component_id: cid,
+                            kind: ComponentKind::Light,
+                        }),
+                    );
+                }
+                return (false, None);
             }
             _ => {}
         }
 
-        if let Some(idx) = decode_comp_toggle_binding(binding) {
-            if let Some(eid) = selected_entity {
-                if let Some(entry) = self.local_entities.get_mut(&eid) {
-                    if let Some(comp) = entry.components.get_mut(idx) {
-                        comp.collapsed = !comp.collapsed;
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-        if let Some(idx) = decode_comp_remove_binding(binding) {
-            if let Some(eid) = selected_entity {
-                if let Some(entry) = self.local_entities.get_mut(&eid) {
-                    if idx < entry.components.len() {
-                        entry.components.remove(idx);
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
+        let Some(eid) = selected_entity else {
+            return (false, None);
+        };
+        let Some(dec) = decode_inspector_binding(binding) else {
+            return (false, None);
+        };
 
-        self.live_mat_light
-            .apply_enum_click(binding, selected_entity)
+        match dec.section {
+            InspectorSection::ComponentHeader => {
+                let Some(comp) = frame
+                    .scene
+                    .entity_components(eid)
+                    .nth(dec.comp_slot as usize)
+                else {
+                    return (false, None);
+                };
+                match dec.sub_slot {
+                    COMP_HEADER_COLLAPSE => {
+                        if !self.collapsed_components.remove(&comp.id) {
+                            self.collapsed_components.insert(comp.id);
+                        }
+                        (true, None)
+                    }
+                    COMP_HEADER_ENABLED => (
+                        true,
+                        Some(InspectorAction::SetComponentEnabled {
+                            component_id: comp.id,
+                            enabled: !comp.enabled,
+                        }),
+                    ),
+                    COMP_HEADER_REMOVE => (
+                        true,
+                        Some(InspectorAction::DetachComponent {
+                            component_id: comp.id,
+                        }),
+                    ),
+                    _ => (false, None),
+                }
+            }
+            InspectorSection::ComponentField => {
+                let Some(comp) = frame
+                    .scene
+                    .entity_components(eid)
+                    .nth(dec.comp_slot as usize)
+                else {
+                    return (false, None);
+                };
+                let Some(spec) = ComponentSpec::lookup(comp.kind)
+                    .fields
+                    .get(dec.field_idx as usize)
+                else {
+                    return (false, None);
+                };
+                if let FieldValueKind::U32Enum { labels } = spec.kind {
+                    let count = labels.len() as u32;
+                    if count == 0 {
+                        return (false, None);
+                    }
+                    let cur = match resolve_component_field(
+                        &frame.scene,
+                        pending,
+                        self.draft.as_ref(),
+                        eid,
+                        comp.id,
+                        spec,
+                    ) {
+                        PropValue::U32(v) => v,
+                        _ => 0,
+                    };
+                    let next = (cur + 1) % count;
+                    return (
+                        true,
+                        Some(InspectorAction::SetComponentField {
+                            entity_id: eid,
+                            component_id: comp.id,
+                            field_id: spec.field_id,
+                            value: PropValue::U32(next),
+                        }),
+                    );
+                }
+                (false, None)
+            }
+            _ => (false, None),
+        }
     }
 }
 
@@ -703,20 +755,6 @@ pub fn comp_remove_binding(idx: usize) -> u32 {
         (idx as u32).min(MAX_COMPONENT_BINDINGS - 1) as u16,
         COMP_HEADER_REMOVE,
     )
-}
-
-#[inline]
-fn decode_comp_toggle_binding(binding: u32) -> Option<usize> {
-    let dec = decode_inspector_binding(binding)?;
-    (dec.section == InspectorSection::ComponentHeader && dec.sub_slot == COMP_HEADER_COLLAPSE)
-        .then_some(dec.comp_slot as usize)
-}
-
-#[inline]
-fn decode_comp_remove_binding(binding: u32) -> Option<usize> {
-    let dec = decode_inspector_binding(binding)?;
-    (dec.section == InspectorSection::ComponentHeader && dec.sub_slot == COMP_HEADER_REMOVE)
-        .then_some(dec.comp_slot as usize)
 }
 
 /// Meters of world translation per Lens UV pixel while scrubbing (x00f2).
@@ -911,13 +949,6 @@ pub fn pos_field_id_for_axis(axis: usize) -> Option<u32> {
     }
 }
 
-/// Wire `entity_id` for a live tape row (`owner_scope`), if present.
-pub fn entity_id_for_row(epoch: &EpochViewState, row: u32) -> Option<u32> {
-    let curr = epoch.snapshots.load_curr();
-    let eid = *curr.owner_scope.get(row as usize)?;
-    (eid != 0).then_some(eid)
-}
-
 /// World XYZ on Curr for `row` (one Curr load; all finite).
 pub fn world_pos_xyz(epoch: &EpochViewState, row: u32) -> Option<[f64; 3]> {
     let curr = epoch.snapshots.load_curr();
@@ -963,33 +994,35 @@ fn content_pad() -> f32 {
     PAD_MIN.max(super::glass::shell_board_inset_pad())
 }
 
-/// Whether `row` is live on Curr (not TOMBSTONE / missing).
-pub fn row_is_live(epoch: &EpochViewState, row: u32) -> bool {
+/// Resolve live dense row index for `entity_id` from Curr snapshot (S7).
+pub fn row_id_for_entity(epoch: &EpochViewState, entity_id: u32) -> Option<u32> {
     let curr = epoch.snapshots.load_curr();
-    let idx = row as usize;
-    curr.readiness
-        .get(idx)
-        .is_some_and(|m| !m.contains(alchemy_shared_sim::tape::ReadinessMask::TOMBSTONE))
+    curr.owner_scope
+        .iter()
+        .enumerate()
+        .find(|&(idx, &eid)| {
+            eid == entity_id
+                && curr.readiness.get(idx).is_some_and(|m| {
+                    !m.contains(alchemy_shared_sim::tape::ReadinessMask::TOMBSTONE)
+                })
+        })
+        .map(|(idx, _)| idx as u32)
 }
 
-/// Clear Lens selection when the row is tombstoned / gone (mirror [`crate::epoch_view::scrub_xray_row`]).
+/// Clear Lens selection when the selected entity is no longer live in `frame.scene` (S7).
 ///
 /// Returns `entity_id` of a dropped Inspector scrub so the caller can clear
-/// [`crate::pending_local_ops::PendingLocalGate`] (extract has no SharedState).
-pub fn scrub_selected_row(state: &mut SpatialLensState, epoch: &EpochViewState) -> Option<u32> {
-    if let Some(row) = state.selected_row {
-        if !row_is_live(epoch, row) {
-            state.selected_row = None;
+/// [`crate::pending_local_ops::PendingLocalGate`].
+pub fn scrub_selected_entity(state: &mut SpatialLensState, frame: &FrameViewPair) -> Option<u32> {
+    if let Some(eid) = state.selected_entity_id {
+        if !frame.scene.is_live(eid) {
             state.selected_entity_id = None;
-            state.name_editing = false;
-            state.attach_menu_open = false;
-            state.draft = None;
+            state.reset_transient_ui();
         }
     }
-    let drop_scrub = state
-        .scrub
-        .as_ref()
-        .is_some_and(|s| state.selected_row != Some(s.row) || !row_is_live(epoch, s.row));
+    let drop_scrub = state.scrub.as_ref().is_some_and(|s| {
+        state.selected_entity_id != Some(s.entity_id) || !frame.scene.is_live(s.entity_id)
+    });
     if drop_scrub {
         state.scrub.take().map(|s| s.entity_id)
     } else {
@@ -1047,7 +1080,7 @@ fn push_entity_label(
     view: &mut AdaptedViewBuilder<'_>,
     id_binding: u32,
     rect: [f32; 4],
-    name: Option<&Arc<str>>,
+    name: Option<&str>,
     entity_id: u32,
     color: LayoutColor,
     scale: f32,
@@ -1057,7 +1090,7 @@ fn push_entity_label(
         Some(n) => view.push_label_bound(
             0,
             LayoutRect::new(x, y, w, h),
-            LabelText::Shared(Arc::clone(n)),
+            LabelText::Shared(Arc::from(n)),
             color,
             scale,
             Some(MSDF_ADVANCE_SCALE),
@@ -1082,13 +1115,16 @@ fn push_entity_label(
     }
 }
 
-/// Build Personal Lens paint+hit in canvas y-down (Resonite-style 2-pane layout · I-1).
+/// Build Personal Lens paint+hit in canvas y-down (Resonite-style 2-pane layout · S7 pure Lens).
 ///
-/// Clamps hierarchy scroll inside the same walk when Root is open.
+/// Reads Hierarchy and Inspector state exclusively from the frozen [`FrameViewPair`]
+/// (`Arc<SceneStore>`) + [`PendingEditOverlay`] + `state.draft`.
 /// Returns how many hierarchy rows were emitted.
 pub fn build_lens_view(
     out: &mut AdaptedLayout,
     state: &mut SpatialLensState,
+    frame: &FrameViewPair,
+    pending: &PendingEditOverlay,
     epoch: &EpochViewState,
 ) -> usize {
     out.clear();
@@ -1096,18 +1132,23 @@ pub fn build_lens_view(
         return 0;
     }
 
-    let rows: Vec<HierarchyRowView> = if state.hierarchy_root_open {
-        loop {
-            let rows = hierarchy_panel_rows(epoch, state.hierarchy_scroll, state.hierarchy_window);
-            if !rows.is_empty() || state.hierarchy_scroll == 0 {
-                break rows;
+    let (row_start, row_count) = if state.hierarchy_root_open {
+        let total = state.ensure_hierarchy_cache(frame).len();
+        if total == 0 {
+            state.hierarchy_scroll = 0;
+            (0, 0)
+        } else {
+            let max_scroll = total.saturating_sub(1);
+            if state.hierarchy_scroll > max_scroll {
+                state.hierarchy_scroll = max_scroll;
             }
-            state.hierarchy_scroll -= 1;
+            let start = state.hierarchy_scroll;
+            let count = (total - start).min(state.hierarchy_window);
+            (start, count)
         }
     } else {
-        Vec::new()
+        (0, 0)
     };
-    let row_count = rows.len();
 
     let border = SHELL_BORDER.packed();
     let pad = content_pad();
@@ -1294,13 +1335,17 @@ pub fn build_lens_view(
             );
             y += ROW_H;
 
-            for row in &rows {
+            for (offset, row) in state.hierarchy_cache[row_start..row_start + row_count]
+                .iter()
+                .enumerate()
+            {
                 if y + ROW_H > left_body_y + left_body_h {
                     break;
                 }
-                let binding = hierarchy_binding(row.row_id);
+                let vis_idx = (row_start + offset) as u32;
+                let binding = hierarchy_binding(vis_idx);
                 let indent = left_x + 12.0 + (row.depth as f32) * 12.0;
-                let fill = if state.selected_row == Some(row.row_id) {
+                let fill = if state.selected_entity_id == Some(row.entity_id) {
                     ROW_SELECT
                 } else if state.hovered_binding == binding {
                     CONTROL_HOT
@@ -1315,11 +1360,13 @@ pub fn build_lens_view(
                     Some(control_payload()),
                     Some(border),
                 );
+                let name =
+                    resolve_node_name(&frame.scene, pending, state.draft.as_ref(), row.entity_id);
                 push_entity_label(
                     view,
                     binding,
                     [indent + 8.0, y + 5.0, (row_w - 14.0).max(8.0), 16.0],
-                    state.local_entities.get(&row.entity_id).map(|e| &e.name),
+                    name,
                     row.entity_id,
                     layout_color(TEXT),
                     label_scale(15.0),
@@ -1331,8 +1378,8 @@ pub fn build_lens_view(
 
     // ================= RIGHT PANE (Inspector) =================
     let selected_entity = state
-        .selected_row
-        .and_then(|row| entity_id_for_row(epoch, row));
+        .selected_entity_id
+        .filter(|&eid| frame.scene.is_live(eid));
     // Right target bar (`None` / selected entity + `×` clear selection)
     view.push_rect_bound(
         0,
@@ -1342,15 +1389,18 @@ pub fn build_lens_view(
         Some(border),
     );
     match selected_entity {
-        Some(eid) => push_entity_label(
-            &mut view,
-            0,
-            [right_x + 8.0, pane_top + 5.0, right_w - 36.0, 16.0],
-            state.local_entities.get(&eid).map(|e| &e.name),
-            eid,
-            layout_color(TEXT),
-            label_scale(16.0),
-        ),
+        Some(eid) => {
+            let name = resolve_node_name(&frame.scene, pending, state.draft.as_ref(), eid);
+            push_entity_label(
+                &mut view,
+                0,
+                [right_x + 8.0, pane_top + 5.0, right_w - 36.0, 16.0],
+                name,
+                eid,
+                layout_color(TEXT),
+                label_scale(16.0),
+            );
+        }
         None => view.push_label_bound(
             0,
             LayoutRect::new(right_x + 8.0, pane_top + 5.0, right_w - 36.0, 16.0),
@@ -1404,15 +1454,15 @@ pub fn build_lens_view(
     );
 
     let mut inspector_content_h = 0.0_f32;
-    if let (Some(row_id), Some(eid)) = (state.selected_row, selected_entity) {
-        let draft = state.scrub.as_ref().filter(|s| s.row == row_id);
-        let local = state.local_entities.get(&eid);
+    if let Some(eid) = selected_entity {
+        let pos_draft = state.scrub.as_ref().filter(|s| s.entity_id == eid);
         let clip = LayoutRect::new(right_x + 2.0, right_body_y, right_w - 4.0, right_body_h);
         view.with_clip(clip, |view| {
             inspector_content_h = push_inspector_fields(
                 view,
+                frame,
+                pending,
                 epoch,
-                row_id,
                 eid,
                 right_x,
                 right_body_y,
@@ -1421,9 +1471,9 @@ pub fn build_lens_view(
                 state.inspector_scroll,
                 state.hovered_binding,
                 state.name_editing,
-                draft,
-                local,
-                &state.live_mat_light,
+                pos_draft,
+                state.draft.as_ref(),
+                &state.collapsed_components,
             );
         });
     }
@@ -1508,8 +1558,9 @@ pub fn build_lens_view(
 #[allow(clippy::too_many_arguments)]
 fn push_inspector_fields(
     view: &mut AdaptedViewBuilder<'_>,
+    frame: &FrameViewPair,
+    pending: &PendingEditOverlay,
     epoch: &EpochViewState,
-    row_id: u32,
     entity_id: u32,
     pane_x: f32,
     clip_top: f32,
@@ -1518,28 +1569,22 @@ fn push_inspector_fields(
     scroll_y: f32,
     hovered_binding: u32,
     name_editing: bool,
-    draft: Option<&InspectorScrub>,
-    local: Option<&LocalEntityInspectorState>,
-    live: &LiveMaterialLightState,
+    pos_draft: Option<&InspectorScrub>,
+    draft: Option<&InspectorDraft>,
+    collapsed_components: &HashSet<u64>,
 ) -> f32 {
-    // One Curr load for both liveness and pose (was: load_pair + row_is_live → 2 loads).
-    let curr = epoch.snapshots.load_curr();
-    let idx = row_id as usize;
-    let is_live = curr
-        .readiness
-        .get(idx)
-        .is_some_and(|m| !m.contains(alchemy_shared_sim::tape::ReadinessMask::TOMBSTONE));
-    if !is_live {
+    if !frame.scene.is_live(entity_id) {
         return 0.0;
     }
-    let Some(xf) = curr.world_transforms.get(idx) else {
-        return 0.0;
-    };
-
-    let mut px = xf.position[0];
-    let mut py = xf.position[1];
-    let mut pz = xf.position[2];
-    if let Some(s) = draft {
+    let (mut px, mut py, mut pz) = row_id_for_entity(epoch, entity_id)
+        .and_then(|row_id| {
+            let curr = epoch.snapshots.load_curr();
+            curr.world_transforms
+                .get(row_id as usize)
+                .map(|xf| (xf.position[0], xf.position[1], xf.position[2]))
+        })
+        .unwrap_or((0.0, 0.0, 0.0));
+    if let Some(s) = pos_draft {
         // Dirty axes: absolute draft; clean axes keep Curr (physics drift · x00f4).
         if s.dirty[0] {
             px = s.draft_xyz[0];
@@ -1588,7 +1633,7 @@ fn push_inspector_fields(
             Some(control_payload()),
             Some(name_border),
         );
-        let name = local.map(|l| &l.name);
+        let name = resolve_node_name(&frame.scene, pending, draft, entity_id);
         // While typing into an empty Name, hide the "Entity <id>" placeholder so the caret sits
         // at the start of an empty field instead of overlapping the placeholder glyphs.
         let hide_placeholder = name_editing && name.is_none_or(|n| n.is_empty());
@@ -1626,9 +1671,9 @@ fn push_inspector_fields(
     y += ROW_H;
 
     // 2. Active + Position / Rotation / Scale
-    let active = local.is_none_or(|l| l.active);
-    let rot = local.map_or([0.0, 0.0, 0.0], |l| l.rotation_deg);
-    let scale = local.map_or([1.0, 1.0, 1.0], |l| l.scale);
+    let active = resolve_node_active(&frame.scene, pending, entity_id);
+    let rot = [0.0_f64, 0.0, 0.0];
+    let scale = [1.0_f64, 1.0, 1.0];
 
     let slot_rows = [
         PropertyRow {
@@ -1641,11 +1686,11 @@ fn push_inspector_fields(
         },
         PropertyRow {
             desc: &TRANSFORM_ROT_DESC,
-            value: PropertyValue::Vec3([rot[0] as f64, rot[1] as f64, rot[2] as f64]),
+            value: PropertyValue::Vec3(rot),
         },
         PropertyRow {
             desc: &TRANSFORM_SCALE_DESC,
-            value: PropertyValue::Vec3([scale[0] as f64, scale[1] as f64, scale[2] as f64]),
+            value: PropertyValue::Vec3(scale),
         },
     ];
     let base_metrics = SchemaLayoutMetrics {
@@ -1679,9 +1724,9 @@ fn push_inspector_fields(
     }
     y += 22.0;
 
-    // 4. Attached component cards
-    let components = local.map(|l| l.components.as_slice()).unwrap_or(&[]);
-    for (ci, comp) in components.iter().enumerate() {
+    // 4. Attached component cards from frozen SceneStore (S7)
+    for (ci, comp) in frame.scene.entity_components(entity_id).enumerate() {
+        let collapsed = collapsed_components.contains(&comp.id);
         let toggle_b = comp_toggle_binding(ci);
         let remove_b = comp_remove_binding(ci);
         // Component header bar
@@ -1701,7 +1746,7 @@ fn push_inspector_fields(
             view.push_icon_bound(
                 0,
                 LayoutRect::new(label_x + 6.0, y + 5.0, 14.0, 14.0),
-                if comp.collapsed {
+                if collapsed {
                     "chevron_right"
                 } else {
                     "chevron_down"
@@ -1711,7 +1756,7 @@ fn push_inspector_fields(
             view.push_label_bound(
                 0,
                 LayoutRect::new(label_x + 24.0, y + 5.0, pane_w - 80.0, 16.0),
-                LabelText::Static(comp.kind.title()),
+                LabelText::Static(component_kind_title(comp.kind)),
                 layout_color(ACCENT),
                 label_scale(16.0),
                 Some(MSDF_ADVANCE_SCALE),
@@ -1738,65 +1783,105 @@ fn push_inspector_fields(
         }
         y += ROW_H;
 
-        if !comp.collapsed {
+        if !collapsed {
+            let spec = ComponentSpec::lookup(comp.kind);
             let mut m = base_metrics;
             m.start_y = y;
-            match comp.kind {
-                InspectorComponentKind::Material => {
-                    let rows = [
-                        PropertyRow {
-                            desc: &MATERIAL_SCHEMA[0],
-                            value: PropertyValue::Enum(live.shader_kind as usize),
-                        },
-                        PropertyRow {
-                            desc: &MATERIAL_SCHEMA[1],
-                            value: PropertyValue::Float(live.metallic as f64),
-                        },
-                        PropertyRow {
-                            desc: &MATERIAL_SCHEMA[2],
-                            value: PropertyValue::Float(live.roughness as f64),
-                        },
-                    ];
-                    y = emit_schema_rows(view, &rows, m) + 4.0;
-                }
-                InspectorComponentKind::Light => {
-                    let rows = [
-                        PropertyRow {
-                            desc: &LIGHT_SCHEMA[0],
-                            value: PropertyValue::Enum(live.light_kind as usize),
-                        },
-                        PropertyRow {
-                            desc: &LIGHT_SCHEMA[1],
-                            value: PropertyValue::Float(live.light_range as f64),
-                        },
-                    ];
-                    y = emit_schema_rows(view, &rows, m) + 4.0;
-                }
+            for (fi, field) in spec.fields.iter().enumerate() {
+                let binding = comp_field_binding(ci as u16, fi as u16, 0);
+                let resolved = resolve_component_field(
+                    &frame.scene,
+                    pending,
+                    draft,
+                    entity_id,
+                    comp.id,
+                    field,
+                );
+                let Some((desc, value)) = field_spec_to_property_row(field, binding, &resolved)
+                else {
+                    continue;
+                };
+                let row = [PropertyRow { desc: &desc, value }];
+                m.start_y = emit_schema_rows(view, &row, m);
             }
+            y = m.start_y + 4.0;
         }
     }
     // Content height independent of scroll (used for the scroll upper bound).
     y - (clip_top + 4.0 - scroll_y)
 }
 
-/// Pack Hierarchy window + optional Inspector into prims (panel 0) using a frozen [`FrameViewPair`].
-pub fn pack_personal_lens_with_frame(
-    state: &mut SpatialLensState,
-    _frame: &FrameViewPair,
-    epoch: &EpochViewState,
-    out_headers: &mut Vec<GpuPanelHeader>,
-    out_prims: &mut Vec<GpuUiPrim>,
-) -> usize {
-    pack_personal_lens(state, epoch, out_headers, out_prims)
+fn field_spec_to_property_row(
+    spec: &'static FieldSpec,
+    binding_id: u32,
+    value: &PropValue,
+) -> Option<(PropertyDescriptor, PropertyValue)> {
+    match spec.kind {
+        FieldValueKind::F32Range { min, max } => {
+            let v = match *value {
+                PropValue::F32(f) => f as f64,
+                _ => 0.0,
+            };
+            Some((
+                PropertyDescriptor {
+                    binding_base: binding_id,
+                    label: spec.label,
+                    kind: PropertyKind::Float {
+                        min: min as f64,
+                        max: max as f64,
+                        decimals: 2,
+                    },
+                    edit_field_ids: &[],
+                },
+                PropertyValue::Float(v),
+            ))
+        }
+        FieldValueKind::F32Positive => {
+            let v = match *value {
+                PropValue::F32(f) => f as f64,
+                _ => 0.5,
+            };
+            Some((
+                PropertyDescriptor {
+                    binding_base: binding_id,
+                    label: spec.label,
+                    kind: PropertyKind::Float {
+                        min: 0.5,
+                        max: 100.0,
+                        decimals: 2,
+                    },
+                    edit_field_ids: &[],
+                },
+                PropertyValue::Float(v),
+            ))
+        }
+        FieldValueKind::U32Enum { labels } => {
+            let idx = match *value {
+                PropValue::U32(u) => u as usize,
+                _ => 0,
+            };
+            Some((
+                PropertyDescriptor {
+                    binding_base: binding_id,
+                    label: spec.label,
+                    kind: PropertyKind::Enum { variants: labels },
+                    edit_field_ids: &[],
+                },
+                PropertyValue::Enum(idx),
+            ))
+        }
+        _ => None,
+    }
 }
 
-/// Pack Hierarchy window + optional Inspector into prims (panel 0).
+/// Pack Hierarchy window + optional Inspector into prims (panel 0) using a frozen [`FrameViewPair`] (S7).
 ///
 /// Thin wrapper: [`build_lens_view`] → [`pack_paint_to_gpu`] (x0103).
-///
 /// Returns how many hierarchy rows were emitted (for scroll UX).
-pub fn pack_personal_lens(
+pub fn pack_personal_lens_with_frame(
     state: &mut SpatialLensState,
+    frame: &FrameViewPair,
+    pending: &PendingEditOverlay,
     epoch: &EpochViewState,
     out_headers: &mut Vec<GpuPanelHeader>,
     out_prims: &mut Vec<GpuUiPrim>,
@@ -1810,7 +1895,7 @@ pub fn pack_personal_lens(
     // Take view only while building (overlaps `&mut state`). Restore before pack so a
     // pack panic does not drop the reused scratch buffers.
     let mut view = std::mem::take(&mut state.pack_view);
-    let row_count = build_lens_view(&mut view, state, epoch);
+    let row_count = build_lens_view(&mut view, state, frame, pending, epoch);
     state.pack_view = view;
     pack_paint_to_gpu(
         &state.pack_view,
@@ -1898,10 +1983,11 @@ pub fn pack_demo_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::epoch_view::{sync_topology_flat_roots, EpochViewState};
-    use alchemy_shared_sim::tape::{EpochSheet, ReadinessMask, WorldTransformf64};
-    use alchemy_ui_core::PaintKind;
-    use std::sync::Arc;
+    use crate::epoch_view::sync_topology_flat_roots;
+    use crate::lighting::FrameLightsPacker;
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::tape::{EpochSheet, WorldTransformf64};
+    use alchemy_shared_sim::{CrdtOp, OpTimestamp, SceneStore};
 
     fn epoch_with_one_row() -> EpochViewState {
         let state = EpochViewState::new();
@@ -1919,9 +2005,17 @@ mod tests {
         state
     }
 
+    fn frame_with_entity(entity_id: u32) -> FrameViewPair {
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(entity_id, None));
+        FrameViewPair::new(None, Arc::new(store))
+    }
+
     #[test]
     fn initial_state_is_blank_until_home_clicked_and_clear_resets() {
         let epoch = epoch_with_one_row();
+        let frame = frame_with_entity(42);
+        let pending = PendingEditOverlay::default();
         let mut state = SpatialLensState {
             visible: true,
             ..Default::default()
@@ -1930,654 +2024,287 @@ mod tests {
         let mut prims = Vec::new();
 
         // Initially blank: no hierarchy rows, no selected object fields.
-        let n0 = pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        let n0 = pack_personal_lens_with_frame(
+            &mut state,
+            &frame,
+            &pending,
+            &epoch,
+            &mut headers,
+            &mut prims,
+        );
         assert_eq!(n0, 0);
         assert!(!prims.iter().any(|p| p.binding_id == hierarchy_binding(0)));
         assert!(!prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
 
-        // Click Home button → Root hierarchy appears.
-        assert!(state.handle_click(INSPECT_ACTION_OPEN_ROOT, &epoch));
-        assert!(state.hierarchy_root_open);
-        let n1 = pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        // Open Root -> hierarchy row 0 appears.
+        let (consumed, act) =
+            state.handle_click_with_frame(INSPECT_ACTION_OPEN_ROOT, &frame, &pending, &epoch);
+        assert!(consumed && act.is_none());
+        let n1 = pack_personal_lens_with_frame(
+            &mut state,
+            &frame,
+            &pending,
+            &epoch,
+            &mut headers,
+            &mut prims,
+        );
         assert_eq!(n1, 1);
         assert!(prims.iter().any(|p| p.binding_id == hierarchy_binding(0)));
 
-        // Click hierarchy row → right pane shows object details.
-        assert!(state.handle_click(hierarchy_binding(0), &epoch));
-        assert_eq!(state.selected_row, Some(0));
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_NAME));
-        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_ACTIVE));
-        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
-        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_ROT_X));
-        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_SCALE_X));
-
-        // Click left Clear (`×`) → resets to blank state.
-        assert!(state.handle_click(INSPECT_ACTION_CLEAR_HIERARCHY, &epoch));
-        assert!(!state.hierarchy_root_open);
-        assert_eq!(state.selected_row, None);
-        let n2 = pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert_eq!(n2, 0);
-        assert!(!prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
-    }
-
-    #[test]
-    fn inspector_scroll_clamps_to_content_and_popup_closes_on_other_click() {
-        let epoch = epoch_with_one_row();
-        let mut state = SpatialLensState {
-            visible: true,
-            hierarchy_root_open: true,
-            selected_row: Some(0),
-            ..Default::default()
-        };
-        let mut headers = Vec::new();
-        let mut prims = Vec::new();
-
-        // Wheel far past the end, after the content height was measured. Content (a few rows) fits
-        // the pane, so the scroll must settle back to 0 and the Name row must still be painted
-        // (no blank pane after overshoot).
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert!(state.inspector_content_h > 0.0);
-        state.inspector_scroll = 5000.0;
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert_eq!(state.inspector_scroll, 0.0);
-        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_NAME));
-
-        // Attach popup closes on a click outside its own parts (e.g. Active toggle).
-        assert!(state.handle_click(INSPECT_ACTION_TOGGLE_ATTACH_MENU, &epoch));
-        assert!(state.attach_menu_open);
-        assert!(state.handle_click(INSPECT_FIELD_ACTIVE, &epoch));
-        assert!(!state.attach_menu_open);
-
-        // Selecting a row resets right-pane scroll (shared with the F-key path).
-        state.inspector_scroll = 80.0;
-        state.select_row(0, &epoch);
-        assert_eq!(state.inspector_scroll, 0.0);
-    }
-
-    #[test]
-    fn inspector_scroll_upper_bound_applies_when_content_overflows() {
-        let epoch = epoch_with_one_row();
-        // Short panel so the right-pane body is smaller than the field rows.
-        let mut state = SpatialLensState {
-            visible: true,
-            hierarchy_root_open: true,
-            selected_row: Some(0),
-            height_px: 200.0,
-            ..Default::default()
-        };
-        let mut headers = Vec::new();
-        let mut prims = Vec::new();
-
-        // First build measures the content height; the wheel then overshoots on a later frame.
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert!(state.inspector_content_h > 0.0);
-        state.inspector_scroll = 5000.0;
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert!(
-            state.inspector_scroll > 0.0 && state.inspector_scroll < 5000.0,
-            "scroll should clamp to a positive overflow bound, got {} (content_h={}, height_px={})",
-            state.inspector_scroll,
-            state.inspector_content_h,
-            state.height_px
-        );
-    }
-
-    #[test]
-    fn attach_component_toggle_remove_and_name_edit() {
-        let epoch = epoch_with_one_row();
-        let mut state = SpatialLensState {
-            visible: true,
-            hierarchy_root_open: true,
-            selected_row: Some(0),
-            ..Default::default()
-        };
-
-        // Name typing
-        assert!(state.handle_click(INSPECT_FIELD_NAME, &epoch));
-        assert!(state.is_editing_name());
-        state.on_name_text_input("Cube01", &epoch);
-        state.on_name_backspace(&epoch);
-        state.on_name_text_input("2", &epoch);
-        assert_eq!(&*state.local_entities.get(&42).unwrap().name, "Cube02");
-
-        // Active toggle
-        assert!(state.handle_click(INSPECT_FIELD_ACTIVE, &epoch));
-        assert!(!state.is_editing_name());
-        assert!(!state.local_entities.get(&42).unwrap().active);
-
-        // Attach Material + Light
-        assert!(state.handle_click(INSPECT_ACTION_TOGGLE_ATTACH_MENU, &epoch));
-        assert!(state.attach_menu_open);
-        assert!(state.handle_click(INSPECT_ACTION_ATTACH_MATERIAL, &epoch));
-        assert!(!state.attach_menu_open);
-        assert!(state.handle_click(INSPECT_ACTION_ATTACH_LIGHT, &epoch));
-        assert_eq!(state.local_entities.get(&42).unwrap().components.len(), 2);
-
-        let mut headers = Vec::new();
-        let mut prims = Vec::new();
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert!(prims
-            .iter()
-            .any(|p| p.binding_id == INSPECT_FIELD_MAT_SHADER));
-        assert!(prims
-            .iter()
-            .any(|p| p.binding_id == INSPECT_FIELD_LIGHT_KIND));
-
-        // Collapse Material → its fields disappear
-        assert!(state.handle_click(comp_toggle_binding(0), &epoch));
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert!(!prims
-            .iter()
-            .any(|p| p.binding_id == INSPECT_FIELD_MAT_SHADER));
-        assert!(prims
-            .iter()
-            .any(|p| p.binding_id == INSPECT_FIELD_LIGHT_KIND));
-
-        // Remove Material → only Light remains
-        assert!(state.handle_click(comp_remove_binding(0), &epoch));
-        assert_eq!(state.local_entities.get(&42).unwrap().components.len(), 1);
-        assert_eq!(
-            state.local_entities.get(&42).unwrap().components[0].kind,
-            InspectorComponentKind::Light
-        );
-    }
-
-    #[test]
-    fn two_pane_columns_do_not_overlap() {
-        let epoch = epoch_with_one_row();
-        let mut state = SpatialLensState {
-            visible: true,
-            hierarchy_root_open: true,
-            selected_row: Some(0),
-            ..Default::default()
-        };
-        let mut view = AdaptedLayout::default();
-        let n = build_lens_view(&mut view, &mut state, &epoch);
-        assert_eq!(n, 1);
-        let pad = content_pad();
-        let left_right = pad + LEFT_PANE_W;
-        let right_left = left_right + PANE_GAP;
-
-        let hier_rect = view
-            .paint
-            .prims
-            .iter()
-            .find(|p| p.kind == PaintKind::Rect && p.key.0 == hierarchy_binding(0))
-            .expect("hierarchy row");
-        assert!(
-            hier_rect.rect[0] + hier_rect.rect[2] <= left_right + 1e-3,
-            "hierarchy row overflows left pane"
-        );
-
-        let pos_rect = view
-            .paint
-            .prims
-            .iter()
-            .find(|p| p.kind == PaintKind::DirectNumber && p.key.0 == INSPECT_FIELD_POS_X)
-            .expect("inspector pos_x");
-        assert!(
-            pos_rect.rect[0] >= right_left,
-            "inspector field intrudes into left pane"
-        );
-    }
-
-    #[test]
-    fn pack_lens_emits_hierarchy_and_inspector_numbers() {
-        let epoch = epoch_with_one_row();
-        let mut state = SpatialLensState {
-            visible: true,
-            hierarchy_root_open: true,
-            selected_row: Some(0),
-            ..Default::default()
-        };
-        let mut headers = Vec::new();
-        let mut prims = Vec::new();
-        let n = pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert_eq!(n, 1);
-        assert_eq!(headers.len(), 1);
-        assert!(prims.len() >= 3);
-        assert!(prims
-            .iter()
-            .any(|p| unpack_is_number(p) && p.binding_id == hierarchy_binding(0)));
-        assert!(prims
-            .iter()
-            .any(|p| p.binding_id == INSPECT_FIELD_POS_X && unpack_is_number(p)));
-        state.hovered_binding = hierarchy_binding(0);
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert_eq!(headers[0].prim_count as usize, prims.len());
-    }
-
-    #[test]
-    fn lens_view_binding_keys_match_direct_number_paint() {
-        // Production hit SSoT is GpuUiPrim.binding_id (pick_panel), not AdaptedHit.
-        let epoch = epoch_with_one_row();
-        let mut state = SpatialLensState {
-            visible: true,
-            hierarchy_root_open: true,
-            selected_row: Some(0),
-            ..Default::default()
-        };
-        let mut view = AdaptedLayout::default();
-        let n = build_lens_view(&mut view, &mut state, &epoch);
-        assert_eq!(n, 1);
-        let pad = content_pad();
-        assert!(
-            view.paint
-                .prims
-                .iter()
-                .any(|p| p.kind == PaintKind::Rect && p.rect[1] == pad && p.rect[3] == TITLE_H),
-            "title bar top = content pad (canvas y-down)"
-        );
-
-        // Left pane: first hierarchy row sits below the Root header line.
-        let pane_top = pad + TITLE_H + 6.0;
-        let left_card_y = pane_top + BAR_H + 4.0;
-        let left_body_y = left_card_y + TOOL_H + 2.0;
-        let first_row_y = left_body_y + 2.0 + ROW_H;
-        assert!(
-            view.paint.prims.iter().any(|p| {
-                p.kind == PaintKind::Rect
-                    && p.key.0 == hierarchy_binding(0)
-                    && (p.rect[1] - first_row_y).abs() < 1e-3
-            }),
-            "hierarchy row Y should sit below Root header"
-        );
-
-        let mut spans = Vec::new();
-        let mut prims = Vec::new();
-        pack_paint_to_gpu(
-            &view,
-            state.width_px,
-            state.height_px,
-            0,
+        // Select hierarchy row 0 -> selected_entity_id = Some(42).
+        let (consumed, act) =
+            state.handle_click_with_frame(hierarchy_binding(0), &frame, &pending, &epoch);
+        assert!(consumed && act.is_none());
+        assert_eq!(state.selected_entity_id, Some(42));
+        pack_personal_lens_with_frame(
+            &mut state,
+            &frame,
+            &pending,
+            &epoch,
+            &mut headers,
             &mut prims,
-            &mut spans,
-            None,
         );
-        for (prim, meta) in view.paint.prims.iter().zip(&view.meta) {
-            if prim.kind != PaintKind::DirectNumber {
-                continue;
-            }
-            assert!(meta.direct_number.is_some());
-            assert!(
-                prims
-                    .iter()
-                    .any(|g| { unpack_is_number(g) && g.binding_id == prim.key.0 }),
-                "DirectNumber key={} missing on GPU",
-                prim.key.0
-            );
-        }
+        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
 
-        // Right pane: Position X follows Name + Active rows inside the right card body.
-        let right_card_y = pane_top + BAR_H + 4.0;
-        let right_body_y = right_card_y + 4.0;
-        let pos_row_y = right_body_y + 4.0 + 2.0 * ROW_H;
-        assert!(
-            view.paint.prims.iter().any(|p| {
-                p.kind == PaintKind::DirectNumber
-                    && p.key.0 == INSPECT_FIELD_POS_X
-                    && (p.rect[1] - (pos_row_y + 2.0)).abs() < 1e-3
-            }),
-            "Inspector Position X Y regression"
+        // Clear hierarchy resets selection and closes root.
+        let (consumed, _) =
+            state.handle_click_with_frame(INSPECT_ACTION_CLEAR_HIERARCHY, &frame, &pending, &epoch);
+        assert!(consumed);
+        assert_eq!(state.selected_entity_id, None);
+        let n2 = pack_personal_lens_with_frame(
+            &mut state,
+            &frame,
+            &pending,
+            &epoch,
+            &mut headers,
+            &mut prims,
+        );
+        assert_eq!(n2, 0);
+    }
+
+    #[test]
+    fn component_attach_detach_collapse_and_enum_click_emit_actions() {
+        let epoch = epoch_with_one_row();
+        let pending = PendingEditOverlay::default();
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(42, None));
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(1, 0),
+                component_id: 1001,
+                owner: 42,
+                kind: ComponentKind::Material,
+            })
+            .is_success());
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(2, 0),
+                component_id: 1002,
+                owner: 42,
+                kind: ComponentKind::Light,
+            })
+            .is_success());
+        let frame = FrameViewPair::new(None, Arc::new(store));
+
+        let mut state = SpatialLensState {
+            visible: true,
+            selected_entity_id: Some(42),
+            ..Default::default()
+        };
+
+        // Attach Light emits AttachComponent with a non-colliding component_id.
+        let (consumed, act) =
+            state.handle_click_with_frame(INSPECT_ACTION_ATTACH_LIGHT, &frame, &pending, &epoch);
+        assert!(consumed);
+        assert!(matches!(
+            act,
+            Some(InspectorAction::AttachComponent {
+                entity_id: 42,
+                component_id,
+                kind: ComponentKind::Light,
+            }) if component_id != 0 && component_id != 1001 && component_id != 1002
+        ));
+
+        // Collapse component 0 (1001) toggles collapsed_components locally (no network action).
+        let (consumed, act) =
+            state.handle_click_with_frame(comp_toggle_binding(0), &frame, &pending, &epoch);
+        assert!(consumed && act.is_none());
+        assert!(state.collapsed_components.contains(&1001));
+
+        // Remove component 1 (1002) emits DetachComponent(1002).
+        let (consumed, act) =
+            state.handle_click_with_frame(comp_remove_binding(1), &frame, &pending, &epoch);
+        assert!(consumed);
+        assert_eq!(
+            act,
+            Some(InspectorAction::DetachComponent { component_id: 1002 })
+        );
+
+        // Enum click on Light kind (comp_slot=1, field_idx=0) emits SetComponentField.
+        let light_kind_binding = comp_field_binding(1, 0, 0);
+        let (consumed, act) =
+            state.handle_click_with_frame(light_kind_binding, &frame, &pending, &epoch);
+        assert!(consumed);
+        assert_eq!(
+            act,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 42,
+                component_id: 1002,
+                field_id: edit_field_id::LIGHT_KIND,
+                value: PropValue::U32(1),
+            })
         );
     }
 
     #[test]
-    fn pack_lens_shell_insets_for_glow_and_idle_until_hover() {
-        use super::super::glass::{
-            shell_board_inset_pad, shell_payload, shell_rect_inset, SHELL_FILL, SHELL_GLOW_ACTIVE,
-        };
-        use super::super::prim::unpack_kind;
+    fn two_same_kind_lights_drag_draft_and_release_commit_independently() {
+        let pending = PendingEditOverlay::default();
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(42, None));
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(1, 0),
+                component_id: 1001,
+                owner: 42,
+                kind: ComponentKind::Light,
+            })
+            .is_success());
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(2, 0),
+                component_id: 1002,
+                owner: 42,
+                kind: ComponentKind::Light,
+            })
+            .is_success());
+        let frame = FrameViewPair::new(None, Arc::new(store));
 
+        let mut state = SpatialLensState {
+            visible: true,
+            selected_entity_id: Some(42),
+            ..Default::default()
+        };
+
+        // Light A = comp_slot 0, LIGHT_RANGE = field_idx 1.
+        let light_a_range = comp_field_binding(0, 1, 0);
+        let base = state
+            .scalar_value_for_binding(light_a_range, &frame, &pending)
+            .expect("Light A range");
+        assert!(state.apply_scalar_drag_for_binding(light_a_range, &frame, base, 100.0, 50.0));
+        // Published SceneStore is never mutated during drag.
+        assert_eq!(
+            frame
+                .scene
+                .component_property(1001, edit_field_id::LIGHT_RANGE),
+            None
+        );
+        // Release emits SetComponentField targeting only Light A (1001).
+        let action = state.finish_scalar_drag().expect("commit action");
+        assert!(matches!(
+            action,
+            InspectorAction::SetComponentField {
+                entity_id: 42,
+                component_id: 1001,
+                field_id: edit_field_id::LIGHT_RANGE,
+                value: PropValue::F32(v),
+            } if (v - (base + 5.0)).abs() < 1e-4
+        ));
+    }
+
+    #[test]
+    fn same_frame_arc_scene_store_drives_hierarchy_inspector_and_frame_lights_packer() {
         let epoch = epoch_with_one_row();
+        let pending = PendingEditOverlay::default();
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(42, None));
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(1, 0),
+                component_id: 2001,
+                owner: 42,
+                kind: ComponentKind::Light,
+            })
+            .is_success());
+        assert!(store
+            .apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(2, 0),
+                component_id: 2001,
+                prop_key: edit_field_id::LIGHT_KIND,
+                value: PropValue::U32(2), // Point light
+            })
+            .is_success());
+        assert!(store
+            .apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(3, 0),
+                component_id: 2001,
+                prop_key: edit_field_id::LIGHT_RANGE,
+                value: PropValue::F32(18.0),
+            })
+            .is_success());
+
+        // Single frozen FrameViewPair shared across Hierarchy, Inspector, and 3D Light packing.
+        let frame = FrameViewPair::new(None, Arc::new(store));
         let mut state = SpatialLensState {
             visible: true,
             hierarchy_root_open: true,
-            selected_row: Some(0),
-            hovered_binding: 0,
+            selected_entity_id: Some(42),
             ..Default::default()
         };
         let mut headers = Vec::new();
         let mut prims = Vec::new();
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        let shell = prims
-            .iter()
-            .find(|p| {
-                unpack_kind(p.panel_and_kind) == UiPrimKind::RoundedBox
-                    && p.binding_id == 0
-                    && p.color_rgba == SHELL_FILL.packed()
-            })
-            .expect("shell RoundedBox");
-        let expected_rect = shell_rect_inset(state.width_px, state.height_px);
-        assert_eq!(shell.payload, shell_payload(false));
-        const SHELL_EPS: f32 = 1e-4;
-        for (i, &want) in expected_rect.iter().enumerate() {
-            assert!(
-                (shell.rect[i] - want).abs() < SHELL_EPS,
-                "shell.rect[{i}]={} expected={}",
-                shell.rect[i],
-                expected_rect[i]
-            );
-        }
-        let pad = shell_board_inset_pad();
-        assert!((shell.rect[0] - pad).abs() < SHELL_EPS);
-        assert!(shell.rect[0] + shell.rect[2] + pad <= state.width_px + SHELL_EPS);
-
-        state.hovered_binding = hierarchy_binding(0);
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        let shell = prims
-            .iter()
-            .find(|p| {
-                unpack_kind(p.panel_and_kind) == UiPrimKind::RoundedBox
-                    && p.binding_id == 0
-                    && p.color_rgba == SHELL_FILL.packed()
-            })
-            .expect("shell RoundedBox active");
-        assert_eq!(shell.payload, shell_payload(true));
-        assert_eq!(f32::from_bits(shell.payload[2]), SHELL_GLOW_ACTIVE);
-    }
-
-    #[test]
-    fn secondary_axis_cycles_and_world_pos_helpers() {
-        assert_eq!(inspector_secondary_axis(0), 1);
-        assert_eq!(inspector_secondary_axis(1), 2);
-        assert_eq!(inspector_secondary_axis(2), 0);
-        assert_eq!(
-            pos_field_id_for_axis(0),
-            Some(alchemy_protocol::edit_field_id::POS_X)
+        let n = pack_personal_lens_with_frame(
+            &mut state,
+            &frame,
+            &pending,
+            &epoch,
+            &mut headers,
+            &mut prims,
         );
-        let epoch = epoch_with_one_row();
-        assert_eq!(world_pos_xyz(&epoch, 0), Some([1.25, 2.5, -3.0]));
-        assert_eq!(entity_id_for_row(&epoch, 0), Some(42));
+        assert_eq!(n, 1);
+        assert!(prims
+            .iter()
+            .any(|p| p.binding_id == comp_field_binding(0, 1, 0)));
+
+        let mut packer = FrameLightsPacker::new_default();
+        packer.pack_from_frame(&frame);
+        assert_eq!(packer.punctual_count(), 1);
     }
 
     #[test]
-    fn scrub_selected_row_clears_tombstone() {
-        let epoch = epoch_with_one_row();
+    fn scrub_selected_entity_clears_when_removed_and_returns_scrub_entity() {
+        let empty_frame = FrameViewPair::new(None, Arc::new(SceneStore::new()));
         let mut state = SpatialLensState {
             visible: true,
-            selected_row: Some(0),
-            ..Default::default()
-        };
-        {
-            let mut live = (*epoch.snapshots.load_curr()).clone();
-            live.readiness[0] = ReadinessMask(ReadinessMask::TOMBSTONE);
-            epoch
-                .snapshots
-                .publish_arcs(Arc::new(live.clone()), Arc::new(live), 2);
-        }
-        assert_eq!(scrub_selected_row(&mut state, &epoch), None);
-        assert_eq!(state.selected_row, None);
-    }
-
-    #[test]
-    fn scrub_selected_row_returns_entity_when_scrub_dropped() {
-        let epoch = epoch_with_one_row();
-        let mut state = SpatialLensState {
-            visible: true,
-            selected_row: Some(0),
+            selected_entity_id: Some(42),
             scrub: Some(InspectorScrub {
                 field_binding: INSPECT_FIELD_POS_X,
                 row: 0,
                 entity_id: 42,
                 start_uv: [0.0, 0.0],
-                last_uv: [10.0, 20.0],
-                base_xyz: [0.0, 0.0, 0.0],
-                draft_xyz: [0.0, 0.0, 0.0],
-                dirty: [false; 3],
+                last_uv: [0.0, 0.0],
+                base_xyz: [0.0; 3],
+                draft_xyz: [1.0, 0.0, 0.0],
+                dirty: [true, false, false],
                 expected_hash: [[0; 32]; 3],
             }),
             ..Default::default()
         };
-        {
-            let mut live = (*epoch.snapshots.load_curr()).clone();
-            live.readiness[0] = ReadinessMask(ReadinessMask::TOMBSTONE);
-            epoch
-                .snapshots
-                .publish_arcs(Arc::new(live.clone()), Arc::new(live), 2);
-        }
-        assert_eq!(scrub_selected_row(&mut state, &epoch), Some(42));
+        assert_eq!(scrub_selected_entity(&mut state, &empty_frame), Some(42));
+        assert_eq!(state.selected_entity_id, None);
         assert!(state.scrub.is_none());
     }
 
-    fn unpack_is_number(p: &GpuUiPrim) -> bool {
-        super::super::prim::unpack_kind(p.panel_and_kind) == UiPrimKind::DirectNumber
-    }
-
     #[test]
-    fn demo_panel_has_direct_number() {
-        let mut h = Vec::new();
-        let mut p = Vec::new();
-        pack_demo_panel(12.345, &mut h, &mut p);
-        assert_eq!(h.len(), 1);
-        assert!(p.iter().any(unpack_is_number));
-        assert!(p.iter().any(unpack_is_msdf));
-    }
-
-    fn unpack_is_msdf(p: &GpuUiPrim) -> bool {
-        super::super::prim::unpack_kind(p.panel_and_kind) == UiPrimKind::MsdfGlyph
-    }
-
-    #[test]
-    fn pack_lens_emits_msdf_title_and_inspector_labels() {
-        let epoch = epoch_with_one_row();
-        let mut state = SpatialLensState {
-            visible: true,
-            hierarchy_root_open: true,
-            selected_row: Some(0),
-            ..Default::default()
-        };
-        let mut headers = Vec::new();
-        let mut prims = Vec::new();
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        let msdf: Vec<_> = prims.iter().filter(|p| unpack_is_msdf(p)).collect();
-        assert!(msdf.len() >= 10, "msdf_n={}", msdf.len());
-        assert!(
-            msdf.iter().all(|p| p.binding_id == 0),
-            "MsdfGlyph labels must use binding_id=0"
-        );
-    }
-
-    #[test]
-    fn pack_lens_soft_lease_chrome_emits_lk_and_danger_fill() {
-        use super::super::glass::CONTROL_DANGER;
-        use super::super::prim::unpack_kind;
-
-        let epoch = epoch_with_one_row();
-        let mut state = SpatialLensState {
-            visible: true,
-            hierarchy_root_open: true,
-            selected_row: Some(0),
-            soft_lease: Some(SoftLeaseChrome {
-                holder_actor_id: 0x1234_5678_9abc_def0,
-                is_mine: false,
-            }),
-            ..Default::default()
-        };
-        let mut headers = Vec::new();
-        let mut prims = Vec::new();
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
-        assert!(
-            prims.iter().any(|p| {
-                unpack_kind(p.panel_and_kind) == UiPrimKind::RoundedBox
-                    && p.color_rgba == CONTROL_DANGER.packed()
-            }),
-            "other SoftLease chrome uses CONTROL_DANGER"
-        );
-        let holder_lo = 0x9abc_def0u32 as f64;
-        assert!(
-            prims.iter().any(|p| {
-                unpack_is_number(p)
-                    && p.binding_id == 0
-                    && (super::super::prim::unpack_direct_number(p.payload) - holder_lo).abs() < 0.5
-            }),
-            "holder DirectNumber missing"
-        );
-    }
-
-    fn eye_at_origin() -> EntityPose {
-        EntityPose::default()
-    }
-
-    fn panel_center(state: &SpatialLensState) -> Vec3 {
-        let m = state.world_matrix;
-        m.transform_point3(Vec3::ZERO)
-    }
-
-    fn panel_face_normal(state: &SpatialLensState) -> Vec3 {
-        state
-            .world_matrix
-            .transform_vector3(Vec3::Z)
-            .normalize_or_zero()
-    }
-
-    #[test]
-    fn place_in_front_look_along_neg_z_uses_degenerate_basis() {
-        let mut state = SpatialLensState::default();
-        let look = CameraLook {
-            yaw: 0.0,
-            pitch: 0.0,
-        };
-        place_in_front_of_eye(&mut state, eye_at_origin(), look, 1.4);
-        let center = panel_center(&state);
-        assert!(
-            (center - Vec3::new(0.0, 0.0, -1.4)).length() < 1e-4,
-            "center={center:?}"
-        );
-        let n = panel_face_normal(&state);
-        assert!(
-            (n - Vec3::Z).length() < 1e-3 || (n + Vec3::Z).length() < 1e-3,
-            "normal={n:?}"
-        );
-        assert!(state.world_matrix.is_finite());
-    }
-
-    #[test]
-    fn place_in_front_look_along_pos_z_uses_degenerate_basis() {
-        // yaw=π → forward=+Z → face=-Z.
-        let mut state = SpatialLensState::default();
-        let look = CameraLook {
-            yaw: std::f32::consts::PI,
-            pitch: 0.0,
-        };
-        place_in_front_of_eye(&mut state, eye_at_origin(), look, 1.4);
-        let center = panel_center(&state);
-        assert!(
-            (center - Vec3::new(0.0, 0.0, 1.4)).length() < 1e-3,
-            "center={center:?}"
-        );
-        assert!(state.world_matrix.is_finite());
-        let n = panel_face_normal(&state);
-        assert!(n.is_finite() && n.length() > 0.9, "normal={n:?}");
-    }
-
-    #[test]
-    fn place_in_front_near_zenith_stays_on_look_ray() {
-        let mut state = SpatialLensState::default();
-        let look = CameraLook {
-            yaw: 0.3,
-            pitch: 1.54,
-        };
-        place_in_front_of_eye(&mut state, eye_at_origin(), look, 1.4);
-        let forward = Vec3::new(
-            look.yaw.sin() * look.pitch.cos(),
-            look.pitch.sin(),
-            -look.yaw.cos() * look.pitch.cos(),
-        )
-        .normalize_or_zero();
-        let center = panel_center(&state);
-        let along = center.dot(forward);
-        assert!(
-            (along - 1.4).abs() < 1e-3,
-            "along={along} center={center:?}"
-        );
-        assert!((center - forward * along).length() < 1e-3);
-        assert!(state.world_matrix.is_finite());
-    }
-
-    #[test]
-    fn place_in_front_pitched_has_no_world_roll() {
-        let mut state = SpatialLensState::default();
-        let look = CameraLook {
-            yaw: 0.7,
-            pitch: 0.55,
-        };
-        place_in_front_of_eye(&mut state, eye_at_origin(), look, 1.4);
-        let right = state
-            .world_matrix
-            .transform_vector3(Vec3::X)
-            .normalize_or_zero();
-        assert!(
-            right.y.abs() < 1e-4,
-            "local +X must stay horizontal (no roll), right={right:?}"
-        );
-    }
-
-    #[test]
-    fn place_in_front_near_nadir_stays_on_look_ray() {
-        let mut state = SpatialLensState::default();
-        let look = CameraLook {
-            yaw: -0.5,
-            pitch: -1.54,
-        };
-        place_in_front_of_eye(&mut state, eye_at_origin(), look, 1.4);
-        let forward = Vec3::new(
-            look.yaw.sin() * look.pitch.cos(),
-            look.pitch.sin(),
-            -look.yaw.cos() * look.pitch.cos(),
-        )
-        .normalize_or_zero();
-        let center = panel_center(&state);
-        let along = center.dot(forward);
-        assert!((along - 1.4).abs() < 1e-3, "along={along}");
-        assert!(state.world_matrix.is_finite());
-    }
-
-    #[test]
-    fn material_and_light_schemas_decode_to_protocol_edit_field_ids() {
-        use alchemy_protocol::edit_field_id;
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_POS_X),
-            Some(edit_field_id::POS_X)
-        );
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_MAT_SHADER),
-            Some(edit_field_id::MATERIAL_SHADER)
-        );
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_MAT_METALLIC),
-            Some(edit_field_id::MATERIAL_METALLIC)
-        );
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_MAT_ROUGHNESS),
-            Some(edit_field_id::MATERIAL_ROUGHNESS)
-        );
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_MAT_EMISSIVE + 2),
-            Some(edit_field_id::MATERIAL_EMISSIVE_RGBA)
-        );
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_LIGHT_KIND),
-            Some(edit_field_id::LIGHT_KIND)
-        );
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_LIGHT_RANGE),
-            Some(edit_field_id::LIGHT_RANGE)
-        );
-        assert_eq!(
-            decode_inspector_field_binding(INSPECT_FIELD_LIGHT_COLOR + 3),
-            Some(edit_field_id::LIGHT_COLOR_RGBA)
-        );
-        assert_eq!(decode_inspector_field_binding(INSPECT_FIELD_READY), None);
+    fn binding_ids_do_not_collide_with_hierarchy() {
         for id in [
+            INSPECT_FIELD_POS_X,
+            INSPECT_FIELD_POS_Y,
+            INSPECT_FIELD_POS_Z,
             INSPECT_FIELD_MAT_SHADER,
             INSPECT_FIELD_MAT_METALLIC,
             INSPECT_FIELD_MAT_ROUGHNESS,
-            INSPECT_FIELD_MAT_EMISSIVE,
             INSPECT_FIELD_LIGHT_KIND,
             INSPECT_FIELD_LIGHT_RANGE,
-            INSPECT_FIELD_LIGHT_COLOR,
             INSPECT_ACTION_OPEN_ROOT,
             INSPECT_ACTION_CLEAR_HIERARCHY,
             INSPECT_FIELD_NAME,
@@ -2585,28 +2312,5 @@ mod tests {
         ] {
             assert_eq!(decode_hierarchy_binding(id), None);
         }
-    }
-
-    #[test]
-    fn live_material_light_enum_click_and_scalar_drag_clamp() {
-        let mut live = LiveMaterialLightState::default();
-        assert_eq!(live.shader_kind, 0);
-        assert!(live.apply_enum_click(INSPECT_FIELD_MAT_SHADER, Some(10)));
-        assert_eq!(live.shader_kind, 1);
-        assert!(live.apply_enum_click(INSPECT_FIELD_MAT_SHADER, Some(10)));
-        assert_eq!(live.shader_kind, 0);
-
-        assert_eq!(live.light_kind, 1);
-        assert!(live.apply_enum_click(INSPECT_FIELD_LIGHT_KIND, Some(42)));
-        assert_eq!(live.light_kind, 2);
-        assert_eq!(live.light_entity_id, Some(42));
-
-        assert!(live.apply_scalar_drag(INSPECT_FIELD_MAT_METALLIC, 0.5, 200.0));
-        assert_eq!(live.metallic, 1.0);
-        assert!(live.apply_scalar_drag(INSPECT_FIELD_MAT_ROUGHNESS, 0.2, -500.0));
-        assert_eq!(live.roughness, 0.04);
-        assert!(live.apply_scalar_drag(INSPECT_FIELD_LIGHT_RANGE, 10.0, -500.0));
-        assert_eq!(live.light_range, 0.5);
-        assert!(!live.apply_scalar_drag(INSPECT_FIELD_MAT_METALLIC, 0.5, f32::NAN));
     }
 }
