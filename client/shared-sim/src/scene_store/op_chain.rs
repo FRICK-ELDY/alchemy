@@ -202,6 +202,45 @@ fn append_crdt_op(buf: &mut Vec<u8>, op: &CrdtOp) {
             append_u32(buf, *prop_key);
             append_prop_value(buf, value);
         }
+        CrdtOp::AttachComponent {
+            ts,
+            component_id,
+            owner,
+            kind,
+        } => {
+            append_u8(buf, 4);
+            append_ts(buf, *ts);
+            append_u64(buf, *component_id);
+            append_u32(buf, *owner);
+            buf.extend_from_slice(&kind.as_u16().to_le_bytes());
+        }
+        CrdtOp::DetachComponent { ts, component_id } => {
+            append_u8(buf, 5);
+            append_ts(buf, *ts);
+            append_u64(buf, *component_id);
+        }
+        CrdtOp::SetComponentEnabled {
+            ts,
+            component_id,
+            enabled,
+        } => {
+            append_u8(buf, 6);
+            append_ts(buf, *ts);
+            append_u64(buf, *component_id);
+            append_u8(buf, u8::from(*enabled));
+        }
+        CrdtOp::SetComponentProperty {
+            ts,
+            component_id,
+            prop_key,
+            value,
+        } => {
+            append_u8(buf, 7);
+            append_ts(buf, *ts);
+            append_u64(buf, *component_id);
+            append_u32(buf, *prop_key);
+            append_prop_value(buf, value);
+        }
     }
 }
 
@@ -362,5 +401,57 @@ mod tests {
             fold_op_chain_into(&zero, 1, 1, &spawn_op, &mut buf),
             fold_op_chain(&zero, 1, 1, &spawn_op)
         );
+    }
+
+    #[test]
+    fn component_ops_digest_deterministic_and_distinct() {
+        use crate::scene_store::ComponentKind;
+
+        let attach_mat = CrdtOp::AttachComponent {
+            ts: ts(),
+            component_id: 100,
+            owner: 10,
+            kind: ComponentKind::Material,
+        };
+        let attach_light = CrdtOp::AttachComponent {
+            ts: ts(),
+            component_id: 100,
+            owner: 10,
+            kind: ComponentKind::Light,
+        };
+        let detach = CrdtOp::DetachComponent {
+            ts: ts(),
+            component_id: 100,
+        };
+        let enable_true = CrdtOp::SetComponentEnabled {
+            ts: ts(),
+            component_id: 100,
+            enabled: true,
+        };
+        let enable_false = CrdtOp::SetComponentEnabled {
+            ts: ts(),
+            component_id: 100,
+            enabled: false,
+        };
+        let set_prop_a = CrdtOp::SetComponentProperty {
+            ts: ts(),
+            component_id: 100,
+            prop_key: 11,
+            value: PropValue::F32(0.5),
+        };
+        let set_prop_b = CrdtOp::SetComponentProperty {
+            ts: ts(),
+            component_id: 100,
+            prop_key: 11,
+            value: PropValue::F32(0.75),
+        };
+
+        assert_eq!(digest_crdt_op(&attach_mat), digest_crdt_op(&attach_mat));
+        assert_ne!(digest_crdt_op(&attach_mat), digest_crdt_op(&attach_light));
+        assert_ne!(digest_crdt_op(&attach_mat), digest_crdt_op(&detach));
+        assert_ne!(digest_crdt_op(&enable_true), digest_crdt_op(&enable_false));
+        assert_ne!(digest_crdt_op(&detach), digest_crdt_op(&enable_false));
+        assert_ne!(digest_crdt_op(&set_prop_a), digest_crdt_op(&set_prop_b));
+        assert_ne!(digest_crdt_op(&set_prop_a), digest_crdt_op(&detach));
     }
 }

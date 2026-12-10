@@ -55,6 +55,7 @@
 mod op;
 mod op_chain;
 mod patch;
+mod registry;
 mod room_snapshot;
 mod soft_lease;
 mod sparse_set;
@@ -68,12 +69,17 @@ pub use op_chain::{
     SequencedOp, OP_CHAIN_DOMAIN,
 };
 pub use patch::SimPatch;
+pub use registry::{
+    lookup_field_spec, ComponentKind, ComponentSpec, FieldSpec, FieldValueKind,
+    ALL_COMPONENT_SPECS, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, MATERIAL_COMPONENT_SPEC,
+    MATERIAL_FIELD_SPECS, NODE_FIELD_SPECS,
+};
 pub use room_snapshot::{RoomSnapshot, RoomSnapshotNode, RoomSnapshotPose};
 pub use soft_lease::{
     actor_id_from_sub, SoftLease, SoftLeaseConflict, SoftLeaseTable, SOFT_LEASE_TTL_TICKS,
 };
 pub use sparse_set::SparseSet;
-pub use store::{ApplyOutcome, SceneStore, MAX_PARENT_HOPS};
+pub use store::{ApplyOutcome, ComponentRecord, SceneStore, MAX_PARENT_HOPS};
 pub use timestamp::{OpTimestamp, MAX_LAMPORT_DRIFT};
 pub use trash::{
     is_trash_entity_id, TrashStore, TRASH_ENTITY_ID, TRASH_MAX_ENTRIES, TRASH_TTL_TICKS, TRASH_UUID,
@@ -86,3 +92,9 @@ pub use trash::{
 /// Must be host/quarantine-bounded; **must not** be `u32::MAX` (sparse ABSENT)
 /// and **must not** be [`TRASH_ENTITY_ID`] as a spawnable node.
 pub type EntityId = u32;
+
+/// Globally unique first-class component instance ID (S1).
+///
+/// `0` is reserved (invalid). New `AttachComponent` ops must always use a fresh
+/// monotonic ID and never reuse a detached ID.
+pub type ComponentId = u64;

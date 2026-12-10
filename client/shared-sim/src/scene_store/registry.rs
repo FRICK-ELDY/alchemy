@@ -1,0 +1,460 @@
+//! Single static registry for `ComponentKind`, `ComponentSpec`, and `FieldSpec` (S1).
+//!
+//! Guarantees:
+//! - One source of truth for sparse field types, value ranges, default [`PropValue`],
+//!   and wire encode/decode shared by host quarantine (`host-server`) and client UI (`client/app`).
+//! - Fixed [`ComponentKind`] registry (no dynamic untrusted script/component loading).
+//!
+//! Non-guarantees:
+//! - Dense Transform (`POS_*` / `ROT_*` / `SCALE_*`) — those live in Ring 2 (`EpochSheet`/`SimArena`).
+//! - Dynamic user-defined Dual-AST shader uniform slices (future slice).
+
+#![forbid(unsafe_code)]
+
+use alchemy_protocol::{
+    decode_color_rgba, decode_f32, decode_flags, edit_field_id, encode_color_rgba, encode_f32,
+    encode_flags,
+};
+
+use super::PropValue;
+
+/// Fixed component kind registry (Ring 1 Scene Store).
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ComponentKind {
+    Material = 1,
+    Light = 2,
+}
+
+impl ComponentKind {
+    /// Convert to wire/digest `u16` discriminant.
+    #[inline]
+    pub const fn as_u16(self) -> u16 {
+        self as u16
+    }
+
+    /// Parse from wire/digest `u16` discriminant.
+    #[inline]
+    pub const fn from_u16(v: u16) -> Option<Self> {
+        match v {
+            1 => Some(Self::Material),
+            2 => Some(Self::Light),
+            _ => None,
+        }
+    }
+}
+
+/// Logical value kind for UI widget dispatch and validation metadata.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FieldValueKind {
+    /// Reserved for boolean node/component fields (e.g. `Active`, `cast_shadow`).
+    Bool,
+    U32Flags,
+    U32Enum {
+        labels: &'static [&'static str],
+    },
+    F32Range {
+        min: f32,
+        max: f32,
+    },
+    F32Positive,
+    ColorRgba,
+    SpotAngles,
+    Blake3Hex,
+}
+
+/// Single specification for a sparse property field (node or component).
+pub struct FieldSpec {
+    pub field_id: u32,
+    pub label: &'static str,
+    pub kind: FieldValueKind,
+    pub default_value: fn() -> PropValue,
+    pub validate: fn(&PropValue) -> bool,
+    pub wire_encode: fn(&PropValue) -> Option<Vec<u8>>,
+    pub wire_decode: fn(&[u8]) -> Option<PropValue>,
+}
+
+impl FieldSpec {
+    /// Decode wire bytes and validate against this field's domain constraints.
+    #[inline]
+    pub fn decode_and_validate(&self, bytes: &[u8]) -> Option<PropValue> {
+        (self.wire_decode)(bytes).filter(|v| (self.validate)(v))
+    }
+
+    /// Encode a [`PropValue`] to wire bytes (`None` if `value` has an unexpected variant).
+    #[inline]
+    pub fn encode(&self, value: &PropValue) -> Option<Vec<u8>> {
+        (self.wire_encode)(value)
+    }
+
+    /// Return the canonical default [`PropValue`] for this field.
+    #[inline]
+    pub fn default_prop(&self) -> PropValue {
+        (self.default_value)()
+    }
+}
+
+/// Single specification for a registered component kind.
+pub struct ComponentSpec {
+    pub kind: ComponentKind,
+    pub title: &'static str,
+    /// Optional Ring 2 (`SimArena`) summary bitmask (`COMP_*`) projected on attach/enable changes.
+    pub arena_summary_bit: Option<u64>,
+    pub fields: &'static [FieldSpec],
+}
+
+impl ComponentSpec {
+    /// Look up the static [`ComponentSpec`] for `kind`.
+    #[inline]
+    pub const fn lookup(kind: ComponentKind) -> &'static ComponentSpec {
+        match kind {
+            ComponentKind::Material => &MATERIAL_COMPONENT_SPEC,
+            ComponentKind::Light => &LIGHT_COMPONENT_SPEC,
+        }
+    }
+
+    /// Look up a [`FieldSpec`] belonging to this component by `field_id`.
+    pub fn field(&self, field_id: u32) -> Option<&'static FieldSpec> {
+        self.fields.iter().find(|f| f.field_id == field_id)
+    }
+}
+
+// --- Shared codecs & validators ---
+
+fn encode_u32_prop(v: &PropValue) -> Option<Vec<u8>> {
+    match *v {
+        PropValue::U32(u) => Some(encode_flags(u).to_vec()),
+        _ => None,
+    }
+}
+
+fn decode_u32_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_flags(bytes).map(PropValue::U32)
+}
+
+fn encode_f32_prop(v: &PropValue) -> Option<Vec<u8>> {
+    match *v {
+        PropValue::F32(f) => Some(encode_f32(f).to_vec()),
+        _ => None,
+    }
+}
+
+fn decode_f32_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_f32(bytes).map(PropValue::F32)
+}
+
+fn encode_f32x4_prop(v: &PropValue) -> Option<Vec<u8>> {
+    match *v {
+        PropValue::F32x4(a) => Some(encode_color_rgba(a).to_vec()),
+        _ => None,
+    }
+}
+
+fn decode_f32x4_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_color_rgba(bytes).map(PropValue::F32x4)
+}
+
+fn encode_bytes_prop(v: &PropValue) -> Option<Vec<u8>> {
+    match v {
+        PropValue::Bytes(b) => Some(b.clone()),
+        _ => None,
+    }
+}
+
+fn decode_blake3_hex_prop(bytes: &[u8]) -> Option<PropValue> {
+    if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let mut lower = Vec::with_capacity(64);
+    lower.extend(bytes.iter().map(u8::to_ascii_lowercase));
+    Some(PropValue::Bytes(lower))
+}
+
+fn validate_any_u32(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(_))
+}
+
+fn validate_color_rgba(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32x4(c) if c.iter().all(|x| x.is_finite()))
+}
+
+fn validate_non_neg_rgba(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32x4(c) if c.iter().all(|&x| x.is_finite() && x >= 0.0))
+}
+
+fn validate_blake3_hex(v: &PropValue) -> bool {
+    let PropValue::Bytes(b) = v else {
+        return false;
+    };
+    b.len() == 64 && b.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn validate_material_shader(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(k) if *k <= 1)
+}
+
+fn validate_metallic(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32(f) if f.is_finite() && (0.0..=1.0).contains(f))
+}
+
+fn validate_roughness(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32(f) if f.is_finite() && (0.04..=1.0).contains(f))
+}
+
+fn validate_light_kind(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(k) if *k <= 3)
+}
+
+fn validate_light_range(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32(r) if r.is_finite() && *r > 0.0)
+}
+
+fn validate_spot_angles(v: &PropValue) -> bool {
+    matches!(
+        v,
+        PropValue::F32x4(a)
+            if a.iter().all(|x| x.is_finite())
+                && (-1.0..=1.0).contains(&a[0])
+                && (-1.0..=1.0).contains(&a[1])
+                && a[0] >= a[1]
+    )
+}
+
+// --- Node-level sparse fields ---
+
+pub static NODE_FIELD_SPECS: &[FieldSpec] = &[
+    FieldSpec {
+        field_id: edit_field_id::FLAGS,
+        label: "Flags",
+        kind: FieldValueKind::U32Flags,
+        default_value: || PropValue::U32(0),
+        validate: validate_any_u32,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::COLOR_RGBA,
+        label: "Color",
+        kind: FieldValueKind::ColorRgba,
+        default_value: || PropValue::F32x4([1.0, 1.0, 1.0, 1.0]),
+        validate: validate_color_rgba,
+        wire_encode: encode_f32x4_prop,
+        wire_decode: decode_f32x4_prop,
+    },
+    // Note: `default_value` is empty bytes ("no mesh") and intentionally does NOT
+    // satisfy `validate` (which requires a 64-char lowercase hex BLAKE3 digest).
+    FieldSpec {
+        field_id: edit_field_id::BLAKE3,
+        label: "Mesh Blake3",
+        kind: FieldValueKind::Blake3Hex,
+        default_value: || PropValue::Bytes(Vec::new()),
+        validate: validate_blake3_hex,
+        wire_encode: encode_bytes_prop,
+        wire_decode: decode_blake3_hex_prop,
+    },
+];
+
+// --- Component specs ---
+
+static MATERIAL_SHADER_LABELS: &[&str] = &["PBS", "Toon"];
+static LIGHT_KIND_LABELS: &[&str] = &["None", "Directional", "Point", "Spot"];
+
+pub static MATERIAL_FIELD_SPECS: &[FieldSpec] = &[
+    FieldSpec {
+        field_id: edit_field_id::MATERIAL_SHADER,
+        label: "Shader",
+        kind: FieldValueKind::U32Enum {
+            labels: MATERIAL_SHADER_LABELS,
+        },
+        default_value: || PropValue::U32(0),
+        validate: validate_material_shader,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::MATERIAL_METALLIC,
+        label: "Metallic",
+        kind: FieldValueKind::F32Range { min: 0.0, max: 1.0 },
+        default_value: || PropValue::F32(0.0),
+        validate: validate_metallic,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::MATERIAL_ROUGHNESS,
+        label: "Roughness",
+        kind: FieldValueKind::F32Range {
+            min: 0.04,
+            max: 1.0,
+        },
+        default_value: || PropValue::F32(0.5),
+        validate: validate_roughness,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::MATERIAL_EMISSIVE_RGBA,
+        label: "Emissive",
+        kind: FieldValueKind::ColorRgba,
+        default_value: || PropValue::F32x4([0.0, 0.0, 0.0, 0.0]),
+        validate: validate_non_neg_rgba,
+        wire_encode: encode_f32x4_prop,
+        wire_decode: decode_f32x4_prop,
+    },
+];
+
+pub static LIGHT_FIELD_SPECS: &[FieldSpec] = &[
+    FieldSpec {
+        field_id: edit_field_id::LIGHT_KIND,
+        label: "Kind",
+        kind: FieldValueKind::U32Enum {
+            labels: LIGHT_KIND_LABELS,
+        },
+        default_value: || PropValue::U32(0),
+        validate: validate_light_kind,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LIGHT_COLOR_RGBA,
+        label: "Color",
+        kind: FieldValueKind::ColorRgba,
+        default_value: || PropValue::F32x4([1.0, 1.0, 1.0, 1.0]),
+        validate: validate_non_neg_rgba,
+        wire_encode: encode_f32x4_prop,
+        wire_decode: decode_f32x4_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LIGHT_RANGE,
+        label: "Range",
+        kind: FieldValueKind::F32Positive,
+        default_value: || PropValue::F32(10.0),
+        validate: validate_light_range,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LIGHT_SPOT_ANGLES,
+        label: "Spot Angles",
+        kind: FieldValueKind::SpotAngles,
+        default_value: || PropValue::F32x4([0.95, 0.85, 0.0, 0.0]),
+        validate: validate_spot_angles,
+        wire_encode: encode_f32x4_prop,
+        wire_decode: decode_f32x4_prop,
+    },
+];
+
+pub static MATERIAL_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
+    kind: ComponentKind::Material,
+    title: "Material",
+    arena_summary_bit: None,
+    fields: MATERIAL_FIELD_SPECS,
+};
+
+pub static LIGHT_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
+    kind: ComponentKind::Light,
+    title: "Light",
+    arena_summary_bit: None,
+    fields: LIGHT_FIELD_SPECS,
+};
+
+/// All registered component specifications in deterministic order.
+pub static ALL_COMPONENT_SPECS: &[&ComponentSpec] =
+    &[&MATERIAL_COMPONENT_SPEC, &LIGHT_COMPONENT_SPEC];
+
+/// Look up any sparse [`FieldSpec`] (node-level or component-level) by wire `field_id`.
+pub fn lookup_field_spec(field_id: u32) -> Option<&'static FieldSpec> {
+    if let Some(spec) = NODE_FIELD_SPECS.iter().find(|f| f.field_id == field_id) {
+        return Some(spec);
+    }
+    for comp in ALL_COMPONENT_SPECS {
+        if let Some(spec) = comp.field(field_id) {
+            return Some(spec);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_kind_u16_roundtrip() {
+        assert_eq!(
+            ComponentKind::from_u16(ComponentKind::Material.as_u16()),
+            Some(ComponentKind::Material)
+        );
+        assert_eq!(
+            ComponentKind::from_u16(ComponentKind::Light.as_u16()),
+            Some(ComponentKind::Light)
+        );
+        assert_eq!(ComponentKind::from_u16(0), None);
+        assert_eq!(ComponentKind::from_u16(99), None);
+    }
+
+    #[test]
+    fn all_sparse_fields_are_registered_and_roundtrip_defaults() {
+        let ids = [
+            edit_field_id::FLAGS,
+            edit_field_id::COLOR_RGBA,
+            edit_field_id::MATERIAL_SHADER,
+            edit_field_id::MATERIAL_METALLIC,
+            edit_field_id::MATERIAL_ROUGHNESS,
+            edit_field_id::MATERIAL_EMISSIVE_RGBA,
+            edit_field_id::LIGHT_KIND,
+            edit_field_id::LIGHT_COLOR_RGBA,
+            edit_field_id::LIGHT_RANGE,
+            edit_field_id::LIGHT_SPOT_ANGLES,
+        ];
+        for id in ids {
+            let spec = lookup_field_spec(id).unwrap_or_else(|| panic!("missing FieldSpec {id}"));
+            let def = spec.default_prop();
+            assert!((spec.validate)(&def), "default must validate for {id}");
+            let enc = spec
+                .encode(&def)
+                .unwrap_or_else(|| panic!("default encode failed for {id}"));
+            let dec = spec
+                .decode_and_validate(&enc)
+                .unwrap_or_else(|| panic!("default roundtrip failed for {id}"));
+            assert_eq!(dec, def);
+        }
+        // BLAKE3 is registered; empty default is intentionally not a valid 64-hex hash.
+        let b3 = lookup_field_spec(edit_field_id::BLAKE3).expect("BLAKE3 spec");
+        let hex = "a".repeat(64);
+        assert_eq!(
+            b3.decode_and_validate(hex.as_bytes()),
+            Some(PropValue::Bytes(hex.into_bytes()))
+        );
+        assert_eq!(b3.decode_and_validate(b"not-a-hash"), None);
+    }
+
+    #[test]
+    fn range_validation_rejects_out_of_bounds() {
+        let shader = lookup_field_spec(edit_field_id::MATERIAL_SHADER).unwrap();
+        assert!(shader.decode_and_validate(&encode_flags(1)).is_some());
+        assert!(shader.decode_and_validate(&encode_flags(2)).is_none());
+
+        let metallic = lookup_field_spec(edit_field_id::MATERIAL_METALLIC).unwrap();
+        assert!(metallic.decode_and_validate(&encode_f32(0.5)).is_some());
+        assert!(metallic.decode_and_validate(&encode_f32(-0.01)).is_none());
+        assert!(metallic.decode_and_validate(&encode_f32(1.01)).is_none());
+
+        let roughness = lookup_field_spec(edit_field_id::MATERIAL_ROUGHNESS).unwrap();
+        assert!(roughness.decode_and_validate(&encode_f32(0.04)).is_some());
+        assert!(roughness.decode_and_validate(&encode_f32(0.03)).is_none());
+
+        let range = lookup_field_spec(edit_field_id::LIGHT_RANGE).unwrap();
+        assert!(range.decode_and_validate(&encode_f32(0.1)).is_some());
+        assert!(range.decode_and_validate(&encode_f32(0.0)).is_none());
+        assert!(range.decode_and_validate(&encode_f32(-5.0)).is_none());
+
+        let spot = lookup_field_spec(edit_field_id::LIGHT_SPOT_ANGLES).unwrap();
+        assert!(spot
+            .decode_and_validate(&encode_color_rgba([0.9, 0.8, 0.0, 0.0]))
+            .is_some());
+        assert!(spot
+            .decode_and_validate(&encode_color_rgba([0.7, 0.8, 0.0, 0.0]))
+            .is_none());
+    }
+}

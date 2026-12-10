@@ -71,10 +71,13 @@ pub use ids::{
 };
 pub use scene_store::{
     actor_id_from_sub, digest_crdt_op, digest_crdt_op_into, fold_op_chain, fold_op_chain_hash,
-    fold_op_chain_into, is_trash_entity_id, ApplyOutcome, CrdtOp, EntityId, OpTimestamp, PropValue,
-    RoomSnapshot, RoomSnapshotNode, RoomSnapshotPose, SceneStore, SequencedOp, SimPatch, SoftLease,
-    SoftLeaseConflict, SoftLeaseTable, SparseSet, TrashStore, MAX_LAMPORT_DRIFT, MAX_PARENT_HOPS,
-    OP_CHAIN_DOMAIN, SOFT_LEASE_TTL_TICKS, TRASH_MAX_ENTRIES, TRASH_TTL_TICKS,
+    fold_op_chain_into, is_trash_entity_id, lookup_field_spec, ApplyOutcome, ComponentId,
+    ComponentKind, ComponentRecord, ComponentSpec, CrdtOp, EntityId, FieldSpec, FieldValueKind,
+    OpTimestamp, PropValue, RoomSnapshot, RoomSnapshotNode, RoomSnapshotPose, SceneStore,
+    SequencedOp, SimPatch, SoftLease, SoftLeaseConflict, SoftLeaseTable, SparseSet, TrashStore,
+    ALL_COMPONENT_SPECS, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, MATERIAL_COMPONENT_SPEC,
+    MATERIAL_FIELD_SPECS, MAX_LAMPORT_DRIFT, MAX_PARENT_HOPS, NODE_FIELD_SPECS, OP_CHAIN_DOMAIN,
+    SOFT_LEASE_TTL_TICKS, TRASH_MAX_ENTRIES, TRASH_TTL_TICKS,
 };
 pub use slot_graph::{ReparentError, SlotGraph};
 pub use slot_undo::{SlotTransition, SlotUndoStack, UndoError};
