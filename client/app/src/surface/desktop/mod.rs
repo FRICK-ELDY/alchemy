@@ -2768,6 +2768,7 @@ impl ApplicationHandler for App {
                             if let Some(prev) = self.spatial_lens.scrub.take() {
                                 self.shared.pending_local.clear(prev.entity_id);
                             }
+                            self.spatial_lens.reset_transient_ui();
                             self.inspector_scrub_primary_was_down = false;
                             self.spatial_headers.clear();
                             self.spatial_prims.clear();

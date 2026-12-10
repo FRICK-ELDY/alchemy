@@ -466,9 +466,16 @@ impl SpatialLensState {
     pub fn select_row(&mut self, row: u32, epoch: &EpochViewState) {
         self.selected_row = Some(row);
         self.inspector_scroll = 0.0;
+        self.reset_transient_ui();
+        epoch.set_xray_row(Some(row));
+    }
+
+    /// Drop transient Name typing, Attach popup, and scalar scrub. Used on row change and when the
+    /// Lens hides, so nothing carries over to the next open / selection (I-1).
+    pub fn reset_transient_ui(&mut self) {
         self.name_editing = false;
         self.attach_menu_open = false;
-        epoch.set_xray_row(Some(row));
+        self.scalar_scrub = None;
     }
 
     /// Clear the right-pane target: drop selection, X-Ray, scrubs, and transient edit/menu state.
@@ -540,8 +547,7 @@ impl SpatialLensState {
         match binding {
             INSPECT_ACTION_CLOSE_PANEL => {
                 self.visible = false;
-                self.name_editing = false;
-                self.attach_menu_open = false;
+                self.reset_transient_ui();
                 return true;
             }
             INSPECT_ACTION_CLEAR_HIERARCHY => {
@@ -1933,13 +1939,13 @@ mod tests {
         let mut headers = Vec::new();
         let mut prims = Vec::new();
 
-        // Wheel far past the end. Two builds: the first measures content height, the second clamps
-        // with it. Content (a few rows) fits the pane, so the scroll must settle back to 0 and the
-        // Name row must still be painted (no blank pane after overshoot).
-        state.inspector_scroll = 5000.0;
-        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        // Wheel far past the end, after the content height was measured. Content (a few rows) fits
+        // the pane, so the scroll must settle back to 0 and the Name row must still be painted
+        // (no blank pane after overshoot).
         pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
         assert!(state.inspector_content_h > 0.0);
+        state.inspector_scroll = 5000.0;
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
         assert_eq!(state.inspector_scroll, 0.0);
         assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_NAME));
 
@@ -1953,6 +1959,34 @@ mod tests {
         state.inspector_scroll = 80.0;
         state.select_row(0, &epoch);
         assert_eq!(state.inspector_scroll, 0.0);
+    }
+
+    #[test]
+    fn inspector_scroll_upper_bound_applies_when_content_overflows() {
+        let epoch = epoch_with_one_row();
+        // Short panel so the right-pane body is smaller than the field rows.
+        let mut state = SpatialLensState {
+            visible: true,
+            hierarchy_root_open: true,
+            selected_row: Some(0),
+            height_px: 200.0,
+            ..Default::default()
+        };
+        let mut headers = Vec::new();
+        let mut prims = Vec::new();
+
+        // First build measures the content height; the wheel then overshoots on a later frame.
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert!(state.inspector_content_h > 0.0);
+        state.inspector_scroll = 5000.0;
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert!(
+            state.inspector_scroll > 0.0 && state.inspector_scroll < 5000.0,
+            "scroll should clamp to a positive overflow bound, got {} (content_h={}, height_px={})",
+            state.inspector_scroll,
+            state.inspector_content_h,
+            state.height_px
+        );
     }
 
     #[test]
