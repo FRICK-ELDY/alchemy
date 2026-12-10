@@ -3032,7 +3032,7 @@ pub fn run(
     role: DesktopRole,
     #[cfg(feature = "xr-emulator")] emu: Option<Arc<crate::surface::xr_emu::EmuShared>>,
 ) -> Result<()> {
-    // Dev target/: refresh sibling host-server.exe off the UI/Auth path when stale.
+    // Dev target/: build missing sibling host-server off the UI/Auth path (#433).
     host_supervisor::spawn_warm_dev_host_bin();
     let frame_interval = parse_max_fps_interval(std::env::var("ALCHEMY_MAX_FPS").ok().as_deref());
     if let Some(iv) = frame_interval {

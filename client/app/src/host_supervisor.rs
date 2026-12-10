@@ -19,12 +19,15 @@
 //! - macOS hard-kill orphan prevention (Drop best-effort kill only)
 //! - Crash 道連れ when spawning via `cargo run -p host-server` (PDEATHSIG/Job attach to
 //!   cargo, not the eventual host binary — use `ALCHEMY_HOST_BIN` or adjacent exe)
-//! - Dev (`target/debug|release` sibling): always spawn the **exe**. If missing/older than
-//!   the running client, one `cargo build -p host-server` refreshes it (not `cargo run`).
-//!   [`spawn_warm_dev_host_bin`] starts that build at Desktop surface boot so Auth/Host
-//!   rarely blocks on a multi-minute sync build; `host_command` still rebuilds if still stale
-//!   (**no timeout / Enter progress** — Auth worker may block for minutes; accepted for
-//!   local target/dev only; ship with `ALCHEMY_HOST_BIN` or a fresh sibling)
+//! - Dev (`target/debug|release` sibling): always spawn the **exe**. If the sibling is
+//!   already present, use it without running `cargo build` (a workspace build often links
+//!   `host-server` before `alchemy-client`, so `host.mtime < client.mtime` is normal and
+//!   must not trigger a rebuild on every launch; see #433). Only when the sibling is
+//!   **missing** does [`spawn_warm_dev_host_bin`] / `host_command` run one
+//!   `cargo build -p host-server` (not `cargo run`). Non-artifact dirs (shipped bundles)
+//!   never run `cargo build`, and when an adjacent `host-server` exe is present they never
+//!   invoke `cargo` at all. (**no timeout / Enter progress** on missing-sibling sync build
+//!   — accepted for local target/dev only; ship with `ALCHEMY_HOST_BIN` or an adjacent exe)
 //! - Leave/Logout do **not** stop the supervised host (only Exit / failed Start / Drop)
 //! - UI access JWT handoff (`ALCHEMY_AUTH_TOKEN` on child): **only when** parent env lacks
 //!   `AUTH_USER` (password optional — debug host may seed it) and lacks `ALCHEMY_AUTH_TOKEN`.
@@ -838,43 +841,46 @@ fn sibling_host_bin(dir: &Path) -> PathBuf {
     })
 }
 
-fn file_mtime(path: &Path) -> Option<std::time::SystemTime> {
-    path.metadata().ok().and_then(|m| m.modified().ok())
+fn env_host_bin() -> Option<String> {
+    std::env::var("ALCHEMY_HOST_BIN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
-/// `host` missing, or strictly older than `client` → rebuild before spawn (dev target/).
-pub(crate) fn host_bin_stale_vs_client(host: &Path, client: &Path) -> bool {
-    host_mtime_stale(file_mtime(host), file_mtime(client))
-}
-
-pub(crate) fn host_mtime_stale(
-    host: Option<std::time::SystemTime>,
-    client: Option<std::time::SystemTime>,
+/// Pure gate for whether dev warm/build should run `cargo build -p host-server` (#433).
+///
+/// Only build when no `ALCHEMY_HOST_BIN` override is set, the client runs from a Cargo
+/// artifact directory (`target/{debug,release,...}`), and the sibling `host-server`
+/// binary does not already exist. Existing siblings are reused without mtime-based
+/// rebuilds so workspace builds and isolated release environments never invoke `cargo`
+/// on every launch.
+pub(crate) fn should_build_dev_host_bin(
+    env_host_bin: Option<&str>,
+    artifact_dir: &Path,
+    sibling_exists: bool,
 ) -> bool {
-    match (host, client) {
-        (_, None) => false,
-        (None, Some(_)) => true,
-        (Some(h), Some(c)) => h < c,
-    }
+    let has_override = env_host_bin.map(str::trim).is_some_and(|s| !s.is_empty());
+    !has_override && is_cargo_artifact_dir(artifact_dir) && !sibling_exists
 }
 
 fn artifact_dir_wants_release(dir: &Path) -> bool {
     dir.components().any(|c| c.as_os_str() == "release")
 }
 
-/// Serializes warm + spawn-path rebuilds so two `cargo build`s do not race.
+/// Serializes warm + spawn-path builds so two `cargo build`s do not race.
 fn host_build_lock() -> &'static Mutex<()> {
     static LOCK: Mutex<()> = Mutex::new(());
     &LOCK
 }
 
-/// Rebuild sibling host when still stale; no-op if warm already refreshed under the same lock.
-fn ensure_dev_host_bin_fresh(artifact_dir: &Path, client_exe: &Path) -> Result<()> {
+/// Build sibling host when missing; no-op if warm already created it under the same lock.
+fn ensure_dev_host_bin_present(artifact_dir: &Path) -> Result<()> {
     let _guard = host_build_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let sibling = sibling_host_bin(artifact_dir);
-    if !host_bin_stale_vs_client(&sibling, client_exe) {
+    if sibling.is_file() {
         return Ok(());
     }
     cargo_build_host_server_unlocked(artifact_dir)
@@ -886,7 +892,7 @@ fn cargo_build_host_server_unlocked(artifact_dir: &Path) -> Result<()> {
     let client_dir = resolve_client_dir();
     let release = artifact_dir_wants_release(artifact_dir);
     log::info!(
-        "cargo build -p host-server{} (refresh sibling under {})",
+        "cargo build -p host-server{} (missing sibling under {})",
         if release { " --release" } else { "" },
         artifact_dir.display()
     );
@@ -905,7 +911,7 @@ fn cargo_build_host_server_unlocked(artifact_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Background refresh of sibling `host-server` when running from `target/{debug,release}`.
+/// Background build of missing sibling `host-server` when running from `target/{debug,release}`.
 /// Call once at Desktop surface start so Enter/Host rarely hits a cold sync build.
 pub fn spawn_warm_dev_host_bin() {
     match std::thread::Builder::new()
@@ -921,56 +927,56 @@ pub fn spawn_warm_dev_host_bin() {
 }
 
 fn warm_dev_host_bin() -> Result<()> {
+    let override_bin = env_host_bin();
     let exe = std::env::current_exe().context("current_exe for warm host")?;
     let Some(dir) = exe.parent() else {
         bail!("current_exe has no parent");
     };
-    if !is_cargo_artifact_dir(dir) {
-        return Ok(());
-    }
     let sibling = sibling_host_bin(dir);
-    if !host_bin_stale_vs_client(&sibling, &exe) {
+    let sibling_exists = sibling.is_file();
+    if !should_build_dev_host_bin(override_bin.as_deref(), dir, sibling_exists) {
         log::debug!(
-            "warm host-server skipped (fresh sibling {})",
+            "warm host-server skipped (override={} artifact={} sibling_exists={} sibling={})",
+            override_bin.is_some(),
+            is_cargo_artifact_dir(dir),
+            sibling_exists,
             sibling.display()
         );
         return Ok(());
     }
-    ensure_dev_host_bin_fresh(dir, &exe)?;
-    log::info!("warmed host-server at {}", sibling_host_bin(dir).display());
+    ensure_dev_host_bin_present(dir)?;
+    log::info!("warmed host-server at {}", sibling.display());
     Ok(())
 }
 
 fn host_command() -> Command {
-    if let Ok(bin) = std::env::var("ALCHEMY_HOST_BIN") {
+    if let Some(bin) = env_host_bin() {
         return Command::new(bin);
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = sibling_host_bin(dir);
-            if is_cargo_artifact_dir(dir) {
-                if host_bin_stale_vs_client(&sibling, &exe) {
-                    // Prefer warm thread; still rebuild here if Enter races warm or warm failed.
-                    log::warn!(
-                        "host-server sibling stale vs client — sync cargo build (may take minutes; prefer waiting for warm-host-bin)"
-                    );
-                    match ensure_dev_host_bin_fresh(dir, &exe) {
-                        Ok(()) => {
-                            if sibling.is_file() {
-                                return Command::new(sibling);
-                            }
-                            log::error!(
-                                "cargo build -p host-server ok but {} missing",
-                                sibling.display()
-                            );
-                        }
-                        Err(err) => log::error!("host-server rebuild failed: {err:#}"),
-                    }
-                } else if sibling.is_file() {
-                    return Command::new(sibling);
-                }
-            } else if sibling.is_file() {
+            if sibling.is_file() {
                 return Command::new(sibling);
+            }
+            if is_cargo_artifact_dir(dir) {
+                // Prefer warm thread; still build here if Enter races warm or warm failed.
+                log::warn!(
+                    "host-server sibling missing under {} — sync cargo build (may take minutes; prefer waiting for warm-host-bin)",
+                    dir.display()
+                );
+                match ensure_dev_host_bin_present(dir) {
+                    Ok(()) => {
+                        if sibling.is_file() {
+                            return Command::new(sibling);
+                        }
+                        log::error!(
+                            "cargo build -p host-server ok but {} missing",
+                            sibling.display()
+                        );
+                    }
+                    Err(err) => log::error!("host-server build failed: {err:#}"),
+                }
             }
         }
     }
@@ -1420,18 +1426,34 @@ mod tests {
     }
 
     #[test]
-    fn host_mtime_stale_vs_client_rules() {
-        use std::time::{Duration, SystemTime};
-        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
-        let t1 = t0 + Duration::from_secs(10);
-        assert!(host_mtime_stale(None, Some(t1)), "missing host is stale");
+    fn should_build_dev_host_bin_rules() {
+        let release_dir = Path::new("/home/u/alchemy/client/target/release");
+        let dist_dir = Path::new("/opt/alchemy/bin");
+
         assert!(
-            !host_mtime_stale(Some(t1), None),
-            "no client mtime → not stale"
+            should_build_dev_host_bin(None, release_dir, false),
+            "missing sibling in target/release should trigger build"
         );
-        assert!(host_mtime_stale(Some(t0), Some(t1)), "older host is stale");
-        assert!(!host_mtime_stale(Some(t1), Some(t0)), "newer host ok");
-        assert!(!host_mtime_stale(Some(t1), Some(t1)), "same mtime ok");
+        assert!(
+            !should_build_dev_host_bin(None, release_dir, true),
+            "existing sibling in target/release must not trigger cargo build (#433)"
+        );
+        assert!(
+            !should_build_dev_host_bin(Some("/custom/host-server"), release_dir, false),
+            "ALCHEMY_HOST_BIN override skips dev warm build"
+        );
+        assert!(
+            should_build_dev_host_bin(Some("   "), release_dir, false),
+            "blank ALCHEMY_HOST_BIN does not count as override"
+        );
+        assert!(
+            !should_build_dev_host_bin(None, dist_dir, false),
+            "distributed bundle directory must never run cargo build"
+        );
+        assert!(
+            !should_build_dev_host_bin(None, dist_dir, true),
+            "distributed bundle directory with sibling must never run cargo build"
+        );
     }
 
     /// Regression #425: PDEATHSIG must not fire when the *caller* thread exits.
