@@ -1,19 +1,23 @@
-//! Data-driven Property Schema for Spatial Lens Inspector (R0-3).
+﻿//! Data-driven Property Schema for Spatial Lens Inspector (R0-3 / I-1).
 //!
 //! Guarantees:
 //! - Zero per-frame heap allocation when emitting rows for `Float`, `Vec3`, `Color`, `Bool`, `Enum`.
 //! - Deterministic `binding_id` range per descriptor (`binding_base .. binding_base + binding_count()`).
 //! - Unidirectional dependency: generic schema types here do not depend on specific components
 //!   (Transform / Light / Material schemas live in their respective callers).
+//! - Non-overlapping fixed label column (`DEFAULT_LABEL_W = 92.0`) so multi-character labels
+//!   (`Shader`, `Metal`, `Rough`, `Position`, etc.) never collide with value widgets (I-1).
 //!
 //! Non-guarantees:
-//! - Interactive Color picker / Bool toggle / Enum dropdown click handling (wired in R1-4 when
-//!   Light / Material components connect to `EditSetField`).
+//! - Interactive Color picker modal (channels are exposed as numeric slots).
 
 #![forbid(unsafe_code)]
 
 use crate::system_ui::paint::{AdaptedViewBuilder, LabelText};
 use crate::system_ui::{Color as LayoutColor, Rect as LayoutRect};
+
+/// Default fixed label column width (px) — wide enough for ASCII property names without overlap.
+pub const DEFAULT_LABEL_W: f32 = 92.0;
 
 /// Supported widget kinds in the Inspector Property Schema.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,29 +102,44 @@ pub fn decode_schema_edit_field(schema: &[PropertyDescriptor], binding: u32) -> 
     None
 }
 
-/// Layout metrics passed from `extract.rs` so schema emission shares exact panel geometry.
+/// Layout metrics passed from `extract.rs` so schema emission shares exact pane geometry (I-1).
 #[derive(Clone, Copy, Debug)]
 pub struct SchemaLayoutMetrics {
-    pub card_top: f32,
+    /// Left X coordinate of the content area (canvas y-down).
+    pub origin_x: f32,
+    /// Top Y coordinate where the first row starts (already adjusted for scroll).
+    pub start_y: f32,
+    /// Visible clip top Y (rows completely above this are culled).
+    pub clip_top: f32,
+    /// Visible clip bottom Y (rows completely below this are culled).
+    pub clip_bottom: f32,
+    /// Available content width inside the Inspector pane.
     pub width_px: f32,
-    pub height_px: f32,
+    /// Fixed label column width (use [`DEFAULT_LABEL_W`]).
+    pub label_w: f32,
     pub pad: f32,
     pub row_h: f32,
     pub text_color: LayoutColor,
+    pub row_fill: LayoutColor,
+    pub hot_fill: LayoutColor,
+    pub hovered_binding: u32,
     pub label_scale: f32,
     pub advance_scale: f32,
 }
 
-/// Emit schema-driven Inspector widgets into `view` (canvas y-down, clipped to panel height).
+/// Emit schema-driven Inspector widgets into `view` (canvas y-down, clipped to `[clip_top, clip_bottom]`).
+///
+/// Returns the Y coordinate immediately after the last emitted (or culled) row.
 pub fn emit_schema_rows(
     view: &mut AdaptedViewBuilder<'_>,
     rows: &[PropertyRow<'_>],
     m: SchemaLayoutMetrics,
-) {
-    let mut y = (m.card_top + m.pad).min(m.height_px - m.pad - m.row_h);
-    let label_w = 16.0;
-    let field_x = m.pad * 2.0 + label_w + 4.0;
-    let field_w = (m.width_px - 4.0 * m.pad - label_w - 4.0).max(0.0);
+) -> f32 {
+    let mut y = m.start_y;
+    let label_x = m.origin_x + m.pad;
+    let label_w = m.label_w.max(40.0);
+    let field_x = label_x + label_w + 6.0;
+    let field_w = (m.origin_x + m.width_px - m.pad - field_x).max(0.0);
 
     for row in rows {
         match (row.desc.kind, row.value) {
@@ -131,78 +150,129 @@ pub fn emit_schema_rows(
                 },
                 PropertyValue::Vec3(xyz),
             ) => {
-                for axis in 0..3 {
-                    if y + m.row_h > m.height_px - m.pad {
-                        return;
+                // Resonite-style single compact row: `Label | X [val] Y [val] Z [val]`.
+                if y + m.row_h > m.clip_top && y < m.clip_bottom {
+                    push_row_label(view, m, label_x, y, label_w, row.desc.label);
+                    let axis_gap = 4.0;
+                    let cell_w = ((field_w - axis_gap * 2.0) / 3.0).max(20.0);
+                    let tag_w = 14.0;
+                    for axis in 0..3 {
+                        let binding = row.desc.binding_base.saturating_add(axis as u32);
+                        let cx = field_x + (axis as f32) * (cell_w + axis_gap);
+                        let fill = if m.hovered_binding == binding {
+                            m.hot_fill
+                        } else {
+                            m.row_fill
+                        };
+                        view.push_rect_bound(
+                            binding,
+                            LayoutRect::new(cx, y + 2.0, cell_w, m.row_h - 4.0),
+                            fill,
+                            None,
+                            None,
+                        );
+                        view.push_label_bound(
+                            0,
+                            LayoutRect::new(cx + 3.0, y + 5.0, tag_w, m.row_h - 10.0),
+                            LabelText::Static(axis_labels[axis]),
+                            m.text_color,
+                            m.label_scale * 0.85,
+                            Some(m.advance_scale),
+                        );
+                        let num_w = (cell_w - tag_w - 4.0).max(8.0);
+                        view.push_direct_number(
+                            binding,
+                            LayoutRect::new(cx + tag_w + 2.0, y + 2.0, num_w, m.row_h - 4.0),
+                            m.text_color,
+                            xyz[axis],
+                            decimals,
+                        );
                     }
-                    let binding = row.desc.binding_base.saturating_add(axis as u32);
-                    push_row_label(view, m, y, label_w, axis_labels[axis]);
-                    let rect = LayoutRect::new(field_x, y, field_w, m.row_h - 4.0);
-                    view.push_direct_number(binding, rect, m.text_color, xyz[axis], decimals);
-                    y += m.row_h;
                 }
+                y += m.row_h;
             }
             (PropertyKind::Float { decimals, .. }, PropertyValue::Float(v)) => {
-                if y + m.row_h > m.height_px - m.pad {
-                    return;
+                if y + m.row_h > m.clip_top && y < m.clip_bottom {
+                    let binding = row.desc.binding_base;
+                    let fill = if m.hovered_binding == binding {
+                        m.hot_fill
+                    } else {
+                        m.row_fill
+                    };
+                    push_row_label(view, m, label_x, y, label_w, row.desc.label);
+                    let rect = LayoutRect::new(field_x, y + 2.0, field_w, m.row_h - 4.0);
+                    view.push_rect_bound(binding, rect, fill, None, None);
+                    view.push_direct_number(binding, rect, m.text_color, v, decimals);
                 }
-                push_row_label(view, m, y, label_w, row.desc.label);
-                let rect = LayoutRect::new(field_x, y, field_w, m.row_h - 4.0);
-                view.push_direct_number(row.desc.binding_base, rect, m.text_color, v, decimals);
                 y += m.row_h;
             }
             (PropertyKind::Bool, PropertyValue::Bool(flag)) => {
-                if y + m.row_h > m.height_px - m.pad {
-                    return;
+                if y + m.row_h > m.clip_top && y < m.clip_bottom {
+                    let binding = row.desc.binding_base;
+                    let fill = if m.hovered_binding == binding {
+                        m.hot_fill
+                    } else {
+                        m.row_fill
+                    };
+                    push_row_label(view, m, label_x, y, label_w, row.desc.label);
+                    let rect =
+                        LayoutRect::new(field_x, y + 2.0, 56.0_f32.min(field_w), m.row_h - 4.0);
+                    view.push_rect_bound(binding, rect, fill, None, None);
+                    view.push_label_bound(
+                        0,
+                        LayoutRect::new(field_x + 8.0, y + 5.0, 44.0, m.row_h - 10.0),
+                        LabelText::Static(if flag { "ON" } else { "OFF" }),
+                        m.text_color,
+                        m.label_scale,
+                        Some(m.advance_scale),
+                    );
                 }
-                push_row_label(view, m, y, label_w, row.desc.label);
-                let rect = LayoutRect::new(field_x, y + 4.0, field_w, m.row_h - 8.0);
-                view.push_label_bound(
-                    row.desc.binding_base,
-                    rect,
-                    LabelText::Static(if flag { "ON" } else { "OFF" }),
-                    m.text_color,
-                    m.label_scale,
-                    Some(m.advance_scale),
-                );
                 y += m.row_h;
             }
             (PropertyKind::Enum { variants }, PropertyValue::Enum(idx)) => {
-                if y + m.row_h > m.height_px - m.pad {
-                    return;
+                if y + m.row_h > m.clip_top && y < m.clip_bottom {
+                    let binding = row.desc.binding_base;
+                    let fill = if m.hovered_binding == binding {
+                        m.hot_fill
+                    } else {
+                        m.row_fill
+                    };
+                    push_row_label(view, m, label_x, y, label_w, row.desc.label);
+                    let text = variants.get(idx).copied().unwrap_or("?");
+                    let rect = LayoutRect::new(field_x, y + 2.0, field_w, m.row_h - 4.0);
+                    view.push_rect_bound(binding, rect, fill, None, None);
+                    view.push_label_bound(
+                        0,
+                        LayoutRect::new(
+                            field_x + 6.0,
+                            y + 5.0,
+                            (field_w - 10.0).max(0.0),
+                            m.row_h - 10.0,
+                        ),
+                        LabelText::Static(text),
+                        m.text_color,
+                        m.label_scale,
+                        Some(m.advance_scale),
+                    );
                 }
-                push_row_label(view, m, y, label_w, row.desc.label);
-                let text = variants.get(idx).copied().unwrap_or("?");
-                let rect = LayoutRect::new(field_x, y + 4.0, field_w, m.row_h - 8.0);
-                // Bind hit target on the backing pill; MSDF glyph labels always keep binding_id=0.
-                view.push_rect_bound(
-                    row.desc.binding_base,
-                    rect,
-                    crate::system_ui::Color::rgba(1.0, 1.0, 1.0, 0.09),
-                    None,
-                    None,
-                );
-                view.push_label_bound(
-                    0,
-                    rect,
-                    LabelText::Static(text),
-                    m.text_color,
-                    m.label_scale,
-                    Some(m.advance_scale),
-                );
                 y += m.row_h;
             }
             (PropertyKind::Color, PropertyValue::Color(rgba)) => {
                 // Emit 4 compact numeric channels (R/G/B/A) using consecutive binding slots.
                 const CH_LABELS: [&str; 4] = ["R", "G", "B", "A"];
                 for ch in 0..4 {
-                    if y + m.row_h > m.height_px - m.pad {
-                        return;
+                    if y + m.row_h > m.clip_top && y < m.clip_bottom {
+                        let binding = row.desc.binding_base.saturating_add(ch as u32);
+                        let fill = if m.hovered_binding == binding {
+                            m.hot_fill
+                        } else {
+                            m.row_fill
+                        };
+                        push_row_label(view, m, label_x, y, label_w, CH_LABELS[ch]);
+                        let rect = LayoutRect::new(field_x, y + 2.0, field_w, m.row_h - 4.0);
+                        view.push_rect_bound(binding, rect, fill, None, None);
+                        view.push_direct_number(binding, rect, m.text_color, rgba[ch] as f64, 2);
                     }
-                    let binding = row.desc.binding_base.saturating_add(ch as u32);
-                    push_row_label(view, m, y, label_w, CH_LABELS[ch]);
-                    let rect = LayoutRect::new(field_x, y, field_w, m.row_h - 4.0);
-                    view.push_direct_number(binding, rect, m.text_color, rgba[ch] as f64, 2);
                     y += m.row_h;
                 }
             }
@@ -216,19 +286,21 @@ pub fn emit_schema_rows(
             }
         }
     }
+    y
 }
 
 #[inline]
 fn push_row_label(
     view: &mut AdaptedViewBuilder<'_>,
     m: SchemaLayoutMetrics,
+    label_x: f32,
     y: f32,
     label_w: f32,
     text: &'static str,
 ) {
     view.push_label_bound(
         0,
-        LayoutRect::new(m.pad * 2.0, y + 4.0, label_w, m.row_h - 8.0),
+        LayoutRect::new(label_x, y + 5.0, label_w, m.row_h - 10.0),
         LabelText::Static(text),
         m.text_color,
         m.label_scale,
@@ -239,6 +311,25 @@ fn push_row_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_metrics(clip_bottom: f32) -> SchemaLayoutMetrics {
+        SchemaLayoutMetrics {
+            origin_x: 0.0,
+            start_y: 8.0,
+            clip_top: 0.0,
+            clip_bottom,
+            width_px: 420.0,
+            label_w: DEFAULT_LABEL_W,
+            pad: 8.0,
+            row_h: 28.0,
+            text_color: LayoutColor::rgba(1.0, 1.0, 1.0, 1.0),
+            row_fill: LayoutColor::rgba(1.0, 1.0, 1.0, 0.06),
+            hot_fill: LayoutColor::rgba(1.0, 1.0, 1.0, 0.14),
+            hovered_binding: 0,
+            label_scale: 16.0,
+            advance_scale: 0.6,
+        }
+    }
 
     #[test]
     fn decode_schema_edit_field_maps_editable_and_rejects_readonly() {
@@ -271,11 +362,11 @@ mod tests {
     }
 
     #[test]
-    fn emit_schema_rows_covers_all_property_kinds_and_clips_to_height() {
+    fn emit_schema_rows_covers_all_property_kinds_and_non_overlapping_labels() {
         const TEST_SCHEMA: &[PropertyDescriptor] = &[
             PropertyDescriptor {
                 binding_base: 0x8100_0000,
-                label: "P",
+                label: "Position",
                 kind: PropertyKind::Vec3 {
                     decimals: 3,
                     axis_labels: ["X", "Y", "Z"],
@@ -284,7 +375,7 @@ mod tests {
             },
             PropertyDescriptor {
                 binding_base: 0x8100_0010,
-                label: "I",
+                label: "Metallic",
                 kind: PropertyKind::Float {
                     decimals: 2,
                     min: 0.0,
@@ -294,13 +385,13 @@ mod tests {
             },
             PropertyDescriptor {
                 binding_base: 0x8100_0020,
-                label: "E",
+                label: "Active",
                 kind: PropertyKind::Bool,
                 edit_field_ids: &[101],
             },
             PropertyDescriptor {
                 binding_base: 0x8100_0030,
-                label: "M",
+                label: "Shader",
                 kind: PropertyKind::Enum {
                     variants: &["Dir", "Point", "Spot"],
                 },
@@ -308,7 +399,7 @@ mod tests {
             },
             PropertyDescriptor {
                 binding_base: 0x8100_0040,
-                label: "C",
+                label: "Color",
                 kind: PropertyKind::Color,
                 edit_field_ids: &[103, 104, 105, 106],
             },
@@ -339,47 +430,35 @@ mod tests {
 
         let mut layout = crate::system_ui::paint::AdaptedLayout::default();
         let mut view = AdaptedViewBuilder::new(&mut layout);
-        emit_schema_rows(
-            &mut view,
-            &rows,
-            SchemaLayoutMetrics {
-                card_top: 0.0,
-                width_px: 300.0,
-                height_px: 400.0,
-                pad: 8.0,
-                row_h: 28.0,
-                text_color: LayoutColor::rgba(1.0, 1.0, 1.0, 1.0),
-                label_scale: 16.0,
-                advance_scale: 0.6,
-            },
-        );
-        drop(view);
-        // 3 (Vec3) + 1 (Float) + 1 (Bool) + 1 (Enum: label + hit pill + value) + 4 (Color) = 21 prims.
-        assert_eq!(layout.paint.prims.len(), 21);
+        let end_y = emit_schema_rows(&mut view, &rows, test_metrics(400.0));
+
+        assert!(end_y > 8.0 + 7.0 * 28.0);
+        // All bindings emitted.
         assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0002));
         assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0010));
         assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0020));
         assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0030));
         assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0043));
 
-        // Height clip: panel tall enough for only 2 rows (8 + 2*28 + 8 = 72 px).
+        // Verify label column (x=8..100) never overlaps bound value widgets (x >= 106).
+        let label_right = 8.0 + DEFAULT_LABEL_W;
+        for p in &layout.paint.prims {
+            if p.key.0 != 0 {
+                assert!(
+                    p.rect[0] >= label_right + 5.0,
+                    "bound widget x={} overlaps label_right={label_right}",
+                    p.rect[0]
+                );
+            }
+        }
+
+        // Height clip: clip_bottom=64 allows only first 2 rows (y=8..36, 36..64).
         let mut clipped = crate::system_ui::paint::AdaptedLayout::default();
         let mut view2 = AdaptedViewBuilder::new(&mut clipped);
-        emit_schema_rows(
-            &mut view2,
-            &rows,
-            SchemaLayoutMetrics {
-                card_top: 0.0,
-                width_px: 300.0,
-                height_px: 72.0,
-                pad: 8.0,
-                row_h: 28.0,
-                text_color: LayoutColor::rgba(1.0, 1.0, 1.0, 1.0),
-                label_scale: 16.0,
-                advance_scale: 0.6,
-            },
-        );
-        drop(view2);
-        assert_eq!(clipped.paint.prims.len(), 4);
+        emit_schema_rows(&mut view2, &rows, test_metrics(64.0));
+
+        assert!(clipped.paint.prims.iter().any(|p| p.key.0 == 0x8100_0000));
+        assert!(clipped.paint.prims.iter().any(|p| p.key.0 == 0x8100_0010));
+        assert!(!clipped.paint.prims.iter().any(|p| p.key.0 == 0x8100_0020));
     }
 }
