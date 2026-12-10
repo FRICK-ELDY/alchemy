@@ -33,7 +33,27 @@ message EditOp {
     EditSetField set_field = 4;
     // x00b7: persist session_overlay into canonical scene (empty body).
     EditSave save = 5;
+    // S5: first-class component lifecycle ops (additive; PROTOCOL_PIN unchanged).
+    EditAttachComponent attach_component = 6;
+    EditDetachComponent detach_component = 7;
+    EditSetComponentEnabled set_component_enabled = 8;
   }
+}
+
+message EditAttachComponent {
+  uint32 entity_id = 1;
+  uint64 component_id = 2;
+  // ComponentKind::as_u16() (1 = Material, 2 = Light).
+  uint32 component_kind = 3;
+}
+
+message EditDetachComponent {
+  uint64 component_id = 1;
+}
+
+message EditSetComponentEnabled {
+  uint64 component_id = 1;
+  bool enabled = 2;
 }
 
 message EditSave {}

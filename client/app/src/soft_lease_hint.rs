@@ -102,6 +102,7 @@ pub fn soft_lease_entity_from_commit(commit: &EditCommit) -> Option<u32> {
     match op {
         Op::Reparent(r) => Some(r.child_entity_id),
         Op::SetField(f) => Some(f.entity_id),
+        Op::AttachComponent(a) => Some(a.entity_id),
         _ => None,
     }
 }

@@ -344,6 +344,48 @@ pub(crate) fn apply_edit_commit_to_mirror(
                             changed = true;
                         }
                     }
+                    Op::AttachComponent(a) => {
+                        if let Ok(kind_u16) = u16::try_from(a.component_kind) {
+                            if let Some(kind) =
+                                alchemy_shared_sim::ComponentKind::from_u16(kind_u16)
+                            {
+                                if store
+                                    .apply_sparse(CrdtOp::AttachComponent {
+                                        ts,
+                                        component_id: a.component_id,
+                                        owner: a.entity_id,
+                                        kind,
+                                    })
+                                    .is_success()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    Op::DetachComponent(d) => {
+                        if store
+                            .apply_sparse(CrdtOp::DetachComponent {
+                                ts,
+                                component_id: d.component_id,
+                            })
+                            .is_success()
+                        {
+                            changed = true;
+                        }
+                    }
+                    Op::SetComponentEnabled(e) => {
+                        if store
+                            .apply_sparse(CrdtOp::SetComponentEnabled {
+                                ts,
+                                component_id: e.component_id,
+                                enabled: e.enabled,
+                            })
+                            .is_success()
+                        {
+                            changed = true;
+                        }
+                    }
                     // Spawned entities arrive via host Manifest refresh (`seed_scene_store_from_manifest`);
                     // EditSpawn does not carry the host-assigned entity_id.
                     Op::Spawn(_) | Op::Save(_) => {}

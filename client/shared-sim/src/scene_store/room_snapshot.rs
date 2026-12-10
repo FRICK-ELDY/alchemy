@@ -269,4 +269,86 @@ mod tests {
             snap
         );
     }
+
+    #[test]
+    fn save_reload_roundtrip_preserves_multi_components_enabled_and_props() {
+        let mut host = SceneStore::new();
+        assert_eq!(
+            host.apply_sparse(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 1),
+                node: 10,
+                parent: None,
+            }),
+            ApplyOutcome::Applied
+        );
+        // Attach two Light components and one Material component; disable one Light; detach another.
+        assert_eq!(
+            host.apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(2, 1),
+                component_id: 1001,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            host.apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(3, 1),
+                component_id: 1002,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            host.apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(4, 1),
+                component_id: 1003,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            host.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(5, 1),
+                component_id: 1001,
+                prop_key: alchemy_protocol::edit_field_id::LIGHT_RANGE,
+                value: PropValue::F32(18.0),
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            host.apply_sparse(CrdtOp::SetComponentEnabled {
+                ts: OpTimestamp::new(6, 1),
+                component_id: 1002,
+                enabled: false,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            host.apply_sparse(CrdtOp::DetachComponent {
+                ts: OpTimestamp::new(7, 1),
+                component_id: 1003,
+            }),
+            ApplyOutcome::Applied
+        );
+
+        let saved = RoomSnapshot::from_scene_store(&host, 2, 42, [0xAB; 32]);
+        let reloaded = saved.to_scene_store();
+
+        let c1 = reloaded.component(1001).expect("light 1001");
+        assert!(c1.attached && c1.enabled);
+        assert_eq!(
+            c1.property(alchemy_protocol::edit_field_id::LIGHT_RANGE),
+            Some(&PropValue::F32(18.0))
+        );
+        let c2 = reloaded.component(1002).expect("light 1002");
+        assert!(c2.attached && !c2.enabled);
+        assert!(reloaded.component(1003).is_none());
+        assert_eq!(
+            RoomSnapshot::from_scene_store(&reloaded, 2, 42, [0xAB; 32]),
+            saved
+        );
+    }
 }
