@@ -18,6 +18,8 @@ pub enum UiPrimKind {
     CubicBezierWire = 3,
     /// Full-color RGBA sample from atlas UV payload (brand mark · x0137).
     ImageQuad = 4,
+    /// Axis-aligned solid fill without rounded SDF / border / glow (#574).
+    FlatRect = 5,
 }
 
 /// 64-byte GPU UI primitive (one cache line).
@@ -68,6 +70,7 @@ pub fn unpack_kind(panel_and_kind: u32) -> UiPrimKind {
         2 => UiPrimKind::DirectNumber,
         3 => UiPrimKind::CubicBezierWire,
         4 => UiPrimKind::ImageQuad,
+        5 => UiPrimKind::FlatRect,
         _ => UiPrimKind::RoundedBox,
     }
 }

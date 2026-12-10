@@ -409,7 +409,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
             view.push_control(browse, state.interact(WidgetId::OperatorFederation, BTN));
             view.push_label(
                 Rect::new(browse.x + 10.0, browse.y + 6.0, browse.w - 20.0, 16.0),
-                "Browse federation · Coming soon",
+                "Browse federation - Coming soon",
                 MUTED,
                 1.0,
             );
@@ -492,7 +492,7 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
                                         .enumerate()
                                 {
                                     if i > 0 {
-                                        ui.text(NodeKey::new(80 + i as u32), "·")
+                                        ui.text(NodeKey::new(80 + i as u32), "|")
                                             .size(TextSize::Sm)
                                             .color(TextColor::Muted)
                                             .show();

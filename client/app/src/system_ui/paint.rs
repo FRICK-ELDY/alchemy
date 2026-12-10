@@ -677,15 +677,30 @@ pub fn pack_paint_to_gpu(
                     let payload = meta.rounded_payload.unwrap_or_else(|| {
                         rounded_box_payload(prim.radius_dp, prim.border_dp, 0.0)
                     });
-                    out.push(GpuUiPrim {
-                        rect: board_rect,
-                        clip_rect: clip,
-                        payload,
-                        panel_and_kind: pack_panel_kind(panel_index, UiPrimKind::RoundedBox, 0),
-                        color_rgba: prim.color.packed(),
-                        border_rgba: meta.border_rgba.unwrap_or(0),
-                        binding_id: prim.key.0,
-                    });
+                    let color_rgba = prim.color.packed();
+                    let border_rgba = meta.border_rgba.unwrap_or(0);
+                    let fill_alpha = (color_rgba >> 24) & 0xff;
+                    let border_alpha = (border_rgba >> 24) & 0xff;
+                    if fill_alpha != 0 || border_alpha != 0 {
+                        let is_flat = payload[0] == 0
+                            && payload[1] == 0
+                            && payload[2] == 0
+                            && border_alpha == 0;
+                        let kind = if is_flat {
+                            UiPrimKind::FlatRect
+                        } else {
+                            UiPrimKind::RoundedBox
+                        };
+                        out.push(GpuUiPrim {
+                            rect: board_rect,
+                            clip_rect: clip,
+                            payload,
+                            panel_and_kind: pack_panel_kind(panel_index, kind, 0),
+                            color_rgba,
+                            border_rgba,
+                            binding_id: prim.key.0,
+                        });
+                    }
                 }
             }
             PaintKind::GlyphRun => {
@@ -1014,10 +1029,7 @@ mod tests {
         assert_eq!(spans[2].count, 1);
 
         let rect_prim = &gpu[spans[0].start as usize];
-        assert_eq!(
-            unpack_kind(rect_prim.panel_and_kind),
-            UiPrimKind::RoundedBox
-        );
+        assert_eq!(unpack_kind(rect_prim.panel_and_kind), UiPrimKind::FlatRect);
         assert_eq!(rect_prim.rect, [10.0, 480.0, 100.0, 40.0]);
 
         let icon = &gpu[spans[2].start as usize];
@@ -1343,5 +1355,43 @@ mod tests {
         assert_eq!(adapted.paint.prims[0].rect, [10.0, 21.0, 31.0, 40.0]);
         assert_eq!(adapted.meta[0].clip, Some([1.0, 3.0, 30.0, 40.0]));
         assert_eq!(adapted.hits[0].rect, [10.0, 21.0, 31.0, 40.0]);
+    }
+
+    #[test]
+    fn invisible_transparent_rect_is_skipped_and_flat_rect_uses_flat_kind() {
+        let mut adapted = AdaptedLayout::default();
+        {
+            let mut view = AdaptedViewBuilder::new(&mut adapted);
+            // Fully transparent hit-only pad: must emit 0 GPU quads (#574).
+            view.push_rect(
+                Rect::new(0.0, 0.0, 40.0, 40.0),
+                Color::rgba(0.0, 0.0, 0.0, 0.0),
+            );
+            // Flat opaque rect (no radius/border): must emit FlatRect (#574).
+            view.push_rect(
+                Rect::new(50.0, 0.0, 40.0, 40.0),
+                Color::rgba(0.2, 0.3, 0.4, 1.0),
+            );
+            // Rounded card: must stay RoundedBox.
+            view.push_rect_styled(
+                Rect::new(100.0, 0.0, 80.0, 40.0),
+                Color::rgba(0.1, 0.1, 0.1, 0.9),
+                Some(crate::spatial_lens::glass::card_payload()),
+                Some(crate::spatial_lens::glass::SHELL_BORDER.packed()),
+            );
+        }
+        let mut gpu = Vec::new();
+        let mut spans = Vec::new();
+        pack_paint_to_gpu(&adapted, 400.0, 200.0, 0, &mut gpu, &mut spans, None);
+        assert_eq!(spans.len(), 3, "spans stay 1:1 with adapted prims");
+        assert_eq!(
+            spans[0].count, 0,
+            "invisible transparent rect emits 0 GPU prims"
+        );
+        assert_eq!(spans[1].count, 1);
+        assert_eq!(spans[2].count, 1);
+        assert_eq!(gpu.len(), 2);
+        assert_eq!(unpack_kind(gpu[0].panel_and_kind), UiPrimKind::FlatRect);
+        assert_eq!(unpack_kind(gpu[1].panel_and_kind), UiPrimKind::RoundedBox);
     }
 }

@@ -54,8 +54,42 @@ const MAX_PARTIAL_PRIM_RUNS: usize = 8;
 const BAKE_POOL: usize = 4;
 const BAKE_MAX_EDGE: u32 = 512;
 const BAKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Max edge for 1:1 physical-pixel surface cache textures (#574).
+const SURFACE_CACHE_MAX_EDGE: u32 = 4096;
 /// Reject near-singular panel poses for bake (avoid NaN VP polluting the slot).
 const BAKE_INV_DET_EPS: f32 = 1e-8;
+
+/// Cache identity for an offscreen panel surface texture (#574).
+///
+/// Generic over content — `SpatialLensGpu` owns texture allocation, baking, and
+/// compositing without knowing what UI lives inside the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceCacheKey {
+    pub content_id: u64,
+    pub epoch_a: u64,
+    pub epoch_b: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+struct SurfaceCacheSlot {
+    /// Keeps GPU allocation alive for views / bind groups.
+    #[allow(dead_code)]
+    texture: wgpu::Texture,
+    sample_view: wgpu::TextureView,
+    mip0_view: wgpu::TextureView,
+    /// Dedicated bake buffers (isolated from main-pass upload buffers).
+    bake_frame_buf: wgpu::Buffer,
+    bake_panel_buf: wgpu::Buffer,
+    bake_prim_buf: wgpu::Buffer,
+    bake_prim_cap: u64,
+    bake_bind_group: wgpu::BindGroup,
+    /// Display bind group referencing main `frame_buf`, `panel_buf`, `sample_view`, `bake_samp`.
+    display_bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+    key: Option<SurfaceCacheKey>,
+}
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -252,9 +286,12 @@ fn validate_wgsl_entries(source: &str, entries: &[&str]) -> Result<(), String> {
 }
 
 pub struct SpatialLensGpu {
+    surface_format: wgpu::TextureFormat,
     color_pipeline: wgpu::RenderPipeline,
     /// Same shaders as color; RGBA8 target, no depth (LOD1 bake · x0104).
     bake_pipeline: wgpu::RenderPipeline,
+    /// Same shaders as color; `surface_format` (sRGB-matched) target, no depth (#574).
+    surface_bake_pipeline: wgpu::RenderPipeline,
     lod1_pipeline: wgpu::RenderPipeline,
     lod2_pipeline: wgpu::RenderPipeline,
     depth_pipeline: wgpu::RenderPipeline,
@@ -305,6 +342,8 @@ pub struct SpatialLensGpu {
     screen_by_storage: Vec<bool>,
     /// Reused LOD1 panel indices (avoid per-frame alloc · x0104).
     lod1_scratch: Vec<usize>,
+    /// Dirty-gated 1:1 sRGB-matched offscreen surface cache (Desktop Dash static layer · #574).
+    surface_cache: Option<SurfaceCacheSlot>,
 }
 
 impl SpatialLensGpu {
@@ -544,6 +583,37 @@ impl SpatialLensGpu {
             cache: None,
         });
 
+        let surface_bake_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("spatial-lens-surface-cache-bake"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(VS_PRIM),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(FS_PRIM),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: surface_format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+
         let lod1_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("spatial-lens-lod1-plate"),
             source: wgpu::ShaderSource::Wgsl(lod1_plate_wgsl().into()),
@@ -698,7 +768,7 @@ impl SpatialLensGpu {
             ..Default::default()
         });
 
-        let frame_slot_cap = 4u64;
+        let frame_slot_cap = 16u64;
         let frame_buf = empty_uniform(
             device,
             "spatial-lens-frame",
@@ -717,8 +787,8 @@ impl SpatialLensGpu {
         let (tier2_dash_tex, tier2_dash_view) =
             create_tier2_atlas(device, queue, "spatial-lens-tier2-dash-atlas");
 
-        let panel_cap = 4u64;
-        let prim_cap = 256u64;
+        let panel_cap = 16u64;
+        let prim_cap = 2048u64;
         let panel_buf = empty_storage(
             device,
             "spatial-lens-panels",
@@ -754,8 +824,10 @@ impl SpatialLensGpu {
         );
 
         let mut gpu = Self {
+            surface_format,
             color_pipeline,
             bake_pipeline,
+            surface_bake_pipeline,
             lod1_pipeline,
             lod2_pipeline,
             depth_pipeline,
@@ -792,6 +864,7 @@ impl SpatialLensGpu {
             vp_by_storage: Vec::new(),
             screen_by_storage: Vec::new(),
             lod1_scratch: Vec::new(),
+            surface_cache: None,
         };
         // Pre-allocate bake pool at max edge so first LOD1 frame avoids stall.
         for _ in 0..BAKE_POOL {
@@ -987,12 +1060,234 @@ impl SpatialLensGpu {
                 &self.prim_buf,
                 atlas,
             );
-            // LOD1 display BGs reference frame/panel buffers.
+            // LOD1 / surface cache display BGs reference frame/panel buffers.
             for i in 0..self.bake_slots.len() {
                 self.rebuild_bake_display_bg(device, i);
             }
+            if let Some(slot) = self.surface_cache.as_mut() {
+                slot.display_bind_group = make_lod1_bind_group(
+                    device,
+                    &self.lod1_bgl,
+                    &self.frame_buf,
+                    &self.panel_buf,
+                    &slot.sample_view,
+                    &self.bake_samp,
+                );
+            }
         }
         rebuilt
+    }
+
+    /// True when the offscreen surface cache already holds an up-to-date bake for `key` (#574).
+    #[inline]
+    pub fn surface_cache_matches(&self, key: SurfaceCacheKey) -> bool {
+        surface_cache_slot_matches(
+            self.surface_cache
+                .as_ref()
+                .and_then(|s| s.key.map(|k| (k, s.width, s.height))),
+            key,
+        )
+    }
+
+    /// Bake `prims` into the sRGB-matched offscreen surface cache if `key` is dirty (#574).
+    ///
+    /// Clean frames return `true` immediately without touching GPU buffers or render passes.
+    /// The bake uses isolated storage/uniform buffers so main-pass `upload` never needs to
+    /// copy or compare these prims on clean frames.
+    /// Any failure or empty-prim input invalidates any previously cached key so stale frames
+    /// can never be composited.
+    pub fn ensure_surface_cache(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        header: &GpuPanelHeader,
+        prims: &[GpuUiPrim],
+        key: SurfaceCacheKey,
+    ) -> bool {
+        let Some((w, h)) = clamp_surface_cache_dims(key.width, key.height) else {
+            if let Some(slot) = self.surface_cache.as_mut() {
+                slot.key = None;
+            }
+            return false;
+        };
+        if prims.is_empty() {
+            if let Some(slot) = self.surface_cache.as_mut() {
+                slot.key = None;
+            }
+            return false;
+        }
+        if self.surface_cache_matches(key) {
+            return true;
+        }
+        let prim_count = prims.len() as u64;
+
+        let need_new_tex = self
+            .surface_cache
+            .as_ref()
+            .is_none_or(|s| s.width != w || s.height != h);
+        if need_new_tex {
+            let slot = self.create_surface_cache_slot(device, w, h, prim_count.max(512));
+            self.surface_cache = Some(slot);
+        } else if let Some(slot) = self.surface_cache.as_mut() {
+            if prim_count > slot.bake_prim_cap {
+                slot.bake_prim_cap = prim_count.next_power_of_two();
+                slot.bake_prim_buf = empty_storage(
+                    device,
+                    "spatial-lens-surface-cache-prims",
+                    slot.bake_prim_cap * std::mem::size_of::<GpuUiPrim>() as u64,
+                );
+                let atlas = AtlasBind {
+                    msdf_view: &self.msdf_view,
+                    msdf_samp: &self.msdf_samp,
+                    raster_view: &self.raster_view,
+                    tier2_view: &self.tier2_view,
+                    tier2_dash_view: &self.tier2_dash_view,
+                };
+                slot.bake_bind_group = make_bind_group(
+                    device,
+                    &self.bind_group_layout,
+                    &slot.bake_frame_buf,
+                    &slot.bake_panel_buf,
+                    &slot.bake_prim_buf,
+                    atlas,
+                );
+            }
+        }
+
+        let bake_header = GpuPanelHeader {
+            world_matrix: Mat4::IDENTITY.to_cols_array_2d(),
+            dimensions: header.dimensions,
+            prim_start_index: 0,
+            prim_count: prims.len() as u32,
+            lod_level: 0,
+            _pad: 0,
+        };
+        let Some(bake_vp) = bake_view_proj(&bake_header) else {
+            if let Some(slot) = self.surface_cache.as_mut() {
+                slot.key = None;
+            }
+            return false;
+        };
+        let uniforms = FrameUniforms {
+            view_proj: bake_vp.to_cols_array_2d(),
+            panel_index: 0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+        };
+
+        let Some(slot) = self.surface_cache.as_mut() else {
+            return false;
+        };
+        queue.write_buffer(&slot.bake_panel_buf, 0, bytemuck::bytes_of(&bake_header));
+        queue.write_buffer(&slot.bake_prim_buf, 0, bytemuck::cast_slice(prims));
+        queue.write_buffer(&slot.bake_frame_buf, 0, bytemuck::bytes_of(&uniforms));
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("spatial-lens-surface-cache-bake"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &slot.mip0_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.surface_bake_pipeline);
+            pass.set_bind_group(0, &slot.bake_bind_group, &[0]);
+            pass.draw(0..6, 0..prims.len() as u32);
+        }
+        slot.key = Some(key);
+        true
+    }
+
+    fn create_surface_cache_slot(
+        &self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        min_prim_cap: u64,
+    ) -> SurfaceCacheSlot {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("spatial-lens-surface-cache"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.surface_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let sample_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mip0_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("spatial-lens-surface-cache-mip0"),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let bake_prim_cap = min_prim_cap.max(1).next_power_of_two();
+        let bake_frame_buf = empty_uniform(
+            device,
+            "spatial-lens-surface-cache-frame",
+            FRAME_DYNAMIC_ALIGN,
+        );
+        let bake_panel_buf = empty_storage(
+            device,
+            "spatial-lens-surface-cache-panel",
+            std::mem::size_of::<GpuPanelHeader>() as u64,
+        );
+        let bake_prim_buf = empty_storage(
+            device,
+            "spatial-lens-surface-cache-prims",
+            bake_prim_cap * std::mem::size_of::<GpuUiPrim>() as u64,
+        );
+        let atlas = AtlasBind {
+            msdf_view: &self.msdf_view,
+            msdf_samp: &self.msdf_samp,
+            raster_view: &self.raster_view,
+            tier2_view: &self.tier2_view,
+            tier2_dash_view: &self.tier2_dash_view,
+        };
+        let bake_bind_group = make_bind_group(
+            device,
+            &self.bind_group_layout,
+            &bake_frame_buf,
+            &bake_panel_buf,
+            &bake_prim_buf,
+            atlas,
+        );
+        let display_bind_group = make_lod1_bind_group(
+            device,
+            &self.lod1_bgl,
+            &self.frame_buf,
+            &self.panel_buf,
+            &sample_view,
+            &self.bake_samp,
+        );
+        SurfaceCacheSlot {
+            texture,
+            sample_view,
+            mip0_view,
+            bake_frame_buf,
+            bake_panel_buf,
+            bake_prim_buf,
+            bake_prim_cap,
+            bake_bind_group,
+            display_bind_group,
+            width,
+            height,
+            key: None,
+        }
     }
 
     /// Upload Tier2 dirty patches (R8) from [`alchemy_ui_text::Tier2Atlas::take_dirty`].
@@ -1045,10 +1340,20 @@ impl SpatialLensGpu {
         view: Mat4,
         proj: Mat4,
     ) {
-        self.draw_with_overrides(encoder, queue, color_view, depth_view, view, proj, &[]);
+        self.draw_with_overrides(
+            encoder,
+            queue,
+            color_view,
+            depth_view,
+            view,
+            proj,
+            &[],
+            None,
+        );
     }
 
-    /// Same as [`Self::draw`], with per-panel `view_proj` overrides (Desktop screen-space · x00fa).
+    /// Same as [`Self::draw`], with per-panel `view_proj` overrides (Desktop screen-space · x00fa)
+    /// and an optional offscreen surface-cache composite panel (`surface_cache_panel`, #574).
     ///
     /// `panel_view_proj` entries are `(storage_index, view_proj)`. Overridden panels sort as
     /// nearest so they composite above world Spatial Lens boards in the same pass.
@@ -1062,6 +1367,7 @@ impl SpatialLensGpu {
         view: Mat4,
         proj: Mat4,
         panel_view_proj: &[(u32, Mat4)],
+        surface_cache_panel: Option<u32>,
     ) {
         if self.panels.is_empty() {
             return;
@@ -1164,13 +1470,21 @@ impl SpatialLensGpu {
 
         for &di in &self.draw_order {
             let panel = self.panels[di];
-            if !panel.draws_color() {
+            let uses_surface_cache = surface_cache_panel == Some(panel.storage_index)
+                && self.surface_cache.as_ref().is_some_and(|s| s.key.is_some());
+            if !uses_surface_cache && !panel.draws_color() {
                 // Empty LOD0: no color and no depth shell (avoid invisible world occluders).
                 continue;
             }
             let dyn_off = panel.storage_index * (FRAME_DYNAMIC_ALIGN as u32);
 
-            if panel.lod_level >= 2 {
+            if uses_surface_cache {
+                if let Some(slot) = &self.surface_cache {
+                    pass.set_bind_group(0, &slot.display_bind_group, &[dyn_off]);
+                    pass.set_pipeline(&self.lod1_pipeline);
+                    pass.draw(0..6, 0..1);
+                }
+            } else if panel.lod_level >= 2 {
                 pass.set_bind_group(0, &self.bind_group, &[dyn_off]);
                 pass.set_pipeline(&self.lod2_pipeline);
                 pass.draw(0..6, 0..1);
@@ -1196,9 +1510,18 @@ impl SpatialLensGpu {
 
             // Seal this panel's depth before the next (nearer) panel's color. Does not buy
             // translucent FS Early-Z under BTF; it keeps the depth buffer consistent (§3.1).
-            pass.set_bind_group(0, &self.bind_group, &[dyn_off]);
-            pass.set_pipeline(&self.depth_pipeline);
-            pass.draw(0..6, 0..1);
+            // Screen-space 2D overlays (Desktop Dash) composite last over the scene and need
+            // no depth seal (#574).
+            let is_screen = self
+                .screen_by_storage
+                .get(panel.storage_index as usize)
+                .copied()
+                .unwrap_or(false);
+            if !is_screen {
+                pass.set_bind_group(0, &self.bind_group, &[dyn_off]);
+                pass.set_pipeline(&self.depth_pipeline);
+                pass.draw(0..6, 0..1);
+            }
         }
     }
 
@@ -1466,8 +1789,33 @@ fn view_space_z(view: Mat4, world_pos: [f32; 3]) -> f32 {
     (view * Vec3::from_array(world_pos).extend(1.0)).z
 }
 
+/// Clamp surface cache dimensions to `[1, SURFACE_CACHE_MAX_EDGE]`; `0` in either axis is rejected.
+#[inline]
+fn clamp_surface_cache_dims(width: u32, height: u32) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some((
+        width.min(SURFACE_CACHE_MAX_EDGE),
+        height.min(SURFACE_CACHE_MAX_EDGE),
+    ))
+}
+
+/// Pure cache-hit predicate for [`SpatialLensGpu::surface_cache_matches`] (unit-testable headless).
+#[inline]
+fn surface_cache_slot_matches(
+    cached: Option<(SurfaceCacheKey, u32, u32)>,
+    key: SurfaceCacheKey,
+) -> bool {
+    let Some((w, h)) = clamp_surface_cache_dims(key.width, key.height) else {
+        return false;
+    };
+    cached.is_some_and(|(k, cw, ch)| k == key && cw == w && ch == h)
+}
+
 /// Sort `order` (indices into `panels`) back-to-front by view-space Z (far / more-negative first).
-/// `screen_by_storage[storage_index]` marks Desktop screen-space panels (sort as nearest).
+/// `screen_by_storage[storage_index]` marks Desktop screen-space panels (sort as nearest;
+/// multiple screen-space panels sort explicitly by ascending `storage_index` so static → HUD).
 fn sort_back_to_front_view_z(
     view: Mat4,
     panels: &[PanelDraw],
@@ -1486,7 +1834,8 @@ fn sort_back_to_front_view_z(
         match (a_screen, b_screen) {
             (true, false) => std::cmp::Ordering::Greater,
             (false, true) => std::cmp::Ordering::Less,
-            _ => {
+            (true, true) => panels[a].storage_index.cmp(&panels[b].storage_index),
+            (false, false) => {
                 let za = view_space_z(view, panels[a].world_pos);
                 let zb = view_space_z(view, panels[b].world_pos);
                 za.partial_cmp(&zb).unwrap_or(std::cmp::Ordering::Equal)
@@ -2238,5 +2587,89 @@ mod tests {
             vec![1, 0],
             "screen-space draws after world even if world_pos is farther"
         );
+    }
+
+    #[test]
+    fn screen_space_panels_sort_explicitly_by_storage_index() {
+        let view = Mat4::IDENTITY;
+        // Static layer (storage 1) must draw before HUD overlay (storage 2) even if world_pos differs.
+        let panels = [
+            PanelDraw {
+                storage_index: 2,
+                lod_level: 0,
+                prim_count: 10,
+                world_pos: [0.0, 0.0, -50.0],
+                bake_slot: None,
+            },
+            PanelDraw {
+                storage_index: 0,
+                lod_level: 0,
+                prim_count: 1,
+                world_pos: [0.0, 0.0, -1.0],
+                bake_slot: None,
+            },
+            PanelDraw {
+                storage_index: 1,
+                lod_level: 0,
+                prim_count: 0,
+                world_pos: [0.0, 0.0, -2.0],
+                bake_slot: None,
+            },
+        ];
+        let screen = [false, true, true];
+        let mut order = vec![0usize, 1, 2];
+        sort_back_to_front_view_z(view, &panels, &mut order, &screen);
+        let storage_order: Vec<u32> = order.iter().map(|&i| panels[i].storage_index).collect();
+        assert_eq!(
+            storage_order,
+            vec![0, 1, 2],
+            "world (0) first, then screen panels in ascending storage_index (1 -> 2)"
+        );
+    }
+
+    #[test]
+    fn surface_cache_dims_and_key_matching_cover_boundaries() {
+        assert_eq!(clamp_surface_cache_dims(0, 540), None);
+        assert_eq!(clamp_surface_cache_dims(960, 0), None);
+        assert_eq!(clamp_surface_cache_dims(960, 540), Some((960, 540)));
+        assert_eq!(
+            clamp_surface_cache_dims(8192, 5000),
+            Some((SURFACE_CACHE_MAX_EDGE, SURFACE_CACHE_MAX_EDGE))
+        );
+
+        let key = SurfaceCacheKey {
+            content_id: 1,
+            epoch_a: 2,
+            epoch_b: 3,
+            width: 960,
+            height: 540,
+        };
+        assert!(
+            !surface_cache_slot_matches(None, key),
+            "invalidated / empty cache never hits"
+        );
+        assert!(surface_cache_slot_matches(Some((key, 960, 540)), key));
+        assert!(
+            !surface_cache_slot_matches(Some((key, 1920, 1080)), key),
+            "backing texture size mismatch must miss"
+        );
+        assert!(
+            !surface_cache_slot_matches(
+                Some((key, 960, 540)),
+                SurfaceCacheKey { epoch_a: 99, ..key }
+            ),
+            "epoch change must miss"
+        );
+        let oversized = SurfaceCacheKey {
+            width: 8192,
+            height: 5000,
+            ..key
+        };
+        assert!(surface_cache_slot_matches(
+            Some((oversized, SURFACE_CACHE_MAX_EDGE, SURFACE_CACHE_MAX_EDGE)),
+            oversized
+        ));
+        let zero_w = SurfaceCacheKey { width: 0, ..key };
+        assert!(!surface_cache_slot_matches(Some((zero_w, 0, 540)), zero_w));
     }
 }

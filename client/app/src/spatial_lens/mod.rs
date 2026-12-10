@@ -32,7 +32,7 @@ pub use extract::{
     place_in_front_of_eye, row_is_live, scrub_selected_row, SpatialLensState,
 };
 pub use glass::GlassColor;
-pub use gpu::{SpatialLensGpu, Tier2GpuSlot};
+pub use gpu::{SpatialLensGpu, SurfaceCacheKey, Tier2GpuSlot};
 pub use hit::{canvas_uv_to_world_pos, pick_panel, ray_dash_canvas_uv};
 pub use laser::{
     HandLaserState, InteractionLaserConfig, LaserCursorKind, LaserFloatParam, QuadraticBezier3,

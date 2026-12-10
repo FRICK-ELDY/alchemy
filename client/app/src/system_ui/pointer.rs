@@ -292,11 +292,16 @@ impl SystemUi {
     }
 
     pub fn set_time_now(&mut self) {
+        let unix_sec = current_unix_sec();
+        if self.last_clock_unix_sec == unix_sec && !self.state.time_label.is_empty() {
+            return;
+        }
+        self.last_clock_unix_sec = unix_sec;
         let now = chrono_lite_now();
         if self.state.time_label != now {
             self.state.time_label = now;
             if self.state.open {
-                self.rebuild_chrome_only();
+                self.rebuild_hud_only();
             }
         }
     }
@@ -312,7 +317,7 @@ impl SystemUi {
             if self.state.fps_label != label {
                 self.state.fps_label = label;
                 if self.state.open {
-                    self.rebuild_chrome_only();
+                    self.rebuild_hud_only();
                 }
             }
         }

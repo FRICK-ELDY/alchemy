@@ -246,18 +246,6 @@ pub enum WidgetId {
     SettingsRoomId,
     SettingsJoinRoom,
     SettingsStartSession,
-    /// Hierarchy virtual lens (x0094).
-    HierarchyScrollUp,
-    HierarchyScrollDown,
-    HierarchyCollapse,
-    HierarchyRow0,
-    HierarchyRow1,
-    HierarchyRow2,
-    HierarchyRow3,
-    HierarchyRow4,
-    HierarchyRow5,
-    HierarchyRow6,
-    HierarchyRow7,
     /// Onboarding Step1 (connection list): FRICK public Connect.
     OperatorOfficial,
     /// Browse federation footer (Coming soon).
@@ -552,17 +540,6 @@ impl WidgetId {
             | Self::HomeStartSession
             | Self::SettingsJoinRoom
             | Self::SettingsStartSession
-            | Self::HierarchyScrollUp
-            | Self::HierarchyScrollDown
-            | Self::HierarchyCollapse
-            | Self::HierarchyRow0
-            | Self::HierarchyRow1
-            | Self::HierarchyRow2
-            | Self::HierarchyRow3
-            | Self::HierarchyRow4
-            | Self::HierarchyRow5
-            | Self::HierarchyRow6
-            | Self::HierarchyRow7
             | Self::OperatorOfficial
             | Self::OperatorFederation
             | Self::Step1LocaleToggle

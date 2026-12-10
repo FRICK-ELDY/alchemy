@@ -686,7 +686,7 @@ fn settings_category_switch_drops_text_focus_and_shows_each_category() {
             WidgetId::ServerOperatorToggle,
         ),
         (SettingsCategory::Safety, WidgetId::SettingsReportOpen),
-        (SettingsCategory::Debug, WidgetId::HierarchyScrollUp),
+        (SettingsCategory::Debug, WidgetId::SettingsRoomId),
     ];
     for (cat, probe) in probes {
         let btn = page_hit_rect(&ui, cat.widget_id()).expect("category button");

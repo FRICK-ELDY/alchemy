@@ -42,17 +42,6 @@ fn laser_float_widgets(param: LaserFloatParam) -> (WidgetId, WidgetId) {
     }
 }
 
-const HIERARCHY_ROW_IDS: [WidgetId; 8] = [
-    WidgetId::HierarchyRow0,
-    WidgetId::HierarchyRow1,
-    WidgetId::HierarchyRow2,
-    WidgetId::HierarchyRow3,
-    WidgetId::HierarchyRow4,
-    WidgetId::HierarchyRow5,
-    WidgetId::HierarchyRow6,
-    WidgetId::HierarchyRow7,
-];
-
 const SETTINGS_INPUT_DEVICE_IDS: [WidgetId; 8] = [
     WidgetId::SettingsInputDevice0,
     WidgetId::SettingsInputDevice1,
@@ -105,8 +94,8 @@ fn paint_settings_voice(
     y += SETTINGS_VOICE_TITLE_H;
 
     let talk_label = match v.talk_mode {
-        TalkMode::Toggle => "Talk mode: Toggle (click mic) — click for Hold (V / XR context)",
-        TalkMode::Hold => "Talk mode: Hold to talk (V / XR context) — click for Toggle",
+        TalkMode::Toggle => "Talk mode: Toggle (click mic) - click for Hold (V / XR context)",
+        TalkMode::Hold => "Talk mode: Hold to talk (V / XR context) - click for Toggle",
     };
     let talk = Rect::new(cx + 24.0, y, (cw - 48.0).min(640.0), 36.0);
     view.push_rect(
@@ -123,9 +112,9 @@ fn paint_settings_voice(
     y += SETTINGS_VOICE_TOGGLE_H;
 
     let test_label = if v.mic_test {
-        "Mic test: ON (local loopback — not sent)"
+        "Mic test: ON (local loopback - not sent)"
     } else {
-        "Mic test: OFF — click to hear yourself locally"
+        "Mic test: OFF - click to hear yourself locally"
     };
     let test = Rect::new(cx + 24.0, y, (cw - 48.0).min(520.0), 36.0);
     view.push_rect(test, state.interact(WidgetId::SettingsMicTestToggle, BTN));
@@ -485,7 +474,7 @@ fn paint_settings_connection(
     );
     conn_y += 20.0;
     let summary = format!(
-        "auth {}  ·  world {}\nassets {}  ·  relay {}",
+        "auth {}  |  world {}\nassets {}  |  relay {}",
         current_ep.auth_url, current_ep.world_url, current_ep.assets_url, current_ep.zenoh_connect
     );
     view.push_label(
@@ -775,7 +764,7 @@ fn paint_settings_connection(
             expand_custom(&state.custom_host)
         };
         let preview = format!(
-            "auth {}  ·  world {}  ·  assets {}  ·  relay {}",
+            "auth {}  |  world {}  |  assets {}  |  relay {}",
             preview_ep.auth_url,
             preview_ep.world_url,
             preview_ep.assets_url,
@@ -900,109 +889,7 @@ fn paint_settings_debug(
     y0: f32,
     cw: f32,
 ) {
-    let mut adv_y = y0;
-    view.push_label(
-        Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
-        "Hierarchy (Epoch)",
-        TEXT,
-        1.8,
-    );
-    let hier_up = Rect::new(cx + 24.0, adv_y + 26.0, 72.0, 28.0);
-    let hier_dn = Rect::new(cx + 104.0, adv_y + 26.0, 72.0, 28.0);
-    view.push_rect(hier_up, state.interact(WidgetId::HierarchyScrollUp, BTN));
-    view.push_label(
-        Rect::new(hier_up.x + 12.0, hier_up.y + 6.0, 48.0, 16.0),
-        "Up",
-        TEXT,
-        1.2,
-    );
-    view.register_hit(WidgetId::HierarchyScrollUp, hier_up);
-    view.push_rect(hier_dn, state.interact(WidgetId::HierarchyScrollDown, BTN));
-    view.push_label(
-        Rect::new(hier_dn.x + 8.0, hier_dn.y + 6.0, 56.0, 16.0),
-        "Down",
-        TEXT,
-        1.2,
-    );
-    view.register_hit(WidgetId::HierarchyScrollDown, hier_dn);
-    let collapse_armed = state
-        .hierarchy_selected
-        .and_then(|id| {
-            state
-                .hierarchy_rows
-                .iter()
-                .find(|r| r.row_id == id)
-                .map(|r| r.has_children)
-        })
-        .unwrap_or(false);
-    let hier_col = Rect::new(cx + 184.0, adv_y + 26.0, 110.0, 28.0);
-    if collapse_armed {
-        view.push_rect(hier_col, state.interact(WidgetId::HierarchyCollapse, BTN));
-        view.push_label(
-            Rect::new(hier_col.x + 8.0, hier_col.y + 6.0, 94.0, 16.0),
-            "Collapse",
-            TEXT,
-            1.2,
-        );
-        view.register_hit(WidgetId::HierarchyCollapse, hier_col);
-    } else {
-        view.push_rect(hier_col, BTN);
-        view.push_label(
-            Rect::new(hier_col.x + 8.0, hier_col.y + 6.0, 94.0, 16.0),
-            "Collapse",
-            MUTED,
-            1.2,
-        );
-    }
-
-    let mut hier_y = adv_y + 60.0;
-    let hier_row_h = 26.0;
-    if state.hierarchy_rows.is_empty() {
-        view.push_label(
-            Rect::new(cx + 24.0, hier_y, cw - 48.0, 18.0),
-            "No Epoch rows yet (join a Live room).",
-            MUTED,
-            1.0,
-        );
-        hier_y += 28.0;
-    } else {
-        for (i, row) in state.hierarchy_rows.iter().take(8).enumerate() {
-            let id = HIERARCHY_ROW_IDS[i];
-            let row_r = Rect::new(cx + 24.0, hier_y, cw - 48.0, hier_row_h);
-            let selected = state.hierarchy_selected == Some(row.row_id);
-            let base = if selected {
-                Color::rgba(0.22, 0.36, 0.30, 1.0)
-            } else {
-                BTN
-            };
-            view.push_rect(row_r, state.interact(id, base));
-            view.push_label(
-                Rect::new(cx + 36.0, hier_y + 4.0, cw - 72.0, 18.0),
-                row.label(),
-                TEXT,
-                0.95,
-            );
-            view.register_hit(id, row_r);
-            hier_y += hier_row_h + 3.0;
-        }
-    }
-    adv_y = hier_y + 8.0;
-
-    if !state.epoch_xray_text.is_empty() {
-        view.push_label(
-            Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),
-            "Tape X-Ray",
-            TEXT,
-            1.8,
-        );
-        view.push_label(
-            Rect::new(cx + 24.0, adv_y + 26.0, cw - 48.0, 88.0),
-            &state.epoch_xray_text,
-            MUTED,
-            0.95,
-        );
-        adv_y += 120.0;
-    }
+    let adv_y = y0;
 
     view.push_label(
         Rect::new(cx + 24.0, adv_y, cw - 48.0, 22.0),

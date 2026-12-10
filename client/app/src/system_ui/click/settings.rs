@@ -249,60 +249,6 @@ impl SystemUi {
                 self.rebuild();
                 UiAction::None
             }
-            WidgetId::HierarchyScrollUp => {
-                self.clear_settings_connection_focus();
-                self.state.hierarchy_scroll = self.state.hierarchy_scroll.saturating_sub(1);
-                // Surface: pull_hierarchy + pull_epoch_xray -> rebuild.
-                UiAction::HierarchyRelayout
-            }
-            WidgetId::HierarchyScrollDown => {
-                self.clear_settings_connection_focus();
-                self.state.hierarchy_scroll = self.state.hierarchy_scroll.saturating_add(1);
-                UiAction::HierarchyRelayout
-            }
-            WidgetId::HierarchyCollapse => {
-                self.clear_settings_connection_focus();
-                let Some(row) = self.state.hierarchy_selected else {
-                    return Some(UiAction::None);
-                };
-                let has_children = self
-                    .state
-                    .hierarchy_rows
-                    .iter()
-                    .find(|r| r.row_id == row)
-                    .is_some_and(|r| r.has_children);
-                if !has_children {
-                    return Some(UiAction::None);
-                }
-                UiAction::HierarchyCollapseToggle(row)
-            }
-            WidgetId::HierarchyRow0
-            | WidgetId::HierarchyRow1
-            | WidgetId::HierarchyRow2
-            | WidgetId::HierarchyRow3
-            | WidgetId::HierarchyRow4
-            | WidgetId::HierarchyRow5
-            | WidgetId::HierarchyRow6
-            | WidgetId::HierarchyRow7 => {
-                self.clear_settings_connection_focus();
-                let idx = match hit {
-                    WidgetId::HierarchyRow0 => 0,
-                    WidgetId::HierarchyRow1 => 1,
-                    WidgetId::HierarchyRow2 => 2,
-                    WidgetId::HierarchyRow3 => 3,
-                    WidgetId::HierarchyRow4 => 4,
-                    WidgetId::HierarchyRow5 => 5,
-                    WidgetId::HierarchyRow6 => 6,
-                    WidgetId::HierarchyRow7 => 7,
-                    _ => 0,
-                };
-                if let Some(row) = self.state.hierarchy_rows.get(idx) {
-                    self.state.hierarchy_selected = Some(row.row_id);
-                    UiAction::HierarchyRelayout
-                } else {
-                    UiAction::None
-                }
-            }
             _ => return None,
         })
     }

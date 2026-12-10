@@ -10,9 +10,11 @@ impl SystemUi {
         self.rebuild_dash(true);
     }
 
-    /// Clock / FPS: chrome view only. Keep page overlay if still valid (x00fb S2).
-    pub(super) fn rebuild_chrome_only(&mut self) {
-        self.rebuild_dash(false);
+    /// Clock / FPS / voice meter: dynamic HUD overlay only.
+    /// Does not touch `chrome_view_epoch` or `page_view_epoch` (#574).
+    pub(super) fn rebuild_hud_only(&mut self) {
+        build_chrome_hud_view(&mut self.hud_view, &self.state);
+        self.hud_view_epoch = self.hud_view_epoch.saturating_add(1);
     }
 
     pub(super) fn rebuild_dash(&mut self, rebuild_page_overlay: bool) {
@@ -24,6 +26,8 @@ impl SystemUi {
         let stale_room = self.state.tab == DashTab::Room && !self.state.room_tab_allowed();
         build_chrome_view(&mut self.chrome_view, &mut self.popup_view, &mut self.state);
         self.chrome_view_epoch = self.chrome_view_epoch.saturating_add(1);
+        build_chrome_hud_view(&mut self.hud_view, &self.state);
+        self.hud_view_epoch = self.hud_view_epoch.saturating_add(1);
         // Enter modal lives at the end of chrome and must win paint+hit. Page overlay
         // is skipped while enter is active (x00fb / x00fc). Mic-mode menu lives in
         // `popup_view` (packed after page). Rebuild when forced, empty, or kind
@@ -87,7 +91,7 @@ impl SystemUi {
         }
     }
 
-    /// Content key for Dash GPU pack reuse (issue #316).
+    /// Content key for Dash static GPU pack reuse (issue #316 / #574).
     pub fn dash_pack_key(
         &self,
         canvas_w: f32,
@@ -105,35 +109,78 @@ impl SystemUi {
         }
     }
 
-    /// Desktop screen pack: snaps chrome/page paint in place (x00fa). KB is XR-only.
-    ///
-    /// Prefer this over calling [`DashPanelPack::pack_dash_screen`] alone so hit=paint stays closed.
-    /// Clean frames reuse the previous GPU pack (issue #316).
-    pub fn pack_dash_screen(
+    /// Content key for the dynamic top-bar HUD overlay GPU pack (#574).
+    pub fn dash_hud_key(
+        &self,
+        canvas_w: f32,
+        canvas_h: f32,
+        width_m: f32,
+        height_m: f32,
+    ) -> DashHudKey {
+        DashHudKey {
+            hud_epoch: self.hud_view_epoch,
+            canvas_w,
+            canvas_h,
+            width_m,
+            height_m,
+        }
+    }
+
+    /// Offscreen surface cache key for Desktop Dash static layer (#574).
+    pub fn dash_static_surface_key(
+        &self,
+        canvas_w: f32,
+        canvas_h: f32,
+        width_px: u32,
+        height_px: u32,
+    ) -> crate::spatial_lens::SurfaceCacheKey {
+        let content_id = (u64::from(canvas_w.to_bits()) << 32) | u64::from(canvas_h.to_bits());
+        crate::spatial_lens::SurfaceCacheKey {
+            content_id,
+            epoch_a: self.chrome_view_epoch,
+            epoch_b: self.page_view_epoch,
+            width: width_px,
+            height: height_px,
+        }
+    }
+
+    /// Ensure Desktop static Dash (`chrome + page + popup`) is packed into `pack`'s static cache
+    /// with in-place pixel snapping and zero copy into `pack.prims` (#574).
+    pub fn ensure_dash_static_screen<'a>(
         &mut self,
-        pack: &mut DashPanelPack,
+        pack: &'a mut DashPanelPack,
+        canvas_w: f32,
+        canvas_h: f32,
+    ) -> (
+        crate::spatial_lens::GpuPanelHeader,
+        &'a [crate::spatial_lens::GpuUiPrim],
+    ) {
+        let key = self.dash_pack_key(canvas_w, canvas_h, canvas_w, canvas_h);
+        let (chrome, page, popup) = self.dash_pack_mut();
+        pack.ensure_dash_static_screen(chrome, canvas_w, canvas_h, page, popup, key)
+    }
+
+    /// Ensure Desktop dynamic HUD (`clock / FPS / voice meter`) is packed into `pack`'s HUD cache
+    /// with in-place pixel snapping and zero copy into `pack.prims` (#574).
+    pub fn ensure_dash_hud_screen<'a>(
+        &mut self,
+        pack: &'a mut DashPanelPack,
         canvas_w: f32,
         canvas_h: f32,
         panel_index: u16,
-        prim_start: u32,
-    ) -> bool {
-        let key = self.dash_pack_key(canvas_w, canvas_h, canvas_w, canvas_h);
-        let (chrome, page, popup) = self.dash_pack_mut();
-        pack.pack_dash_screen(
-            chrome,
-            canvas_w,
-            canvas_h,
-            page,
-            popup,
-            panel_index,
-            prim_start,
-            key,
-        )
+    ) -> &'a [crate::spatial_lens::GpuUiPrim] {
+        let key = self.dash_hud_key(canvas_w, canvas_h, canvas_w, canvas_h);
+        pack.ensure_dash_hud_screen(&mut self.hud_view, canvas_w, canvas_h, panel_index, key)
     }
 
-    /// Disjoint borrows for [`Self::pack_dash_screen`] (Desktop).
+    /// Shared ref to dynamic top-bar HUD overlay for XR Dash pack (#574).
+    pub fn dash_hud_ref(&self) -> Option<&AdaptedLayout> {
+        (!self.hud_view.paint.prims.is_empty()).then_some(&self.hud_view)
+    }
+
+    /// Disjoint borrows for [`Self::ensure_dash_static_screen`] (Desktop).
     ///
-    /// Not `pub`: callers must use [`Self::pack_dash_screen`] (Desktop) or [`Self::dash_pack_ref`] (XR).
+    /// Not `pub`: callers must use [`Self::ensure_dash_static_screen`] (Desktop) or [`Self::dash_pack_ref`] (XR).
     pub(super) fn dash_pack_mut(
         &mut self,
     ) -> (
