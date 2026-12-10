@@ -349,6 +349,32 @@ impl DashPanelPack {
             .map_or(&[][..], |c| c.prims.as_slice())
     }
 
+    /// Pack a transient Desktop screen-space overlay (e.g. ASCII HUD toast while Dash is closed)
+    /// into `self.prims` using Tier-1 MSDF glyphs only (does not touch Tier-2 atlases or
+    /// invalidate remote nameplate caches).
+    pub fn pack_screen_overlay(
+        &mut self,
+        layout: &AdaptedLayout,
+        canvas_w: f32,
+        canvas_h: f32,
+        panel_index: u16,
+    ) -> &[GpuUiPrim] {
+        self.prims.clear();
+        self.spans.clear();
+        if !layout.paint.prims.is_empty() {
+            pack_paint_to_gpu(
+                layout,
+                canvas_w,
+                canvas_h,
+                panel_index,
+                &mut self.prims,
+                &mut self.spans,
+                None,
+            );
+        }
+        self.prims.as_slice()
+    }
+
     /// Pack XR Dash static layer (`chrome + page + popup`) + dynamic HUD (`clock / FPS / meter`)
     /// into a single head-locked panel header and append prims directly into `upload_prims` (#574).
     ///

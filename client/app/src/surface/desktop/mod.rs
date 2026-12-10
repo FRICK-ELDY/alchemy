@@ -31,6 +31,7 @@
 //! yields no `DeviceEvent::MouseMotion`, so look appears dead.
 
 mod hotswitch_flow;
+mod hud_toast;
 #[cfg(windows)]
 mod ime_bridge_win;
 mod ime_flow;
@@ -210,6 +211,7 @@ impl DesktopGpu {
         dash_pack: &mut DashPanelPack,
         context_view: Option<&AdaptedLayout>,
         context_board: Option<(glam::Vec3, glam::Quat)>,
+        hud_toast: Option<&AdaptedLayout>,
         upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
         upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
         laser_draw: Option<LaserBeamDraw>,
@@ -333,6 +335,29 @@ impl DesktopGpu {
                 upload_headers.push(h);
             }
             upload_prims.extend_from_slice(&dash_pack.prims);
+        }
+
+        // Transient in-world HUD toast (Desktop 3D view only, e.g. Grab host reject · #407).
+        // Mutually exclusive with Dash top-bar HUD (`ui.state.open`), so reusing `dash_hud_storage`
+        // routes the toast through the same 2D screen-space override slot.
+        if !ui.state.open {
+            if let Some(toast) = hud_toast {
+                let hud_panel_index = upload_headers.len() as u16;
+                let hud_prim_start = upload_prims.len() as u32;
+                let toast_prims = dash_pack.pack_screen_overlay(toast, cw, ch, hud_panel_index);
+                if !toast_prims.is_empty() {
+                    dash_hud_storage = Some(upload_headers.len() as u32);
+                    upload_headers.push(crate::spatial_lens::GpuPanelHeader {
+                        world_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                        dimensions: [cw, ch, cw, ch],
+                        prim_start_index: hud_prim_start,
+                        prim_count: toast_prims.len() as u32,
+                        lod_level: 0,
+                        _pad: 0,
+                    });
+                    upload_prims.extend_from_slice(toast_prims);
+                }
+            }
         }
 
         // Official default nameplates (x0152 Phase 2): world-space boards, Dash-independent.
@@ -518,6 +543,8 @@ struct App {
     ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim>,
     /// Rate-limit "grab miss" logs.
     last_grab_miss_log: Option<std::time::Instant>,
+    /// Transient in-world HUD toast (Grab host reject / miss hint · #407).
+    hud_toast: hud_toast::HudToastState,
     /// Throttle Inspector `…/scrub` volatile puts (x012a · match Intent 30Hz).
     last_inspector_scrub_put: Option<std::time::Instant>,
     /// In-flight Auth HTTP (+ join) worker: `(auth_work_epoch, rx)` (x002e / x007c).
@@ -914,6 +941,7 @@ impl App {
         self.refresh_window_title();
         // Ownership edge: drop look / Grab and zero shared Intent (no ghost WASD/stick).
         self.clear_grab_attach(false);
+        self.hud_toast.clear();
         self.grab_down = false;
         self.keys_down.clear();
         // Held PTT must not survive Desktop↔XR ownership flips (x0152 Phase 2).
@@ -1721,13 +1749,25 @@ impl App {
             .lock()
             .ok()
             .is_some_and(|mut o| o.take_grab_rejected());
-        if just_rejected && self.held_grab.is_some() {
-            log::info!("desktop grab released (host reject)");
-            self.clear_grab_attach(false);
+        if just_rejected {
+            if self.held_grab.is_some() {
+                log::info!("desktop grab released (host reject)");
+                self.clear_grab_attach(false);
+            }
+            if !self.ui.state.open {
+                self.hud_toast.show_warning(
+                    hud_toast::GRAB_HOST_REJECT_MSG,
+                    hud_toast::GRAB_HOST_REJECT_DURATION,
+                    std::time::Instant::now(),
+                );
+            }
         }
         let button = self.grab_button_held();
         let may_start = desktop_grab_may_start(&mut self.grab_needs_release, button, just_rejected);
         if self.ui.state.open || !self.look_captured {
+            if self.ui.state.open {
+                self.hud_toast.clear();
+            }
             if self.held_grab.is_some() {
                 log::info!("desktop grab released (dash/look)");
                 self.clear_grab_attach(true);
@@ -1781,6 +1821,7 @@ impl App {
                             world_rot: rot,
                             start_xyz,
                         });
+                        self.hud_toast.clear();
                         log::info!("desktop grab begin entity={}", hit.entity_id);
                     } else if self
                         .shared
@@ -1790,6 +1831,11 @@ impl App {
                         .is_some_and(|mut o| o.take_grab_rejected())
                     {
                         self.grab_needs_release = true;
+                        self.hud_toast.show_warning(
+                            hud_toast::GRAB_HOST_REJECT_MSG,
+                            hud_toast::GRAB_HOST_REJECT_DURATION,
+                            std::time::Instant::now(),
+                        );
                         log::info!("desktop grab begin blocked (pending host reject)");
                     } else {
                         // Lock poison / transient false: leave needs_release alone; retry next tick.
@@ -1803,6 +1849,11 @@ impl App {
                         .unwrap_or(true);
                     if should_log {
                         self.last_grab_miss_log = Some(now);
+                        self.hud_toast.show_hint(
+                            hud_toast::GRAB_MISS_HINT_MSG,
+                            hud_toast::GRAB_MISS_HINT_DURATION,
+                            now,
+                        );
                         log::info!(
                             "desktop grab miss — aim at a grabbable box until it brightens, then hold LMB/RMB"
                         );
@@ -2761,6 +2812,15 @@ impl ApplicationHandler for App {
                 } else {
                     None
                 };
+                let hud_toast_layout = (!self.ui.state.open && self.owns_input())
+                    .then(|| {
+                        self.hud_toast.layout_at(
+                            std::time::Instant::now(),
+                            UI_CANVAS_W as f32,
+                            UI_CANVAS_H as f32,
+                        )
+                    })
+                    .flatten();
                 let rendered = if let Some(gpu) = self.gpu.as_mut() {
                     #[cfg(feature = "xr-emulator")]
                     let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
@@ -2774,6 +2834,7 @@ impl ApplicationHandler for App {
                         &mut self.dash_pack,
                         context_view,
                         context_board,
+                        hud_toast_layout,
                         &mut self.ui_upload_headers,
                         &mut self.ui_upload_prims,
                         laser_draw,
@@ -3155,6 +3216,7 @@ pub fn run(
         ui_upload_headers: Vec::new(),
         ui_upload_prims: Vec::new(),
         last_grab_miss_log: None,
+        hud_toast: hud_toast::HudToastState::default(),
         last_inspector_scrub_put: None,
         auth_job: None,
         waiting_session_job: None,
