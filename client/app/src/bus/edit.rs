@@ -194,7 +194,9 @@ pub(crate) fn spawn_reject_status(reason: u32) -> String {
     match reason {
         alchemy_protocol::edit_reject::AUTH => "spawn forbidden (403)".into(),
         alchemy_protocol::edit_reject::RATE => "spawn rate limited".into(),
-        alchemy_protocol::edit_reject::STALE_PRECONDITION => "spawn conflict (409)".into(),
+        alchemy_protocol::edit_reject::STALE_PRECONDITION => {
+            "spawn conflict — scene updated, try again".into()
+        }
         alchemy_protocol::edit_reject::WORLD => "spawn rejected by world".into(),
         alchemy_protocol::edit_reject::APPLY => "spawn apply failed — retry".into(),
         alchemy_protocol::edit_reject::PAYLOAD => "invalid spawn payload".into(),
@@ -273,7 +275,7 @@ mod tests {
         );
         assert_eq!(
             spawn_reject_status(alchemy_protocol::edit_reject::STALE_PRECONDITION),
-            "spawn conflict (409)"
+            "spawn conflict — scene updated, try again"
         );
         assert_eq!(
             spawn_reject_status(alchemy_protocol::edit_reject::WORLD),

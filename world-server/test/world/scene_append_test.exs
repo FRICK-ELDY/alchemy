@@ -102,15 +102,51 @@ defmodule World.SceneAppendTest do
              Rooms.append_scene_entry(room_id, %{"blake3" => @blake3}, 1, 0)
   end
 
-  test "append_scene_entry rejects duplicate blake3" do
+  test "append_scene_entry allows duplicate blake3 with distinct entity_ids" do
     assert {:ok, room_id, _, _} = Rooms.create("append-dup", @owner)
     assert {:ok, scene0} = Rooms.scene(room_id)
 
     assert {:ok, scene1} =
              Rooms.append_scene_entry(room_id, %{"blake3" => @blake3}, scene0["revision"], 0)
 
-    assert {:error, :duplicate_blake3} =
+    assert {:ok, scene2} =
              Rooms.append_scene_entry(room_id, %{"blake3" => @blake3}, scene1["revision"], 0)
+
+    matches = Enum.filter(scene2["entries"], fn e -> e["blake3"] == @blake3 end)
+    assert length(matches) == 2
+    [e1, e2] = matches
+    assert e1["entity_id"] != e2["entity_id"]
+  end
+
+  test "append_overlay_entry allows duplicate blake3 when already in canonical scene and overlay" do
+    assert {:ok, room_id, _, _} = Rooms.create("append-overlay-dup", @owner)
+    assert {:ok, scene0} = Rooms.scene(room_id)
+
+    assert {:ok, scene1} =
+             Rooms.append_scene_entry(room_id, %{"blake3" => @blake3}, scene0["revision"], 0)
+
+    assert {:ok, composed1} =
+             Rooms.append_overlay_entry(room_id, %{"blake3" => @blake3}, scene1["revision"], 0)
+
+    assert {:ok, composed2} =
+             Rooms.append_overlay_entry(room_id, %{"blake3" => @blake3}, scene1["revision"], 1)
+
+    matches1 = Enum.filter(composed1["entries"], fn e -> e["blake3"] == @blake3 end)
+    matches2 = Enum.filter(composed2["entries"], fn e -> e["blake3"] == @blake3 end)
+    assert length(matches1) == 2
+    assert length(matches2) == 3
+    ids = Enum.map(matches2, & &1["entity_id"])
+    assert length(Enum.uniq(ids)) == 3
+
+    assert {:ok, saved} =
+             Rooms.save_overlay_to_canonical(room_id, scene1["revision"], 2, %{
+               "spawns" => [%{"entity_id" => 99_999, "blake3" => @blake3}]
+             })
+
+    saved_matches = Enum.filter(saved["entries"], fn e -> e["blake3"] == @blake3 end)
+    assert length(saved_matches) == 4
+    saved_ids = Enum.map(saved_matches, & &1["entity_id"])
+    assert length(Enum.uniq(saved_ids)) == 4
   end
 
   test "append_scene_entry rejects invalid blake3" do

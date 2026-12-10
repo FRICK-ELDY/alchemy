@@ -66,7 +66,6 @@ defmodule WorldWeb.FallbackController do
     takeover_conflict: {:conflict, "takeover_conflict"},
     host_lease_conflict: {:conflict, "host_lease_conflict"},
     scene_revision_conflict: {:conflict, "scene_revision_conflict"},
-    duplicate_blake3: {:conflict, "duplicate_blake3"},
     # x0153: same (reporter, request_id) re-sent with different content
     request_id_conflict: {:conflict, "request_id_conflict"},
     # x0153: the case was closed by an operator (delete pending): a retry never resurrects it
