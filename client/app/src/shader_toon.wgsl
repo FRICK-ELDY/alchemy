@@ -1,0 +1,401 @@
+// Standard Toon (lilToon core) + backface-extruded Outline shader (R1-3).
+// Shares `@group(0)` (Uniforms + epoch_out) and `@group(2)` (FrameLights) verbatim with PBS.
+
+struct EpochRow {
+    pos: vec3<f32>,
+    teleport: f32,
+    rot: vec4<f32>,
+    scale: vec3<f32>,
+    row_id: u32,
+}
+
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    color: vec4<f32>,
+    scale_mul: vec3<f32>,
+    pack_index: u32,
+    extra_rot: vec4<f32>,
+    model_override: mat4x4<f32>,
+    // x = draw opacity 0..1 (screen-door dither), y = 1.0 if shader encodes Linear→sRGB.
+    opacity: vec4<f32>,
+    camera_pos: vec4<f32>,
+}
+
+struct MaterialToonUniform {
+    base_color_factor: vec4<f32>,
+    // xyz = 1st shade tint (Linear RGB), w = shade strength [0, 1].
+    shade_color: vec4<f32>,
+    // xyz = rim color (Linear RGB), w = rim power [0.5, 32].
+    rim_color: vec4<f32>,
+    // xyz = emissive radiance (Linear RGB), w = unused.
+    emissive_factor: vec4<f32>,
+    // xyz = outline color (Linear RGB), w = outline extrusion width in meters.
+    outline_color: vec4<f32>,
+    // x = shade_border [-1, 1], y = shade_blur [0.001, 1], z = rim_intensity, w = matcap_intensity.
+    toon_params: vec4<f32>,
+    // xyz = MatCap tint (Linear RGB), w = unused.
+    matcap_color: vec4<f32>,
+}
+
+struct WorldLightsUniform {
+    ambient_sky: vec4<f32>,
+    ambient_equator: vec4<f32>,
+    ambient_ground: vec4<f32>,
+    dir_direction: vec4<f32>,
+    dir_color_intensity: vec4<f32>,
+    params: vec4<u32>,
+}
+
+struct PunctualLight {
+    pos_range: vec4<f32>,
+    color_intensity: vec4<f32>,
+    dir_inner_cos: vec4<f32>,
+    params: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read> epoch_out: array<EpochRow>;
+@group(1) @binding(0) var base_color_tex: texture_2d<f32>;
+@group(1) @binding(1) var base_color_sampler: sampler;
+@group(1) @binding(2) var<uniform> material_toon: MaterialToonUniform;
+@group(1) @binding(3) var matcap_tex: texture_2d<f32>;
+@group(2) @binding(0) var<uniform> world_lights: WorldLightsUniform;
+@group(2) @binding(1) var<storage, read> punctual_lights: array<PunctualLight>;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) tangent: vec4<f32>,
+    @location(3) uv0: vec2<f32>,
+}
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_normal: vec3<f32>,
+    @location(1) uv0: vec2<f32>,
+    @location(2) world_pos: vec3<f32>,
+}
+
+fn normal_matrix_3x3(m: mat4x4<f32>) -> mat3x3<f32> {
+    let raw0 = m[0].xyz;
+    let raw1 = m[1].xyz;
+    let raw2 = m[2].xyz;
+    let max_len2 = max(dot(raw0, raw0), max(dot(raw1, raw1), dot(raw2, raw2)));
+    if (max_len2 < 1e-24) {
+        return mat3x3<f32>(
+            vec3<f32>(1.0, 0.0, 0.0),
+            vec3<f32>(0.0, 1.0, 0.0),
+            vec3<f32>(0.0, 0.0, 1.0),
+        );
+    }
+    let inv_scale = inverseSqrt(max_len2);
+    let c0 = raw0 * inv_scale;
+    let c1 = raw1 * inv_scale;
+    let c2 = raw2 * inv_scale;
+    return mat3x3<f32>(cross(c1, c2), cross(c2, c0), cross(c0, c1));
+}
+
+fn safe_normalize(v: vec3<f32>) -> vec3<f32> {
+    let len2 = dot(v, v);
+    if (len2 < 1e-12) {
+        return vec3<f32>(0.0, 1.0, 0.0);
+    }
+    return v * inverseSqrt(len2);
+}
+
+fn quat_to_mat3(q: vec4<f32>) -> mat3x3<f32> {
+    let len2 = dot(q, q);
+    if (len2 < 1e-12) {
+        return mat3x3<f32>(
+            vec3<f32>(1.0, 0.0, 0.0),
+            vec3<f32>(0.0, 1.0, 0.0),
+            vec3<f32>(0.0, 0.0, 1.0),
+        );
+    }
+    let n = q * inverseSqrt(len2);
+    let x = n.x;
+    let y = n.y;
+    let z = n.z;
+    let w = n.w;
+    let x2 = x + x;
+    let y2 = y + y;
+    let z2 = z + z;
+    let xx = x * x2;
+    let xy = x * y2;
+    let xz = x * z2;
+    let yy = y * y2;
+    let yz = y * z2;
+    let zz = z * z2;
+    let wx = w * x2;
+    let wy = w * y2;
+    let wz = w * z2;
+    return mat3x3<f32>(
+        vec3<f32>(1.0 - (yy + zz), xy + wz, xz - wy),
+        vec3<f32>(xy - wz, 1.0 - (xx + zz), yz + wx),
+        vec3<f32>(xz + wy, yz - wx, 1.0 - (xx + yy)),
+    );
+}
+
+fn trs_model(pos: vec3<f32>, rot: vec4<f32>, scale: vec3<f32>) -> mat4x4<f32> {
+    let r = quat_to_mat3(rot);
+    return mat4x4<f32>(
+        vec4<f32>(r[0] * scale.x, 0.0),
+        vec4<f32>(r[1] * scale.y, 0.0),
+        vec4<f32>(r[2] * scale.z, 0.0),
+        vec4<f32>(pos, 1.0),
+    );
+}
+
+fn quat_mul(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    );
+}
+
+fn resolve_model() -> mat4x4<f32> {
+    if (uniforms.pack_index == 0xffffffffu) {
+        return uniforms.model_override;
+    }
+    let row = epoch_out[uniforms.pack_index];
+    var scale = row.scale;
+    if (dot(scale, scale) < 1e-12) {
+        scale = vec3<f32>(1.0, 1.0, 1.0);
+    }
+    scale = scale * uniforms.scale_mul;
+    let rot = quat_mul(row.rot, uniforms.extra_rot);
+    return trs_model(row.pos, rot, scale);
+}
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    let model = resolve_model();
+    let world_p = model * vec4<f32>(in.position, 1.0);
+    out.clip_position = uniforms.view_proj * world_p;
+    out.world_pos = world_p.xyz;
+    let n_mat = normal_matrix_3x3(model);
+    out.world_normal = safe_normalize(n_mat * in.normal);
+    out.uv0 = in.uv0;
+    return out;
+}
+
+// Backface-extruded Outline vertex stage (rendered with Front face culling).
+@vertex
+fn vs_outline(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    let model = resolve_model();
+    let world_p = model * vec4<f32>(in.position, 1.0);
+    let n_mat = normal_matrix_3x3(model);
+    let det_sign = select(1.0, -1.0, dot(model[0].xyz, cross(model[1].xyz, model[2].xyz)) < 0.0);
+    let world_n = safe_normalize(n_mat * in.normal) * det_sign;
+    let width = clamp(material_toon.outline_color.w, 0.0, 0.25);
+    let extruded = world_p.xyz + world_n * width;
+    out.clip_position = uniforms.view_proj * vec4<f32>(extruded, 1.0);
+    out.world_pos = extruded;
+    out.world_normal = world_n;
+    out.uv0 = in.uv0;
+    return out;
+}
+
+fn bayer4(p: vec2<u32>) -> f32 {
+    let x = p.x & 3u;
+    let y = p.y & 3u;
+    var m = array<f32, 16>(
+        0.0, 8.0, 2.0, 10.0,
+        12.0, 4.0, 14.0, 6.0,
+        3.0, 11.0, 1.0, 9.0,
+        15.0, 7.0, 13.0, 5.0,
+    );
+    return (m[y * 4u + x] + 0.5) / 16.0;
+}
+
+fn linear_to_srgb_channel(c: f32) -> f32 {
+    let x = clamp(c, 0.0, 1.0);
+    if (x <= 0.0031308) {
+        return x * 12.92;
+    }
+    return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+fn linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        linear_to_srgb_channel(rgb.r),
+        linear_to_srgb_channel(rgb.g),
+        linear_to_srgb_channel(rgb.b),
+    );
+}
+
+fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
+    let v = clamp(x, vec3<f32>(0.0), vec3<f32>(65504.0));
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((v * (a * v + b)) / (v * (c * v + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn eval_ambient_linear(n: vec3<f32>) -> vec3<f32> {
+    if (world_lights.params.x == 0u) {
+        return world_lights.ambient_sky.rgb;
+    }
+    let up = clamp(n.y, -1.0, 1.0);
+    if (up >= 0.0) {
+        return mix(world_lights.ambient_equator.rgb, world_lights.ambient_sky.rgb, up);
+    }
+    return mix(world_lights.ambient_equator.rgb, world_lights.ambient_ground.rgb, -up);
+}
+
+fn punctual_attenuation(dist: f32, range: f32) -> f32 {
+    let r = max(range, 1e-3);
+    let ratio = dist / r;
+    let ratio2 = ratio * ratio;
+    let window = max(1.0 - ratio2 * ratio2, 0.0);
+    return (window * window) / max(dist * dist, 1e-4);
+}
+
+// Compute Toon 1st-shade ramp in [0, 1] from signed N·L.
+fn toon_ramp(ndotl_signed: f32, border: f32, blur: f32) -> f32 {
+    let half_blur = max(blur, 0.001) * 0.5;
+    return smoothstep(border - half_blur, border + half_blur, ndotl_signed);
+}
+
+// View-aligned spherical MatCap UV from world normal and view direction.
+// Inset slightly from [0, 1] edges to avoid wrap-around bleeding on shared Repeat sampler.
+fn matcap_uv(n: vec3<f32>, v: vec3<f32>) -> vec2<f32> {
+    let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(v.y) > 0.99);
+    let right = safe_normalize(cross(up_ref, v));
+    let up = cross(v, right);
+    let nx = dot(n, right);
+    let ny = dot(n, up);
+    return clamp(vec2<f32>(nx * 0.5 + 0.5, 0.5 - ny * 0.5), vec2<f32>(0.01), vec2<f32>(0.99));
+}
+
+struct SurfaceToon {
+    base_color: vec3<f32>,
+    shade_tint: vec3<f32>,
+    shade_strength: f32,
+    shade_border: f32,
+    shade_blur: f32,
+    rim_color: vec3<f32>,
+    rim_power: f32,
+    rim_intensity: f32,
+    matcap_sample: vec3<f32>,
+    matcap_intensity: f32,
+    emissive: vec3<f32>,
+}
+
+// Standard Toon (lilToon core) lighting against FrameLights (R1-3).
+fn eval_toon_lighting(
+    surface: SurfaceToon,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    world_pos: vec3<f32>,
+) -> vec3<f32> {
+    let shaded_base = mix(surface.base_color, surface.base_color * surface.shade_tint, surface.shade_strength);
+
+    // Primary Directional light with 1st-shade ramp.
+    let dir_l = safe_normalize(world_lights.dir_direction.xyz);
+    let dir_ramp = toon_ramp(dot(n, dir_l), surface.shade_border, surface.shade_blur);
+    let dir_albedo = mix(shaded_base, surface.base_color, dir_ramp);
+    let dir_radiance = world_lights.dir_color_intensity.rgb * world_lights.dir_color_intensity.w;
+    var color = dir_albedo * dir_radiance + surface.base_color * eval_ambient_linear(n);
+
+    // Local Punctual lights (Point / Spot) using the same FrameLights contract.
+    let light_count = min(world_lights.params.y, arrayLength(&punctual_lights));
+    for (var i = 0u; i < light_count; i = i + 1u) {
+        let light = punctual_lights[i];
+        let to_light = light.pos_range.xyz - world_pos;
+        let dist2 = dot(to_light, to_light);
+        let range = light.pos_range.w;
+        if (dist2 >= range * range) {
+            continue;
+        }
+        let dist = sqrt(max(dist2, 1e-8));
+        let l = to_light / dist;
+        var atten = punctual_attenuation(dist, range);
+        if (light.params.x >= 0.5) {
+            let spot_dir = safe_normalize(light.dir_inner_cos.xyz);
+            let cos_angle = dot(-l, spot_dir);
+            let inner_cos = light.dir_inner_cos.w;
+            let outer_cos = light.params.y;
+            let denom = max(inner_cos - outer_cos, 1e-4);
+            let cone = clamp((cos_angle - outer_cos) / denom, 0.0, 1.0);
+            atten = atten * cone * cone;
+        }
+        let p_ramp = toon_ramp(dot(n, l), surface.shade_border, surface.shade_blur);
+        let p_radiance = light.color_intensity.rgb * (light.color_intensity.w * atten * p_ramp);
+        color = color + surface.base_color * p_radiance;
+    }
+
+    // Fresnel Rim light.
+    let ndotv = clamp(dot(n, v), 0.0, 1.0);
+    let rim = pow(1.0 - ndotv, surface.rim_power) * surface.rim_intensity;
+    color = color + surface.rim_color * rim;
+
+    // Additive MatCap highlight.
+    color = color + surface.matcap_sample * surface.matcap_intensity;
+
+    return color + surface.emissive;
+}
+
+@fragment
+fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    // Sample textures in uniform control flow BEFORE non-uniform screen-door discard.
+    let tex_linear = textureSample(base_color_tex, base_color_sampler, in.uv0).rgb;
+    let n_raw = safe_normalize(in.world_normal);
+    let n = select(-n_raw, n_raw, is_front);
+    let v = safe_normalize(uniforms.camera_pos.xyz - in.world_pos);
+    let mc_uv = matcap_uv(n, v);
+    let matcap_linear = textureSample(matcap_tex, base_color_sampler, mc_uv).rgb * material_toon.matcap_color.rgb;
+
+    let opacity = uniforms.opacity.x;
+    if (opacity < 1.0) {
+        let p = vec2<u32>(u32(in.clip_position.x), u32(in.clip_position.y));
+        if (opacity <= bayer4(p)) {
+            discard;
+        }
+    }
+
+    var surface: SurfaceToon;
+    surface.base_color = uniforms.color.rgb * material_toon.base_color_factor.rgb * tex_linear;
+    surface.shade_tint = clamp(material_toon.shade_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    surface.shade_strength = clamp(material_toon.shade_color.w, 0.0, 1.0);
+    surface.shade_border = clamp(material_toon.toon_params.x, -1.0, 1.0);
+    surface.shade_blur = clamp(material_toon.toon_params.y, 0.001, 1.0);
+    surface.rim_color = max(material_toon.rim_color.rgb, vec3<f32>(0.0));
+    surface.rim_power = clamp(material_toon.rim_color.w, 0.5, 32.0);
+    surface.rim_intensity = clamp(material_toon.toon_params.z, 0.0, 4.0);
+    surface.matcap_sample = matcap_linear;
+    surface.matcap_intensity = clamp(material_toon.toon_params.w, 0.0, 2.0);
+    surface.emissive = max(material_toon.emissive_factor.rgb, vec3<f32>(0.0));
+
+    let hdr_linear = eval_toon_lighting(surface, n, v, in.world_pos);
+    var out_rgb = aces_tonemap(hdr_linear);
+    if (uniforms.opacity.y > 0.5) {
+        out_rgb = linear_to_srgb(out_rgb);
+    }
+    return vec4<f32>(out_rgb, uniforms.color.a);
+}
+
+@fragment
+fn fs_outline(in: VertexOutput) -> @location(0) vec4<f32> {
+    if (material_toon.outline_color.w <= 0.0) {
+        discard;
+    }
+    let opacity = uniforms.opacity.x;
+    if (opacity < 1.0) {
+        let p = vec2<u32>(u32(in.clip_position.x), u32(in.clip_position.y));
+        if (opacity <= bayer4(p)) {
+            discard;
+        }
+    }
+    var out_rgb = aces_tonemap(max(material_toon.outline_color.rgb, vec3<f32>(0.0)));
+    if (uniforms.opacity.y > 0.5) {
+        out_rgb = linear_to_srgb(out_rgb);
+    }
+    return vec4<f32>(out_rgb, uniforms.color.a);
+}

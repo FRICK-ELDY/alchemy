@@ -2567,6 +2567,18 @@ pub struct SceneGpu {
     default_white_bg: wgpu::BindGroup,
     /// Standard PBS material uniform buffer (`@group(1) @binding(2)`, R1-2).
     material_pbs_gpu: crate::material::MaterialPbsGpu,
+    /// Standard Toon (lilToon core) pipeline & backface-extruded Outline pipeline (R1-3).
+    /// Shares `@group(0)` and `@group(2)` (`FrameLights`) with the PBS `pipeline`.
+    #[allow(dead_code)] // Dispatched per-entity when Material component lands in R1-4.
+    toon_pipeline: wgpu::RenderPipeline,
+    #[allow(dead_code)] // Dispatched per-entity when Material component lands in R1-4.
+    toon_outline_pipeline: wgpu::RenderPipeline,
+    #[allow(dead_code)] // Used for per-mesh Toon material bind groups in R1-4.
+    toon_material_bgl: wgpu::BindGroupLayout,
+    #[allow(dead_code)] // Updated via `upload()` in R1-4 Inspector/Material sync.
+    material_toon_gpu: crate::material::MaterialToonGpu,
+    #[allow(dead_code)] // Default Toon bind group (1x1 white baseColor + MatCap).
+    toon_default_bg: wgpu::BindGroup,
     /// Unified `@group(2)` FrameLights GPU buffers & bind group (R1-1).
     frame_lights_gpu: crate::lighting::FrameLightsGpu,
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
@@ -2731,6 +2743,216 @@ impl SceneGpu {
             multiview: None,
             cache: None,
         });
+
+        // Standard Toon (lilToon core) + backface-extruded Outline pipelines (R1-3).
+        // Shares `@group(0)` (Uniforms + epoch_out) and `@group(2)` (FrameLights) with PBS.
+        let toon_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("world-toon-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader_toon.wgsl").into()),
+        });
+
+        let toon_material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material-toon-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                            crate::material::MaterialToonUniform,
+                        >()
+                            as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let material_toon_gpu = crate::material::MaterialToonGpu::new(
+            &device,
+            &queue,
+            crate::material::MaterialToonUniform::default(),
+        );
+
+        let toon_white_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("toon-default-white-tex"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &toon_white_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let toon_white_view = toon_white_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let toon_default_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("toon-default-bg"),
+            layout: &toon_material_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&toon_white_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&base_color_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: material_toon_gpu.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&toon_white_view),
+                },
+            ],
+        });
+
+        let toon_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("toon-pipeline-layout"),
+            bind_group_layouts: &[
+                &bind_group_layout,
+                &toon_material_bgl,
+                &frame_lights_gpu.bgl,
+            ],
+            push_constant_ranges: &[],
+        });
+
+        let mesh_vertex_attrs = wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x4,
+            3 => Float32x2,
+        ];
+        let mesh_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<MeshVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &mesh_vertex_attrs,
+        };
+
+        let toon_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("toon-mesh-pipeline"),
+            layout: Some(&toon_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &toon_shader,
+                entry_point: Some("vs_main"),
+                buffers: std::slice::from_ref(&mesh_vertex_layout),
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &toon_shader,
+                entry_point: Some("fs_toon"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let toon_outline_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("toon-outline-pipeline"),
+                layout: Some(&toon_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &toon_shader,
+                    entry_point: Some("vs_outline"),
+                    buffers: std::slice::from_ref(&mesh_vertex_layout),
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &toon_shader,
+                    entry_point: Some("fs_outline"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: surface_format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: Some(wgpu::Face::Front),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
 
         // Boot / Leave empty shell: no world GLB until Manifest remount upserts (#354).
         let empty_shell = mesh.indices.is_empty();
@@ -2909,6 +3131,11 @@ impl SceneGpu {
             base_color_sampler,
             default_white_bg,
             material_pbs_gpu,
+            toon_pipeline,
+            toon_outline_pipeline,
+            toon_material_bgl,
+            material_toon_gpu,
+            toon_default_bg,
             frame_lights_gpu,
             epoch_entity_pack: HashMap::new(),
         })
@@ -3844,6 +4071,51 @@ mod uniforms_layout_tests {
         Validator::new(ValidationFlags::all(), Capabilities::all())
             .validate(&module)
             .expect("shader.wgsl validates");
+    }
+
+    /// Standard Toon + Outline shader (R1-3) must stay valid WGSL and share `@group(0)` and
+    /// `@group(2)` (`FrameLights`) bindings verbatim with PBS (`shader.wgsl`).
+    #[test]
+    fn toon_shader_parses_and_shares_frame_lights_bindings() {
+        use std::collections::BTreeSet;
+        use wgpu::naga::{
+            front::wgsl,
+            valid::{Capabilities, ValidationFlags, Validator},
+        };
+        let pbs = wgsl::parse_str(include_str!("shader.wgsl")).expect("shader.wgsl parses");
+        let toon =
+            wgsl::parse_str(include_str!("shader_toon.wgsl")).expect("shader_toon.wgsl parses");
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&toon)
+            .expect("shader_toon.wgsl validates");
+
+        let entry_names: BTreeSet<&str> =
+            toon.entry_points.iter().map(|e| e.name.as_str()).collect();
+        for expected in ["vs_main", "fs_toon", "vs_outline", "fs_outline"] {
+            assert!(
+                entry_names.contains(expected),
+                "shader_toon.wgsl missing entry point `{expected}`"
+            );
+        }
+
+        let shared_bindings = |m: &wgpu::naga::Module| -> BTreeSet<(u32, u32, String)> {
+            m.global_variables
+                .iter()
+                .filter_map(|(_, gv)| {
+                    let b = gv.binding.as_ref()?;
+                    if b.group == 0 || b.group == 2 {
+                        Some((b.group, b.binding, format!("{:?}", gv.space)))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(
+            shared_bindings(&pbs),
+            shared_bindings(&toon),
+            "PBS and Toon must share @group(0) and @group(2) (FrameLights) bindings & address spaces"
+        );
     }
 
     #[test]
