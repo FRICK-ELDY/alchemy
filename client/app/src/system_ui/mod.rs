@@ -216,6 +216,8 @@ pub enum UiAction {
     HotswitchAutoChanged,
     /// Settings: Server Operator toggled (persist to onboarding prefs).
     ServerOperatorChanged,
+    /// Settings: Desktop idle controls hint HUD toggled (persist to onboarding prefs - #361).
+    DesktopHudHelpChanged,
     /// Settings Laser knobs changed (persist to laser prefs - x00ee).
     LaserConfigChanged,
     /// Inventory: tab opened - Drive list + scene mesh sync (#431).

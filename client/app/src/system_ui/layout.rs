@@ -193,12 +193,15 @@ pub enum WidgetId {
     LaserPrimaryMinInc,
     /// Settings left-pane category buttons.
     SettingsCatLocomotion,
+    SettingsCatInterface,
     SettingsCatLaser,
     SettingsCatVoice,
     SettingsCatConnection,
     SettingsCatServerOperator,
     SettingsCatSafety,
     SettingsCatDebug,
+    /// Settings Interface: toggle Desktop 3D idle controls hint HUD (#361).
+    SettingsDesktopHudHelpToggle,
     /// Settings panel scrollbar track (overflow above bottom tabs).
     SettingsScrollTrack,
     /// Settings panel scrollbar thumb (drag to scroll).
@@ -510,12 +513,14 @@ impl WidgetId {
             | Self::LaserPrimaryMinDec
             | Self::LaserPrimaryMinInc
             | Self::SettingsCatLocomotion
+            | Self::SettingsCatInterface
             | Self::SettingsCatLaser
             | Self::SettingsCatVoice
             | Self::SettingsCatConnection
             | Self::SettingsCatServerOperator
             | Self::SettingsCatSafety
             | Self::SettingsCatDebug
+            | Self::SettingsDesktopHudHelpToggle
             | Self::HomeRememberMe
             | Self::HomeTosAgreed
             | Self::HomeModeLogin

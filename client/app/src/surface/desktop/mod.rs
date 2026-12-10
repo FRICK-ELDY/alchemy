@@ -31,6 +31,7 @@
 //! yields no `DeviceEvent::MouseMotion`, so look appears dead.
 
 mod hotswitch_flow;
+mod hud_help;
 mod hud_toast;
 #[cfg(windows)]
 mod ime_bridge_win;
@@ -145,6 +146,33 @@ struct DesktopGpu {
     emu_blit: Option<crate::surface::xr_emu::EmuBlitPipeline>,
 }
 
+fn push_screen_overlay_panel(
+    dash_pack: &mut DashPanelPack,
+    layout: &AdaptedLayout,
+    cw: f32,
+    ch: f32,
+    upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
+    upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
+) -> Option<u32> {
+    let panel_index = upload_headers.len() as u16;
+    let prim_start = upload_prims.len() as u32;
+    let prims = dash_pack.pack_screen_overlay(layout, cw, ch, panel_index);
+    if prims.is_empty() {
+        return None;
+    }
+    let storage_index = upload_headers.len() as u32;
+    upload_headers.push(crate::spatial_lens::GpuPanelHeader {
+        world_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
+        dimensions: [cw, ch, cw, ch],
+        prim_start_index: prim_start,
+        prim_count: prims.len() as u32,
+        lod_level: 0,
+        _pad: 0,
+    });
+    upload_prims.extend_from_slice(prims);
+    Some(storage_index)
+}
+
 impl DesktopGpu {
     async fn new(
         window: Arc<Window>,
@@ -212,6 +240,7 @@ impl DesktopGpu {
         context_view: Option<&AdaptedLayout>,
         context_board: Option<(glam::Vec3, glam::Quat)>,
         hud_toast: Option<&AdaptedLayout>,
+        hud_help: Option<&AdaptedLayout>,
         upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
         upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
         laser_draw: Option<LaserBeamDraw>,
@@ -263,6 +292,7 @@ impl DesktopGpu {
         let fb_h = self.config.height as f32;
         let mut dash_static_storage: Option<u32> = None;
         let mut dash_hud_storage: Option<u32> = None;
+        let mut hud_help_storage: Option<u32> = None;
         let mut pending_surface_bake: Option<(
             crate::spatial_lens::GpuPanelHeader,
             crate::spatial_lens::SurfaceCacheKey,
@@ -337,26 +367,31 @@ impl DesktopGpu {
             upload_prims.extend_from_slice(&dash_pack.prims);
         }
 
-        // Transient in-world HUD toast (Desktop 3D view only, e.g. Grab host reject · #407).
-        // Mutually exclusive with Dash top-bar HUD (`ui.state.open`), so reusing `dash_hud_storage`
-        // routes the toast through the same 2D screen-space override slot.
+        // Transient in-world HUD overlays (Desktop 3D view only):
+        // - Toast (Grab host reject / miss hint · #407)
+        // - Idle controls hint (`[Esc] Menu` after 3s idle · #361)
+        // Both are mutually exclusive with Dash (`ui.state.open`) and use dedicated
+        // screen-space override slots so they never collide with each other.
         if !ui.state.open {
             if let Some(toast) = hud_toast {
-                let hud_panel_index = upload_headers.len() as u16;
-                let hud_prim_start = upload_prims.len() as u32;
-                let toast_prims = dash_pack.pack_screen_overlay(toast, cw, ch, hud_panel_index);
-                if !toast_prims.is_empty() {
-                    dash_hud_storage = Some(upload_headers.len() as u32);
-                    upload_headers.push(crate::spatial_lens::GpuPanelHeader {
-                        world_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
-                        dimensions: [cw, ch, cw, ch],
-                        prim_start_index: hud_prim_start,
-                        prim_count: toast_prims.len() as u32,
-                        lod_level: 0,
-                        _pad: 0,
-                    });
-                    upload_prims.extend_from_slice(toast_prims);
-                }
+                dash_hud_storage = push_screen_overlay_panel(
+                    dash_pack,
+                    toast,
+                    cw,
+                    ch,
+                    upload_headers,
+                    upload_prims,
+                );
+            }
+            if let Some(help) = hud_help {
+                hud_help_storage = push_screen_overlay_panel(
+                    dash_pack,
+                    help,
+                    cw,
+                    ch,
+                    upload_headers,
+                    upload_prims,
+                );
             }
         }
 
@@ -455,13 +490,17 @@ impl DesktopGpu {
                 upload_prims,
             );
             let dash_vp = desktop_dash_view_proj(fb_w, fb_h, cw, ch);
-            let mut screen_overrides = [(0u32, glam::Mat4::IDENTITY); 2];
+            let mut screen_overrides = [(0u32, glam::Mat4::IDENTITY); 3];
             let mut override_len = 0usize;
             if let Some(idx) = dash_static_storage {
                 screen_overrides[override_len] = (idx, dash_vp);
                 override_len += 1;
             }
             if let Some(idx) = dash_hud_storage {
+                screen_overrides[override_len] = (idx, dash_vp);
+                override_len += 1;
+            }
+            if let Some(idx) = hud_help_storage {
                 screen_overrides[override_len] = (idx, dash_vp);
                 override_len += 1;
             }
@@ -545,6 +584,8 @@ struct App {
     last_grab_miss_log: Option<std::time::Instant>,
     /// Transient in-world HUD toast (Grab host reject / miss hint · #407).
     hud_toast: hud_toast::HudToastState,
+    /// Desktop 3D idle controls hint HUD (`[Esc] Menu` after 3s idle · #361).
+    hud_help: hud_help::HudHelpState,
     /// Throttle Inspector `…/scrub` volatile puts (x012a · match Intent 30Hz).
     last_inspector_scrub_put: Option<std::time::Instant>,
     /// In-flight Auth HTTP (+ join) worker: `(auth_work_epoch, rx)` (x002e / x007c).
@@ -1322,8 +1363,13 @@ impl App {
         }
         // Accumulate only — DeviceEvent wins; batch-end flush in `about_to_wait` (#327).
         if let Some((lx, ly)) = self.last_cursor {
-            self.pending_cursor_look.0 += x - lx;
-            self.pending_cursor_look.1 += y - ly;
+            let dx = x - lx;
+            let dy = y - ly;
+            if dx.abs() > 0.5 || dy.abs() > 0.5 {
+                self.hud_help.note_activity(std::time::Instant::now());
+            }
+            self.pending_cursor_look.0 += dx;
+            self.pending_cursor_look.1 += dy;
         }
         self.last_cursor = Some((x, y));
         self.cursor = (x, y);
@@ -2222,6 +2268,9 @@ impl ApplicationHandler for App {
             } else if self.look_captured && !self.ui.state.open {
                 self.device_look_active = true;
                 self.pending_cursor_look = (0.0, 0.0);
+                if delta.0.abs() > 0.5 || delta.1.abs() > 0.5 {
+                    self.hud_help.note_activity(std::time::Instant::now());
+                }
                 self.apply_look_delta(delta.0, delta.1);
             }
         }
@@ -2300,10 +2349,18 @@ impl ApplicationHandler for App {
                 } else if self.look_captured {
                     self.on_cursor_moved_look(position.x, position.y);
                 } else {
+                    if (position.x - self.cursor.0).abs() > 0.5
+                        || (position.y - self.cursor.1).abs() > 0.5
+                    {
+                        self.hud_help.note_activity(std::time::Instant::now());
+                    }
                     self.cursor = (position.x, position.y);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if !self.ui.state.open {
+                    self.hud_help.note_activity(std::time::Instant::now());
+                }
                 if self.ui.state.open {
                     let dy = match delta {
                         MouseScrollDelta::LineDelta(_, y) => -y * 48.0,
@@ -2373,6 +2430,9 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                if !self.ui.state.open {
+                    self.hud_help.note_activity(std::time::Instant::now());
+                }
                 if self.ui.state.open {
                     if let Some((px, py)) = self.dash_pointer_from_cursor() {
                         self.ui.on_pointer(px, py, self.primary_down);
@@ -2414,6 +2474,9 @@ impl ApplicationHandler for App {
                 button: MouseButton::Middle,
                 ..
             } => {
+                if !self.ui.state.open {
+                    self.hud_help.note_activity(std::time::Instant::now());
+                }
                 if state == ElementState::Pressed && self.owns_input() && !self.ui.state.open {
                     self.toggle_context_radial();
                 }
@@ -2435,10 +2498,18 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                if !self.ui.state.open {
+                    self.hud_help.note_activity(std::time::Instant::now());
+                }
                 if self.owns_input() {
                     self.grab_down = state == ElementState::Pressed;
                 }
                 self.rebuild_intent();
+            }
+            WindowEvent::MouseInput { .. } => {
+                if !self.ui.state.open {
+                    self.hud_help.note_activity(std::time::Instant::now());
+                }
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
@@ -2449,6 +2520,9 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let pressed = event.state == ElementState::Pressed;
+                if !is_synthetic && !self.ui.state.open {
+                    self.hud_help.note_activity(std::time::Instant::now());
+                }
                 // Ctrl/Cmd chords (without Alt) are shortcuts; AltGr = Ctrl+Alt keeps text (#362).
                 let shortcut_chord = (self.modifiers.control_key() || self.modifiers.super_key())
                     && !self.modifiers.alt_key();
@@ -2815,15 +2889,27 @@ impl ApplicationHandler for App {
                 } else {
                     None
                 };
-                let hud_toast_layout = (!self.ui.state.open && self.owns_input())
+                let now = std::time::Instant::now();
+                let owns_input = self.owns_input();
+                let hud_toast_layout = (!self.ui.state.open && owns_input)
                     .then(|| {
-                        self.hud_toast.layout_at(
-                            std::time::Instant::now(),
-                            UI_CANVAS_W as f32,
-                            UI_CANVAS_H as f32,
-                        )
+                        self.hud_toast
+                            .layout_at(now, UI_CANVAS_W as f32, UI_CANVAS_H as f32)
                     })
                     .flatten();
+                let hud_help_eligible = !self.ui.state.open
+                    && !self.context_radial.open
+                    && owns_input
+                    && self.ui.state.show_desktop_hud_help
+                    && self.keys_down.is_empty()
+                    && !self.primary_down
+                    && !self.grab_down;
+                let hud_help_layout = self.hud_help.layout_at(
+                    hud_help_eligible,
+                    now,
+                    UI_CANVAS_W as f32,
+                    UI_CANVAS_H as f32,
+                );
                 let rendered = if let Some(gpu) = self.gpu.as_mut() {
                     #[cfg(feature = "xr-emulator")]
                     let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());
@@ -2838,6 +2924,7 @@ impl ApplicationHandler for App {
                         context_view,
                         context_board,
                         hud_toast_layout,
+                        hud_help_layout,
                         &mut self.ui_upload_headers,
                         &mut self.ui_upload_prims,
                         laser_draw,
@@ -3008,6 +3095,13 @@ fn handle_ui_action(
             });
             log::info!("server operator prefs → {server_operator}");
         }
+        UiAction::DesktopHudHelpChanged => {
+            let show_desktop_hud_help = ui.state.show_desktop_hud_help;
+            operator_prefs::update_prefs(|prefs| {
+                prefs.show_desktop_hud_help = show_desktop_hud_help;
+            });
+            log::info!("desktop hud help prefs → {show_desktop_hud_help}");
+        }
         UiAction::LaserConfigChanged => {
             crate::laser_prefs::save(&ui.state.laser);
             log::info!(
@@ -3125,6 +3219,7 @@ pub fn run(
         ui.state.refresh_custom_endpoints_from_host();
     }
     ui.state.server_operator = prefs.server_operator;
+    ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
     ui.state.connection_profiles = prefs.recent_profiles();
     let laser_cfg = crate::laser_prefs::load();
     ui.state.laser = laser_cfg;
@@ -3220,6 +3315,7 @@ pub fn run(
         ui_upload_prims: Vec::new(),
         last_grab_miss_log: None,
         hud_toast: hud_toast::HudToastState::default(),
+        hud_help: hud_help::HudHelpState::default(),
         last_inspector_scrub_put: None,
         auth_job: None,
         waiting_session_job: None,
