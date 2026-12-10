@@ -42,6 +42,15 @@ impl ComponentKind {
             _ => None,
         }
     }
+
+    /// Ring 2 [`crate::sim_arena`] summary bit mapped to this component kind (S4 · §5.3).
+    #[inline]
+    pub const fn arena_summary_bit(self) -> Option<u64> {
+        match self {
+            Self::Material => Some(crate::sim_arena::COMP_MESH_RENDER),
+            Self::Light => Some(crate::sim_arena::COMP_LIGHT),
+        }
+    }
 }
 
 /// Logical value kind for UI widget dispatch and validation metadata.
@@ -347,14 +356,14 @@ pub static LIGHT_FIELD_SPECS: &[FieldSpec] = &[
 pub static MATERIAL_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Material,
     title: "Material",
-    arena_summary_bit: None,
+    arena_summary_bit: Some(crate::sim_arena::COMP_MESH_RENDER),
     fields: MATERIAL_FIELD_SPECS,
 };
 
 pub static LIGHT_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Light,
     title: "Light",
-    arena_summary_bit: None,
+    arena_summary_bit: Some(crate::sim_arena::COMP_LIGHT),
     fields: LIGHT_FIELD_SPECS,
 };
 

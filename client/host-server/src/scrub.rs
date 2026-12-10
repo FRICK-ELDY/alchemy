@@ -29,11 +29,22 @@ use crate::sim::PhysicsWorld;
 /// Drop overlay if no refresh within this window (~6 Intent frames at 30Hz).
 pub const SCRUB_OVERLAY_TTL: Duration = Duration::from_millis(200);
 
+/// Scale clamp bounds shared with Inspector Scale scrub (S4 · §9).
+const SCRUB_SCALE_MIN: f64 = 0.01;
+const SCRUB_SCALE_MAX: f64 = 100.0;
+
 #[derive(Clone, Debug)]
 pub struct ScrubOverlay {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    pub qx: f64,
+    pub qy: f64,
+    pub qz: f64,
+    pub qw: f64,
+    pub sx: f64,
+    pub sy: f64,
+    pub sz: f64,
     pub dirty_mask: u32,
     pub scrub_seq: u64,
     pub session_pub: Vec<u8>,
@@ -130,6 +141,28 @@ fn apply_dirty_axes(pose: &mut Pose, overlay: &ScrubOverlay) {
     if overlay.dirty_mask & scrub_dirty::Z != 0 {
         pose.z = overlay.z;
     }
+    if overlay.dirty_mask & scrub_dirty::ROT != 0 {
+        let len_sq = overlay.qx * overlay.qx
+            + overlay.qy * overlay.qy
+            + overlay.qz * overlay.qz
+            + overlay.qw * overlay.qw;
+        if len_sq.is_finite() && len_sq > 1e-12 {
+            let inv = len_sq.sqrt().recip();
+            pose.qx = overlay.qx * inv;
+            pose.qy = overlay.qy * inv;
+            pose.qz = overlay.qz * inv;
+            pose.qw = overlay.qw * inv;
+        }
+    }
+    if overlay.dirty_mask & scrub_dirty::SCALE_X != 0 {
+        pose.sx = overlay.sx.clamp(SCRUB_SCALE_MIN, SCRUB_SCALE_MAX);
+    }
+    if overlay.dirty_mask & scrub_dirty::SCALE_Y != 0 {
+        pose.sy = overlay.sy.clamp(SCRUB_SCALE_MIN, SCRUB_SCALE_MAX);
+    }
+    if overlay.dirty_mask & scrub_dirty::SCALE_Z != 0 {
+        pose.sz = overlay.sz.clamp(SCRUB_SCALE_MIN, SCRUB_SCALE_MAX);
+    }
 }
 
 fn pose_xyz_finite(pose: &Pose) -> bool {
@@ -196,12 +229,41 @@ pub fn accept_scrub(table: &mut ScrubOverlayTable, scrub: &InspectorPosScrub, no
     if !scrub.x.is_finite() || !scrub.y.is_finite() || !scrub.z.is_finite() {
         return;
     }
+    if scrub.dirty_mask & scrub_dirty::ROT != 0 {
+        if !scrub.qx.is_finite()
+            || !scrub.qy.is_finite()
+            || !scrub.qz.is_finite()
+            || !scrub.qw.is_finite()
+        {
+            return;
+        }
+        let len_sq =
+            scrub.qx * scrub.qx + scrub.qy * scrub.qy + scrub.qz * scrub.qz + scrub.qw * scrub.qw;
+        if !len_sq.is_finite() || len_sq <= 1e-12 {
+            return;
+        }
+    }
+    if (scrub.dirty_mask & scrub_dirty::SCALE_X != 0 && (!scrub.sx.is_finite() || scrub.sx <= 0.0))
+        || (scrub.dirty_mask & scrub_dirty::SCALE_Y != 0
+            && (!scrub.sy.is_finite() || scrub.sy <= 0.0))
+        || (scrub.dirty_mask & scrub_dirty::SCALE_Z != 0
+            && (!scrub.sz.is_finite() || scrub.sz <= 0.0))
+    {
+        return;
+    }
     table.note(
         scrub.entity_id,
         ScrubOverlay {
             x: scrub.x,
             y: scrub.y,
             z: scrub.z,
+            qx: scrub.qx,
+            qy: scrub.qy,
+            qz: scrub.qz,
+            qw: scrub.qw,
+            sx: scrub.sx,
+            sy: scrub.sy,
+            sz: scrub.sz,
             dirty_mask: scrub.dirty_mask,
             scrub_seq: scrub.scrub_seq,
             session_pub: scrub.session_pub.clone(),
@@ -309,46 +371,65 @@ mod tests {
         }
     }
 
+    fn make_overlay(
+        x: f64,
+        y: f64,
+        z: f64,
+        dirty_mask: u32,
+        scrub_seq: u64,
+        session_pub: Vec<u8>,
+        updated_at: Instant,
+    ) -> ScrubOverlay {
+        ScrubOverlay {
+            x,
+            y,
+            z,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 1.0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
+            dirty_mask,
+            scrub_seq,
+            session_pub,
+            updated_at,
+        }
+    }
+
     #[test]
     fn note_keeps_newer_seq_same_session() {
         let mut table = ScrubOverlayTable::default();
         let pub_bytes = vec![1u8; 32];
         table.note(
             10,
-            ScrubOverlay {
-                x: 1.0,
-                y: 2.0,
-                z: 3.0,
-                dirty_mask: scrub_dirty::X,
-                scrub_seq: 2,
-                session_pub: pub_bytes.clone(),
-                updated_at: Instant::now(),
-            },
+            make_overlay(
+                1.0,
+                2.0,
+                3.0,
+                scrub_dirty::X,
+                2,
+                pub_bytes.clone(),
+                Instant::now(),
+            ),
         );
         table.note(
             10,
-            ScrubOverlay {
-                x: 9.0,
-                y: 2.0,
-                z: 3.0,
-                dirty_mask: scrub_dirty::X,
-                scrub_seq: 1,
-                session_pub: pub_bytes.clone(),
-                updated_at: Instant::now(),
-            },
+            make_overlay(
+                9.0,
+                2.0,
+                3.0,
+                scrub_dirty::X,
+                1,
+                pub_bytes.clone(),
+                Instant::now(),
+            ),
         );
         assert_eq!(table.by_entity[&10].x, 1.0);
         table.note(
             10,
-            ScrubOverlay {
-                x: 5.0,
-                y: 2.0,
-                z: 3.0,
-                dirty_mask: scrub_dirty::X,
-                scrub_seq: 3,
-                session_pub: pub_bytes,
-                updated_at: Instant::now(),
-            },
+            make_overlay(5.0, 2.0, 3.0, scrub_dirty::X, 3, pub_bytes, Instant::now()),
         );
         assert_eq!(table.by_entity[&10].x, 5.0);
     }
@@ -356,19 +437,84 @@ mod tests {
     #[test]
     fn apply_dirty_axes_only() {
         let mut pose = pose_at(0.0, 0.0, 0.0);
-        let overlay = ScrubOverlay {
-            x: 1.5,
-            y: 2.5,
-            z: 3.5,
-            dirty_mask: scrub_dirty::X | scrub_dirty::Z,
-            scrub_seq: 1,
-            session_pub: vec![0; 32],
-            updated_at: Instant::now(),
-        };
+        let overlay = make_overlay(
+            1.5,
+            2.5,
+            3.5,
+            scrub_dirty::X | scrub_dirty::Z,
+            1,
+            vec![0; 32],
+            Instant::now(),
+        );
         apply_dirty_axes(&mut pose, &overlay);
         assert_eq!(pose.x, 1.5);
         assert_eq!(pose.y, 0.0);
         assert_eq!(pose.z, 3.5);
+    }
+
+    #[test]
+    fn apply_rot_and_scale_dirty_axes_normalizes_and_clamps() {
+        let mut pose = pose_at(0.0, 0.0, 0.0);
+        let mut overlay = make_overlay(
+            0.0,
+            0.0,
+            0.0,
+            scrub_dirty::ROT | scrub_dirty::SCALE_X | scrub_dirty::SCALE_Z,
+            1,
+            vec![0; 32],
+            Instant::now(),
+        );
+        overlay.qx = 0.0;
+        overlay.qy = 2.0;
+        overlay.qz = 0.0;
+        overlay.qw = 2.0;
+        overlay.sx = 2.5;
+        overlay.sy = 9.0; // not dirty
+        overlay.sz = 500.0; // clamped to SCRUB_SCALE_MAX
+
+        apply_dirty_axes(&mut pose, &overlay);
+        let expected_q = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((pose.qy - expected_q).abs() < 1e-6);
+        assert!((pose.qw - expected_q).abs() < 1e-6);
+        assert_eq!(pose.sx, 2.5);
+        assert_eq!(pose.sy, 1.0);
+        assert_eq!(pose.sz, SCRUB_SCALE_MAX);
+    }
+
+    #[test]
+    fn accept_scrub_rejects_degenerate_rot_and_non_positive_scale() {
+        let mut table = ScrubOverlayTable::default();
+        let now = Instant::now();
+        let bad_rot = InspectorPosScrub {
+            entity_id: 5,
+            dirty_mask: scrub_dirty::ROT,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 0.0,
+            ..Default::default()
+        };
+        accept_scrub(&mut table, &bad_rot, now);
+        assert!(table.by_entity.is_empty());
+
+        let bad_scale = InspectorPosScrub {
+            entity_id: 5,
+            dirty_mask: scrub_dirty::SCALE_Y,
+            sy: 0.0,
+            ..Default::default()
+        };
+        accept_scrub(&mut table, &bad_scale, now);
+        assert!(table.by_entity.is_empty());
+
+        let ok = InspectorPosScrub {
+            entity_id: 5,
+            dirty_mask: scrub_dirty::ROT | scrub_dirty::SCALE_Y,
+            qw: 1.0,
+            sy: 2.0,
+            ..Default::default()
+        };
+        accept_scrub(&mut table, &ok, now);
+        assert_eq!(table.by_entity[&5].sy, 2.0);
     }
 
     #[test]
@@ -377,15 +523,7 @@ mod tests {
         let old = Instant::now() - SCRUB_OVERLAY_TTL - Duration::from_millis(1);
         table.note(
             7,
-            ScrubOverlay {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-                dirty_mask: scrub_dirty::X,
-                scrub_seq: 1,
-                session_pub: vec![0; 32],
-                updated_at: old,
-            },
+            make_overlay(1.0, 0.0, 0.0, scrub_dirty::X, 1, vec![0; 32], old),
         );
         table.expire(Instant::now());
         assert!(table.by_entity.is_empty());
@@ -396,15 +534,15 @@ mod tests {
         let mut table = ScrubOverlayTable::default();
         table.note(
             3,
-            ScrubOverlay {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-                dirty_mask: scrub_dirty::X,
-                scrub_seq: 1,
-                session_pub: vec![0; 32],
-                updated_at: Instant::now(),
-            },
+            make_overlay(
+                1.0,
+                0.0,
+                0.0,
+                scrub_dirty::X,
+                1,
+                vec![0; 32],
+                Instant::now(),
+            ),
         );
         table.clear_entity(3);
         assert!(table.by_entity.is_empty());

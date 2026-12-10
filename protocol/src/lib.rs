@@ -161,6 +161,16 @@ pub mod edit_field_id {
     pub const LIGHT_RANGE: u32 = 22;
     /// Spot light cone cosines (`4×f32` LE: `[inner_cos, outer_cos, 0, 0]`).
     pub const LIGHT_SPOT_ANGLES: u32 = 23;
+
+    // --- Dense Transform Rotation / Scale Commit fields (S4 · §9) ---
+    /// World orientation quaternion (`4×f32` LE: `[qx, qy, qz, qw]`, unit length).
+    pub const ROT_QUAT: u32 = 30;
+    /// Scale X (`f32` LE, `0.01..=100.0`).
+    pub const SCALE_X: u32 = 34;
+    /// Scale Y (`f32` LE, `0.01..=100.0`).
+    pub const SCALE_Y: u32 = 35;
+    /// Scale Z (`f32` LE, `0.01..=100.0`).
+    pub const SCALE_Z: u32 = 36;
 }
 
 /// Wire `Entity.holder`: nobody holds the entity.
@@ -400,12 +410,16 @@ pub const INPUT_KEY_LOCAL: &str = "alchemy/dev/room/local/localdevwirecap0000000
 /// Default Zenoh key for local Inspector POS volatile scrub (x012a).
 pub const SCRUB_KEY_LOCAL: &str = "alchemy/dev/room/local/localdevwirecap00000001/scrub";
 
-/// Dirty-axis bits for [`InspectorPosScrub::dirty_mask`] (x012a).
+/// Dirty-axis bits for [`InspectorPosScrub::dirty_mask`] (x012a / S4 · §9).
 pub mod scrub_dirty {
     pub const X: u32 = 1;
     pub const Y: u32 = 2;
     pub const Z: u32 = 4;
-    pub const ANY: u32 = X | Y | Z;
+    pub const ROT: u32 = 1 << 3;
+    pub const SCALE_X: u32 = 1 << 4;
+    pub const SCALE_Y: u32 = 1 << 5;
+    pub const SCALE_Z: u32 = 1 << 6;
+    pub const ANY: u32 = X | Y | Z | ROT | SCALE_X | SCALE_Y | SCALE_Z;
 }
 
 /// Default Zenoh key for local room scene manifest (low-frequency blob refs).

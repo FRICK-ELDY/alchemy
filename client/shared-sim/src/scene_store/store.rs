@@ -554,15 +554,15 @@ impl SceneStore {
                 owner,
                 kind,
                 ..
-            } => self.apply_attach_component(ts, component_id, owner, kind),
+            } => self.apply_attach_component(ts, component_id, owner, kind, enqueue_patches),
             CrdtOp::DetachComponent { component_id, .. } => {
-                self.apply_detach_component(ts, component_id)
+                self.apply_detach_component(ts, component_id, enqueue_patches)
             }
             CrdtOp::SetComponentEnabled {
                 component_id,
                 enabled,
                 ..
-            } => self.apply_set_component_enabled(ts, component_id, enabled),
+            } => self.apply_set_component_enabled(ts, component_id, enabled, enqueue_patches),
             CrdtOp::SetComponentProperty {
                 component_id,
                 prop_key,
@@ -715,12 +715,69 @@ impl SceneStore {
         ApplyOutcome::Applied
     }
 
+    /// Aggregate Ring 2 `attached_masks` summary bits for `entity_id` (S4 · §5.3).
+    ///
+    /// Bit is `1` iff at least one attached component of the mapped [`ComponentKind`] exists.
+    pub fn summary_attached_bits(&self, entity_id: EntityId) -> u64 {
+        let mut mask = 0u64;
+        for rec in self.entity_components(entity_id) {
+            if let Some(bit) = rec.kind.arena_summary_bit() {
+                mask |= bit;
+            }
+        }
+        mask
+    }
+
+    /// Aggregate Ring 2 `enabled_masks` summary bits for `entity_id` (S4 · §5.3).
+    ///
+    /// Bit is `1` iff at least one attached & enabled component of the mapped [`ComponentKind`] exists.
+    pub fn summary_enabled_bits(&self, entity_id: EntityId) -> u64 {
+        let mut mask = 0u64;
+        for rec in self.entity_components(entity_id) {
+            if rec.enabled {
+                if let Some(bit) = rec.kind.arena_summary_bit() {
+                    mask |= bit;
+                }
+            }
+        }
+        mask
+    }
+
+    fn enqueue_summary_bit_diff(
+        &mut self,
+        owner: EntityId,
+        before_attached: u64,
+        before_enabled: u64,
+    ) {
+        let after_attached = self.summary_attached_bits(owner);
+        let add_att = after_attached & !before_attached;
+        let rem_att = before_attached & !after_attached;
+        if add_att != 0 || rem_att != 0 {
+            self.patches.push(SimPatch::SetAttachedBits {
+                slot: owner,
+                add: add_att,
+                remove: rem_att,
+            });
+        }
+        let after_enabled = self.summary_enabled_bits(owner);
+        let add_en = after_enabled & !before_enabled;
+        let rem_en = before_enabled & !after_enabled;
+        if add_en != 0 || rem_en != 0 {
+            self.patches.push(SimPatch::SetEnabledBits {
+                slot: owner,
+                add: add_en,
+                remove: rem_en,
+            });
+        }
+    }
+
     fn apply_attach_component(
         &mut self,
         ts: OpTimestamp,
         component_id: ComponentId,
         owner: EntityId,
         kind: ComponentKind,
+        enqueue_patches: bool,
     ) -> ApplyOutcome {
         if component_id == 0 || !valid_spawn_id(owner) {
             return ApplyOutcome::RejectedInvalidId;
@@ -736,6 +793,15 @@ impl SceneStore {
             return ApplyOutcome::RejectedStale;
         }
 
+        let (before_att, before_en) = if enqueue_patches {
+            (
+                self.summary_attached_bits(owner),
+                self.summary_enabled_bits(owner),
+            )
+        } else {
+            (0, 0)
+        };
+
         let record = ComponentRecord {
             id: component_id,
             owner,
@@ -750,6 +816,9 @@ impl SceneStore {
         if let Some(node) = self.nodes.get_mut(owner) {
             node.component_ids.push(component_id);
         }
+        if enqueue_patches {
+            self.enqueue_summary_bit_diff(owner, before_att, before_en);
+        }
         self.note_lamport(ts);
         ApplyOutcome::Applied
     }
@@ -758,21 +827,38 @@ impl SceneStore {
         &mut self,
         ts: OpTimestamp,
         component_id: ComponentId,
+        enqueue_patches: bool,
     ) -> ApplyOutcome {
         if component_id == 0 {
             return ApplyOutcome::RejectedInvalidId;
         }
-        let Some(record) = self.components.get_mut(&component_id) else {
-            return ApplyOutcome::RejectedMissing;
+        let owner = {
+            let Some(record) = self.components.get(&component_id) else {
+                return ApplyOutcome::RejectedMissing;
+            };
+            if !record.attached || !node_is_live(&self.nodes, record.owner) {
+                return ApplyOutcome::RejectedMissing;
+            }
+            if ts <= record.attach_ts {
+                return ApplyOutcome::RejectedStale;
+            }
+            record.owner
         };
-        if !record.attached || !node_is_live(&self.nodes, record.owner) {
-            return ApplyOutcome::RejectedMissing;
+        let (before_att, before_en) = if enqueue_patches {
+            (
+                self.summary_attached_bits(owner),
+                self.summary_enabled_bits(owner),
+            )
+        } else {
+            (0, 0)
+        };
+        if let Some(record) = self.components.get_mut(&component_id) {
+            record.attached = false;
+            record.attach_ts = ts;
         }
-        if ts <= record.attach_ts {
-            return ApplyOutcome::RejectedStale;
+        if enqueue_patches {
+            self.enqueue_summary_bit_diff(owner, before_att, before_en);
         }
-        record.attached = false;
-        record.attach_ts = ts;
         self.note_lamport(ts);
         ApplyOutcome::Applied
     }
@@ -782,21 +868,38 @@ impl SceneStore {
         ts: OpTimestamp,
         component_id: ComponentId,
         enabled: bool,
+        enqueue_patches: bool,
     ) -> ApplyOutcome {
         if component_id == 0 {
             return ApplyOutcome::RejectedInvalidId;
         }
-        let Some(record) = self.components.get_mut(&component_id) else {
-            return ApplyOutcome::RejectedMissing;
+        let owner = {
+            let Some(record) = self.components.get(&component_id) else {
+                return ApplyOutcome::RejectedMissing;
+            };
+            if !record.attached || !node_is_live(&self.nodes, record.owner) {
+                return ApplyOutcome::RejectedMissing;
+            }
+            if ts <= record.enabled_ts {
+                return ApplyOutcome::RejectedStale;
+            }
+            record.owner
         };
-        if !record.attached || !node_is_live(&self.nodes, record.owner) {
-            return ApplyOutcome::RejectedMissing;
+        let (before_att, before_en) = if enqueue_patches {
+            (
+                self.summary_attached_bits(owner),
+                self.summary_enabled_bits(owner),
+            )
+        } else {
+            (0, 0)
+        };
+        if let Some(record) = self.components.get_mut(&component_id) {
+            record.enabled = enabled;
+            record.enabled_ts = ts;
         }
-        if ts <= record.enabled_ts {
-            return ApplyOutcome::RejectedStale;
+        if enqueue_patches {
+            self.enqueue_summary_bit_diff(owner, before_att, before_en);
         }
-        record.enabled = enabled;
-        record.enabled_ts = ts;
         self.note_lamport(ts);
         ApplyOutcome::Applied
     }
@@ -1804,5 +1907,114 @@ mod tests {
             }),
             ApplyOutcome::RejectedMissing
         );
+    }
+
+    #[test]
+    fn summary_bits_survive_partial_detach_and_clear_on_last_detach_in_sim_arena() {
+        use crate::sim_arena::{SimArena, COMP_LIGHT};
+
+        let mut store = SceneStore::new();
+        spawn(&mut store, 1, 2, None);
+        let mut arena = SimArena::with_slots(8);
+        arena.apply_patches(&store.drain_patches());
+        assert_eq!(arena.attached_bits(2), 0);
+        assert_eq!(arena.enabled_bits(2), 0);
+
+        // Attach first Light -> 0 -> 1 emits SetAttachedBits + SetEnabledBits.
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(2, 1),
+                component_id: 101,
+                owner: 2,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+        let p1 = store.drain_patches();
+        assert_eq!(
+            p1,
+            vec![
+                SimPatch::SetAttachedBits {
+                    slot: 2,
+                    add: COMP_LIGHT,
+                    remove: 0,
+                },
+                SimPatch::SetEnabledBits {
+                    slot: 2,
+                    add: COMP_LIGHT,
+                    remove: 0,
+                },
+            ]
+        );
+        arena.apply_patches(&p1);
+        assert_eq!(arena.attached_bits(2), COMP_LIGHT);
+        assert_eq!(arena.enabled_bits(2), COMP_LIGHT);
+
+        // Attach second Light -> already 1 -> no redundant patch.
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(3, 1),
+                component_id: 102,
+                owner: 2,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert!(store.drain_patches().is_empty());
+
+        // Disable first Light -> second is still enabled -> enabled bit stays 1 (no patch).
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentEnabled {
+                ts: ts(4, 1),
+                component_id: 101,
+                enabled: false,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert!(store.drain_patches().is_empty());
+        assert_eq!(store.summary_enabled_bits(2), COMP_LIGHT);
+
+        // Detach second (enabled) Light -> first is still attached (disabled) ->
+        // attached bit stays 1, enabled bit drops 1 -> 0.
+        assert_eq!(
+            store.apply(CrdtOp::DetachComponent {
+                ts: ts(5, 1),
+                component_id: 102,
+            }),
+            ApplyOutcome::Applied
+        );
+        let p_mid = store.drain_patches();
+        assert_eq!(
+            p_mid,
+            vec![SimPatch::SetEnabledBits {
+                slot: 2,
+                add: 0,
+                remove: COMP_LIGHT,
+            }]
+        );
+        arena.apply_patches(&p_mid);
+        assert_eq!(arena.attached_bits(2), COMP_LIGHT);
+        assert_eq!(arena.enabled_bits(2), 0);
+
+        // Detach last Light -> attached bit drops 1 -> 0.
+        assert_eq!(
+            store.apply(CrdtOp::DetachComponent {
+                ts: ts(6, 1),
+                component_id: 101,
+            }),
+            ApplyOutcome::Applied
+        );
+        let p_end = store.drain_patches();
+        assert_eq!(
+            p_end,
+            vec![SimPatch::SetAttachedBits {
+                slot: 2,
+                add: 0,
+                remove: COMP_LIGHT,
+            }]
+        );
+        arena.apply_patches(&p_end);
+        assert_eq!(arena.attached_bits(2), 0);
+        assert_eq!(arena.enabled_bits(2), 0);
     }
 }

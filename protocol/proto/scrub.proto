@@ -19,8 +19,17 @@ message InspectorPosScrub {
   double x = 5;
   double y = 6;
   double z = 7;
-  // bit0 = X dirty, bit1 = Y, bit2 = Z. At least one bit required.
+  // bit0 = X dirty, bit1 = Y, bit2 = Z, bit3 = ROT, bit4..6 = SCALE_{X,Y,Z}. At least one bit required.
   uint32 dirty_mask = 8;
   // Ed25519 over encode with `sig` cleared.
   bytes sig = 9;
+  // Additive world-space orientation quaternion xyzw (S4 · §9; applied when dirty_mask & ROT).
+  double qx = 10;
+  double qy = 11;
+  double qz = 12;
+  double qw = 13;
+  // Additive scale preview (S4 · §9; applied when dirty_mask & SCALE_{X,Y,Z}).
+  double sx = 14;
+  double sy = 15;
+  double sz = 16;
 }
