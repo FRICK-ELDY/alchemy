@@ -256,6 +256,7 @@ pub struct SpatialLensState {
     /// Active unsubmitted UI edit draft (never mutates Published `SceneStore` · S3).
     pub draft: Option<InspectorDraft>,
     /// UI-only collapsed component IDs (S3).
+    #[allow(dead_code)]
     pub collapsed_components: std::collections::HashSet<u64>,
     pub hovered_binding: u32,
     /// Last panel-space hover UV (px) for left/right pane wheel scroll routing (I-1).

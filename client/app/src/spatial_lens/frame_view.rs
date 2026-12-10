@@ -280,7 +280,7 @@ mod tests {
         store.apply(CrdtOp::SetComponentProperty {
             ts: ts(5),
             component_id: c1,
-            field_id: metallic.field_id,
+            prop_key: metallic.field_id,
             value: PropValue::F32(0.85),
         });
 
@@ -317,7 +317,7 @@ mod tests {
         store.apply(CrdtOp::SetComponentProperty {
             ts: ts(3),
             component_id: cid,
-            field_id: range.field_id,
+            prop_key: range.field_id,
             value: PropValue::F32(12.0),
         });
 
@@ -373,13 +373,13 @@ mod tests {
         store.apply(CrdtOp::SetComponentProperty {
             ts: ts(4),
             component_id: l0,
-            field_id: range.field_id,
+            prop_key: range.field_id,
             value: PropValue::F32(5.0),
         });
         store.apply(CrdtOp::SetComponentProperty {
             ts: ts(5),
             component_id: l1,
-            field_id: range.field_id,
+            prop_key: range.field_id,
             value: PropValue::F32(25.0),
         });
 
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn frame_view_pair_freezes_single_scene_generation() {
-        let snap = alchemy_shared_sim::SceneStoreSnapshot::new();
+        let snap = alchemy_shared_sim::SceneStoreSnapshot::new(SceneStore::new());
         let mut s1 = SceneStore::new();
         s1.apply(CrdtOp::SpawnNode {
             ts: ts(1),

@@ -123,6 +123,7 @@ pub const SLOT_ATTR_SCALE: u16 = 5;
 
 /// Sub-slot IDs for [`InspectorSection::ComponentHeader`].
 pub const COMP_HEADER_COLLAPSE: u8 = 0;
+#[allow(dead_code)]
 pub const COMP_HEADER_ENABLED: u8 = 1;
 pub const COMP_HEADER_REMOVE: u8 = 2;
 
