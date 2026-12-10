@@ -369,6 +369,8 @@ pub struct Uniforms {
     /// no alpha blending). `y` = `1.0` when the shader must encode Linear→sRGB (non-sRGB target),
     /// `0.0` when the render target is already sRGB (hardware encodes). `zw` reserved (zero).
     pub opacity: [f32; 4],
+    /// `xyz` = world-space camera position for specular view vector `V`. `w` = `0.0`.
+    pub camera_pos: [f32; 4],
 }
 
 /// IEC 61966-2-1 sRGB → Linear channel conversion (clamped to `[0, 1]`, non-finite → `0.0`).
@@ -418,7 +420,15 @@ impl Uniforms {
             extra_rot: Self::identity_rot(),
             model_override: model.to_cols_array_2d(),
             opacity: Self::OPAQUE,
+            camera_pos: [0.0; 4],
         }
+    }
+
+    /// Set world-space camera position for PBS specular evaluation (non-finite → origin).
+    fn with_camera_pos(mut self, pos: Vec3) -> Self {
+        let p = if pos.is_finite() { pos } else { Vec3::ZERO };
+        self.camera_pos = [p.x, p.y, p.z, 0.0];
+        self
     }
 
     /// Same uniforms drawn with `opacity` (clamped; non-finite → `0.0`, i.e. not drawn).
@@ -454,6 +464,7 @@ impl Uniforms {
             extra_rot: [extra_rot.x, extra_rot.y, extra_rot.z, extra_rot.w],
             model_override: Mat4::IDENTITY.to_cols_array_2d(),
             opacity: Self::OPAQUE,
+            camera_pos: [0.0; 4],
         }
     }
 }
@@ -2430,6 +2441,7 @@ fn create_srgb_texture_bind_group(
     queue: &wgpu::Queue,
     bgl: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
+    material_pbs_buffer: &wgpu::Buffer,
     width: u32,
     height: u32,
     pixels: &[u8],
@@ -2495,6 +2507,10 @@ fn create_srgb_texture_bind_group(
                 binding: 1,
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: material_pbs_buffer.as_entire_binding(),
+            },
         ],
     }))
 }
@@ -2549,6 +2565,8 @@ pub struct SceneGpu {
     base_color_sampler: wgpu::Sampler,
     /// 1×1 white sRGB fallback bind group for untextured meshes / floor / boxes (R0-2).
     default_white_bg: wgpu::BindGroup,
+    /// Standard PBS material uniform buffer (`@group(1) @binding(2)`, R1-2).
+    material_pbs_gpu: crate::material::MaterialPbsGpu,
     /// Unified `@group(2)` FrameLights GPU buffers & bind group (R1-1).
     frame_lights_gpu: crate::lighting::FrameLightsGpu,
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
@@ -2613,8 +2631,27 @@ impl SceneGpu {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                            crate::material::MaterialPbsUniform,
+                        >()
+                            as u64),
+                    },
+                    count: None,
+                },
             ],
         });
+
+        let material_pbs_gpu = crate::material::MaterialPbsGpu::new(
+            &device,
+            &queue,
+            crate::material::MaterialPbsUniform::default(),
+        );
 
         let base_color_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("world-base-color-sampler"),
@@ -2632,6 +2669,7 @@ impl SceneGpu {
             &queue,
             &material_bgl,
             &base_color_sampler,
+            &material_pbs_gpu.buffer,
             1,
             1,
             &[255, 255, 255, 255],
@@ -2706,6 +2744,7 @@ impl SceneGpu {
                     &queue,
                     &material_bgl,
                     &base_color_sampler,
+                    &material_pbs_gpu.buffer,
                     img.width,
                     img.height,
                     &img.pixels,
@@ -2869,6 +2908,7 @@ impl SceneGpu {
             material_bgl,
             base_color_sampler,
             default_white_bg,
+            material_pbs_gpu,
             frame_lights_gpu,
             epoch_entity_pack: HashMap::new(),
         })
@@ -2911,6 +2951,7 @@ impl SceneGpu {
                     &self.queue,
                     &self.material_bgl,
                     &self.base_color_sampler,
+                    &self.material_pbs_gpu.buffer,
                     img.width,
                     img.height,
                     &img.pixels,
@@ -3077,6 +3118,7 @@ impl SceneGpu {
     fn draw_uniforms_for(
         &self,
         view_proj: Mat4,
+        camera_pos: Vec3,
         entity_id: u32,
         pose: EntityPose,
         pred_override: bool,
@@ -3093,18 +3135,23 @@ impl SceneGpu {
                 pose.rotation() * extra_rot,
                 pose.position(),
             );
-            return Uniforms::with_model(view_proj, model, color).with_encode_srgb(encode_srgb);
+            return Uniforms::with_model(view_proj, model, color)
+                .with_encode_srgb(encode_srgb)
+                .with_camera_pos(camera_pos);
         }
         if let Some(&pack) = self.epoch_entity_pack.get(&entity_id) {
             Uniforms::with_epoch(view_proj, pack, scale_mul, extra_rot, color)
                 .with_encode_srgb(encode_srgb)
+                .with_camera_pos(camera_pos)
         } else {
             let model = Mat4::from_scale_rotation_translation(
                 pose.scale() * scale_mul,
                 pose.rotation() * extra_rot,
                 pose.position(),
             );
-            Uniforms::with_model(view_proj, model, color).with_encode_srgb(encode_srgb)
+            Uniforms::with_model(view_proj, model, color)
+                .with_encode_srgb(encode_srgb)
+                .with_camera_pos(camera_pos)
         }
     }
 
@@ -3146,12 +3193,19 @@ impl SceneGpu {
             pass.set_bind_group(2, &self.frame_lights_gpu.bind_group, &[]);
 
             let view_proj = proj * view;
+            let view_det = view.determinant();
+            let camera_pos = if view_det.is_finite() && view_det.abs() > 1e-12 {
+                view.inverse().col(3).truncate()
+            } else {
+                Vec3::ZERO
+            };
 
             // MainHub / Leave empty shell: clear color only (no floor / world mesh; x007d).
             if !self.empty_shell {
                 let floor_uniforms =
                     Uniforms::with_model(view_proj, Mat4::IDENTITY, [0.22, 0.24, 0.28, 1.0])
-                        .with_encode_srgb(!self.surface_format.is_srgb());
+                        .with_encode_srgb(!self.surface_format.is_srgb())
+                        .with_camera_pos(camera_pos);
                 self.queue.write_buffer(
                     &self.floor_uniform_buffer,
                     0,
@@ -3225,6 +3279,7 @@ impl SceneGpu {
                     };
                     let mesh_uniforms = self.draw_uniforms_for(
                         view_proj,
+                        camera_pos,
                         id,
                         display,
                         pred_override,
@@ -3321,6 +3376,7 @@ impl SceneGpu {
                 }
                 let box_uniforms = self.draw_uniforms_for(
                     view_proj,
+                    camera_pos,
                     id,
                     display,
                     pred_override,
@@ -3362,6 +3418,7 @@ impl SceneGpu {
                 let box_uniforms = self
                     .draw_uniforms_for(
                         view_proj,
+                        camera_pos,
                         *id,
                         display,
                         pred_override,
@@ -3696,9 +3753,25 @@ mod uniforms_layout_tests {
 
     #[test]
     fn uniforms_match_wgsl_uniform_stride() {
-        // view_proj(64)+color(16)+scale_mul+pack(16)+extra_rot(16)+model(64)+opacity(16)
-        assert_eq!(std::mem::size_of::<Uniforms>(), 192);
+        // view_proj(64)+color(16)+scale_mul+pack(16)+extra_rot(16)+model(64)+opacity(16)+camera_pos(16)
+        assert_eq!(std::mem::size_of::<Uniforms>(), 208);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
+        assert_eq!(std::mem::offset_of!(Uniforms, camera_pos), 192);
+    }
+
+    #[test]
+    fn camera_pos_falls_back_to_origin_on_non_finite() {
+        let u_valid = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_camera_pos(glam::Vec3::new(1.0, 2.0, -3.0));
+        assert_eq!(u_valid.camera_pos, [1.0, 2.0, -3.0, 0.0]);
+
+        let u_nan = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_camera_pos(glam::Vec3::new(f32::NAN, 1.0, 0.0));
+        assert_eq!(u_nan.camera_pos, [0.0, 0.0, 0.0, 0.0]);
+
+        let u_inf = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_camera_pos(glam::Vec3::new(0.0, f32::INFINITY, 0.0));
+        assert_eq!(u_inf.camera_pos, [0.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]
