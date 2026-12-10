@@ -445,6 +445,36 @@ impl IntentSession {
         proposal
     }
 
+    /// Build a signed multi-op `EditSetField` proposal (S9 atomic Undo / Redo).
+    ///
+    /// Advances `control_seq` / `op_id` **once** per proposal regardless of op count.
+    pub fn sign_edit_set_fields(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        fields: Vec<alchemy_protocol::EditSetField>,
+    ) -> EditProposal {
+        debug_assert!(!fields.is_empty());
+        self.control_seq = self.control_seq.saturating_add(1);
+        let ops = fields
+            .into_iter()
+            .map(|f| EditOp {
+                op: Some(Op::SetField(f)),
+            })
+            .collect();
+        let mut proposal = EditProposal {
+            session_pub: public_key_bytes(&self.key),
+            control_seq: self.control_seq,
+            base_scene_rev,
+            op_id: self.control_seq,
+            ops,
+            sig: vec![],
+            room_id: room_id.to_string(),
+        };
+        sign_edit_proposal(&self.key, &mut proposal);
+        proposal
+    }
+
     /// Build a signed `EditProposal` Save (x00b7; advances `control_seq`).
     pub fn sign_edit_save(&mut self, room_id: &str, base_scene_rev: u64) -> EditProposal {
         self.control_seq = self.control_seq.saturating_add(1);

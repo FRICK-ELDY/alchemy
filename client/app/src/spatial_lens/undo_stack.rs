@@ -1,11 +1,13 @@
 //! Collaborative Undo / Redo stack with selective 32-byte CAS preconditions (S9).
 //!
 //! Guarantees:
-//! - Normal Inspector edits record `(entity_id, component_id, field_id, before, after)` with
-//!   precomputed 32-byte Blake3 hashes (`before_hash`, `after_hash`).
+//! - Normal Inspector edits and Grab-release POS commits record one [`UndoRecord`] containing
+//!   one or more [`UndoFieldChange`]s with precomputed 32-byte Blake3 hashes (`before_hash`,
+//!   `after_hash`).
 //! - Undo emits `value = before` (or field default when previously unset) with
-//!   `expected_value_hash = after_hash` (32 bytes) so host rejects with `STALE_PRECONDITION`
-//!   if another peer modified the field in the meantime (never silently overwrites a peer's edit).
+//!   `expected_value_hash = after_hash` (32 bytes) for every change in the step so host rejects
+//!   with `STALE_PRECONDITION` if another peer modified any field in the meantime (never silently
+//!   overwrites a peer's edit).
 //! - Redo emits `value = after` with `expected_value_hash = before_hash` (32 bytes).
 //! - Bounded stack depth (`DEFAULT_MAX_DEPTH = 64`); no unbounded growth.
 //!
@@ -22,9 +24,9 @@ use alchemy_shared_sim::{lookup_field_spec, PropValue};
 
 pub const DEFAULT_MAX_DEPTH: usize = 64;
 
-/// One reversible field edit with precomputed 32-byte CAS hashes (S9).
+/// One reversible field change with precomputed 32-byte CAS hashes (S9).
 #[derive(Clone, Debug, PartialEq)]
-pub struct UndoRecord {
+pub struct UndoFieldChange {
     pub entity_id: u32,
     /// `0` = node-level field, `> 0` = component-level field.
     pub component_id: u64,
@@ -37,6 +39,22 @@ pub struct UndoRecord {
     pub before_hash: [u8; 32],
     /// 32-byte CAS hash expected when reverting (`Undo`).
     pub after_hash: [u8; 32],
+}
+
+/// One atomic Undo / Redo step (single Inspector field or multi-axis Grab POS commit).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UndoRecord {
+    pub changes: Vec<UndoFieldChange>,
+}
+
+/// One wire `EditSetField` operation ready for Undo / Redo dispatch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UndoStepOp {
+    pub entity_id: u32,
+    pub component_id: u64,
+    pub field_id: u32,
+    pub value: PropValue,
+    pub expected_hash: [u8; 32],
 }
 
 /// Whether an in-flight `op_id` was an Undo or Redo request (for `STALE_PRECONDITION` feedback).
@@ -71,7 +89,7 @@ impl UndoStack {
         }
     }
 
-    /// Record a completed normal edit. Clears the Redo stack.
+    /// Record a completed single-field edit. Clears the Redo stack.
     ///
     /// Returns `false` if `field_id` has no `FieldSpec`, encoding fails, or `before == Some(after)`.
     pub fn record(
@@ -82,38 +100,56 @@ impl UndoStack {
         before: Option<PropValue>,
         after: PropValue,
     ) -> bool {
-        if before.as_ref() == Some(&after) {
+        self.record_batch(&[(entity_id, component_id, field_id, before, after)])
+    }
+
+    /// Record a completed multi-field edit (e.g. Grab-release POS X/Y/Z) as one atomic Undo step.
+    ///
+    /// Skips no-op entries (`before == Some(after)`). Returns `false` if no valid change remains
+    /// or any entry fails `FieldSpec` lookup / encoding.
+    pub fn record_batch(
+        &mut self,
+        entries: &[(u32, u64, u32, Option<PropValue>, PropValue)],
+    ) -> bool {
+        let mut changes = Vec::with_capacity(entries.len());
+        for (entity_id, component_id, field_id, before, after) in entries {
+            if before.as_ref() == Some(after) {
+                continue;
+            }
+            let Some(spec) = lookup_field_spec(*field_id) else {
+                return false;
+            };
+            let Some(after_bytes) = spec.encode(after) else {
+                return false;
+            };
+            let after_hash = field_value_hash(&after_bytes);
+            let before_hash = match before {
+                Some(v) => {
+                    let Some(bytes) = spec.encode(v) else {
+                        return false;
+                    };
+                    field_value_hash(&bytes)
+                }
+                None => UNSET_FIELD_HASH,
+            };
+            changes.push(UndoFieldChange {
+                entity_id: *entity_id,
+                component_id: *component_id,
+                field_id: *field_id,
+                before: before.clone(),
+                after: after.clone(),
+                before_hash,
+                after_hash,
+            });
+        }
+        if changes.is_empty() {
             return false;
         }
-        let Some(spec) = lookup_field_spec(field_id) else {
-            return false;
-        };
-        let Some(after_bytes) = spec.encode(&after) else {
-            return false;
-        };
-        let after_hash = field_value_hash(&after_bytes);
-        let before_hash = match &before {
-            Some(v) => {
-                let Some(bytes) = spec.encode(v) else {
-                    return false;
-                };
-                field_value_hash(&bytes)
-            }
-            None => UNSET_FIELD_HASH,
-        };
         self.redo.clear();
         if self.undo.len() >= self.max_depth {
             self.undo.remove(0);
         }
-        self.undo.push(UndoRecord {
-            entity_id,
-            component_id,
-            field_id,
-            before,
-            after,
-            before_hash,
-            after_hash,
-        });
+        self.undo.push(UndoRecord { changes });
         true
     }
 
@@ -125,13 +161,22 @@ impl UndoStack {
         !self.redo.is_empty()
     }
 
-    /// Pop the latest edit for Undo and compute `(restore_value, expected_32b_hash)`.
-    pub fn pop_undo(&mut self) -> Option<(UndoRecord, PropValue, [u8; 32])> {
+    /// Pop the latest edit step for Undo and compute `(record, ops)` with 32-byte CAS hashes.
+    pub fn pop_undo(&mut self) -> Option<(UndoRecord, Vec<UndoStepOp>)> {
         let rec = self.undo.pop()?;
-        let spec = lookup_field_spec(rec.field_id)?;
-        let restore_val = rec.before.clone().unwrap_or_else(|| (spec.default_value)());
-        let expected_hash = rec.after_hash;
-        Some((rec, restore_val, expected_hash))
+        let mut ops = Vec::with_capacity(rec.changes.len());
+        for ch in &rec.changes {
+            let spec = lookup_field_spec(ch.field_id)?;
+            let restore_val = ch.before.clone().unwrap_or_else(|| (spec.default_value)());
+            ops.push(UndoStepOp {
+                entity_id: ch.entity_id,
+                component_id: ch.component_id,
+                field_id: ch.field_id,
+                value: restore_val,
+                expected_hash: ch.after_hash,
+            });
+        }
+        Some((rec, ops))
     }
 
     /// Push a record onto the Redo stack after Undo dispatch.
@@ -142,23 +187,32 @@ impl UndoStack {
         self.redo.push(rec);
     }
 
-    /// Pop the latest undone edit for Redo and compute `(reapply_value, expected_32b_hash)`.
-    pub fn pop_redo(&mut self) -> Option<(UndoRecord, PropValue, [u8; 32])> {
+    /// Pop the latest undone edit step for Redo and compute `(record, ops)` with 32-byte CAS hashes.
+    pub fn pop_redo(&mut self) -> Option<(UndoRecord, Vec<UndoStepOp>)> {
         let rec = self.redo.pop()?;
-        let reapply_val = rec.after.clone();
-        // When `before` was None, Undo wrote `default_value()`, so Redo CAS expects the hash
-        // of what Undo actually wrote rather than UNSET_FIELD_HASH.
-        let expected_hash = if rec.before.is_some() {
-            rec.before_hash
-        } else if let Some(spec) = lookup_field_spec(rec.field_id) {
-            let def = (spec.default_value)();
-            spec.encode(&def)
-                .map(|b| field_value_hash(&b))
-                .unwrap_or(rec.before_hash)
-        } else {
-            rec.before_hash
-        };
-        Some((rec, reapply_val, expected_hash))
+        let mut ops = Vec::with_capacity(rec.changes.len());
+        for ch in &rec.changes {
+            // When `before` was None, Undo wrote `default_value()`, so Redo CAS expects the hash
+            // of what Undo actually wrote rather than UNSET_FIELD_HASH.
+            let expected_hash = if ch.before.is_some() {
+                ch.before_hash
+            } else if let Some(spec) = lookup_field_spec(ch.field_id) {
+                let def = (spec.default_value)();
+                spec.encode(&def)
+                    .map(|b| field_value_hash(&b))
+                    .unwrap_or(ch.before_hash)
+            } else {
+                ch.before_hash
+            };
+            ops.push(UndoStepOp {
+                entity_id: ch.entity_id,
+                component_id: ch.component_id,
+                field_id: ch.field_id,
+                value: ch.after.clone(),
+                expected_hash,
+            });
+        }
+        Some((rec, ops))
     }
 
     /// Push a record back onto the Undo stack after Redo dispatch (or failed send rollback).
@@ -226,7 +280,7 @@ impl UndoStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alchemy_protocol::{edit_field_id, hash_f32};
+    use alchemy_protocol::{edit_field_id, hash_f32, hash_f64};
 
     #[test]
     fn record_undo_redo_carries_exact_32b_cas_hashes() {
@@ -246,20 +300,22 @@ mod tests {
         assert!(!stack.can_redo());
 
         // Undo expects current value to still be 25.0 (32B CAS hash).
-        let (rec, restore_val, undo_cas) = stack.pop_undo().expect("undo entry");
-        assert_eq!(restore_val, PropValue::F32(10.0));
-        assert_eq!(undo_cas, hash_f32(25.0));
+        let (rec, ops) = stack.pop_undo().expect("undo entry");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].value, PropValue::F32(10.0));
+        assert_eq!(ops[0].expected_hash, hash_f32(25.0));
         // If another peer overwrote 25.0 -> 30.0, host CAS rejects STALE_PRECONDITION.
-        assert_ne!(undo_cas, hash_f32(30.0));
+        assert_ne!(ops[0].expected_hash, hash_f32(30.0));
         stack.push_redo(rec);
 
         assert!(!stack.can_undo());
         assert!(stack.can_redo());
 
         // Redo expects current value to still be 10.0 (32B CAS hash).
-        let (rec2, reapply_val, redo_cas) = stack.pop_redo().expect("redo entry");
-        assert_eq!(reapply_val, PropValue::F32(25.0));
-        assert_eq!(redo_cas, hash_f32(10.0));
+        let (rec2, ops2) = stack.pop_redo().expect("redo entry");
+        assert_eq!(ops2.len(), 1);
+        assert_eq!(ops2[0].value, PropValue::F32(25.0));
+        assert_eq!(ops2[0].expected_hash, hash_f32(10.0));
         stack.push_undo(rec2);
         assert!(stack.can_undo());
     }
@@ -286,7 +342,53 @@ mod tests {
             ));
         }
         assert_eq!(stack.undo.len(), 2);
-        let (_, val, _) = stack.pop_undo().unwrap();
-        assert_eq!(val, PropValue::F32(3.0));
+        let (_, ops) = stack.pop_undo().unwrap();
+        assert_eq!(ops[0].value, PropValue::F32(3.0));
+    }
+
+    #[test]
+    fn batch_grab_pos_undo_redo_reverts_all_axes_atomically() {
+        let mut stack = UndoStack::default();
+        assert!(stack.record_batch(&[
+            (
+                7,
+                0,
+                edit_field_id::POS_X,
+                Some(PropValue::F64(0.0)),
+                PropValue::F64(2.5),
+            ),
+            (
+                7,
+                0,
+                edit_field_id::POS_Y,
+                Some(PropValue::F64(1.0)),
+                PropValue::F64(1.0), // unchanged -> skipped
+            ),
+            (
+                7,
+                0,
+                edit_field_id::POS_Z,
+                Some(PropValue::F64(-1.0)),
+                PropValue::F64(3.0),
+            ),
+        ]));
+        assert_eq!(stack.undo.len(), 1);
+
+        let (rec, undo_ops) = stack.pop_undo().expect("batch undo");
+        assert_eq!(undo_ops.len(), 2);
+        assert_eq!(undo_ops[0].field_id, edit_field_id::POS_X);
+        assert_eq!(undo_ops[0].value, PropValue::F64(0.0));
+        assert_eq!(undo_ops[0].expected_hash, hash_f64(2.5));
+        assert_eq!(undo_ops[1].field_id, edit_field_id::POS_Z);
+        assert_eq!(undo_ops[1].value, PropValue::F64(-1.0));
+        assert_eq!(undo_ops[1].expected_hash, hash_f64(3.0));
+
+        stack.push_redo(rec);
+        let (_, redo_ops) = stack.pop_redo().expect("batch redo");
+        assert_eq!(redo_ops.len(), 2);
+        assert_eq!(redo_ops[0].value, PropValue::F64(2.5));
+        assert_eq!(redo_ops[0].expected_hash, hash_f64(0.0));
+        assert_eq!(redo_ops[1].value, PropValue::F64(3.0));
+        assert_eq!(redo_ops[1].expected_hash, hash_f64(-1.0));
     }
 }
