@@ -208,7 +208,7 @@ pub struct InspectorScalarScrub {
 }
 
 /// True when `binding` is a Float slider binding editable by horizontal drag (R1-5 / I-1).
-pub fn is_inspector_mat_light_binding(binding: u32) -> bool {
+pub fn is_inspector_scalar_binding(binding: u32) -> bool {
     matches!(
         binding,
         INSPECT_FIELD_MAT_METALLIC
@@ -239,6 +239,8 @@ pub struct SpatialLensState {
     pub hierarchy_window: usize,
     /// Right-pane vertical scroll offset in px (I-1).
     pub inspector_scroll: f32,
+    /// Right-pane content height in px from the last build (scroll upper bound · I-1).
+    pub inspector_content_h: f32,
     pub selected_row: Option<u32>,
     pub hovered_binding: u32,
     /// Last panel-space hover UV (px) for left/right pane wheel scroll routing (I-1).
@@ -269,6 +271,17 @@ pub const LEFT_PANE_W: f32 = 260.0;
 const PANE_GAP: f32 = 8.0;
 const MAX_ENTITY_NAME_LEN: usize = 48;
 
+/// Largest useful right-pane scroll for `content_h` px of rows in a `body_h` px viewport (I-1).
+fn inspector_max_scroll(content_h: f32, body_h: f32) -> f32 {
+    (content_h + 8.0 - body_h).max(0.0)
+}
+
+/// Left pane width for a panel `w` px wide (I-1). Shared by layout and wheel routing so the
+/// hit-test split and the painted split can never disagree.
+fn left_pane_width(w: f32) -> f32 {
+    LEFT_PANE_W.min((w - 2.0 * content_pad() - PANE_GAP) * 0.45)
+}
+
 impl Default for SpatialLensState {
     fn default() -> Self {
         Self {
@@ -282,6 +295,7 @@ impl Default for SpatialLensState {
             hierarchy_scroll: 0,
             hierarchy_window: 14,
             inspector_scroll: 0.0,
+            inspector_content_h: 0.0,
             selected_row: None,
             hovered_binding: 0,
             last_hover_uv: None,
@@ -368,12 +382,11 @@ impl SpatialLensState {
         if steps == 0 {
             return;
         }
-        let pad = content_pad();
-        let right_pane_x = pad + LEFT_PANE_W + PANE_GAP;
+        let right_pane_x = content_pad() + left_pane_width(self.width_px) + PANE_GAP;
         let in_right = self.last_hover_uv.is_some_and(|uv| uv[0] >= right_pane_x);
         if in_right {
-            self.inspector_scroll =
-                (self.inspector_scroll + (steps as f32) * 28.0).clamp(0.0, 600.0);
+            // Upper bound is applied in `build_lens_view` once the real content height is known.
+            self.inspector_scroll = (self.inspector_scroll + (steps as f32) * 28.0).max(0.0);
         } else {
             let next = self.hierarchy_scroll as isize + steps;
             self.hierarchy_scroll = next.max(0) as usize;
@@ -448,6 +461,16 @@ impl SpatialLensState {
         }
     }
 
+    /// Select a hierarchy row and reset right-pane transient state (scroll, Name edit, Attach popup).
+    /// Shared by mouse click and the F-key activation path so both behave the same (I-1).
+    pub fn select_row(&mut self, row: u32, epoch: &EpochViewState) {
+        self.selected_row = Some(row);
+        self.inspector_scroll = 0.0;
+        self.name_editing = false;
+        self.attach_menu_open = false;
+        epoch.set_xray_row(Some(row));
+    }
+
     /// Clear the right-pane target: drop selection, X-Ray, scrubs, and transient edit/menu state.
     fn clear_selection(&mut self, epoch: &EpochViewState) {
         self.selected_row = None;
@@ -491,13 +514,20 @@ impl SpatialLensState {
         if binding != INSPECT_FIELD_NAME {
             self.name_editing = false;
         }
+        // Attach popup stays open only for clicks on its own parts (toggle / items / background).
+        if !matches!(
+            binding,
+            INSPECT_ACTION_TOGGLE_ATTACH_MENU
+                | INSPECT_ACTION_ATTACH_MENU_BG
+                | INSPECT_ACTION_ATTACH_MATERIAL
+                | INSPECT_ACTION_ATTACH_LIGHT
+        ) {
+            self.attach_menu_open = false;
+        }
 
         if let Some(row) = decode_hierarchy_binding(binding) {
             if row_is_live(epoch, row) {
-                self.selected_row = Some(row);
-                self.inspector_scroll = 0.0;
-                self.attach_menu_open = false;
-                epoch.set_xray_row(Some(row));
+                self.select_row(row, epoch);
                 return true;
             }
             return false;
@@ -1132,7 +1162,7 @@ pub fn build_lens_view(
     let pane_top = title_y + TITLE_H + 6.0;
     let pane_h = (h - pane_top - pad).max(60.0);
     let left_x = pad;
-    let left_w = LEFT_PANE_W.min((w - 2.0 * pad - PANE_GAP) * 0.45);
+    let left_w = left_pane_width(w);
     let right_x = left_x + left_w + PANE_GAP;
     let right_w = (w - pad - right_x).max(160.0);
 
@@ -1337,12 +1367,20 @@ pub fn build_lens_view(
     let right_body_y = right_card_y + 4.0;
     let right_body_h = (footer_y - right_body_y - 4.0).max(0.0);
 
+    // Clamp with last frame's content height before painting, so an overshoot never shows a
+    // blank pane for a frame; the measured height below refreshes the bound for the next frame.
+    state.inspector_scroll = state.inspector_scroll.clamp(
+        0.0,
+        inspector_max_scroll(state.inspector_content_h, right_body_h),
+    );
+
+    let mut inspector_content_h = 0.0_f32;
     if let (Some(row_id), Some(eid)) = (state.selected_row, selected_entity) {
         let draft = state.scrub.as_ref().filter(|s| s.row == row_id);
         let local = state.local_entities.get(&eid);
         let clip = LayoutRect::new(right_x + 2.0, right_body_y, right_w - 4.0, right_body_h);
         view.with_clip(clip, |view| {
-            push_inspector_fields(
+            inspector_content_h = push_inspector_fields(
                 view,
                 epoch,
                 row_id,
@@ -1360,6 +1398,10 @@ pub fn build_lens_view(
             );
         });
     }
+    state.inspector_content_h = inspector_content_h;
+    state.inspector_scroll = state
+        .inspector_scroll
+        .clamp(0.0, inspector_max_scroll(inspector_content_h, right_body_h));
 
     // Attach Component popup menu (above footer)
     if state.attach_menu_open && selected_entity.is_some() {
@@ -1450,7 +1492,7 @@ fn push_inspector_fields(
     draft: Option<&InspectorScrub>,
     local: Option<&LocalEntityInspectorState>,
     live: &LiveMaterialLightState,
-) {
+) -> f32 {
     // One Curr load for both liveness and pose (was: load_pair + row_is_live → 2 loads).
     let curr = epoch.snapshots.load_curr();
     let idx = row_id as usize;
@@ -1459,10 +1501,10 @@ fn push_inspector_fields(
         .get(idx)
         .is_some_and(|m| !m.contains(alchemy_shared_sim::tape::ReadinessMask::TOMBSTONE));
     if !is_live {
-        return;
+        return 0.0;
     }
     let Some(xf) = curr.world_transforms.get(idx) else {
-        return;
+        return 0.0;
     };
 
     let mut px = xf.position[0];
@@ -1518,20 +1560,25 @@ fn push_inspector_fields(
             Some(name_border),
         );
         let name = local.map(|l| &l.name);
-        push_entity_label(
-            view,
-            0,
-            [
-                field_x + 6.0,
-                y + 5.0,
-                (field_w - 12.0).max(8.0),
-                ROW_H - 10.0,
-            ],
-            name,
-            entity_id,
-            layout_color(TEXT),
-            label_scale(ROW_H - 8.0),
-        );
+        // While typing into an empty Name, hide the "Entity <id>" placeholder so the caret sits
+        // at the start of an empty field instead of overlapping the placeholder glyphs.
+        let hide_placeholder = name_editing && name.is_none_or(|n| n.is_empty());
+        if !hide_placeholder {
+            push_entity_label(
+                view,
+                0,
+                [
+                    field_x + 6.0,
+                    y + 5.0,
+                    (field_w - 12.0).max(8.0),
+                    ROW_H - 10.0,
+                ],
+                name,
+                entity_id,
+                layout_color(TEXT),
+                label_scale(ROW_H - 8.0),
+            );
+        }
         if name_editing {
             // Caret: thin accent bar after the typed text (width measured, no string concat).
             let typed_w = name.filter(|n| !n.is_empty()).map_or(0.0, |n| {
@@ -1699,6 +1746,8 @@ fn push_inspector_fields(
             }
         }
     }
+    // Content height independent of scroll (used for the scroll upper bound).
+    y - (clip_top + 4.0 - scroll_y)
 }
 
 /// Pack Hierarchy window + optional Inspector into prims (panel 0).
@@ -1870,6 +1919,40 @@ mod tests {
         let n2 = pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
         assert_eq!(n2, 0);
         assert!(!prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
+    }
+
+    #[test]
+    fn inspector_scroll_clamps_to_content_and_popup_closes_on_other_click() {
+        let epoch = epoch_with_one_row();
+        let mut state = SpatialLensState {
+            visible: true,
+            hierarchy_root_open: true,
+            selected_row: Some(0),
+            ..Default::default()
+        };
+        let mut headers = Vec::new();
+        let mut prims = Vec::new();
+
+        // Wheel far past the end. Two builds: the first measures content height, the second clamps
+        // with it. Content (a few rows) fits the pane, so the scroll must settle back to 0 and the
+        // Name row must still be painted (no blank pane after overshoot).
+        state.inspector_scroll = 5000.0;
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        pack_personal_lens(&mut state, &epoch, &mut headers, &mut prims);
+        assert!(state.inspector_content_h > 0.0);
+        assert_eq!(state.inspector_scroll, 0.0);
+        assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_NAME));
+
+        // Attach popup closes on a click outside its own parts (e.g. Active toggle).
+        assert!(state.handle_click(INSPECT_ACTION_TOGGLE_ATTACH_MENU, &epoch));
+        assert!(state.attach_menu_open);
+        assert!(state.handle_click(INSPECT_FIELD_ACTIVE, &epoch));
+        assert!(!state.attach_menu_open);
+
+        // Selecting a row resets right-pane scroll (shared with the F-key path).
+        state.inspector_scroll = 80.0;
+        state.select_row(0, &epoch);
+        assert_eq!(state.inspector_scroll, 0.0);
     }
 
     #[test]

@@ -72,7 +72,7 @@ use crate::spatial_lens::inspector_edit::{
     expected_hash_for_axis, publish_inspector_pos_commit, publish_inspector_pos_volatile,
 };
 use crate::spatial_lens::{
-    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_mat_light_binding,
+    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
     pack_personal_lens, place_in_front_of_eye, row_is_live, scrub_selected_row, HandLaserState,
     InspectorScalarScrub, InteractionLaserConfig, LaserCursorKind, QuadraticBezier3,
     SpatialLensGpu, SpatialLensState,
@@ -1324,7 +1324,7 @@ impl App {
                 let kind = if self.spatial_lens.scrub.is_some()
                     || self.spatial_lens.scalar_scrub.is_some()
                     || decode_inspector_pos_binding(self.spatial_lens.hovered_binding).is_some()
-                    || is_inspector_mat_light_binding(self.spatial_lens.hovered_binding)
+                    || is_inspector_scalar_binding(self.spatial_lens.hovered_binding)
                 {
                     LaserCursorKind::Slider
                 } else if self.spatial_lens.hovered_binding != 0 {
@@ -1577,6 +1577,11 @@ impl App {
     fn tick_inspector_scrub(&mut self, panel_hit: Option<([f32; 2], u32)>) {
         let rising = self.primary_down && !self.inspector_scrub_primary_was_down;
         self.inspector_scrub_primary_was_down = self.primary_down;
+        // Click outside the Lens: leave Name typing and close the Attach popup (I-1).
+        if rising && panel_hit.is_none() {
+            self.spatial_lens.finish_name_edit();
+            self.spatial_lens.attach_menu_open = false;
+        }
 
         // R1-5 / I-1: discrete UI clicks (Home / Clear / Hierarchy / Active / Name / Attach / Enum)
         // and horizontal scalar scrub (Rotation / Scale / Material / Light).
@@ -1795,8 +1800,7 @@ impl App {
                 if let Some(prev) = self.spatial_lens.scrub.take() {
                     self.shared.pending_local.clear(prev.entity_id);
                 }
-                self.spatial_lens.selected_row = Some(row);
-                self.shared.epoch.set_xray_row(Some(row));
+                self.spatial_lens.select_row(row, &self.shared.epoch);
                 log::info!("spatial_lens select row={row}");
             }
         }
@@ -1994,7 +1998,9 @@ impl App {
         self.update_grab_hold();
 
         // Context radial must not suppress locomotion (unlike Dash · x00ce).
-        let dash_open = self.ui.state.open;
+        // Dash and the Lens Name field both own the keyboard: no locomotion / action buttons
+        // while Name is being typed (I-1). Movement keys are still tracked in `keys_down`.
+        let dash_open = self.ui.state.open || self.spatial_lens.is_editing_name();
         let (eye, look) = self.eye_and_look();
         // One look→aim map per frame for Intent + prediction (#307 review).
         let held_world_aim = self
@@ -2675,10 +2681,11 @@ impl ApplicationHandler for App {
                         && !is_synthetic
                         && !shortcut_chord
                         && self.owns_input()
+                        && !self.ui.state.open
                         && self.spatial_lens.is_editing_name()
                     {
                         match code {
-                            KeyCode::Enter | KeyCode::Escape => {
+                            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape => {
                                 self.spatial_lens.finish_name_edit();
                             }
                             KeyCode::Backspace => {

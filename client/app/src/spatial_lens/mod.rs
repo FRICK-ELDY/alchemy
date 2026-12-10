@@ -29,7 +29,7 @@ pub mod property_schema;
 pub mod shaders;
 
 pub use extract::{
-    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_mat_light_binding,
+    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
     pack_personal_lens, place_in_front_of_eye, row_is_live, scrub_selected_row,
     InspectorScalarScrub, LiveMaterialLightState, SpatialLensState,
 };
