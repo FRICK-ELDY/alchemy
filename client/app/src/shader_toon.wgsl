@@ -191,7 +191,13 @@ fn vs_outline(in: VertexInput) -> VertexOutput {
     let n_mat = normal_matrix_3x3(model);
     let det_sign = select(1.0, -1.0, dot(model[0].xyz, cross(model[1].xyz, model[2].xyz)) < 0.0);
     let world_n = safe_normalize(n_mat * in.normal) * det_sign;
-    let width = clamp(material_toon.outline_color.w, 0.0, 0.25);
+    let base_width = clamp(material_toon.outline_color.w, 0.0, 0.25);
+    let presence_mode = uniforms.opacity.z;
+    let width = select(
+        base_width,
+        max(base_width, select(0.025, 0.032, presence_mode > 1.5)),
+        presence_mode > 0.5,
+    );
     let extruded = world_p.xyz + world_n * width;
     out.clip_position = uniforms.view_proj * vec4<f32>(extruded, 1.0);
     out.world_pos = extruded;
@@ -383,7 +389,8 @@ fn fs_toon(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
 
 @fragment
 fn fs_outline(in: VertexOutput) -> @location(0) vec4<f32> {
-    if (material_toon.outline_color.w <= 0.0) {
+    let presence_mode = uniforms.opacity.z;
+    if (presence_mode <= 0.5 && material_toon.outline_color.w <= 0.0) {
         discard;
     }
     let opacity = uniforms.opacity.x;
@@ -393,7 +400,15 @@ fn fs_outline(in: VertexOutput) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    var out_rgb = aces_tonemap(max(material_toon.outline_color.rgb, vec3<f32>(0.0)));
+    // Co-editing presence outline colors (S10): 1.0 = SelfEditing (cyan), 2.0 = PeerEditing (amber).
+    let base_rgb = max(material_toon.outline_color.rgb, vec3<f32>(0.0));
+    let presence_rgb = select(
+        vec3<f32>(0.10, 0.72, 1.0),
+        vec3<f32>(1.0, 0.55, 0.08),
+        presence_mode > 1.5,
+    );
+    let raw_rgb = select(base_rgb, presence_rgb, presence_mode > 0.5);
+    var out_rgb = aces_tonemap(raw_rgb);
     if (uniforms.opacity.y > 0.5) {
         out_rgb = linear_to_srgb(out_rgb);
     }

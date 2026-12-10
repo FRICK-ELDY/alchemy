@@ -43,6 +43,7 @@ pub enum ContextItemId {
     Save,
     Undo,
     Redo,
+    Inspector,
 }
 
 #[derive(Clone, Debug)]
@@ -244,6 +245,7 @@ impl ContextRadialState {
                         ContextItemId::Save => "Save needs Live + held mesh (blake3)",
                         ContextItemId::Undo => "Nothing to Undo",
                         ContextItemId::Redo => "Nothing to Redo",
+                        ContextItemId::Inspector => "Inspector unavailable",
                     };
                     self.set_status(msg);
                 }
@@ -284,16 +286,18 @@ pub fn pointer_left_menu(px: f32, py: f32, canvas_w: f32, canvas_h: f32) -> bool
     r > outer * MENU_LEAVE_PAD
 }
 
-/// Build context radial items from grab state + collaborative Undo / Redo availability (S9).
+/// Build context radial items from grab state + collaborative Undo / Redo + Inspector toggle (S9 / S10).
 ///
 /// - `Undo` / `Redo` are always present on the ring (`close_on_press: false` for repeated steps).
+/// - `Inspector` toggles the device-agnostic Spatial Lens (`close_on_press: true` so the user
+///   immediately interacts with the floating Inspector board without an extra close click).
 /// - `Save` is included only while grabbing (`Some(save_enabled)` · #408).
 pub fn build_items_with_history(
     grab_save_enabled: Option<bool>,
     can_undo: bool,
     can_redo: bool,
 ) -> Vec<ContextItem> {
-    let mut items = Vec::with_capacity(3);
+    let mut items = Vec::with_capacity(4);
     if let Some(save_enabled) = grab_save_enabled {
         items.push(ContextItem {
             id: ContextItemId::Save,
@@ -313,6 +317,12 @@ pub fn build_items_with_history(
         label: "Redo",
         enabled: can_redo,
         close_on_press: false,
+    });
+    items.push(ContextItem {
+        id: ContextItemId::Inspector,
+        label: "Inspector",
+        enabled: true,
+        close_on_press: true,
     });
     items
 }
@@ -714,13 +724,15 @@ mod tests {
         s.canvas_w = 960.0;
         s.canvas_h = 540.0;
         s.open = true;
-        // Not grabbing: 2 sectors (Undo at index 0 = top/right, Redo at index 1 = bottom/left).
+        // Not grabbing: 3 sectors (Undo = 0 top-right, Redo = 1 bottom, Inspector = 2 left).
         s.set_items(build_items_with_history(None, true, false));
-        assert_eq!(s.items.len(), 2);
+        assert_eq!(s.items.len(), 3);
         assert_eq!(s.items[0].id, ContextItemId::Undo);
         assert!(s.items[0].enabled);
         assert_eq!(s.items[1].id, ContextItemId::Redo);
         assert!(!s.items[1].enabled);
+        assert_eq!(s.items[2].id, ContextItemId::Inspector);
+        assert!(s.items[2].enabled);
 
         // Press & release on sector 0 (Undo) fires Undo and keeps radial open for repeated steps.
         s.set_pointer(480.0 + 120.0, 270.0);
@@ -732,5 +744,16 @@ mod tests {
             ContextEvent::Fired(ContextItemId::Undo)
         );
         assert!(s.open, "Undo must keep context radial open");
+
+        // Press & release on sector 2 (Inspector, left = 180°) fires Inspector and closes radial.
+        s.set_pointer(480.0 - 120.0, 270.0);
+        s.primary_down = true;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        s.primary_down = false;
+        assert_eq!(
+            s.tick_interaction(),
+            ContextEvent::Fired(ContextItemId::Inspector)
+        );
+        assert!(!s.open, "Inspector toggle must close context radial");
     }
 }

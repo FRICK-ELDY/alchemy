@@ -409,6 +409,8 @@ pub enum LaserCursorKind {
     Text,
     /// Hovering or dragging a scrollbar / slider control.
     Slider,
+    /// Pointing at an entity or Inspector control currently soft-leased by another peer (S10).
+    PeerLocked,
 }
 
 impl LaserCursorKind {
@@ -421,6 +423,7 @@ impl LaserCursorKind {
             Self::Grab => 1.75,
             Self::Text => 0.75,
             Self::Slider => 1.5,
+            Self::PeerLocked => 1.6,
         }
     }
 
@@ -433,6 +436,7 @@ impl LaserCursorKind {
             Self::Interaction => [0.75, 1.0, 1.0, 1.0],
             Self::Text => [0.45, 1.0, 0.72, 1.0],
             Self::Slider => [1.0, 0.92, 0.35, 1.0],
+            Self::PeerLocked => [1.0, 0.35, 0.12, 1.0],
         }
     }
 
@@ -911,11 +915,17 @@ mod tests {
         let r_def = LaserCursorKind::Default.tip_radius(d);
         let r_int = LaserCursorKind::Interaction.tip_radius(d);
         let r_slider = LaserCursorKind::Slider.tip_radius(d);
+        let r_locked = LaserCursorKind::PeerLocked.tip_radius(d);
         let r_grab = LaserCursorKind::Grab.tip_radius(d);
         assert!(r_text < r_def);
         assert!(r_def < r_int);
         assert!(r_int < r_slider);
-        assert!(r_slider < r_grab);
+        assert!(r_slider < r_locked);
+        assert!(r_locked < r_grab);
+        assert_ne!(
+            LaserCursorKind::PeerLocked.color(),
+            LaserCursorKind::Grab.color()
+        );
         assert!(LaserCursorKind::Grab.tip_radius(f32::NAN).is_finite());
         assert!(LaserCursorKind::Grab.tip_radius(-1.0) > 0.0);
     }

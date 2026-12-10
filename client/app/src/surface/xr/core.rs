@@ -14,8 +14,8 @@ use glam::{Mat4, Quat, Vec3};
 use super::input::{
     aim_orient_from_smoothed_dir, classify_context_board_ray, dash_hit_header,
     freeze_context_board, laser_length_context_board, laser_length_from_world_hit,
-    pick_open_dash_ui_board, pose_to_ray, ContextBoardRayHit, Ray, UiBoardHitKind, LASER_TIP_GAP,
-    OPEN_AIR_LASER_LENGTH, QUAD_DISTANCE,
+    pick_open_dash_ui_board, pose_to_ray, ray_hit_keyboard_board, ContextBoardRayHit, Ray,
+    UiBoardHitKind, LASER_TIP_GAP, OPEN_AIR_LASER_LENGTH, QUAD_DISTANCE,
 };
 use super::loco::{combine_turn_axes, intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
 use super::sample::XrInputSample;
@@ -23,8 +23,8 @@ use super::wgpu_overlays::LaserBeamDraw;
 use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialState, HandSide};
 use crate::scene::{EntityPose, MoveIntent, SharedState, BOX_HALF_EXTENT};
 use crate::spatial_lens::{
-    canvas_uv_to_world_pos, GpuPanelHeader, HandLaserState, InteractionLaserConfig,
-    LaserCursorKind, QuadraticBezier3,
+    canvas_uv_to_world_pos, FrameViewPair, GpuPanelHeader, HandLaserState, InteractionLaserConfig,
+    LaserCursorKind, QuadraticBezier3, SpatialLensController, SpatialLensPointerInput,
 };
 use crate::system_ui::dash_panel::{
     context_board_world_matrix, DashPanelPack, QUAD_HEIGHT, QUAD_WIDTH,
@@ -32,6 +32,10 @@ use crate::system_ui::dash_panel::{
 use crate::system_ui::paint::AdaptedLayout;
 use crate::system_ui::{InventoryPeerRequest, SystemUi, UiAction, WidgetId, WorldsPeerRequest};
 use crate::turn::{update_turn_yaw, TURN_DEADZONE};
+use crate::virtual_keyboard::{
+    apply_keyboard_hover_colors, build_keyboard_view, KeyboardEvent, PaintDirty, PressResult,
+    VirtualKeyboardState,
+};
 use crate::world_hit::{ray_hit_grabbable_boxes_with_extents, BoxHit, MAX_HIT_DISTANCE};
 
 pub const UI_CANVAS_W: u32 = 960;
@@ -663,6 +667,14 @@ pub struct XrFrameCore {
     logged_box_count: Option<usize>,
     /// Hotswitch resume: snap laser on the next rendered frame (not empty).
     pending_resume_snap: bool,
+    /// Device-agnostic Personal Spatial Lens controller (S10 · shared API with Desktop).
+    pub lens: SpatialLensController,
+    /// Head-locked Virtual Keyboard used while editing an entity Name in XR Spatial Lens (S10).
+    lens_keyboard: VirtualKeyboardState,
+    lens_keyboard_view: AdaptedLayout,
+    lens_kb_primary_was_down: bool,
+    /// True when the active hand ray hit the XR Lens Virtual Keyboard on the previous frame (blocks world Grab).
+    lens_kb_hit_active: bool,
     /// Set when Exit UiAction fires; outer session should request_exit.
     pub exit_requested: bool,
 }
@@ -733,6 +745,11 @@ impl XrFrameCore {
             laser: XrLaserHands::default(),
             logged_box_count: None,
             pending_resume_snap: false,
+            lens: SpatialLensController::new(),
+            lens_keyboard: VirtualKeyboardState::default(),
+            lens_keyboard_view: AdaptedLayout::default(),
+            lens_kb_primary_was_down: false,
+            lens_kb_hit_active: false,
             exit_requested: false,
         }
     }
@@ -1208,8 +1225,11 @@ impl XrFrameCore {
                 )
             })
         };
+        let lens_blocks_world =
+            self.lens.is_visible() && (self.lens.hit_t().is_some() || self.lens_kb_hit_active);
         let mut world_hit_pairs: [Option<(BoxHit, HeldGrabState)>; 2] = if !self.ui.state.open
             && !self.context_radial.open
+            && !lens_blocks_world
             && self.held_grab.is_none()
             && !resuming_from_yield
         {
@@ -1292,6 +1312,7 @@ impl XrFrameCore {
         if self.view_yaw.to_bits() != pre_loco_yaw.to_bits()
             && !self.ui.state.open
             && !self.context_radial.open
+            && !lens_blocks_world
             && self.held_grab.is_none()
             && !resuming_from_yield
         {
@@ -1441,6 +1462,34 @@ impl XrFrameCore {
                         }
                         self.context_radial.set_status("Redo queued");
                     }
+                    ContextEvent::Fired(ContextItemId::Inspector) => {
+                        let frame = FrameViewPair::new(
+                            shared.epoch.display_frame_snapshot(),
+                            shared.scene_store.load(),
+                        );
+                        let head_forward = head_orient * Vec3::NEG_Z;
+                        let pick_ray = smooth_owner_aim.map(|(p, o)| pose_to_ray(p, o));
+                        let visible = self.lens.toggle(
+                            head_pos,
+                            head_forward,
+                            pick_ray,
+                            1.35,
+                            shared,
+                            &frame,
+                        );
+                        if !visible {
+                            self.lens_keyboard.set_visible(false);
+                            self.lens_kb_primary_was_down = false;
+                            self.lens_kb_hit_active = false;
+                        }
+                        context_closed_this_frame = true;
+                        self.context_board = None;
+                        self.context_leave_miss = 0;
+                        self.context_pending_anchor = None;
+                        context_sticky_tip = None;
+                        self.laser.clear_all_ui_stickiness();
+                        log::info!("XR spatial_lens visible={visible}");
+                    }
                     ContextEvent::None => {}
                 }
             }
@@ -1520,6 +1569,87 @@ impl XrFrameCore {
             dt,
         );
 
+        // S10: Device-agnostic Spatial Lens driven by active XR hand laser + trigger + Virtual Keyboard.
+        let lens_active = self.lens.is_visible()
+            && !self.ui.state.open
+            && !self.context_radial.open
+            && !context_closed_this_frame;
+        let lens_trigger = match laser_hand {
+            Some(HandSide::Left) => trigger_l,
+            Some(HandSide::Right) => trigger_r,
+            None => 0.0,
+        }
+        .max(if select_bool { 1.0 } else { 0.0 });
+        let lens_primary_down = select_down_for_ui || lens_trigger >= PRIMARY_TRIGGER_THRESHOLD;
+        let mut lens_kb_tip_stage: Option<(Vec3, LaserCursorKind)> = None;
+        if lens_active {
+            let stage_ray_opt = smooth_aim_pose.map(|(p, o)| pose_to_ray(p, o));
+
+            let editing_name = self.lens.is_editing_name();
+            self.lens_keyboard.set_visible(editing_name);
+            let mut kb_consumed_ray = false;
+            if editing_name {
+                if let Some(stage_ray) = stage_ray_opt {
+                    if let Some(kb_hit) = ray_hit_keyboard_board(head_pos, head_orient, stage_ray) {
+                        kb_consumed_ray = true;
+                        self.lens_keyboard.set_pointer(kb_hit.px, kb_hit.py);
+                        let kb_rising = lens_primary_down && !self.lens_kb_primary_was_down;
+                        if kb_rising {
+                            if let PressResult::Consumed(Some(ev)) =
+                                self.lens_keyboard.press(kb_hit.px, kb_hit.py)
+                            {
+                                self.apply_lens_keyboard_event(ev);
+                            }
+                        }
+                        let len = (kb_hit.t - LASER_TIP_GAP).max(0.01);
+                        lens_kb_tip_stage = Some((
+                            stage_ray.origin + stage_ray.dir * len,
+                            LaserCursorKind::Text,
+                        ));
+                    } else {
+                        self.lens_keyboard.clear_pointer();
+                    }
+                } else {
+                    self.lens_keyboard.clear_pointer();
+                }
+            }
+            // Track raw trigger state regardless of keyboard hit so sweeping an already-held
+            // trigger onto the keyboard never fires a spurious rising-edge press.
+            self.lens_kb_primary_was_down = lens_primary_down;
+            self.lens_kb_hit_active = kb_consumed_ray;
+
+            let frame = FrameViewPair::new(
+                shared.epoch.display_frame_snapshot(),
+                shared.scene_store.load(),
+            );
+            let cmds = self.lens.tick(
+                SpatialLensPointerInput {
+                    eye_pos: head_pos,
+                    ray: if kb_consumed_ray { None } else { stage_ray_opt },
+                    ray_already_smoothed: true,
+                    primary_down: !kb_consumed_ray && lens_primary_down,
+                    trigger_analog: if kb_consumed_ray { 0.0 } else { lens_trigger },
+                    active_grab_entity: self.held_grab.map(|g| g.entity_id),
+                },
+                shared,
+                &frame,
+                &spatial_laser_cfg,
+            );
+            if !cmds.is_empty() {
+                if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                    q.extend(cmds);
+                }
+            }
+            self.lens_keyboard.set_visible(self.lens.is_editing_name());
+        } else {
+            if self.lens.is_visible() && !context_closed_this_frame {
+                self.lens.suspend_interaction(shared);
+            }
+            self.lens_keyboard.set_visible(false);
+            self.lens_kb_hit_active = false;
+            self.lens_kb_primary_was_down = lens_primary_down;
+        }
+
         let laser_draw = laser_hand.and_then(|hand| {
             let (aim_pos, aim_orient) = match hand {
                 HandSide::Left => smooth_left?,
@@ -1534,6 +1664,7 @@ impl XrFrameCore {
                 HandSide::Right => trigger_r,
             };
             let show_beam = (!self.context_radial.open && self.held_grab.is_some())
+                || lens_active
                 || spatial_laser_cfg.beam_visible(laser_primary);
             if !show_beam {
                 return None;
@@ -1575,10 +1706,22 @@ impl XrFrameCore {
                     grab_anchor_stage_pos(held, &grabbable_boxes, floor_model, stage_ray),
                     LaserCursorKind::Grab,
                 )
+            } else if let Some((kb_tip, kb_kind)) = lens_kb_tip_stage {
+                (kb_tip, kb_kind)
+            } else if let Some(lens_t) = lens_active.then(|| self.lens.hit_t()).flatten() {
+                let len = (lens_t - LASER_TIP_GAP).max(0.01);
+                (
+                    stage_ray.origin + stage_ray.dir * len,
+                    self.lens.cursor_kind(),
+                )
             } else {
                 let len = laser_length_from_world_hit(world_hit_raw);
-                let kind = if world_hit_id.is_some() {
-                    LaserCursorKind::Grab
+                let kind = if let Some(eid) = world_hit_id {
+                    if shared.is_peer_soft_leased(eid) {
+                        LaserCursorKind::PeerLocked
+                    } else {
+                        LaserCursorKind::Grab
+                    }
                 } else {
                     LaserCursorKind::Default
                 };
@@ -1602,7 +1745,8 @@ impl XrFrameCore {
         let dash_hud_key = self.ui.dash_hud_key(ui_cw, ui_ch, QUAD_WIDTH, QUAD_HEIGHT);
         let boards_tier2 = self.ui.keyboard_overlay().is_some()
             || self.ui.candidates_overlay().is_some()
-            || self.context_radial.open;
+            || self.context_radial.open
+            || (self.lens.is_visible() && self.lens_keyboard.visible);
         let reuse_dash = self.ui.state.open && self.dash_pack.can_reuse_dash(dash_key);
         if self.ui.state.open && !reuse_dash {
             self.dash_pack.begin_dash_tier2_frame();
@@ -1702,6 +1846,59 @@ impl XrFrameCore {
             } else {
                 false
             }
+        } else if self.lens.is_visible() {
+            self.lens
+                .append_panels_to(&mut self.ui_upload_headers, &mut self.ui_upload_prims);
+            if self.lens_keyboard.visible {
+                use crate::virtual_keyboard::{
+                    keyboard_board_size, keyboard_board_world_matrix, KB_CANVAS_H, KB_CANVAS_W,
+                };
+                match self.lens_keyboard.take_paint_dirty() {
+                    PaintDirty::Full => {
+                        build_keyboard_view(&mut self.lens_keyboard_view, &mut self.lens_keyboard);
+                    }
+                    PaintDirty::Hover => {
+                        if self.lens_keyboard_view.paint.prims.is_empty() {
+                            build_keyboard_view(
+                                &mut self.lens_keyboard_view,
+                                &mut self.lens_keyboard,
+                            );
+                        } else {
+                            apply_keyboard_hover_colors(
+                                &mut self.lens_keyboard_view,
+                                &self.lens_keyboard,
+                            );
+                        }
+                    }
+                    PaintDirty::Clean => {
+                        if self.lens_keyboard_view.paint.prims.is_empty() {
+                            build_keyboard_view(
+                                &mut self.lens_keyboard_view,
+                                &mut self.lens_keyboard,
+                            );
+                        }
+                    }
+                }
+                let (bw, bh) = keyboard_board_size();
+                let prim_start = self.ui_upload_prims.len() as u32;
+                let panel_index = self.ui_upload_headers.len() as u16;
+                self.dash_pack.pack_board(
+                    &self.lens_keyboard_view,
+                    KB_CANVAS_W,
+                    KB_CANVAS_H,
+                    bw,
+                    bh,
+                    keyboard_board_world_matrix(head_pos, head_orient),
+                    panel_index,
+                    prim_start,
+                );
+                if let Some(h) = self.dash_pack.header.take() {
+                    self.ui_upload_headers.push(h);
+                }
+                self.ui_upload_prims
+                    .extend_from_slice(&self.dash_pack.prims);
+            }
+            !self.ui_upload_headers.is_empty()
         } else {
             false
         };
@@ -1763,6 +1960,16 @@ impl XrFrameCore {
             draw_ui_panels,
             head: (head_pos, head_orient),
             smooth_aim: smooth_aim_pose,
+        }
+    }
+
+    /// Route an XR Virtual Keyboard event into the shared [`SpatialLensController`] Name editor (S10).
+    fn apply_lens_keyboard_event(&mut self, ev: KeyboardEvent) {
+        match ev {
+            KeyboardEvent::Text(text) => self.lens.on_text_input(&text),
+            KeyboardEvent::Backspace => self.lens.on_backspace(),
+            KeyboardEvent::Enter | KeyboardEvent::Hide => self.lens.finish_name_edit(),
+            KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => {}
         }
     }
 
@@ -2407,6 +2614,11 @@ mod tests {
             laser: XrLaserHands::default(),
             logged_box_count: None,
             pending_resume_snap: false,
+            lens: SpatialLensController::new(),
+            lens_keyboard: VirtualKeyboardState::default(),
+            lens_keyboard_view: AdaptedLayout::default(),
+            lens_kb_primary_was_down: false,
+            lens_kb_hit_active: false,
             exit_requested: false,
         }
     }
@@ -3601,5 +3813,38 @@ mod tests {
         let blocked_release = core.apply_grab_hold([0.0, 1.0], [None, None], blocked);
         assert_eq!(blocked_release.map(|r| r.entity_id), Some(9));
         assert!(core.held_grab().is_none());
+    }
+
+    #[test]
+    fn xr_lens_keyboard_routes_text_backspace_and_enter_into_shared_controller() {
+        use crate::spatial_lens::frame_view::InspectorDraft;
+
+        let mut core = core_for_logic_tests();
+        core.lens.state.visible = true;
+        core.lens.state.selected_entity_id = Some(42);
+        core.lens.state.name_editing = true;
+        assert!(core.lens.is_editing_name());
+
+        core.apply_lens_keyboard_event(KeyboardEvent::Text("Box".to_string()));
+        core.apply_lens_keyboard_event(KeyboardEvent::Text("1".to_string()));
+        match &core.lens.state.draft {
+            Some(InspectorDraft::Text {
+                entity_id, text, ..
+            }) => {
+                assert_eq!(*entity_id, 42);
+                assert_eq!(text, "Box1");
+            }
+            other => panic!("expected Text draft, got {other:?}"),
+        }
+
+        core.apply_lens_keyboard_event(KeyboardEvent::Backspace);
+        match &core.lens.state.draft {
+            Some(InspectorDraft::Text { text, .. }) => assert_eq!(text, "Box"),
+            other => panic!("expected Text draft after backspace, got {other:?}"),
+        }
+
+        core.apply_lens_keyboard_event(KeyboardEvent::Enter);
+        assert!(!core.lens.is_editing_name());
+        assert!(core.lens.state.draft.is_none());
     }
 }

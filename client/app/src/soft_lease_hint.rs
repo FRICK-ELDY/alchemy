@@ -28,6 +28,15 @@ pub struct SoftLeaseHint {
     pub expires_at: Instant,
 }
 
+/// Co-editing 3D presence classification for an active SoftLease holder (S10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoeditPresenceKind {
+    /// Local user currently holds the entity SoftLease.
+    SelfEditing,
+    /// Another peer currently holds the entity SoftLease.
+    PeerEditing,
+}
+
 impl SoftLeaseHint {
     #[inline]
     pub fn is_active(self, now: Instant) -> bool {
@@ -54,6 +63,42 @@ impl SoftLeaseHintTable {
             .get(&entity_id)
             .map(|h| h.holder_actor_id)
             .filter(|&id| id != 0)
+    }
+
+    /// Fill `out` with all active co-editing SoftLease presences classified against `local_actor_id` (S10).
+    ///
+    /// Clears `out` first and reuses its allocation so per-frame render paths avoid heap churn.
+    pub fn fill_active_presence(
+        &mut self,
+        now: Instant,
+        local_actor_id: u64,
+        out: &mut HashMap<u32, CoeditPresenceKind>,
+    ) {
+        out.clear();
+        self.purge_expired(now);
+        for (&entity_id, hint) in &self.by_entity {
+            if hint.holder_actor_id == 0 {
+                continue;
+            }
+            let kind = if local_actor_id != 0 && hint.holder_actor_id == local_actor_id {
+                CoeditPresenceKind::SelfEditing
+            } else {
+                CoeditPresenceKind::PeerEditing
+            };
+            out.insert(entity_id, kind);
+        }
+    }
+
+    /// Snapshot of all active co-editing SoftLease presences classified against `local_actor_id` (S10).
+    #[cfg(test)]
+    pub fn active_presence(
+        &mut self,
+        now: Instant,
+        local_actor_id: u64,
+    ) -> HashMap<u32, CoeditPresenceKind> {
+        let mut out = HashMap::with_capacity(self.by_entity.len());
+        self.fill_active_presence(now, local_actor_id, &mut out);
+        out
     }
 
     /// Fold an EditCommit into the hint table.
@@ -112,7 +157,12 @@ mod tests {
     use super::*;
     use alchemy_protocol::{EditDespawn, EditOp, EditSetField};
 
-    fn set_field_commit(accepted: bool, reason: u32, holder: u64) -> EditCommit {
+    fn set_field_commit_for(
+        entity_id: u32,
+        accepted: bool,
+        reason: u32,
+        holder: u64,
+    ) -> EditCommit {
         EditCommit {
             scene_rev: 1,
             op_id: 1,
@@ -121,7 +171,7 @@ mod tests {
             reject_reason: reason,
             ops: vec![EditOp {
                 op: Some(Op::SetField(EditSetField {
-                    entity_id: 42,
+                    entity_id,
                     field_id: 1,
                     value: vec![],
                     expected_value_hash: vec![],
@@ -131,6 +181,10 @@ mod tests {
             host_sig: vec![],
             lease_holder_actor_id: holder,
         }
+    }
+
+    fn set_field_commit(accepted: bool, reason: u32, holder: u64) -> EditCommit {
+        set_field_commit_for(42, accepted, reason, holder)
     }
 
     fn despawn_accept(entity_id: u32) -> EditCommit {
@@ -212,5 +266,30 @@ mod tests {
         // Reading a different entity still purges the expired one.
         assert_eq!(table.holder_of(99, later), None);
         assert_eq!(table.len(), 0);
+    }
+
+    #[test]
+    fn active_presence_classifies_self_and_peer_and_purges_expired() {
+        let mut table = SoftLeaseHintTable::default();
+        let now = Instant::now();
+        let c_self = set_field_commit_for(100, true, 0, 10);
+        let c_peer = set_field_commit_for(200, true, 0, 20);
+        table.note_commit(&c_self, now);
+        table.note_commit(&c_peer, now);
+
+        let presence = table.active_presence(now, 10);
+        assert_eq!(presence.get(&100), Some(&CoeditPresenceKind::SelfEditing));
+        assert_eq!(presence.get(&200), Some(&CoeditPresenceKind::PeerEditing));
+        assert_eq!(presence.len(), 2);
+
+        // Local actor unknown (0) treats all active holders as peer editing.
+        let presence_unknown = table.active_presence(now, 0);
+        assert_eq!(
+            presence_unknown.get(&100),
+            Some(&CoeditPresenceKind::PeerEditing)
+        );
+
+        let expired = now + SOFT_LEASE_HINT_TTL + Duration::from_millis(1);
+        assert!(table.active_presence(expired, 10).is_empty());
     }
 }

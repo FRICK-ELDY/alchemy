@@ -59,23 +59,16 @@ use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialStat
 use crate::host_supervisor;
 use crate::mesh::CpuMesh;
 use crate::operator_prefs;
-use crate::pending_local_ops::PendingPose;
 use crate::scene::{
     create_depth_view, create_wgpu_for_window, CameraLook, EntityPose, MoveIntent, SceneGpu,
     SharedState,
 };
-use crate::spatial_lens::extract::{
-    inspector_pos_axis, inspector_secondary_axis, world_pos_xyz, InspectorScrub,
-    INSPECTOR_SCRUB_M_PER_PX, INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX,
-};
 use crate::spatial_lens::inspector_edit::{
-    expected_hash_for_axis, publish_inspector_pos_commit, publish_inspector_pos_volatile,
+    publish_inspector_pos_commit, publish_inspector_pos_volatile,
 };
 use crate::spatial_lens::{
-    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
-    pack_personal_lens_with_frame, place_in_front_of_eye, row_id_for_entity, scrub_selected_entity,
-    FrameViewPair, HandLaserState, InspectorAction, InspectorScalarScrub, InteractionLaserConfig,
-    LaserCursorKind, QuadraticBezier3, SpatialLensGpu, SpatialLensState,
+    FrameViewPair, InspectorAction, LaserCursorKind, QuadraticBezier3, SpatialLensCommand,
+    SpatialLensController, SpatialLensGpu, SpatialLensPointerInput, SpatialLensState,
 };
 use crate::surface::hotswitch::DesktopRole;
 use crate::surface::xr::input::{
@@ -589,8 +582,6 @@ struct App {
     hud_toast: hud_toast::HudToastState,
     /// Desktop 3D idle controls hint HUD (`[Esc] Menu` after 3s idle · #361).
     hud_help: hud_help::HudHelpState,
-    /// Throttle Inspector `…/scrub` volatile puts (x012a · match Intent 30Hz).
-    last_inspector_scrub_put: Option<std::time::Instant>,
     /// In-flight Auth HTTP (+ join) worker: `(auth_work_epoch, rx)` (x002e / x007c).
     auth_job: Option<(u64, Receiver<AuthJobOutcome>)>,
     /// Waiting-shell host-session poll (x0080); off UI thread so ureq never blocks paint.
@@ -607,19 +598,9 @@ struct App {
     ime_allowed_latched: bool,
     /// `Ime::Commit` → KeyEvent echo suppress (Commit-only note · x00fa).
     ime_suppress_key_text: Option<(String, std::time::Instant)>,
-    /// Personal Spatial Lens (x00ba–x00bd). Toggle with `I`; activate row with `F`.
-    spatial_lens: SpatialLensState,
-    spatial_laser: HandLaserState,
-    spatial_laser_cfg: InteractionLaserConfig,
-    spatial_headers: Vec<crate::spatial_lens::GpuPanelHeader>,
-    spatial_prims: Vec<crate::spatial_lens::GpuUiPrim>,
-    /// Look ray hit distance on the Lens board (blocks world Grab start + drives Desktop beam).
-    spatial_lens_hit_t: Option<f32>,
-    spatial_lens_last_tick: Option<std::time::Instant>,
-    /// `I` open already packed this frame — skip the next tick pack (avoid double walk).
-    spatial_lens_fresh_pack: bool,
-    /// Prior-frame `primary_down` for Inspector scrub rising-edge begin (x00f2).
-    inspector_scrub_primary_was_down: bool,
+    /// Device-agnostic Personal Spatial Lens controller (S10 · shared API with OpenXR).
+    /// Toggle with `I` or Context Radial `Inspector`; activate row with `F`.
+    lens: SpatialLensController,
     /// Optional frame pacing interval from `ALCHEMY_MAX_FPS` (default `None` = Poll · #574).
     frame_interval: Option<std::time::Duration>,
     /// Next scheduled redraw deadline when `frame_interval` is active.
@@ -893,6 +874,10 @@ impl App {
                 self.handle_context_undo_redo(false);
                 None
             }
+            ContextEvent::Fired(ContextItemId::Inspector) => {
+                self.toggle_spatial_lens();
+                None
+            }
             ContextEvent::None => None,
         }
     }
@@ -1140,6 +1125,15 @@ impl App {
                 *st = Some("Undo/Redo needs Live session".to_string());
             }
         }
+        let pending_lens_cmds = self
+            .shared
+            .spatial_lens_commands
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        for cmd in pending_lens_cmds {
+            self.dispatch_spatial_lens_command(cmd);
+        }
         let pending = match self.shared.inventory_peer_actions.lock() {
             Ok(mut q) => std::mem::take(&mut *q),
             Err(_) => {
@@ -1375,7 +1369,11 @@ impl App {
     }
 
     /// Computes the Desktop 3D laser beam + tip cursor when `show_lasers_in_desktop_mode` is on (#556).
-    fn desktop_laser_draw(&self, world_hit_t: Option<f32>) -> Option<LaserBeamDraw> {
+    fn desktop_laser_draw(
+        &self,
+        world_hit_entity: Option<u32>,
+        world_hit_t: Option<f32>,
+    ) -> Option<LaserBeamDraw> {
         let (eye, look) = self.eye_and_look();
         let look_ray = desktop_look_ray(eye, look);
         let context_board = if self.context_radial.open {
@@ -1387,37 +1385,27 @@ impl App {
         let held_aim = self
             .held_grab
             .map(|held| glam::Vec3::from_array(desktop_grab_world_aim(eye, look, held.look_local)));
-        let spatial_lens_hit = if self.spatial_lens.visible {
-            self.spatial_lens_hit_t.map(|t| {
-                let smooth_dir =
-                    glam::Vec3::from_array(self.spatial_laser.smoothed_dir).normalize_or_zero();
+        let spatial_lens_hit = if self.lens.is_visible() {
+            self.lens.hit_t().map(|t| {
+                let smooth_dir = self.lens.smoothed_dir();
                 let dir = if smooth_dir.length_squared() > 1e-6 {
                     smooth_dir
                 } else {
                     look_ray.dir
                 };
-                let kind = if self.spatial_lens.scrub.is_some()
-                    || self.spatial_lens.scalar_scrub.is_some()
-                    || decode_inspector_pos_binding(self.spatial_lens.hovered_binding).is_some()
-                    || is_inspector_scalar_binding(self.spatial_lens.hovered_binding)
-                {
-                    LaserCursorKind::Slider
-                } else if self.spatial_lens.hovered_binding != 0 {
-                    LaserCursorKind::Interaction
-                } else {
-                    LaserCursorKind::Default
-                };
-                (dir, t, kind)
+                (dir, t, self.lens.cursor_kind())
             })
         } else {
             None
         };
+        let world_hit_peer_locked =
+            world_hit_entity.is_some_and(|eid| self.shared.is_peer_soft_leased(eid));
         resolve_desktop_laser_draw(DesktopLaserInput {
             show_in_desktop: self.ui.state.laser.show_lasers_in_desktop_mode,
             owns_input: self.owns_input(),
             dash_open: self.ui.state.open,
             look_captured: self.look_captured,
-            spatial_lens_visible: self.spatial_lens.visible,
+            spatial_lens_visible: self.lens.is_visible(),
             context_open: self.context_radial.open,
             context_hover: self.context_radial.hover.is_some(),
             context_board,
@@ -1425,6 +1413,7 @@ impl App {
             held_aim,
             spatial_lens_hit,
             world_hit_t,
+            world_hit_peer_locked,
             look_ray,
         })
     }
@@ -1519,100 +1508,63 @@ impl App {
         self.shared.clear_held_grab_prediction();
     }
 
-    /// Pack Hierarchy/Inspector prims + Stickiness hover (x00bb–x00bd / S7 pure Lens).
-    fn tick_spatial_lens(&mut self, frame: &FrameViewPair) {
-        if !self.spatial_lens.visible {
-            if let Some(prev) = self.spatial_lens.scrub.take() {
-                self.shared.pending_local.clear(prev.entity_id);
-            }
-            self.spatial_lens.soft_lease = None;
-            self.spatial_headers.clear();
-            self.spatial_prims.clear();
-            self.spatial_lens.hovered_binding = 0;
-            self.spatial_lens_hit_t = None;
-            self.spatial_lens_last_tick = None;
-            self.spatial_lens_fresh_pack = false;
-            self.inspector_scrub_primary_was_down = false;
-            return;
-        }
-        let now = std::time::Instant::now();
-        let dt = self
-            .spatial_lens_last_tick
-            .map(|t| now.duration_since(t).as_secs_f32())
-            .unwrap_or(1.0 / 60.0)
-            .clamp(1.0 / 240.0, 0.05);
-        self.spatial_lens_last_tick = Some(now);
-
-        if let Some(eid) = scrub_selected_entity(&mut self.spatial_lens, frame) {
-            self.shared.pending_local.clear(eid);
-        }
-        crate::epoch_view::scrub_xray_row(&self.shared.epoch);
-        // Intentional: while Lens holds a live selection, it owns Tape X-Ray
-        // (Settings Hierarchy click also writes xray_row; Lens wins each tick when selected).
-        if let Some(eid) = self.spatial_lens.selected_entity_id {
-            if let Some(row) = row_id_for_entity(&self.shared.epoch, eid) {
-                self.shared.epoch.set_xray_row(Some(row));
-            }
-        }
-        self.refresh_soft_lease_chrome();
-
-        // DashState.laser is SoT (Settings + chrome sync · x00ee).
-        self.spatial_laser_cfg = self.ui.state.laser;
+    /// Toggle Personal Spatial Lens in front of the Desktop eye via shared [`SpatialLensController`] (S10).
+    fn toggle_spatial_lens(&mut self) {
         let (eye, look) = self.eye_and_look();
         let ray = desktop_look_ray(eye, look);
-        let dir = [ray.dir.x, ray.dir.y, ray.dir.z];
-        let _ = self
-            .spatial_laser
-            .update_smoothed_direction(dir, &self.spatial_laser_cfg, dt);
-
-        // Pack unless `I` already packed this frame. Hover fill uses prior
-        // `hovered_binding` (1-frame lag by design — avoids a second hierarchy walk).
-        let skip_pack = self.spatial_lens_fresh_pack;
-        self.spatial_lens_fresh_pack = false;
-        if !skip_pack {
-            let eye_pos = glam::Vec3::new(eye.x, eye.y, eye.z);
-            self.spatial_lens.refresh_lod(eye_pos);
-            let pending = self
-                .shared
-                .pending_edits
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let _ = pack_personal_lens_with_frame(
-                &mut self.spatial_lens,
-                frame,
-                &pending,
-                &self.shared.epoch,
-                &mut self.spatial_headers,
-                &mut self.spatial_prims,
-            );
-        }
-
-        let smooth_ray = Ray {
-            origin: ray.origin,
-            dir: glam::Vec3::from_array(self.spatial_laser.smoothed_dir).normalize_or_zero(),
-        };
-        let hit =
-            crate::spatial_lens::pick_panel(smooth_ray, &self.spatial_headers, &self.spatial_prims);
-        self.spatial_lens_hit_t = hit.as_ref().map(|h| h.t);
-        let (raw_uv, hovered, rect) = match hit {
-            Some(h) => (h.uv_px, h.binding_id, h.rect_px),
-            None => ([0.0, 0.0], 0, [0.0; 4]),
-        };
-        let trigger = if self.primary_down { 0.5 } else { 0.0 };
-        let (_sticky_uv, binding) = self.spatial_laser.apply_stickiness_and_press_lock(
-            raw_uv,
-            hovered,
-            rect,
-            trigger,
-            &self.spatial_laser_cfg,
-            dt,
+        let frame = FrameViewPair::new(
+            self.shared.epoch.display_frame_snapshot(),
+            self.shared.scene_store.load(),
         );
-        self.spatial_lens.hovered_binding = binding;
-        self.spatial_lens.last_hover_uv = hit.as_ref().map(|h| h.uv_px);
-        // Scrub UV is independent of stickiness/press-lock: panel hit → live UV;
-        // miss while primary held → last-good UV (never miss sentinel `[0,0]`).
-        let panel_hit = hit.as_ref().map(|h| (h.uv_px, h.binding_id));
-        self.tick_inspector_scrub(frame, panel_hit);
+        let visible = self
+            .lens
+            .toggle(ray.origin, ray.dir, Some(ray), 1.4, &self.shared, &frame);
+        log::info!("spatial_lens visible={visible}");
+    }
+
+    /// Pack Hierarchy/Inspector prims + Stickiness hover via device-agnostic controller (S10).
+    fn tick_spatial_lens(&mut self, frame: &FrameViewPair) {
+        let (eye, look) = self.eye_and_look();
+        let ray = desktop_look_ray(eye, look);
+        let input = SpatialLensPointerInput {
+            eye_pos: glam::Vec3::new(eye.x, eye.y, eye.z),
+            ray: Some(ray),
+            ray_already_smoothed: false,
+            primary_down: self.primary_down,
+            trigger_analog: if self.primary_down { 0.5 } else { 0.0 },
+            active_grab_entity: self.held_grab.map(|g| g.entity_id),
+        };
+        let cmds = self
+            .lens
+            .tick(input, &self.shared, frame, &self.ui.state.laser);
+        for cmd in cmds {
+            self.dispatch_spatial_lens_command(cmd);
+        }
+    }
+
+    /// Dispatch a device-agnostic [`SpatialLensCommand`] (Desktop direct or XR queued · S10).
+    fn dispatch_spatial_lens_command(&self, cmd: SpatialLensCommand) {
+        match cmd {
+            SpatialLensCommand::Action(action) => self.dispatch_inspector_action(action),
+            SpatialLensCommand::VolatilePosScrub { scrub, preview_xyz } => {
+                if let Some(zenoh) = self.zenoh.as_ref() {
+                    if let Err(err) =
+                        publish_inspector_pos_volatile(&self.shared, zenoh, &scrub, preview_xyz)
+                    {
+                        log::debug!("inspector scrub volatile skipped: {err:#}");
+                    }
+                }
+            }
+            SpatialLensCommand::CommitPosScrub(scrub) => {
+                let Some(zenoh) = self.zenoh.as_ref() else {
+                    log::warn!("inspector scrub commit skipped: no zenoh");
+                    return;
+                };
+                if let Err(err) = publish_inspector_pos_commit(&self.shared, zenoh, &scrub) {
+                    log::warn!("inspector scrub commit failed: {err:#}");
+                }
+            }
+        }
     }
 
     /// Dispatch a pure [`InspectorAction`] to the S6 signed edit publisher (S7).
@@ -1708,287 +1660,14 @@ impl App {
         }
     }
 
-    /// SoftLease chrome for selected entity (x00f3). Physical Grab 非対象.
-    fn refresh_soft_lease_chrome(&mut self) {
-        use crate::spatial_lens::extract::SoftLeaseChrome;
-        let Some(entity_id) = self.spatial_lens.selected_entity_id else {
-            self.spatial_lens.soft_lease = None;
-            return;
-        };
-        let now = std::time::Instant::now();
-        let holder = self
-            .shared
-            .soft_lease_hints
-            .lock()
-            .ok()
-            .and_then(|mut t| t.holder_of(entity_id, now));
-        let Some(holder_actor_id) = holder else {
-            self.spatial_lens.soft_lease = None;
-            return;
-        };
-        let local_actor = self
-            .shared
-            .auth
-            .lock()
-            .ok()
-            .and_then(|g| g.local_sub.clone())
-            .map(|sub| alchemy_shared_sim::actor_id_from_sub(&sub));
-        let is_mine = local_actor == Some(holder_actor_id);
-        self.spatial_lens.soft_lease = Some(SoftLeaseChrome {
-            holder_actor_id,
-            is_mine,
-        });
-    }
-
-    /// Desktop Inspector POS scrub: drag updates draft; release → 1× proposal (x00f2 / x00f4).
-    ///
-    /// UV source while scrubbing: **panel hit UV** (not press-lock). On miss with
-    /// primary held, reuse [`InspectorScrub::last_uv`]. Begin only on rising edge
-    /// with a real panel hit on a POS field.
-    ///
-    /// 2D scrub (x00f4): `Δu` → primary axis; `Δv` → cyclic next axis.
-    fn tick_inspector_scrub(&mut self, frame: &FrameViewPair, panel_hit: Option<([f32; 2], u32)>) {
-        let rising = self.primary_down && !self.inspector_scrub_primary_was_down;
-        self.inspector_scrub_primary_was_down = self.primary_down;
-        // Click outside the Lens: leave Name typing and close the Attach popup (I-1).
-        if rising && panel_hit.is_none() {
-            self.spatial_lens.finish_name_edit();
-            self.spatial_lens.attach_menu_open = false;
-        }
-
-        // S7: discrete UI clicks (Home / Clear / Hierarchy / Name / Attach / Component Header / Enum)
-        // and horizontal scalar scrub (Component Float fields; drag updates draft, release commits).
-        if self.primary_down {
-            if self.spatial_lens.scalar_scrub.is_none()
-                && self.spatial_lens.scrub.is_none()
-                && rising
-            {
-                if let Some((uv, binding)) = panel_hit {
-                    let pending = self
-                        .shared
-                        .pending_edits
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
-                    let (consumed, action) = self.spatial_lens.handle_click_with_frame(
-                        binding,
-                        frame,
-                        &pending,
-                        &self.shared.epoch,
-                    );
-                    if let Some(act) = action {
-                        self.dispatch_inspector_action(act);
-                    }
-                    if consumed {
-                        return;
-                    }
-                    if let Some(base_value) = self
-                        .spatial_lens
-                        .scalar_value_for_binding(binding, frame, &pending)
-                    {
-                        self.spatial_lens.scalar_scrub = Some(InspectorScalarScrub {
-                            field_binding: binding,
-                            start_u: uv[0],
-                            base_value,
-                        });
-                        return;
-                    }
-                }
-            }
-            if let Some(s) = self.spatial_lens.scalar_scrub {
-                if let Some((uv, _)) = panel_hit {
-                    let du_px = uv[0] - s.start_u;
-                    self.spatial_lens.apply_scalar_drag_for_binding(
-                        s.field_binding,
-                        frame,
-                        s.base_value,
-                        s.start_u,
-                        du_px,
-                    );
-                }
-                return;
-            }
-        } else if self.spatial_lens.scalar_scrub.is_some() {
-            if let Some(act) = self.spatial_lens.finish_scalar_drag() {
-                self.dispatch_inspector_action(act);
-            }
-        }
-
-        if self.primary_down {
-            if self.spatial_lens.scrub.is_none() && rising {
-                let Some((uv, binding)) = panel_hit else {
-                    return;
-                };
-                if decode_inspector_pos_binding(binding).is_none() {
-                    return;
-                }
-                let Some(entity_id) = self.spatial_lens.selected_entity_id else {
-                    return;
-                };
-                if inspector_pos_axis(binding).is_none() {
-                    return;
-                }
-                let Some(row) = row_id_for_entity(&self.shared.epoch, entity_id) else {
-                    return;
-                };
-                let Some(base_xyz) = world_pos_xyz(&self.shared.epoch, row) else {
-                    return;
-                };
-                let mut expected_hash = [[0u8; 32]; 3];
-                for (i, &v) in base_xyz.iter().enumerate() {
-                    expected_hash[i] = expected_hash_for_axis(v);
-                }
-                self.spatial_lens.scrub = Some(InspectorScrub {
-                    field_binding: binding,
-                    row,
-                    entity_id,
-                    start_uv: uv,
-                    last_uv: uv,
-                    base_xyz,
-                    draft_xyz: base_xyz,
-                    dirty: [false; 3],
-                    expected_hash,
-                });
-            }
-
-            let preview = {
-                let Some(scrub) = self.spatial_lens.scrub.as_mut() else {
-                    return;
-                };
-                let Some(primary) = inspector_pos_axis(scrub.field_binding) else {
-                    return;
-                };
-                let secondary = inspector_secondary_axis(primary);
-                let uv = match panel_hit {
-                    Some((uv, _)) => {
-                        scrub.last_uv = uv;
-                        uv
-                    }
-                    None => scrub.last_uv,
-                };
-                let du = (uv[0] - scrub.start_uv[0]) as f64;
-                let dv = (uv[1] - scrub.start_uv[1]) as f64;
-                // Dirty vs press-time base (Commit absolute). Preview blends Curr for
-                // non-dirty axes so physics drift follows until release (x00f2 / x00f4).
-                scrub.dirty = [false; 3];
-                let mut primary_v = scrub.base_xyz[primary] + du * INSPECTOR_SCRUB_M_PER_PX;
-                if !primary_v.is_finite() {
-                    primary_v = scrub.base_xyz[primary];
-                }
-                if (primary_v - scrub.base_xyz[primary]).abs() > f64::EPSILON {
-                    scrub.dirty[primary] = true;
-                    scrub.draft_xyz[primary] = primary_v;
-                } else {
-                    scrub.draft_xyz[primary] = scrub.base_xyz[primary];
-                }
-                let secondary_v = scrub.base_xyz[secondary] + dv * INSPECTOR_SCRUB_M_PER_PX;
-                if secondary_v.is_finite()
-                    && dv.abs() >= INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX
-                    && (secondary_v - scrub.base_xyz[secondary]).abs() > f64::EPSILON
-                {
-                    scrub.dirty[secondary] = true;
-                    scrub.draft_xyz[secondary] = secondary_v;
-                } else {
-                    scrub.draft_xyz[secondary] = scrub.base_xyz[secondary];
-                }
-                // Third axis stays at base for Commit; Curr overlay happens below.
-                let third = 3 - primary - secondary;
-                scrub.dirty[third] = false;
-                scrub.draft_xyz[third] = scrub.base_xyz[third];
-                (scrub.entity_id, scrub.row, scrub.draft_xyz, scrub.dirty)
-            };
-            let (entity_id, row, draft_xyz, dirty) = preview;
-            // Non-finite / missing Curr → drop scrub (no stale Commit on release).
-            let Some(curr) = world_pos_xyz(&self.shared.epoch, row) else {
-                self.spatial_lens.scrub = None;
-                self.shared.pending_local.clear(entity_id);
-                return;
-            };
-            // Preview: Curr for clean axes, draft for dirty (f32 PendingPose; Commit f64).
-            let mut pose = PendingPose::xyz(curr[0] as f32, curr[1] as f32, curr[2] as f32);
-            if dirty[0] {
-                pose.x = draft_xyz[0] as f32;
-            }
-            if dirty[1] {
-                pose.y = draft_xyz[1] as f32;
-            }
-            if dirty[2] {
-                pose.z = draft_xyz[2] as f32;
-            }
-            self.shared.pending_local.push_pose(entity_id, pose);
-            // x012a: net volatile scrub (other peers via host Frame overlay). Grab hold
-            // on this entity skips put (Grab SSoT). Throttle ≤ Intent Hz.
-            const SCRUB_PUT_MIN: std::time::Duration =
-                std::time::Duration::from_nanos(1_000_000_000 / 30);
-            let grab_blocks = self.held_grab.is_some_and(|g| g.entity_id == entity_id);
-            let due = self
-                .last_inspector_scrub_put
-                .is_none_or(|t| t.elapsed() >= SCRUB_PUT_MIN);
-            if dirty.iter().any(|&d| d) && !grab_blocks && due {
-                if let Some(zenoh) = self.zenoh.as_ref() {
-                    // Keep f64 (Commit path); do not round-trip through PendingPose f32.
-                    let preview = [
-                        if dirty[0] { draft_xyz[0] } else { curr[0] },
-                        if dirty[1] { draft_xyz[1] } else { curr[1] },
-                        if dirty[2] { draft_xyz[2] } else { curr[2] },
-                    ];
-                    if let Some(ref scrub) = self.spatial_lens.scrub {
-                        match publish_inspector_pos_volatile(&self.shared, zenoh, scrub, preview) {
-                            Ok(()) => {
-                                self.last_inspector_scrub_put = Some(std::time::Instant::now())
-                            }
-                            Err(err) => log::debug!("inspector scrub volatile skipped: {err:#}"),
-                        }
-                    }
-                }
-            }
-            return;
-        }
-
-        // Release: keep press-time `expected_hash` (computed from authoritative `base_xyz`
-        // before volatile `ScrubOverlay` modified incoming Frame poses · x012a).
-        // Refreshing from `shared.epoch` here would hash the overlaid preview pose instead
-        // of host `world.curr`, causing `prepare_pos_queue` to reject every scrub as stale.
-        let Some(scrub) = self.spatial_lens.scrub.take() else {
-            return;
-        };
-        self.last_inspector_scrub_put = None;
-        self.shared.pending_local.clear(scrub.entity_id);
-        if !scrub.dirty.iter().any(|&d| d) {
-            return;
-        }
-        let Some(zenoh) = self.zenoh.as_ref() else {
-            log::warn!("inspector scrub commit skipped: no zenoh");
-            return;
-        };
-        if let Err(err) = publish_inspector_pos_commit(&self.shared, zenoh, &scrub) {
-            log::warn!("inspector scrub commit failed: {err:#}");
-        }
-    }
-
     /// `F` while lens visible: select hierarchy row under sticky binding.
     fn activate_spatial_lens_binding(&mut self) {
         let frame = FrameViewPair::new(
             self.shared.epoch.display_frame_snapshot(),
             self.shared.scene_store.load(),
         );
-        if let Some(eid) = scrub_selected_entity(&mut self.spatial_lens, &frame) {
-            self.shared.pending_local.clear(eid);
-        }
-        let binding = self.spatial_lens.hovered_binding;
-        if let Some(vis_idx) = decode_hierarchy_binding(binding) {
-            let target = self
-                .spatial_lens
-                .ensure_hierarchy_cache(&frame)
-                .get(vis_idx as usize)
-                .map(|r| r.entity_id);
-            if let Some(eid) = target {
-                if let Some(prev) = self.spatial_lens.scrub.take() {
-                    self.shared.pending_local.clear(prev.entity_id);
-                }
-                self.spatial_lens.select_entity(eid, &self.shared.epoch);
-                log::info!("spatial_lens select entity={eid}");
-            }
+        if let Some(eid) = self.lens.select_hovered_binding(&self.shared, &frame) {
+            log::info!("spatial_lens select entity={eid}");
         }
     }
 }
@@ -2089,7 +1768,7 @@ impl App {
         }
         if button {
             // Looking at Spatial Lens board: do not start world Grab through the panel.
-            if self.held_grab.is_none() && may_start && self.spatial_lens_hit_t.is_none() {
+            if self.held_grab.is_none() && may_start && self.lens.hit_t().is_none() {
                 let (eye, look) = self.eye_and_look();
                 let ray = desktop_look_ray(eye, look);
                 let (boxes, defs) = self.grabbable_boxes();
@@ -2186,7 +1865,7 @@ impl App {
         // Context radial must not suppress locomotion (unlike Dash · x00ce).
         // Dash and the Lens Name field both own the keyboard: no locomotion / action buttons
         // while Name is being typed (I-1). Movement keys are still tracked in `keys_down`.
-        let dash_open = self.ui.state.open || self.spatial_lens.is_editing_name();
+        let dash_open = self.ui.state.open || self.lens.is_editing_name();
         let (eye, look) = self.eye_and_look();
         // One look→aim map per frame for Intent + prediction (#307 review).
         let held_world_aim = self
@@ -2334,6 +2013,7 @@ struct DesktopLaserInput {
     /// Desktop Lens uses `pick_panel`'s `t` directly (magnetic UV bending is XR-only).
     spatial_lens_hit: Option<(glam::Vec3, f32, LaserCursorKind)>,
     world_hit_t: Option<f32>,
+    world_hit_peer_locked: bool,
     look_ray: Ray,
 }
 
@@ -2364,10 +2044,15 @@ fn resolve_desktop_laser_draw(input: DesktopLaserInput) -> Option<LaserBeamDraw>
             (input.look_ray, tip, kind)
         } else if let Some(t) = input.world_hit_t {
             let len = (t - LASER_TIP_GAP).clamp(0.01, MAX_HIT_DISTANCE);
+            let kind = if input.world_hit_peer_locked {
+                LaserCursorKind::PeerLocked
+            } else {
+                LaserCursorKind::Grab
+            };
             (
                 input.look_ray,
                 input.look_ray.origin + input.look_ray.dir * len,
-                LaserCursorKind::Grab,
+                kind,
             )
         } else {
             (
@@ -2649,7 +2334,7 @@ impl ApplicationHandler for App {
                             adjust_desktop_grab_local_distance(held.look_local, scroll_steps);
                     }
                     self.rebuild_intent();
-                } else if self.spatial_lens.visible {
+                } else if self.lens.is_visible() {
                     let steps = match delta {
                         MouseScrollDelta::LineDelta(_, y) => {
                             if y > 0.0 {
@@ -2672,9 +2357,7 @@ impl ApplicationHandler for App {
                     };
                     if steps != 0 {
                         // Route to left (Hierarchy) or right (Inspector) pane based on hover UV (I-1).
-                        self.spatial_lens.scroll_at_hover(steps);
-                        // Open-frame `fresh_pack` would skip that walk — force a pack next tick.
-                        self.spatial_lens_fresh_pack = false;
+                        self.lens.scroll_at_hover(steps);
                     }
                 }
             }
@@ -2825,7 +2508,7 @@ impl ApplicationHandler for App {
                             && self.owns_input()
                             && !shortcut_chord
                             && !self.ui.accepts_text_input()
-                            && !self.spatial_lens.is_editing_name()
+                            && !self.lens.is_editing_name()
                         {
                             use crate::system_ui::voice_ui::{self, VoiceUiOp};
                             use crate::voice_control::TalkMode;
@@ -2868,18 +2551,18 @@ impl ApplicationHandler for App {
                         && !shortcut_chord
                         && self.owns_input()
                         && !self.ui.state.open
-                        && self.spatial_lens.is_editing_name()
+                        && self.lens.is_editing_name()
                     {
                         match code {
                             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape => {
-                                self.spatial_lens.finish_name_edit();
+                                self.lens.finish_name_edit();
                             }
                             KeyCode::Backspace => {
-                                self.spatial_lens.on_name_backspace();
+                                self.lens.on_backspace();
                             }
                             _ => {
                                 if let Some(text) = event.text.as_deref() {
-                                    self.spatial_lens.on_name_text_input(text);
+                                    self.lens.on_text_input(text);
                                 }
                             }
                         }
@@ -2914,69 +2597,12 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if pressed && !event.repeat && code == KeyCode::KeyI && !self.ui.state.open {
-                        self.spatial_lens.visible = !self.spatial_lens.visible;
-                        if self.spatial_lens.visible {
-                            let (eye, look) = self.eye_and_look();
-                            place_in_front_of_eye(&mut self.spatial_lens, eye, look, 1.4);
-                            let ray = desktop_look_ray(eye, look);
-                            self.spatial_laser
-                                .snap_direction([ray.dir.x, ray.dir.y, ray.dir.z]);
-                            let frame = FrameViewPair::new(
-                                self.shared.epoch.display_frame_snapshot(),
-                                self.shared.scene_store.load(),
-                            );
-                            if let Some(eid) = scrub_selected_entity(&mut self.spatial_lens, &frame)
-                            {
-                                self.shared.pending_local.clear(eid);
-                            }
-                            // SoftLease chrome before first pack (avoid 1–2 frame lag · x00f3).
-                            // `place_in_front_of_eye` already reset lod_level=0 — no refresh_lod.
-                            self.refresh_soft_lease_chrome();
-                            let pending = self
-                                .shared
-                                .pending_edits
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            let _ = pack_personal_lens_with_frame(
-                                &mut self.spatial_lens,
-                                &frame,
-                                &pending,
-                                &self.shared.epoch,
-                                &mut self.spatial_headers,
-                                &mut self.spatial_prims,
-                            );
-                            let smooth_ray = Ray {
-                                origin: ray.origin,
-                                dir: glam::Vec3::from_array(self.spatial_laser.smoothed_dir)
-                                    .normalize_or_zero(),
-                            };
-                            // Same forward as place/snap — Grab gate from real pick, not assumed.
-                            self.spatial_lens_hit_t = crate::spatial_lens::pick_panel(
-                                smooth_ray,
-                                &self.spatial_headers,
-                                &self.spatial_prims,
-                            )
-                            .map(|h| h.t);
-                            self.spatial_lens_fresh_pack = true;
-                            self.spatial_lens_last_tick = Some(std::time::Instant::now());
-                        } else {
-                            if let Some(prev) = self.spatial_lens.scrub.take() {
-                                self.shared.pending_local.clear(prev.entity_id);
-                            }
-                            self.spatial_lens.reset_transient_ui();
-                            self.inspector_scrub_primary_was_down = false;
-                            self.spatial_headers.clear();
-                            self.spatial_prims.clear();
-                            self.spatial_lens_hit_t = None;
-                            self.spatial_lens_last_tick = None;
-                            self.spatial_lens_fresh_pack = false;
-                        }
-                        log::info!("spatial_lens visible={}", self.spatial_lens.visible);
+                        self.toggle_spatial_lens();
                     }
                     if pressed
                         && !event.repeat
                         && code == KeyCode::KeyF
-                        && self.spatial_lens.visible
+                        && self.lens.is_visible()
                         && !self.ui.state.open
                     {
                         self.activate_spatial_lens_binding();
@@ -3155,7 +2781,7 @@ impl ApplicationHandler for App {
                     None
                 };
                 let context_board = self.context_board;
-                let laser_draw = self.desktop_laser_draw(world_hit_t);
+                let laser_draw = self.desktop_laser_draw(highlight, world_hit_t);
                 #[cfg(feature = "xr-emulator")]
                 let emu_sbs_holder: Option<
                     Arc<crate::surface::xr_emu::EmuFrameSlot>,
@@ -3195,9 +2821,9 @@ impl ApplicationHandler for App {
                         &self.shared,
                         highlight,
                         &frame_pair,
-                        &self.spatial_lens,
-                        &self.spatial_headers,
-                        &self.spatial_prims,
+                        &self.lens.state,
+                        &self.lens.headers,
+                        &self.lens.prims,
                         &mut self.dash_pack,
                         context_view,
                         context_board,
@@ -3594,7 +3220,6 @@ pub fn run(
         last_grab_miss_log: None,
         hud_toast: hud_toast::HudToastState::default(),
         hud_help: hud_help::HudHelpState::default(),
-        last_inspector_scrub_put: None,
         auth_job: None,
         waiting_session_job: None,
         last_owns_input,
@@ -3603,15 +3228,7 @@ pub fn run(
         room_bind_progress_painted: false,
         ime_allowed_latched: false,
         ime_suppress_key_text: None,
-        spatial_lens: SpatialLensState::default(),
-        spatial_laser: HandLaserState::default(),
-        spatial_laser_cfg: laser_cfg,
-        spatial_headers: Vec::new(),
-        spatial_prims: Vec::new(),
-        spatial_lens_hit_t: None,
-        spatial_lens_last_tick: None,
-        spatial_lens_fresh_pack: false,
-        inspector_scrub_primary_was_down: false,
+        lens: SpatialLensController::new(),
         frame_interval,
         next_redraw_at: None,
     };
@@ -3866,6 +3483,7 @@ mod tests {
             held_aim: None,
             spatial_lens_hit: None,
             world_hit_t: None,
+            world_hit_peer_locked: false,
             look_ray,
         };
 
@@ -3896,13 +3514,21 @@ mod tests {
         assert_eq!(open.cursor, LaserCursorKind::Default);
         assert!((open.curve.target[2] - (-OPEN_AIR_LASER_LENGTH)).abs() < 1e-4);
 
-        // World hit -> Grab cursor.
+        // World hit -> Grab cursor; peer-soft-leased world hit -> PeerLocked cursor (S10).
         let world = resolve_desktop_laser_draw(DesktopLaserInput {
             world_hit_t: Some(2.5),
             ..base()
         })
         .expect("world hit");
         assert_eq!(world.cursor, LaserCursorKind::Grab);
+
+        let world_locked = resolve_desktop_laser_draw(DesktopLaserInput {
+            world_hit_t: Some(2.5),
+            world_hit_peer_locked: true,
+            ..base()
+        })
+        .expect("peer locked world hit");
+        assert_eq!(world_locked.cursor, LaserCursorKind::PeerLocked);
 
         // Held grab takes priority over Spatial Lens panel hit (matches XR tip lock).
         let held_target = glam::Vec3::new(0.5, 1.5, -2.0);
