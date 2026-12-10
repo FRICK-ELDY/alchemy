@@ -2549,6 +2549,8 @@ pub struct SceneGpu {
     base_color_sampler: wgpu::Sampler,
     /// 1×1 white sRGB fallback bind group for untextured meshes / floor / boxes (R0-2).
     default_white_bg: wgpu::BindGroup,
+    /// Unified `@group(2)` FrameLights GPU buffers & bind group (R1-1).
+    frame_lights_gpu: crate::lighting::FrameLightsGpu,
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
     epoch_entity_pack: HashMap<u32, u32>,
 }
@@ -2637,9 +2639,13 @@ impl SceneGpu {
         )
         .expect("1x1 white fallback texture must always fit device limits");
 
+        let initial_lights = crate::lighting::FrameLightsPacker::new_default();
+        let frame_lights_gpu =
+            crate::lighting::FrameLightsGpu::new(&device, &queue, &initial_lights);
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pipeline-layout"),
-            bind_group_layouts: &[&bind_group_layout, &material_bgl],
+            bind_group_layouts: &[&bind_group_layout, &material_bgl, &frame_lights_gpu.bgl],
             push_constant_ranges: &[],
         });
 
@@ -2863,6 +2869,7 @@ impl SceneGpu {
             material_bgl,
             base_color_sampler,
             default_white_bg,
+            frame_lights_gpu,
             epoch_entity_pack: HashMap::new(),
         })
     }
@@ -3136,6 +3143,7 @@ impl SceneGpu {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(2, &self.frame_lights_gpu.bind_group, &[]);
 
             let view_proj = proj * view;
 

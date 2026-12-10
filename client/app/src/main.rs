@@ -34,6 +34,7 @@ mod intent_session;
 mod inventory;
 mod jwt_sub;
 mod laser_prefs;
+mod lighting;
 mod mesh;
 mod metrics;
 mod mvcc_mirror;
