@@ -358,6 +358,10 @@ pub struct FrameViewPair {
 
 **R2（主 Directional CSM 影）への接続**: S5 完了時点で `Light` コンポーネントの `cast_shadow` / `shadow_bias` 等は単一レジストリへフィールドを足すだけでホスト検疫・クライアント UI・Save・描画まで自動貫通する。
 
+**S1〜S5 実装状況と後続ギャップ（2026-12-10）**:
+- S1（PR [#601](https://github.com/FRICK-ELDY/alchemy/pull/601)）〜 S5（PR [#605](https://github.com/FRICK-ELDY/alchemy/pull/605)）のコア基盤・契約・単体テストは `main` へマージ済み。
+- 実ランタイムへの最終結線・旧二重 SSoT 撤去・共同創作 VR プラットフォームとしての構造的抜け漏れ（**S6〜S11 + DX-1**）は、優先度順に [`co-creation-foundation-gaps.md`](co-creation-foundation-gaps.md) へ切り出して管理する。
+
 ---
 
 ## 11. 保証すること / 保証しないこと
