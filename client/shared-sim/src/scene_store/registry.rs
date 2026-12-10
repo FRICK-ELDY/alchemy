@@ -12,7 +12,8 @@
 #![forbid(unsafe_code)]
 
 use alchemy_protocol::{
-    decode_color_rgba, decode_f32, decode_flags, edit_field_id, encode_color_rgba, encode_f32,
+    decode_color_rgba, decode_component_ref, decode_entity_ref, decode_f32, decode_flags,
+    edit_field_id, encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32,
     encode_flags,
 };
 
@@ -70,6 +71,10 @@ pub enum FieldValueKind {
     ColorRgba,
     SpotAngles,
     Blake3Hex,
+    /// Reference to an EntityId (`0` = unset; S11).
+    EntityRef,
+    /// Reference to a ComponentId (`0` = unset; S11).
+    ComponentRef,
 }
 
 /// Single specification for a sparse property field (node or component).
@@ -150,6 +155,32 @@ fn encode_f32_prop(v: &PropValue) -> Option<Vec<u8>> {
 
 fn decode_f32_prop(bytes: &[u8]) -> Option<PropValue> {
     decode_f32(bytes).map(PropValue::F32)
+}
+
+/// Encode [`PropValue::EntityRef`] to 4-byte LE wire bytes (`None` on variant mismatch; S11).
+pub fn encode_entity_ref_prop(v: &PropValue) -> Option<Vec<u8>> {
+    match *v {
+        PropValue::EntityRef(id) => Some(encode_entity_ref(id).to_vec()),
+        _ => None,
+    }
+}
+
+/// Decode 4-byte LE wire bytes into [`PropValue::EntityRef`] (S11).
+pub fn decode_entity_ref_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_entity_ref(bytes).map(PropValue::EntityRef)
+}
+
+/// Encode [`PropValue::ComponentRef`] to 8-byte LE wire bytes (`None` on variant mismatch; S11).
+pub fn encode_component_ref_prop(v: &PropValue) -> Option<Vec<u8>> {
+    match *v {
+        PropValue::ComponentRef(id) => Some(encode_component_ref(id).to_vec()),
+        _ => None,
+    }
+}
+
+/// Decode 8-byte LE wire bytes into [`PropValue::ComponentRef`] (S11).
+pub fn decode_component_ref_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_component_ref(bytes).map(PropValue::ComponentRef)
 }
 
 fn encode_f32x4_prop(v: &PropValue) -> Option<Vec<u8>> {

@@ -37,7 +37,34 @@ message EditOp {
     EditAttachComponent attach_component = 6;
     EditDetachComponent detach_component = 7;
     EditSetComponentEnabled set_component_enabled = 8;
+    // S11: subtree duplicate with deterministic host-allocated ID remap (additive).
+    EditDuplicate duplicate = 9;
   }
+}
+
+message DuplicateEntityMapping {
+  uint32 old_entity_id = 1;
+  uint32 new_entity_id = 2;
+}
+
+message DuplicateComponentMapping {
+  uint64 old_component_id = 1;
+  uint64 new_component_id = 2;
+}
+
+message EditDuplicate {
+  // Root entity id of the subtree to duplicate.
+  uint32 source_entity_id = 1;
+  // World-space translation offset applied to the duplicated subtree.
+  double offset_x = 2;
+  double offset_y = 3;
+  double offset_z = 4;
+  // Host-assigned root entity id in EditCommit (0 in client EditProposal).
+  uint32 new_root_entity_id = 5;
+  // Host-assigned deterministic old -> new EntityId remap table (empty in proposal).
+  repeated DuplicateEntityMapping entity_remap = 6;
+  // Host-assigned deterministic old -> new ComponentId remap table (empty in proposal).
+  repeated DuplicateComponentMapping component_remap = 7;
 }
 
 message EditAttachComponent {

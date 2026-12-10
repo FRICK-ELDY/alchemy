@@ -199,6 +199,8 @@ impl RoomSnapshot {
                     }
                     PropValue::Bytes(b) => Some(ProtoVal::BytesVal(b.clone())),
                     PropValue::Blake3(h) => Some(ProtoVal::Blake3Val(h.to_vec())),
+                    PropValue::EntityRef(id) => Some(ProtoVal::EntityRefVal(*id)),
+                    PropValue::ComponentRef(id) => Some(ProtoVal::ComponentRefVal(*id)),
                 };
                 alchemy_protocol::SceneSnapshotProp {
                     prop_key: *prop_key,
@@ -253,6 +255,8 @@ impl RoomSnapshot {
                     let arr: [u8; 32] = b.as_slice().try_into().ok()?;
                     PropValue::Blake3(arr)
                 }
+                ProtoVal::EntityRefVal(id) => PropValue::EntityRef(*id),
+                ProtoVal::ComponentRefVal(id) => PropValue::ComponentRef(*id),
             };
             Some((p.prop_key, val))
         };
@@ -517,6 +521,52 @@ mod tests {
         assert_eq!(
             RoomSnapshot::from_scene_store(&client_store, 1, 99, [0x77; 32]),
             snap
+        );
+    }
+
+    #[test]
+    fn proto_roundtrip_preserves_entity_and_component_refs() {
+        use alchemy_protocol::Message as _;
+
+        let mut host = SceneStore::new();
+        assert!(host.seed_node(10, None));
+        assert!(host.seed_node(11, Some(10)));
+        assert!(host
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(1, 1),
+                component_id: 777,
+                owner: 11,
+                kind: crate::scene_store::ComponentKind::Light,
+            })
+            .is_success());
+        assert!(host
+            .apply_sparse(CrdtOp::SetProperty {
+                ts: OpTimestamp::new(2, 1),
+                node: 10,
+                prop_key: 9001,
+                value: PropValue::EntityRef(11),
+            })
+            .is_success());
+        assert!(host
+            .apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(3, 1),
+                component_id: 777,
+                prop_key: 9002,
+                value: PropValue::ComponentRef(777),
+            })
+            .is_success());
+
+        let snap = RoomSnapshot::from_scene_store(&host, 2, 12, [0x33; 32]);
+        let bytes = snap.to_proto().encode_to_vec();
+        let decoded = alchemy_protocol::SceneSnapshot::decode(bytes.as_slice()).expect("decode");
+        let restored = RoomSnapshot::from_proto(&decoded);
+        assert_eq!(restored, snap);
+
+        let store = restored.to_scene_store();
+        assert_eq!(store.property(10, 9001), Some(&PropValue::EntityRef(11)));
+        assert_eq!(
+            store.component_property(777, 9002),
+            Some(&PropValue::ComponentRef(777))
         );
     }
 }

@@ -626,6 +626,30 @@ pub fn publish_redo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'st
     Ok("Redo sent")
 }
 
+/// Sign + put `EditDuplicate` on `…/edit` for a grabbed entity subtree (S11).
+pub fn publish_duplicate_entity(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    source_entity_id: u32,
+    offset_xyz: [f64; 3],
+) -> Result<u64> {
+    if source_entity_id == 0 {
+        return Err(anyhow!("source_entity_id must be non-zero"));
+    }
+    if !offset_xyz.iter().all(|v| v.is_finite()) {
+        return Err(anyhow!("duplicate offset must be finite"));
+    }
+    publish_signed_edit_inner(
+        shared,
+        zenoh,
+        Vec::new(),
+        None,
+        |intent, room_id, base_rev| {
+            intent.sign_edit_duplicate(room_id, base_rev, source_entity_id, offset_xyz)
+        },
+    )
+}
+
 /// Sign + put node-level `EditSetField` (`component_id == 0`) on `…/edit` and record
 /// [`PendingEditOp::SetNodeField`] (S6).
 #[allow(dead_code)] // Wired from Inspector UI actions in S7.

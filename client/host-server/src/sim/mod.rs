@@ -335,6 +335,200 @@ impl PhysicsWorld {
         true
     }
 
+    /// Clone physics bodies + hierarchy for a live [`alchemy_shared_sim::DuplicatePlan`] (S11).
+    ///
+    /// Validates every source/target ID and offset up front so failures are fail-closed
+    /// without mutating physics state.
+    pub fn spawn_duplicate_subtree(
+        &mut self,
+        plan: &alchemy_shared_sim::DuplicatePlan,
+        offset: [f64; 3],
+    ) -> Result<(), &'static str> {
+        if !offset.iter().all(|v| v.is_finite()) {
+            return Err("non-finite duplicate offset");
+        }
+        if plan.remap.entity_map.is_empty() || plan.nodes.len() != plan.remap.entity_map.len() {
+            return Err("empty or mismatched duplicate plan");
+        }
+
+        let mut new_ids: HashSet<u32> = HashSet::with_capacity(plan.remap.entity_map.len());
+        let mut sources: Vec<(u32, u32, bool, Option<usize>)> =
+            Vec::with_capacity(plan.remap.entity_map.len());
+
+        for &(old_id, new_id) in &plan.remap.entity_map {
+            if old_id == 0
+                || new_id == 0
+                || alchemy_protocol::scene_entry_is_user_root(old_id)
+                || alchemy_protocol::scene_entry_is_user_root(new_id)
+            {
+                return Err("invalid duplicate entity id");
+            }
+            if !new_ids.insert(new_id) {
+                return Err("duplicate target entity id");
+            }
+            if self.entity_rows.contains_key(&new_id)
+                || self.meshes.contains(&new_id)
+                || self.boxes.entity_ids.contains(&new_id)
+            {
+                return Err("target entity already exists");
+            }
+            let Some(&old_handle) = self.entity_rows.get(&old_id) else {
+                return Err("source entity missing in physics");
+            };
+            let old_idx = old_handle.row_id as usize;
+            if old_idx >= self.world.curr.world_transforms.len() {
+                return Err("source row oob");
+            }
+            let p = self.world.curr.world_transforms[old_idx].position;
+            if !(p[0] + offset[0]).is_finite()
+                || !(p[1] + offset[1]).is_finite()
+                || !(p[2] + offset[2]).is_finite()
+            {
+                return Err("non-finite duplicate position");
+            }
+            let is_mesh = self.meshes.contains(&old_id);
+            let box_idx = if is_mesh {
+                None
+            } else {
+                self.boxes.entity_ids.iter().position(|&id| id == old_id)
+            };
+            if !is_mesh && box_idx.is_none() {
+                return Err("source entity is neither mesh nor box");
+            }
+            sources.push((old_id, new_id, is_mesh, box_idx));
+        }
+
+        for node in &plan.nodes {
+            if let Some(parent_id) = node.parent {
+                if !self.entity_rows.contains_key(&parent_id) && !new_ids.contains(&parent_id) {
+                    return Err("duplicate parent missing in physics");
+                }
+            }
+        }
+
+        // All preconditions verified — materialize rows in deterministic topological order.
+        for &(old_id, new_id, is_mesh, box_idx) in &sources {
+            let old_handle = self.entity_rows[&old_id];
+            let old_xf = self.world.curr.world_transforms[old_handle.row_id as usize];
+            let new_pos = [
+                old_xf.position[0] + offset[0],
+                old_xf.position[1] + offset[1],
+                old_xf.position[2] + offset[2],
+            ];
+            let rot = old_xf.rotation;
+            let scale = self.scale_for(old_id);
+            let color = self.color_for(old_id);
+            let flags = self.scene_flags.get(&old_id).copied().unwrap_or(0);
+
+            let handle = if is_mesh {
+                let h = alloc_dynamic_sphere(
+                    &mut self.world,
+                    new_pos,
+                    rot,
+                    scale,
+                    new_id,
+                    PHYS_BALL_RADIUS,
+                    true,
+                );
+                self.meshes.push(new_id);
+                h
+            } else {
+                let b_idx = box_idx.expect("validated box_idx");
+                let he = self.boxes.half_extents[b_idx];
+                let can_grab = self.boxes.grabbable[b_idx];
+                let h = self.world.curr.alloc_row();
+                let inv_mass = if can_grab { 1.0 } else { 0.0 };
+                let xf = xf_at(new_pos, rot, scale, inv_mass);
+                let _ = self.world.curr.set_transform(h.row_id, xf);
+                self.world.curr.colliders[h.row_id as usize] = ColliderShape {
+                    shape_type: ColliderShape::BOX,
+                    extents: [he, he, he],
+                };
+                let mut mask = ReadinessMask(
+                    ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
+                );
+                if can_grab {
+                    mask = mask.with_bits(ReadinessMask::DYNAMIC);
+                }
+                self.world.curr.readiness[h.row_id as usize] = mask;
+                self.world.curr.owner_scope[h.row_id as usize] = new_id;
+                self.boxes.entity_ids.push(new_id);
+                self.boxes.grabbable.push(can_grab);
+                self.boxes.half_extents.push(he);
+                h
+            };
+
+            xpbd::sync_prev_capacity(&mut self.world);
+            let row = handle.row_id as usize;
+            if row < self.world.prev.len() {
+                self.world.prev.world_transforms[row] = self.world.curr.world_transforms[row];
+            }
+            self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
+            self.colors.insert(new_id, color);
+            self.scene_flags.insert(new_id, flags);
+            self.scales.insert(new_id, scale);
+            self.entity_rows.insert(new_id, handle);
+            self.ensure_topo_len();
+            if row < self.local_transforms.len() {
+                self.local_transforms[row] = self.world.curr.world_transforms[row];
+            }
+        }
+
+        let saved_parents_dirty = self.frame_bridge.parents_dirty;
+        let saved_pending_parents = self.frame_bridge.pending_parents.clone();
+        let saved_teleports = self.pending_teleport_rows.clone();
+        for node in &plan.nodes {
+            if let Some(parent_id) = node.parent {
+                if let Err(err) = self.queue_live_reparent(node.entity_id, parent_id) {
+                    self.frame_bridge.parents_dirty = saved_parents_dirty;
+                    self.frame_bridge.pending_parents = saved_pending_parents;
+                    self.pending_teleport_rows = saved_teleports;
+                    self.rollback_duplicate_entities(&plan.remap.entity_map);
+                    return Err(err);
+                }
+            }
+        }
+
+        self.publish_dirty = true;
+        Ok(())
+    }
+
+    /// Compensating rollback for duplicated physics entities if the tick barrier fails (S11).
+    pub fn rollback_duplicate_entities(&mut self, entity_map: &[(u32, u32)]) {
+        for &(_, new_id) in entity_map.iter().rev() {
+            if let Some(pos) = self.meshes.iter().position(|&id| id == new_id) {
+                self.meshes.remove(pos);
+            }
+            if self.boxes.entity_ids.last().copied() == Some(new_id) {
+                self.boxes.entity_ids.pop();
+                self.boxes.grabbable.pop();
+                self.boxes.half_extents.pop();
+            } else if let Some(pos) = self.boxes.entity_ids.iter().position(|&id| id == new_id) {
+                self.boxes.entity_ids.remove(pos);
+                self.boxes.grabbable.remove(pos);
+                self.boxes.half_extents.remove(pos);
+                // Keep active grab indices valid if an interior box was ever removed.
+                for slot_grab in &mut self.grabs {
+                    if let Some(g) = slot_grab.as_mut() {
+                        if g.index == pos {
+                            *slot_grab = None;
+                        } else if g.index > pos {
+                            g.index -= 1;
+                        }
+                    }
+                }
+            }
+            if let Some(handle) = self.entity_rows.remove(&new_id) {
+                let _ = self.world.curr.tombstone(handle);
+            }
+            self.colors.remove(&new_id);
+            self.scene_flags.remove(&new_id);
+            self.scales.remove(&new_id);
+        }
+        xpbd::sync_prev_capacity(&mut self.world);
+        self.publish_dirty = true;
+    }
+
     pub fn mesh_pose_for(&self, entity_id: u32) -> Option<((f32, f32, f32), [f32; 4])> {
         if !self.meshes.contains(&entity_id) {
             return None;
@@ -2731,5 +2925,128 @@ mod tests {
             pose.qz,
             pose.qw
         );
+    }
+
+    #[test]
+    fn spawn_duplicate_subtree_clones_parent_child_boxes_with_offset() {
+        let mut world = PhysicsWorld::from_entries(
+            &alchemy_shared_sim::demo::demo_scene_entries(),
+            LocoMode::Noclip,
+            DEFAULT_MOVE_SPEED,
+        );
+        let parent = world.boxes.entity_ids[0];
+        let child = world.boxes.entity_ids[1];
+        world.queue_live_reparent(child, parent).expect("reparent");
+        world.step();
+
+        let p_row = world.entity_row(parent).unwrap().row_id as usize;
+        let c_row = world.entity_row(child).unwrap().row_id as usize;
+        let orig_p_pos = world.world.curr.world_transforms[p_row].position;
+        let orig_c_pos = world.world.curr.world_transforms[c_row].position;
+
+        let mut store = alchemy_shared_sim::SceneStore::new();
+        assert!(store.seed_node(parent, None));
+        assert!(store.seed_node(child, Some(parent)));
+        let prefab = alchemy_shared_sim::export_subtree_prefab(&store, parent).unwrap();
+        let mut next_e = 500u32;
+        let mut next_c = 1u64;
+        let plan = alchemy_shared_sim::remap_subtree_prefab(
+            &prefab,
+            None,
+            || {
+                let id = next_e;
+                next_e += 1;
+                Some(id)
+            },
+            || {
+                let cid = next_c;
+                next_c += 1;
+                Some(cid)
+            },
+            alchemy_shared_sim::ExternalRefPolicy::Keep,
+            alchemy_shared_sim::OpTimestamp::new(5, 1),
+        )
+        .unwrap();
+
+        // Offset far enough from the 3x3 demo grid so XPBD body-body contact does not shove them.
+        let offset = [4.0, 0.25, -4.0];
+        world
+            .spawn_duplicate_subtree(&plan, offset)
+            .expect("spawn duplicate");
+        world.step();
+
+        let new_parent = plan.remap.entity_map[0].1;
+        let new_child = plan.remap.entity_map[1].1;
+        let np_row = world.entity_row(new_parent).unwrap().row_id as usize;
+        let nc_row = world.entity_row(new_child).unwrap().row_id as usize;
+        assert_eq!(world.topo.parent_of[nc_row], np_row as u32);
+        let new_p_pos = world.world.curr.world_transforms[np_row].position;
+        let new_c_pos = world.world.curr.world_transforms[nc_row].position;
+        assert!((new_p_pos[0] - (orig_p_pos[0] + offset[0])).abs() < 1e-2);
+        assert!((new_p_pos[2] - (orig_p_pos[2] + offset[2])).abs() < 1e-2);
+        assert!((new_c_pos[0] - (orig_c_pos[0] + offset[0])).abs() < 1e-2);
+        assert!((new_c_pos[2] - (orig_c_pos[2] + offset[2])).abs() < 1e-2);
+
+        // Rollback removes duplicated boxes cleanly without corrupting originals.
+        world.rollback_duplicate_entities(&plan.remap.entity_map);
+        assert!(world.entity_row(new_parent).is_none());
+        assert!(world.entity_row(new_child).is_none());
+        assert!(world.entity_row(parent).is_some());
+        assert!(world.entity_row(child).is_some());
+    }
+
+    #[test]
+    fn same_tick_reparent_then_duplicate_succeeds() {
+        let mut world = PhysicsWorld::from_entries(
+            &alchemy_shared_sim::demo::demo_scene_entries(),
+            LocoMode::Noclip,
+            DEFAULT_MOVE_SPEED,
+        );
+        let parent = world.boxes.entity_ids[0];
+        let child = world.boxes.entity_ids[1];
+        let other = world.boxes.entity_ids[2];
+
+        // Queue a Reparent in the same tick BEFORE Duplicate grows the sheet.
+        world
+            .queue_live_reparent(other, parent)
+            .expect("reparent 1");
+
+        let mut store = alchemy_shared_sim::SceneStore::new();
+        assert!(store.seed_node(parent, None));
+        assert!(store.seed_node(child, Some(parent)));
+        let prefab = alchemy_shared_sim::export_subtree_prefab(&store, parent).unwrap();
+        let mut next_e = 600u32;
+        let mut next_c = 1u64;
+        let plan = alchemy_shared_sim::remap_subtree_prefab(
+            &prefab,
+            None,
+            || {
+                let id = next_e;
+                next_e += 1;
+                Some(id)
+            },
+            || {
+                let cid = next_c;
+                next_c += 1;
+                Some(cid)
+            },
+            alchemy_shared_sim::ExternalRefPolicy::Keep,
+            alchemy_shared_sim::OpTimestamp::new(5, 1),
+        )
+        .unwrap();
+
+        world
+            .spawn_duplicate_subtree(&plan, [4.0, 0.0, -4.0])
+            .expect("duplicate after same-tick reparent must succeed");
+        world.step();
+
+        let new_parent = plan.remap.entity_map[0].1;
+        let new_child = plan.remap.entity_map[1].1;
+        let np_row = world.entity_row(new_parent).unwrap().row_id as usize;
+        let nc_row = world.entity_row(new_child).unwrap().row_id as usize;
+        let p_row = world.entity_row(parent).unwrap().row_id as usize;
+        let o_row = world.entity_row(other).unwrap().row_id as usize;
+        assert_eq!(world.topo.parent_of[o_row], p_row as u32);
+        assert_eq!(world.topo.parent_of[nc_row], np_row as u32);
     }
 }

@@ -735,6 +735,8 @@ pub struct SharedState {
     pub undo_status: Mutex<Option<String>>,
     /// Queued XR Context Radial Undo / Redo requests drained by the Zenoh-owning App loop (S9).
     pub undo_requests: Mutex<Vec<crate::spatial_lens::undo_stack::UndoFlightKind>>,
+    /// XR Context Radial → Desktop Zenoh queue for grabbed-entity Duplicate (S11).
+    pub duplicate_requests: Mutex<Vec<u32>>,
     /// Queued XR Spatial Lens commands drained by the Zenoh-owning App loop (S10).
     pub spatial_lens_commands: Mutex<Vec<crate::spatial_lens::SpatialLensCommand>>,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
@@ -1523,6 +1525,9 @@ impl SharedState {
         if let Ok(mut reqs) = self.undo_requests.lock() {
             reqs.clear();
         }
+        if let Ok(mut reqs) = self.duplicate_requests.lock() {
+            reqs.clear();
+        }
         if let Ok(mut cmds) = self.spatial_lens_commands.lock() {
             cmds.clear();
         }
@@ -1564,6 +1569,50 @@ impl SharedState {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    /// Mirror duplicated entity render definitions (`box_defs` / `scene_meshes`) from
+    /// an accepted `EditDuplicate` remap table so new clones render and grab immediately (S11).
+    pub fn mirror_duplicate_render_defs(&self, entity_map: &[(u32, u32)]) {
+        if entity_map.is_empty() {
+            return;
+        }
+        if let Ok(mut slot) = self.box_defs.lock() {
+            let mut next = (**slot).clone();
+            let mut changed = false;
+            for &(old_id, new_id) in entity_map {
+                if old_id == 0 || new_id == 0 {
+                    continue;
+                }
+                if let Some(&he) = next.half_extents.get(&old_id) {
+                    next.half_extents.insert(new_id, he);
+                    changed = true;
+                }
+                if next.grabbable.contains(&old_id) {
+                    next.grabbable.insert(new_id);
+                    changed = true;
+                }
+            }
+            if changed {
+                *slot = Arc::new(next);
+            }
+        }
+        if let Ok(mut meshes) = self.scene_meshes.lock() {
+            let mut to_add: Vec<(u32, String)> = Vec::new();
+            for &(old_id, new_id) in entity_map {
+                if old_id == 0
+                    || new_id == 0
+                    || meshes.iter().any(|(id, _)| *id == new_id)
+                    || to_add.iter().any(|(id, _)| *id == new_id)
+                {
+                    continue;
+                }
+                if let Some((_, blake3)) = meshes.iter().find(|(id, _)| *id == old_id) {
+                    to_add.push((new_id, blake3.clone()));
+                }
+            }
+            meshes.extend(to_add);
+        }
     }
 
     /// Host Frame / Presence / Manifest accepted — keepalive for Live stall UX (x007c).

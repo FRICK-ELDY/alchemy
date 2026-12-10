@@ -559,8 +559,9 @@ impl PhysicsWorld {
             .pending_parents
             .clone()
             .unwrap_or_else(|| self.topo.parent_of.clone());
-        if parents.is_empty() {
-            parents = vec![u32::MAX; self.world.curr.len()];
+        let sheet_len = self.world.curr.len();
+        if parents.len() < sheet_len {
+            parents.resize(sheet_len, u32::MAX);
         }
         let idx = child_row as usize;
         if idx >= parents.len() {

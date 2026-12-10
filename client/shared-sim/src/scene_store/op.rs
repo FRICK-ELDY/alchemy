@@ -21,6 +21,10 @@ pub enum PropValue {
     F32x4([f32; 4]),
     Bytes(Vec<u8>),
     Blake3([u8; 32]),
+    /// Reference to another EntityId (`0` = unset/null reference; S11).
+    EntityRef(EntityId),
+    /// Reference to a ComponentId (`0` = unset/null reference; S11).
+    ComponentRef(ComponentId),
 }
 
 /// Host-Sequenced CRDT op (Phase 1b keys = [`EntityId`]).

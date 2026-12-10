@@ -70,15 +70,19 @@ pub use ids::{
     SLOT_ABSENT, TRASH_ENTITY_ID, TRASH_UUID,
 };
 pub use scene_store::{
-    actor_id_from_sub, digest_crdt_op, digest_crdt_op_into, fold_op_chain, fold_op_chain_hash,
-    fold_op_chain_into, is_trash_entity_id, lookup_field_spec, ApplyOutcome, ComponentId,
-    ComponentKind, ComponentRecord, ComponentSpec, CrdtOp, EntityId, FieldSpec, FieldValueKind,
-    OpTimestamp, PropValue, RoomSnapshot, RoomSnapshotComponent, RoomSnapshotNode,
-    RoomSnapshotPose, SceneStore, SceneStoreSnapshot, SequencedOp, SimPatch, SoftLease,
-    SoftLeaseConflict, SoftLeaseTable, SparseSet, TrashStore, ALL_COMPONENT_SPECS,
-    LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS,
-    MAX_LAMPORT_DRIFT, MAX_PARENT_HOPS, NODE_FIELD_SPECS, OP_CHAIN_DOMAIN, SOFT_LEASE_TTL_TICKS,
-    TRASH_MAX_ENTRIES, TRASH_TTL_TICKS,
+    actor_id_from_sub, apply_duplicate_plan, apply_duplicate_plan_sparse,
+    decode_component_ref_prop, decode_entity_ref_prop, digest_crdt_op, digest_crdt_op_into,
+    duplicate_subtree_in_store, encode_component_ref_prop, encode_entity_ref_prop,
+    export_subtree_prefab, fold_op_chain, fold_op_chain_hash, fold_op_chain_into,
+    is_trash_entity_id, lookup_field_spec, remap_prop_value, remap_subtree_prefab,
+    remap_subtree_with_fixed_map, ApplyOutcome, ComponentId, ComponentKind, ComponentRecord,
+    ComponentSpec, CrdtOp, DuplicateIdRemap, DuplicatePlan, EntityId, ExternalRefPolicy, FieldSpec,
+    FieldValueKind, OpTimestamp, PrefabComponent, PrefabNode, PropValue, RoomSnapshot,
+    RoomSnapshotComponent, RoomSnapshotNode, RoomSnapshotPose, SceneStore, SceneStoreSnapshot,
+    SequencedOp, SimPatch, SoftLease, SoftLeaseConflict, SoftLeaseTable, SparseSet, SubtreePrefab,
+    TrashStore, ALL_COMPONENT_SPECS, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS,
+    MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS, MAX_LAMPORT_DRIFT, MAX_PARENT_HOPS,
+    NODE_FIELD_SPECS, OP_CHAIN_DOMAIN, SOFT_LEASE_TTL_TICKS, TRASH_MAX_ENTRIES, TRASH_TTL_TICKS,
 };
 pub use slot_graph::{ReparentError, SlotGraph};
 pub use slot_undo::{SlotTransition, SlotUndoStack, UndoError};

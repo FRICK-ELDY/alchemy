@@ -713,7 +713,8 @@ impl App {
     }
 
     fn sync_context_radial_items(&mut self) {
-        // `None` = not grabbing (Save hidden, #408); `Some(ok)` = grabbing, `ok` = Save enabled.
+        // `None` = not grabbing (Save / Duplicate hidden, #408 / S11);
+        // `Some(ok)` = grabbing, `ok` = item enabled.
         let grab_save = self.held_grab.map(|g| {
             !self.ui.state.inventory_blocked()
                 && self
@@ -722,6 +723,7 @@ impl App {
                     .iter()
                     .any(|(id, b)| *id == g.entity_id && b.len() == 64)
         });
+        let grab_duplicate = self.held_grab.map(|_| self.ui.state.room_save_live());
         let (can_undo, can_redo) = self
             .shared
             .undo_stack
@@ -730,7 +732,10 @@ impl App {
             .unwrap_or((false, false));
         self.context_radial
             .set_items(context_radial::build_items_with_history(
-                grab_save, can_undo, can_redo,
+                grab_save,
+                grab_duplicate,
+                can_undo,
+                can_redo,
             ));
         if let Ok(mut st) = self.shared.undo_status.lock() {
             if let Some(msg) = st.take() {
@@ -866,6 +871,10 @@ impl App {
                 let eid = self.held_grab?.entity_id;
                 Some(UiAction::GrabRadialSave(eid))
             }
+            ContextEvent::Fired(ContextItemId::Duplicate) => {
+                let eid = self.held_grab?.entity_id;
+                Some(UiAction::GrabRadialDuplicate(eid))
+            }
             ContextEvent::Fired(ContextItemId::Undo) => {
                 self.handle_context_undo_redo(true);
                 None
@@ -901,6 +910,32 @@ impl App {
             Err(err) => {
                 log::warn!("context radial undo/redo failed: {err}");
                 self.context_radial.set_status("Undo/Redo send failed");
+            }
+        }
+        self.sync_context_radial_items();
+        context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+        self.context_radial.dirty = false;
+    }
+
+    /// Duplicate the currently grabbed entity subtree via the live edit lane (S11).
+    fn handle_context_duplicate(&mut self, entity_id: u32) {
+        let Some(ref zenoh) = self.zenoh else {
+            self.context_radial
+                .set_status("Duplicate needs Live session");
+            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+            self.context_radial.dirty = false;
+            return;
+        };
+        match crate::spatial_lens::inspector_edit::publish_duplicate_entity(
+            &self.shared,
+            zenoh,
+            entity_id,
+            [0.6, 0.0, 0.0],
+        ) {
+            Ok(_) => self.context_radial.set_status("Duplicate sent"),
+            Err(err) => {
+                log::warn!("context radial duplicate failed entity_id={entity_id}: {err}");
+                self.context_radial.set_status("Duplicate send failed");
             }
         }
         self.sync_context_radial_items();
@@ -1123,6 +1158,33 @@ impl App {
                 }
             } else if let Ok(mut st) = self.shared.undo_status.lock() {
                 *st = Some("Undo/Redo needs Live session".to_string());
+            }
+        }
+        let pending_dup = self
+            .shared
+            .duplicate_requests
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        for eid in pending_dup {
+            if let Some(ref zenoh) = self.zenoh {
+                let res = crate::spatial_lens::inspector_edit::publish_duplicate_entity(
+                    &self.shared,
+                    zenoh,
+                    eid,
+                    [0.6, 0.0, 0.0],
+                );
+                if let Ok(mut st) = self.shared.undo_status.lock() {
+                    *st = Some(match res {
+                        Ok(_) => "Duplicate sent".to_string(),
+                        Err(err) => {
+                            log::warn!("XR context radial duplicate failed entity_id={eid}: {err}");
+                            "Duplicate send failed".to_string()
+                        }
+                    });
+                }
+            } else if let Ok(mut st) = self.shared.undo_status.lock() {
+                *st = Some("Duplicate needs Live session".to_string());
             }
         }
         let pending_lens_cmds = self
@@ -2405,8 +2467,12 @@ impl ApplicationHandler for App {
                 } else if self.context_radial.open {
                     self.context_radial.primary_down = pressed;
                     // Interaction only — leave Miss frames advance on Redraw.
-                    if let Some(UiAction::GrabRadialSave(eid)) = self.tick_context_radial(false) {
-                        self.handle_context_save(eid);
+                    match self.tick_context_radial(false) {
+                        Some(UiAction::GrabRadialSave(eid)) => self.handle_context_save(eid),
+                        Some(UiAction::GrabRadialDuplicate(eid)) => {
+                            self.handle_context_duplicate(eid);
+                        }
+                        _ => {}
                     }
                 } else if pressed && !self.look_captured && self.owns_input() {
                     self.set_look_capture(true);
@@ -2754,6 +2820,7 @@ impl ApplicationHandler for App {
                 if let Some(action) = self.tick_context_radial(true) {
                     match action {
                         UiAction::GrabRadialSave(eid) => self.handle_context_save(eid),
+                        UiAction::GrabRadialDuplicate(eid) => self.handle_context_duplicate(eid),
                         other => handle_ui_action(
                             other,
                             &mut self.ui,
@@ -3055,6 +3122,9 @@ fn handle_ui_action(
         UiAction::InventoryPutBack => inventory_flow::inventory_put_back(ui, shared),
         UiAction::GrabRadialSave(_entity_id) => {
             // Desktop handles this via `App::handle_context_save` (radial status).
+        }
+        UiAction::GrabRadialDuplicate(_entity_id) => {
+            // Desktop handles this via `App::handle_context_duplicate` (radial status).
         }
         UiAction::InventoryDespawn => inventory_flow::inventory_despawn(ui, shared, zenoh),
         UiAction::RoomSaveChanges => inventory_flow::room_save_changes(ui, shared, zenoh),

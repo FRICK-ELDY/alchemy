@@ -584,6 +584,29 @@ impl IntentSession {
             }),
         )
     }
+
+    /// Build a signed `EditProposal` Duplicate for a grabbed subtree (S11; advances `control_seq`).
+    pub fn sign_edit_duplicate(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        source_entity_id: u32,
+        offset_xyz: [f64; 3],
+    ) -> EditProposal {
+        self.sign_single_edit_op(
+            room_id,
+            base_scene_rev,
+            Op::Duplicate(alchemy_protocol::EditDuplicate {
+                source_entity_id,
+                offset_x: offset_xyz[0],
+                offset_y: offset_xyz[1],
+                offset_z: offset_xyz[2],
+                new_root_entity_id: 0,
+                entity_remap: Vec::new(),
+                component_remap: Vec::new(),
+            }),
+        )
+    }
 }
 
 impl Default for IntentSession {

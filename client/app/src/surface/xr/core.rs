@@ -1369,7 +1369,8 @@ impl XrFrameCore {
                     }
                 }
             }
-            // `None` = not grabbing (Save hidden, #408); `Some(ok)` = grabbing, `ok` = Save enabled.
+            // `None` = not grabbing (Save / Duplicate hidden, #408 / S11);
+            // `Some(ok)` = grabbing, `ok` = item enabled.
             let grab_save = self.held_grab.map(|held| {
                 !self.ui.state.inventory_blocked()
                     && shared
@@ -1377,6 +1378,7 @@ impl XrFrameCore {
                         .iter()
                         .any(|(id, b)| *id == held.entity_id && b.len() == 64)
             });
+            let grab_duplicate = self.held_grab.map(|_| self.ui.state.room_save_live());
             let (can_undo, can_redo) = shared
                 .undo_stack
                 .lock()
@@ -1384,7 +1386,10 @@ impl XrFrameCore {
                 .unwrap_or((false, false));
             self.context_radial
                 .set_items(context_radial::build_items_with_history(
-                    grab_save, can_undo, can_redo,
+                    grab_save,
+                    grab_duplicate,
+                    can_undo,
+                    can_redo,
                 ));
             if let Ok(mut st) = shared.undo_status.lock() {
                 if let Some(msg) = st.take() {
@@ -1449,6 +1454,14 @@ impl XrFrameCore {
                 match self.context_radial.tick_interaction() {
                     ContextEvent::Fired(ContextItemId::Save) => {
                         context_save_eid = self.held_grab.map(|g| g.entity_id);
+                    }
+                    ContextEvent::Fired(ContextItemId::Duplicate) => {
+                        if let Some(held) = self.held_grab {
+                            if let Ok(mut q) = shared.duplicate_requests.lock() {
+                                q.push(held.entity_id);
+                            }
+                            self.context_radial.set_status("Duplicate queued");
+                        }
                     }
                     ContextEvent::Fired(ContextItemId::Undo) => {
                         if let Ok(mut q) = shared.undo_requests.lock() {
@@ -2390,6 +2403,7 @@ impl XrFrameCore {
                 let _ = self.ui.apply_report_op(shared, op);
             }
             UiAction::GrabRadialSave(_) => {}
+            UiAction::GrabRadialDuplicate(_) => {}
             // x014a: the re-consent prompt is opened only by the Desktop auth flow and is
             // never mirrored to XR, so this action cannot originate here.
             UiAction::TosReconsentAccept => {}

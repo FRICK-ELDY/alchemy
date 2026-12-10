@@ -52,6 +52,7 @@
 
 #![forbid(unsafe_code)]
 
+mod duplicate;
 mod op;
 mod op_chain;
 mod patch;
@@ -64,6 +65,11 @@ mod store;
 mod timestamp;
 mod trash;
 
+pub use duplicate::{
+    apply_duplicate_plan, apply_duplicate_plan_sparse, duplicate_subtree_in_store,
+    export_subtree_prefab, remap_prop_value, remap_subtree_prefab, remap_subtree_with_fixed_map,
+    DuplicateIdRemap, DuplicatePlan, ExternalRefPolicy, PrefabComponent, PrefabNode, SubtreePrefab,
+};
 pub use op::{CrdtOp, PropValue};
 pub use op_chain::{
     digest_crdt_op, digest_crdt_op_into, fold_op_chain, fold_op_chain_hash, fold_op_chain_into,
@@ -71,9 +77,10 @@ pub use op_chain::{
 };
 pub use patch::SimPatch;
 pub use registry::{
-    lookup_field_spec, ComponentKind, ComponentSpec, FieldSpec, FieldValueKind,
-    ALL_COMPONENT_SPECS, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, MATERIAL_COMPONENT_SPEC,
-    MATERIAL_FIELD_SPECS, NODE_FIELD_SPECS,
+    decode_component_ref_prop, decode_entity_ref_prop, encode_component_ref_prop,
+    encode_entity_ref_prop, lookup_field_spec, ComponentKind, ComponentSpec, FieldSpec,
+    FieldValueKind, ALL_COMPONENT_SPECS, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS,
+    MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS, NODE_FIELD_SPECS,
 };
 pub use room_snapshot::{RoomSnapshot, RoomSnapshotComponent, RoomSnapshotNode, RoomSnapshotPose};
 pub use snapshot::SceneStoreSnapshot;

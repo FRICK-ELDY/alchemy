@@ -58,9 +58,10 @@ use alchemy_protocol::{
     edit_field_id, EditCommit, EditProposal, EditReparent, EditSetField, Message, SceneEntry,
 };
 use alchemy_shared_sim::{
-    fold_op_chain, is_trash_entity_id, lookup_field_spec, ApplyOutcome, CrdtOp, OpTimestamp,
-    PropValue, SceneStore, SequencedOp, SlotTransition, SlotUndoStack, SoftLease,
-    SoftLeaseConflict, SoftLeaseTable, TrashStore, SOFT_LEASE_TTL_TICKS,
+    apply_duplicate_plan_sparse, export_subtree_prefab, fold_op_chain, is_trash_entity_id,
+    lookup_field_spec, remap_subtree_prefab, ApplyOutcome, CrdtOp, DuplicatePlan,
+    ExternalRefPolicy, OpTimestamp, PropValue, SceneStore, SequencedOp, SlotTransition,
+    SlotUndoStack, SoftLease, SoftLeaseConflict, SoftLeaseTable, TrashStore, SOFT_LEASE_TTL_TICKS,
 };
 #[cfg(test)]
 use alchemy_shared_sim::{UndoError, TRASH_ENTITY_ID};
@@ -111,6 +112,9 @@ pub struct LiveEditLedger {
     /// Session overlay entity ids — registered at **overlay CAS success** (before physics).
     /// Despawn → overlay DELETE + SessionRecycled; Save / successful compensate DELETE → cleared.
     pub overlay_entity_ids: HashSet<u32>,
+    /// Session-local entity ids created by live `EditDuplicate` (not yet persisted in world-server).
+    /// Excluded from canonical Save patches so Room Save never emits unknown entity_ids (S11).
+    pub session_duplicate_ids: HashSet<u32>,
     /// Ids whose overlay mark a lost-race resync forgot ([Self::forget_world_absent_entity]);
     /// a world-reused id's in-flight spawn re-asserts the mark on apply
     /// ([Self::reassert_overlay_if_forgotten]). Cleared on Save.
@@ -133,6 +137,8 @@ pub struct LiveEditLedger {
     trash: TrashStore,
     /// Host tick clock for SoftLease / Trash TTL (not `tip` / scene_rev).
     lease_tick: u64,
+    /// Monotonic floor for host-allocated ComponentIds (S11 Duplicate).
+    next_component_id: u64,
 }
 
 pub type SharedLiveEdit = Arc<Mutex<LiveEditLedger>>;
@@ -288,6 +294,53 @@ impl LiveEditLedger {
             PropValue::U32(v) => Some(*v),
             _ => None,
         }
+    }
+
+    /// Collect all live entity IDs in the subtree rooted at `root` without cloning
+    /// node properties or components (lightweight BFS for lock/lease checks · S11).
+    pub fn subtree_entity_ids(&self, root: u32) -> Vec<u32> {
+        if root == 0 || !self.store.is_live(root) {
+            return Vec::new();
+        }
+        let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
+        for &eid in self.store.entity_ids() {
+            if !self.store.is_live(eid) {
+                continue;
+            }
+            if let Some(parent) = self.store.parent(eid) {
+                children_by_parent.entry(parent).or_default().push(eid);
+            }
+        }
+        let mut visited: HashSet<u32> = HashSet::new();
+        let mut out = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        visited.insert(root);
+        queue.push_back(root);
+        while let Some(eid) = queue.pop_front() {
+            out.push(eid);
+            if let Some(children) = children_by_parent.get(&eid) {
+                for &child in children {
+                    if visited.insert(child) {
+                        queue.push_back(child);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `true` if `root` or any live descendant in its subtree has `SCENE_FLAG_LOCKED` (S11).
+    pub fn subtree_has_locked(&self, root: u32) -> bool {
+        let ids = self.subtree_entity_ids(root);
+        if ids.is_empty() {
+            return self
+                .flags_of(root)
+                .is_some_and(alchemy_protocol::scene_entry_locked);
+        }
+        ids.into_iter().any(|eid| {
+            self.flags_of(eid)
+                .is_some_and(alchemy_protocol::scene_entry_locked)
+        })
     }
 
     pub fn color_of(&self, entity_id: u32) -> Option<[f32; 4]> {
@@ -499,12 +552,96 @@ impl LiveEditLedger {
         if component_id == 0 || is_trash_entity_id(entity_id) || !self.store.is_live(entity_id) {
             return ApplyOutcome::RejectedMissing;
         }
-        self.store.apply_sparse(CrdtOp::AttachComponent {
+        let out = self.store.apply_sparse(CrdtOp::AttachComponent {
             ts: self.next_ts(),
             component_id,
             owner: entity_id,
             kind,
-        })
+        });
+        if out.is_success() {
+            self.next_component_id = self.next_component_id.max(component_id.saturating_add(1));
+        }
+        out
+    }
+
+    /// Export, deterministically remap, and optimistically apply a subtree duplicate
+    /// into the host sparse `SceneStore` (S11; tip unchanged until barrier Ok).
+    pub fn prepare_duplicate_subtree(
+        &mut self,
+        source_entity_id: u32,
+        max_scene_entity_id: u32,
+    ) -> Option<DuplicatePlan> {
+        let prefab = export_subtree_prefab(&self.store, source_entity_id)?;
+        let mut next_eid = max_scene_entity_id.saturating_add(1).max(1);
+        for &eid in self.store.entity_ids() {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        for &eid in &self.reserved {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        for &eid in &self.pending_despawns {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        let mut next_cid = self.next_component_id.max(1);
+        let ts = self.next_ts();
+        let store_ref = &self.store;
+        let reserved_ref = &self.reserved;
+        let despawns_ref = &self.pending_despawns;
+
+        let plan = remap_subtree_prefab(
+            &prefab,
+            None,
+            || {
+                while next_eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                    let cand = next_eid;
+                    next_eid = next_eid.saturating_add(1);
+                    if cand == 0
+                        || is_trash_entity_id(cand)
+                        || store_ref.contains(cand)
+                        || reserved_ref.contains(&cand)
+                        || despawns_ref.contains(&cand)
+                    {
+                        continue;
+                    }
+                    return Some(cand);
+                }
+                None
+            },
+            || {
+                while next_cid < u64::MAX {
+                    let cand = next_cid;
+                    next_cid = next_cid.saturating_add(1);
+                    if cand == 0 || store_ref.component(cand).is_some() {
+                        continue;
+                    }
+                    return Some(cand);
+                }
+                None
+            },
+            ExternalRefPolicy::Keep,
+            ts,
+        )?;
+
+        if !apply_duplicate_plan_sparse(&mut self.store, &plan) {
+            for &(_, new_cid) in &plan.remap.component_map {
+                let _ = self.apply_detach_component(new_cid);
+            }
+            for &(_, new_eid) in plan.remap.entity_map.iter().rev() {
+                let _ = self.store.remove_node_sparse(new_eid);
+            }
+            return None;
+        }
+        self.next_component_id = self.next_component_id.max(next_cid);
+        for &(_, new_eid) in &plan.remap.entity_map {
+            self.session_duplicate_ids.insert(new_eid);
+        }
+        Some(plan)
     }
 
     /// Apply quarantined DetachComponent into scene_store (S5).
@@ -903,6 +1040,7 @@ impl LiveEditLedger {
         }
         if self.pending_spawns.contains_key(&entity_id)
             || self.overlay_entity_ids.contains(&entity_id)
+            || self.session_duplicate_ids.contains(&entity_id)
         {
             return true;
         }
@@ -931,7 +1069,8 @@ impl LiveEditLedger {
         self.reserved.remove(&entity_id);
         self.resync_forgot_overlay.remove(&entity_id);
         let session_cancel = self.pending_spawns.remove(&entity_id).is_some()
-            || self.overlay_entity_ids.remove(&entity_id);
+            || self.overlay_entity_ids.remove(&entity_id)
+            || self.session_duplicate_ids.remove(&entity_id);
         if session_cancel {
             self.freelist.push(entity_id);
             let _ = self.store.remove_node_sparse(entity_id);
@@ -978,6 +1117,7 @@ impl LiveEditLedger {
         }
         self.reserved.remove(&entity_id);
         self.pending_despawns.remove(&entity_id);
+        self.session_duplicate_ids.remove(&entity_id);
         let _ = self.store.remove_node_sparse(entity_id);
         self.trash.forget(entity_id);
         self.soft_leases.clear(entity_id);
@@ -1069,6 +1209,24 @@ impl LiveEditLedger {
                 }
                 ok
             }
+            ReadyLiveEdit::Duplicate { plan, .. } => {
+                let mut ok = true;
+                for &(_, new_cid) in &plan.remap.component_map {
+                    if self.store.component(new_cid).is_some()
+                        && !self.apply_detach_component(new_cid).is_success()
+                    {
+                        ok = false;
+                    }
+                }
+                for &(_, new_eid) in plan.remap.entity_map.iter().rev() {
+                    self.soft_leases.clear(new_eid);
+                    self.session_duplicate_ids.remove(&new_eid);
+                    if self.store.contains(new_eid) && !self.store.remove_node_sparse(new_eid) {
+                        ok = false;
+                    }
+                }
+                ok
+            }
         };
         if !ok {
             log::error!(
@@ -1131,12 +1289,21 @@ pub enum ReadyLiveEdit {
         /// Acquiring actor fixed on Ready (x00f3 accept Commit; not table re-lookup).
         lease_holder_actor_id: u64,
     },
+    /// Subtree duplicate awaiting physics clone + barrier before tip/Commit (S11).
+    Duplicate {
+        proposal: EditProposal,
+        offset: [f64; 3],
+        plan: DuplicatePlan,
+        lease_holder_actor_id: u64,
+    },
 }
 
 impl ReadyLiveEdit {
     pub fn proposal(&self) -> &EditProposal {
         match self {
-            Self::Reparent { proposal, .. } | Self::SetField { proposal, .. } => proposal,
+            Self::Reparent { proposal, .. }
+            | Self::SetField { proposal, .. }
+            | Self::Duplicate { proposal, .. } => proposal,
         }
     }
 
@@ -1149,6 +1316,10 @@ impl ReadyLiveEdit {
                 ..
             }
             | Self::SetField {
+                lease_holder_actor_id,
+                ..
+            }
+            | Self::Duplicate {
                 lease_holder_actor_id,
                 ..
             } => *lease_holder_actor_id,
