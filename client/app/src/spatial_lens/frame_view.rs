@@ -23,14 +23,18 @@ use crate::epoch_view::DisplayFrame;
 use crate::pending_edits::PendingEditOverlay;
 
 /// Local sparse property key for node Name (until wire `ENTITY_NAME` is added in S5).
+#[allow(dead_code)]
 pub const NODE_PROP_NAME: u32 = 0x0001_0001;
 /// Local sparse property key for node Active flag (until wire `ENTITY_ACTIVE` is added in S5).
+#[allow(dead_code)]
 pub const NODE_PROP_ACTIVE: u32 = 0x0001_0002;
 
 /// Frozen pair of dense display frame + sparse `SceneStore` snapshot for one render frame (S3 · §8.2).
 #[derive(Clone, Debug)]
 pub struct FrameViewPair {
+    #[allow(dead_code)]
     pub display: Option<Arc<DisplayFrame>>,
+    #[allow(dead_code)]
     pub scene: Arc<SceneStore>,
 }
 
@@ -42,31 +46,33 @@ impl FrameViewPair {
     }
 }
 
-/// One flattened visible row in the Hierarchy tree derived from `SceneStore::nodes`.
+/// One flattened visible row in the Hierarchy tree derived from `SceneStore`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct HierarchyTreeRow {
     pub entity_id: EntityId,
     pub depth: u16,
     pub has_children: bool,
 }
 
-/// Flatten `scene.nodes` parent/child tree into deterministic DFS order (`EntityId` ascending).
+/// Flatten `scene` parent/child tree into deterministic DFS order (`EntityId` ascending).
 ///
 /// Guards against corrupted cycles via a visited set.
+#[allow(dead_code)]
 pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
+    let entity_ids = scene.entity_ids();
+    let live: HashSet<EntityId> = entity_ids.iter().copied().collect();
     let mut children_map: HashMap<Option<EntityId>, Vec<EntityId>> = HashMap::new();
-    for (&eid, node) in &scene.nodes {
-        let parent_key = node
-            .parent
-            .filter(|p| scene.nodes.contains_key(p) && *p != eid);
+    for &eid in entity_ids {
+        let parent_key = scene.parent(eid).filter(|p| live.contains(p) && *p != eid);
         children_map.entry(parent_key).or_default().push(eid);
     }
     for kids in children_map.values_mut() {
         kids.sort_unstable();
     }
 
-    let mut out = Vec::with_capacity(scene.nodes.len());
-    let mut visited = HashSet::with_capacity(scene.nodes.len());
+    let mut out = Vec::with_capacity(entity_ids.len());
+    let mut visited = HashSet::with_capacity(entity_ids.len());
     let mut stack: Vec<(EntityId, u16)> = Vec::new();
 
     if let Some(roots) = children_map.get(&None) {
@@ -96,10 +102,9 @@ pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
     }
 
     // Any disconnected cycle nodes not reachable from roots are appended at depth 0 deterministically.
-    if visited.len() < scene.nodes.len() {
-        let mut remaining: Vec<EntityId> = scene
-            .nodes
-            .keys()
+    if visited.len() < entity_ids.len() {
+        let mut remaining: Vec<EntityId> = entity_ids
+            .iter()
             .copied()
             .filter(|eid| !visited.contains(eid))
             .collect();
@@ -118,6 +123,7 @@ pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
 
 /// Active unsubmitted UI edit draft (at most one item at a time; never mutates Published `SceneStore`).
 #[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
 pub enum InspectorDraft {
     /// Active keyboard text input (e.g. Entity Name).
     Text {
@@ -143,6 +149,7 @@ pub enum InspectorDraft {
 /// 2. [`PendingEditOverlay`]
 /// 3. [`SceneStore`] (`ComponentRecord::props`)
 /// 4. [`FieldSpec::default_value`]
+#[allow(dead_code)]
 pub fn resolve_component_field(
     scene: &SceneStore,
     pending: &PendingEditOverlay,
@@ -170,8 +177,8 @@ pub fn resolve_component_field(
 
     if let Some(rec) = scene.component(component_id) {
         if rec.owner == entity_id && rec.attached {
-            if let Some(lww) = rec.props.get(&spec.field_id) {
-                return lww.value.clone();
+            if let Some(val) = scene.component_property(component_id, spec.field_id) {
+                return val.clone();
             }
         }
     }
@@ -180,6 +187,7 @@ pub fn resolve_component_field(
 }
 
 /// Resolve an entity's display name (`Draft → Pending → SceneStore → None`).
+#[allow(dead_code)]
 pub fn resolve_node_name<'a>(
     scene: &'a SceneStore,
     pending: &'a PendingEditOverlay,
@@ -197,21 +205,20 @@ pub fn resolve_node_name<'a>(
         }
     }
 
-    if let Some(PropValue::Str(s)) = pending.node_field(entity_id, NODE_PROP_NAME) {
-        return Some(s.as_str());
+    if let Some(PropValue::Bytes(b)) = pending.node_field(entity_id, NODE_PROP_NAME) {
+        return std::str::from_utf8(b).ok();
     }
 
-    scene.nodes.get(&entity_id).and_then(|n| {
-        n.props
-            .get(&NODE_PROP_NAME)
-            .and_then(|lww| match &lww.value {
-                PropValue::Str(s) => Some(s.as_str()),
-                _ => None,
-            })
-    })
+    scene
+        .property(entity_id, NODE_PROP_NAME)
+        .and_then(|val| match val {
+            PropValue::Bytes(b) => std::str::from_utf8(b).ok(),
+            _ => None,
+        })
 }
 
 /// Resolve an entity's `Active` flag (`Pending → SceneStore → true`).
+#[allow(dead_code)]
 pub fn resolve_node_active(
     scene: &SceneStore,
     pending: &PendingEditOverlay,
@@ -222,15 +229,10 @@ pub fn resolve_node_active(
     }
 
     scene
-        .nodes
-        .get(&entity_id)
-        .and_then(|n| {
-            n.props
-                .get(&NODE_PROP_ACTIVE)
-                .and_then(|lww| match lww.value {
-                    PropValue::Bool(b) => Some(b),
-                    _ => None,
-                })
+        .property(entity_id, NODE_PROP_ACTIVE)
+        .and_then(|val| match *val {
+            PropValue::Bool(b) => Some(b),
+            _ => None,
         })
         .unwrap_or(true)
 }
@@ -240,7 +242,7 @@ mod tests {
     use super::*;
     use crate::pending_edits::PendingEditOp;
     use alchemy_shared_sim::scene_store::registry::{lookup_field_spec, ComponentKind};
-    use alchemy_shared_sim::{CrdtOp, OpTimestamp, SceneNode};
+    use alchemy_shared_sim::{CrdtOp, OpTimestamp};
 
     fn ts(clock: u64) -> OpTimestamp {
         OpTimestamp {
@@ -253,18 +255,26 @@ mod tests {
     #[test]
     fn switching_to_unedited_entity_never_leaks_previous_values() {
         let mut store = SceneStore::new();
-        store.nodes.insert(1, SceneNode::new(1));
-        store.nodes.insert(2, SceneNode::new(2));
+        store.apply(CrdtOp::AddNode {
+            ts: ts(1),
+            node: 1,
+            parent: None,
+        });
+        store.apply(CrdtOp::AddNode {
+            ts: ts(2),
+            node: 2,
+            parent: None,
+        });
         let c1 = 101;
         let c2 = 102;
         store.apply(CrdtOp::AttachComponent {
-            ts: ts(1),
+            ts: ts(3),
             owner: 1,
             component_id: c1,
             kind: ComponentKind::Material,
         });
         store.apply(CrdtOp::AttachComponent {
-            ts: ts(2),
+            ts: ts(4),
             owner: 2,
             component_id: c2,
             kind: ComponentKind::Material,
@@ -274,7 +284,7 @@ mod tests {
             .expect("MATERIAL_METALLIC");
 
         store.apply(CrdtOp::SetComponentProperty {
-            ts: ts(3),
+            ts: ts(5),
             component_id: c1,
             field_id: metallic.field_id,
             value: PropValue::F32(0.85),
@@ -295,10 +305,14 @@ mod tests {
     #[test]
     fn reject_removes_pending_and_rolls_back_ui_immediately() {
         let mut store = SceneStore::new();
-        store.nodes.insert(10, SceneNode::new(10));
+        store.apply(CrdtOp::AddNode {
+            ts: ts(1),
+            node: 10,
+            parent: None,
+        });
         let cid = 201;
         store.apply(CrdtOp::AttachComponent {
-            ts: ts(1),
+            ts: ts(2),
             owner: 10,
             component_id: cid,
             kind: ComponentKind::Light,
@@ -307,7 +321,7 @@ mod tests {
             lookup_field_spec(alchemy_protocol::edit_field_id::LIGHT_RANGE).expect("LIGHT_RANGE");
 
         store.apply(CrdtOp::SetComponentProperty {
-            ts: ts(2),
+            ts: ts(3),
             component_id: cid,
             field_id: range.field_id,
             value: PropValue::F32(12.0),
@@ -339,17 +353,21 @@ mod tests {
     #[test]
     fn two_components_of_same_kind_resolve_independently() {
         let mut store = SceneStore::new();
-        store.nodes.insert(7, SceneNode::new(7));
+        store.apply(CrdtOp::AddNode {
+            ts: ts(1),
+            node: 7,
+            parent: None,
+        });
         let l0 = 301;
         let l1 = 302;
         store.apply(CrdtOp::AttachComponent {
-            ts: ts(1),
+            ts: ts(2),
             owner: 7,
             component_id: l0,
             kind: ComponentKind::Light,
         });
         store.apply(CrdtOp::AttachComponent {
-            ts: ts(2),
+            ts: ts(3),
             owner: 7,
             component_id: l1,
             kind: ComponentKind::Light,
@@ -359,13 +377,13 @@ mod tests {
             lookup_field_spec(alchemy_protocol::edit_field_id::LIGHT_RANGE).expect("LIGHT_RANGE");
 
         store.apply(CrdtOp::SetComponentProperty {
-            ts: ts(3),
+            ts: ts(4),
             component_id: l0,
             field_id: range.field_id,
             value: PropValue::F32(5.0),
         });
         store.apply(CrdtOp::SetComponentProperty {
-            ts: ts(4),
+            ts: ts(5),
             component_id: l1,
             field_id: range.field_id,
             value: PropValue::F32(25.0),
@@ -402,32 +420,52 @@ mod tests {
     fn frame_view_pair_freezes_single_scene_generation() {
         let snap = alchemy_shared_sim::SceneStoreSnapshot::new();
         let mut s1 = SceneStore::new();
-        s1.nodes.insert(1, SceneNode::new(1));
+        s1.apply(CrdtOp::AddNode {
+            ts: ts(1),
+            node: 1,
+            parent: None,
+        });
         snap.publish(s1);
 
         let frame = FrameViewPair::new(None, snap.load());
-        assert!(frame.scene.nodes.contains_key(&1));
-        assert!(!frame.scene.nodes.contains_key(&2));
+        assert_eq!(frame.scene.entity_ids(), &[1]);
 
         // Publish a newer generation while the frame is still being rendered.
         let mut s2 = SceneStore::new();
-        s2.nodes.insert(1, SceneNode::new(1));
-        s2.nodes.insert(2, SceneNode::new(2));
+        s2.apply(CrdtOp::AddNode {
+            ts: ts(1),
+            node: 1,
+            parent: None,
+        });
+        s2.apply(CrdtOp::AddNode {
+            ts: ts(2),
+            node: 2,
+            parent: None,
+        });
         snap.publish(s2);
 
         // Frozen FrameViewPair still sees generation 1 consistently across Hierarchy & Inspector.
-        assert!(frame.scene.nodes.contains_key(&1));
-        assert!(!frame.scene.nodes.contains_key(&2));
+        assert_eq!(frame.scene.entity_ids(), &[1]);
     }
 
     #[test]
     fn flatten_hierarchy_is_deterministic_and_cycle_safe() {
         let mut store = SceneStore::new();
-        store.nodes.insert(2, SceneNode::new(2));
-        store.nodes.insert(1, SceneNode::new(1));
-        let mut child = SceneNode::new(3);
-        child.parent = Some(1);
-        store.nodes.insert(3, child);
+        store.apply(CrdtOp::AddNode {
+            ts: ts(1),
+            node: 2,
+            parent: None,
+        });
+        store.apply(CrdtOp::AddNode {
+            ts: ts(2),
+            node: 1,
+            parent: None,
+        });
+        store.apply(CrdtOp::AddNode {
+            ts: ts(3),
+            node: 3,
+            parent: Some(1),
+        });
 
         let rows = flatten_scene_hierarchy(&store);
         assert_eq!(

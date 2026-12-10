@@ -35,7 +35,7 @@ pub use extract::{
     pack_personal_lens, pack_personal_lens_with_frame, place_in_front_of_eye, row_is_live,
     scrub_selected_row, InspectorScalarScrub, LiveMaterialLightState, SpatialLensState,
 };
-pub use frame_view::{FrameViewPair, InspectorDraft};
+pub use frame_view::FrameViewPair;
 pub use glass::GlassColor;
 pub use gpu::{SpatialLensGpu, SurfaceCacheKey, Tier2GpuSlot};
 pub use hit::{canvas_uv_to_world_pos, pick_panel, ray_dash_canvas_uv};
