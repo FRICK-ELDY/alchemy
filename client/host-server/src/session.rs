@@ -66,10 +66,23 @@ pub struct PendingSteady {
     pub caps: u32,
 }
 
+/// Edit-lane authorization tier resolved from Room Token role + Co-Editor allowlist (S9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditAuthLevel {
+    /// Host (`role == "host" && sub == host_sub`) or room owner (`sub == owner_sub`).
+    /// May edit locked entities and toggle `SCENE_FLAG_LOCKED`.
+    Privileged,
+    /// Co-Editor (`role == "editor"` or listed in `co_editor_subs`).
+    /// May edit unlocked entities; fail-closed rejected on `SCENE_FLAG_LOCKED` entities.
+    CoEditor,
+}
+
 #[derive(Debug, Default)]
 pub struct SessionTable {
     /// `session_pub` bytes → binding.
     by_pub: HashMap<Vec<u8>, SessionBinding>,
+    /// Explicit Co-Editor `sub` allowlist (S9 RBAC).
+    co_editor_subs: std::collections::HashSet<String>,
 }
 
 impl SessionTable {
@@ -265,6 +278,78 @@ impl SessionTable {
             expected_host_sub,
             owner_sub
         );
+    }
+
+    /// Grant Co-Editor permission to `sub` for Edit-lane proposals (S9 RBAC).
+    #[allow(dead_code)]
+    pub fn grant_co_editor(&mut self, sub: impl Into<String>) {
+        let s = sub.into();
+        if !s.trim().is_empty() {
+            self.co_editor_subs.insert(s);
+        }
+    }
+
+    /// Revoke Co-Editor permission from `sub` (S9 RBAC).
+    #[allow(dead_code)]
+    pub fn revoke_co_editor(&mut self, sub: &str) -> bool {
+        self.co_editor_subs.remove(sub)
+    }
+
+    /// Evaluate Edit-lane RBAC without advancing `last_control_seq` (S9).
+    ///
+    /// - Host (`role == "host" && sub == expected_host_sub`) or room owner → `Privileged`
+    /// - `role == "editor"` or `sub` in `co_editor_subs` → `CoEditor`
+    /// - View-only `guest` or unknown `session_pub` → fail-closed `Err`
+    pub fn evaluate_edit_control(
+        &self,
+        session_pub: &[u8],
+        control_seq: u64,
+        expected_host_sub: &str,
+        owner_sub: Option<&str>,
+    ) -> Result<EditAuthLevel> {
+        let Some(binding) = self.by_pub.get(session_pub) else {
+            bail!("edit lane with unknown session_pub (bind Intent first)");
+        };
+        if control_seq <= binding.last_control_seq {
+            bail!(
+                "control_seq {} not after last {}",
+                control_seq,
+                binding.last_control_seq
+            );
+        }
+        let host_ok = binding.role == "host" && binding.sub == expected_host_sub;
+        let owner_ok = owner_sub
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|owner| binding.sub == owner);
+        if host_ok || owner_ok {
+            return Ok(EditAuthLevel::Privileged);
+        }
+        if binding.role == "editor" || self.co_editor_subs.contains(&binding.sub) {
+            return Ok(EditAuthLevel::CoEditor);
+        }
+        bail!(
+            "edit lane forbidden for role={} sub={} (view-only guest)",
+            binding.role,
+            binding.sub
+        );
+    }
+
+    /// Advance `last_control_seq` after rate allow for Edit-lane proposals (S9).
+    pub fn commit_edit_control(
+        &mut self,
+        session_pub: &[u8],
+        control_seq: u64,
+        expected_host_sub: &str,
+        owner_sub: Option<&str>,
+    ) -> Result<EditAuthLevel> {
+        let level =
+            self.evaluate_edit_control(session_pub, control_seq, expected_host_sub, owner_sub)?;
+        let binding = self.by_pub.get_mut(session_pub).ok_or_else(|| {
+            anyhow::anyhow!("edit lane with unknown session_pub (bind Intent first)")
+        })?;
+        binding.last_control_seq = control_seq;
+        Ok(level)
     }
 
     /// Advance `last_control_seq` after rate allow (re-checks binding).
@@ -993,5 +1078,61 @@ mod tests {
             7,
             "same-pub rebind must not rewind control_seq"
         );
+    }
+
+    #[test]
+    fn edit_control_rbac_distinguishes_privileged_co_editor_and_view_only_guest() {
+        let mut table = SessionTable::default();
+        let insert = |t: &mut SessionTable, p: &[u8], sub: &str, role: &str| {
+            t.by_pub.insert(
+                p.to_vec(),
+                SessionBinding {
+                    sub: sub.into(),
+                    jti: format!("jti-{sub}"),
+                    last_seq: 1,
+                    last_control_seq: 0,
+                    caps: guest_caps(),
+                    role: role.into(),
+                },
+            );
+        };
+        let host_pub = vec![1u8; 32];
+        let owner_pub = vec![2u8; 32];
+        let co_pub = vec![3u8; 32];
+        let guest_pub = vec![4u8; 32];
+        insert(&mut table, &host_pub, "host-sub", "host");
+        insert(&mut table, &owner_pub, "owner-sub", "guest");
+        insert(&mut table, &co_pub, "co-sub", "guest");
+        insert(&mut table, &guest_pub, "guest-sub", "guest");
+        table.grant_co_editor("co-sub");
+
+        assert_eq!(
+            table
+                .evaluate_edit_control(&host_pub, 1, "host-sub", Some("owner-sub"))
+                .unwrap(),
+            EditAuthLevel::Privileged
+        );
+        assert_eq!(
+            table
+                .evaluate_edit_control(&owner_pub, 1, "host-sub", Some("owner-sub"))
+                .unwrap(),
+            EditAuthLevel::Privileged
+        );
+        assert_eq!(
+            table
+                .evaluate_edit_control(&co_pub, 1, "host-sub", Some("owner-sub"))
+                .unwrap(),
+            EditAuthLevel::CoEditor
+        );
+        // View-only guest is fail-closed rejected.
+        assert!(table
+            .evaluate_edit_control(&guest_pub, 1, "host-sub", Some("owner-sub"))
+            .is_err());
+
+        // Revoking Co-Editor immediately reverts to fail-closed reject.
+        assert!(table.revoke_co_editor("co-sub"));
+        assert!(table
+            .evaluate_edit_control(&co_pub, 1, "host-sub", Some("owner-sub"))
+            .is_err());
     }
 }

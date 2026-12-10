@@ -741,8 +741,21 @@ impl App {
                     .iter()
                     .any(|(id, b)| *id == g.entity_id && b.len() == 64)
         });
+        let (can_undo, can_redo) = self
+            .shared
+            .undo_stack
+            .lock()
+            .map(|s| (s.can_undo(), s.can_redo()))
+            .unwrap_or((false, false));
         self.context_radial
-            .set_items(context_radial::build_items(grab_save));
+            .set_items(context_radial::build_items_with_history(
+                grab_save, can_undo, can_redo,
+            ));
+        if let Ok(mut st) = self.shared.undo_status.lock() {
+            if let Some(msg) = st.take() {
+                self.context_radial.set_status(msg);
+            }
+        }
         // Surface why Save is grey while Grab is held (cuboid / not Live / no blake3).
         if self.context_radial.open && grab_save == Some(false) {
             let hint = if self.ui.state.inventory_blocked() {
@@ -872,8 +885,42 @@ impl App {
                 let eid = self.held_grab?.entity_id;
                 Some(UiAction::GrabRadialSave(eid))
             }
+            ContextEvent::Fired(ContextItemId::Undo) => {
+                self.handle_context_undo_redo(true);
+                None
+            }
+            ContextEvent::Fired(ContextItemId::Redo) => {
+                self.handle_context_undo_redo(false);
+                None
+            }
             ContextEvent::None => None,
         }
+    }
+
+    /// Execute collaborative Undo / Redo from the Context Radial menu (S9 · 32B CAS).
+    fn handle_context_undo_redo(&mut self, is_undo: bool) {
+        let Some(ref zenoh) = self.zenoh else {
+            self.context_radial
+                .set_status("Undo/Redo needs Live session");
+            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+            self.context_radial.dirty = false;
+            return;
+        };
+        let res = if is_undo {
+            crate::spatial_lens::inspector_edit::publish_undo(&self.shared, zenoh)
+        } else {
+            crate::spatial_lens::inspector_edit::publish_redo(&self.shared, zenoh)
+        };
+        match res {
+            Ok(msg) => self.context_radial.set_status(msg),
+            Err(err) => {
+                log::warn!("context radial undo/redo failed: {err}");
+                self.context_radial.set_status("Undo/Redo send failed");
+            }
+        }
+        self.sync_context_radial_items();
+        context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+        self.context_radial.dirty = false;
     }
 
     /// Ray used against the frozen Context board: look-forward when captured, else screen cursor ray.
@@ -1066,6 +1113,33 @@ impl App {
 
     /// XR Inventory ops queued on SharedState (x007f). Desktop owns HTTP/Zenoh.
     fn drain_inventory_peer_actions(&mut self, event_loop: &ActiveEventLoop) {
+        let pending_undo = self
+            .shared
+            .undo_requests
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        for kind in pending_undo {
+            let is_undo = matches!(kind, crate::spatial_lens::undo_stack::UndoFlightKind::Undo);
+            if let Some(ref zenoh) = self.zenoh {
+                let res = if is_undo {
+                    crate::spatial_lens::inspector_edit::publish_undo(&self.shared, zenoh)
+                } else {
+                    crate::spatial_lens::inspector_edit::publish_redo(&self.shared, zenoh)
+                };
+                if let Ok(mut st) = self.shared.undo_status.lock() {
+                    *st = Some(match res {
+                        Ok(msg) => msg.to_string(),
+                        Err(err) => {
+                            log::warn!("XR context radial undo/redo failed: {err}");
+                            "Undo/Redo send failed".to_string()
+                        }
+                    });
+                }
+            } else if let Ok(mut st) = self.shared.undo_status.lock() {
+                *st = Some("Undo/Redo needs Live session".to_string());
+            }
+        }
         let pending = match self.shared.inventory_peer_actions.lock() {
             Ok(mut q) => std::mem::take(&mut *q),
             Err(_) => {
@@ -1579,27 +1653,55 @@ impl App {
                 component_id,
                 field_id,
                 value,
-            } => crate::spatial_lens::inspector_edit::publish_set_component_field(
-                &self.shared,
-                zenoh,
-                entity_id,
-                component_id,
-                field_id,
-                value,
-                vec![],
-            ),
+            } => {
+                let before = self
+                    .shared
+                    .scene_store
+                    .load()
+                    .component_property(component_id, field_id)
+                    .cloned();
+                let res = crate::spatial_lens::inspector_edit::publish_set_component_field(
+                    &self.shared,
+                    zenoh,
+                    entity_id,
+                    component_id,
+                    field_id,
+                    value.clone(),
+                    vec![],
+                );
+                if res.is_ok() {
+                    if let Ok(mut stack) = self.shared.undo_stack.lock() {
+                        stack.record(entity_id, component_id, field_id, before, value);
+                    }
+                }
+                res
+            }
             InspectorAction::SetNodeField {
                 entity_id,
                 field_id,
                 value,
-            } => crate::spatial_lens::inspector_edit::publish_set_node_field(
-                &self.shared,
-                zenoh,
-                entity_id,
-                field_id,
-                value,
-                vec![],
-            ),
+            } => {
+                let before = self
+                    .shared
+                    .scene_store
+                    .load()
+                    .property(entity_id, field_id)
+                    .cloned();
+                let res = crate::spatial_lens::inspector_edit::publish_set_node_field(
+                    &self.shared,
+                    zenoh,
+                    entity_id,
+                    field_id,
+                    value.clone(),
+                    vec![],
+                );
+                if res.is_ok() {
+                    if let Ok(mut stack) = self.shared.undo_stack.lock() {
+                        stack.record(entity_id, 0, field_id, before, value);
+                    }
+                }
+                res
+            }
         };
         if let Err(err) = res {
             log::warn!("inspector edit publish failed: {err}");

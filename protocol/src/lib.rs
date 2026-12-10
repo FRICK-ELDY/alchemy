@@ -193,6 +193,10 @@ pub const ENTITY_SCALE_ONE: [f64; 3] = [1.0, 1.0, 1.0];
 /// `SceneEntry.flags`: entity may be Grab-held (x0027).
 pub const SCENE_FLAG_GRABBABLE: u32 = 1;
 
+/// `SceneEntry.flags`: entity is edit-protected (locked against Co-Editor edits;
+/// only Host / Owner may edit or clear this flag · S9).
+pub const SCENE_FLAG_LOCKED: u32 = 1 << 4;
+
 /// Default free-move speed (m/s) when Manifest `move_speed` is 0.
 /// Shared by host Noclip and client Settings display (x000a).
 pub const DEFAULT_MOVE_SPEED: f32 = 4.0;
@@ -246,6 +250,11 @@ impl std::error::Error for UserRootSlotsError {}
 /// True when `flags` includes [`SCENE_FLAG_GRABBABLE`].
 pub const fn scene_entry_grabbable(flags: u32) -> bool {
     flags & SCENE_FLAG_GRABBABLE != 0
+}
+
+/// True when `flags` includes [`SCENE_FLAG_LOCKED`] (S9 protection lock).
+pub const fn scene_entry_locked(flags: u32) -> bool {
+    flags & SCENE_FLAG_LOCKED != 0
 }
 
 /// True when `entity_id` is in the Presence user_root **band** (protocol ceiling).

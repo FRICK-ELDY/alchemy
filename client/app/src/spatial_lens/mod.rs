@@ -29,6 +29,7 @@ pub mod msdf;
 pub mod prim;
 pub mod property_schema;
 pub mod shaders;
+pub mod undo_stack;
 
 pub use extract::{
     decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,

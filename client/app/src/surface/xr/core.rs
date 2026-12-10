@@ -1356,8 +1356,20 @@ impl XrFrameCore {
                         .iter()
                         .any(|(id, b)| *id == held.entity_id && b.len() == 64)
             });
+            let (can_undo, can_redo) = shared
+                .undo_stack
+                .lock()
+                .map(|s| (s.can_undo(), s.can_redo()))
+                .unwrap_or((false, false));
             self.context_radial
-                .set_items(context_radial::build_items(grab_save));
+                .set_items(context_radial::build_items_with_history(
+                    grab_save, can_undo, can_redo,
+                ));
+            if let Ok(mut st) = shared.undo_status.lock() {
+                if let Some(msg) = st.take() {
+                    self.context_radial.set_status(msg);
+                }
+            }
             // Save is no longer disabled-while-grabbing: drop a stale "Save needs ..." hint (#408).
             if grab_save != Some(false) && self.context_radial.status.starts_with("Save needs") {
                 self.context_radial.set_status("");
@@ -1412,10 +1424,25 @@ impl XrFrameCore {
                 self.context_pending_anchor = None;
                 context_sticky_tip = None;
                 self.laser.clear_all_ui_stickiness();
-            } else if let ContextEvent::Fired(ContextItemId::Save) =
-                self.context_radial.tick_interaction()
-            {
-                context_save_eid = self.held_grab.map(|g| g.entity_id);
+            } else {
+                match self.context_radial.tick_interaction() {
+                    ContextEvent::Fired(ContextItemId::Save) => {
+                        context_save_eid = self.held_grab.map(|g| g.entity_id);
+                    }
+                    ContextEvent::Fired(ContextItemId::Undo) => {
+                        if let Ok(mut q) = shared.undo_requests.lock() {
+                            q.push(crate::spatial_lens::undo_stack::UndoFlightKind::Undo);
+                        }
+                        self.context_radial.set_status("Undo queued");
+                    }
+                    ContextEvent::Fired(ContextItemId::Redo) => {
+                        if let Ok(mut q) = shared.undo_requests.lock() {
+                            q.push(crate::spatial_lens::undo_stack::UndoFlightKind::Redo);
+                        }
+                        self.context_radial.set_status("Redo queued");
+                    }
+                    ContextEvent::None => {}
+                }
             }
             if self.context_radial.dirty {
                 context_radial::build_context_view(&mut self.context_view, &self.context_radial);

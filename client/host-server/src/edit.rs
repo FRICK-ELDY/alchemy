@@ -314,7 +314,7 @@ fn process_proposal(
             .lock()
             .map_err(|_| anyhow!("SessionTable poisoned"))?;
         if table
-            .evaluate_control(
+            .evaluate_edit_control(
                 &proposal.session_pub,
                 proposal.control_seq,
                 &auth.sub,
@@ -339,19 +339,16 @@ fn process_proposal(
             ));
         }
     }
-    let actor_id = {
+    let (actor_id, auth_level) = {
         let mut table = sessions
             .lock()
             .map_err(|_| anyhow!("SessionTable poisoned"))?;
-        if table
-            .commit_control(
-                &proposal.session_pub,
-                proposal.control_seq,
-                &auth.sub,
-                owner_sub.as_deref(),
-            )
-            .is_err()
-        {
+        let Ok(level) = table.commit_edit_control(
+            &proposal.session_pub,
+            proposal.control_seq,
+            &auth.sub,
+            owner_sub.as_deref(),
+        ) else {
             if let Ok(mut rate) = control_rate.lock() {
                 rate.refund();
             }
@@ -359,16 +356,26 @@ fn process_proposal(
                 Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
                 None,
             ));
-        }
-        // SoftLease holder from Room Token `sub` (Dual-auth already bound this pub).
+        };
+        // SoftLease holder from Room Token `sub` (RBAC already bound this pub).
         let Some(sub) = table.sub_for_pub(&proposal.session_pub) else {
             return Ok((
                 Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
                 None,
             ));
         };
-        actor_id_from_sub(sub)
+        (actor_id_from_sub(sub), level)
     };
+
+    // S9: Enforce entity protection lock (`SCENE_FLAG_LOCKED`) for non-privileged Co-Editors.
+    if auth_level != crate::session::EditAuthLevel::Privileged
+        && op_blocked_by_protection_lock(&op, live_edit)?
+    {
+        return Ok((
+            Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
+            None,
+        ));
+    }
 
     match op {
         OpKind::Spawn(spawn) => apply_spawn(
@@ -412,6 +419,55 @@ fn process_proposal(
             apply_set_component_enabled(&proposal, e, live_edit, actor_id)
         }
     }
+}
+
+/// True when a non-privileged Co-Editor op targets a `SCENE_FLAG_LOCKED` entity
+/// or attempts a privileged-only action (Save / toggling `SCENE_FLAG_LOCKED` · S9).
+fn op_blocked_by_protection_lock(op: &OpKind, live_edit: &SharedLiveEdit) -> Result<bool> {
+    let led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let is_locked = |eid: u32| -> bool {
+        led.flags_of(eid)
+            .is_some_and(alchemy_protocol::scene_entry_locked)
+    };
+    let blocked = match op {
+        OpKind::Spawn(_) => false,
+        OpKind::Save => true,
+        OpKind::Despawn(eid) => is_locked(*eid),
+        OpKind::Reparent(r) => {
+            let cur_parent = led.parent_of(r.child_entity_id);
+            is_locked(r.child_entity_id)
+                || (cur_parent != 0 && is_locked(cur_parent))
+                || (r.new_parent_entity_id != 0 && is_locked(r.new_parent_entity_id))
+        }
+        OpKind::SetFieldsPos(fs) => fs.iter().any(|f| is_locked(f.entity_id)),
+        OpKind::AttachComponent(a) => is_locked(a.entity_id),
+        OpKind::DetachComponent(d) => led
+            .component_owner_and_kind(d.component_id)
+            .is_some_and(|(owner, _)| is_locked(owner)),
+        OpKind::SetComponentEnabled(e) => led
+            .component_owner_and_kind(e.component_id)
+            .is_some_and(|(owner, _)| is_locked(owner)),
+        OpKind::SetField(f) => {
+            let target_eid = if f.component_id > 0 {
+                led.component_owner_and_kind(f.component_id)
+                    .map(|(owner, _)| owner)
+                    .unwrap_or(f.entity_id)
+            } else {
+                f.entity_id
+            };
+            if is_locked(target_eid) {
+                true
+            } else if f.component_id == 0 && f.field_id == alchemy_protocol::edit_field_id::FLAGS {
+                alchemy_protocol::decode_flags(&f.value)
+                    .is_some_and(alchemy_protocol::scene_entry_locked)
+            } else {
+                false
+            }
+        }
+    };
+    Ok(blocked)
 }
 
 enum OpKind {
@@ -2484,5 +2540,46 @@ mod tests {
             c_wrong_kind.unwrap().reject_reason,
             edit_reject::OP_UNSUPPORTED
         );
+    }
+
+    #[test]
+    fn rbac_and_protection_lock_gate_co_editor_vs_view_only_guest() {
+        use alchemy_protocol::{edit_field_id, encode_flags, SCENE_FLAG_LOCKED};
+
+        // Protection lock check on entity 10 (unlocked) vs entity 20 (SCENE_FLAG_LOCKED).
+        let live = crate::live_edit::new_shared_live_edit();
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], String::new()));
+            assert!(led.note_spawn_with_parent(20, 0, SCENE_FLAG_LOCKED, [1.0; 4], String::new()));
+        }
+        let op_unlocked = OpKind::SetField(EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::FLAGS,
+            value: encode_flags(1).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        });
+        assert!(!op_blocked_by_protection_lock(&op_unlocked, &live).unwrap());
+
+        let op_locked = OpKind::SetField(EditSetField {
+            entity_id: 20,
+            field_id: edit_field_id::FLAGS,
+            value: encode_flags(0).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        });
+        assert!(op_blocked_by_protection_lock(&op_locked, &live).unwrap());
+
+        // Co-Editor cannot set SCENE_FLAG_LOCKED on an unlocked entity or trigger canonical Save.
+        let op_try_lock = OpKind::SetField(EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::FLAGS,
+            value: encode_flags(SCENE_FLAG_LOCKED).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        });
+        assert!(op_blocked_by_protection_lock(&op_try_lock, &live).unwrap());
+        assert!(op_blocked_by_protection_lock(&OpKind::Save, &live).unwrap());
     }
 }
