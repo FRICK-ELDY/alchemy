@@ -139,14 +139,41 @@ pub const INSPECTOR_SCRUB_M_PER_PX: f64 = 0.01;
 /// UV px dead-zone for secondary-axis (Δv) dirty; primary uses only `f64::EPSILON` (x00f4).
 pub const INSPECTOR_SCRUB_SECONDARY_DEADZONE_PX: f64 = 2.0;
 
+/// Built-in Transform Position schema descriptor (R0-3).
+const TRANSFORM_POS_DESC: crate::spatial_lens::property_schema::PropertyDescriptor =
+    crate::spatial_lens::property_schema::PropertyDescriptor {
+        binding_base: INSPECT_FIELD_POS_X,
+        label: "Pos",
+        kind: crate::spatial_lens::property_schema::PropertyKind::Vec3 {
+            decimals: 3,
+            axis_labels: ["X", "Y", "Z"],
+        },
+        edit_field_ids: &[
+            alchemy_protocol::edit_field_id::POS_X,
+            alchemy_protocol::edit_field_id::POS_Y,
+            alchemy_protocol::edit_field_id::POS_Z,
+        ],
+    };
+
+/// Built-in Transform Readiness schema descriptor (read-only; R0-3).
+const TRANSFORM_READY_DESC: crate::spatial_lens::property_schema::PropertyDescriptor =
+    crate::spatial_lens::property_schema::PropertyDescriptor {
+        binding_base: INSPECT_FIELD_READY,
+        label: "R",
+        kind: crate::spatial_lens::property_schema::PropertyKind::Float {
+            decimals: 0,
+            min: 0.0,
+            max: f64::MAX,
+        },
+        edit_field_ids: &[],
+    };
+
+const TRANSFORM_SCHEMA: &[crate::spatial_lens::property_schema::PropertyDescriptor] =
+    &[TRANSFORM_POS_DESC, TRANSFORM_READY_DESC];
+
 /// Map Inspector binding → `edit_field_id::POS_*` (readiness is not editable).
 pub fn decode_inspector_pos_binding(binding: u32) -> Option<u32> {
-    match binding {
-        INSPECT_FIELD_POS_X => Some(alchemy_protocol::edit_field_id::POS_X),
-        INSPECT_FIELD_POS_Y => Some(alchemy_protocol::edit_field_id::POS_Y),
-        INSPECT_FIELD_POS_Z => Some(alchemy_protocol::edit_field_id::POS_Z),
-        _ => None,
-    }
+    crate::spatial_lens::property_schema::decode_schema_edit_field(TRANSFORM_SCHEMA, binding)
 }
 
 /// Axis index 0..2 for an Inspector POS binding.
@@ -488,38 +515,33 @@ fn push_inspector_fields(
         }
     }
 
-    let fields = [
-        (INSPECT_FIELD_POS_X, "X", px, 3u8),
-        (INSPECT_FIELD_POS_Y, "Y", py, 3),
-        (INSPECT_FIELD_POS_Z, "Z", pz, 3),
-        (INSPECT_FIELD_READY, "R", ready, 0),
+    use crate::spatial_lens::property_schema::{
+        emit_schema_rows, PropertyRow, PropertyValue, SchemaLayoutMetrics,
+    };
+    let rows = [
+        PropertyRow {
+            desc: &TRANSFORM_POS_DESC,
+            value: PropertyValue::Vec3([px, py, pz]),
+        },
+        PropertyRow {
+            desc: &TRANSFORM_READY_DESC,
+            value: PropertyValue::Float(ready),
+        },
     ];
-    let pad = content_pad();
-    // Place fields from just below card_top, growing downward (canvas y-down).
-    let mut y = (card_top + pad).min(height_px - pad - ROW_H);
-    let label_w = 16.0;
-    for (binding, label, value, dec) in fields {
-        if y + ROW_H > height_px - pad {
-            break;
-        }
-        // Labels are decoration-only (hit goes to the DirectNumber field / binding_id).
-        view.push_label_bound(
-            0,
-            LayoutRect::new(pad * 2.0, y + 4.0, label_w, ROW_H - 8.0),
-            LabelText::Static(label),
-            layout_color(TEXT),
-            label_scale(ROW_H - 8.0),
-            Some(MSDF_ADVANCE_SCALE),
-        );
-        let field_rect = LayoutRect::new(
-            pad * 2.0 + label_w + 4.0,
-            y,
-            width_px - 4.0 * pad - label_w - 4.0,
-            ROW_H - 4.0,
-        );
-        view.push_direct_number(binding, field_rect, layout_color(TEXT), value, dec);
-        y += ROW_H;
-    }
+    emit_schema_rows(
+        view,
+        &rows,
+        SchemaLayoutMetrics {
+            card_top,
+            width_px,
+            height_px,
+            pad: content_pad(),
+            row_h: ROW_H,
+            text_color: layout_color(TEXT),
+            label_scale: label_scale(ROW_H - 8.0),
+            advance_scale: MSDF_ADVANCE_SCALE,
+        },
+    );
 }
 
 /// Pack Hierarchy window + optional Inspector into prims (panel 0).
