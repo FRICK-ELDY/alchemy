@@ -7,12 +7,14 @@
 //! [`placeholder_error_mesh`] is visually distinct from the Coin fixture (auth asset failure).
 //! [`empty_shell_mesh`] is the MainHub / post-Leave display (no world draw; x007d).
 //! Decode respects [`crate::asset_decode_budget::AssetDecodeBudget`] (x0085 / x00d1) — over budget → `Err`.
-//! Auth remount (`load_mesh_from_glb`) imports **buffers only** (no image decode).
+//! Auth remount (`load_mesh_from_glb`) decodes `baseColorTexture` (when `TEXCOORD_0` is present)
+//! under the same pre-decode dimension & pixel budget as the textured paths.
 //! Textured paths: **header dimensions → pixel budget → decode**; decoded size must match
 //! the probed header (mismatch → `Err`); then RGBA **once** via [`std::sync::Arc`].
 //! Dimension probe supports embedded **PNG / JPEG** only (other encodings fail before decode).
-//! Non-guarantees: PBR maps, skins, morphs, external URI textures, WebP/GIF/etc. textures,
-//! Coin textured draw; peak RAM inside a single `image` crate decode of one embedded texture.
+//! Non-guarantees: PBR maps beyond baseColor, glTF custom sampler wrap/filter modes (world
+//! draw uses a shared linear-repeat sampler), skins, morphs, external URI textures,
+//! WebP/GIF/etc. textures; peak RAM inside a single `image` crate decode of one embedded texture.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -42,6 +44,8 @@ pub struct CpuMesh {
     pub tangents: Vec<[f32; 4]>,
     pub uv0: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// Optional embedded glTF baseColorTexture (RGBA8, sRGB) when TEXCOORD_0 is present.
+    pub base_color: Option<Arc<CpuRgbaImage>>,
     /// Axis-aligned radius used to frame the camera.
     pub radius: f32,
 }
@@ -117,6 +121,7 @@ pub fn empty_shell_mesh() -> CpuMesh {
         tangents: Vec::new(),
         uv0: Vec::new(),
         indices: Vec::new(),
+        base_color: None,
         radius: 1.0,
     }
 }
@@ -234,6 +239,7 @@ pub fn unit_cube_cpu_mesh() -> CpuMesh {
         tangents,
         uv0,
         indices,
+        base_color: None,
         radius: 0.5_f32 * 3.0_f32.sqrt(),
     }
 }
@@ -251,7 +257,7 @@ pub fn load_mesh_from_glb(bytes: &[u8]) -> Result<CpuMesh> {
 
 /// Same as [`load_mesh_from_glb`] with an injectable budget (x0085 tests / tooling).
 ///
-/// Buffers-only import (no glTF image decode) — remount path never uses textures.
+/// Decodes `baseColorTexture` (when `TEXCOORD_0` is present) under the same pixel/byte budget.
 pub fn load_mesh_from_glb_with_budget(
     bytes: &[u8],
     budget: &mut AssetDecodeBudget,
@@ -343,7 +349,7 @@ pub fn load_mesh_from_glb_with_budget(
         vec![DEFAULT_TANGENT; n_vert]
     };
 
-    let uv0 = if prim
+    let (uv0, has_uv0) = if prim
         .get(&Semantic::TexCoords(0))
         .is_some_and(|a| a.count() == n_vert)
     {
@@ -351,15 +357,30 @@ pub fn load_mesh_from_glb_with_budget(
             Some(tc) => {
                 let loaded: Vec<[f32; 2]> = tc.into_f32().take(n_vert).map(sanitize_uv).collect();
                 if loaded.len() == n_vert {
-                    loaded
+                    (loaded, true)
                 } else {
-                    vec![[0.0, 0.0]; n_vert]
+                    (vec![[0.0, 0.0]; n_vert], false)
                 }
             }
-            None => vec![[0.0, 0.0]; n_vert],
+            None => (vec![[0.0, 0.0]; n_vert], false),
         }
     } else {
-        vec![[0.0, 0.0]; n_vert]
+        (vec![[0.0, 0.0]; n_vert], false)
+    };
+
+    let base_color = if has_uv0 {
+        if let Some(info) = prim
+            .material()
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .filter(|info| info.tex_coord() == 0)
+        {
+            decode_budgeted_image(info.texture().source().source(), &buffers, budget)?
+        } else {
+            None
+        }
+    } else {
+        None
     };
 
     let radius = framing_radius(&positions);
@@ -369,6 +390,7 @@ pub fn load_mesh_from_glb_with_budget(
         tangents,
         uv0,
         indices,
+        base_color,
         radius,
     })
 }
@@ -392,6 +414,29 @@ fn import_glb_buffers_only(
     Ok((gltf.document, buffers))
 }
 
+/// Decode one embedded glTF image with pre-decode header dimension & expanded-byte budgets.
+fn decode_budgeted_image(
+    source: gltf::image::Source<'_>,
+    buffers: &[gltf::buffer::Data],
+    budget: &mut AssetDecodeBudget,
+) -> Result<ImportedRgba> {
+    let encoded = embedded_image_bytes(&source, buffers)
+        .context("embedded image bytes for dimension probe")?;
+    let (decl_w, decl_h) = probe_image_dimensions(encoded.as_ref())
+        .context("image header dimensions (before decode)")?;
+    budget.add_image_pixels(decl_w, decl_h)?;
+    let data = gltf::image::Data::from_source(source, None, buffers)
+        .map_err(|e| anyhow!("gltf image decode: {e}"))?;
+    ensure_decoded_matches_header(decl_w, decl_h, &data)?;
+    // Source decode bytes always (transient). RGBA retain only if conversion keeps it.
+    budget.add_expanded_bytes(data.pixels.len())?;
+    let rgba = image_to_rgba8(&data).map(Arc::new);
+    if let Some(ref img) = rgba {
+        budget.add_expanded_bytes(img.pixels.len())?;
+    }
+    Ok(rgba)
+}
+
 /// Buffers + images; dimensions are budgeted **before** full decode (x00d1 / P2-3).
 fn import_glb_with_images(
     bytes: &[u8],
@@ -400,22 +445,7 @@ fn import_glb_with_images(
     let (doc, buffers) = import_glb_buffers_only(bytes, budget)?;
     let mut images = Vec::with_capacity(doc.images().count());
     for image in doc.images() {
-        let source = image.source();
-        let encoded = embedded_image_bytes(&source, &buffers)
-            .context("embedded image bytes for dimension probe")?;
-        let (decl_w, decl_h) = probe_image_dimensions(encoded.as_ref())
-            .context("image header dimensions (before decode)")?;
-        budget.add_image_pixels(decl_w, decl_h)?;
-        let data = gltf::image::Data::from_source(source, None, &buffers)
-            .map_err(|e| anyhow!("gltf image decode: {e}"))?;
-        ensure_decoded_matches_header(decl_w, decl_h, &data)?;
-        // Source decode bytes always (transient). RGBA retain only if conversion keeps it.
-        budget.add_expanded_bytes(data.pixels.len())?;
-        let rgba = image_to_rgba8(&data).map(Arc::new);
-        if let Some(ref img) = rgba {
-            budget.add_expanded_bytes(img.pixels.len())?;
-        }
-        images.push(rgba);
+        images.push(decode_budgeted_image(image.source(), &buffers, budget)?);
     }
     Ok((doc, buffers, images))
 }
@@ -587,7 +617,7 @@ fn root_only_nodes() -> Vec<RigNode> {
 /// Retained for Coin / x000b callers and tests; XR controllers use
 /// [`load_textured_rigged_from_glb`]. Skins / morphs are ignored; because this legacy path
 /// goes through [`CpuTexturedMesh`] (which does not carry `NORMAL`), normals are recomputed
-/// from triangle geometry via [`compute_vertex_normals`].
+/// from triangle geometry via [`compute_vertex_normals`], and `base_color` is left `None`.
 #[allow(dead_code)]
 pub fn load_flattened_mesh_from_glb(bytes: &[u8]) -> Result<CpuMesh> {
     let textured = load_flattened_textured_from_glb(bytes)?;
@@ -617,6 +647,7 @@ pub fn load_flattened_mesh_from_glb(bytes: &[u8]) -> Result<CpuMesh> {
         tangents,
         uv0,
         indices,
+        base_color: None,
     })
 }
 
@@ -1397,5 +1428,20 @@ mod tests {
             assert!((len - 1.0).abs() < 1e-5, "fallback normal not unit: {n:?}");
         }
         assert!(mesh.tangents.iter().all(|&t| t == DEFAULT_TANGENT));
+        let base_color = mesh
+            .base_color
+            .as_ref()
+            .expect("textured GLB should decode baseColorTexture into CpuMesh");
+        assert!(base_color.width >= 1 && base_color.height >= 1);
+        assert_eq!(
+            base_color.pixels.len(),
+            (base_color.width * base_color.height * 4) as usize
+        );
+        assert!(placeholder_error_mesh().base_color.is_none());
+
+        // Pixel budget enforcement also applies on the `load_mesh_from_glb_with_budget` path.
+        let mut zero_px = AssetDecodeBudget::standard();
+        zero_px.max_image_pixels = 0;
+        assert!(load_mesh_from_glb_with_budget(&bytes, &mut zero_px).is_err());
     }
 }

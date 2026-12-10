@@ -366,23 +366,53 @@ pub struct Uniforms {
     pub extra_rot: [f32; 4],
     pub model_override: [[f32; 4]; 4],
     /// `x` = draw opacity `0.0..=1.0` (screen-door dither in `fs_main`; the opaque pipeline has
-    /// no alpha blending). `yzw` reserved (zero). x0152 personal-space fade.
+    /// no alpha blending). `y` = `1.0` when the shader must encode Linear→sRGB (non-sRGB target),
+    /// `0.0` when the render target is already sRGB (hardware encodes). `zw` reserved (zero).
     pub opacity: [f32; 4],
 }
 
+/// IEC 61966-2-1 sRGB → Linear channel conversion (clamped to `[0, 1]`, non-finite → `0.0`).
+#[inline]
+fn srgb_to_linear_channel(c: f32) -> f32 {
+    if !c.is_finite() {
+        return 0.0;
+    }
+    let x = c.clamp(0.0, 1.0);
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Convert sRGB RGBA to Linear RGB + preserved alpha for GPU uniform upload.
+#[inline]
+fn srgb_rgba_to_linear(rgba: [f32; 4]) -> [f32; 4] {
+    [
+        srgb_to_linear_channel(rgba[0]),
+        srgb_to_linear_channel(rgba[1]),
+        srgb_to_linear_channel(rgba[2]),
+        if rgba[3].is_finite() {
+            rgba[3].clamp(0.0, 1.0)
+        } else {
+            1.0
+        },
+    ]
+}
+
 impl Uniforms {
-    /// Fully opaque (`x = 1.0`).
+    /// Fully opaque (`x = 1.0`), hardware sRGB target (`y = 0.0`).
     const OPAQUE: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 
     fn identity_rot() -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
     }
 
-    /// Floor / CPU-TRS fallback: full model in `model_override`.
+    /// Floor / CPU-TRS fallback: full model in `model_override`. `color` is sRGB RGBA.
     fn with_model(view_proj: Mat4, model: Mat4, color: [f32; 4]) -> Self {
         Self {
             view_proj: view_proj.to_cols_array_2d(),
-            color,
+            color: srgb_rgba_to_linear(color),
             scale_mul: [1.0, 1.0, 1.0],
             pack_index: crate::epoch_view::PACK_INDEX_MODEL_OVERRIDE,
             extra_rot: Self::identity_rot(),
@@ -398,7 +428,13 @@ impl Uniforms {
         } else {
             0.0
         };
-        self.opacity = [o, 0.0, 0.0, 0.0];
+        self.opacity[0] = o;
+        self
+    }
+
+    /// Set whether `fs_main` must apply Linear→sRGB encoding (true for non-sRGB targets).
+    fn with_encode_srgb(mut self, encode_srgb: bool) -> Self {
+        self.opacity[1] = if encode_srgb { 1.0 } else { 0.0 };
         self
     }
 
@@ -412,7 +448,7 @@ impl Uniforms {
     ) -> Self {
         Self {
             view_proj: view_proj.to_cols_array_2d(),
-            color,
+            color: srgb_rgba_to_linear(color),
             scale_mul: scale_mul.to_array(),
             pack_index,
             extra_rot: [extra_rot.x, extra_rot.y, extra_rot.z, extra_rot.w],
@@ -2384,12 +2420,95 @@ fn world_mesh_buffers(device: &wgpu::Device, mesh: &CpuMesh) -> (wgpu::Buffer, w
     (vertex_buffer, index_buffer, mesh.indices.len() as u32)
 }
 
+/// Upload an RGBA8 sRGB texture and bind it with `sampler` to `@group(1)`.
+///
+/// Fail-closed: returns `None` when dimensions exceed `max_texture_dimension_2d`, are zero,
+/// overflow byte stride, or do not match `pixels.len()`.
+#[allow(clippy::too_many_arguments)]
+fn create_srgb_texture_bind_group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    bgl: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+    label: &str,
+) -> Option<wgpu::BindGroup> {
+    let max_dim = device.limits().max_texture_dimension_2d;
+    if width == 0 || height == 0 || width > max_dim || height > max_dim {
+        log::warn!("skipping texture `{label}`: dims {width}x{height} outside 1..={max_dim}");
+        return None;
+    }
+    let bytes_per_row = width.checked_mul(4)?;
+    let expected_len = (bytes_per_row as usize).checked_mul(height as usize)?;
+    if pixels.len() != expected_len {
+        log::warn!(
+            "skipping texture `{label}`: pixel buffer len {} != expected {expected_len}",
+            pixels.len()
+        );
+        return None;
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bytes_per_row),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout: bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    }))
+}
+
 /// GPU buffers for one remounted world GLB (#354).
 struct GpuWorldMesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
     radius: f32,
+    base_color_bg: Option<wgpu::BindGroup>,
+    /// Tracks whether the source `CpuMesh` carried `base_color` so a rejected/oversized GPU
+    /// texture upload does not trigger repeated re-upload attempts on subsequent polls.
+    has_source_base_color: bool,
 }
 
 pub struct SceneGpu {
@@ -2424,6 +2543,12 @@ pub struct SceneGpu {
     epoch_interp_bg: wgpu::BindGroup,
     /// Render bind layout (uniform + epoch_out storage).
     draw_bgl: wgpu::BindGroupLayout,
+    /// Material bind layout (@group(1): baseColor texture + sampler; R0-2).
+    material_bgl: wgpu::BindGroupLayout,
+    /// Shared linear sampler for world baseColor textures (R0-2).
+    base_color_sampler: wgpu::Sampler,
+    /// 1×1 white sRGB fallback bind group for untextured meshes / floor / boxes (R0-2).
+    default_white_bg: wgpu::BindGroup,
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
     epoch_entity_pack: HashMap<u32, u32>,
 }
@@ -2467,9 +2592,54 @@ impl SceneGpu {
             ],
         });
 
+        let material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material-base-color-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let base_color_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("world-base-color-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let default_white_bg = create_srgb_texture_bind_group(
+            &device,
+            &queue,
+            &material_bgl,
+            &base_color_sampler,
+            1,
+            1,
+            &[255, 255, 255, 255],
+            "default-white-base-color",
+        )
+        .expect("1x1 white fallback texture must always fit device limits");
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pipeline-layout"),
-            bind_group_layouts: &[&bind_group_layout],
+            bind_group_layouts: &[&bind_group_layout, &material_bgl],
             push_constant_ranges: &[],
         });
 
@@ -2524,6 +2694,18 @@ impl SceneGpu {
         if !empty_shell {
             // Non-empty boot mesh (tests / rare): treat as anonymous key so draw can fall back.
             let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&device, mesh);
+            let base_color_bg = mesh.base_color.as_ref().and_then(|img| {
+                create_srgb_texture_bind_group(
+                    &device,
+                    &queue,
+                    &material_bgl,
+                    &base_color_sampler,
+                    img.width,
+                    img.height,
+                    &img.pixels,
+                    "world-mesh-base-color",
+                )
+            });
             world_meshes.insert(
                 String::new(),
                 GpuWorldMesh {
@@ -2531,6 +2713,8 @@ impl SceneGpu {
                     index_buffer,
                     index_count,
                     radius: mesh.radius.max(1e-3),
+                    base_color_bg,
+                    has_source_base_color: mesh.base_color.is_some(),
                 },
             );
         }
@@ -2676,6 +2860,9 @@ impl SceneGpu {
             epoch_interp_pipeline,
             epoch_interp_bg,
             draw_bgl: bind_group_layout,
+            material_bgl,
+            base_color_sampler,
+            default_white_bg,
             epoch_entity_pack: HashMap::new(),
         })
     }
@@ -2705,11 +2892,24 @@ impl SceneGpu {
                 let radius = mesh.radius.max(1e-3);
                 if existing.index_count == mesh.indices.len() as u32
                     && (existing.radius - radius).abs() < 1e-6
+                    && existing.has_source_base_color == mesh.base_color.is_some()
                 {
                     continue;
                 }
             }
             let (vertex_buffer, index_buffer, index_count) = world_mesh_buffers(&self.device, mesh);
+            let base_color_bg = mesh.base_color.as_ref().and_then(|img| {
+                create_srgb_texture_bind_group(
+                    &self.device,
+                    &self.queue,
+                    &self.material_bgl,
+                    &self.base_color_sampler,
+                    img.width,
+                    img.height,
+                    &img.pixels,
+                    "world-mesh-base-color",
+                )
+            });
             self.world_meshes.insert(
                 blake3.clone(),
                 GpuWorldMesh {
@@ -2717,6 +2917,8 @@ impl SceneGpu {
                     index_buffer,
                     index_count,
                     radius: mesh.radius.max(1e-3),
+                    base_color_bg,
+                    has_source_base_color: mesh.base_color.is_some(),
                 },
             );
             log::info!(
@@ -2875,6 +3077,7 @@ impl SceneGpu {
         extra_rot: glam::Quat,
         color: [f32; 4],
     ) -> Uniforms {
+        let encode_srgb = !self.surface_format.is_srgb();
         // Local prediction override (x00ab Grab or x00e6 PendingLocalOps) must win over
         // Epoch `out[pack]` (which ignores CPU TRS). Flag comes from `display_pose_for_draw`.
         if pred_override {
@@ -2883,17 +3086,18 @@ impl SceneGpu {
                 pose.rotation() * extra_rot,
                 pose.position(),
             );
-            return Uniforms::with_model(view_proj, model, color);
+            return Uniforms::with_model(view_proj, model, color).with_encode_srgb(encode_srgb);
         }
         if let Some(&pack) = self.epoch_entity_pack.get(&entity_id) {
             Uniforms::with_epoch(view_proj, pack, scale_mul, extra_rot, color)
+                .with_encode_srgb(encode_srgb)
         } else {
             let model = Mat4::from_scale_rotation_translation(
                 pose.scale() * scale_mul,
                 pose.rotation() * extra_rot,
                 pose.position(),
             );
-            Uniforms::with_model(view_proj, model, color)
+            Uniforms::with_model(view_proj, model, color).with_encode_srgb(encode_srgb)
         }
     }
 
@@ -2938,13 +3142,15 @@ impl SceneGpu {
             // MainHub / Leave empty shell: clear color only (no floor / world mesh; x007d).
             if !self.empty_shell {
                 let floor_uniforms =
-                    Uniforms::with_model(view_proj, Mat4::IDENTITY, [0.22, 0.24, 0.28, 1.0]);
+                    Uniforms::with_model(view_proj, Mat4::IDENTITY, [0.22, 0.24, 0.28, 1.0])
+                        .with_encode_srgb(!self.surface_format.is_srgb());
                 self.queue.write_buffer(
                     &self.floor_uniform_buffer,
                     0,
                     bytemuck::bytes_of(&floor_uniforms),
                 );
                 pass.set_bind_group(0, &self.floor_bind_group, &[]);
+                pass.set_bind_group(1, &self.default_white_bg, &[]);
                 pass.set_vertex_buffer(0, self.floor_vertex_buffer.slice(..));
                 pass.set_index_buffer(self.floor_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.floor_index_count, 0, 0..1);
@@ -2997,13 +3203,18 @@ impl SceneGpu {
                     if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
                         continue;
                     }
-                    let height_t = (display.y / 5.0).clamp(0.0, 1.0);
-                    let coin_color = [
-                        0.95 * height_t + 0.15,
-                        0.75 * (1.0 - height_t) + 0.25,
-                        0.2,
-                        1.0,
-                    ];
+                    let mesh_color = if gpu_mesh.base_color_bg.is_some() {
+                        // Textured meshes use neutral white tint so baseColorTexture stays faithful.
+                        [1.0, 1.0, 1.0, 1.0]
+                    } else {
+                        let height_t = (display.y / 5.0).clamp(0.0, 1.0);
+                        [
+                            (0.95 * height_t + 0.15).min(1.0),
+                            (0.75 * (1.0 - height_t) + 0.25).min(1.0),
+                            0.2,
+                            1.0,
+                        ]
+                    };
                     let mesh_uniforms = self.draw_uniforms_for(
                         view_proj,
                         id,
@@ -3011,7 +3222,7 @@ impl SceneGpu {
                         pred_override,
                         scale_mul,
                         mesh_tilt,
-                        coin_color,
+                        mesh_color,
                     );
                     self.queue.write_buffer(
                         &self.mesh_uniform_buffers[slot],
@@ -3019,6 +3230,14 @@ impl SceneGpu {
                         bytemuck::bytes_of(&mesh_uniforms),
                     );
                     pass.set_bind_group(0, &self.mesh_bind_groups[slot], &[]);
+                    pass.set_bind_group(
+                        1,
+                        gpu_mesh
+                            .base_color_bg
+                            .as_ref()
+                            .unwrap_or(&self.default_white_bg),
+                        &[],
+                    );
                     pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
                     pass.set_index_buffer(
                         gpu_mesh.index_buffer.slice(..),
@@ -3059,6 +3278,7 @@ impl SceneGpu {
                     (boxes, remotes)
                 })
                 .unwrap_or_default();
+            pass.set_bind_group(1, &self.default_white_bg, &[]);
             pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
             pass.set_index_buffer(self.box_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             // Reserve UBO slots for remotes drawn this frame (wire entity count; local excluded).
@@ -3496,6 +3716,41 @@ mod uniforms_layout_tests {
         }
     }
 
+    #[test]
+    fn encode_srgb_and_opacity_flags_are_independent() {
+        let u = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_encode_srgb(true)
+            .with_opacity(0.4);
+        assert!((u.opacity[0] - 0.4).abs() < 1e-6);
+        assert!((u.opacity[1] - 1.0).abs() < 1e-6);
+
+        let u2 = u.with_encode_srgb(false);
+        assert!((u2.opacity[0] - 0.4).abs() < 1e-6);
+        assert!((u2.opacity[1] - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn srgb_rgba_to_linear_handles_boundaries_and_non_finite() {
+        let black = super::srgb_rgba_to_linear([0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(black, [0.0, 0.0, 0.0, 1.0]);
+
+        let white = super::srgb_rgba_to_linear([1.0, 1.0, 1.0, 0.5]);
+        assert!((white[0] - 1.0).abs() < 1e-6);
+        assert!((white[1] - 1.0).abs() < 1e-6);
+        assert!((white[2] - 1.0).abs() < 1e-6);
+        assert!((white[3] - 0.5).abs() < 1e-6);
+
+        // Mid-gray 0.5 in sRGB is ~0.214041 in Linear (not 0.5).
+        let mid = super::srgb_rgba_to_linear([0.5, 0.5, 0.5, 1.0]);
+        assert!((mid[0] - 0.214_041_14).abs() < 1e-5);
+
+        let bad = super::srgb_rgba_to_linear([f32::NAN, -1.0, 2.0, f32::INFINITY]);
+        assert_eq!(bad[0], 0.0);
+        assert_eq!(bad[1], 0.0);
+        assert!((bad[2] - 1.0).abs() < 1e-6);
+        assert_eq!(bad[3], 1.0);
+    }
+
     /// The world shader must stay valid WGSL (no device needed): catches layout / syntax slips in
     /// the `opacity` dither without a GPU.
     #[test]
@@ -3591,6 +3846,7 @@ mod pending_world_mesh_tests {
             tangents: vec![crate::mesh::DEFAULT_TANGENT],
             uv0: vec![[0.0, 0.0]],
             indices: vec![0, 0, 0],
+            base_color: None,
             radius,
         }
     }
