@@ -861,7 +861,8 @@ defmodule WorldWeb.RoomController do
            "parents" => Map.get(params, "parents") || [],
            "fields" => Map.get(params, "fields") || [],
            "spawns" => strip_spawn_tickets(spawns_raw),
-           "despawns" => Map.get(params, "despawns") || []
+           "despawns" => Map.get(params, "despawns") || [],
+           "components" => Map.get(params, "components")
          },
          {:ok, scene} <-
            room_id

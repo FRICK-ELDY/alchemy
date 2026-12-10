@@ -133,7 +133,7 @@ pub fn is_material_or_light_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + R1-4 Material/Light).
+/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -143,7 +143,81 @@ pub fn known_field_id(field_id: u32) -> bool {
             | edit_field_id::POS_X
             | edit_field_id::POS_Y
             | edit_field_id::POS_Z
+            | edit_field_id::ROT_QUAT
+            | edit_field_id::SCALE_X
+            | edit_field_id::SCALE_Y
+            | edit_field_id::SCALE_Z
     ) || is_material_or_light_field_id(field_id)
+}
+
+/// Encode a unit quaternion `[qx, qy, qz, qw]` as 32-byte little-endian `f64` (S8).
+#[inline]
+pub fn encode_quat_f64(q: [f64; 4]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, v) in q.iter().enumerate() {
+        out[i * 8..(i + 1) * 8].copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// Decode a 32-byte little-endian `f64` quaternion; rejects non-finite or near-zero norm and normalizes.
+#[inline]
+pub fn decode_quat_f64(bytes: &[u8]) -> Option<[f64; 4]> {
+    if bytes.len() != 32 {
+        return None;
+    }
+    let mut q = [0.0_f64; 4];
+    for (i, dst) in q.iter_mut().enumerate() {
+        let v = f64::from_le_bytes(bytes[i * 8..(i + 1) * 8].try_into().ok()?);
+        if !v.is_finite() {
+            return None;
+        }
+        *dst = v;
+    }
+    let len_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if !len_sq.is_finite() || len_sq < 1e-12 {
+        return None;
+    }
+    let inv = len_sq.sqrt().recip();
+    Some([q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv])
+}
+
+/// Hash a canonical unit quaternion `[f64; 4]` for `EditSetField.expected_value_hash` (S8).
+#[inline]
+pub fn hash_quat_f64(q: [f64; 4]) -> [u8; 32] {
+    field_value_hash(&encode_quat_f64(q))
+}
+
+/// True when `field_id` is an Inspector rotation quaternion field (S8).
+#[inline]
+pub fn is_rot_field_id(field_id: u32) -> bool {
+    field_id == edit_field_id::ROT_QUAT
+}
+
+/// True when `field_id` is an Inspector scale axis (S8).
+#[inline]
+pub fn is_scale_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::SCALE_X | edit_field_id::SCALE_Y | edit_field_id::SCALE_Z
+    )
+}
+
+/// Map SCALE field_id → axis index 0..2 (S8).
+#[inline]
+pub fn scale_field_axis(field_id: u32) -> Option<usize> {
+    match field_id {
+        edit_field_id::SCALE_X => Some(0),
+        edit_field_id::SCALE_Y => Some(1),
+        edit_field_id::SCALE_Z => Some(2),
+        _ => None,
+    }
+}
+
+/// True when `field_id` is a Transform field (`POS_*` / `ROT_QUAT` / `SCALE_*`) (S8).
+#[inline]
+pub fn is_transform_field_id(field_id: u32) -> bool {
+    is_pos_field_id(field_id) || is_rot_field_id(field_id) || is_scale_field_id(field_id)
 }
 
 /// True when `field_id` is an Inspector world-position axis (x00f2).

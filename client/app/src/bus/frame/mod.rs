@@ -393,6 +393,7 @@ fn fetch_snapshot_interest(
                                     continue;
                                 }
                                 let snap_scene_rev = frame.scene_rev;
+                                let snap_scene = frame.scene_snapshot.clone();
                                 if apply_frame(
                                     shared,
                                     frame,
@@ -404,6 +405,14 @@ fn fetch_snapshot_interest(
                                 {
                                     log::info!("snapshot applied from {key}");
                                     applied = true;
+                                    // S8: restore sparse SceneStore (nodes + components + props).
+                                    if let Some(proto_snap) = snap_scene {
+                                        let room_snap =
+                                            alchemy_shared_sim::RoomSnapshot::from_proto(
+                                                &proto_snap,
+                                            );
+                                        shared.scene_store.replace_from_room_snapshot(&room_snap);
+                                    }
                                     // x00b3: fold live tip so EditCommit gaps converge.
                                     if snap_scene_rev != 0 {
                                         if let Ok(mut slot) = shared.last_edit_scene_rev.lock() {
@@ -1978,6 +1987,7 @@ mod tests {
             redundancy: 0,
             acked_intent_seq: vec![],
             scene_rev: 0,
+            scene_snapshot: None,
         }
     }
 

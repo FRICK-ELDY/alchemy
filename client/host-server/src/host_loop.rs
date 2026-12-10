@@ -874,7 +874,7 @@ impl HostLoop {
                     }
                     if let crate::live_edit::ReadyLiveEdit::SetField { ops, .. } = &ready {
                         for op in ops {
-                            if alchemy_protocol::is_pos_field_id(op.field_id) {
+                            if alchemy_protocol::is_transform_field_id(op.field_id) {
                                 scrub_clear.push(op.entity_id);
                             }
                         }
@@ -1481,6 +1481,7 @@ mod tests {
                 entries,
                 locomotion: None,
                 owner_sub: None,
+                components: vec![],
             })),
             force_reseal: Arc::new(AtomicBool::new(false)),
             world_url: "http://127.0.0.1:9".into(),

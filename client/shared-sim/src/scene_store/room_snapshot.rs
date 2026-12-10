@@ -172,6 +172,127 @@ impl RoomSnapshot {
         }
         store
     }
+
+    /// Convert to wire protobuf [`alchemy_protocol::SceneSnapshot`] (S8 Late Join).
+    pub fn to_proto(&self) -> alchemy_protocol::SceneSnapshot {
+        use alchemy_protocol::scene_snapshot_prop::Value as ProtoVal;
+        let encode_prop =
+            |(prop_key, val): &(u32, PropValue)| -> alchemy_protocol::SceneSnapshotProp {
+                let value = match val {
+                    PropValue::Bool(b) => Some(ProtoVal::BoolVal(*b)),
+                    PropValue::U32(u) => Some(ProtoVal::U32Val(*u)),
+                    PropValue::F32(f) => Some(ProtoVal::F32Val(*f)),
+                    PropValue::F32x3([x, y, z]) => {
+                        Some(ProtoVal::F32x3Val(alchemy_protocol::SceneSnapshotF32x3 {
+                            x: *x,
+                            y: *y,
+                            z: *z,
+                        }))
+                    }
+                    PropValue::F32x4([x, y, z, w]) => {
+                        Some(ProtoVal::F32x4Val(alchemy_protocol::SceneSnapshotF32x4 {
+                            x: *x,
+                            y: *y,
+                            z: *z,
+                            w: *w,
+                        }))
+                    }
+                    PropValue::Bytes(b) => Some(ProtoVal::BytesVal(b.clone())),
+                    PropValue::Blake3(h) => Some(ProtoVal::Blake3Val(h.to_vec())),
+                };
+                alchemy_protocol::SceneSnapshotProp {
+                    prop_key: *prop_key,
+                    value,
+                }
+            };
+        alchemy_protocol::SceneSnapshot {
+            host_epoch: self.host_epoch,
+            room_seq: self.room_seq,
+            op_chain_hash: self.op_chain_hash.to_vec(),
+            nodes: self
+                .nodes
+                .iter()
+                .map(|n| alchemy_protocol::SceneSnapshotNode {
+                    entity_id: n.entity_id,
+                    parent_entity_id: n.parent.unwrap_or(0),
+                    props: n.props.iter().map(encode_prop).collect(),
+                })
+                .collect(),
+            components: self
+                .components
+                .iter()
+                .map(|c| alchemy_protocol::SceneSnapshotComponent {
+                    component_id: c.component_id,
+                    owner_entity_id: c.owner,
+                    component_kind: u32::from(c.kind.as_u16()),
+                    enabled: c.enabled,
+                    props: c.props.iter().map(encode_prop).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Reconstruct from wire protobuf [`alchemy_protocol::SceneSnapshot`] (S8 Late Join).
+    ///
+    /// Unknown component kinds or malformed `blake3_val` (len != 32) are skipped fail-closed.
+    pub fn from_proto(proto: &alchemy_protocol::SceneSnapshot) -> Self {
+        use alchemy_protocol::scene_snapshot_prop::Value as ProtoVal;
+        let decode_prop = |p: &alchemy_protocol::SceneSnapshotProp| -> Option<(u32, PropValue)> {
+            let val = match p.value.as_ref()? {
+                ProtoVal::BoolVal(b) => PropValue::Bool(*b),
+                ProtoVal::U32Val(u) => PropValue::U32(*u),
+                ProtoVal::F32Val(f) => f.is_finite().then_some(PropValue::F32(*f))?,
+                ProtoVal::F32x3Val(v) => (v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
+                    .then_some(PropValue::F32x3([v.x, v.y, v.z]))?,
+                ProtoVal::F32x4Val(v) => {
+                    (v.x.is_finite() && v.y.is_finite() && v.z.is_finite() && v.w.is_finite())
+                        .then_some(PropValue::F32x4([v.x, v.y, v.z, v.w]))?
+                }
+                ProtoVal::BytesVal(b) => PropValue::Bytes(b.clone()),
+                ProtoVal::Blake3Val(b) => {
+                    let arr: [u8; 32] = b.as_slice().try_into().ok()?;
+                    PropValue::Blake3(arr)
+                }
+            };
+            Some((p.prop_key, val))
+        };
+        let mut op_chain_hash = [0u8; 32];
+        if proto.op_chain_hash.len() == 32 {
+            op_chain_hash.copy_from_slice(&proto.op_chain_hash);
+        }
+        let nodes = proto
+            .nodes
+            .iter()
+            .map(|n| RoomSnapshotNode {
+                entity_id: n.entity_id,
+                parent: (n.parent_entity_id != 0).then_some(n.parent_entity_id),
+                props: n.props.iter().filter_map(decode_prop).collect(),
+            })
+            .collect();
+        let components = proto
+            .components
+            .iter()
+            .filter_map(|c| {
+                let kind_u16 = u16::try_from(c.component_kind).ok()?;
+                let kind = ComponentKind::from_u16(kind_u16)?;
+                Some(RoomSnapshotComponent {
+                    component_id: c.component_id,
+                    owner: c.owner_entity_id,
+                    kind,
+                    enabled: c.enabled,
+                    props: c.props.iter().filter_map(decode_prop).collect(),
+                })
+            })
+            .collect();
+        Self {
+            host_epoch: proto.host_epoch,
+            room_seq: proto.room_seq,
+            op_chain_hash,
+            nodes,
+            components,
+            exec_poses: Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +470,53 @@ mod tests {
         assert_eq!(
             RoomSnapshot::from_scene_store(&reloaded, 2, 42, [0xAB; 32]),
             saved
+        );
+    }
+
+    #[test]
+    fn proto_roundtrip_converges_late_join_client_scene_store() {
+        use alchemy_protocol::Message;
+
+        let mut host = SceneStore::new();
+        assert!(host.seed_node(10, None));
+        assert!(host.seed_node(20, Some(10)));
+        assert!(host
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(1, 1),
+                component_id: 5001,
+                owner: 20,
+                kind: ComponentKind::Light,
+            })
+            .is_success());
+        assert!(host
+            .apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(2, 1),
+                component_id: 5001,
+                prop_key: alchemy_protocol::edit_field_id::LIGHT_RANGE,
+                value: PropValue::F32(22.5),
+            })
+            .is_success());
+        assert!(host
+            .apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(3, 1),
+                component_id: 5001,
+                prop_key: alchemy_protocol::edit_field_id::LIGHT_COLOR_RGBA,
+                value: PropValue::F32x4([0.2, 0.4, 0.8, 1.0]),
+            })
+            .is_success());
+
+        let snap = RoomSnapshot::from_scene_store(&host, 1, 99, [0x77; 32]);
+        let bytes = snap.to_proto().encode_to_vec();
+        let decoded = alchemy_protocol::SceneSnapshot::decode(bytes.as_slice()).expect("decode");
+        let restored = RoomSnapshot::from_proto(&decoded);
+
+        assert_eq!(restored, snap);
+        let client_mirror = super::super::SceneStoreSnapshot::default();
+        client_mirror.replace_from_room_snapshot(&restored);
+        let client_store = client_mirror.load();
+        assert_eq!(
+            RoomSnapshot::from_scene_store(&client_store, 1, 99, [0x77; 32]),
+            snap
         );
     }
 }

@@ -165,6 +165,10 @@ pub struct PhysicsWorld {
     pending_flags: Vec<(u32, u32)>,
     /// POS axis writes deferred to tick barrier (entity_id, axis 0..2, value) · x00f2.
     pending_pos: Vec<(u32, u8, f64)>,
+    /// ROT_QUAT writes deferred to tick barrier (entity_id, unit quat xyzw) · S8.
+    pending_rot: Vec<(u32, [f64; 4])>,
+    /// SCALE axis writes deferred to tick barrier (entity_id, axis 0..2, value > 0) · S8.
+    pending_scale: Vec<(u32, u8, f64)>,
     /// Rows that need Arena `write_teleport` after Carry-Over (x00eb; reparent / warp).
     pending_teleport_rows: Vec<u32>,
     /// Local poses parallel to sheet rows (x00ef F0-2). Roots: `local == world`.
@@ -1418,6 +1422,50 @@ mod tests {
             (after[0] - px).abs() < 1e-9 && (after[1] - py).abs() < 1e-9,
             "reject must not apply any axis of the batch"
         );
+    }
+
+    #[test]
+    fn inspector_rot_and_scale_commit_persists_across_ticks() {
+        use alchemy_protocol::{encode_f64, encode_quat_f64};
+        let mut world = test_world();
+        let id = world.boxes.entity_ids[0];
+        let row = world.entity_rows.get(&id).unwrap().row_id as usize;
+
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let target_q = [0.0, s, 0.0, s];
+        world
+            .queue_live_set_field(
+                id,
+                alchemy_protocol::edit_field_id::ROT_QUAT,
+                &encode_quat_f64(target_q),
+                &[],
+            )
+            .expect("queue ROT_QUAT");
+        world
+            .queue_live_set_field(
+                id,
+                alchemy_protocol::edit_field_id::SCALE_X,
+                &encode_f64(2.5),
+                &[],
+            )
+            .expect("queue SCALE_X");
+        world
+            .queue_live_set_field(
+                id,
+                alchemy_protocol::edit_field_id::SCALE_Y,
+                &encode_f64(1.5),
+                &[],
+            )
+            .expect("queue SCALE_Y");
+        world.step();
+        for _ in 0..10 {
+            world.step();
+        }
+        let xf = world.world.curr.world_transforms[row];
+        assert!((f64::from(xf.rotation[1]) - s).abs() < 1e-5);
+        assert!((f64::from(xf.rotation[3]) - s).abs() < 1e-5);
+        assert!((xf.scale[0] - 2.5).abs() < 1e-5);
+        assert!((xf.scale[1] - 1.5).abs() < 1e-5);
     }
 
     #[test]

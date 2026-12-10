@@ -259,6 +259,7 @@ impl WorkerState {
             redundancy: 0,
             acked_intent_seq,
             scene_rev,
+            scene_snapshot: None,
         };
         sign_frame(key, &mut frame);
         let env = seal_or_die(AeadKind::Frame, room_id, room_aead, frame.encode_to_vec());

@@ -13,8 +13,29 @@ use super::http::{credential_agent, is_blake3_hex};
 use super::http_pop_client::{request_path, with_pop};
 use alchemy_protocol::wire_crypto::SigningKey;
 use anyhow::{anyhow, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
+
+/// One persisted component property in canonical scene JSON (S8).
+///
+/// `value_hex` is lowercase hex of `FieldSpec::wire_encode` bytes so all `PropValue`
+/// variants round-trip losslessly and validate fail-closed on reload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneComponentPropRecord {
+    pub prop_key: u32,
+    pub value_hex: String,
+}
+
+/// One persisted first-class component in canonical scene JSON (S8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneComponentRecord {
+    pub component_id: u64,
+    pub owner_entity_id: u32,
+    pub kind: u16,
+    pub enabled: bool,
+    #[serde(default)]
+    pub props: Vec<SceneComponentPropRecord>,
+}
 
 /// World-authored scene definition for a room (x0027 / x0098).
 /// Built from JSON DTOs — prost types are not serde-deserializable.
@@ -25,6 +46,8 @@ pub struct RoomScene {
     pub locomotion: Option<alchemy_protocol::LocomotionConfig>,
     /// Room ledger owner (`GET …/scene`); used by inventory control Dual auth (x0098).
     pub owner_sub: Option<String>,
+    /// Persisted first-class components (S8 Save→Reload).
+    pub components: Vec<SceneComponentRecord>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,6 +108,9 @@ struct SceneResponseJson {
     /// Present on GET scene (x0098); append/delete responses may omit.
     #[serde(default)]
     owner_sub: Option<String>,
+    /// Persisted first-class components (S8).
+    #[serde(default)]
+    components: Vec<SceneComponentRecord>,
 }
 
 fn loco_mode_from_str(mode: &str) -> alchemy_protocol::LocomotionMode {
@@ -144,6 +170,7 @@ fn scene_from_response(parsed: SceneResponseJson) -> RoomScene {
         entries,
         locomotion,
         owner_sub,
+        components: parsed.components,
     }
 }
 
@@ -586,13 +613,15 @@ fn scene_error_code(body: &str) -> Option<String> {
         .map(|e| e.error)
 }
 
-/// Live deltas folded into Save (x00b8 / x00b9). Empty = overlay-only merge (or no-op).
+/// Live deltas folded into Save (x00b8 / x00b9 / S8). Empty = overlay-only merge (or no-op).
 #[derive(Debug, Clone, Default)]
 pub struct SceneSavePatches {
     pub parents: Vec<SceneParentPatch>,
     pub fields: Vec<SceneFieldPatch>,
     pub spawns: Vec<SceneSpawnPatch>,
     pub despawns: Vec<u32>,
+    /// Full component list when changed since canonical scene (`None` = unchanged / omit).
+    pub components: Option<Vec<SceneComponentRecord>>,
 }
 
 #[derive(Debug, Clone)]
@@ -769,14 +798,18 @@ fn save_overlay_to_canonical_once(
         .iter()
         .map(|id| serde_json::json!(id))
         .collect();
-    let raw = serde_json::to_vec(&serde_json::json!({
+    let mut body = serde_json::json!({
         "expected_revision": expected_revision,
         "parents": parents,
         "fields": fields,
         "spawns": spawns,
         "despawns": despawns,
-    }))
-    .map_err(|e| SceneSaveError::Other(anyhow!("encode scene save body: {e:#}")))?;
+    });
+    if let Some(components) = &patches.components {
+        body["components"] = serde_json::json!(components);
+    }
+    let raw = serde_json::to_vec(&body)
+        .map_err(|e| SceneSaveError::Other(anyhow!("encode scene save body: {e:#}")))?;
     let req = with_pop(
         credential_agent()
             .post(&url)
@@ -836,6 +869,7 @@ mod tests {
             entries: vec![],
             locomotion: None,
             owner_sub: owner_sub.map(str::to_string),
+            components: vec![],
         }
     }
 

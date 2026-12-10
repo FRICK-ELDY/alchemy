@@ -315,6 +315,122 @@ impl LiveEditLedger {
         self.store.component_property(component_id, field_id)
     }
 
+    fn encode_lower_hex(bytes: &[u8]) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for &b in bytes {
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        out
+    }
+
+    fn decode_lower_hex(hex: &str) -> Option<Vec<u8>> {
+        let bytes = hex.as_bytes();
+        if !bytes.len().is_multiple_of(2) {
+            return None;
+        }
+        let nibble = |c: u8| -> Option<u8> {
+            match c {
+                b'0'..=b'9' => Some(c - b'0'),
+                b'a'..=b'f' => Some(c - b'a' + 10),
+                b'A'..=b'F' => Some(c - b'A' + 10),
+                _ => None,
+            }
+        };
+        let mut out = Vec::with_capacity(bytes.len() / 2);
+        for pair in bytes.as_chunks::<2>().0 {
+            out.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+        }
+        Some(out)
+    }
+
+    /// Export all attached components as canonical JSON records for Save (S8).
+    ///
+    /// Sorted by `component_id` ascending (and props by `prop_key` ascending) so
+    /// comparing against `scene.components` keeps empty Save idempotent.
+    pub fn export_component_records(&self) -> Vec<crate::room_token::SceneComponentRecord> {
+        let snap = self.room_snapshot();
+        snap.components
+            .into_iter()
+            .map(|c| {
+                let props = c
+                    .props
+                    .into_iter()
+                    .filter_map(|(prop_key, val)| {
+                        let spec = alchemy_shared_sim::lookup_field_spec(prop_key)?;
+                        let bytes = (spec.wire_encode)(&val)?;
+                        Some(crate::room_token::SceneComponentPropRecord {
+                            prop_key,
+                            value_hex: Self::encode_lower_hex(&bytes),
+                        })
+                    })
+                    .collect();
+                crate::room_token::SceneComponentRecord {
+                    component_id: c.component_id,
+                    owner_entity_id: c.owner,
+                    kind: c.kind.as_u16(),
+                    enabled: c.enabled,
+                    props,
+                }
+            })
+            .collect()
+    }
+
+    /// Seed persisted components from canonical `RoomScene.components` at host boot (S8).
+    ///
+    /// Unknown component kinds, missing owners, or invalid property payloads are skipped fail-closed.
+    pub fn seed_components(&mut self, records: &[crate::room_token::SceneComponentRecord]) {
+        for rec in records {
+            let Some(kind) = alchemy_shared_sim::ComponentKind::from_u16(rec.kind) else {
+                log::warn!(
+                    "LiveEditLedger seed_components: unknown kind={} component_id={}",
+                    rec.kind,
+                    rec.component_id
+                );
+                continue;
+            };
+            if !self
+                .apply_attach_component(rec.owner_entity_id, rec.component_id, kind)
+                .is_success()
+            {
+                log::warn!(
+                    "LiveEditLedger seed_components: attach failed component_id={} owner={}",
+                    rec.component_id,
+                    rec.owner_entity_id
+                );
+                continue;
+            }
+            if !rec.enabled {
+                let _ = self.apply_set_component_enabled(rec.component_id, false);
+            }
+            for prop in &rec.props {
+                let Some(spec) =
+                    alchemy_shared_sim::ComponentSpec::lookup(kind).field(prop.prop_key)
+                else {
+                    continue;
+                };
+                let Some(bytes) = Self::decode_lower_hex(&prop.value_hex) else {
+                    continue;
+                };
+                let Some(val) = spec.decode_and_validate(&bytes) else {
+                    continue;
+                };
+                let _ = self.apply_set_component_field(rec.component_id, prop.prop_key, val);
+            }
+        }
+    }
+
+    /// Export a deterministic [`alchemy_shared_sim::RoomSnapshot`] from the host sparse SceneStore (S8).
+    pub fn room_snapshot(&self) -> alchemy_shared_sim::RoomSnapshot {
+        alchemy_shared_sim::RoomSnapshot::from_scene_store(
+            &self.store,
+            0,
+            self.tip,
+            self.op_chain_hash,
+        )
+    }
+
     /// Apply quarantined Reparent into scene_store (optimistic; tip unchanged).
     ///
     /// Uses [`SceneStore::apply_sparse`] so Move does not enqueue `SimPatch`
@@ -931,7 +1047,7 @@ impl LiveEditLedger {
                 for (op, prev_value) in ops.iter().zip(prev_values.iter()).rev() {
                     // None = POS SoftLease-only (no-op) or unset sparse field (remove on rollback).
                     let Some(prev_bytes) = prev_value.as_deref() else {
-                        if !alchemy_protocol::is_pos_field_id(op.field_id) {
+                        if !alchemy_protocol::is_transform_field_id(op.field_id) {
                             let _ = self.store.remove_property(op.entity_id, op.field_id);
                         }
                         continue;
@@ -1800,5 +1916,33 @@ mod tests {
         assert!(!LiveEditLedger::despawn_failed_needs_physics_restore(
             true, false
         ));
+    }
+
+    #[test]
+    fn save_reload_component_records_roundtrip() {
+        let mut host = LiveEditLedger::default();
+        assert!(host.note_spawn_with_parent(42, 0, 0, [1.0; 4], String::new()));
+        assert!(host
+            .apply_attach_component(42, 7001, alchemy_shared_sim::ComponentKind::Light)
+            .is_success());
+        assert!(host
+            .apply_set_component_field(
+                7001,
+                alchemy_protocol::edit_field_id::LIGHT_RANGE,
+                alchemy_shared_sim::PropValue::F32(19.5),
+            )
+            .is_success());
+        assert!(host.apply_set_component_enabled(7001, false).is_success());
+
+        let exported = host.export_component_records();
+        assert_eq!(exported.len(), 1);
+        let json = serde_json::to_string(&exported).expect("serialize");
+        let parsed: Vec<crate::room_token::SceneComponentRecord> =
+            serde_json::from_str(&json).expect("deserialize");
+
+        let mut reloaded = LiveEditLedger::default();
+        assert!(reloaded.note_spawn_with_parent(42, 0, 0, [1.0; 4], String::new()));
+        reloaded.seed_components(&parsed);
+        assert_eq!(reloaded.export_component_records(), exported);
     }
 }
