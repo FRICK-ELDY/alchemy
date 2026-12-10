@@ -310,6 +310,11 @@ impl LiveEditLedger {
         self.store.property(entity_id, field_id)
     }
 
+    /// Raw sparse `PropValue` lookup for an attached component's field (S6).
+    pub fn component_property_of(&self, component_id: u64, field_id: u32) -> Option<&PropValue> {
+        self.store.component_property(component_id, field_id)
+    }
+
     /// Apply quarantined Reparent into scene_store (optimistic; tip unchanged).
     ///
     /// Uses [`SceneStore::apply_sparse`] so Move does not enqueue `SimPatch`
@@ -355,8 +360,17 @@ impl LiveEditLedger {
 
     /// Look up the owning live `EntityId` of an attached `component_id` (S5).
     pub fn component_owner(&self, component_id: u64) -> Option<u32> {
+        self.component_owner_and_kind(component_id)
+            .map(|(owner, _)| owner)
+    }
+
+    /// Look up the owning live `EntityId` and [`ComponentKind`] of an attached `component_id` (S6).
+    pub fn component_owner_and_kind(
+        &self,
+        component_id: u64,
+    ) -> Option<(u32, alchemy_shared_sim::ComponentKind)> {
         let rec = self.store.component(component_id)?;
-        (rec.attached && self.store.is_live(rec.owner)).then_some(rec.owner)
+        (rec.attached && self.store.is_live(rec.owner)).then_some((rec.owner, rec.kind))
     }
 
     /// Apply quarantined AttachComponent into scene_store (S5).
@@ -401,6 +415,24 @@ impl LiveEditLedger {
             ts: self.next_ts(),
             component_id,
             enabled,
+        })
+    }
+
+    /// Apply quarantined component-level SetField into scene_store (S6).
+    pub fn apply_set_component_field(
+        &mut self,
+        component_id: u64,
+        field_id: u32,
+        value: PropValue,
+    ) -> ApplyOutcome {
+        if component_id == 0 {
+            return ApplyOutcome::RejectedInvalidId;
+        }
+        self.store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: self.next_ts(),
+            component_id,
+            prop_key: field_id,
+            value,
         })
     }
 
@@ -1181,6 +1213,7 @@ mod tests {
                 field_id: edit_field_id::FLAGS,
                 value: encode_flags(7).to_vec(),
                 expected_value_hash: vec![],
+                component_id: 0,
             }],
             prev_values: vec![Some(prev)],
             lease_holder_actor_id: 1,

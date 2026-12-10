@@ -438,7 +438,7 @@ fn classify_ops(proposal: &EditProposal) -> Result<OpKind, u32> {
     let mut all_pos = true;
     for edit_op in &proposal.ops {
         match edit_op.op.as_ref() {
-            Some(Op::SetField(f)) if is_pos_field_id(f.field_id) => {
+            Some(Op::SetField(f)) if f.component_id == 0 && is_pos_field_id(f.field_id) => {
                 pos_batch.push(f.clone());
             }
             _ => {
@@ -897,6 +897,9 @@ fn apply_set_field(
     live_edit: &SharedLiveEdit,
     actor_id: u64,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    if f.component_id > 0 {
+        return apply_set_component_field(proposal, f, live_edit, actor_id);
+    }
     let mut led = live_edit
         .lock()
         .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
@@ -925,19 +928,45 @@ fn apply_set_field(
             None,
         ));
     };
-    let cur = match led.property_of(f.entity_id, f.field_id) {
-        None => None,
-        Some(prop) => match spec.encode(prop) {
-            Some(bytes) => Some(bytes),
-            None => {
-                return Ok((Some(reject_commit(proposal, edit_reject::APPLY, tip)), None));
-            }
-        },
+    let (prev_value, prop) = match validate_and_decode_set_field(
+        spec,
+        led.property_of(f.entity_id, f.field_id),
+        &f,
+        true,
+    ) {
+        Ok(ok) => ok,
+        Err(reason) => return Ok((Some(reject_commit(proposal, reason, tip)), None)),
     };
-    // Hybrid conflict rule (S1):
-    // - empty expected_value_hash => LWW mode (skip CAS, SoftLease + validation only)
-    // - 32-byte expected_value_hash => CAS mode (unset compares against UNSET_FIELD_HASH)
-    // - any other length => fail-closed PAYLOAD
+    finish_set_field_ready(proposal, f, &mut led, actor_id, tip, prev_value, prop)
+}
+
+/// Validate hybrid LWW/CAS precondition and decode a `SetField` payload via `spec` (S1 / S6).
+///
+/// - empty `expected_value_hash` => LWW mode (skip CAS, validate payload only)
+/// - 32-byte `expected_value_hash` => CAS mode (unset compares against `UNSET_FIELD_HASH`)
+/// - any other length => fail-closed `PAYLOAD`
+///
+/// When `need_prev` is `false` and LWW mode is active, skips re-encoding `current_prop`
+/// to avoid unnecessary heap allocation.
+///
+/// Returns `(prev_encoded_bytes, decoded_prop)` on success, or an `edit_reject::*` code.
+fn validate_and_decode_set_field(
+    spec: &alchemy_shared_sim::FieldSpec,
+    current_prop: Option<&PropValue>,
+    f: &EditSetField,
+    need_prev: bool,
+) -> std::result::Result<(Option<Vec<u8>>, PropValue), u32> {
+    let cur = if need_prev || f.expected_value_hash.len() == 32 {
+        match current_prop {
+            None => None,
+            Some(prop) => match spec.encode(prop) {
+                Some(bytes) => Some(bytes),
+                None => return Err(edit_reject::APPLY),
+            },
+        }
+    } else {
+        None
+    };
     match f.expected_value_hash.len() {
         0 => {}
         32 => {
@@ -946,32 +975,16 @@ fn apply_set_field(
                 None => UNSET_FIELD_HASH,
             };
             if f.expected_value_hash.as_slice() != cur_hash.as_slice() {
-                return Ok((
-                    Some(reject_commit(
-                        proposal,
-                        edit_reject::STALE_PRECONDITION,
-                        tip,
-                    )),
-                    None,
-                ));
+                return Err(edit_reject::STALE_PRECONDITION);
             }
         }
-        _ => {
-            return Ok((
-                Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
-                None,
-            ));
-        }
+        _ => return Err(edit_reject::PAYLOAD),
     }
     // Decode + validate via single registry before SoftLease so invalid PAYLOAD cannot refresh TTL.
-    let prev_value = cur;
     let Some(prop) = spec.decode_and_validate(&f.value) else {
-        return Ok((
-            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
-            None,
-        ));
+        return Err(edit_reject::PAYLOAD);
     };
-    finish_set_field_ready(proposal, f, &mut led, actor_id, tip, prev_value, prop)
+    Ok((cur, prop))
 }
 
 /// Inspector world-position SetField batch (x00f2 / x00f4). SoftLease once; Epoch hash at queue.
@@ -1233,6 +1246,69 @@ fn apply_set_component_enabled(
     Ok((Some(commit), None))
 }
 
+fn apply_set_component_field(
+    proposal: &EditProposal,
+    f: EditSetField,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    let mut led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let tip = led.tip;
+    if !known_field_id(f.field_id) || is_pos_field_id(f.field_id) {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::OP_UNSUPPORTED, tip)),
+            None,
+        ));
+    }
+    let Some((owner, kind)) = led.component_owner_and_kind(f.component_id) else {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::NOT_FOUND, tip)),
+            None,
+        ));
+    };
+    // Require exact owner match (including rejecting entity_id == 0) so SoftLease hints
+    // extracted from EditCommit.ops always target the real owning entity.
+    if f.entity_id != owner {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+            None,
+        ));
+    }
+    // Enforce ComponentKind <-> FieldSpec membership (fail-closed OP_UNSUPPORTED).
+    let Some(spec) = alchemy_shared_sim::ComponentSpec::lookup(kind).field(f.field_id) else {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::OP_UNSUPPORTED, tip)),
+            None,
+        ));
+    };
+    let (_, prop) = match validate_and_decode_set_field(
+        spec,
+        led.component_property_of(f.component_id, f.field_id),
+        &f,
+        false,
+    ) {
+        Ok(ok) => ok,
+        Err(reason) => return Ok((Some(reject_commit(proposal, reason, tip)), None)),
+    };
+    if led.soft_lease_allows(owner, actor_id).is_err() {
+        return Ok((Some(reject_soft_lease(proposal, tip, &led, owner)), None));
+    }
+    let outcome = led.apply_set_component_field(f.component_id, f.field_id, prop);
+    if !outcome.is_success() {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject_for_apply(outcome), tip)),
+            None,
+        ));
+    }
+    let _ = led.try_acquire_soft_lease(owner, actor_id);
+    led.tip = led.tip.saturating_add(1);
+    let mut commit = accept_commit(proposal, led.tip);
+    commit.lease_holder_actor_id = actor_id;
+    Ok((Some(commit), None))
+}
+
 fn accept_commit(proposal: &EditProposal, scene_rev: u64) -> EditCommit {
     EditCommit {
         scene_rev,
@@ -1432,6 +1508,7 @@ mod tests {
                         field_id: alchemy_protocol::edit_field_id::FLAGS,
                         value: encode_flags(1).to_vec(),
                         expected_value_hash: hash_flags(0).to_vec(),
+                        component_id: 0,
                     })),
                 }],
                 sig: vec![],
@@ -1573,6 +1650,7 @@ mod tests {
                     field_id: alchemy_protocol::edit_field_id::FLAGS,
                     value: encode_flags(1).to_vec(),
                     expected_value_hash: hash_flags(0).to_vec(),
+                    component_id: 0,
                 })),
             }],
             sig: vec![],
@@ -1611,6 +1689,7 @@ mod tests {
                 field_id: alchemy_protocol::edit_field_id::FLAGS,
                 value: encode_flags(2).to_vec(),
                 expected_value_hash: hash_flags(1).to_vec(),
+                component_id: 0,
             })),
         }];
         sign_edit_proposal(&key, &mut p2);
@@ -1658,6 +1737,7 @@ mod tests {
                     field_id: alchemy_protocol::edit_field_id::FLAGS,
                     value: vec![0xff], // invalid flags encoding
                     expected_value_hash: hash_flags(0).to_vec(),
+                    component_id: 0,
                 })),
             }],
             sig: vec![],
@@ -1713,6 +1793,7 @@ mod tests {
             field_id,
             value: alchemy_protocol::encode_f64(value).to_vec(),
             expected_value_hash: alchemy_protocol::hash_f64(expected).to_vec(),
+            component_id: 0,
         }
     }
 
@@ -1837,6 +1918,7 @@ mod tests {
                         field_id: alchemy_protocol::edit_field_id::FLAGS,
                         value: alchemy_protocol::encode_flags(1).to_vec(),
                         expected_value_hash: alchemy_protocol::hash_flags(0).to_vec(),
+                        component_id: 0,
                     })),
                 },
             ],
@@ -1914,6 +1996,7 @@ mod tests {
                 field_id: edit_field_id::MATERIAL_METALLIC,
                 value: encode_f32(0.85).to_vec(),
                 expected_value_hash: vec![],
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -1945,6 +2028,7 @@ mod tests {
                 field_id: edit_field_id::MATERIAL_METALLIC,
                 value: encode_f32(0.25).to_vec(),
                 expected_value_hash: UNSET_FIELD_HASH.to_vec(),
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -1967,6 +2051,7 @@ mod tests {
                 field_id: edit_field_id::MATERIAL_METALLIC,
                 value: encode_f32(0.25).to_vec(),
                 expected_value_hash: hash_f32(0.85).to_vec(),
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -1990,6 +2075,7 @@ mod tests {
                 field_id: edit_field_id::MATERIAL_SHADER,
                 value: encode_flags(1).to_vec(),
                 expected_value_hash: hash_flags(0).to_vec(),
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -2012,6 +2098,7 @@ mod tests {
                 field_id: edit_field_id::MATERIAL_SHADER,
                 value: encode_flags(1).to_vec(),
                 expected_value_hash: UNSET_FIELD_HASH.to_vec(),
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -2035,6 +2122,7 @@ mod tests {
                 field_id: edit_field_id::MATERIAL_SHADER,
                 value: encode_flags(0).to_vec(),
                 expected_value_hash: vec![0xAA; 16],
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -2058,6 +2146,7 @@ mod tests {
                 field_id: edit_field_id::MATERIAL_SHADER,
                 value: encode_flags(99).to_vec(),
                 expected_value_hash: vec![],
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -2081,6 +2170,7 @@ mod tests {
                 field_id: edit_field_id::LIGHT_RANGE,
                 value: encode_f32(0.0).to_vec(),
                 expected_value_hash: vec![],
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -2104,6 +2194,7 @@ mod tests {
                 field_id: edit_field_id::MATERIAL_ROUGHNESS,
                 value: encode_f32(0.0).to_vec(),
                 expected_value_hash: vec![],
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -2127,6 +2218,7 @@ mod tests {
                 field_id: edit_field_id::LIGHT_RANGE,
                 value: encode_f32(15.0).to_vec(),
                 expected_value_hash: vec![],
+                component_id: 0,
             },
         );
         let (rej, ready) = apply_set_field(
@@ -2230,5 +2322,152 @@ mod tests {
         let c_det2 = c_det2.expect("commit");
         assert!(!c_det2.accepted);
         assert_eq!(c_det2.reject_reason, edit_reject::NOT_FOUND);
+    }
+
+    #[test]
+    fn two_same_kind_lights_set_field_independently_with_cas_and_lease() {
+        use alchemy_protocol::{edit_field_id, encode_f32, hash_f32};
+        use alchemy_shared_sim::{ComponentKind, PropValue};
+
+        let live = new_shared_live_edit();
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], String::new()));
+            assert!(led
+                .apply_attach_component(10, 1001, ComponentKind::Light)
+                .is_success());
+            assert!(led
+                .apply_attach_component(10, 1002, ComponentKind::Light)
+                .is_success());
+        }
+
+        let mk_set = |op_id: u64, f: EditSetField| EditProposal {
+            session_pub: vec![1; 32],
+            control_seq: op_id,
+            base_scene_rev: 0,
+            op_id,
+            ops: vec![EditOp {
+                op: Some(Op::SetField(f)),
+            }],
+            sig: vec![],
+            room_id: "r".into(),
+        };
+
+        // 1) LWW update LIGHT_RANGE on Light A (1001) only; Light B (1002) stays untouched.
+        let f_a = EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: encode_f32(25.0).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 1001,
+        };
+        let p_a = mk_set(1, f_a.clone());
+        let (c_a, ready) = apply_set_field(&p_a, f_a, &live, 7).unwrap();
+        assert!(ready.is_none());
+        let c_a = c_a.expect("commit");
+        assert!(c_a.accepted);
+        assert_eq!(c_a.scene_rev, 1);
+        assert_eq!(c_a.lease_holder_actor_id, 7);
+        {
+            let led = live.lock().unwrap();
+            assert_eq!(
+                led.component_property_of(1001, edit_field_id::LIGHT_RANGE),
+                Some(&PropValue::F32(25.0))
+            );
+            assert_eq!(
+                led.component_property_of(1002, edit_field_id::LIGHT_RANGE),
+                None
+            );
+        }
+
+        // 2) 32B CAS mode on Light A: stale hash rejects; matching hash updates.
+        let f_stale = EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: encode_f32(30.0).to_vec(),
+            expected_value_hash: UNSET_FIELD_HASH.to_vec(),
+            component_id: 1001,
+        };
+        let p_stale = mk_set(2, f_stale.clone());
+        let (c_stale, _) = apply_set_field(&p_stale, f_stale, &live, 7).unwrap();
+        assert_eq!(
+            c_stale.unwrap().reject_reason,
+            edit_reject::STALE_PRECONDITION
+        );
+
+        let f_cas_ok = EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: encode_f32(30.0).to_vec(),
+            expected_value_hash: hash_f32(25.0).to_vec(),
+            component_id: 1001,
+        };
+        let p_cas_ok = mk_set(3, f_cas_ok.clone());
+        let (c_cas_ok, _) = apply_set_field(&p_cas_ok, f_cas_ok, &live, 7).unwrap();
+        assert!(c_cas_ok.unwrap().accepted);
+
+        // 3) SoftLease conflict from another actor on same owner entity rejects SOFT_LEASE.
+        let f_other = EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: encode_f32(12.0).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 1002,
+        };
+        let p_other = mk_set(4, f_other.clone());
+        let (c_other, _) = apply_set_field(&p_other, f_other, &live, 99).unwrap();
+        let c_other = c_other.unwrap();
+        assert!(!c_other.accepted);
+        assert_eq!(c_other.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(c_other.lease_holder_actor_id, 7);
+
+        // 4) Mismatched entity_id rejects fail-closed PAYLOAD; POS_X on component rejects OP_UNSUPPORTED.
+        let f_bad_owner = EditSetField {
+            entity_id: 999,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: encode_f32(12.0).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 1001,
+        };
+        let p_bad_owner = mk_set(5, f_bad_owner.clone());
+        let (c_bad_owner, _) = apply_set_field(&p_bad_owner, f_bad_owner, &live, 7).unwrap();
+        assert_eq!(c_bad_owner.unwrap().reject_reason, edit_reject::PAYLOAD);
+
+        let f_pos = EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::POS_X,
+            value: alchemy_protocol::encode_f64(1.0).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 1001,
+        };
+        let p_pos = mk_set(6, f_pos.clone());
+        let (c_pos, _) = apply_set_field(&p_pos, f_pos, &live, 7).unwrap();
+        assert_eq!(c_pos.unwrap().reject_reason, edit_reject::OP_UNSUPPORTED);
+
+        // 5) entity_id == 0 rejects PAYLOAD; wrong ComponentKind field (Material field on Light) rejects OP_UNSUPPORTED.
+        let f_zero_entity = EditSetField {
+            entity_id: 0,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: encode_f32(12.0).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 1001,
+        };
+        let p_zero_entity = mk_set(7, f_zero_entity.clone());
+        let (c_zero, _) = apply_set_field(&p_zero_entity, f_zero_entity, &live, 7).unwrap();
+        assert_eq!(c_zero.unwrap().reject_reason, edit_reject::PAYLOAD);
+
+        let f_wrong_kind = EditSetField {
+            entity_id: 10,
+            field_id: edit_field_id::MATERIAL_ROUGHNESS,
+            value: encode_f32(0.5).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 1001,
+        };
+        let p_wrong_kind = mk_set(8, f_wrong_kind.clone());
+        let (c_wrong_kind, _) = apply_set_field(&p_wrong_kind, f_wrong_kind, &live, 7).unwrap();
+        assert_eq!(
+            c_wrong_kind.unwrap().reject_reason,
+            edit_reject::OP_UNSUPPORTED
+        );
     }
 }

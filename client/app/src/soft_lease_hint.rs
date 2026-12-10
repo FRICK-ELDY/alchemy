@@ -125,6 +125,7 @@ mod tests {
                     field_id: 1,
                     value: vec![],
                     expected_value_hash: vec![],
+                    component_id: 0,
                 })),
             }],
             host_sig: vec![],

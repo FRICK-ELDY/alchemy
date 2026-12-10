@@ -311,15 +311,22 @@ pub(crate) fn apply_edit_commit_to_mirror(
                         let Some(value) = spec.decode_and_validate(&f.value) else {
                             continue;
                         };
-                        if store
-                            .apply_sparse(CrdtOp::SetProperty {
+                        let crdt_op = if f.component_id > 0 {
+                            CrdtOp::SetComponentProperty {
+                                ts,
+                                component_id: f.component_id,
+                                prop_key: f.field_id,
+                                value,
+                            }
+                        } else {
+                            CrdtOp::SetProperty {
                                 ts,
                                 node: f.entity_id,
                                 prop_key: f.field_id,
                                 value,
-                            })
-                            .is_success()
-                        {
+                            }
+                        };
+                        if store.apply_sparse(crdt_op).is_success() {
                             changed = true;
                         }
                     }
@@ -473,6 +480,7 @@ mod tests {
                     field_id: edit_field_id::MATERIAL_METALLIC,
                     value: encode_f32(0.75).to_vec(),
                     expected_value_hash: vec![],
+                    component_id: 0,
                 })),
             }],
             ..Default::default()
@@ -499,6 +507,7 @@ mod tests {
                     field_id: edit_field_id::FLAGS,
                     value: encode_flags(5).to_vec(),
                     expected_value_hash: vec![],
+                    component_id: 0,
                 })),
             }],
             ..Default::default()
@@ -520,6 +529,7 @@ mod tests {
                     field_id: edit_field_id::FLAGS,
                     value: encode_flags(0).to_vec(),
                     expected_value_hash: vec![],
+                    component_id: 0,
                 })),
             }],
             ..Default::default()
@@ -567,6 +577,97 @@ mod tests {
         assert_eq!(
             mirror.property(10, edit_field_id::FLAGS),
             Some(&PropValue::U32(1))
+        );
+    }
+
+    #[test]
+    fn component_set_field_converges_independently_for_two_same_kind_lights_and_rolls_back_on_reject(
+    ) {
+        use alchemy_shared_sim::ComponentKind;
+
+        let mut init = SceneStore::new();
+        assert!(init.seed_node(10, None));
+        assert!(init
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(1, 0),
+                component_id: 1001,
+                owner: 10,
+                kind: ComponentKind::Light,
+            })
+            .is_success());
+        assert!(init
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(2, 0),
+                component_id: 1002,
+                owner: 10,
+                kind: ComponentKind::Light,
+            })
+            .is_success());
+        let scene_store = SceneStoreSnapshot::new(init);
+        let pending_edits = Mutex::new(PendingEditOverlay::default());
+
+        // Pending edit on Light A (1001) only.
+        pending_edits.lock().unwrap().push(
+            501,
+            PendingEditOp::SetComponentField {
+                entity_id: 10,
+                component_id: 1001,
+                field_id: edit_field_id::LIGHT_RANGE,
+                value: PropValue::F32(25.0),
+            },
+        );
+        let commit_ok = EditCommit {
+            op_id: 501,
+            accepted: true,
+            scene_rev: 1,
+            ops: vec![EditOp {
+                op: Some(Op::SetField(EditSetField {
+                    entity_id: 10,
+                    field_id: edit_field_id::LIGHT_RANGE,
+                    value: encode_f32(25.0).to_vec(),
+                    expected_value_hash: vec![],
+                    component_id: 1001,
+                })),
+            }],
+            ..Default::default()
+        };
+        apply_edit_commit_to_mirror(&scene_store, &pending_edits, &commit_ok, true);
+
+        let mirror = scene_store.load();
+        assert_eq!(
+            mirror.component_property(1001, edit_field_id::LIGHT_RANGE),
+            Some(&PropValue::F32(25.0))
+        );
+        assert_eq!(
+            mirror.component_property(1002, edit_field_id::LIGHT_RANGE),
+            None
+        );
+        assert!(pending_edits.lock().unwrap().is_empty());
+
+        // Reject on Light B (1002) clears pending overlay without mutating mirror.
+        pending_edits.lock().unwrap().push(
+            502,
+            PendingEditOp::SetComponentField {
+                entity_id: 10,
+                component_id: 1002,
+                field_id: edit_field_id::LIGHT_RANGE,
+                value: PropValue::F32(40.0),
+            },
+        );
+        let commit_rej = EditCommit {
+            op_id: 502,
+            accepted: false,
+            reject_reason: alchemy_protocol::edit_reject::SOFT_LEASE,
+            scene_rev: 1,
+            ..Default::default()
+        };
+        apply_edit_commit_to_mirror(&scene_store, &pending_edits, &commit_rej, false);
+        assert!(pending_edits.lock().unwrap().is_empty());
+        assert_eq!(
+            scene_store
+                .load()
+                .component_property(1002, edit_field_id::LIGHT_RANGE),
+            None
         );
     }
 }
