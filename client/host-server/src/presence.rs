@@ -253,7 +253,7 @@ impl PresenceIntents {
                     return true;
                 }
                 Some(bound) => {
-                    log::warn!(
+                    log::info!(
                         "liveliness Delete ignored: sub={sub} jti={jti} bound_jti={bound} (mismatch)"
                     );
                     return false;
