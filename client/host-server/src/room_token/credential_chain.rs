@@ -422,70 +422,48 @@ fn room_visibility_from_env() -> Result<String> {
     }
 }
 
-/// Create room as owner (if needed) and return host Room Token + TTL (requires auth Bearer).
-///
-/// x0021: `POST /rooms` assigns `owner_sub`. Prefer **host creates first** (launcher order).
-/// x0037: client create panel may also `POST` / `PUT` when signed in as the **same** account;
-/// if a different sub creates first, this host Token path returns 403.
-/// x0025: `ALCHEMY_ROOM_TOKEN` bypass is **debug-only** (release fail-closed).
-/// x0066: optional `csr_pem` → `mtls` when world CA configured.
-///
-/// **Non-guarantee (debug bypass):** `ALCHEMY_ROOM_TOKEN` uses a random `pop_key` that is
-/// **not** bound as the bypass JWT `cnf.spk`, so world host HTTP PoP (x0081) will 401.
-/// Bypass is for local Intent/Wire paths only — not a substitute for a real host Token.
-pub fn fetch_host_token(
-    world_url: &str,
-    room_id: &str,
-    auth_token: &str,
-    csr_pem: Option<&str>,
-) -> Result<HostTokenBundle> {
-    if let Some(token) = room_token_env_bypass() {
-        let wire_cap = zenoh_connect::require_wire_cap(None)
-            .unwrap_or_else(|_| alchemy_protocol::LOCAL_WIRE_CAP.to_string());
-        // Random key: bypass JWT has no matching cnf.spk → world PoP always fails (debug only).
-        let pop_key = alchemy_protocol::wire_crypto::generate_signing_key();
-        return Ok(HostTokenBundle {
-            token,
-            expires_in: BYPASS_ROOM_TOKEN_TTL_HINT,
-            wire_cap,
-            room_key: room_key_from_env_or_local(),
-            room_key_epoch: 0,
-            room_key_prev: None,
-            allocation_token: String::new(),
-            mtls: None,
-            pop_key,
-        });
-    }
-
-    let base = world_url.trim_end_matches('/');
-    let authz = format!("Bearer {auth_token}");
-    let agent = credential_agent();
+fn ensure_room_exists(agent: &ureq::Agent, base: &str, room_id: &str, authz: &str) -> Result<()> {
     let create_url = format!("{base}/api/v1/rooms");
     // Optional initial ACL (x0037). Invalid env fails closed (no silent widen to public).
     let visibility = room_visibility_from_env()?;
     match agent
         .post(&create_url)
         .set("content-type", "application/json")
-        .set("authorization", &authz)
+        .set("authorization", authz)
         .send_json(serde_json::json!({
             "room_id": room_id,
             "visibility": visibility,
         })) {
-        Ok(_) => log::info!("created room={room_id} as owner visibility={visibility}"),
+        Ok(_) => {
+            log::info!("created room={room_id} as owner visibility={visibility}");
+            Ok(())
+        }
         Err(ureq::Error::Status(409, _)) => {
             log::info!("room={room_id} already exists; requesting host Token as owner");
+            Ok(())
         }
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            return Err(auth_rejected_or_anyhow("create_room", code, body, |body| {
+            Err(auth_rejected_or_anyhow("create_room", code, body, |body| {
                 anyhow!("create room failed status={code} body={body}; host must own the room")
-            }));
+            }))
         }
-        Err(err) => {
-            return Err(anyhow!("create room request failed: {err:#}"));
-        }
+        Err(err) => Err(anyhow!("create room request failed: {err:#}")),
     }
+}
 
+enum IssueHostTokenOutcome {
+    Issued(Box<HostTokenBundle>),
+    RoomNotFound(String),
+}
+
+fn issue_host_token(
+    agent: &ureq::Agent,
+    base: &str,
+    room_id: &str,
+    authz: &str,
+    csr_pem: Option<&str>,
+) -> Result<IssueHostTokenOutcome> {
     // x003e + x0081: session_pub binds JWT `cnf.spk`; keep secret for HTTP PoP.
     let pop_key = alchemy_protocol::wire_crypto::generate_signing_key();
     let session_pub_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -503,7 +481,7 @@ pub fn fetch_host_token(
     match agent
         .post(&token_url)
         .set("content-type", "application/json")
-        .set("authorization", &authz)
+        .set("authorization", authz)
         .send_json(body)
     {
         Ok(resp) => {
@@ -528,7 +506,7 @@ pub fn fetch_host_token(
                 client_cert_pem: m.client_cert_pem,
                 expires_at: m.expires_at,
             });
-            Ok(HostTokenBundle {
+            Ok(IssueHostTokenOutcome::Issued(Box::new(HostTokenBundle {
                 token: parsed.token,
                 expires_in: ttl,
                 wire_cap,
@@ -538,7 +516,7 @@ pub fn fetch_host_token(
                 allocation_token: parsed.allocation_token,
                 mtls,
                 pop_key,
-            })
+            })))
         }
         Err(ureq::Error::Status(403, resp)) => {
             let body = resp.into_string().unwrap_or_default();
@@ -562,9 +540,7 @@ pub fn fetch_host_token(
         }
         Err(ureq::Error::Status(404, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            Err(anyhow!(
-                "host Room Token: room not found after create ({body})"
-            ))
+            Ok(IssueHostTokenOutcome::RoomNotFound(body))
         }
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
@@ -577,6 +553,119 @@ pub fn fetch_host_token(
         }
         Err(err) => Err(anyhow!("issue host Room Token request failed: {err:#}")),
     }
+}
+
+enum HostTokenFetchMode {
+    CreateRoomFirst,
+    ExistingRoomOrRecreate,
+}
+
+fn create_room_and_issue_host_token(
+    agent: &ureq::Agent,
+    base: &str,
+    room_id: &str,
+    authz: &str,
+    csr_pem: Option<&str>,
+) -> Result<HostTokenBundle> {
+    ensure_room_exists(agent, base, room_id, authz)?;
+    match issue_host_token(agent, base, room_id, authz, csr_pem)? {
+        IssueHostTokenOutcome::Issued(bundle) => Ok(*bundle),
+        IssueHostTokenOutcome::RoomNotFound(body) => Err(anyhow!(
+            "host Room Token: room not found after create ({body})"
+        )),
+    }
+}
+
+fn fetch_host_token_with_mode(
+    world_url: &str,
+    room_id: &str,
+    auth_token: &str,
+    csr_pem: Option<&str>,
+    mode: HostTokenFetchMode,
+) -> Result<HostTokenBundle> {
+    if let Some(token) = room_token_env_bypass() {
+        let wire_cap = zenoh_connect::require_wire_cap(None)
+            .unwrap_or_else(|_| alchemy_protocol::LOCAL_WIRE_CAP.to_string());
+        // Random key: bypass JWT has no matching cnf.spk → world PoP always fails (debug only).
+        let pop_key = alchemy_protocol::wire_crypto::generate_signing_key();
+        return Ok(HostTokenBundle {
+            token,
+            expires_in: BYPASS_ROOM_TOKEN_TTL_HINT,
+            wire_cap,
+            room_key: room_key_from_env_or_local(),
+            room_key_epoch: 0,
+            room_key_prev: None,
+            allocation_token: String::new(),
+            mtls: None,
+            pop_key,
+        });
+    }
+
+    let base = world_url.trim_end_matches('/');
+    let authz = format!("Bearer {auth_token}");
+    let agent = credential_agent();
+
+    match mode {
+        HostTokenFetchMode::CreateRoomFirst => {
+            create_room_and_issue_host_token(&agent, base, room_id, &authz, csr_pem)
+        }
+        HostTokenFetchMode::ExistingRoomOrRecreate => {
+            match issue_host_token(&agent, base, room_id, &authz, csr_pem)? {
+                IssueHostTokenOutcome::Issued(bundle) => Ok(*bundle),
+                IssueHostTokenOutcome::RoomNotFound(body) => {
+                    log::warn!(
+                        "room={room_id} not found on host Token refresh (body={body}); recreating room as owner"
+                    );
+                    create_room_and_issue_host_token(&agent, base, room_id, &authz, csr_pem)
+                }
+            }
+        }
+    }
+}
+
+/// Create room as owner (if needed) and return host Room Token + TTL (requires auth Bearer).
+///
+/// x0021: `POST /rooms` assigns `owner_sub`. Prefer **host creates first** (launcher order).
+/// x0037: client create panel may also `POST` / `PUT` when signed in as the **same** account;
+/// if a different sub creates first, this host Token path returns 403.
+/// x0025: `ALCHEMY_ROOM_TOKEN` bypass is **debug-only** (release fail-closed).
+/// x0066: optional `csr_pem` → `mtls` when world CA configured.
+///
+/// **Non-guarantee (debug bypass):** `ALCHEMY_ROOM_TOKEN` uses a random `pop_key` that is
+/// **not** bound as the bypass JWT `cnf.spk`, so world host HTTP PoP (x0081) will 401.
+/// Bypass is for local Intent/Wire paths only — not a substitute for a real host Token.
+pub fn fetch_host_token(
+    world_url: &str,
+    room_id: &str,
+    auth_token: &str,
+    csr_pem: Option<&str>,
+) -> Result<HostTokenBundle> {
+    fetch_host_token_with_mode(
+        world_url,
+        room_id,
+        auth_token,
+        csr_pem,
+        HostTokenFetchMode::CreateRoomFirst,
+    )
+}
+
+/// Refresh host Room Token for a room already created at bootstrap.
+///
+/// Skips `POST /api/v1/rooms` on the common path so world logs do not emit periodic 409s
+/// (issue #575), while still falling back once to room creation if world returns 404.
+fn fetch_host_token_for_refresh(
+    world_url: &str,
+    room_id: &str,
+    auth_token: &str,
+    csr_pem: Option<&str>,
+) -> Result<HostTokenBundle> {
+    fetch_host_token_with_mode(
+        world_url,
+        room_id,
+        auth_token,
+        csr_pem,
+        HostTokenFetchMode::ExistingRoomOrRecreate,
+    )
 }
 
 /// Which credential layers to refresh at `now` (pure; unit-tested).
@@ -998,7 +1087,7 @@ impl HostCredentialChain {
         } else {
             (None, None)
         };
-        let bundle = fetch_host_token(
+        let bundle = fetch_host_token_for_refresh(
             world_url,
             room_id,
             &self.auth.access_token,
@@ -1580,5 +1669,172 @@ mod tests {
         assert!(!plan.refresh_auth);
         assert!(plan.refresh_host);
         assert_eq!(chain.auth.access_token, "brokered.jwt");
+    }
+
+    fn read_http_request_head_and_body(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read as _;
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        loop {
+            let n = stream.read(&mut chunk).expect("read request");
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    let headers = String::from_utf8_lossy(&raw[..pos]);
+                    for line in headers.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if raw.len() >= end + content_length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    fn spawn_mock_world(
+        responses: Vec<(&'static str, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock world");
+        listener
+            .set_nonblocking(true)
+            .expect("set_nonblocking mock world");
+        let addr = listener.local_addr().expect("mock world addr");
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status_line, body) in responses {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                Instant::now() < deadline,
+                                "mock world timed out waiting for request #{}",
+                                seen.len() + 1
+                            );
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(err) => panic!("accept request failed: {err}"),
+                    }
+                };
+                stream
+                    .set_nonblocking(false)
+                    .expect("set_nonblocking stream");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .expect("set_read_timeout");
+                let req = read_http_request_head_and_body(&mut stream);
+                let first_line = req.lines().next().unwrap_or_default();
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or_default();
+                let path = parts.next().unwrap_or_default();
+                seen.push(format!("{method} {path}"));
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).expect("write response");
+                let _ = stream.flush();
+            }
+            seen
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn mock_token_json() -> String {
+        let room_key_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode([7u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]);
+        serde_json::json!({
+            "token": "mock.host.jwt",
+            "expires_in": 300,
+            "wire_cap": "mock-wire-cap",
+            "room_key": room_key_b64,
+            "room_key_epoch": 1,
+            "allocation_token": ""
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn fetch_host_token_for_refresh_skips_room_create_when_room_exists() {
+        let (url, handle) = spawn_mock_world(vec![("200 OK", mock_token_json())]);
+        let bundle = fetch_host_token_for_refresh(&url, "r1", "auth-jwt", None)
+            .expect("refresh should succeed without creating room");
+        assert_eq!(bundle.token, "mock.host.jwt");
+        let seen = handle.join().expect("mock world thread");
+        assert_eq!(seen, vec!["POST /api/v1/rooms/r1/tokens"]);
+    }
+
+    #[test]
+    fn fetch_host_token_for_refresh_recreates_room_once_on_404() {
+        let (url, handle) = spawn_mock_world(vec![
+            ("404 Not Found", r#"{"error":"room_not_found"}"#.to_string()),
+            ("201 Created", r#"{"room_id":"r1"}"#.to_string()),
+            ("200 OK", mock_token_json()),
+        ]);
+        let bundle = fetch_host_token_for_refresh(&url, "r1", "auth-jwt", None)
+            .expect("refresh should recreate room on 404 and succeed");
+        assert_eq!(bundle.token, "mock.host.jwt");
+        let seen = handle.join().expect("mock world thread");
+        assert_eq!(
+            seen,
+            vec![
+                "POST /api/v1/rooms/r1/tokens",
+                "POST /api/v1/rooms",
+                "POST /api/v1/rooms/r1/tokens",
+            ]
+        );
+    }
+
+    #[test]
+    fn fetch_host_token_for_refresh_fails_if_still_404_after_recreate() {
+        let (url, handle) = spawn_mock_world(vec![
+            ("404 Not Found", r#"{"error":"room_not_found"}"#.to_string()),
+            ("201 Created", r#"{"room_id":"r1"}"#.to_string()),
+            ("404 Not Found", r#"{"error":"room_not_found"}"#.to_string()),
+        ]);
+        let err = fetch_host_token_for_refresh(&url, "r1", "auth-jwt", None)
+            .expect_err("must fail after single recreate retry");
+        assert!(err.to_string().contains("room not found after create"));
+        let seen = handle.join().expect("mock world thread");
+        assert_eq!(
+            seen,
+            vec![
+                "POST /api/v1/rooms/r1/tokens",
+                "POST /api/v1/rooms",
+                "POST /api/v1/rooms/r1/tokens",
+            ]
+        );
+    }
+
+    #[test]
+    fn fetch_host_token_bootstrap_creates_room_before_token() {
+        let (url, handle) = spawn_mock_world(vec![
+            ("201 Created", r#"{"room_id":"r1"}"#.to_string()),
+            ("200 OK", mock_token_json()),
+        ]);
+        let bundle = fetch_host_token(&url, "r1", "auth-jwt", None)
+            .expect("bootstrap should create room then issue token");
+        assert_eq!(bundle.token, "mock.host.jwt");
+        let seen = handle.join().expect("mock world thread");
+        assert_eq!(
+            seen,
+            vec!["POST /api/v1/rooms", "POST /api/v1/rooms/r1/tokens"]
+        );
     }
 }
