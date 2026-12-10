@@ -57,6 +57,7 @@ mod op_chain;
 mod patch;
 mod registry;
 mod room_snapshot;
+mod snapshot;
 mod soft_lease;
 mod sparse_set;
 mod store;
@@ -74,7 +75,8 @@ pub use registry::{
     ALL_COMPONENT_SPECS, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, MATERIAL_COMPONENT_SPEC,
     MATERIAL_FIELD_SPECS, NODE_FIELD_SPECS,
 };
-pub use room_snapshot::{RoomSnapshot, RoomSnapshotNode, RoomSnapshotPose};
+pub use room_snapshot::{RoomSnapshot, RoomSnapshotComponent, RoomSnapshotNode, RoomSnapshotPose};
+pub use snapshot::SceneStoreSnapshot;
 pub use soft_lease::{
     actor_id_from_sub, SoftLease, SoftLeaseConflict, SoftLeaseTable, SOFT_LEASE_TTL_TICKS,
 };

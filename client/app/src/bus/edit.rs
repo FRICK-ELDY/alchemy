@@ -88,15 +88,25 @@ pub fn spawn_edit_commit_subscriber(
                             }
                         }
                     }
-                    if let Ok(mut slot) = shared.last_edit_scene_rev.lock() {
+                    let is_new_rev = {
+                        let mut slot = shared
+                            .last_edit_scene_rev
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let newer = match *slot {
+                            Some(prev) => commit.scene_rev > prev,
+                            None => true,
+                        };
                         let next = match *slot {
                             Some(prev) => prev.max(commit.scene_rev),
                             None => commit.scene_rev,
                         };
                         *slot = Some(next);
-                    }
+                        newer
+                    };
                     note_save_commit(&shared, &commit, true);
                     note_spawn_commit(&shared, &commit, true);
+                    apply_edit_commit_to_mirror(&shared, &commit, is_new_rev);
                     note_soft_lease_hint(&shared, &commit);
                     log::info!(
                         "EditCommit accepted op_id={} scene_rev={} lease_holder={}",
@@ -117,6 +127,7 @@ pub fn spawn_edit_commit_subscriber(
                     };
                     note_save_commit(&shared, &commit, false);
                     note_spawn_commit(&shared, &commit, false);
+                    apply_edit_commit_to_mirror(&shared, &commit, false);
                     note_soft_lease_hint(&shared, &commit);
                     log::info!(
                         "EditCommit rejected op_id={} reason={} scene_rev={} lease_holder={} hint={hint}",
@@ -245,9 +256,110 @@ fn note_spawn_commit(shared: &SharedState, commit: &EditCommit, accepted: bool) 
     });
 }
 
+/// Reconcile a verified `EditCommit` against [`SharedState::scene_store`] and
+/// [`SharedState::pending_edits`] (S2).
+///
+/// - On `accepted == true` and `is_new_rev == true`: applies all sparse ops carried
+///   in `commit.ops` (covering both local and remote peers in one clone-on-write
+///   generation) and publishes the new generation **before** removing `commit.op_id`
+///   from `pending_edits` (zero visibility gap / flicker).
+/// - On `accepted == true` and `is_new_rev == false` (duplicate / stale redelivery):
+///   skips mutating `scene_store` so stale commits cannot rewind newer state, and
+///   still clears `commit.op_id` from `pending_edits`.
+/// - On `accepted == false`: drops `commit.op_id` from `pending_edits` so UI and
+///   rendering automatically roll back to the confirmed `SceneStore` generation.
+pub(crate) fn apply_edit_commit_to_mirror(
+    shared: &SharedState,
+    commit: &EditCommit,
+    is_new_rev: bool,
+) {
+    use alchemy_protocol::edit_op::Op;
+    use alchemy_shared_sim::{lookup_field_spec, CrdtOp, OpTimestamp};
+
+    if !commit.accepted {
+        shared
+            .pending_edits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(commit.op_id);
+        return;
+    }
+
+    if is_new_rev && !commit.ops.is_empty() {
+        shared.scene_store.update_if_changed(|store| {
+            let mut changed = false;
+            for edit_op in &commit.ops {
+                let Some(ref op) = edit_op.op else {
+                    continue;
+                };
+                let ts = OpTimestamp::new(store.max_lamport().saturating_add(1), 0);
+                match op {
+                    Op::SetField(f) => {
+                        let Some(spec) = lookup_field_spec(f.field_id) else {
+                            continue;
+                        };
+                        let Some(value) = spec.decode_and_validate(&f.value) else {
+                            continue;
+                        };
+                        if store
+                            .apply_sparse(CrdtOp::SetProperty {
+                                ts,
+                                node: f.entity_id,
+                                prop_key: f.field_id,
+                                value,
+                            })
+                            .is_success()
+                        {
+                            changed = true;
+                        }
+                    }
+                    Op::Reparent(r) => {
+                        let new_parent =
+                            (r.new_parent_entity_id != 0).then_some(r.new_parent_entity_id);
+                        if store
+                            .apply_sparse(CrdtOp::MoveNode {
+                                ts,
+                                node: r.child_entity_id,
+                                new_parent,
+                            })
+                            .is_success()
+                        {
+                            changed = true;
+                        }
+                    }
+                    Op::Despawn(d) => {
+                        // Mirror host LiveEditLedger::note_despawn: evacuate direct children
+                        // before moving to TRASH_ENTITY_ID so parent links stay aligned.
+                        if store.move_to_trash_sparse(d.entity_id, ts).is_ok() {
+                            changed = true;
+                        }
+                    }
+                    // Spawned entities arrive via host Manifest refresh (`seed_scene_store_from_manifest`);
+                    // EditSpawn does not carry the host-assigned entity_id.
+                    Op::Spawn(_) | Op::Save(_) => {}
+                }
+            }
+            changed
+        });
+    }
+
+    shared
+        .pending_edits
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(commit.op_id);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{edit_scene_rev_gap_from_prev, spawn_reject_status};
+    use super::{apply_edit_commit_to_mirror, edit_scene_rev_gap_from_prev, spawn_reject_status};
+    use crate::pending_edits::PendingEditOp;
+    use crate::scene::SharedState;
+    use alchemy_protocol::edit_op::Op;
+    use alchemy_protocol::{
+        edit_field_id, encode_f32, encode_flags, EditCommit, EditOp, EditSetField, SceneEntry,
+    };
+    use alchemy_shared_sim::PropValue;
     use std::sync::Mutex;
 
     #[test]
@@ -280,6 +392,137 @@ mod tests {
         assert_eq!(
             spawn_reject_status(alchemy_protocol::edit_reject::WORLD),
             "spawn rejected by world"
+        );
+    }
+
+    #[test]
+    fn accept_commit_publishes_mirror_and_clears_pending() {
+        let shared = SharedState::default();
+        shared.seed_scene_store_from_manifest(&[SceneEntry {
+            entity_id: 10,
+            flags: 0,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+            ..Default::default()
+        }]);
+        shared.pending_edits.lock().unwrap().push(
+            77,
+            PendingEditOp::SetNodeField {
+                entity_id: 10,
+                field_id: edit_field_id::MATERIAL_METALLIC,
+                value: PropValue::F32(0.75),
+            },
+        );
+
+        let before = shared.scene_store.load();
+        assert_eq!(before.property(10, edit_field_id::MATERIAL_METALLIC), None);
+
+        let commit = EditCommit {
+            op_id: 77,
+            accepted: true,
+            scene_rev: 1,
+            ops: vec![EditOp {
+                op: Some(Op::SetField(EditSetField {
+                    entity_id: 10,
+                    field_id: edit_field_id::MATERIAL_METALLIC,
+                    value: encode_f32(0.75).to_vec(),
+                    expected_value_hash: vec![],
+                })),
+            }],
+            ..Default::default()
+        };
+        apply_edit_commit_to_mirror(&shared, &commit, true);
+
+        // Previous Arc remains isolated; new Arc has the confirmed value.
+        assert_eq!(before.property(10, edit_field_id::MATERIAL_METALLIC), None);
+        let after = shared.scene_store.load();
+        assert_eq!(
+            after.property(10, edit_field_id::MATERIAL_METALLIC),
+            Some(&PropValue::F32(0.75))
+        );
+        assert!(shared.pending_edits.lock().unwrap().is_empty());
+
+        // Remote peer commit (op_id not in local pending_edits) also updates mirror.
+        let remote_commit = EditCommit {
+            op_id: 999,
+            accepted: true,
+            scene_rev: 2,
+            ops: vec![EditOp {
+                op: Some(Op::SetField(EditSetField {
+                    entity_id: 10,
+                    field_id: edit_field_id::FLAGS,
+                    value: encode_flags(5).to_vec(),
+                    expected_value_hash: vec![],
+                })),
+            }],
+            ..Default::default()
+        };
+        apply_edit_commit_to_mirror(&shared, &remote_commit, true);
+        assert_eq!(
+            shared.scene_store.load().property(10, edit_field_id::FLAGS),
+            Some(&PropValue::U32(5))
+        );
+
+        // Stale/duplicate redelivery (is_new_rev = false) must not rewind newer mirror state.
+        let stale_commit = EditCommit {
+            op_id: 1000,
+            accepted: true,
+            scene_rev: 1,
+            ops: vec![EditOp {
+                op: Some(Op::SetField(EditSetField {
+                    entity_id: 10,
+                    field_id: edit_field_id::FLAGS,
+                    value: encode_flags(0).to_vec(),
+                    expected_value_hash: vec![],
+                })),
+            }],
+            ..Default::default()
+        };
+        apply_edit_commit_to_mirror(&shared, &stale_commit, false);
+        assert_eq!(
+            shared.scene_store.load().property(10, edit_field_id::FLAGS),
+            Some(&PropValue::U32(5))
+        );
+    }
+
+    #[test]
+    fn reject_commit_drops_pending_without_polluting_mirror() {
+        let shared = SharedState::default();
+        shared.seed_scene_store_from_manifest(&[SceneEntry {
+            entity_id: 10,
+            flags: 1,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+            ..Default::default()
+        }]);
+        shared.pending_edits.lock().unwrap().push(
+            88,
+            PendingEditOp::SetNodeField {
+                entity_id: 10,
+                field_id: edit_field_id::FLAGS,
+                value: PropValue::U32(99),
+            },
+        );
+
+        let commit = EditCommit {
+            op_id: 88,
+            accepted: false,
+            reject_reason: alchemy_protocol::edit_reject::SOFT_LEASE,
+            scene_rev: 1,
+            ..Default::default()
+        };
+        apply_edit_commit_to_mirror(&shared, &commit, false);
+
+        // Pending overlay is cleared (automatic rollback); confirmed mirror stays untouched.
+        assert!(shared.pending_edits.lock().unwrap().is_empty());
+        let mirror = shared.scene_store.load();
+        assert_eq!(
+            mirror.property(10, edit_field_id::FLAGS),
+            Some(&PropValue::U32(1))
         );
     }
 }

@@ -318,6 +318,7 @@ fn apply_accepted_manifest(
         apply_manifest_entity_poses(&mut world, &manifest.entries, generation_changed);
     }
     shared.apply_manifest_defs(index.grabbable, index.half_extents, mesh_id);
+    shared.seed_scene_store_from_manifest(&manifest.entries);
     enqueue_mesh_remount_jobs(blake3_tx, &scene_meshes, last_sent_blake3s);
     if !*snapshot_ok {
         if let Some(cap) = shared.wire_cap() {

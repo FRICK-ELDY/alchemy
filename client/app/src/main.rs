@@ -42,6 +42,7 @@ mod mvcc_mirror;
 mod nameplate;
 mod operator_prefs;
 mod owned_prediction;
+mod pending_edits;
 mod pending_local_ops;
 mod personal_space;
 mod place_read;
