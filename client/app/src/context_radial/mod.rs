@@ -41,6 +41,7 @@ pub enum HandSide {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextItemId {
     Save,
+    Duplicate,
     Undo,
     Redo,
     Inspector,
@@ -243,6 +244,7 @@ impl ContextRadialState {
                 if let Some(it) = self.items.get(i).filter(|it| !it.enabled) {
                     let msg = match it.id {
                         ContextItemId::Save => "Save needs Live + held mesh (blake3)",
+                        ContextItemId::Duplicate => "Duplicate needs Live session",
                         ContextItemId::Undo => "Nothing to Undo",
                         ContextItemId::Redo => "Nothing to Redo",
                         ContextItemId::Inspector => "Inspector unavailable",
@@ -286,24 +288,34 @@ pub fn pointer_left_menu(px: f32, py: f32, canvas_w: f32, canvas_h: f32) -> bool
     r > outer * MENU_LEAVE_PAD
 }
 
-/// Build context radial items from grab state + collaborative Undo / Redo + Inspector toggle (S9 / S10).
+/// Build context radial items from grab state + collaborative Undo / Redo + Inspector toggle (S9 / S10 / S11).
 ///
 /// - `Undo` / `Redo` are always present on the ring (`close_on_press: false` for repeated steps).
 /// - `Inspector` toggles the device-agnostic Spatial Lens (`close_on_press: true` so the user
 ///   immediately interacts with the floating Inspector board without an extra close click).
 /// - `Save` is included only while grabbing (`Some(save_enabled)` · #408).
+/// - `Duplicate` is included only while grabbing (`Some(dup_enabled)` · S11), hidden when not grabbing.
 pub fn build_items_with_history(
     grab_save_enabled: Option<bool>,
+    grab_duplicate_enabled: Option<bool>,
     can_undo: bool,
     can_redo: bool,
 ) -> Vec<ContextItem> {
-    let mut items = Vec::with_capacity(4);
+    let mut items = Vec::with_capacity(5);
     if let Some(save_enabled) = grab_save_enabled {
         items.push(ContextItem {
             id: ContextItemId::Save,
             label: "Save",
             enabled: save_enabled,
             close_on_press: false,
+        });
+    }
+    if let Some(dup_enabled) = grab_duplicate_enabled {
+        items.push(ContextItem {
+            id: ContextItemId::Duplicate,
+            label: "Duplicate",
+            enabled: dup_enabled,
+            close_on_press: true,
         });
     }
     items.push(ContextItem {
@@ -724,9 +736,11 @@ mod tests {
         s.canvas_w = 960.0;
         s.canvas_h = 540.0;
         s.open = true;
-        // Not grabbing: 3 sectors (Undo = 0 top-right, Redo = 1 bottom, Inspector = 2 left).
-        s.set_items(build_items_with_history(None, true, false));
+        // Not grabbing: 3 sectors (Save and Duplicate hidden; Undo = 0, Redo = 1, Inspector = 2).
+        s.set_items(build_items_with_history(None, None, true, false));
         assert_eq!(s.items.len(), 3);
+        assert!(s.items.iter().all(|it| it.id != ContextItemId::Save));
+        assert!(s.items.iter().all(|it| it.id != ContextItemId::Duplicate));
         assert_eq!(s.items[0].id, ContextItemId::Undo);
         assert!(s.items[0].enabled);
         assert_eq!(s.items[1].id, ContextItemId::Redo);
@@ -755,5 +769,38 @@ mod tests {
             ContextEvent::Fired(ContextItemId::Inspector)
         );
         assert!(!s.open, "Inspector toggle must close context radial");
+    }
+
+    #[test]
+    fn radial_menu_shows_duplicate_only_while_grabbing_and_fires_when_enabled() {
+        let mut s = ContextRadialState::default();
+        s.canvas_w = 960.0;
+        s.canvas_h = 540.0;
+        s.open = true;
+
+        // While grabbing a box in Live: Save is disabled, Duplicate is enabled (5 sectors total).
+        s.set_items(build_items_with_history(
+            Some(false),
+            Some(true),
+            false,
+            false,
+        ));
+        assert_eq!(s.items.len(), 5);
+        assert_eq!(s.items[0].id, ContextItemId::Save);
+        assert!(!s.items[0].enabled);
+        assert_eq!(s.items[1].id, ContextItemId::Duplicate);
+        assert!(s.items[1].enabled);
+
+        // Sector 1 of 5 starts at -90° + 72° = -18° (center +18°, slightly below right).
+        let angle = 18.0_f32.to_radians();
+        s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
+        s.primary_down = true;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        s.primary_down = false;
+        assert_eq!(
+            s.tick_interaction(),
+            ContextEvent::Fired(ContextItemId::Duplicate)
+        );
+        assert!(!s.open, "Duplicate must close context radial after firing");
     }
 }

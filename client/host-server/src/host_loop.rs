@@ -669,6 +669,9 @@ impl HostLoop {
                     // x00f4: POS multi-op is verify-all-then-queue (no partial pending_pos).
                     self.physics.queue_live_set_field_ops(ops)
                 }
+                crate::live_edit::ReadyLiveEdit::Duplicate { plan, offset, .. } => {
+                    self.physics.spawn_duplicate_subtree(plan, *offset)
+                }
             };
             if let Err(e) = queue_ok {
                 // POS Epoch hash miss → STALE (same vocabulary as FLAGS expected_hash).
@@ -897,6 +900,10 @@ impl HostLoop {
                     // Tip stays put and reject is published even if compensating apply fails.
                     let mut rb_fail = 0usize;
                     for ready in awaiting.iter().rev() {
+                        if let crate::live_edit::ReadyLiveEdit::Duplicate { plan, .. } = ready {
+                            self.physics
+                                .rollback_duplicate_entities(&plan.remap.entity_map);
+                        }
                         if !led.rollback_mirrors(ready) {
                             rb_fail += 1;
                         }

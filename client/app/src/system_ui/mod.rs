@@ -230,6 +230,8 @@ pub enum UiAction {
     InventoryPutBack,
     /// Context radial Save -> Drive put_back (x00ce); payload = held entity id.
     GrabRadialSave(u32),
+    /// Context radial Duplicate -> live subtree clone (S11); payload = held entity id.
+    GrabRadialDuplicate(u32),
     /// Inventory: despawn selected scene mesh via host control plane (x007b).
     InventoryDespawn,
     /// Worlds: refresh catalog (x007c).

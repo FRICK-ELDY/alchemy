@@ -2,6 +2,28 @@
 
 use crate::edit_field_id;
 
+/// Encode EntityRef (`u32` LE, 0 = unset/null reference; S11).
+pub fn encode_entity_ref(entity_id: u32) -> [u8; 4] {
+    entity_id.to_le_bytes()
+}
+
+/// Decode EntityRef; `None` if length ≠ 4 (S11).
+pub fn decode_entity_ref(value: &[u8]) -> Option<u32> {
+    let b: [u8; 4] = value.try_into().ok()?;
+    Some(u32::from_le_bytes(b))
+}
+
+/// Encode ComponentRef (`u64` LE, 0 = unset/null reference; S11).
+pub fn encode_component_ref(component_id: u64) -> [u8; 8] {
+    component_id.to_le_bytes()
+}
+
+/// Decode ComponentRef; `None` if length ≠ 8 (S11).
+pub fn decode_component_ref(value: &[u8]) -> Option<u64> {
+    let b: [u8; 8] = value.try_into().ok()?;
+    Some(u64::from_le_bytes(b))
+}
+
 /// Encode FLAGS field (`u32` LE).
 pub fn encode_flags(flags: u32) -> [u8; 4] {
     flags.to_le_bytes()
@@ -115,6 +137,16 @@ pub fn hash_f32(v: f32) -> [u8; 32] {
 /// Hash for a POS axis (`f64` LE blob).
 pub fn hash_f64(v: f64) -> [u8; 32] {
     field_value_hash(&encode_f64(v))
+}
+
+/// Hash for an EntityRef (`u32` LE blob; S11).
+pub fn hash_entity_ref(entity_id: u32) -> [u8; 32] {
+    field_value_hash(&encode_entity_ref(entity_id))
+}
+
+/// Hash for a ComponentRef (`u64` LE blob; S11).
+pub fn hash_component_ref(component_id: u64) -> [u8; 32] {
+    field_value_hash(&encode_component_ref(component_id))
 }
 
 /// True when `field_id` is a Material or Light sparse property (R1-4).
@@ -293,5 +325,18 @@ mod tests {
             assert!(is_material_or_light_field_id(id));
             assert!(!is_pos_field_id(id));
         }
+    }
+
+    #[test]
+    fn entity_and_component_ref_roundtrip_and_hash() {
+        let e = encode_entity_ref(42);
+        assert_eq!(decode_entity_ref(&e), Some(42));
+        assert_eq!(hash_entity_ref(42), field_value_hash(&e));
+        assert!(decode_entity_ref(&[0u8; 3]).is_none());
+
+        let c = encode_component_ref(9001);
+        assert_eq!(decode_component_ref(&c), Some(9001));
+        assert_eq!(hash_component_ref(9001), field_value_hash(&c));
+        assert!(decode_component_ref(&[0u8; 7]).is_none());
     }
 }

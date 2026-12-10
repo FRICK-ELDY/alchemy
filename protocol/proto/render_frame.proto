@@ -68,6 +68,9 @@ message SceneSnapshotProp {
     SceneSnapshotF32x4 f32x4_val = 6;
     bytes bytes_val = 7;
     bytes blake3_val = 8;
+    // S11: Entity / Component reference values (additive; PROTOCOL_PIN unchanged).
+    uint32 entity_ref_val = 9;
+    uint64 component_ref_val = 10;
   }
 }
 

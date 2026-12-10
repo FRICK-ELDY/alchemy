@@ -29,7 +29,8 @@ use alchemy_protocol::wire_crypto::{
 };
 use alchemy_protocol::{
     decode_f64, edit_reject, field_value_hash, is_pos_field_id, is_transform_field_id,
-    known_field_id, EditAttachComponent, EditCommit, EditDetachComponent, EditProposal,
+    known_field_id, scene_entry_is_user_root, DuplicateComponentMapping, DuplicateEntityMapping,
+    EditAttachComponent, EditCommit, EditDetachComponent, EditDuplicate, EditOp, EditProposal,
     EditReparent, EditSetComponentEnabled, EditSetField, EditSpawn, Message, UNSET_FIELD_HASH,
 };
 use anyhow::{anyhow, Context, Result};
@@ -418,6 +419,7 @@ fn process_proposal(
         OpKind::SetComponentEnabled(e) => {
             apply_set_component_enabled(&proposal, e, live_edit, actor_id)
         }
+        OpKind::Duplicate(d) => apply_duplicate(&proposal, d, shared_scene, live_edit, actor_id),
     }
 }
 
@@ -449,6 +451,10 @@ fn op_blocked_by_protection_lock(op: &OpKind, live_edit: &SharedLiveEdit) -> Res
         OpKind::SetComponentEnabled(e) => led
             .component_owner_and_kind(e.component_id)
             .is_some_and(|(owner, _)| is_locked(owner)),
+        OpKind::Duplicate(d) => {
+            let parent = led.parent_of(d.source_entity_id);
+            led.subtree_has_locked(d.source_entity_id) || (parent != 0 && is_locked(parent))
+        }
         OpKind::SetField(f) => {
             let target_eid = if f.component_id > 0 {
                 led.component_owner_and_kind(f.component_id)
@@ -481,6 +487,7 @@ enum OpKind {
     AttachComponent(EditAttachComponent),
     DetachComponent(EditDetachComponent),
     SetComponentEnabled(EditSetComponentEnabled),
+    Duplicate(EditDuplicate),
 }
 
 /// Classify proposal ops: single structural op, or POS_* batch (x00f4).
@@ -526,6 +533,7 @@ fn classify_ops(proposal: &EditProposal) -> Result<OpKind, u32> {
         Some(Op::AttachComponent(a)) => Ok(OpKind::AttachComponent(*a)),
         Some(Op::DetachComponent(d)) => Ok(OpKind::DetachComponent(*d)),
         Some(Op::SetComponentEnabled(e)) => Ok(OpKind::SetComponentEnabled(*e)),
+        Some(Op::Duplicate(d)) => Ok(OpKind::Duplicate(d.clone())),
         None => Err(edit_reject::OP_UNSUPPORTED),
     }
 }
@@ -769,7 +777,12 @@ fn save_patches_from_ledger(
     for pending in led.pending_spawns.values() {
         let eid = pending.entry.entity_id;
         let mut entry = pending.entry.clone();
-        entry.parent_entity_id = led.parent_of(eid);
+        let live_parent = led.parent_of(eid);
+        entry.parent_entity_id = if led.session_duplicate_ids.contains(&live_parent) {
+            0
+        } else {
+            live_parent
+        };
         if let Some(flags) = led.flags_of(eid) {
             entry.flags = flags;
         }
@@ -796,14 +809,25 @@ fn save_patches_from_ledger(
         if led.pending_spawns.contains_key(&eid) {
             continue;
         }
+        // Session-local Duplicate clones do not exist in world-server canonical scene;
+        // exclude them so Room Save never emits unknown entity_id patches (S11).
+        if led.session_duplicate_ids.contains(&eid) {
+            continue;
+        }
         // Trashed rows stay in sparse until GC/Save clear — not live Save diffs
         // (canonical delete is `pending_despawns` / x00e3).
         if !led.contains_entity(eid) {
             continue;
         }
         let canon = by_id.get(&eid);
-        let live_parent = led.parent_of(eid);
+        let raw_live_parent = led.parent_of(eid);
         let canon_parent = canon.map(|e| e.parent_entity_id).unwrap_or(0);
+        // Never reference a non-canonical session-duplicate parent in canonical Save.
+        let live_parent = if led.session_duplicate_ids.contains(&raw_live_parent) {
+            canon_parent
+        } else {
+            raw_live_parent
+        };
         if live_parent != canon_parent {
             parents.push(SceneParentPatch {
                 entity_id: eid,
@@ -860,7 +884,8 @@ fn save_patches_from_ledger(
     let mut despawns: Vec<u32> = led.pending_despawns.iter().copied().collect();
     despawns.sort_unstable();
 
-    let live_components = led.export_component_records();
+    let mut live_components = led.export_component_records();
+    live_components.retain(|c| !led.session_duplicate_ids.contains(&c.owner_entity_id));
     let components = if live_components == scene.components {
         None
     } else {
@@ -1315,6 +1340,106 @@ fn apply_set_component_enabled(
     let mut commit = accept_commit(proposal, led.tip);
     commit.lease_holder_actor_id = actor_id;
     Ok((Some(commit), None))
+}
+
+const MAX_DUPLICATE_OFFSET_M: f64 = 100.0;
+
+fn apply_duplicate(
+    proposal: &EditProposal,
+    d: EditDuplicate,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    let offset = [d.offset_x, d.offset_y, d.offset_z];
+    let payload_bad = d.source_entity_id == 0
+        || scene_entry_is_user_root(d.source_entity_id)
+        || alchemy_shared_sim::is_trash_entity_id(d.source_entity_id)
+        || !offset
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= MAX_DUPLICATE_OFFSET_M)
+        || d.new_root_entity_id != 0
+        || !d.entity_remap.is_empty()
+        || !d.component_remap.is_empty();
+
+    let max_scene_entity_id = shared_scene
+        .read()
+        .map_err(|_| anyhow!("shared_scene poisoned"))?
+        .entries
+        .iter()
+        .map(|e| e.entity_id)
+        .filter(|&id| id < alchemy_protocol::USER_ROOT_ENTITY_FIRST)
+        .max()
+        .unwrap_or(0);
+
+    let mut led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let tip = led.tip;
+    if payload_bad {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+            None,
+        ));
+    }
+    if !led.contains_entity(d.source_entity_id) {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::NOT_FOUND, tip)),
+            None,
+        ));
+    }
+    for subtree_eid in led.subtree_entity_ids(d.source_entity_id) {
+        if led.soft_lease_allows(subtree_eid, actor_id).is_err() {
+            return Ok((
+                Some(reject_soft_lease(proposal, tip, &led, subtree_eid)),
+                None,
+            ));
+        }
+    }
+
+    let Some(plan) = led.prepare_duplicate_subtree(d.source_entity_id, max_scene_entity_id) else {
+        return Ok((Some(reject_commit(proposal, edit_reject::APPLY, tip)), None));
+    };
+
+    let mut commit_proposal = proposal.clone();
+    commit_proposal.ops = vec![EditOp {
+        op: Some(Op::Duplicate(EditDuplicate {
+            source_entity_id: d.source_entity_id,
+            offset_x: offset[0],
+            offset_y: offset[1],
+            offset_z: offset[2],
+            new_root_entity_id: plan.remap.root_entity_id,
+            entity_remap: plan
+                .remap
+                .entity_map
+                .iter()
+                .map(|&(old_entity_id, new_entity_id)| DuplicateEntityMapping {
+                    old_entity_id,
+                    new_entity_id,
+                })
+                .collect(),
+            component_remap: plan
+                .remap
+                .component_map
+                .iter()
+                .map(
+                    |&(old_component_id, new_component_id)| DuplicateComponentMapping {
+                        old_component_id,
+                        new_component_id,
+                    },
+                )
+                .collect(),
+        })),
+    }];
+
+    let _ = led.try_acquire_soft_lease(plan.remap.root_entity_id, actor_id);
+    let ready = ReadyLiveEdit::Duplicate {
+        proposal: commit_proposal,
+        offset,
+        plan,
+        lease_holder_actor_id: actor_id,
+    };
+    Ok((None, Some(ReadyEdit::Live(ready))))
 }
 
 fn apply_set_component_field(
@@ -2581,5 +2706,209 @@ mod tests {
         });
         assert!(op_blocked_by_protection_lock(&op_try_lock, &live).unwrap());
         assert!(op_blocked_by_protection_lock(&OpKind::Save, &live).unwrap());
+
+        // S11: Duplicate of a locked entity or an unlocked child under a locked parent is blocked for Co-Editor.
+        let dup_locked = OpKind::Duplicate(EditDuplicate {
+            source_entity_id: 20,
+            offset_x: 0.5,
+            offset_y: 0.0,
+            offset_z: 0.0,
+            new_root_entity_id: 0,
+            entity_remap: vec![],
+            component_remap: vec![],
+        });
+        assert!(op_blocked_by_protection_lock(&dup_locked, &live).unwrap());
+
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(21, 20, 0, [1.0; 4], String::new()));
+        }
+        let dup_child_under_locked_parent = OpKind::Duplicate(EditDuplicate {
+            source_entity_id: 21,
+            offset_x: 0.5,
+            offset_y: 0.0,
+            offset_z: 0.0,
+            new_root_entity_id: 0,
+            entity_remap: vec![],
+            component_remap: vec![],
+        });
+        assert!(op_blocked_by_protection_lock(&dup_child_under_locked_parent, &live).unwrap());
+    }
+
+    #[test]
+    fn duplicate_subtree_allocates_remap_and_rolls_back_cleanly() {
+        use alchemy_protocol::edit_field_id;
+
+        let live = crate::live_edit::new_shared_live_edit();
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], String::new()));
+            assert!(led.note_spawn_with_parent(11, 10, 0, [1.0; 4], String::new()));
+            assert!(led
+                .apply_attach_component(10, 100, alchemy_shared_sim::ComponentKind::Light)
+                .is_success());
+            assert!(led
+                .apply_set_component_field(100, edit_field_id::LIGHT_RANGE, PropValue::F32(14.0),)
+                .is_success());
+            assert!(led
+                .apply_set_field(10, 9001, PropValue::EntityRef(11))
+                .is_success());
+            assert!(led
+                .apply_set_field(11, 9002, PropValue::ComponentRef(100))
+                .is_success());
+        }
+
+        let shared_scene = Arc::new(RwLock::new(RoomScene {
+            revision: 1,
+            entries: vec![],
+            components: vec![],
+            owner_sub: None,
+            locomotion: None,
+        }));
+
+        let dup_op = EditDuplicate {
+            source_entity_id: 10,
+            offset_x: 0.6,
+            offset_y: 0.0,
+            offset_z: 0.0,
+            new_root_entity_id: 0,
+            entity_remap: vec![],
+            component_remap: vec![],
+        };
+        let proposal = EditProposal {
+            room_id: "r1".to_string(),
+            op_id: 42,
+            base_scene_rev: 0,
+            session_pub: vec![1u8; 32],
+            control_seq: 1,
+            ops: vec![EditOp {
+                op: Some(Op::Duplicate(dup_op.clone())),
+            }],
+            sig: vec![],
+        };
+
+        let (commit_opt, ready_opt) =
+            apply_duplicate(&proposal, dup_op, &shared_scene, &live, 7).expect("apply_duplicate");
+        assert!(commit_opt.is_none(), "duplicate waits for tick barrier");
+        let Some(ReadyEdit::Live(ready)) = ready_opt else {
+            panic!("expected ReadyEdit::Live");
+        };
+        let ReadyLiveEdit::Duplicate {
+            proposal: commit_prop,
+            plan,
+            ..
+        } = &ready
+        else {
+            panic!("expected ReadyLiveEdit::Duplicate");
+        };
+        assert_eq!(plan.remap.entity_map.len(), 2);
+        assert_eq!(plan.remap.component_map.len(), 1);
+        let new_root = plan.remap.root_entity_id;
+        let new_child = plan.remap.entity_map[1].1;
+        let new_comp = plan.remap.component_map[0].1;
+        assert_ne!(new_root, 10);
+        assert_ne!(new_child, 11);
+        assert_ne!(new_comp, 100);
+
+        // Commit proposal carries host-assigned remap tables.
+        match commit_prop.ops[0].op.as_ref() {
+            Some(Op::Duplicate(d)) => {
+                assert_eq!(d.new_root_entity_id, new_root);
+                assert_eq!(d.entity_remap.len(), 2);
+                assert_eq!(d.component_remap.len(), 1);
+            }
+            other => panic!("unexpected commit op: {other:?}"),
+        }
+
+        // Remapped internal refs in ledger point to new IDs; source untouched.
+        {
+            let mut led = live.lock().unwrap();
+            assert_eq!(led.parent_of(new_child), new_root);
+            assert_eq!(
+                led.property_of(new_root, 9001),
+                Some(&PropValue::EntityRef(new_child))
+            );
+            assert_eq!(
+                led.property_of(new_child, 9002),
+                Some(&PropValue::ComponentRef(new_comp))
+            );
+            assert_eq!(led.property_of(10, 9001), Some(&PropValue::EntityRef(11)));
+            // Save patches must exclude session-local duplicate entities & their components.
+            let scene_for_save = RoomScene {
+                revision: 1,
+                entries: vec![
+                    alchemy_protocol::SceneEntry {
+                        entity_id: 10,
+                        ..Default::default()
+                    },
+                    alchemy_protocol::SceneEntry {
+                        entity_id: 11,
+                        parent_entity_id: 10,
+                        ..Default::default()
+                    },
+                ],
+                components: vec![],
+                owner_sub: None,
+                locomotion: None,
+            };
+            let patches = save_patches_from_ledger(&led, &scene_for_save);
+            assert!(patches
+                .parents
+                .iter()
+                .all(|p| p.entity_id != new_root && p.entity_id != new_child));
+            assert!(patches
+                .fields
+                .iter()
+                .all(|f| f.entity_id != new_root && f.entity_id != new_child));
+            if let Some(ref comps) = patches.components {
+                assert!(comps
+                    .iter()
+                    .all(|c| c.owner_entity_id != new_root && c.owner_entity_id != new_child));
+            }
+            // Rollback removes duplicated entities, detaches components, and clears SoftLease.
+            assert!(led.rollback_mirrors(&ready));
+            assert!(!led.contains_entity(new_root));
+            assert!(!led.contains_entity(new_child));
+            assert!(led.soft_lease_of(new_root).is_none());
+            assert!(led.contains_entity(10));
+            assert!(led.contains_entity(11));
+        }
+
+        // Subtree descendant SoftLease held by another actor rejects Duplicate with SOFT_LEASE.
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.try_acquire_soft_lease(11, 99).is_ok());
+        }
+        let dup_leased_child = EditDuplicate {
+            source_entity_id: 10,
+            offset_x: 0.6,
+            offset_y: 0.0,
+            offset_z: 0.0,
+            new_root_entity_id: 0,
+            entity_remap: vec![],
+            component_remap: vec![],
+        };
+        let (lease_rej, lease_ready_none) =
+            apply_duplicate(&proposal, dup_leased_child, &shared_scene, &live, 7)
+                .expect("leased child");
+        assert!(lease_ready_none.is_none());
+        let lease_rej = lease_rej.unwrap();
+        assert_eq!(lease_rej.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(lease_rej.lease_holder_actor_id, 99);
+
+        // Reject client-supplied remap fields (fail-closed PAYLOAD).
+        let forged = EditDuplicate {
+            source_entity_id: 10,
+            offset_x: 0.6,
+            offset_y: 0.0,
+            offset_z: 0.0,
+            new_root_entity_id: 999,
+            entity_remap: vec![],
+            component_remap: vec![],
+        };
+        let (rej, ready_none) =
+            apply_duplicate(&proposal, forged, &shared_scene, &live, 7).expect("forged");
+        assert!(ready_none.is_none());
+        assert_eq!(rej.unwrap().reject_reason, edit_reject::PAYLOAD);
     }
 }

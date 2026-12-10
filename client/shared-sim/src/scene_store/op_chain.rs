@@ -169,6 +169,14 @@ fn append_prop_value(buf: &mut Vec<u8>, value: &PropValue) {
             append_u8(buf, 7);
             buf.extend_from_slice(v);
         }
+        PropValue::EntityRef(id) => {
+            append_u8(buf, 8);
+            append_u32(buf, *id);
+        }
+        PropValue::ComponentRef(id) => {
+            append_u8(buf, 9);
+            append_u64(buf, *id);
+        }
     }
 }
 
@@ -453,5 +461,30 @@ mod tests {
         assert_ne!(digest_crdt_op(&detach), digest_crdt_op(&enable_false));
         assert_ne!(digest_crdt_op(&set_prop_a), digest_crdt_op(&set_prop_b));
         assert_ne!(digest_crdt_op(&set_prop_a), digest_crdt_op(&detach));
+    }
+
+    #[test]
+    fn entity_and_component_ref_prop_digests_are_distinct_from_u32() {
+        let u32_op = CrdtOp::SetProperty {
+            ts: ts(),
+            node: 10,
+            prop_key: 9001,
+            value: PropValue::U32(42),
+        };
+        let eref_op = CrdtOp::SetProperty {
+            ts: ts(),
+            node: 10,
+            prop_key: 9001,
+            value: PropValue::EntityRef(42),
+        };
+        let cref_op = CrdtOp::SetProperty {
+            ts: ts(),
+            node: 10,
+            prop_key: 9001,
+            value: PropValue::ComponentRef(42),
+        };
+        assert_ne!(digest_crdt_op(&u32_op), digest_crdt_op(&eref_op));
+        assert_ne!(digest_crdt_op(&eref_op), digest_crdt_op(&cref_op));
+        assert_ne!(digest_crdt_op(&u32_op), digest_crdt_op(&cref_op));
     }
 }

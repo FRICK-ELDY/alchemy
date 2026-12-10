@@ -77,12 +77,13 @@ pub mod wire_aead;
 pub mod wire_crypto;
 
 pub use edit_field::{
-    blake3_hash_32, decode_color_rgba, decode_f32, decode_f64, decode_flags, decode_quat_f64,
-    encode_color_rgba, encode_f32, encode_f64, encode_flags, encode_quat_f64, field_value_hash,
-    hash_blake3_hex, hash_color_rgba, hash_f32, hash_f64, hash_flags, hash_quat_f64,
-    is_material_or_light_field_id, is_pos_field_id, is_rot_field_id, is_scale_field_id,
-    is_transform_field_id, known_field_id, pos_field_axis, scale_field_axis, UNSET_FIELD_HASH,
-    UNSET_FIELD_HASH_DOMAIN,
+    blake3_hash_32, decode_color_rgba, decode_component_ref, decode_entity_ref, decode_f32,
+    decode_f64, decode_flags, decode_quat_f64, encode_color_rgba, encode_component_ref,
+    encode_entity_ref, encode_f32, encode_f64, encode_flags, encode_quat_f64, field_value_hash,
+    hash_blake3_hex, hash_color_rgba, hash_component_ref, hash_entity_ref, hash_f32, hash_f64,
+    hash_flags, hash_quat_f64, is_material_or_light_field_id, is_pos_field_id, is_rot_field_id,
+    is_scale_field_id, is_transform_field_id, known_field_id, pos_field_axis, scale_field_axis,
+    UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
