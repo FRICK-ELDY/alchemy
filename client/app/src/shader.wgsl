@@ -22,6 +22,16 @@ struct Uniforms {
     // x = draw opacity 0..1 (screen-door dither below; no alpha blending in this pipeline).
     // y = 1.0 when shader must encode Linear→sRGB (non-sRGB target), 0.0 for hardware sRGB target.
     opacity: vec4<f32>,
+    // xyz = world-space camera position for specular view vector V.
+    camera_pos: vec4<f32>,
+}
+
+struct MaterialPbsUniform {
+    base_color_factor: vec4<f32>,
+    emissive_factor: vec4<f32>,
+    // x = metallic [0, 1], y = roughness [0.04, 1], z = ao [0, 1],
+    // w = normal_scale (reserved in R1-2 for future normal-map pass).
+    pbr_params: vec4<f32>,
 }
 
 struct WorldLightsUniform {
@@ -49,6 +59,7 @@ struct PunctualLight {
 @group(0) @binding(1) var<storage, read> epoch_out: array<EpochRow>;
 @group(1) @binding(0) var base_color_tex: texture_2d<f32>;
 @group(1) @binding(1) var base_color_sampler: sampler;
+@group(1) @binding(2) var<uniform> material_pbs: MaterialPbsUniform;
 @group(2) @binding(0) var<uniform> world_lights: WorldLightsUniform;
 @group(2) @binding(1) var<storage, read> punctual_lights: array<PunctualLight>;
 
@@ -212,7 +223,8 @@ fn linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
 
 // Narkowicz 2015 ACES Filmic tone mapping (Linear HDR → Linear [0, 1]).
 fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
-    let v = max(x, vec3<f32>(0.0));
+    // Clamp to f16 max so `v * (a * v + b)` never overflows to `Inf / Inf = NaN`.
+    let v = clamp(x, vec3<f32>(0.0), vec3<f32>(65504.0));
     let a = 2.51;
     let b = 0.03;
     let c = 2.43;
@@ -242,37 +254,103 @@ fn punctual_attenuation(dist: f32, range: f32) -> f32 {
     return (window * window) / max(dist * dist, 1e-4);
 }
 
-@fragment
-fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    // Sample in uniform control flow BEFORE non-uniform screen-door discard (WGSL uniformity rule).
-    // BaseColor texture is Rgba8UnormSrgb (hardware-decoded to Linear); uniforms.color is Linear.
-    let tex_linear = textureSample(base_color_tex, base_color_sampler, in.uv0).rgb;
+const PI: f32 = 3.14159265359;
 
-    let opacity = uniforms.opacity.x;
-    if (opacity < 1.0) {
-        let p = vec2<u32>(u32(in.clip_position.x), u32(in.clip_position.y));
-        if (opacity <= bayer4(p)) {
-            discard;
-        }
+struct SurfacePbr {
+    base_color: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    ao: f32,
+    emissive: vec3<f32>,
+}
+
+// Trowbridge-Reitz GGX normal distribution function.
+fn distribution_ggx(ndoth: f32, roughness: f32) -> f32 {
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let ndoth2 = ndoth * ndoth;
+    let denom = ndoth2 * (a2 - 1.0) + 1.0;
+    // Lower bound 1e-12 preserves peak at MIN_ROUGHNESS=0.04 (PI * a^4 ≈ 2.06e-11) without /0.
+    return a2 / max(PI * denom * denom, 1e-12);
+}
+
+// Schlick-GGX single-direction geometry obstruction term.
+fn geometry_schlick_ggx(ndotx: f32, roughness: f32) -> f32 {
+    let r = roughness + 1.0;
+    let k = (r * r) / 8.0;
+    return ndotx / max(ndotx * (1.0 - k) + k, 1e-6);
+}
+
+// Smith's method combining view and light geometry terms.
+fn geometry_smith_ggx(ndotv: f32, ndotl: f32, roughness: f32) -> f32 {
+    return geometry_schlick_ggx(ndotv, roughness) * geometry_schlick_ggx(ndotl, roughness);
+}
+
+// Schlick Fresnel approximation.
+fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
+    let m = clamp(1.0 - cos_theta, 0.0, 1.0);
+    let m2 = m * m;
+    return f0 + (vec3<f32>(1.0) - f0) * (m2 * m2 * m);
+}
+
+// Cook-Torrance GGX specular + Lambertian diffuse contribution for one direct light.
+fn eval_pbr_direct(
+    surface: SurfacePbr,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    radiance: vec3<f32>,
+) -> vec3<f32> {
+    let ndotl = max(dot(n, l), 0.0);
+    if (ndotl <= 0.0) {
+        return vec3<f32>(0.0);
     }
-    let base_linear = uniforms.color.rgb * tex_linear;
+    let ndotv = max(dot(n, v), 1e-4);
+    let f0 = mix(vec3<f32>(0.04), surface.base_color, surface.metallic);
+    let half_unnorm = v + l;
+    let half_len2 = dot(half_unnorm, half_unnorm);
+    if (half_len2 < 1e-12) {
+        // Grazing opposite view/light: skip specular so we don't fabricate a +Y half-vector.
+        let diffuse = (1.0 - surface.metallic) * surface.base_color / PI;
+        return diffuse * radiance * ndotl;
+    }
+    let h = half_unnorm * inverseSqrt(half_len2);
+    let ndoth = max(dot(n, h), 0.0);
+    let hdotv = max(dot(h, v), 0.0);
 
-    // R1-1 FrameLights evaluation in Linear space (Diffuse Lambert; PBS in R1-2, Toon in R1-3).
-    let n_raw = safe_normalize(in.world_normal);
-    let n = select(-n_raw, n_raw, is_front);
+    let d = distribution_ggx(ndoth, surface.roughness);
+    let g = geometry_smith_ggx(ndotv, ndotl, surface.roughness);
+    let f = fresnel_schlick(hdotv, f0);
 
-    var irradiance = eval_ambient_linear(n);
+    let specular = (d * g * f) / max(4.0 * ndotv * ndotl, 1e-5);
+    let k_d = (vec3<f32>(1.0) - f) * (1.0 - surface.metallic);
+    let diffuse = k_d * surface.base_color / PI;
+
+    return (diffuse + specular) * radiance * ndotl;
+}
+
+// Standard PBS lighting evaluation against FrameLights (R1-2).
+fn eval_pbr_lighting(
+    surface: SurfacePbr,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    world_pos: vec3<f32>,
+) -> vec3<f32> {
+    let f0 = mix(vec3<f32>(0.04), surface.base_color, surface.metallic);
+    let ambient_irrad = eval_ambient_linear(n);
+    // Diffuse ambient + minimal metallic environment floor until R3 ReflectionProbe IBL.
+    var color = ambient_irrad * (surface.base_color * (1.0 - surface.metallic) + f0 * 0.25) * surface.ao;
 
     // Primary Directional light.
     let dir_l = safe_normalize(world_lights.dir_direction.xyz);
-    let dir_ndotl = max(dot(n, dir_l), 0.0);
-    irradiance = irradiance + world_lights.dir_color_intensity.rgb * (world_lights.dir_color_intensity.w * dir_ndotl);
+    let dir_radiance = world_lights.dir_color_intensity.rgb * world_lights.dir_color_intensity.w;
+    color = color + eval_pbr_direct(surface, n, v, dir_l, dir_radiance);
 
     // Local Punctual lights (Point / Spot).
     let light_count = min(world_lights.params.y, arrayLength(&punctual_lights));
     for (var i = 0u; i < light_count; i = i + 1u) {
         let light = punctual_lights[i];
-        let to_light = light.pos_range.xyz - in.world_pos;
+        let to_light = light.pos_range.xyz - world_pos;
         let dist2 = dot(to_light, to_light);
         let range = light.pos_range.w;
         if (dist2 >= range * range) {
@@ -280,8 +358,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
         }
         let dist = sqrt(max(dist2, 1e-8));
         let l = to_light / dist;
-        let ndotl = max(dot(n, l), 0.0);
-        if (ndotl <= 0.0) {
+        if (dot(n, l) <= 0.0) {
             continue;
         }
         var atten = punctual_attenuation(dist, range);
@@ -295,10 +372,39 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
             let cone = clamp((cos_angle - outer_cos) / denom, 0.0, 1.0);
             atten = atten * cone * cone;
         }
-        irradiance = irradiance + light.color_intensity.rgb * (light.color_intensity.w * ndotl * atten);
+        let radiance = light.color_intensity.rgb * (light.color_intensity.w * atten);
+        color = color + eval_pbr_direct(surface, n, v, l, radiance);
     }
 
-    let hdr_linear = base_linear * irradiance;
+    return color + surface.emissive;
+}
+
+@fragment
+fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    // Sample in uniform control flow BEFORE non-uniform screen-door discard (WGSL uniformity rule).
+    // BaseColor texture is Rgba8UnormSrgb (hardware-decoded to Linear); uniforms.color is Linear.
+    let tex_linear = textureSample(base_color_tex, base_color_sampler, in.uv0).rgb;
+
+    let opacity = uniforms.opacity.x;
+    if (opacity < 1.0) {
+        let p = vec2<u32>(u32(in.clip_position.x), u32(in.clip_position.y));
+        if (opacity <= bayer4(p)) {
+            discard;
+        }
+    }
+
+    let n_raw = safe_normalize(in.world_normal);
+    let n = select(-n_raw, n_raw, is_front);
+    let v = safe_normalize(uniforms.camera_pos.xyz - in.world_pos);
+
+    var surface: SurfacePbr;
+    surface.base_color = uniforms.color.rgb * material_pbs.base_color_factor.rgb * tex_linear;
+    surface.metallic = clamp(material_pbs.pbr_params.x, 0.0, 1.0);
+    surface.roughness = clamp(material_pbs.pbr_params.y, 0.04, 1.0);
+    surface.ao = clamp(material_pbs.pbr_params.z, 0.0, 1.0);
+    surface.emissive = max(material_pbs.emissive_factor.rgb, vec3<f32>(0.0));
+
+    let hdr_linear = eval_pbr_lighting(surface, n, v, in.world_pos);
 
     // Linear HDR → ACES Filmic ToneMap → sRGB (only when render target is non-sRGB).
     var out_rgb = aces_tonemap(hdr_linear);
