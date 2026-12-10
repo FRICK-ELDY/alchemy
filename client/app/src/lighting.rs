@@ -219,6 +219,83 @@ impl FrameLightsPacker {
         true
     }
 
+    /// Pack all live & enabled `Light` components from a frozen [`crate::spatial_lens::FrameViewPair`]
+    /// directly without locking `shared.world` or heap-allocating (S5 · §8.2).
+    ///
+    /// Deterministic order: `SceneStore::entity_ids()` ascending → `entity_components()` attach order.
+    /// Punctual lights beyond [`MAX_PUNCTUAL_LIGHTS`] (32) are truncated deterministically.
+    #[allow(dead_code)]
+    pub fn pack_from_frame(&mut self, frame: &crate::spatial_lens::FrameViewPair) {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, PropValue};
+
+        self.reset_punctual();
+        let mut saw_directional = false;
+
+        for &eid in frame.scene.entity_ids() {
+            let pose = frame.display.as_ref().and_then(|d| d.poses.get(&eid));
+            let world_pos = pose.map_or([0.0, 2.5, 0.0], |p| p.pos);
+            let world_rot = pose.map_or(glam::Quat::IDENTITY, |p| {
+                let q = glam::Quat::from_xyzw(p.rot[0], p.rot[1], p.rot[2], p.rot[3]);
+                if q.is_finite() && q.length_squared() > 1e-8 {
+                    q.normalize()
+                } else {
+                    glam::Quat::IDENTITY
+                }
+            });
+
+            for rec in frame.scene.entity_components(eid) {
+                if !rec.enabled || rec.kind != ComponentKind::Light {
+                    continue;
+                }
+                let kind_val = match rec.property(edit_field_id::LIGHT_KIND) {
+                    Some(PropValue::U32(k)) => *k,
+                    _ => 1,
+                };
+                let color_rgba = match rec.property(edit_field_id::LIGHT_COLOR_RGBA) {
+                    Some(PropValue::F32x4(c)) => *c,
+                    _ => [1.0, 0.98, 0.94, 1.15],
+                };
+                match kind_val {
+                    0 => {}
+                    1 => {
+                        if !saw_directional {
+                            saw_directional = true;
+                            let dir = (world_rot * glam::Vec3::Y).normalize_or_zero();
+                            let mut w = self.world;
+                            w.dir_direction = [dir.x, dir.y, dir.z, 0.0];
+                            w.dir_color_intensity = color_rgba;
+                            self.set_world(w);
+                        }
+                    }
+                    2 | 3 => {
+                        let range = match rec.property(edit_field_id::LIGHT_RANGE) {
+                            Some(PropValue::F32(r)) => *r,
+                            _ => 12.0,
+                        };
+                        let spot_angles = match rec.property(edit_field_id::LIGHT_SPOT_ANGLES) {
+                            Some(PropValue::F32x4(a)) => *a,
+                            _ => [0.92, 0.75, 0.0, 0.0],
+                        };
+                        let emit_dir = (world_rot * glam::Vec3::NEG_Y).normalize_or_zero();
+                        let gpu_kind = if kind_val == 3 {
+                            LIGHT_KIND_SPOT
+                        } else {
+                            LIGHT_KIND_POINT
+                        };
+                        let _ = self.push_punctual(GpuPunctualLight {
+                            pos_range: [world_pos[0], world_pos[1], world_pos[2], range],
+                            color_intensity: color_rgba,
+                            dir_inner_cos: [emit_dir.x, emit_dir.y, emit_dir.z, spot_angles[0]],
+                            params: [gpu_kind, spot_angles[1], -1.0, 0.0],
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     #[inline]
     pub fn world(&self) -> &WorldLightsUniform {
         &self.world
@@ -396,5 +473,110 @@ mod tests {
         assert!((bad.dir_inner_cos[1] - (-1.0)).abs() < 1e-6); // fallback -Y
         assert!((bad.params[1] - 0.8).abs() < 1e-6); // outer <= inner
         assert_eq!(bad.params[2], -1.0);
+    }
+
+    #[test]
+    fn pack_from_frame_collects_deterministically_caps_at_32_and_skips_disabled() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+        use std::sync::Arc;
+
+        let mut store = SceneStore::new();
+        let mut clock = 1u64;
+        // Entity 1: Directional light (kind = 1) + Disabled Point light (should be skipped).
+        store.apply_sparse(CrdtOp::SpawnNode {
+            ts: OpTimestamp::new(clock, 1),
+            node: 1,
+            parent: None,
+        });
+        clock += 1;
+        store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(clock, 1),
+            component_id: 100,
+            owner: 1,
+            kind: ComponentKind::Light,
+        });
+        clock += 1;
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(clock, 1),
+            component_id: 100,
+            prop_key: edit_field_id::LIGHT_KIND,
+            value: PropValue::U32(1),
+        });
+        clock += 1;
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(clock, 1),
+            component_id: 100,
+            prop_key: edit_field_id::LIGHT_COLOR_RGBA,
+            value: PropValue::F32x4([0.5, 0.6, 0.7, 2.5]),
+        });
+        clock += 1;
+        // Disabled Point light on Entity 1
+        store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(clock, 1),
+            component_id: 101,
+            owner: 1,
+            kind: ComponentKind::Light,
+        });
+        clock += 1;
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(clock, 1),
+            component_id: 101,
+            prop_key: edit_field_id::LIGHT_KIND,
+            value: PropValue::U32(2),
+        });
+        clock += 1;
+        store.apply_sparse(CrdtOp::SetComponentEnabled {
+            ts: OpTimestamp::new(clock, 1),
+            component_id: 101,
+            enabled: false,
+        });
+        clock += 1;
+
+        // Add 40 Point lights across entities 2..=41 -> should deterministically cap at 32.
+        for eid in 2u32..=41 {
+            store.apply_sparse(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(clock, 1),
+                node: eid,
+                parent: None,
+            });
+            clock += 1;
+            let cid = 1000 + u64::from(eid);
+            store.apply_sparse(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(clock, 1),
+                component_id: cid,
+                owner: eid,
+                kind: ComponentKind::Light,
+            });
+            clock += 1;
+            store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(clock, 1),
+                component_id: cid,
+                prop_key: edit_field_id::LIGHT_KIND,
+                value: PropValue::U32(2),
+            });
+            clock += 1;
+            store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(clock, 1),
+                component_id: cid,
+                prop_key: edit_field_id::LIGHT_RANGE,
+                value: PropValue::F32(eid as f32),
+            });
+            clock += 1;
+        }
+
+        let frame = crate::spatial_lens::FrameViewPair::new(None, Arc::new(store));
+        let mut packer = FrameLightsPacker::new_default();
+        packer.pack_from_frame(&frame);
+
+        assert_eq!(packer.punctual_count(), MAX_PUNCTUAL_LIGHTS);
+        assert_eq!(packer.world().params[1], MAX_PUNCTUAL_LIGHTS as u32);
+        assert_eq!(packer.world().dir_color_intensity, [0.5, 0.6, 0.7, 2.5]);
+        // First punctual light is from entity 2 (range = 2.0), last is from entity 33 (range = 33.0).
+        assert_eq!(packer.punctual_buffer_slice()[0].pos_range[3], 2.0);
+        assert_eq!(
+            packer.punctual_buffer_slice()[MAX_PUNCTUAL_LIGHTS - 1].pos_range[3],
+            33.0
+        );
     }
 }

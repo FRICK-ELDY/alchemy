@@ -28,8 +28,9 @@ use alchemy_protocol::wire_crypto::{
     sign_edit_commit, verify_edit_proposal, SigningKey, PUBLIC_KEY_LENGTH,
 };
 use alchemy_protocol::{
-    decode_f64, edit_reject, field_value_hash, is_pos_field_id, known_field_id, EditCommit,
-    EditProposal, EditReparent, EditSetField, EditSpawn, Message, UNSET_FIELD_HASH,
+    decode_f64, edit_reject, field_value_hash, is_pos_field_id, known_field_id,
+    EditAttachComponent, EditCommit, EditDetachComponent, EditProposal, EditReparent,
+    EditSetComponentEnabled, EditSetField, EditSpawn, Message, UNSET_FIELD_HASH,
 };
 use anyhow::{anyhow, Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -405,6 +406,11 @@ fn process_proposal(
             live_edit,
             force_reseal,
         ),
+        OpKind::AttachComponent(a) => apply_attach_component(&proposal, a, live_edit, actor_id),
+        OpKind::DetachComponent(d) => apply_detach_component(&proposal, d, live_edit, actor_id),
+        OpKind::SetComponentEnabled(e) => {
+            apply_set_component_enabled(&proposal, e, live_edit, actor_id)
+        }
     }
 }
 
@@ -416,6 +422,9 @@ enum OpKind {
     /// Same-entity unique POS_* axes (x00f4); len 1..=3.
     SetFieldsPos(Vec<EditSetField>),
     Save,
+    AttachComponent(EditAttachComponent),
+    DetachComponent(EditDetachComponent),
+    SetComponentEnabled(EditSetComponentEnabled),
 }
 
 /// Classify proposal ops: single structural op, or POS_* batch (x00f4).
@@ -458,6 +467,9 @@ fn classify_ops(proposal: &EditProposal) -> Result<OpKind, u32> {
             Ok(OpKind::SetField(f.clone()))
         }
         Some(Op::Save(_)) => Ok(OpKind::Save),
+        Some(Op::AttachComponent(a)) => Ok(OpKind::AttachComponent(*a)),
+        Some(Op::DetachComponent(d)) => Ok(OpKind::DetachComponent(*d)),
+        Some(Op::SetComponentEnabled(e)) => Ok(OpKind::SetComponentEnabled(*e)),
         None => Err(edit_reject::OP_UNSUPPORTED),
     }
 }
@@ -1097,6 +1109,128 @@ fn reject_soft_lease(
         .map(|l| l.holder_actor_id)
         .unwrap_or(0);
     commit
+}
+
+fn apply_attach_component(
+    proposal: &EditProposal,
+    a: EditAttachComponent,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    let Ok(kind_u16) = u16::try_from(a.component_kind) else {
+        let tip = live_edit
+            .lock()
+            .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
+            .tip;
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+            None,
+        ));
+    };
+    let Some(kind) = alchemy_shared_sim::ComponentKind::from_u16(kind_u16) else {
+        let tip = live_edit
+            .lock()
+            .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
+            .tip;
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+            None,
+        ));
+    };
+    let mut led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let tip = led.tip;
+    if !led.contains_entity(a.entity_id) {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::NOT_FOUND, tip)),
+            None,
+        ));
+    }
+    if led.soft_lease_allows(a.entity_id, actor_id).is_err() {
+        return Ok((
+            Some(reject_soft_lease(proposal, tip, &led, a.entity_id)),
+            None,
+        ));
+    }
+    let outcome = led.apply_attach_component(a.entity_id, a.component_id, kind);
+    if !outcome.is_success() {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject_for_apply(outcome), tip)),
+            None,
+        ));
+    }
+    let _ = led.try_acquire_soft_lease(a.entity_id, actor_id);
+    led.tip = led.tip.saturating_add(1);
+    let mut commit = accept_commit(proposal, led.tip);
+    commit.lease_holder_actor_id = actor_id;
+    Ok((Some(commit), None))
+}
+
+fn apply_detach_component(
+    proposal: &EditProposal,
+    d: EditDetachComponent,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    let mut led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let tip = led.tip;
+    let Some(owner) = led.component_owner(d.component_id) else {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::NOT_FOUND, tip)),
+            None,
+        ));
+    };
+    if led.soft_lease_allows(owner, actor_id).is_err() {
+        return Ok((Some(reject_soft_lease(proposal, tip, &led, owner)), None));
+    }
+    let outcome = led.apply_detach_component(d.component_id);
+    if !outcome.is_success() {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject_for_apply(outcome), tip)),
+            None,
+        ));
+    }
+    let _ = led.try_acquire_soft_lease(owner, actor_id);
+    led.tip = led.tip.saturating_add(1);
+    let mut commit = accept_commit(proposal, led.tip);
+    commit.lease_holder_actor_id = actor_id;
+    Ok((Some(commit), None))
+}
+
+fn apply_set_component_enabled(
+    proposal: &EditProposal,
+    e: EditSetComponentEnabled,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    let mut led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let tip = led.tip;
+    let Some(owner) = led.component_owner(e.component_id) else {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::NOT_FOUND, tip)),
+            None,
+        ));
+    };
+    if led.soft_lease_allows(owner, actor_id).is_err() {
+        return Ok((Some(reject_soft_lease(proposal, tip, &led, owner)), None));
+    }
+    let outcome = led.apply_set_component_enabled(e.component_id, e.enabled);
+    if !outcome.is_success() {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject_for_apply(outcome), tip)),
+            None,
+        ));
+    }
+    let _ = led.try_acquire_soft_lease(owner, actor_id);
+    led.tip = led.tip.saturating_add(1);
+    let mut commit = accept_commit(proposal, led.tip);
+    commit.lease_holder_actor_id = actor_id;
+    Ok((Some(commit), None))
 }
 
 fn accept_commit(proposal: &EditProposal, scene_rev: u64) -> EditCommit {
@@ -2018,5 +2152,83 @@ mod tests {
             assert!(led.rollback_mirrors(&ready_live));
             assert_eq!(led.property_of(10, edit_field_id::LIGHT_RANGE), None);
         }
+    }
+
+    #[test]
+    fn attach_set_enabled_detach_component_wire_roundtrip() {
+        let live = crate::live_edit::new_shared_live_edit();
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], String::new()));
+        }
+
+        // 1. Attach Light component 5001 to entity 10.
+        let attach = EditAttachComponent {
+            entity_id: 10,
+            component_id: 5001,
+            component_kind: u32::from(alchemy_shared_sim::ComponentKind::Light.as_u16()),
+        };
+        let p_attach = EditProposal {
+            session_pub: vec![1; 32],
+            control_seq: 1,
+            base_scene_rev: 0,
+            op_id: 100,
+            ops: vec![EditOp {
+                op: Some(Op::AttachComponent(attach)),
+            }],
+            sig: vec![],
+            room_id: "r".into(),
+        };
+        let (c_attach, ready) = apply_attach_component(&p_attach, attach, &live, 7).unwrap();
+        assert!(ready.is_none());
+        let c_attach = c_attach.expect("commit");
+        assert!(c_attach.accepted);
+        assert_eq!(c_attach.scene_rev, 1);
+        assert_eq!(live.lock().unwrap().component_owner(5001), Some(10));
+
+        // 2. Disable component 5001.
+        let disable = EditSetComponentEnabled {
+            component_id: 5001,
+            enabled: false,
+        };
+        let p_disable = EditProposal {
+            session_pub: vec![1; 32],
+            control_seq: 2,
+            base_scene_rev: 1,
+            op_id: 101,
+            ops: vec![EditOp {
+                op: Some(Op::SetComponentEnabled(disable)),
+            }],
+            sig: vec![],
+            room_id: "r".into(),
+        };
+        let (c_dis, _) = apply_set_component_enabled(&p_disable, disable, &live, 7).unwrap();
+        let c_dis = c_dis.expect("commit");
+        assert!(c_dis.accepted);
+        assert_eq!(c_dis.scene_rev, 2);
+
+        // 3. Detach component 5001 -> second detach rejects NOT_FOUND.
+        let detach = EditDetachComponent { component_id: 5001 };
+        let p_detach = EditProposal {
+            session_pub: vec![1; 32],
+            control_seq: 3,
+            base_scene_rev: 2,
+            op_id: 102,
+            ops: vec![EditOp {
+                op: Some(Op::DetachComponent(detach)),
+            }],
+            sig: vec![],
+            room_id: "r".into(),
+        };
+        let (c_det, _) = apply_detach_component(&p_detach, detach, &live, 7).unwrap();
+        let c_det = c_det.expect("commit");
+        assert!(c_det.accepted);
+        assert_eq!(c_det.scene_rev, 3);
+        assert_eq!(live.lock().unwrap().component_owner(5001), None);
+
+        let (c_det2, _) = apply_detach_component(&p_detach, detach, &live, 7).unwrap();
+        let c_det2 = c_det2.expect("commit");
+        assert!(!c_det2.accepted);
+        assert_eq!(c_det2.reject_reason, edit_reject::NOT_FOUND);
     }
 }

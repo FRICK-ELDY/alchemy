@@ -353,6 +353,57 @@ impl LiveEditLedger {
         })
     }
 
+    /// Look up the owning live `EntityId` of an attached `component_id` (S5).
+    pub fn component_owner(&self, component_id: u64) -> Option<u32> {
+        let rec = self.store.component(component_id)?;
+        (rec.attached && self.store.is_live(rec.owner)).then_some(rec.owner)
+    }
+
+    /// Apply quarantined AttachComponent into scene_store (S5).
+    pub fn apply_attach_component(
+        &mut self,
+        entity_id: u32,
+        component_id: u64,
+        kind: alchemy_shared_sim::ComponentKind,
+    ) -> ApplyOutcome {
+        if component_id == 0 || is_trash_entity_id(entity_id) || !self.store.is_live(entity_id) {
+            return ApplyOutcome::RejectedMissing;
+        }
+        self.store.apply_sparse(CrdtOp::AttachComponent {
+            ts: self.next_ts(),
+            component_id,
+            owner: entity_id,
+            kind,
+        })
+    }
+
+    /// Apply quarantined DetachComponent into scene_store (S5).
+    pub fn apply_detach_component(&mut self, component_id: u64) -> ApplyOutcome {
+        if component_id == 0 {
+            return ApplyOutcome::RejectedInvalidId;
+        }
+        self.store.apply_sparse(CrdtOp::DetachComponent {
+            ts: self.next_ts(),
+            component_id,
+        })
+    }
+
+    /// Apply quarantined SetComponentEnabled into scene_store (S5).
+    pub fn apply_set_component_enabled(
+        &mut self,
+        component_id: u64,
+        enabled: bool,
+    ) -> ApplyOutcome {
+        if component_id == 0 {
+            return ApplyOutcome::RejectedInvalidId;
+        }
+        self.store.apply_sparse(CrdtOp::SetComponentEnabled {
+            ts: self.next_ts(),
+            component_id,
+            enabled,
+        })
+    }
+
     /// Drop trash index + Save projection (and hard-remove if still under trash)
     /// so [`SceneStore::seed_node`] can insert cleanly (no silent un-trash /
     /// no stale `pending_despawns` after GC).
