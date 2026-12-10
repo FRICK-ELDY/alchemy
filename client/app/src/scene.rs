@@ -367,7 +367,8 @@ pub struct Uniforms {
     pub model_override: [[f32; 4]; 4],
     /// `x` = draw opacity `0.0..=1.0` (screen-door dither in `fs_main`; the opaque pipeline has
     /// no alpha blending). `y` = `1.0` when the shader must encode Linear→sRGB (non-sRGB target),
-    /// `0.0` when the render target is already sRGB (hardware encodes). `zw` reserved (zero).
+    /// `0.0` when the render target is already sRGB (hardware encodes).
+    /// `z` = co-editing presence outline mode (S10: `0.0` none, `1.0` self, `2.0` peer). `w` reserved.
     pub opacity: [f32; 4],
     /// `xyz` = world-space camera position for specular view vector `V`. `w` = `0.0`.
     pub camera_pos: [f32; 4],
@@ -445,6 +446,12 @@ impl Uniforms {
     /// Set whether `fs_main` must apply Linear→sRGB encoding (true for non-sRGB targets).
     fn with_encode_srgb(mut self, encode_srgb: bool) -> Self {
         self.opacity[1] = if encode_srgb { 1.0 } else { 0.0 };
+        self
+    }
+
+    /// Set co-editing SoftLease presence outline mode (S10: `0.0` none, `1.0` self, `2.0` peer).
+    fn with_presence_outline(mut self, mode: f32) -> Self {
+        self.opacity[2] = if mode.is_finite() { mode } else { 0.0 };
         self
     }
 
@@ -728,6 +735,8 @@ pub struct SharedState {
     pub undo_status: Mutex<Option<String>>,
     /// Queued XR Context Radial Undo / Redo requests drained by the Zenoh-owning App loop (S9).
     pub undo_requests: Mutex<Vec<crate::spatial_lens::undo_stack::UndoFlightKind>>,
+    /// Queued XR Spatial Lens commands drained by the Zenoh-owning App loop (S10).
+    pub spatial_lens_commands: Mutex<Vec<crate::spatial_lens::SpatialLensCommand>>,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
     /// Keyed by `local_user_root` id so Presence races cannot serve a stale anchor.
     pub(crate) eye_pose_cache: Mutex<Option<(u32, EntityPose)>>,
@@ -1514,6 +1523,32 @@ impl SharedState {
         if let Ok(mut reqs) = self.undo_requests.lock() {
             reqs.clear();
         }
+        if let Ok(mut cmds) = self.spatial_lens_commands.lock() {
+            cmds.clear();
+        }
+    }
+
+    /// Local actor id hashed from the active Room Token `sub`, or `0` if not signed in.
+    pub fn local_actor_id(&self) -> u64 {
+        self.auth
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.local_sub
+                    .as_deref()
+                    .map(alchemy_shared_sim::actor_id_from_sub)
+            })
+            .unwrap_or(0)
+    }
+
+    /// True when `entity_id` currently has an active SoftLease held by a **remote** peer (S10).
+    pub fn is_peer_soft_leased(&self, entity_id: u32) -> bool {
+        let local_actor = self.local_actor_id();
+        self.soft_lease_hints
+            .lock()
+            .ok()
+            .and_then(|mut t| t.holder_of(entity_id, std::time::Instant::now()))
+            .is_some_and(|holder| local_actor == 0 || holder != local_actor)
     }
 
     /// Replace scene mesh list used by Inventory put-back (x006e).
@@ -2675,6 +2710,8 @@ pub struct SceneGpu {
     active_shader_kind: u32,
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
     epoch_entity_pack: HashMap<u32, u32>,
+    /// Reusable per-frame buffer for active SoftLease co-editing presence outlines (S10).
+    coedit_presence_buf: Mutex<HashMap<u32, crate::soft_lease_hint::CoeditPresenceKind>>,
 }
 
 impl SceneGpu {
@@ -3231,6 +3268,7 @@ impl SceneGpu {
             frame_lights_gpu,
             active_shader_kind: 0,
             epoch_entity_pack: HashMap::new(),
+            coedit_presence_buf: Mutex::new(HashMap::new()),
         })
     }
 
@@ -3569,6 +3607,20 @@ impl SceneGpu {
 
             // MainHub / Leave empty shell: clear color only (no floor / world mesh; x007d).
             if !self.empty_shell {
+                let local_actor_id = self.shared.local_actor_id();
+                let mut coedit_presence = self
+                    .coedit_presence_buf
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if let Ok(mut hints) = self.shared.soft_lease_hints.lock() {
+                    hints.fill_active_presence(
+                        std::time::Instant::now(),
+                        local_actor_id,
+                        &mut coedit_presence,
+                    );
+                } else {
+                    coedit_presence.clear();
+                }
                 let floor_uniforms =
                     Uniforms::with_model(view_proj, Mat4::IDENTITY, [0.22, 0.24, 0.28, 1.0])
                         .with_encode_srgb(!self.surface_format.is_srgb())
@@ -3652,16 +3704,19 @@ impl SceneGpu {
                             1.0,
                         ]
                     };
-                    let mesh_uniforms = self.draw_uniforms_for(
-                        view_proj,
-                        camera_pos,
-                        id,
-                        display,
-                        pred_override,
-                        scale_mul,
-                        mesh_tilt,
-                        mesh_color,
-                    );
+                    let presence_mode = presence_outline_mode(coedit_presence.get(&id).copied());
+                    let mesh_uniforms = self
+                        .draw_uniforms_for(
+                            view_proj,
+                            camera_pos,
+                            id,
+                            display,
+                            pred_override,
+                            scale_mul,
+                            mesh_tilt,
+                            mesh_color,
+                        )
+                        .with_presence_outline(presence_mode);
                     self.queue.write_buffer(
                         &self.mesh_uniform_buffers[slot],
                         0,
@@ -3686,10 +3741,27 @@ impl SceneGpu {
                         wgpu::IndexFormat::Uint32,
                     );
                     pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
-                    if use_toon {
+                    if use_toon || presence_mode > 0.5 {
+                        if !use_toon {
+                            pass.set_bind_group(1, &self.toon_default_bg, &[]);
+                        }
                         pass.set_pipeline(&self.toon_outline_pipeline);
                         pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
-                        pass.set_pipeline(&self.toon_pipeline);
+                        pass.set_pipeline(if use_toon {
+                            &self.toon_pipeline
+                        } else {
+                            &self.pipeline
+                        });
+                        if !use_toon {
+                            pass.set_bind_group(
+                                1,
+                                gpu_mesh
+                                    .base_color_bg
+                                    .as_ref()
+                                    .unwrap_or(&self.default_white_bg),
+                                &[],
+                            );
+                        }
                     }
                     slot += 1;
                 }
@@ -3766,16 +3838,19 @@ impl SceneGpu {
                         1.0,
                     ];
                 }
-                let box_uniforms = self.draw_uniforms_for(
-                    view_proj,
-                    camera_pos,
-                    id,
-                    display,
-                    pred_override,
-                    scale_mul,
-                    identity_rot,
-                    color,
-                );
+                let presence_mode = presence_outline_mode(coedit_presence.get(&id).copied());
+                let box_uniforms = self
+                    .draw_uniforms_for(
+                        view_proj,
+                        camera_pos,
+                        id,
+                        display,
+                        pred_override,
+                        scale_mul,
+                        identity_rot,
+                        color,
+                    )
+                    .with_presence_outline(presence_mode);
                 self.queue.write_buffer(
                     &self.box_uniform_buffers[box_slot],
                     0,
@@ -3783,10 +3858,20 @@ impl SceneGpu {
                 );
                 pass.set_bind_group(0, &self.box_bind_groups[box_slot], &[]);
                 pass.draw_indexed(0..self.box_index_count, 0, 0..1);
-                if use_toon {
+                if use_toon || presence_mode > 0.5 {
+                    if !use_toon {
+                        pass.set_bind_group(1, &self.toon_default_bg, &[]);
+                    }
                     pass.set_pipeline(&self.toon_outline_pipeline);
                     pass.draw_indexed(0..self.box_index_count, 0, 0..1);
-                    pass.set_pipeline(&self.toon_pipeline);
+                    pass.set_pipeline(if use_toon {
+                        &self.toon_pipeline
+                    } else {
+                        &self.pipeline
+                    });
+                    if !use_toon {
+                        pass.set_bind_group(1, &self.default_white_bg, &[]);
+                    }
                 }
                 box_slot += 1;
             }
@@ -3834,6 +3919,18 @@ impl SceneGpu {
                 remote_drawn += 1;
             }
         }
+    }
+}
+
+/// Map co-editing SoftLease presence classification into `Uniforms::opacity[2]` (S10).
+#[inline]
+pub(crate) fn presence_outline_mode(
+    kind: Option<crate::soft_lease_hint::CoeditPresenceKind>,
+) -> f32 {
+    match kind {
+        None => 0.0,
+        Some(crate::soft_lease_hint::CoeditPresenceKind::SelfEditing) => 1.0,
+        Some(crate::soft_lease_hint::CoeditPresenceKind::PeerEditing) => 2.0,
     }
 }
 
@@ -4964,5 +5061,30 @@ mod refresh_aead_tests {
         assert_eq!(resolve_local_acked_intent_seq(&[], 0, mine), Some(0));
         // Without local_holder: always None even if cached.
         assert_eq!(resolve_local_acked_intent_seq(&[5], 5, None), None);
+    }
+
+    #[test]
+    fn presence_outline_mode_maps_self_and_peer_to_uniform_z() {
+        use super::{presence_outline_mode, Uniforms};
+        use crate::soft_lease_hint::CoeditPresenceKind;
+
+        assert_eq!(presence_outline_mode(None), 0.0);
+        assert_eq!(
+            presence_outline_mode(Some(CoeditPresenceKind::SelfEditing)),
+            1.0
+        );
+        assert_eq!(
+            presence_outline_mode(Some(CoeditPresenceKind::PeerEditing)),
+            2.0
+        );
+
+        let u_peer = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0; 4])
+            .with_presence_outline(presence_outline_mode(Some(CoeditPresenceKind::PeerEditing)));
+        assert_eq!(u_peer.opacity[2], 2.0);
+        assert_eq!(u_peer.opacity[0], 1.0);
+
+        let u_nan = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0; 4])
+            .with_presence_outline(f32::NAN);
+        assert_eq!(u_nan.opacity[2], 0.0);
     }
 }

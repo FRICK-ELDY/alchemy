@@ -11,12 +11,13 @@
 //! pack skip is in `system_ui::dash_panel` via `DashPackKey`, issue #316; Tier2 Dash/boards
 //! atlases are separate); sharing FontSystem across those atlases (future);
 //! FS Early-Z savings between translucent panels (BTF α 合成が優先; depth shell は最終深度封じ用);
-//! Grab release Commit; XR Personal Lens wiring.
+//! Grab release Commit.
 
 #![forbid(unsafe_code)]
 
 pub mod binding;
 pub mod brand;
+pub mod controller;
 pub mod extract;
 pub mod frame_view;
 pub mod glass;
@@ -31,10 +32,13 @@ pub mod property_schema;
 pub mod shaders;
 pub mod undo_stack;
 
+pub use controller::{
+    append_rebased_panels, SpatialLensCommand, SpatialLensController, SpatialLensPointerInput,
+};
 pub use extract::{
     decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_scalar_binding,
-    pack_personal_lens_with_frame, place_in_front_of_eye, row_id_for_entity, scrub_selected_entity,
-    InspectorAction, InspectorScalarScrub, SpatialLensState,
+    pack_personal_lens_with_frame, place_in_front_of_eye, place_in_front_of_ray, row_id_for_entity,
+    scrub_selected_entity, InspectorAction, InspectorScalarScrub, SpatialLensState,
 };
 pub use frame_view::FrameViewPair;
 pub use glass::GlassColor;

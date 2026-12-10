@@ -294,6 +294,7 @@ fn main() -> Result<()> {
         undo_stack: Mutex::new(crate::spatial_lens::undo_stack::UndoStack::default()),
         undo_status: Mutex::new(None),
         undo_requests: Mutex::new(Vec::new()),
+        spatial_lens_commands: Mutex::new(Vec::new()),
         eye_pose_cache: Mutex::new(None),
     });
     // Sync AUTH/WORLD/ASSETS/ZENOH into process env for supervised host spawn.
