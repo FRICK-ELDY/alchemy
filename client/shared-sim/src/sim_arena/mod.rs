@@ -86,3 +86,13 @@ pub use crate::ids::LocalSlotId;
 /// that face leaves Published ([`SimArena::rotate_faces`]); [`SimArena::carry_over`]
 /// also clears it on Work after the row copy (not Observer). See module docs.
 pub const STATE_TELEPORT_THIS_TICK: u64 = 1 << 11;
+
+/// Ring 2 summary bitmask bits for 60Hz hot-path queries / bitmask edge Observer (S4 · §5.3).
+///
+/// Each bit is the logical OR over all live components of the mapped [`crate::ComponentKind`]
+/// attached to an entity (`attached_masks`: ≥1 attached; `enabled_masks`: ≥1 attached & enabled).
+pub const COMP_MESH_RENDER: u64 = 1 << 0;
+pub const COMP_COLLIDER: u64 = 1 << 1;
+pub const COMP_GRABBABLE: u64 = 1 << 2;
+pub const COMP_RIGID_BODY: u64 = 1 << 3;
+pub const COMP_LIGHT: u64 = 1 << 4;

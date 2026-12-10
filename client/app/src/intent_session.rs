@@ -366,6 +366,41 @@ impl IntentSession {
             z: xyz[2],
             dirty_mask,
             sig: vec![],
+            ..Default::default()
+        };
+        sign_inspector_pos_scrub(&self.key, &mut scrub);
+        scrub
+    }
+
+    /// Build a signed volatile Transform (Pos / Rot / Scale) scrub preview (S4 · §9).
+    #[allow(dead_code)]
+    pub fn sign_inspector_transform_scrub(
+        &mut self,
+        room_id: &str,
+        entity_id: u32,
+        xyz: [f64; 3],
+        quat_xyzw: [f64; 4],
+        scale: [f64; 3],
+        dirty_mask: u32,
+    ) -> InspectorPosScrub {
+        self.scrub_seq = self.scrub_seq.saturating_add(1);
+        let mut scrub = InspectorPosScrub {
+            session_pub: public_key_bytes(&self.key),
+            scrub_seq: self.scrub_seq,
+            room_id: room_id.to_string(),
+            entity_id,
+            x: xyz[0],
+            y: xyz[1],
+            z: xyz[2],
+            dirty_mask,
+            sig: vec![],
+            qx: quat_xyzw[0],
+            qy: quat_xyzw[1],
+            qz: quat_xyzw[2],
+            qw: quat_xyzw[3],
+            sx: scale[0],
+            sy: scale[1],
+            sz: scale[2],
         };
         sign_inspector_pos_scrub(&self.key, &mut scrub);
         scrub
