@@ -1,4 +1,4 @@
-﻿//! Data-driven Property Schema for Spatial Lens Inspector (R0-3 / I-1).
+//! Data-driven Property Schema for Spatial Lens Inspector (R0-3 / I-1).
 //!
 //! Guarantees:
 //! - Zero per-frame heap allocation when emitting rows for `Float`, `Vec3`, `Color`, `Bool`, `Enum`.

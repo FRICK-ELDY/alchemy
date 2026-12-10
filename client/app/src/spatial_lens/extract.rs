@@ -1,4 +1,4 @@
-﻿//! Hierarchy / Inspector → AdaptedLayout view → GpuUiPrim (x00bb–x00f4 / x0103 F5.1 / I-1).
+//! Hierarchy / Inspector → AdaptedLayout view → GpuUiPrim (x00bb–x00f4 / x0103 F5.1 / I-1).
 //!
 //! Guarantees: Resonite-style 2-pane layout (Hierarchy left, Inspector right);
 //! Home button opens Root hierarchy; Clear (`×`) resets pane to blank;
