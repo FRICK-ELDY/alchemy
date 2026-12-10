@@ -368,18 +368,18 @@ defmodule World.Rooms.Scene do
     end
   end
 
-  defp normalize_save_patches(patches) when is_map(patches) do
-    parents_raw = Map.get(patches, "parents") || Map.get(patches, :parents) || []
-    fields_raw = Map.get(patches, "fields") || Map.get(patches, :fields) || []
-    spawns_raw = Map.get(patches, "spawns") || Map.get(patches, :spawns) || []
-    despawns_raw = Map.get(patches, "despawns") || Map.get(patches, :despawns) || []
-    components_raw = Map.get(patches, "components") || Map.get(patches, :components)
+  defp patch_field(map, str_key, atom_key, default) do
+    Map.get(map, str_key) || Map.get(map, atom_key) || default
+  end
 
-    with {:ok, parents} <- normalize_parent_patches(parents_raw),
-         {:ok, fields} <- normalize_field_patches(fields_raw),
-         {:ok, spawns} <- normalize_spawn_patches(spawns_raw),
-         {:ok, despawns} <- normalize_despawn_patches(despawns_raw),
-         {:ok, components} <- normalize_component_records(components_raw) do
+  defp normalize_save_patches(patches) when is_map(patches) do
+    with {:ok, parents} <- normalize_parent_patches(patch_field(patches, "parents", :parents, [])),
+         {:ok, fields} <- normalize_field_patches(patch_field(patches, "fields", :fields, [])),
+         {:ok, spawns} <- normalize_spawn_patches(patch_field(patches, "spawns", :spawns, [])),
+         {:ok, despawns} <-
+           normalize_despawn_patches(patch_field(patches, "despawns", :despawns, [])),
+         {:ok, components} <-
+           normalize_component_records(patch_field(patches, "components", :components, nil)) do
       {:ok,
        %{
          parents: parents,
@@ -404,23 +404,13 @@ defmodule World.Rooms.Scene do
   defp normalize_component_records(_), do: {:error, :invalid_entry}
 
   defp normalize_component_record(item) when is_map(item) do
-    cid = Map.get(item, "component_id") || Map.get(item, :component_id)
-    owner = Map.get(item, "owner_entity_id") || Map.get(item, :owner_entity_id)
-    kind = Map.get(item, "kind") || Map.get(item, :kind)
+    cid = patch_field(item, "component_id", :component_id, nil)
+    owner = patch_field(item, "owner_entity_id", :owner_entity_id, nil)
+    kind = patch_field(item, "kind", :kind, nil)
+    enabled = parse_component_enabled(item)
+    props_raw = patch_field(item, "props", :props, [])
 
-    enabled =
-      cond do
-        Map.has_key?(item, "enabled") -> Map.get(item, "enabled")
-        Map.has_key?(item, :enabled) -> Map.get(item, :enabled)
-        true -> true
-      end
-
-    props_raw = Map.get(item, "props") || Map.get(item, :props) || []
-
-    with true <- is_integer(cid) and cid > 0 and cid <= 0xFFFFFFFFFFFFFFFF,
-         true <- is_integer(owner) and owner > 0 and owner <= 0xFFFFFFFF,
-         true <- is_integer(kind) and kind > 0 and kind <= 0xFFFF,
-         true <- is_boolean(enabled),
+    with :ok <- validate_component_header(cid, owner, kind, enabled),
          {:ok, props} <- normalize_component_props(props_raw) do
       {:ok,
        %{
@@ -436,6 +426,19 @@ defmodule World.Rooms.Scene do
   end
 
   defp normalize_component_record(_), do: {:error, :invalid_entry}
+
+  defp parse_component_enabled(%{"enabled" => val}), do: val
+  defp parse_component_enabled(%{enabled: val}), do: val
+  defp parse_component_enabled(_), do: true
+
+  defp validate_component_header(cid, owner, kind, enabled)
+       when is_integer(cid) and cid > 0 and cid <= 0xFFFFFFFFFFFFFFFF and
+              is_integer(owner) and owner > 0 and owner <= 0xFFFFFFFF and
+              is_integer(kind) and kind > 0 and kind <= 0xFFFF and
+              is_boolean(enabled),
+       do: :ok
+
+  defp validate_component_header(_, _, _, _), do: {:error, :invalid_entry}
 
   defp normalize_component_props(list) when is_list(list) do
     list
