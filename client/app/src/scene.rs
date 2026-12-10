@@ -2581,6 +2581,8 @@ pub struct SceneGpu {
     toon_default_bg: wgpu::BindGroup,
     /// Unified `@group(2)` FrameLights GPU buffers & bind group (R1-1).
     frame_lights_gpu: crate::lighting::FrameLightsGpu,
+    /// Active world shader mode (`0 = PBS`, `1 = Toon + Outline`; R1-5).
+    active_shader_kind: u32,
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
     epoch_entity_pack: HashMap<u32, u32>,
 }
@@ -3137,6 +3139,7 @@ impl SceneGpu {
             material_toon_gpu,
             toon_default_bg,
             frame_lights_gpu,
+            active_shader_kind: 0,
             epoch_entity_pack: HashMap::new(),
         })
     }
@@ -3382,6 +3385,57 @@ impl SceneGpu {
         }
     }
 
+    /// Apply live Inspector Material / Light parameters to GPU uniform buffers (R1-5).
+    ///
+    /// Updates GPU uniform/storage buffers via `queue.write_buffer` only (no PSO rebuild).
+    pub fn apply_live_material_light(
+        &mut self,
+        live: &crate::spatial_lens::LiveMaterialLightState,
+    ) {
+        self.active_shader_kind = live.shader_kind;
+
+        let pbs = crate::material::MaterialPbsUniform {
+            pbr_params: [live.metallic, live.roughness, 1.0, 1.0],
+            ..Default::default()
+        };
+        self.material_pbs_gpu.upload(&self.queue, pbs);
+
+        let mut lights = crate::lighting::FrameLightsPacker::new_default();
+        match live.light_kind {
+            0 => {
+                // Ambient only (Directional disabled).
+                lights.set_dir_intensity(0.0);
+            }
+            1 => {
+                // Default primary Directional light.
+            }
+            2 | 3 => {
+                // Dim primary Directional so the Point / Spot light stands out clearly.
+                lights.set_dir_intensity(0.35);
+                let light_pos = live
+                    .light_entity_id
+                    .and_then(|eid| {
+                        let wv = self.shared.world.lock().ok()?;
+                        wv.entities.get(&eid).map(|p| p.position())
+                    })
+                    .unwrap_or(Vec3::new(0.0, 2.5, 0.0));
+                let kind = if live.light_kind == 3 {
+                    crate::lighting::LIGHT_KIND_SPOT
+                } else {
+                    crate::lighting::LIGHT_KIND_POINT
+                };
+                lights.push_punctual(crate::lighting::GpuPunctualLight {
+                    pos_range: [light_pos.x, light_pos.y, light_pos.z, live.light_range],
+                    color_intensity: [1.0, 0.92, 0.78, 8.0],
+                    dir_inner_cos: [0.0, -1.0, 0.0, 0.92],
+                    params: [kind, 0.75, -1.0, 0.0],
+                });
+            }
+            _ => {}
+        }
+        self.frame_lights_gpu.upload(&self.queue, &lights);
+    }
+
     #[allow(clippy::too_many_arguments)] // render pass bundling; highlight is Desktop-only pad
     pub fn draw_world(
         &self,
@@ -3416,7 +3470,12 @@ impl SceneGpu {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            let use_toon = self.active_shader_kind == 1;
+            pass.set_pipeline(if use_toon {
+                &self.toon_pipeline
+            } else {
+                &self.pipeline
+            });
             pass.set_bind_group(2, &self.frame_lights_gpu.bind_group, &[]);
 
             let view_proj = proj * view;
@@ -3439,7 +3498,15 @@ impl SceneGpu {
                     bytemuck::bytes_of(&floor_uniforms),
                 );
                 pass.set_bind_group(0, &self.floor_bind_group, &[]);
-                pass.set_bind_group(1, &self.default_white_bg, &[]);
+                pass.set_bind_group(
+                    1,
+                    if use_toon {
+                        &self.toon_default_bg
+                    } else {
+                        &self.default_white_bg
+                    },
+                    &[],
+                );
                 pass.set_vertex_buffer(0, self.floor_vertex_buffer.slice(..));
                 pass.set_index_buffer(self.floor_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.floor_index_count, 0, 0..1);
@@ -3522,10 +3589,14 @@ impl SceneGpu {
                     pass.set_bind_group(0, &self.mesh_bind_groups[slot], &[]);
                     pass.set_bind_group(
                         1,
-                        gpu_mesh
-                            .base_color_bg
-                            .as_ref()
-                            .unwrap_or(&self.default_white_bg),
+                        if use_toon {
+                            &self.toon_default_bg
+                        } else {
+                            gpu_mesh
+                                .base_color_bg
+                                .as_ref()
+                                .unwrap_or(&self.default_white_bg)
+                        },
                         &[],
                     );
                     pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
@@ -3534,6 +3605,11 @@ impl SceneGpu {
                         wgpu::IndexFormat::Uint32,
                     );
                     pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
+                    if use_toon {
+                        pass.set_pipeline(&self.toon_outline_pipeline);
+                        pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
+                        pass.set_pipeline(&self.toon_pipeline);
+                    }
                     slot += 1;
                 }
             }
@@ -3568,7 +3644,15 @@ impl SceneGpu {
                     (boxes, remotes)
                 })
                 .unwrap_or_default();
-            pass.set_bind_group(1, &self.default_white_bg, &[]);
+            pass.set_bind_group(
+                1,
+                if use_toon {
+                    &self.toon_default_bg
+                } else {
+                    &self.default_white_bg
+                },
+                &[],
+            );
             pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
             pass.set_index_buffer(self.box_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             // Reserve UBO slots for remotes drawn this frame (wire entity count; local excluded).
@@ -3618,6 +3702,11 @@ impl SceneGpu {
                 );
                 pass.set_bind_group(0, &self.box_bind_groups[box_slot], &[]);
                 pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                if use_toon {
+                    pass.set_pipeline(&self.toon_outline_pipeline);
+                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                    pass.set_pipeline(&self.toon_pipeline);
+                }
                 box_slot += 1;
             }
             // Remote players: reuse box mesh + last UBO slots.
