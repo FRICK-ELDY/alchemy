@@ -18,8 +18,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::system_ui::layout::{Color, Rect};
-use crate::system_ui::paint::{AdaptedLayout, ViewPainter};
+use crate::system_ui::paint::{AdaptedLayout, AdaptedViewBuilder};
+use crate::system_ui::{Color, Rect};
 
 /// Shown when the host rejects a Desktop Grab attempt (issue #407).
 pub(super) const GRAB_HOST_REJECT_MSG: &str =
@@ -183,7 +183,7 @@ fn build_toast_layout_into(
         ),
     };
 
-    let mut p = ViewPainter::new(layout);
+    let mut p = AdaptedViewBuilder::new(layout);
     p.push_rect(Rect::new(x, y, bar_w, bar_h), bg);
     p.push_rect(Rect::new(x, y, 5.0, bar_h), accent);
     let text_w = (bar_w - 32.0).max(0.0);
