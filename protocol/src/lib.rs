@@ -77,10 +77,12 @@ pub mod wire_aead;
 pub mod wire_crypto;
 
 pub use edit_field::{
-    blake3_hash_32, decode_color_rgba, decode_f32, decode_f64, decode_flags, encode_color_rgba,
-    encode_f32, encode_f64, encode_flags, field_value_hash, hash_blake3_hex, hash_color_rgba,
-    hash_f32, hash_f64, hash_flags, is_material_or_light_field_id, is_pos_field_id, known_field_id,
-    pos_field_axis, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
+    blake3_hash_32, decode_color_rgba, decode_f32, decode_f64, decode_flags, decode_quat_f64,
+    encode_color_rgba, encode_f32, encode_f64, encode_flags, encode_quat_f64, field_value_hash,
+    hash_blake3_hex, hash_color_rgba, hash_f32, hash_f64, hash_flags, hash_quat_f64,
+    is_material_or_light_field_id, is_pos_field_id, is_rot_field_id, is_scale_field_id,
+    is_transform_field_id, known_field_id, pos_field_axis, scale_field_axis, UNSET_FIELD_HASH,
+    UNSET_FIELD_HASH_DOMAIN,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
@@ -1224,6 +1226,7 @@ mod tests {
             redundancy: 0,
             acked_intent_seq: vec![3, 0, 7],
             scene_rev: 11,
+            scene_snapshot: None,
         };
         let bytes = frame.encode_to_vec();
         let decoded = RenderFrame::decode(bytes.as_slice()).expect("decode");

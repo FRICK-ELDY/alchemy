@@ -740,6 +740,7 @@ mod tests {
             entries: vec![],
             locomotion: None,
             owner_sub: None,
+            components: vec![],
         }
     }
 
@@ -871,6 +872,7 @@ mod tests {
             entries: ids.iter().map(|&id| mesh_entry(id)).collect(),
             locomotion: None,
             owner_sub: None,
+            components: vec![],
         }
     }
 
@@ -1265,6 +1267,7 @@ mod tests {
             }],
             locomotion: None,
             owner_sub: None,
+            components: vec![],
         }));
         let live = new_shared_live_edit();
         // Present in shared but not seeded into SceneStore → preflight fails (x0110).

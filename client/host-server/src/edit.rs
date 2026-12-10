@@ -28,9 +28,9 @@ use alchemy_protocol::wire_crypto::{
     sign_edit_commit, verify_edit_proposal, SigningKey, PUBLIC_KEY_LENGTH,
 };
 use alchemy_protocol::{
-    decode_f64, edit_reject, field_value_hash, is_pos_field_id, known_field_id,
-    EditAttachComponent, EditCommit, EditDetachComponent, EditProposal, EditReparent,
-    EditSetComponentEnabled, EditSetField, EditSpawn, Message, UNSET_FIELD_HASH,
+    decode_f64, edit_reject, field_value_hash, is_pos_field_id, is_transform_field_id,
+    known_field_id, EditAttachComponent, EditCommit, EditDetachComponent, EditProposal,
+    EditReparent, EditSetComponentEnabled, EditSetField, EditSpawn, Message, UNSET_FIELD_HASH,
 };
 use anyhow::{anyhow, Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -804,11 +804,19 @@ fn save_patches_from_ledger(
     let mut despawns: Vec<u32> = led.pending_despawns.iter().copied().collect();
     despawns.sort_unstable();
 
+    let live_components = led.export_component_records();
+    let components = if live_components == scene.components {
+        None
+    } else {
+        Some(live_components)
+    };
+
     SceneSavePatches {
         parents,
         fields,
         spawns,
         despawns,
+        components,
     }
 }
 
@@ -916,9 +924,9 @@ fn apply_set_field(
             None,
         ));
     }
-    // POS_*: SoftLease here; Epoch axis hash at physics queue (no sparse write · x00f2/x00f4).
-    // (process_proposal routes POS batches here via SetFieldsPos; this arm is defensive.)
-    if is_pos_field_id(f.field_id) {
+    // POS_* / ROT_QUAT / SCALE_*: SoftLease here; Epoch hash at physics queue (no sparse write · x00f2/x00f4/S8).
+    // (process_proposal routes POS batches here via SetFieldsPos; single ROT/SCALE arrives here.)
+    if is_transform_field_id(f.field_id) {
         return apply_set_fields_pos_locked(proposal, vec![f], &mut led, actor_id, tip);
     }
     // Resolve FieldSpec once before CAS so unsupported fields always reject OP_UNSUPPORTED.
@@ -1024,7 +1032,14 @@ fn apply_set_fields_pos_locked(
                 None,
             ));
         }
-        if decode_f64(&f.value).is_none() {
+        let payload_ok = if alchemy_protocol::is_rot_field_id(f.field_id) {
+            alchemy_protocol::decode_quat_f64(&f.value).is_some()
+        } else if alchemy_protocol::is_scale_field_id(f.field_id) {
+            decode_f64(&f.value).is_some_and(|v| v.is_finite() && v > 0.0 && v <= 1000.0)
+        } else {
+            decode_f64(&f.value).is_some()
+        };
+        if !payload_ok {
             return Ok((
                 Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
                 None,
@@ -1256,7 +1271,7 @@ fn apply_set_component_field(
         .lock()
         .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
     let tip = led.tip;
-    if !known_field_id(f.field_id) || is_pos_field_id(f.field_id) {
+    if !known_field_id(f.field_id) || is_transform_field_id(f.field_id) {
         return Ok((
             Some(reject_commit(proposal, edit_reject::OP_UNSUPPORTED, tip)),
             None,

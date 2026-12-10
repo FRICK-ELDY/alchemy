@@ -519,9 +519,11 @@ fn spawn_snapshot_queryable(
                     }
                     continue;
                 }
-                // x00b3: stamp live tip so EditCommit gaps can resync watermark.
+                // x00b3 + S8: stamp live tip and sparse SceneStore snapshot so Late Join
+                // and EditCommit gap resync restore nodes + components + properties atomically.
                 if let Ok(led) = live_edit.lock() {
                     frame.scene_rev = led.tip;
+                    frame.scene_snapshot = Some(led.room_snapshot().to_proto());
                 }
                 sign_frame(&host_key, &mut frame);
                 let key = snapshot_key_expr.clone();
@@ -1043,6 +1045,7 @@ fn main() -> Result<()> {
                 );
             }
         }
+        led.seed_components(&scene.components);
     }
     let control_rate = control_rate::SharedControlRate::new_shared();
     inventory_spawn::spawn_listener(

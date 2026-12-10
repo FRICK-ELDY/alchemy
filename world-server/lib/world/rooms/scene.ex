@@ -111,7 +111,8 @@ defmodule World.Rooms.Scene do
        %{
          "revision" => packed,
          "locomotion" => Map.get(scene, "locomotion") || Map.get(scene, :locomotion),
-         "entries" => scene_entries(scene) ++ scene_entries(overlay)
+         "entries" => scene_entries(scene) ++ scene_entries(overlay),
+         "components" => scene_components(scene)
        }}
     else
       {:error, :invalid_scene_revision} -> {:error, :invalid_revision}
@@ -321,14 +322,23 @@ defmodule World.Rooms.Scene do
          parents: parents,
          fields: fields,
          spawns: spawns,
-         despawns: despawns
+         despawns: despawns,
+         components: components
        }) do
-    overlay_entries == [] and parents == [] and fields == [] and spawns == [] and despawns == []
+    overlay_entries == [] and parents == [] and fields == [] and spawns == [] and despawns == [] and
+      is_nil(components)
   end
 
   # patches + expected packed to keep arity ≤ 8 (Credo).
   defp commit_save_canonical(room_id, scene, overlay_entries, patches, expected) do
-    %{parents: parents, fields: fields, spawns: spawns, despawns: despawns} = patches
+    %{
+      parents: parents,
+      fields: fields,
+      spawns: spawns,
+      despawns: despawns,
+      components: components
+    } = patches
+
     %{canon: canon_exp, overlay: overlay_exp} = expected
 
     # x0109: overlay resets to 0 on canonical advance — only canon needs headroom.
@@ -338,10 +348,23 @@ defmodule World.Rooms.Scene do
          {:ok, after_despawns} <- apply_save_despawns(scene_entries(merged), despawns),
          {:ok, after_spawns} <- apply_save_spawns(after_despawns, spawns),
          {:ok, patched_entries} <- apply_save_patches(after_spawns, parents, fields),
-         next_scene = Map.put(merged, "entries", patched_entries),
+         next_scene =
+           merged
+           |> Map.put("entries", patched_entries)
+           |> maybe_put_components(components),
          :ok <- cas_set_scene_and_cleared_overlay(room_id, canon_exp, overlay_exp, next_scene),
          {:ok, fresh} <- fetch_room(room_id, :save_overlay_to_canonical) do
       compose_room_scene(fresh)
+    end
+  end
+
+  defp maybe_put_components(scene, nil), do: scene
+  defp maybe_put_components(scene, components), do: Map.put(scene, "components", components)
+
+  defp scene_components(scene) when is_map(scene) do
+    case Map.get(scene, "components") || Map.get(scene, :components) do
+      list when is_list(list) -> list
+      _ -> []
     end
   end
 
@@ -350,14 +373,93 @@ defmodule World.Rooms.Scene do
     fields_raw = Map.get(patches, "fields") || Map.get(patches, :fields) || []
     spawns_raw = Map.get(patches, "spawns") || Map.get(patches, :spawns) || []
     despawns_raw = Map.get(patches, "despawns") || Map.get(patches, :despawns) || []
+    components_raw = Map.get(patches, "components") || Map.get(patches, :components)
 
     with {:ok, parents} <- normalize_parent_patches(parents_raw),
          {:ok, fields} <- normalize_field_patches(fields_raw),
          {:ok, spawns} <- normalize_spawn_patches(spawns_raw),
-         {:ok, despawns} <- normalize_despawn_patches(despawns_raw) do
-      {:ok, %{parents: parents, fields: fields, spawns: spawns, despawns: despawns}}
+         {:ok, despawns} <- normalize_despawn_patches(despawns_raw),
+         {:ok, components} <- normalize_component_records(components_raw) do
+      {:ok,
+       %{
+         parents: parents,
+         fields: fields,
+         spawns: spawns,
+         despawns: despawns,
+         components: components
+       }}
     end
   end
+
+  defp normalize_component_records(nil), do: {:ok, nil}
+
+  defp normalize_component_records(list) when is_list(list) do
+    list
+    |> Enum.reduce_while({:ok, []}, fn item, acc ->
+      accumulate_normalized_patch(item, acc, &normalize_component_record/1)
+    end)
+    |> finish_patch_acc()
+  end
+
+  defp normalize_component_records(_), do: {:error, :invalid_entry}
+
+  defp normalize_component_record(item) when is_map(item) do
+    cid = Map.get(item, "component_id") || Map.get(item, :component_id)
+    owner = Map.get(item, "owner_entity_id") || Map.get(item, :owner_entity_id)
+    kind = Map.get(item, "kind") || Map.get(item, :kind)
+
+    enabled =
+      cond do
+        Map.has_key?(item, "enabled") -> Map.get(item, "enabled")
+        Map.has_key?(item, :enabled) -> Map.get(item, :enabled)
+        true -> true
+      end
+
+    props_raw = Map.get(item, "props") || Map.get(item, :props) || []
+
+    with true <- is_integer(cid) and cid > 0 and cid <= 0xFFFFFFFFFFFFFFFF,
+         true <- is_integer(owner) and owner > 0 and owner <= 0xFFFFFFFF,
+         true <- is_integer(kind) and kind > 0 and kind <= 0xFFFF,
+         true <- is_boolean(enabled),
+         {:ok, props} <- normalize_component_props(props_raw) do
+      {:ok,
+       %{
+         "component_id" => cid,
+         "owner_entity_id" => owner,
+         "kind" => kind,
+         "enabled" => enabled,
+         "props" => props
+       }}
+    else
+      _ -> {:error, :invalid_entry}
+    end
+  end
+
+  defp normalize_component_record(_), do: {:error, :invalid_entry}
+
+  defp normalize_component_props(list) when is_list(list) do
+    list
+    |> Enum.reduce_while({:ok, []}, fn item, acc ->
+      accumulate_normalized_patch(item, acc, &normalize_component_prop/1)
+    end)
+    |> finish_patch_acc()
+  end
+
+  defp normalize_component_props(_), do: {:error, :invalid_entry}
+
+  defp normalize_component_prop(item) when is_map(item) do
+    key = Map.get(item, "prop_key") || Map.get(item, :prop_key)
+    hex = Map.get(item, "value_hex") || Map.get(item, :value_hex)
+
+    if is_integer(key) and key > 0 and key <= 0xFFFFFFFF and is_binary(hex) and
+         rem(byte_size(hex), 2) == 0 and Regex.match?(~r/\A[0-9a-fA-F]*\z/, hex) do
+      {:ok, %{"prop_key" => key, "value_hex" => String.downcase(hex)}}
+    else
+      {:error, :invalid_entry}
+    end
+  end
+
+  defp normalize_component_prop(_), do: {:error, :invalid_entry}
 
   defp normalize_parent_patches(list) when is_list(list) do
     list
@@ -971,15 +1073,23 @@ defmodule World.Rooms.Scene do
 
   defp build_merged_canonical_scene(scene, overlay_entries, expected_revision)
        when is_map(scene) and is_list(overlay_entries) do
-    {:ok,
-     %{
-       "revision" => expected_revision + 1,
-       "locomotion" => Map.get(scene, "locomotion") || Map.get(scene, :locomotion),
-       "entries" => scene_entries(scene) ++ overlay_entries
-     }}
+    base = %{
+      "revision" => expected_revision + 1,
+      "locomotion" => Map.get(scene, "locomotion") || Map.get(scene, :locomotion),
+      "entries" => scene_entries(scene) ++ overlay_entries
+    }
+
+    {:ok, preserve_existing_components(base, scene)}
   end
 
   defp build_merged_canonical_scene(_, _, _), do: {:error, :invalid_entry}
+
+  defp preserve_existing_components(next_scene, prev_scene) do
+    case scene_components(prev_scene) do
+      [] -> next_scene
+      comps -> Map.put(next_scene, "components", comps)
+    end
+  end
 
   defp cas_packed_update_result({:ok, %{num_rows: 1}}, _room_id, _context), do: :ok
 
@@ -1086,12 +1196,13 @@ defmodule World.Rooms.Scene do
     next_id = next_entity_id(entries)
     entry = Map.put(normalized, "entity_id", next_id)
 
-    {:ok,
-     %{
-       "revision" => expected_revision + 1,
-       "locomotion" => Map.get(scene, "locomotion") || Map.get(scene, :locomotion),
-       "entries" => entries ++ [entry]
-     }}
+    base = %{
+      "revision" => expected_revision + 1,
+      "locomotion" => Map.get(scene, "locomotion") || Map.get(scene, :locomotion),
+      "entries" => entries ++ [entry]
+    }
+
+    {:ok, preserve_existing_components(base, scene)}
   end
 
   defp build_deleted_scene(scene, entity_id, expected_revision) when is_map(scene) do
@@ -1112,12 +1223,13 @@ defmodule World.Rooms.Scene do
 
       {[target], rest} ->
         if mesh_blake3?(target) do
-          {:ok,
-           %{
-             "revision" => expected_revision + 1,
-             "locomotion" => Map.get(scene, "locomotion") || Map.get(scene, :locomotion),
-             "entries" => rest
-           }}
+          base = %{
+            "revision" => expected_revision + 1,
+            "locomotion" => Map.get(scene, "locomotion") || Map.get(scene, :locomotion),
+            "entries" => rest
+          }
+
+          {:ok, preserve_existing_components(base, scene)}
         else
           {:error, :not_mesh_entry}
         end

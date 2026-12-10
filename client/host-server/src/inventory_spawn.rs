@@ -537,6 +537,7 @@ mod tests {
             entries: vec![],
             locomotion: None,
             owner_sub: None,
+            components: vec![],
         }
     }
 

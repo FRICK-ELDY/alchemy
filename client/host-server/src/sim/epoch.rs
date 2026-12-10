@@ -373,6 +373,8 @@ impl PhysicsWorld {
             pending_colors: Vec::new(),
             pending_flags: Vec::new(),
             pending_pos: Vec::new(),
+            pending_rot: Vec::new(),
+            pending_scale: Vec::new(),
             pending_teleport_rows: Vec::new(),
             local_transforms: Vec::new(),
             enabled_rising_scratch: Vec::new(),
@@ -622,6 +624,52 @@ impl PhysicsWorld {
                 let prepared = self.prepare_pos_queue(entity_id, field_id, value, expected_hash)?;
                 self.pending_pos.push(prepared);
             }
+            alchemy_protocol::edit_field_id::ROT_QUAT => {
+                let q = alchemy_protocol::decode_quat_f64(value).ok_or("bad rot quat")?;
+                if !expected_hash.is_empty() {
+                    let cur = self
+                        .world
+                        .curr
+                        .world_transforms
+                        .get(row_id as usize)
+                        .ok_or("row oob")?
+                        .rotation;
+                    let cur_f64 = [
+                        f64::from(cur[0]),
+                        f64::from(cur[1]),
+                        f64::from(cur[2]),
+                        f64::from(cur[3]),
+                    ];
+                    let cur_hash = alchemy_protocol::hash_quat_f64(cur_f64);
+                    if expected_hash != cur_hash.as_slice() {
+                        return Err("stale rot");
+                    }
+                }
+                self.pending_rot.push((entity_id, q));
+            }
+            alchemy_protocol::edit_field_id::SCALE_X
+            | alchemy_protocol::edit_field_id::SCALE_Y
+            | alchemy_protocol::edit_field_id::SCALE_Z => {
+                let axis = alchemy_protocol::scale_field_axis(field_id).ok_or("bad scale axis")?;
+                let v = alchemy_protocol::decode_f64(value).ok_or("bad scale")?;
+                if !v.is_finite() || v <= 0.0 || v > 1000.0 {
+                    return Err("scale out of range");
+                }
+                if !expected_hash.is_empty() {
+                    let cur = self
+                        .world
+                        .curr
+                        .world_transforms
+                        .get(row_id as usize)
+                        .ok_or("row oob")?
+                        .scale[axis];
+                    let cur_hash = alchemy_protocol::hash_f64(f64::from(cur));
+                    if expected_hash != cur_hash.as_slice() {
+                        return Err("stale scale");
+                    }
+                }
+                self.pending_scale.push((entity_id, axis as u8, v));
+            }
             f if alchemy_protocol::is_material_or_light_field_id(f) => {
                 // Sparse Scene Store properties (R1-4): no dense physics row mutation needed;
                 // barrier completion commits the CRDT property and broadcasts EditCommit.
@@ -789,13 +837,16 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// Apply Inspector POS SetField after physics so Commit wins the tick (x00f2).
+    /// Apply Inspector POS / ROT / SCALE SetField after physics so Commit wins the tick (x00f2 / S8).
     pub(super) fn apply_pending_inspector_pos(&mut self) {
         let poses = std::mem::take(&mut self.pending_pos);
-        if poses.is_empty() {
+        let rots = std::mem::take(&mut self.pending_rot);
+        let scales = std::mem::take(&mut self.pending_scale);
+        if poses.is_empty() && rots.is_empty() && scales.is_empty() {
             return;
         }
         self.ensure_locals_len(self.world.curr.len());
+        let mut touched_rows: Vec<(u32, u32)> = Vec::new();
         for (entity_id, axis, v) in poses {
             let Some(handle) = self.entity_rows.get(&entity_id) else {
                 continue;
@@ -810,6 +861,42 @@ impl PhysicsWorld {
                 self.world.prev.world_transforms[row].position =
                     self.world.curr.world_transforms[row].position;
             }
+            touched_rows.push((entity_id, handle.row_id));
+        }
+        for (entity_id, q) in rots {
+            let Some(handle) = self.entity_rows.get(&entity_id) else {
+                continue;
+            };
+            let row = handle.row_id as usize;
+            if row >= self.world.curr.world_transforms.len() {
+                continue;
+            }
+            let q32 = [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32];
+            self.world.curr.world_transforms[row].rotation = q32;
+            if row < self.world.prev.world_transforms.len() {
+                self.world.prev.world_transforms[row].rotation = q32;
+            }
+            touched_rows.push((entity_id, handle.row_id));
+        }
+        for (entity_id, axis, v) in scales {
+            let Some(handle) = self.entity_rows.get(&entity_id) else {
+                continue;
+            };
+            let row = handle.row_id as usize;
+            if row >= self.world.curr.world_transforms.len() || axis > 2 {
+                continue;
+            }
+            self.world.curr.world_transforms[row].scale[axis as usize] = v as f32;
+            if row < self.world.prev.world_transforms.len() {
+                self.world.prev.world_transforms[row].scale =
+                    self.world.curr.world_transforms[row].scale;
+            }
+            let s = self.world.curr.world_transforms[row].scale;
+            self.scales.insert(entity_id, s);
+            touched_rows.push((entity_id, handle.row_id));
+        }
+        for (_entity_id, row_id) in touched_rows {
+            let row = row_id as usize;
             let world_xf = self.world.curr.world_transforms[row];
             let parent = self.topo.parent_of.get(row).copied().unwrap_or(u32::MAX);
             if parent == u32::MAX {
@@ -823,8 +910,8 @@ impl PhysicsWorld {
             } else {
                 self.local_transforms[row] = world_xf;
             }
-            self.world.curr.mark_dirty(handle.row_id);
-            self.queue_teleport_row(handle.row_id);
+            self.world.curr.mark_dirty(row_id);
+            self.queue_teleport_row(row_id);
             self.publish_dirty = true;
         }
     }
@@ -836,6 +923,8 @@ impl PhysicsWorld {
         self.pending_flags.clear();
         self.pending_colors.clear();
         self.pending_pos.clear();
+        self.pending_rot.clear();
+        self.pending_scale.clear();
         self.pending_teleport_rows.clear();
     }
 

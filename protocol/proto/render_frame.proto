@@ -29,6 +29,59 @@ message RenderFrame {
   // Host live_scene_rev tip (x00b3). 0 = unset/legacy. Snapshot carries the same field
   // so EditCommit gaps can resync watermark (x0024-style).
   uint64 scene_rev = 9;
+  // S8: Sparse SceneStore full dump (nodes + components + properties) carried only
+  // on …/snapshot replies (None / 0 bytes on 60Hz …/frame deltas).
+  SceneSnapshot scene_snapshot = 10;
+}
+
+message SceneSnapshot {
+  uint64 host_epoch = 1;
+  uint64 room_seq = 2;
+  bytes op_chain_hash = 3;
+  repeated SceneSnapshotNode nodes = 4;
+  repeated SceneSnapshotComponent components = 5;
+}
+
+message SceneSnapshotNode {
+  uint32 entity_id = 1;
+  // 0 = root (no parent); >0 = parent entity_id (including TRASH_ENTITY_ID).
+  uint32 parent_entity_id = 2;
+  repeated SceneSnapshotProp props = 3;
+}
+
+message SceneSnapshotComponent {
+  uint64 component_id = 1;
+  uint32 owner_entity_id = 2;
+  // ComponentKind::as_u16() (1 = Material, 2 = Light).
+  uint32 component_kind = 3;
+  bool enabled = 4;
+  repeated SceneSnapshotProp props = 5;
+}
+
+message SceneSnapshotProp {
+  uint32 prop_key = 1;
+  oneof value {
+    bool bool_val = 2;
+    uint32 u32_val = 3;
+    float f32_val = 4;
+    SceneSnapshotF32x3 f32x3_val = 5;
+    SceneSnapshotF32x4 f32x4_val = 6;
+    bytes bytes_val = 7;
+    bytes blake3_val = 8;
+  }
+}
+
+message SceneSnapshotF32x3 {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+}
+
+message SceneSnapshotF32x4 {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+  float w = 4;
 }
 
 message Entity {
