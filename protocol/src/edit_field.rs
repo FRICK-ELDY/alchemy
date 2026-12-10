@@ -39,6 +39,18 @@ pub fn decode_color_rgba(value: &[u8]) -> Option<[f32; 4]> {
     Some(rgba)
 }
 
+/// Encode scalar `f32` LE (Material / Light scalar fields; R1-4).
+pub fn encode_f32(v: f32) -> [u8; 4] {
+    v.to_le_bytes()
+}
+
+/// Decode scalar `f32` LE; `None` if length ≠ 4 or non-finite.
+pub fn decode_f32(value: &[u8]) -> Option<f32> {
+    let b: [u8; 4] = value.try_into().ok()?;
+    let v = f32::from_le_bytes(b);
+    v.is_finite().then_some(v)
+}
+
 /// Encode POS axis (`f64` LE) — Inspector world position (x00f2).
 pub fn encode_f64(v: f64) -> [u8; 8] {
     v.to_le_bytes()
@@ -81,12 +93,33 @@ pub fn hash_blake3_hex(hex: &str) -> [u8; 32] {
     field_value_hash(hex.as_bytes())
 }
 
+/// Hash for a scalar `f32` LE blob (Material / Light scalar fields; R1-4).
+pub fn hash_f32(v: f32) -> [u8; 32] {
+    field_value_hash(&encode_f32(v))
+}
+
 /// Hash for a POS axis (`f64` LE blob).
 pub fn hash_f64(v: f64) -> [u8; 32] {
     field_value_hash(&encode_f64(v))
 }
 
-/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS).
+/// True when `field_id` is a Material or Light sparse property (R1-4).
+#[inline]
+pub fn is_material_or_light_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::MATERIAL_SHADER
+            | edit_field_id::MATERIAL_METALLIC
+            | edit_field_id::MATERIAL_ROUGHNESS
+            | edit_field_id::MATERIAL_EMISSIVE_RGBA
+            | edit_field_id::LIGHT_KIND
+            | edit_field_id::LIGHT_COLOR_RGBA
+            | edit_field_id::LIGHT_RANGE
+            | edit_field_id::LIGHT_SPOT_ANGLES
+    )
+}
+
+/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + R1-4 Material/Light).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -96,7 +129,7 @@ pub fn known_field_id(field_id: u32) -> bool {
             | edit_field_id::POS_X
             | edit_field_id::POS_Y
             | edit_field_id::POS_Z
-    )
+    ) || is_material_or_light_field_id(field_id)
 }
 
 /// True when `field_id` is an Inspector world-position axis (x00f2).
@@ -146,5 +179,30 @@ mod tests {
         assert!(decode_f64(&f64::NAN.to_le_bytes()).is_none());
         assert!(known_field_id(edit_field_id::POS_X));
         assert_eq!(pos_field_axis(edit_field_id::POS_Y), Some(1));
+    }
+
+    #[test]
+    fn f32_and_material_light_field_ids_roundtrip() {
+        let enc = encode_f32(0.75);
+        assert_eq!(decode_f32(&enc), Some(0.75));
+        assert_eq!(hash_f32(0.75), field_value_hash(&enc));
+        assert!(decode_f32(&f32::NAN.to_le_bytes()).is_none());
+        assert!(decode_f32(&f32::INFINITY.to_le_bytes()).is_none());
+        assert!(decode_f32(&[0u8; 3]).is_none());
+
+        for id in [
+            edit_field_id::MATERIAL_SHADER,
+            edit_field_id::MATERIAL_METALLIC,
+            edit_field_id::MATERIAL_ROUGHNESS,
+            edit_field_id::MATERIAL_EMISSIVE_RGBA,
+            edit_field_id::LIGHT_KIND,
+            edit_field_id::LIGHT_COLOR_RGBA,
+            edit_field_id::LIGHT_RANGE,
+            edit_field_id::LIGHT_SPOT_ANGLES,
+        ] {
+            assert!(known_field_id(id), "expected known_field_id({id})");
+            assert!(is_material_or_light_field_id(id));
+            assert!(!is_pos_field_id(id));
+        }
     }
 }

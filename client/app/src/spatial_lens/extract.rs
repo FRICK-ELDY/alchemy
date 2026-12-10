@@ -171,9 +171,105 @@ const TRANSFORM_READY_DESC: crate::spatial_lens::property_schema::PropertyDescri
 const TRANSFORM_SCHEMA: &[crate::spatial_lens::property_schema::PropertyDescriptor] =
     &[TRANSFORM_POS_DESC, TRANSFORM_READY_DESC];
 
+/// Inspector binding IDs for Material component properties (R1-4; MSB `0x8000_0000` set).
+pub const INSPECT_FIELD_MAT_SHADER: u32 = 0x8000_0100;
+pub const INSPECT_FIELD_MAT_METALLIC: u32 = 0x8000_0101;
+pub const INSPECT_FIELD_MAT_ROUGHNESS: u32 = 0x8000_0102;
+pub const INSPECT_FIELD_MAT_EMISSIVE: u32 = 0x8000_0110;
+
+/// Built-in Material component schema descriptors (R1-4).
+pub const MATERIAL_SCHEMA: &[crate::spatial_lens::property_schema::PropertyDescriptor] = &[
+    crate::spatial_lens::property_schema::PropertyDescriptor {
+        binding_base: INSPECT_FIELD_MAT_SHADER,
+        label: "Shader",
+        kind: crate::spatial_lens::property_schema::PropertyKind::Enum {
+            variants: &["PBS", "Toon"],
+        },
+        edit_field_ids: &[alchemy_protocol::edit_field_id::MATERIAL_SHADER],
+    },
+    crate::spatial_lens::property_schema::PropertyDescriptor {
+        binding_base: INSPECT_FIELD_MAT_METALLIC,
+        label: "Metal",
+        kind: crate::spatial_lens::property_schema::PropertyKind::Float {
+            decimals: 2,
+            min: 0.0,
+            max: 1.0,
+        },
+        edit_field_ids: &[alchemy_protocol::edit_field_id::MATERIAL_METALLIC],
+    },
+    crate::spatial_lens::property_schema::PropertyDescriptor {
+        binding_base: INSPECT_FIELD_MAT_ROUGHNESS,
+        label: "Rough",
+        kind: crate::spatial_lens::property_schema::PropertyKind::Float {
+            decimals: 2,
+            min: 0.04,
+            max: 1.0,
+        },
+        edit_field_ids: &[alchemy_protocol::edit_field_id::MATERIAL_ROUGHNESS],
+    },
+    crate::spatial_lens::property_schema::PropertyDescriptor {
+        binding_base: INSPECT_FIELD_MAT_EMISSIVE,
+        label: "Emissive",
+        kind: crate::spatial_lens::property_schema::PropertyKind::Color,
+        edit_field_ids: &[
+            alchemy_protocol::edit_field_id::MATERIAL_EMISSIVE_RGBA,
+            alchemy_protocol::edit_field_id::MATERIAL_EMISSIVE_RGBA,
+            alchemy_protocol::edit_field_id::MATERIAL_EMISSIVE_RGBA,
+            alchemy_protocol::edit_field_id::MATERIAL_EMISSIVE_RGBA,
+        ],
+    },
+];
+
+/// Inspector binding IDs for Light component properties (R1-4; MSB `0x8000_0000` set).
+pub const INSPECT_FIELD_LIGHT_KIND: u32 = 0x8000_0200;
+pub const INSPECT_FIELD_LIGHT_RANGE: u32 = 0x8000_0201;
+pub const INSPECT_FIELD_LIGHT_COLOR: u32 = 0x8000_0210;
+
+/// Built-in Light component schema descriptors (R1-4).
+pub const LIGHT_SCHEMA: &[crate::spatial_lens::property_schema::PropertyDescriptor] = &[
+    crate::spatial_lens::property_schema::PropertyDescriptor {
+        binding_base: INSPECT_FIELD_LIGHT_KIND,
+        label: "Light",
+        kind: crate::spatial_lens::property_schema::PropertyKind::Enum {
+            variants: &["None", "Dir", "Point", "Spot"],
+        },
+        edit_field_ids: &[alchemy_protocol::edit_field_id::LIGHT_KIND],
+    },
+    crate::spatial_lens::property_schema::PropertyDescriptor {
+        binding_base: INSPECT_FIELD_LIGHT_RANGE,
+        label: "Range",
+        kind: crate::spatial_lens::property_schema::PropertyKind::Float {
+            decimals: 2,
+            min: 0.1,
+            max: 500.0,
+        },
+        edit_field_ids: &[alchemy_protocol::edit_field_id::LIGHT_RANGE],
+    },
+    crate::spatial_lens::property_schema::PropertyDescriptor {
+        binding_base: INSPECT_FIELD_LIGHT_COLOR,
+        label: "LColor",
+        kind: crate::spatial_lens::property_schema::PropertyKind::Color,
+        edit_field_ids: &[
+            alchemy_protocol::edit_field_id::LIGHT_COLOR_RGBA,
+            alchemy_protocol::edit_field_id::LIGHT_COLOR_RGBA,
+            alchemy_protocol::edit_field_id::LIGHT_COLOR_RGBA,
+            alchemy_protocol::edit_field_id::LIGHT_COLOR_RGBA,
+        ],
+    },
+];
+
 /// Map Inspector binding → `edit_field_id::POS_*` (readiness is not editable).
 pub fn decode_inspector_pos_binding(binding: u32) -> Option<u32> {
     crate::spatial_lens::property_schema::decode_schema_edit_field(TRANSFORM_SCHEMA, binding)
+}
+
+/// Map any Inspector binding (Transform / Material / Light) → wire `edit_field_id::*` (R1-4).
+#[allow(dead_code)] // Consumed by Inspector component panels.
+pub fn decode_inspector_field_binding(binding: u32) -> Option<u32> {
+    use crate::spatial_lens::property_schema::decode_schema_edit_field;
+    decode_schema_edit_field(TRANSFORM_SCHEMA, binding)
+        .or_else(|| decode_schema_edit_field(MATERIAL_SCHEMA, binding))
+        .or_else(|| decode_schema_edit_field(LIGHT_SCHEMA, binding))
 }
 
 /// Axis index 0..2 for an Inspector POS binding.
@@ -1089,5 +1185,64 @@ mod tests {
         let along = center.dot(forward);
         assert!((along - 1.4).abs() < 1e-3, "along={along}");
         assert!(state.world_matrix.is_finite());
+    }
+
+    #[test]
+    fn material_and_light_schemas_decode_to_protocol_edit_field_ids() {
+        use alchemy_protocol::edit_field_id;
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_POS_X),
+            Some(edit_field_id::POS_X)
+        );
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_MAT_SHADER),
+            Some(edit_field_id::MATERIAL_SHADER)
+        );
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_MAT_METALLIC),
+            Some(edit_field_id::MATERIAL_METALLIC)
+        );
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_MAT_ROUGHNESS),
+            Some(edit_field_id::MATERIAL_ROUGHNESS)
+        );
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_MAT_EMISSIVE + 2),
+            Some(edit_field_id::MATERIAL_EMISSIVE_RGBA)
+        );
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_LIGHT_KIND),
+            Some(edit_field_id::LIGHT_KIND)
+        );
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_LIGHT_RANGE),
+            Some(edit_field_id::LIGHT_RANGE)
+        );
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_LIGHT_COLOR + 3),
+            Some(edit_field_id::LIGHT_COLOR_RGBA)
+        );
+        assert_eq!(decode_inspector_field_binding(INSPECT_FIELD_READY), None);
+        // Out-of-range offsets must not match.
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_MAT_EMISSIVE + 4),
+            None
+        );
+        assert_eq!(
+            decode_inspector_field_binding(INSPECT_FIELD_LIGHT_COLOR + 4),
+            None
+        );
+        // Inspector bindings must never collide with hierarchy row bindings (MSB 0x8000_0000).
+        for id in [
+            INSPECT_FIELD_MAT_SHADER,
+            INSPECT_FIELD_MAT_METALLIC,
+            INSPECT_FIELD_MAT_ROUGHNESS,
+            INSPECT_FIELD_MAT_EMISSIVE,
+            INSPECT_FIELD_LIGHT_KIND,
+            INSPECT_FIELD_LIGHT_RANGE,
+            INSPECT_FIELD_LIGHT_COLOR,
+        ] {
+            assert_eq!(decode_hierarchy_binding(id), None);
+        }
     }
 }

@@ -962,6 +962,77 @@ fn apply_set_field(
             }
             PropValue::Bytes(hex.into_bytes())
         }
+        alchemy_protocol::edit_field_id::MATERIAL_SHADER => {
+            let Some(kind) = decode_flags(&f.value).filter(|&k| k <= 1) else {
+                return Ok((
+                    Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                    None,
+                ));
+            };
+            PropValue::U32(kind)
+        }
+        alchemy_protocol::edit_field_id::MATERIAL_METALLIC => {
+            let Some(v) =
+                alchemy_protocol::decode_f32(&f.value).filter(|v| (0.0..=1.0).contains(v))
+            else {
+                return Ok((
+                    Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                    None,
+                ));
+            };
+            PropValue::F32(v)
+        }
+        alchemy_protocol::edit_field_id::MATERIAL_ROUGHNESS => {
+            let Some(v) =
+                alchemy_protocol::decode_f32(&f.value).filter(|v| (0.04..=1.0).contains(v))
+            else {
+                return Ok((
+                    Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                    None,
+                ));
+            };
+            PropValue::F32(v)
+        }
+        alchemy_protocol::edit_field_id::MATERIAL_EMISSIVE_RGBA
+        | alchemy_protocol::edit_field_id::LIGHT_COLOR_RGBA => {
+            let Some(rgba) = decode_color_rgba(&f.value).filter(|c| c.iter().all(|&v| v >= 0.0))
+            else {
+                return Ok((
+                    Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                    None,
+                ));
+            };
+            PropValue::F32x4(rgba)
+        }
+        alchemy_protocol::edit_field_id::LIGHT_SPOT_ANGLES => {
+            let Some(a) = decode_color_rgba(&f.value).filter(|a| {
+                (-1.0..=1.0).contains(&a[0]) && (-1.0..=1.0).contains(&a[1]) && a[0] >= a[1]
+            }) else {
+                return Ok((
+                    Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                    None,
+                ));
+            };
+            PropValue::F32x4(a)
+        }
+        alchemy_protocol::edit_field_id::LIGHT_KIND => {
+            let Some(kind) = decode_flags(&f.value).filter(|&k| k <= 3) else {
+                return Ok((
+                    Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                    None,
+                ));
+            };
+            PropValue::U32(kind)
+        }
+        alchemy_protocol::edit_field_id::LIGHT_RANGE => {
+            let Some(v) = alchemy_protocol::decode_f32(&f.value).filter(|&r| r > 0.0) else {
+                return Ok((
+                    Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+                    None,
+                ));
+            };
+            PropValue::F32(v)
+        }
         _ => {
             return Ok((
                 Some(reject_commit(proposal, edit_reject::OP_UNSUPPORTED, tip)),
@@ -1753,5 +1824,132 @@ mod tests {
             classify_ops(&other_entity).err(),
             Some(edit_reject::OPS_COUNT)
         );
+    }
+
+    #[test]
+    fn material_and_light_set_field_apply_and_validate() {
+        use alchemy_protocol::{
+            edit_field_id, encode_f32, encode_flags, hash_f32, hash_flags, EditSetField,
+        };
+        let key = generate_signing_key();
+        let live = crate::live_edit::new_shared_live_edit();
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(10, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+        }
+        let mk_proposal = |op_id: u64, op: EditSetField| {
+            let mut p = EditProposal {
+                session_pub: public_key_bytes(&key),
+                control_seq: op_id,
+                base_scene_rev: 0,
+                op_id,
+                ops: vec![EditOp {
+                    op: Some(Op::SetField(op)),
+                }],
+                sig: vec![],
+                room_id: "local".into(),
+            };
+            sign_edit_proposal(&key, &mut p);
+            p
+        };
+
+        // Apply MATERIAL_METALLIC from default 0.0 -> 0.85.
+        let p_metal = mk_proposal(
+            1,
+            EditSetField {
+                entity_id: 10,
+                field_id: edit_field_id::MATERIAL_METALLIC,
+                value: encode_f32(0.85).to_vec(),
+                expected_value_hash: hash_f32(0.0).to_vec(),
+            },
+        );
+        let (rej, ready) = apply_set_field(
+            &p_metal,
+            match &p_metal.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        assert!(rej.is_none());
+        assert!(ready.is_some());
+        {
+            let led = live.lock().unwrap();
+            assert_eq!(
+                led.property_of(10, edit_field_id::MATERIAL_METALLIC),
+                Some(&alchemy_shared_sim::scene_store::PropValue::F32(0.85))
+            );
+        }
+
+        // Reject out-of-range MATERIAL_SHADER (> 1) with PAYLOAD.
+        let p_bad_shader = mk_proposal(
+            2,
+            EditSetField {
+                entity_id: 10,
+                field_id: edit_field_id::MATERIAL_SHADER,
+                value: encode_flags(99).to_vec(),
+                expected_value_hash: hash_flags(0).to_vec(),
+            },
+        );
+        let (rej, ready) = apply_set_field(
+            &p_bad_shader,
+            match &p_bad_shader.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        assert_eq!(rej.unwrap().reject_reason, edit_reject::PAYLOAD);
+        assert!(ready.is_none());
+
+        // Reject non-positive LIGHT_RANGE (<= 0.0) with PAYLOAD.
+        let p_bad_range = mk_proposal(
+            3,
+            EditSetField {
+                entity_id: 10,
+                field_id: edit_field_id::LIGHT_RANGE,
+                value: encode_f32(0.0).to_vec(),
+                expected_value_hash: hash_f32(10.0).to_vec(),
+            },
+        );
+        let (rej, ready) = apply_set_field(
+            &p_bad_range,
+            match &p_bad_range.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        assert_eq!(rej.unwrap().reject_reason, edit_reject::PAYLOAD);
+        assert!(ready.is_none());
+
+        // Reject out-of-range MATERIAL_ROUGHNESS (< 0.04) with PAYLOAD (no silent clamp).
+        let p_bad_rough = mk_proposal(
+            4,
+            EditSetField {
+                entity_id: 10,
+                field_id: edit_field_id::MATERIAL_ROUGHNESS,
+                value: encode_f32(0.0).to_vec(),
+                expected_value_hash: hash_f32(0.5).to_vec(),
+            },
+        );
+        let (rej, ready) = apply_set_field(
+            &p_bad_rough,
+            match &p_bad_rough.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        assert_eq!(rej.unwrap().reject_reason, edit_reject::PAYLOAD);
+        assert!(ready.is_none());
     }
 }
