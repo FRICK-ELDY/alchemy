@@ -260,18 +260,54 @@ where
         u64,
     ) -> alchemy_protocol::EditProposal,
 {
+    publish_signed_edit_inner(shared, zenoh, pending_op, None, build_proposal)
+}
+
+fn publish_signed_edit_inner<F>(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    pending_op: Option<PendingEditOp>,
+    undo_flight: Option<(
+        crate::spatial_lens::undo_stack::UndoFlightKind,
+        crate::spatial_lens::undo_stack::UndoRecord,
+    )>,
+    build_proposal: F,
+) -> Result<u64>
+where
+    F: FnOnce(
+        &mut crate::intent_session::IntentSession,
+        &str,
+        u64,
+    ) -> alchemy_protocol::EditProposal,
+{
+    let rollback_flight = |flight: Option<(
+        crate::spatial_lens::undo_stack::UndoFlightKind,
+        crate::spatial_lens::undo_stack::UndoRecord,
+    )>| {
+        if let Some((kind, rec)) = flight {
+            let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
+            match kind {
+                crate::spatial_lens::undo_stack::UndoFlightKind::Undo => stack.push_undo(rec),
+                crate::spatial_lens::undo_stack::UndoFlightKind::Redo => stack.push_redo(rec),
+            }
+        }
+    };
     let Some(wire_cap) = shared.wire_cap() else {
+        rollback_flight(undo_flight);
         return Err(anyhow!("no wire_cap"));
     };
     let Some((room_key, room_key_epoch)) = shared.live_room_aead() else {
+        rollback_flight(undo_flight);
         return Err(anyhow!("room_key missing"));
     };
     let room_id = shared.get_room_id();
     let proposal = {
         let Ok(mut gate) = shared.intent_session.lock() else {
+            rollback_flight(undo_flight);
             return Err(anyhow!("intent_session lock failed"));
         };
         let Some(intent) = gate.as_mut() else {
+            rollback_flight(undo_flight);
             return Err(anyhow!("Intent session required"));
         };
         let base_scene_rev = shared
@@ -291,6 +327,14 @@ where
             .unwrap_or_else(|e| e.into_inner())
             .push(op_id, op);
     }
+    let has_undo_flight = undo_flight.is_some();
+    if let Some((kind, rec)) = undo_flight {
+        shared
+            .undo_stack
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_in_flight(op_id, kind, rec);
+    }
     if let Err(err) = publish_edit_proposal(
         zenoh,
         room_id.as_ref(),
@@ -305,6 +349,13 @@ where
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(op_id);
+        }
+        if has_undo_flight {
+            shared
+                .undo_stack
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .rollback_in_flight(op_id);
         }
         return Err(err);
     }
@@ -438,6 +489,118 @@ pub fn publish_set_component_field(
             )
         },
     )
+}
+
+fn publish_undo_or_redo_step(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    kind: crate::spatial_lens::undo_stack::UndoFlightKind,
+    rec: crate::spatial_lens::undo_stack::UndoRecord,
+    value: PropValue,
+    expected_hash: [u8; 32],
+) -> Result<()> {
+    let expected_vec = expected_hash.to_vec();
+    let bytes = match validate_and_encode_client_field(rec.field_id, &value, &expected_vec) {
+        Ok(b) => b,
+        Err(err) => {
+            let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
+            match kind {
+                crate::spatial_lens::undo_stack::UndoFlightKind::Undo => stack.push_undo(rec),
+                crate::spatial_lens::undo_stack::UndoFlightKind::Redo => stack.push_redo(rec),
+            }
+            return Err(err);
+        }
+    };
+    let entity_id = rec.entity_id;
+    let component_id = rec.component_id;
+    let field_id = rec.field_id;
+    let pending_op = if component_id > 0 {
+        PendingEditOp::SetComponentField {
+            entity_id,
+            component_id,
+            field_id,
+            value,
+        }
+    } else {
+        PendingEditOp::SetNodeField {
+            entity_id,
+            field_id,
+            value,
+        }
+    };
+    let res = publish_signed_edit_inner(
+        shared,
+        zenoh,
+        Some(pending_op),
+        Some((kind, rec)),
+        |intent, room_id, base_rev| {
+            if component_id > 0 {
+                intent.sign_edit_set_component_field(
+                    room_id,
+                    base_rev,
+                    entity_id,
+                    component_id,
+                    field_id,
+                    bytes,
+                    expected_vec,
+                )
+            } else {
+                intent.sign_edit_set_field(
+                    room_id,
+                    base_rev,
+                    entity_id,
+                    field_id,
+                    bytes,
+                    expected_vec,
+                )
+            }
+        },
+    );
+    res.map(|_| ())
+}
+
+/// Dispatch one collaborative Undo via 32-byte CAS `EditSetField` (S9).
+pub fn publish_undo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'static str> {
+    use crate::spatial_lens::undo_stack::UndoFlightKind;
+    let popped = shared
+        .undo_stack
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pop_undo();
+    let Some((rec, restore_val, expected_hash)) = popped else {
+        return Ok("Nothing to Undo");
+    };
+    publish_undo_or_redo_step(
+        shared,
+        zenoh,
+        UndoFlightKind::Undo,
+        rec,
+        restore_val,
+        expected_hash,
+    )?;
+    Ok("Undo sent")
+}
+
+/// Dispatch one collaborative Redo via 32-byte CAS `EditSetField` (S9).
+pub fn publish_redo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'static str> {
+    use crate::spatial_lens::undo_stack::UndoFlightKind;
+    let popped = shared
+        .undo_stack
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pop_redo();
+    let Some((rec, reapply_val, expected_hash)) = popped else {
+        return Ok("Nothing to Redo");
+    };
+    publish_undo_or_redo_step(
+        shared,
+        zenoh,
+        UndoFlightKind::Redo,
+        rec,
+        reapply_val,
+        expected_hash,
+    )?;
+    Ok("Redo sent")
 }
 
 /// Sign + put node-level `EditSetField` (`component_id == 0`) on `…/edit` and record

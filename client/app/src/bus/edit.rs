@@ -24,6 +24,41 @@ use crate::scene::SharedState;
 
 const EDIT_GAP_SNAPSHOT_COOLDOWN: Duration = Duration::from_millis(500);
 
+fn note_undo_commit(shared: &SharedState, commit: &EditCommit, accepted: bool) {
+    use crate::spatial_lens::undo_stack::UndoFlightKind;
+    let kind = shared
+        .undo_stack
+        .lock()
+        .ok()
+        .and_then(|mut s| s.resolve_in_flight(commit.op_id, accepted, commit.reject_reason));
+    let Some(kind) = kind else {
+        return;
+    };
+    let verb = match kind {
+        UndoFlightKind::Undo => "Undo",
+        UndoFlightKind::Redo => "Redo",
+    };
+    let msg = if accepted {
+        format!("{verb} applied")
+    } else {
+        match commit.reject_reason {
+            alchemy_protocol::edit_reject::STALE_PRECONDITION => {
+                format!("{verb} conflict (modified by peer)")
+            }
+            alchemy_protocol::edit_reject::AUTH => {
+                format!("{verb} forbidden (locked or view-only)")
+            }
+            alchemy_protocol::edit_reject::SOFT_LEASE => {
+                format!("{verb} blocked (peer editing)")
+            }
+            _ => format!("{verb} rejected"),
+        }
+    };
+    if let Ok(mut slot) = shared.undo_status.lock() {
+        *slot = Some(msg);
+    }
+}
+
 fn note_soft_lease_hint(shared: &SharedState, commit: &EditCommit) {
     let Ok(mut table) = shared.soft_lease_hints.lock() else {
         return;
@@ -106,6 +141,7 @@ pub fn spawn_edit_commit_subscriber(
                     };
                     note_save_commit(&shared, &commit, true);
                     note_spawn_commit(&shared, &commit, true);
+                    note_undo_commit(&shared, &commit, true);
                     apply_edit_commit_to_mirror(
                         &shared.scene_store,
                         &shared.pending_edits,
@@ -132,6 +168,7 @@ pub fn spawn_edit_commit_subscriber(
                     };
                     note_save_commit(&shared, &commit, false);
                     note_spawn_commit(&shared, &commit, false);
+                    note_undo_commit(&shared, &commit, false);
                     apply_edit_commit_to_mirror(
                         &shared.scene_store,
                         &shared.pending_edits,

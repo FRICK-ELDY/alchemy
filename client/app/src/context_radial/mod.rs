@@ -41,6 +41,8 @@ pub enum HandSide {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextItemId {
     Save,
+    Undo,
+    Redo,
 }
 
 #[derive(Clone, Debug)]
@@ -236,13 +238,14 @@ impl ContextRadialState {
                 if let Some(ev) = self.fire_item(i) {
                     return ev;
                 }
-                // Disabled Arc: still tell the user why Save did nothing.
-                if self
-                    .items
-                    .get(i)
-                    .is_some_and(|it| matches!(it.id, ContextItemId::Save) && !it.enabled)
-                {
-                    self.set_status("Save needs Live + held mesh (blake3)");
+                // Disabled Arc: still tell the user why the action did nothing.
+                if let Some(it) = self.items.get(i).filter(|it| !it.enabled) {
+                    let msg = match it.id {
+                        ContextItemId::Save => "Save needs Live + held mesh (blake3)",
+                        ContextItemId::Undo => "Nothing to Undo",
+                        ContextItemId::Redo => "Nothing to Redo",
+                    };
+                    self.set_status(msg);
                 }
             }
         }
@@ -281,11 +284,45 @@ pub fn pointer_left_menu(px: f32, py: f32, canvas_w: f32, canvas_h: f32) -> bool
     r > outer * MENU_LEAVE_PAD
 }
 
+/// Build context radial items from grab state + collaborative Undo / Redo availability (S9).
+///
+/// - `Undo` / `Redo` are always present on the ring (`close_on_press: false` for repeated steps).
+/// - `Save` is included only while grabbing (`Some(save_enabled)` · #408).
+pub fn build_items_with_history(
+    grab_save_enabled: Option<bool>,
+    can_undo: bool,
+    can_redo: bool,
+) -> Vec<ContextItem> {
+    let mut items = Vec::with_capacity(3);
+    if let Some(save_enabled) = grab_save_enabled {
+        items.push(ContextItem {
+            id: ContextItemId::Save,
+            label: "Save",
+            enabled: save_enabled,
+            close_on_press: false,
+        });
+    }
+    items.push(ContextItem {
+        id: ContextItemId::Undo,
+        label: "Undo",
+        enabled: can_undo,
+        close_on_press: false,
+    });
+    items.push(ContextItem {
+        id: ContextItemId::Redo,
+        label: "Redo",
+        enabled: can_redo,
+        close_on_press: false,
+    });
+    items
+}
+
 /// Build context radial items from the grab state.
 ///
 /// - `None` (not grabbing): no items, so `Save` is hidden (#408).
 /// - `Some(save_enabled)` (grabbing): `Save` with `enabled` = whether the held target is
 ///   Drive-saveable (`close_on_press: false` so HTTP failures stay visible on the ring).
+#[cfg(test)]
 pub fn build_items(grab_save_enabled: Option<bool>) -> Vec<ContextItem> {
     let Some(save_enabled) = grab_save_enabled else {
         return Vec::new();
@@ -669,5 +706,31 @@ mod tests {
         // Same item count, but Save becomes disabled: hover must not point at a disabled item.
         s.set_items(build_items(Some(false)));
         assert!(s.hover.is_none());
+    }
+
+    #[test]
+    fn radial_menu_exposes_undo_and_redo_items_and_fires_when_enabled() {
+        let mut s = ContextRadialState::default();
+        s.canvas_w = 960.0;
+        s.canvas_h = 540.0;
+        s.open = true;
+        // Not grabbing: 2 sectors (Undo at index 0 = top/right, Redo at index 1 = bottom/left).
+        s.set_items(build_items_with_history(None, true, false));
+        assert_eq!(s.items.len(), 2);
+        assert_eq!(s.items[0].id, ContextItemId::Undo);
+        assert!(s.items[0].enabled);
+        assert_eq!(s.items[1].id, ContextItemId::Redo);
+        assert!(!s.items[1].enabled);
+
+        // Press & release on sector 0 (Undo) fires Undo and keeps radial open for repeated steps.
+        s.set_pointer(480.0 + 120.0, 270.0);
+        s.primary_down = true;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        s.primary_down = false;
+        assert_eq!(
+            s.tick_interaction(),
+            ContextEvent::Fired(ContextItemId::Undo)
+        );
+        assert!(s.open, "Undo must keep context radial open");
     }
 }

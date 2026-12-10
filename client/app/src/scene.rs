@@ -722,6 +722,12 @@ pub struct SharedState {
     pub scene_store: alchemy_shared_sim::SceneStoreSnapshot,
     /// In-flight client edits awaiting host `EditCommit` (S2; Published non-pollution).
     pub pending_edits: Mutex<crate::pending_edits::PendingEditOverlay>,
+    /// Local collaborative Undo / Redo stack with 32-byte CAS preconditions (S9).
+    pub undo_stack: Mutex<crate::spatial_lens::undo_stack::UndoStack>,
+    /// Latest Undo / Redo status message surfaced on the Context Radial (S9).
+    pub undo_status: Mutex<Option<String>>,
+    /// Queued XR Context Radial Undo / Redo requests drained by the Zenoh-owning App loop (S9).
+    pub undo_requests: Mutex<Vec<crate::spatial_lens::undo_stack::UndoFlightKind>>,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
     /// Keyed by `local_user_root` id so Presence races cannot serve a stale anchor.
     pub(crate) eye_pose_cache: Mutex<Option<(u32, EntityPose)>>,
@@ -1492,12 +1498,21 @@ impl SharedState {
         });
     }
 
-    /// Clear [`Self::scene_store`] and [`Self::pending_edits`] on room leave or host generation switch.
+    /// Clear [`Self::scene_store`], [`Self::pending_edits`], and [`Self::undo_stack`] on room leave or host generation switch.
     pub fn reset_scene_store_mirror(&self) {
         self.scene_store
             .publish(alchemy_shared_sim::SceneStore::new());
         if let Ok(mut pending) = self.pending_edits.lock() {
             pending.clear();
+        }
+        if let Ok(mut undo) = self.undo_stack.lock() {
+            undo.clear();
+        }
+        if let Ok(mut status) = self.undo_status.lock() {
+            *status = None;
+        }
+        if let Ok(mut reqs) = self.undo_requests.lock() {
+            reqs.clear();
         }
     }
 
