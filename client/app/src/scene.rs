@@ -1475,7 +1475,7 @@ impl SharedState {
                     ts,
                     node: e.entity_id,
                     prop_key: edit_field_id::COLOR_RGBA,
-                    value: PropValue::F32x4(scene_entry_color_rgba(e)),
+                    value: PropValue::F32x4(scene_entry_color_rgba(e).into()),
                 });
                 if let Some(value) =
                     blake3_spec.and_then(|spec| spec.decode_and_validate(e.blake3.as_bytes()))

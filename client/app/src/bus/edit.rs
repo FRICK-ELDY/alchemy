@@ -106,7 +106,12 @@ pub fn spawn_edit_commit_subscriber(
                     };
                     note_save_commit(&shared, &commit, true);
                     note_spawn_commit(&shared, &commit, true);
-                    apply_edit_commit_to_mirror(&shared, &commit, is_new_rev);
+                    apply_edit_commit_to_mirror(
+                        &shared.scene_store,
+                        &shared.pending_edits,
+                        &commit,
+                        is_new_rev,
+                    );
                     note_soft_lease_hint(&shared, &commit);
                     log::info!(
                         "EditCommit accepted op_id={} scene_rev={} lease_holder={}",
@@ -127,7 +132,12 @@ pub fn spawn_edit_commit_subscriber(
                     };
                     note_save_commit(&shared, &commit, false);
                     note_spawn_commit(&shared, &commit, false);
-                    apply_edit_commit_to_mirror(&shared, &commit, false);
+                    apply_edit_commit_to_mirror(
+                        &shared.scene_store,
+                        &shared.pending_edits,
+                        &commit,
+                        false,
+                    );
                     note_soft_lease_hint(&shared, &commit);
                     log::info!(
                         "EditCommit rejected op_id={} reason={} scene_rev={} lease_holder={} hint={hint}",
@@ -269,7 +279,8 @@ fn note_spawn_commit(shared: &SharedState, commit: &EditCommit, accepted: bool) 
 /// - On `accepted == false`: drops `commit.op_id` from `pending_edits` so UI and
 ///   rendering automatically roll back to the confirmed `SceneStore` generation.
 pub(crate) fn apply_edit_commit_to_mirror(
-    shared: &SharedState,
+    scene_store: &alchemy_shared_sim::SceneStoreSnapshot,
+    pending_edits: &std::sync::Mutex<crate::pending_edits::PendingEditOverlay>,
     commit: &EditCommit,
     is_new_rev: bool,
 ) {
@@ -277,8 +288,7 @@ pub(crate) fn apply_edit_commit_to_mirror(
     use alchemy_shared_sim::{lookup_field_spec, CrdtOp, OpTimestamp};
 
     if !commit.accepted {
-        shared
-            .pending_edits
+        pending_edits
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(commit.op_id);
@@ -286,7 +296,7 @@ pub(crate) fn apply_edit_commit_to_mirror(
     }
 
     if is_new_rev && !commit.ops.is_empty() {
-        shared.scene_store.update_if_changed(|store| {
+        scene_store.update_if_changed(|store| {
             let mut changed = false;
             for edit_op in &commit.ops {
                 let Some(ref op) = edit_op.op else {
@@ -343,8 +353,7 @@ pub(crate) fn apply_edit_commit_to_mirror(
         });
     }
 
-    shared
-        .pending_edits
+    pending_edits
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(commit.op_id);
@@ -353,13 +362,12 @@ pub(crate) fn apply_edit_commit_to_mirror(
 #[cfg(test)]
 mod tests {
     use super::{apply_edit_commit_to_mirror, edit_scene_rev_gap_from_prev, spawn_reject_status};
-    use crate::pending_edits::PendingEditOp;
-    use crate::scene::SharedState;
+    use crate::pending_edits::{PendingEditOp, PendingEditOverlay};
     use alchemy_protocol::edit_op::Op;
     use alchemy_protocol::{
-        edit_field_id, encode_f32, encode_flags, EditCommit, EditOp, EditSetField, SceneEntry,
+        edit_field_id, encode_f32, encode_flags, EditCommit, EditOp, EditSetField,
     };
-    use alchemy_shared_sim::PropValue;
+    use alchemy_shared_sim::{CrdtOp, OpTimestamp, PropValue, SceneStore, SceneStoreSnapshot};
     use std::sync::Mutex;
 
     #[test]
@@ -397,17 +405,11 @@ mod tests {
 
     #[test]
     fn accept_commit_publishes_mirror_and_clears_pending() {
-        let shared = SharedState::default();
-        shared.seed_scene_store_from_manifest(&[SceneEntry {
-            entity_id: 10,
-            flags: 0,
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 1.0,
-            ..Default::default()
-        }]);
-        shared.pending_edits.lock().unwrap().push(
+        let mut init = SceneStore::new();
+        assert!(init.seed_node(10, None));
+        let scene_store = SceneStoreSnapshot::new(init);
+        let pending_edits = Mutex::new(PendingEditOverlay::default());
+        pending_edits.lock().unwrap().push(
             77,
             PendingEditOp::SetNodeField {
                 entity_id: 10,
@@ -416,7 +418,7 @@ mod tests {
             },
         );
 
-        let before = shared.scene_store.load();
+        let before = scene_store.load();
         assert_eq!(before.property(10, edit_field_id::MATERIAL_METALLIC), None);
 
         let commit = EditCommit {
@@ -433,16 +435,16 @@ mod tests {
             }],
             ..Default::default()
         };
-        apply_edit_commit_to_mirror(&shared, &commit, true);
+        apply_edit_commit_to_mirror(&scene_store, &pending_edits, &commit, true);
 
         // Previous Arc remains isolated; new Arc has the confirmed value.
         assert_eq!(before.property(10, edit_field_id::MATERIAL_METALLIC), None);
-        let after = shared.scene_store.load();
+        let after = scene_store.load();
         assert_eq!(
             after.property(10, edit_field_id::MATERIAL_METALLIC),
             Some(&PropValue::F32(0.75))
         );
-        assert!(shared.pending_edits.lock().unwrap().is_empty());
+        assert!(pending_edits.lock().unwrap().is_empty());
 
         // Remote peer commit (op_id not in local pending_edits) also updates mirror.
         let remote_commit = EditCommit {
@@ -459,9 +461,9 @@ mod tests {
             }],
             ..Default::default()
         };
-        apply_edit_commit_to_mirror(&shared, &remote_commit, true);
+        apply_edit_commit_to_mirror(&scene_store, &pending_edits, &remote_commit, true);
         assert_eq!(
-            shared.scene_store.load().property(10, edit_field_id::FLAGS),
+            scene_store.load().property(10, edit_field_id::FLAGS),
             Some(&PropValue::U32(5))
         );
 
@@ -480,26 +482,26 @@ mod tests {
             }],
             ..Default::default()
         };
-        apply_edit_commit_to_mirror(&shared, &stale_commit, false);
+        apply_edit_commit_to_mirror(&scene_store, &pending_edits, &stale_commit, false);
         assert_eq!(
-            shared.scene_store.load().property(10, edit_field_id::FLAGS),
+            scene_store.load().property(10, edit_field_id::FLAGS),
             Some(&PropValue::U32(5))
         );
     }
 
     #[test]
     fn reject_commit_drops_pending_without_polluting_mirror() {
-        let shared = SharedState::default();
-        shared.seed_scene_store_from_manifest(&[SceneEntry {
-            entity_id: 10,
-            flags: 1,
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 1.0,
-            ..Default::default()
-        }]);
-        shared.pending_edits.lock().unwrap().push(
+        let mut init = SceneStore::new();
+        assert!(init.seed_node(10, None));
+        let _ = init.apply_sparse(CrdtOp::SetProperty {
+            ts: OpTimestamp::new(10, 0),
+            node: 10,
+            prop_key: edit_field_id::FLAGS,
+            value: PropValue::U32(1),
+        });
+        let scene_store = SceneStoreSnapshot::new(init);
+        let pending_edits = Mutex::new(PendingEditOverlay::default());
+        pending_edits.lock().unwrap().push(
             88,
             PendingEditOp::SetNodeField {
                 entity_id: 10,
@@ -515,11 +517,11 @@ mod tests {
             scene_rev: 1,
             ..Default::default()
         };
-        apply_edit_commit_to_mirror(&shared, &commit, false);
+        apply_edit_commit_to_mirror(&scene_store, &pending_edits, &commit, false);
 
         // Pending overlay is cleared (automatic rollback); confirmed mirror stays untouched.
-        assert!(shared.pending_edits.lock().unwrap().is_empty());
-        let mirror = shared.scene_store.load();
+        assert!(pending_edits.lock().unwrap().is_empty());
+        let mirror = scene_store.load();
         assert_eq!(
             mirror.property(10, edit_field_id::FLAGS),
             Some(&PropValue::U32(1))

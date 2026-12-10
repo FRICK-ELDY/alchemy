@@ -289,6 +289,8 @@ fn main() -> Result<()> {
         owned_prediction: Mutex::new(crate::owned_prediction::OwnedPrediction::new()),
         has_held_grab: AtomicBool::new(false),
         pending_local: crate::pending_local_ops::PendingLocalGate::new(),
+        scene_store: alchemy_shared_sim::SceneStoreSnapshot::default(),
+        pending_edits: Mutex::new(crate::pending_edits::PendingEditOverlay::default()),
         eye_pose_cache: Mutex::new(None),
     });
     // Sync AUTH/WORLD/ASSETS/ZENOH into process env for supervised host spawn.
