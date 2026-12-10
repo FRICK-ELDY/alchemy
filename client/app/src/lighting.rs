@@ -199,8 +199,16 @@ impl FrameLightsPacker {
         self.world = sanitized;
     }
 
+    /// Set primary directional light intensity (clamped to `>= 0.0`, non-finite → `0.0`).
+    pub fn set_dir_intensity(&mut self, intensity: f32) {
+        self.world.dir_color_intensity[3] = if intensity.is_finite() {
+            intensity.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
     /// Append one punctual light; returns `false` and truncates deterministically when full.
-    #[allow(dead_code)] // Consumed by R1-4 Light component sync & tests.
     pub fn push_punctual(&mut self, light: GpuPunctualLight) -> bool {
         if self.count >= MAX_PUNCTUAL_LIGHTS {
             return false;

@@ -72,9 +72,10 @@ use crate::spatial_lens::inspector_edit::{
     expected_hash_for_axis, publish_inspector_pos_commit, publish_inspector_pos_volatile,
 };
 use crate::spatial_lens::{
-    decode_hierarchy_binding, decode_inspector_pos_binding, pack_personal_lens,
-    place_in_front_of_eye, row_is_live, scrub_selected_row, HandLaserState, InteractionLaserConfig,
-    LaserCursorKind, QuadraticBezier3, SpatialLensGpu, SpatialLensState,
+    decode_hierarchy_binding, decode_inspector_pos_binding, is_inspector_mat_light_binding,
+    pack_personal_lens, place_in_front_of_eye, row_is_live, scrub_selected_row, HandLaserState,
+    InspectorScalarScrub, InteractionLaserConfig, LaserCursorKind, QuadraticBezier3,
+    SpatialLensGpu, SpatialLensState,
 };
 use crate::surface::hotswitch::DesktopRole;
 use crate::surface::xr::input::{
@@ -419,6 +420,7 @@ impl DesktopGpu {
 
         // Once per frame (not inside draw_world — XR shares that path per-eye).
         self.scene.sync_epoch_gpu(&mut encoder);
+        self.scene.apply_live_material_light(&lens.live_mat_light);
         self.scene.draw_world(
             &mut encoder,
             &frame_view,
@@ -1320,7 +1322,9 @@ impl App {
                     look_ray.dir
                 };
                 let kind = if self.spatial_lens.scrub.is_some()
+                    || self.spatial_lens.scalar_scrub.is_some()
                     || decode_inspector_pos_binding(self.spatial_lens.hovered_binding).is_some()
+                    || is_inspector_mat_light_binding(self.spatial_lens.hovered_binding)
                 {
                     LaserCursorKind::Slider
                 } else if self.spatial_lens.hovered_binding != 0 {
@@ -1572,6 +1576,50 @@ impl App {
     fn tick_inspector_scrub(&mut self, panel_hit: Option<([f32; 2], u32)>) {
         let rising = self.primary_down && !self.inspector_scrub_primary_was_down;
         self.inspector_scrub_primary_was_down = self.primary_down;
+
+        // R1-5: live Material / Light Enum click & Float scalar scrub.
+        if self.primary_down {
+            if self.spatial_lens.scalar_scrub.is_none()
+                && self.spatial_lens.scrub.is_none()
+                && rising
+            {
+                if let Some((uv, binding)) = panel_hit {
+                    let selected_entity = self
+                        .spatial_lens
+                        .selected_row
+                        .and_then(|row| entity_id_for_row(&self.shared.epoch, row));
+                    if self
+                        .spatial_lens
+                        .live_mat_light
+                        .apply_enum_click(binding, selected_entity)
+                    {
+                        return;
+                    }
+                    if let Some(base_value) = self.spatial_lens.live_mat_light.scalar_value(binding)
+                    {
+                        self.spatial_lens.scalar_scrub = Some(InspectorScalarScrub {
+                            field_binding: binding,
+                            start_u: uv[0],
+                            base_value,
+                        });
+                        return;
+                    }
+                }
+            }
+            if let Some(s) = self.spatial_lens.scalar_scrub {
+                if let Some((uv, _)) = panel_hit {
+                    let du_px = uv[0] - s.start_u;
+                    self.spatial_lens.live_mat_light.apply_scalar_drag(
+                        s.field_binding,
+                        s.base_value,
+                        du_px,
+                    );
+                }
+                return;
+            }
+        } else {
+            self.spatial_lens.scalar_scrub = None;
+        }
 
         if self.primary_down {
             if self.spatial_lens.scrub.is_none() && rising {

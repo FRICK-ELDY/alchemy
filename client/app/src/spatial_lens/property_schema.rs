@@ -174,8 +174,16 @@ pub fn emit_schema_rows(
                 push_row_label(view, m, y, label_w, row.desc.label);
                 let text = variants.get(idx).copied().unwrap_or("?");
                 let rect = LayoutRect::new(field_x, y + 4.0, field_w, m.row_h - 8.0);
-                view.push_label_bound(
+                // Bind hit target on the backing pill; MSDF glyph labels always keep binding_id=0.
+                view.push_rect_bound(
                     row.desc.binding_base,
+                    rect,
+                    crate::system_ui::Color::rgba(1.0, 1.0, 1.0, 0.09),
+                    None,
+                    None,
+                );
+                view.push_label_bound(
+                    0,
                     rect,
                     LabelText::Static(text),
                     m.text_color,
@@ -346,8 +354,8 @@ mod tests {
             },
         );
         drop(view);
-        // 3 (Vec3) + 1 (Float) + 1 (Bool) + 1 (Enum) + 4 (Color) = 10 rows → 20 prims.
-        assert_eq!(layout.paint.prims.len(), 20);
+        // 3 (Vec3) + 1 (Float) + 1 (Bool) + 1 (Enum: label + hit pill + value) + 4 (Color) = 21 prims.
+        assert_eq!(layout.paint.prims.len(), 21);
         assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0002));
         assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0010));
         assert!(layout.paint.prims.iter().any(|p| p.key.0 == 0x8100_0020));

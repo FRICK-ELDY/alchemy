@@ -60,6 +60,106 @@ pub struct SoftLeaseChrome {
     pub is_mine: bool,
 }
 
+/// Live client-local Material / Light values driven by Inspector edits (R1-5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveMaterialLightState {
+    /// `0 = PBS`, `1 = Toon` (with Outline pass).
+    pub shader_kind: u32,
+    /// PBS metallic `[0.0, 1.0]`.
+    pub metallic: f32,
+    /// PBS roughness `[0.04, 1.0]`.
+    pub roughness: f32,
+    /// `0 = None`, `1 = Directional`, `2 = Point`, `3 = Spot`.
+    pub light_kind: u32,
+    /// Point / Spot range in meters `[0.5, 100.0]`.
+    pub light_range: f32,
+    /// Entity whose world position drives the Point / Spot light (None = fallback above origin).
+    pub light_entity_id: Option<u32>,
+}
+
+impl Default for LiveMaterialLightState {
+    fn default() -> Self {
+        Self {
+            shader_kind: 0,
+            metallic: 0.0,
+            roughness: 0.5,
+            light_kind: 1,
+            light_range: 12.0,
+            light_entity_id: None,
+        }
+    }
+}
+
+impl LiveMaterialLightState {
+    /// Handle click on an Enum binding (`Shader` / `Light`). Returns true if handled.
+    pub fn apply_enum_click(&mut self, binding: u32, selected_entity: Option<u32>) -> bool {
+        match binding {
+            INSPECT_FIELD_MAT_SHADER => {
+                self.shader_kind = (self.shader_kind + 1) % 2;
+                true
+            }
+            INSPECT_FIELD_LIGHT_KIND => {
+                self.light_kind = (self.light_kind + 1) % 4;
+                self.light_entity_id = if self.light_kind >= 2 {
+                    selected_entity
+                } else {
+                    None
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Read current scalar value for a Material / Light Float binding.
+    pub fn scalar_value(&self, binding: u32) -> Option<f32> {
+        match binding {
+            INSPECT_FIELD_MAT_METALLIC => Some(self.metallic),
+            INSPECT_FIELD_MAT_ROUGHNESS => Some(self.roughness),
+            INSPECT_FIELD_LIGHT_RANGE => Some(self.light_range),
+            _ => None,
+        }
+    }
+
+    /// Apply horizontal drag delta (in panel pixels) to a Material / Light Float binding.
+    pub fn apply_scalar_drag(&mut self, binding: u32, base_value: f32, du_px: f32) -> bool {
+        if !base_value.is_finite() || !du_px.is_finite() {
+            return false;
+        }
+        match binding {
+            INSPECT_FIELD_MAT_METALLIC => {
+                self.metallic = (base_value + du_px * 0.005).clamp(0.0, 1.0);
+                true
+            }
+            INSPECT_FIELD_MAT_ROUGHNESS => {
+                self.roughness = (base_value + du_px * 0.005).clamp(0.04, 1.0);
+                true
+            }
+            INSPECT_FIELD_LIGHT_RANGE => {
+                self.light_range = (base_value + du_px * 0.1).clamp(0.5, 100.0);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// In-flight horizontal scalar scrub for Material / Light Float fields (R1-5).
+#[derive(Clone, Copy, Debug)]
+pub struct InspectorScalarScrub {
+    pub field_binding: u32,
+    pub start_u: f32,
+    pub base_value: f32,
+}
+
+/// True when `binding` is a Material/Light Float slider binding editable by horizontal drag (R1-5).
+pub fn is_inspector_mat_light_binding(binding: u32) -> bool {
+    matches!(
+        binding,
+        INSPECT_FIELD_MAT_METALLIC | INSPECT_FIELD_MAT_ROUGHNESS | INSPECT_FIELD_LIGHT_RANGE
+    )
+}
+
 /// Personal spatial lens runtime (local only).
 #[derive(Debug)]
 pub struct SpatialLensState {
@@ -76,6 +176,10 @@ pub struct SpatialLensState {
     pub hovered_binding: u32,
     /// In-flight POS scrub (None when idle).
     pub scrub: Option<InspectorScrub>,
+    /// In-flight Material/Light scalar scrub (R1-5).
+    pub scalar_scrub: Option<InspectorScalarScrub>,
+    /// Live Material/Light parameters mirrored to SceneGpu every frame (R1-5).
+    pub live_mat_light: LiveMaterialLightState,
     /// SoftLease hint for current selection (None = unlocked / unknown).
     pub soft_lease: Option<SoftLeaseChrome>,
     /// Distance LOD hysteresis (x0104). Dash / head-lock boards do not use this.
@@ -99,6 +203,8 @@ impl Default for SpatialLensState {
             selected_row: None,
             hovered_binding: 0,
             scrub: None,
+            scalar_scrub: None,
+            live_mat_light: LiveMaterialLightState::default(),
             soft_lease: None,
             lod_level: 0,
             pack_view: AdaptedLayout::default(),
@@ -565,12 +671,22 @@ pub fn build_lens_view(
 
     if let Some(row_id) = state.selected_row {
         let draft = state.scrub.as_ref().filter(|s| s.row == row_id);
-        push_inspector_fields(&mut view, epoch, row_id, y, w, h, draft);
+        push_inspector_fields(
+            &mut view,
+            epoch,
+            row_id,
+            y,
+            w,
+            h,
+            draft,
+            &state.live_mat_light,
+        );
     }
 
     row_count
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_inspector_fields(
     view: &mut AdaptedViewBuilder<'_>,
     epoch: &EpochViewState,
@@ -579,6 +695,7 @@ fn push_inspector_fields(
     width_px: f32,
     height_px: f32,
     draft: Option<&InspectorScrub>,
+    live: &LiveMaterialLightState,
 ) {
     let faces = epoch.snapshots.load_pair();
     let idx = row_id as usize;
@@ -622,6 +739,26 @@ fn push_inspector_fields(
         PropertyRow {
             desc: &TRANSFORM_READY_DESC,
             value: PropertyValue::Float(ready),
+        },
+        PropertyRow {
+            desc: &MATERIAL_SCHEMA[0], // Shader (PBS / Toon)
+            value: PropertyValue::Enum(live.shader_kind as usize),
+        },
+        PropertyRow {
+            desc: &MATERIAL_SCHEMA[1], // Metallic
+            value: PropertyValue::Float(live.metallic as f64),
+        },
+        PropertyRow {
+            desc: &MATERIAL_SCHEMA[2], // Roughness
+            value: PropertyValue::Float(live.roughness as f64),
+        },
+        PropertyRow {
+            desc: &LIGHT_SCHEMA[0], // Light (None / Dir / Point / Spot)
+            value: PropertyValue::Enum(live.light_kind as usize),
+        },
+        PropertyRow {
+            desc: &LIGHT_SCHEMA[1], // Range
+            value: PropertyValue::Float(live.light_range as f64),
         },
     ];
     emit_schema_rows(
@@ -1244,5 +1381,28 @@ mod tests {
         ] {
             assert_eq!(decode_hierarchy_binding(id), None);
         }
+    }
+
+    #[test]
+    fn live_material_light_enum_click_and_scalar_drag_clamp() {
+        let mut live = LiveMaterialLightState::default();
+        assert_eq!(live.shader_kind, 0);
+        assert!(live.apply_enum_click(INSPECT_FIELD_MAT_SHADER, Some(10)));
+        assert_eq!(live.shader_kind, 1);
+        assert!(live.apply_enum_click(INSPECT_FIELD_MAT_SHADER, Some(10)));
+        assert_eq!(live.shader_kind, 0);
+
+        assert_eq!(live.light_kind, 1);
+        assert!(live.apply_enum_click(INSPECT_FIELD_LIGHT_KIND, Some(42)));
+        assert_eq!(live.light_kind, 2);
+        assert_eq!(live.light_entity_id, Some(42));
+
+        assert!(live.apply_scalar_drag(INSPECT_FIELD_MAT_METALLIC, 0.5, 200.0));
+        assert_eq!(live.metallic, 1.0);
+        assert!(live.apply_scalar_drag(INSPECT_FIELD_MAT_ROUGHNESS, 0.2, -500.0));
+        assert_eq!(live.roughness, 0.04);
+        assert!(live.apply_scalar_drag(INSPECT_FIELD_LIGHT_RANGE, 10.0, -500.0));
+        assert_eq!(live.light_range, 0.5);
+        assert!(!live.apply_scalar_drag(INSPECT_FIELD_MAT_METALLIC, 0.5, f32::NAN));
     }
 }
