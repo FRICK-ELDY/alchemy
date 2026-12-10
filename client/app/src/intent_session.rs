@@ -328,6 +328,7 @@ impl IntentSession {
                     field_id,
                     value,
                     expected_value_hash,
+                    component_id: 0,
                 })),
             }],
             sig: vec![],
@@ -427,6 +428,7 @@ impl IntentSession {
                     field_id: a.field_id,
                     value: alchemy_protocol::encode_f64(a.value).to_vec(),
                     expected_value_hash: a.expected_hash.to_vec(),
+                    component_id: 0,
                 })),
             })
             .collect();
@@ -459,6 +461,98 @@ impl IntentSession {
         };
         sign_edit_proposal(&self.key, &mut proposal);
         proposal
+    }
+
+    fn sign_single_edit_op(&mut self, room_id: &str, base_scene_rev: u64, op: Op) -> EditProposal {
+        self.control_seq = self.control_seq.saturating_add(1);
+        let mut proposal = EditProposal {
+            session_pub: public_key_bytes(&self.key),
+            control_seq: self.control_seq,
+            base_scene_rev,
+            op_id: self.control_seq,
+            ops: vec![EditOp { op: Some(op) }],
+            sig: vec![],
+            room_id: room_id.to_string(),
+        };
+        sign_edit_proposal(&self.key, &mut proposal);
+        proposal
+    }
+
+    /// Build a signed component-level `EditProposal` SetField (S6; advances `control_seq`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_edit_set_component_field(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        entity_id: u32,
+        component_id: u64,
+        field_id: u32,
+        value: Vec<u8>,
+        expected_value_hash: Vec<u8>,
+    ) -> EditProposal {
+        self.sign_single_edit_op(
+            room_id,
+            base_scene_rev,
+            Op::SetField(alchemy_protocol::EditSetField {
+                entity_id,
+                field_id,
+                value,
+                expected_value_hash,
+                component_id,
+            }),
+        )
+    }
+
+    /// Build a signed `EditProposal` AttachComponent (S6; advances `control_seq`).
+    pub fn sign_edit_attach_component(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        entity_id: u32,
+        component_id: u64,
+        component_kind: u32,
+    ) -> EditProposal {
+        self.sign_single_edit_op(
+            room_id,
+            base_scene_rev,
+            Op::AttachComponent(alchemy_protocol::EditAttachComponent {
+                entity_id,
+                component_id,
+                component_kind,
+            }),
+        )
+    }
+
+    /// Build a signed `EditProposal` DetachComponent (S6; advances `control_seq`).
+    pub fn sign_edit_detach_component(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        component_id: u64,
+    ) -> EditProposal {
+        self.sign_single_edit_op(
+            room_id,
+            base_scene_rev,
+            Op::DetachComponent(alchemy_protocol::EditDetachComponent { component_id }),
+        )
+    }
+
+    /// Build a signed `EditProposal` SetComponentEnabled (S6; advances `control_seq`).
+    pub fn sign_edit_set_component_enabled(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        component_id: u64,
+        enabled: bool,
+    ) -> EditProposal {
+        self.sign_single_edit_op(
+            room_id,
+            base_scene_rev,
+            Op::SetComponentEnabled(alchemy_protocol::EditSetComponentEnabled {
+                component_id,
+                enabled,
+            }),
+        )
     }
 }
 

@@ -94,6 +94,8 @@ message EditSetField {
   bytes value = 3;
   // BLAKE3-256 of the current field encoding (optimistic lock).
   bytes expected_value_hash = 4;
+  // S6: 0 = node property, >0 = component property target (additive; PROTOCOL_PIN unchanged).
+  uint64 component_id = 5;
 }
 
 message EditCommit {

@@ -16,8 +16,10 @@ use anyhow::{anyhow, Result};
 use zenoh::Wait;
 
 use crate::inventory::publish_edit_proposal;
+use crate::pending_edits::PendingEditOp;
 use crate::scene::SharedState;
 use crate::spatial_lens::extract::{pos_field_id_for_axis, InspectorScrub};
+use alchemy_shared_sim::{lookup_field_spec, ComponentKind, PropValue};
 
 #[cfg(test)]
 use crate::intent_session::IntentSession;
@@ -243,6 +245,242 @@ pub fn expected_hash_for_axis(value: f64) -> [u8; 32] {
     hash_f64(value)
 }
 
+/// Helper: sign a proposal via `shared.intent_session`, optionally push a [`PendingEditOp`]
+/// before publishing to `…/edit`, and roll back the pending entry if the Zenoh put fails (S6).
+fn publish_signed_edit_with_pending<F>(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    pending_op: Option<PendingEditOp>,
+    build_proposal: F,
+) -> Result<u64>
+where
+    F: FnOnce(
+        &mut crate::intent_session::IntentSession,
+        &str,
+        u64,
+    ) -> alchemy_protocol::EditProposal,
+{
+    let Some(wire_cap) = shared.wire_cap() else {
+        return Err(anyhow!("no wire_cap"));
+    };
+    let Some((room_key, room_key_epoch)) = shared.live_room_aead() else {
+        return Err(anyhow!("room_key missing"));
+    };
+    let room_id = shared.get_room_id();
+    let proposal = {
+        let Ok(mut gate) = shared.intent_session.lock() else {
+            return Err(anyhow!("intent_session lock failed"));
+        };
+        let Some(intent) = gate.as_mut() else {
+            return Err(anyhow!("Intent session required"));
+        };
+        let base_scene_rev = shared
+            .last_edit_scene_rev
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or(0);
+        build_proposal(intent, room_id.as_ref(), base_scene_rev)
+    };
+    let op_id = proposal.op_id;
+    let has_pending = pending_op.is_some();
+    if let Some(op) = pending_op {
+        shared
+            .pending_edits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(op_id, op);
+    }
+    if let Err(err) = publish_edit_proposal(
+        zenoh,
+        room_id.as_ref(),
+        wire_cap.as_ref(),
+        room_key.as_ref(),
+        room_key_epoch,
+        &proposal,
+    ) {
+        if has_pending {
+            shared
+                .pending_edits
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(op_id);
+        }
+        return Err(err);
+    }
+    Ok(op_id)
+}
+
+/// Sign + put `EditAttachComponent` on `…/edit` (S6).
+#[allow(dead_code)] // Wired from Inspector UI actions in S7.
+pub fn publish_attach_component(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_id: u32,
+    component_id: u64,
+    kind: ComponentKind,
+) -> Result<u64> {
+    if entity_id == 0 {
+        return Err(anyhow!("entity_id must be non-zero"));
+    }
+    if component_id == 0 {
+        return Err(anyhow!("component_id must be non-zero"));
+    }
+    publish_signed_edit_with_pending(shared, zenoh, None, |intent, room_id, base_rev| {
+        intent.sign_edit_attach_component(
+            room_id,
+            base_rev,
+            entity_id,
+            component_id,
+            u32::from(kind.as_u16()),
+        )
+    })
+}
+
+/// Sign + put `EditDetachComponent` on `…/edit` (S6).
+#[allow(dead_code)] // Wired from Inspector UI actions in S7.
+pub fn publish_detach_component(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    component_id: u64,
+) -> Result<u64> {
+    if component_id == 0 {
+        return Err(anyhow!("component_id must be non-zero"));
+    }
+    publish_signed_edit_with_pending(shared, zenoh, None, |intent, room_id, base_rev| {
+        intent.sign_edit_detach_component(room_id, base_rev, component_id)
+    })
+}
+
+/// Sign + put `EditSetComponentEnabled` on `…/edit` (S6).
+#[allow(dead_code)] // Wired from Inspector UI actions in S7.
+pub fn publish_set_component_enabled(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    component_id: u64,
+    enabled: bool,
+) -> Result<u64> {
+    if component_id == 0 {
+        return Err(anyhow!("component_id must be non-zero"));
+    }
+    publish_signed_edit_with_pending(shared, zenoh, None, |intent, room_id, base_rev| {
+        intent.sign_edit_set_component_enabled(room_id, base_rev, component_id, enabled)
+    })
+}
+
+fn validate_and_encode_client_field(
+    field_id: u32,
+    value: &PropValue,
+    expected_value_hash: &[u8],
+) -> Result<Vec<u8>> {
+    if !matches!(expected_value_hash.len(), 0 | 32) {
+        return Err(anyhow!(
+            "expected_value_hash must be 0 or 32 bytes (got {})",
+            expected_value_hash.len()
+        ));
+    }
+    let spec =
+        lookup_field_spec(field_id).ok_or_else(|| anyhow!("unsupported field_id {field_id}"))?;
+    if !(spec.validate)(value) {
+        return Err(anyhow!("invalid value for field_id {field_id}"));
+    }
+    spec.encode(value)
+        .ok_or_else(|| anyhow!("failed to encode field_id {field_id}"))
+}
+
+/// Sign + put component-level `EditSetField` (`component_id > 0`) on `…/edit` and record
+/// [`PendingEditOp::SetComponentField`] (S6).
+#[allow(dead_code)] // Wired from Inspector UI actions in S7.
+pub fn publish_set_component_field(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_id: u32,
+    component_id: u64,
+    field_id: u32,
+    value: PropValue,
+    expected_value_hash: Vec<u8>,
+) -> Result<u64> {
+    if entity_id == 0 {
+        return Err(anyhow!("entity_id must be non-zero"));
+    }
+    if component_id == 0 {
+        return Err(anyhow!("component_id must be non-zero"));
+    }
+    let is_component_field = [ComponentKind::Material, ComponentKind::Light]
+        .iter()
+        .any(|&kind| {
+            alchemy_shared_sim::ComponentSpec::lookup(kind)
+                .field(field_id)
+                .is_some()
+        });
+    if !is_component_field {
+        return Err(anyhow!("field_id {field_id} is not a component field"));
+    }
+    let bytes = validate_and_encode_client_field(field_id, &value, &expected_value_hash)?;
+    publish_signed_edit_with_pending(
+        shared,
+        zenoh,
+        Some(PendingEditOp::SetComponentField {
+            entity_id,
+            component_id,
+            field_id,
+            value,
+        }),
+        |intent, room_id, base_rev| {
+            intent.sign_edit_set_component_field(
+                room_id,
+                base_rev,
+                entity_id,
+                component_id,
+                field_id,
+                bytes,
+                expected_value_hash,
+            )
+        },
+    )
+}
+
+/// Sign + put node-level `EditSetField` (`component_id == 0`) on `…/edit` and record
+/// [`PendingEditOp::SetNodeField`] (S6).
+#[allow(dead_code)] // Wired from Inspector UI actions in S7.
+pub fn publish_set_node_field(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_id: u32,
+    field_id: u32,
+    value: PropValue,
+    expected_value_hash: Vec<u8>,
+) -> Result<u64> {
+    if entity_id == 0 {
+        return Err(anyhow!("entity_id must be non-zero"));
+    }
+    if alchemy_protocol::is_pos_field_id(field_id) {
+        return Err(anyhow!(
+            "POS_* field_id {field_id} must use publish_pos_commit_axes"
+        ));
+    }
+    let bytes = validate_and_encode_client_field(field_id, &value, &expected_value_hash)?;
+    publish_signed_edit_with_pending(
+        shared,
+        zenoh,
+        Some(PendingEditOp::SetNodeField {
+            entity_id,
+            field_id,
+            value,
+        }),
+        |intent, room_id, base_rev| {
+            intent.sign_edit_set_field(
+                room_id,
+                base_rev,
+                entity_id,
+                field_id,
+                bytes,
+                expected_value_hash,
+            )
+        },
+    )
+}
+
 /// Test-only: build proposal without Zenoh (hash / field wiring).
 ///
 /// Mirrors [`publish_inspector_pos_commit`]: empty dirty → `None` (no sign / no ops).
@@ -409,5 +647,78 @@ mod tests {
             non_finite[0].field_id,
             alchemy_protocol::edit_field_id::POS_Z
         );
+    }
+
+    #[test]
+    fn sign_component_lifecycle_and_set_component_field_proposals() {
+        use alchemy_protocol::edit_op::Op;
+        use alchemy_protocol::wire_crypto::verify_edit_proposal;
+        use alchemy_protocol::{edit_field_id, encode_f32};
+
+        let mut intent = IntentSession::new();
+        let p_attach = intent.sign_edit_attach_component(
+            "room",
+            0,
+            10,
+            1001,
+            u32::from(ComponentKind::Light.as_u16()),
+        );
+        assert!(verify_edit_proposal(&p_attach).is_ok());
+        assert!(matches!(
+            p_attach.ops[0].op,
+            Some(Op::AttachComponent(ref a)) if a.entity_id == 10 && a.component_id == 1001
+        ));
+
+        let p_set = intent.sign_edit_set_component_field(
+            "room",
+            1,
+            10,
+            1001,
+            edit_field_id::LIGHT_RANGE,
+            encode_f32(25.0).to_vec(),
+            vec![],
+        );
+        assert!(verify_edit_proposal(&p_set).is_ok());
+        assert!(matches!(
+            p_set.ops[0].op,
+            Some(Op::SetField(ref f))
+                if f.entity_id == 10
+                    && f.component_id == 1001
+                    && f.field_id == edit_field_id::LIGHT_RANGE
+        ));
+
+        let p_en = intent.sign_edit_set_component_enabled("room", 2, 1001, false);
+        assert!(verify_edit_proposal(&p_en).is_ok());
+        assert!(matches!(
+            p_en.ops[0].op,
+            Some(Op::SetComponentEnabled(ref e)) if e.component_id == 1001 && !e.enabled
+        ));
+
+        let p_det = intent.sign_edit_detach_component("room", 3, 1001);
+        assert!(verify_edit_proposal(&p_det).is_ok());
+        assert!(matches!(
+            p_det.ops[0].op,
+            Some(Op::DetachComponent(ref d)) if d.component_id == 1001
+        ));
+
+        // Client pre-send validation rejects invalid values and bad hash lengths.
+        assert!(validate_and_encode_client_field(
+            edit_field_id::LIGHT_RANGE,
+            &PropValue::F32(25.0),
+            &[]
+        )
+        .is_ok());
+        assert!(validate_and_encode_client_field(
+            edit_field_id::LIGHT_RANGE,
+            &PropValue::F32(0.0),
+            &[]
+        )
+        .is_err());
+        assert!(validate_and_encode_client_field(
+            edit_field_id::LIGHT_RANGE,
+            &PropValue::F32(25.0),
+            &[0xAA; 16]
+        )
+        .is_err());
     }
 }

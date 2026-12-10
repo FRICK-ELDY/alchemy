@@ -1394,12 +1394,14 @@ mod tests {
                 field_id: alchemy_protocol::edit_field_id::POS_X,
                 value: encode_f64(px + 1.0).to_vec(),
                 expected_value_hash: hash_f64(px).to_vec(),
+                component_id: 0,
             },
             EditSetField {
                 entity_id: id,
                 field_id: alchemy_protocol::edit_field_id::POS_Y,
                 value: encode_f64(py + 1.0).to_vec(),
                 expected_value_hash: hash_f64(py + 9.0).to_vec(), // stale
+                component_id: 0,
             },
         ];
         let err = world
@@ -1432,12 +1434,14 @@ mod tests {
                 field_id: alchemy_protocol::edit_field_id::POS_X,
                 value: encode_f64(px + 0.5).to_vec(),
                 expected_value_hash: hash_f64(px).to_vec(),
+                component_id: 0,
             },
             EditSetField {
                 entity_id: id,
                 field_id: alchemy_protocol::edit_field_id::POS_Y,
                 value: encode_f64(py + 0.75).to_vec(),
                 expected_value_hash: hash_f64(py).to_vec(),
+                component_id: 0,
             },
         ];
         world.queue_live_set_field_ops(&ops).expect("batch ok");
