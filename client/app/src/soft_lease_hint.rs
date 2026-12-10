@@ -157,7 +157,12 @@ mod tests {
     use super::*;
     use alchemy_protocol::{EditDespawn, EditOp, EditSetField};
 
-    fn set_field_commit(accepted: bool, reason: u32, holder: u64) -> EditCommit {
+    fn set_field_commit_for(
+        entity_id: u32,
+        accepted: bool,
+        reason: u32,
+        holder: u64,
+    ) -> EditCommit {
         EditCommit {
             scene_rev: 1,
             op_id: 1,
@@ -166,7 +171,7 @@ mod tests {
             reject_reason: reason,
             ops: vec![EditOp {
                 op: Some(Op::SetField(EditSetField {
-                    entity_id: 42,
+                    entity_id,
                     field_id: 1,
                     value: vec![],
                     expected_value_hash: vec![],
@@ -176,6 +181,10 @@ mod tests {
             host_sig: vec![],
             lease_holder_actor_id: holder,
         }
+    }
+
+    fn set_field_commit(accepted: bool, reason: u32, holder: u64) -> EditCommit {
+        set_field_commit_for(42, accepted, reason, holder)
     }
 
     fn despawn_accept(entity_id: u32) -> EditCommit {
@@ -263,10 +272,8 @@ mod tests {
     fn active_presence_classifies_self_and_peer_and_purges_expired() {
         let mut table = SoftLeaseHintTable::default();
         let now = Instant::now();
-        let mut c_self = set_field_commit(true, 0, 10);
-        c_self.entity_id = 100;
-        let mut c_peer = set_field_commit(true, 0, 20);
-        c_peer.entity_id = 200;
+        let c_self = set_field_commit_for(100, true, 0, 10);
+        let c_peer = set_field_commit_for(200, true, 0, 20);
         table.note_commit(&c_self, now);
         table.note_commit(&c_peer, now);
 

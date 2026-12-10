@@ -5079,12 +5079,12 @@ mod refresh_aead_tests {
             2.0
         );
 
-        let u_peer = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0; 4])
+        let u_peer = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
             .with_presence_outline(presence_outline_mode(Some(CoeditPresenceKind::PeerEditing)));
         assert_eq!(u_peer.opacity[2], 2.0);
         assert_eq!(u_peer.opacity[0], 1.0);
 
-        let u_nan = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0; 4])
+        let u_nan = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
             .with_presence_outline(f32::NAN);
         assert_eq!(u_nan.opacity[2], 0.0);
     }
