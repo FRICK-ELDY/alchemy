@@ -867,3 +867,26 @@ fn step1_stale_home_focus_does_not_accept_or_pollute_identifier() {
         "CUSTOM URL typing must not land in Username/Identifier on Step1"
     );
 }
+
+#[test]
+fn step1_advanced_auth_select_all_replaces_existing_url() {
+    let mut ui = SystemUi::new();
+    ui.state.open = true;
+    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.operator = OperatorKind::Custom;
+    ui.state.custom_advanced_open = true;
+    ui.state.custom_auth_url = "http://localhost:4002".into();
+    ui.state.focus_custom_endpoint(CustomEndpointField::Auth);
+    // Simulate re-clicking Auth field (select-all cleared), then pressing Ctrl+A (#362).
+    ui.state.focus_custom_endpoint(CustomEndpointField::Auth);
+    assert!(!ui.state.field_select_all);
+
+    ui.on_select_all();
+    assert!(
+        ui.state.field_select_all,
+        "Ctrl+A on Step1 Advanced Auth must arm select-all (#362)"
+    );
+    ui.on_text_input("http://127.0.0.1:4102");
+    assert_eq!(ui.state.custom_auth_url, "http://127.0.0.1:4102");
+    assert!(!ui.state.field_select_all);
+}

@@ -2042,6 +2042,18 @@ pub(super) fn complete_pending_room_bind(
     ui.rebuild();
 }
 
+fn resolve_session_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        crate::system_ui::DEFAULT_SESSION_NAME.to_string()
+    } else {
+        trimmed
+            .chars()
+            .take(crate::system_ui::SESSION_NAME_MAX)
+            .collect()
+    }
+}
+
 fn apply_start_session_result(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
@@ -2051,13 +2063,7 @@ fn apply_start_session_result(
     join: Result<(), String>,
 ) {
     let wanted = ui.state.home_access_level.as_str();
-    let name = ui
-        .state
-        .home_session_name
-        .trim()
-        .chars()
-        .take(crate::system_ui::SESSION_NAME_MAX)
-        .collect::<String>();
+    let name = resolve_session_name(&ui.state.home_session_name);
     match (&visibility, join) {
         (Ok(world_api::VisibilityEnsure::Applied), Ok(())) => {
             schedule_binding_room_bus(
@@ -2783,5 +2789,23 @@ mod tests {
         let miss = super::register_client_gate("alice", "", "Password1", "2000-01-01");
         assert_eq!(miss, Some((HomeField::Email, "Email is required".into())));
         assert!(super::register_client_gate("alice", "a@b.c", "Password1", "2000-01-01").is_none());
+    }
+
+    #[test]
+    fn resolve_session_name_falls_back_to_default_when_blank() {
+        assert_eq!(
+            super::resolve_session_name(""),
+            crate::system_ui::DEFAULT_SESSION_NAME
+        );
+        assert_eq!(
+            super::resolve_session_name("   \t  "),
+            crate::system_ui::DEFAULT_SESSION_NAME
+        );
+        assert_eq!(super::resolve_session_name("  My World  "), "My World");
+        let long = "あ".repeat(crate::system_ui::SESSION_NAME_MAX + 5);
+        assert_eq!(
+            super::resolve_session_name(&long).chars().count(),
+            crate::system_ui::SESSION_NAME_MAX
+        );
     }
 }

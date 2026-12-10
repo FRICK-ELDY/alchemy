@@ -39,7 +39,7 @@ pub use self::state::{
     access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge,
     rating_from_widget, rating_widget, CustomEndpointField, DashState, DashTab, HomeField,
     HomeMode, MainHubTab, OnboardingShell, RoomSubTab, SettingsCategory, SharedDashLogic,
-    SharedDashStore, SESSION_NAME_MAX,
+    SharedDashStore, DEFAULT_SESSION_NAME, SESSION_NAME_MAX,
 };
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
@@ -231,14 +231,17 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
         if focused && !state.ime_preedit_paint.is_empty() {
             shown.push_str(&state.ime_preedit_paint);
         }
-        let placeholder = matches!(field, HomeField::Birthday) && shown.is_empty() && !focused;
+        let placeholder_text = match field {
+            HomeField::Birthday => Some("YYYY-MM-DD"),
+            HomeField::SessionName => Some(DEFAULT_SESSION_NAME),
+            _ => None,
+        };
+        let placeholder = placeholder_text.is_some() && shown.is_empty() && !focused;
         if shown.is_empty() {
             shown = if focused {
                 "_".into()
-            } else if matches!(field, HomeField::Birthday) {
-                "YYYY-MM-DD".into()
             } else {
-                String::new()
+                placeholder_text.unwrap_or("").into()
             };
         } else if focused && !selected {
             shown.push('_');

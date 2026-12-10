@@ -67,6 +67,8 @@ pub enum MainHubTab {
 
 /// Session display-name cap (input + status; keep in sync with desktop join status).
 pub const SESSION_NAME_MAX: usize = 48;
+/// Fallback world name when `home_session_name` is left blank (#362).
+pub const DEFAULT_SESSION_NAME: &str = "FRICK World";
 
 /// New `room_id` for Create -> Start (16 lowercase hex, same shape as world-server
 /// `Rooms.random_room_id/0`). Charset `[A-Za-z0-9_-]+`, max 64 bytes.
@@ -500,7 +502,8 @@ impl Default for DashState {
             home_status: "Sign in to create or join a world".into(),
             home_logged_in_as: None,
             home_create_open: false,
-            home_session_name: "FRICK World".into(),
+            // Empty + placeholder; avoids appending after prefilled default (#362).
+            home_session_name: String::new(),
             home_access_level: AccessLevel::Public,
             home_content_rating: ContentRating::default(),
             viewer_age_tier: AgeTier::default(),
