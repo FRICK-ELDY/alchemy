@@ -622,6 +622,10 @@ impl PhysicsWorld {
                 let prepared = self.prepare_pos_queue(entity_id, field_id, value, expected_hash)?;
                 self.pending_pos.push(prepared);
             }
+            f if alchemy_protocol::is_material_or_light_field_id(f) => {
+                // Sparse Scene Store properties (R1-4): no dense physics row mutation needed;
+                // barrier completion commits the CRDT property and broadcasts EditCommit.
+            }
             _ => return Err("unknown field"),
         }
         Ok(())

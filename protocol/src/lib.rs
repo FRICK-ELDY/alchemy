@@ -77,9 +77,10 @@ pub mod wire_aead;
 pub mod wire_crypto;
 
 pub use edit_field::{
-    blake3_hash_32, decode_color_rgba, decode_f64, decode_flags, encode_color_rgba, encode_f64,
-    encode_flags, field_value_hash, hash_blake3_hex, hash_color_rgba, hash_f64, hash_flags,
-    is_pos_field_id, known_field_id, pos_field_axis,
+    blake3_hash_32, decode_color_rgba, decode_f32, decode_f64, decode_flags, encode_color_rgba,
+    encode_f32, encode_f64, encode_flags, field_value_hash, hash_blake3_hex, hash_color_rgba,
+    hash_f32, hash_f64, hash_flags, is_material_or_light_field_id, is_pos_field_id, known_field_id,
+    pos_field_axis,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
@@ -140,6 +141,26 @@ pub mod edit_field_id {
     pub const POS_Y: u32 = 5;
     /// World position Z (`f64` LE).
     pub const POS_Z: u32 = 6;
+
+    // --- Material component fields (R1-4; additive on EditSetField.field_id) ---
+    /// Shader kind (`u32` LE: `0 = PBS`, `1 = Toon`).
+    pub const MATERIAL_SHADER: u32 = 10;
+    /// PBS metallic (`f32` LE, `0..=1`).
+    pub const MATERIAL_METALLIC: u32 = 11;
+    /// PBS roughness (`f32` LE, `0.04..=1`).
+    pub const MATERIAL_ROUGHNESS: u32 = 12;
+    /// Emissive radiance (`4×f32` LE, Linear RGB + unused `w`).
+    pub const MATERIAL_EMISSIVE_RGBA: u32 = 13;
+
+    // --- Light component fields (R1-4; additive on EditSetField.field_id) ---
+    /// Light kind (`u32` LE: `0 = None`, `1 = Directional`, `2 = Point`, `3 = Spot`).
+    pub const LIGHT_KIND: u32 = 20;
+    /// Light color + intensity (`4×f32` LE: Linear RGB + intensity).
+    pub const LIGHT_COLOR_RGBA: u32 = 21;
+    /// Point/Spot light range in meters (`f32` LE, `> 0`).
+    pub const LIGHT_RANGE: u32 = 22;
+    /// Spot light cone cosines (`4×f32` LE: `[inner_cos, outer_cos, 0, 0]`).
+    pub const LIGHT_SPOT_ANGLES: u32 = 23;
 }
 
 /// Wire `Entity.holder`: nobody holds the entity.
