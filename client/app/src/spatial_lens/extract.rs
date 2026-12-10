@@ -482,9 +482,7 @@ impl SpatialLensState {
     fn clear_selection(&mut self, epoch: &EpochViewState) {
         self.selected_row = None;
         self.inspector_scroll = 0.0;
-        self.name_editing = false;
-        self.attach_menu_open = false;
-        self.scalar_scrub = None;
+        self.reset_transient_ui();
         epoch.set_xray_row(None);
     }
 
