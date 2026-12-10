@@ -71,6 +71,20 @@ pub fn blake3_hash_32(value: &[u8]) -> [u8; 32] {
     *blake3::hash(value).as_bytes()
 }
 
+/// Domain separation prefix for [`UNSET_FIELD_HASH`].
+pub const UNSET_FIELD_HASH_DOMAIN: &[u8] = b"alchemy.edit_field.unset.v1\0";
+
+/// Sentinel 32-byte hash representing an unset sparse field in CAS mode
+/// (`EditSetField.expected_value_hash.len() == 32`).
+///
+/// Equals `blake3_hash_32(UNSET_FIELD_HASH_DOMAIN)`. Callers must use this
+/// sentinel rather than hashing an implicit default value when asserting that
+/// a field has not been written yet.
+pub const UNSET_FIELD_HASH: [u8; 32] = [
+    0xa0, 0xb5, 0xfc, 0x59, 0xad, 0x90, 0xb1, 0x7d, 0xb8, 0x5a, 0xd8, 0xff, 0x5c, 0xce, 0xa4, 0x37,
+    0x82, 0x0e, 0x8f, 0x29, 0xa4, 0x61, 0x0a, 0x7d, 0x9b, 0x65, 0x77, 0x77, 0x14, 0xb8, 0x4d, 0x8b,
+];
+
 /// BLAKE3-256 of a SetField value blob (optimistic lock).
 ///
 /// Thin alias of [`blake3_hash_32`] — SetField callers keep this name.
@@ -161,6 +175,7 @@ mod tests {
         let enc = encode_flags(0x11);
         assert_eq!(decode_flags(&enc), Some(0x11));
         assert_eq!(hash_flags(0x11), field_value_hash(&enc));
+        assert_eq!(UNSET_FIELD_HASH, blake3_hash_32(UNSET_FIELD_HASH_DOMAIN));
     }
 
     #[test]

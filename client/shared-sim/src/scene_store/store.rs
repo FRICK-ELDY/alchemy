@@ -4,9 +4,10 @@
 
 use std::collections::HashMap;
 
+use super::registry::ComponentKind;
 use super::sparse_set::SparseSet;
 use super::trash::{is_trash_entity_id, TRASH_ENTITY_ID};
-use super::{CrdtOp, EntityId, OpTimestamp, PropValue, SimPatch};
+use super::{ComponentId, CrdtOp, EntityId, OpTimestamp, PropValue, SimPatch};
 use crate::ids::LocalSlotId;
 
 /// Bound ancestor walks so a corrupt / ultra-deep parent chain cannot loop forever.
@@ -55,12 +56,48 @@ struct LwwValue {
     value: PropValue,
 }
 
+/// First-class component instance stored in [`SceneStore`] (S1).
+#[derive(Clone, Debug)]
+pub struct ComponentRecord {
+    pub id: ComponentId,
+    pub owner: EntityId,
+    pub kind: ComponentKind,
+    /// Attach / Detach LWW state (`false` = logical tombstone).
+    pub attached: bool,
+    pub attach_ts: OpTimestamp,
+    /// Component-level enabled toggle (Resonite-style).
+    pub enabled: bool,
+    pub enabled_ts: OpTimestamp,
+    props: HashMap<u32, LwwValue>,
+}
+
+impl ComponentRecord {
+    /// Current LWW value for `prop_key`, if any.
+    #[inline]
+    pub fn property(&self, prop_key: u32) -> Option<&PropValue> {
+        self.props.get(&prop_key).map(|p| &p.value)
+    }
+
+    /// All LWW props for this component, sorted by `prop_key` (deterministic export).
+    pub fn properties(&self) -> Vec<(u32, PropValue)> {
+        let mut out: Vec<(u32, PropValue)> = self
+            .props
+            .iter()
+            .map(|(k, v)| (*k, v.value.clone()))
+            .collect();
+        out.sort_by_key(|(k, _)| *k);
+        out
+    }
+}
+
 #[derive(Clone, Debug)]
 struct NodeRecord {
     /// Parent link LWW clock (also set on Spawn).
     parent_ts: OpTimestamp,
     parent: Option<EntityId>,
     props: HashMap<u32, LwwValue>,
+    /// Deterministic attach-order list of component IDs owned by this node.
+    component_ids: Vec<ComponentId>,
 }
 
 /// Sparse Scene Store with Host-Sequenced CRDT apply + SimPatch queue.
@@ -81,6 +118,8 @@ struct NodeRecord {
 #[derive(Clone, Debug, Default)]
 pub struct SceneStore {
     nodes: SparseSet<NodeRecord>,
+    /// First-class components keyed by globally unique [`ComponentId`].
+    components: HashMap<ComponentId, ComponentRecord>,
     /// Highest lamport that successfully applied (drift gate base).
     /// Raised only on `Applied` / `AppliedAsReparent` — never on reject, never
     /// by clamping a far-future clock into the store.
@@ -147,6 +186,14 @@ impl SceneStore {
             .and_then(|n| n.props.get(&prop_key).map(|p| &p.value))
     }
 
+    /// Remove a node property entry directly (compensating rollback of an
+    /// optimistic first-write; not a CRDT op).
+    pub fn remove_property(&mut self, entity_id: EntityId, prop_key: u32) -> bool {
+        self.nodes
+            .get_mut(entity_id)
+            .is_some_and(|n| n.props.remove(&prop_key).is_some())
+    }
+
     /// All LWW props for `entity_id`, sorted by `prop_key` (RoomSnapshot export).
     ///
     /// Missing entity → empty vec. Values are cloned.
@@ -161,6 +208,76 @@ impl SceneStore {
             .collect();
         out.sort_by_key(|(k, _)| *k);
         out
+    }
+
+    /// Look up a component record by [`ComponentId`] (includes detached tombstones).
+    #[inline]
+    pub fn component(&self, component_id: ComponentId) -> Option<&ComponentRecord> {
+        self.components.get(&component_id)
+    }
+
+    /// Look up a live (attached) component's property value.
+    pub fn component_property(
+        &self,
+        component_id: ComponentId,
+        prop_key: u32,
+    ) -> Option<&PropValue> {
+        self.components
+            .get(&component_id)
+            .filter(|c| c.attached)
+            .and_then(|c| c.property(prop_key))
+    }
+
+    /// Deterministic attach-order component IDs recorded on `entity_id`
+    /// (may include detached tombstones until [`Self::gc_detached_components`]).
+    pub fn entity_component_ids(&self, entity_id: EntityId) -> &[ComponentId] {
+        self.nodes
+            .get(entity_id)
+            .map(|n| n.component_ids.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Iterate attached (non-tombstone) components owned by `entity_id` in attach order.
+    pub fn entity_components(&self, entity_id: EntityId) -> impl Iterator<Item = &ComponentRecord> {
+        self.entity_component_ids(entity_id)
+            .iter()
+            .filter_map(|cid| self.components.get(cid).filter(|c| c.attached))
+    }
+
+    /// Total component records stored (including detached tombstones).
+    #[inline]
+    pub fn component_count(&self) -> usize {
+        self.components.len()
+    }
+
+    /// Physically reclaim detached (`attached == false`) component tombstones.
+    ///
+    /// **Contract**: call only at a quiescence boundary (e.g. after Save / snapshot
+    /// compaction) when delayed `AttachComponent` ops for those reclaimed IDs can no
+    /// longer arrive; once removed, the tombstone no longer blocks ID reuse.
+    ///
+    /// Returns the number of reclaimed component records.
+    pub fn gc_detached_components(&mut self) -> usize {
+        let mut affected_owners: Vec<EntityId> = Vec::new();
+        let mut count = 0usize;
+        self.components.retain(|_, c| {
+            if c.attached {
+                true
+            } else {
+                count += 1;
+                affected_owners.push(c.owner);
+                false
+            }
+        });
+        affected_owners.sort_unstable();
+        affected_owners.dedup();
+        for owner in affected_owners {
+            if let Some(node) = self.nodes.get_mut(owner) {
+                node.component_ids
+                    .retain(|id| self.components.contains_key(id));
+            }
+        }
+        count
     }
 
     /// Pending dense patches (not yet drained for Arena Step 0).
@@ -211,6 +328,7 @@ impl SceneStore {
                     parent_ts: ts,
                     parent,
                     props: HashMap::new(),
+                    component_ids: Vec::new(),
                 },
             );
         }
@@ -365,7 +483,12 @@ impl SceneStore {
             .filter(|(_, n)| n.parent == Some(entity_id))
             .map(|(id, _)| id)
             .collect();
-        let _ = self.nodes.remove(entity_id);
+        let removed = self.nodes.remove(entity_id);
+        if let Some(rec) = removed {
+            for cid in rec.component_ids {
+                self.components.remove(&cid);
+            }
+        }
         for id in orphans {
             if let Some(rec) = self.nodes.get_mut(id) {
                 rec.parent = None;
@@ -426,6 +549,26 @@ impl SceneStore {
                 value,
                 ..
             } => self.apply_set_property(ts, node, prop_key, value),
+            CrdtOp::AttachComponent {
+                component_id,
+                owner,
+                kind,
+                ..
+            } => self.apply_attach_component(ts, component_id, owner, kind),
+            CrdtOp::DetachComponent { component_id, .. } => {
+                self.apply_detach_component(ts, component_id)
+            }
+            CrdtOp::SetComponentEnabled {
+                component_id,
+                enabled,
+                ..
+            } => self.apply_set_component_enabled(ts, component_id, enabled),
+            CrdtOp::SetComponentProperty {
+                component_id,
+                prop_key,
+                value,
+                ..
+            } => self.apply_set_component_property(ts, component_id, prop_key, value),
         }
     }
 
@@ -473,6 +616,7 @@ impl SceneStore {
                 parent_ts: ts,
                 parent,
                 props: HashMap::new(),
+                component_ids: Vec::new(),
             },
         );
         self.note_lamport(ts);
@@ -571,6 +715,118 @@ impl SceneStore {
         ApplyOutcome::Applied
     }
 
+    fn apply_attach_component(
+        &mut self,
+        ts: OpTimestamp,
+        component_id: ComponentId,
+        owner: EntityId,
+        kind: ComponentKind,
+    ) -> ApplyOutcome {
+        if component_id == 0 || !valid_spawn_id(owner) {
+            return ApplyOutcome::RejectedInvalidId;
+        }
+        if !self.is_live(owner) {
+            return ApplyOutcome::RejectedMissing;
+        }
+        if let Some(existing) = self.components.get(&component_id) {
+            // ComponentId is globally unique and never reused after Detach.
+            if !existing.attached || existing.owner != owner || existing.kind != kind {
+                return ApplyOutcome::RejectedInvalidId;
+            }
+            return ApplyOutcome::RejectedStale;
+        }
+
+        let record = ComponentRecord {
+            id: component_id,
+            owner,
+            kind,
+            attached: true,
+            attach_ts: ts,
+            enabled: true,
+            enabled_ts: ts,
+            props: HashMap::new(),
+        };
+        self.components.insert(component_id, record);
+        if let Some(node) = self.nodes.get_mut(owner) {
+            node.component_ids.push(component_id);
+        }
+        self.note_lamport(ts);
+        ApplyOutcome::Applied
+    }
+
+    fn apply_detach_component(
+        &mut self,
+        ts: OpTimestamp,
+        component_id: ComponentId,
+    ) -> ApplyOutcome {
+        if component_id == 0 {
+            return ApplyOutcome::RejectedInvalidId;
+        }
+        let Some(record) = self.components.get_mut(&component_id) else {
+            return ApplyOutcome::RejectedMissing;
+        };
+        if !record.attached || !node_is_live(&self.nodes, record.owner) {
+            return ApplyOutcome::RejectedMissing;
+        }
+        if ts <= record.attach_ts {
+            return ApplyOutcome::RejectedStale;
+        }
+        record.attached = false;
+        record.attach_ts = ts;
+        self.note_lamport(ts);
+        ApplyOutcome::Applied
+    }
+
+    fn apply_set_component_enabled(
+        &mut self,
+        ts: OpTimestamp,
+        component_id: ComponentId,
+        enabled: bool,
+    ) -> ApplyOutcome {
+        if component_id == 0 {
+            return ApplyOutcome::RejectedInvalidId;
+        }
+        let Some(record) = self.components.get_mut(&component_id) else {
+            return ApplyOutcome::RejectedMissing;
+        };
+        if !record.attached || !node_is_live(&self.nodes, record.owner) {
+            return ApplyOutcome::RejectedMissing;
+        }
+        if ts <= record.enabled_ts {
+            return ApplyOutcome::RejectedStale;
+        }
+        record.enabled = enabled;
+        record.enabled_ts = ts;
+        self.note_lamport(ts);
+        ApplyOutcome::Applied
+    }
+
+    fn apply_set_component_property(
+        &mut self,
+        ts: OpTimestamp,
+        component_id: ComponentId,
+        prop_key: u32,
+        value: PropValue,
+    ) -> ApplyOutcome {
+        if component_id == 0 {
+            return ApplyOutcome::RejectedInvalidId;
+        }
+        let Some(record) = self.components.get_mut(&component_id) else {
+            return ApplyOutcome::RejectedMissing;
+        };
+        if !record.attached || !node_is_live(&self.nodes, record.owner) {
+            return ApplyOutcome::RejectedMissing;
+        }
+        if let Some(prev) = record.props.get(&prop_key) {
+            if ts <= prev.ts {
+                return ApplyOutcome::RejectedStale;
+            }
+        }
+        record.props.insert(prop_key, LwwValue { ts, value });
+        self.note_lamport(ts);
+        ApplyOutcome::Applied
+    }
+
     /// Cycle iff `new_parent == node` or `node` is an ancestor of `new_parent`.
     fn cycle_check(&self, node: EntityId, new_parent: EntityId) -> Result<(), ApplyOutcome> {
         if new_parent == node {
@@ -601,6 +857,14 @@ impl SceneStore {
 #[inline]
 fn valid_spawn_id(id: EntityId) -> bool {
     id != u32::MAX && !is_trash_entity_id(id)
+}
+
+/// Split-borrow helper: `true` when `entity_id` is present and not under virtual trash.
+#[inline]
+fn node_is_live(nodes: &SparseSet<NodeRecord>, entity_id: EntityId) -> bool {
+    nodes
+        .get(entity_id)
+        .is_some_and(|n| !matches!(n.parent, Some(p) if is_trash_entity_id(p)))
 }
 
 /// Normal parent id (world root is `None`; trash is handled separately in Move).
@@ -1290,5 +1554,255 @@ mod tests {
         assert_eq!(store.parent(2), Some(1));
         assert_eq!(store.parent(3), Some(2));
         assert!(!store.is_trashed(2));
+    }
+
+    #[test]
+    fn multiple_same_kind_components_independent_lww() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 1, 10, None);
+        // Attach two Light components to the same entity.
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(2, 1),
+                component_id: 1001,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(3, 2),
+                component_id: 1002,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+
+        let lights: Vec<_> = store.entity_components(10).collect();
+        assert_eq!(lights.len(), 2);
+        assert_eq!(lights[0].id, 1001);
+        assert_eq!(lights[1].id, 1002);
+
+        // Independent property LWW on the same field_id (LIGHT_RANGE = 22).
+        let range_key = alchemy_protocol::edit_field_id::LIGHT_RANGE;
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentProperty {
+                ts: ts(4, 1),
+                component_id: 1001,
+                prop_key: range_key,
+                value: PropValue::F32(12.0),
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentProperty {
+                ts: ts(4, 2),
+                component_id: 1002,
+                prop_key: range_key,
+                value: PropValue::F32(25.0),
+            }),
+            ApplyOutcome::Applied
+        );
+        // Stale write to 1001 does not overwrite; 1002 is unaffected.
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentProperty {
+                ts: ts(3, 9),
+                component_id: 1001,
+                prop_key: range_key,
+                value: PropValue::F32(1.0),
+            }),
+            ApplyOutcome::RejectedStale
+        );
+        assert_eq!(
+            store.component_property(1001, range_key),
+            Some(&PropValue::F32(12.0))
+        );
+        assert_eq!(
+            store.component_property(1002, range_key),
+            Some(&PropValue::F32(25.0))
+        );
+
+        // Enabled toggle is also independent per component.
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentEnabled {
+                ts: ts(5, 1),
+                component_id: 1001,
+                enabled: false,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert!(!store.component(1001).unwrap().enabled);
+        assert!(store.component(1002).unwrap().enabled);
+    }
+
+    #[test]
+    fn detach_tombstone_and_fresh_attach_never_resurrect_old_props() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 1, 10, None);
+        let range_key = alchemy_protocol::edit_field_id::LIGHT_RANGE;
+
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(2, 1),
+                component_id: 2001,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentProperty {
+                ts: ts(10, 1),
+                component_id: 2001,
+                prop_key: range_key,
+                value: PropValue::F32(99.0),
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.apply(CrdtOp::DetachComponent {
+                ts: ts(11, 1),
+                component_id: 2001,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert!(store.entity_components(10).next().is_none());
+        assert!(store.component_property(2001, range_key).is_none());
+        // Double Detach and re-Attach of the same detached ComponentId are rejected.
+        assert_eq!(
+            store.apply(CrdtOp::DetachComponent {
+                ts: ts(12, 1),
+                component_id: 2001,
+            }),
+            ApplyOutcome::RejectedMissing
+        );
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(12, 1),
+                component_id: 2001,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::RejectedInvalidId
+        );
+        // Detached component rejects further property writes.
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentProperty {
+                ts: ts(12, 1),
+                component_id: 2001,
+                prop_key: range_key,
+                value: PropValue::F32(5.0),
+            }),
+            ApplyOutcome::RejectedMissing
+        );
+
+        // Fresh Attach with a new ComponentId starts clean even with lower ts than old prop.
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(12, 1),
+                component_id: 2002,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(store.component_property(2002, range_key), None);
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentProperty {
+                ts: ts(5, 1),
+                component_id: 2002,
+                prop_key: range_key,
+                value: PropValue::F32(7.5),
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.component_property(2002, range_key),
+            Some(&PropValue::F32(7.5))
+        );
+
+        // GC reclaims only the detached tombstone.
+        assert_eq!(store.gc_detached_components(), 1);
+        assert!(store.component(2001).is_none());
+        assert!(store.component(2002).is_some());
+        assert_eq!(store.entity_component_ids(10), &[2002]);
+    }
+
+    #[test]
+    fn node_trash_keeps_components_and_hard_remove_reclaims_them() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 1, 10, None);
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(2, 1),
+                component_id: 3001,
+                owner: 10,
+                kind: ComponentKind::Material,
+            }),
+            ApplyOutcome::Applied
+        );
+
+        // Logical delete (Trash) preserves components for Undo restore,
+        // and blocks Detach / Enabled / Property writes while trashed.
+        assert_eq!(store.move_to_trash_sparse(10, ts(3, 1)), Ok(None));
+        assert!(store.is_trashed(10));
+        assert!(store.component(3001).is_some());
+        assert_eq!(store.entity_components(10).count(), 1);
+        assert_eq!(
+            store.apply(CrdtOp::DetachComponent {
+                ts: ts(4, 1),
+                component_id: 3001,
+            }),
+            ApplyOutcome::RejectedMissing
+        );
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentEnabled {
+                ts: ts(4, 1),
+                component_id: 3001,
+                enabled: false,
+            }),
+            ApplyOutcome::RejectedMissing
+        );
+
+        // Hard remove reclaims all owned components.
+        assert!(store.remove_node_sparse(10));
+        assert!(store.component(3001).is_none());
+        assert_eq!(store.component_count(), 0);
+    }
+
+    #[test]
+    fn component_ops_reject_zero_id_and_missing_or_trashed_owner() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 1, 10, None);
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(2, 1),
+                component_id: 0,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::RejectedInvalidId
+        );
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(2, 1),
+                component_id: 1,
+                owner: 999,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::RejectedMissing
+        );
+        assert_eq!(store.move_to_trash_sparse(10, ts(3, 1)), Ok(None));
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(4, 1),
+                component_id: 1,
+                owner: 10,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::RejectedMissing
+        );
     }
 }

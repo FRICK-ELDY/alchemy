@@ -58,9 +58,9 @@ use alchemy_protocol::{
     edit_field_id, EditCommit, EditProposal, EditReparent, EditSetField, Message, SceneEntry,
 };
 use alchemy_shared_sim::{
-    fold_op_chain, is_trash_entity_id, ApplyOutcome, CrdtOp, OpTimestamp, PropValue, SceneStore,
-    SequencedOp, SlotTransition, SlotUndoStack, SoftLease, SoftLeaseConflict, SoftLeaseTable,
-    TrashStore, SOFT_LEASE_TTL_TICKS,
+    fold_op_chain, is_trash_entity_id, lookup_field_spec, ApplyOutcome, CrdtOp, OpTimestamp,
+    PropValue, SceneStore, SequencedOp, SlotTransition, SlotUndoStack, SoftLease,
+    SoftLeaseConflict, SoftLeaseTable, TrashStore, SOFT_LEASE_TTL_TICKS,
 };
 #[cfg(test)]
 use alchemy_shared_sim::{UndoError, TRASH_ENTITY_ID};
@@ -846,11 +846,14 @@ impl LiveEditLedger {
                 }
                 let mut ok = true;
                 for (op, prev_value) in ops.iter().zip(prev_values.iter()).rev() {
-                    // x00f2/x00f4 POS: SoftLease-only — empty prev → store no-op.
-                    if alchemy_protocol::is_pos_field_id(op.field_id) && prev_value.is_empty() {
+                    // None = POS SoftLease-only (no-op) or unset sparse field (remove on rollback).
+                    let Some(prev_bytes) = prev_value.as_deref() else {
+                        if !alchemy_protocol::is_pos_field_id(op.field_id) {
+                            let _ = self.store.remove_property(op.entity_id, op.field_id);
+                        }
                         continue;
-                    }
-                    let Some(value) = prop_from_field_bytes(op.field_id, prev_value) else {
+                    };
+                    let Some(value) = prop_from_field_bytes(op.field_id, prev_bytes) else {
                         log::error!(
                             "live edit rollback: cannot decode prev_value field_id={} entity={}",
                             op.field_id,
@@ -907,26 +910,7 @@ fn wire_parent(parent_entity_id: u32) -> Option<u32> {
 }
 
 fn prop_from_field_bytes(field_id: u32, bytes: &[u8]) -> Option<PropValue> {
-    match field_id {
-        edit_field_id::FLAGS | edit_field_id::MATERIAL_SHADER | edit_field_id::LIGHT_KIND => {
-            alchemy_protocol::decode_flags(bytes).map(PropValue::U32)
-        }
-        edit_field_id::COLOR_RGBA
-        | edit_field_id::MATERIAL_EMISSIVE_RGBA
-        | edit_field_id::LIGHT_COLOR_RGBA
-        | edit_field_id::LIGHT_SPOT_ANGLES => {
-            alchemy_protocol::decode_color_rgba(bytes).map(PropValue::F32x4)
-        }
-        edit_field_id::MATERIAL_METALLIC
-        | edit_field_id::MATERIAL_ROUGHNESS
-        | edit_field_id::LIGHT_RANGE => alchemy_protocol::decode_f32(bytes).map(PropValue::F32),
-        edit_field_id::BLAKE3 => {
-            let hex = std::str::from_utf8(bytes).ok()?.to_ascii_lowercase();
-            Some(PropValue::Bytes(hex.into_bytes()))
-        }
-        // POS_* is SoftLease-only (no sparse write / no rollback blob · x00f2).
-        _ => None,
-    }
+    lookup_field_spec(field_id)?.decode_and_validate(bytes)
 }
 
 /// Accepted live op awaiting FrameBridge queue + barrier before tip/Commit.
@@ -943,8 +927,8 @@ pub enum ReadyLiveEdit {
         proposal: EditProposal,
         /// One or more SetField ops (x00f4: POS batch 1..=3 same entity).
         ops: Vec<EditSetField>,
-        /// Parallel to `ops`; POS SoftLease-only uses empty blobs (x00f2).
-        prev_values: Vec<Vec<u8>>,
+        /// Parallel to `ops`; `None` for POS SoftLease-only (x00f2) or previously unset sparse fields.
+        prev_values: Vec<Option<Vec<u8>>>,
         /// Acquiring actor fixed on Ready (x00f3 accept Commit; not table re-lookup).
         lease_holder_actor_id: u64,
     },
@@ -1002,90 +986,6 @@ impl LiveEditInbox {
     pub fn empty_for_test() -> Self {
         let (_tx, rx) = mpsc::channel();
         Self { rx: Mutex::new(rx) }
-    }
-}
-
-/// Field bytes currently stored for `field_id` (for hash compare).
-///
-/// POS_* is not a sparse property (Epoch is pose SSoT · x00f2) — returns `None`.
-pub fn current_field_value(
-    ledger: &LiveEditLedger,
-    entity_id: u32,
-    field_id: u32,
-) -> Option<Vec<u8>> {
-    if !ledger.contains_entity(entity_id) {
-        return None;
-    }
-    match field_id {
-        edit_field_id::FLAGS => {
-            let f = ledger.flags_of(entity_id).unwrap_or(0);
-            Some(alchemy_protocol::encode_flags(f).to_vec())
-        }
-        edit_field_id::COLOR_RGBA => {
-            let c = ledger.color_of(entity_id).unwrap_or([1.0, 1.0, 1.0, 1.0]);
-            Some(alchemy_protocol::encode_color_rgba(c).to_vec())
-        }
-        edit_field_id::BLAKE3 => {
-            let hex = ledger.blake3_bytes(entity_id)?;
-            Some(hex.to_vec())
-        }
-        edit_field_id::MATERIAL_SHADER => {
-            let v = match ledger.property_of(entity_id, field_id) {
-                Some(PropValue::U32(u)) => *u,
-                _ => 0,
-            };
-            Some(alchemy_protocol::encode_flags(v).to_vec())
-        }
-        edit_field_id::MATERIAL_METALLIC => {
-            let v = match ledger.property_of(entity_id, field_id) {
-                Some(PropValue::F32(f)) => *f,
-                _ => 0.0,
-            };
-            Some(alchemy_protocol::encode_f32(v).to_vec())
-        }
-        edit_field_id::MATERIAL_ROUGHNESS => {
-            let v = match ledger.property_of(entity_id, field_id) {
-                Some(PropValue::F32(f)) => *f,
-                _ => 0.5,
-            };
-            Some(alchemy_protocol::encode_f32(v).to_vec())
-        }
-        edit_field_id::MATERIAL_EMISSIVE_RGBA => {
-            let v = match ledger.property_of(entity_id, field_id) {
-                Some(PropValue::F32x4(a)) => *a,
-                _ => [0.0, 0.0, 0.0, 0.0],
-            };
-            Some(alchemy_protocol::encode_color_rgba(v).to_vec())
-        }
-        edit_field_id::LIGHT_KIND => {
-            let v = match ledger.property_of(entity_id, field_id) {
-                Some(PropValue::U32(u)) => *u,
-                _ => 0,
-            };
-            Some(alchemy_protocol::encode_flags(v).to_vec())
-        }
-        edit_field_id::LIGHT_COLOR_RGBA => {
-            let v = match ledger.property_of(entity_id, field_id) {
-                Some(PropValue::F32x4(a)) => *a,
-                _ => [1.0, 1.0, 1.0, 1.0],
-            };
-            Some(alchemy_protocol::encode_color_rgba(v).to_vec())
-        }
-        edit_field_id::LIGHT_RANGE => {
-            let v = match ledger.property_of(entity_id, field_id) {
-                Some(PropValue::F32(f)) => *f,
-                _ => 10.0,
-            };
-            Some(alchemy_protocol::encode_f32(v).to_vec())
-        }
-        edit_field_id::LIGHT_SPOT_ANGLES => {
-            let v = match ledger.property_of(entity_id, field_id) {
-                Some(PropValue::F32x4(a)) => *a,
-                _ => [0.95, 0.85, 0.0, 0.0],
-            };
-            Some(alchemy_protocol::encode_color_rgba(v).to_vec())
-        }
-        _ => None,
     }
 }
 
@@ -1231,7 +1131,7 @@ mod tests {
                 value: encode_flags(7).to_vec(),
                 expected_value_hash: vec![],
             }],
-            prev_values: vec![prev],
+            prev_values: vec![Some(prev)],
             lease_holder_actor_id: 1,
         };
         assert!(led.rollback_mirrors(&ready));

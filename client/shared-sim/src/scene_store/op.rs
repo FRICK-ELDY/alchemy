@@ -4,7 +4,8 @@
 //! Here `node` / `parent` are [`EntityId`]; `wire_slot` is omitted (wire id = entity).
 //! Logical delete = [`CrdtOp::MoveNode`] with `new_parent = Some(TRASH_ENTITY_ID)`.
 
-use super::{EntityId, OpTimestamp};
+use super::registry::ComponentKind;
+use super::{ComponentId, EntityId, OpTimestamp};
 
 /// Typed property payload for [`CrdtOp::SetProperty`].
 ///
@@ -57,6 +58,33 @@ pub enum CrdtOp {
         prop_key: u32,
         value: PropValue,
     },
+    /// Attach a first-class component instance to `owner` (S1).
+    ///
+    /// `component_id` must be non-zero and globally unique across peers (never reused after Detach).
+    AttachComponent {
+        ts: OpTimestamp,
+        component_id: ComponentId,
+        owner: EntityId,
+        kind: ComponentKind,
+    },
+    /// Logical detach (tombstone) of a component instance (S1).
+    DetachComponent {
+        ts: OpTimestamp,
+        component_id: ComponentId,
+    },
+    /// Component-level enabled toggle LWW (Resonite-style; S1).
+    SetComponentEnabled {
+        ts: OpTimestamp,
+        component_id: ComponentId,
+        enabled: bool,
+    },
+    /// Property-level LWW write for `(component_id, prop_key)` (S1).
+    SetComponentProperty {
+        ts: OpTimestamp,
+        component_id: ComponentId,
+        prop_key: u32,
+        value: PropValue,
+    },
 }
 
 impl CrdtOp {
@@ -65,7 +93,11 @@ impl CrdtOp {
         match self {
             Self::SpawnNode { ts, .. }
             | Self::MoveNode { ts, .. }
-            | Self::SetProperty { ts, .. } => *ts,
+            | Self::SetProperty { ts, .. }
+            | Self::AttachComponent { ts, .. }
+            | Self::DetachComponent { ts, .. }
+            | Self::SetComponentEnabled { ts, .. }
+            | Self::SetComponentProperty { ts, .. } => *ts,
         }
     }
 }
