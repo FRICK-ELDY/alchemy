@@ -431,14 +431,18 @@ defmodule World.Rooms.Scene do
   defp parse_component_enabled(%{enabled: val}), do: val
   defp parse_component_enabled(_), do: true
 
-  defp validate_component_header(cid, owner, kind, enabled)
-       when is_integer(cid) and cid > 0 and cid <= 0xFFFFFFFFFFFFFFFF and
-              is_integer(owner) and owner > 0 and owner <= 0xFFFFFFFF and
-              is_integer(kind) and kind > 0 and kind <= 0xFFFF and
-              is_boolean(enabled),
-       do: :ok
+  defp validate_component_header(cid, owner, kind, enabled) do
+    if pos_int_le?(cid, 0xFFFFFFFFFFFFFFFF) and
+         pos_int_le?(owner, 0xFFFFFFFF) and
+         pos_int_le?(kind, 0xFFFF) and
+         is_boolean(enabled) do
+      :ok
+    else
+      {:error, :invalid_entry}
+    end
+  end
 
-  defp validate_component_header(_, _, _, _), do: {:error, :invalid_entry}
+  defp pos_int_le?(v, max), do: is_integer(v) and v > 0 and v <= max
 
   defp normalize_component_props(list) when is_list(list) do
     list
