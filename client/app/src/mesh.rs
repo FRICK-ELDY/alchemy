@@ -29,9 +29,18 @@ use crate::asset_decode_budget::AssetDecodeBudget;
 pub const COIN_BLAKE3_HEX: &str =
     "fa24848fa7b971718ce6e8dc9bd2d211808fd64e4ddf555feb66d4f82ee1e72a";
 
+/// Default unit normal (+Y) when a mesh has no NORMAL attribute or a degenerate face.
+pub const DEFAULT_NORMAL: [f32; 3] = [0.0, 1.0, 0.0];
+
+/// Default tangent (+X, +1 handedness) when a mesh has no TANGENT attribute.
+pub const DEFAULT_TANGENT: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
 #[derive(Clone, Debug)]
 pub struct CpuMesh {
     pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub tangents: Vec<[f32; 4]>,
+    pub uv0: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     /// Axis-aligned radius used to frame the camera.
     pub radius: f32,
@@ -104,8 +113,128 @@ pub fn verify_blake3(bytes: &[u8], expected_hex: &str) -> Result<()> {
 pub fn empty_shell_mesh() -> CpuMesh {
     CpuMesh {
         positions: Vec::new(),
+        normals: Vec::new(),
+        tangents: Vec::new(),
+        uv0: Vec::new(),
         indices: Vec::new(),
         radius: 1.0,
+    }
+}
+
+/// Normalize a raw normal vector, falling back to [`DEFAULT_NORMAL`] on zero/non-finite input.
+#[inline]
+pub fn sanitize_normal(n: [f32; 3]) -> [f32; 3] {
+    let v = glam::Vec3::from_array(n);
+    if !v.is_finite() {
+        return DEFAULT_NORMAL;
+    }
+    let len_sq = v.length_squared();
+    if len_sq < 1e-12 {
+        DEFAULT_NORMAL
+    } else {
+        (v / len_sq.sqrt()).to_array()
+    }
+}
+
+/// Normalize a raw tangent vector (xyz unit length, w in {-1, +1}), falling back to
+/// [`DEFAULT_TANGENT`] on zero/non-finite input.
+#[inline]
+pub fn sanitize_tangent(t: [f32; 4]) -> [f32; 4] {
+    let v = glam::Vec3::new(t[0], t[1], t[2]);
+    if !v.is_finite() || !t[3].is_finite() {
+        return DEFAULT_TANGENT;
+    }
+    let len_sq = v.length_squared();
+    if len_sq < 1e-12 {
+        DEFAULT_TANGENT
+    } else {
+        let u = v / len_sq.sqrt();
+        let w = if t[3] < 0.0 { -1.0 } else { 1.0 };
+        [u.x, u.y, u.z, w]
+    }
+}
+
+/// Sanitize a UV0 coordinate, replacing non-finite components with `0.0`.
+#[inline]
+pub fn sanitize_uv(uv: [f32; 2]) -> [f32; 2] {
+    [
+        if uv[0].is_finite() { uv[0] } else { 0.0 },
+        if uv[1].is_finite() { uv[1] } else { 0.0 },
+    ]
+}
+
+/// Compute area-weighted vertex normals from triangle soup when a GLB omits `NORMAL`.
+pub fn compute_vertex_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+    let mut accum = vec![glam::Vec3::ZERO; positions.len()];
+    for &[i0, i1, i2] in indices.as_chunks::<3>().0 {
+        let (i0, i1, i2) = (i0 as usize, i1 as usize, i2 as usize);
+        let (Some(&p0), Some(&p1), Some(&p2)) =
+            (positions.get(i0), positions.get(i1), positions.get(i2))
+        else {
+            continue;
+        };
+        let e1 = glam::Vec3::from_array(p1) - glam::Vec3::from_array(p0);
+        let e2 = glam::Vec3::from_array(p2) - glam::Vec3::from_array(p0);
+        let face_n = e1.cross(e2);
+        if face_n.is_finite() {
+            accum[i0] += face_n;
+            accum[i1] += face_n;
+            accum[i2] += face_n;
+        }
+    }
+    accum
+        .into_iter()
+        .map(|v| sanitize_normal(v.to_array()))
+        .collect()
+}
+
+/// Axis-aligned unit cube (half-extent 0.5) with per-face CCW winding, unit normals, tangents,
+/// and UV0. Shared by scene box primitives and [`placeholder_error_mesh`].
+pub fn unit_cube_cpu_mesh() -> CpuMesh {
+    struct CubeFace {
+        quad: [[f32; 3]; 4],
+        normal: [f32; 3],
+        tangent: [f32; 4],
+    }
+    // Each face is CCW when viewed from outside: (quad[1] - quad[0]) × (quad[2] - quad[0]) == +normal.
+    // With face_uvs = [(0,1), (1,1), (1,0), (0,0)], +U aligns with (quad[1] - quad[0]) == tangent.xyz,
+    // and +V aligns with (quad[0] - quad[3]) == cross(normal, tangent.xyz) * tangent.w (w = -1.0).
+    #[rustfmt::skip]
+    let faces = [
+        // -Z: +U = -X, +V = -Y
+        CubeFace { quad: [[ 0.5, -0.5, -0.5], [-0.5, -0.5, -0.5], [-0.5,  0.5, -0.5], [ 0.5,  0.5, -0.5]], normal: [ 0.0,  0.0, -1.0], tangent: [-1.0, 0.0,  0.0, -1.0] },
+        // +Z: +U = +X, +V = -Y
+        CubeFace { quad: [[-0.5, -0.5,  0.5], [ 0.5, -0.5,  0.5], [ 0.5,  0.5,  0.5], [-0.5,  0.5,  0.5]], normal: [ 0.0,  0.0,  1.0], tangent: [ 1.0, 0.0,  0.0, -1.0] },
+        // -Y: +U = +X, +V = -Z
+        CubeFace { quad: [[-0.5, -0.5, -0.5], [ 0.5, -0.5, -0.5], [ 0.5, -0.5,  0.5], [-0.5, -0.5,  0.5]], normal: [ 0.0, -1.0,  0.0], tangent: [ 1.0, 0.0,  0.0, -1.0] },
+        // +Y: +U = +X, +V = +Z
+        CubeFace { quad: [[-0.5,  0.5,  0.5], [ 0.5,  0.5,  0.5], [ 0.5,  0.5, -0.5], [-0.5,  0.5, -0.5]], normal: [ 0.0,  1.0,  0.0], tangent: [ 1.0, 0.0,  0.0, -1.0] },
+        // -X: +U = +Z, +V = -Y
+        CubeFace { quad: [[-0.5, -0.5, -0.5], [-0.5, -0.5,  0.5], [-0.5,  0.5,  0.5], [-0.5,  0.5, -0.5]], normal: [-1.0,  0.0,  0.0], tangent: [ 0.0, 0.0,  1.0, -1.0] },
+        // +X: +U = -Z, +V = -Y
+        CubeFace { quad: [[ 0.5, -0.5,  0.5], [ 0.5, -0.5, -0.5], [ 0.5,  0.5, -0.5], [ 0.5,  0.5,  0.5]], normal: [ 1.0,  0.0,  0.0], tangent: [ 0.0, 0.0, -1.0, -1.0] },
+    ];
+    let face_uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let mut positions = Vec::with_capacity(24);
+    let mut normals = Vec::with_capacity(24);
+    let mut tangents = Vec::with_capacity(24);
+    let mut uv0 = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    for face in faces {
+        let base = positions.len() as u32;
+        positions.extend_from_slice(&face.quad);
+        normals.extend_from_slice(&[face.normal; 4]);
+        tangents.extend_from_slice(&[face.tangent; 4]);
+        uv0.extend_from_slice(&face_uvs);
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    CpuMesh {
+        positions,
+        normals,
+        tangents,
+        uv0,
+        indices,
+        radius: 0.5_f32 * 3.0_f32.sqrt(),
     }
 }
 
@@ -113,29 +242,7 @@ pub fn empty_shell_mesh() -> CpuMesh {
 ///
 /// Guarantees: never the Coin fixture bytes — failure stays visually obvious.
 pub fn placeholder_error_mesh() -> CpuMesh {
-    let positions = [
-        [-0.5, -0.5, -0.5],
-        [0.5, -0.5, -0.5],
-        [0.5, 0.5, -0.5],
-        [-0.5, 0.5, -0.5],
-        [-0.5, -0.5, 0.5],
-        [0.5, -0.5, 0.5],
-        [0.5, 0.5, 0.5],
-        [-0.5, 0.5, 0.5],
-    ];
-    let indices = [
-        0, 1, 2, 0, 2, 3, // -Z
-        4, 6, 5, 4, 7, 6, // +Z
-        0, 4, 5, 0, 5, 1, // -Y
-        3, 2, 6, 3, 6, 7, // +Y
-        0, 3, 7, 0, 7, 4, // -X
-        1, 5, 6, 1, 6, 2, // +X
-    ];
-    CpuMesh {
-        positions: positions.to_vec(),
-        indices: indices.to_vec(),
-        radius: (0.5_f32 * 3.0_f32.sqrt()),
-    }
+    unit_cube_cpu_mesh()
 }
 
 pub fn load_mesh_from_glb(bytes: &[u8]) -> Result<CpuMesh> {
@@ -196,9 +303,71 @@ pub fn load_mesh_from_glb_with_budget(
         bail!("index accessor count mismatch");
     }
 
+    // Verify each attribute accessor's declared count == n_vert BEFORE collecting so untrusted
+    // GLBs cannot bypass `AssetDecodeBudget` via oversized attribute accessors.
+    let normals = if prim
+        .get(&Semantic::Normals)
+        .is_some_and(|a| a.count() == n_vert)
+    {
+        match reader.read_normals() {
+            Some(iter) => {
+                let loaded: Vec<[f32; 3]> = iter.take(n_vert).map(sanitize_normal).collect();
+                if loaded.len() == n_vert {
+                    loaded
+                } else {
+                    compute_vertex_normals(&positions, &indices)
+                }
+            }
+            None => compute_vertex_normals(&positions, &indices),
+        }
+    } else {
+        compute_vertex_normals(&positions, &indices)
+    };
+
+    let tangents = if prim
+        .get(&Semantic::Tangents)
+        .is_some_and(|a| a.count() == n_vert)
+    {
+        match reader.read_tangents() {
+            Some(iter) => {
+                let loaded: Vec<[f32; 4]> = iter.take(n_vert).map(sanitize_tangent).collect();
+                if loaded.len() == n_vert {
+                    loaded
+                } else {
+                    vec![DEFAULT_TANGENT; n_vert]
+                }
+            }
+            None => vec![DEFAULT_TANGENT; n_vert],
+        }
+    } else {
+        vec![DEFAULT_TANGENT; n_vert]
+    };
+
+    let uv0 = if prim
+        .get(&Semantic::TexCoords(0))
+        .is_some_and(|a| a.count() == n_vert)
+    {
+        match reader.read_tex_coords(0) {
+            Some(tc) => {
+                let loaded: Vec<[f32; 2]> = tc.into_f32().take(n_vert).map(sanitize_uv).collect();
+                if loaded.len() == n_vert {
+                    loaded
+                } else {
+                    vec![[0.0, 0.0]; n_vert]
+                }
+            }
+            None => vec![[0.0, 0.0]; n_vert],
+        }
+    } else {
+        vec![[0.0, 0.0]; n_vert]
+    };
+
     let radius = framing_radius(&positions);
     Ok(CpuMesh {
         positions,
+        normals,
+        tangents,
+        uv0,
         indices,
         radius,
     })
@@ -416,23 +585,37 @@ fn root_only_nodes() -> Vec<RigNode> {
 
 /// Flatten every mesh primitive under the default scene, baking node local transforms.
 /// Retained for Coin / x000b callers and tests; XR controllers use
-/// [`load_textured_rigged_from_glb`]. Skins / morphs are ignored.
+/// [`load_textured_rigged_from_glb`]. Skins / morphs are ignored; because this legacy path
+/// goes through [`CpuTexturedMesh`] (which does not carry `NORMAL`), normals are recomputed
+/// from triangle geometry via [`compute_vertex_normals`].
 #[allow(dead_code)]
 pub fn load_flattened_mesh_from_glb(bytes: &[u8]) -> Result<CpuMesh> {
     let textured = load_flattened_textured_from_glb(bytes)?;
     let mut positions = Vec::new();
+    let mut uv0 = Vec::new();
     let mut indices = Vec::new();
     for sub in textured.submeshes {
         let base = positions.len() as u32;
+        let sub_len = sub.positions.len();
         positions.extend(sub.positions);
+        if sub.uvs.len() == sub_len {
+            uv0.extend(sub.uvs.into_iter().map(sanitize_uv));
+        } else {
+            uv0.resize(uv0.len() + sub_len, [0.0, 0.0]);
+        }
         indices.extend(sub.indices.into_iter().map(|i| base + i));
     }
     if positions.is_empty() {
         return load_mesh_from_glb(bytes);
     }
+    let normals = compute_vertex_normals(&positions, &indices);
+    let tangents = vec![DEFAULT_TANGENT; positions.len()];
     Ok(CpuMesh {
         radius: framing_radius(&positions),
         positions,
+        normals,
+        tangents,
+        uv0,
         indices,
     })
 }
@@ -823,7 +1006,7 @@ mod tests {
     #[test]
     fn placeholder_error_mesh_is_not_empty_and_not_coin() {
         let mesh = placeholder_error_mesh();
-        assert_eq!(mesh.positions.len(), 8);
+        assert_eq!(mesh.positions.len(), 24);
         assert_eq!(mesh.indices.len(), 36);
         assert!(mesh.radius > 0.0);
         // Distinct from Coin fixture vertex count (smoke: not a silent Coin swap).
@@ -1117,5 +1300,102 @@ mod tests {
         let mut budget = AssetDecodeBudget::standard();
         let mesh = load_mesh_from_glb_with_budget(FIXTURE, &mut budget).unwrap();
         assert!(!mesh.positions.is_empty());
+        assert_eq!(mesh.normals.len(), mesh.positions.len());
+        assert_eq!(mesh.tangents.len(), mesh.positions.len());
+        assert_eq!(mesh.uv0.len(), mesh.positions.len());
+    }
+
+    #[test]
+    fn compute_vertex_normals_computes_unit_normal_and_handles_degenerate() {
+        // CCW triangle in XZ plane facing +Y: (0,0,0), (0,0,1), (1,0,0)
+        let positions = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            // Isolated vertex → fallback DEFAULT_NORMAL
+            [5.0, 5.0, 5.0],
+        ];
+        let indices = [0u32, 1, 2];
+        let normals = compute_vertex_normals(&positions, &indices);
+        assert_eq!(normals.len(), 4);
+        for n in &normals[..3] {
+            assert!((n[0]).abs() < 1e-6);
+            assert!((n[1] - 1.0).abs() < 1e-6);
+            assert!((n[2]).abs() < 1e-6);
+        }
+        assert_eq!(normals[3], DEFAULT_NORMAL);
+    }
+
+    #[test]
+    fn placeholder_error_mesh_has_24_verts_with_unit_normals_and_uv0() {
+        let cube = placeholder_error_mesh();
+        assert_eq!(cube.positions.len(), 24);
+        assert_eq!(cube.normals.len(), 24);
+        assert_eq!(cube.tangents.len(), 24);
+        assert_eq!(cube.uv0.len(), 24);
+        assert_eq!(cube.indices.len(), 36);
+        for face in 0..6 {
+            let base = face * 4;
+            let p0 = glam::Vec3::from_array(cube.positions[base]);
+            let p1 = glam::Vec3::from_array(cube.positions[base + 1]);
+            let p2 = glam::Vec3::from_array(cube.positions[base + 2]);
+            let geom_n = (p1 - p0).cross(p2 - p0).normalize();
+            let stored_n = glam::Vec3::from_array(cube.normals[base]);
+            assert!(
+                (geom_n - stored_n).length() < 1e-5,
+                "face {face} winding mismatch: geom={geom_n:?} stored={stored_n:?}"
+            );
+            let u_dir = (p1 - p0).normalize();
+            let t = cube.tangents[base];
+            let stored_t = glam::Vec3::new(t[0], t[1], t[2]);
+            assert!(
+                (u_dir - stored_t).length() < 1e-5,
+                "face {face} tangent mismatch: u_dir={u_dir:?} stored={stored_t:?}"
+            );
+            // glTF 2.0 handedness: cross(N, T.xyz) * T.w == +V == (p0 - p3)
+            let p3 = glam::Vec3::from_array(cube.positions[base + 3]);
+            let v_dir = (p0 - p3).normalize();
+            let bitangent = stored_n.cross(stored_t) * t[3];
+            assert!(
+                (bitangent - v_dir).length() < 1e-5,
+                "face {face} bitangent mismatch: bitangent={bitangent:?} v_dir={v_dir:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_helpers_handle_non_finite_and_zero_inputs() {
+        assert_eq!(sanitize_normal([0.0, 0.0, 0.0]), DEFAULT_NORMAL);
+        assert_eq!(sanitize_normal([f32::NAN, 1.0, 0.0]), DEFAULT_NORMAL);
+        assert_eq!(sanitize_normal([f32::INFINITY, 0.0, 0.0]), DEFAULT_NORMAL);
+        let n = sanitize_normal([0.0, 3.0, 4.0]);
+        assert!((n[1] - 0.6).abs() < 1e-6 && (n[2] - 0.8).abs() < 1e-6);
+
+        assert_eq!(sanitize_tangent([0.0, 0.0, 0.0, 1.0]), DEFAULT_TANGENT);
+        assert_eq!(sanitize_tangent([f32::NAN, 0.0, 0.0, 1.0]), DEFAULT_TANGENT);
+        assert_eq!(sanitize_tangent([1.0, 0.0, 0.0, f32::NAN]), DEFAULT_TANGENT);
+        assert_eq!(
+            sanitize_tangent([2.0, 0.0, 0.0, -0.5]),
+            [1.0, 0.0, 0.0, -1.0]
+        );
+
+        assert_eq!(sanitize_uv([f32::NAN, f32::NEG_INFINITY]), [0.0, 0.0]);
+        assert_eq!(sanitize_uv([0.25, 0.75]), [0.25, 0.75]);
+    }
+
+    #[test]
+    fn glb_without_normals_falls_back_to_computed_normals_and_defaults() {
+        // tiny_textured_glb_bytes emits POSITION + TEXCOORD_0 only (no NORMAL / TANGENT).
+        let bytes = tiny_textured_glb_bytes(1);
+        let mut budget = AssetDecodeBudget::standard();
+        let mesh = load_mesh_from_glb_with_budget(&bytes, &mut budget).unwrap();
+        assert_eq!(mesh.normals.len(), mesh.positions.len());
+        assert_eq!(mesh.tangents.len(), mesh.positions.len());
+        assert_eq!(mesh.uv0.len(), mesh.positions.len());
+        for n in &mesh.normals {
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "fallback normal not unit: {n:?}");
+        }
+        assert!(mesh.tangents.iter().all(|&t| t == DEFAULT_TANGENT));
     }
 }

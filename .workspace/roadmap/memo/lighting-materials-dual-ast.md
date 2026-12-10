@@ -145,6 +145,20 @@ Inspector の中身を充実させる作業は、R0〜R1 と一緒に進める�
 2. **R1 時点**: `Light` コンポーネント（種別・色・強度・Range・Spot 角度・影トグル）と `Material` コンポーネント（PBS / Toon の各パラメータ）を同じ Schema に載せるだけで、Inspector にそのまま編集 UI が生える。
 3. **R5 時点**: Dual-AST シェーダーが宣言したカスタムパラメータも同じ Schema へ出力されるため、ユーザー自作シェーダーも自動的に Inspector で編集可能になる。
 
+### R0〜R1 の詳細スライス分割（着手用）
+
+1 スライス＝小さな 1 PR で検証・マージできるよう、現行コードベース（`client/app/src/mesh.rs`・`scene.rs`・`shader.wgsl`・`spatial_lens/extract.rs`・`protocol/src/lib.rs`）に即して R0〜R1 を以下 7 スライスに分割する。
+
+| スライス | 対象ファイル（主） | やること | 保証・テスト |
+|:---|:---|:---|:---|
+| **R0-1** | `client/app/src/mesh.rs`, `scene.rs`, `shader.wgsl` | 頂点属性を `position / normal / tangent / uv0`（`#[repr(C)]`）へ拡張。GLB に法線が無い場合は面法線フォールバック、床・ボックス生成も法線/UV 付きにする。`shader.wgsl` でワールド法線を計算し、固定方向の仮ライティングで立体表示を確認 | `naga` による `shader.wgsl` 検証、法線あり/なし GLB の `CpuMesh` パーステスト、`MeshVertex` レイアウト検証 |
+| **R0-2** | `client/app/src/mesh.rs`, `scene.rs`, `shader.wgsl` | Linear 計算 → ToneMap（ACES Filmic 等）→ sRGB 出力の契約を固定（`surface_format` の sRGB 有無を踏まえ二重ガンマ防止）。glTF `baseColorTexture`（`Rgba8UnormSrgb`）読み込み＋1×1 白デフォルトテクスチャを共通バインド | Linear↔sRGB / ToneMap 境界値テスト、テクスチャあり/なし GLB バインド切替テスト |
+| **R0-3** | `client/app/src/spatial_lens/extract.rs`, `inspector_edit.rs` | `INSPECT_FIELD_POS_X/Y/Z` ハードコードを `PropertySchema` / `PropertyKind`（`Float / Vec3 / Color / Bool / Enum`）駆動へ置換。既存の Transform（Position 2D スクラブ＋Commit、Readiness 表示）を互換維持 | 既存 `extract.rs` / `inspector_edit.rs` 全テスト通過＋Schema レイアウト/バインディング単体テスト |
+| **R1-1** | `client/app/src/lighting.rs`（新設）, `scene.rs`, `shader.wgsl` | `WorldLightsUniform`（Ambient＋主 Directional 1 灯）と `PunctualLight` 配列（Point/Spot 共通 `#[repr(C)]`、上限 N=16〜32、StorageBuffer）を定義。CPU 側ゼロアロケーションの `FrameLights` パッカを実装 | `#[repr(C)]` / WGSL アライメント整合テスト、ライト上限超過時の切り捨て・決定論テスト |
+| **R1-2** | `client/app/src/shader.wgsl`, `scene.rs` | `MaterialPbsUniform` と `SurfacePbr` → `eval_pbr_lighting(surface, frame_lights)`（Cook-Torrance GGX + Lambert）を実装。パラメータ変更は Uniform 更新のみ（PSO 再ビルドなし） | `naga` 検証、`roughness=0` / `metallic=1` 等のゼロ除算・NaN 防衛テスト |
+| **R1-3** | `client/app/src/shader_toon.wgsl`（新設）, `scene.rs` | 同じ `FrameLights` を読む `MaterialToonUniform`（主色・1影/境界・リム・MatCap・Emission・Outline）と Toon シェーダー＋裏面押し出し Outline パスを実装 | `naga` 検証、PBS と `FrameLights` バインドグループレイアウト共有の検証 |
+| **R1-4** | `protocol/src/lib.rs`, `client/host-server/`, `client/app/src/spatial_lens/` | `Light` と `Material` を Scene Store / `EditSetField`（`edit_field_id` 拡張）へ載せ、R0-3 の `PropertySchema` へ登録して Inspector からリアルタイム編集・共同同期 | `edit_field_id` エンコード/デコード、ホスト側 `SetField` 適用＋クライアント反映テスト |
+
 ---
 
 ## 5. 保証する / しない（このメモの目標）

@@ -27,10 +27,46 @@ struct Uniforms {
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) tangent: vec4<f32>,
+    @location(3) uv0: vec2<f32>,
 }
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_normal: vec3<f32>,
+    @location(1) uv0: vec2<f32>,
+}
+
+// Scale-normalized cofactor matrix of upper-left 3x3 so normals stay perpendicular under
+// non-uniform scale and survive tiny scales (e.g. mm→m). Under reflection (det < 0), the
+// cofactor sign flips along with triangle winding, so `fs_main`'s `is_front` flip restores
+// the outward normal consistently.
+fn normal_matrix_3x3(m: mat4x4<f32>) -> mat3x3<f32> {
+    let raw0 = m[0].xyz;
+    let raw1 = m[1].xyz;
+    let raw2 = m[2].xyz;
+    let max_len2 = max(dot(raw0, raw0), max(dot(raw1, raw1), dot(raw2, raw2)));
+    if (max_len2 < 1e-24) {
+        return mat3x3<f32>(
+            vec3<f32>(1.0, 0.0, 0.0),
+            vec3<f32>(0.0, 1.0, 0.0),
+            vec3<f32>(0.0, 0.0, 1.0),
+        );
+    }
+    let inv_scale = inverseSqrt(max_len2);
+    let c0 = raw0 * inv_scale;
+    let c1 = raw1 * inv_scale;
+    let c2 = raw2 * inv_scale;
+    return mat3x3<f32>(cross(c1, c2), cross(c2, c0), cross(c0, c1));
+}
+
+fn safe_normalize(v: vec3<f32>) -> vec3<f32> {
+    let len2 = dot(v, v);
+    if (len2 < 1e-12) {
+        return vec3<f32>(0.0, 1.0, 0.0);
+    }
+    return v * inverseSqrt(len2);
 }
 
 fn quat_to_mat3(q: vec4<f32>) -> mat3x3<f32> {
@@ -107,6 +143,9 @@ fn vs_main(in: VertexInput) -> VertexOutput {
         model = trs_model(row.pos, rot, scale);
     }
     out.clip_position = uniforms.view_proj * model * vec4<f32>(in.position, 1.0);
+    let n_mat = normal_matrix_3x3(model);
+    out.world_normal = safe_normalize(n_mat * in.normal);
+    out.uv0 = in.uv0;
     return out;
 }
 
@@ -124,8 +163,12 @@ fn bayer4(p: vec2<u32>) -> f32 {
     return (m[y * 4u + x] + 0.5) / 16.0;
 }
 
+// Pre-normalized fixed directional light (normalize(0.45, 0.85, 0.35)) for R0-1 placeholder
+// shading (replaced by FrameLights in R1).
+const PLACEHOLDER_LIGHT_DIR: vec3<f32> = vec3<f32>(0.439679, 0.830504, 0.341972);
+
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let opacity = uniforms.opacity.x;
     if (opacity < 1.0) {
         let p = vec2<u32>(u32(in.clip_position.x), u32(in.clip_position.y));
@@ -133,5 +176,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    return uniforms.color;
+    // R0-1 placeholder lighting (fixed directional Lambert + hemisphere ambient; replaced in R1).
+    let n_raw = safe_normalize(in.world_normal);
+    let n = select(-n_raw, n_raw, is_front);
+    let ndotl = max(dot(n, PLACEHOLDER_LIGHT_DIR), 0.0);
+    let hemi = 0.5 * n.y + 0.5;
+    let ambient = mix(0.25, 0.40, hemi);
+    let lit = ambient + 0.60 * ndotl;
+    return vec4<f32>(uniforms.color.rgb * lit, uniforms.color.a);
 }
