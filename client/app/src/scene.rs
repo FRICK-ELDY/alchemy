@@ -350,6 +350,9 @@ pub struct MoveIntent {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MeshVertex {
     position: [f32; 3],
+    normal: [f32; 3],
+    tangent: [f32; 4],
+    uv0: [f32; 2],
 }
 
 /// World-pass uniforms (x0091). `pack_index == PACK_INDEX_MODEL_OVERRIDE` → `model_override`.
@@ -2333,6 +2336,9 @@ fn world_mesh_buffers(device: &wgpu::Device, mesh: &CpuMesh) -> (wgpu::Buffer, w
     if mesh.indices.is_empty() {
         let dummy = [MeshVertex {
             position: [0.0, 0.0, 0.0],
+            normal: crate::mesh::DEFAULT_NORMAL,
+            tangent: crate::mesh::DEFAULT_TANGENT,
+            uv0: [0.0, 0.0],
         }];
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh-vertices-empty"),
@@ -2349,7 +2355,21 @@ fn world_mesh_buffers(device: &wgpu::Device, mesh: &CpuMesh) -> (wgpu::Buffer, w
     let vertices: Vec<MeshVertex> = mesh
         .positions
         .iter()
-        .map(|p| MeshVertex { position: *p })
+        .enumerate()
+        .map(|(i, &position)| MeshVertex {
+            position,
+            normal: mesh
+                .normals
+                .get(i)
+                .copied()
+                .unwrap_or(crate::mesh::DEFAULT_NORMAL),
+            tangent: mesh
+                .tangents
+                .get(i)
+                .copied()
+                .unwrap_or(crate::mesh::DEFAULT_TANGENT),
+            uv0: mesh.uv0.get(i).copied().unwrap_or([0.0, 0.0]),
+        })
         .collect();
     let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("mesh-vertices"),
@@ -2462,7 +2482,12 @@ impl SceneGpu {
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<MeshVertex>() as wgpu::BufferAddress,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32x4,
+                        3 => Float32x2,
+                    ],
                 }],
                 compilation_options: Default::default(),
             },
@@ -2511,21 +2536,37 @@ impl SceneGpu {
         }
 
         let e = FLOOR_EXTENT;
+        let floor_n = crate::mesh::DEFAULT_NORMAL;
+        // +U = +X, +V = +Z, N = +Y → cross(N, T) = -Z = -V → handedness w = -1.0.
+        let floor_t = [1.0, 0.0, 0.0, -1.0];
         let floor_verts = [
             MeshVertex {
                 position: [-e, 0.0, -e],
+                normal: floor_n,
+                tangent: floor_t,
+                uv0: [0.0, 0.0],
             },
             MeshVertex {
                 position: [e, 0.0, -e],
+                normal: floor_n,
+                tangent: floor_t,
+                uv0: [1.0, 0.0],
             },
             MeshVertex {
                 position: [e, 0.0, e],
+                normal: floor_n,
+                tangent: floor_t,
+                uv0: [1.0, 1.0],
             },
             MeshVertex {
                 position: [-e, 0.0, e],
+                normal: floor_n,
+                tangent: floor_t,
+                uv0: [0.0, 1.0],
             },
         ];
-        let floor_indices: [u32; 6] = [0, 1, 2, 0, 2, 3];
+        // CCW when viewed from +Y so geometric normal aligns with `floor_n = +Y`.
+        let floor_indices: [u32; 6] = [0, 3, 2, 0, 2, 1];
         let floor_vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("floor-vertices"),
             contents: bytemuck::cast_slice(&floor_verts),
@@ -3328,31 +3369,19 @@ fn make_draw_bind_group(
 
 /// Axis-aligned unit cube centered at origin (half-extent 0.5 → scale by 2*half).
 fn unit_cube_mesh() -> (Vec<MeshVertex>, Vec<u32>) {
-    let positions = [
-        [-0.5, -0.5, -0.5],
-        [0.5, -0.5, -0.5],
-        [0.5, 0.5, -0.5],
-        [-0.5, 0.5, -0.5],
-        [-0.5, -0.5, 0.5],
-        [0.5, -0.5, 0.5],
-        [0.5, 0.5, 0.5],
-        [-0.5, 0.5, 0.5],
-    ];
-    let indices = [
-        0, 1, 2, 0, 2, 3, // -Z
-        4, 6, 5, 4, 7, 6, // +Z
-        0, 4, 5, 0, 5, 1, // -Y
-        3, 2, 6, 3, 6, 7, // +Y
-        0, 3, 7, 0, 7, 4, // -X
-        1, 5, 6, 1, 6, 2, // +X
-    ];
-    (
-        positions
-            .iter()
-            .map(|p| MeshVertex { position: *p })
-            .collect(),
-        indices.to_vec(),
-    )
+    let cube = crate::mesh::unit_cube_cpu_mesh();
+    let vertices = cube
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, &position)| MeshVertex {
+            position,
+            normal: cube.normals[i],
+            tangent: cube.tangents[i],
+            uv0: cube.uv0[i],
+        })
+        .collect();
+    (vertices, cube.indices)
 }
 
 pub fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
@@ -3442,6 +3471,29 @@ mod uniforms_layout_tests {
         // view_proj(64)+color(16)+scale_mul+pack(16)+extra_rot(16)+model(64)+opacity(16)
         assert_eq!(std::mem::size_of::<Uniforms>(), 192);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
+    }
+
+    #[test]
+    fn mesh_vertex_layout_matches_wgsl_attributes() {
+        // position(12) + normal(12) + tangent(16) + uv0(8) = 48 bytes
+        assert_eq!(std::mem::size_of::<super::MeshVertex>(), 48);
+        assert_eq!(std::mem::align_of::<super::MeshVertex>(), 4);
+        assert_eq!(std::mem::offset_of!(super::MeshVertex, position), 0);
+        assert_eq!(std::mem::offset_of!(super::MeshVertex, normal), 12);
+        assert_eq!(std::mem::offset_of!(super::MeshVertex, tangent), 24);
+        assert_eq!(std::mem::offset_of!(super::MeshVertex, uv0), 40);
+    }
+
+    #[test]
+    fn unit_cube_mesh_has_per_face_normals() {
+        let (verts, indices) = super::unit_cube_mesh();
+        assert_eq!(verts.len(), 24);
+        assert_eq!(indices.len(), 36);
+        for v in &verts {
+            let n = v.normal;
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "non-unit normal: {n:?}");
+        }
     }
 
     /// The world shader must stay valid WGSL (no device needed): catches layout / syntax slips in
@@ -3535,6 +3587,9 @@ mod pending_world_mesh_tests {
     fn tiny_mesh(radius: f32) -> CpuMesh {
         CpuMesh {
             positions: vec![[0.0, 0.0, 0.0]],
+            normals: vec![crate::mesh::DEFAULT_NORMAL],
+            tangents: vec![crate::mesh::DEFAULT_TANGENT],
+            uv0: vec![[0.0, 0.0]],
             indices: vec![0, 0, 0],
             radius,
         }
