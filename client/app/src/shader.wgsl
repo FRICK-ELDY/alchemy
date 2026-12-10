@@ -12,6 +12,7 @@ struct EpochRow {
 
 struct Uniforms {
     view_proj: mat4x4<f32>,
+    // Linear RGB + alpha (converted from sRGB on CPU in `Uniforms::with_*`).
     color: vec4<f32>,
     scale_mul: vec3<f32>,
     // 0xFFFFFFFFu → use model_override (floor / pre-epoch fallback).
@@ -19,11 +20,14 @@ struct Uniforms {
     extra_rot: vec4<f32>,
     model_override: mat4x4<f32>,
     // x = draw opacity 0..1 (screen-door dither below; no alpha blending in this pipeline).
+    // y = 1.0 when shader must encode Linear→sRGB (non-sRGB target), 0.0 for hardware sRGB target.
     opacity: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read> epoch_out: array<EpochRow>;
+@group(1) @binding(0) var base_color_tex: texture_2d<f32>;
+@group(1) @binding(1) var base_color_sampler: sampler;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -167,8 +171,40 @@ fn bayer4(p: vec2<u32>) -> f32 {
 // shading (replaced by FrameLights in R1).
 const PLACEHOLDER_LIGHT_DIR: vec3<f32> = vec3<f32>(0.439679, 0.830504, 0.341972);
 
+// IEC 61966-2-1 Linear → sRGB (clamped to [0, 1]).
+fn linear_to_srgb_channel(c: f32) -> f32 {
+    let x = clamp(c, 0.0, 1.0);
+    if (x <= 0.0031308) {
+        return x * 12.92;
+    }
+    return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+fn linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        linear_to_srgb_channel(rgb.r),
+        linear_to_srgb_channel(rgb.g),
+        linear_to_srgb_channel(rgb.b),
+    );
+}
+
+// Narkowicz 2015 ACES Filmic tone mapping (Linear HDR → Linear [0, 1]).
+fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
+    let v = max(x, vec3<f32>(0.0));
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((v * (a * v + b)) / (v * (c * v + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    // Sample in uniform control flow BEFORE non-uniform screen-door discard (WGSL uniformity rule).
+    // BaseColor texture is Rgba8UnormSrgb (hardware-decoded to Linear); uniforms.color is Linear.
+    let tex_linear = textureSample(base_color_tex, base_color_sampler, in.uv0).rgb;
+
     let opacity = uniforms.opacity.x;
     if (opacity < 1.0) {
         let p = vec2<u32>(u32(in.clip_position.x), u32(in.clip_position.y));
@@ -176,12 +212,20 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location
             discard;
         }
     }
-    // R0-1 placeholder lighting (fixed directional Lambert + hemisphere ambient; replaced in R1).
+    let base_linear = uniforms.color.rgb * tex_linear;
+
+    // R0-1/R0-2 placeholder lighting in Linear space (replaced by FrameLights in R1).
     let n_raw = safe_normalize(in.world_normal);
     let n = select(-n_raw, n_raw, is_front);
     let ndotl = max(dot(n, PLACEHOLDER_LIGHT_DIR), 0.0);
     let hemi = 0.5 * n.y + 0.5;
-    let ambient = mix(0.25, 0.40, hemi);
-    let lit = ambient + 0.60 * ndotl;
-    return vec4<f32>(uniforms.color.rgb * lit, uniforms.color.a);
+    let ambient = mix(0.18, 0.35, hemi);
+    let hdr_linear = base_linear * (ambient + 1.15 * ndotl);
+
+    // Linear HDR → ACES Filmic ToneMap → sRGB (only when render target is non-sRGB).
+    var out_rgb = aces_tonemap(hdr_linear);
+    if (uniforms.opacity.y > 0.5) {
+        out_rgb = linear_to_srgb(out_rgb);
+    }
+    return vec4<f32>(out_rgb, uniforms.color.a);
 }
