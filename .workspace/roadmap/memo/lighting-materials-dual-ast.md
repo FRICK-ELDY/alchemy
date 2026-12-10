@@ -160,7 +160,9 @@ Inspector の中身を充実させる作業は、R0〜R1 と一緒に進める�
 | **R1-4** | `protocol/src/lib.rs`, `client/host-server/`, `client/app/src/spatial_lens/` | `Light` と `Material` を Scene Store / `EditSetField`（`edit_field_id` 拡張）へ載せ、R0-3 の `PropertySchema` へ登録 | 完了（[#596](https://github.com/FRICK-ELDY/alchemy/pull/596)） |
 | **R1-5** | `client/app/src/spatial_lens/`, `scene.rs`, `surface/desktop/mod.rs` | Inspector へ Material / Light 行を表示し、クライアントローカルのライブ編集を GPU（PBS/Toon/Outline・FrameLights）へ即時反映 | 完了（[#597](https://github.com/FRICK-ELDY/alchemy/pull/597)） |
 
-### R2 着手前の拡張：Inspector UI 整頓（I-1）＋ Resonite 形式コンポーネント化（C-0〜C-5）
+### R2 着手前の拡張：Inspector UI 整頓（I-1）＋ Resonite 形式コンポーネント化（C-0〜C-5 → S1〜S5 へ再編）
+
+> **2026-12-10 注記（設計再編）**: C-0 の延長でクライアント側の疎状態が分裂する課題を受け、C-0〜C-5 の設計とスライス列は **[`inspector-scene-store-sim-arena.md`](inspector-scene-store-sim-arena.md)（S1〜S5）へ再編・委譲**した。以降の実装は同メモを正本とし、下の表は検討経緯として残す。
 
 R2（影：主 Directional CSM＋品質設定）の影 ON/OFF・解像度・バイアス等は `Light` コンポーネントのフィールドとして設計するのが自然なため、R2 着手前に **Inspector UI の整頓** と **Resonite 形式のコンポーネント化** を先行させる。
 
