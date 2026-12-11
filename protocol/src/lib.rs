@@ -82,11 +82,11 @@ pub use edit_field::{
     encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32, encode_f64,
     encode_flags, encode_node_name, encode_quat_f64, field_value_hash, hash_blake3_hex,
     hash_color_rgba, hash_component_ref, hash_entity_ref, hash_f32, hash_f64, hash_flags,
-    hash_quat_f64, is_material_or_light_field_id, is_pos_field_id, is_rot_field_id,
-    is_scale_field_id, is_transform_field_id, is_valid_node_name, known_field_id, pos_field_axis,
-    scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS,
-    MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM, UNSET_FIELD_HASH,
-    UNSET_FIELD_HASH_DOMAIN,
+    hash_quat_f64, is_logic_field_id, is_material_or_light_field_id, is_pos_field_id,
+    is_rot_field_id, is_scale_field_id, is_transform_field_id, is_valid_node_name, known_field_id,
+    pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES,
+    MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM,
+    UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
@@ -187,6 +187,28 @@ pub mod edit_field_id {
     pub const SCALE_Y: u32 = 35;
     /// Scale Z (`f32` LE, `0.01..=100.0`).
     pub const SCALE_Z: u32 = 36;
+
+    // --- Dual-AST Logic component fields (S15) ---
+    /// Logic node kind (`u32` LE: `0 = Switch`, `1 = Timer`, `2 = Variable`, `3 = Branch`, `4 = Driver`).
+    pub const LOGIC_KIND: u32 = 40;
+    /// Source entity reference (`u32` LE EntityRef; `0` = self / unset).
+    pub const LOGIC_SOURCE_ENTITY: u32 = 41;
+    /// Source component reference (`u64` LE ComponentRef; `0` = unset).
+    pub const LOGIC_SOURCE_COMPONENT: u32 = 42;
+    /// Target entity reference (`u32` LE EntityRef; `0` = unset).
+    pub const LOGIC_TARGET_ENTITY: u32 = 43;
+    /// Target component reference (`u64` LE ComponentRef; `0` = unset).
+    pub const LOGIC_TARGET_COMPONENT: u32 = 44;
+    /// Target drive operation (`u32` LE: `0 = ToggleLight`, `1 = SetLightIntensity`, `2 = SetEmissive`, `3 = MoveDoorY`, `4 = RotateDoorYaw`, `5 = SetNodeActive`, `6 = ToggleVariable`).
+    pub const LOGIC_TARGET_OP: u32 = 45;
+    /// Branch compare operator (`u32` LE: `0 = Truthy`, `1 = Equal`, `2 = Greater`, `3 = Less`, `4 = Not`).
+    pub const LOGIC_COMPARE_OP: u32 = 46;
+    /// Primary parameter / initial state (`f32` LE, `-1000.0..=1000.0`; Switch 0/1, Timer period sec, Variable state).
+    pub const LOGIC_VALUE_A: u32 = 47;
+    /// Secondary parameter (`f32` LE, `-1000.0..=1000.0`; threshold / door offset m / yaw deg / intensity).
+    pub const LOGIC_VALUE_B: u32 = 48;
+    /// Monotonic trigger pulse counter (`u32` LE; incremented on interact / Fire button).
+    pub const LOGIC_PULSE: u32 = 49;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).

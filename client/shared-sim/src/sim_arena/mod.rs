@@ -96,3 +96,5 @@ pub const COMP_COLLIDER: u64 = 1 << 1;
 pub const COMP_GRABBABLE: u64 = 1 << 2;
 pub const COMP_RIGID_BODY: u64 = 1 << 3;
 pub const COMP_LIGHT: u64 = 1 << 4;
+/// Dual-AST reactive Logic component summary bit (S15).
+pub const COMP_LOGIC: u64 = 1 << 8;

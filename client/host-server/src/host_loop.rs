@@ -333,6 +333,12 @@ pub(crate) struct HostLoop {
     slot_grab_leases: Vec<Option<(u32, u64)>>,
     /// Reused scratch buffer for draining stale Grab SoftLeases on slot shrink (zero-alloc · S14).
     stale_grab_leases_scratch: Vec<(u32, u64)>,
+    /// Deterministic sandboxed Dual-AST reactive logic kernel (S15).
+    dual_ast: alchemy_shared_sim::DualAstKernel,
+    /// Reused scratch buffers for Dual-AST Ring 1 / Ring 2 effect dispatch (zero-alloc · S15).
+    logic_r1_scratch: Vec<alchemy_shared_sim::LogicEffect>,
+    logic_r2_scratch: Vec<(u32, Option<f32>, Option<f32>)>,
+    logic_ops_scratch: Vec<alchemy_protocol::EditOp>,
 }
 
 /// Wiring inputs for [`HostLoop::new`] (boot-owned arcs / inboxes / initial manifest).
@@ -413,6 +419,10 @@ impl HostLoop {
             scrub_overlays: parts.scrub_overlays,
             slot_grab_leases: Vec::new(),
             stale_grab_leases_scratch: Vec::new(),
+            dual_ast: alchemy_shared_sim::DualAstKernel::new(),
+            logic_r1_scratch: Vec::new(),
+            logic_r2_scratch: Vec::new(),
+            logic_ops_scratch: Vec::new(),
         }
     }
 
@@ -427,6 +437,59 @@ impl HostLoop {
             self.physics.last_sheet_arena_sync_us,
             self.physics.last_sheet_arena_sync_rows,
         )
+    }
+
+    /// Evaluate sandboxed Dual-AST reactive Logic and apply Ring 1 / Ring 2 effects (S15).
+    fn step_dual_ast(&mut self) {
+        self.logic_r1_scratch.clear();
+        self.logic_r2_scratch.clear();
+        self.logic_ops_scratch.clear();
+
+        let broadcast_tip = {
+            let mut led = match self.live_edit.lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    log::error!("LiveEditLedger poisoned on Dual-AST tick; aborting host");
+                    std::process::exit(78);
+                }
+            };
+            for eff in self.dual_ast.step(led.store(), self.dt) {
+                match eff {
+                    alchemy_shared_sim::LogicEffect::SetEntityTransformDelta {
+                        entity_id,
+                        delta_pos_y,
+                        delta_yaw_rad,
+                    } => {
+                        self.logic_r2_scratch
+                            .push((*entity_id, *delta_pos_y, *delta_yaw_rad));
+                    }
+                    other => self.logic_r1_scratch.push(other.clone()),
+                }
+            }
+            for eff in &self.logic_r1_scratch {
+                if let Some(op) = led.apply_logic_ring1_effect(eff) {
+                    self.logic_ops_scratch.push(op);
+                }
+            }
+            if !self.logic_ops_scratch.is_empty() {
+                Some(led.bump_tip())
+            } else {
+                None
+            }
+        };
+
+        if let Some(tip) = broadcast_tip {
+            if let Some(ref pubber) = self.live_commit {
+                pubber.publish_host_ops(&self.logic_ops_scratch, tip);
+            }
+            self.logic_ops_scratch.clear();
+        }
+
+        if !self.logic_r2_scratch.is_empty() {
+            for &(eid, dy, yaw) in &self.logic_r2_scratch {
+                let _ = self.physics.queue_logic_transform_delta(eid, dy, yaw);
+            }
+        }
     }
 
     /// `now` is the **publish-gate clock**. Pass the pre-sleep sample (legacy contract) so
@@ -1030,6 +1093,12 @@ impl HostLoop {
                 );
             }
         }
+        // S15: run Dual-AST before step_dt on steady ticks (no uncommitted live barrier) so Ring 2
+        // transform deltas go through apply_pending_inspector_pos -> step3_hierarchy_resolve ->
+        // Arena publish -> MVCC wire dirty in canonical tick order.
+        if self.live_awaiting_barrier.is_empty() {
+            self.step_dual_ast();
+        }
         let barrier_ok = self.physics.step_dt(self.dt).is_ok();
         let awaiting = std::mem::take(&mut self.live_awaiting_barrier);
         if barrier_ok {
@@ -1045,6 +1114,8 @@ impl HostLoop {
                 // Confirmed Reparent also feeds per-operator SlotUndoStack (x00e1).
                 let pubber = self.require_live_commit();
                 let mut scrub_clear = Vec::new();
+                let mut logic_reanchor: Vec<(u32, u32)> = Vec::new();
+                let mut logic_clear_subtrees: Vec<u32> = Vec::new();
                 let mut drop_trash_backups = Vec::new();
                 for ready in awaiting {
                     if let crate::live_edit::ReadyLiveEdit::Reparent {
@@ -1060,11 +1131,13 @@ impl HostLoop {
                             *prev_parent,
                             op.new_parent_entity_id,
                         );
+                        logic_clear_subtrees.push(op.child_entity_id);
                     }
                     if let crate::live_edit::ReadyLiveEdit::SetField { ops, .. } = &ready {
                         for op in ops {
                             if alchemy_protocol::is_transform_field_id(op.field_id) {
                                 scrub_clear.push(op.entity_id);
+                                logic_reanchor.push((op.entity_id, op.field_id));
                             }
                         }
                     }
@@ -1075,6 +1148,7 @@ impl HostLoop {
                                     if alchemy_protocol::is_transform_field_id(op.field_id) =>
                                 {
                                     scrub_clear.push(op.entity_id);
+                                    logic_reanchor.push((op.entity_id, op.field_id));
                                 }
                                 crate::live_edit::BatchPhysicsOp::Despawn {
                                     entity_id,
@@ -1102,6 +1176,13 @@ impl HostLoop {
                 }
                 for eid in drop_trash_backups {
                     self.physics.drop_trashed_backup(eid);
+                    self.physics.clear_logic_base_pose(eid);
+                }
+                for eid in logic_clear_subtrees {
+                    self.physics.clear_logic_base_pose(eid);
+                }
+                for (eid, field_id) in logic_reanchor {
+                    self.physics.reanchor_logic_base_pose(eid, field_id);
                 }
                 if !scrub_clear.is_empty() {
                     if let Ok(mut overlays) = self.scrub_overlays.lock() {
@@ -2126,6 +2207,215 @@ mod tests {
         assert!(
             !sample.poses.is_empty(),
             "demo scene must produce mesh/box poses"
+        );
+    }
+
+    #[test]
+    fn s15_host_loop_dual_ast_switch_light_duplicate_and_door() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{
+            apply_duplicate_plan_sparse, export_subtree_prefab, remap_subtree_prefab,
+            ComponentKind, ExternalRefPolicy, LogicNodeKind, LogicTargetOp, OpTimestamp, PropValue,
+        };
+
+        let mut host = test_loop(true);
+        let t0 = Instant::now();
+        let door_eid = host
+            .physics_for_test()
+            .boxes
+            .entity_ids
+            .first()
+            .copied()
+            .expect("default box entity for door");
+        let door_initial_y = host
+            .physics_for_test()
+            .wire_entity_pose(door_eid)
+            .expect("door pose")
+            .y;
+
+        // Build Parent(10) -> Switch(11, Logic 100) + Lamp(12, Light 200 disabled) + DoorSwitch(300 on door_eid).
+        let (dup_switch_cid, dup_light_cid) = {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            assert!(led.store_mut_for_test().seed_node(10, None));
+            assert!(led.store_mut_for_test().seed_node(11, Some(10)));
+            assert!(led.store_mut_for_test().seed_node(12, Some(10)));
+            let _ = led.store_mut_for_test().seed_node(door_eid, None);
+
+            assert!(led
+                .apply_attach_component(12, 200, ComponentKind::Light)
+                .is_success());
+            assert!(led.apply_set_component_enabled(200, false).is_success());
+
+            assert!(led
+                .apply_attach_component(11, 100, ComponentKind::Logic)
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    100,
+                    edit_field_id::LOGIC_KIND,
+                    PropValue::U32(LogicNodeKind::Switch as u32),
+                )
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    100,
+                    edit_field_id::LOGIC_TARGET_ENTITY,
+                    PropValue::EntityRef(12),
+                )
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    100,
+                    edit_field_id::LOGIC_TARGET_COMPONENT,
+                    PropValue::ComponentRef(200),
+                )
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    100,
+                    edit_field_id::LOGIC_TARGET_OP,
+                    PropValue::U32(LogicTargetOp::ToggleLight as u32),
+                )
+                .is_success());
+
+            // Door Switch (300) driving MoveDoorY(+2.5m) on door_eid.
+            assert!(led
+                .apply_attach_component(door_eid, 300, ComponentKind::Logic)
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    300,
+                    edit_field_id::LOGIC_KIND,
+                    PropValue::U32(LogicNodeKind::Switch as u32),
+                )
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    300,
+                    edit_field_id::LOGIC_TARGET_ENTITY,
+                    PropValue::EntityRef(door_eid),
+                )
+                .is_success());
+            assert!(led
+                .apply_set_component_field(
+                    300,
+                    edit_field_id::LOGIC_TARGET_OP,
+                    PropValue::U32(LogicTargetOp::MoveDoorY as u32),
+                )
+                .is_success());
+            assert!(led
+                .apply_set_component_field(300, edit_field_id::LOGIC_VALUE_B, PropValue::F32(2.5))
+                .is_success());
+
+            // S11 Duplicate entire subtree(10) inside host LiveEditLedger.
+            let prefab = export_subtree_prefab(led.store(), 10).expect("export subtree");
+            let mut next_e = 500u32;
+            let mut next_c = 5000u64;
+            let plan = remap_subtree_prefab(
+                &prefab,
+                None,
+                || {
+                    let id = next_e;
+                    next_e += 1;
+                    Some(id)
+                },
+                || {
+                    let id = next_c;
+                    next_c += 1;
+                    Some(id)
+                },
+                ExternalRefPolicy::Keep,
+                OpTimestamp::new(led.store().max_lamport() + 1, 1),
+            )
+            .expect("remap duplicate");
+            let dup_sw = plan
+                .remap
+                .component_map
+                .iter()
+                .find(|&&(o, _)| o == 100)
+                .map(|&(_, n)| n)
+                .unwrap();
+            let dup_lt = plan
+                .remap
+                .component_map
+                .iter()
+                .find(|&&(o, _)| o == 200)
+                .map(|&(_, n)| n)
+                .unwrap();
+            assert!(apply_duplicate_plan_sparse(led.store_mut_for_test(), &plan));
+            (dup_sw, dup_lt)
+        };
+
+        // Tick 1: kernel initializes switch states; both lights stay OFF.
+        host.tick(t0);
+        {
+            let led = host.live_edit_for_test().lock().unwrap();
+            assert!(!led.store().component(200).unwrap().enabled);
+            assert!(!led.store().component(dup_light_cid).unwrap().enabled);
+        }
+
+        // Pulse ORIGINAL switch (100): ONLY original Light(200) turns ON.
+        {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            assert!(led
+                .apply_set_component_field(100, edit_field_id::LOGIC_PULSE, PropValue::U32(1))
+                .is_success());
+        }
+        host.tick(t0 + Duration::from_millis(16));
+        {
+            let led = host.live_edit_for_test().lock().unwrap();
+            assert!(led.store().component(200).unwrap().enabled);
+            assert!(!led.store().component(dup_light_cid).unwrap().enabled);
+        }
+
+        // Pulse DUPLICATED switch: duplicated Light turns ON independently.
+        {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            assert!(led
+                .apply_set_component_field(
+                    dup_switch_cid,
+                    edit_field_id::LOGIC_PULSE,
+                    PropValue::U32(1),
+                )
+                .is_success());
+        }
+        host.tick(t0 + Duration::from_millis(32));
+        {
+            let led = host.live_edit_for_test().lock().unwrap();
+            assert!(led.store().component(200).unwrap().enabled);
+            assert!(led.store().component(dup_light_cid).unwrap().enabled);
+        }
+
+        // Pulse ORIGINAL switch again: ONLY original Light turns back OFF; duplicated stays ON.
+        {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            assert!(led
+                .apply_set_component_field(100, edit_field_id::LOGIC_PULSE, PropValue::U32(2))
+                .is_success());
+        }
+        host.tick(t0 + Duration::from_millis(48));
+        {
+            let led = host.live_edit_for_test().lock().unwrap();
+            assert!(!led.store().component(200).unwrap().enabled);
+            assert!(led.store().component(dup_light_cid).unwrap().enabled);
+        }
+
+        // Pulse Door switch (300): door entity lifts by +2.5m on Y axis.
+        {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            assert!(led
+                .apply_set_component_field(300, edit_field_id::LOGIC_PULSE, PropValue::U32(1))
+                .is_success());
+        }
+        host.tick(t0 + Duration::from_millis(64));
+        let opened_y = host
+            .physics_for_test()
+            .wire_entity_pose(door_eid)
+            .expect("door opened pose")
+            .y;
+        assert!(
+            (opened_y - (door_initial_y + 2.5)).abs() < 0.05,
+            "door should lift +2.5m: initial={door_initial_y}, opened={opened_y}"
         );
     }
 }

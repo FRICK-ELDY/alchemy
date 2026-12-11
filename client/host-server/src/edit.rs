@@ -1340,7 +1340,7 @@ fn apply_set_field(
         .lock()
         .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
     let tip = led.tip;
-    if !known_field_id(f.field_id) {
+    if !known_field_id(f.field_id) || alchemy_protocol::is_logic_field_id(f.field_id) {
         return Ok((
             Some(reject_commit(proposal, edit_reject::OP_UNSUPPORTED, tip)),
             None,
@@ -2477,6 +2477,10 @@ fn apply_batch(
                         }
                         physics_ops.push(BatchPhysicsOp::SetField(f.clone()));
                     } else {
+                        if alchemy_protocol::is_logic_field_id(f.field_id) {
+                            batch_err = Some(edit_reject::OP_UNSUPPORTED);
+                            break;
+                        }
                         let Some(spec) = lookup_field_spec(f.field_id) else {
                             batch_err = Some(edit_reject::OP_UNSUPPORTED);
                             break;
