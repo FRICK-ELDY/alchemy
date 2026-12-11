@@ -16,7 +16,10 @@ use std::collections::BTreeMap;
 use alchemy_protocol::edit_field_id;
 
 use super::ast::{LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp};
-use crate::scene_store::{ComponentId, ComponentKind, EntityId, PropValue, SceneStore};
+use crate::scene_store::{
+    ComponentId, ComponentKind, EntityId, FieldValueKind, PropValue, SceneStore,
+    ALL_COMPONENT_SPECS,
+};
 
 /// Hard ceiling on node evaluations per tick.
 pub const MAX_LOGIC_OPS_PER_TICK: usize = 4096;
@@ -492,6 +495,66 @@ impl DualAstKernel {
                         should_emit_target = true;
                     }
                 }
+                LogicNodeKind::MathLerp => {
+                    let t_raw = upstream_val.unwrap_or(0.0);
+                    let raw = if t_raw.is_finite() {
+                        let t = t_raw.clamp(0.0, 1.0);
+                        node.value_a + (node.value_b - node.value_a) * t
+                    } else {
+                        f32::NAN
+                    };
+                    if raw.is_finite() {
+                        let changed = !state.initialized
+                            || state
+                                .last_applied_output
+                                .is_none_or(|prev| (prev - raw).abs() > 1e-4);
+                        state.output = raw;
+                        state.initialized = true;
+                        if changed && has_target(&node) {
+                            should_emit_target = true;
+                        }
+                    } else {
+                        state.initialized = true;
+                    }
+                }
+                LogicNodeKind::MathAdd => {
+                    let raw = match upstream_val {
+                        Some(up) => up + node.value_a,
+                        None => node.value_a + node.value_b,
+                    };
+                    if raw.is_finite() {
+                        let changed = !state.initialized
+                            || state
+                                .last_applied_output
+                                .is_none_or(|prev| (prev - raw).abs() > 1e-4);
+                        state.output = raw;
+                        state.initialized = true;
+                        if changed && has_target(&node) {
+                            should_emit_target = true;
+                        }
+                    } else {
+                        state.initialized = true;
+                    }
+                }
+                LogicNodeKind::MathMul => {
+                    let raw = match upstream_val {
+                        Some(up) => up * node.value_a,
+                        None => node.value_a * node.value_b,
+                    };
+                    if raw.is_finite() {
+                        let changed = !state.initialized
+                            || state
+                                .last_applied_output
+                                .is_none_or(|prev| (prev - raw).abs() > 1e-4);
+                        state.output = raw;
+                        state.initialized = true;
+                        if changed && has_target(&node) {
+                            should_emit_target = true;
+                        }
+                    } else {
+                        state.initialized = true;
+                    }
+                }
             }
 
             let cur_out = state.output;
@@ -661,5 +724,54 @@ fn emit_target_effects(
             }
         }
         LogicTargetOp::ToggleVariable => {}
+        LogicTargetOp::SetComponentFieldF32 => {
+            // Target field ID is encoded in `value_b` as an exact non-negative integer within
+            // the `LOGIC_VALUE_B` scalar domain (`0..=1000`).
+            // Fail closed on:
+            // - non-Driver source node (prevents `value_b` operand/field-id collision with Math/Branch)
+            // - missing/detached/dead target or `ComponentKind::Logic` target (prevents self/cross-logic
+            //   rewrites bypassing `LogicGraph` cycle detection)
+            // - non-integer / out-of-range field id, unregistered field on that ComponentKind,
+            //   non-F32 field, or domain validation failure (S28).
+            if node.kind != LogicNodeKind::Driver
+                || node.target_component == 0
+                || !output.is_finite()
+                || !node.value_b.is_finite()
+                || node.value_b < 0.0
+                || node.value_b > 1000.0
+                || node.value_b.fract() != 0.0
+            {
+                return;
+            }
+            let field_id = node.value_b as u32;
+            let Some(comp) = store.component(node.target_component) else {
+                return;
+            };
+            if !comp.attached || !store.is_live(comp.owner) || comp.kind == ComponentKind::Logic {
+                return;
+            }
+            let Some(spec) = ALL_COMPONENT_SPECS
+                .iter()
+                .find(|c| c.kind == comp.kind)
+                .and_then(|c| c.field(field_id))
+            else {
+                return;
+            };
+            if !matches!(
+                spec.kind,
+                FieldValueKind::F32Range { .. } | FieldValueKind::F32Positive
+            ) {
+                return;
+            }
+            let prop = PropValue::F32(output);
+            if !(spec.validate)(&prop) {
+                return;
+            }
+            out.push(LogicEffect::SetComponentProp {
+                component_id: comp.id,
+                field_id,
+                value: prop,
+            });
+        }
     }
 }

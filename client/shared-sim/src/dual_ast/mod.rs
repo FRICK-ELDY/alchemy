@@ -707,4 +707,330 @@ mod tests {
             "expected volatile light intensity overrides, got {light_overrides}"
         );
     }
+
+    #[test]
+    fn s28_math_lerp_and_generic_set_component_field_f32_with_fail_closed_validation() {
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(1, None));
+        assert!(store.seed_node(2, None));
+        // Target Material component (id = 500) with Metallic / Roughness F32 fields.
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 1),
+            owner: 2,
+            component_id: 500,
+            kind: ComponentKind::Material,
+        });
+        // Upstream Variable node (id = 600) outputting t = 0.5.
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(2, 1),
+            owner: 1,
+            component_id: 600,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::Variable as u32),
+            ),
+            (edit_field_id::LOGIC_VALUE_A, PropValue::F32(0.5)),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(3, 1),
+                component_id: 600,
+                prop_key: k,
+                value: v,
+            });
+        }
+        // MathLerp node (id = 601): lerp(0.2, 0.8, t=0.5) = 0.5 -> SetComponentFieldF32(MATERIAL_ROUGHNESS)
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(4, 1),
+            owner: 1,
+            component_id: 601,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::MathLerp as u32),
+            ),
+            (
+                edit_field_id::LOGIC_SOURCE_COMPONENT,
+                PropValue::ComponentRef(600),
+            ),
+            (edit_field_id::LOGIC_VALUE_A, PropValue::F32(0.2)),
+            (edit_field_id::LOGIC_VALUE_B, PropValue::F32(0.8)),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(5, 1),
+                component_id: 601,
+                prop_key: k,
+                value: v,
+            });
+        }
+        // Driver node (id = 602): forwards MathLerp output (0.5) to MATERIAL_ROUGHNESS on comp 500.
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(6, 1),
+            owner: 1,
+            component_id: 602,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::Driver as u32),
+            ),
+            (
+                edit_field_id::LOGIC_SOURCE_COMPONENT,
+                PropValue::ComponentRef(601),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_COMPONENT,
+                PropValue::ComponentRef(500),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_OP,
+                PropValue::U32(LogicTargetOp::SetComponentFieldF32 as u32),
+            ),
+            (
+                edit_field_id::LOGIC_VALUE_B,
+                PropValue::F32(edit_field_id::MATERIAL_ROUGHNESS as f32),
+            ),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(7, 1),
+                component_id: 602,
+                prop_key: k,
+                value: v,
+            });
+        }
+        // Hostile Driver node (id = 603): tries to write LIGHT_RANGE (a Light field) onto Material comp 500 -> must fail closed!
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(8, 1),
+            owner: 1,
+            component_id: 603,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::Driver as u32),
+            ),
+            (edit_field_id::LOGIC_VALUE_A, PropValue::F32(0.5)),
+            (
+                edit_field_id::LOGIC_TARGET_COMPONENT,
+                PropValue::ComponentRef(500),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_OP,
+                PropValue::U32(LogicTargetOp::SetComponentFieldF32 as u32),
+            ),
+            (
+                edit_field_id::LOGIC_VALUE_B,
+                PropValue::F32(edit_field_id::LIGHT_RANGE as f32),
+            ),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(9, 1),
+                component_id: 603,
+                prop_key: k,
+                value: v,
+            });
+        }
+        // Hostile Driver node (id = 604): tries to mutate another Logic component's LOGIC_VALUE_A -> must fail closed!
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(10, 1),
+            owner: 1,
+            component_id: 604,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::Driver as u32),
+            ),
+            (edit_field_id::LOGIC_VALUE_A, PropValue::F32(99.0)),
+            (
+                edit_field_id::LOGIC_TARGET_COMPONENT,
+                PropValue::ComponentRef(600),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_OP,
+                PropValue::U32(LogicTargetOp::SetComponentFieldF32 as u32),
+            ),
+            (
+                edit_field_id::LOGIC_VALUE_B,
+                PropValue::F32(edit_field_id::LOGIC_VALUE_A as f32),
+            ),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(11, 1),
+                component_id: 604,
+                prop_key: k,
+                value: v,
+            });
+        }
+        // MathAdd (605: 0.5 + 0.25 = 0.75) -> MathMul (606: 0.75 * 0.5 = 0.375) -> Driver (607: MATERIAL_METALLIC)
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(12, 1),
+            owner: 1,
+            component_id: 605,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::MathAdd as u32),
+            ),
+            (
+                edit_field_id::LOGIC_SOURCE_COMPONENT,
+                PropValue::ComponentRef(600),
+            ),
+            (edit_field_id::LOGIC_VALUE_A, PropValue::F32(0.25)),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(13, 1),
+                component_id: 605,
+                prop_key: k,
+                value: v,
+            });
+        }
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(14, 1),
+            owner: 1,
+            component_id: 606,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::MathMul as u32),
+            ),
+            (
+                edit_field_id::LOGIC_SOURCE_COMPONENT,
+                PropValue::ComponentRef(605),
+            ),
+            (edit_field_id::LOGIC_VALUE_A, PropValue::F32(0.5)),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(15, 1),
+                component_id: 606,
+                prop_key: k,
+                value: v,
+            });
+        }
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(16, 1),
+            owner: 1,
+            component_id: 607,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::Driver as u32),
+            ),
+            (
+                edit_field_id::LOGIC_SOURCE_COMPONENT,
+                PropValue::ComponentRef(606),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_COMPONENT,
+                PropValue::ComponentRef(500),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_OP,
+                PropValue::U32(LogicTargetOp::SetComponentFieldF32 as u32),
+            ),
+            (
+                edit_field_id::LOGIC_VALUE_B,
+                PropValue::F32(edit_field_id::MATERIAL_METALLIC as f32),
+            ),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(17, 1),
+                component_id: 607,
+                prop_key: k,
+                value: v,
+            });
+        }
+        // Hostile Driver node (id = 608): non-integer field_id (12.0005) -> must fail closed!
+        let _ = store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(18, 1),
+            owner: 1,
+            component_id: 608,
+            kind: ComponentKind::Logic,
+        });
+        for (k, v) in [
+            (
+                edit_field_id::LOGIC_KIND,
+                PropValue::U32(LogicNodeKind::Driver as u32),
+            ),
+            (edit_field_id::LOGIC_VALUE_A, PropValue::F32(0.5)),
+            (
+                edit_field_id::LOGIC_TARGET_COMPONENT,
+                PropValue::ComponentRef(500),
+            ),
+            (
+                edit_field_id::LOGIC_TARGET_OP,
+                PropValue::U32(LogicTargetOp::SetComponentFieldF32 as u32),
+            ),
+            (
+                edit_field_id::LOGIC_VALUE_B,
+                PropValue::F32(edit_field_id::MATERIAL_ROUGHNESS as f32 + 0.0005),
+            ),
+        ] {
+            let _ = store.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(19, 1),
+                component_id: 608,
+                prop_key: k,
+                value: v,
+            });
+        }
+
+        // Canonical DSL roundtrip preserves MathLerp, MathAdd, MathMul, and SetComponentFieldF32 fields.
+        let graph = LogicGraph::from_scene_store(&store);
+        let dsl = graph.to_dsl_text();
+        assert!(dsl.contains("MathLerp"));
+        assert!(dsl.contains("MathAdd"));
+        assert!(dsl.contains("MathMul"));
+        assert!(dsl.contains("SetComponentFieldF32"));
+        let parsed = parse_dsl_text(&dsl).expect("DSL roundtrip must succeed");
+        assert_eq!(parsed.len(), graph.nodes.len());
+        for (orig, rt) in graph.nodes.iter().zip(parsed.iter()) {
+            assert_eq!(orig.component_id, rt.component_id);
+            assert_eq!(orig.kind, rt.kind);
+            assert_eq!(orig.target_op, rt.target_op);
+            assert!((orig.value_a - rt.value_a).abs() < 1e-3);
+            assert!((orig.value_b - rt.value_b).abs() < 1e-3);
+        }
+
+        let mut kernel = DualAstKernel::new();
+        let effects = kernel.step(&store, 1.0 / 60.0);
+        // Exactly two valid effects (ROUGHNESS = 0.5, METALLIC = 0.375); cross-kind, Logic-target, and non-integer field_id rejected.
+        assert_eq!(
+            effects.len(),
+            2,
+            "expected exactly 2 valid effects: {effects:?}"
+        );
+        let find_prop = |fid: u32| {
+            effects.iter().find_map(|e| match e {
+                LogicEffect::SetComponentProp {
+                    component_id: 500,
+                    field_id,
+                    value: PropValue::F32(v),
+                } if *field_id == fid => Some(*v),
+                _ => None,
+            })
+        };
+        let roughness = find_prop(edit_field_id::MATERIAL_ROUGHNESS).expect("roughness effect");
+        assert!(
+            (roughness - 0.5).abs() < 1e-4,
+            "expected 0.5, got {roughness}"
+        );
+        let metallic = find_prop(edit_field_id::MATERIAL_METALLIC).expect("metallic effect");
+        assert!(
+            (metallic - 0.375).abs() < 1e-4,
+            "expected 0.375, got {metallic}"
+        );
+    }
 }

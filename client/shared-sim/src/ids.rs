@@ -101,6 +101,38 @@ pub const fn make_peer_component_id(actor_id: u64, local_seq: u32) -> u64 {
     hi | lo
 }
 
+/// Start of the peer-namespaced [`crate::scene_store::EntityId`] band (`0x0100_0000..=0x01FF_FFFF` · S28).
+///
+/// Strictly disjoint from:
+/// - `0` (world root)
+/// - `1..0x00FF_FFFF` (author-assigned / low dense manifest IDs)
+/// - `0x1000_0000..` ([`USER_ROOT_BAND_START`] user roots)
+/// - [`TRASH_ENTITY_ID`] and [`SLOT_ABSENT`]
+pub const PEER_ENTITY_BAND_START: u32 = 0x0100_0000;
+
+/// Compose a deterministic, peer-namespaced, non-zero [`crate::scene_store::EntityId`] for
+/// collision-free pipelined `CreateNode` proposals under high RTT (S28).
+///
+/// Layout (`0x0100_0001..=0x01FF_FFFF`, 24-bit disjoint payload):
+/// - Bits `24..31`: `0x01` band marker (guarantees `>= 0x0100_0000` and `< USER_ROOT_BAND_START`)
+/// - Bits `12..23`: 12-bit peer partition derived from `actor_id` (`(actor_id as u32) & 0x0FFF`)
+/// - Bits `0..11`: 12-bit monotonic per-peer sequence cycling uniformly over `1..=4095`
+///   via `(local_seq % 4095) + 1` (zero back-to-back wrap collisions)
+///
+/// Guarantees & Caller notes:
+/// - Never returns `0`, [`TRASH_ENTITY_ID`], [`SLOT_ABSENT`], or any ID inside [`USER_ROOT_BAND_START`].
+/// - Two distinct peers whose `(actor_id & 0x0FFF)` differ will never collide on pipelined `CreateNode`.
+/// - Because the peer partition is 12-bit (4096 buckets), callers in large rooms should still probe
+///   against currently live `SceneStore` IDs before proposing (same contract as `alloc_component_id`).
+/// - IDs in this band exceed [`WIRE_TO_LOCAL_DENSE_LIMIT`] and route through [`WireToLocal`]'s sparse
+///   `HashMap` tier (O(1) lookup, zero dense `Vec` OOM risk).
+#[inline]
+pub const fn make_peer_entity_id(actor_id: u64, local_seq: u32) -> u32 {
+    let peer_part = ((actor_id as u32) & 0x0FFF) << 12;
+    let seq_part = (local_seq % 4095) + 1;
+    PEER_ENTITY_BAND_START | peer_part | seq_part
+}
+
 /// Inverse of [`stable_from_entity_id`] when high 96 bits are zero.
 ///
 /// Returns `None` for non-embed uuids (including [`TRASH_UUID`]) and for
@@ -633,5 +665,29 @@ mod tests {
         assert_eq!(map.get(sparse_first), Some(sparse_first));
         assert_eq!(map.get(past_user_root), Some(past_user_root));
         assert_eq!(map.get(dense_last), Some(dense_last));
+    }
+
+    #[test]
+    fn s28_peer_entity_ids_never_collide_and_stay_disjoint_from_reserved_bands() {
+        let mut seen = std::collections::HashSet::new();
+        for seq in 1..=200u32 {
+            let a = make_peer_entity_id(0x0000_0001_0000_000A, seq);
+            let b = make_peer_entity_id(0x0000_0002_0000_000B, seq);
+            for id in [a, b] {
+                assert_ne!(id, 0);
+                assert_ne!(id, TRASH_ENTITY_ID);
+                assert_ne!(id, SLOT_ABSENT);
+                assert!(id >= PEER_ENTITY_BAND_START);
+                assert!(id < USER_ROOT_BAND_START);
+                assert!(seen.insert(id), "collision for peer entity id {id:#x}");
+            }
+        }
+        assert_eq!(seen.len(), 400);
+        // Uniform 1..=4095 cycle: no consecutive wrap collisions at 0/1 or 4095/4096.
+        assert_eq!(make_peer_entity_id(7, 0) & 0x0FFF, 1);
+        assert_eq!(make_peer_entity_id(7, 1) & 0x0FFF, 2);
+        assert_eq!(make_peer_entity_id(7, 4094) & 0x0FFF, 4095);
+        assert_eq!(make_peer_entity_id(7, 4095) & 0x0FFF, 1);
+        assert_ne!(make_peer_entity_id(7, 4095), make_peer_entity_id(7, 4096));
     }
 }
