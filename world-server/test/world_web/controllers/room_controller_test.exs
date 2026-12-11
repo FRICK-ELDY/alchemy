@@ -2778,6 +2778,75 @@ defmodule WorldWeb.RoomControllerTest do
              |> json_response(422)
   end
 
+  test "S25: scene/save rejects unauthorized non-writer host (403) and destructive full-room wipe (422)",
+       %{conn: conn, signer: signer} do
+    owner = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1"
+    stranger = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2"
+    room = "s25-acl-save"
+    {pub, priv} = TestAuthHelpers.session_keypair()
+
+    assert %{"room_id" => ^room} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
+             |> json_response(201)
+
+    # Non-writer (stranger) cannot Save canonical scene (403 fail-closed).
+    %{"token" => stranger_token} =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, stranger)
+      |> post(
+        "/api/v1/rooms/#{room}/tokens",
+        token_params(%{role: "guest", session_pub: TestAuthHelpers.session_pub_b64(pub)})
+      )
+      |> json_response(200)
+
+    assert %{"error" => _} =
+             build_conn()
+             |> TestAuthHelpers.post_host_json(
+               stranger_token,
+               priv,
+               "/api/v1/rooms/#{room}/scene/save",
+               %{expected_revision: 0}
+             )
+             |> json_response(403)
+
+    # Owner host is authorized to Save, but wiping all entities (>= 2) in one Save is rejected (422).
+    %{"token" => host_token} =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, owner)
+      |> post(
+        "/api/v1/rooms/#{room}/tokens",
+        token_params(%{role: "host", session_pub: TestAuthHelpers.session_pub_b64(pub)})
+      )
+      |> json_response(200)
+
+    scene =
+      build_conn()
+      |> TestAuthHelpers.get_host(host_token, priv, "/api/v1/rooms/#{room}/scene")
+      |> json_response(200)
+
+    non_user_root_ids =
+      scene["entries"]
+      |> Enum.map(& &1["entity_id"])
+      |> Enum.reject(&(&1 >= 0x1000_0000 and &1 < 0x1000_0100))
+
+    assert length(non_user_root_ids) >= 2
+
+    assert %{"error" => "destructive_save_rejected"} =
+             build_conn()
+             |> TestAuthHelpers.post_host_json(
+               host_token,
+               priv,
+               "/api/v1/rooms/#{room}/scene/save",
+               %{
+                 expected_revision: scene["revision"],
+                 despawns: non_user_root_ids
+               }
+             )
+             |> json_response(422)
+  end
+
   test "handover null dormants session and drops public catalog (x0080)", %{
     conn: conn,
     signer: signer

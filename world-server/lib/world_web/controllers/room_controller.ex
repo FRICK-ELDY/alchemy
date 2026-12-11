@@ -51,6 +51,7 @@ defmodule WorldWeb.RoomController do
     :invalid_revision,
     :scene_revision_conflict,
     :scene_entries_exceeded,
+    :destructive_save_rejected,
     :scene_bytes_exceeded,
     :invalid_scene_revision,
     :invalid_entry,
