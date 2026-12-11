@@ -209,7 +209,25 @@ pub fn is_material_or_light_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active).
+/// True when `field_id` is a Dual-AST Logic sparse property (S15).
+#[inline]
+pub fn is_logic_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::LOGIC_KIND
+            | edit_field_id::LOGIC_SOURCE_ENTITY
+            | edit_field_id::LOGIC_SOURCE_COMPONENT
+            | edit_field_id::LOGIC_TARGET_ENTITY
+            | edit_field_id::LOGIC_TARGET_COMPONENT
+            | edit_field_id::LOGIC_TARGET_OP
+            | edit_field_id::LOGIC_COMPARE_OP
+            | edit_field_id::LOGIC_VALUE_A
+            | edit_field_id::LOGIC_VALUE_B
+            | edit_field_id::LOGIC_PULSE
+    )
+}
+
+/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active + S15 Logic).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -226,6 +244,7 @@ pub fn known_field_id(field_id: u32) -> bool {
             | edit_field_id::SCALE_Y
             | edit_field_id::SCALE_Z
     ) || is_material_or_light_field_id(field_id)
+        || is_logic_field_id(field_id)
 }
 
 /// Encode a unit quaternion `[qx, qy, qz, qw]` as 32-byte little-endian `f64` (S8).

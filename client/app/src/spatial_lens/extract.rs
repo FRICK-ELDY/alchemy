@@ -25,13 +25,14 @@ use glam::{Mat4, Vec3};
 use super::binding::{
     action_binding, comp_field_binding, comp_header_binding, decode_inspector_binding,
     encode_hierarchy_binding, slot_attr_binding, InspectorSection, ACTION_ATTACH_LIGHT,
-    ACTION_ATTACH_MATERIAL, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY, ACTION_CLEAR_SELECTION,
-    ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_EMPTY, ACTION_CREATE_LIGHT,
-    ACTION_CREATE_SPHERE, ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE, ACTION_GIZMO_SCALE,
-    ACTION_GIZMO_SNAP, ACTION_GIZMO_SPACE, ACTION_GIZMO_TRANSLATE, ACTION_MULTI_DELETE,
-    ACTION_MULTI_DUPLICATE, ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE,
-    ACTION_REPARENT_ROOT, ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE,
-    COMP_HEADER_ENABLED, COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS,
+    ACTION_ATTACH_LOGIC, ACTION_ATTACH_MATERIAL, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY,
+    ACTION_CLEAR_SELECTION, ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_EMPTY,
+    ACTION_CREATE_LIGHT, ACTION_CREATE_SPHERE, ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE,
+    ACTION_GIZMO_SCALE, ACTION_GIZMO_SNAP, ACTION_GIZMO_SPACE, ACTION_GIZMO_TRANSLATE,
+    ACTION_MULTI_DELETE, ACTION_MULTI_DUPLICATE, ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT,
+    ACTION_REPARENT_MODE, ACTION_REPARENT_ROOT, ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU,
+    COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY, COMP_HEADER_COLLAPSE, COMP_HEADER_ENABLED,
+    COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS,
     SLOT_ATTR_READY, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
 };
 use super::frame_view::{
@@ -163,7 +164,50 @@ const fn component_kind_title(kind: ComponentKind) -> &'static str {
     match kind {
         ComponentKind::Material => "Material",
         ComponentKind::Light => "Light",
+        ComponentKind::Logic => "Logic",
     }
+}
+
+/// Active laser / Hierarchy / Component-row reference bind request (S15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefBindPending {
+    pub owner_entity_id: u32,
+    pub component_id: u64,
+    pub field_id: u32,
+    pub is_component_ref: bool,
+}
+
+/// Choose the most appropriate live component on `target_entity_id` when binding a
+/// `ComponentRef` field via a 3D laser pick or Hierarchy row click (S15).
+fn resolve_preferred_component_ref_for_field(
+    scene: &alchemy_shared_sim::SceneStore,
+    target_entity_id: u32,
+    field_id: u32,
+) -> Option<u64> {
+    if !scene.is_live(target_entity_id) {
+        return None;
+    }
+    let preferred: &[ComponentKind] = match field_id {
+        alchemy_protocol::edit_field_id::LOGIC_SOURCE_COMPONENT => &[ComponentKind::Logic],
+        alchemy_protocol::edit_field_id::LOGIC_TARGET_COMPONENT => &[
+            ComponentKind::Light,
+            ComponentKind::Material,
+            ComponentKind::Logic,
+        ],
+        _ => &[],
+    };
+    for &wanted in preferred {
+        if let Some(comp) = scene
+            .entity_components(target_entity_id)
+            .find(|c| c.kind == wanted)
+        {
+            return Some(comp.id);
+        }
+    }
+    scene
+        .entity_components(target_entity_id)
+        .next()
+        .map(|c| c.id)
 }
 
 #[inline]
@@ -257,6 +301,9 @@ pub struct SpatialLensState {
     pub attach_menu_open: bool,
     /// When `Some(child_id)`, the next Hierarchy click reparents `child_id` onto the clicked target (S13).
     pub reparent_pending_child: Option<u32>,
+    /// When `Some(pending)`, the next 3D laser click, Hierarchy click, or Component `[Pick]`
+    /// binds the selected `EntityRef` / `ComponentRef` field (S15).
+    pub ref_bind_pending: Option<RefBindPending>,
     /// In-flight POS scrub (None when idle).
     pub scrub: Option<InspectorScrub>,
     /// In-flight component scalar scrub (None when idle).
@@ -318,6 +365,7 @@ impl Default for SpatialLensState {
             name_editing: false,
             attach_menu_open: false,
             reparent_pending_child: None,
+            ref_bind_pending: None,
             scrub: None,
             scalar_scrub: None,
             soft_lease: None,
@@ -701,11 +749,16 @@ impl SpatialLensState {
     }
 
     /// Select an entity by `EntityId` and reset right-pane transient state (S7).
+    ///
+    /// Preserves an active `ComponentRef` [`Self::ref_bind_pending`] request so the user can
+    /// click another entity in Hierarchy and then click `[Pick]` on any of its component headers (S15).
     pub fn select_entity(&mut self, entity_id: u32, epoch: &EpochViewState) {
+        let keep_ref_bind = self.ref_bind_pending.filter(|p| p.is_component_ref);
         self.selected_entity_id = Some(entity_id);
         self.multi_selected.clear();
         self.inspector_scroll = 0.0;
         self.reset_transient_ui();
+        self.ref_bind_pending = keep_ref_bind;
         epoch.set_xray_row(row_id_for_entity(epoch, entity_id));
     }
 
@@ -766,8 +819,58 @@ impl SpatialLensState {
         self.name_editing = false;
         self.attach_menu_open = false;
         self.reparent_pending_child = None;
+        self.ref_bind_pending = None;
         self.scalar_scrub = None;
         self.draft = None;
+    }
+
+    /// True while waiting for a 3D laser pick, Hierarchy click, or Component `[Pick]` to bind a reference (S15).
+    #[inline]
+    pub fn is_ref_bind_pending(&self) -> bool {
+        self.ref_bind_pending.is_some()
+    }
+
+    /// Cancel an active reference bind request; returns true if one was active (S15).
+    #[inline]
+    pub fn cancel_ref_bind(&mut self) -> bool {
+        self.ref_bind_pending.take().is_some()
+    }
+
+    /// Complete a pending `EntityRef` / `ComponentRef` bind against `target_entity_id` (3D laser or Hierarchy · S15).
+    ///
+    /// If binding a `ComponentRef` and `target_entity_id` has no live component attached,
+    /// keeps the bind mode pending and returns `None` so the user can point at another target.
+    pub fn try_complete_world_ref_bind(
+        &mut self,
+        target_entity_id: u32,
+        frame: &FrameViewPair,
+    ) -> Option<InspectorAction> {
+        let pending = self.ref_bind_pending?;
+        if target_entity_id == 0 || !frame.scene.is_live(target_entity_id) {
+            return None;
+        }
+        if pending.is_component_ref {
+            let cid = resolve_preferred_component_ref_for_field(
+                &frame.scene,
+                target_entity_id,
+                pending.field_id,
+            )?;
+            self.ref_bind_pending = None;
+            Some(InspectorAction::SetComponentField {
+                entity_id: pending.owner_entity_id,
+                component_id: pending.component_id,
+                field_id: pending.field_id,
+                value: PropValue::ComponentRef(cid),
+            })
+        } else {
+            self.ref_bind_pending = None;
+            Some(InspectorAction::SetComponentField {
+                entity_id: pending.owner_entity_id,
+                component_id: pending.component_id,
+                field_id: pending.field_id,
+                value: PropValue::EntityRef(target_entity_id),
+            })
+        }
     }
 
     /// Clear the right-pane target: drop selection, X-Ray, scrubs, and transient edit/menu state.
@@ -809,6 +912,7 @@ impl SpatialLensState {
                 | INSPECT_ACTION_ATTACH_MENU_BG
                 | INSPECT_ACTION_ATTACH_MATERIAL
                 | INSPECT_ACTION_ATTACH_LIGHT
+                | INSPECT_ACTION_ATTACH_LOGIC
         ) {
             self.attach_menu_open = false;
         }
@@ -816,6 +920,19 @@ impl SpatialLensState {
         if let Some(vis_idx) = decode_hierarchy_binding(binding) {
             self.ensure_hierarchy_cache(frame);
             if let Some(row) = self.hierarchy_cache.get(vis_idx as usize).copied() {
+                if let Some(pending) = self.ref_bind_pending {
+                    if !pending.is_component_ref {
+                        if let Some(act) = self.try_complete_world_ref_bind(row.entity_id, frame) {
+                            return (true, Some(act));
+                        }
+                    } else {
+                        // ComponentRef pending: switch Inspector to the clicked entity while
+                        // preserving `ref_bind_pending` so any of its component `[Pick]` buttons
+                        // (including 2nd+ components of the same kind) can be chosen explicitly.
+                        self.select_entity(row.entity_id, epoch);
+                        return (true, None);
+                    }
+                }
                 if let Some(child) = self.reparent_pending_child.take() {
                     if child != row.entity_id {
                         return (
@@ -865,6 +982,7 @@ impl SpatialLensState {
             INSPECT_ACTION_CREATE_EMPTY => {
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
+                self.ref_bind_pending = None;
                 return (
                     true,
                     Some(InspectorAction::CreateNode {
@@ -878,6 +996,7 @@ impl SpatialLensState {
             INSPECT_ACTION_CREATE_BOX => {
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
+                self.ref_bind_pending = None;
                 return (
                     true,
                     Some(InspectorAction::CreateNode {
@@ -891,6 +1010,7 @@ impl SpatialLensState {
             INSPECT_ACTION_CREATE_SPHERE => {
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
+                self.ref_bind_pending = None;
                 return (
                     true,
                     Some(InspectorAction::CreateNode {
@@ -904,6 +1024,7 @@ impl SpatialLensState {
             INSPECT_ACTION_CREATE_LIGHT => {
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
+                self.ref_bind_pending = None;
                 return (
                     true,
                     Some(InspectorAction::CreateNode {
@@ -926,6 +1047,7 @@ impl SpatialLensState {
                     if self.reparent_pending_child == Some(eid) {
                         self.reparent_pending_child = None;
                     } else {
+                        self.ref_bind_pending = None;
                         self.reparent_pending_child = Some(eid);
                         self.hierarchy_root_open = true;
                     }
@@ -948,6 +1070,7 @@ impl SpatialLensState {
             INSPECT_ACTION_SAVE_PREFAB => {
                 if let Some(eid) = selected_entity {
                     self.reparent_pending_child = None;
+                    self.ref_bind_pending = None;
                     return (
                         true,
                         Some(InspectorAction::SaveSubtreePrefab {
@@ -1073,6 +1196,21 @@ impl SpatialLensState {
                 }
                 return (false, None);
             }
+            INSPECT_ACTION_ATTACH_LOGIC => {
+                self.attach_menu_open = false;
+                if let Some(eid) = selected_entity {
+                    let cid = self.alloc_component_id(frame);
+                    return (
+                        true,
+                        Some(InspectorAction::AttachComponent {
+                            entity_id: eid,
+                            component_id: cid,
+                            kind: ComponentKind::Logic,
+                        }),
+                    );
+                }
+                return (false, None);
+            }
             _ => {}
         }
 
@@ -1112,6 +1250,23 @@ impl SpatialLensState {
                             component_id: comp.id,
                         }),
                     ),
+                    COMP_HEADER_PICK_REF => {
+                        if let Some(pending) = self.ref_bind_pending {
+                            if pending.is_component_ref {
+                                self.ref_bind_pending = None;
+                                return (
+                                    true,
+                                    Some(InspectorAction::SetComponentField {
+                                        entity_id: pending.owner_entity_id,
+                                        component_id: pending.component_id,
+                                        field_id: pending.field_id,
+                                        value: PropValue::ComponentRef(comp.id),
+                                    }),
+                                );
+                            }
+                        }
+                        (false, None)
+                    }
                     _ => (false, None),
                 }
             }
@@ -1129,32 +1284,115 @@ impl SpatialLensState {
                 else {
                     return (false, None);
                 };
-                if let FieldValueKind::U32Enum { labels } = spec.kind {
-                    let count = labels.len() as u32;
-                    if count == 0 {
-                        return (false, None);
+                match spec.kind {
+                    FieldValueKind::U32Enum { labels } => {
+                        let count = labels.len() as u32;
+                        if count == 0 {
+                            return (false, None);
+                        }
+                        let cur = match resolve_component_field(
+                            &frame.scene,
+                            pending,
+                            self.draft.as_ref(),
+                            eid,
+                            comp.id,
+                            spec,
+                        ) {
+                            PropValue::U32(v) => v,
+                            _ => 0,
+                        };
+                        let next = (cur + 1) % count;
+                        return (
+                            true,
+                            Some(InspectorAction::SetComponentField {
+                                entity_id: eid,
+                                component_id: comp.id,
+                                field_id: spec.field_id,
+                                value: PropValue::U32(next),
+                            }),
+                        );
                     }
-                    let cur = match resolve_component_field(
-                        &frame.scene,
-                        pending,
-                        self.draft.as_ref(),
-                        eid,
-                        comp.id,
-                        spec,
-                    ) {
-                        PropValue::U32(v) => v,
-                        _ => 0,
-                    };
-                    let next = (cur + 1) % count;
-                    return (
-                        true,
-                        Some(InspectorAction::SetComponentField {
-                            entity_id: eid,
-                            component_id: comp.id,
-                            field_id: spec.field_id,
-                            value: PropValue::U32(next),
-                        }),
-                    );
+                    FieldValueKind::EntityRef => {
+                        if dec.sub_slot == COMP_FIELD_SUB_CLEAR {
+                            self.ref_bind_pending = None;
+                            return (
+                                true,
+                                Some(InspectorAction::SetComponentField {
+                                    entity_id: eid,
+                                    component_id: comp.id,
+                                    field_id: spec.field_id,
+                                    value: PropValue::EntityRef(0),
+                                }),
+                            );
+                        }
+                        if dec.sub_slot == COMP_FIELD_SUB_PRIMARY {
+                            let req = RefBindPending {
+                                owner_entity_id: eid,
+                                component_id: comp.id,
+                                field_id: spec.field_id,
+                                is_component_ref: false,
+                            };
+                            if self.ref_bind_pending == Some(req) {
+                                self.ref_bind_pending = None;
+                            } else {
+                                self.reparent_pending_child = None;
+                                self.ref_bind_pending = Some(req);
+                            }
+                            return (true, None);
+                        }
+                    }
+                    FieldValueKind::ComponentRef => {
+                        if dec.sub_slot == COMP_FIELD_SUB_CLEAR {
+                            self.ref_bind_pending = None;
+                            return (
+                                true,
+                                Some(InspectorAction::SetComponentField {
+                                    entity_id: eid,
+                                    component_id: comp.id,
+                                    field_id: spec.field_id,
+                                    value: PropValue::ComponentRef(0),
+                                }),
+                            );
+                        }
+                        if dec.sub_slot == COMP_FIELD_SUB_PRIMARY {
+                            let req = RefBindPending {
+                                owner_entity_id: eid,
+                                component_id: comp.id,
+                                field_id: spec.field_id,
+                                is_component_ref: true,
+                            };
+                            if self.ref_bind_pending == Some(req) {
+                                self.ref_bind_pending = None;
+                            } else {
+                                self.reparent_pending_child = None;
+                                self.ref_bind_pending = Some(req);
+                            }
+                            return (true, None);
+                        }
+                    }
+                    FieldValueKind::TriggerPulse if dec.sub_slot == COMP_FIELD_SUB_PRIMARY => {
+                        let cur = match resolve_component_field(
+                            &frame.scene,
+                            pending,
+                            self.draft.as_ref(),
+                            eid,
+                            comp.id,
+                            spec,
+                        ) {
+                            PropValue::U32(v) => v,
+                            _ => 0,
+                        };
+                        return (
+                            true,
+                            Some(InspectorAction::SetComponentField {
+                                entity_id: eid,
+                                component_id: comp.id,
+                                field_id: spec.field_id,
+                                value: PropValue::U32(cur.wrapping_add(1)),
+                            }),
+                        );
+                    }
+                    _ => {}
                 }
                 (false, None)
             }
@@ -1199,6 +1437,7 @@ pub const INSPECT_ACTION_CLEAR_SELECTION: u32 = action_binding(ACTION_CLEAR_SELE
 pub const INSPECT_ACTION_TOGGLE_ATTACH_MENU: u32 = action_binding(ACTION_TOGGLE_ATTACH_MENU);
 pub const INSPECT_ACTION_ATTACH_MATERIAL: u32 = action_binding(ACTION_ATTACH_MATERIAL);
 pub const INSPECT_ACTION_ATTACH_LIGHT: u32 = action_binding(ACTION_ATTACH_LIGHT);
+pub const INSPECT_ACTION_ATTACH_LOGIC: u32 = action_binding(ACTION_ATTACH_LOGIC);
 /// Attach popup background (non-zero so clicks do not fall through to controls behind it).
 pub const INSPECT_ACTION_ATTACH_MENU_BG: u32 = action_binding(ACTION_ATTACH_MENU_BG);
 /// Node CRUD & subtree Prefab action bindings (S13).
@@ -1235,6 +1474,14 @@ pub fn comp_remove_binding(idx: usize) -> u32 {
     comp_header_binding(
         (idx as u32).min(MAX_COMPONENT_BINDINGS - 1) as u16,
         COMP_HEADER_REMOVE,
+    )
+}
+
+#[inline]
+pub fn comp_pick_ref_binding(idx: usize) -> u32 {
+    comp_header_binding(
+        (idx as u32).min(MAX_COMPONENT_BINDINGS - 1) as u16,
+        COMP_HEADER_PICK_REF,
     )
 }
 
@@ -2271,6 +2518,7 @@ pub fn build_lens_view(
                 pos_draft,
                 state.draft.as_ref(),
                 &state.collapsed_components,
+                state.ref_bind_pending,
             );
         });
     }
@@ -2281,7 +2529,7 @@ pub fn build_lens_view(
 
     // Attach Component popup menu (above footer)
     if state.attach_menu_open && selected_entity.is_some() {
-        let menu_h = 64.0;
+        let menu_h = 92.0;
         let menu_w = 220.0_f32.min(right_w - 16.0);
         let menu_x = right_x + 8.0;
         let menu_y = (footer_y - menu_h - 4.0).max(right_body_y);
@@ -2295,6 +2543,7 @@ pub fn build_lens_view(
         let items = [
             (INSPECT_ACTION_ATTACH_MATERIAL, "+ Material"),
             (INSPECT_ACTION_ATTACH_LIGHT, "+ Light"),
+            (INSPECT_ACTION_ATTACH_LOGIC, "+ Logic"),
         ];
         for (i, (binding, label)) in items.iter().enumerate() {
             let iy = menu_y + 4.0 + (i as f32) * 28.0;
@@ -2369,6 +2618,7 @@ fn push_inspector_fields(
     pos_draft: Option<&InspectorScrub>,
     draft: Option<&InspectorDraft>,
     collapsed_components: &HashSet<u64>,
+    ref_bind_pending: Option<RefBindPending>,
 ) -> f32 {
     if !frame.scene.is_live(entity_id) {
         return 0.0;
@@ -2552,10 +2802,12 @@ fn push_inspector_fields(
     y += 22.0;
 
     // 4. Attached component cards from frozen SceneStore (S7)
+    let pick_comp_mode = ref_bind_pending.is_some_and(|p| p.is_component_ref);
     for (ci, comp) in frame.scene.entity_components(entity_id).enumerate() {
         let collapsed = collapsed_components.contains(&comp.id);
         let toggle_b = comp_toggle_binding(ci);
         let remove_b = comp_remove_binding(ci);
+        let pick_b = comp_pick_ref_binding(ci);
         // Component header bar
         if y + ROW_H > clip_top && y < clip_bottom {
             let hdr_fill = if hovered_binding == toggle_b {
@@ -2563,9 +2815,15 @@ fn push_inspector_fields(
             } else {
                 CHROME_FILL
             };
+            let right_btns_w = if pick_comp_mode { 72.0 } else { 26.0 };
             view.push_rect_bound(
                 toggle_b,
-                LayoutRect::new(label_x, y, pane_w - 2.0 * pad - 26.0, ROW_H - 2.0),
+                LayoutRect::new(
+                    label_x,
+                    y,
+                    (pane_w - 2.0 * pad - right_btns_w).max(40.0),
+                    ROW_H - 2.0,
+                ),
                 layout_color(hdr_fill),
                 Some(control_payload()),
                 Some(border),
@@ -2582,12 +2840,40 @@ fn push_inspector_fields(
             );
             view.push_label_bound(
                 0,
-                LayoutRect::new(label_x + 24.0, y + 5.0, pane_w - 80.0, 16.0),
+                LayoutRect::new(
+                    label_x + 24.0,
+                    y + 5.0,
+                    (pane_w - 80.0 - if pick_comp_mode { 46.0 } else { 0.0 }).max(24.0),
+                    16.0,
+                ),
                 LabelText::Static(component_kind_title(comp.kind)),
                 layout_color(ACCENT),
                 label_scale(16.0),
                 Some(MSDF_ADVANCE_SCALE),
             );
+            if pick_comp_mode {
+                let pick_x = pane_x + pane_w - pad - 68.0;
+                let pick_fill = if hovered_binding == pick_b {
+                    CONTROL_HOT
+                } else {
+                    ROW_SELECT
+                };
+                view.push_rect_bound(
+                    pick_b,
+                    LayoutRect::new(pick_x, y, 42.0, ROW_H - 2.0),
+                    layout_color(pick_fill),
+                    Some(control_payload()),
+                    Some(ACCENT.packed()),
+                );
+                view.push_label_bound(
+                    0,
+                    LayoutRect::new(pick_x + 5.0, y + 5.0, 32.0, 14.0),
+                    LabelText::Static("Pick"),
+                    layout_color(TEXT),
+                    label_scale(13.0),
+                    Some(MSDF_ADVANCE_SCALE),
+                );
+            }
             let rm_x = pane_x + pane_w - pad - 22.0;
             let rm_fill = if hovered_binding == remove_b {
                 CONTROL_DANGER
@@ -2615,7 +2901,7 @@ fn push_inspector_fields(
             let mut m = base_metrics;
             m.start_y = y;
             for (fi, field) in spec.fields.iter().enumerate() {
-                let binding = comp_field_binding(ci as u16, fi as u16, 0);
+                let binding = comp_field_binding(ci as u16, fi as u16, COMP_FIELD_SUB_PRIMARY);
                 let resolved = resolve_component_field(
                     &frame.scene,
                     pending,
@@ -2624,12 +2910,211 @@ fn push_inspector_fields(
                     comp.id,
                     field,
                 );
-                let Some((desc, value)) = field_spec_to_property_row(field, binding, &resolved)
-                else {
-                    continue;
-                };
-                let row = [PropertyRow { desc: &desc, value }];
-                m.start_y = emit_schema_rows(view, &row, m);
+                match field.kind {
+                    FieldValueKind::EntityRef | FieldValueKind::ComponentRef => {
+                        let ry = m.start_y;
+                        let is_comp_ref = matches!(field.kind, FieldValueKind::ComponentRef);
+                        let is_pending_this = ref_bind_pending.is_some_and(|p| {
+                            p.owner_entity_id == entity_id
+                                && p.component_id == comp.id
+                                && p.field_id == field.field_id
+                        });
+                        if ry + ROW_H > clip_top && ry < clip_bottom {
+                            let clear_b =
+                                comp_field_binding(ci as u16, fi as u16, COMP_FIELD_SUB_CLEAR);
+                            view.push_label_bound(
+                                0,
+                                LayoutRect::new(label_x, ry + 5.0, DEFAULT_LABEL_W, ROW_H - 10.0),
+                                LabelText::Static(field.label),
+                                layout_color(TEXT),
+                                label_scale(14.0),
+                                Some(MSDF_ADVANCE_SCALE),
+                            );
+                            let clr_w = 34.0;
+                            let gap = 4.0;
+                            let bind_w = (field_w - clr_w - gap).max(40.0);
+                            let bind_fill = if is_pending_this {
+                                ROW_SELECT
+                            } else if hovered_binding == binding {
+                                CONTROL_HOT
+                            } else {
+                                FIELD_IDLE
+                            };
+                            let bind_border = if is_pending_this {
+                                ACCENT.packed()
+                            } else {
+                                border
+                            };
+                            view.push_rect_bound(
+                                binding,
+                                LayoutRect::new(field_x, ry + 1.0, bind_w, ROW_H - 4.0),
+                                layout_color(bind_fill),
+                                Some(control_payload()),
+                                Some(bind_border),
+                            );
+                            let val_color =
+                                layout_color(if is_pending_this { ACCENT } else { TEXT });
+                            let val_rect = LayoutRect::new(
+                                field_x + 6.0,
+                                ry + 5.0,
+                                (bind_w - 10.0).max(8.0),
+                                14.0,
+                            );
+                            if is_pending_this {
+                                view.push_label_bound(
+                                    0,
+                                    val_rect,
+                                    LabelText::Static("Pick..."),
+                                    val_color,
+                                    label_scale(13.0),
+                                    Some(MSDF_ADVANCE_SCALE),
+                                );
+                            } else if is_comp_ref {
+                                match resolved {
+                                    PropValue::ComponentRef(cid) if cid != 0 => {
+                                        view.push_label_bound(
+                                            0,
+                                            LayoutRect::new(field_x + 6.0, ry + 5.0, 20.0, 14.0),
+                                            LabelText::Static("C#"),
+                                            val_color,
+                                            label_scale(13.0),
+                                            Some(MSDF_ADVANCE_SCALE),
+                                        );
+                                        // Note: component IDs are monotonic sequential (< 2^53) in S5..S15;
+                                        // switch to native u64 direct-number formatting if hash-derived IDs are introduced.
+                                        view.push_direct_number(
+                                            0,
+                                            LayoutRect::new(
+                                                field_x + 26.0,
+                                                ry + 5.0,
+                                                (bind_w - 30.0).max(8.0),
+                                                14.0,
+                                            ),
+                                            val_color,
+                                            cid as f64,
+                                            0,
+                                        );
+                                    }
+                                    _ => {
+                                        view.push_label_bound(
+                                            0,
+                                            val_rect,
+                                            LabelText::Static("None (Bind)"),
+                                            val_color,
+                                            label_scale(13.0),
+                                            Some(MSDF_ADVANCE_SCALE),
+                                        );
+                                    }
+                                }
+                            } else {
+                                match resolved {
+                                    PropValue::EntityRef(id) if id != 0 => {
+                                        view.push_label_bound(
+                                            0,
+                                            LayoutRect::new(field_x + 6.0, ry + 5.0, 12.0, 14.0),
+                                            LabelText::Static("#"),
+                                            val_color,
+                                            label_scale(13.0),
+                                            Some(MSDF_ADVANCE_SCALE),
+                                        );
+                                        view.push_direct_number(
+                                            0,
+                                            LayoutRect::new(
+                                                field_x + 18.0,
+                                                ry + 5.0,
+                                                (bind_w - 22.0).max(8.0),
+                                                14.0,
+                                            ),
+                                            val_color,
+                                            f64::from(id),
+                                            0,
+                                        );
+                                    }
+                                    _ => {
+                                        view.push_label_bound(
+                                            0,
+                                            val_rect,
+                                            LabelText::Static("None (Bind)"),
+                                            val_color,
+                                            label_scale(13.0),
+                                            Some(MSDF_ADVANCE_SCALE),
+                                        );
+                                    }
+                                }
+                            }
+                            let clr_x = field_x + bind_w + gap;
+                            let clr_fill = if hovered_binding == clear_b {
+                                CONTROL_DANGER
+                            } else {
+                                CONTROL_IDLE
+                            };
+                            view.push_rect_bound(
+                                clear_b,
+                                LayoutRect::new(clr_x, ry + 1.0, clr_w, ROW_H - 4.0),
+                                layout_color(clr_fill),
+                                Some(control_payload()),
+                                Some(border),
+                            );
+                            view.push_label_bound(
+                                0,
+                                LayoutRect::new(clr_x + 5.0, ry + 5.0, clr_w - 8.0, 14.0),
+                                LabelText::Static("Clr"),
+                                layout_color(MUTED),
+                                label_scale(13.0),
+                                Some(MSDF_ADVANCE_SCALE),
+                            );
+                        }
+                        m.start_y = ry + ROW_H;
+                    }
+                    FieldValueKind::TriggerPulse => {
+                        let ry = m.start_y;
+                        if ry + ROW_H > clip_top && ry < clip_bottom {
+                            view.push_label_bound(
+                                0,
+                                LayoutRect::new(label_x, ry + 5.0, DEFAULT_LABEL_W, ROW_H - 10.0),
+                                LabelText::Static(field.label),
+                                layout_color(TEXT),
+                                label_scale(14.0),
+                                Some(MSDF_ADVANCE_SCALE),
+                            );
+                            let btn_fill = if hovered_binding == binding {
+                                CONTROL_HOT
+                            } else {
+                                CONTROL_IDLE
+                            };
+                            view.push_rect_bound(
+                                binding,
+                                LayoutRect::new(field_x, ry + 1.0, field_w, ROW_H - 4.0),
+                                layout_color(btn_fill),
+                                Some(control_payload()),
+                                Some(ACCENT.packed()),
+                            );
+                            view.push_label_bound(
+                                0,
+                                LayoutRect::new(
+                                    field_x + 8.0,
+                                    ry + 5.0,
+                                    (field_w - 12.0).max(8.0),
+                                    14.0,
+                                ),
+                                LabelText::Static("Fire Pulse"),
+                                layout_color(ACCENT),
+                                label_scale(13.0),
+                                Some(MSDF_ADVANCE_SCALE),
+                            );
+                        }
+                        m.start_y = ry + ROW_H;
+                    }
+                    _ => {
+                        let Some((desc, value)) =
+                            field_spec_to_property_row(field, binding, &resolved)
+                        else {
+                            continue;
+                        };
+                        let row = [PropertyRow { desc: &desc, value }];
+                        m.start_y = emit_schema_rows(view, &row, m);
+                    }
+                }
             }
             y = m.start_y + 4.0;
         }
@@ -3351,5 +3836,301 @@ mod tests {
         );
         // Selection is preserved until dispatch succeeds (or dead entities are pruned on next scene).
         assert_eq!(state.all_selected_entity_ids(), vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn s15_dod_ui_ref_bind_and_duplicate_independent_switch_light() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{
+            apply_duplicate_plan_sparse, export_subtree_prefab, remap_subtree_prefab,
+            ComponentKind, CrdtOp, DualAstKernel, ExternalRefPolicy, LogicEffect, OpTimestamp,
+        };
+
+        let epoch = epoch_with_one_row();
+        let pending = PendingEditOverlay::default();
+        let mut store = SceneStore::new();
+        let mut lamport = 1u64;
+        let next_ts = |l: &mut u64| {
+            *l += 1;
+            OpTimestamp::new(*l, 1)
+        };
+        // Subtree: Parent(10) -> Switch(11) + Lamp(12, Light 200 initially OFF).
+        assert!(store.seed_node(10, None));
+        assert!(store.seed_node(11, Some(10)));
+        assert!(store.seed_node(12, Some(10)));
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: next_ts(&mut lamport),
+                component_id: 200,
+                owner: 12,
+                kind: ComponentKind::Light,
+            })
+            .is_success());
+        assert!(store
+            .apply_sparse(CrdtOp::SetComponentEnabled {
+                ts: next_ts(&mut lamport),
+                component_id: 200,
+                enabled: false,
+            })
+            .is_success());
+
+        let mut state = SpatialLensState {
+            visible: true,
+            hierarchy_root_open: true,
+            selected_entity_id: Some(11),
+            ..Default::default()
+        };
+
+        // 1) Attach Logic component to Switch(11) via Inspector `+ Logic` menu action.
+        let frame0 = FrameViewPair::new(None, Arc::new(store.clone()));
+        let (_, act_attach) =
+            state.handle_click_with_frame(INSPECT_ACTION_ATTACH_LOGIC, &frame0, &pending, &epoch);
+        let switch_cid = match act_attach {
+            Some(InspectorAction::AttachComponent {
+                entity_id: 11,
+                component_id,
+                kind: ComponentKind::Logic,
+            }) => {
+                assert!(store
+                    .apply_sparse(CrdtOp::AttachComponent {
+                        ts: next_ts(&mut lamport),
+                        component_id,
+                        owner: 11,
+                        kind: ComponentKind::Logic,
+                    })
+                    .is_success());
+                component_id
+            }
+            other => panic!("expected AttachComponent(Logic), got {other:?}"),
+        };
+
+        // Locate Target Entity, Target Comp, and Trigger Pulse field indices from LOGIC_FIELD_SPECS.
+        let logic_spec = ComponentSpec::lookup(ComponentKind::Logic);
+        let target_e_fi = logic_spec
+            .fields
+            .iter()
+            .position(|f| f.field_id == edit_field_id::LOGIC_TARGET_ENTITY)
+            .expect("target entity field") as u16;
+        let target_c_fi = logic_spec
+            .fields
+            .iter()
+            .position(|f| f.field_id == edit_field_id::LOGIC_TARGET_COMPONENT)
+            .expect("target component field") as u16;
+        let pulse_fi = logic_spec
+            .fields
+            .iter()
+            .position(|f| f.field_id == edit_field_id::LOGIC_PULSE)
+            .expect("pulse field") as u16;
+
+        // 2) Click [Bind] on Target Entity -> 3D laser click Lamp(12) -> binds EntityRef(12).
+        let frame1 = FrameViewPair::new(None, Arc::new(store.clone()));
+        let bind_e_btn = comp_field_binding(0, target_e_fi, COMP_FIELD_SUB_PRIMARY);
+        let (consumed, act) = state.handle_click_with_frame(bind_e_btn, &frame1, &pending, &epoch);
+        assert!(consumed && act.is_none());
+        assert!(state.is_ref_bind_pending());
+
+        let act_bind_e = state
+            .try_complete_world_ref_bind(12, &frame1)
+            .expect("laser EntityRef bind");
+        assert!(!state.is_ref_bind_pending());
+        assert_eq!(
+            act_bind_e,
+            InspectorAction::SetComponentField {
+                entity_id: 11,
+                component_id: switch_cid,
+                field_id: edit_field_id::LOGIC_TARGET_ENTITY,
+                value: PropValue::EntityRef(12),
+            }
+        );
+        assert!(store
+            .apply_sparse(CrdtOp::SetComponentProperty {
+                ts: next_ts(&mut lamport),
+                component_id: switch_cid,
+                prop_key: edit_field_id::LOGIC_TARGET_ENTITY,
+                value: PropValue::EntityRef(12),
+            })
+            .is_success());
+
+        // 3) Test [Clr] clears reference back to 0, then re-bind via Hierarchy row click.
+        let clr_e_btn = comp_field_binding(0, target_e_fi, COMP_FIELD_SUB_CLEAR);
+        let (_, act_clr) = state.handle_click_with_frame(clr_e_btn, &frame1, &pending, &epoch);
+        assert_eq!(
+            act_clr,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 11,
+                component_id: switch_cid,
+                field_id: edit_field_id::LOGIC_TARGET_ENTITY,
+                value: PropValue::EntityRef(0),
+            })
+        );
+
+        // 4) Click [Bind] on Target Comp -> click Lamp(12) in Hierarchy (keeps bind mode!) -> click Component Header [Pick] -> ComponentRef(200).
+        let frame2 = FrameViewPair::new(None, Arc::new(store.clone()));
+        let bind_c_btn = comp_field_binding(0, target_c_fi, COMP_FIELD_SUB_PRIMARY);
+        let (consumed, _) = state.handle_click_with_frame(bind_c_btn, &frame2, &pending, &epoch);
+        assert!(consumed && state.is_ref_bind_pending());
+        // Click Lamp(12) row in Hierarchy via real UI binding; switches Inspector to 12 while keeping ComponentRef bind mode active!
+        let lamp_vis_idx = state
+            .ensure_hierarchy_cache(&frame2)
+            .iter()
+            .position(|r| r.entity_id == 12)
+            .expect("Lamp(12) row in hierarchy") as u32;
+        let (consumed_row, act_row) = state.handle_click_with_frame(
+            encode_hierarchy_binding(lamp_vis_idx),
+            &frame2,
+            &pending,
+            &epoch,
+        );
+        assert!(consumed_row && act_row.is_none());
+        assert_eq!(state.selected_entity_id, Some(12));
+        assert!(
+            state.is_ref_bind_pending(),
+            "selecting another entity via Hierarchy during ComponentRef bind must preserve pending mode for [Pick]"
+        );
+        // Verify packing emits the [Pick] button on Lamp(12)'s Light component header.
+        let mut headers = Vec::new();
+        let mut prims = Vec::new();
+        pack_personal_lens_with_frame(
+            &mut state,
+            &frame2,
+            &pending,
+            &epoch,
+            &mut headers,
+            &mut prims,
+        );
+        assert!(
+            prims
+                .iter()
+                .any(|p| p.binding_id == comp_pick_ref_binding(0)),
+            "ComponentRef pending mode must expose [Pick] button on component header"
+        );
+        let (_, act_pick_c) =
+            state.handle_click_with_frame(comp_pick_ref_binding(0), &frame2, &pending, &epoch);
+        assert_eq!(
+            act_pick_c,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 11,
+                component_id: switch_cid,
+                field_id: edit_field_id::LOGIC_TARGET_COMPONENT,
+                value: PropValue::ComponentRef(200),
+            })
+        );
+        assert!(!state.is_ref_bind_pending());
+        assert!(store
+            .apply_sparse(CrdtOp::SetComponentProperty {
+                ts: next_ts(&mut lamport),
+                component_id: switch_cid,
+                prop_key: edit_field_id::LOGIC_TARGET_COMPONENT,
+                value: PropValue::ComponentRef(200),
+            })
+            .is_success());
+
+        // 5) S11 Duplicate entire subtree (10 -> 11, 12) and verify independent driving via UI [Fire Pulse]!
+        let prefab = export_subtree_prefab(&store, 10).expect("export subtree");
+        let mut next_e = 100u32;
+        let mut next_c = 1000u64;
+        let plan = remap_subtree_prefab(
+            &prefab,
+            None,
+            || {
+                let id = next_e;
+                next_e += 1;
+                Some(id)
+            },
+            || {
+                let id = next_c;
+                next_c += 1;
+                Some(id)
+            },
+            ExternalRefPolicy::Keep,
+            next_ts(&mut lamport),
+        )
+        .expect("remap duplicate");
+        let dup_switch_eid = plan
+            .remap
+            .entity_map
+            .iter()
+            .find(|&&(o, _)| o == 11)
+            .map(|&(_, n)| n)
+            .unwrap();
+        let dup_switch_cid = plan
+            .remap
+            .component_map
+            .iter()
+            .find(|&&(o, _)| o == switch_cid)
+            .map(|&(_, n)| n)
+            .unwrap();
+        let dup_light_cid = plan
+            .remap
+            .component_map
+            .iter()
+            .find(|&&(o, _)| o == 200)
+            .map(|&(_, n)| n)
+            .unwrap();
+        assert!(apply_duplicate_plan_sparse(&mut store, &plan));
+
+        let mut kernel = DualAstKernel::new();
+        assert!(kernel.step(&store, 1.0 / 60.0).is_empty());
+
+        // Click [Fire Pulse] on ORIGINAL Switch(11) via UI: drives ONLY original Light(200).
+        state.selected_entity_id = Some(11);
+        let frame_orig = FrameViewPair::new(None, Arc::new(store.clone()));
+        let pulse_btn = comp_field_binding(0, pulse_fi, COMP_FIELD_SUB_PRIMARY);
+        let (_, act_pulse_orig) =
+            state.handle_click_with_frame(pulse_btn, &frame_orig, &pending, &epoch);
+        assert_eq!(
+            act_pulse_orig,
+            Some(InspectorAction::SetComponentField {
+                entity_id: 11,
+                component_id: switch_cid,
+                field_id: edit_field_id::LOGIC_PULSE,
+                value: PropValue::U32(1),
+            })
+        );
+        assert!(store
+            .apply_sparse(CrdtOp::SetComponentProperty {
+                ts: next_ts(&mut lamport),
+                component_id: switch_cid,
+                prop_key: edit_field_id::LOGIC_PULSE,
+                value: PropValue::U32(1),
+            })
+            .is_success());
+        assert_eq!(
+            kernel.step(&store, 1.0 / 60.0),
+            &[LogicEffect::SetComponentEnabled {
+                component_id: 200,
+                enabled: true,
+            }]
+        );
+
+        // Click [Fire Pulse] on DUPLICATED Switch via UI: drives ONLY duplicated Light!
+        state.selected_entity_id = Some(dup_switch_eid);
+        let frame_dup = FrameViewPair::new(None, Arc::new(store.clone()));
+        let (_, act_pulse_dup) =
+            state.handle_click_with_frame(pulse_btn, &frame_dup, &pending, &epoch);
+        assert_eq!(
+            act_pulse_dup,
+            Some(InspectorAction::SetComponentField {
+                entity_id: dup_switch_eid,
+                component_id: dup_switch_cid,
+                field_id: edit_field_id::LOGIC_PULSE,
+                value: PropValue::U32(1),
+            })
+        );
+        assert!(store
+            .apply_sparse(CrdtOp::SetComponentProperty {
+                ts: next_ts(&mut lamport),
+                component_id: dup_switch_cid,
+                prop_key: edit_field_id::LOGIC_PULSE,
+                value: PropValue::U32(1),
+            })
+            .is_success());
+        assert_eq!(
+            kernel.step(&store, 1.0 / 60.0),
+            &[LogicEffect::SetComponentEnabled {
+                component_id: dup_light_cid,
+                enabled: true,
+            }]
+        );
     }
 }

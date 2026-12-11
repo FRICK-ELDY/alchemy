@@ -124,6 +124,12 @@ pub struct SceneStore {
     /// Raised only on `Applied` / `AppliedAsReparent` — never on reject, never
     /// by clamping a far-future clock into the store.
     max_lamport: u64,
+    /// Monotonic local mutation counter incremented on every accepted state change (S15).
+    /// Detects changes even when a valid LWW op carries `ts.lamport <= max_lamport`.
+    mutation_rev: u64,
+    /// Monotonic counter bumped only on changes that can alter the Dual-AST Logic graph
+    /// (Logic component CRUD/props/enabled or entity live/trash topology changes · S15).
+    logic_mutation_rev: u64,
     /// Dense diffs for Sim Arena Step 0 Drain (tick-boundary Lost Update barrier).
     patches: Vec<SimPatch>,
 }
@@ -151,6 +157,18 @@ impl SceneStore {
     #[inline]
     pub fn max_lamport(&self) -> u64 {
         self.max_lamport
+    }
+
+    /// Monotonic counter bumped on every accepted mutation (even when `ts.lamport <= max_lamport`).
+    #[inline]
+    pub fn mutation_rev(&self) -> u64 {
+        self.mutation_rev
+    }
+
+    /// Monotonic counter bumped only on mutations that can affect `ComponentKind::Logic` graphs (S15).
+    #[inline]
+    pub fn logic_mutation_rev(&self) -> u64 {
+        self.logic_mutation_rev
     }
 
     /// Parent of `entity_id` (`None` if missing or world-rooted).
@@ -223,9 +241,14 @@ impl SceneStore {
     /// Remove a node property entry directly (compensating rollback of an
     /// optimistic first-write; not a CRDT op).
     pub fn remove_property(&mut self, entity_id: EntityId, prop_key: u32) -> bool {
-        self.nodes
+        let removed = self
+            .nodes
             .get_mut(entity_id)
-            .is_some_and(|n| n.props.remove(&prop_key).is_some())
+            .is_some_and(|n| n.props.remove(&prop_key).is_some());
+        if removed {
+            self.mutation_rev = self.mutation_rev.wrapping_add(1);
+        }
+        removed
     }
 
     /// All LWW props for `entity_id`, sorted by `prop_key` (RoomSnapshot export).
@@ -276,6 +299,13 @@ impl SceneStore {
         self.entity_component_ids(entity_id)
             .iter()
             .filter_map(|cid| self.components.get(cid).filter(|c| c.attached))
+    }
+
+    /// Iterate all attached components belonging to live (non-trashed) entities (S15).
+    pub fn live_components(&self) -> impl Iterator<Item = &ComponentRecord> {
+        self.components
+            .values()
+            .filter(|c| c.attached && self.is_live(c.owner))
     }
 
     /// Total component records stored (including detached tombstones).
@@ -367,6 +397,7 @@ impl SceneStore {
             );
         }
         self.note_lamport(ts);
+        self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
         true
     }
 
@@ -484,7 +515,10 @@ impl SceneStore {
         }
 
         match self.apply_move(ts, entity_id, Some(TRASH_ENTITY_ID), false) {
-            ApplyOutcome::Applied => Ok(restore_parent),
+            ApplyOutcome::Applied => {
+                self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
+                Ok(restore_parent)
+            }
             other => {
                 self.restore_child_parents(&snapshots, lamport_before);
                 Err(other)
@@ -534,6 +568,7 @@ impl SceneStore {
             rec.parent = restore_parent;
             rec.parent_ts = ts;
             self.note_lamport(ts);
+            self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
             ApplyOutcome::Applied
         } else {
             ApplyOutcome::RejectedMissing
@@ -581,6 +616,8 @@ impl SceneStore {
                 slot: entity_as_slot(entity_id),
             });
         }
+        self.mutation_rev = self.mutation_rev.wrapping_add(1);
+        self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
         true
     }
 
@@ -618,40 +655,72 @@ impl SceneStore {
         if !ts.within_drift(self.max_lamport) {
             return ApplyOutcome::RejectedClockDrift;
         }
-        match op {
+        let (out, affects_logic) = match op {
             CrdtOp::SpawnNode { node, parent, .. } => {
-                self.apply_spawn(ts, node, parent, enqueue_patches)
+                (self.apply_spawn(ts, node, parent, enqueue_patches), true)
             }
             CrdtOp::MoveNode {
                 node, new_parent, ..
-            } => self.apply_move(ts, node, new_parent, enqueue_patches),
+            } => (self.apply_move(ts, node, new_parent, enqueue_patches), true),
             CrdtOp::SetProperty {
                 node,
                 prop_key,
                 value,
                 ..
-            } => self.apply_set_property(ts, node, prop_key, value),
+            } => (self.apply_set_property(ts, node, prop_key, value), false),
             CrdtOp::AttachComponent {
                 component_id,
                 owner,
                 kind,
                 ..
-            } => self.apply_attach_component(ts, component_id, owner, kind, enqueue_patches),
+            } => (
+                self.apply_attach_component(ts, component_id, owner, kind, enqueue_patches),
+                kind == ComponentKind::Logic,
+            ),
             CrdtOp::DetachComponent { component_id, .. } => {
-                self.apply_detach_component(ts, component_id, enqueue_patches)
+                let is_logic = self
+                    .components
+                    .get(&component_id)
+                    .is_some_and(|c| c.kind == ComponentKind::Logic);
+                (
+                    self.apply_detach_component(ts, component_id, enqueue_patches),
+                    is_logic,
+                )
             }
             CrdtOp::SetComponentEnabled {
                 component_id,
                 enabled,
                 ..
-            } => self.apply_set_component_enabled(ts, component_id, enabled, enqueue_patches),
+            } => {
+                let is_logic = self
+                    .components
+                    .get(&component_id)
+                    .is_some_and(|c| c.kind == ComponentKind::Logic);
+                (
+                    self.apply_set_component_enabled(ts, component_id, enabled, enqueue_patches),
+                    is_logic,
+                )
+            }
             CrdtOp::SetComponentProperty {
                 component_id,
                 prop_key,
                 value,
                 ..
-            } => self.apply_set_component_property(ts, component_id, prop_key, value),
+            } => {
+                let is_logic = self
+                    .components
+                    .get(&component_id)
+                    .is_some_and(|c| c.kind == ComponentKind::Logic);
+                (
+                    self.apply_set_component_property(ts, component_id, prop_key, value),
+                    is_logic,
+                )
+            }
+        };
+        if affects_logic && out.is_success() {
+            self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
         }
+        out
     }
 
     fn apply_spawn(
@@ -1035,6 +1104,7 @@ impl SceneStore {
         if ts.lamport > self.max_lamport {
             self.max_lamport = ts.lamport;
         }
+        self.mutation_rev = self.mutation_rev.wrapping_add(1);
     }
 }
 

@@ -38,6 +38,7 @@ pub mod avatar_rig;
 pub mod bridge;
 pub mod delta_codec;
 pub mod demo;
+pub mod dual_ast;
 pub mod ids;
 pub mod rigid_solver;
 pub mod scene_store;
@@ -64,6 +65,11 @@ pub use topology::{
     FlatTopology, TopologyError,
 };
 
+pub use dual_ast::{
+    parse_dsl_text, DslParseError, DualAstKernel, DualAstRuntimeState, LogicCompareOp, LogicEffect,
+    LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp, NodeRuntimeState, MAX_DSL_TEXT_BYTES,
+    MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_NODES_PER_TICK, MAX_LOGIC_OPS_PER_TICK,
+};
 pub use ids::{
     entity_id_from_stable_embed, entity_id_from_wire, local_from_entity_id, stable_from_entity_id,
     wire_from_entity_id, IdMapError, LocalSlotId, StableUuid, WireSlotId, WireToLocal, ROOT_UUID,
@@ -82,9 +88,10 @@ pub use scene_store::{
     PrefabNode, PrefabNodeTrs, PropValue, RoomSnapshot, RoomSnapshotComponent, RoomSnapshotNode,
     RoomSnapshotPose, SceneStore, SceneStoreSnapshot, SequencedOp, SimPatch, SoftLease,
     SoftLeaseConflict, SoftLeaseTable, SparseSet, SubtreePrefab, SubtreePrefabDocument, TrashStore,
-    ALL_COMPONENT_SPECS, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, MATERIAL_COMPONENT_SPEC,
-    MATERIAL_FIELD_SPECS, MAX_LAMPORT_DRIFT, MAX_PARENT_HOPS, NODE_FIELD_SPECS, OP_CHAIN_DOMAIN,
-    SOFT_LEASE_TTL_TICKS, TRASH_MAX_ENTRIES, TRASH_TTL_TICKS,
+    ALL_COMPONENT_SPECS, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, LOGIC_COMPONENT_SPEC,
+    LOGIC_FIELD_SPECS, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS, MAX_LAMPORT_DRIFT,
+    MAX_PARENT_HOPS, NODE_FIELD_SPECS, OP_CHAIN_DOMAIN, SOFT_LEASE_TTL_TICKS, TRASH_MAX_ENTRIES,
+    TRASH_TTL_TICKS,
 };
 pub use slot_graph::{ReparentError, SlotGraph};
 pub use slot_undo::{SlotTransition, SlotUndoStack, UndoError};

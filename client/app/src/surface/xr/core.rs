@@ -1270,8 +1270,10 @@ impl XrFrameCore {
             && self.lens.state.selected_entity_id.is_some()
             && next_grip_left
             && next_grip_right;
-        let suppress_world_grab =
-            self.lens.is_visible() && (self.lens.gizmo.captures_pointer() || both_grips_for_manip);
+        let suppress_world_grab = self.lens.is_visible()
+            && (self.lens.gizmo.captures_pointer()
+                || both_grips_for_manip
+                || self.lens.state.is_ref_bind_pending());
         let grab_candidates = if suppress_world_grab {
             [None, None]
         } else {
@@ -1658,6 +1660,7 @@ impl XrFrameCore {
             }
             // Track raw trigger state regardless of keyboard hit so sweeping an already-held
             // trigger onto the keyboard never fires a spurious rising-edge press.
+            let lens_trigger_rising = lens_primary_down && !self.lens_kb_primary_was_down;
             self.lens_kb_primary_was_down = lens_primary_down;
             self.lens_kb_hit_active = kb_consumed_ray;
 
@@ -1665,7 +1668,7 @@ impl XrFrameCore {
                 shared.epoch.display_frame_snapshot(),
                 shared.scene_store.load(),
             );
-            let cmds = self.lens.tick(
+            let mut cmds = self.lens.tick(
                 SpatialLensPointerInput {
                     eye_pos: head_pos,
                     ray: if kb_consumed_ray { None } else { stage_ray_opt },
@@ -1678,6 +1681,20 @@ impl XrFrameCore {
                 &frame,
                 &spatial_laser_cfg,
             );
+            // S15: XR laser reference bind — trigger rising edge on a world entity while
+            // off-panel completes pending EntityRef / ComponentRef binding.
+            if !kb_consumed_ray
+                && lens_trigger_rising
+                && self.lens.hit_t().is_none()
+                && !self.lens.gizmo.captures_pointer()
+                && self.lens.state.is_ref_bind_pending()
+            {
+                if let Some(eid) = world_hit_id {
+                    if let Some(act) = self.lens.state.try_complete_world_ref_bind(eid, &frame) {
+                        cmds.push(crate::spatial_lens::SpatialLensCommand::Action(act));
+                    }
+                }
+            }
             if !cmds.is_empty() {
                 if let Ok(mut q) = shared.spatial_lens_commands.lock() {
                     q.extend(cmds);

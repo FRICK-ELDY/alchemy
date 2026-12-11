@@ -511,13 +511,9 @@ pub fn publish_set_component_field(
     if component_id == 0 {
         return Err(anyhow!("component_id must be non-zero"));
     }
-    let is_component_field = [ComponentKind::Material, ComponentKind::Light]
+    let is_component_field = alchemy_shared_sim::ALL_COMPONENT_SPECS
         .iter()
-        .any(|&kind| {
-            alchemy_shared_sim::ComponentSpec::lookup(kind)
-                .field(field_id)
-                .is_some()
-        });
+        .any(|spec| spec.field(field_id).is_some());
     if !is_component_field {
         return Err(anyhow!("field_id {field_id} is not a component field"));
     }

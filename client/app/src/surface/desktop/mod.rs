@@ -2676,6 +2676,26 @@ impl ApplicationHandler for App {
                 } else if pressed
                     && self.look_captured
                     && self.lens.is_visible()
+                    && self.lens.state.is_ref_bind_pending()
+                    && self.lens.hit_t().is_none()
+                    && !self.lens.gizmo.captures_pointer()
+                {
+                    // S15: LMB on a 3D world entity while reference-bind mode is active binds
+                    // the targeted EntityRef / ComponentRef without triggering a physical Grab.
+                    self.lmb_grab_armed = false;
+                    if let (Some(eid), _) = self.aim_highlight_and_hit() {
+                        let frame = crate::spatial_lens::FrameViewPair::new(
+                            self.shared.epoch.display_frame_snapshot(),
+                            self.shared.scene_store.load(),
+                        );
+                        if let Some(act) = self.lens.state.try_complete_world_ref_bind(eid, &frame)
+                        {
+                            self.dispatch_inspector_action(act);
+                        }
+                    }
+                } else if pressed
+                    && self.look_captured
+                    && self.lens.is_visible()
                     && self.modifiers.shift_key()
                     && self.lens.hit_t().is_none()
                     && !self.lens.gizmo.captures_pointer()
@@ -2923,7 +2943,9 @@ impl ApplicationHandler for App {
                     if escape_toggles_dash(pressed, event.repeat, is_synthetic)
                         && code == KeyCode::Escape
                     {
-                        if self.context_radial.open {
+                        if self.lens.state.cancel_ref_bind() {
+                            log::info!("spatial lens ref-bind cancelled (Esc)");
+                        } else if self.context_radial.open {
                             self.close_context_radial();
                             log::info!("context radial closed (Esc)");
                         } else {

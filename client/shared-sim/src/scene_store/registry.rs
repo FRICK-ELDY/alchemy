@@ -26,6 +26,8 @@ use super::PropValue;
 pub enum ComponentKind {
     Material = 1,
     Light = 2,
+    /// Sandboxed Dual-AST reactive logic node (S15).
+    Logic = 3,
 }
 
 impl ComponentKind {
@@ -41,16 +43,18 @@ impl ComponentKind {
         match v {
             1 => Some(Self::Material),
             2 => Some(Self::Light),
+            3 => Some(Self::Logic),
             _ => None,
         }
     }
 
-    /// Ring 2 [`crate::sim_arena`] summary bit mapped to this component kind (S4 · §5.3).
+    /// Ring 2 [`crate::sim_arena`] summary bit mapped to this component kind (S4 · §5.3 / S15).
     #[inline]
     pub const fn arena_summary_bit(self) -> Option<u64> {
         match self {
             Self::Material => Some(crate::sim_arena::COMP_MESH_RENDER),
             Self::Light => Some(crate::sim_arena::COMP_LIGHT),
+            Self::Logic => Some(crate::sim_arena::COMP_LOGIC),
         }
     }
 }
@@ -78,6 +82,8 @@ pub enum FieldValueKind {
     ComponentRef,
     /// UTF-8 node display name (≤ 64 bytes, no ASCII control characters; S13).
     Utf8Name,
+    /// Monotonic trigger pulse counter (`U32`, incremented via Fire button / interact; S15).
+    TriggerPulse,
 }
 
 /// Single specification for a sparse property field (node or component).
@@ -127,6 +133,7 @@ impl ComponentSpec {
         match kind {
             ComponentKind::Material => &MATERIAL_COMPONENT_SPEC,
             ComponentKind::Light => &LIGHT_COMPONENT_SPEC,
+            ComponentKind::Logic => &LOGIC_COMPONENT_SPEC,
         }
     }
 
@@ -293,6 +300,30 @@ fn validate_spot_angles(v: &PropValue) -> bool {
     )
 }
 
+fn validate_logic_kind(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(k) if *k <= 4)
+}
+
+fn validate_logic_target_op(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(k) if *k <= 6)
+}
+
+fn validate_logic_compare_op(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(k) if *k <= 4)
+}
+
+fn validate_logic_scalar(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32(f) if f.is_finite() && (-1000.0..=1000.0).contains(f))
+}
+
+fn validate_entity_ref(v: &PropValue) -> bool {
+    matches!(v, PropValue::EntityRef(_))
+}
+
+fn validate_component_ref(v: &PropValue) -> bool {
+    matches!(v, PropValue::ComponentRef(_))
+}
+
 // --- Node-level sparse fields ---
 
 pub static NODE_FIELD_SPECS: &[FieldSpec] = &[
@@ -457,6 +488,123 @@ pub static LIGHT_FIELD_SPECS: &[FieldSpec] = &[
     },
 ];
 
+static LOGIC_KIND_LABELS: &[&str] = &["Switch", "Timer", "Variable", "Branch", "Driver"];
+static LOGIC_TARGET_OP_LABELS: &[&str] = &[
+    "ToggleLight",
+    "LightIntensity",
+    "SetEmissive",
+    "MoveDoorY",
+    "RotateDoorYaw",
+    "SetNodeActive",
+    "ToggleVar",
+];
+static LOGIC_COMPARE_OP_LABELS: &[&str] = &["Truthy", "Equal", "Greater", "Less", "Not"];
+
+pub static LOGIC_FIELD_SPECS: &[FieldSpec] = &[
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_KIND,
+        label: "Logic Kind",
+        kind: FieldValueKind::U32Enum {
+            labels: LOGIC_KIND_LABELS,
+        },
+        default_value: || PropValue::U32(0),
+        validate: validate_logic_kind,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_PULSE,
+        label: "Trigger",
+        kind: FieldValueKind::TriggerPulse,
+        default_value: || PropValue::U32(0),
+        validate: validate_any_u32,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_SOURCE_ENTITY,
+        label: "Src Entity",
+        kind: FieldValueKind::EntityRef,
+        default_value: || PropValue::EntityRef(0),
+        validate: validate_entity_ref,
+        wire_encode: encode_entity_ref_prop,
+        wire_decode: decode_entity_ref_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_SOURCE_COMPONENT,
+        label: "Src Comp",
+        kind: FieldValueKind::ComponentRef,
+        default_value: || PropValue::ComponentRef(0),
+        validate: validate_component_ref,
+        wire_encode: encode_component_ref_prop,
+        wire_decode: decode_component_ref_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_TARGET_ENTITY,
+        label: "Dst Entity",
+        kind: FieldValueKind::EntityRef,
+        default_value: || PropValue::EntityRef(0),
+        validate: validate_entity_ref,
+        wire_encode: encode_entity_ref_prop,
+        wire_decode: decode_entity_ref_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_TARGET_COMPONENT,
+        label: "Dst Comp",
+        kind: FieldValueKind::ComponentRef,
+        default_value: || PropValue::ComponentRef(0),
+        validate: validate_component_ref,
+        wire_encode: encode_component_ref_prop,
+        wire_decode: decode_component_ref_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_TARGET_OP,
+        label: "Target Op",
+        kind: FieldValueKind::U32Enum {
+            labels: LOGIC_TARGET_OP_LABELS,
+        },
+        default_value: || PropValue::U32(0),
+        validate: validate_logic_target_op,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_COMPARE_OP,
+        label: "Compare",
+        kind: FieldValueKind::U32Enum {
+            labels: LOGIC_COMPARE_OP_LABELS,
+        },
+        default_value: || PropValue::U32(0),
+        validate: validate_logic_compare_op,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_VALUE_A,
+        label: "Value A",
+        kind: FieldValueKind::F32Range {
+            min: -1000.0,
+            max: 1000.0,
+        },
+        default_value: || PropValue::F32(0.0),
+        validate: validate_logic_scalar,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::LOGIC_VALUE_B,
+        label: "Value B",
+        kind: FieldValueKind::F32Range {
+            min: -1000.0,
+            max: 1000.0,
+        },
+        default_value: || PropValue::F32(1.0),
+        validate: validate_logic_scalar,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
+    },
+];
+
 pub static MATERIAL_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Material,
     title: "Material",
@@ -471,9 +619,19 @@ pub static LIGHT_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     fields: LIGHT_FIELD_SPECS,
 };
 
+pub static LOGIC_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
+    kind: ComponentKind::Logic,
+    title: "Logic",
+    arena_summary_bit: Some(crate::sim_arena::COMP_LOGIC),
+    fields: LOGIC_FIELD_SPECS,
+};
+
 /// All registered component specifications in deterministic order.
-pub static ALL_COMPONENT_SPECS: &[&ComponentSpec] =
-    &[&MATERIAL_COMPONENT_SPEC, &LIGHT_COMPONENT_SPEC];
+pub static ALL_COMPONENT_SPECS: &[&ComponentSpec] = &[
+    &MATERIAL_COMPONENT_SPEC,
+    &LIGHT_COMPONENT_SPEC,
+    &LOGIC_COMPONENT_SPEC,
+];
 
 /// Look up any sparse [`FieldSpec`] (node-level or component-level) by wire `field_id`.
 pub fn lookup_field_spec(field_id: u32) -> Option<&'static FieldSpec> {
@@ -502,6 +660,10 @@ mod tests {
             ComponentKind::from_u16(ComponentKind::Light.as_u16()),
             Some(ComponentKind::Light)
         );
+        assert_eq!(
+            ComponentKind::from_u16(ComponentKind::Logic.as_u16()),
+            Some(ComponentKind::Logic)
+        );
         assert_eq!(ComponentKind::from_u16(0), None);
         assert_eq!(ComponentKind::from_u16(99), None);
     }
@@ -519,6 +681,16 @@ mod tests {
             edit_field_id::LIGHT_COLOR_RGBA,
             edit_field_id::LIGHT_RANGE,
             edit_field_id::LIGHT_SPOT_ANGLES,
+            edit_field_id::LOGIC_KIND,
+            edit_field_id::LOGIC_SOURCE_ENTITY,
+            edit_field_id::LOGIC_SOURCE_COMPONENT,
+            edit_field_id::LOGIC_TARGET_ENTITY,
+            edit_field_id::LOGIC_TARGET_COMPONENT,
+            edit_field_id::LOGIC_TARGET_OP,
+            edit_field_id::LOGIC_COMPARE_OP,
+            edit_field_id::LOGIC_VALUE_A,
+            edit_field_id::LOGIC_VALUE_B,
+            edit_field_id::LOGIC_PULSE,
         ];
         for id in ids {
             let spec = lookup_field_spec(id).unwrap_or_else(|| panic!("missing FieldSpec {id}"));

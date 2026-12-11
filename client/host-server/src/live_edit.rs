@@ -160,9 +160,15 @@ pub fn new_shared_live_edit() -> SharedLiveEdit {
 }
 
 impl LiveEditLedger {
-    #[cfg(test)]
-    fn store(&self) -> &SceneStore {
+    /// Borrow the authoritative sparse [`SceneStore`] (read-only · S15 Dual-AST evaluation).
+    #[inline]
+    pub fn store(&self) -> &SceneStore {
         &self.store
+    }
+
+    #[cfg(test)]
+    pub fn store_mut_for_test(&mut self) -> &mut SceneStore {
+        &mut self.store
     }
 
     #[cfg(test)]
@@ -632,6 +638,114 @@ impl LiveEditLedger {
                 };
                 let _ = self.apply_set_component_field(rec.component_id, prop.prop_key, val);
             }
+        }
+    }
+
+    /// Apply one host-authoritative Ring 1 [`alchemy_shared_sim::LogicEffect`] to `SceneStore`
+    /// and return the wire [`alchemy_protocol::EditOp`] to broadcast via `EditCommit` (S15).
+    pub fn apply_logic_ring1_effect(
+        &mut self,
+        effect: &alchemy_shared_sim::LogicEffect,
+    ) -> Option<alchemy_protocol::EditOp> {
+        use alchemy_protocol::{
+            edit_field_id, edit_op::Op, encode_bool_u8, encode_color_rgba, encode_component_ref,
+            encode_entity_ref, encode_f32, encode_flags, EditOp, EditSetComponentEnabled,
+            EditSetField,
+        };
+        use alchemy_shared_sim::{LogicEffect, PropValue};
+
+        match effect {
+            LogicEffect::SetComponentEnabled {
+                component_id,
+                enabled,
+            } => {
+                let comp = self.store.component(*component_id)?;
+                if !comp.attached || !self.store.is_live(comp.owner) || comp.enabled == *enabled {
+                    return None;
+                }
+                if self
+                    .apply_set_component_enabled(*component_id, *enabled)
+                    .is_success()
+                {
+                    Some(EditOp {
+                        op: Some(Op::SetComponentEnabled(EditSetComponentEnabled {
+                            component_id: *component_id,
+                            enabled: *enabled,
+                        })),
+                    })
+                } else {
+                    None
+                }
+            }
+            LogicEffect::SetComponentProp {
+                component_id,
+                field_id,
+                value,
+            } => {
+                let comp = self.store.component(*component_id)?;
+                if !comp.attached
+                    || !self.store.is_live(comp.owner)
+                    || comp.property(*field_id) == Some(value)
+                {
+                    return None;
+                }
+                let owner = comp.owner;
+                let bytes = match value {
+                    PropValue::Bool(b) => encode_bool_u8(*b).to_vec(),
+                    PropValue::U32(u) => encode_flags(*u).to_vec(),
+                    PropValue::F32(f) => encode_f32(*f).to_vec(),
+                    PropValue::F32x4(c) => encode_color_rgba(*c).to_vec(),
+                    PropValue::EntityRef(id) => encode_entity_ref(*id).to_vec(),
+                    PropValue::ComponentRef(id) => encode_component_ref(*id).to_vec(),
+                    PropValue::Bytes(b) => b.clone(),
+                    PropValue::F32x3(_) | PropValue::Blake3(_) => return None,
+                };
+                if self
+                    .apply_set_component_field(*component_id, *field_id, value.clone())
+                    .is_success()
+                {
+                    Some(EditOp {
+                        op: Some(Op::SetField(EditSetField {
+                            entity_id: owner,
+                            component_id: *component_id,
+                            field_id: *field_id,
+                            value: bytes,
+                            expected_value_hash: vec![],
+                        })),
+                    })
+                } else {
+                    None
+                }
+            }
+            LogicEffect::SetNodeActive { entity_id, active } => {
+                if !self.store.is_live(*entity_id)
+                    || self.store.property(*entity_id, edit_field_id::NODE_ACTIVE)
+                        == Some(&PropValue::Bool(*active))
+                {
+                    return None;
+                }
+                if self
+                    .apply_set_field(
+                        *entity_id,
+                        edit_field_id::NODE_ACTIVE,
+                        PropValue::Bool(*active),
+                    )
+                    .is_success()
+                {
+                    Some(EditOp {
+                        op: Some(Op::SetField(EditSetField {
+                            entity_id: *entity_id,
+                            component_id: 0,
+                            field_id: edit_field_id::NODE_ACTIVE,
+                            value: encode_bool_u8(*active).to_vec(),
+                            expected_value_hash: vec![],
+                        })),
+                    })
+                } else {
+                    None
+                }
+            }
+            LogicEffect::SetEntityTransformDelta { .. } => None,
         }
     }
 
@@ -2324,6 +2438,34 @@ impl LiveCommitPublisher {
     /// Queue / barrier / inbox failure NACK (tip unchanged).
     pub fn publish_reject(&self, proposal: &EditProposal, reason: u32, scene_rev: u64) {
         self.publish(proposal, scene_rev, false, reason, 0);
+    }
+
+    /// Broadcast host-authoritative Ring 1 operations emitted by the Dual-AST Kernel (S15).
+    pub fn publish_host_ops(&self, ops: &[alchemy_protocol::EditOp], scene_rev: u64) {
+        if ops.is_empty() {
+            return;
+        }
+        let mut commit = EditCommit {
+            scene_rev,
+            op_id: 0,
+            author_session_pub: alchemy_protocol::wire_crypto::public_key_bytes(&self.host_key)
+                .to_vec(),
+            accepted: true,
+            reject_reason: alchemy_protocol::edit_reject::NONE,
+            ops: ops.to_vec(),
+            host_sig: vec![],
+            lease_holder_actor_id: 0,
+        };
+        sign_edit_commit(&self.host_key, &mut commit);
+        let plain = commit.encode_to_vec();
+        match room_aead::seal_shared(&self.room_aead, &self.room_id, AeadKind::EditCommit, &plain) {
+            Ok(env) => {
+                if let Err(e) = self.session.put(&self.edit_key, env).wait() {
+                    log::warn!("host logic EditCommit put failed: {e}");
+                }
+            }
+            Err(e) => log::warn!("host logic EditCommit seal failed: {e}"),
+        }
     }
 
     fn publish(

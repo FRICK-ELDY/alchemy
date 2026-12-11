@@ -135,6 +135,15 @@ impl CuboidBoxes {
     }
 }
 
+/// Rest pose + last applied Dual-AST relative offsets per entity (S15).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LogicBasePose {
+    pub base_y: f64,
+    pub base_rot: [f64; 4],
+    pub applied_dy: f32,
+    pub applied_yaw: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ActiveGrab {
     index: usize,
@@ -210,6 +219,8 @@ pub struct PhysicsWorld {
     pending_rot: Vec<(u32, [f64; 4])>,
     /// SCALE axis writes deferred to tick barrier (entity_id, axis 0..2, value > 0) · S8.
     pending_scale: Vec<(u32, u8, f64)>,
+    /// Rest pose + applied offsets cached per entity driven by Dual-AST door effects (S15).
+    logic_base_poses: HashMap<u32, LogicBasePose>,
     /// Rows that need Arena `write_teleport` after Carry-Over (x00eb; reparent / warp).
     pending_teleport_rows: Vec<u32>,
     /// Local poses parallel to sheet rows (x00ef F0-2). Roots: `local == world`.
@@ -729,6 +740,14 @@ impl PhysicsWorld {
     }
 
     pub fn despawn_mesh_entity(&mut self, entity_id: u32) -> bool {
+        let removed = self.despawn_mesh_entity_inner(entity_id);
+        if removed {
+            self.logic_base_poses.remove(&entity_id);
+        }
+        removed
+    }
+
+    fn despawn_mesh_entity_inner(&mut self, entity_id: u32) -> bool {
         if let Some(pos) = self.meshes.iter().position(|&id| id == entity_id) {
             let Some(handle) = self.entity_rows.remove(&entity_id) else {
                 self.meshes.remove(pos);

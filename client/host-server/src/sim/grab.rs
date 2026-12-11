@@ -241,6 +241,7 @@ impl PhysicsWorld {
         let held_id = self.boxes.entity_ids[g.index];
         self.slots.clear_held(held_id);
         self.set_grabbed_bit(held_id, false);
+        self.clear_logic_base_pose(held_id);
         if let Some(handle) = self.entity_rows.get(&held_id).copied() {
             let idx = handle.row_id as usize;
             // Drop from rest (no throw impulse — non-guarantee).
