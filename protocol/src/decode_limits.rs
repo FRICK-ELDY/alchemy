@@ -362,6 +362,9 @@ fn check_scene_snapshot(snap: &crate::SceneSnapshot) -> Result<(), DecodeLimitEr
 }
 
 /// Post-decode Frame upserts / removes / ack-seq ceilings / holder range.
+pub const MAX_VISUAL_OVERRIDES: usize = 4096;
+pub const MAX_DUAL_AST_STATES: usize = 4096;
+
 pub fn check_frame(frame: &RenderFrame) -> Result<(), DecodeLimitError> {
     check_count("upserts", frame.upserts.len(), MAX_FRAME_UPSERTS)?;
     check_count("removes", frame.removes.len(), MAX_FRAME_REMOVES)?;
@@ -369,6 +372,11 @@ pub fn check_frame(frame: &RenderFrame) -> Result<(), DecodeLimitError> {
         "acked_intent_seq",
         frame.acked_intent_seq.len(),
         USER_ROOT_SLOTS_MAX,
+    )?;
+    check_count(
+        "visual_overrides",
+        frame.visual_overrides.len(),
+        MAX_VISUAL_OVERRIDES,
     )?;
     if let Some(ref snap) = frame.scene_snapshot {
         check_scene_snapshot(snap)?;
@@ -391,6 +399,11 @@ pub fn check_sim_state(state: &SimState) -> Result<(), DecodeLimitError> {
     check_str("protocol_pin", &state.protocol_pin, MAX_PROTOCOL_PIN_BYTES)?;
     check_str("room_id", &state.room_id, ROOM_ID_MAX_BYTES)?;
     check_count("entities", state.entities.len(), MAX_SIM_STATE_ENTITIES)?;
+    check_count(
+        "dual_ast_states",
+        state.dual_ast_states.len(),
+        MAX_DUAL_AST_STATES,
+    )?;
     if let Some(ref snap) = state.scene_snapshot {
         check_scene_snapshot(snap)?;
     }

@@ -314,6 +314,9 @@ fn apply_frame(
             shared.metrics.note_frame_accepted();
             shared.note_host_alive();
             shared.note_room_acked_intent_seq(&frame.acked_intent_seq);
+            if let Ok(mut ov) = shared.volatile_visual_overrides.lock() {
+                ov.apply_wire(&frame.visual_overrides);
+            }
             if let Some((poses, holders)) = applied_snapshot {
                 // Phase 3 will add wire `sim_tick`; until then net `tick` is the sim clock.
                 crate::epoch_mirror::ingest_applied_world(
@@ -1982,6 +1985,7 @@ mod tests {
             acked_intent_seq: vec![],
             scene_rev: 0,
             scene_snapshot: None,
+            visual_overrides: vec![],
         }
     }
 

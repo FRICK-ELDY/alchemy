@@ -239,6 +239,7 @@ impl WorkerState {
         sim_tick: u64,
         acked_intent_seq: Vec<u64>,
         scene_rev: u64,
+        visual_overrides: Vec<alchemy_protocol::VolatileVisualOverride>,
     ) {
         let upsert_len = upserts.len() as u64;
         // Plan cell soft-puts before moving into the Room frame (x00c0 / x00c2).
@@ -260,6 +261,7 @@ impl WorkerState {
             acked_intent_seq,
             scene_rev,
             scene_snapshot: None,
+            visual_overrides,
         };
         sign_frame(key, &mut frame);
         let env = seal_or_die(AeadKind::Frame, room_id, room_aead, frame.encode_to_vec());
@@ -325,6 +327,7 @@ impl WorkerState {
             dirty_authored,
             dirty_inflight_mask,
             scene_rev,
+            visual_overrides,
         } = sample;
         // Drop returns the scratch even on early return (x0095).
         let pose_return = PoseScratchReturn { hub, poses };
@@ -356,6 +359,7 @@ impl WorkerState {
                 c.host_sig.clear();
             }
             let remove_ids = removes.clone();
+            let preserved_overrides = self.last_visual_overrides.clone();
             self.put_signed_frame(
                 frame_pub,
                 cell_pubs,
@@ -370,6 +374,7 @@ impl WorkerState {
                 sim_tick,
                 acked_intent_seq,
                 scene_rev,
+                preserved_overrides,
             );
             for id in &removes {
                 self.last_sent.remove(id);
@@ -433,7 +438,12 @@ impl WorkerState {
             }
         }
 
-        if upserts.is_empty() && removes.is_empty() {
+        let overrides_changed = visual_overrides != self.last_visual_overrides;
+        if upserts.is_empty()
+            && removes.is_empty()
+            && visual_overrides.is_empty()
+            && !overrides_changed
+        {
             stats.empty_delta_frames.fetch_add(1, Ordering::Relaxed);
             // Bits were detached at pack — restore so a later net tick can send them.
             queue_dirty_inflight_restore(stats, dirty_inflight_mask);
@@ -469,6 +479,7 @@ impl WorkerState {
                     sim_tick,
                     acked_intent_seq,
                     scene_rev,
+                    vec![],
                 );
                 return;
             }
@@ -496,6 +507,7 @@ impl WorkerState {
             scene_rev,
         );
         let remove_ids = removes.clone();
+        self.last_visual_overrides = visual_overrides.clone();
         self.put_signed_frame(
             frame_pub,
             cell_pubs,
@@ -510,6 +522,7 @@ impl WorkerState {
             sim_tick,
             acked_intent_seq,
             scene_rev,
+            visual_overrides,
         );
         // Success: drop inflight mask without restore — bits stay detached from acc.
         // Re-dirties absorbed after pack remain in acc (detach only removed the packed set).

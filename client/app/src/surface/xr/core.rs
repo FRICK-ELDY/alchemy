@@ -1852,13 +1852,21 @@ impl XrFrameCore {
         let boards_tier2 = self.ui.keyboard_overlay().is_some()
             || self.ui.candidates_overlay().is_some()
             || self.context_radial.open
-            || (self.lens.is_visible() && self.lens_keyboard.visible);
+            || self.lens.is_visible();
         let reuse_dash = self.ui.state.open && self.dash_pack.can_reuse_dash(dash_key);
         if self.ui.state.open && !reuse_dash {
             self.dash_pack.begin_dash_tier2_frame();
         }
         if boards_tier2 {
             self.dash_pack.begin_boards_tier2_frame();
+        }
+        if self.lens.is_visible() {
+            let lens_frame = crate::spatial_lens::FrameViewPair::new(
+                shared.epoch.display_frame_snapshot(),
+                shared.scene_store.load(),
+            );
+            self.lens
+                .repack_with_tier2(shared, &lens_frame, &mut self.dash_pack.tier2_boards);
         }
         let draw_ui_panels = if self.ui.state.open {
             let (chrome, page, popup) = self.ui.dash_pack_ref();

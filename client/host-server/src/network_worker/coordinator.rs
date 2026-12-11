@@ -62,6 +62,9 @@ pub(crate) struct WorkerState {
     /// during an in-flight catch-up). Applied on the next allowed Frame.
     pub(crate) deferred_removes: Vec<u32>,
     pub(crate) deferred_catchup: bool,
+    /// Last published Dual-AST Ring 2 volatile visual overrides (S24): preserved on
+    /// `removes_only` flushes and compared on empty-delta ticks to deliver clear transitions.
+    pub(crate) last_visual_overrides: Vec<alchemy_protocol::VolatileVisualOverride>,
 }
 
 /// Spawn `zenoh-publish`. Returns hub/stats for the physics loop.
@@ -101,6 +104,7 @@ pub fn spawn_network_worker(config: NetworkWorkerConfig) -> Result<NetworkWorker
                 last_keyframe_ids: HashMap::new(),
                 deferred_removes: Vec::new(),
                 deferred_catchup: false,
+                last_visual_overrides: Vec::new(),
             };
             log::info!(
                 "network worker ready (Zenoh put off physics thread; AEAD on; cell dirty filter x00c0; cell exit remove x00c2; lod roster+exit soft-put x00c7; cell keyframe ≤1Hz attempt-gated x0107)"

@@ -3214,6 +3214,23 @@ pub fn pack_personal_lens_with_frame(
     out_headers: &mut Vec<GpuPanelHeader>,
     out_prims: &mut Vec<GpuUiPrim>,
 ) -> usize {
+    pack_personal_lens_with_frame_tier2(state, frame, pending, epoch, out_headers, out_prims, None)
+}
+
+/// Same as [`pack_personal_lens_with_frame`], additionally routing non-ASCII labels (e.g. CJK
+/// entity names) through the Tier-2 dynamic atlas when provided (S24).
+pub fn pack_personal_lens_with_frame_tier2(
+    state: &mut SpatialLensState,
+    frame: &FrameViewPair,
+    pending: &PendingEditOverlay,
+    epoch: &EpochViewState,
+    out_headers: &mut Vec<GpuPanelHeader>,
+    out_prims: &mut Vec<GpuUiPrim>,
+    tier2: Option<(
+        &mut alchemy_ui_text::Tier2Atlas,
+        crate::spatial_lens::Tier2GpuSlot,
+    )>,
+) -> usize {
     out_headers.clear();
     out_prims.clear();
     if !state.visible {
@@ -3232,7 +3249,7 @@ pub fn pack_personal_lens_with_frame(
         0,
         out_prims,
         &mut state.pack_spans,
-        None,
+        tier2,
     );
 
     out_headers.push(GpuPanelHeader {
@@ -4165,6 +4182,45 @@ mod tests {
                 field_id: NODE_PROP_NAME,
                 value: PropValue::Bytes("照明_メイン".as_bytes().to_vec()),
             })
+        );
+    }
+
+    #[test]
+    fn s24_spatial_lens_cjk_name_emits_tier2_glyphs() {
+        use alchemy_shared_sim::{CrdtOp, OpTimestamp, SceneStore};
+
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(42, None));
+        let _ = store.apply_sparse(CrdtOp::SetProperty {
+            ts: OpTimestamp::new(1, 1),
+            node: 42,
+            prop_key: NODE_PROP_NAME,
+            value: PropValue::Bytes("照明_メイン".as_bytes().to_vec()),
+        });
+        let frame = FrameViewPair::new(None, Arc::new(store));
+        let pending = PendingEditOverlay::default();
+        let epoch = EpochViewState::new();
+        let mut state = SpatialLensState::default();
+        state.visible = true;
+        state.selected_entity_id = Some(42);
+        let mut headers = Vec::new();
+        let mut prims = Vec::new();
+        let mut atlas = alchemy_ui_text::Tier2Atlas::new();
+        atlas.begin_frame();
+        let _ = pack_personal_lens_with_frame_tier2(
+            &mut state,
+            &frame,
+            &pending,
+            &epoch,
+            &mut headers,
+            &mut prims,
+            Some((&mut atlas, crate::spatial_lens::Tier2GpuSlot::Boards)),
+        );
+        assert!(
+            prims.iter().any(|p| {
+                ((p.panel_and_kind >> 24) as u8 & alchemy_ui_text::FLAG_TIER2_RASTER) != 0
+            }),
+            "CJK entity name must emit Tier-2 raster glyph prims when atlas is wired"
         );
     }
 }

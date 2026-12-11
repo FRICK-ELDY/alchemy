@@ -32,6 +32,17 @@ message RenderFrame {
   // S8: Sparse SceneStore full dump (nodes + components + properties) carried only
   // on …/snapshot replies (None / 0 bytes on 60Hz …/frame deltas).
   SceneSnapshot scene_snapshot = 10;
+  // S24: Ring 2 volatile continuous visual overrides from Dual-AST (bypasses Ring 1 CRDT).
+  repeated VolatileVisualOverride visual_overrides = 11;
+}
+
+message VolatileVisualOverride {
+  uint64 component_id = 1;
+  // 1 = LightIntensity (v0 = intensity), 2 = MaterialEmissive (v0..v2 = rgb).
+  uint32 kind = 2;
+  float v0 = 3;
+  float v1 = 4;
+  float v2 = 5;
 }
 
 message SceneSnapshot {

@@ -77,6 +77,8 @@ pub struct FrameSample {
     pub dirty_inflight_mask: Option<[u64; BITMASK_WORDS]>,
     /// Host live_scene_rev tip (x00b3); stamped onto `RenderFrame.scene_rev`.
     pub scene_rev: u64,
+    /// Dual-AST Ring 2 volatile visual overrides (S24): light intensity & material emissive.
+    pub visual_overrides: Vec<alchemy_protocol::VolatileVisualOverride>,
 }
 
 /// Counters shared with the physics 1s log.

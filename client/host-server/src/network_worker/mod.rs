@@ -749,6 +749,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         }));
         assert!(hub.submit_frame(FrameSample {
             poses: b_poses,
@@ -762,6 +763,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         }));
         let mut g = hub.pending.lock().unwrap();
         let f = g.frame.take().unwrap();
@@ -798,6 +800,7 @@ mod tests {
             dirty_authored: true,
             dirty_inflight_mask: Some(mask_a),
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let next = FrameSample {
             poses: scratch_one(
@@ -818,6 +821,7 @@ mod tests {
             dirty_authored: true,
             dirty_inflight_mask: Some(mask_b),
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let merged = coalesce_frame(prev, next, &pool);
         assert!(merged.dirty_authored);
@@ -852,6 +856,7 @@ mod tests {
             dirty_authored: true,
             dirty_inflight_mask: Some([1u64 << 0; BITMASK_WORDS]),
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let next = FrameSample {
             poses: scratch_one(
@@ -872,6 +877,7 @@ mod tests {
             dirty_authored: true,
             dirty_inflight_mask: Some([1u64 << 1; BITMASK_WORDS]),
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let merged = coalesce_frame(prev, next, &pool);
         assert_eq!(merged.poses.len(), 1);
@@ -897,6 +903,7 @@ mod tests {
             dirty_authored: true,
             dirty_inflight_mask: Some(mask),
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let next = FrameSample {
             poses: scratch_one(
@@ -917,6 +924,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let merged = coalesce_frame(prev, next, &pool);
         assert!(!merged.dirty_authored);
@@ -948,6 +956,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let net = FrameSample {
             poses: scratch_one(
@@ -968,6 +977,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let m = coalesce_frame(mid, net, &pool);
         assert_eq!(m.removes, vec![3, 5, 7]);
@@ -999,6 +1009,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let mid = FrameSample {
             poses: vec![],
@@ -1012,6 +1023,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let m = coalesce_frame(net, mid, &pool);
         assert!(!m.removes_only);
@@ -1036,6 +1048,7 @@ mod tests {
             last_keyframe_ids: HashMap::new(),
             deferred_removes: Vec::new(),
             deferred_catchup: false,
+            last_visual_overrides: Vec::new(),
         };
         state.defer_until_allowed(vec![3, 5], true);
         let mut removes = vec![7];
@@ -1085,6 +1098,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let b = FrameSample {
             poses: vec![],
@@ -1098,6 +1112,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let m = coalesce_frame(a, b, &pool);
         assert!(m.removes_only);
@@ -1128,6 +1143,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let later = FrameSample {
             poses: scratch_one(
@@ -1149,6 +1165,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let m = coalesce_frame(catchup, later, &pool);
         assert!(
@@ -1180,6 +1197,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         }));
         // One scratch still pending; free list keeps the other startup scratches (POOLED-1).
         assert_eq!(hub.pose_pool.free_len(), POSE_SCRATCH_POOLED - 1);
@@ -1204,6 +1222,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         }));
         // Coalesce released `a` into free; pending still holds `b` → free_len == POOLED-1.
         assert_eq!(hub.pose_pool.free_len(), POSE_SCRATCH_POOLED - 1);
@@ -1282,6 +1301,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         }));
         assert_eq!(hub.pose_pool.free_len(), before);
         let mut g = hub.pending.lock().unwrap();
@@ -1310,6 +1330,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         }));
         let mut poses = hub.acquire_poses();
         poses.push((
@@ -1331,6 +1352,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         }));
         let mut g = hub.pending.lock().unwrap();
         let f = g.frame.take().unwrap();
@@ -1393,6 +1415,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let mid = FrameSample {
             poses: vec![],
@@ -1407,6 +1430,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let m = coalesce_frame(net, mid, &pool);
         assert_eq!(m.sim_tick, 40, "sim_tick stays with prior pose sample");
@@ -1434,6 +1458,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let b = FrameSample {
             poses: scratch_one(
@@ -1454,6 +1479,7 @@ mod tests {
             dirty_authored: false,
             dirty_inflight_mask: None,
             scene_rev: 0,
+            visual_overrides: vec![],
         };
         let m = coalesce_frame(a, b, &pool);
         assert_eq!(m.sim_tick, 12);

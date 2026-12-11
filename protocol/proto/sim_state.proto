@@ -26,6 +26,18 @@ message SimState {
   // S12: Sparse SceneStore full dump (nodes + components + properties + duplicate_origins)
   // so planned handover preserves live edits, components, and session-duplicated entities.
   SceneSnapshot scene_snapshot = 9;
+  // S24: Dual-AST deterministic runtime state for planned handover continuity.
+  repeated DualAstNodeState dual_ast_states = 10;
+}
+
+message DualAstNodeState {
+  uint64 component_id = 1;
+  float output = 2;
+  uint32 prev_pulse = 3;
+  float timer_accum_sec = 4;
+  bool initialized = 5;
+  bool has_last_applied_output = 6;
+  float last_applied_output = 7;
 }
 
 message SimEntity {

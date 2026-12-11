@@ -299,7 +299,8 @@ impl DesktopGpu {
         )> = None;
 
         // Dash and boards Tier2 atlases are separate (issue #316); begin boards at most once.
-        let mut boards_tier2_begun = false;
+        // S24: caller already called `begin_boards_tier2_frame()` before packing the visible Spatial Lens.
+        let mut boards_tier2_begun = lens.visible;
         if ui.state.open {
             let fit = crate::system_ui::dash_panel::desktop_dash_screen_fit(fb_w, fb_h, cw, ch);
             let fit_pw = (fit.pw as u32).max(1);
@@ -3149,6 +3150,14 @@ impl ApplicationHandler for App {
                     UI_CANVAS_W as f32,
                     UI_CANVAS_H as f32,
                 );
+                if self.lens.is_visible() {
+                    self.dash_pack.begin_boards_tier2_frame();
+                    self.lens.repack_with_tier2(
+                        &self.shared,
+                        &frame_pair,
+                        &mut self.dash_pack.tier2_boards,
+                    );
+                }
                 let rendered = if let Some(gpu) = self.gpu.as_mut() {
                     #[cfg(feature = "xr-emulator")]
                     let emu_sbs = emu_sbs_holder.as_ref().and_then(|f| f.latest_sbs_view());

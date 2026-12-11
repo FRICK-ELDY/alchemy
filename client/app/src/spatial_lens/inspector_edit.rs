@@ -833,11 +833,12 @@ fn publish_undo_or_redo_step(
 /// Dispatch one collaborative Undo (32-byte CAS field/transform or structural op; S9 / S13).
 pub fn publish_undo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'static str> {
     use crate::spatial_lens::undo_stack::UndoFlightKind;
-    let popped = shared
-        .undo_stack
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .pop_undo();
+    let actor_id = shared.local_actor_id();
+    let popped = {
+        let mut s = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
+        s.set_local_actor_id(actor_id);
+        s.pop_undo()
+    };
     let Some((rec, plan)) = popped else {
         return Ok("Nothing to Undo");
     };
@@ -848,11 +849,12 @@ pub fn publish_undo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'st
 /// Dispatch one collaborative Redo (32-byte CAS field/transform or structural op; S9 / S13).
 pub fn publish_redo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'static str> {
     use crate::spatial_lens::undo_stack::UndoFlightKind;
-    let popped = shared
-        .undo_stack
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .pop_redo();
+    let actor_id = shared.local_actor_id();
+    let popped = {
+        let mut s = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
+        s.set_local_actor_id(actor_id);
+        s.pop_redo()
+    };
     let Some((rec, plan)) = popped else {
         return Ok("Nothing to Redo");
     };
