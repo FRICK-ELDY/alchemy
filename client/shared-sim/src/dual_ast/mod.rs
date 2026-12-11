@@ -10,8 +10,9 @@ pub use ast::{
     LogicTargetOp, MAX_DSL_TEXT_BYTES, MAX_LOGIC_NODES_PER_TICK,
 };
 pub use kernel::{
-    DualAstKernel, DualAstRuntimeState, LogicEffect, NodeRuntimeState, MAX_LOGIC_EFFECTS_PER_TICK,
-    MAX_LOGIC_OPS_PER_TICK,
+    DualAstKernel, DualAstRuntimeState, DualAstStepOutput, LogicEffect, NodeRuntimeState,
+    Ring1DiscreteEffect, VolatileRing2Effect, MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_OPS_PER_TICK,
+    MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
 };
 
 #[cfg(test)]
@@ -553,5 +554,157 @@ mod tests {
         assert_eq!(sanitized.output, 0.0);
         assert_eq!(sanitized.timer_accum_sec, 0.0);
         assert_eq!(sanitized.last_applied_output, None);
+    }
+
+    #[test]
+    fn continuous_60hz_gimmick_600_ticks_keeps_ring1_clean_and_emits_ring2_s20() {
+        let mut store = SceneStore::new();
+        assert!(store
+            .apply_sparse(CrdtOp::SpawnNode {
+                ts: ts(1),
+                node: 10,
+                parent: None,
+            })
+            .is_success());
+        // Target Light component on entity 10.
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: ts(2),
+                component_id: 100,
+                owner: 10,
+                kind: ComponentKind::Light,
+            })
+            .is_success());
+        // Timer Logic component #200: drives pulsing Light intensity every 0.5s.
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: ts(3),
+                component_id: 200,
+                owner: 10,
+                kind: ComponentKind::Logic,
+            })
+            .is_success());
+        set_prop(
+            &mut store,
+            200,
+            edit_field_id::LOGIC_KIND,
+            PropValue::U32(LogicNodeKind::Timer as u32),
+            4,
+        );
+        set_prop(
+            &mut store,
+            200,
+            edit_field_id::LOGIC_VALUE_A,
+            PropValue::F32(0.5),
+            5,
+        );
+        set_prop(
+            &mut store,
+            200,
+            edit_field_id::LOGIC_VALUE_B,
+            PropValue::F32(2.5),
+            6,
+        );
+        set_prop(
+            &mut store,
+            200,
+            edit_field_id::LOGIC_TARGET_COMPONENT,
+            PropValue::ComponentRef(100),
+            7,
+        );
+        set_prop(
+            &mut store,
+            200,
+            edit_field_id::LOGIC_TARGET_OP,
+            PropValue::U32(LogicTargetOp::SetLightIntensity as u32),
+            8,
+        );
+
+        // Timer Logic component #201: drives door yaw rotation every 0.5s.
+        assert!(store
+            .apply_sparse(CrdtOp::AttachComponent {
+                ts: ts(9),
+                component_id: 201,
+                owner: 10,
+                kind: ComponentKind::Logic,
+            })
+            .is_success());
+        set_prop(
+            &mut store,
+            201,
+            edit_field_id::LOGIC_KIND,
+            PropValue::U32(LogicNodeKind::Timer as u32),
+            10,
+        );
+        set_prop(
+            &mut store,
+            201,
+            edit_field_id::LOGIC_VALUE_A,
+            PropValue::F32(0.5),
+            11,
+        );
+        set_prop(
+            &mut store,
+            201,
+            edit_field_id::LOGIC_VALUE_B,
+            PropValue::F32(90.0),
+            12,
+        );
+        set_prop(
+            &mut store,
+            201,
+            edit_field_id::LOGIC_TARGET_ENTITY,
+            PropValue::EntityRef(10),
+            13,
+        );
+        set_prop(
+            &mut store,
+            201,
+            edit_field_id::LOGIC_TARGET_OP,
+            PropValue::U32(LogicTargetOp::RotateDoorYaw as u32),
+            14,
+        );
+
+        let rev_before = store.mutation_rev();
+        let mut kernel = DualAstKernel::new();
+        let mut ring1_count = 0usize;
+        let mut door_updates = 0usize;
+        let mut light_overrides = 0usize;
+
+        for _ in 0..600 {
+            let out = kernel.step_split(&store, 1.0 / 60.0);
+            ring1_count += out.ring1.len();
+            for r2 in out.ring2 {
+                match r2 {
+                    VolatileRing2Effect::SetEntityTransformDelta {
+                        entity_id: 10,
+                        delta_yaw_rad: Some(_),
+                        ..
+                    } => door_updates += 1,
+                    VolatileRing2Effect::SetLightIntensityOverride {
+                        component_id: 100, ..
+                    } => light_overrides += 1,
+                    _ => {}
+                }
+            }
+        }
+
+        assert_eq!(
+            ring1_count, 0,
+            "60Hz continuous gimmick must emit 0 Ring 1 effects"
+        );
+        assert_eq!(
+            store.mutation_rev(),
+            rev_before,
+            "SceneStore::mutation_rev must not advance"
+        );
+        assert!(
+            door_updates >= 10,
+            "expected smooth door updates, got {door_updates}"
+        );
+        assert!(
+            light_overrides >= 10,
+            "expected volatile light intensity overrides, got {light_overrides}"
+        );
     }
 }

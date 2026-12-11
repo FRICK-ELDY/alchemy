@@ -453,9 +453,10 @@ impl HostLoop {
                     std::process::exit(78);
                 }
             };
-            for eff in self.dual_ast.step(led.store(), self.dt) {
+            let split = self.dual_ast.step_split(led.store(), self.dt);
+            for eff in split.ring2 {
                 match eff {
-                    alchemy_shared_sim::LogicEffect::SetEntityTransformDelta {
+                    alchemy_shared_sim::VolatileRing2Effect::SetEntityTransformDelta {
                         entity_id,
                         delta_pos_y,
                         delta_yaw_rad,
@@ -463,8 +464,18 @@ impl HostLoop {
                         self.logic_r2_scratch
                             .push((*entity_id, *delta_pos_y, *delta_yaw_rad));
                     }
-                    other => self.logic_r1_scratch.push(other.clone()),
+                    // Volatile light/emissive overrides bypass Ring 1 CRDT; wire delivery into
+                    // `RenderFrame` volatile visual channel is deferred to the renderer slice.
+                    alchemy_shared_sim::VolatileRing2Effect::SetLightIntensityOverride {
+                        ..
+                    }
+                    | alchemy_shared_sim::VolatileRing2Effect::SetMaterialEmissiveOverride {
+                        ..
+                    } => {}
                 }
+            }
+            for eff in split.ring1 {
+                self.logic_r1_scratch.push(eff.to_logic_effect());
             }
             for eff in &self.logic_r1_scratch {
                 if let Some(op) = led.apply_logic_ring1_effect(eff) {

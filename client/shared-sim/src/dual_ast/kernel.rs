@@ -22,8 +22,94 @@ use crate::scene_store::{ComponentId, ComponentKind, EntityId, PropValue, SceneS
 pub const MAX_LOGIC_OPS_PER_TICK: usize = 4096;
 /// Hard ceiling on emitted [`LogicEffect`] records per tick.
 pub const MAX_LOGIC_EFFECTS_PER_TICK: usize = 256;
+/// Host-side rate limit for Ring 1 discrete writes per target component per second (S20).
+pub const MAX_RING1_WRITES_PER_SEC_PER_COMPONENT: u32 = 4;
 /// Maximum finite delta time clamped into a single kernel step (seconds).
 const MAX_STEP_DT_SEC: f32 = 0.25;
+
+/// Ring 1 discrete state-transition effect (rate-limited; mutates `SceneStore` / CRDT · S20).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ring1DiscreteEffect {
+    /// Toggle a target component's enabled state (e.g. discrete Light switch ON/OFF).
+    SetComponentEnabled {
+        component_id: ComponentId,
+        enabled: bool,
+    },
+    /// Drive a target component's sparse property on discrete transitions.
+    SetComponentProp {
+        component_id: ComponentId,
+        field_id: u32,
+        value: PropValue,
+    },
+    /// Toggle a target entity's `NODE_ACTIVE` property.
+    SetNodeActive { entity_id: EntityId, active: bool },
+}
+
+impl Ring1DiscreteEffect {
+    /// Convert to legacy [`LogicEffect`] for existing host Ring 1 appliers.
+    #[inline]
+    pub fn to_logic_effect(&self) -> LogicEffect {
+        match self {
+            Self::SetComponentEnabled {
+                component_id,
+                enabled,
+            } => LogicEffect::SetComponentEnabled {
+                component_id: *component_id,
+                enabled: *enabled,
+            },
+            Self::SetComponentProp {
+                component_id,
+                field_id,
+                value,
+            } => LogicEffect::SetComponentProp {
+                component_id: *component_id,
+                field_id: *field_id,
+                value: value.clone(),
+            },
+            Self::SetNodeActive { entity_id, active } => LogicEffect::SetNodeActive {
+                entity_id: *entity_id,
+                active: *active,
+            },
+        }
+    }
+
+    #[inline]
+    fn rate_limit_key(&self) -> (u8, u64) {
+        match self {
+            Self::SetComponentEnabled { component_id, .. }
+            | Self::SetComponentProp { component_id, .. } => (0, *component_id),
+            Self::SetNodeActive { entity_id, .. } => (1, u64::from(*entity_id)),
+        }
+    }
+}
+
+/// Ring 2 volatile continuous override (never mutates `SceneStore`, `scene_rev`, or CRDT · S20).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VolatileRing2Effect {
+    /// Drive a target entity's relative transform offset from its rest pose (e.g. doors).
+    SetEntityTransformDelta {
+        entity_id: EntityId,
+        delta_pos_y: Option<f32>,
+        delta_yaw_rad: Option<f32>,
+    },
+    /// Volatile light intensity override for continuous / pulsing Timer-driven lights.
+    SetLightIntensityOverride {
+        component_id: ComponentId,
+        intensity: f32,
+    },
+    /// Volatile material emissive override for continuous / pulsing Timer-driven materials.
+    SetMaterialEmissiveOverride {
+        component_id: ComponentId,
+        emissive_rgb: [f32; 3],
+    },
+}
+
+/// Split Ring 1 / Ring 2 output returned by [`DualAstKernel::step_split`] (S20).
+#[derive(Clone, Copy, Debug)]
+pub struct DualAstStepOutput<'a> {
+    pub ring1: &'a [Ring1DiscreteEffect],
+    pub ring2: &'a [VolatileRing2Effect],
+}
 
 /// Pure data effect emitted by [`DualAstKernel::step`] for authoritative host application.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +166,13 @@ pub struct DualAstKernel {
     cached_sig: (u64, usize),
     graph_ready: bool,
     effects_scratch: Vec<LogicEffect>,
+    effect_sources_scratch: Vec<LogicNodeKind>,
+    ring1_scratch: Vec<Ring1DiscreteEffect>,
+    ring2_scratch: Vec<VolatileRing2Effect>,
     pending_var_toggles_scratch: Vec<ComponentId>,
+    /// Per-target Ring 1 rate-limit window `((kind_tag, target_id) -> (window_start_sec, count))` (S20).
+    ring1_rate_budget: BTreeMap<(u8, u64), (f64, u32)>,
+    sim_time_sec: f64,
 }
 
 impl DualAstKernel {
@@ -120,6 +212,8 @@ impl DualAstKernel {
         }
         self.states = snapshot.states;
         self.graph_ready = false;
+        self.ring1_rate_budget.clear();
+        self.sim_time_sec = 0.0;
     }
 
     /// Clear cached graph + runtime states (e.g. room reset).
@@ -128,7 +222,149 @@ impl DualAstKernel {
         self.cached_graph = LogicGraph::default();
         self.graph_ready = false;
         self.effects_scratch.clear();
+        self.effect_sources_scratch.clear();
+        self.ring1_scratch.clear();
+        self.ring2_scratch.clear();
         self.pending_var_toggles_scratch.clear();
+        self.ring1_rate_budget.clear();
+        self.sim_time_sec = 0.0;
+    }
+
+    /// Advance all reactive Logic nodes by `dt_sec` and emit type-separated Ring 1 discrete
+    /// effects (rate-limited) and Ring 2 volatile continuous overrides (S20).
+    ///
+    /// Continuous Timer-driven visual/transform outputs are routed strictly to Ring 2 so
+    /// `SceneStore::mutation_rev`, `scene_rev`, and CRDT logs remain untouched at 60Hz.
+    pub fn step_split(&mut self, store: &SceneStore, dt_sec: f32) -> DualAstStepOutput<'_> {
+        self.ring1_scratch.clear();
+        self.ring2_scratch.clear();
+        let dt = if dt_sec.is_finite() && dt_sec > 0.0 {
+            dt_sec.min(MAX_STEP_DT_SEC)
+        } else {
+            0.0
+        };
+        self.sim_time_sec += f64::from(dt);
+
+        // Run existing deterministic graph evaluation into `effects_scratch`.
+        let _ = self.step(store, dt_sec);
+
+        let now = self.sim_time_sec;
+        // Purge expired rate-limit windows so long-running sessions stay bounded.
+        self.ring1_rate_budget
+            .retain(|_, (window_start, _)| now - *window_start < 1.0);
+
+        for (eff, &src_kind) in self
+            .effects_scratch
+            .iter()
+            .zip(self.effect_sources_scratch.iter())
+        {
+            match eff {
+                LogicEffect::SetEntityTransformDelta {
+                    entity_id,
+                    delta_pos_y,
+                    delta_yaw_rad,
+                } => {
+                    self.ring2_scratch
+                        .push(VolatileRing2Effect::SetEntityTransformDelta {
+                            entity_id: *entity_id,
+                            delta_pos_y: *delta_pos_y,
+                            delta_yaw_rad: *delta_yaw_rad,
+                        });
+                }
+                LogicEffect::SetComponentProp {
+                    component_id,
+                    field_id,
+                    value,
+                } if src_kind == LogicNodeKind::Timer
+                    && *field_id == edit_field_id::LIGHT_COLOR_RGBA =>
+                {
+                    if let PropValue::F32x4(rgba) = value {
+                        self.ring2_scratch
+                            .push(VolatileRing2Effect::SetLightIntensityOverride {
+                                component_id: *component_id,
+                                intensity: rgba[3],
+                            });
+                    }
+                }
+                LogicEffect::SetComponentProp {
+                    component_id,
+                    field_id,
+                    value,
+                } if src_kind == LogicNodeKind::Timer
+                    && *field_id == edit_field_id::MATERIAL_EMISSIVE_RGBA =>
+                {
+                    if let PropValue::F32x4(rgba) = value {
+                        self.ring2_scratch
+                            .push(VolatileRing2Effect::SetMaterialEmissiveOverride {
+                                component_id: *component_id,
+                                emissive_rgb: [rgba[0], rgba[1], rgba[2]],
+                            });
+                    }
+                }
+                LogicEffect::SetComponentEnabled {
+                    component_id,
+                    enabled,
+                } => Self::push_ring1_if_allowed(
+                    &mut self.ring1_rate_budget,
+                    &mut self.ring1_scratch,
+                    now,
+                    Ring1DiscreteEffect::SetComponentEnabled {
+                        component_id: *component_id,
+                        enabled: *enabled,
+                    },
+                ),
+                LogicEffect::SetComponentProp {
+                    component_id,
+                    field_id,
+                    value,
+                } => Self::push_ring1_if_allowed(
+                    &mut self.ring1_rate_budget,
+                    &mut self.ring1_scratch,
+                    now,
+                    Ring1DiscreteEffect::SetComponentProp {
+                        component_id: *component_id,
+                        field_id: *field_id,
+                        value: value.clone(),
+                    },
+                ),
+                LogicEffect::SetNodeActive { entity_id, active } => Self::push_ring1_if_allowed(
+                    &mut self.ring1_rate_budget,
+                    &mut self.ring1_scratch,
+                    now,
+                    Ring1DiscreteEffect::SetNodeActive {
+                        entity_id: *entity_id,
+                        active: *active,
+                    },
+                ),
+            }
+        }
+
+        DualAstStepOutput {
+            ring1: &self.ring1_scratch,
+            ring2: &self.ring2_scratch,
+        }
+    }
+
+    fn push_ring1_if_allowed(
+        budget: &mut BTreeMap<(u8, u64), (f64, u32)>,
+        out: &mut Vec<Ring1DiscreteEffect>,
+        now: f64,
+        eff: Ring1DiscreteEffect,
+    ) {
+        let key = eff.rate_limit_key();
+        let entry = budget.entry(key).or_insert((now, 0));
+        let allowed = if now - entry.0 >= 1.0 {
+            *entry = (now, 1);
+            true
+        } else if entry.1 < MAX_RING1_WRITES_PER_SEC_PER_COMPONENT {
+            entry.1 += 1;
+            true
+        } else {
+            false
+        };
+        if allowed {
+            out.push(eff);
+        }
     }
 
     /// Advance all reactive Logic nodes by `dt_sec` and return emitted [`LogicEffect`]s.
@@ -137,6 +373,7 @@ impl DualAstKernel {
     /// heap allocations.
     pub fn step(&mut self, store: &SceneStore, dt_sec: f32) -> &[LogicEffect] {
         self.effects_scratch.clear();
+        self.effect_sources_scratch.clear();
         self.pending_var_toggles_scratch.clear();
         let dt = if dt_sec.is_finite() && dt_sec > 0.0 {
             dt_sec.min(MAX_STEP_DT_SEC)
@@ -263,7 +500,11 @@ impl DualAstKernel {
                 if node.target_op == LogicTargetOp::ToggleVariable && node.target_component != 0 {
                     self.pending_var_toggles_scratch.push(node.target_component);
                 } else {
+                    let before = self.effects_scratch.len();
                     emit_target_effects(store, &node, cur_out, &mut self.effects_scratch);
+                    for _ in before..self.effects_scratch.len() {
+                        self.effect_sources_scratch.push(node.kind);
+                    }
                 }
             }
         }
