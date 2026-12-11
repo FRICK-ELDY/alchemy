@@ -279,6 +279,8 @@ pub struct PhysicsWorld {
     /// [`PHYSICS_WORLD_STACK_BUDGET`] (faces are heap `Vec`s, but three `SimFace`s
     /// plus dirty rings still cost hundreds of bytes on the stack).
     arena: Box<SimArena>,
+    /// Ring 1 → Ring 2 SimPatch queue remapped to dense Arena row IDs (applied post-Carry-Over · S26).
+    pending_sim_patches: Vec<alchemy_shared_sim::SimPatch>,
     pub barrier_ticks: u64,
     pub publishes: u64,
 }

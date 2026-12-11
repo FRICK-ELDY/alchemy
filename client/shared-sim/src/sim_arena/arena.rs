@@ -1464,4 +1464,62 @@ mod tests {
         assert!(arena.work().is_teleport(1));
         assert!(store.pending_patches().is_empty());
     }
+
+    #[test]
+    fn s26_scene_store_drain_patches_parent_non_uniform_scale_and_rot_updates_child() {
+        use crate::{CrdtOp, OpTimestamp, SceneStore};
+
+        let mut store = SceneStore::new();
+        let mut arena = SimArena::with_slots(4);
+        assert_eq!(
+            store.apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 1),
+                node: 1,
+                parent: None,
+            }),
+            crate::scene_store::ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(2, 1),
+                node: 2,
+                parent: Some(1),
+            }),
+            crate::scene_store::ApplyOutcome::Applied
+        );
+        let q_y90 = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        store.enqueue_patch(SimPatch::SetLocalTransform {
+            slot: 1,
+            pos: [10.0, 0.0, 0.0],
+            rot: q_y90.to_array(),
+            scale: [2.0, 0.5, 3.0],
+            teleport: true,
+        });
+        store.enqueue_patch(SimPatch::SetLocalTransform {
+            slot: 2,
+            pos: [1.0, 2.0, 0.0],
+            rot: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            teleport: true,
+        });
+
+        let patches = store.drain_patches();
+        arena.step0_carry_and_apply_patches(&patches);
+
+        assert_eq!(arena.parent(2), Some(1));
+        assert_eq!(arena.work().pos(1), [10.0, 0.0, 0.0]);
+        assert_eq!(arena.scale(1), [2.0, 0.5, 3.0]);
+        assert_eq!(arena.work().pos(2), [1.0, 2.0, 0.0]);
+        assert!(store.pending_patches().is_empty());
+
+        // Resolve hierarchy using the Arena's parent + local TRS (non-uniform scale + Y+90 rot).
+        let p_pos = glam::Vec3::from(arena.work().pos(1));
+        let p_rot = glam::Quat::from_array(arena.work().rot(1));
+        let p_scale = glam::Vec3::from(arena.scale(1));
+        let c_local = glam::Vec3::from(arena.work().pos(2));
+        let child_world = p_pos + p_rot * (p_scale * c_local);
+        assert!((child_world.x - 10.0).abs() < 1e-4, "x={}", child_world.x);
+        assert!((child_world.y - 1.0).abs() < 1e-4, "y={}", child_world.y);
+        assert!((child_world.z - (-2.0)).abs() < 1e-4, "z={}", child_world.z);
+    }
 }

@@ -144,21 +144,29 @@ const fn is_reserved_slot(id: u32) -> bool {
     id == SLOT_ABSENT || id == TRASH_ENTITY_ID
 }
 
-/// O(1) `WireSlotId → LocalSlotId` table (dense index by wire raw value).
-///
-/// Guarantees: [`Self::get`] is O(1); unbound / out-of-range → `None`;
-/// [`SLOT_ABSENT`] / [`TRASH_ENTITY_ID`] cannot be bound; forward/reverse
-/// disagreement → [`IdMapError::Inconsistent`] (no silent repair). Optional
-/// reverse [`Self::wire_of`] for Arena→net. StableUuid side is a separate
-/// HashMap (persist path; not 30Hz).
-/// Non-guarantees: numeric id ceiling (caller must quarantine); freelist
-/// compaction; cross-host wire reuse; live host ownership (see module docs).
+/// Upper bound for dense O(1) `Vec` indexing in [`WireToLocal`] (S26).
+pub const WIRE_TO_LOCAL_DENSE_LIMIT: u32 = 65_536;
+/// Dedicated O(1) band for `user_root` entity IDs (`0x1000_0000..0x1000_0100`) so binding
+/// user roots never triggers a ~1 GiB dense `Vec` allocation (S26 / #504).
+pub const USER_ROOT_BAND_START: u32 = 0x1000_0000;
+pub const USER_ROOT_BAND_LEN: usize = 256;
+
+/// O(1) `WireSlotId → LocalSlotId` table with 3-tier storage:
+/// - dense `Vec` for `id < WIRE_TO_LOCAL_DENSE_LIMIT` (`0..65536`)
+/// - dedicated O(1) band for `user_root` IDs (`0x1000_0000..+256`)
+/// - sparse `HashMap` overflow for any other high IDs (zero OOM risk · S26).
 #[derive(Clone, Debug, Default)]
 pub struct WireToLocal {
-    /// Indexed by `WireSlotId as usize`; [`SLOT_ABSENT`] = unbound.
+    /// Indexed by `WireSlotId as usize` for `id < WIRE_TO_LOCAL_DENSE_LIMIT`; [`SLOT_ABSENT`] = unbound.
     by_wire: Vec<LocalSlotId>,
-    /// Indexed by `LocalSlotId as usize`; [`SLOT_ABSENT`] = unbound.
+    /// Indexed by `LocalSlotId as usize` for `id < WIRE_TO_LOCAL_DENSE_LIMIT`; [`SLOT_ABSENT`] = unbound.
     by_local: Vec<WireSlotId>,
+    /// Dedicated O(1) band for `user_root` wire/local slots (`0x1000_0000..+256` · S26).
+    user_root_by_wire: Vec<LocalSlotId>,
+    user_root_by_local: Vec<WireSlotId>,
+    /// Sparse overflow for any other high IDs (`>= WIRE_TO_LOCAL_DENSE_LIMIT` outside user_root band).
+    sparse_by_wire: HashMap<WireSlotId, LocalSlotId>,
+    sparse_by_local: HashMap<LocalSlotId, WireSlotId>,
     /// Persist / VCS prep — not on the 30Hz dirty path.
     stable_to_wire: HashMap<StableUuid, WireSlotId>,
     wire_to_stable: HashMap<WireSlotId, StableUuid>,
@@ -189,11 +197,22 @@ impl WireToLocal {
         Self::default()
     }
 
+    #[inline]
+    fn user_root_offset(id: u32) -> Option<usize> {
+        let off = id.checked_sub(USER_ROOT_BAND_START)? as usize;
+        (off < USER_ROOT_BAND_LEN).then_some(off)
+    }
+
     /// O(1) wire → local. Missing / unbound → `None`.
     #[inline]
     pub fn get(&self, wire: WireSlotId) -> Option<LocalSlotId> {
-        let idx = wire as usize;
-        let slot = self.by_wire.get(idx).copied()?;
+        let slot = if wire < WIRE_TO_LOCAL_DENSE_LIMIT {
+            self.by_wire.get(wire as usize).copied()?
+        } else if let Some(off) = Self::user_root_offset(wire) {
+            self.user_root_by_wire.get(off).copied()?
+        } else {
+            self.sparse_by_wire.get(&wire).copied()?
+        };
         if slot == SLOT_ABSENT {
             None
         } else {
@@ -204,8 +223,13 @@ impl WireToLocal {
     /// O(1) local → wire (reverse).
     #[inline]
     pub fn wire_of(&self, local: LocalSlotId) -> Option<WireSlotId> {
-        let idx = local as usize;
-        let wire = self.by_local.get(idx).copied()?;
+        let wire = if local < WIRE_TO_LOCAL_DENSE_LIMIT {
+            self.by_local.get(local as usize).copied()?
+        } else if let Some(off) = Self::user_root_offset(local) {
+            self.user_root_by_local.get(off).copied()?
+        } else {
+            self.sparse_by_local.get(&local).copied()?
+        };
         if wire == SLOT_ABSENT {
             None
         } else {
@@ -266,10 +290,8 @@ impl WireToLocal {
                 Err(IdMapError::Inconsistent)
             }
             (None, None) => {
-                self.ensure_wire(wire);
-                self.ensure_local(local);
-                self.by_wire[wire as usize] = local;
-                self.by_local[local as usize] = wire;
+                self.set_wire(wire, local);
+                self.set_local(local, wire);
                 Ok(())
             }
         }
@@ -316,11 +338,9 @@ impl WireToLocal {
     /// Remove wire ↔ local (and any stable link on that wire).
     pub fn unbind(&mut self, wire: WireSlotId) -> Option<LocalSlotId> {
         let local = self.get(wire)?;
-        self.by_wire[wire as usize] = SLOT_ABSENT;
-        if let Some(slot) = self.by_local.get_mut(local as usize) {
-            if *slot == wire {
-                *slot = SLOT_ABSENT;
-            }
+        self.clear_wire(wire);
+        if self.wire_of(local) == Some(wire) {
+            self.clear_local(local);
         }
         if let Some(stable) = self.wire_to_stable.remove(&wire) {
             self.stable_to_wire.remove(&stable);
@@ -344,19 +364,67 @@ impl WireToLocal {
         Ok(())
     }
 
-    /// Grow wire table. Caller must quarantine ids (see module "Caller contract").
-    fn ensure_wire(&mut self, wire: WireSlotId) {
-        let need = wire as usize + 1;
-        if self.by_wire.len() < need {
-            self.by_wire.resize(need, SLOT_ABSENT);
+    fn set_wire(&mut self, wire: WireSlotId, local: LocalSlotId) {
+        if wire < WIRE_TO_LOCAL_DENSE_LIMIT {
+            let need = wire as usize + 1;
+            if self.by_wire.len() < need {
+                self.by_wire.resize(need, SLOT_ABSENT);
+            }
+            self.by_wire[wire as usize] = local;
+        } else if let Some(off) = Self::user_root_offset(wire) {
+            let need = off + 1;
+            if self.user_root_by_wire.len() < need {
+                self.user_root_by_wire.resize(need, SLOT_ABSENT);
+            }
+            self.user_root_by_wire[off] = local;
+        } else {
+            self.sparse_by_wire.insert(wire, local);
         }
     }
 
-    /// Grow local table. Caller must quarantine ids (see module "Caller contract").
-    fn ensure_local(&mut self, local: LocalSlotId) {
-        let need = local as usize + 1;
-        if self.by_local.len() < need {
-            self.by_local.resize(need, SLOT_ABSENT);
+    fn set_local(&mut self, local: LocalSlotId, wire: WireSlotId) {
+        if local < WIRE_TO_LOCAL_DENSE_LIMIT {
+            let need = local as usize + 1;
+            if self.by_local.len() < need {
+                self.by_local.resize(need, SLOT_ABSENT);
+            }
+            self.by_local[local as usize] = wire;
+        } else if let Some(off) = Self::user_root_offset(local) {
+            let need = off + 1;
+            if self.user_root_by_local.len() < need {
+                self.user_root_by_local.resize(need, SLOT_ABSENT);
+            }
+            self.user_root_by_local[off] = wire;
+        } else {
+            self.sparse_by_local.insert(local, wire);
+        }
+    }
+
+    fn clear_wire(&mut self, wire: WireSlotId) {
+        if wire < WIRE_TO_LOCAL_DENSE_LIMIT {
+            if let Some(slot) = self.by_wire.get_mut(wire as usize) {
+                *slot = SLOT_ABSENT;
+            }
+        } else if let Some(off) = Self::user_root_offset(wire) {
+            if let Some(slot) = self.user_root_by_wire.get_mut(off) {
+                *slot = SLOT_ABSENT;
+            }
+        } else {
+            self.sparse_by_wire.remove(&wire);
+        }
+    }
+
+    fn clear_local(&mut self, local: LocalSlotId) {
+        if local < WIRE_TO_LOCAL_DENSE_LIMIT {
+            if let Some(slot) = self.by_local.get_mut(local as usize) {
+                *slot = SLOT_ABSENT;
+            }
+        } else if let Some(off) = Self::user_root_offset(local) {
+            if let Some(slot) = self.user_root_by_local.get_mut(off) {
+                *slot = SLOT_ABSENT;
+            }
+        } else {
+            self.sparse_by_local.remove(&local);
         }
     }
 }
@@ -520,5 +588,50 @@ mod tests {
             entity_id_from_stable_embed(stable_uuid_from_bytes(bytes)),
             Some(42)
         );
+    }
+
+    #[test]
+    fn s26_wire_to_local_user_root_band_avoids_dense_oom() {
+        let mut map = WireToLocal::new();
+        let user_root_0 = USER_ROOT_BAND_START;
+        let user_root_15 = USER_ROOT_BAND_START + 15;
+        let high_sparse = 0x2000_0042;
+
+        map.bind_identity(user_root_0).expect("bind user_root_0");
+        map.bind(user_root_15, 7).expect("bind user_root_15");
+        map.bind_identity(high_sparse).expect("bind high_sparse");
+
+        // Dense table must stay tiny (0 bytes for high/user_root IDs — never ~1 GiB).
+        assert_eq!(map.len_wire_capacity(), 0);
+        assert_eq!(map.get(user_root_0), Some(user_root_0));
+        assert_eq!(map.wire_of(user_root_0), Some(user_root_0));
+        assert_eq!(map.get(user_root_15), Some(7));
+        assert_eq!(map.wire_of(7), Some(user_root_15));
+        assert_eq!(map.get(high_sparse), Some(high_sparse));
+        assert_eq!(map.wire_of(high_sparse), Some(high_sparse));
+
+        assert_eq!(map.unbind(user_root_0), Some(user_root_0));
+        assert_eq!(map.get(user_root_0), None);
+        assert_eq!(map.wire_of(user_root_0), None);
+        assert_eq!(map.unbind(user_root_15), Some(7));
+        assert_eq!(map.get(user_root_15), None);
+        assert_eq!(map.wire_of(7), None);
+        assert_eq!(map.unbind(high_sparse), Some(high_sparse));
+        assert_eq!(map.get(high_sparse), None);
+        assert_eq!(map.wire_of(high_sparse), None);
+
+        // Boundary checks: dense ceiling (65535 vs 65536) and user_root band end.
+        let dense_last = WIRE_TO_LOCAL_DENSE_LIMIT - 1;
+        let sparse_first = WIRE_TO_LOCAL_DENSE_LIMIT;
+        let past_user_root = USER_ROOT_BAND_START + USER_ROOT_BAND_LEN as u32;
+        map.bind_identity(sparse_first).expect("bind sparse_first");
+        map.bind_identity(past_user_root)
+            .expect("bind past_user_root");
+        assert_eq!(map.len_wire_capacity(), 0);
+        map.bind_identity(dense_last).expect("bind dense_last");
+        assert_eq!(map.len_wire_capacity(), WIRE_TO_LOCAL_DENSE_LIMIT as usize);
+        assert_eq!(map.get(sparse_first), Some(sparse_first));
+        assert_eq!(map.get(past_user_root), Some(past_user_root));
+        assert_eq!(map.get(dense_last), Some(dense_last));
     }
 }
