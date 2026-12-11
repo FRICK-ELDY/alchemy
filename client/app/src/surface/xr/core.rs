@@ -624,11 +624,13 @@ fn select_laser_hand(
 }
 
 /// CPU-side draw instructions for the OpenXR / emu submit path.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct XrFrameDraw {
     pub floor_model: Mat4,
     pub highlight: Option<u32>,
     pub laser_beam: Option<LaserBeamDraw>,
+    /// Optional 3D Direct-Manipulation Gizmo mesh in world space (S14 · `Arc` zero-copy share).
+    pub gizmo_mesh: Option<std::sync::Arc<crate::gizmo::GizmoMeshData>>,
     pub draw_ui_panels: bool,
     #[allow(dead_code)] // Reserved for post-present click timing experiments / emu HUD.
     pub head: (Vec3, Quat),
@@ -1259,14 +1261,35 @@ impl XrFrameCore {
             self.context_leave_miss = 0;
             self.context_pending_anchor = None;
         }
-        let grab_candidates = [
-            world_hit_pairs[0].map(|(_, state)| state),
-            world_hit_pairs[1].map(|(_, state)| state),
-        ];
+        // S14: when Spatial Lens has a selection and both grips are held (using the same
+        // hysteresis state machine as world Grab) or a 3D Gizmo drag/hover owns the pointer,
+        // defer world physical Grab so two-hand scale/rotate & Gizmo never conflict.
+        let next_grip_left = update_grip_hysteresis(self.grip_held[0], input.grab[0]);
+        let next_grip_right = update_grip_hysteresis(self.grip_held[1], input.grab[1]);
+        let both_grips_for_manip = self.lens.is_visible()
+            && self.lens.state.selected_entity_id.is_some()
+            && next_grip_left
+            && next_grip_right;
+        let suppress_world_grab =
+            self.lens.is_visible() && (self.lens.gizmo.captures_pointer() || both_grips_for_manip);
+        let grab_candidates = if suppress_world_grab {
+            [None, None]
+        } else {
+            [
+                world_hit_pairs[0].map(|(_, state)| state),
+                world_hit_pairs[1].map(|(_, state)| state),
+            ]
+        };
         let prev_held_id = self.held_grab.map(|h| h.entity_id);
-        if let Some(released) =
+        let grab_release = if both_grips_for_manip && self.held_grab.is_some() {
+            // Cleanly release a 1-frame-early single-hand Grab through the normal commit/Undo path
+            // before starting two-hand manipulation on the next frame.
+            self.apply_grab_hold(input.grab, [None, None], GrabGate::Blocked)
+        } else {
             self.apply_grab_from_sample(input, grab_candidates, resuming_from_yield)
-        {
+        };
+        let grab_released_this_frame = grab_release.is_some();
+        if let Some(released) = grab_release {
             if !resuming_from_yield {
                 let host_confirmed = shared.local_entity_holder().is_some_and(|mine| {
                     shared
@@ -1595,6 +1618,7 @@ impl XrFrameCore {
         .max(if select_bool { 1.0 } else { 0.0 });
         let lens_primary_down = select_down_for_ui || lens_trigger >= PRIMARY_TRIGGER_THRESHOLD;
         let mut lens_kb_tip_stage: Option<(Vec3, LaserCursorKind)> = None;
+        let mut gizmo_mesh: Option<std::sync::Arc<crate::gizmo::GizmoMeshData>> = None;
         if lens_active {
             let stage_ray_opt = smooth_aim_pose.map(|(p, o)| pose_to_ray(p, o));
 
@@ -1659,11 +1683,57 @@ impl XrFrameCore {
                     q.extend(cmds);
                 }
             }
+            // S14: OpenXR two-hand scale/rotate & 3D Gizmo laser drag in world space.
+            // Collect selected targets once and share across both paths.
+            let gizmo_targets = self.lens.collect_selected_gizmo_targets(shared, &frame);
+            let inv_floor = floor_model.inverse();
+            let left_world = aim_left_pose.map(|(p, _)| inv_floor.transform_point3(p));
+            let right_world = aim_right_pose.map(|(p, _)| inv_floor.transform_point3(p));
+            let two_hand_blocked = self.ui.state.open
+                || self.context_radial.open
+                || self.held_grab.is_some()
+                || grab_released_this_frame;
+            // On the handoff frame where a 1-frame-early single-hand Grab is releasing,
+            // withhold `both_grab_down` so `two_hand_was_down` stays `false` and the next
+            // frame sees a clean rising edge into `TwoHandManipState::begin`.
+            let both_grips_for_two_hand =
+                self.grip_held[0] && self.grip_held[1] && !grab_released_this_frame;
+            let two_hand_cmds = self.lens.tick_two_hand_with_targets(
+                &gizmo_targets,
+                left_world,
+                right_world,
+                both_grips_for_two_hand,
+                two_hand_blocked,
+            );
+            let world_ray = if kb_consumed_ray {
+                None
+            } else {
+                stage_ray_opt.map(|r| ray_to_world(r, floor_model))
+            };
+            let cam_world = inv_floor.transform_point3(head_pos);
+            let (gizmo_cmds, mesh) = self.lens.tick_gizmo_with_targets(
+                &gizmo_targets,
+                cam_world,
+                world_ray,
+                !kb_consumed_ray && lens_primary_down,
+                two_hand_blocked,
+            );
+            gizmo_mesh = mesh
+                .is_some()
+                .then(|| self.lens.gizmo.cached_mesh_arc())
+                .flatten();
+            if !two_hand_cmds.is_empty() || !gizmo_cmds.is_empty() {
+                if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                    q.extend(two_hand_cmds);
+                    q.extend(gizmo_cmds);
+                }
+            }
             self.lens_keyboard.set_visible(self.lens.is_editing_name());
         } else {
             if self.lens.is_visible() && !context_closed_this_frame {
                 self.lens.suspend_interaction(shared);
             }
+            self.lens.gizmo.cancel();
             self.lens_keyboard.set_visible(false);
             self.lens_kb_hit_active = false;
             self.lens_kb_primary_was_down = lens_primary_down;
@@ -1976,6 +2046,7 @@ impl XrFrameCore {
             floor_model,
             highlight,
             laser_beam: laser_draw,
+            gizmo_mesh,
             draw_ui_panels,
             head: (head_pos, head_orient),
             smooth_aim: smooth_aim_pose,
@@ -3875,5 +3946,134 @@ mod tests {
         core.apply_lens_keyboard_event(KeyboardEvent::Enter);
         assert!(!core.lens.is_editing_name());
         assert!(core.lens.state.draft.is_none());
+    }
+
+    #[test]
+    fn s14_xr_laser_ray_to_world_drives_gizmo_scrub_and_commit_converging_with_floor_model() {
+        use std::time::{Duration, Instant};
+
+        use crate::gizmo::{GizmoCommand, GizmoMode, GizmoSpace, GizmoTargetPose, SnapConfig};
+
+        let mut core = core_for_logic_tests();
+        core.lens.state.visible = true;
+        // Stage-to-world transform: user stands at world (2.0, 0.0, 5.0) facing -Z.
+        let floor_model = Mat4::from_translation(Vec3::new(-2.0, 0.0, -5.0));
+        let target = GizmoTargetPose {
+            entity_id: 21,
+            pos: [2.0, 1.0, 0.0],
+            rot: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let cam_world = floor_model
+            .inverse()
+            .transform_point3(Vec3::new(0.0, 1.0, 0.0));
+        let t0 = Instant::now();
+
+        // Stage-space laser pointing at Gizmo +X arrow (world x=2.5, y=1.0, z=0.0 -> stage x=0.5, y=1.0, z=-5.0).
+        let stage_ray_start = Ray {
+            origin: Vec3::new(0.5, 1.0, 0.0),
+            dir: Vec3::NEG_Z,
+        };
+        let world_ray_start = ray_to_world(stage_ray_start, floor_model);
+        let _ = core.lens.gizmo.tick_pointer(
+            &[target],
+            GizmoMode::Translate,
+            GizmoSpace::World,
+            SnapConfig::default(),
+            cam_world,
+            Some((world_ray_start.origin, world_ray_start.dir)),
+            true,
+            false,
+            false,
+            t0,
+        );
+        assert!(core.lens.gizmo.is_dragging());
+
+        // Move XR laser +0.75m along +X in stage space.
+        let stage_ray_drag = Ray {
+            origin: Vec3::new(1.25, 1.0, 0.0),
+            dir: Vec3::NEG_Z,
+        };
+        let world_ray_drag = ray_to_world(stage_ray_drag, floor_model);
+        let scrub_cmds = core.lens.gizmo.tick_pointer(
+            &[target],
+            GizmoMode::Translate,
+            GizmoSpace::World,
+            SnapConfig::default(),
+            cam_world,
+            Some((world_ray_drag.origin, world_ray_drag.dir)),
+            true,
+            false,
+            false,
+            t0 + Duration::from_millis(50),
+        );
+        assert_eq!(scrub_cmds.len(), 1);
+        assert!(matches!(
+            &scrub_cmds[0],
+            GizmoCommand::VolatileScrub { entity_id: 21, pos, .. } if (pos[0] - 2.75).abs() < 1e-4
+        ));
+
+        let mesh = core.lens.gizmo.build_mesh(
+            &[target],
+            GizmoMode::Translate,
+            GizmoSpace::World,
+            cam_world,
+        );
+        assert!(mesh.is_some());
+
+        // Release XR trigger -> Commit with converged world X = 2.75.
+        let rel_cmds = core.lens.gizmo.tick_pointer(
+            &[target],
+            GizmoMode::Translate,
+            GizmoSpace::World,
+            SnapConfig::default(),
+            cam_world,
+            Some((world_ray_drag.origin, world_ray_drag.dir)),
+            false,
+            false,
+            false,
+            t0 + Duration::from_millis(90),
+        );
+        assert_eq!(rel_cmds.len(), 1);
+        match &rel_cmds[0] {
+            GizmoCommand::Commit(entries) => {
+                assert_eq!(entries.len(), 1);
+                assert!((entries[0].after.pos[0] - 2.75).abs() < 1e-4);
+            }
+            other => panic!("expected Commit, got {other:?}"),
+        }
+
+        // Handoff frame (single-hand Grab released -> both_grips_for_two_hand = false, blocked = true)
+        // must NOT swallow the rising edge for two-hand manipulation on the very next frame.
+        let left_p = Some(Vec3::new(-0.3, 1.0, 0.0));
+        let right_p = Some(Vec3::new(0.3, 1.0, 0.0));
+        assert!(core
+            .lens
+            .gizmo
+            .tick_two_hand(
+                &[target],
+                SnapConfig::default(),
+                left_p,
+                right_p,
+                false, // withheld on grab_released_this_frame
+                true,  // two_hand_blocked = true
+                t0 + Duration::from_millis(120),
+            )
+            .is_empty());
+        assert!(!core.lens.gizmo.is_dragging());
+        assert!(core
+            .lens
+            .gizmo
+            .tick_two_hand(
+                &[target],
+                SnapConfig::default(),
+                left_p,
+                right_p,
+                true,  // next frame: clean rising edge while both grips remain held
+                false, // two_hand_blocked = false
+                t0 + Duration::from_millis(136),
+            )
+            .is_empty());
+        assert!(core.lens.gizmo.is_dragging());
     }
 }

@@ -121,6 +121,15 @@ pub const ACTION_DELETE_NODE: u16 = 12;
 pub const ACTION_REPARENT_MODE: u16 = 13;
 pub const ACTION_REPARENT_ROOT: u16 = 14;
 pub const ACTION_SAVE_PREFAB: u16 = 15;
+/// 3D Gizmo & multi-selection direct manipulation actions (S14).
+pub const ACTION_GIZMO_TRANSLATE: u16 = 16;
+pub const ACTION_GIZMO_ROTATE: u16 = 17;
+pub const ACTION_GIZMO_SCALE: u16 = 18;
+pub const ACTION_GIZMO_SPACE: u16 = 19;
+pub const ACTION_GIZMO_SNAP: u16 = 20;
+pub const ACTION_MULTI_SELECT_TOGGLE: u16 = 21;
+pub const ACTION_MULTI_DUPLICATE: u16 = 22;
+pub const ACTION_MULTI_DELETE: u16 = 23;
 
 /// Slot attribute IDs for [`InspectorSection::SlotAttr`].
 pub const SLOT_ATTR_POS: u16 = 0;

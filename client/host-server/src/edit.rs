@@ -423,6 +423,7 @@ fn process_proposal(
             &auth.pop_key,
             shared_scene,
             live_edit,
+            actor_id,
         ),
         OpKind::Reparent(r) => apply_reparent(&proposal, r, live_edit, actor_id),
         OpKind::SetField(f) => apply_set_field(&proposal, f, live_edit, actor_id),
@@ -804,7 +805,31 @@ fn apply_despawn(
     pop_key: &SigningKey,
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
+    actor_id: u64,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    // S14: refuse Despawn with SOFT_LEASE if self, any ancestor, or any descendant is
+    // currently leased / physically grabbed by another peer, and immediately acquire our
+    // own SoftLease under the same lock so no peer can start a Grab or Edit while
+    // `prepare_despawn` performs overlay HTTP delete (prevents TOCTOU).
+    let acquired_despawn_lease = {
+        let mut led = live_edit
+            .lock()
+            .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+        if let Some(holder) = led.soft_lease_conflict_in_subtree(entity_id, actor_id) {
+            return Ok((
+                Some(reject_soft_lease_with_holder(proposal, led.tip, holder)),
+                None,
+            ));
+        }
+        let had_own_lease = led.has_active_own_soft_lease(entity_id, actor_id);
+        if led.contains_entity(entity_id) {
+            let acquired = led.try_acquire_soft_lease(entity_id, actor_id).is_ok();
+            // Only roll back on failure if we newly created the lease (always refresh TTL if owned).
+            !had_own_lease && acquired
+        } else {
+            false
+        }
+    };
     match prepare_despawn(
         entity_id,
         room_id,
@@ -822,10 +847,13 @@ fn apply_despawn(
             }),
         )),
         Err(DespawnPrepareError::NotPresent) => {
-            let tip = live_edit
+            let mut led = live_edit
                 .lock()
-                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
-                .tip;
+                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+            if acquired_despawn_lease {
+                led.release_own_soft_lease(entity_id, actor_id);
+            }
+            let tip = led.tip;
             Ok((
                 Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
                 None,
@@ -833,10 +861,13 @@ fn apply_despawn(
         }
         Err(DespawnPrepareError::Other(err)) => {
             log::warn!("EditDespawn world delete failed: {err:#}");
-            let tip = live_edit
+            let mut led = live_edit
                 .lock()
-                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
-                .tip;
+                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+            if acquired_despawn_lease {
+                led.release_own_soft_lease(entity_id, actor_id);
+            }
+            let tip = led.tip;
             Ok((Some(reject_commit(proposal, edit_reject::WORLD, tip)), None))
         }
     }
@@ -1243,9 +1274,24 @@ fn apply_reparent(
             None,
         ));
     }
-    if led.soft_lease_allows(r.child_entity_id, actor_id).is_err() {
+    if let Some(holder) = led.soft_lease_conflict_in_subtree(r.child_entity_id, actor_id) {
         return Ok((
-            Some(reject_soft_lease(proposal, tip, &led, r.child_entity_id)),
+            Some(reject_soft_lease_with_holder(proposal, tip, holder)),
+            None,
+        ));
+    }
+    if r.new_parent_entity_id != 0
+        && led
+            .soft_lease_allows(r.new_parent_entity_id, actor_id)
+            .is_err()
+    {
+        return Ok((
+            Some(reject_soft_lease(
+                proposal,
+                tip,
+                &led,
+                r.new_parent_entity_id,
+            )),
             None,
         ));
     }
@@ -1428,8 +1474,13 @@ fn apply_set_fields_pos_locked(
             ));
         }
     }
-    if led.soft_lease_allows(entity_id, actor_id).is_err() {
-        return Ok((Some(reject_soft_lease(proposal, tip, led, entity_id)), None));
+    // S14: Transform edits move the entire subtree, so block if self, any ancestor,
+    // OR any descendant is currently leased / physically grabbed by another peer.
+    if let Some(holder) = led.soft_lease_conflict_in_subtree(entity_id, actor_id) {
+        return Ok((
+            Some(reject_soft_lease_with_holder(proposal, tip, holder)),
+            None,
+        ));
     }
     let prev_values = vec![None; fields.len()];
     let ready = ReadyLiveEdit::SetField {
@@ -1506,19 +1557,29 @@ fn reject_commit(proposal: &EditProposal, reason: u32, scene_rev: u64) -> EditCo
     }
 }
 
-/// SoftLease conflict Commit with current holder (x00f3).
+/// SoftLease conflict Commit with an explicit conflicting holder (S14 subtree conflicts).
+fn reject_soft_lease_with_holder(
+    proposal: &EditProposal,
+    scene_rev: u64,
+    holder_actor_id: u64,
+) -> EditCommit {
+    let mut commit = reject_commit(proposal, edit_reject::SOFT_LEASE, scene_rev);
+    commit.lease_holder_actor_id = holder_actor_id;
+    commit
+}
+
+/// SoftLease conflict Commit with current holder (x00f3 / S14 ancestor-aware).
 fn reject_soft_lease(
     proposal: &EditProposal,
     scene_rev: u64,
     led: &LiveEditLedger,
     entity_id: u32,
 ) -> EditCommit {
-    let mut commit = reject_commit(proposal, edit_reject::SOFT_LEASE, scene_rev);
-    commit.lease_holder_actor_id = led
+    let holder = led
         .soft_lease_of(entity_id)
         .map(|l| l.holder_actor_id)
         .unwrap_or(0);
-    commit
+    reject_soft_lease_with_holder(proposal, scene_rev, holder)
 }
 
 fn apply_attach_component(
@@ -2318,7 +2379,7 @@ fn apply_batch(
     let mut physics_ops: Vec<BatchPhysicsOp> = Vec::with_capacity(items.len());
     let mut committed_ops: Vec<EditOp> = Vec::with_capacity(items.len());
     let mut leased_entities: Vec<u32> = Vec::new();
-    let mut reject_lease_entity: Option<u32> = None;
+    let mut reject_lease_holder: Option<u64> = None;
 
     let mut batch_err: Option<u32> = None;
 
@@ -2361,7 +2422,11 @@ fn apply_batch(
                         }
                     };
                     if led.soft_lease_allows(owner, actor_id).is_err() {
-                        reject_lease_entity = Some(owner);
+                        reject_lease_holder = Some(
+                            led.soft_lease_of(owner)
+                                .map(|l| l.holder_actor_id)
+                                .unwrap_or(0),
+                        );
                         batch_err = Some(edit_reject::SOFT_LEASE);
                         break;
                     }
@@ -2379,8 +2444,21 @@ fn apply_batch(
                         batch_err = Some(edit_reject::NOT_FOUND);
                         break;
                     }
-                    if led.soft_lease_allows(f.entity_id, actor_id).is_err() {
-                        reject_lease_entity = Some(f.entity_id);
+                    if is_transform_field_id(f.field_id) {
+                        // S14: Transform edits move the entire subtree; check descendants too.
+                        if let Some(holder) =
+                            led.soft_lease_conflict_in_subtree(f.entity_id, actor_id)
+                        {
+                            reject_lease_holder = Some(holder);
+                            batch_err = Some(edit_reject::SOFT_LEASE);
+                            break;
+                        }
+                    } else if led.soft_lease_allows(f.entity_id, actor_id).is_err() {
+                        reject_lease_holder = Some(
+                            led.soft_lease_of(f.entity_id)
+                                .map(|l| l.holder_actor_id)
+                                .unwrap_or(0),
+                        );
                         batch_err = Some(edit_reject::SOFT_LEASE);
                         break;
                     }
@@ -2456,8 +2534,23 @@ fn apply_batch(
                     batch_err = Some(edit_reject::STALE_PRECONDITION);
                     break;
                 }
-                if led.soft_lease_allows(r.child_entity_id, actor_id).is_err() {
-                    reject_lease_entity = Some(r.child_entity_id);
+                if let Some(holder) =
+                    led.soft_lease_conflict_in_subtree(r.child_entity_id, actor_id)
+                {
+                    reject_lease_holder = Some(holder);
+                    batch_err = Some(edit_reject::SOFT_LEASE);
+                    break;
+                }
+                if r.new_parent_entity_id != 0
+                    && led
+                        .soft_lease_allows(r.new_parent_entity_id, actor_id)
+                        .is_err()
+                {
+                    reject_lease_holder = Some(
+                        led.soft_lease_of(r.new_parent_entity_id)
+                            .map(|l| l.holder_actor_id)
+                            .unwrap_or(0),
+                    );
                     batch_err = Some(edit_reject::SOFT_LEASE);
                     break;
                 }
@@ -2489,7 +2582,11 @@ fn apply_batch(
                     break;
                 }
                 if led.soft_lease_allows(a.entity_id, actor_id).is_err() {
-                    reject_lease_entity = Some(a.entity_id);
+                    reject_lease_holder = Some(
+                        led.soft_lease_of(a.entity_id)
+                            .map(|l| l.holder_actor_id)
+                            .unwrap_or(0),
+                    );
                     batch_err = Some(edit_reject::SOFT_LEASE);
                     break;
                 }
@@ -2513,7 +2610,11 @@ fn apply_batch(
                     break;
                 };
                 if led.soft_lease_allows(owner, actor_id).is_err() {
-                    reject_lease_entity = Some(owner);
+                    reject_lease_holder = Some(
+                        led.soft_lease_of(owner)
+                            .map(|l| l.holder_actor_id)
+                            .unwrap_or(0),
+                    );
                     batch_err = Some(edit_reject::SOFT_LEASE);
                     break;
                 }
@@ -2537,7 +2638,11 @@ fn apply_batch(
                     break;
                 };
                 if led.soft_lease_allows(owner, actor_id).is_err() {
-                    reject_lease_entity = Some(owner);
+                    reject_lease_holder = Some(
+                        led.soft_lease_of(owner)
+                            .map(|l| l.holder_actor_id)
+                            .unwrap_or(0),
+                    );
                     batch_err = Some(edit_reject::SOFT_LEASE);
                     break;
                 }
@@ -2568,8 +2673,8 @@ fn apply_batch(
                     batch_err = Some(edit_reject::OP_UNSUPPORTED);
                     break;
                 }
-                if led.soft_lease_allows(eid, actor_id).is_err() {
-                    reject_lease_entity = Some(eid);
+                if let Some(holder) = led.soft_lease_conflict_in_subtree(eid, actor_id) {
+                    reject_lease_holder = Some(holder);
                     batch_err = Some(edit_reject::SOFT_LEASE);
                     break;
                 }
@@ -2611,7 +2716,11 @@ fn apply_batch(
                         break;
                     }
                     if led.soft_lease_allows(c.parent_entity_id, actor_id).is_err() {
-                        reject_lease_entity = Some(c.parent_entity_id);
+                        reject_lease_holder = Some(
+                            led.soft_lease_of(c.parent_entity_id)
+                                .map(|l| l.holder_actor_id)
+                                .unwrap_or(0),
+                        );
                         batch_err = Some(edit_reject::SOFT_LEASE);
                         break;
                     }
@@ -2652,8 +2761,11 @@ fn apply_batch(
     if let Some(reason) = batch_err {
         led.restore_batch_snapshot(&rollback);
         if reason == edit_reject::SOFT_LEASE {
-            if let Some(eid) = reject_lease_entity {
-                return Ok((Some(reject_soft_lease(proposal, tip, &led, eid)), None));
+            if let Some(holder) = reject_lease_holder {
+                return Ok((
+                    Some(reject_soft_lease_with_holder(proposal, tip, holder)),
+                    None,
+                ));
             }
         }
         return Ok((Some(reject_commit(proposal, reason, tip)), None));
@@ -4589,5 +4701,235 @@ mod tests {
                 .property_of(10, alchemy_protocol::edit_field_id::NODE_NAME)
                 .is_none());
         }
+    }
+
+    #[test]
+    fn s14_grab_soft_lease_rejects_peer_edits_on_self_and_descendants_and_releases_on_drop() {
+        let key_b = generate_signing_key();
+        let live = crate::live_edit::new_shared_live_edit();
+        let shared_scene = Arc::new(RwLock::new(RoomScene {
+            revision: 1,
+            entries: vec![],
+            components: vec![],
+            owner_sub: None,
+            locomotion: None,
+        }));
+        let actor_a: u64 = 101;
+        let actor_b: u64 = 202;
+        let parent_id: u32 = 20;
+        let child_id: u32 = 21;
+        let grandchild_id: u32 = 22;
+        let other_root: u32 = 23;
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(parent_id, 0, 0, [1.0; 4], "Parent".into()));
+            assert!(led.note_spawn_with_parent(child_id, parent_id, 0, [1.0; 4], "Child".into()));
+            assert!(led.note_spawn_with_parent(
+                grandchild_id,
+                child_id,
+                0,
+                [1.0; 4],
+                "Grand".into()
+            ));
+            assert!(led.note_spawn_with_parent(other_root, 0, 0, [1.0; 4], "Other".into()));
+            // Peer A starts grabbing `parent_id` → acquires Grab SoftLease on parent_id.
+            assert!(led.grab_lease_allows(parent_id, actor_a));
+            assert!(led.refresh_grab_lease(parent_id, actor_a).is_ok());
+            // Parent/child simultaneous grab arbitration:
+            // Peer B cannot grab parent, child, or grandchild while A holds parent.
+            assert!(!led.grab_lease_allows(parent_id, actor_b));
+            assert!(!led.grab_lease_allows(child_id, actor_b));
+            assert!(!led.grab_lease_allows(grandchild_id, actor_b));
+            // Unrelated root remains grabbable by Peer B.
+            assert!(led.grab_lease_allows(other_root, actor_b));
+        }
+
+        let prop_b = EditProposal {
+            session_pub: public_key_bytes(&key_b),
+            control_seq: 1,
+            base_scene_rev: 0,
+            op_id: 1,
+            ops: vec![],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+
+        // 1) Peer B SetField on grabbed parent AND descendant grandchild -> SOFT_LEASE (holder = actor_a).
+        for target in [parent_id, child_id, grandchild_id] {
+            let sf = EditSetField {
+                entity_id: target,
+                field_id: alchemy_protocol::edit_field_id::NODE_NAME,
+                value: alchemy_protocol::encode_node_name("Hijack").unwrap(),
+                expected_value_hash: vec![],
+                component_id: 0,
+            };
+            let (imm, ready) = apply_set_field(&prop_b, sf, &live, actor_b).unwrap();
+            assert!(ready.is_none());
+            let c = imm.expect("reject commit");
+            assert!(!c.accepted);
+            assert_eq!(c.reject_reason, edit_reject::SOFT_LEASE);
+            assert_eq!(c.lease_holder_actor_id, actor_a);
+        }
+
+        // 2) Peer B Reparent child away or reparent other_root under grabbed parent -> SOFT_LEASE.
+        let (imm_rep1, _) = apply_reparent(
+            &prop_b,
+            alchemy_protocol::EditReparent {
+                child_entity_id: child_id,
+                new_parent_entity_id: 0,
+                expected_parent_entity_id: parent_id,
+            },
+            &live,
+            actor_b,
+        )
+        .unwrap();
+        let c_rep1 = imm_rep1.expect("reparent reject");
+        assert!(!c_rep1.accepted);
+        assert_eq!(c_rep1.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(c_rep1.lease_holder_actor_id, actor_a);
+
+        let (imm_rep2, _) = apply_reparent(
+            &prop_b,
+            alchemy_protocol::EditReparent {
+                child_entity_id: other_root,
+                new_parent_entity_id: child_id,
+                expected_parent_entity_id: 0,
+            },
+            &live,
+            actor_b,
+        )
+        .unwrap();
+        let c_rep2 = imm_rep2.expect("reparent under grabbed subtree reject");
+        assert!(!c_rep2.accepted);
+        assert_eq!(c_rep2.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(c_rep2.lease_holder_actor_id, actor_a);
+
+        // 3) Peer B Despawn on grabbed parent or descendant -> SOFT_LEASE.
+        let (imm_desp, _) = apply_despawn(
+            &prop_b,
+            child_id,
+            "local",
+            "http://127.0.0.1:4000",
+            "",
+            &key_b,
+            &shared_scene,
+            &live,
+            actor_b,
+        )
+        .unwrap();
+        let c_desp = imm_desp.expect("despawn reject");
+        assert!(!c_desp.accepted);
+        assert_eq!(c_desp.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(c_desp.lease_holder_actor_id, actor_a);
+
+        // 4) Peer B Batch containing a descendant SetField or Despawn -> SOFT_LEASE.
+        let (imm_batch, _) = apply_batch(
+            &prop_b,
+            vec![BatchSubOp::Despawn(parent_id)],
+            &shared_scene,
+            &live,
+            actor_b,
+        )
+        .unwrap();
+        let c_batch = imm_batch.expect("batch reject");
+        assert!(!c_batch.accepted);
+        assert_eq!(c_batch.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(c_batch.lease_holder_actor_id, actor_a);
+
+        // 5) Peer A releases Grab -> SoftLease cleared immediately; Peer B can edit & grab.
+        {
+            let mut led = live.lock().unwrap();
+            led.release_grab_lease(parent_id, actor_a);
+            assert!(led.grab_lease_allows(parent_id, actor_b));
+            assert!(led.grab_lease_allows(child_id, actor_b));
+        }
+        let sf_ok = EditSetField {
+            entity_id: grandchild_id,
+            field_id: alchemy_protocol::edit_field_id::NODE_NAME,
+            value: alchemy_protocol::encode_node_name("EditedByB").unwrap(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        };
+        let (imm_ok, ready_ok) = apply_set_field(&prop_b, sf_ok, &live, actor_b).unwrap();
+        assert!(imm_ok.is_none());
+        assert!(ready_ok.is_some());
+
+        // 6) Reverse parent/child arbitration: while Peer B holds an Inspector SoftLease on
+        //    grandchild_id, Peer A cannot Grab parent_id (subtree contains B's active lease)
+        //    and Peer A cannot Despawn parent_id.
+        {
+            let led = live.lock().unwrap();
+            assert!(!led.grab_lease_allows(parent_id, actor_a));
+            assert!(!led.grab_lease_allows(grandchild_id, actor_a));
+        }
+        let (imm_desp_a, _) = apply_despawn(
+            &prop_b,
+            parent_id,
+            "local",
+            "http://127.0.0.1:4000",
+            "",
+            &key_b,
+            &shared_scene,
+            &live,
+            actor_a,
+        )
+        .unwrap();
+        let c_desp_a = imm_desp_a.expect("despawn parent with leased child reject");
+        assert!(!c_desp_a.accepted);
+        assert_eq!(c_desp_a.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(c_desp_a.lease_holder_actor_id, actor_b);
+
+        // 7) Batch with Reparent followed by SOFT_LEASE conflict on child preserves the
+        //    pre-rollback lease_holder_actor_id (no stale 0 after rollback).
+        let (imm_batch_reparent, _) = apply_batch(
+            &prop_b,
+            vec![
+                BatchSubOp::Reparent(alchemy_protocol::EditReparent {
+                    child_entity_id: grandchild_id,
+                    expected_parent_entity_id: child_id,
+                    new_parent_entity_id: parent_id,
+                }),
+                BatchSubOp::Despawn(parent_id),
+            ],
+            &shared_scene,
+            &live,
+            actor_a,
+        )
+        .unwrap();
+        let c_rep = imm_batch_reparent.expect("batch reparent + lease conflict reject");
+        assert!(!c_rep.accepted);
+        assert_eq!(c_rep.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(c_rep.lease_holder_actor_id, actor_b);
+        // Hierarchy rolled back cleanly.
+        assert_eq!(live.lock().unwrap().parent_of(grandchild_id), child_id);
+
+        // 8) While Peer B holds a SoftLease on grandchild_id, Peer A cannot Transform-edit
+        //    parent_id via single SetField OR Batch (moving parent would drag Peer B's subtree).
+        let sf_parent_pos = EditSetField {
+            entity_id: parent_id,
+            field_id: alchemy_protocol::edit_field_id::POS_X,
+            value: alchemy_protocol::encode_f64(5.0).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        };
+        let (imm_sf_a, _) =
+            apply_set_field(&prop_b, sf_parent_pos.clone(), &live, actor_a).unwrap();
+        let c_sf_a = imm_sf_a.expect("parent transform SetField blocked by child lease");
+        assert!(!c_sf_a.accepted);
+        assert_eq!(c_sf_a.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(c_sf_a.lease_holder_actor_id, actor_b);
+
+        let (imm_batch_pos, _) = apply_batch(
+            &prop_b,
+            vec![BatchSubOp::SetField(sf_parent_pos)],
+            &shared_scene,
+            &live,
+            actor_a,
+        )
+        .unwrap();
+        let c_bp = imm_batch_pos.expect("parent batch transform blocked by child lease");
+        assert!(!c_bp.accepted);
+        assert_eq!(c_bp.reject_reason, edit_reject::SOFT_LEASE);
+        assert_eq!(c_bp.lease_holder_actor_id, actor_b);
     }
 }

@@ -162,7 +162,7 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         Arc::clone(&shared),
     )?;
     let mut mesh_epoch = 0u64;
-    let overlays = XrOverlays::new(&offer.device, &offer.queue, offer.format)?;
+    let mut overlays = XrOverlays::new(&offer.device, &offer.queue, offer.format)?;
     let mut spatial_lens_gpu = SpatialLensGpu::new(&offer.device, &offer.queue, offer.format)?;
     let mut frame_core = XrFrameCore::new(&shared);
     let mut backend = EmuBackend::new(Arc::clone(&emu.input));
@@ -280,6 +280,10 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
         let prepared_laser = draw
             .laser_beam
             .and_then(|beam| overlays.prepare_laser(beam, crate::surface::xr::input::LASER_RADIUS));
+        let has_gizmo = draw
+            .gizmo_mesh
+            .as_ref()
+            .is_some_and(|m| overlays.prepare_gizmo(m));
 
         for (color, depth, eye) in eye_passes {
             let (pos, ori) = eye.pose;
@@ -303,6 +307,9 @@ pub fn run(mesh: CpuMesh, shared: Arc<SharedState>, emu: Arc<EmuShared>) -> Resu
                 wgpu::LoadOp::Clear(WORLD_CLEAR),
                 highlight,
             );
+            if has_gizmo {
+                overlays.draw_gizmo(&mut encoder, color, depth, proj * view_world);
+            }
 
             for (hand, color_rgba) in [(0usize, PROXY_COLOR_LEFT), (1usize, PROXY_COLOR_RIGHT)] {
                 if let Some((apos, aori)) = sample.aim[hand] {

@@ -181,7 +181,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     // Start at 0 so a delayed XR session remounts any pending mesh Desktop already queued
     // (boot empty shell or Join remount), matching Desktop's mesh_epoch: 0 init (x007d).
     let mut mesh_epoch = 0u64;
-    let overlays = XrOverlays::new(bridge.device(), bridge.queue(), wgpu_format)?;
+    let mut overlays = XrOverlays::new(bridge.device(), bridge.queue(), wgpu_format)?;
     let mut spatial_lens_gpu = SpatialLensGpu::new(bridge.device(), bridge.queue(), wgpu_format)?;
 
     let mut frame_core = XrFrameCore::new(&shared);
@@ -422,6 +422,10 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
         let prepared_laser = draw
             .laser_beam
             .and_then(|beam| overlays.prepare_laser(beam, LASER_RADIUS));
+        let has_gizmo = draw
+            .gizmo_mesh
+            .as_ref()
+            .is_some_and(|m| overlays.prepare_gizmo(m));
 
         for eye in 0..VIEW_COUNT as usize {
             let view_stage = view_from_pose(views[eye].pose);
@@ -444,6 +448,9 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                 wgpu::LoadOp::Clear(WORLD_CLEAR),
                 highlight,
             );
+            if has_gizmo {
+                overlays.draw_gizmo(&mut encoder, &eyes[eye], depths[eye], proj * view_world);
+            }
 
             overlays.draw_controllers(
                 &mut encoder,

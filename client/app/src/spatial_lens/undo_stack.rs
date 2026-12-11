@@ -131,6 +131,21 @@ pub enum UndoRecord {
         parent_entity_id: u32,
         spec: EditCreateNode,
     },
+    /// Atomic multi-entity / multi-field transform batch (3D Gizmo / VR two-hand · S14).
+    TransformBatch(Vec<UndoTransformPair>),
+    /// Atomic multi-entity despawn (Trash move · S14). Each pair is `(entity_id, prev_parent_id)`.
+    MultiDespawn(Vec<(u32, u32)>),
+}
+
+/// One reversible Transform field change inside [`UndoRecord::TransformBatch`] (S14).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UndoTransformPair {
+    pub entity_id: u32,
+    pub field_id: u32,
+    pub before: UndoStepValue,
+    pub after: UndoStepValue,
+    pub before_hash: [u8; 32],
+    pub after_hash: [u8; 32],
 }
 
 /// Typed payload for one wire `EditSetField` operation ready for Undo / Redo dispatch.
@@ -166,6 +181,8 @@ pub enum UndoDispatchPlan {
         entity_id: u32,
         restore_parent_entity_id: u32,
     },
+    /// Restore multiple trashed entities in a single Undo step (S14).
+    RestoreManyFromTrash(Vec<(u32, u32)>),
     AttachComponentWithState {
         entity_id: u32,
         component_id: u64,
@@ -438,6 +455,25 @@ impl UndoStack {
         true
     }
 
+    /// Record a single-step multi-entity / multi-field transform batch (3D Gizmo / two-hand · S14).
+    pub fn record_transform_batch(&mut self, pairs: Vec<UndoTransformPair>) -> bool {
+        if pairs.is_empty() {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::TransformBatch(pairs));
+        true
+    }
+
+    /// Record a single-step multi-entity Despawn batch for Undo restore (S14).
+    pub fn record_multi_despawn(&mut self, items: Vec<(u32, u32)>) -> bool {
+        let valid: Vec<(u32, u32)> = items.into_iter().filter(|&(id, _)| id != 0).collect();
+        if valid.is_empty() {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::MultiDespawn(valid));
+        true
+    }
+
     /// Record a confirmed Duplicate (entity_ids should be ordered children-before-parent; S13).
     pub fn record_duplicate(
         &mut self,
@@ -642,6 +678,21 @@ impl UndoStack {
             UndoRecord::CreateNode { entity_id, .. } => {
                 UndoDispatchPlan::DespawnMany(vec![*entity_id])
             }
+            UndoRecord::TransformBatch(pairs) => UndoDispatchPlan::SetFields(
+                pairs
+                    .iter()
+                    .map(|p| UndoStepOp {
+                        entity_id: p.entity_id,
+                        component_id: 0,
+                        field_id: p.field_id,
+                        value: p.before.clone(),
+                        expected_hash: p.after_hash,
+                    })
+                    .collect(),
+            ),
+            UndoRecord::MultiDespawn(items) => {
+                UndoDispatchPlan::RestoreManyFromTrash(items.clone())
+            }
         };
         Some((rec, plan))
     }
@@ -758,6 +809,21 @@ impl UndoStack {
                 entity_id: *entity_id,
                 restore_parent_entity_id: *parent_entity_id,
             },
+            UndoRecord::TransformBatch(pairs) => UndoDispatchPlan::SetFields(
+                pairs
+                    .iter()
+                    .map(|p| UndoStepOp {
+                        entity_id: p.entity_id,
+                        component_id: 0,
+                        field_id: p.field_id,
+                        value: p.after.clone(),
+                        expected_hash: p.before_hash,
+                    })
+                    .collect(),
+            ),
+            UndoRecord::MultiDespawn(items) => {
+                UndoDispatchPlan::DespawnMany(items.iter().map(|&(id, _)| id).collect())
+            }
         };
         Some((rec, plan))
     }
@@ -1131,5 +1197,57 @@ mod tests {
                 restore_parent_entity_id: 10,
             }
         );
+
+        // 8) TransformBatch (S14): single Undo/Redo step covers multiple entities & fields.
+        assert!(stack.record_transform_batch(vec![
+            UndoTransformPair {
+                entity_id: 10,
+                field_id: alchemy_protocol::edit_field_id::POS_X,
+                before: UndoStepValue::PosF64(0.0),
+                after: UndoStepValue::PosF64(2.5),
+                before_hash: alchemy_protocol::hash_f64(0.0),
+                after_hash: alchemy_protocol::hash_f64(2.5),
+            },
+            UndoTransformPair {
+                entity_id: 20,
+                field_id: alchemy_protocol::edit_field_id::SCALE_Y,
+                before: UndoStepValue::ScaleF64(1.0),
+                after: UndoStepValue::ScaleF64(3.0),
+                before_hash: alchemy_protocol::hash_f64(1.0),
+                after_hash: alchemy_protocol::hash_f64(3.0),
+            },
+        ]));
+        let (r, plan) = stack.pop_undo().unwrap();
+        match &plan {
+            UndoDispatchPlan::SetFields(ops) => {
+                assert_eq!(ops.len(), 2);
+                assert_eq!(ops[0].entity_id, 10);
+                assert_eq!(ops[0].value, UndoStepValue::PosF64(0.0));
+                assert_eq!(ops[1].entity_id, 20);
+                assert_eq!(ops[1].value, UndoStepValue::ScaleF64(1.0));
+            }
+            other => panic!("unexpected plan: {other:?}"),
+        }
+        stack.push_redo(r);
+        let (_, redo_plan) = stack.pop_redo().unwrap();
+        match redo_plan {
+            UndoDispatchPlan::SetFields(ops) => {
+                assert_eq!(ops.len(), 2);
+                assert_eq!(ops[0].value, UndoStepValue::PosF64(2.5));
+                assert_eq!(ops[1].value, UndoStepValue::ScaleF64(3.0));
+            }
+            other => panic!("unexpected redo plan: {other:?}"),
+        }
+
+        // 9) MultiDespawn (S14): single Undo restores all; Redo despawns all.
+        assert!(stack.record_multi_despawn(vec![(10, 0), (40, 5)]));
+        let (r, plan) = stack.pop_undo().unwrap();
+        assert_eq!(
+            plan,
+            UndoDispatchPlan::RestoreManyFromTrash(vec![(10, 0), (40, 5)])
+        );
+        stack.push_redo(r);
+        let (_, redo_plan) = stack.pop_redo().unwrap();
+        assert_eq!(redo_plan, UndoDispatchPlan::DespawnMany(vec![10, 40]));
     }
 }

@@ -28,6 +28,7 @@ mod context_radial;
 mod epoch_mirror;
 mod epoch_view;
 mod friend_refresh;
+mod gizmo;
 mod host_supervisor;
 mod ime_candidates;
 mod intent_session;

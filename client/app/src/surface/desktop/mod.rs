@@ -75,7 +75,7 @@ use crate::surface::xr::input::{
     classify_context_board_ray, freeze_context_board, laser_length_context_board,
     ContextBoardRayHit, LASER_RADIUS, LASER_TIP_GAP, OPEN_AIR_LASER_LENGTH,
 };
-use crate::surface::xr::wgpu_overlays::{LaserBeamDraw, LaserBeamOverlay};
+use crate::surface::xr::wgpu_overlays::{GizmoOverlay, LaserBeamDraw, LaserBeamOverlay};
 use crate::system_ui::dash_panel::{
     context_board_world_matrix, desktop_dash_pointer_from_cursor, desktop_dash_view_proj,
     DashPanelPack,
@@ -128,6 +128,8 @@ struct DesktopGpu {
     spatial_lens: SpatialLensGpu,
     /// Desktop ShowInDesktop laser beam + tip cursor overlay (#556).
     laser: LaserBeamOverlay,
+    /// 3D Direct-Manipulation Gizmo overlay (S14).
+    gizmo: GizmoOverlay,
     depth_view: wgpu::TextureView,
     config: wgpu::SurfaceConfiguration,
     /// Billboard nameplate pack cache (#574; pure CPU memory).
@@ -197,10 +199,12 @@ impl DesktopGpu {
         let scene = SceneGpu::from_device(device, queue, format, mesh, shared)?;
         let spatial_lens = SpatialLensGpu::new(&scene.device, &scene.queue, scene.surface_format)?;
         let laser = LaserBeamOverlay::new(&scene.device, &scene.queue, scene.surface_format);
+        let gizmo = GizmoOverlay::new(&scene.device, &scene.queue, scene.surface_format);
         Ok(Self {
             surface,
             spatial_lens,
             laser,
+            gizmo,
             depth_view,
             config,
             nameplate_cache: crate::nameplate::NameplateCache::default(),
@@ -239,6 +243,7 @@ impl DesktopGpu {
         upload_headers: &mut Vec<crate::spatial_lens::GpuPanelHeader>,
         upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
         laser_draw: Option<LaserBeamDraw>,
+        gizmo_mesh: Option<&crate::gizmo::GizmoMeshData>,
         #[cfg(feature = "xr-emulator")] emu_sbs: Option<&wgpu::TextureView>,
     ) -> Result<()> {
         let frame = self
@@ -430,6 +435,13 @@ impl DesktopGpu {
             highlight_entity,
         );
 
+        if let Some(mesh) = gizmo_mesh {
+            if self.gizmo.prepare(&self.scene.device, mesh) {
+                self.gizmo
+                    .draw(&mut encoder, &frame_view, &self.depth_view, proj * view);
+            }
+        }
+
         if !upload_headers.is_empty() {
             let dash_dirty = dash_pack.tier2_dash.take_dirty();
             let boards_dirty = dash_pack.tier2_boards.take_dirty();
@@ -601,6 +613,8 @@ struct App {
     /// Device-agnostic Personal Spatial Lens controller (S10 · shared API with OpenXR).
     /// Toggle with `I` or Context Radial `Inspector`; activate row with `F`.
     lens: SpatialLensController,
+    /// Whether the 3D Gizmo cached in `lens.gizmo` should be drawn this frame (S14).
+    gizmo_mesh_visible: bool,
     /// Optional frame pacing interval from `ALCHEMY_MAX_FPS` (default `None` = Poll · #574).
     frame_interval: Option<std::time::Duration>,
     /// Next scheduled redraw deadline when `frame_interval` is active.
@@ -1420,6 +1434,9 @@ impl App {
     }
 
     fn grab_button_held(&self) -> bool {
+        if self.lens.is_visible() && self.lens.gizmo.captures_pointer() {
+            return false;
+        }
         self.grab_down || (self.primary_down && self.lmb_grab_armed)
     }
 
@@ -1612,6 +1629,21 @@ impl App {
         for cmd in cmds {
             self.dispatch_spatial_lens_command(cmd);
         }
+        // S14: 3D Gizmo hover / drag / scrub / commit in world space.
+        let blocked_by_ui =
+            self.ui.state.open || self.context_radial.open || self.held_grab.is_some();
+        let (gizmo_cmds, gizmo_mesh) = self.lens.tick_gizmo(
+            &self.shared,
+            frame,
+            glam::Vec3::new(eye.x, eye.y, eye.z),
+            Some(ray),
+            self.primary_down && self.look_captured,
+            blocked_by_ui,
+        );
+        self.gizmo_mesh_visible = gizmo_mesh.is_some();
+        for cmd in gizmo_cmds {
+            self.dispatch_spatial_lens_command(cmd);
+        }
     }
 
     /// Dispatch a device-agnostic [`SpatialLensCommand`] (Desktop direct or XR queued · S10).
@@ -1634,6 +1666,42 @@ impl App {
                 };
                 if let Err(err) = publish_inspector_pos_commit(&self.shared, zenoh, &scrub) {
                     log::warn!("inspector scrub commit failed: {err:#}");
+                }
+            }
+            SpatialLensCommand::VolatileTransformScrub {
+                entity_id,
+                pos,
+                rot,
+                scale,
+                dirty_mask,
+            } => {
+                if let Some(zenoh) = self.zenoh.as_ref() {
+                    if let Err(err) =
+                        crate::spatial_lens::inspector_edit::publish_inspector_transform_volatile(
+                            &self.shared,
+                            zenoh,
+                            entity_id,
+                            pos,
+                            rot,
+                            scale,
+                            dirty_mask,
+                        )
+                    {
+                        log::debug!("gizmo transform scrub volatile skipped: {err:#}");
+                    }
+                }
+            }
+            SpatialLensCommand::CommitGizmoEntries(entries) => {
+                let Some(zenoh) = self.zenoh.as_ref() else {
+                    log::warn!("gizmo commit skipped: no zenoh");
+                    return;
+                };
+                if let Err(err) = crate::spatial_lens::inspector_edit::publish_gizmo_commit(
+                    &self.shared,
+                    zenoh,
+                    &entries,
+                ) {
+                    log::warn!("gizmo commit failed: {err:#}");
                 }
             }
         }
@@ -1826,6 +1894,24 @@ impl App {
                 entity_id,
                 &[(field_id, before, after)],
             ),
+            InspectorAction::DuplicateMulti { entity_ids } => {
+                crate::spatial_lens::inspector_edit::publish_duplicate_nodes_multi(
+                    &self.shared,
+                    zenoh,
+                    &entity_ids,
+                )
+                .map(|n| n as u64)
+            }
+            InspectorAction::DeleteMulti { entity_ids } => {
+                // Selection is pruned automatically as host-confirmed deletes arrive
+                // (`prune_dead_multi_selected`), preserving any peer-leased survivors.
+                crate::spatial_lens::inspector_edit::publish_despawn_nodes_batch(
+                    &self.shared,
+                    zenoh,
+                    &entity_ids,
+                )
+                .map(|n| n as u64)
+            }
             InspectorAction::SaveSubtreePrefab { .. } => unreachable!(),
         };
         if let Err(err) = res {
@@ -2587,6 +2673,19 @@ impl ApplicationHandler for App {
                     }
                 } else if pressed && !self.look_captured && self.owns_input() {
                     self.set_look_capture(true);
+                } else if pressed
+                    && self.look_captured
+                    && self.lens.is_visible()
+                    && self.modifiers.shift_key()
+                    && self.lens.hit_t().is_none()
+                    && !self.lens.gizmo.captures_pointer()
+                {
+                    // S14: Shift+LMB on a world entity toggles multi-selection membership
+                    // without simultaneously triggering a physical Grab on the same frame.
+                    self.lmb_grab_armed = false;
+                    if let (Some(eid), _) = self.aim_highlight_and_hit() {
+                        self.lens.state.toggle_multi_select(eid, &self.shared.epoch);
+                    }
                 } else if !pressed && self.look_captured {
                     // Arm Grab on LMB only after the capture click is released.
                     self.lmb_grab_armed = true;
@@ -2788,6 +2887,38 @@ impl ApplicationHandler for App {
                         && !self.ui.state.open
                     {
                         self.activate_spatial_lens_binding();
+                    }
+                    // S14: Desktop 3D Gizmo shortcuts (1=Move, 2=Rotate, 3=Scale, X=World/Local, G=Snap).
+                    if pressed
+                        && !event.repeat
+                        && self.lens.is_visible()
+                        && !self.ui.state.open
+                        && !self.context_radial.open
+                        && !self.lens.is_editing_name()
+                        && !self.modifiers.control_key()
+                        && !self.modifiers.alt_key()
+                        && !self.modifiers.super_key()
+                        && !self.modifiers.shift_key()
+                    {
+                        match code {
+                            KeyCode::Digit1 => {
+                                self.lens.state.gizmo_mode = crate::gizmo::GizmoMode::Translate;
+                            }
+                            KeyCode::Digit2 => {
+                                self.lens.state.gizmo_mode = crate::gizmo::GizmoMode::Rotate;
+                            }
+                            KeyCode::Digit3 => {
+                                self.lens.state.gizmo_mode = crate::gizmo::GizmoMode::Scale;
+                            }
+                            KeyCode::KeyX => {
+                                self.lens.state.gizmo_space = self.lens.state.gizmo_space.toggle();
+                            }
+                            KeyCode::KeyG => {
+                                let mode = self.lens.state.gizmo_mode;
+                                self.lens.state.gizmo_snap.cycle_for_mode(mode);
+                            }
+                            _ => {}
+                        }
                     }
                     if escape_toggles_dash(pressed, event.repeat, is_synthetic)
                         && code == KeyCode::Escape
@@ -3015,6 +3146,9 @@ impl ApplicationHandler for App {
                         &mut self.ui_upload_headers,
                         &mut self.ui_upload_prims,
                         laser_draw,
+                        self.gizmo_mesh_visible
+                            .then(|| self.lens.gizmo.cached_mesh())
+                            .flatten(),
                         #[cfg(feature = "xr-emulator")]
                         emu_sbs,
                     ) {
@@ -3415,6 +3549,7 @@ pub fn run(
         ime_allowed_latched: false,
         ime_suppress_key_text: None,
         lens: SpatialLensController::new(),
+        gizmo_mesh_visible: false,
         frame_interval,
         next_redraw_at: None,
     };

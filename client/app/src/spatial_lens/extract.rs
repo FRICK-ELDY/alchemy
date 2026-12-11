@@ -27,7 +27,9 @@ use super::binding::{
     encode_hierarchy_binding, slot_attr_binding, InspectorSection, ACTION_ATTACH_LIGHT,
     ACTION_ATTACH_MATERIAL, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY, ACTION_CLEAR_SELECTION,
     ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_EMPTY, ACTION_CREATE_LIGHT,
-    ACTION_CREATE_SPHERE, ACTION_DELETE_NODE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE,
+    ACTION_CREATE_SPHERE, ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE, ACTION_GIZMO_SCALE,
+    ACTION_GIZMO_SNAP, ACTION_GIZMO_SPACE, ACTION_GIZMO_TRANSLATE, ACTION_MULTI_DELETE,
+    ACTION_MULTI_DUPLICATE, ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE,
     ACTION_REPARENT_ROOT, ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE,
     COMP_HEADER_ENABLED, COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS,
     SLOT_ATTR_READY, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
@@ -146,6 +148,14 @@ pub enum InspectorAction {
         before: f64,
         after: f64,
     },
+    /// Duplicate multiple selected entities in deterministic order (S14).
+    DuplicateMulti {
+        entity_ids: Vec<u32>,
+    },
+    /// Delete (Trash-move) multiple selected entities atomically in one batch (S14).
+    DeleteMulti {
+        entity_ids: Vec<u32>,
+    },
 }
 
 #[inline]
@@ -224,6 +234,16 @@ pub struct SpatialLensState {
     pub inspector_content_h: f32,
     /// Selected entity ID (single SSoT for selection across hierarchy refreshes · S7).
     pub selected_entity_id: Option<u32>,
+    /// Additional selected entity IDs for multi-selection batch operations (S14).
+    pub multi_selected: Vec<u32>,
+    /// When true, clicking Hierarchy rows toggles membership in `multi_selected` (S14).
+    pub multi_select_mode: bool,
+    /// Active 3D Gizmo manipulation mode (Translate / Rotate / Scale · S14).
+    pub gizmo_mode: crate::gizmo::GizmoMode,
+    /// Active 3D Gizmo coordinate frame (World / Local · S14).
+    pub gizmo_space: crate::gizmo::GizmoSpace,
+    /// Active 3D Gizmo & VR two-hand snap settings (S14).
+    pub gizmo_snap: crate::gizmo::SnapConfig,
     /// Active unsubmitted UI edit draft (never mutates Published `SceneStore` · S3 / S7).
     pub draft: Option<InspectorDraft>,
     /// UI-only collapsed component IDs (S3 / S7).
@@ -286,6 +306,11 @@ impl Default for SpatialLensState {
             inspector_scroll: 0.0,
             inspector_content_h: 0.0,
             selected_entity_id: None,
+            multi_selected: Vec::new(),
+            multi_select_mode: false,
+            gizmo_mode: crate::gizmo::GizmoMode::Translate,
+            gizmo_space: crate::gizmo::GizmoSpace::World,
+            gizmo_snap: crate::gizmo::SnapConfig::default(),
             draft: None,
             collapsed_components: HashSet::new(),
             hovered_binding: 0,
@@ -323,8 +348,23 @@ impl SpatialLensState {
         if self.hierarchy_cache_key != key {
             self.hierarchy_cache = flatten_scene_hierarchy(&frame.scene);
             self.hierarchy_cache_key = key;
+            self.prune_dead_multi_selected(&frame.scene);
         }
         &self.hierarchy_cache
+    }
+
+    /// Remove non-live entity IDs from `multi_selected` (and promote if primary died · S14).
+    pub fn prune_dead_multi_selected(&mut self, scene: &alchemy_shared_sim::SceneStore) {
+        self.multi_selected.retain(|&id| scene.is_live(id));
+        if let Some(primary) = self.selected_entity_id {
+            if !scene.is_live(primary) {
+                self.selected_entity_id = if self.multi_selected.is_empty() {
+                    None
+                } else {
+                    Some(self.multi_selected.remove(0))
+                };
+            }
+        }
     }
 
     /// Allocate a non-zero component id for a new AttachComponent proposal.
@@ -663,9 +703,62 @@ impl SpatialLensState {
     /// Select an entity by `EntityId` and reset right-pane transient state (S7).
     pub fn select_entity(&mut self, entity_id: u32, epoch: &EpochViewState) {
         self.selected_entity_id = Some(entity_id);
+        self.multi_selected.clear();
         self.inspector_scroll = 0.0;
         self.reset_transient_ui();
         epoch.set_xray_row(row_id_for_entity(epoch, entity_id));
+    }
+
+    /// True if `entity_id` is either the primary selection or part of `multi_selected` (S14).
+    #[inline]
+    pub fn is_entity_selected(&self, entity_id: u32) -> bool {
+        self.selected_entity_id == Some(entity_id) || self.multi_selected.contains(&entity_id)
+    }
+
+    /// Return all unique selected entity IDs (primary first, capped to `MAX_EDIT_BATCH_OPS` · S14).
+    pub fn all_selected_entity_ids(&self) -> Vec<u32> {
+        let mut out = Vec::with_capacity(1 + self.multi_selected.len());
+        if let Some(primary) = self.selected_entity_id {
+            out.push(primary);
+        }
+        for &id in &self.multi_selected {
+            if out.len() >= alchemy_protocol::MAX_EDIT_BATCH_OPS {
+                break;
+            }
+            if id != 0 && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// Toggle `entity_id` in the multi-selection set (Shift+Click on Desktop or Multi mode · S14).
+    pub fn toggle_multi_select(&mut self, entity_id: u32, epoch: &EpochViewState) {
+        if entity_id == 0 {
+            return;
+        }
+        if self.selected_entity_id == Some(entity_id) {
+            // Promote next multi_selected member to primary, or clear if none remain.
+            if let Some(next_primary) = self.multi_selected.first().copied() {
+                self.multi_selected.remove(0);
+                self.selected_entity_id = Some(next_primary);
+                epoch.set_xray_row(row_id_for_entity(epoch, next_primary));
+            } else {
+                self.clear_selection(epoch);
+            }
+            return;
+        }
+        if let Some(pos) = self.multi_selected.iter().position(|&id| id == entity_id) {
+            self.multi_selected.remove(pos);
+            return;
+        }
+        if self.selected_entity_id.is_none() {
+            self.select_entity(entity_id, epoch);
+            return;
+        }
+        if 1 + self.multi_selected.len() < alchemy_protocol::MAX_EDIT_BATCH_OPS {
+            self.multi_selected.push(entity_id);
+        }
     }
 
     /// Drop transient Name typing, Attach popup, reparent pick mode, active draft, and scalar scrub.
@@ -678,8 +771,10 @@ impl SpatialLensState {
     }
 
     /// Clear the right-pane target: drop selection, X-Ray, scrubs, and transient edit/menu state.
-    fn clear_selection(&mut self, epoch: &EpochViewState) {
+    /// Clear both primary and multi-selection state (S14).
+    pub fn clear_selection(&mut self, epoch: &EpochViewState) {
         self.selected_entity_id = None;
+        self.multi_selected.clear();
         self.inspector_scroll = 0.0;
         self.reset_transient_ui();
         epoch.set_xray_row(None);
@@ -733,7 +828,11 @@ impl SpatialLensState {
                     }
                     return (true, None);
                 }
-                self.select_entity(row.entity_id, epoch);
+                if self.multi_select_mode {
+                    self.toggle_multi_select(row.entity_id, epoch);
+                } else {
+                    self.select_entity(row.entity_id, epoch);
+                }
                 return (true, None);
             }
             return (false, None);
@@ -855,6 +954,55 @@ impl SpatialLensState {
                             root_entity_id: eid,
                         }),
                     );
+                }
+                return (false, None);
+            }
+            INSPECT_ACTION_GIZMO_TRANSLATE => {
+                self.gizmo_mode = crate::gizmo::GizmoMode::Translate;
+                return (true, None);
+            }
+            INSPECT_ACTION_GIZMO_ROTATE => {
+                self.gizmo_mode = crate::gizmo::GizmoMode::Rotate;
+                return (true, None);
+            }
+            INSPECT_ACTION_GIZMO_SCALE => {
+                self.gizmo_mode = crate::gizmo::GizmoMode::Scale;
+                return (true, None);
+            }
+            INSPECT_ACTION_GIZMO_SPACE => {
+                self.gizmo_space = self.gizmo_space.toggle();
+                return (true, None);
+            }
+            INSPECT_ACTION_GIZMO_SNAP => {
+                self.gizmo_snap.cycle_for_mode(self.gizmo_mode);
+                return (true, None);
+            }
+            INSPECT_ACTION_MULTI_SELECT_TOGGLE => {
+                self.multi_select_mode = !self.multi_select_mode;
+                return (true, None);
+            }
+            INSPECT_ACTION_MULTI_DUPLICATE => {
+                let ids: Vec<u32> = self
+                    .all_selected_entity_ids()
+                    .into_iter()
+                    .filter(|&id| frame.scene.is_live(id))
+                    .collect();
+                if !ids.is_empty() {
+                    return (
+                        true,
+                        Some(InspectorAction::DuplicateMulti { entity_ids: ids }),
+                    );
+                }
+                return (false, None);
+            }
+            INSPECT_ACTION_MULTI_DELETE => {
+                let ids: Vec<u32> = self
+                    .all_selected_entity_ids()
+                    .into_iter()
+                    .filter(|&id| frame.scene.is_live(id))
+                    .collect();
+                if !ids.is_empty() {
+                    return (true, Some(InspectorAction::DeleteMulti { entity_ids: ids }));
                 }
                 return (false, None);
             }
@@ -1062,6 +1210,15 @@ pub const INSPECT_ACTION_DELETE_NODE: u32 = action_binding(ACTION_DELETE_NODE);
 pub const INSPECT_ACTION_REPARENT_MODE: u32 = action_binding(ACTION_REPARENT_MODE);
 pub const INSPECT_ACTION_REPARENT_ROOT: u32 = action_binding(ACTION_REPARENT_ROOT);
 pub const INSPECT_ACTION_SAVE_PREFAB: u32 = action_binding(ACTION_SAVE_PREFAB);
+/// 3D Gizmo & multi-selection direct manipulation action bindings (S14).
+pub const INSPECT_ACTION_GIZMO_TRANSLATE: u32 = action_binding(ACTION_GIZMO_TRANSLATE);
+pub const INSPECT_ACTION_GIZMO_ROTATE: u32 = action_binding(ACTION_GIZMO_ROTATE);
+pub const INSPECT_ACTION_GIZMO_SCALE: u32 = action_binding(ACTION_GIZMO_SCALE);
+pub const INSPECT_ACTION_GIZMO_SPACE: u32 = action_binding(ACTION_GIZMO_SPACE);
+pub const INSPECT_ACTION_GIZMO_SNAP: u32 = action_binding(ACTION_GIZMO_SNAP);
+pub const INSPECT_ACTION_MULTI_SELECT_TOGGLE: u32 = action_binding(ACTION_MULTI_SELECT_TOGGLE);
+pub const INSPECT_ACTION_MULTI_DUPLICATE: u32 = action_binding(ACTION_MULTI_DUPLICATE);
+pub const INSPECT_ACTION_MULTI_DELETE: u32 = action_binding(ACTION_MULTI_DELETE);
 
 const MAX_COMPONENT_BINDINGS: u32 = 4096;
 
@@ -1302,6 +1459,83 @@ pub fn world_pos_xyz_for_entity(epoch: &EpochViewState, entity_id: u32) -> Optio
     let xf = curr.world_transforms.get(row)?;
     let p = xf.position;
     (p[0].is_finite() && p[1].is_finite() && p[2].is_finite()).then_some(p)
+}
+
+/// World TRS (`pos`, `rot`, `scale`) on Curr for multiple live wire `entity_ids` in one snapshot pass (S14).
+///
+/// Preserves the caller's exact `entity_ids` order so the primary selection stays at index `0`
+/// (determining the `GizmoSpace::Local` reference frame).
+pub fn world_trs_for_entities(
+    epoch: &EpochViewState,
+    entity_ids: &[u32],
+) -> Vec<crate::gizmo::GizmoTargetPose> {
+    if entity_ids.is_empty() {
+        return Vec::new();
+    }
+    let curr = epoch.snapshots.load_curr();
+    let mut slots: Vec<Option<crate::gizmo::GizmoTargetPose>> = vec![None; entity_ids.len()];
+    let mut remaining = entity_ids.len();
+    for (idx, &eid) in curr.owner_scope.iter().enumerate() {
+        if eid == 0 {
+            continue;
+        }
+        let Some(pos) = entity_ids.iter().position(|&id| id == eid) else {
+            continue;
+        };
+        if slots[pos].is_some() {
+            continue;
+        }
+        if curr
+            .readiness
+            .get(idx)
+            .is_none_or(|r| r.contains(alchemy_shared_sim::ReadinessMask::TOMBSTONE))
+        {
+            continue;
+        }
+        let Some(xf) = curr.world_transforms.get(idx) else {
+            continue;
+        };
+        let p = xf.position;
+        let q = xf.rotation;
+        let s = xf.scale;
+        if !p.iter().all(|v| v.is_finite())
+            || !q.iter().all(|v| v.is_finite())
+            || !s.iter().all(|v| v.is_finite() && *v > 0.0)
+        {
+            continue;
+        }
+        slots[pos] = Some(crate::gizmo::GizmoTargetPose {
+            entity_id: eid,
+            pos: p,
+            rot: q,
+            scale: s,
+        });
+        remaining -= 1;
+        if remaining == 0 {
+            break;
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+fn multi_dup_label(count: usize) -> &'static str {
+    const TABLE: [&str; 33] = [
+        "Dup(0)", "Dup(1)", "Dup(2)", "Dup(3)", "Dup(4)", "Dup(5)", "Dup(6)", "Dup(7)", "Dup(8)",
+        "Dup(9)", "Dup(10)", "Dup(11)", "Dup(12)", "Dup(13)", "Dup(14)", "Dup(15)", "Dup(16)",
+        "Dup(17)", "Dup(18)", "Dup(19)", "Dup(20)", "Dup(21)", "Dup(22)", "Dup(23)", "Dup(24)",
+        "Dup(25)", "Dup(26)", "Dup(27)", "Dup(28)", "Dup(29)", "Dup(30)", "Dup(31)", "Dup(32)",
+    ];
+    TABLE.get(count).copied().unwrap_or("Dup(32+)")
+}
+
+fn multi_del_label(count: usize) -> &'static str {
+    const TABLE: [&str; 33] = [
+        "Del(0)", "Del(1)", "Del(2)", "Del(3)", "Del(4)", "Del(5)", "Del(6)", "Del(7)", "Del(8)",
+        "Del(9)", "Del(10)", "Del(11)", "Del(12)", "Del(13)", "Del(14)", "Del(15)", "Del(16)",
+        "Del(17)", "Del(18)", "Del(19)", "Del(20)", "Del(21)", "Del(22)", "Del(23)", "Del(24)",
+        "Del(25)", "Del(26)", "Del(27)", "Del(28)", "Del(29)", "Del(30)", "Del(31)", "Del(32)",
+    ];
+    TABLE.get(count).copied().unwrap_or("Del(32+)")
 }
 
 const ROW_H: f32 = 26.0;
@@ -1743,7 +1977,7 @@ pub fn build_lens_view(
                 let vis_idx = (row_start + offset) as u32;
                 let binding = hierarchy_binding(vis_idx);
                 let indent = left_x + 12.0 + (row.depth as f32) * 12.0;
-                let fill = if state.selected_entity_id == Some(row.entity_id) {
+                let fill = if state.is_entity_selected(row.entity_id) {
                     ROW_SELECT
                 } else if state.hovered_binding == binding {
                     CONTROL_HOT
@@ -1839,20 +2073,46 @@ pub fn build_lens_view(
         Some(border),
     );
 
-    // Right toolbar: Reparent / Save Prefab / Delete (S13)
+    // Right toolbar row 1: Reparent / Save Prefab (or Multi Dup) / Delete (or Multi Del) (S13 / S14)
     let right_tool_y = right_card_y + 4.0;
+    let selected_count = state
+        .all_selected_entity_ids()
+        .into_iter()
+        .filter(|&id| frame.scene.is_live(id))
+        .count();
+    let multi_active = selected_count > 1;
     if selected_entity.is_some() {
         let gap = 4.0;
         let avail_w = (right_w - 12.0 - 2.0 * gap).max(60.0);
         let bw = avail_w / 3.0;
         let rep_active = state.reparent_pending_child == selected_entity;
+        let dup_label = if multi_active {
+            LabelText::Static(multi_dup_label(selected_count))
+        } else {
+            LabelText::Static("Save Prefab")
+        };
+        let del_label = if multi_active {
+            LabelText::Static(multi_del_label(selected_count))
+        } else {
+            LabelText::Static("Delete")
+        };
+        let mid_binding = if multi_active {
+            INSPECT_ACTION_MULTI_DUPLICATE
+        } else {
+            INSPECT_ACTION_SAVE_PREFAB
+        };
+        let del_binding = if multi_active {
+            INSPECT_ACTION_MULTI_DELETE
+        } else {
+            INSPECT_ACTION_DELETE_NODE
+        };
         let tool_btns = [
             (
                 INSPECT_ACTION_REPARENT_MODE,
                 if rep_active {
-                    "Pick Parent"
+                    LabelText::Static("Pick Parent")
                 } else {
-                    "Reparent"
+                    LabelText::Static("Reparent")
                 },
                 if rep_active {
                     ROW_SELECT
@@ -1863,39 +2123,111 @@ pub fn build_lens_view(
                 },
             ),
             (
-                INSPECT_ACTION_SAVE_PREFAB,
-                "Save Prefab",
-                if state.hovered_binding == INSPECT_ACTION_SAVE_PREFAB {
+                mid_binding,
+                dup_label,
+                if state.hovered_binding == mid_binding {
                     CONTROL_HOT
                 } else {
                     CONTROL_IDLE
                 },
             ),
             (
-                INSPECT_ACTION_DELETE_NODE,
-                "Delete",
-                if state.hovered_binding == INSPECT_ACTION_DELETE_NODE {
+                del_binding,
+                del_label,
+                if state.hovered_binding == del_binding {
                     CONTROL_DANGER
                 } else {
                     CONTROL_IDLE
                 },
             ),
         ];
-        for (idx, (b_id, lbl, fill)) in tool_btns.iter().enumerate() {
+        for (idx, (b_id, lbl, fill)) in tool_btns.into_iter().enumerate() {
             let bx = right_x + 6.0 + (idx as f32) * (bw + gap);
             view.push_rect_bound(
-                *b_id,
+                b_id,
                 LayoutRect::new(bx, right_tool_y, bw, TOOL_H - 4.0),
-                layout_color(*fill),
+                layout_color(fill),
                 Some(control_payload()),
                 Some(if idx == 2 { DANGER.packed() } else { border }),
             );
             view.push_label_bound(
                 0,
                 LayoutRect::new(bx + 6.0, right_tool_y + 4.0, (bw - 10.0).max(8.0), 14.0),
-                LabelText::Static(lbl),
+                lbl,
                 layout_color(TEXT),
                 label_scale(13.0),
+                Some(MSDF_ADVANCE_SCALE),
+            );
+        }
+
+        // Right toolbar row 2: 3D Gizmo (Move/Rot/Scale) + World/Local + Snap + Multi (S14)
+        let gizmo_tool_y = right_tool_y + TOOL_H;
+        let g_gap = 3.0;
+        let g_avail_w = (right_w - 12.0 - 5.0 * g_gap).max(120.0);
+        let g_bw = g_avail_w / 6.0;
+        let snap_lbl = LabelText::Static(state.gizmo_snap.badge_label(state.gizmo_mode));
+        let gizmo_btns = [
+            (
+                INSPECT_ACTION_GIZMO_TRANSLATE,
+                LabelText::Static(crate::gizmo::GizmoMode::Translate.label()),
+                state.gizmo_mode == crate::gizmo::GizmoMode::Translate,
+            ),
+            (
+                INSPECT_ACTION_GIZMO_ROTATE,
+                LabelText::Static(crate::gizmo::GizmoMode::Rotate.label()),
+                state.gizmo_mode == crate::gizmo::GizmoMode::Rotate,
+            ),
+            (
+                INSPECT_ACTION_GIZMO_SCALE,
+                LabelText::Static(crate::gizmo::GizmoMode::Scale.label()),
+                state.gizmo_mode == crate::gizmo::GizmoMode::Scale,
+            ),
+            (
+                INSPECT_ACTION_GIZMO_SPACE,
+                LabelText::Static(state.gizmo_space.label()),
+                state.gizmo_space == crate::gizmo::GizmoSpace::Local,
+            ),
+            (
+                INSPECT_ACTION_GIZMO_SNAP,
+                snap_lbl,
+                match state.gizmo_mode {
+                    crate::gizmo::GizmoMode::Translate => state.gizmo_snap.grid_step_m > 0.0,
+                    crate::gizmo::GizmoMode::Rotate => state.gizmo_snap.angle_step_deg > 0.0,
+                    crate::gizmo::GizmoMode::Scale => state.gizmo_snap.scale_step > 0.0,
+                },
+            ),
+            (
+                INSPECT_ACTION_MULTI_SELECT_TOGGLE,
+                if state.multi_select_mode {
+                    LabelText::Static("Multi*")
+                } else {
+                    LabelText::Static("Multi")
+                },
+                state.multi_select_mode,
+            ),
+        ];
+        for (idx, (b_id, lbl, active)) in gizmo_btns.into_iter().enumerate() {
+            let bx = right_x + 6.0 + (idx as f32) * (g_bw + g_gap);
+            let fill = if active {
+                ROW_SELECT
+            } else if state.hovered_binding == b_id {
+                CONTROL_HOT
+            } else {
+                CONTROL_IDLE
+            };
+            view.push_rect_bound(
+                b_id,
+                LayoutRect::new(bx, gizmo_tool_y, g_bw, TOOL_H - 4.0),
+                layout_color(fill),
+                Some(control_payload()),
+                Some(border),
+            );
+            view.push_label_bound(
+                0,
+                LayoutRect::new(bx + 3.0, gizmo_tool_y + 4.0, (g_bw - 6.0).max(8.0), 14.0),
+                lbl,
+                layout_color(TEXT),
+                label_scale(11.0),
                 Some(MSDF_ADVANCE_SCALE),
             );
         }
@@ -1905,7 +2237,7 @@ pub fn build_lens_view(
     let footer_y = right_card_y + right_card_h - FOOTER_H - 4.0;
     let right_body_y = right_card_y
         + if selected_entity.is_some() {
-            TOOL_H + 2.0
+            TOOL_H * 2.0 + 4.0
         } else {
             4.0
         };
@@ -2949,5 +3281,75 @@ mod tests {
             state.handle_click_with_frame(INSPECT_ACTION_DELETE_NODE, &frame, &pending, &epoch);
         assert_eq!(act_del, Some(InspectorAction::DeleteNode { entity_id: 10 }));
         assert_eq!(state.selected_entity_id, None);
+    }
+
+    #[test]
+    fn s14_gizmo_toolbar_and_multi_select_actions() {
+        let epoch = epoch_with_one_row();
+        let pending = PendingEditOverlay::default();
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(10, None));
+        assert!(store.seed_node(20, None));
+        assert!(store.seed_node(30, None));
+        let frame = FrameViewPair::new(None, Arc::new(store));
+
+        let mut state = SpatialLensState {
+            visible: true,
+            hierarchy_root_open: true,
+            selected_entity_id: Some(10),
+            ..Default::default()
+        };
+
+        // 1) Gizmo Mode / Space / Snap toolbar buttons update state cleanly.
+        let (c, a) =
+            state.handle_click_with_frame(INSPECT_ACTION_GIZMO_ROTATE, &frame, &pending, &epoch);
+        assert!(c && a.is_none());
+        assert_eq!(state.gizmo_mode, crate::gizmo::GizmoMode::Rotate);
+
+        let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_SPACE, &frame, &pending, &epoch);
+        assert_eq!(state.gizmo_space, crate::gizmo::GizmoSpace::Local);
+
+        let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_SNAP, &frame, &pending, &epoch);
+        assert!((state.gizmo_snap.angle_step_deg - 15.0).abs() < 1e-4);
+
+        let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_SCALE, &frame, &pending, &epoch);
+        assert_eq!(state.gizmo_mode, crate::gizmo::GizmoMode::Scale);
+        let _ =
+            state.handle_click_with_frame(INSPECT_ACTION_GIZMO_TRANSLATE, &frame, &pending, &epoch);
+        assert_eq!(state.gizmo_mode, crate::gizmo::GizmoMode::Translate);
+
+        // 2) Multi-select mode toggles additional entities via Hierarchy clicks.
+        let _ = state.handle_click_with_frame(
+            INSPECT_ACTION_MULTI_SELECT_TOGGLE,
+            &frame,
+            &pending,
+            &epoch,
+        );
+        assert!(state.multi_select_mode);
+        let _ = state.handle_click_with_frame(hierarchy_binding(1), &frame, &pending, &epoch);
+        let _ = state.handle_click_with_frame(hierarchy_binding(2), &frame, &pending, &epoch);
+        assert_eq!(state.all_selected_entity_ids(), vec![10, 20, 30]);
+        assert!(state.is_entity_selected(10) && state.is_entity_selected(30));
+
+        // 3) Multi-Duplicate and Multi-Delete emit batch actions.
+        let (_, act_dup) =
+            state.handle_click_with_frame(INSPECT_ACTION_MULTI_DUPLICATE, &frame, &pending, &epoch);
+        assert_eq!(
+            act_dup,
+            Some(InspectorAction::DuplicateMulti {
+                entity_ids: vec![10, 20, 30],
+            })
+        );
+
+        let (_, act_del) =
+            state.handle_click_with_frame(INSPECT_ACTION_MULTI_DELETE, &frame, &pending, &epoch);
+        assert_eq!(
+            act_del,
+            Some(InspectorAction::DeleteMulti {
+                entity_ids: vec![10, 20, 30],
+            })
+        );
+        // Selection is preserved until dispatch succeeds (or dead entities are pruned on next scene).
+        assert_eq!(state.all_selected_entity_ids(), vec![10, 20, 30]);
     }
 }
