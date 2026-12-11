@@ -500,6 +500,7 @@ impl SpatialLensController {
         laser_cfg: &InteractionLaserConfig,
     ) -> Vec<SpatialLensCommand> {
         let mut commands = Vec::new();
+        self.state.set_local_actor_id(shared.local_actor_id());
         if !self.state.visible {
             if let Some(prev) = self.state.scrub.take() {
                 shared.pending_local.clear(prev.entity_id);

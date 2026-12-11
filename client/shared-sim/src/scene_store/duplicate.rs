@@ -508,12 +508,15 @@ impl PrefabNodeTrs {
     }
 }
 
-/// Self-contained subtree Prefab document combining sparse [`SubtreePrefab`] with relative TRS poses (S13).
+/// Self-contained subtree Prefab document combining sparse [`SubtreePrefab`] with relative TRS poses (S13 / S19).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubtreePrefabDocument {
     pub prefab: SubtreePrefab,
     /// Relative poses aligned 1:1 with `prefab.nodes` (root translation normalized to `[0, 0, 0]`).
     pub poses: Vec<(EntityId, PrefabNodeTrs)>,
+    /// Additive 128-bit persistent identities aligned 1:1 with `prefab.nodes` (Phase 1b
+    /// non-guarantee: not yet carried on wire/v2 JSON and re-derived from `entity_id` embed on decode · S19).
+    pub stable_uuids: Vec<(EntityId, [u8; 16])>,
 }
 
 /// Export a live subtree + relative poses (root translated to origin) for Drive Prefab save (S13).
@@ -528,6 +531,7 @@ pub fn export_subtree_prefab_document(
         .map(|t| t.translation)
         .unwrap_or([0.0, 0.0, 0.0]);
     let mut poses = Vec::with_capacity(prefab.nodes.len());
+    let mut stable_uuids = Vec::with_capacity(prefab.nodes.len());
     for node in &prefab.nodes {
         let raw = pose_of(node.entity_id)
             .and_then(|t| t.normalized())
@@ -545,8 +549,16 @@ pub fn export_subtree_prefab_document(
             return None;
         }
         poses.push((node.entity_id, rel));
+        stable_uuids.push((
+            node.entity_id,
+            crate::ids::stable_uuid_to_bytes(crate::ids::stable_from_entity_id(node.entity_id)),
+        ));
     }
-    Some(SubtreePrefabDocument { prefab, poses })
+    Some(SubtreePrefabDocument {
+        prefab,
+        poses,
+        stable_uuids,
+    })
 }
 
 /// Convert a `(prop_key, PropValue)` into wire [`alchemy_protocol::PrefabSpawnProp`] (S13).
@@ -967,6 +979,16 @@ pub fn subtree_prefab_from_edit_spawn_prefab(
         .collect();
     components.sort_by_key(|c| (node_rank[&c.owner], c.component_id));
 
+    let stable_uuids = nodes
+        .iter()
+        .map(|n| {
+            (
+                n.entity_id,
+                crate::ids::stable_uuid_to_bytes(crate::ids::stable_from_entity_id(n.entity_id)),
+            )
+        })
+        .collect();
+
     Some(SubtreePrefabDocument {
         prefab: SubtreePrefab {
             root_entity_id: msg.root_local_entity_id,
@@ -974,6 +996,7 @@ pub fn subtree_prefab_from_edit_spawn_prefab(
             components,
         },
         poses,
+        stable_uuids,
     })
 }
 

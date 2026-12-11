@@ -1100,7 +1100,7 @@ impl LiveEditLedger {
             owner: entity_id,
             kind,
         });
-        if out.is_success() {
+        if out.is_success() && (component_id >> 32) == 0 {
             self.next_component_id = self.next_component_id.max(component_id.saturating_add(1));
         }
         out

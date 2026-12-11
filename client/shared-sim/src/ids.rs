@@ -74,6 +74,33 @@ pub const fn stable_from_entity_id(entity_id: u32) -> StableUuid {
     entity_id as StableUuid
 }
 
+/// Canonical 16-byte big-endian representation of a [`StableUuid`] (S19).
+#[inline]
+pub const fn stable_uuid_to_bytes(id: StableUuid) -> [u8; 16] {
+    id.to_be_bytes()
+}
+
+/// Parse a [`StableUuid`] from its canonical 16-byte big-endian representation (S19).
+#[inline]
+pub const fn stable_uuid_from_bytes(bytes: [u8; 16]) -> StableUuid {
+    u128::from_be_bytes(bytes)
+}
+
+/// Compose a deterministic, peer-namespaced, non-zero [`crate::scene_store::ComponentId`] (S19).
+///
+/// Layout: `(actor_id_lo32 << 32) | seq_nonzero`
+/// - Upper 32 bits: low 32 bits of `actor_id` (derived from Room Token `sub` via `actor_id_from_sub`).
+/// - Lower 32 bits: monotonic per-peer sequence (`0` is mapped to `1` so the ID is never `0`).
+///
+/// Guarantees: two distinct peers with different `actor_id_lo32` will never propose colliding
+/// `ComponentId`s even when sending concurrent `AttachComponent` proposals.
+#[inline]
+pub const fn make_peer_component_id(actor_id: u64, local_seq: u32) -> u64 {
+    let hi = (actor_id & 0xFFFF_FFFF) << 32;
+    let lo = if local_seq == 0 { 1 } else { local_seq } as u64;
+    hi | lo
+}
+
 /// Inverse of [`stable_from_entity_id`] when high 96 bits are zero.
 ///
 /// Returns `None` for non-embed uuids (including [`TRASH_UUID`]) and for
@@ -466,5 +493,32 @@ mod tests {
         // PROTOCOL_PIN / edit contract: entity_id remains the live key — map is
         // additive, not a wire schema break.
         assert_eq!(entity_id_from_wire(10), Some(10));
+    }
+
+    #[test]
+    fn peer_component_ids_never_collide_across_distinct_actors_s19() {
+        let mut seen = std::collections::HashSet::new();
+        for seq in 1..=100u32 {
+            let a = make_peer_component_id(0x0000_0001_0000_000A, seq);
+            let b = make_peer_component_id(0x0000_0002_0000_000B, seq);
+            assert_ne!(a, 0);
+            assert_ne!(b, 0);
+            assert!(seen.insert(a), "collision for peer A seq={seq}");
+            assert!(seen.insert(b), "collision for peer B seq={seq}");
+        }
+        assert_eq!(seen.len(), 200);
+        // Zero sequence is clamped to 1 so ComponentId is always non-zero.
+        assert_ne!(make_peer_component_id(0, 0), 0);
+    }
+
+    #[test]
+    fn stable_uuid_bytes_roundtrip_s19() {
+        let id = stable_from_entity_id(42);
+        let bytes = stable_uuid_to_bytes(id);
+        assert_eq!(stable_uuid_from_bytes(bytes), id);
+        assert_eq!(
+            entity_id_from_stable_embed(stable_uuid_from_bytes(bytes)),
+            Some(42)
+        );
     }
 }

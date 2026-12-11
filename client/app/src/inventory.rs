@@ -686,6 +686,8 @@ pub fn subtree_prefab_from_v2_json(
             components,
         },
         poses: node_poses,
+        // Re-populated below by `subtree_prefab_from_edit_spawn_prefab` after topology validation.
+        stable_uuids: Vec::new(),
     };
     // Re-validate topology & bounds via the shared wire converter (fail-closed).
     let proto = doc.to_edit_spawn_prefab(0, [0.0, 0.0, 0.0], String::new());

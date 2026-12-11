@@ -71,9 +71,10 @@ pub use dual_ast::{
     MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_NODES_PER_TICK, MAX_LOGIC_OPS_PER_TICK,
 };
 pub use ids::{
-    entity_id_from_stable_embed, entity_id_from_wire, local_from_entity_id, stable_from_entity_id,
-    wire_from_entity_id, IdMapError, LocalSlotId, StableUuid, WireSlotId, WireToLocal, ROOT_UUID,
-    SLOT_ABSENT, TRASH_ENTITY_ID, TRASH_UUID,
+    entity_id_from_stable_embed, entity_id_from_wire, local_from_entity_id, make_peer_component_id,
+    stable_from_entity_id, stable_uuid_from_bytes, stable_uuid_to_bytes, wire_from_entity_id,
+    IdMapError, LocalSlotId, StableUuid, WireSlotId, WireToLocal, ROOT_UUID, SLOT_ABSENT,
+    TRASH_ENTITY_ID, TRASH_UUID,
 };
 pub use scene_store::{
     actor_id_from_sub, apply_duplicate_plan, apply_duplicate_plan_sparse,
