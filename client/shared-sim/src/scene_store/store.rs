@@ -186,6 +186,40 @@ impl SceneStore {
             .and_then(|n| n.props.get(&prop_key).map(|p| &p.value))
     }
 
+    /// Positive finite cuboid half-extent (meters) stored on `entity_id`, if any (S12).
+    pub fn node_half_extent(&self, entity_id: EntityId) -> Option<f32> {
+        match self.property(entity_id, alchemy_protocol::edit_field_id::HALF_EXTENT) {
+            Some(PropValue::F32(he)) if he.is_finite() && *he > 0.0 => Some(*he),
+            _ => None,
+        }
+    }
+
+    /// Validated 64-char ASCII hex BLAKE3 mesh ref stored on `entity_id`, if any (S12).
+    pub fn node_blake3_hex(&self, entity_id: EntityId) -> Option<String> {
+        match self.property(entity_id, alchemy_protocol::edit_field_id::BLAKE3) {
+            Some(PropValue::Bytes(b)) if b.len() == 64 && b.iter().all(u8::is_ascii_hexdigit) => {
+                std::str::from_utf8(b).ok().map(str::to_ascii_lowercase)
+            }
+            _ => None,
+        }
+    }
+
+    /// Scene flags (`SCENE_FLAG_*`) stored on `entity_id`, or `0` if unset (S12).
+    pub fn node_flags(&self, entity_id: EntityId) -> u32 {
+        match self.property(entity_id, alchemy_protocol::edit_field_id::FLAGS) {
+            Some(PropValue::U32(flags)) => *flags,
+            _ => 0,
+        }
+    }
+
+    /// RGBA tint stored on `entity_id`, if any (S12).
+    pub fn node_color_rgba(&self, entity_id: EntityId) -> Option<[f32; 4]> {
+        match self.property(entity_id, alchemy_protocol::edit_field_id::COLOR_RGBA) {
+            Some(PropValue::F32x4(rgba)) if rgba.iter().all(|c| c.is_finite()) => Some(*rgba),
+            _ => None,
+        }
+    }
+
     /// Remove a node property entry directly (compensating rollback of an
     /// optimistic first-write; not a CRDT op).
     pub fn remove_property(&mut self, entity_id: EntityId, prop_key: u32) -> bool {

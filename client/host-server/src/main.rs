@@ -519,11 +519,13 @@ fn spawn_snapshot_queryable(
                     }
                     continue;
                 }
-                // x00b3 + S8: stamp live tip and sparse SceneStore snapshot so Late Join
-                // and EditCommit gap resync restore nodes + components + properties atomically.
+                // x00b3 + S8 + S12: stamp live tip and sparse SceneStore snapshot
+                // (including `duplicate_origins` for crash-promotion recovery).
                 if let Ok(led) = live_edit.lock() {
                     frame.scene_rev = led.tip;
-                    frame.scene_snapshot = Some(led.room_snapshot().to_proto());
+                    let mut proto = led.room_snapshot().to_proto();
+                    proto.duplicate_origins = led.export_duplicate_origins();
+                    frame.scene_snapshot = Some(proto);
                 }
                 sign_frame(&host_key, &mut frame);
                 let key = snapshot_key_expr.clone();
@@ -552,6 +554,7 @@ fn spawn_snapshot_queryable(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_sim_state_queryable(
     session: zenoh::Session,
     sim_state_key_expr: String,
@@ -560,6 +563,7 @@ fn spawn_sim_state_queryable(
     host_key: SigningKey,
     room_id: String,
     room_aead: room_aead::SharedRoomAead,
+    live_edit: live_edit::SharedLiveEdit,
 ) -> Result<()> {
     let queryable = session
         .declare_queryable(sim_state_key_expr.clone())
@@ -593,6 +597,14 @@ fn spawn_sim_state_queryable(
                         continue;
                     }
                 };
+                // S12: attach sparse SceneStore snapshot + duplicate origins on demand
+                // (never on the 15Hz physics thread).
+                if let Ok(led) = live_edit.lock() {
+                    state.scene_rev = led.tip;
+                    let mut proto = led.room_snapshot().to_proto();
+                    proto.duplicate_origins = led.export_duplicate_origins();
+                    state.scene_snapshot = Some(proto);
+                }
                 sign_sim_state(&host_key, &mut state);
                 let key = sim_state_key_expr.clone();
                 let env = match room_aead::seal_shared(
@@ -774,17 +786,25 @@ fn fetch_snapshot_as_sim_state(
                         drot_z: 0.0,
                         holder: e.holder,
                         flags: 0,
+                        sx: e.sx as f32,
+                        sy: e.sy as f32,
+                        sz: e.sz as f32,
                     })
                     .collect();
                 return Ok(SimState {
                     protocol_pin: PROTOCOL_PIN.into(),
                     room_id: room_id.into(),
                     host_generation: 0,
-                    scene_rev,
+                    scene_rev: if frame.scene_rev != 0 {
+                        frame.scene_rev
+                    } else {
+                        scene_rev
+                    },
                     sim_tick: frame.sim_tick,
                     net_tick: frame.tick,
                     entities,
                     host_sig: Vec::new(),
+                    scene_snapshot: frame.scene_snapshot,
                 });
             }
             Err(err) => {
@@ -1031,13 +1051,7 @@ fn main() -> Result<()> {
             .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
         // Skipped ids stay out of the ledger → later live Reparent/SetField gets NOT_FOUND.
         for e in &scene.entries {
-            if !led.note_spawn_with_parent(
-                e.entity_id,
-                e.parent_entity_id,
-                e.flags,
-                [e.r, e.g, e.b, if e.a == 0.0 { 1.0 } else { e.a }],
-                e.blake3.clone(),
-            ) {
+            if !led.note_spawn_entry(e) {
                 log::warn!(
                     "LiveEditLedger seed skipped entity_id={} parent={} (live edit will NOT_FOUND)",
                     e.entity_id,
@@ -1092,6 +1106,7 @@ fn main() -> Result<()> {
         host_signing_key.clone(),
         control_rate,
         Arc::clone(&force_reseal),
+        Arc::clone(&snapshot_cache),
     )
     .context("edit lane listener")?;
 
@@ -1315,6 +1330,24 @@ fn main() -> Result<()> {
                 import,
             )
             .map_err(anyhow::Error::msg)?;
+            // S12: restore live sparse SceneStore + trashed despawns + duplicate origins on handover.
+            if let Some(ref proto_snap) = state.scene_snapshot {
+                let room_snap = alchemy_shared_sim::RoomSnapshot::from_proto(proto_snap);
+                let canonical_ids: std::collections::HashSet<u32> =
+                    room_scene.entries.iter().map(|e| e.entity_id).collect();
+                let mut led = live_edit
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
+                led.restore_from_sim_state(
+                    &room_snap,
+                    &proto_snap.duplicate_origins,
+                    &canonical_ids,
+                    &state.entities,
+                );
+                if state.scene_rev != 0 {
+                    led.tip = led.tip.max(state.scene_rev);
+                }
+            }
             (physics, resume)
         }
         sim_state::BootDecision::Start { .. } => {
@@ -1371,6 +1404,7 @@ fn main() -> Result<()> {
         host_signing_key.clone(),
         room_id.clone(),
         Arc::clone(&room_aead),
+        Arc::clone(&live_edit),
     )?;
 
     let physics_period = Duration::from_nanos(1_000_000_000 / PHYSICS_HZ);

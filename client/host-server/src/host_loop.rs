@@ -882,6 +882,15 @@ impl HostLoop {
                             }
                         }
                     }
+                    if let crate::live_edit::ReadyLiveEdit::Duplicate { plan, .. } = &ready {
+                        let poses: Vec<alchemy_protocol::Entity> = plan
+                            .remap
+                            .entity_map
+                            .iter()
+                            .filter_map(|&(_, new_eid)| self.physics.wire_entity_pose(new_eid))
+                            .collect();
+                        led.confirm_duplicate_barrier(&plan.remap.entity_map, poses);
+                    }
                     let tip = led.bump_tip();
                     // SoftLease acquiring actor fixed on Ready (x00f3); not table re-lookup.
                     pubber.publish_accept(ready.proposal(), tip, ready.lease_holder_actor_id());
@@ -1065,6 +1074,9 @@ impl HostLoop {
 
     fn refresh_sim_state_cache(&self, host_generation: u64) {
         let net_tick = self.physics_steps / PHYSICS_PER_NET;
+        // S12: keep the 15Hz physics thread lock-free from `live_edit` and allocation-free
+        // from full SceneStore cloning; `spawn_sim_state_queryable` attaches `scene_snapshot`
+        // (including `duplicate_origins`) on demand only when a handover query arrives.
         let state = self.physics.export_sim_state(
             &self.room_id,
             host_generation,
@@ -1249,7 +1261,11 @@ impl HostLoop {
                 std::process::exit(78);
             }
         };
-        let despawn_out = led.note_live_despawn(entity_id);
+        let despawn_out = if overlay_removed {
+            led.note_live_despawn_overlay_deleted(entity_id)
+        } else {
+            led.note_live_despawn(entity_id)
+        };
         match despawn_out {
             crate::live_edit::NoteLiveDespawn::Trashed { .. }
             | crate::live_edit::NoteLiveDespawn::SessionRecycled => {

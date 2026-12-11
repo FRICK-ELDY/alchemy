@@ -405,13 +405,15 @@ fn fetch_snapshot_interest(
                                 {
                                     log::info!("snapshot applied from {key}");
                                     applied = true;
-                                    // S8: restore sparse SceneStore (nodes + components + props).
+                                    // S8 + S12: restore sparse SceneStore (nodes + components + props)
+                                    // and project live box/mesh/grab definitions for Late Join duplicates.
                                     if let Some(proto_snap) = snap_scene {
                                         let room_snap =
                                             alchemy_shared_sim::RoomSnapshot::from_proto(
                                                 &proto_snap,
                                             );
                                         shared.scene_store.replace_from_room_snapshot(&room_snap);
+                                        shared.sync_render_defs_from_scene_store();
                                     }
                                     // x00b3: fold live tip so EditCommit gaps converge.
                                     if snap_scene_rev != 0 {

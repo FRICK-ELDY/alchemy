@@ -161,6 +161,7 @@ pub fn spawn_edit_commit_subscriber(
                                 shared.mirror_duplicate_render_defs(&entity_map);
                             }
                         }
+                        shared.sync_render_defs_from_scene_store();
                     }
                     note_soft_lease_hint(&shared, &commit);
                     log::info!(

@@ -91,6 +91,16 @@ pub const MAX_FRAME_REMOVES: usize = 4096;
 pub const MAX_PRESENCE_ASSIGNMENTS: usize = USER_ROOT_SLOTS_MAX;
 /// Same DoS bound as Manifest entries / Frame upserts (x00b0).
 pub const MAX_SIM_STATE_ENTITIES: usize = MAX_MANIFEST_ENTRIES;
+/// Sparse `SceneSnapshot` node ceiling (same DoS bound as Manifest entries; S12).
+pub const MAX_SCENE_SNAPSHOT_NODES: usize = MAX_MANIFEST_ENTRIES;
+/// Sparse `SceneSnapshot` component ceiling (up to 8 components per node average; S12).
+pub const MAX_SCENE_SNAPSHOT_COMPONENTS: usize = MAX_MANIFEST_ENTRIES * 8;
+/// Sparse `SceneSnapshot` property ceilings (DoS amplification guard; S12).
+pub const MAX_SCENE_SNAPSHOT_PROPS_PER_ITEM: usize = 64;
+pub const MAX_SCENE_SNAPSHOT_TOTAL_PROPS: usize = 65_536;
+pub const MAX_SCENE_SNAPSHOT_PROP_BYTES: usize = 1_024;
+pub const MAX_SCENE_SNAPSHOT_BLAKE3_BYTES: usize = 32;
+pub const MAX_SCENE_SNAPSHOT_OP_CHAIN_HASH_BYTES: usize = 32;
 /// `VoiceReportClip` ceilings (x0149): 60 s ring @ 20 ms = 3000 frames + margin per stream.
 pub const MAX_VOICE_REPORT_STREAMS: usize = 64;
 pub const MAX_VOICE_REPORT_FRAMES_PER_STREAM: usize = 3_100;
@@ -270,6 +280,87 @@ pub fn check_manifest(manifest: &SceneManifest) -> Result<(), DecodeLimitError> 
     Ok(())
 }
 
+fn check_scene_snapshot_props(
+    props: &[crate::SceneSnapshotProp],
+    total_props: &mut usize,
+) -> Result<(), DecodeLimitError> {
+    check_count(
+        "scene_snapshot.item.props",
+        props.len(),
+        MAX_SCENE_SNAPSHOT_PROPS_PER_ITEM,
+    )?;
+    *total_props = total_props.saturating_add(props.len());
+    check_count(
+        "scene_snapshot.total_props",
+        *total_props,
+        MAX_SCENE_SNAPSHOT_TOTAL_PROPS,
+    )?;
+    for prop in props {
+        if let Some(ref v) = prop.value {
+            match v {
+                crate::scene_snapshot_prop::Value::BytesVal(b) => {
+                    check_bytes(
+                        "scene_snapshot.prop.bytes_val",
+                        b,
+                        MAX_SCENE_SNAPSHOT_PROP_BYTES,
+                    )?;
+                }
+                crate::scene_snapshot_prop::Value::Blake3Val(b) => {
+                    check_bytes(
+                        "scene_snapshot.prop.blake3_val",
+                        b,
+                        MAX_SCENE_SNAPSHOT_BLAKE3_BYTES,
+                    )?;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_scene_snapshot(snap: &crate::SceneSnapshot) -> Result<(), DecodeLimitError> {
+    if !snap.op_chain_hash.is_empty()
+        && snap.op_chain_hash.len() != MAX_SCENE_SNAPSHOT_OP_CHAIN_HASH_BYTES
+    {
+        if snap.op_chain_hash.len() > MAX_SCENE_SNAPSHOT_OP_CHAIN_HASH_BYTES {
+            return Err(DecodeLimitError::BytesTooLong {
+                field: "scene_snapshot.op_chain_hash",
+                len: snap.op_chain_hash.len(),
+                max: MAX_SCENE_SNAPSHOT_OP_CHAIN_HASH_BYTES,
+            });
+        }
+        return Err(DecodeLimitError::BytesTooShort {
+            field: "scene_snapshot.op_chain_hash",
+            len: snap.op_chain_hash.len(),
+            min: MAX_SCENE_SNAPSHOT_OP_CHAIN_HASH_BYTES,
+        });
+    }
+    check_count(
+        "scene_snapshot.nodes",
+        snap.nodes.len(),
+        MAX_SCENE_SNAPSHOT_NODES,
+    )?;
+    check_count(
+        "scene_snapshot.components",
+        snap.components.len(),
+        MAX_SCENE_SNAPSHOT_COMPONENTS,
+    )?;
+    check_count(
+        "scene_snapshot.duplicate_origins",
+        snap.duplicate_origins.len(),
+        MAX_SCENE_SNAPSHOT_NODES,
+    )?;
+    let mut total_props: usize = 0;
+    for node in &snap.nodes {
+        check_scene_snapshot_props(&node.props, &mut total_props)?;
+    }
+    for comp in &snap.components {
+        check_scene_snapshot_props(&comp.props, &mut total_props)?;
+    }
+    Ok(())
+}
+
 /// Post-decode Frame upserts / removes / ack-seq ceilings / holder range.
 pub fn check_frame(frame: &RenderFrame) -> Result<(), DecodeLimitError> {
     check_count("upserts", frame.upserts.len(), MAX_FRAME_UPSERTS)?;
@@ -279,6 +370,9 @@ pub fn check_frame(frame: &RenderFrame) -> Result<(), DecodeLimitError> {
         frame.acked_intent_seq.len(),
         USER_ROOT_SLOTS_MAX,
     )?;
+    if let Some(ref snap) = frame.scene_snapshot {
+        check_scene_snapshot(snap)?;
+    }
     let holder_max = USER_ROOT_SLOTS_MAX as u64;
     for e in &frame.upserts {
         if u64::from(e.holder) > holder_max {
@@ -292,11 +386,14 @@ pub fn check_frame(frame: &RenderFrame) -> Result<(), DecodeLimitError> {
     Ok(())
 }
 
-/// Post-decode SimState entity / string / holder ceilings (x00b0).
+/// Post-decode SimState entity / string / holder ceilings (x00b0 / S12).
 pub fn check_sim_state(state: &SimState) -> Result<(), DecodeLimitError> {
     check_str("protocol_pin", &state.protocol_pin, MAX_PROTOCOL_PIN_BYTES)?;
     check_str("room_id", &state.room_id, ROOM_ID_MAX_BYTES)?;
     check_count("entities", state.entities.len(), MAX_SIM_STATE_ENTITIES)?;
+    if let Some(ref snap) = state.scene_snapshot {
+        check_scene_snapshot(snap)?;
+    }
     check_bytes("host_sig", &state.host_sig, SIGNATURE_LENGTH)?;
     let holder_max = USER_ROOT_SLOTS_MAX as u64;
     for e in &state.entities {
@@ -884,5 +981,73 @@ mod tests {
             ..Default::default()
         };
         assert!(check_frame(&ok).is_ok());
+    }
+
+    #[test]
+    fn scene_snapshot_enforces_op_chain_hash_and_prop_ceilings() {
+        let bad_hash = RenderFrame {
+            scene_snapshot: Some(crate::SceneSnapshot {
+                op_chain_hash: vec![1u8; 16],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(matches!(
+            check_frame(&bad_hash),
+            Err(DecodeLimitError::BytesTooShort {
+                field: "scene_snapshot.op_chain_hash",
+                ..
+            })
+        ));
+
+        let too_many_props = RenderFrame {
+            scene_snapshot: Some(crate::SceneSnapshot {
+                nodes: vec![crate::SceneSnapshotNode {
+                    entity_id: 1,
+                    parent_entity_id: 0,
+                    props: (0..=MAX_SCENE_SNAPSHOT_PROPS_PER_ITEM)
+                        .map(|i| crate::SceneSnapshotProp {
+                            prop_key: i as u32,
+                            value: Some(crate::scene_snapshot_prop::Value::U32Val(1)),
+                        })
+                        .collect(),
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(matches!(
+            check_frame(&too_many_props),
+            Err(DecodeLimitError::TooManyEntries {
+                field: "scene_snapshot.item.props",
+                ..
+            })
+        ));
+
+        let oversize_bytes = SimState {
+            scene_snapshot: Some(crate::SceneSnapshot {
+                nodes: vec![crate::SceneSnapshotNode {
+                    entity_id: 1,
+                    parent_entity_id: 0,
+                    props: vec![crate::SceneSnapshotProp {
+                        prop_key: 1,
+                        value: Some(crate::scene_snapshot_prop::Value::BytesVal(vec![
+                            0u8;
+                            MAX_SCENE_SNAPSHOT_PROP_BYTES
+                                + 1
+                        ])),
+                    }],
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(matches!(
+            check_sim_state(&oversize_bytes),
+            Err(DecodeLimitError::BytesTooLong {
+                field: "scene_snapshot.prop.bytes_val",
+                ..
+            })
+        ));
     }
 }

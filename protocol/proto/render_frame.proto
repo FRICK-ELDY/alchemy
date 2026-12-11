@@ -40,6 +40,14 @@ message SceneSnapshot {
   bytes op_chain_hash = 3;
   repeated SceneSnapshotNode nodes = 4;
   repeated SceneSnapshotComponent components = 5;
+  // S12: Origin mapping for unsaved session-duplicated entities so both planned
+  // handover (SimState) and crash promotion (RenderFrame snapshot) preserve them.
+  repeated SimDuplicateOrigin duplicate_origins = 6;
+}
+
+message SimDuplicateOrigin {
+  uint32 entity_id = 1;
+  uint32 source_entity_id = 2;
 }
 
 message SceneSnapshotNode {

@@ -194,7 +194,7 @@ pub fn verify_sim_state(host_pub: &[u8], state: &SimState) -> Result<(), WireCry
         .map_err(|_| WireCryptoError::VerifyFailed)
 }
 
-/// True when a SimEntity has finite pose / delta / drot and a usable quat (x00b0).
+/// True when a SimEntity has finite pose / delta / drot / scale and a usable quat (x00b0 / S12).
 pub fn sim_entity_is_finite(e: &SimEntity) -> bool {
     e.x.is_finite()
         && e.y.is_finite()
@@ -209,6 +209,12 @@ pub fn sim_entity_is_finite(e: &SimEntity) -> bool {
         && e.drot_x.is_finite()
         && e.drot_y.is_finite()
         && e.drot_z.is_finite()
+        && e.sx.is_finite()
+        && e.sy.is_finite()
+        && e.sz.is_finite()
+        && e.sx >= 0.0
+        && e.sy >= 0.0
+        && e.sz >= 0.0
         && {
             let n2 = f64::from(e.qx * e.qx + e.qy * e.qy + e.qz * e.qz + e.qw * e.qw);
             n2.is_finite() && n2 > 1e-24
@@ -479,8 +485,12 @@ mod tests {
                 drot_z: 0.0,
                 holder: 0,
                 flags: 0,
+                sx: 1.0,
+                sy: 1.0,
+                sz: 1.0,
             }],
             host_sig: vec![],
+            scene_snapshot: None,
         };
         assert!(sim_state_entities_finite(&state));
         sign_sim_state(&key, &mut state);
@@ -530,9 +540,17 @@ mod tests {
             drot_z: 0.0,
             holder: 0,
             flags: 0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
         };
         assert!(sim_entity_is_finite(&e));
         e.dx = f32::NAN;
+        assert!(!sim_entity_is_finite(&e));
+        e.dx = 0.0;
+        e.sx = -1.0;
+        assert!(!sim_entity_is_finite(&e));
+        e.sx = f32::INFINITY;
         assert!(!sim_entity_is_finite(&e));
     }
 }
