@@ -84,7 +84,7 @@ pub enum SimStateImportKind {
 pub enum BootDecision {
     /// Start physics from this state (cold uses empty entities → Manifest path).
     Start {
-        state: Option<SimState>,
+        state: Option<Box<SimState>>,
         /// When true, callers must use Manifest cold start (never for crash unknown).
         cold_manifest: bool,
         /// `Some` only when `state` is `Some` (cold Manifest path leaves this `None`).
@@ -104,7 +104,7 @@ pub fn decide_boot(source: BootSource) -> BootDecision {
             import: None,
         },
         BootSource::Planned(state) => BootDecision::Start {
-            state: Some(state),
+            state: Some(Box::new(state)),
             cold_manifest: false,
             import: Some(SimStateImportKind::Planned),
         },
@@ -115,7 +115,7 @@ pub fn decide_boot(source: BootSource) -> BootDecision {
             if last_good.is_empty() {
                 match snapshot {
                     Some(state) => BootDecision::Start {
-                        state: Some(state_as_crash_pose_seed(state)),
+                        state: Some(Box::new(state_as_crash_pose_seed(state))),
                         cold_manifest: false,
                         import: Some(SimStateImportKind::CrashPoseOnly),
                     },
@@ -129,7 +129,7 @@ pub fn decide_boot(source: BootSource) -> BootDecision {
                 // Pose/velocity from last-good; readiness stays cold (CrashPoseOnly).
                 zero_entity_flags(&mut state);
                 BootDecision::Start {
-                    state: Some(state),
+                    state: Some(Box::new(state)),
                     cold_manifest: false,
                     import: Some(SimStateImportKind::CrashPoseOnly),
                 }
@@ -139,7 +139,7 @@ pub fn decide_boot(source: BootSource) -> BootDecision {
                 let mut state = approx_velocity_from_two_frames(a, b);
                 zero_entity_flags(&mut state);
                 BootDecision::Start {
-                    state: Some(state),
+                    state: Some(Box::new(state)),
                     cold_manifest: false,
                     import: Some(SimStateImportKind::CrashPoseOnly),
                 }

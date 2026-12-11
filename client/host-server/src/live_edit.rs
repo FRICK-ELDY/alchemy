@@ -921,20 +921,20 @@ impl LiveEditLedger {
         ) {
             return false;
         }
-        if entry.half_extent.is_finite() && entry.half_extent > 0.0 {
-            if !self
+        if entry.half_extent.is_finite()
+            && entry.half_extent > 0.0
+            && !self
                 .apply_set_field(
                     entry.entity_id,
                     edit_field_id::HALF_EXTENT,
                     PropValue::F32(entry.half_extent),
                 )
                 .is_success()
-            {
-                if !was_live {
-                    let _ = self.store.remove_node_sparse(entry.entity_id);
-                }
-                return false;
+        {
+            if !was_live {
+                let _ = self.store.remove_node_sparse(entry.entity_id);
             }
+            return false;
         }
         true
     }

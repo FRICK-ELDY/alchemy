@@ -726,7 +726,7 @@ fn apply_save(
         .map_err(|_| anyhow!("snapshot_cache Mutex poisoned"))?
         .upserts
         .iter()
-        .map(|e| (e.id, e.clone()))
+        .map(|e| (e.id, *e))
         .collect();
     let (tip, patches, saved_overlays) = {
         let led = live_edit
