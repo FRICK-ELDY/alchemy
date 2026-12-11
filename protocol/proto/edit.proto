@@ -39,7 +39,102 @@ message EditOp {
     EditSetComponentEnabled set_component_enabled = 8;
     // S11: subtree duplicate with deterministic host-allocated ID remap (additive).
     EditDuplicate duplicate = 9;
+    // S13: create empty/primitive node in live session (additive).
+    EditCreateNode create_node = 10;
+    // S13: restore logically deleted (trashed) node for Despawn Undo (additive).
+    EditRestoreFromTrash restore_from_trash = 11;
+    // S13: materialize a Drive subtree Prefab atomically (additive).
+    EditSpawnPrefab spawn_prefab = 12;
   }
+}
+
+message EditCreateNode {
+  // 0 = world root.
+  uint32 parent_entity_id = 1;
+  double x = 2;
+  double y = 3;
+  double z = 4;
+  double qx = 5;
+  double qy = 6;
+  double qz = 7;
+  double qw = 8;
+  double sx = 9;
+  double sy = 10;
+  double sz = 11;
+  // UTF-8 node display name (max 64 bytes, no ASCII control characters).
+  string name = 12;
+  uint32 flags = 13;
+  // Half-extent in meters (0.0 for Empty; > 0.0 for Box / Sphere primitives).
+  float half_extent = 14;
+  // See alchemy_protocol::primitive_kind (0 = Empty, 1 = Box, 2 = Sphere).
+  uint32 primitive_kind = 15;
+  // Host-assigned entity id in EditCommit (0 in client EditProposal).
+  uint32 new_entity_id = 16;
+}
+
+message EditRestoreFromTrash {
+  uint32 entity_id = 1;
+  // Expected parent entity id to restore under (0 = world root).
+  uint32 restore_parent_entity_id = 2;
+}
+
+message PrefabSpawnProp {
+  uint32 prop_key = 1;
+  oneof value {
+    bool bool_val = 2;
+    uint32 u32_val = 3;
+    float f32_val = 4;
+    bytes f32x3_val = 5;
+    bytes f32x4_val = 6;
+    bytes bytes_val = 7;
+    bytes blake3_val = 8;
+    uint32 entity_ref_val = 9;
+    uint64 component_ref_val = 10;
+  }
+}
+
+message PrefabSpawnNode {
+  uint32 local_entity_id = 1;
+  // 0 = root (attaches to EditSpawnPrefab.parent_entity_id).
+  uint32 parent_local_id = 2;
+  double x = 3;
+  double y = 4;
+  double z = 5;
+  double qx = 6;
+  double qy = 7;
+  double qz = 8;
+  double qw = 9;
+  double sx = 10;
+  double sy = 11;
+  double sz = 12;
+  // Optional 64-hex mesh blake3 (requires spawn_ticket when non-empty).
+  string blake3 = 13;
+  repeated PrefabSpawnProp props = 14;
+}
+
+message PrefabSpawnComponent {
+  uint64 local_component_id = 1;
+  uint32 owner_local_id = 2;
+  uint32 component_kind = 3;
+  bool enabled = 4;
+  repeated PrefabSpawnProp props = 5;
+}
+
+message EditSpawnPrefab {
+  // 0 = world root.
+  uint32 parent_entity_id = 1;
+  double offset_x = 2;
+  double offset_y = 3;
+  double offset_z = 4;
+  uint32 root_local_entity_id = 5;
+  repeated PrefabSpawnNode nodes = 6;
+  repeated PrefabSpawnComponent components = 7;
+  // Required whenever any node carries a non-empty blake3.
+  string spawn_ticket = 8;
+  // Host-assigned outputs in EditCommit (0 / empty in client EditProposal).
+  uint32 new_root_entity_id = 9;
+  repeated DuplicateEntityMapping entity_remap = 10;
+  repeated DuplicateComponentMapping component_remap = 11;
 }
 
 message DuplicateEntityMapping {

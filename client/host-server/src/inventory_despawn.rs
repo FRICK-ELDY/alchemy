@@ -321,7 +321,7 @@ pub fn prepare_despawn(
         .entries
         .iter()
         .any(|e| e.entity_id == entity_id);
-    let (is_overlay, is_session_dup, defer_overlay_delete) = {
+    let (is_overlay, is_session_dup, is_session_created, defer_overlay_delete) = {
         let led = live_edit
             .lock()
             .map_err(|_| DespawnPrepareError::Other(anyhow!("LiveEditLedger poisoned")))?;
@@ -332,11 +332,12 @@ pub fn prepare_despawn(
         }
         let is_ov = led.is_overlay_entity(entity_id);
         let is_dup = led.is_session_duplicate(entity_id);
+        let is_created = led.is_session_created(entity_id);
         // S12: if an overlay source still has unsaved live duplicates referencing it,
         // keep it in world-server's overlay until Save (`CanonicalHide` → `despawns`) so
         // `apply_save_duplicates` can verify provenance against pre-despawn `merged_entries`.
         let defer_ov = is_ov && led.has_live_duplicate_from_source(entity_id);
-        (is_ov && !defer_ov, is_dup, defer_ov)
+        (is_ov && !defer_ov, is_dup, is_created, defer_ov)
     };
 
     let compensate_entry = shared_scene
@@ -347,7 +348,7 @@ pub fn prepare_despawn(
         .find(|e| e.entity_id == entity_id)
         .cloned();
 
-    let effective_present = present || is_session_dup || defer_overlay_delete;
+    let effective_present = present || is_session_dup || is_session_created || defer_overlay_delete;
     match despawn_intent(effective_present, is_overlay)? {
         DespawnIntent::OverlayDelete => {
             // Presence not required — CAS success may precede install.

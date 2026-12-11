@@ -607,6 +607,69 @@ impl IntentSession {
             }),
         )
     }
+
+    /// Build a signed `EditProposal` CreateNode (S13; advances `control_seq`).
+    pub fn sign_edit_create_node(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        mut op: alchemy_protocol::EditCreateNode,
+    ) -> EditProposal {
+        op.new_entity_id = 0; // Host assigns new_entity_id; fail-closed if non-zero.
+        self.sign_single_edit_op(room_id, base_scene_rev, Op::CreateNode(op))
+    }
+
+    /// Build a signed `EditProposal` RestoreFromTrash (S13; advances `control_seq`).
+    pub fn sign_edit_restore_from_trash(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        entity_id: u32,
+        restore_parent_entity_id: u32,
+    ) -> EditProposal {
+        self.sign_single_edit_op(
+            room_id,
+            base_scene_rev,
+            Op::RestoreFromTrash(alchemy_protocol::EditRestoreFromTrash {
+                entity_id,
+                restore_parent_entity_id,
+            }),
+        )
+    }
+
+    /// Build a signed `EditProposal` SpawnPrefab (S13; advances `control_seq`).
+    pub fn sign_edit_spawn_prefab(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        mut op: alchemy_protocol::EditSpawnPrefab,
+    ) -> EditProposal {
+        op.new_root_entity_id = 0;
+        op.entity_remap.clear();
+        op.component_remap.clear();
+        self.sign_single_edit_op(room_id, base_scene_rev, Op::SpawnPrefab(op))
+    }
+
+    /// Build a signed multi-op atomic `EditProposal` batch (S13; advances `control_seq`).
+    pub fn sign_edit_batch(
+        &mut self,
+        room_id: &str,
+        base_scene_rev: u64,
+        ops: Vec<alchemy_protocol::EditOp>,
+    ) -> EditProposal {
+        self.control_seq = self.control_seq.saturating_add(1);
+        let mut p = EditProposal {
+            room_id: room_id.to_string(),
+            op_id: self.control_seq,
+            base_scene_rev,
+            session_pub: public_key_bytes(&self.key),
+            control_seq: self.control_seq,
+            ops,
+            sig: Vec::new(),
+        };
+        sign_edit_proposal(&self.key, &mut p);
+        p
+    }
 }
 
 impl Default for IntentSession {

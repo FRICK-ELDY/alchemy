@@ -492,6 +492,54 @@ impl SceneStore {
         }
     }
 
+    /// Restore a logically deleted (trashed) node back to `restore_parent` (`None` = root) (S13).
+    ///
+    /// Fail-closed:
+    /// - Missing node (e.g. GC'd) → `RejectedMissing`
+    /// - Already live (e.g. restored by another peer) → `RejectedStale`
+    /// - Missing / trashed / cyclic `restore_parent` → `RejectedMissing` / `RejectedCycle` / `RejectedInvalidId`
+    pub fn restore_from_trash_sparse(
+        &mut self,
+        entity_id: EntityId,
+        restore_parent: Option<EntityId>,
+        ts: OpTimestamp,
+    ) -> ApplyOutcome {
+        if !valid_spawn_id(entity_id) {
+            return ApplyOutcome::RejectedInvalidId;
+        }
+        if !ts.within_drift(self.max_lamport) {
+            return ApplyOutcome::RejectedClockDrift;
+        }
+        let Some(rec) = self.nodes.get(entity_id) else {
+            return ApplyOutcome::RejectedMissing;
+        };
+        if !self.is_trashed(entity_id) {
+            return ApplyOutcome::RejectedStale;
+        }
+        if ts <= rec.parent_ts {
+            return ApplyOutcome::RejectedStale;
+        }
+        if let Some(p) = restore_parent {
+            if !valid_parent_id(p) || p == entity_id {
+                return ApplyOutcome::RejectedInvalidId;
+            }
+            if !self.is_live(p) {
+                return ApplyOutcome::RejectedMissing;
+            }
+            if let Err(outcome) = self.cycle_check(entity_id, p) {
+                return outcome;
+            }
+        }
+        if let Some(rec) = self.nodes.get_mut(entity_id) {
+            rec.parent = restore_parent;
+            rec.parent_ts = ts;
+            self.note_lamport(ts);
+            ApplyOutcome::Applied
+        } else {
+            ApplyOutcome::RejectedMissing
+        }
+    }
+
     /// Compensate a failed multi-child evacuate (parent / parent_ts / max_lamport).
     fn restore_child_parents(
         &mut self,

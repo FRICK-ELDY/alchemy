@@ -17,8 +17,8 @@ defmodule AssetsWeb.DriveController do
   alias Assets.Prefab.Payload
   alias Assets.SpawnTicket
 
-  # Single-child put-back is tiny; headroom for a few TRS children without Plug.Parsers.
-  @json_body_limit 16_384
+  # Headroom for v2 subtree Prefabs (≤ 64 nodes / 256 components) without Plug.Parsers (S13).
+  @json_body_limit 65_536
 
   def index(conn, params) do
     parent_id =
@@ -55,8 +55,8 @@ defmodule AssetsWeb.DriveController do
 
   defp render_take_out(conn, sub, node_id, room_id) do
     case Drive.resolve_for_take_out(sub, node_id) do
-      {:ok, %{node: node, blobs: blobs}} ->
-        render_take_out_ok(conn, sub, room_id, node, blobs)
+      {:ok, %{node: node, blobs: blobs} = resolved} ->
+        render_take_out_ok(conn, sub, room_id, node, blobs, Map.get(resolved, :subtree))
 
       {:error, :not_found} ->
         conn |> put_status(:not_found) |> json(%{error: "not_found"})
@@ -75,11 +75,13 @@ defmodule AssetsWeb.DriveController do
     end
   end
 
-  defp render_take_out_ok(conn, sub, room_id, node, blobs) do
+  defp render_take_out_ok(conn, sub, room_id, node, blobs, subtree) do
     base = %{
       node: node_json(node),
       blobs: Enum.map(blobs, &blob_ref_json/1)
     }
+
+    base = if is_map(subtree), do: Map.put(base, :subtree, subtree), else: base
 
     case maybe_spawn_ticket(sub, room_id, blobs) do
       {:ok, nil} ->
@@ -185,6 +187,7 @@ defmodule AssetsWeb.DriveController do
   defp optional_room_id(_), do: nil
 
   defp maybe_spawn_ticket(_sub, nil, _blobs), do: {:ok, nil}
+  defp maybe_spawn_ticket(_sub, _room_id, []), do: {:ok, nil}
 
   defp maybe_spawn_ticket(sub, room_id, blobs) do
     blake3s = Enum.map(blobs, & &1.blake3)

@@ -112,6 +112,15 @@ pub const ACTION_TOGGLE_ATTACH_MENU: u16 = 4;
 pub const ACTION_ATTACH_MATERIAL: u16 = 5;
 pub const ACTION_ATTACH_LIGHT: u16 = 6;
 pub const ACTION_ATTACH_MENU_BG: u16 = 7;
+/// Node CRUD & subtree Prefab actions (S13).
+pub const ACTION_CREATE_EMPTY: u16 = 8;
+pub const ACTION_CREATE_BOX: u16 = 9;
+pub const ACTION_CREATE_SPHERE: u16 = 10;
+pub const ACTION_CREATE_LIGHT: u16 = 11;
+pub const ACTION_DELETE_NODE: u16 = 12;
+pub const ACTION_REPARENT_MODE: u16 = 13;
+pub const ACTION_REPARENT_ROOT: u16 = 14;
+pub const ACTION_SAVE_PREFAB: u16 = 15;
 
 /// Slot attribute IDs for [`InspectorSection::SlotAttr`].
 pub const SLOT_ATTR_POS: u16 = 0;

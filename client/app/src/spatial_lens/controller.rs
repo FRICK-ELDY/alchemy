@@ -273,9 +273,17 @@ impl SpatialLensController {
         self.fresh_pack = false;
     }
 
-    /// Finish inline Name editing (Desktop Enter/Esc or XR Virtual Keyboard Enter/Hide).
-    pub fn finish_name_edit(&mut self) {
-        self.state.finish_name_edit();
+    /// Finish inline Name editing (Desktop Enter or XR Virtual Keyboard Enter/Hide) and return
+    /// any pending `SetNodeField(NODE_NAME)` action (S13).
+    pub fn finish_name_edit(&mut self) -> Option<InspectorAction> {
+        let act = self.state.finish_name_edit();
+        self.fresh_pack = false;
+        act
+    }
+
+    /// Cancel inline Name editing (Esc) without emitting a network edit.
+    pub fn cancel_name_edit(&mut self) {
+        self.state.cancel_name_edit();
         self.fresh_pack = false;
     }
 
@@ -469,9 +477,11 @@ impl SpatialLensController {
         let rising = primary_down && !self.primary_was_down;
         self.primary_was_down = primary_down;
 
-        // Click outside the Lens: leave Name typing and close the Attach popup (I-1).
+        // Click outside the Lens: leave Name typing and close the Attach popup (I-1 / S13).
         if rising && panel_hit.is_none() {
-            self.state.finish_name_edit();
+            if let Some(act) = self.state.finish_name_edit() {
+                commands.push(SpatialLensCommand::Action(act));
+            }
             self.state.attach_menu_open = false;
         }
 
@@ -494,9 +504,9 @@ impl SpatialLensController {
                     if consumed {
                         return;
                     }
-                    if let Some(base_value) = self
-                        .state
-                        .scalar_value_for_binding(binding, frame, &pending)
+                    if let Some(base_value) =
+                        self.state
+                            .scalar_value_for_binding(binding, frame, &pending, &shared.epoch)
                     {
                         self.state.scalar_scrub = Some(InspectorScalarScrub {
                             field_binding: binding,
@@ -521,7 +531,7 @@ impl SpatialLensController {
                 return;
             }
         } else if self.state.scalar_scrub.is_some() {
-            if let Some(act) = self.state.finish_scalar_drag() {
+            if let Some(act) = self.state.finish_scalar_drag(&shared.epoch) {
                 commands.push(SpatialLensCommand::Action(act));
             }
         }

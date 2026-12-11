@@ -77,13 +77,16 @@ pub mod wire_aead;
 pub mod wire_crypto;
 
 pub use edit_field::{
-    blake3_hash_32, decode_color_rgba, decode_component_ref, decode_entity_ref, decode_f32,
-    decode_f64, decode_flags, decode_quat_f64, encode_color_rgba, encode_component_ref,
-    encode_entity_ref, encode_f32, encode_f64, encode_flags, encode_quat_f64, field_value_hash,
-    hash_blake3_hex, hash_color_rgba, hash_component_ref, hash_entity_ref, hash_f32, hash_f64,
-    hash_flags, hash_quat_f64, is_material_or_light_field_id, is_pos_field_id, is_rot_field_id,
-    is_scale_field_id, is_transform_field_id, known_field_id, pos_field_axis, scale_field_axis,
-    UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
+    blake3_hash_32, decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref,
+    decode_f32, decode_f64, decode_flags, decode_node_name, decode_quat_f64, encode_bool_u8,
+    encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32, encode_f64,
+    encode_flags, encode_node_name, encode_quat_f64, field_value_hash, hash_blake3_hex,
+    hash_color_rgba, hash_component_ref, hash_entity_ref, hash_f32, hash_f64, hash_flags,
+    hash_quat_f64, is_material_or_light_field_id, is_pos_field_id, is_rot_field_id,
+    is_scale_field_id, is_transform_field_id, is_valid_node_name, known_field_id, pos_field_axis,
+    scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS,
+    MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM, UNSET_FIELD_HASH,
+    UNSET_FIELD_HASH_DOMAIN,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
@@ -148,6 +151,10 @@ pub mod edit_field_id {
     /// Definition property mirrored in sparse `SceneStore` / `RoomSnapshot` (not live-editable
     /// via `EditSetField` until dynamic collider resize is implemented).
     pub const HALF_EXTENT: u32 = 7;
+    /// Node display name (UTF-8, ≤ 64 bytes, no ASCII control characters; S13).
+    pub const NODE_NAME: u32 = 8;
+    /// Node active toggle (`u8`: `0` = inactive, `1` = active; default `true`; S13).
+    pub const NODE_ACTIVE: u32 = 9;
 
     // --- Material component fields (R1-4; additive on EditSetField.field_id) ---
     /// Shader kind (`u32` LE: `0 = PBS`, `1 = Toon`).
@@ -158,6 +165,8 @@ pub mod edit_field_id {
     pub const MATERIAL_ROUGHNESS: u32 = 12;
     /// Emissive radiance (`4×f32` LE, Linear RGB + unused `w`).
     pub const MATERIAL_EMISSIVE_RGBA: u32 = 13;
+    /// Primitive node shape kind (`u32` LE: `0 = Empty`, `1 = Box`, `2 = Sphere`; S13).
+    pub const PRIMITIVE_KIND: u32 = 14;
 
     // --- Light component fields (R1-4; additive on EditSetField.field_id) ---
     /// Light kind (`u32` LE: `0 = None`, `1 = Directional`, `2 = Point`, `3 = Spot`).
@@ -178,6 +187,18 @@ pub mod edit_field_id {
     pub const SCALE_Y: u32 = 35;
     /// Scale Z (`f32` LE, `0.01..=100.0`).
     pub const SCALE_Z: u32 = 36;
+}
+
+/// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).
+pub mod primitive_kind {
+    pub const EMPTY: u32 = 0;
+    pub const BOX: u32 = 1;
+    pub const SPHERE: u32 = 2;
+
+    #[inline]
+    pub const fn is_valid(kind: u32) -> bool {
+        matches!(kind, EMPTY | BOX | SPHERE)
+    }
 }
 
 /// Wire `Entity.holder`: nobody holds the entity.

@@ -284,4 +284,78 @@ defmodule AssetsWeb.DriveControllerTest do
 
     assert %{"error" => "missing_auth_token"} = json_response(conn, 401)
   end
+
+  test "put_back + take_out round-trips v2 subtree prefab with light and no mesh blobs", %{
+    conn: conn,
+    signer: signer
+  } do
+    subtree = %{
+      "root_entity_id" => 10,
+      "nodes" => [
+        %{
+          "entity_id" => 10,
+          "parent" => nil,
+          "trs" => %{
+            "translation" => [0.0, 0.0, 0.0],
+            "rotation" => [0.0, 0.0, 0.0, 1.0],
+            "scale" => [1.0, 1.0, 1.0]
+          },
+          "props" => [
+            %{"prop_key" => 8, "type" => "bytes", "value" => Base.encode64("EmptyRoot")}
+          ]
+        },
+        %{
+          "entity_id" => 11,
+          "parent" => 10,
+          "trs" => %{
+            "translation" => [0.0, 1.0, 0.0],
+            "rotation" => [0.0, 0.0, 0.0, 1.0],
+            "scale" => [1.0, 1.0, 1.0]
+          },
+          "props" => [
+            %{"prop_key" => 7, "type" => "f32", "value" => 0.5},
+            %{"prop_key" => 14, "type" => "u32", "value" => 1}
+          ]
+        }
+      ],
+      "components" => [
+        %{
+          "component_id" => 2001,
+          "owner" => 11,
+          "kind" => 2,
+          "enabled" => true,
+          "props" => [%{"prop_key" => 22, "type" => "f32", "value" => 8.0}]
+        }
+      ]
+    }
+
+    put_conn =
+      conn
+      |> TestAuthHelpers.put_auth(signer, @sub_a)
+      |> put_req_header("content-type", "application/json")
+      |> post(
+        "/api/v1/drive/put_back",
+        Jason.encode!(%{
+          name: "LampRig",
+          payload: %{schema_version: 2, children: [], subtree: subtree}
+        })
+      )
+
+    %{"node" => %{"node_id" => node_id, "kind" => "prefab"}} = json_response(put_conn, 200)
+
+    out_conn =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, @sub_a)
+      |> put_req_header("content-type", "application/json")
+      |> post(
+        "/api/v1/drive/take_out",
+        Jason.encode!(%{node_id: node_id, room_id: "room_other"})
+      )
+
+    body = json_response(out_conn, 200)
+    assert body["blobs"] == []
+    assert body["subtree"]["root_entity_id"] == 10
+    assert length(body["subtree"]["nodes"]) == 2
+    assert length(body["subtree"]["components"]) == 1
+  end
 end

@@ -739,6 +739,8 @@ pub struct SharedState {
     pub duplicate_requests: Mutex<Vec<u32>>,
     /// Queued XR Spatial Lens commands drained by the Zenoh-owning App loop (S10).
     pub spatial_lens_commands: Mutex<Vec<crate::spatial_lens::SpatialLensCommand>>,
+    /// CreateNode op_ids that should auto-attach a Light component upon host EditCommit (S13).
+    pub pending_light_attach_ops: Mutex<HashSet<u64>>,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
     /// Keyed by `local_user_root` id so Presence races cannot serve a stale anchor.
     pub(crate) eye_pose_cache: Mutex<Option<(u32, EntityPose)>>,
@@ -1599,6 +1601,9 @@ impl SharedState {
         if let Ok(mut cmds) = self.spatial_lens_commands.lock() {
             cmds.clear();
         }
+        if let Ok(mut ops) = self.pending_light_attach_ops.lock() {
+            ops.clear();
+        }
     }
 
     /// Local actor id hashed from the active Room Token `sub`, or `0` if not signed in.
@@ -1680,6 +1685,83 @@ impl SharedState {
                 }
             }
             meshes.extend(to_add);
+        }
+    }
+
+    /// Mirror render definitions (`box_defs`) for an accepted `EditCreateNode` (S13).
+    pub fn mirror_created_node_render_def(&self, entity_id: u32, half_extent: f32, flags: u32) {
+        if entity_id == 0 || !(half_extent.is_finite() && half_extent > 0.0) {
+            return;
+        }
+        if let Ok(mut slot) = self.box_defs.lock() {
+            let mut next = (**slot).clone();
+            next.half_extents.insert(entity_id, half_extent);
+            if alchemy_protocol::scene_entry_grabbable(flags) {
+                next.grabbable.insert(entity_id);
+            }
+            *slot = Arc::new(next);
+        }
+    }
+
+    /// Mirror render definitions (`box_defs` / `scene_meshes`) for an accepted `EditSpawnPrefab` (S13).
+    pub fn mirror_spawn_prefab_render_defs(&self, p: &alchemy_protocol::EditSpawnPrefab) {
+        let remap: HashMap<u32, u32> = p
+            .entity_remap
+            .iter()
+            .map(|m| (m.old_entity_id, m.new_entity_id))
+            .collect();
+        if remap.is_empty() {
+            return;
+        }
+        if let Ok(mut slot) = self.box_defs.lock() {
+            let mut next = (**slot).clone();
+            let mut changed = false;
+            for n in &p.nodes {
+                let Some(&new_id) = remap.get(&n.local_entity_id) else {
+                    continue;
+                };
+                if new_id == 0 || !n.blake3.is_empty() {
+                    continue;
+                }
+                let mut he = 0.0f32;
+                let mut flags = 0u32;
+                for prop in &n.props {
+                    match (prop.prop_key, prop.value.as_ref()) {
+                        (
+                            alchemy_protocol::edit_field_id::HALF_EXTENT,
+                            Some(alchemy_protocol::prefab_spawn_prop::Value::F32Val(v)),
+                        ) => he = *v,
+                        (
+                            alchemy_protocol::edit_field_id::FLAGS,
+                            Some(alchemy_protocol::prefab_spawn_prop::Value::U32Val(v)),
+                        ) => flags = *v,
+                        _ => {}
+                    }
+                }
+                if he.is_finite() && he > 0.0 {
+                    next.half_extents.insert(new_id, he);
+                    if alchemy_protocol::scene_entry_grabbable(flags) {
+                        next.grabbable.insert(new_id);
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                *slot = Arc::new(next);
+            }
+        }
+        if let Ok(mut meshes) = self.scene_meshes.lock() {
+            for n in &p.nodes {
+                if n.blake3.len() != 64 {
+                    continue;
+                }
+                let Some(&new_id) = remap.get(&n.local_entity_id) else {
+                    continue;
+                };
+                if new_id != 0 && !meshes.iter().any(|(id, _)| *id == new_id) {
+                    meshes.push((new_id, n.blake3.to_ascii_lowercase()));
+                }
+            }
         }
     }
 

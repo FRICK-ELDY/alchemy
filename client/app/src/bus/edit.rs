@@ -24,13 +24,32 @@ use crate::scene::SharedState;
 
 const EDIT_GAP_SNAPSHOT_COOLDOWN: Duration = Duration::from_millis(500);
 
+/// True only when `commit.author_session_pub` matches this client's bound Intent session key.
+///
+/// Prevents another peer's commit with the same per-client `op_id` (`control_seq`) from
+/// accidentally consuming our local `undo_stack` or `pending_light_attach_ops` entries.
+fn is_local_commit_author(shared: &SharedState, commit: &EditCommit) -> bool {
+    if commit.author_session_pub.len() != 32 {
+        return false;
+    }
+    let Ok(gate) = shared.intent_session.lock() else {
+        return false;
+    };
+    let Some(intent) = gate.as_ref() else {
+        return false;
+    };
+    commit.author_session_pub.as_slice() == intent.session_pub().as_slice()
+}
+
 fn note_undo_commit(shared: &SharedState, commit: &EditCommit, accepted: bool) {
     use crate::spatial_lens::undo_stack::UndoFlightKind;
-    let kind = shared
-        .undo_stack
-        .lock()
-        .ok()
-        .and_then(|mut s| s.resolve_in_flight(commit.op_id, accepted, commit.reject_reason));
+    if !is_local_commit_author(shared, commit) {
+        return;
+    }
+    let kind = shared.undo_stack.lock().ok().and_then(|mut s| {
+        s.resolve_pending_origin(commit);
+        s.resolve_in_flight_commit(commit, accepted)
+    });
     let Some(kind) = kind else {
         return;
     };
@@ -44,6 +63,9 @@ fn note_undo_commit(shared: &SharedState, commit: &EditCommit, accepted: bool) {
         match commit.reject_reason {
             alchemy_protocol::edit_reject::STALE_PRECONDITION => {
                 format!("{verb} conflict (modified by peer)")
+            }
+            alchemy_protocol::edit_reject::NOT_FOUND => {
+                format!("{verb} unavailable (removed or expired)")
             }
             alchemy_protocol::edit_reject::AUTH => {
                 format!("{verb} forbidden (locked or view-only)")
@@ -64,6 +86,40 @@ fn note_soft_lease_hint(shared: &SharedState, commit: &EditCommit) {
         return;
     };
     table.note_commit(commit, Instant::now());
+}
+
+/// Auto-attach a Light component when a `+L` (`CreateNode { attach_light: true }`) commits (S13).
+fn note_pending_light_attach(shared: &SharedState, session: &zenoh::Session, commit: &EditCommit) {
+    if !is_local_commit_author(shared, commit) {
+        return;
+    }
+    let should_attach = shared
+        .pending_light_attach_ops
+        .lock()
+        .ok()
+        .is_some_and(|mut ops| ops.remove(&commit.op_id));
+    if !should_attach || !commit.accepted {
+        return;
+    }
+    if let Some(alchemy_protocol::edit_op::Op::CreateNode(c)) =
+        commit.ops.first().and_then(|o| o.op.as_ref())
+    {
+        if c.new_entity_id != 0 {
+            let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id();
+            if let Err(err) = crate::spatial_lens::inspector_edit::publish_attach_component(
+                shared,
+                session,
+                c.new_entity_id,
+                cid,
+                alchemy_shared_sim::ComponentKind::Light,
+            ) {
+                log::warn!(
+                    "auto-attach Light failed for entity {}: {err:#}",
+                    c.new_entity_id
+                );
+            }
+        }
+    }
 }
 
 /// Subscribe to `…/edit` and decode host `EditCommit` envelopes (proposals ignored via AEAD kind).
@@ -148,17 +204,29 @@ pub fn spawn_edit_commit_subscriber(
                         &commit,
                         is_new_rev,
                     );
+                    note_pending_light_attach(&shared, &session, &commit);
                     if is_new_rev && applied {
                         for edit_op in &commit.ops {
-                            if let Some(alchemy_protocol::edit_op::Op::Duplicate(ref d)) =
-                                edit_op.op
-                            {
-                                let entity_map: Vec<(u32, u32)> = d
-                                    .entity_remap
-                                    .iter()
-                                    .map(|m| (m.old_entity_id, m.new_entity_id))
-                                    .collect();
-                                shared.mirror_duplicate_render_defs(&entity_map);
+                            match edit_op.op.as_ref() {
+                                Some(alchemy_protocol::edit_op::Op::Duplicate(d)) => {
+                                    let entity_map: Vec<(u32, u32)> = d
+                                        .entity_remap
+                                        .iter()
+                                        .map(|m| (m.old_entity_id, m.new_entity_id))
+                                        .collect();
+                                    shared.mirror_duplicate_render_defs(&entity_map);
+                                }
+                                Some(alchemy_protocol::edit_op::Op::CreateNode(c)) => {
+                                    shared.mirror_created_node_render_def(
+                                        c.new_entity_id,
+                                        c.half_extent,
+                                        c.flags,
+                                    );
+                                }
+                                Some(alchemy_protocol::edit_op::Op::SpawnPrefab(p)) => {
+                                    shared.mirror_spawn_prefab_render_defs(p);
+                                }
+                                _ => {}
                             }
                         }
                         shared.sync_render_defs_from_scene_store();
@@ -184,6 +252,11 @@ pub fn spawn_edit_commit_subscriber(
                     note_save_commit(&shared, &commit, false);
                     note_spawn_commit(&shared, &commit, false);
                     note_undo_commit(&shared, &commit, false);
+                    if is_local_commit_author(&shared, &commit) {
+                        if let Ok(mut ops) = shared.pending_light_attach_ops.lock() {
+                            ops.remove(&commit.op_id);
+                        }
+                    }
                     apply_edit_commit_to_mirror(
                         &shared.scene_store,
                         &shared.pending_edits,
@@ -466,6 +539,97 @@ pub(crate) fn apply_edit_commit_to_mirror(
                                 &entity_map,
                                 &component_map,
                                 alchemy_shared_sim::ExternalRefPolicy::Keep,
+                                ts,
+                            ) {
+                                if alchemy_shared_sim::apply_duplicate_plan_sparse(store, &plan) {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    Op::CreateNode(c) => {
+                        if c.new_entity_id != 0 {
+                            let parent = (c.parent_entity_id != 0).then_some(c.parent_entity_id);
+                            if store
+                                .apply_sparse(CrdtOp::SpawnNode {
+                                    ts,
+                                    node: c.new_entity_id,
+                                    parent,
+                                })
+                                .is_success()
+                            {
+                                changed = true;
+                                let _ = store.apply_sparse(CrdtOp::SetProperty {
+                                    ts,
+                                    node: c.new_entity_id,
+                                    prop_key: alchemy_protocol::edit_field_id::FLAGS,
+                                    value: alchemy_shared_sim::PropValue::U32(c.flags),
+                                });
+                                let _ = store.apply_sparse(CrdtOp::SetProperty {
+                                    ts,
+                                    node: c.new_entity_id,
+                                    prop_key: alchemy_protocol::edit_field_id::PRIMITIVE_KIND,
+                                    value: alchemy_shared_sim::PropValue::U32(c.primitive_kind),
+                                });
+                                let _ = store.apply_sparse(CrdtOp::SetProperty {
+                                    ts,
+                                    node: c.new_entity_id,
+                                    prop_key: alchemy_protocol::edit_field_id::NODE_ACTIVE,
+                                    value: alchemy_shared_sim::PropValue::Bool(true),
+                                });
+                                if c.half_extent > 0.0 && c.half_extent.is_finite() {
+                                    let _ = store.apply_sparse(CrdtOp::SetProperty {
+                                        ts,
+                                        node: c.new_entity_id,
+                                        prop_key: alchemy_protocol::edit_field_id::HALF_EXTENT,
+                                        value: alchemy_shared_sim::PropValue::F32(c.half_extent),
+                                    });
+                                }
+                                if !c.name.is_empty() {
+                                    let _ = store.apply_sparse(CrdtOp::SetProperty {
+                                        ts,
+                                        node: c.new_entity_id,
+                                        prop_key: alchemy_protocol::edit_field_id::NODE_NAME,
+                                        value: alchemy_shared_sim::PropValue::Bytes(
+                                            c.name.as_bytes().to_vec(),
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    Op::RestoreFromTrash(r) => {
+                        let parent =
+                            (r.restore_parent_entity_id != 0).then_some(r.restore_parent_entity_id);
+                        if store
+                            .restore_from_trash_sparse(r.entity_id, parent, ts)
+                            .is_success()
+                        {
+                            changed = true;
+                        }
+                    }
+                    Op::SpawnPrefab(p) => {
+                        let entity_map: Vec<(u32, u32)> = p
+                            .entity_remap
+                            .iter()
+                            .map(|m| (m.old_entity_id, m.new_entity_id))
+                            .collect();
+                        let component_map: Vec<(u64, u64)> = p
+                            .component_remap
+                            .iter()
+                            .map(|m| (m.old_component_id, m.new_component_id))
+                            .collect();
+                        if let Some(doc) =
+                            alchemy_shared_sim::subtree_prefab_from_edit_spawn_prefab(p)
+                        {
+                            let new_root_parent =
+                                (p.parent_entity_id != 0).then_some(p.parent_entity_id);
+                            if let Some(plan) = alchemy_shared_sim::remap_subtree_with_fixed_map(
+                                &doc.prefab,
+                                Some(new_root_parent),
+                                &entity_map,
+                                &component_map,
+                                alchemy_shared_sim::ExternalRefPolicy::Clear,
                                 ts,
                             ) {
                                 if alchemy_shared_sim::apply_duplicate_plan_sparse(store, &plan) {
@@ -824,5 +988,128 @@ mod tests {
         assert_eq!(snap.property(20, 9001), Some(&PropValue::EntityRef(21)));
         assert_eq!(snap.property(21, 9002), Some(&PropValue::ComponentRef(200)));
         assert_eq!(snap.property(10, 9001), Some(&PropValue::EntityRef(11)));
+    }
+
+    #[test]
+    fn s13_mirror_applies_create_node_despawn_restore_and_spawn_prefab() {
+        let scene_store = SceneStoreSnapshot::default();
+        let pending_edits = Mutex::new(PendingEditOverlay::default());
+
+        // 1) CreateNode commits entity 50.
+        let c1 = EditCommit {
+            op_id: 1,
+            accepted: true,
+            scene_rev: 1,
+            ops: vec![EditOp {
+                op: Some(Op::CreateNode(alchemy_protocol::EditCreateNode {
+                    parent_entity_id: 0,
+                    name: "CreatedBox".into(),
+                    flags: alchemy_protocol::SCENE_FLAG_GRABBABLE,
+                    half_extent: 0.25,
+                    primitive_kind: alchemy_protocol::primitive_kind::BOX,
+                    new_entity_id: 50,
+                    ..Default::default()
+                })),
+            }],
+            ..Default::default()
+        };
+        assert!(apply_edit_commit_to_mirror(
+            &scene_store,
+            &pending_edits,
+            &c1,
+            true
+        ));
+        assert!(scene_store.load().is_live(50));
+        assert_eq!(
+            scene_store.load().property(50, edit_field_id::NODE_NAME),
+            Some(&PropValue::Bytes(b"CreatedBox".to_vec()))
+        );
+
+        // 2) Despawn moves 50 to Trash, then RestoreFromTrash brings 50 back live.
+        let c2 = EditCommit {
+            op_id: 2,
+            accepted: true,
+            scene_rev: 2,
+            ops: vec![EditOp {
+                op: Some(Op::Despawn(alchemy_protocol::EditDespawn { entity_id: 50 })),
+            }],
+            ..Default::default()
+        };
+        assert!(apply_edit_commit_to_mirror(
+            &scene_store,
+            &pending_edits,
+            &c2,
+            true
+        ));
+        assert!(!scene_store.load().is_live(50));
+
+        let c3 = EditCommit {
+            op_id: 3,
+            accepted: true,
+            scene_rev: 3,
+            ops: vec![EditOp {
+                op: Some(Op::RestoreFromTrash(
+                    alchemy_protocol::EditRestoreFromTrash {
+                        entity_id: 50,
+                        restore_parent_entity_id: 0,
+                    },
+                )),
+            }],
+            ..Default::default()
+        };
+        assert!(apply_edit_commit_to_mirror(
+            &scene_store,
+            &pending_edits,
+            &c3,
+            true
+        ));
+        assert!(scene_store.load().is_live(50));
+
+        // 3) SpawnPrefab mirrors remapped subtree with ExternalRefPolicy::Clear.
+        let mut src = SceneStore::new();
+        let ts = OpTimestamp::new(1, 1);
+        assert!(src
+            .apply_sparse(CrdtOp::SpawnNode {
+                node: 10,
+                parent: None,
+                ts
+            })
+            .is_success());
+        assert!(src
+            .apply_sparse(CrdtOp::SetProperty {
+                node: 10,
+                prop_key: 9001,
+                value: PropValue::EntityRef(999),
+                ts,
+            })
+            .is_success());
+        let doc = alchemy_shared_sim::export_subtree_prefab_document(&src, 10, |_| {
+            Some(alchemy_shared_sim::PrefabNodeTrs::default())
+        })
+        .expect("export doc");
+        let mut sp = doc.to_edit_spawn_prefab(50, [0.0, 0.0, 0.0], String::new());
+        sp.new_root_entity_id = 60;
+        sp.entity_remap = vec![alchemy_protocol::DuplicateEntityMapping {
+            old_entity_id: 10,
+            new_entity_id: 60,
+        }];
+        let c4 = EditCommit {
+            op_id: 4,
+            accepted: true,
+            scene_rev: 4,
+            ops: vec![EditOp {
+                op: Some(Op::SpawnPrefab(sp)),
+            }],
+            ..Default::default()
+        };
+        assert!(apply_edit_commit_to_mirror(
+            &scene_store,
+            &pending_edits,
+            &c4,
+            true
+        ));
+        let snap = scene_store.load();
+        assert_eq!(snap.parent(60), Some(50));
+        assert_eq!(snap.property(60, 9001), Some(&PropValue::EntityRef(0)));
     }
 }

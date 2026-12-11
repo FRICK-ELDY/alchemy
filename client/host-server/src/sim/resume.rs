@@ -204,9 +204,23 @@ impl PhysicsWorld {
                 let inv_mass = if can_grab { 1.0 } else { 0.0 };
                 let xf = xf_at(pos, rot, scale, inv_mass);
                 let _ = self.world.curr.set_transform(h.row_id, xf);
-                self.world.curr.colliders[h.row_id as usize] = ColliderShape {
-                    shape_type: ColliderShape::BOX,
-                    extents: [he, he, he],
+                let is_sphere = store
+                    .property(eid, alchemy_protocol::edit_field_id::PRIMITIVE_KIND)
+                    .is_some_and(|v| {
+                        *v == alchemy_shared_sim::PropValue::U32(
+                            alchemy_protocol::primitive_kind::SPHERE,
+                        )
+                    });
+                self.world.curr.colliders[h.row_id as usize] = if is_sphere {
+                    ColliderShape {
+                        shape_type: ColliderShape::SPHERE,
+                        extents: [he, he, he],
+                    }
+                } else {
+                    ColliderShape {
+                        shape_type: ColliderShape::BOX,
+                        extents: [he, he, he],
+                    }
                 };
                 let mut mask = ReadinessMask(
                     ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
@@ -219,6 +233,16 @@ impl PhysicsWorld {
                 self.boxes.entity_ids.push(eid);
                 self.boxes.grabbable.push(can_grab);
                 self.boxes.half_extents.push(he);
+                h
+            } else if !alchemy_protocol::scene_entry_is_user_root(eid) {
+                let h = self.world.curr.alloc_row();
+                let xf = xf_at(pos, rot, scale, 0.0);
+                let _ = self.world.curr.set_transform(h.row_id, xf);
+                self.world.curr.colliders[h.row_id as usize] = ColliderShape::default();
+                self.world.curr.readiness[h.row_id as usize] =
+                    ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
+                self.world.curr.owner_scope[h.row_id as usize] = eid;
+                self.empty_nodes.insert(eid);
                 h
             } else {
                 continue;

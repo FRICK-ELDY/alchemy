@@ -1611,7 +1611,13 @@ impl XrFrameCore {
                             if let PressResult::Consumed(Some(ev)) =
                                 self.lens_keyboard.press(kb_hit.px, kb_hit.py)
                             {
-                                self.apply_lens_keyboard_event(ev);
+                                if let Some(act) = self.apply_lens_keyboard_event(ev) {
+                                    if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                                        q.push(crate::spatial_lens::SpatialLensCommand::Action(
+                                            act,
+                                        ));
+                                    }
+                                }
                             }
                         }
                         let len = (kb_hit.t - LASER_TIP_GAP).max(0.01);
@@ -1976,13 +1982,22 @@ impl XrFrameCore {
         }
     }
 
-    /// Route an XR Virtual Keyboard event into the shared [`SpatialLensController`] Name editor (S10).
-    fn apply_lens_keyboard_event(&mut self, ev: KeyboardEvent) {
+    /// Route an XR Virtual Keyboard event into the shared [`SpatialLensController`] Name editor (S10 / S13).
+    fn apply_lens_keyboard_event(
+        &mut self,
+        ev: KeyboardEvent,
+    ) -> Option<crate::spatial_lens::InspectorAction> {
         match ev {
-            KeyboardEvent::Text(text) => self.lens.on_text_input(&text),
-            KeyboardEvent::Backspace => self.lens.on_backspace(),
+            KeyboardEvent::Text(text) => {
+                self.lens.on_text_input(&text);
+                None
+            }
+            KeyboardEvent::Backspace => {
+                self.lens.on_backspace();
+                None
+            }
             KeyboardEvent::Enter | KeyboardEvent::Hide => self.lens.finish_name_edit(),
-            KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => {}
+            KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => None,
         }
     }
 

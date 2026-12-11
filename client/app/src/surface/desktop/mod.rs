@@ -717,11 +717,12 @@ impl App {
         // `Some(ok)` = grabbing, `ok` = item enabled.
         let grab_save = self.held_grab.map(|g| {
             !self.ui.state.inventory_blocked()
-                && self
-                    .shared
-                    .scene_meshes()
-                    .iter()
-                    .any(|(id, b)| *id == g.entity_id && b.len() == 64)
+                && (self.shared.scene_store.load().is_live(g.entity_id)
+                    || self
+                        .shared
+                        .scene_meshes()
+                        .iter()
+                        .any(|(id, b)| *id == g.entity_id && b.len() == 64))
         });
         let grab_duplicate = self.held_grab.map(|_| self.ui.state.room_save_live());
         let (can_undo, can_redo) = self
@@ -1025,12 +1026,21 @@ impl App {
             return;
         }
         self.ui.state.scene_meshes = self.shared.scene_meshes();
-        log::info!("context Save put_back begin entity={entity_id}");
-        match inventory_flow::run_put_back_for_entities_result(
-            &mut self.ui,
-            &self.shared,
-            &[entity_id],
-        ) {
+        log::info!("context Save subtree prefab begin entity={entity_id}");
+        let save_res = if self.shared.scene_store.load().is_live(entity_id) {
+            inventory_flow::run_put_back_subtree_prefab_result(
+                &mut self.ui,
+                &self.shared,
+                entity_id,
+            )
+        } else {
+            inventory_flow::run_put_back_for_entities_result(
+                &mut self.ui,
+                &self.shared,
+                &[entity_id],
+            )
+        };
+        match save_res {
             Ok(msg) => {
                 log::info!("context Save put_back ok: {msg}");
                 self.context_radial.set_status(msg);
@@ -1605,7 +1615,7 @@ impl App {
     }
 
     /// Dispatch a device-agnostic [`SpatialLensCommand`] (Desktop direct or XR queued · S10).
-    fn dispatch_spatial_lens_command(&self, cmd: SpatialLensCommand) {
+    fn dispatch_spatial_lens_command(&mut self, cmd: SpatialLensCommand) {
         match cmd {
             SpatialLensCommand::Action(action) => self.dispatch_inspector_action(action),
             SpatialLensCommand::VolatilePosScrub { scrub, preview_xyz } => {
@@ -1629,8 +1639,16 @@ impl App {
         }
     }
 
-    /// Dispatch a pure [`InspectorAction`] to the S6 signed edit publisher (S7).
-    fn dispatch_inspector_action(&self, action: InspectorAction) {
+    /// Dispatch a pure [`InspectorAction`] to the S6 / S13 signed edit publisher or Drive Prefab save.
+    fn dispatch_inspector_action(&mut self, action: InspectorAction) {
+        if let InspectorAction::SaveSubtreePrefab { root_entity_id } = action {
+            let _ = inventory_flow::run_put_back_subtree_prefab_result(
+                &mut self.ui,
+                &self.shared,
+                root_entity_id,
+            );
+            return;
+        }
         let Some(ref zenoh) = self.zenoh else {
             return;
         };
@@ -1716,6 +1734,99 @@ impl App {
                 }
                 res
             }
+            InspectorAction::CreateNode {
+                parent_entity_id,
+                name,
+                primitive_kind,
+                attach_light,
+            } => {
+                let (half_extent, flags) =
+                    if primitive_kind == alchemy_protocol::primitive_kind::EMPTY {
+                        (0.0_f32, 0u32)
+                    } else {
+                        (0.25_f32, alchemy_protocol::SCENE_FLAG_GRABBABLE)
+                    };
+                let spawn_pos = self
+                    .shared
+                    .eye_pose_cache
+                    .lock()
+                    .ok()
+                    .and_then(|g| {
+                        g.as_ref()
+                            .map(|(_, p)| [p.x as f64, (p.y as f64).max(0.8), (p.z as f64) - 1.5])
+                    })
+                    .unwrap_or([0.0, 1.2, -1.5]);
+                let op = alchemy_protocol::EditCreateNode {
+                    parent_entity_id,
+                    name,
+                    flags,
+                    x: spawn_pos[0],
+                    y: spawn_pos[1],
+                    z: spawn_pos[2],
+                    qx: 0.0,
+                    qy: 0.0,
+                    qz: 0.0,
+                    qw: 1.0,
+                    sx: 1.0,
+                    sy: 1.0,
+                    sz: 1.0,
+                    half_extent,
+                    primitive_kind,
+                    new_entity_id: 0,
+                };
+                let res = crate::spatial_lens::inspector_edit::publish_create_node(
+                    &self.shared,
+                    zenoh,
+                    op,
+                );
+                if let Ok(op_id) = res {
+                    if attach_light {
+                        if let Ok(mut pending) = self.shared.pending_light_attach_ops.lock() {
+                            pending.insert(op_id);
+                        }
+                    }
+                }
+                res
+            }
+            InspectorAction::DeleteNode { entity_id } => {
+                crate::spatial_lens::inspector_edit::publish_despawn_node(
+                    &self.shared,
+                    zenoh,
+                    entity_id,
+                )
+            }
+            InspectorAction::ReparentNode {
+                child_entity_id,
+                new_parent_entity_id,
+            } => crate::spatial_lens::inspector_edit::publish_reparent_node(
+                &self.shared,
+                zenoh,
+                child_entity_id,
+                new_parent_entity_id,
+            ),
+            InspectorAction::SetNodeRotation {
+                entity_id,
+                before_quat,
+                after_quat,
+            } => crate::spatial_lens::inspector_edit::publish_set_node_rotation(
+                &self.shared,
+                zenoh,
+                entity_id,
+                before_quat,
+                after_quat,
+            ),
+            InspectorAction::SetNodeScaleAxis {
+                entity_id,
+                field_id,
+                before,
+                after,
+            } => crate::spatial_lens::inspector_edit::publish_set_node_scale(
+                &self.shared,
+                zenoh,
+                entity_id,
+                &[(field_id, before, after)],
+            ),
+            InspectorAction::SaveSubtreePrefab { .. } => unreachable!(),
         };
         if let Err(err) = res {
             log::warn!("inspector edit publish failed: {err}");
@@ -2620,8 +2731,13 @@ impl ApplicationHandler for App {
                         && self.lens.is_editing_name()
                     {
                         match code {
-                            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape => {
-                                self.lens.finish_name_edit();
+                            KeyCode::Enter | KeyCode::NumpadEnter => {
+                                if let Some(act) = self.lens.finish_name_edit() {
+                                    self.dispatch_inspector_action(act);
+                                }
+                            }
+                            KeyCode::Escape => {
+                                self.lens.cancel_name_edit();
                             }
                             KeyCode::Backspace => {
                                 self.lens.on_backspace();
