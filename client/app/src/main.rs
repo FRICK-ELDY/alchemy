@@ -248,6 +248,7 @@ fn main() -> Result<()> {
         host_pub: Mutex::new(None),
         manifest_gen_rev: Mutex::new(None),
         last_edit_scene_rev: Mutex::new(None),
+        last_op_chain_hash: Mutex::new([0u8; 32]),
         pending_save_op_id: Mutex::new(None),
         room_save_status: Mutex::new(None),
         inventory_spawn_batch: Mutex::new(scene::InventorySpawnBatch::default()),

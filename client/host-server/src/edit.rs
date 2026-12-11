@@ -1554,6 +1554,8 @@ fn reject_commit(proposal: &EditProposal, reason: u32, scene_rev: u64) -> EditCo
         ops: proposal.ops.clone(),
         host_sig: vec![],
         lease_holder_actor_id: 0,
+        op_chain_hash: vec![],
+        host_epoch: 0,
     }
 }
 
@@ -1632,9 +1634,9 @@ fn apply_attach_component(
         ));
     }
     let _ = led.try_acquire_soft_lease(a.entity_id, actor_id);
-    led.tip = led.tip.saturating_add(1);
-    let mut commit = accept_commit(proposal, led.tip);
+    let mut commit = accept_commit(proposal, 0);
     commit.lease_holder_actor_id = actor_id;
+    let commit = led.bump_tip_sign_and_log(commit);
     Ok((Some(commit), None))
 }
 
@@ -1665,9 +1667,9 @@ fn apply_detach_component(
         ));
     }
     let _ = led.try_acquire_soft_lease(owner, actor_id);
-    led.tip = led.tip.saturating_add(1);
-    let mut commit = accept_commit(proposal, led.tip);
+    let mut commit = accept_commit(proposal, 0);
     commit.lease_holder_actor_id = actor_id;
+    let commit = led.bump_tip_sign_and_log(commit);
     Ok((Some(commit), None))
 }
 
@@ -1698,9 +1700,9 @@ fn apply_set_component_enabled(
         ));
     }
     let _ = led.try_acquire_soft_lease(owner, actor_id);
-    led.tip = led.tip.saturating_add(1);
-    let mut commit = accept_commit(proposal, led.tip);
+    let mut commit = accept_commit(proposal, 0);
     commit.lease_holder_actor_id = actor_id;
+    let commit = led.bump_tip_sign_and_log(commit);
     Ok((Some(commit), None))
 }
 
@@ -1861,9 +1863,9 @@ fn apply_set_component_field(
         ));
     }
     let _ = led.try_acquire_soft_lease(owner, actor_id);
-    led.tip = led.tip.saturating_add(1);
-    let mut commit = accept_commit(proposal, led.tip);
+    let mut commit = accept_commit(proposal, 0);
     commit.lease_holder_actor_id = actor_id;
+    let commit = led.bump_tip_sign_and_log(commit);
     Ok((Some(commit), None))
 }
 
@@ -2784,9 +2786,9 @@ fn apply_batch(
 
     if physics_ops.is_empty() {
         // Pure sparse batch (e.g. multiple component attach/enable/field edits): commit immediately in 1 scene_rev.
-        led.tip = led.tip.saturating_add(1);
-        let mut commit = accept_commit(&commit_proposal, led.tip);
+        let mut commit = accept_commit(&commit_proposal, 0);
         commit.lease_holder_actor_id = actor_id;
+        let commit = led.bump_tip_sign_and_log(commit);
         return Ok((Some(commit), None));
     }
 
@@ -2811,6 +2813,8 @@ fn accept_commit(proposal: &EditProposal, scene_rev: u64) -> EditCommit {
         ops: proposal.ops.clone(),
         host_sig: vec![],
         lease_holder_actor_id: 0,
+        op_chain_hash: vec![],
+        host_epoch: 0,
     }
 }
 
@@ -2822,7 +2826,9 @@ fn publish_commit(
     host_key: &SigningKey,
     mut commit: EditCommit,
 ) {
-    sign_edit_commit(host_key, &mut commit);
+    if commit.host_sig.is_empty() {
+        sign_edit_commit(host_key, &mut commit);
+    }
     let plain = commit.encode_to_vec();
     match room_aead::seal_shared(room_aead, room_id, AeadKind::EditCommit, &plain) {
         Ok(env) => {

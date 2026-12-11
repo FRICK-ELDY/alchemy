@@ -116,19 +116,6 @@ pub fn export_subtree_prefab(store: &SceneStore, root: EntityId) -> Option<Subtr
         return None;
     }
 
-    let mut children_by_parent: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
-    for &eid in store.entity_ids() {
-        if !store.is_live(eid) {
-            continue;
-        }
-        if let Some(parent) = store.parent(eid) {
-            children_by_parent.entry(parent).or_default().push(eid);
-        }
-    }
-    for children in children_by_parent.values_mut() {
-        children.sort_unstable();
-    }
-
     let mut visited: HashSet<EntityId> = HashSet::new();
     let mut queue: VecDeque<EntityId> = VecDeque::new();
     let mut nodes: Vec<PrefabNode> = Vec::new();
@@ -157,11 +144,10 @@ pub fn export_subtree_prefab(store: &SceneStore, root: EntityId) -> Option<Subtr
         node_comps.sort_by_key(|c| c.component_id);
         components.extend(node_comps);
 
-        if let Some(children) = children_by_parent.get(&eid) {
-            for &child in children {
-                if visited.insert(child) {
-                    queue.push_back(child);
-                }
+        // S16: O(subtree size) via incrementally maintained `SceneStore::children_of` (already sorted).
+        for &child in store.children_of(Some(eid)) {
+            if store.is_live(child) && visited.insert(child) {
+                queue.push_back(child);
             }
         }
     }

@@ -472,15 +472,24 @@ impl HostLoop {
                 }
             }
             if !self.logic_ops_scratch.is_empty() {
-                Some(led.bump_tip())
+                let commit = if let Some(ref pubber) = self.live_commit {
+                    pubber.make_host_ops_commit(&self.logic_ops_scratch)
+                } else {
+                    alchemy_protocol::EditCommit {
+                        accepted: true,
+                        ops: self.logic_ops_scratch.clone(),
+                        ..Default::default()
+                    }
+                };
+                Some(led.bump_tip_sign_and_log(commit))
             } else {
                 None
             }
         };
 
-        if let Some(tip) = broadcast_tip {
+        if let Some(signed) = broadcast_tip {
             if let Some(ref pubber) = self.live_commit {
-                pubber.publish_host_ops(&self.logic_ops_scratch, tip);
+                pubber.put_signed_commit(&signed);
             }
             self.logic_ops_scratch.clear();
         }
@@ -496,8 +505,16 @@ impl HostLoop {
     /// hard-expiry does not advance by up to one physics period relative to pre-x0099.
     pub(crate) fn tick(&mut self, now: Instant) {
         // SoftLease + Trash GC clock (x00e2 / S13); independent of tip / scene_rev.
+        let host_epoch = self
+            .publish_snapshot
+            .read()
+            .map(|g| g.host_generation)
+            .unwrap_or(0);
         let gc_doomed = match self.live_edit.lock() {
-            Ok(mut led) => led.advance_lease_tick(),
+            Ok(mut led) => {
+                led.host_epoch = host_epoch;
+                led.advance_lease_tick()
+            }
             Err(_) => {
                 log::error!("LiveEditLedger poisoned on SoftLease tick; aborting host");
                 std::process::exit(78);
@@ -1110,9 +1127,7 @@ impl HostLoop {
                         std::process::exit(78);
                     }
                 };
-                // Tip⇔Commit 一体。publisher は Commit を出すときだけ必須。
-                // Confirmed Reparent also feeds per-operator SlotUndoStack (x00e1).
-                let pubber = self.require_live_commit();
+                let mut signed_to_publish = Vec::with_capacity(awaiting.len());
                 let mut scrub_clear = Vec::new();
                 let mut logic_reanchor: Vec<(u32, u32)> = Vec::new();
                 let mut logic_clear_subtrees: Vec<u32> = Vec::new();
@@ -1170,9 +1185,18 @@ impl HostLoop {
                             .collect();
                         led.confirm_duplicate_barrier(&plan.remap.entity_map, poses);
                     }
-                    let tip = led.bump_tip();
                     // SoftLease acquiring actor fixed on Ready (x00f3); not table re-lookup.
-                    pubber.publish_accept(ready.proposal(), tip, ready.lease_holder_actor_id());
+                    let unsigned = crate::live_edit::LiveCommitPublisher::make_accept_commit(
+                        ready.proposal(),
+                        ready.lease_holder_actor_id(),
+                    );
+                    signed_to_publish.push(led.bump_tip_sign_and_log(unsigned));
+                }
+                // Release `live_edit` before Zenoh puts and secondary locks (`scrub_overlays`).
+                drop(led);
+                let pubber = self.require_live_commit();
+                for signed in &signed_to_publish {
+                    pubber.put_signed_commit(signed);
                 }
                 for eid in drop_trash_backups {
                     self.physics.drop_trashed_backup(eid);
@@ -1517,11 +1541,14 @@ impl HostLoop {
         // overlay_entity_ids was set at CAS; a lost-race resync for a previous holder of the same
         // (world-reused) id may have forgotten it in between (P2-6) — restore only in that case.
         led.reassert_overlay_if_forgotten(entry_id);
-        if let Some(proposal) = edit_proposal {
-            let tip = led.bump_tip();
-            self.require_live_commit().publish_accept(proposal, tip, 0);
-        }
+        let signed_spawn_commit = edit_proposal.map(|proposal| {
+            let unsigned = crate::live_edit::LiveCommitPublisher::make_accept_commit(proposal, 0);
+            led.bump_tip_sign_and_log(unsigned)
+        });
         drop(led);
+        if let Some(signed) = signed_spawn_commit {
+            self.require_live_commit().put_signed_commit(&signed);
+        }
         log::info!(
             "spawn applied entity_id={} blake3={} (xpbd+overlay scene+reseal)",
             entry_id,
@@ -1613,14 +1640,19 @@ impl HostLoop {
         edit_proposal: Option<&alchemy_protocol::EditProposal>,
     ) {
         if let Some(proposal) = edit_proposal {
-            let tip = match self.live_edit.lock() {
-                Ok(mut led) => led.bump_tip(),
-                Err(_) => {
-                    log::error!("LiveEditLedger poisoned on despawn accept; aborting host");
-                    std::process::exit(78);
-                }
+            let signed = {
+                let mut led = match self.live_edit.lock() {
+                    Ok(g) => g,
+                    Err(_) => {
+                        log::error!("LiveEditLedger poisoned on despawn accept; aborting host");
+                        std::process::exit(78);
+                    }
+                };
+                let unsigned =
+                    crate::live_edit::LiveCommitPublisher::make_accept_commit(proposal, 0);
+                led.bump_tip_sign_and_log(unsigned)
             };
-            self.require_live_commit().publish_accept(proposal, tip, 0);
+            self.require_live_commit().put_signed_commit(&signed);
         }
         if physics_ok {
             if overlay_removed {
@@ -1658,11 +1690,15 @@ impl HostLoop {
         match despawn_out {
             crate::live_edit::NoteLiveDespawn::Trashed { .. }
             | crate::live_edit::NoteLiveDespawn::SessionRecycled => {
-                if let Some(proposal) = edit_proposal {
-                    let tip = led.bump_tip();
-                    self.require_live_commit().publish_accept(proposal, tip, 0);
-                }
+                let signed_despawn_commit = edit_proposal.map(|proposal| {
+                    let unsigned =
+                        crate::live_edit::LiveCommitPublisher::make_accept_commit(proposal, 0);
+                    led.bump_tip_sign_and_log(unsigned)
+                });
                 drop(led);
+                if let Some(signed) = signed_despawn_commit {
+                    self.require_live_commit().put_signed_commit(&signed);
+                }
                 if physics_ok {
                     if overlay_removed {
                         log::info!(

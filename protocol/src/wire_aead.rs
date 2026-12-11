@@ -49,6 +49,8 @@ pub enum AeadKind {
     EditProposal,
     /// Deterministic edit-lane commit (x00b2); host-signed prost on the same `…/edit` key.
     EditCommit,
+    /// Incremental `EditCommit` catchup query/response on `…/edit_log` (S16).
+    EditLog,
     /// Inspector POS volatile scrub on `…/scrub` (x012a); session-signed; Frame overlay only.
     InspectorScrub,
     /// Sender-signed voice frame on `…/audio/{sender_sub}` (x0149); Room-key AEAD.
@@ -71,6 +73,7 @@ impl AeadKind {
             Self::SimState => "sim_state",
             Self::EditProposal => "edit_proposal",
             Self::EditCommit => "edit_commit",
+            Self::EditLog => "edit_log",
             Self::InspectorScrub => "inspector_scrub",
             Self::Audio => "audio",
             Self::AudioCheckpoint => "audio_checkpoint",
@@ -81,7 +84,7 @@ impl AeadKind {
     pub const fn wire_class(self) -> WireClass {
         match self {
             Self::Manifest => WireClass::Manifest,
-            Self::Frame | Self::Snapshot => WireClass::Frame,
+            Self::Frame | Self::Snapshot | Self::EditLog => WireClass::Frame,
             Self::Presence => WireClass::Presence,
             Self::Input
             | Self::InventorySpawn

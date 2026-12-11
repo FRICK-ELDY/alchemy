@@ -1,11 +1,12 @@
-//! Host-sequenced op chain hash (x00e5 枠).
+//! Host-sequenced op chain hash (x00e5 / S16).
 //!
-//! Guarantees: deterministic [`digest_crdt_op`] + [`fold_op_chain_hash`];
-//! domain-separated canonical bytes ([`OP_CHAIN_DOMAIN`]);
-//! [`SequencedOp`] data shape matching roadmap §6 (Phase 1b `EntityId` keys).
-//! Non-guarantees: wire / `EditCommit` / PROTOCOL_PIN carriage of
-//! `op_chain_hash`; host_loop tip-path auto-fold; World.Verifier Spot-Check
-//! stats (Proprietary — OSS Behaviour injection only).
+//! Guarantees: deterministic [`digest_crdt_op`] / [`digest_edit_ops`] +
+//! [`fold_op_chain_hash`] / [`fold_edit_ops_chain`]; domain-separated canonical
+//! bytes ([`OP_CHAIN_DOMAIN`]); [`SequencedOp`] data shape matching roadmap §6
+//! (Phase 1b `EntityId` keys). Carried on `EditCommit.op_chain_hash` and
+//! verified on live commits & incremental `edit_log` catchup (S16).
+//! Non-guarantees: World.Verifier Spot-Check stats (Proprietary — OSS Behaviour
+//! injection only).
 //!
 //! Hash primitive: [`alchemy_protocol::blake3_hash_32`] (general BLAKE3), **not**
 //! SetField [`alchemy_protocol::field_value_hash`] semantics. Same blake3 crate
@@ -99,6 +100,40 @@ pub fn fold_op_chain_into(
 ) -> [u8; 32] {
     let digest = digest_crdt_op_into(op, digest_buf);
     fold_op_chain_hash(prev, host_epoch, room_seq, &digest)
+}
+
+/// Deterministic BLAKE3 digest of wire [`alchemy_protocol::EditOp`] entries carried by an
+/// accepted `EditCommit` (S16).
+///
+/// Length-prefixed protobuf encodings under [`OP_CHAIN_DOMAIN`] so host and client fold
+/// identical hashes for every accepted `EditCommit` (including batch, duplicate, prefab,
+/// and Dual-AST host ops).
+pub fn digest_edit_ops(ops: &[alchemy_protocol::EditOp]) -> [u8; 32] {
+    use alchemy_protocol::Message;
+    let mut buf = Vec::with_capacity(OP_CHAIN_DOMAIN.len() + 8 + ops.len() * 32);
+    buf.extend_from_slice(OP_CHAIN_DOMAIN);
+    append_u8(&mut buf, 0xE0); // distinct tag from CrdtOp tags (1..=7)
+    append_u32(&mut buf, ops.len() as u32);
+    let mut item_buf = Vec::with_capacity(64);
+    for op in ops {
+        item_buf.clear();
+        let _ = op.encode(&mut item_buf);
+        append_u32(&mut buf, item_buf.len() as u32);
+        buf.extend_from_slice(&item_buf);
+    }
+    blake3_hash_32(&buf)
+}
+
+/// Fold an accepted wire `EditCommit`'s `ops` into `prev` using [`fold_op_chain_hash`] (S16).
+#[must_use]
+pub fn fold_edit_ops_chain(
+    prev: &[u8; 32],
+    host_epoch: u64,
+    scene_rev: u64,
+    ops: &[alchemy_protocol::EditOp],
+) -> [u8; 32] {
+    let digest = digest_edit_ops(ops);
+    fold_op_chain_hash(prev, host_epoch, scene_rev, &digest)
 }
 
 fn append_u8(buf: &mut Vec<u8>, v: u8) {

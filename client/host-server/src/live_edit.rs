@@ -5,9 +5,9 @@
 //!   HashMap second copy.
 //! - Host keeps quarantine, `tip` (`scene_rev`) sequencing, pending spawn/despawn
 //!   / freelist / reserved, edit + Save I/O.
-//! - [`Self::op_chain_hash`] + [`Self::fold_confirmed_op`] are the Phase 1c
-//!   chain-tip update口 (call **after** [`Self::bump_tip`]). host_loop does
-//!   **not** auto-fold yet (wire / Verifier carriage is a later slice).
+//! - [`Self::op_chain_hash`] is automatically folded on every accepted edit
+//!   commit via [`Self::bump_tip_sign_and_log`] (S16), stored in the bounded
+//!   `commit_log` ring buffer, and served over `…/edit_log` catchup.
 //! - Optimistic store mutates on live accept; **`tip` is NOT bumped** until
 //!   FrameBridge queue **and** barrier succeed (Reparent/SetField).
 //!   Spawn/Despawn tip bumps after inbox send / physics-ok.
@@ -40,8 +40,7 @@
 //! [`Self::note_despawn_undo`]** (test peel only until Intent wires operator +
 //! `from_parent`); leave-time `undo_stacks` eviction; Arena SimPatch drain
 //! wiring; SoftLease ↔ physical grab integration; StableUuid full path
-//! (→ x00e4); host_loop tip-path auto-fold of `op_chain_hash` (→ later Reliable
-//! Op / Verifier wiring).
+//! (→ x00e4).
 //!
 //! Despawn SSoT (x0110): [`Self::preflight_live_despawn`] before overlay HTTP /
 //! XPBD side effects; HostLoop on [`NoteLiveDespawn::Failed`] after a physics
@@ -58,11 +57,11 @@ use alchemy_protocol::{
     edit_field_id, EditCommit, EditProposal, EditReparent, EditSetField, Message, SceneEntry,
 };
 use alchemy_shared_sim::{
-    apply_duplicate_plan_sparse, export_subtree_prefab, fold_op_chain, is_trash_entity_id,
-    lookup_field_spec, remap_subtree_prefab, remap_subtree_with_fixed_map, ApplyOutcome, CrdtOp,
-    DuplicatePlan, ExternalRefPolicy, OpTimestamp, PrefabNodeTrs, PropValue, SceneStore,
-    SequencedOp, SlotTransition, SlotUndoStack, SoftLease, SoftLeaseConflict, SoftLeaseTable,
-    SubtreePrefabDocument, TrashStore, SOFT_LEASE_TTL_TICKS,
+    apply_duplicate_plan_sparse, export_subtree_prefab, fold_edit_ops_chain, fold_op_chain,
+    is_trash_entity_id, lookup_field_spec, remap_subtree_prefab, remap_subtree_with_fixed_map,
+    ApplyOutcome, CrdtOp, DuplicatePlan, ExternalRefPolicy, OpTimestamp, PrefabNodeTrs, PropValue,
+    SceneStore, SequencedOp, SlotTransition, SlotUndoStack, SoftLease, SoftLeaseConflict,
+    SoftLeaseTable, SubtreePrefabDocument, TrashStore, SOFT_LEASE_TTL_TICKS,
 };
 #[cfg(test)]
 use alchemy_shared_sim::{UndoError, TRASH_ENTITY_ID};
@@ -95,16 +94,24 @@ pub enum NoteLiveDespawn {
     Failed,
 }
 
+/// Bounded ring buffer capacity for incremental `EditCommit` catchup (`…/edit_log` · S16).
+pub const MAX_COMMIT_LOG_LEN: usize = 256;
+
 /// Shared live working-tree tip + scene_store facade (edit lane + physics).
 #[derive(Debug, Default)]
 pub struct LiveEditLedger {
     /// Monotonic EditCommit tip (advanced only after barrier success).
     pub tip: u64,
-    /// Host-sequenced op chain tip (x00e5 枠). Updated only via
-    /// [`Self::fold_confirmed_op`] after tip bump — not on the wire yet.
-    // x00e5 枠: host_loop tip-path fold not wired yet (bin dead_code; used in tests).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Active `host_generation` mirrored from `HostPublishSnapshot` for `op_chain_hash` folds (S16).
+    pub host_epoch: u64,
+    /// Host-sequenced op chain tip (x00e5 / S16). Updated on every accepted tip bump
+    /// via [`Self::bump_tip_and_fold_ops`] (and [`Self::fold_confirmed_op`] in tests).
     pub op_chain_hash: [u8; 32],
+    /// Bounded ring buffer of accepted, host-signed `EditCommit`s for incremental catchup (S16).
+    commit_log: std::collections::VecDeque<EditCommit>,
+    /// Host signing key used to sign & log accepted `EditCommit`s atomically under the same lock
+    /// as `tip` / `op_chain_hash` advancement (prevents cross-thread ordering races · S16).
+    host_signing_key: Option<SigningKey>,
     /// Session sparse SSoT (parents / fields / entities).
     store: SceneStore,
     /// Unsaved session spawns (Save body `spawns`); ticket kept until Save or local despawn.
@@ -179,6 +186,134 @@ impl LiveEditLedger {
     pub fn bump_tip(&mut self) -> u64 {
         self.tip = self.tip.saturating_add(1);
         self.tip
+    }
+
+    /// Configure initial `host_epoch` and host signing key so accepted commits are folded,
+    /// signed, and appended to `commit_log` atomically under one ledger lock (S16).
+    pub fn configure_host_chain(&mut self, host_epoch: u64, host_key: SigningKey) {
+        self.host_epoch = host_epoch;
+        self.host_signing_key = Some(host_key);
+    }
+
+    /// Advance `tip`, fold `commit.ops` into `op_chain_hash`, sign (if key configured), and
+    /// append to `commit_log` atomically under the caller's `&mut self` lock (S16).
+    ///
+    /// Callers can publish the returned `EditCommit` over Zenoh **after** releasing the lock
+    /// without risking out-of-order `commit_log` insertion across `edit_listener` and `host_loop`.
+    pub fn bump_tip_sign_and_log(&mut self, mut commit: EditCommit) -> EditCommit {
+        let (tip, epoch, hash) = self.bump_tip_and_fold_ops(&commit.ops);
+        commit.scene_rev = tip;
+        commit.host_epoch = epoch;
+        commit.op_chain_hash = hash.to_vec();
+        if let Some(ref key) = self.host_signing_key {
+            sign_edit_commit(key, &mut commit);
+            self.push_signed_commit(commit.clone());
+        }
+        commit
+    }
+
+    /// Advance `tip` by 1 and fold the accepted commit's wire `ops` into [`Self::op_chain_hash`] (S16).
+    pub fn bump_tip_and_fold_ops(
+        &mut self,
+        ops: &[alchemy_protocol::EditOp],
+    ) -> (u64, u64, [u8; 32]) {
+        let tip = self.bump_tip();
+        let epoch = self.host_epoch;
+        self.op_chain_hash = fold_edit_ops_chain(&self.op_chain_hash, epoch, tip, ops);
+        (tip, epoch, self.op_chain_hash)
+    }
+
+    /// Append a host-signed accepted `EditCommit` to the bounded incremental catchup log (S16).
+    pub fn push_signed_commit(&mut self, commit: EditCommit) {
+        if !commit.accepted || commit.scene_rev == 0 {
+            return;
+        }
+        if let Some(last) = self.commit_log.back() {
+            if commit.scene_rev <= last.scene_rev {
+                return;
+            }
+            if commit.scene_rev != last.scene_rev.saturating_add(1) {
+                // Non-contiguous gap inside host log: drop stale prefix so queries fail closed.
+                self.commit_log.clear();
+            }
+        }
+        self.commit_log.push_back(commit);
+        while self.commit_log.len() > MAX_COMMIT_LOG_LEN {
+            self.commit_log.pop_front();
+        }
+    }
+
+    /// Answer an incremental catchup query for commits strictly after `from_scene_rev` (S16).
+    ///
+    /// Fail-closed: returns `snapshot_required = true` whenever `from_scene_rev == 0` or the
+    /// bounded ring buffer no longer covers `from_scene_rev + 1..=self.tip`.
+    pub fn query_commits_since(
+        &self,
+        from_scene_rev: u64,
+    ) -> alchemy_protocol::EditCatchupResponse {
+        if from_scene_rev == 0 || from_scene_rev > self.tip {
+            // Cold client (`from_scene_rev == 0`) or client ahead of host tip
+            // (e.g. host restart / generation mismatch): fail closed.
+            return alchemy_protocol::EditCatchupResponse {
+                commits: Vec::new(),
+                snapshot_required: true,
+                latest_scene_rev: self.tip,
+                latest_op_chain_hash: self.op_chain_hash.to_vec(),
+            };
+        }
+        if from_scene_rev == self.tip {
+            return alchemy_protocol::EditCatchupResponse {
+                commits: Vec::new(),
+                snapshot_required: false,
+                latest_scene_rev: self.tip,
+                latest_op_chain_hash: self.op_chain_hash.to_vec(),
+            };
+        }
+        let wanted_first = from_scene_rev.saturating_add(1);
+        let can_serve = self
+            .commit_log
+            .front()
+            .is_some_and(|c| c.scene_rev <= wanted_first)
+            && self
+                .commit_log
+                .back()
+                .is_some_and(|c| c.scene_rev == self.tip);
+        if !can_serve {
+            return alchemy_protocol::EditCatchupResponse {
+                commits: Vec::new(),
+                snapshot_required: true,
+                latest_scene_rev: self.tip,
+                latest_op_chain_hash: self.op_chain_hash.to_vec(),
+            };
+        }
+        let commits: Vec<EditCommit> = self
+            .commit_log
+            .iter()
+            .filter(|c| c.scene_rev >= wanted_first)
+            .cloned()
+            .collect();
+        let Ok(expected_len) = usize::try_from(self.tip - from_scene_rev) else {
+            return alchemy_protocol::EditCatchupResponse {
+                commits: Vec::new(),
+                snapshot_required: true,
+                latest_scene_rev: self.tip,
+                latest_op_chain_hash: self.op_chain_hash.to_vec(),
+            };
+        };
+        if commits.len() != expected_len {
+            return alchemy_protocol::EditCatchupResponse {
+                commits: Vec::new(),
+                snapshot_required: true,
+                latest_scene_rev: self.tip,
+                latest_op_chain_hash: self.op_chain_hash.to_vec(),
+            };
+        }
+        alchemy_protocol::EditCatchupResponse {
+            commits,
+            snapshot_required: false,
+            latest_scene_rev: self.tip,
+            latest_op_chain_hash: self.op_chain_hash.to_vec(),
+        }
     }
 
     /// Fold a confirmed op into [`Self::op_chain_hash`] and return the matching
@@ -464,36 +599,9 @@ impl LiveEditLedger {
     }
 
     /// Collect all live entity IDs in the subtree rooted at `root` without cloning
-    /// node properties or components (lightweight BFS for lock/lease checks · S11).
+    /// node properties or components (O(subtree size) via `SceneStore::children_of` · S16).
     pub fn subtree_entity_ids(&self, root: u32) -> Vec<u32> {
-        if root == 0 || !self.store.is_live(root) {
-            return Vec::new();
-        }
-        let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
-        for &eid in self.store.entity_ids() {
-            if !self.store.is_live(eid) {
-                continue;
-            }
-            if let Some(parent) = self.store.parent(eid) {
-                children_by_parent.entry(parent).or_default().push(eid);
-            }
-        }
-        let mut visited: HashSet<u32> = HashSet::new();
-        let mut out = Vec::new();
-        let mut queue = std::collections::VecDeque::new();
-        visited.insert(root);
-        queue.push_back(root);
-        while let Some(eid) = queue.pop_front() {
-            out.push(eid);
-            if let Some(children) = children_by_parent.get(&eid) {
-                for &child in children {
-                    if visited.insert(child) {
-                        queue.push_back(child);
-                    }
-                }
-            }
-        }
-        out
+        self.store.subtree_entity_ids(root)
     }
 
     /// `true` if `root` or any live descendant in its subtree has `SCENE_FLAG_LOCKED` (S11).
@@ -749,11 +857,11 @@ impl LiveEditLedger {
         }
     }
 
-    /// Export a deterministic [`alchemy_shared_sim::RoomSnapshot`] from the host sparse SceneStore (S8).
+    /// Export a deterministic [`alchemy_shared_sim::RoomSnapshot`] from the host sparse SceneStore (S8 / S16).
     pub fn room_snapshot(&self) -> alchemy_shared_sim::RoomSnapshot {
         alchemy_shared_sim::RoomSnapshot::from_scene_store(
             &self.store,
-            0,
+            self.host_epoch,
             self.tip,
             self.op_chain_hash,
         )
@@ -849,6 +957,7 @@ impl LiveEditLedger {
         self.store = snap.to_scene_store();
         self.tip = self.tip.max(snap.room_seq);
         self.op_chain_hash = snap.op_chain_hash;
+        self.commit_log.clear();
         self.session_duplicates.clear();
         self.in_flight_duplicate_ids.clear();
         self.duplicate_committed_poses.clear();
@@ -2420,33 +2529,29 @@ impl LiveCommitPublisher {
         }
     }
 
-    pub fn publish_accept(
-        &self,
-        proposal: &EditProposal,
-        scene_rev: u64,
-        lease_holder_actor_id: u64,
-    ) {
-        self.publish(
-            proposal,
-            scene_rev,
-            true,
-            alchemy_protocol::edit_reject::NONE,
-            lease_holder_actor_id,
-        );
-    }
-
-    /// Queue / barrier / inbox failure NACK (tip unchanged).
-    pub fn publish_reject(&self, proposal: &EditProposal, reason: u32, scene_rev: u64) {
-        self.publish(proposal, scene_rev, false, reason, 0);
-    }
-
-    /// Broadcast host-authoritative Ring 1 operations emitted by the Dual-AST Kernel (S15).
-    pub fn publish_host_ops(&self, ops: &[alchemy_protocol::EditOp], scene_rev: u64) {
-        if ops.is_empty() {
-            return;
+    /// Publish an already-signed `EditCommit` (used after atomic lock-scoped sign & log · S16).
+    pub fn put_signed_commit(&self, commit: &EditCommit) {
+        let plain = if commit.host_sig.is_empty() {
+            let mut signed = commit.clone();
+            sign_edit_commit(&self.host_key, &mut signed);
+            signed.encode_to_vec()
+        } else {
+            commit.encode_to_vec()
+        };
+        match room_aead::seal_shared(&self.room_aead, &self.room_id, AeadKind::EditCommit, &plain) {
+            Ok(env) => {
+                if let Err(e) = self.session.put(&self.edit_key, env).wait() {
+                    log::warn!("live EditCommit put failed: {e}");
+                }
+            }
+            Err(e) => log::warn!("live EditCommit seal failed: {e}"),
         }
-        let mut commit = EditCommit {
-            scene_rev,
+    }
+
+    /// Build an unsigned host-originated `EditCommit` for Dual-AST Ring 1 ops (S15 / S16).
+    pub fn make_host_ops_commit(&self, ops: &[alchemy_protocol::EditOp]) -> EditCommit {
+        EditCommit {
+            scene_rev: 0,
             op_id: 0,
             author_session_pub: alchemy_protocol::wire_crypto::public_key_bytes(&self.host_key)
                 .to_vec(),
@@ -2455,46 +2560,50 @@ impl LiveCommitPublisher {
             ops: ops.to_vec(),
             host_sig: vec![],
             lease_holder_actor_id: 0,
-        };
-        sign_edit_commit(&self.host_key, &mut commit);
-        let plain = commit.encode_to_vec();
-        match room_aead::seal_shared(&self.room_aead, &self.room_id, AeadKind::EditCommit, &plain) {
-            Ok(env) => {
-                if let Err(e) = self.session.put(&self.edit_key, env).wait() {
-                    log::warn!("host logic EditCommit put failed: {e}");
-                }
-            }
-            Err(e) => log::warn!("host logic EditCommit seal failed: {e}"),
+            op_chain_hash: vec![],
+            host_epoch: 0,
         }
     }
 
-    fn publish(
-        &self,
-        proposal: &EditProposal,
-        scene_rev: u64,
-        accepted: bool,
-        reject_reason: u32,
-        lease_holder_actor_id: u64,
-    ) {
+    /// Build an unsigned accepted `EditCommit` from a client proposal (S16).
+    pub fn make_accept_commit(proposal: &EditProposal, lease_holder_actor_id: u64) -> EditCommit {
+        EditCommit {
+            scene_rev: 0,
+            op_id: proposal.op_id,
+            author_session_pub: proposal.session_pub.clone(),
+            accepted: true,
+            reject_reason: alchemy_protocol::edit_reject::NONE,
+            ops: proposal.ops.clone(),
+            host_sig: vec![],
+            lease_holder_actor_id,
+            op_chain_hash: vec![],
+            host_epoch: 0,
+        }
+    }
+
+    /// Queue / barrier / inbox failure NACK (tip unchanged).
+    pub fn publish_reject(&self, proposal: &EditProposal, reason: u32, scene_rev: u64) {
         let mut commit = EditCommit {
             scene_rev,
             op_id: proposal.op_id,
             author_session_pub: proposal.session_pub.clone(),
-            accepted,
-            reject_reason,
+            accepted: false,
+            reject_reason: reason,
             ops: proposal.ops.clone(),
             host_sig: vec![],
-            lease_holder_actor_id,
+            lease_holder_actor_id: 0,
+            op_chain_hash: vec![],
+            host_epoch: 0,
         };
         sign_edit_commit(&self.host_key, &mut commit);
         let plain = commit.encode_to_vec();
         match room_aead::seal_shared(&self.room_aead, &self.room_id, AeadKind::EditCommit, &plain) {
             Ok(env) => {
                 if let Err(e) = self.session.put(&self.edit_key, env).wait() {
-                    log::warn!("live EditCommit put failed: {e}");
+                    log::warn!("live EditCommit reject put failed: {e}");
                 }
             }
-            Err(e) => log::warn!("live EditCommit seal failed: {e}"),
+            Err(e) => log::warn!("live EditCommit reject seal failed: {e}"),
         }
     }
 }
@@ -3321,5 +3430,79 @@ mod tests {
         assert!(led.is_session_duplicate(dup2));
         assert!(!led.is_overlay_entity(50));
         assert!(led.is_overlay_entity(51));
+    }
+
+    #[test]
+    fn s16_commit_log_incremental_catchup_and_ring_buffer_eviction() {
+        let host_key = generate_signing_key();
+        let mut led = LiveEditLedger::default();
+        led.host_epoch = 7;
+
+        let mut expected_hash = [0u8; 32];
+        for seq in 1..=5u64 {
+            let op = alchemy_protocol::EditOp {
+                op: Some(alchemy_protocol::edit_op::Op::SetField(EditSetField {
+                    entity_id: 10,
+                    field_id: edit_field_id::NODE_NAME,
+                    value: format!("name-{seq}").into_bytes(),
+                    expected_value_hash: vec![],
+                    component_id: 0,
+                })),
+            };
+            let (tip, epoch, hash) = led.bump_tip_and_fold_ops(std::slice::from_ref(&op));
+            assert_eq!(tip, seq);
+            assert_eq!(epoch, 7);
+            expected_hash = fold_edit_ops_chain(&expected_hash, 7, seq, std::slice::from_ref(&op));
+            assert_eq!(hash, expected_hash);
+
+            let mut commit = EditCommit {
+                scene_rev: tip,
+                op_id: seq,
+                author_session_pub: public_key_bytes(&host_key).to_vec(),
+                accepted: true,
+                reject_reason: 0,
+                ops: vec![op],
+                host_sig: vec![],
+                lease_holder_actor_id: 0,
+                op_chain_hash: hash.to_vec(),
+                host_epoch: epoch,
+            };
+            sign_edit_commit(&host_key, &mut commit);
+            led.push_signed_commit(commit);
+        }
+
+        // Client at rev 2 receives incremental commits 3, 4, 5 without snapshot.
+        let resp = led.query_commits_since(2);
+        assert!(!resp.snapshot_required);
+        assert_eq!(resp.latest_scene_rev, 5);
+        assert_eq!(resp.latest_op_chain_hash, expected_hash.to_vec());
+        let revs: Vec<u64> = resp.commits.iter().map(|c| c.scene_rev).collect();
+        assert_eq!(revs, vec![3, 4, 5]);
+
+        // Cold client (from_scene_rev == 0) must fall back to full snapshot.
+        assert!(led.query_commits_since(0).snapshot_required);
+
+        // Push beyond MAX_COMMIT_LOG_LEN -> rev 1 evicted -> fail-closed snapshot_required.
+        for seq in 6..=(MAX_COMMIT_LOG_LEN as u64 + 10) {
+            let (tip, epoch, hash) = led.bump_tip_and_fold_ops(&[]);
+            let mut commit = EditCommit {
+                scene_rev: tip,
+                op_id: seq,
+                author_session_pub: public_key_bytes(&host_key).to_vec(),
+                accepted: true,
+                reject_reason: 0,
+                ops: vec![],
+                host_sig: vec![],
+                lease_holder_actor_id: 0,
+                op_chain_hash: hash.to_vec(),
+                host_epoch: epoch,
+            };
+            sign_edit_commit(&host_key, &mut commit);
+            led.push_signed_commit(commit);
+        }
+        assert!(led.query_commits_since(1).snapshot_required);
+        let recent = led.query_commits_since(led.tip - 3);
+        assert!(!recent.snapshot_required);
+        assert_eq!(recent.commits.len(), 3);
     }
 }

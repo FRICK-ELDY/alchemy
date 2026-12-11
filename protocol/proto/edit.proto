@@ -234,4 +234,27 @@ message EditCommit {
   // SoftLease holder for the op's entity (x00f3). 0 = none / unknown.
   // SOFT_LEASE reject → current holder; SoftLease-gated accept → acquiring actor.
   uint64 lease_holder_actor_id = 8;
+  // S16: 32-byte BLAKE3 op_chain_hash tip after folding this accepted commit (empty on reject / legacy).
+  bytes op_chain_hash = 9;
+  // S16: host_generation epoch that sequenced this commit.
+  uint64 host_epoch = 10;
+}
+
+// Incremental EditCommit catchup query on `…/edit_log` (S16).
+message EditCatchupRequest {
+  // Last scene_rev applied by the client (exclusive lower bound).
+  uint64 from_scene_rev = 1;
+}
+
+message EditCatchupResponse {
+  // Contiguous accepted commits for `(from_scene_rev + 1)..=latest_scene_rev`.
+  // Each commit carries its own `host_sig` and `op_chain_hash`.
+  repeated EditCommit commits = 1;
+  // True when the host's bounded ring buffer no longer covers `from_scene_rev + 1`
+  // (or `from_scene_rev == 0`), so the client must fall back to full `…/snapshot`.
+  bool snapshot_required = 2;
+  // Host's current live `scene_rev`.
+  uint64 latest_scene_rev = 3;
+  // Host's current 32-byte `op_chain_hash`.
+  bytes latest_op_chain_hash = 4;
 }

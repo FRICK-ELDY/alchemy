@@ -944,6 +944,14 @@ pub fn edit_key(room_id: &str, wire_cap: &str) -> String {
     format!("{}/edit", room_prefix(room_id, wire_cap))
 }
 
+/// Incremental `EditCommit` catchup queryable key (S16).
+///
+/// Clients query with [`EditCatchupRequest`]; host replies with [`EditCatchupResponse`]
+/// sealed under [`wire_aead::AeadKind::EditLog`].
+pub fn edit_log_key(room_id: &str, wire_cap: &str) -> String {
+    format!("{}/edit_log", room_prefix(room_id, wire_cap))
+}
+
 /// Max byte length of an audio `sender_sub` key segment (aligned with Presence `sub`).
 pub const AUDIO_SENDER_SUB_MAX_BYTES: usize = decode_limits::MAX_PRESENCE_SUB_BYTES;
 
