@@ -3,9 +3,10 @@
 //! + TRASH MoveNode logical delete (x00e3).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use super::cow_tables::{CowChildrenIndex, CowComponentTable, CowNodeTable};
 use super::registry::ComponentKind;
-use super::sparse_set::SparseSet;
 use super::trash::{is_trash_entity_id, TRASH_ENTITY_ID};
 use super::{ComponentId, CrdtOp, EntityId, OpTimestamp, PropValue, SimPatch};
 use crate::ids::LocalSlotId;
@@ -115,14 +116,16 @@ struct NodeRecord {
 /// `op_chain_hash` (fold/types in [`super::op_chain`]; host tip-path fold is
 /// facade); SoftLease acquisition (host gate; type in soft_lease); Dual-auth
 /// JWT path; SlotUndo Intent wire (see [`crate::slot_undo`] + host facade).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SceneStore {
-    nodes: SparseSet<NodeRecord>,
+    nodes: CowNodeTable<NodeRecord>,
     /// First-class components keyed by globally unique [`ComponentId`].
-    components: HashMap<ComponentId, ComponentRecord>,
+    components: CowComponentTable<ComponentRecord>,
     /// Incrementally maintained `parent -> sorted direct children` index (S16).
     /// `None` holds world-rooted entities; `Some(pid)` holds direct children of `pid`.
-    children_by_parent: HashMap<Option<EntityId>, Vec<EntityId>>,
+    children_by_parent: CowChildrenIndex,
+    /// Incrementally maintained `ComponentKind -> attached ComponentId` index (S17).
+    components_by_kind: [Arc<Vec<ComponentId>>; ComponentKind::COUNT],
     /// Highest lamport that successfully applied (drift gate base).
     /// Raised only on `Applied` / `AppliedAsReparent` — never on reject, never
     /// by clamping a far-future clock into the store.
@@ -135,6 +138,21 @@ pub struct SceneStore {
     logic_mutation_rev: u64,
     /// Dense diffs for Sim Arena Step 0 Drain (tick-boundary Lost Update barrier).
     patches: Vec<SimPatch>,
+}
+
+impl Default for SceneStore {
+    fn default() -> Self {
+        Self {
+            nodes: CowNodeTable::default(),
+            components: CowComponentTable::default(),
+            children_by_parent: CowChildrenIndex::default(),
+            components_by_kind: std::array::from_fn(|_| Arc::new(Vec::new())),
+            max_lamport: 0,
+            mutation_rev: 0,
+            logic_mutation_rev: 0,
+            patches: Vec::new(),
+        }
+    }
 }
 
 impl SceneStore {
@@ -205,10 +223,7 @@ impl SceneStore {
     /// Cost: O(1) lookup, zero allocations.
     #[inline]
     pub fn children_of(&self, parent: Option<EntityId>) -> &[EntityId] {
-        self.children_by_parent
-            .get(&parent)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.children_by_parent.children_of(parent)
     }
 
     /// World-rooted entity IDs (`parent == None`), sorted by [`EntityId`] ascending (S16).
@@ -242,23 +257,27 @@ impl SceneStore {
 
     #[inline]
     fn index_insert_child(&mut self, parent: Option<EntityId>, child: EntityId) {
-        let kids = self.children_by_parent.entry(parent).or_default();
-        if let Err(pos) = kids.binary_search(&child) {
-            kids.insert(pos, child);
-        }
+        self.children_by_parent.insert_child(parent, child);
     }
 
     #[inline]
     fn index_remove_child(&mut self, parent: Option<EntityId>, child: EntityId) {
-        let mut became_empty = false;
-        if let Some(kids) = self.children_by_parent.get_mut(&parent) {
-            if let Ok(pos) = kids.binary_search(&child) {
-                kids.remove(pos);
-            }
-            became_empty = kids.is_empty();
+        self.children_by_parent.remove_child(parent, child);
+    }
+
+    #[inline]
+    fn kind_index_insert(&mut self, kind: ComponentKind, cid: ComponentId) {
+        let slot = &mut self.components_by_kind[kind.index()];
+        if let Err(pos) = slot.binary_search(&cid) {
+            Arc::make_mut(slot).insert(pos, cid);
         }
-        if became_empty {
-            self.children_by_parent.remove(&parent);
+    }
+
+    #[inline]
+    fn kind_index_remove(&mut self, kind: ComponentKind, cid: ComponentId) {
+        let slot = &mut self.components_by_kind[kind.index()];
+        if let Ok(pos) = slot.binary_search(&cid) {
+            Arc::make_mut(slot).remove(pos);
         }
     }
 
@@ -320,6 +339,13 @@ impl SceneStore {
     /// Remove a node property entry directly (compensating rollback of an
     /// optimistic first-write; not a CRDT op).
     pub fn remove_property(&mut self, entity_id: EntityId, prop_key: u32) -> bool {
+        if !self
+            .nodes
+            .get(entity_id)
+            .is_some_and(|n| n.props.contains_key(&prop_key))
+        {
+            return false;
+        }
         let removed = self
             .nodes
             .get_mut(entity_id)
@@ -387,6 +413,26 @@ impl SceneStore {
             .filter(|c| c.attached && self.is_live(c.owner))
     }
 
+    /// Attached component IDs of `kind`, sorted by [`ComponentId`] ascending (S17).
+    ///
+    /// Cost: O(1) slice borrow, zero allocations.
+    #[inline]
+    pub fn component_ids_of_kind(&self, kind: ComponentKind) -> &[ComponentId] {
+        self.components_by_kind[kind.index()].as_slice()
+    }
+
+    /// Iterate attached components of `kind` in deterministic [`ComponentId`] ascending order (S17).
+    ///
+    /// Cost: O(components of `kind`), independent of total entity count.
+    pub fn components_of_kind(
+        &self,
+        kind: ComponentKind,
+    ) -> impl Iterator<Item = &ComponentRecord> {
+        self.component_ids_of_kind(kind)
+            .iter()
+            .filter_map(|cid| self.components.get(cid).filter(|c| c.attached))
+    }
+
     /// Total component records stored (including detached tombstones).
     #[inline]
     pub fn component_count(&self) -> usize {
@@ -403,15 +449,16 @@ impl SceneStore {
     pub fn gc_detached_components(&mut self) -> usize {
         let mut affected_owners: Vec<EntityId> = Vec::new();
         let mut count = 0usize;
-        self.components.retain(|_, c| {
-            if c.attached {
-                true
-            } else {
+        for c in self.components.values() {
+            if !c.attached {
                 count += 1;
                 affected_owners.push(c.owner);
-                false
             }
-        });
+        }
+        if count == 0 {
+            return 0;
+        }
+        self.components.retain(|_, c| c.attached);
         affected_owners.sort_unstable();
         affected_owners.dedup();
         for owner in affected_owners {
@@ -683,15 +730,16 @@ impl SceneStore {
         if !self.nodes.contains(entity_id) {
             return false;
         }
-        let orphans: Vec<EntityId> = self
-            .children_by_parent
-            .remove(&Some(entity_id))
-            .unwrap_or_default();
+        let orphans: Vec<EntityId> = self.children_by_parent.take_children(Some(entity_id));
         let removed = self.nodes.remove(entity_id);
         if let Some(rec) = removed {
             self.index_remove_child(rec.parent, entity_id);
-            for cid in rec.component_ids {
-                self.components.remove(&cid);
+            for &cid in &rec.component_ids {
+                if let Some(comp) = self.components.remove(&cid) {
+                    if comp.attached {
+                        self.kind_index_remove(comp.kind, cid);
+                    }
+                }
             }
         }
         for id in orphans {
@@ -909,17 +957,18 @@ impl SceneStore {
         }
 
         let old_parent = {
-            let Some(record) = self.nodes.get_mut(node) else {
+            let Some(record) = self.nodes.get(node) else {
                 return ApplyOutcome::RejectedMissing;
             };
             if ts <= record.parent_ts {
                 return ApplyOutcome::RejectedStale;
             }
-            let prev = record.parent;
+            record.parent
+        };
+        if let Some(record) = self.nodes.get_mut(node) {
             record.parent_ts = ts;
             record.parent = new_parent;
-            prev
-        };
+        }
         self.index_move_child(old_parent, new_parent, node);
         self.note_lamport(ts);
         if enqueue_patches {
@@ -945,7 +994,7 @@ impl SceneStore {
             return ApplyOutcome::RejectedInvalidId;
         }
         {
-            let Some(record) = self.nodes.get_mut(node) else {
+            let Some(record) = self.nodes.get(node) else {
                 return ApplyOutcome::RejectedMissing;
             };
             if let Some(prev) = record.props.get(&prop_key) {
@@ -953,6 +1002,8 @@ impl SceneStore {
                     return ApplyOutcome::RejectedStale;
                 }
             }
+        }
+        if let Some(record) = self.nodes.get_mut(node) {
             record.props.insert(prop_key, LwwValue { ts, value });
         }
         self.note_lamport(ts);
@@ -1057,6 +1108,7 @@ impl SceneStore {
             props: HashMap::new(),
         };
         self.components.insert(component_id, record);
+        self.kind_index_insert(kind, component_id);
         if let Some(node) = self.nodes.get_mut(owner) {
             node.component_ids.push(component_id);
         }
@@ -1076,7 +1128,7 @@ impl SceneStore {
         if component_id == 0 {
             return ApplyOutcome::RejectedInvalidId;
         }
-        let owner = {
+        let (owner, kind) = {
             let Some(record) = self.components.get(&component_id) else {
                 return ApplyOutcome::RejectedMissing;
             };
@@ -1086,7 +1138,7 @@ impl SceneStore {
             if ts <= record.attach_ts {
                 return ApplyOutcome::RejectedStale;
             }
-            record.owner
+            (record.owner, record.kind)
         };
         let (before_att, before_en) = if enqueue_patches {
             (
@@ -1100,6 +1152,7 @@ impl SceneStore {
             record.attached = false;
             record.attach_ts = ts;
         }
+        self.kind_index_remove(kind, component_id);
         if enqueue_patches {
             self.enqueue_summary_bit_diff(owner, before_att, before_en);
         }
@@ -1158,18 +1211,22 @@ impl SceneStore {
         if component_id == 0 {
             return ApplyOutcome::RejectedInvalidId;
         }
-        let Some(record) = self.components.get_mut(&component_id) else {
-            return ApplyOutcome::RejectedMissing;
-        };
-        if !record.attached || !node_is_live(&self.nodes, record.owner) {
-            return ApplyOutcome::RejectedMissing;
-        }
-        if let Some(prev) = record.props.get(&prop_key) {
-            if ts <= prev.ts {
-                return ApplyOutcome::RejectedStale;
+        {
+            let Some(record) = self.components.get(&component_id) else {
+                return ApplyOutcome::RejectedMissing;
+            };
+            if !record.attached || !node_is_live(&self.nodes, record.owner) {
+                return ApplyOutcome::RejectedMissing;
+            }
+            if let Some(prev) = record.props.get(&prop_key) {
+                if ts <= prev.ts {
+                    return ApplyOutcome::RejectedStale;
+                }
             }
         }
-        record.props.insert(prop_key, LwwValue { ts, value });
+        if let Some(record) = self.components.get_mut(&component_id) {
+            record.props.insert(prop_key, LwwValue { ts, value });
+        }
         self.note_lamport(ts);
         ApplyOutcome::Applied
     }
@@ -1209,7 +1266,7 @@ fn valid_spawn_id(id: EntityId) -> bool {
 
 /// Split-borrow helper: `true` when `entity_id` is present and not under virtual trash.
 #[inline]
-fn node_is_live(nodes: &SparseSet<NodeRecord>, entity_id: EntityId) -> bool {
+fn node_is_live(nodes: &CowNodeTable<NodeRecord>, entity_id: EntityId) -> bool {
     nodes
         .get(entity_id)
         .is_some_and(|n| !matches!(n.parent, Some(p) if is_trash_entity_id(p)))
