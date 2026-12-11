@@ -324,6 +324,7 @@ pub fn quarantine_sim_state(
 
 /// Complete planned-handover state bundle combining physics (`SimState`), sparse scene
 /// (`RoomSnapshot` + `op_chain_hash`), and Dual-AST runtime state (S20).
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct PlannedHandoverBundle {
     pub sim_state: SimState,
@@ -333,6 +334,7 @@ pub struct PlannedHandoverBundle {
 }
 
 /// Fail-closed quarantine errors for [`PlannedHandoverBundle`] import (S20).
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum HandoverBundleError {
     SimState(QuarantineError),
@@ -383,6 +385,7 @@ impl std::fmt::Display for HandoverBundleError {
 
 impl std::error::Error for HandoverBundleError {}
 
+#[allow(dead_code)]
 fn prop_value_is_finite(val: &alchemy_shared_sim::PropValue) -> bool {
     match val {
         alchemy_shared_sim::PropValue::F32(v) => v.is_finite(),
@@ -393,6 +396,7 @@ fn prop_value_is_finite(val: &alchemy_shared_sim::PropValue) -> bool {
 }
 
 /// Export a complete handover bundle from the outgoing host (S20).
+#[allow(dead_code)]
 pub fn export_planned_handover_bundle(
     sim_state: SimState,
     ledger: &crate::live_edit::LiveEditLedger,
@@ -407,6 +411,7 @@ pub fn export_planned_handover_bundle(
 }
 
 /// Fail-closed quarantine for a received [`PlannedHandoverBundle`] (S20).
+#[allow(dead_code)]
 pub fn quarantine_planned_handover_bundle(
     bundle: &PlannedHandoverBundle,
     expected_op_chain_hash: Option<[u8; 32]>,
@@ -469,6 +474,7 @@ pub fn quarantine_planned_handover_bundle(
 }
 
 /// Quarantine and import a [`PlannedHandoverBundle`] into the incoming host (S20).
+#[allow(dead_code)]
 pub fn apply_planned_handover_bundle(
     bundle: PlannedHandoverBundle,
     expected_op_chain_hash: Option<[u8; 32]>,
