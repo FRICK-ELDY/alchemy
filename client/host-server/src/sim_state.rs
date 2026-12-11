@@ -418,6 +418,7 @@ pub enum HandoverBundleError {
     InvalidDualAstState {
         component_id: u64,
     },
+    MissingOpChainHash,
 }
 
 impl std::fmt::Display for HandoverBundleError {
@@ -443,6 +444,12 @@ impl std::fmt::Display for HandoverBundleError {
                 write!(
                     f,
                     "handover dual_ast invalid runtime state component={component_id}"
+                )
+            }
+            Self::MissingOpChainHash => {
+                write!(
+                    f,
+                    "crash scene candidate has scene_rev > 0 but zero op_chain_hash"
                 )
             }
         }
@@ -485,6 +492,42 @@ pub fn export_planned_handover_bundle(
     export_planned_handover_bundle_with_state(sim_state, ledger, dual_ast.export_runtime_state())
 }
 
+fn quarantine_room_snapshot_finiteness(
+    room_snapshot: &alchemy_shared_sim::RoomSnapshot,
+) -> Result<(), HandoverBundleError> {
+    for node in &room_snapshot.nodes {
+        for (prop_key, val) in &node.props {
+            if !prop_value_is_finite(val) {
+                return Err(HandoverBundleError::NonFiniteRoomProp {
+                    owner_id: u64::from(node.entity_id),
+                    prop_key: *prop_key,
+                });
+            }
+        }
+    }
+    for comp in &room_snapshot.components {
+        for (prop_key, val) in &comp.props {
+            if !prop_value_is_finite(val) {
+                return Err(HandoverBundleError::NonFiniteRoomProp {
+                    owner_id: comp.component_id,
+                    prop_key: *prop_key,
+                });
+            }
+        }
+    }
+    for pose in &room_snapshot.exec_poses {
+        if !pose.pos.iter().all(|v| v.is_finite())
+            || !pose.rot.iter().all(|v| v.is_finite())
+            || !pose.scale.iter().all(|v| v.is_finite())
+        {
+            return Err(HandoverBundleError::NonFiniteExecPose {
+                entity_id: pose.entity_id,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Fail-closed quarantine for a received [`PlannedHandoverBundle`] (S20).
 pub fn quarantine_planned_handover_bundle(
     bundle: &PlannedHandoverBundle,
@@ -502,37 +545,7 @@ pub fn quarantine_planned_handover_bundle(
         }
     }
 
-    for node in &bundle.room_snapshot.nodes {
-        for (prop_key, val) in &node.props {
-            if !prop_value_is_finite(val) {
-                return Err(HandoverBundleError::NonFiniteRoomProp {
-                    owner_id: u64::from(node.entity_id),
-                    prop_key: *prop_key,
-                });
-            }
-        }
-    }
-    for comp in &bundle.room_snapshot.components {
-        for (prop_key, val) in &comp.props {
-            if !prop_value_is_finite(val) {
-                return Err(HandoverBundleError::NonFiniteRoomProp {
-                    owner_id: comp.component_id,
-                    prop_key: *prop_key,
-                });
-            }
-        }
-    }
-
-    for pose in &bundle.room_snapshot.exec_poses {
-        if !pose.pos.iter().all(|v| v.is_finite())
-            || !pose.rot.iter().all(|v| v.is_finite())
-            || !pose.scale.iter().all(|v| v.is_finite())
-        {
-            return Err(HandoverBundleError::NonFiniteExecPose {
-                entity_id: pose.entity_id,
-            });
-        }
-    }
+    quarantine_room_snapshot_finiteness(&bundle.room_snapshot)?;
 
     for (&cid, st) in &bundle.dual_ast_state.states {
         if !st.output.is_finite()
@@ -564,6 +577,87 @@ pub fn apply_planned_handover_bundle(
     );
     dual_ast.import_runtime_state(bundle.dual_ast_state);
     Ok(bundle.sim_state)
+}
+
+/// Candidate sparse `RoomSnapshot` + `scene_rev` held by a surviving client during
+/// `CrashPromote` (S25).
+#[derive(Debug, Clone)]
+pub struct CrashSceneCandidate {
+    pub scene_rev: u64,
+    pub room_snapshot: alchemy_shared_sim::RoomSnapshot,
+    pub duplicate_origins: Vec<alchemy_protocol::SimDuplicateOrigin>,
+}
+
+impl CrashSceneCandidate {
+    /// Construct from a wire `SceneSnapshot` and `scene_rev` (S25).
+    pub fn from_proto(scene_rev: u64, proto: &alchemy_protocol::SceneSnapshot) -> Self {
+        Self {
+            scene_rev,
+            room_snapshot: alchemy_shared_sim::RoomSnapshot::from_proto(proto),
+            duplicate_origins: proto.duplicate_origins.clone(),
+        }
+    }
+}
+
+/// Fail-closed quarantine for a [`CrashSceneCandidate`] before promoting it into the new
+/// host's [`crate::live_edit::LiveEditLedger`] (S25).
+pub fn quarantine_crash_scene_candidate(
+    candidate: &CrashSceneCandidate,
+    expected_op_chain_hash: Option<[u8; 32]>,
+) -> Result<(), HandoverBundleError> {
+    if let Some(expected) = expected_op_chain_hash {
+        if candidate.room_snapshot.op_chain_hash != expected {
+            return Err(HandoverBundleError::OpChainHashMismatch {
+                expected,
+                actual: candidate.room_snapshot.op_chain_hash,
+            });
+        }
+    } else if candidate.scene_rev > 0 && candidate.room_snapshot.op_chain_hash == [0u8; 32] {
+        return Err(HandoverBundleError::MissingOpChainHash);
+    }
+
+    quarantine_room_snapshot_finiteness(&candidate.room_snapshot)
+}
+
+/// Deterministically select the highest `scene_rev` candidate that passes fail-closed
+/// quarantine (tie-breaker: lexicographically largest `op_chain_hash` · S25).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn select_best_crash_scene_candidate(
+    candidates: Vec<CrashSceneCandidate>,
+    expected_op_chain_hash: Option<[u8; 32]>,
+) -> Option<CrashSceneCandidate> {
+    candidates
+        .into_iter()
+        .filter(|c| quarantine_crash_scene_candidate(c, expected_op_chain_hash).is_ok())
+        .max_by(|a, b| {
+            a.scene_rev.cmp(&b.scene_rev).then_with(|| {
+                a.room_snapshot
+                    .op_chain_hash
+                    .cmp(&b.room_snapshot.op_chain_hash)
+            })
+        })
+}
+
+/// Quarantine and promote a [`CrashSceneCandidate`] into the incoming crash-promoted host's
+/// [`crate::live_edit::LiveEditLedger`] (S25).
+pub fn apply_crash_scene_promotion(
+    candidate: &CrashSceneCandidate,
+    expected_op_chain_hash: Option<[u8; 32]>,
+    ledger: &mut crate::live_edit::LiveEditLedger,
+    canonical_ids: &std::collections::HashSet<u32>,
+    entities: &[SimEntity],
+) -> Result<u64, HandoverBundleError> {
+    quarantine_crash_scene_candidate(candidate, expected_op_chain_hash)?;
+    ledger.restore_from_sim_state(
+        &candidate.room_snapshot,
+        &candidate.duplicate_origins,
+        canonical_ids,
+        entities,
+    );
+    if candidate.scene_rev != 0 {
+        ledger.tip = ledger.tip.max(candidate.scene_rev);
+    }
+    Ok(ledger.tip)
 }
 
 #[cfg(test)]
@@ -847,5 +941,71 @@ mod tests {
         .expect("wire roundtrip handover must pass quarantine");
         assert_eq!(incoming_ast.export_runtime_state(), expected_ast);
         assert!(incoming_led.store().component(501).is_some());
+    }
+
+    #[test]
+    fn s25_crash_promote_selects_highest_valid_scene_rev_and_restores_ledger() {
+        // Peer A has an older valid snapshot (rev 3).
+        let mut peer_a_led = crate::live_edit::LiveEditLedger::default();
+        assert!(peer_a_led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Table".into()));
+        let _ = peer_a_led.bump_tip_sign_and_log(alchemy_protocol::EditCommit {
+            accepted: true,
+            ..Default::default()
+        });
+        let cand_a = CrashSceneCandidate {
+            scene_rev: 3,
+            room_snapshot: peer_a_led.room_snapshot(),
+            duplicate_origins: peer_a_led.export_duplicate_origins(),
+        };
+
+        // Peer B has a newer valid snapshot (rev 7) with a Light component attached.
+        let mut peer_b_led = crate::live_edit::LiveEditLedger::default();
+        assert!(peer_b_led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Table".into()));
+        assert!(peer_b_led
+            .apply_attach_component(10, 701, alchemy_shared_sim::ComponentKind::Light)
+            .is_success());
+        let _ = peer_b_led.bump_tip_sign_and_log(alchemy_protocol::EditCommit {
+            accepted: true,
+            ..Default::default()
+        });
+        let expected_hash_b = peer_b_led.op_chain_hash;
+        let cand_b = CrashSceneCandidate {
+            scene_rev: 7,
+            room_snapshot: peer_b_led.room_snapshot(),
+            duplicate_origins: peer_b_led.export_duplicate_origins(),
+        };
+
+        // Peer C claims rev 99 but has a zero op_chain_hash -> must be rejected fail-closed.
+        let mut bad_snap = peer_b_led.room_snapshot();
+        bad_snap.op_chain_hash = [0u8; 32];
+        let cand_c_corrupt = CrashSceneCandidate {
+            scene_rev: 99,
+            room_snapshot: bad_snap,
+            duplicate_origins: vec![],
+        };
+        assert_eq!(
+            quarantine_crash_scene_candidate(&cand_c_corrupt, None),
+            Err(HandoverBundleError::MissingOpChainHash)
+        );
+
+        let chosen = select_best_crash_scene_candidate(vec![cand_a, cand_c_corrupt, cand_b], None)
+            .expect("must select highest valid scene_rev candidate");
+        assert_eq!(chosen.scene_rev, 7);
+
+        let mut promoted_led = crate::live_edit::LiveEditLedger::default();
+        let canonical = std::collections::HashSet::from([10u32]);
+        let entities = vec![entity(10, 1.0, 0.0)];
+        let new_tip = apply_crash_scene_promotion(
+            &chosen,
+            Some(expected_hash_b),
+            &mut promoted_led,
+            &canonical,
+            &entities,
+        )
+        .expect("crash promotion must succeed");
+
+        assert_eq!(new_tip, 7);
+        assert_eq!(promoted_led.op_chain_hash, expected_hash_b);
+        assert!(promoted_led.store().component(701).is_some());
     }
 }

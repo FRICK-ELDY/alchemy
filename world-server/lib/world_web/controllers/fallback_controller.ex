@@ -76,6 +76,7 @@ defmodule WorldWeb.FallbackController do
     scene_bytes_exceeded: {:request_entity_too_large, "scene_budget_exceeded"},
     csr_pem_too_large: {:request_entity_too_large, "csr_pem_too_large"},
     # 422
+    destructive_save_rejected: {:unprocessable_entity, "destructive_save_rejected"},
     invalid_room_id: {:unprocessable_entity, "invalid_room_id"},
     # x0153 voice reports (attribution / signature / bounds)
     invalid_request_id: {:unprocessable_entity, "invalid_request_id"},

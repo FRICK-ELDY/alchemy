@@ -1473,22 +1473,23 @@ fn main() -> Result<()> {
                     None
                 }
             } else {
+                // S25: CrashPromote fail-closed SceneStore promotion from surviving snapshot.
                 if let Some(ref proto_snap) = state.scene_snapshot {
-                    let room_snap = alchemy_shared_sim::RoomSnapshot::from_proto(proto_snap);
+                    let candidate =
+                        sim_state::CrashSceneCandidate::from_proto(state.scene_rev, proto_snap);
                     let canonical_ids: std::collections::HashSet<u32> =
                         room_scene.entries.iter().map(|e| e.entity_id).collect();
                     let mut led = live_edit
                         .lock()
                         .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
-                    led.restore_from_sim_state(
-                        &room_snap,
-                        &proto_snap.duplicate_origins,
+                    sim_state::apply_crash_scene_promotion(
+                        &candidate,
+                        None,
+                        &mut led,
                         &canonical_ids,
                         &state.entities,
-                    );
-                    if state.scene_rev != 0 {
-                        led.tip = led.tip.max(state.scene_rev);
-                    }
+                    )
+                    .map_err(|e| anyhow::anyhow!("crash_promote scene_store fail-closed: {e}"))?;
                 }
                 None
             };

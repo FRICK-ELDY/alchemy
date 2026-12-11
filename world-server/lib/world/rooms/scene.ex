@@ -244,6 +244,7 @@ defmodule World.Rooms.Scene do
              | :invalid_revision
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
+             | :destructive_save_rejected
              | storage_error()}
   def save_overlay_to_canonical(room_id, expected_canonical_revision, expected_overlay_revision)
       when is_binary(room_id) and is_integer(expected_canonical_revision) and
@@ -271,6 +272,7 @@ defmodule World.Rooms.Scene do
              | :invalid_revision
              | :scene_entries_exceeded
              | :scene_bytes_exceeded
+             | :destructive_save_rejected
              | storage_error()}
   def save_overlay_to_canonical(
         room_id,
@@ -330,6 +332,24 @@ defmodule World.Rooms.Scene do
       duplicates == [] and despawns == [] and is_nil(components)
   end
 
+  # S25: Untrusted Host × ACL boundary — live edit rejection is host responsibility,
+  # while durable Save approval (owner/co-editor writer check + destructive wipe guard)
+  # is enforced fail-closed by world-server.
+  defp ensure_non_destructive_save(merged_entries, after_despawns, spawns, duplicates) do
+    before_scene_objs = Enum.count(merged_entries, &non_user_root_entry?/1)
+    after_scene_objs = Enum.count(after_despawns, &non_user_root_entry?/1)
+
+    if before_scene_objs >= 2 and after_scene_objs == 0 and spawns == [] and duplicates == [] do
+      {:error, :destructive_save_rejected}
+    else
+      :ok
+    end
+  end
+
+  defp non_user_root_entry?(entry) do
+    match?(:ok, reject_user_root_spawn_id(entry_entity_id(entry)))
+  end
+
   # patches + expected packed to keep arity ≤ 8 (Credo).
   defp commit_save_canonical(room_id, scene, overlay_entries, patches, expected) do
     %{
@@ -349,6 +369,8 @@ defmodule World.Rooms.Scene do
          merged_entries = scene_entries(merged),
          # x00b9: despawn before spawn so deleted entities are removed before new spawns apply.
          {:ok, after_despawns} <- apply_save_despawns(merged_entries, despawns),
+         # S25: Untrusted Host boundary — reject destructive wipe of a multi-entity room.
+         :ok <- ensure_non_destructive_save(merged_entries, after_despawns, spawns, duplicates),
          {:ok, after_spawns} <- apply_save_spawns(after_despawns, spawns),
          # S12: verify duplicate provenance against pre-despawn room entries + authorized spawns
          # so arbitrary unauthenticated blake3 injection is impossible.
