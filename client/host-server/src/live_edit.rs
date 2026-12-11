@@ -173,6 +173,12 @@ impl LiveEditLedger {
         &self.store
     }
 
+    /// Drain pending Ring 1 → Ring 2 [`alchemy_shared_sim::SimPatch`] diffs from the
+    /// underlying [`SceneStore`] (S26).
+    pub fn drain_sim_patches(&mut self) -> Vec<alchemy_shared_sim::SimPatch> {
+        self.store.drain_patches()
+    }
+
     #[cfg(test)]
     pub fn store_mut_for_test(&mut self) -> &mut SceneStore {
         &mut self.store

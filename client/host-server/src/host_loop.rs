@@ -1167,6 +1167,18 @@ impl HostLoop {
         if self.live_awaiting_barrier.is_empty() {
             self.step_dual_ast();
         }
+        // S26: drain any Ring 1 -> Ring 2 SimPatch diffs from SceneStore into SimArena
+        // before stepping physics so SceneStore -> SimPatch -> SimArena stays live.
+        let sim_patches = match self.live_edit.lock() {
+            Ok(mut led) => led.drain_sim_patches(),
+            Err(_) => {
+                log::error!("LiveEditLedger poisoned before SimPatch drain; aborting host");
+                std::process::exit(78);
+            }
+        };
+        if !sim_patches.is_empty() {
+            let _ = self.physics.apply_sim_patches(&sim_patches);
+        }
         let barrier_ok = self.physics.step_dt(self.dt).is_ok();
         let awaiting = std::mem::take(&mut self.live_awaiting_barrier);
         if barrier_ok {

@@ -405,6 +405,7 @@ impl PhysicsWorld {
             scene_bounds,
             mvcc,
             arena,
+            pending_sim_patches: Vec::new(),
             barrier_ticks: 0,
             publishes: 0,
         };
@@ -694,6 +695,105 @@ impl PhysicsWorld {
     /// POS_* ops are **verify-all-then-push**: on any stale/decode error, nothing from
     /// this call is appended to `pending_pos` (no half-applied multi-axis batch).
     /// Non-POS ops (len 1) use the single-field path.
+    /// Remap Ring 1 → Ring 2 [`alchemy_shared_sim::SimPatch`] `EntityId`s to dense
+    /// `SimArena` row indices via `self.entity_rows` and enqueue them for application
+    /// immediately after Carry-Over + Sheet sync inside [`Self::step_dt`] (S26).
+    ///
+    /// Unknown or out-of-range entity IDs are skipped fail-closed so high wire IDs
+    /// (e.g. `user_root` `0x1000_0000`) can never resize the dense Arena.
+    pub fn apply_sim_patches(&mut self, patches: &[alchemy_shared_sim::SimPatch]) -> usize {
+        use alchemy_shared_sim::SimPatch;
+        let mut queued = 0usize;
+        for &patch in patches {
+            let remapped = match patch {
+                SimPatch::AllocateSlot { slot, parent } => {
+                    let Some(&h) = self.entity_rows.get(&slot) else {
+                        continue;
+                    };
+                    let p_row =
+                        parent.and_then(|pid| self.entity_rows.get(&pid).map(|ph| ph.row_id));
+                    SimPatch::AllocateSlot {
+                        slot: h.row_id,
+                        parent: p_row,
+                    }
+                }
+                SimPatch::FreeSlot { slot } => {
+                    let Some(&h) = self.entity_rows.get(&slot) else {
+                        continue;
+                    };
+                    SimPatch::FreeSlot { slot: h.row_id }
+                }
+                SimPatch::SetParent { slot, parent } => {
+                    let Some(&h) = self.entity_rows.get(&slot) else {
+                        continue;
+                    };
+                    let p_row =
+                        parent.and_then(|pid| self.entity_rows.get(&pid).map(|ph| ph.row_id));
+                    SimPatch::SetParent {
+                        slot: h.row_id,
+                        parent: p_row,
+                    }
+                }
+                SimPatch::SetLocalTransform {
+                    slot,
+                    pos,
+                    rot,
+                    scale,
+                    teleport,
+                } => {
+                    let Some(&h) = self.entity_rows.get(&slot) else {
+                        continue;
+                    };
+                    SimPatch::SetLocalTransform {
+                        slot: h.row_id,
+                        pos,
+                        rot,
+                        scale,
+                        teleport,
+                    }
+                }
+                SimPatch::SetAttachedBits { slot, add, remove } => {
+                    let Some(&h) = self.entity_rows.get(&slot) else {
+                        continue;
+                    };
+                    SimPatch::SetAttachedBits {
+                        slot: h.row_id,
+                        add,
+                        remove,
+                    }
+                }
+                SimPatch::SetEnabledBits { slot, add, remove } => {
+                    let Some(&h) = self.entity_rows.get(&slot) else {
+                        continue;
+                    };
+                    SimPatch::SetEnabledBits {
+                        slot: h.row_id,
+                        add,
+                        remove,
+                    }
+                }
+                SimPatch::SetProceduralBox {
+                    slot,
+                    half_extents,
+                    corner_radius,
+                } => {
+                    let Some(&h) = self.entity_rows.get(&slot) else {
+                        continue;
+                    };
+                    SimPatch::SetProceduralBox {
+                        slot: h.row_id,
+                        half_extents,
+                        corner_radius,
+                    }
+                }
+            };
+            self.pending_sim_patches.push(remapped);
+            queued += 1;
+        }
+        queued
+    }
+
+    /// Verify-all-then-queue live `SetField` batch for the next physics barrier (x00f4).
     pub fn queue_live_set_field_ops(
         &mut self,
         ops: &[alchemy_protocol::EditSetField],
@@ -1222,16 +1322,16 @@ impl PhysicsWorld {
         self.last_sheet_arena_sync_ran = false;
         self.last_sheet_arena_sync_us = 0;
         self.last_sheet_arena_sync_rows = 0;
-        if moved {
+        if moved || !self.pending_sim_patches.is_empty() {
             // x00dc: Carry-Over → sync sheet dirty into Arena Work → publish **sheet**
             // SSoT (start / curr) as-is → rotate. Arena f32 poses are never overlaid onto
             // Ring3 (keeps f64 sheet / live `epoch_id` aligned). x00eb stamps teleport
             // **flags only** onto a publish clone (live curr stays clean).
             // MvccXpbd page→sheet marks dirty on pose change so this Arena sync stays fed.
             //
-            // Idle (`moved == false`) skips carry/rotate entirely: Arena dirty window and
-            // TELEPORT Published lifetime advance on **publish count**, not every sim tick.
-            // Intentional — matches the pre-x00dc skip-publish policy for Ring3 faces.
+            // Idle (`moved == false` and no queued SimPatches) skips carry/rotate entirely:
+            // Arena dirty window and TELEPORT Published lifetime advance on **publish count**,
+            // not every sim tick.
             self.arena.carry_over();
             // Grow Arena to sheet first — pending rows from same-tick spawn+reparent
             // are past the pre-sync slot_count and would be silently dropped (x00eb review).
@@ -1241,6 +1341,12 @@ impl PhysicsWorld {
             self.last_sheet_arena_sync_ran = true;
             self.last_sheet_arena_sync_us = sync_started.elapsed().as_micros() as u64;
             self.last_sheet_arena_sync_rows = sync_rows;
+            // S26: apply remapped Ring 1 -> Ring 2 SimPatches after Carry-Over + Sheet sync
+            // so Carry-Over / Sheet sync never clobbers fresh SimPatch writes.
+            let sim_patches = std::mem::take(&mut self.pending_sim_patches);
+            if !sim_patches.is_empty() {
+                self.arena.apply_patches(&sim_patches);
+            }
             // After Carry-Over cleared Work TELEPORT: re-assert snap for queued reparents
             // and enabled rising edges (x00eb / x00f0).
             for row in std::mem::take(&mut self.pending_teleport_rows) {
