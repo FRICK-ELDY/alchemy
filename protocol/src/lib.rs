@@ -1294,6 +1294,7 @@ mod tests {
             acked_intent_seq: vec![3, 0, 7],
             scene_rev: 11,
             scene_snapshot: None,
+            visual_overrides: vec![],
         };
         let bytes = frame.encode_to_vec();
         let decoded = RenderFrame::decode(bytes.as_slice()).expect("decode");

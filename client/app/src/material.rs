@@ -332,6 +332,7 @@ struct MaterialSyncKey {
     draft_comp: u64,
     draft_field: u32,
     draft_value_bits: u32,
+    volatile_rev: u64,
 }
 
 impl MaterialSyncKey {
@@ -339,6 +340,7 @@ impl MaterialSyncKey {
         scene: &alchemy_shared_sim::SceneStore,
         pending: Option<&crate::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+        volatile_rev: u64,
     ) -> Self {
         let (draft_entity, draft_comp, draft_field, draft_value_bits) = match draft {
             Some(crate::spatial_lens::frame_view::InspectorDraft::Scalar {
@@ -358,6 +360,7 @@ impl MaterialSyncKey {
             draft_comp,
             draft_field,
             draft_value_bits,
+            volatile_rev,
         }
     }
 }
@@ -423,16 +426,30 @@ impl MaterialTableCpu {
 
     /// Rebuild slots from `scene` (+ optional uncommitted `pending` / `draft` overlay)
     /// only when inputs changed. Returns `true` if a GPU upload is required.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sync_from_scene(
         &mut self,
         scene: &alchemy_shared_sim::SceneStore,
         pending: Option<&crate::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
     ) -> bool {
+        self.sync_from_scene_with_overrides(scene, pending, draft, None)
+    }
+
+    /// Rebuild slots from `scene`, applying optional Dual-AST Ring 2 volatile emissive
+    /// overrides keyed by `ComponentId` without mutating Ring 1 `scene_rev` (S24).
+    pub fn sync_from_scene_with_overrides(
+        &mut self,
+        scene: &alchemy_shared_sim::SceneStore,
+        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+        emissive_overrides: Option<(u64, &std::collections::HashMap<u64, [f32; 3]>)>,
+    ) -> bool {
         use alchemy_protocol::edit_field_id;
         use alchemy_shared_sim::{lookup_field_spec, ComponentKind, PropValue};
 
-        let key = MaterialSyncKey::from_inputs(scene, pending, draft);
+        let volatile_rev = emissive_overrides.map_or(0, |(rev, _)| rev);
+        let key = MaterialSyncKey::from_inputs(scene, pending, draft, volatile_rev);
         if self.last_key == Some(key) {
             return false;
         }
@@ -531,12 +548,19 @@ impl MaterialTableCpu {
             } else {
                 1.0
             };
-            let emissive_factor = [
+            let mut emissive_factor = [
                 emissive_rgba[0] * emissive_scale,
                 emissive_rgba[1] * emissive_scale,
                 emissive_rgba[2] * emissive_scale,
                 0.0,
             ];
+            if let Some((_, map)) = emissive_overrides {
+                if let Some(ov) = map.get(&cid) {
+                    if ov.iter().all(|v| v.is_finite()) {
+                        emissive_factor = [ov[0].max(0.0), ov[1].max(0.0), ov[2].max(0.0), 0.0];
+                    }
+                }
+            }
             let base_color_factor = scene.node_color_rgba(owner).unwrap_or([1.0, 1.0, 1.0, 1.0]);
 
             if shader_kind == 1 {
@@ -621,6 +645,7 @@ impl MaterialTableGpu {
 
     /// Sync from `scene` (+ optional overlays) and upload in batched `write_buffer` calls
     /// only when dirty (S18).
+    #[allow(dead_code)]
     pub fn upload_if_dirty(
         &mut self,
         queue: &wgpu::Queue,
@@ -628,7 +653,23 @@ impl MaterialTableGpu {
         pending: Option<&crate::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
     ) -> bool {
-        if !self.cpu.sync_from_scene(scene, pending, draft) {
+        self.upload_if_dirty_with_overrides(queue, scene, pending, draft, None)
+    }
+
+    /// Sync from `scene` (+ optional overlays + Dual-AST Ring 2 volatile emissive overrides)
+    /// and upload in batched `write_buffer` calls only when dirty (S18/S24).
+    pub fn upload_if_dirty_with_overrides(
+        &mut self,
+        queue: &wgpu::Queue,
+        scene: &alchemy_shared_sim::SceneStore,
+        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+        emissive_overrides: Option<(u64, &std::collections::HashMap<u64, [f32; 3]>)>,
+    ) -> bool {
+        if !self
+            .cpu
+            .sync_from_scene_with_overrides(scene, pending, draft, emissive_overrides)
+        {
             return false;
         }
         let stride = self.stride as usize;
@@ -920,5 +961,34 @@ mod tests {
             panic!("expected PBS");
         };
         assert!((table.pbs_slots()[slot2 as usize].pbr_params[0] - 0.1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn s24_volatile_emissive_override_applies_without_mutating_scene() {
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+        use std::collections::HashMap;
+
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(1, None));
+        store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 1),
+            component_id: 10,
+            owner: 1,
+            kind: ComponentKind::Material,
+        });
+        let rev_before = store.mutation_rev();
+
+        let mut table = MaterialTableCpu::default();
+        let mut overrides = HashMap::new();
+        overrides.insert(10u64, [2.0, 0.5, 0.25]);
+        assert!(table.sync_from_scene_with_overrides(&store, None, None, Some((1, &overrides))));
+        let EntityMaterialSlot::Pbs(slot) = table.resolve_entity(1) else {
+            panic!("expected PBS");
+        };
+        let em = table.pbs_slots()[slot as usize].emissive_factor;
+        assert!((em[0] - 2.0).abs() < 1e-5);
+        assert!((em[1] - 0.5).abs() < 1e-5);
+        assert!((em[2] - 0.25).abs() < 1e-5);
+        assert_eq!(store.mutation_rev(), rev_before);
     }
 }

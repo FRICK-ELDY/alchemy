@@ -25,32 +25,23 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use alchemy_protocol::{
     edit_field_id, field_value_hash, hash_f64, hash_quat_f64, EditCommit, EditCreateNode,
     UNSET_FIELD_HASH,
 };
-use alchemy_shared_sim::{lookup_field_spec, ComponentKind, PropValue};
+use alchemy_shared_sim::{lookup_field_spec, make_peer_component_id, ComponentKind, PropValue};
 
 pub const DEFAULT_MAX_DEPTH: usize = 64;
 
-/// Monotonic client-side component id generator for Undo/Redo re-attach (non-zero, high bit set
-/// to avoid collisions with demo / manifest seed ids).
-static UNDO_COMP_ID_SEQ: AtomicU64 = AtomicU64::new(0x4000_0000_0000_0001);
+/// Monotonic per-peer sequence for Undo/Redo component re-attach (S19 / S24).
+/// Starts at `0x4000_0001` so it never collides with regular Inspector attach sequences.
+static UNDO_COMP_ID_SEQ: AtomicU32 = AtomicU32::new(0x4000_0001);
 
-pub fn allocate_undo_component_id() -> u64 {
-    let ts_mix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| (d.as_nanos() as u64) & 0x00FF_FFFF)
-        .unwrap_or(1);
+pub fn allocate_undo_component_id(actor_id: u64) -> u64 {
     let seq = UNDO_COMP_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    let id = (seq ^ (ts_mix << 24)) | 0x4000_0000_0000_0001;
-    if id == 0 {
-        1
-    } else {
-        id
-    }
+    make_peer_component_id(actor_id, seq)
 }
 
 /// One reversible `FieldSpec`-backed field edit with precomputed 32-byte CAS hashes (S9).
@@ -223,6 +214,7 @@ pub struct UndoStack {
     in_flight: HashMap<u64, (UndoFlightKind, UndoRecord)>,
     pending_origin: HashMap<u64, PendingOriginOp>,
     max_depth: usize,
+    local_actor_id: u64,
 }
 
 impl Default for UndoStack {
@@ -239,7 +231,13 @@ impl UndoStack {
             in_flight: HashMap::new(),
             pending_origin: HashMap::new(),
             max_depth: max_depth.max(1),
+            local_actor_id: 0,
         }
+    }
+
+    #[inline]
+    pub fn set_local_actor_id(&mut self, actor_id: u64) {
+        self.local_actor_id = actor_id;
     }
 
     fn push_undo_new(&mut self, rec: UndoRecord) {
@@ -655,7 +653,7 @@ impl UndoStack {
             } => {
                 // Detached component_id is tombstoned in SceneStore; allocate a fresh id on Undo
                 // and update the record so Redo detaches the newly attached component.
-                let new_id = allocate_undo_component_id();
+                let new_id = allocate_undo_component_id(self.local_actor_id);
                 *component_id = new_id;
                 UndoDispatchPlan::AttachComponentWithState {
                     entity_id: *entity_id,
@@ -777,7 +775,7 @@ impl UndoStack {
                 kind,
             } => {
                 // Previous component_id was tombstoned by Undo's Detach; allocate a fresh id.
-                let new_id = allocate_undo_component_id();
+                let new_id = allocate_undo_component_id(self.local_actor_id);
                 *component_id = new_id;
                 UndoDispatchPlan::AttachComponentWithState {
                     entity_id: *entity_id,

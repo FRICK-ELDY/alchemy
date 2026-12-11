@@ -66,6 +66,7 @@ impl PhysicsWorld {
             entities,
             host_sig: Vec::new(),
             scene_snapshot: None,
+            dual_ast_states: Vec::new(),
         }
     }
 

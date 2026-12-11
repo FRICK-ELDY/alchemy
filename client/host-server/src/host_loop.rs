@@ -327,6 +327,8 @@ pub(crate) struct HostLoop {
     room_id: String,
     /// Shared with sim_state queryable; refreshed each physics tick.
     sim_state_cache: Arc<Mutex<Option<SimState>>>,
+    /// Shared Dual-AST runtime state for planned-handover export (S24).
+    dual_ast_cache: Arc<Mutex<alchemy_shared_sim::DualAstRuntimeState>>,
     /// Inspector POS volatile scrub → Frame overlay (x012a).
     scrub_overlays: SharedScrubOverlays,
     /// Per-slot active physical-Grab SoftLease `(grabbed_entity_id, actor_id)` (S14).
@@ -338,6 +340,7 @@ pub(crate) struct HostLoop {
     /// Reused scratch buffers for Dual-AST Ring 1 / Ring 2 effect dispatch (zero-alloc · S15).
     logic_r1_scratch: Vec<alchemy_shared_sim::LogicEffect>,
     logic_r2_scratch: Vec<(u32, Option<f32>, Option<f32>)>,
+    logic_visual_overrides_scratch: Vec<alchemy_protocol::VolatileVisualOverride>,
     logic_ops_scratch: Vec<alchemy_protocol::EditOp>,
 }
 
@@ -373,6 +376,8 @@ pub(crate) struct HostLoopParts {
     pub resume_sim_tick: u64,
     pub room_id: String,
     pub sim_state_cache: Arc<Mutex<Option<SimState>>>,
+    pub dual_ast_cache: Arc<Mutex<alchemy_shared_sim::DualAstRuntimeState>>,
+    pub initial_dual_ast_state: Option<alchemy_shared_sim::DualAstRuntimeState>,
     pub scrub_overlays: SharedScrubOverlays,
 }
 
@@ -416,12 +421,20 @@ impl HostLoop {
             last_wire_sim_tick: parts.resume_sim_tick,
             room_id: parts.room_id,
             sim_state_cache: parts.sim_state_cache,
+            dual_ast_cache: parts.dual_ast_cache,
             scrub_overlays: parts.scrub_overlays,
             slot_grab_leases: Vec::new(),
             stale_grab_leases_scratch: Vec::new(),
-            dual_ast: alchemy_shared_sim::DualAstKernel::new(),
+            dual_ast: {
+                let mut k = alchemy_shared_sim::DualAstKernel::new();
+                if let Some(st) = parts.initial_dual_ast_state {
+                    k.import_runtime_state(st);
+                }
+                k
+            },
             logic_r1_scratch: Vec::new(),
             logic_r2_scratch: Vec::new(),
+            logic_visual_overrides_scratch: Vec::new(),
             logic_ops_scratch: Vec::new(),
         }
     }
@@ -439,10 +452,11 @@ impl HostLoop {
         )
     }
 
-    /// Evaluate sandboxed Dual-AST reactive Logic and apply Ring 1 / Ring 2 effects (S15).
+    /// Evaluate sandboxed Dual-AST reactive Logic and apply Ring 1 / Ring 2 effects (S15/S24).
     fn step_dual_ast(&mut self) {
         self.logic_r1_scratch.clear();
         self.logic_r2_scratch.clear();
+        self.logic_visual_overrides_scratch.clear();
         self.logic_ops_scratch.clear();
 
         let broadcast_tip = {
@@ -464,14 +478,40 @@ impl HostLoop {
                         self.logic_r2_scratch
                             .push((*entity_id, *delta_pos_y, *delta_yaw_rad));
                     }
-                    // Volatile light/emissive overrides bypass Ring 1 CRDT; wire delivery into
-                    // `RenderFrame` volatile visual channel is deferred to the renderer slice.
+                    // S24: Ring 2 volatile light/emissive overrides bypass Ring 1 CRDT and are
+                    // delivered over `RenderFrame.visual_overrides` without bumping `scene_rev`.
                     alchemy_shared_sim::VolatileRing2Effect::SetLightIntensityOverride {
-                        ..
+                        component_id,
+                        intensity,
+                    } => {
+                        if intensity.is_finite() {
+                            self.logic_visual_overrides_scratch.push(
+                                alchemy_protocol::VolatileVisualOverride {
+                                    component_id: *component_id,
+                                    kind: 1,
+                                    v0: *intensity,
+                                    v1: 0.0,
+                                    v2: 0.0,
+                                },
+                            );
+                        }
                     }
-                    | alchemy_shared_sim::VolatileRing2Effect::SetMaterialEmissiveOverride {
-                        ..
-                    } => {}
+                    alchemy_shared_sim::VolatileRing2Effect::SetMaterialEmissiveOverride {
+                        component_id,
+                        emissive_rgb,
+                    } => {
+                        if emissive_rgb.iter().all(|v| v.is_finite()) {
+                            self.logic_visual_overrides_scratch.push(
+                                alchemy_protocol::VolatileVisualOverride {
+                                    component_id: *component_id,
+                                    kind: 2,
+                                    v0: emissive_rgb[0],
+                                    v1: emissive_rgb[1],
+                                    v2: emissive_rgb[2],
+                                },
+                            );
+                        }
+                    }
                 }
             }
             for eff in split.ring1 {
@@ -1310,6 +1350,7 @@ impl HostLoop {
                     dirty_authored: false,
                     dirty_inflight_mask: None,
                     scene_rev: self.live_edit.lock().map(|g| g.tip).unwrap_or(0),
+                    visual_overrides: vec![],
                 })
             {
                 self.publish_stats
@@ -1360,6 +1401,7 @@ impl HostLoop {
             dirty_authored,
             dirty_inflight_mask,
             scene_rev: live_tip,
+            visual_overrides: self.logic_visual_overrides_scratch.clone(),
         }) {
             self.publish_stats
                 .coalesce_frames
@@ -1437,6 +1479,13 @@ impl HostLoop {
             Ok(mut guard) => *guard = Some(state),
             Err(_) => {
                 log::error!("sim_state_cache Mutex poisoned; aborting host-server");
+                std::process::exit(78);
+            }
+        }
+        match self.dual_ast_cache.lock() {
+            Ok(mut guard) => *guard = self.dual_ast.export_runtime_state(),
+            Err(_) => {
+                log::error!("dual_ast_cache Mutex poisoned; aborting host-server");
                 std::process::exit(78);
             }
         }
@@ -1960,6 +2009,10 @@ mod tests {
             resume_sim_tick: 0,
             room_id: "local".into(),
             sim_state_cache: Arc::new(Mutex::new(None)),
+            dual_ast_cache: Arc::new(Mutex::new(
+                alchemy_shared_sim::DualAstRuntimeState::default(),
+            )),
+            initial_dual_ast_state: None,
             scrub_overlays: crate::scrub::ScrubOverlayTable::shared(),
         });
         host.resync_sink = ResyncSink::Recorded(Vec::new());

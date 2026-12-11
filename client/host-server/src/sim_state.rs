@@ -159,6 +159,7 @@ fn sim_state_from_last_good(frame: &LastGoodFrame) -> SimState {
         entities: frame.entities.clone(),
         host_sig: Vec::new(),
         scene_snapshot: None,
+        dual_ast_states: Vec::new(),
     }
 }
 
@@ -323,8 +324,7 @@ pub fn quarantine_sim_state(
 }
 
 /// Complete planned-handover state bundle combining physics (`SimState`), sparse scene
-/// (`RoomSnapshot` + `op_chain_hash`), and Dual-AST runtime state (S20).
-#[allow(dead_code)]
+/// (`RoomSnapshot` + `op_chain_hash`), and Dual-AST runtime state (S20/S24).
 #[derive(Debug, Clone)]
 pub struct PlannedHandoverBundle {
     pub sim_state: SimState,
@@ -333,8 +333,74 @@ pub struct PlannedHandoverBundle {
     pub dual_ast_state: alchemy_shared_sim::DualAstRuntimeState,
 }
 
+impl PlannedHandoverBundle {
+    /// Encode `room_snapshot`, `duplicate_origins`, and `dual_ast_state` onto the wire `SimState`
+    /// so `…/sim_state` carries the complete handover bundle (S24).
+    pub fn into_sim_state_wire(mut self) -> SimState {
+        let mut proto = self.room_snapshot.to_proto();
+        proto.duplicate_origins = self.duplicate_origins;
+        self.sim_state.scene_snapshot = Some(proto);
+        self.sim_state.dual_ast_states = dual_ast_state_to_proto(&self.dual_ast_state);
+        self.sim_state
+    }
+
+    /// Reconstruct a [`PlannedHandoverBundle`] from a wire `SimState` when `scene_snapshot`
+    /// is present (S24). Returns `None` for legacy hosts that did not attach `scene_snapshot`.
+    pub fn from_sim_state_wire(mut sim_state: SimState) -> Option<Self> {
+        let proto = sim_state.scene_snapshot.take()?;
+        let duplicate_origins = proto.duplicate_origins.clone();
+        let room_snapshot = alchemy_shared_sim::RoomSnapshot::from_proto(&proto);
+        let dual_ast_state = dual_ast_state_from_proto(&sim_state.dual_ast_states);
+        sim_state.dual_ast_states.clear();
+        Some(Self {
+            sim_state,
+            room_snapshot,
+            duplicate_origins,
+            dual_ast_state,
+        })
+    }
+}
+
+/// Encode [`alchemy_shared_sim::DualAstRuntimeState`] into wire `DualAstNodeState` entries (S24).
+pub fn dual_ast_state_to_proto(
+    state: &alchemy_shared_sim::DualAstRuntimeState,
+) -> Vec<alchemy_protocol::DualAstNodeState> {
+    state
+        .states
+        .iter()
+        .map(|(&component_id, st)| alchemy_protocol::DualAstNodeState {
+            component_id,
+            output: st.output,
+            prev_pulse: st.prev_pulse,
+            timer_accum_sec: st.timer_accum_sec,
+            initialized: st.initialized,
+            has_last_applied_output: st.last_applied_output.is_some(),
+            last_applied_output: st.last_applied_output.unwrap_or(0.0),
+        })
+        .collect()
+}
+
+/// Decode wire `DualAstNodeState` entries into [`alchemy_shared_sim::DualAstRuntimeState`] (S24).
+pub fn dual_ast_state_from_proto(
+    nodes: &[alchemy_protocol::DualAstNodeState],
+) -> alchemy_shared_sim::DualAstRuntimeState {
+    let mut states = std::collections::BTreeMap::new();
+    for n in nodes {
+        states.insert(
+            n.component_id,
+            alchemy_shared_sim::NodeRuntimeState {
+                output: n.output,
+                prev_pulse: n.prev_pulse,
+                timer_accum_sec: n.timer_accum_sec,
+                initialized: n.initialized,
+                last_applied_output: n.has_last_applied_output.then_some(n.last_applied_output),
+            },
+        );
+    }
+    alchemy_shared_sim::DualAstRuntimeState { states }
+}
+
 /// Fail-closed quarantine errors for [`PlannedHandoverBundle`] import (S20).
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum HandoverBundleError {
     SimState(QuarantineError),
@@ -385,7 +451,6 @@ impl std::fmt::Display for HandoverBundleError {
 
 impl std::error::Error for HandoverBundleError {}
 
-#[allow(dead_code)]
 fn prop_value_is_finite(val: &alchemy_shared_sim::PropValue) -> bool {
     match val {
         alchemy_shared_sim::PropValue::F32(v) => v.is_finite(),
@@ -395,23 +460,32 @@ fn prop_value_is_finite(val: &alchemy_shared_sim::PropValue) -> bool {
     }
 }
 
+/// Export a complete handover bundle from the outgoing host using a cached Dual-AST state (S24).
+pub fn export_planned_handover_bundle_with_state(
+    mut sim_state: SimState,
+    ledger: &crate::live_edit::LiveEditLedger,
+    dual_ast_state: alchemy_shared_sim::DualAstRuntimeState,
+) -> PlannedHandoverBundle {
+    sim_state.scene_rev = ledger.tip;
+    PlannedHandoverBundle {
+        sim_state,
+        room_snapshot: ledger.room_snapshot(),
+        duplicate_origins: ledger.export_duplicate_origins(),
+        dual_ast_state,
+    }
+}
+
 /// Export a complete handover bundle from the outgoing host (S20).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn export_planned_handover_bundle(
     sim_state: SimState,
     ledger: &crate::live_edit::LiveEditLedger,
     dual_ast: &alchemy_shared_sim::DualAstKernel,
 ) -> PlannedHandoverBundle {
-    PlannedHandoverBundle {
-        sim_state,
-        room_snapshot: ledger.room_snapshot(),
-        duplicate_origins: ledger.export_duplicate_origins(),
-        dual_ast_state: dual_ast.export_runtime_state(),
-    }
+    export_planned_handover_bundle_with_state(sim_state, ledger, dual_ast.export_runtime_state())
 }
 
 /// Fail-closed quarantine for a received [`PlannedHandoverBundle`] (S20).
-#[allow(dead_code)]
 pub fn quarantine_planned_handover_bundle(
     bundle: &PlannedHandoverBundle,
     expected_op_chain_hash: Option<[u8; 32]>,
@@ -474,7 +548,6 @@ pub fn quarantine_planned_handover_bundle(
 }
 
 /// Quarantine and import a [`PlannedHandoverBundle`] into the incoming host (S20).
-#[allow(dead_code)]
 pub fn apply_planned_handover_bundle(
     bundle: PlannedHandoverBundle,
     expected_op_chain_hash: Option<[u8; 32]>,
@@ -723,5 +796,56 @@ mod tests {
         assert!(incoming_led.store().component(501).is_some());
         assert_eq!(incoming_led.op_chain_hash, expected_hash);
         assert_eq!(incoming_ast.export_runtime_state(), ast_state);
+    }
+
+    #[test]
+    fn s24_planned_handover_bundle_wire_roundtrip_preserves_dual_ast_and_scene() {
+        let mut outgoing_led = crate::live_edit::LiveEditLedger::default();
+        assert!(outgoing_led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Door".into()));
+        assert!(outgoing_led
+            .apply_attach_component(10, 501, alchemy_shared_sim::ComponentKind::Logic)
+            .is_success());
+        let mut outgoing_ast = alchemy_shared_sim::DualAstKernel::new();
+        outgoing_ast.import_runtime_state(alchemy_shared_sim::DualAstRuntimeState {
+            states: std::collections::BTreeMap::from([(
+                501,
+                alchemy_shared_sim::NodeRuntimeState {
+                    output: 0.75,
+                    prev_pulse: 2,
+                    timer_accum_sec: 1.5,
+                    initialized: true,
+                    last_applied_output: Some(0.5),
+                },
+            )]),
+        });
+        let expected_ast = outgoing_ast.export_runtime_state();
+        let mut sim_e = entity(10, 1.0, 0.0);
+        sim_e.flags = 1;
+        let sim_state = SimState {
+            protocol_pin: "pin".into(),
+            room_id: "local".into(),
+            entities: vec![sim_e],
+            ..Default::default()
+        };
+        let wire_sim = export_planned_handover_bundle(sim_state, &outgoing_led, &outgoing_ast)
+            .into_sim_state_wire();
+        assert_eq!(wire_sim.dual_ast_states.len(), 1);
+        assert!(wire_sim.scene_snapshot.is_some());
+
+        let decoded = PlannedHandoverBundle::from_sim_state_wire(wire_sim)
+            .expect("wire SimState with scene_snapshot must decode into PlannedHandoverBundle");
+        let mut incoming_led = crate::live_edit::LiveEditLedger::default();
+        let mut incoming_ast = alchemy_shared_sim::DualAstKernel::new();
+        let canonical = std::collections::HashSet::from([10u32]);
+        let _ = apply_planned_handover_bundle(
+            decoded,
+            Some(outgoing_led.op_chain_hash),
+            &mut incoming_led,
+            &mut incoming_ast,
+            &canonical,
+        )
+        .expect("wire roundtrip handover must pass quarantine");
+        assert_eq!(incoming_ast.export_runtime_state(), expected_ast);
+        assert!(incoming_led.store().component(501).is_some());
     }
 }

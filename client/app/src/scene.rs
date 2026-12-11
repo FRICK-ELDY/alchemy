@@ -609,6 +609,57 @@ pub struct InventorySpawnBatch {
     pub status: Option<String>,
 }
 
+/// Dual-AST Ring 2 volatile visual overrides received via `RenderFrame.visual_overrides` (S24).
+///
+/// Applied ephemerally in `FrameLightsPacker` and `MaterialTableGpu` without mutating Ring 1
+/// `SceneStore` or bumping `scene_rev`.
+#[derive(Debug, Default, Clone)]
+pub struct VolatileVisualOverrides {
+    /// Monotonic revision bumped only when `material_emissive` entries change (S24).
+    pub emissive_rev: u64,
+    pub light_intensity: HashMap<u64, f32>,
+    pub material_emissive: HashMap<u64, [f32; 3]>,
+}
+
+impl VolatileVisualOverrides {
+    pub fn apply_wire(&mut self, overrides: &[alchemy_protocol::VolatileVisualOverride]) {
+        if overrides.is_empty()
+            && self.light_intensity.is_empty()
+            && self.material_emissive.is_empty()
+        {
+            return;
+        }
+        self.light_intensity.clear();
+        let mut next_emissive: HashMap<u64, [f32; 3]> = HashMap::new();
+        for ov in overrides {
+            match ov.kind {
+                1 if ov.v0.is_finite() => {
+                    self.light_intensity.insert(ov.component_id, ov.v0.max(0.0));
+                }
+                2 if ov.v0.is_finite() && ov.v1.is_finite() && ov.v2.is_finite() => {
+                    next_emissive.insert(
+                        ov.component_id,
+                        [ov.v0.max(0.0), ov.v1.max(0.0), ov.v2.max(0.0)],
+                    );
+                }
+                _ => {}
+            }
+        }
+        if self.material_emissive != next_emissive {
+            self.material_emissive = next_emissive;
+            self.emissive_rev = self.emissive_rev.wrapping_add(1);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.light_intensity.clear();
+        if !self.material_emissive.is_empty() {
+            self.material_emissive.clear();
+            self.emissive_rev = self.emissive_rev.wrapping_add(1);
+        }
+    }
+}
+
 pub struct SharedState {
     /// Local camera / aim follows this host entity (`LOCAL_USER_ROOT_UNSET` until Presence).
     pub local_user_root: AtomicU32,
@@ -780,6 +831,8 @@ pub struct SharedState {
     pub spatial_lens_commands: Mutex<Vec<crate::spatial_lens::SpatialLensCommand>>,
     /// CreateNode op_ids that should auto-attach a Light component upon host EditCommit (S13).
     pub pending_light_attach_ops: Mutex<HashSet<u64>>,
+    /// Dual-AST Ring 2 volatile visual overrides (light intensity / material emissive · S24).
+    pub volatile_visual_overrides: Mutex<VolatileVisualOverrides>,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
     /// Keyed by `local_user_root` id so Presence races cannot serve a stale anchor.
     pub(crate) eye_pose_cache: Mutex<Option<(u32, EntityPose)>>,
@@ -1687,6 +1740,9 @@ impl SharedState {
         }
         if let Ok(mut cmds) = self.spatial_lens_commands.lock() {
             cmds.clear();
+        }
+        if let Ok(mut ov) = self.volatile_visual_overrides.lock() {
+            ov.clear();
         }
         if let Ok(mut ops) = self.pending_light_attach_ops.lock() {
             ops.clear();
@@ -3802,11 +3858,22 @@ impl SceneGpu {
         pending: Option<&crate::pending_edits::PendingEditOverlay>,
         draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
     ) {
-        self.material_table
-            .upload_if_dirty(&self.queue, &frame.scene, pending, draft);
+        let ov_guard = self.shared.volatile_visual_overrides.lock().ok();
+        let emissive_ov = ov_guard
+            .as_deref()
+            .map(|ov| (ov.emissive_rev, &ov.material_emissive));
+        let light_ov = ov_guard.as_deref().map(|ov| &ov.light_intensity);
+
+        self.material_table.upload_if_dirty_with_overrides(
+            &self.queue,
+            &frame.scene,
+            pending,
+            draft,
+            emissive_ov,
+        );
 
         let mut lights = crate::lighting::FrameLightsPacker::new_default();
-        lights.pack_from_frame(frame);
+        lights.pack_from_frame_with_overrides(frame, light_ov);
         self.frame_lights_gpu.upload(&self.queue, &lights);
     }
 

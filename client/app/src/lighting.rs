@@ -238,6 +238,16 @@ impl FrameLightsPacker {
     /// Punctual lights beyond [`MAX_PUNCTUAL_LIGHTS`] (32) are truncated deterministically.
     #[allow(dead_code)]
     pub fn pack_from_frame(&mut self, frame: &crate::spatial_lens::FrameViewPair) {
+        self.pack_from_frame_with_overrides(frame, None);
+    }
+
+    /// Pack all live & enabled `Light` components from `frame`, applying optional Dual-AST
+    /// Ring 2 volatile intensity overrides keyed by `ComponentId` (S24).
+    pub fn pack_from_frame_with_overrides(
+        &mut self,
+        frame: &crate::spatial_lens::FrameViewPair,
+        light_intensity_overrides: Option<&std::collections::HashMap<u64, f32>>,
+    ) {
         use alchemy_protocol::edit_field_id;
         use alchemy_shared_sim::{ComponentKind, PropValue};
 
@@ -268,10 +278,15 @@ impl FrameLightsPacker {
                 Some(PropValue::U32(k)) => *k,
                 _ => 1,
             };
-            let color_rgba = match rec.property(edit_field_id::LIGHT_COLOR_RGBA) {
+            let mut color_rgba = match rec.property(edit_field_id::LIGHT_COLOR_RGBA) {
                 Some(PropValue::F32x4(c)) => *c,
                 _ => [1.0, 0.98, 0.94, 1.15],
             };
+            if let Some(ov) = light_intensity_overrides.and_then(|m| m.get(&rec.id)) {
+                if ov.is_finite() {
+                    color_rgba[3] = ov.max(0.0);
+                }
+            }
             match kind_val {
                 0 => {}
                 1 => {
@@ -631,5 +646,38 @@ mod tests {
             "S17 DoD: pack_from_frame must scan only 8 Light components in a 5,000-entity scene"
         );
         assert_eq!(packer.punctual_count(), 8);
+    }
+
+    #[test]
+    fn s24_volatile_light_intensity_override_applies_without_mutating_scene() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(1, None));
+        store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 1),
+            component_id: 77,
+            owner: 1,
+            kind: ComponentKind::Light,
+        });
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(2, 1),
+            component_id: 77,
+            prop_key: edit_field_id::LIGHT_KIND,
+            value: PropValue::U32(1),
+        });
+        let rev_before = store.mutation_rev();
+        let frame = crate::spatial_lens::FrameViewPair::new(None, Arc::new(store));
+
+        let mut overrides = HashMap::new();
+        overrides.insert(77u64, 3.25f32);
+        let mut packer = FrameLightsPacker::new_default();
+        packer.pack_from_frame_with_overrides(&frame, Some(&overrides));
+
+        assert!((packer.world().dir_color_intensity[3] - 3.25).abs() < 1e-5);
+        assert_eq!(frame.scene.mutation_rev(), rev_before);
     }
 }

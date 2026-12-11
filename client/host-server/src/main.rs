@@ -661,6 +661,7 @@ fn spawn_sim_state_queryable(
     session: zenoh::Session,
     sim_state_key_expr: String,
     sim_state_cache: Arc<Mutex<Option<SimState>>>,
+    dual_ast_cache: Arc<Mutex<alchemy_shared_sim::DualAstRuntimeState>>,
     publish_snapshot: Arc<RwLock<HostPublishSnapshot>>,
     host_key: SigningKey,
     room_id: String,
@@ -687,7 +688,7 @@ fn spawn_sim_state_queryable(
                     }
                     continue;
                 }
-                let mut state = match lock_or_fatal(&sim_state_cache, "sim_state").clone() {
+                let state = match lock_or_fatal(&sim_state_cache, "sim_state").clone() {
                     Some(s) if !s.entities.is_empty() => s,
                     _ => {
                         if let Err(err) = query
@@ -699,14 +700,20 @@ fn spawn_sim_state_queryable(
                         continue;
                     }
                 };
-                // S12: attach sparse SceneStore snapshot + duplicate origins on demand
-                // (never on the 15Hz physics thread).
-                if let Ok(led) = live_edit.lock() {
-                    state.scene_rev = led.tip;
-                    let mut proto = led.room_snapshot().to_proto();
-                    proto.duplicate_origins = led.export_duplicate_origins();
-                    state.scene_snapshot = Some(proto);
-                }
+                // S24: build and wire-encode the complete PlannedHandoverBundle
+                // (SimState + sparse SceneStore + duplicate_origins + Dual-AST runtime state)
+                // on demand so the 15Hz physics thread never clones SceneStore.
+                let dual_ast_state = lock_or_fatal(&dual_ast_cache, "dual_ast").clone();
+                let mut state = if let Ok(led) = live_edit.lock() {
+                    sim_state::export_planned_handover_bundle_with_state(
+                        state,
+                        &led,
+                        dual_ast_state,
+                    )
+                    .into_sim_state_wire()
+                } else {
+                    state
+                };
                 sign_sim_state(&host_key, &mut state);
                 let key = sim_state_key_expr.clone();
                 let env = match room_aead::seal_shared(
@@ -907,6 +914,7 @@ fn fetch_snapshot_as_sim_state(
                     entities,
                     host_sig: Vec::new(),
                     scene_snapshot: frame.scene_snapshot,
+                    dual_ast_states: Vec::new(),
                 });
             }
             Err(err) => {
@@ -1293,6 +1301,9 @@ fn main() -> Result<()> {
     // Ops: until that declare, late-join / concurrent promote gets no local answer
     // (window is intentional; only the previous host should serve during fetch).
     let sim_state_cache = Arc::new(Mutex::new(None));
+    let dual_ast_cache = Arc::new(Mutex::new(
+        alchemy_shared_sim::DualAstRuntimeState::default(),
+    ));
     spawn_credential_worker(
         Arc::clone(&publish_snapshot),
         creds,
@@ -1402,7 +1413,7 @@ fn main() -> Result<()> {
         }
     };
     let decision = decide_boot(boot_source);
-    let (physics, resume_sim_tick) = match decision {
+    let (physics, resume_sim_tick, initial_dual_ast_state) = match decision {
         sim_state::BootDecision::FailClosed { reason } => {
             anyhow::bail!("host boot fail-closed (x00b0 §4.8): {reason}");
         }
@@ -1418,7 +1429,7 @@ fn main() -> Result<()> {
                 sim_backend,
             )
             .map_err(anyhow::Error::msg)?;
-            (physics, 0u64)
+            (physics, 0u64, None)
         }
         sim_state::BootDecision::Start {
             state: Some(state),
@@ -1435,25 +1446,53 @@ fn main() -> Result<()> {
                 import,
             )
             .map_err(anyhow::Error::msg)?;
-            // S12: restore live sparse SceneStore + trashed despawns + duplicate origins on handover.
-            if let Some(ref proto_snap) = state.scene_snapshot {
-                let room_snap = alchemy_shared_sim::RoomSnapshot::from_proto(proto_snap);
-                let canonical_ids: std::collections::HashSet<u32> =
-                    room_scene.entries.iter().map(|e| e.entity_id).collect();
-                let mut led = live_edit
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
-                led.restore_from_sim_state(
-                    &room_snap,
-                    &proto_snap.duplicate_origins,
-                    &canonical_ids,
-                    &state.entities,
-                );
-                if state.scene_rev != 0 {
-                    led.tip = led.tip.max(state.scene_rev);
+            // S24: fail-closed quarantine & restore PlannedHandoverBundle on Planned handover;
+            // Unplanned (CrashPoseOnly) failover restores sparse SceneStore without Planned flags.
+            let restored_dual_ast = if import == sim_state::SimStateImportKind::Planned {
+                if let Some(bundle) = sim_state::PlannedHandoverBundle::from_sim_state_wire(*state)
+                {
+                    let canonical_ids: std::collections::HashSet<u32> =
+                        room_scene.entries.iter().map(|e| e.entity_id).collect();
+                    let mut led = live_edit
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
+                    let mut tmp_ast = alchemy_shared_sim::DualAstKernel::new();
+                    let restored_sim = sim_state::apply_planned_handover_bundle(
+                        bundle,
+                        None,
+                        &mut led,
+                        &mut tmp_ast,
+                        &canonical_ids,
+                    )
+                    .map_err(|e| anyhow::anyhow!("planned_handover bundle fail-closed: {e}"))?;
+                    if restored_sim.scene_rev != 0 {
+                        led.tip = led.tip.max(restored_sim.scene_rev);
+                    }
+                    Some(tmp_ast.export_runtime_state())
+                } else {
+                    None
                 }
-            }
-            (physics, resume)
+            } else {
+                if let Some(ref proto_snap) = state.scene_snapshot {
+                    let room_snap = alchemy_shared_sim::RoomSnapshot::from_proto(proto_snap);
+                    let canonical_ids: std::collections::HashSet<u32> =
+                        room_scene.entries.iter().map(|e| e.entity_id).collect();
+                    let mut led = live_edit
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
+                    led.restore_from_sim_state(
+                        &room_snap,
+                        &proto_snap.duplicate_origins,
+                        &canonical_ids,
+                        &state.entities,
+                    );
+                    if state.scene_rev != 0 {
+                        led.tip = led.tip.max(state.scene_rev);
+                    }
+                }
+                None
+            };
+            (physics, resume, restored_dual_ast)
         }
         sim_state::BootDecision::Start { .. } => {
             anyhow::bail!("invalid boot decision combination");
@@ -1482,6 +1521,9 @@ fn main() -> Result<()> {
             resume_sim_tick / (PHYSICS_HZ / NET_HZ),
         );
         *lock_or_fatal(&sim_state_cache, "sim_state") = Some(seeded);
+        if let Some(ref st) = initial_dual_ast_state {
+            *lock_or_fatal(&dual_ast_cache, "dual_ast") = st.clone();
+        }
     }
     spawn_snapshot_queryable(
         session.clone(),
@@ -1514,6 +1556,7 @@ fn main() -> Result<()> {
         session.clone(),
         sim_state_key_expr,
         Arc::clone(&sim_state_cache),
+        Arc::clone(&dual_ast_cache),
         Arc::clone(&publish_snapshot),
         host_signing_key.clone(),
         room_id.clone(),
@@ -1560,6 +1603,8 @@ fn main() -> Result<()> {
         resume_sim_tick,
         room_id: room_id.clone(),
         sim_state_cache: Arc::clone(&sim_state_cache),
+        dual_ast_cache: Arc::clone(&dual_ast_cache),
+        initial_dual_ast_state,
         scrub_overlays: Arc::clone(&scrub_overlays),
     });
 

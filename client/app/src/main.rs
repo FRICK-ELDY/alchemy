@@ -299,6 +299,7 @@ fn main() -> Result<()> {
         duplicate_requests: Mutex::new(Vec::new()),
         spatial_lens_commands: Mutex::new(Vec::new()),
         pending_light_attach_ops: Mutex::new(std::collections::HashSet::new()),
+        volatile_visual_overrides: Mutex::new(Default::default()),
         eye_pose_cache: Mutex::new(None),
     });
     // Sync AUTH/WORLD/ASSETS/ZENOH into process env for supervised host spawn.

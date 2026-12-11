@@ -493,6 +493,7 @@ mod tests {
             }],
             host_sig: vec![],
             scene_snapshot: None,
+            dual_ast_states: vec![],
         };
         assert!(sim_state_entities_finite(&state));
         sign_sim_state(&key, &mut state);

@@ -76,6 +76,7 @@ impl SoftPutCtx<'_> {
             acked_intent_seq: vec![],
             scene_rev: self.scene_rev,
             scene_snapshot: None,
+            visual_overrides: vec![],
         };
         sign_frame(self.key, &mut frame);
         seal_soft(

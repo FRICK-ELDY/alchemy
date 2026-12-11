@@ -108,7 +108,9 @@ fn note_pending_light_attach(shared: &SharedState, session: &zenoh::Session, com
         commit.ops.first().and_then(|o| o.op.as_ref())
     {
         if c.new_entity_id != 0 {
-            let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id();
+            let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(
+                shared.local_actor_id(),
+            );
             if let Err(err) = crate::spatial_lens::inspector_edit::publish_attach_component(
                 shared,
                 session,

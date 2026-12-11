@@ -376,6 +376,32 @@ impl SpatialLensController {
         self.last_scrub_put = None;
     }
 
+    /// Repack the visible Spatial Lens using the Tier-2 CJK dynamic atlas so non-ASCII
+    /// entity names and live IME edits render with real glyphs (S24).
+    pub fn repack_with_tier2(
+        &mut self,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+        tier2_boards: &mut alchemy_ui_text::Tier2Atlas,
+    ) {
+        if !self.state.visible {
+            return;
+        }
+        let pending = shared
+            .pending_edits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = crate::spatial_lens::extract::pack_personal_lens_with_frame_tier2(
+            &mut self.state,
+            frame,
+            &pending,
+            &shared.epoch,
+            &mut self.headers,
+            &mut self.prims,
+            Some((tier2_boards, crate::spatial_lens::Tier2GpuSlot::Boards)),
+        );
+    }
+
     /// Suspend active pointer interaction while keeping the Lens open (e.g. when Dash or Context
     /// Radial temporarily takes focus in XR), clearing in-flight scrubs and local preview poses.
     pub fn suspend_interaction(&mut self, shared: &SharedState) {
