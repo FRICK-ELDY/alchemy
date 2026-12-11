@@ -19,6 +19,9 @@ use super::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoomSnapshotNode {
     pub entity_id: EntityId,
+    /// Additive 128-bit persistent identity (big-endian; Phase 1b non-guarantee: not yet
+    /// carried on wire proto and re-derived from `entity_id` embed on decode · S19).
+    pub stable_uuid: [u8; 16],
     pub parent: Option<EntityId>,
     /// Property bag sorted by `prop_key` ascending (deterministic export).
     pub props: Vec<(u32, PropValue)>,
@@ -83,6 +86,9 @@ impl RoomSnapshot {
         for &entity_id in store.entity_ids() {
             nodes.push(RoomSnapshotNode {
                 entity_id,
+                stable_uuid: crate::ids::stable_uuid_to_bytes(crate::ids::stable_from_entity_id(
+                    entity_id,
+                )),
                 parent: store.parent(entity_id),
                 props: store.properties(entity_id),
             });
@@ -270,6 +276,9 @@ impl RoomSnapshot {
             .iter()
             .map(|n| RoomSnapshotNode {
                 entity_id: n.entity_id,
+                stable_uuid: crate::ids::stable_uuid_to_bytes(crate::ids::stable_from_entity_id(
+                    n.entity_id,
+                )),
                 parent: (n.parent_entity_id != 0).then_some(n.parent_entity_id),
                 props: n.props.iter().filter_map(decode_prop).collect(),
             })
@@ -569,5 +578,90 @@ mod tests {
             store.component_property(777, 9002),
             Some(&PropValue::ComponentRef(777))
         );
+    }
+
+    #[test]
+    fn prefab_save_deploy_snapshot_reload_preserves_stable_uuid_and_wire_to_local_s19() {
+        use crate::ids::{
+            entity_id_from_stable_embed, local_from_entity_id, stable_from_entity_id,
+            stable_uuid_from_bytes, wire_from_entity_id, WireToLocal,
+        };
+        use crate::scene_store::{
+            apply_duplicate_plan_sparse, export_subtree_prefab_document, remap_subtree_prefab,
+            ExternalRefPolicy, PrefabNodeTrs,
+        };
+        use alchemy_protocol::Message;
+
+        // 1. Source world: create a parent + child subtree and export PrefabDocument.
+        let mut world_a = SceneStore::new();
+        assert!(world_a
+            .apply_sparse(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 1),
+                node: 10,
+                parent: None,
+            })
+            .is_success());
+        assert!(world_a
+            .apply_sparse(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 1),
+                node: 11,
+                parent: Some(10),
+            })
+            .is_success());
+
+        let doc = export_subtree_prefab_document(&world_a, 10, |_| Some(PrefabNodeTrs::default()))
+            .expect("export prefab doc");
+        assert_eq!(doc.stable_uuids.len(), 2);
+        for &(eid, bytes) in &doc.stable_uuids {
+            assert_eq!(
+                entity_id_from_stable_embed(stable_uuid_from_bytes(bytes)),
+                Some(eid)
+            );
+        }
+
+        // 2. Deploy Prefab into another world (world_b) with fresh entity IDs.
+        let mut world_b = SceneStore::new();
+        let mut next_entity = 100u32;
+        let mut next_comp = 1000u64;
+        let plan = remap_subtree_prefab(
+            &doc.prefab,
+            None,
+            || {
+                let id = next_entity;
+                next_entity += 1;
+                Some(id)
+            },
+            || {
+                let id = next_comp;
+                next_comp += 1;
+                Some(id)
+            },
+            ExternalRefPolicy::Keep,
+            OpTimestamp::new(2, 2),
+        )
+        .expect("remap plan");
+        assert!(apply_duplicate_plan_sparse(&mut world_b, &plan));
+
+        // 3. Save (RoomSnapshot) -> Proto roundtrip -> Reload.
+        let snap = RoomSnapshot::from_scene_store(&world_b, 5, 1, [0x55; 32]);
+        let bytes = snap.to_proto().encode_to_vec();
+        let decoded = alchemy_protocol::SceneSnapshot::decode(bytes.as_slice()).expect("decode");
+        let reloaded = RoomSnapshot::from_proto(&decoded);
+        assert_eq!(reloaded, snap);
+
+        // 4. Verify StableUuid derivation and WireToLocal mapping remain consistent.
+        let mut wire_to_local = WireToLocal::new();
+        for node in &reloaded.nodes {
+            let stable = stable_uuid_from_bytes(node.stable_uuid);
+            assert_eq!(stable, stable_from_entity_id(node.entity_id));
+            let wire = wire_from_entity_id(node.entity_id);
+            let local = local_from_entity_id(node.entity_id);
+            wire_to_local
+                .bind_with_stable(wire, local, stable)
+                .expect("bind wire/local/stable");
+            assert_eq!(wire_to_local.wire_to_local(wire), Some(local));
+            assert_eq!(wire_to_local.stable_of_wire(wire), Some(stable));
+            assert_eq!(wire_to_local.wire_of_stable(stable), Some(wire));
+        }
     }
 }

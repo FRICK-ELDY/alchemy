@@ -315,8 +315,10 @@ pub struct SpatialLensState {
     /// Cached flattened Hierarchy rows (`(scene_ptr, max_lamport, len)` invalidation · S7).
     hierarchy_cache_key: (usize, u64, usize),
     hierarchy_cache: Vec<HierarchyTreeRow>,
-    /// Monotonic local component_id generator for AttachComponent proposals (S7).
-    next_local_component_id: u64,
+    /// Local peer actor id used to partition `ComponentId` space (S19).
+    local_actor_id: u64,
+    /// Monotonic local sequence for peer-partitioned `ComponentId` generation (S7 / S19).
+    next_local_component_seq: u32,
     /// Reused AdaptedLayout / GPU spans across packs (foundation P4 · x0103).
     pack_view: AdaptedLayout,
     pack_spans: Vec<GpuPrimSpan>,
@@ -372,7 +374,8 @@ impl Default for SpatialLensState {
             lod_level: 0,
             hierarchy_cache_key: (0, 0, 0),
             hierarchy_cache: Vec::new(),
-            next_local_component_id: 1,
+            local_actor_id: 0,
+            next_local_component_seq: 1,
             pack_view: AdaptedLayout::default(),
             pack_spans: Vec::new(),
         }
@@ -415,13 +418,25 @@ impl SpatialLensState {
         }
     }
 
-    /// Allocate a non-zero component id for a new AttachComponent proposal.
+    /// Set the local peer actor id used for non-colliding `ComponentId` allocation (S19).
+    #[inline]
+    pub fn set_local_actor_id(&mut self, actor_id: u64) {
+        self.local_actor_id = actor_id;
+    }
+
+    /// Allocate a non-zero, peer-partitioned component id for a new AttachComponent proposal (S19).
     fn alloc_component_id(&mut self, frame: &FrameViewPair) -> u64 {
-        let mut id = self.next_local_component_id.max(1);
-        while frame.scene.component(id).is_some() {
-            id = id.saturating_add(1).max(1);
+        let mut seq = self.next_local_component_seq.max(1);
+        let mut id = alchemy_shared_sim::ids::make_peer_component_id(self.local_actor_id, seq);
+        let max_probes = frame.scene.component_count().saturating_add(1);
+        for _ in 0..max_probes {
+            if frame.scene.component(id).is_none() {
+                break;
+            }
+            seq = seq.wrapping_add(1).max(1);
+            id = alchemy_shared_sim::ids::make_peer_component_id(self.local_actor_id, seq);
         }
-        self.next_local_component_id = id.saturating_add(1).max(1);
+        self.next_local_component_seq = seq.wrapping_add(1).max(1);
         id
     }
 

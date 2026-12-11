@@ -4942,4 +4942,91 @@ mod tests {
         assert_eq!(c_bp.reject_reason, edit_reject::SOFT_LEASE);
         assert_eq!(c_bp.lease_holder_actor_id, actor_b);
     }
+
+    #[test]
+    fn two_peers_100_attach_component_proposals_zero_collisions_and_reuse_rejected_s19() {
+        let live = crate::live_edit::new_shared_live_edit();
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(1, 0, 0, [1.0; 4], "node_a".into()));
+            assert!(led.note_spawn_with_parent(2, 0, 0, [1.0; 4], "node_b".into()));
+        }
+        let actor_a = 1001u64;
+        let actor_b = 2002u64;
+        let make_prop = |op_id: u64| EditProposal {
+            session_pub: vec![],
+            control_seq: op_id,
+            base_scene_rev: 0,
+            op_id,
+            ops: vec![],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+
+        let mut peer_a_ids = Vec::with_capacity(100);
+        for seq in 1..=100u32 {
+            let cid_a = alchemy_shared_sim::make_peer_component_id(actor_a, seq);
+            let cid_b = alchemy_shared_sim::make_peer_component_id(actor_b, seq);
+            assert_ne!(cid_a, cid_b);
+            peer_a_ids.push(cid_a);
+
+            let prop_a = make_prop(seq as u64);
+            let attach_a = EditAttachComponent {
+                entity_id: 1,
+                component_id: cid_a,
+                component_kind: alchemy_shared_sim::ComponentKind::Light.as_u16() as u32,
+            };
+            let (commit_a, _) = apply_attach_component(&prop_a, attach_a, &live, actor_a).unwrap();
+            assert!(commit_a.expect("commit a").accepted, "peer A seq={seq}");
+
+            let prop_b = make_prop(1000 + seq as u64);
+            let attach_b = EditAttachComponent {
+                entity_id: 2,
+                component_id: cid_b,
+                component_kind: alchemy_shared_sim::ComponentKind::Light.as_u16() as u32,
+            };
+            let (commit_b, _) = apply_attach_component(&prop_b, attach_b, &live, actor_b).unwrap();
+            assert!(commit_b.expect("commit b").accepted, "peer B seq={seq}");
+        }
+
+        // Reuse of an existing ComponentId must be fail-closed rejected.
+        let reused_id = peer_a_ids[0];
+        let (commit_dup, _) = apply_attach_component(
+            &make_prop(9001),
+            EditAttachComponent {
+                entity_id: 1,
+                component_id: reused_id,
+                component_kind: alchemy_shared_sim::ComponentKind::Light.as_u16() as u32,
+            },
+            &live,
+            actor_a,
+        )
+        .unwrap();
+        assert!(!commit_dup.expect("dup rejected").accepted);
+
+        // Detach then attempt to reuse the detached ComponentId: must be fail-closed rejected.
+        let (commit_detach, _) = apply_detach_component(
+            &make_prop(9002),
+            alchemy_protocol::EditDetachComponent {
+                component_id: reused_id,
+            },
+            &live,
+            actor_a,
+        )
+        .unwrap();
+        assert!(commit_detach.expect("detach accepted").accepted);
+
+        let (commit_reuse, _) = apply_attach_component(
+            &make_prop(9003),
+            EditAttachComponent {
+                entity_id: 1,
+                component_id: reused_id,
+                component_kind: alchemy_shared_sim::ComponentKind::Light.as_u16() as u32,
+            },
+            &live,
+            actor_a,
+        )
+        .unwrap();
+        assert!(!commit_reuse.expect("detached reuse rejected").accepted);
+    }
 }
