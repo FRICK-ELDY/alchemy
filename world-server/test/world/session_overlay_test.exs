@@ -681,4 +681,208 @@ defmodule World.SessionOverlayTest do
     assert kept["parent_entity_id"] == b_id
     assert kept["r"] == 0.25
   end
+
+  test "save_overlay_to_canonical persists box and mesh subtree duplicates with components (S12)" do
+    assert {:ok, room_id, _, _} = Rooms.create("ov-save-duplicates", @owner)
+    assert {:ok, _} = Rooms.activate_as_host(room_id, @owner)
+    assert {:ok, composed0} = Rooms.composed_scene(room_id)
+    assert {:ok, canon0, overlay0} = Rooms.unpack_revision(composed0["revision"])
+
+    box_src =
+      Enum.find(composed0["entries"], fn e ->
+        (e["blake3"] || "") == "" and (e["half_extent"] || 0.0) > 0.0
+      end)
+
+    mesh_src =
+      Enum.find(composed0["entries"], fn e ->
+        is_binary(e["blake3"]) and byte_size(e["blake3"]) == 64
+      end)
+
+    assert box_src != nil
+    assert mesh_src != nil
+
+    dup_box_id = 51_001
+    dup_mesh_id = 51_002
+
+    assert {:ok, saved} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
+               "duplicates" => [
+                 %{
+                   "entity_id" => dup_box_id,
+                   "source_entity_id" => box_src["entity_id"],
+                   "parent_entity_id" => 0,
+                   "blake3" => "",
+                   "half_extent" => box_src["half_extent"],
+                   "flags" => box_src["flags"],
+                   "x" => 3.5,
+                   "y" => 1.25,
+                   "z" => -2.0,
+                   "sx" => 1.5,
+                   "sy" => 1.5,
+                   "sz" => 1.5,
+                   "r" => 0.1,
+                   "g" => 0.9,
+                   "b" => 0.2,
+                   "a" => 1.0
+                 },
+                 %{
+                   "entity_id" => dup_mesh_id,
+                   "source_entity_id" => mesh_src["entity_id"],
+                   "parent_entity_id" => dup_box_id,
+                   "blake3" => mesh_src["blake3"],
+                   "half_extent" => 0.0,
+                   "flags" => 0,
+                   "x" => 4.0,
+                   "y" => 1.5,
+                   "z" => -2.0
+                 }
+               ],
+               "components" => [
+                 %{
+                   "component_id" => 701,
+                   "owner_entity_id" => dup_box_id,
+                   "kind" => 2,
+                   "enabled" => true,
+                   "props" => [%{"prop_key" => 20, "value_hex" => "02000000"}]
+                 }
+               ]
+             })
+
+    dup_box = Enum.find(saved["entries"], &(&1["entity_id"] == dup_box_id))
+    dup_mesh = Enum.find(saved["entries"], &(&1["entity_id"] == dup_mesh_id))
+    assert dup_box["half_extent"] == box_src["half_extent"]
+    assert dup_box["x"] == 3.5
+    assert dup_box["sx"] == 1.5
+    assert dup_mesh["blake3"] == mesh_src["blake3"]
+    assert dup_mesh["parent_entity_id"] == dup_box_id
+    assert Enum.any?(saved["components"], &(&1["owner_entity_id"] == dup_box_id))
+  end
+
+  test "save_overlay_to_canonical rejects tampered or unauthenticated duplicates (S12)" do
+    assert {:ok, room_id, _, _} = Rooms.create("ov-save-duplicates-reject", @owner)
+    assert {:ok, _} = Rooms.activate_as_host(room_id, @owner)
+    assert {:ok, composed0} = Rooms.composed_scene(room_id)
+    assert {:ok, canon0, overlay0} = Rooms.unpack_revision(composed0["revision"])
+
+    box_src =
+      Enum.find(composed0["entries"], fn e ->
+        (e["blake3"] || "") == "" and (e["half_extent"] || 0.0) > 0.0
+      end)
+
+    mesh_src =
+      Enum.find(composed0["entries"], fn e ->
+        is_binary(e["blake3"]) and byte_size(e["blake3"]) == 64
+      end)
+
+    forged_blake3 = String.duplicate("de", 32)
+
+    # Forged blake3 on a box duplicate must fail closed.
+    assert {:error, :invalid_entry} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
+               "duplicates" => [
+                 %{
+                   "entity_id" => 52_001,
+                   "source_entity_id" => box_src["entity_id"],
+                   "blake3" => forged_blake3,
+                   "half_extent" => 0.0
+                 }
+               ]
+             })
+
+    # Forged blake3 swapped on a mesh duplicate must fail closed.
+    assert {:error, :invalid_entry} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
+               "duplicates" => [
+                 %{
+                   "entity_id" => 52_002,
+                   "source_entity_id" => mesh_src["entity_id"],
+                   "blake3" => forged_blake3,
+                   "half_extent" => 0.0
+                 }
+               ]
+             })
+
+    # Tampered half_extent on a box duplicate must fail closed.
+    assert {:error, :invalid_entry} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
+               "duplicates" => [
+                 %{
+                   "entity_id" => 52_003,
+                   "source_entity_id" => box_src["entity_id"],
+                   "blake3" => "",
+                   "half_extent" => box_src["half_extent"] + 1.0
+                 }
+               ]
+             })
+
+    # Missing source_entity_id must fail closed.
+    assert {:error, :invalid_entry} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
+               "duplicates" => [
+                 %{
+                   "entity_id" => 52_004,
+                   "source_entity_id" => 99_999,
+                   "blake3" => "",
+                   "half_extent" => 0.25
+                 }
+               ]
+             })
+
+    # Malformed scale (string / oversize) and zero-norm quaternion must fail closed.
+    assert {:error, :invalid_entry} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
+               "duplicates" => [
+                 %{
+                   "entity_id" => 52_005,
+                   "source_entity_id" => box_src["entity_id"],
+                   "blake3" => "",
+                   "half_extent" => box_src["half_extent"],
+                   "sx" => "1.5abc"
+                 }
+               ]
+             })
+
+    assert {:error, :invalid_entry} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
+               "duplicates" => [
+                 %{
+                   "entity_id" => 52_006,
+                   "source_entity_id" => box_src["entity_id"],
+                   "blake3" => "",
+                   "half_extent" => box_src["half_extent"],
+                   "sx" => 1001.0
+                 }
+               ]
+             })
+
+    assert {:error, :invalid_entry} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
+               "duplicates" => [
+                 %{
+                   "entity_id" => 52_007,
+                   "source_entity_id" => box_src["entity_id"],
+                   "blake3" => "",
+                   "half_extent" => box_src["half_extent"],
+                   "qx" => 0.0,
+                   "qy" => 0.0,
+                   "qz" => 0.0,
+                   "qw" => 0.0
+                 }
+               ]
+             })
+
+    # Canonical Box despawn succeeds on Save; user_root despawn stays fail-closed.
+    assert {:ok, after_box_despawn} =
+             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
+               "despawns" => [box_src["entity_id"]]
+             })
+
+    refute Enum.any?(after_box_despawn["entries"], &(&1["entity_id"] == box_src["entity_id"]))
+    assert {:ok, canon1, overlay1} = Rooms.unpack_revision(after_box_despawn["revision"])
+
+    assert {:error, :invalid_entry} =
+             Rooms.save_overlay_to_canonical(room_id, canon1, overlay1, %{
+               "despawns" => [10_000]
+             })
+  end
 end

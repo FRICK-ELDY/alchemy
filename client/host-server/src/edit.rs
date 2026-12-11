@@ -49,8 +49,8 @@ use crate::live_edit::{edit_reject_for_apply, LiveEditLedger, ReadyLiveEdit, Sha
 use crate::room_aead::{self, SharedRoomAead};
 use crate::room_token::{
     append_room_scene_entry, install_shared_scene_if_newer, save_overlay_to_canonical, RoomScene,
-    SceneFieldPatch, SceneParentPatch, SceneSaveError, SceneSavePatches, SceneSpawnPatch,
-    SharedHostHttpAuth,
+    SceneDuplicatePatch, SceneFieldPatch, SceneParentPatch, SceneSaveError, SceneSavePatches,
+    SceneSpawnPatch, SharedHostHttpAuth,
 };
 use crate::session::SessionTable;
 use alchemy_shared_sim::{actor_id_from_sub, lookup_field_spec};
@@ -85,6 +85,7 @@ pub fn edit_listener(
     host_key: SigningKey,
     control_rate: Arc<Mutex<SharedControlRate>>,
     force_reseal: Arc<AtomicBool>,
+    snapshot_cache: Arc<Mutex<alchemy_protocol::RenderFrame>>,
 ) -> Result<()> {
     let key = alchemy_protocol::edit_key(room_id, wire_cap);
     let room_id = room_id.to_string();
@@ -123,6 +124,7 @@ pub fn edit_listener(
                     &live_edit,
                     &control_rate,
                     &force_reseal,
+                    &snapshot_cache,
                 ) {
                     Ok((None, Some(ReadyEdit::Spawn { mut ready, proposal }))) => {
                         // Tip/Commit deferred to HostLoop after physics-ok.
@@ -263,6 +265,7 @@ fn process_proposal(
     live_edit: &SharedLiveEdit,
     control_rate: &Arc<Mutex<SharedControlRate>>,
     force_reseal: &AtomicBool,
+    snapshot_cache: &Arc<Mutex<alchemy_protocol::RenderFrame>>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
     let proposal = EditProposal::decode(plain).context("EditProposal decode")?;
     let reject_rev = {
@@ -413,6 +416,7 @@ fn process_proposal(
             shared_scene,
             live_edit,
             force_reseal,
+            snapshot_cache,
         ),
         OpKind::AttachComponent(a) => apply_attach_component(&proposal, a, live_edit, actor_id),
         OpKind::DetachComponent(d) => apply_detach_component(&proposal, d, live_edit, actor_id),
@@ -715,15 +719,36 @@ fn apply_save(
     shared_scene: &Arc<RwLock<RoomScene>>,
     live_edit: &SharedLiveEdit,
     force_reseal: &AtomicBool,
+    snapshot_cache: &Arc<Mutex<alchemy_protocol::RenderFrame>>,
 ) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
-    let (tip, patches) = {
+    let live_poses: std::collections::HashMap<u32, alchemy_protocol::Entity> = snapshot_cache
+        .lock()
+        .map_err(|_| anyhow!("snapshot_cache Mutex poisoned"))?
+        .upserts
+        .iter()
+        .map(|e| (e.id, e.clone()))
+        .collect();
+    let (tip, patches, saved_overlays) = {
         let led = live_edit
             .lock()
             .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+        // S12: refuse Save while an EditDuplicate is still awaiting HostLoop physics barrier
+        // so we never persist rolled-back duplicates or stale source poses.
+        if led.has_in_flight_duplicates() {
+            return Ok((
+                Some(reject_commit(proposal, edit_reject::SAVE_CONFLICT, led.tip)),
+                None,
+            ));
+        }
         let scene = shared_scene
             .read()
             .map_err(|_| anyhow!("shared scene RwLock poisoned"))?;
-        (led.tip, save_patches_from_ledger(&led, &scene))
+        let overlays: Vec<u32> = led.overlay_entity_ids.iter().copied().collect();
+        (
+            led.tip,
+            save_patches_from_ledger(&led, &scene, &live_poses),
+            overlays,
+        )
     };
     match save_overlay_to_canonical(world_url, room_id, token, pop_key, shared_scene, &patches) {
         Ok(scene) => {
@@ -732,7 +757,7 @@ fn apply_save(
                 force_reseal.store(true, Ordering::SeqCst);
             }
             if let Ok(mut led) = live_edit.lock() {
-                led.clear_save_pending();
+                led.clear_save_pending_matching(&patches, &saved_overlays);
             }
             // Live tip is independent of packed world revision (x00b7).
             Ok((Some(accept_commit(proposal, tip)), None))
@@ -758,11 +783,14 @@ fn apply_save(
     }
 }
 
-/// Diff live ledger against shared scene so empty Save stays idempotent (x00b8 / x00b9).
+/// Diff live ledger against shared scene so empty Save stays idempotent (x00b8 / x00b9 / S12).
 /// Overlay CAS spawns are **not** listed in `spawns` (merged via overlay→canonical).
+/// Session-local `EditDuplicate` clones are emitted in parent-before-child order under
+/// `duplicates` with their canonical `source_entity_id` and latest physics poses.
 fn save_patches_from_ledger(
     led: &crate::live_edit::LiveEditLedger,
     scene: &RoomScene,
+    live_poses: &std::collections::HashMap<u32, alchemy_protocol::Entity>,
 ) -> SceneSavePatches {
     let mut by_id: std::collections::HashMap<u32, &alchemy_protocol::SceneEntry> =
         std::collections::HashMap::with_capacity(scene.entries.len());
@@ -773,16 +801,42 @@ fn save_patches_from_ledger(
     let mut parents = Vec::new();
     let mut fields = Vec::new();
     let mut spawns = Vec::new();
+    let mut duplicates = Vec::new();
 
     for pending in led.pending_spawns.values() {
         let eid = pending.entry.entity_id;
         let mut entry = pending.entry.clone();
+        // S12: reflect latest physics pose/rot/scale on pending spawns (including promoted duplicates).
+        if let Some(p) = live_poses.get(&eid) {
+            entry.x = p.x;
+            entry.y = p.y;
+            entry.z = p.z;
+            entry.qx = p.qx;
+            entry.qy = p.qy;
+            entry.qz = p.qz;
+            entry.qw = p.qw;
+            if p.sx > 0.0 && p.sx.is_finite() {
+                entry.sx = p.sx;
+            }
+            if p.sy > 0.0 && p.sy.is_finite() {
+                entry.sy = p.sy;
+            }
+            if p.sz > 0.0 && p.sz.is_finite() {
+                entry.sz = p.sz;
+            }
+        }
         let live_parent = led.parent_of(eid);
-        entry.parent_entity_id = if led.session_duplicate_ids.contains(&live_parent) {
-            0
+        // `spawns` apply before `duplicates` on world-server; if a pending spawn is
+        // parented under a session duplicate, set spawn parent=0 and defer link to `parents`.
+        if led.is_session_duplicate(live_parent) {
+            entry.parent_entity_id = 0;
+            parents.push(SceneParentPatch {
+                entity_id: eid,
+                parent_entity_id: live_parent,
+            });
         } else {
-            live_parent
-        };
+            entry.parent_entity_id = live_parent;
+        }
         if let Some(flags) = led.flags_of(eid) {
             entry.flags = flags;
         }
@@ -803,15 +857,125 @@ fn save_patches_from_ledger(
         });
     }
 
-    for &eid in led.entity_ids() {
-        // Pending spawns carry full entry in `spawns`; skip parent/field diffs for them
-        // (already folded into the spawn payload above).
-        if led.pending_spawns.contains_key(&eid) {
-            continue;
+    // S12: emit live session duplicates in parent-before-child topological order.
+    let mut dup_ids: Vec<u32> = led
+        .session_duplicates
+        .keys()
+        .copied()
+        .filter(|&eid| led.contains_entity(eid))
+        .collect();
+    dup_ids.sort_unstable();
+    let dup_set: std::collections::HashSet<u32> = dup_ids.iter().copied().collect();
+    let mut ordered_dups = Vec::with_capacity(dup_ids.len());
+    let mut emitted = std::collections::HashSet::with_capacity(dup_ids.len());
+    let mut remaining = dup_ids;
+    while !remaining.is_empty() {
+        let mut next_remaining = Vec::new();
+        let mut progress = false;
+        for eid in remaining {
+            let parent = led.parent_of(eid);
+            if parent == 0 || !dup_set.contains(&parent) || emitted.contains(&parent) {
+                emitted.insert(eid);
+                ordered_dups.push(eid);
+                progress = true;
+            } else {
+                next_remaining.push(eid);
+            }
         }
-        // Session-local Duplicate clones do not exist in world-server canonical scene;
-        // exclude them so Room Save never emits unknown entity_id patches (S11).
-        if led.session_duplicate_ids.contains(&eid) {
+        if !progress {
+            ordered_dups.extend(next_remaining);
+            break;
+        }
+        remaining = next_remaining;
+    }
+
+    for eid in ordered_dups {
+        let Some(source_entity_id) = led.duplicate_source_of(eid) else {
+            continue;
+        };
+        let src_entry = by_id.get(&source_entity_id).copied();
+        let live_pose = live_poses
+            .get(&eid)
+            .or_else(|| led.duplicate_committed_pose(eid));
+        let (x, y, z, qx, qy, qz, qw, sx, sy, sz) = if let Some(p) = live_pose {
+            (
+                p.x,
+                p.y,
+                p.z,
+                p.qx,
+                p.qy,
+                p.qz,
+                p.qw,
+                if p.sx > 0.0 && p.sx.is_finite() {
+                    p.sx
+                } else {
+                    1.0
+                },
+                if p.sy > 0.0 && p.sy.is_finite() {
+                    p.sy
+                } else {
+                    1.0
+                },
+                if p.sz > 0.0 && p.sz.is_finite() {
+                    p.sz
+                } else {
+                    1.0
+                },
+            )
+        } else if let Some(s) = src_entry {
+            let [qx, qy, qz, qw] = alchemy_protocol::scene_entry_quat_xyzw(s);
+            let [sx, sy, sz] = alchemy_protocol::scene_entry_scale(s);
+            (s.x, s.y, s.z, qx, qy, qz, qw, sx, sy, sz)
+        } else {
+            (0.0, 1.5, 2.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0)
+        };
+        let blake3 = led
+            .blake3_bytes(eid)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(str::to_owned)
+            .unwrap_or_default();
+        let half_extent = if !blake3.is_empty() {
+            0.0
+        } else {
+            let store_he = led.half_extent_of(eid);
+            if store_he > 0.0 {
+                store_he
+            } else {
+                src_entry.map(|s| s.half_extent).unwrap_or(0.0)
+            }
+        };
+        let color = led.color_of(eid).unwrap_or([0.85, 0.85, 0.9, 1.0]);
+        let flags = led.flags_of(eid).unwrap_or(0);
+        let parent_entity_id = led.parent_of(eid);
+        duplicates.push(SceneDuplicatePatch {
+            entry: alchemy_protocol::SceneEntry {
+                entity_id: eid,
+                blake3,
+                x,
+                y,
+                z,
+                half_extent,
+                flags,
+                r: color[0],
+                g: color[1],
+                b: color[2],
+                a: color[3],
+                qx,
+                qy,
+                qz,
+                qw,
+                sx,
+                sy,
+                sz,
+                parent_entity_id,
+            },
+            source_entity_id,
+        });
+    }
+
+    for &eid in led.entity_ids() {
+        // Pending spawns and session duplicates carry full entries in `spawns` / `duplicates`.
+        if led.pending_spawns.contains_key(&eid) || led.is_session_duplicate(eid) {
             continue;
         }
         // Trashed rows stay in sparse until GC/Save clear — not live Save diffs
@@ -820,14 +984,8 @@ fn save_patches_from_ledger(
             continue;
         }
         let canon = by_id.get(&eid);
-        let raw_live_parent = led.parent_of(eid);
+        let live_parent = led.parent_of(eid);
         let canon_parent = canon.map(|e| e.parent_entity_id).unwrap_or(0);
-        // Never reference a non-canonical session-duplicate parent in canonical Save.
-        let live_parent = if led.session_duplicate_ids.contains(&raw_live_parent) {
-            canon_parent
-        } else {
-            raw_live_parent
-        };
         if live_parent != canon_parent {
             parents.push(SceneParentPatch {
                 entity_id: eid,
@@ -884,8 +1042,8 @@ fn save_patches_from_ledger(
     let mut despawns: Vec<u32> = led.pending_despawns.iter().copied().collect();
     despawns.sort_unstable();
 
-    let mut live_components = led.export_component_records();
-    live_components.retain(|c| !led.session_duplicate_ids.contains(&c.owner_entity_id));
+    // S12: include components owned by duplicated entities now that duplicates persist in Save.
+    let live_components = led.export_component_records();
     let components = if live_components == scene.components {
         None
     } else {
@@ -896,6 +1054,7 @@ fn save_patches_from_ledger(
         parents,
         fields,
         spawns,
+        duplicates,
         despawns,
         components,
     }
@@ -2839,11 +2998,14 @@ mod tests {
                 entries: vec![
                     alchemy_protocol::SceneEntry {
                         entity_id: 10,
+                        half_extent: 0.25,
+                        flags: alchemy_protocol::SCENE_FLAG_GRABBABLE,
                         ..Default::default()
                     },
                     alchemy_protocol::SceneEntry {
                         entity_id: 11,
                         parent_entity_id: 10,
+                        half_extent: 0.15,
                         ..Default::default()
                     },
                 ],
@@ -2851,7 +3013,38 @@ mod tests {
                 owner_sub: None,
                 locomotion: None,
             };
-            let patches = save_patches_from_ledger(&led, &scene_for_save);
+            let mut live_poses = std::collections::HashMap::new();
+            live_poses.insert(
+                new_root,
+                alchemy_protocol::Entity {
+                    id: new_root,
+                    x: 4.5,
+                    y: 1.25,
+                    z: -2.0,
+                    qx: 0.0,
+                    qy: 0.0,
+                    qz: 0.0,
+                    qw: 1.0,
+                    sx: 1.5,
+                    sy: 1.5,
+                    sz: 1.5,
+                    ..Default::default()
+                },
+            );
+            let patches = save_patches_from_ledger(&led, &scene_for_save, &live_poses);
+            // S12: session duplicates fold into Save `duplicates` in parent-before-child order,
+            // along with their live poses, half_extents, provenance source_entity_id, and components.
+            assert_eq!(patches.duplicates.len(), 2);
+            assert_eq!(patches.duplicates[0].entry.entity_id, new_root);
+            assert_eq!(patches.duplicates[0].source_entity_id, 10);
+            assert_eq!(patches.duplicates[0].entry.parent_entity_id, 0);
+            assert!((patches.duplicates[0].entry.x - 4.5).abs() < 1e-6);
+            assert!((patches.duplicates[0].entry.sx - 1.5).abs() < 1e-6);
+            assert!((patches.duplicates[0].entry.half_extent - 0.25).abs() < 1e-6);
+            assert_eq!(patches.duplicates[1].entry.entity_id, new_child);
+            assert_eq!(patches.duplicates[1].source_entity_id, 11);
+            assert_eq!(patches.duplicates[1].entry.parent_entity_id, new_root);
+            assert!((patches.duplicates[1].entry.half_extent - 0.15).abs() < 1e-6);
             assert!(patches
                 .parents
                 .iter()
@@ -2860,11 +3053,13 @@ mod tests {
                 .fields
                 .iter()
                 .all(|f| f.entity_id != new_root && f.entity_id != new_child));
-            if let Some(ref comps) = patches.components {
-                assert!(comps
-                    .iter()
-                    .all(|c| c.owner_entity_id != new_root && c.owner_entity_id != new_child));
-            }
+            let comps = patches
+                .components
+                .as_ref()
+                .expect("duplicated components persisted");
+            assert!(comps
+                .iter()
+                .any(|c| c.component_id == new_comp && c.owner_entity_id == new_root));
             // Rollback removes duplicated entities, detaches components, and clears SoftLease.
             assert!(led.rollback_mirrors(&ready));
             assert!(!led.contains_entity(new_root));

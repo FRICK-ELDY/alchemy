@@ -158,6 +158,7 @@ fn sim_state_from_last_good(frame: &LastGoodFrame) -> SimState {
         net_tick: frame.net_tick,
         entities: frame.entities.clone(),
         host_sig: Vec::new(),
+        scene_snapshot: None,
     }
 }
 
@@ -228,6 +229,9 @@ pub enum QuarantineError {
     PosOutOfRange {
         entity_id: u32,
     },
+    ScaleOutOfRange {
+        entity_id: u32,
+    },
     BadHolder {
         entity_id: u32,
         holder: u32,
@@ -248,6 +252,9 @@ impl std::fmt::Display for QuarantineError {
             }
             Self::PosOutOfRange { entity_id } => {
                 write!(f, "entity {entity_id} position out of quarantine range")
+            }
+            Self::ScaleOutOfRange { entity_id } => {
+                write!(f, "entity {entity_id} scale out of quarantine range")
             }
             Self::BadHolder { entity_id, holder } => {
                 write!(f, "entity {entity_id} holder {holder} invalid")
@@ -286,6 +293,13 @@ pub fn quarantine_sim_state(
             || e.z.abs() > SIM_STATE_POS_ABS_MAX
         {
             return Err(QuarantineError::PosOutOfRange { entity_id: e.id });
+        }
+        // S12: 0.0 means "unset" (keep Manifest / 1.0); non-zero matches live-edit scale bounds (0, 1000].
+        const SIM_STATE_SCALE_MAX: f32 = 1000.0;
+        for s in [e.sx, e.sy, e.sz] {
+            if s != 0.0 && !(s > 0.0 && s <= SIM_STATE_SCALE_MAX) {
+                return Err(QuarantineError::ScaleOutOfRange { entity_id: e.id });
+            }
         }
         // 0 = none; non-zero must decode to a valid slot (`entity_holder_slot`).
         if e.holder != 0 && entity_holder_slot(e.holder).is_none() {
@@ -330,6 +344,9 @@ mod tests {
             drot_z: 0.0,
             holder: 0,
             flags: 0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
         }
     }
 

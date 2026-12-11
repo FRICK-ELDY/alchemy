@@ -112,9 +112,15 @@ pub struct LiveEditLedger {
     /// Session overlay entity ids — registered at **overlay CAS success** (before physics).
     /// Despawn → overlay DELETE + SessionRecycled; Save / successful compensate DELETE → cleared.
     pub overlay_entity_ids: HashSet<u32>,
-    /// Session-local entity ids created by live `EditDuplicate` (not yet persisted in world-server).
-    /// Excluded from canonical Save patches so Room Save never emits unknown entity_ids (S11).
-    pub session_duplicate_ids: HashSet<u32>,
+    /// Session-local entity ids created by live `EditDuplicate` (not yet persisted in world-server),
+    /// mapped to their canonical provenance `source_entity_id` for Room Save verification (S12).
+    pub session_duplicates: HashMap<u32, u32>,
+    /// Duplicate entity ids optimistically added by `edit_listener` and awaiting `HostLoop`
+    /// physics barrier confirmation (blocks concurrent Room Save until barrier resolves; S12).
+    in_flight_duplicate_ids: HashSet<u32>,
+    /// Barrier-confirmed poses of unsaved session duplicates so `EditSave` immediately after
+    /// barrier Ok never falls back to stale `source_entity_id` poses before the 30Hz snapshot tick (S12).
+    duplicate_committed_poses: HashMap<u32, alchemy_protocol::Entity>,
     /// Ids whose overlay mark a lost-race resync forgot ([Self::forget_world_absent_entity]);
     /// a world-reused id's in-flight spawn re-asserts the mark on apply
     /// ([Self::reassert_overlay_if_forgotten]). Cleared on Save.
@@ -484,6 +490,158 @@ impl LiveEditLedger {
         )
     }
 
+    /// True when `entity_id` is an unsaved session-local duplicate (S12).
+    #[inline]
+    pub fn is_session_duplicate(&self, entity_id: u32) -> bool {
+        self.session_duplicates.contains_key(&entity_id)
+    }
+
+    /// True when any live unsaved session duplicate currently references `source_entity_id`
+    /// as its provenance source (S12).
+    pub fn has_live_duplicate_from_source(&self, source_entity_id: u32) -> bool {
+        self.session_duplicates
+            .iter()
+            .any(|(&eid, &src)| src == source_entity_id && self.store.is_live(eid))
+    }
+
+    /// True while any `EditDuplicate` is still awaiting `HostLoop` physics barrier confirmation (S12).
+    #[inline]
+    pub fn has_in_flight_duplicates(&self) -> bool {
+        !self.in_flight_duplicate_ids.is_empty()
+    }
+
+    /// Mark duplicated entity ids as barrier-confirmed and record their physics poses (S12).
+    pub fn confirm_duplicate_barrier(
+        &mut self,
+        entity_map: &[(u32, u32)],
+        committed_poses: Vec<alchemy_protocol::Entity>,
+    ) {
+        for &(_, new_eid) in entity_map {
+            self.in_flight_duplicate_ids.remove(&new_eid);
+        }
+        for pose in committed_poses {
+            self.duplicate_committed_poses.insert(pose.id, pose);
+        }
+    }
+
+    /// Last barrier-confirmed physics pose for an unsaved session duplicate, if any (S12).
+    #[inline]
+    pub fn duplicate_committed_pose(&self, entity_id: u32) -> Option<&alchemy_protocol::Entity> {
+        self.duplicate_committed_poses.get(&entity_id)
+    }
+
+    /// Canonical provenance `source_entity_id` for an unsaved session duplicate (S12).
+    #[inline]
+    pub fn duplicate_source_of(&self, entity_id: u32) -> Option<u32> {
+        self.session_duplicates.get(&entity_id).copied()
+    }
+
+    /// Cuboid half-extent (meters) stored on `entity_id`, or `0.0` if non-box (S12).
+    #[inline]
+    pub fn half_extent_of(&self, entity_id: u32) -> f32 {
+        self.store.node_half_extent(entity_id).unwrap_or(0.0)
+    }
+
+    /// Export deterministic `SimDuplicateOrigin` entries for `…/sim_state` / `…/snapshot` (S12).
+    pub fn export_duplicate_origins(&self) -> Vec<alchemy_protocol::SimDuplicateOrigin> {
+        let mut pairs: Vec<(u32, u32)> = self
+            .session_duplicates
+            .iter()
+            .filter(|&(&eid, _)| self.store.is_live(eid))
+            .map(|(&eid, &src)| (eid, src))
+            .collect();
+        pairs.sort_unstable_by_key(|&(eid, _)| eid);
+        pairs
+            .into_iter()
+            .map(
+                |(entity_id, source_entity_id)| alchemy_protocol::SimDuplicateOrigin {
+                    entity_id,
+                    source_entity_id,
+                },
+            )
+            .collect()
+    }
+
+    /// Restore host sparse SceneStore + trashed canonical despawns + unsaved duplicate origins
+    /// (and initial duplicate poses) after planned handover or crash snapshot promotion (S12).
+    pub fn restore_from_sim_state(
+        &mut self,
+        snap: &alchemy_shared_sim::RoomSnapshot,
+        duplicate_origins: &[alchemy_protocol::SimDuplicateOrigin],
+        canonical_ids: &HashSet<u32>,
+        sim_entities: &[alchemy_protocol::SimEntity],
+    ) {
+        self.store = snap.to_scene_store();
+        self.tip = self.tip.max(snap.room_seq);
+        self.op_chain_hash = snap.op_chain_hash;
+        self.session_duplicates.clear();
+        self.in_flight_duplicate_ids.clear();
+        self.duplicate_committed_poses.clear();
+        self.pending_despawns.clear();
+        self.trash = TrashStore::default();
+        // Rebuild TrashStore + Save `pending_despawns` for canonical entries trashed before handover.
+        let mut trashed_ids: Vec<u32> = self
+            .store
+            .entity_ids()
+            .iter()
+            .copied()
+            .filter(|&eid| self.store.is_trashed(eid) && canonical_ids.contains(&eid))
+            .collect();
+        trashed_ids.sort_unstable();
+        for eid in trashed_ids {
+            self.pending_despawns.insert(eid);
+            self.trash.note(eid, self.lease_tick);
+        }
+        for origin in duplicate_origins {
+            if origin.entity_id != 0
+                && origin.source_entity_id != 0
+                && origin.entity_id != origin.source_entity_id
+                && !canonical_ids.contains(&origin.entity_id)
+                && !alchemy_protocol::scene_entry_is_user_root(origin.entity_id)
+                && !alchemy_protocol::scene_entry_is_user_root(origin.source_entity_id)
+                && self.store.is_live(origin.entity_id)
+            {
+                self.session_duplicates
+                    .insert(origin.entity_id, origin.source_entity_id);
+            }
+        }
+        // Seed committed poses for restored duplicates so an immediate EditSave before the
+        // first 30Hz snapshot tick preserves exact handover poses.
+        for e in sim_entities {
+            if self.session_duplicates.contains_key(&e.id) {
+                let color = self.color_of(e.id).unwrap_or([0.85, 0.85, 0.9, 1.0]);
+                self.duplicate_committed_poses.insert(
+                    e.id,
+                    alchemy_protocol::Entity {
+                        id: e.id,
+                        x: e.x,
+                        y: e.y,
+                        z: e.z,
+                        r: color[0],
+                        g: color[1],
+                        b: color[2],
+                        a: color[3],
+                        qx: f64::from(e.qx),
+                        qy: f64::from(e.qy),
+                        qz: f64::from(e.qz),
+                        qw: f64::from(e.qw),
+                        sx: f64::from(if e.sx > 0.0 { e.sx } else { 1.0 }),
+                        sy: f64::from(if e.sy > 0.0 { e.sy } else { 1.0 }),
+                        sz: f64::from(if e.sz > 0.0 { e.sz } else { 1.0 }),
+                        holder: e.holder,
+                    },
+                );
+            }
+        }
+        let max_cid = snap
+            .components
+            .iter()
+            .map(|c| c.component_id)
+            .max()
+            .unwrap_or(0);
+        self.next_component_id = self.next_component_id.max(max_cid.saturating_add(1));
+    }
+
     /// Apply quarantined Reparent into scene_store (optimistic; tip unchanged).
     ///
     /// Uses [`SceneStore::apply_sparse`] so Move does not enqueue `SimPatch`
@@ -638,8 +796,14 @@ impl LiveEditLedger {
             return None;
         }
         self.next_component_id = self.next_component_id.max(next_cid);
-        for &(_, new_eid) in &plan.remap.entity_map {
-            self.session_duplicate_ids.insert(new_eid);
+        for &(old_id, new_eid) in &plan.remap.entity_map {
+            let root_source = self
+                .session_duplicates
+                .get(&old_id)
+                .copied()
+                .unwrap_or(old_id);
+            self.session_duplicates.insert(new_eid, root_source);
+            self.in_flight_duplicate_ids.insert(new_eid);
         }
         Some(plan)
     }
@@ -734,6 +898,43 @@ impl LiveEditLedger {
                 let _ = self.store.remove_node_sparse(entity_id);
             }
             return false;
+        }
+        true
+    }
+
+    /// Seed a full [`SceneEntry`] (including `half_extent` for cuboid proxies; S12).
+    #[must_use = "seed/props failure; do not ignore"]
+    pub fn note_spawn_entry(&mut self, entry: &SceneEntry) -> bool {
+        let was_live = self.store.is_live(entry.entity_id);
+        let color = [
+            entry.r,
+            entry.g,
+            entry.b,
+            if entry.a == 0.0 { 1.0 } else { entry.a },
+        ];
+        if !self.note_spawn_with_parent(
+            entry.entity_id,
+            entry.parent_entity_id,
+            entry.flags,
+            color,
+            entry.blake3.clone(),
+        ) {
+            return false;
+        }
+        if entry.half_extent.is_finite() && entry.half_extent > 0.0 {
+            if !self
+                .apply_set_field(
+                    entry.entity_id,
+                    edit_field_id::HALF_EXTENT,
+                    PropValue::F32(entry.half_extent),
+                )
+                .is_success()
+            {
+                if !was_live {
+                    let _ = self.store.remove_node_sparse(entry.entity_id);
+                }
+                return false;
+            }
         }
         true
     }
@@ -1040,7 +1241,7 @@ impl LiveEditLedger {
         }
         if self.pending_spawns.contains_key(&entity_id)
             || self.overlay_entity_ids.contains(&entity_id)
-            || self.session_duplicate_ids.contains(&entity_id)
+            || self.session_duplicates.contains_key(&entity_id)
         {
             return true;
         }
@@ -1066,11 +1267,90 @@ impl LiveEditLedger {
     /// [`NoteLiveDespawn::Failed`] leaves sparse live.
     #[must_use = "outcome distinguishes trash / recycle / failure for tip Accept"]
     pub fn note_live_despawn(&mut self, entity_id: u32) -> NoteLiveDespawn {
+        self.note_live_despawn_inner(entity_id, false)
+    }
+
+    /// Variant for `DespawnPrepare::Overlay` where world-server already deleted the overlay row;
+    /// never records `pending_despawns` even if a concurrent `EditDuplicate` raced between HTTP
+    /// DELETE and physics apply (S12).
+    #[must_use = "outcome distinguishes trash / recycle / failure for tip Accept"]
+    pub fn note_live_despawn_overlay_deleted(&mut self, entity_id: u32) -> NoteLiveDespawn {
+        self.note_live_despawn_inner(entity_id, true)
+    }
+
+    fn note_live_despawn_inner(
+        &mut self,
+        entity_id: u32,
+        overlay_already_deleted: bool,
+    ) -> NoteLiveDespawn {
         self.reserved.remove(&entity_id);
         self.resync_forgot_overlay.remove(&entity_id);
-        let session_cancel = self.pending_spawns.remove(&entity_id).is_some()
-            || self.overlay_entity_ids.remove(&entity_id)
-            || self.session_duplicate_ids.remove(&entity_id);
+        // S12: if a pending_spawn source is despawned while barrier-confirmed live duplicates
+        // still depend on it, transfer its SpawnTicket to the lowest confirmed duplicate and
+        // repoint sibling duplicates so Room Save keeps full SpawnTicket provenance.
+        // Never promote `in_flight_duplicate_ids` (not yet confirmed in physics; may roll back).
+        let removed_pending = self.pending_spawns.remove(&entity_id);
+        if let Some(mut pending) = removed_pending {
+            let mut dependents: Vec<u32> = self
+                .session_duplicates
+                .iter()
+                .filter_map(|(&dup_id, &src_id)| {
+                    (src_id == entity_id
+                        && self.store.is_live(dup_id)
+                        && !self.in_flight_duplicate_ids.contains(&dup_id))
+                    .then_some(dup_id)
+                })
+                .collect();
+            dependents.sort_unstable();
+            if let Some(&promoted_id) = dependents.first() {
+                self.session_duplicates.remove(&promoted_id);
+                if let Some(pose) = self.duplicate_committed_poses.remove(&promoted_id) {
+                    pending.entry.x = pose.x;
+                    pending.entry.y = pose.y;
+                    pending.entry.z = pose.z;
+                    pending.entry.qx = pose.qx;
+                    pending.entry.qy = pose.qy;
+                    pending.entry.qz = pose.qz;
+                    pending.entry.qw = pose.qw;
+                    if pose.sx > 0.0 && pose.sx.is_finite() {
+                        pending.entry.sx = pose.sx;
+                    }
+                    if pose.sy > 0.0 && pose.sy.is_finite() {
+                        pending.entry.sy = pose.sy;
+                    }
+                    if pose.sz > 0.0 && pose.sz.is_finite() {
+                        pending.entry.sz = pose.sz;
+                    }
+                }
+                pending.entry.entity_id = promoted_id;
+                self.pending_spawns.insert(promoted_id, pending);
+                for &sibling_id in &dependents[1..] {
+                    self.session_duplicates.insert(sibling_id, promoted_id);
+                }
+            }
+            self.freelist.push(entity_id);
+            let _ = self.store.remove_node_sparse(entity_id);
+            self.trash.forget(entity_id);
+            self.soft_leases.clear(entity_id);
+            self.prune_undo_for_entity(entity_id);
+            return NoteLiveDespawn::SessionRecycled;
+        }
+        // S12: if an overlay source still exists in world-server (`!overlay_already_deleted`)
+        // and has barrier-confirmed live duplicates, defer deletion to Save (`pending_despawns`)
+        // so world-server verifies duplicates against pre-despawn `merged_entries`.
+        let keep_overlay_for_dup_save = !overlay_already_deleted
+            && self.overlay_entity_ids.contains(&entity_id)
+            && self.has_live_duplicate_from_source(entity_id);
+        let session_cancel = if keep_overlay_for_dup_save {
+            self.overlay_entity_ids.remove(&entity_id);
+            false
+        } else {
+            self.overlay_entity_ids.remove(&entity_id)
+                || self.session_duplicates.remove(&entity_id).is_some()
+                || overlay_already_deleted
+        };
+        self.in_flight_duplicate_ids.remove(&entity_id);
+        self.duplicate_committed_poses.remove(&entity_id);
         if session_cancel {
             self.freelist.push(entity_id);
             let _ = self.store.remove_node_sparse(entity_id);
@@ -1107,17 +1387,20 @@ impl LiveEditLedger {
     /// compensate), the row is hard-removed without touching the freelist.
     pub fn forget_world_absent_entity(&mut self, entity_id: u32) {
         let was_overlay = self.overlay_entity_ids.contains(&entity_id);
-        if was_overlay || self.pending_spawns.contains_key(&entity_id) {
+        if was_overlay {
+            // World already lacks this overlay row — never defer to `pending_despawns` (S12).
+            let _ = self.note_live_despawn_overlay_deleted(entity_id);
+            // After the despawn (which clears stale memory): remember this forget.
+            self.resync_forgot_overlay.insert(entity_id);
+            return;
+        }
+        if self.pending_spawns.contains_key(&entity_id) {
             let _ = self.note_live_despawn(entity_id);
-            if was_overlay {
-                // After the despawn (which clears stale memory): remember this forget.
-                self.resync_forgot_overlay.insert(entity_id);
-            }
             return;
         }
         self.reserved.remove(&entity_id);
         self.pending_despawns.remove(&entity_id);
-        self.session_duplicate_ids.remove(&entity_id);
+        self.session_duplicates.remove(&entity_id);
         let _ = self.store.remove_node_sparse(entity_id);
         self.trash.forget(entity_id);
         self.soft_leases.clear(entity_id);
@@ -1143,14 +1426,42 @@ impl LiveEditLedger {
         physics_removed && sparse_still_live
     }
 
-    /// Clear Save-folded pending after successful world Save.
-    ///
-    /// Hard-removes any still-trashed ids that were projected in `despawns`
-    /// (Save already deleted them from positive world). Overlay ids become
-    /// canonical via merge — drop the session set.
+    /// Clear only the Save-folded pending ids actually sent in `patches` (and the overlay ids
+    /// snapshotted at Save start) so concurrent spawns/duplicates/despawns added during the HTTP
+    /// round-trip are never lost (S12).
+    pub fn clear_save_pending_matching(
+        &mut self,
+        patches: &crate::room_token::SceneSavePatches,
+        saved_overlays: &[u32],
+    ) {
+        for s in &patches.spawns {
+            self.pending_spawns.remove(&s.entry.entity_id);
+        }
+        for d in &patches.duplicates {
+            self.session_duplicates.remove(&d.entry.entity_id);
+            self.duplicate_committed_poses.remove(&d.entry.entity_id);
+        }
+        for &eid in saved_overlays {
+            self.overlay_entity_ids.remove(&eid);
+            self.resync_forgot_overlay.remove(&eid);
+        }
+        for &entity_id in &patches.despawns {
+            if self.pending_despawns.remove(&entity_id) {
+                let _ = self.store.remove_node_sparse(entity_id);
+                self.trash.forget(entity_id);
+                self.soft_leases.clear(entity_id);
+            }
+        }
+    }
+
+    /// Clear all Save-folded pending state (used in tests / full room reset).
+    #[cfg(test)]
     pub fn clear_save_pending(&mut self) {
         self.pending_spawns.clear();
         self.overlay_entity_ids.clear();
+        self.session_duplicates.clear();
+        self.in_flight_duplicate_ids.clear();
+        self.duplicate_committed_poses.clear();
         self.resync_forgot_overlay.clear();
         for entity_id in self.pending_despawns.drain() {
             let _ = self.store.remove_node_sparse(entity_id);
@@ -1220,7 +1531,9 @@ impl LiveEditLedger {
                 }
                 for &(_, new_eid) in plan.remap.entity_map.iter().rev() {
                     self.soft_leases.clear(new_eid);
-                    self.session_duplicate_ids.remove(&new_eid);
+                    self.session_duplicates.remove(&new_eid);
+                    self.in_flight_duplicate_ids.remove(&new_eid);
+                    self.duplicate_committed_poses.remove(&new_eid);
                     if self.store.contains(new_eid) && !self.store.remove_node_sparse(new_eid) {
                         ok = false;
                     }
@@ -2115,5 +2428,148 @@ mod tests {
         assert!(reloaded.note_spawn_with_parent(42, 0, 0, [1.0; 4], String::new()));
         reloaded.seed_components(&parsed);
         assert_eq!(reloaded.export_component_records(), exported);
+    }
+
+    #[test]
+    fn despawn_pending_spawn_source_transfers_ticket_to_live_duplicate() {
+        let mut led = LiveEditLedger::default();
+        let entry = SceneEntry {
+            entity_id: 20,
+            blake3: "aa".repeat(32),
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            a: 1.0,
+            ..Default::default()
+        };
+        assert!(led.note_spawn_entry(&entry));
+        led.pending_spawns.insert(
+            20,
+            PendingSpawn {
+                entry,
+                spawn_ticket: "ticket-xyz".into(),
+            },
+        );
+        let plan1 = led.prepare_duplicate_subtree(20, 20).expect("dup 1");
+        let dup1 = plan1.remap.entity_map[0].1;
+        led.confirm_duplicate_barrier(&plan1.remap.entity_map, Vec::new());
+        let plan2 = led.prepare_duplicate_subtree(20, dup1).expect("dup 2");
+        let dup2 = plan2.remap.entity_map[0].1;
+        led.confirm_duplicate_barrier(&plan2.remap.entity_map, Vec::new());
+
+        assert_eq!(led.note_live_despawn(20), NoteLiveDespawn::SessionRecycled);
+        assert!(!led.pending_spawns.contains_key(&20));
+        // Lowest live duplicate inherits the SpawnTicket; sibling repoints to it.
+        assert_eq!(
+            led.pending_spawns
+                .get(&dup1)
+                .map(|p| p.spawn_ticket.as_str()),
+            Some("ticket-xyz")
+        );
+        assert!(!led.is_session_duplicate(dup1));
+        assert_eq!(led.duplicate_source_of(dup2), Some(dup1));
+    }
+
+    #[test]
+    fn despawn_pending_spawn_source_skips_in_flight_duplicate_and_overlay_deleted_never_pollutes_pending_despawns(
+    ) {
+        // 1) In-flight duplicate (barrier not yet confirmed) must NOT inherit pending_spawns.
+        let mut led = LiveEditLedger::default();
+        let entry = SceneEntry {
+            entity_id: 25,
+            blake3: "cc".repeat(32),
+            a: 1.0,
+            ..Default::default()
+        };
+        assert!(led.note_spawn_entry(&entry));
+        led.pending_spawns.insert(
+            25,
+            PendingSpawn {
+                entry,
+                spawn_ticket: "ticket-inflight".into(),
+            },
+        );
+        let plan = led
+            .prepare_duplicate_subtree(25, 25)
+            .expect("in-flight dup");
+        let dup_id = plan.remap.entity_map[0].1;
+        assert_eq!(led.note_live_despawn(25), NoteLiveDespawn::SessionRecycled);
+        assert!(!led.pending_spawns.contains_key(&dup_id));
+
+        // 2) Already-deleted overlay row must NEVER land in `pending_despawns` even if a
+        // duplicate raced into `session_duplicates` before HostLoop finished apply.
+        let mut led2 = LiveEditLedger::default();
+        let ov_entry = SceneEntry {
+            entity_id: 35,
+            blake3: "dd".repeat(32),
+            a: 1.0,
+            ..Default::default()
+        };
+        assert!(led2.note_spawn_entry(&ov_entry));
+        led2.note_overlay_spawn(35);
+        let _ = led2.prepare_duplicate_subtree(35, 35).expect("raced dup");
+        assert_eq!(
+            led2.note_live_despawn_overlay_deleted(35),
+            NoteLiveDespawn::SessionRecycled
+        );
+        assert!(!led2.pending_despawns.contains(&35));
+    }
+
+    #[test]
+    fn despawn_overlay_source_with_live_duplicate_defers_to_pending_despawns() {
+        let mut led = LiveEditLedger::default();
+        let entry = SceneEntry {
+            entity_id: 30,
+            blake3: "bb".repeat(32),
+            a: 1.0,
+            ..Default::default()
+        };
+        assert!(led.note_spawn_entry(&entry));
+        led.note_overlay_spawn(30);
+        let plan = led.prepare_duplicate_subtree(30, 30).expect("dup");
+        let dup = plan.remap.entity_map[0].1;
+        assert!(led.has_live_duplicate_from_source(30));
+
+        assert!(matches!(
+            led.note_live_despawn(30),
+            NoteLiveDespawn::Trashed { .. }
+        ));
+        assert!(led.pending_despawns.contains(&30));
+        assert!(!led.is_overlay_entity(30));
+        assert_eq!(led.duplicate_source_of(dup), Some(30));
+    }
+
+    #[test]
+    fn clear_save_pending_matching_preserves_concurrent_entries() {
+        let mut led = LiveEditLedger::default();
+        let e1 = SceneEntry {
+            entity_id: 40,
+            half_extent: 0.25,
+            a: 1.0,
+            ..Default::default()
+        };
+        assert!(led.note_spawn_entry(&e1));
+        let p1 = led.prepare_duplicate_subtree(40, 40).expect("dup 1");
+        let dup1 = p1.remap.entity_map[0].1;
+        let p2 = led.prepare_duplicate_subtree(40, dup1).expect("dup 2");
+        let dup2 = p2.remap.entity_map[0].1;
+        led.note_overlay_spawn(50);
+        led.note_overlay_spawn(51);
+
+        let patches = crate::room_token::SceneSavePatches {
+            duplicates: vec![crate::room_token::SceneDuplicatePatch {
+                entry: SceneEntry {
+                    entity_id: dup1,
+                    ..Default::default()
+                },
+                source_entity_id: 40,
+            }],
+            ..Default::default()
+        };
+        led.clear_save_pending_matching(&patches, &[50]);
+        assert!(!led.is_session_duplicate(dup1));
+        assert!(led.is_session_duplicate(dup2));
+        assert!(!led.is_overlay_entity(50));
+        assert!(led.is_overlay_entity(51));
     }
 }

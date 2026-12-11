@@ -309,22 +309,31 @@ fn apply_accepted_manifest(
         })
         .map(|e| (e.entity_id, e.blake3.clone()))
         .collect();
-    shared.set_scene_meshes(scene_meshes.clone());
-    let keep: HashSet<String> = scene_meshes.iter().map(|(_, b)| b.clone()).collect();
-    shared.prune_pending_world_meshes(&keep);
     if let Ok(mut world) = shared.world.lock() {
         // `generation_changed` forces Vacant seed even if a Frame Applied during the unlocked
         // Intent window inside `reset_for_host_generation` (last_frame_tick may already be Some).
         apply_manifest_entity_poses(&mut world, &manifest.entries, generation_changed);
     }
-    shared.apply_manifest_defs(index.grabbable, index.half_extents, mesh_id);
     shared.seed_scene_store_from_manifest(&manifest.entries);
-    enqueue_mesh_remount_jobs(blake3_tx, &scene_meshes, last_sent_blake3s);
+    // S12: apply Manifest fallback defs merged atomically with live SceneStore definitions
+    // so unsaved duplicates never flicker and trashed entities never momentarily reappear.
+    shared.apply_manifest_and_sync_render_defs(
+        index.grabbable,
+        index.half_extents,
+        scene_meshes,
+        mesh_id,
+    );
     if !*snapshot_ok {
         if let Some(cap) = shared.wire_cap() {
             *snapshot_ok = fetch_snapshot(session, shared.get_room_id().as_ref(), &cap, shared);
         }
     }
+    // S12: read effective meshes after initial `fetch_snapshot` so Late Join RoomSnapshot
+    // meshes enqueue downloads immediately instead of waiting for the next Manifest republish.
+    let effective_meshes = shared.scene_meshes();
+    let keep: HashSet<String> = effective_meshes.iter().map(|(_, b)| b.clone()).collect();
+    shared.prune_pending_world_meshes(&keep);
+    enqueue_mesh_remount_jobs(blake3_tx, &effective_meshes, last_sent_blake3s);
     log::info!(
         "SceneManifest generation={} revision={} entries={} pin_ok attested snapshot_ok={}",
         manifest.host_generation,

@@ -245,7 +245,7 @@ fn validate_light_kind(v: &PropValue) -> bool {
     matches!(v, PropValue::U32(k) if *k <= 3)
 }
 
-fn validate_light_range(v: &PropValue) -> bool {
+fn validate_positive_f32(v: &PropValue) -> bool {
     matches!(v, PropValue::F32(r) if r.is_finite() && *r > 0.0)
 }
 
@@ -291,6 +291,17 @@ pub static NODE_FIELD_SPECS: &[FieldSpec] = &[
         validate: validate_blake3_hex,
         wire_encode: encode_bytes_prop,
         wire_decode: decode_blake3_hex_prop,
+    },
+    // Note: `default_value` is 0.0 ("not a box") and intentionally does NOT
+    // satisfy `validate` (which requires a finite positive half-extent in meters; S12).
+    FieldSpec {
+        field_id: edit_field_id::HALF_EXTENT,
+        label: "Half Extent",
+        kind: FieldValueKind::F32Positive,
+        default_value: || PropValue::F32(0.0),
+        validate: validate_positive_f32,
+        wire_encode: encode_f32_prop,
+        wire_decode: decode_f32_prop,
     },
 ];
 
@@ -369,7 +380,7 @@ pub static LIGHT_FIELD_SPECS: &[FieldSpec] = &[
         label: "Range",
         kind: FieldValueKind::F32Positive,
         default_value: || PropValue::F32(10.0),
-        validate: validate_light_range,
+        validate: validate_positive_f32,
         wire_encode: encode_f32_prop,
         wire_decode: decode_f32_prop,
     },
@@ -467,6 +478,15 @@ mod tests {
             Some(PropValue::Bytes(hex.into_bytes()))
         );
         assert_eq!(b3.decode_and_validate(b"not-a-hash"), None);
+
+        // HALF_EXTENT is registered; 0.0 default is intentionally not a box (>0.0 required; S12).
+        let he = lookup_field_spec(edit_field_id::HALF_EXTENT).expect("HALF_EXTENT spec");
+        assert_eq!(
+            he.decode_and_validate(&encode_f32(0.25)),
+            Some(PropValue::F32(0.25))
+        );
+        assert_eq!(he.decode_and_validate(&encode_f32(0.0)), None);
+        assert_eq!(he.decode_and_validate(&encode_f32(-0.5)), None);
     }
 
     #[test]

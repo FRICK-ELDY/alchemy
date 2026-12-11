@@ -613,12 +613,14 @@ fn scene_error_code(body: &str) -> Option<String> {
         .map(|e| e.error)
 }
 
-/// Live deltas folded into Save (x00b8 / x00b9 / S8). Empty = overlay-only merge (or no-op).
+/// Live deltas folded into Save (x00b8 / x00b9 / S8 / S12). Empty = overlay-only merge (or no-op).
 #[derive(Debug, Clone, Default)]
 pub struct SceneSavePatches {
     pub parents: Vec<SceneParentPatch>,
     pub fields: Vec<SceneFieldPatch>,
     pub spawns: Vec<SceneSpawnPatch>,
+    /// In-room session duplicates verified by world-server against existing room entries (S12).
+    pub duplicates: Vec<SceneDuplicatePatch>,
     pub despawns: Vec<u32>,
     /// Full component list when changed since canonical scene (`None` = unchanged / omit).
     pub components: Option<Vec<SceneComponentRecord>>,
@@ -646,6 +648,13 @@ pub struct SceneFieldPatch {
 pub struct SceneSpawnPatch {
     pub entry: alchemy_protocol::SceneEntry,
     pub spawn_ticket: String,
+}
+
+/// Host-local in-room duplicate folded into Save (S12); world verifies `source_entity_id`.
+#[derive(Debug, Clone)]
+pub struct SceneDuplicatePatch {
+    pub entry: alchemy_protocol::SceneEntry,
+    pub source_entity_id: u32,
 }
 
 /// Append/remove mesh rows on the host working-tree without world CAS (unit tests only).
@@ -805,6 +814,38 @@ fn save_overlay_to_canonical_once(
         "spawns": spawns,
         "despawns": despawns,
     });
+    if !patches.duplicates.is_empty() {
+        let duplicates: Vec<serde_json::Value> = patches
+            .duplicates
+            .iter()
+            .map(|d| {
+                let e = &d.entry;
+                serde_json::json!({
+                    "entity_id": e.entity_id,
+                    "source_entity_id": d.source_entity_id,
+                    "blake3": e.blake3,
+                    "half_extent": e.half_extent,
+                    "x": e.x,
+                    "y": e.y,
+                    "z": e.z,
+                    "qx": e.qx,
+                    "qy": e.qy,
+                    "qz": e.qz,
+                    "qw": e.qw,
+                    "sx": e.sx,
+                    "sy": e.sy,
+                    "sz": e.sz,
+                    "r": e.r,
+                    "g": e.g,
+                    "b": e.b,
+                    "a": e.a,
+                    "flags": e.flags,
+                    "parent_entity_id": e.parent_entity_id,
+                })
+            })
+            .collect();
+        body["duplicates"] = serde_json::json!(duplicates);
+    }
     if let Some(components) = &patches.components {
         body["components"] = serde_json::json!(components);
     }

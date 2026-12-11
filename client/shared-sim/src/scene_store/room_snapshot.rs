@@ -231,6 +231,7 @@ impl RoomSnapshot {
                     props: c.props.iter().map(encode_prop).collect(),
                 })
                 .collect(),
+            duplicate_origins: Vec::new(),
         }
     }
 

@@ -144,6 +144,10 @@ pub mod edit_field_id {
     pub const POS_Y: u32 = 5;
     /// World position Z (`f64` LE).
     pub const POS_Z: u32 = 6;
+    /// Cuboid collider / draw proxy half-extent in meters (`f32` LE, `> 0.0` = box; S12).
+    /// Definition property mirrored in sparse `SceneStore` / `RoomSnapshot` (not live-editable
+    /// via `EditSetField` until dynamic collider resize is implemented).
+    pub const HALF_EXTENT: u32 = 7;
 
     // --- Material component fields (R1-4; additive on EditSetField.field_id) ---
     /// Shader kind (`u32` LE: `0 = PBS`, `1 = Toon`).

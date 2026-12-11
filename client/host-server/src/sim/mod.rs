@@ -273,26 +273,89 @@ impl PhysicsWorld {
     }
 
     pub fn despawn_mesh_entity(&mut self, entity_id: u32) -> bool {
-        let Some(pos) = self.meshes.iter().position(|&id| id == entity_id) else {
-            return false;
-        };
-        let Some(handle) = self.entity_rows.remove(&entity_id) else {
+        if let Some(pos) = self.meshes.iter().position(|&id| id == entity_id) {
+            let Some(handle) = self.entity_rows.remove(&entity_id) else {
+                self.meshes.remove(pos);
+                self.colors.remove(&entity_id);
+                self.scales.remove(&entity_id);
+                return false;
+            };
+            if self.world.curr.tombstone(handle).is_err() {
+                self.entity_rows.insert(entity_id, handle);
+                return false;
+            }
             self.meshes.remove(pos);
             self.colors.remove(&entity_id);
+            self.scene_flags.remove(&entity_id);
             self.scales.remove(&entity_id);
-            return false;
-        };
-        if self.world.curr.tombstone(handle).is_err() {
-            self.entity_rows.insert(entity_id, handle);
-            return false;
+            xpbd::sync_prev_capacity(&mut self.world);
+            self.publish_dirty = true;
+            return true;
         }
-        self.meshes.remove(pos);
-        self.colors.remove(&entity_id);
-        self.scene_flags.remove(&entity_id);
-        self.scales.remove(&entity_id);
-        xpbd::sync_prev_capacity(&mut self.world);
-        self.publish_dirty = true;
-        true
+        // S12: also allow despawning cuboid entities (e.g., unsaved Box duplicates).
+        if let Some(pos) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
+            let Some(handle) = self.entity_rows.remove(&entity_id) else {
+                return false;
+            };
+            if self.world.curr.tombstone(handle).is_err() {
+                self.entity_rows.insert(entity_id, handle);
+                return false;
+            }
+            // Detach any active grab referencing this box and shift higher indices down.
+            for slot in 0..self.slot_count {
+                if let Some(g) = self.grabs[slot] {
+                    if g.index == pos {
+                        self.release_grab(slot);
+                    }
+                }
+            }
+            self.boxes.entity_ids.remove(pos);
+            self.boxes.grabbable.remove(pos);
+            self.boxes.half_extents.remove(pos);
+            for slot_grab in &mut self.grabs {
+                if let Some(g) = slot_grab.as_mut() {
+                    if g.index > pos {
+                        g.index -= 1;
+                    }
+                }
+            }
+            self.colors.remove(&entity_id);
+            self.scene_flags.remove(&entity_id);
+            self.scales.remove(&entity_id);
+            xpbd::sync_prev_capacity(&mut self.world);
+            self.publish_dirty = true;
+            return true;
+        }
+        false
+    }
+
+    /// Snapshot current wire-format pose for `entity_id` (used at Duplicate barrier Ok; S12).
+    pub fn wire_entity_pose(&self, entity_id: u32) -> Option<alchemy_protocol::Entity> {
+        let handle = self.entity_rows.get(&entity_id)?;
+        let idx = handle.row_id as usize;
+        if idx >= self.world.curr.len() {
+            return None;
+        }
+        let xf = &self.world.curr.world_transforms[idx];
+        let (r, g, b, a) = self.color_for(entity_id);
+        Some(alchemy_protocol::Entity {
+            id: entity_id,
+            x: xf.position[0],
+            y: xf.position[1],
+            z: xf.position[2],
+            r,
+            g,
+            b,
+            a,
+            qx: f64::from(xf.rotation[0]),
+            qy: f64::from(xf.rotation[1]),
+            qz: f64::from(xf.rotation[2]),
+            qw: f64::from(xf.rotation[3]),
+            sx: f64::from(xf.scale[0]),
+            sy: f64::from(xf.scale[1]),
+            sz: f64::from(xf.scale[2]),
+            holder: ENTITY_HOLDER_NONE,
+        })
     }
 
     pub fn spawn_mesh_entry(&mut self, entry: &SceneEntry) -> bool {
@@ -3048,5 +3111,182 @@ mod tests {
         let o_row = world.entity_row(other).unwrap().row_id as usize;
         assert_eq!(world.topo.parent_of[o_row], p_row as u32);
         assert_eq!(world.topo.parent_of[nc_row], np_row as u32);
+    }
+
+    #[test]
+    fn planned_handover_restores_duplicated_box_and_mesh_subtree_and_ledger() {
+        use crate::live_edit::LiveEditLedger;
+
+        let mesh_hex = "ab".repeat(32);
+        let mut entries = vec![
+            SceneEntry {
+                entity_id: alchemy_protocol::USER_ROOT_ENTITY_FIRST,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                ..Default::default()
+            },
+            SceneEntry {
+                entity_id: 10,
+                half_extent: 0.3,
+                flags: alchemy_protocol::SCENE_FLAG_GRABBABLE,
+                x: 1.0,
+                y: 1.0,
+                z: 0.0,
+                a: 1.0,
+                r: 0.2,
+                g: 0.8,
+                b: 0.3,
+                ..Default::default()
+            },
+            SceneEntry {
+                entity_id: 11,
+                parent_entity_id: 10,
+                blake3: mesh_hex.clone(),
+                x: 3.0,
+                y: 1.0,
+                z: 0.0,
+                a: 1.0,
+                r: 0.9,
+                g: 0.9,
+                b: 0.9,
+                ..Default::default()
+            },
+            SceneEntry {
+                entity_id: 12,
+                half_extent: 0.4,
+                flags: alchemy_protocol::SCENE_FLAG_GRABBABLE,
+                x: -2.0,
+                y: 1.0,
+                z: 0.0,
+                a: 1.0,
+                r: 0.5,
+                g: 0.5,
+                b: 0.5,
+                ..Default::default()
+            },
+        ];
+        // Ensure deterministic order.
+        entries.sort_by_key(|e| e.entity_id);
+
+        let mut old_world = PhysicsWorld::from_entries_with_backend(
+            &entries,
+            LocoMode::Noclip,
+            4.0,
+            SimBackendKind::default(),
+        )
+        .unwrap();
+        let mut old_led = LiveEditLedger::default();
+        for e in &entries {
+            assert!(old_led.note_spawn_entry(e));
+        }
+        assert!(old_led
+            .apply_attach_component(10, 50, alchemy_shared_sim::ComponentKind::Light)
+            .is_success());
+
+        let plan = old_led
+            .prepare_duplicate_subtree(10, 12)
+            .expect("duplicate plan");
+        let new_box = plan.remap.entity_map[0].1;
+        let new_mesh = plan.remap.entity_map[1].1;
+        old_world
+            .spawn_duplicate_subtree(&plan, [3.0, 0.0, -2.0])
+            .expect("spawn duplicate");
+        // Live edits before handover:
+        // 1) despawn canonical box 12
+        assert!(matches!(
+            old_led.note_live_despawn(12),
+            crate::live_edit::NoteLiveDespawn::Trashed { .. }
+        ));
+        assert!(old_world.despawn_mesh_entity(12));
+        // 2) un-parent canonical mesh 11 back to world root (0)
+        assert!(old_led.apply_reparent(11, 0).is_success());
+        assert!(old_world.queue_live_reparent(11, 0).is_ok());
+        // 3) live-edit canonical box 10 color and clear grabbable flag
+        assert!(old_led
+            .apply_set_field(
+                10,
+                alchemy_protocol::edit_field_id::COLOR_RGBA,
+                alchemy_shared_sim::PropValue::F32x4([0.9, 0.1, 0.2, 1.0]),
+            )
+            .is_success());
+        assert!(old_led
+            .apply_set_field(
+                10,
+                alchemy_protocol::edit_field_id::FLAGS,
+                alchemy_shared_sim::PropValue::U32(0),
+            )
+            .is_success());
+        old_world.step();
+
+        let mut exported = old_world.export_sim_state("local", 1, old_led.tip, 1, 1);
+        let mut proto_snap = old_led.room_snapshot().to_proto();
+        proto_snap.duplicate_origins = old_led.export_duplicate_origins();
+        exported.scene_snapshot = Some(proto_snap);
+
+        // New host boots from canonical `entries` (duplicates not yet Saved) + `SimState`.
+        let mut resumed_world = PhysicsWorld::from_sim_state_with_backend(
+            &entries,
+            LocoMode::Noclip,
+            4.0,
+            SimBackendKind::default(),
+            &exported,
+            SimStateImportKind::Planned,
+        )
+        .expect("handover resume must materialize duplicated entities");
+        resumed_world.step();
+
+        // Both duplicated box (with grabbable + half_extent) and mesh exist in resumed physics.
+        assert!(resumed_world.entity_row(new_box).is_some());
+        assert!(resumed_world.entity_row(new_mesh).is_some());
+        // Trashed canonical box 12 must NOT resurrect in resumed physics.
+        assert!(resumed_world.entity_row(12).is_none());
+        let box_idx = resumed_world
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == new_box)
+            .expect("duplicated box materialized in boxes");
+        assert!((resumed_world.boxes.half_extents[box_idx] - 0.3).abs() < 1e-6);
+        assert!(resumed_world.boxes.grabbable[box_idx]);
+        assert!(resumed_world.meshes.contains(&new_mesh));
+
+        // Live-edited canonical box 10 color and cleared grabbable flag survived handover.
+        let src_box_idx = resumed_world
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == 10)
+            .expect("canonical box 10");
+        assert!(!resumed_world.boxes.grabbable[src_box_idx]);
+        assert!((resumed_world.color_for(10).0 - 0.9).abs() < 1e-6);
+
+        // Parent-child topology restored (duplicate child under duplicate box; mesh 11 at root).
+        let nb_row = resumed_world.entity_row(new_box).unwrap().row_id as usize;
+        let nm_row = resumed_world.entity_row(new_mesh).unwrap().row_id as usize;
+        let m11_row = resumed_world.entity_row(11).unwrap().row_id as usize;
+        assert_eq!(resumed_world.topo.parent_of[nm_row], nb_row as u32);
+        assert_eq!(resumed_world.topo.parent_of[m11_row], u32::MAX);
+
+        // Resumed LiveEditLedger keeps duplicate provenance, pending_despawns, and components.
+        let mut resumed_led = LiveEditLedger::default();
+        let canonical_ids: std::collections::HashSet<u32> =
+            entries.iter().map(|e| e.entity_id).collect();
+        let proto = exported.scene_snapshot.as_ref().unwrap();
+        let snap = alchemy_shared_sim::RoomSnapshot::from_proto(proto);
+        resumed_led.restore_from_sim_state(
+            &snap,
+            &proto.duplicate_origins,
+            &canonical_ids,
+            &exported.entities,
+        );
+        assert_eq!(resumed_led.duplicate_source_of(new_box), Some(10));
+        assert_eq!(resumed_led.duplicate_source_of(new_mesh), Some(11));
+        assert!(resumed_led.pending_despawns.contains(&12));
+        assert!((resumed_led.half_extent_of(new_box) - 0.3).abs() < 1e-6);
+        assert!(resumed_led
+            .export_component_records()
+            .iter()
+            .any(|c| c.owner_entity_id == new_box));
     }
 }

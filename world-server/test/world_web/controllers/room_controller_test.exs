@@ -2724,6 +2724,58 @@ defmodule WorldWeb.RoomControllerTest do
                }
              )
              |> json_response(403)
+
+    # S12: in-room duplicate persists via `duplicates` without SpawnTicket, while forged blake3 fails closed.
+    box_src =
+      Enum.find(saved["entries"], fn e ->
+        (e["blake3"] || "") == "" and (e["half_extent"] || 0.0) > 0.0
+      end)
+
+    dup_saved =
+      build_conn()
+      |> TestAuthHelpers.post_host_json(
+        host_token,
+        priv,
+        "/api/v1/rooms/#{room}/scene/save",
+        %{
+          expected_revision: saved["revision"],
+          duplicates: [
+            %{
+              entity_id: 60_010,
+              source_entity_id: box_src["entity_id"],
+              blake3: "",
+              half_extent: box_src["half_extent"],
+              flags: box_src["flags"],
+              x: 2.5,
+              y: 1.0,
+              z: -1.5
+            }
+          ]
+        }
+      )
+      |> json_response(200)
+
+    assert Enum.any?(dup_saved["entries"], &(&1["entity_id"] == 60_010))
+
+    assert %{"error" => "invalid_entry"} =
+             build_conn()
+             |> TestAuthHelpers.post_host_json(
+               host_token,
+               priv,
+               "/api/v1/rooms/#{room}/scene/save",
+               %{
+                 expected_revision: dup_saved["revision"],
+                 duplicates: [
+                   %{
+                     entity_id: 60_011,
+                     source_entity_id: box_src["entity_id"],
+                     blake3: String.duplicate("ef", 32),
+                     half_extent: 0.0
+                   }
+                 ]
+               }
+             )
+             |> json_response(422)
   end
 
   test "handover null dormants session and drops public catalog (x0080)", %{

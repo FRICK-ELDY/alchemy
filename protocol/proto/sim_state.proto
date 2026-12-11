@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package alchemy.render;
 
+import "render_frame.proto";
+
 // Planned host handover state (mvcc_xpbd §4.8 / x00b0).
 // Request/response on …/sim_state — not a latest delta. Quantum-free poses +
 // per-tick displacement. Distinct AEAD kind from Frame / Snapshot.
@@ -21,6 +23,9 @@ message SimState {
   repeated SimEntity entities = 7;
   // Ed25519 signature (64 bytes) over encode with `host_sig` cleared.
   bytes host_sig = 8;
+  // S12: Sparse SceneStore full dump (nodes + components + properties + duplicate_origins)
+  // so planned handover preserves live edits, components, and session-duplicated entities.
+  SceneSnapshot scene_snapshot = 9;
 }
 
 message SimEntity {
@@ -48,4 +53,8 @@ message SimEntity {
   // not representable. Non-zero → restore on import (planned handover). Zero → keep
   // Manifest/cold readiness (crash snapshot is pose-only / velocity 0).
   uint32 flags = 16;
+  // S12: Non-uniform scale (0 = unset → keep Manifest / (1,1,1)).
+  float sx = 17;
+  float sy = 18;
+  float sz = 19;
 }

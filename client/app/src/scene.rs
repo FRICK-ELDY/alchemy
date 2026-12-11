@@ -1504,9 +1504,77 @@ impl SharedState {
                         value,
                     });
                 }
+                if e.half_extent.is_finite() && e.half_extent > 0.0 {
+                    let _ = store.apply_sparse(CrdtOp::SetProperty {
+                        ts,
+                        node: e.entity_id,
+                        prop_key: edit_field_id::HALF_EXTENT,
+                        value: PropValue::F32(e.half_extent),
+                    });
+                }
             }
             changed
         });
+    }
+
+    /// Atomically apply Manifest fallback definitions merged with the live `SceneStore`
+    /// projection so same-generation Manifest refreshes never flicker unsaved duplicates
+    /// or transiently revive trashed entities (S12).
+    pub fn apply_manifest_and_sync_render_defs(
+        &self,
+        grabbable: HashSet<u32>,
+        half_extents: HashMap<u32, f32>,
+        scene_meshes: Vec<(u32, String)>,
+        mesh_id: u32,
+    ) {
+        let mut next_defs = BoxDefs {
+            grabbable,
+            half_extents,
+        };
+        let mut next_meshes = scene_meshes;
+        // Lock order: `box_defs` -> `scene_meshes` (consistent with `sync_render_defs_from_scene_store`).
+        let (Ok(mut box_slot), Ok(mut mesh_slot)) =
+            (self.box_defs.lock(), self.scene_meshes.lock())
+        else {
+            return;
+        };
+        let store = self.scene_store.load();
+        let first_mesh =
+            project_render_defs_from_scene_store(&store, &mut next_defs, &mut next_meshes);
+        let next_mesh_id = if next_meshes.iter().any(|(id, _)| *id == mesh_id) {
+            mesh_id
+        } else {
+            first_mesh.unwrap_or(0)
+        };
+        *box_slot = Arc::new(next_defs);
+        *mesh_slot = next_meshes;
+        self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
+    }
+
+    /// Project sparse `SceneStore` shape / mesh / grab definitions into `box_defs` and
+    /// `scene_meshes` atomically so Late Join (`RoomSnapshot`) and live `EditCommit`
+    /// preserve unsaved duplicates and drop trashed or recycled entities (S12).
+    pub fn sync_render_defs_from_scene_store(&self) {
+        // Lock order: `box_defs` -> `scene_meshes` (serialized across manifest/frame/edit threads).
+        let (Ok(mut box_slot), Ok(mut mesh_slot)) =
+            (self.box_defs.lock(), self.scene_meshes.lock())
+        else {
+            return;
+        };
+        let store = self.scene_store.load();
+        let mut next_defs = (**box_slot).clone();
+        let mut next_meshes = mesh_slot.clone();
+        let first_mesh =
+            project_render_defs_from_scene_store(&store, &mut next_defs, &mut next_meshes);
+        let cur_mid = self.mesh_entity_id.load(Ordering::Relaxed);
+        let next_mesh_id = if cur_mid != 0 && next_meshes.iter().any(|(id, _)| *id == cur_mid) {
+            cur_mid
+        } else {
+            first_mesh.unwrap_or(0)
+        };
+        *box_slot = Arc::new(next_defs);
+        *mesh_slot = next_meshes;
+        self.mesh_entity_id.store(next_mesh_id, Ordering::Relaxed);
     }
 
     /// Clear [`Self::scene_store`], [`Self::pending_edits`], and [`Self::undo_stack`] on room leave or host generation switch.
@@ -4758,6 +4826,57 @@ mod eye_display_tests {
     }
 }
 
+/// Merge sparse `SceneStore` shape/mesh/grab definitions into `box_defs` and `scene_meshes` (S12).
+///
+/// Follows the same priority as `ManifestIndex` (valid 64-hex `BLAKE3` wins over `HALF_EXTENT`).
+/// When `store` is non-empty, entities that are trashed or no longer present in `store`
+/// (e.g., `SessionRecycled` on a fresh `RoomSnapshot`) are removed from both projections.
+/// Returns the first live mesh entity id if any.
+pub(crate) fn project_render_defs_from_scene_store(
+    store: &alchemy_shared_sim::SceneStore,
+    box_defs: &mut BoxDefs,
+    scene_meshes: &mut Vec<(u32, String)>,
+) -> Option<u32> {
+    if !store.is_empty() {
+        box_defs.half_extents.retain(|&eid, _| store.is_live(eid));
+        box_defs.grabbable.retain(|&eid| store.is_live(eid));
+        scene_meshes.retain(|(eid, _)| store.is_live(*eid));
+    }
+
+    let mut ids: Vec<u32> = store.entity_ids().to_vec();
+    ids.sort_unstable();
+
+    for eid in ids {
+        if eid == 0 || alchemy_protocol::scene_entry_is_user_root(eid) {
+            continue;
+        }
+        if store.is_trashed(eid) || !store.is_live(eid) {
+            box_defs.half_extents.remove(&eid);
+            box_defs.grabbable.remove(&eid);
+            scene_meshes.retain(|(id, _)| *id != eid);
+            continue;
+        }
+        if let Some(hex) = store.node_blake3_hex(eid) {
+            box_defs.half_extents.remove(&eid);
+            box_defs.grabbable.remove(&eid);
+            if let Some((_, existing)) = scene_meshes.iter_mut().find(|(id, _)| *id == eid) {
+                *existing = hex;
+            } else {
+                scene_meshes.push((eid, hex));
+            }
+        } else if let Some(he) = store.node_half_extent(eid) {
+            box_defs.half_extents.insert(eid, he);
+            if alchemy_protocol::scene_entry_grabbable(store.node_flags(eid)) {
+                box_defs.grabbable.insert(eid);
+            } else {
+                box_defs.grabbable.remove(&eid);
+            }
+        }
+    }
+
+    scene_meshes.first().map(|(id, _)| *id)
+}
+
 #[cfg(test)]
 mod refresh_aead_tests {
     use super::{
@@ -5136,5 +5255,91 @@ mod refresh_aead_tests {
         let u_nan = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
             .with_presence_outline(f32::NAN);
         assert_eq!(u_nan.opacity[2], 0.0);
+    }
+
+    #[test]
+    fn scene_store_projection_restores_late_join_duplicates_and_omits_trashed() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_protocol::{edit_field_id, SCENE_FLAG_GRABBABLE};
+        use alchemy_shared_sim::{CrdtOp, OpTimestamp, PropValue, RoomSnapshot, SceneStore};
+
+        let mut host_store = SceneStore::new();
+        assert!(host_store.seed_node(10, None));
+        let ts1 = OpTimestamp::new(1, 0);
+        let _ = host_store.apply_sparse(CrdtOp::SetProperty {
+            ts: ts1,
+            node: 10,
+            prop_key: edit_field_id::FLAGS,
+            value: PropValue::U32(SCENE_FLAG_GRABBABLE),
+        });
+        let _ = host_store.apply_sparse(CrdtOp::SetProperty {
+            ts: ts1,
+            node: 10,
+            prop_key: edit_field_id::HALF_EXTENT,
+            value: PropValue::F32(0.35),
+        });
+
+        let mesh_hex = "ab".repeat(32);
+        assert!(host_store.seed_node(11, Some(10)));
+        let _ = host_store.apply_sparse(CrdtOp::SetProperty {
+            ts: ts1,
+            node: 11,
+            prop_key: edit_field_id::BLAKE3,
+            value: PropValue::Bytes(mesh_hex.as_bytes().to_vec()),
+        });
+
+        // Duplicate subtree 10..11 → 100..101 on host.
+        let plan = alchemy_shared_sim::duplicate_subtree_in_store(
+            &mut host_store,
+            10,
+            None,
+            {
+                let mut next = 100u32;
+                move || {
+                    let id = next;
+                    next += 1;
+                    Some(id)
+                }
+            },
+            {
+                let mut next = 1u64;
+                move || {
+                    let id = next;
+                    next += 1;
+                    Some(id)
+                }
+            },
+            alchemy_shared_sim::ExternalRefPolicy::Keep,
+            OpTimestamp::new(2, 0),
+        )
+        .expect("duplicate subtree");
+        assert_eq!(plan.entity_map, vec![(10, 100), (11, 101)]);
+
+        // Late Join receives RoomSnapshot over the wire and projects render defs
+        // on top of canonical Manifest defs (which only contain 10 and 11).
+        let proto = RoomSnapshot::from_scene_store(&host_store, 0, 5, [0u8; 32]).to_proto();
+        let late_store = RoomSnapshot::from_proto(&proto).to_scene_store();
+
+        let mut box_defs = BoxDefs::default();
+        box_defs.half_extents.insert(10, 0.35);
+        box_defs.grabbable.insert(10);
+        let mut scene_meshes = vec![(11u32, mesh_hex.clone())];
+
+        let first_mesh =
+            project_render_defs_from_scene_store(&late_store, &mut box_defs, &mut scene_meshes);
+        assert_eq!(first_mesh, Some(11));
+        assert_eq!(box_defs.half_extents.get(&100), Some(&0.35));
+        assert!(box_defs.grabbable.contains(&100));
+        assert!(scene_meshes.contains(&(101, mesh_hex.clone())));
+
+        // Trashing entity 100 removes it from projected render defs on next sync.
+        let mut trashed_store = late_store;
+        let trash_ts = OpTimestamp::new(trashed_store.max_lamport().saturating_add(1), 0);
+        assert!(trashed_store.move_to_trash_sparse(100, trash_ts).is_ok());
+        assert!(trashed_store.is_trashed(100));
+        let _ =
+            project_render_defs_from_scene_store(&trashed_store, &mut box_defs, &mut scene_meshes);
+        assert!(!box_defs.half_extents.contains_key(&100));
+        assert!(!box_defs.grabbable.contains(&100));
     }
 }
