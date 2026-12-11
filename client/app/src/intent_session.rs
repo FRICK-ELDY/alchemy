@@ -373,8 +373,7 @@ impl IntentSession {
         scrub
     }
 
-    /// Build a signed volatile Transform (Pos / Rot / Scale) scrub preview (S4 · §9).
-    #[allow(dead_code)]
+    /// Build a signed volatile Transform (Pos / Rot / Scale) scrub preview (S4 · §9 / S14).
     pub fn sign_inspector_transform_scrub(
         &mut self,
         room_id: &str,

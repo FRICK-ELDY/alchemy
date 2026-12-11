@@ -65,6 +65,7 @@ impl PhysicsWorld {
         self.apply_grab_with_rot(slot, want_grab, entity_id, aim, [0.0; 4]);
     }
 
+    #[cfg(test)]
     pub fn apply_grab_with_rot(
         &mut self,
         slot: usize,
@@ -72,6 +73,22 @@ impl PhysicsWorld {
         entity_id: u32,
         aim: (f32, f32, f32),
         grab_rot: [f32; 4],
+    ) {
+        self.apply_grab_with_rot_gated(slot, want_grab, entity_id, aim, grab_rot, true);
+    }
+
+    /// Apply per-slot Grab input with an external SoftLease start gate (`allow_start` · S14).
+    ///
+    /// When `allow_start` is `false`, starting a **new** grab is refused while already-held grabs
+    /// continue updating normally and releases (`!want_grab`) always take effect.
+    pub fn apply_grab_with_rot_gated(
+        &mut self,
+        slot: usize,
+        want_grab: bool,
+        entity_id: u32,
+        aim: (f32, f32, f32),
+        grab_rot: [f32; 4],
+        allow_start: bool,
     ) {
         if slot >= self.user_root_slot_count() {
             return;
@@ -85,6 +102,9 @@ impl PhysicsWorld {
         self.grab_aims[slot] = [ax, ay, az];
         if let Some(active) = self.grabs[slot] {
             self.apply_held_grab_rotation(active.index, grab_rot);
+            return;
+        }
+        if !allow_start {
             return;
         }
         let Some(index) = self.entity_index(entity_id) else {
@@ -144,6 +164,74 @@ impl PhysicsWorld {
         } else {
             mask.without_bits(ReadinessMask::GRABBED)
         };
+    }
+
+    /// Release only the active grab held by `slot` without resetting the user root pose (S14).
+    pub fn release_grab_for_slot(&mut self, slot: usize) {
+        if slot < self.grabs.len() {
+            self.release_grab(slot);
+        }
+    }
+
+    /// True if `entity_id` is in a grabbed subtree (self or any ancestor grabbed) OR
+    /// has any live descendant currently grabbed by any slot (S14).
+    ///
+    /// Zero-allocation `O(depth + slots * depth)` check used by `ScrubOverlayTable` so
+    /// peer `…/scrub` cannot overwrite descendants of a grabbed parent OR move a parent
+    /// above a peer-grabbed descendant.
+    pub fn is_grabbed_or_has_grabbed_relative(&self, entity_id: u32) -> bool {
+        if self.is_in_grabbed_subtree(entity_id) {
+            return true;
+        }
+        // Check whether any currently grabbed entity has `entity_id` as an ancestor.
+        for slot in 0..self.slot_count {
+            let Some(grabbed_id) = self.grab_entity_id(slot) else {
+                continue;
+            };
+            let Some(handle) = self.entity_rows.get(&grabbed_id).copied() else {
+                continue;
+            };
+            let mut row = handle.row_id as usize;
+            for _ in 0..=alchemy_shared_sim::MAX_PARENT_HOPS {
+                let Some(&parent_row) = self.topo.parent_of.get(row) else {
+                    break;
+                };
+                if parent_row == u32::MAX || parent_row as usize == row {
+                    break;
+                }
+                row = parent_row as usize;
+                if self.world.curr.owner_scope.get(row).copied() == Some(entity_id) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// True if `entity_id` or any of its live ancestors in `topo` is currently grabbed by any slot (S14).
+    ///
+    /// Zero-allocation `O(depth)` check.
+    pub fn is_in_grabbed_subtree(&self, entity_id: u32) -> bool {
+        let Some(handle) = self.entity_rows.get(&entity_id).copied() else {
+            return false;
+        };
+        let mut row = handle.row_id as usize;
+        for _ in 0..=alchemy_shared_sim::MAX_PARENT_HOPS {
+            let Some(&eid) = self.world.curr.owner_scope.get(row) else {
+                break;
+            };
+            if (0..self.slot_count).any(|slot| self.grab_entity_id(slot) == Some(eid)) {
+                return true;
+            }
+            let Some(&parent_row) = self.topo.parent_of.get(row) else {
+                break;
+            };
+            if parent_row == u32::MAX || parent_row as usize == row {
+                break;
+            }
+            row = parent_row as usize;
+        }
+        false
     }
 
     pub(super) fn release_grab(&mut self, slot: usize) {

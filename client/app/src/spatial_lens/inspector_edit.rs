@@ -566,17 +566,15 @@ fn publish_undo_or_redo_step(
 ) -> Result<()> {
     use crate::spatial_lens::undo_stack::{UndoDispatchPlan, UndoStepValue};
     use alchemy_protocol::edit_op::Op;
-    use alchemy_protocol::{
-        EditAttachComponent, EditDespawn, EditOp, EditSetComponentEnabled, EditSetField,
-    };
+    use alchemy_protocol::{EditAttachComponent, EditOp, EditSetComponentEnabled, EditSetField};
 
     match plan {
         UndoDispatchPlan::SetFields(ops) => {
-            let mut wire_fields = Vec::with_capacity(ops.len());
-            let mut pending_ops = Vec::with_capacity(ops.len());
+            let mut entries: Vec<(EditSetField, Option<PendingEditOp>)> =
+                Vec::with_capacity(ops.len());
             for step in ops {
                 let expected_vec = step.expected_hash.to_vec();
-                let bytes = match step.value {
+                let (bytes, pend) = match step.value {
                     UndoStepValue::Prop(prop) => {
                         let b = match validate_and_encode_client_field(
                             step.field_id,
@@ -589,7 +587,7 @@ fn publish_undo_or_redo_step(
                                 return Err(err);
                             }
                         };
-                        pending_ops.push(if step.component_id > 0 {
+                        let p = if step.component_id > 0 {
                             PendingEditOp::SetComponentField {
                                 entity_id: step.entity_id,
                                 component_id: step.component_id,
@@ -602,35 +600,55 @@ fn publish_undo_or_redo_step(
                                 field_id: step.field_id,
                                 value: prop,
                             }
-                        });
-                        b
+                        };
+                        (b, Some(p))
                     }
                     UndoStepValue::PosF64(v) | UndoStepValue::ScaleF64(v) => {
-                        alchemy_protocol::encode_f64(v).to_vec()
+                        (alchemy_protocol::encode_f64(v).to_vec(), None)
                     }
-                    UndoStepValue::RotQuatF64(q) => alchemy_protocol::encode_quat_f64(q).to_vec(),
+                    UndoStepValue::RotQuatF64(q) => {
+                        (alchemy_protocol::encode_quat_f64(q).to_vec(), None)
+                    }
                 };
-                wire_fields.push(EditSetField {
-                    entity_id: step.entity_id,
-                    field_id: step.field_id,
-                    value: bytes,
-                    expected_value_hash: expected_vec,
-                    component_id: step.component_id,
-                });
+                entries.push((
+                    EditSetField {
+                        entity_id: step.entity_id,
+                        field_id: step.field_id,
+                        value: bytes,
+                        expected_value_hash: expected_vec,
+                        component_id: step.component_id,
+                    },
+                    pend,
+                ));
             }
-            if wire_fields.is_empty() {
+            if entries.is_empty() {
                 return Ok(());
             }
-            publish_signed_edit_inner(
-                shared,
-                zenoh,
-                pending_ops,
-                Some((kind, rec)),
-                |intent, room_id, base_rev| {
-                    intent.sign_edit_set_fields(room_id, base_rev, wire_fields)
-                },
-            )
-            .map(|_| ())
+            let chunks = chunk_set_field_pairs_by_entity(entries);
+            let last_idx = chunks.len().saturating_sub(1);
+            let mut in_flight_slot = Some((kind, rec));
+            for (idx, (chunk_fields, chunk_pending)) in chunks.into_iter().enumerate() {
+                let track = if idx == last_idx {
+                    in_flight_slot.take()
+                } else {
+                    None
+                };
+                if let Err(err) = publish_signed_edit_inner(
+                    shared,
+                    zenoh,
+                    chunk_pending,
+                    track,
+                    |intent, room_id, base_rev| {
+                        intent.sign_edit_set_fields(room_id, base_rev, chunk_fields)
+                    },
+                ) {
+                    if let Some((k, r)) = in_flight_slot.take() {
+                        restore_undo_record_on_error(shared, k, r);
+                    }
+                    return Err(err);
+                }
+            }
+            Ok(())
         }
         UndoDispatchPlan::Reparent {
             child_entity_id,
@@ -656,41 +674,27 @@ fn publish_undo_or_redo_step(
             if entity_ids.is_empty() {
                 return Ok(());
             }
-            let max_ops = alchemy_protocol::MAX_EDIT_BATCH_OPS;
-            let chunks: Vec<&[u32]> = entity_ids.chunks(max_ops).collect();
-            let last_idx = chunks.len().saturating_sub(1);
+            // Use per-entity `EditDespawn` so Redo preserves mixed overlay / peer-leased resilience
+            // matching `publish_despawn_nodes_batch` (S14).
+            let last_idx = entity_ids.len().saturating_sub(1);
             let mut in_flight_slot = Some((kind, rec));
-            for (idx, chunk) in chunks.into_iter().enumerate() {
+            for (idx, eid) in entity_ids.into_iter().enumerate() {
                 let track = if idx == last_idx {
                     in_flight_slot.take()
                 } else {
                     None
                 };
-                if chunk.len() == 1 {
-                    let eid = chunk[0];
-                    publish_signed_edit_inner(
-                        shared,
-                        zenoh,
-                        Vec::new(),
-                        track,
-                        |intent, room_id, base_rev| {
-                            intent.sign_edit_despawn(room_id, base_rev, eid)
-                        },
-                    )?;
-                } else {
-                    let ops: Vec<EditOp> = chunk
-                        .iter()
-                        .map(|&entity_id| EditOp {
-                            op: Some(Op::Despawn(EditDespawn { entity_id })),
-                        })
-                        .collect();
-                    publish_signed_edit_inner(
-                        shared,
-                        zenoh,
-                        Vec::new(),
-                        track,
-                        |intent, room_id, base_rev| intent.sign_edit_batch(room_id, base_rev, ops),
-                    )?;
+                if let Err(err) = publish_signed_edit_inner(
+                    shared,
+                    zenoh,
+                    Vec::new(),
+                    track,
+                    |intent, room_id, base_rev| intent.sign_edit_despawn(room_id, base_rev, eid),
+                ) {
+                    if let Some((k, r)) = in_flight_slot.take() {
+                        restore_undo_record_on_error(shared, k, r);
+                    }
+                    return Err(err);
                 }
             }
             Ok(())
@@ -713,6 +717,40 @@ fn publish_undo_or_redo_step(
             },
         )
         .map(|_| ()),
+        UndoDispatchPlan::RestoreManyFromTrash(items) => {
+            if items.is_empty() {
+                return Ok(());
+            }
+            let last_idx = items.len().saturating_sub(1);
+            let mut in_flight_slot = Some((kind, rec));
+            for (idx, (entity_id, restore_parent_entity_id)) in items.into_iter().enumerate() {
+                let track = if idx == last_idx {
+                    in_flight_slot.take()
+                } else {
+                    None
+                };
+                if let Err(err) = publish_signed_edit_inner(
+                    shared,
+                    zenoh,
+                    Vec::new(),
+                    track,
+                    |intent, room_id, base_rev| {
+                        intent.sign_edit_restore_from_trash(
+                            room_id,
+                            base_rev,
+                            entity_id,
+                            restore_parent_entity_id,
+                        )
+                    },
+                ) {
+                    if let Some((k, r)) = in_flight_slot.take() {
+                        restore_undo_record_on_error(shared, k, r);
+                    }
+                    return Err(err);
+                }
+            }
+            Ok(())
+        }
         UndoDispatchPlan::AttachComponentWithState {
             entity_id,
             component_id,
@@ -1019,8 +1057,7 @@ pub fn publish_set_node_scale(
     Ok(op_id)
 }
 
-/// Sign + put an atomic multi-op `EditProposal` batch on `…/edit` (S13).
-#[allow(dead_code)]
+/// Sign + put an atomic multi-op `EditProposal` batch on `…/edit` (S13 / S14).
 pub fn publish_edit_batch(
     shared: &SharedState,
     zenoh: &zenoh::Session,
@@ -1036,6 +1073,428 @@ pub fn publish_edit_batch(
         None,
         |intent, room_id, base_rev| intent.sign_edit_batch(room_id, base_rev, ops),
     )
+}
+
+/// Sign + put volatile Transform (Pos / Rot / Scale) scrub preview on `…/scrub` (S14).
+///
+/// Used by 3D Gizmo drag (Desktop & OpenXR) and OpenXR two-hand manipulation.
+pub fn publish_inspector_transform_volatile(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_id: u32,
+    xyz: [f64; 3],
+    quat_xyzw: [f64; 4],
+    scale: [f64; 3],
+    dirty_mask: u32,
+) -> Result<()> {
+    if entity_id == 0 || dirty_mask == 0 {
+        return Ok(());
+    }
+    if !xyz.iter().all(|v| v.is_finite())
+        || !quat_xyzw.iter().all(|v| v.is_finite())
+        || !scale.iter().all(|v| v.is_finite() && *v > 0.0)
+    {
+        return Ok(());
+    }
+    let Some(wire_cap) = shared.wire_cap() else {
+        return Err(anyhow!("no wire_cap"));
+    };
+    let Some((room_key, room_key_epoch)) = shared.live_room_aead() else {
+        return Err(anyhow!("room_key missing"));
+    };
+    let room_id = shared.get_room_id();
+    let msg = {
+        let Ok(mut gate) = shared.intent_session.lock() else {
+            return Err(anyhow!("intent_session lock failed"));
+        };
+        let Some(intent) = gate.as_mut() else {
+            return Err(anyhow!("Intent session required"));
+        };
+        intent.sign_inspector_transform_scrub(
+            room_id.as_ref(),
+            entity_id,
+            xyz,
+            quat_xyzw,
+            scale,
+            dirty_mask,
+        )
+    };
+    let plain = msg.encode_to_vec();
+    let envelope = wire_aead::seal(
+        room_key.as_ref(),
+        room_id.as_ref(),
+        room_key_epoch,
+        AeadKind::InspectorScrub,
+        &plain,
+    )
+    .map_err(|e| anyhow!("seal InspectorPosScrub: {e}"))?;
+    let key = scrub_key(room_id.as_ref(), wire_cap.as_ref());
+    zenoh
+        .put(&key, envelope)
+        .wait()
+        .map_err(|e| anyhow!("scrub put: {e}"))?;
+    Ok(())
+}
+
+/// Convert [`crate::gizmo::GizmoCommitEntry`] deltas into CAS-guarded `EditOp`s (S14).
+pub fn build_gizmo_commit_ops(
+    entries: &[crate::gizmo::GizmoCommitEntry],
+) -> Vec<alchemy_protocol::EditOp> {
+    use alchemy_protocol::{edit_field_id, edit_op::Op, EditOp, EditSetField};
+    let mut ops = Vec::with_capacity(entries.len() * 3);
+    for entry in entries {
+        if entry.entity_id == 0 {
+            continue;
+        }
+        if entry.pos_dirty {
+            for axis in 0..3 {
+                let before = entry.before.pos[axis];
+                let after = entry.after.pos[axis];
+                if !before.is_finite()
+                    || !after.is_finite()
+                    || (after - before).abs() <= crate::gizmo::GIZMO_POS_COMMIT_EPS
+                {
+                    continue;
+                }
+                if let Some(field_id) = pos_field_id_for_axis(axis) {
+                    ops.push(EditOp {
+                        op: Some(Op::SetField(EditSetField {
+                            entity_id: entry.entity_id,
+                            field_id,
+                            value: alchemy_protocol::encode_f64(after).to_vec(),
+                            expected_value_hash: hash_f64(before).to_vec(),
+                            component_id: 0,
+                        })),
+                    });
+                }
+            }
+        }
+        if entry.rot_dirty {
+            let bq = [
+                entry.before.rot[0] as f64,
+                entry.before.rot[1] as f64,
+                entry.before.rot[2] as f64,
+                entry.before.rot[3] as f64,
+            ];
+            let aq = [
+                entry.after.rot[0] as f64,
+                entry.after.rot[1] as f64,
+                entry.after.rot[2] as f64,
+                entry.after.rot[3] as f64,
+            ];
+            if bq.iter().all(|v| v.is_finite()) && aq.iter().all(|v| v.is_finite()) {
+                ops.push(EditOp {
+                    op: Some(Op::SetField(EditSetField {
+                        entity_id: entry.entity_id,
+                        field_id: edit_field_id::ROT_QUAT,
+                        value: alchemy_protocol::encode_quat_f64(aq).to_vec(),
+                        expected_value_hash: alchemy_protocol::hash_quat_f64(bq).to_vec(),
+                        component_id: 0,
+                    })),
+                });
+            }
+        }
+        if entry.scale_dirty {
+            let scale_fields = [
+                edit_field_id::SCALE_X,
+                edit_field_id::SCALE_Y,
+                edit_field_id::SCALE_Z,
+            ];
+            for (axis, &field_id) in scale_fields.iter().enumerate() {
+                let before = entry.before.scale[axis] as f64;
+                let after = entry.after.scale[axis] as f64;
+                if !before.is_finite()
+                    || !after.is_finite()
+                    || before <= 0.0
+                    || after <= 0.0
+                    || (after - before).abs() <= crate::gizmo::GIZMO_SCALE_COMMIT_EPS as f64
+                {
+                    continue;
+                }
+                ops.push(EditOp {
+                    op: Some(Op::SetField(EditSetField {
+                        entity_id: entry.entity_id,
+                        field_id,
+                        value: alchemy_protocol::encode_f64(after).to_vec(),
+                        expected_value_hash: hash_f64(before).to_vec(),
+                        component_id: 0,
+                    })),
+                });
+            }
+        }
+    }
+    ops
+}
+
+/// Partition `(EditSetField, Option<PendingEditOp>)` items into batches of at most
+/// `MAX_EDIT_BATCH_OPS` without splitting fields belonging to the same `entity_id` across
+/// batches, keeping each chunk's pending overlays aligned with that chunk's Commit (S14).
+fn chunk_set_field_pairs_by_entity(
+    entries: Vec<(alchemy_protocol::EditSetField, Option<PendingEditOp>)>,
+) -> Vec<(Vec<alchemy_protocol::EditSetField>, Vec<PendingEditOp>)> {
+    let max_ops = alchemy_protocol::MAX_EDIT_BATCH_OPS.max(1);
+    let mut chunks: Vec<(Vec<alchemy_protocol::EditSetField>, Vec<PendingEditOp>)> = Vec::new();
+    let mut cur_fields: Vec<alchemy_protocol::EditSetField> = Vec::new();
+    let mut cur_pending: Vec<PendingEditOp> = Vec::new();
+    let mut iter = entries.into_iter().peekable();
+    while let Some(first) = iter.next() {
+        let eid = first.0.entity_id;
+        let mut group = vec![first];
+        while let Some((next_f, _)) = iter.peek() {
+            if next_f.entity_id != eid {
+                break;
+            }
+            group.push(iter.next().unwrap());
+        }
+        if group.len() > max_ops {
+            if !cur_fields.is_empty() {
+                chunks.push((
+                    std::mem::take(&mut cur_fields),
+                    std::mem::take(&mut cur_pending),
+                ));
+            }
+            while !group.is_empty() {
+                let take_n = group.len().min(max_ops);
+                let mut sub_f = Vec::with_capacity(take_n);
+                let mut sub_p = Vec::new();
+                for (f, p) in group.drain(..take_n) {
+                    sub_f.push(f);
+                    if let Some(op) = p {
+                        sub_p.push(op);
+                    }
+                }
+                chunks.push((sub_f, sub_p));
+            }
+        } else {
+            if !cur_fields.is_empty() && cur_fields.len() + group.len() > max_ops {
+                chunks.push((
+                    std::mem::take(&mut cur_fields),
+                    std::mem::take(&mut cur_pending),
+                ));
+            }
+            for (f, p) in group {
+                cur_fields.push(f);
+                if let Some(op) = p {
+                    cur_pending.push(op);
+                }
+            }
+        }
+    }
+    if !cur_fields.is_empty() {
+        chunks.push((cur_fields, cur_pending));
+    }
+    chunks
+}
+
+/// Filter out selected descendants whose ancestor is already present in `entity_ids` (S14).
+///
+/// Prevents duplicate `NOT_FOUND` failures during batch Despawn and redundant subtree copies
+/// during multi-Duplicate when both a parent and its child are selected simultaneously.
+pub fn filter_topmost_selected(
+    scene: &alchemy_shared_sim::SceneStore,
+    entity_ids: &[u32],
+) -> Vec<u32> {
+    let mut unique: Vec<u32> = Vec::with_capacity(entity_ids.len());
+    for &id in entity_ids {
+        if id != 0 && !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+    unique
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let mut cur = scene.parent(id).unwrap_or(0);
+            let mut steps = 0usize;
+            while cur != 0 && steps < alchemy_shared_sim::MAX_PARENT_HOPS + 1 {
+                if unique.contains(&cur) {
+                    return false;
+                }
+                cur = scene.parent(cur).unwrap_or(0);
+                steps += 1;
+            }
+            true
+        })
+        .collect()
+}
+
+/// Partition Gizmo commit entries into batches of at most `MAX_EDIT_BATCH_OPS`
+/// while keeping all Transform ops for each entity inside a single batch (S14).
+pub fn chunk_gizmo_commit_ops(
+    entries: &[crate::gizmo::GizmoCommitEntry],
+) -> Vec<Vec<alchemy_protocol::EditOp>> {
+    let max_ops = alchemy_protocol::MAX_EDIT_BATCH_OPS.max(1);
+    let mut chunks: Vec<Vec<alchemy_protocol::EditOp>> = Vec::new();
+    let mut current: Vec<alchemy_protocol::EditOp> = Vec::new();
+    for entry in entries {
+        let entity_ops = build_gizmo_commit_ops(std::slice::from_ref(entry));
+        if entity_ops.is_empty() {
+            continue;
+        }
+        if !current.is_empty() && current.len() + entity_ops.len() > max_ops {
+            chunks.push(std::mem::take(&mut current));
+        }
+        current.extend(entity_ops);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+/// Sign + put Gizmo / VR two-hand transform commits on `…/edit` (atomic batches + 1-step Undo · S14).
+pub fn publish_gizmo_commit(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entries: &[crate::gizmo::GizmoCommitEntry],
+) -> Result<usize> {
+    use crate::spatial_lens::undo_stack::{UndoStepValue, UndoTransformPair};
+    let chunks = chunk_gizmo_commit_ops(entries);
+    if chunks.is_empty() {
+        return Ok(0);
+    }
+    let total_ops: usize = chunks.iter().map(Vec::len).sum();
+    for chunk in chunks {
+        publish_edit_batch(shared, zenoh, chunk)?;
+    }
+    let mut undo_pairs = Vec::with_capacity(total_ops);
+    for entry in entries {
+        if entry.entity_id == 0 {
+            continue;
+        }
+        if entry.pos_dirty {
+            for axis in 0..3 {
+                let b = entry.before.pos[axis];
+                let a = entry.after.pos[axis];
+                if !b.is_finite()
+                    || !a.is_finite()
+                    || (a - b).abs() <= crate::gizmo::GIZMO_POS_COMMIT_EPS
+                {
+                    continue;
+                }
+                if let Some(fid) = pos_field_id_for_axis(axis) {
+                    undo_pairs.push(UndoTransformPair {
+                        entity_id: entry.entity_id,
+                        field_id: fid,
+                        before: UndoStepValue::PosF64(b),
+                        after: UndoStepValue::PosF64(a),
+                        before_hash: hash_f64(b),
+                        after_hash: hash_f64(a),
+                    });
+                }
+            }
+        }
+        if entry.rot_dirty {
+            let bq = [
+                entry.before.rot[0] as f64,
+                entry.before.rot[1] as f64,
+                entry.before.rot[2] as f64,
+                entry.before.rot[3] as f64,
+            ];
+            let aq = [
+                entry.after.rot[0] as f64,
+                entry.after.rot[1] as f64,
+                entry.after.rot[2] as f64,
+                entry.after.rot[3] as f64,
+            ];
+            if bq.iter().all(|v| v.is_finite()) && aq.iter().all(|v| v.is_finite()) {
+                undo_pairs.push(UndoTransformPair {
+                    entity_id: entry.entity_id,
+                    field_id: alchemy_protocol::edit_field_id::ROT_QUAT,
+                    before: UndoStepValue::RotQuatF64(bq),
+                    after: UndoStepValue::RotQuatF64(aq),
+                    before_hash: alchemy_protocol::hash_quat_f64(bq),
+                    after_hash: alchemy_protocol::hash_quat_f64(aq),
+                });
+            }
+        }
+        if entry.scale_dirty {
+            let scale_fields = [
+                alchemy_protocol::edit_field_id::SCALE_X,
+                alchemy_protocol::edit_field_id::SCALE_Y,
+                alchemy_protocol::edit_field_id::SCALE_Z,
+            ];
+            for (axis, &fid) in scale_fields.iter().enumerate() {
+                let b = entry.before.scale[axis] as f64;
+                let a = entry.after.scale[axis] as f64;
+                if !b.is_finite()
+                    || !a.is_finite()
+                    || b <= 0.0
+                    || a <= 0.0
+                    || (a - b).abs() <= crate::gizmo::GIZMO_SCALE_COMMIT_EPS as f64
+                {
+                    continue;
+                }
+                undo_pairs.push(UndoTransformPair {
+                    entity_id: entry.entity_id,
+                    field_id: fid,
+                    before: UndoStepValue::ScaleF64(b),
+                    after: UndoStepValue::ScaleF64(a),
+                    before_hash: hash_f64(b),
+                    after_hash: hash_f64(a),
+                });
+            }
+        }
+    }
+    if !undo_pairs.is_empty() {
+        if let Ok(mut stack) = shared.undo_stack.lock() {
+            stack.record_transform_batch(undo_pairs);
+        }
+    }
+    Ok(total_ops)
+}
+
+/// Sign + put `EditDespawn` for multiple selected entities (S14).
+///
+/// Uses per-entity `EditDespawn` so mixed selections containing world-server overlay entities
+/// (which reject inside `EditBatch`) or a peer-leased sibling do not fail the entire group.
+pub fn publish_despawn_nodes_batch(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_ids: &[u32],
+) -> Result<usize> {
+    let scene = shared.scene_store.load();
+    let topmost = filter_topmost_selected(&scene, entity_ids);
+    if topmost.is_empty() {
+        return Ok(0);
+    }
+    if topmost.len() == 1 {
+        publish_despawn_node(shared, zenoh, topmost[0])?;
+        return Ok(1);
+    }
+    let mut dispatched: Vec<(u32, u32)> = Vec::with_capacity(topmost.len());
+    for id in topmost {
+        let prev_parent = scene.parent(id).unwrap_or(0);
+        publish_signed_edit_inner(
+            shared,
+            zenoh,
+            Vec::new(),
+            None,
+            |intent, room_id, base_rev| intent.sign_edit_despawn(room_id, base_rev, id),
+        )?;
+        dispatched.push((id, prev_parent));
+    }
+    let count = dispatched.len();
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        stack.record_multi_despawn(dispatched);
+    }
+    Ok(count)
+}
+
+/// Duplicate multiple selected entities in deterministic order (S14).
+pub fn publish_duplicate_nodes_multi(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_ids: &[u32],
+) -> Result<usize> {
+    let scene = shared.scene_store.load();
+    let topmost = filter_topmost_selected(&scene, entity_ids);
+    let mut count = 0usize;
+    for id in topmost {
+        publish_duplicate_entity(shared, zenoh, id, [0.35, 0.0, 0.0])?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Sign + put node-level `EditSetField` (`component_id == 0`) on `…/edit` and record
@@ -1318,5 +1777,241 @@ mod tests {
             &[0xAA; 16]
         )
         .is_err());
+    }
+
+    #[test]
+    fn s14_gizmo_drag_scrub_and_commit_wire_convergence_desktop_and_xr() {
+        use std::time::{Duration, Instant};
+
+        use alchemy_protocol::wire_crypto::{verify_edit_proposal, verify_inspector_pos_scrub};
+        use alchemy_protocol::{decode_f64, edit_field_id, edit_op::Op, scrub_dirty};
+        use glam::Vec3;
+
+        use crate::gizmo::{
+            GizmoCommand, GizmoMode, GizmoRuntime, GizmoSpace, GizmoTargetPose, SnapConfig,
+        };
+
+        let mut intent = IntentSession::new();
+        let target0 = GizmoTargetPose {
+            entity_id: 14,
+            pos: [0.0, 1.0, 0.0],
+            rot: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let t0 = Instant::now();
+        let snap = SnapConfig {
+            grid_step_m: 0.25,
+            angle_step_deg: 15.0,
+            scale_step: 0.25,
+        };
+
+        // ---- Path A: Desktop mouse-ray 3D Gizmo Translate drag -> scrub -> release commit ----
+        let mut desktop_rt = GizmoRuntime::default();
+        let cam_pos = Vec3::new(0.0, 1.0, 5.0);
+        // Hover & press on +X arrow (at x=0.5, y=1.0, z=0.0).
+        let cmds_press = desktop_rt.tick_pointer(
+            &[target0],
+            GizmoMode::Translate,
+            GizmoSpace::World,
+            snap,
+            cam_pos,
+            Some((Vec3::new(0.5, 1.0, 5.0), Vec3::NEG_Z)),
+            true,
+            false,
+            false,
+            t0,
+        );
+        assert!(cmds_press.is_empty());
+        assert!(desktop_rt.is_dragging());
+
+        // Drag +1.30m along +X -> snapped to +1.25m -> emits VolatileScrub signed for `…/scrub`.
+        let cmds_drag = desktop_rt.tick_pointer(
+            &[target0],
+            GizmoMode::Translate,
+            GizmoSpace::World,
+            snap,
+            cam_pos,
+            Some((Vec3::new(1.80, 1.0, 5.0), Vec3::NEG_Z)),
+            true,
+            false,
+            false,
+            t0 + Duration::from_millis(50),
+        );
+        assert_eq!(cmds_drag.len(), 1);
+        match &cmds_drag[0] {
+            GizmoCommand::VolatileScrub {
+                entity_id,
+                pos,
+                rot,
+                scale,
+                dirty_mask,
+            } => {
+                assert_eq!(*entity_id, 14);
+                assert!((pos[0] - 1.25).abs() < 1e-4);
+                assert_ne!(*dirty_mask & scrub_dirty::X, 0);
+                let signed_scrub = intent.sign_inspector_transform_scrub(
+                    "local",
+                    *entity_id,
+                    *pos,
+                    *rot,
+                    *scale,
+                    *dirty_mask,
+                );
+                assert!(verify_inspector_pos_scrub(&signed_scrub).is_ok());
+                assert!((signed_scrub.x - 1.25).abs() < 1e-4);
+            }
+            other => panic!("expected VolatileScrub, got {other:?}"),
+        }
+
+        // Release -> emits Commit -> build_gizmo_commit_ops -> signed EditProposal batch.
+        let cmds_rel = desktop_rt.tick_pointer(
+            &[target0],
+            GizmoMode::Translate,
+            GizmoSpace::World,
+            snap,
+            cam_pos,
+            Some((Vec3::new(1.80, 1.0, 5.0), Vec3::NEG_Z)),
+            false,
+            false,
+            false,
+            t0 + Duration::from_millis(90),
+        );
+        assert_eq!(cmds_rel.len(), 1);
+        let entries = match &cmds_rel[0] {
+            GizmoCommand::Commit(e) => e,
+            other => panic!("expected Commit, got {other:?}"),
+        };
+        let ops = build_gizmo_commit_ops(entries);
+        assert_eq!(ops.len(), 1);
+        let proposal = intent.sign_edit_batch("local", 1, ops);
+        assert!(verify_edit_proposal(&proposal).is_ok());
+        match &proposal.ops[0].op {
+            Some(Op::SetField(sf)) => {
+                assert_eq!(sf.entity_id, 14);
+                assert_eq!(sf.field_id, edit_field_id::POS_X);
+                assert_eq!(sf.expected_value_hash, hash_f64(0.0).to_vec());
+                assert!((decode_f64(&sf.value).unwrap() - 1.25).abs() < 1e-4);
+            }
+            other => panic!("expected POS_X SetField, got {other:?}"),
+        }
+
+        // ---- Path B: OpenXR two-hand manipulation -> scrub -> release atomic POS+ROT+SCALE commit ----
+        let mut xr_rt = GizmoRuntime::default();
+        assert!(xr_rt
+            .tick_two_hand(
+                &[target0],
+                SnapConfig::default(),
+                Some(Vec3::new(-0.25, 1.0, 0.0)),
+                Some(Vec3::new(0.25, 1.0, 0.0)),
+                true,
+                false,
+                t0,
+            )
+            .is_empty());
+        let xr_scrub = xr_rt.tick_two_hand(
+            &[target0],
+            SnapConfig::default(),
+            Some(Vec3::new(0.0, 1.5, 0.5)),
+            Some(Vec3::new(0.0, 1.5, -0.5)),
+            true,
+            false,
+            t0 + Duration::from_millis(50),
+        );
+        assert_eq!(xr_scrub.len(), 1);
+        match &xr_scrub[0] {
+            GizmoCommand::VolatileScrub {
+                entity_id,
+                pos,
+                rot,
+                scale,
+                dirty_mask,
+            } => {
+                assert_eq!(*entity_id, 14);
+                assert_eq!(*dirty_mask, scrub_dirty::ANY);
+                assert!((pos[1] - 1.5).abs() < 1e-4);
+                assert!((scale[0] - 2.0).abs() < 1e-4);
+                let signed = intent.sign_inspector_transform_scrub(
+                    "local",
+                    *entity_id,
+                    *pos,
+                    *rot,
+                    *scale,
+                    *dirty_mask,
+                );
+                assert!(verify_inspector_pos_scrub(&signed).is_ok());
+            }
+            other => panic!("expected XR VolatileScrub, got {other:?}"),
+        }
+        let xr_rel = xr_rt.tick_two_hand(
+            &[target0],
+            SnapConfig::default(),
+            Some(Vec3::new(0.0, 1.5, 0.5)),
+            Some(Vec3::new(0.0, 1.5, -0.5)),
+            false,
+            false,
+            t0 + Duration::from_millis(90),
+        );
+        assert_eq!(xr_rel.len(), 1);
+        let xr_entries = match &xr_rel[0] {
+            GizmoCommand::Commit(e) => e,
+            other => panic!("expected XR Commit, got {other:?}"),
+        };
+        let xr_ops = build_gizmo_commit_ops(xr_entries);
+        // 1 POS_Y + 1 ROT_QUAT + 3 SCALE_{X,Y,Z} = 5 ops in 1 atomic EditProposal batch.
+        assert_eq!(xr_ops.len(), 5);
+        let xr_prop = intent.sign_edit_batch("local", 2, xr_ops);
+        assert!(verify_edit_proposal(&xr_prop).is_ok());
+    }
+
+    #[test]
+    fn s14_chunk_gizmo_commit_ops_keeps_entity_atomic_and_topmost_filter() {
+        use crate::gizmo::{GizmoCommitEntry, GizmoTargetPose};
+        use alchemy_protocol::edit_op::Op;
+        use alchemy_shared_sim::SceneStore;
+
+        // 5 entities * 7 ops (3 POS + 1 ROT + 3 SCALE) = 35 ops > MAX_EDIT_BATCH_OPS (32).
+        // Must split cleanly at entity boundary: 4 entities (28 ops) + 1 entity (7 ops).
+        let entries: Vec<GizmoCommitEntry> = (1..=5u32)
+            .map(|id| GizmoCommitEntry {
+                entity_id: id,
+                before: GizmoTargetPose {
+                    entity_id: id,
+                    pos: [0.0, 0.0, 0.0],
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+                after: GizmoTargetPose {
+                    entity_id: id,
+                    pos: [1.0, 2.0, 3.0],
+                    rot: [0.0, 0.7071, 0.0, 0.7071],
+                    scale: [2.0, 2.0, 2.0],
+                },
+                pos_dirty: true,
+                rot_dirty: true,
+                scale_dirty: true,
+            })
+            .collect();
+        let chunks = chunk_gizmo_commit_ops(&entries);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].len(), 28);
+        assert_eq!(chunks[1].len(), 7);
+        // Entity 5 must appear exclusively in chunk 1 (never split across chunks).
+        for op in &chunks[1] {
+            match &op.op {
+                Some(Op::SetField(sf)) => assert_eq!(sf.entity_id, 5),
+                other => panic!("unexpected op: {other:?}"),
+            }
+        }
+
+        // filter_topmost_selected drops descendants when an ancestor is also selected.
+        let mut scene = SceneStore::new();
+        assert!(scene.seed_node(10, None));
+        assert!(scene.seed_node(20, Some(10)));
+        assert!(scene.seed_node(30, Some(20)));
+        assert!(scene.seed_node(40, None));
+        assert_eq!(
+            filter_topmost_selected(&scene, &[20, 10, 30, 40, 10]),
+            vec![10, 40]
+        );
     }
 }

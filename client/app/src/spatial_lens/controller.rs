@@ -53,6 +53,16 @@ pub enum SpatialLensCommand {
     },
     /// Final POS scrub commit on primary release (preserves press-time `expected_hash`).
     CommitPosScrub(InspectorScrub),
+    /// Throttled volatile Transform scrub overlay from 3D Gizmo or VR two-hand manipulation (S14).
+    VolatileTransformScrub {
+        entity_id: u32,
+        pos: [f64; 3],
+        rot: [f64; 4],
+        scale: [f64; 3],
+        dirty_mask: u32,
+    },
+    /// Final atomic Transform commit on 3D Gizmo / VR two-hand release (S14).
+    CommitGizmoEntries(Vec<crate::gizmo::GizmoCommitEntry>),
 }
 
 /// Device-agnostic pointer snapshot for one Spatial Lens tick.
@@ -78,6 +88,8 @@ pub struct SpatialLensPointerInput {
 pub struct SpatialLensController {
     pub state: SpatialLensState,
     pub laser: HandLaserState,
+    /// 3D Gizmo & OpenXR two-hand direct manipulation runtime (S14).
+    pub gizmo: crate::gizmo::GizmoRuntime,
     pub headers: Vec<GpuPanelHeader>,
     pub prims: Vec<GpuUiPrim>,
     hit_t: Option<f32>,
@@ -98,6 +110,7 @@ impl SpatialLensController {
         Self {
             state: SpatialLensState::default(),
             laser: HandLaserState::default(),
+            gizmo: crate::gizmo::GizmoRuntime::default(),
             headers: Vec::new(),
             prims: Vec::new(),
             hit_t: None,
@@ -126,6 +139,150 @@ impl SpatialLensController {
     #[inline]
     pub fn smoothed_dir(&self) -> Vec3 {
         Vec3::from_array(self.laser.smoothed_dir).normalize_or_zero()
+    }
+
+    /// Collect live topmost world-space TRS targets for all currently selected entities in one pass (S14).
+    ///
+    /// Filters out selected descendants whose ancestor is already selected so parent World TRS
+    /// transforms propagate cleanly without double-moving or chunk-boundary CAS failures, while
+    /// preserving the primary selection at index `0` for `GizmoSpace::Local`.
+    pub fn collect_selected_gizmo_targets(
+        &self,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+    ) -> Vec<crate::gizmo::GizmoTargetPose> {
+        let live_ids: Vec<u32> = self
+            .state
+            .all_selected_entity_ids()
+            .into_iter()
+            .filter(|&id| frame.scene.is_live(id))
+            .collect();
+        let topmost =
+            crate::spatial_lens::inspector_edit::filter_topmost_selected(&frame.scene, &live_ids);
+        crate::spatial_lens::extract::world_trs_for_entities(&shared.epoch, &topmost)
+    }
+
+    /// Tick 3D Gizmo hover / drag / release using pre-collected targets and return a borrowed mesh (S14).
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_gizmo_with_targets(
+        &mut self,
+        targets: &[crate::gizmo::GizmoTargetPose],
+        camera_world_pos: Vec3,
+        world_ray: Option<Ray>,
+        primary_down: bool,
+        blocked_by_ui: bool,
+    ) -> (
+        Vec<SpatialLensCommand>,
+        Option<&crate::gizmo::GizmoMeshData>,
+    ) {
+        if !self.state.visible {
+            self.gizmo.cancel();
+            return (Vec::new(), None);
+        }
+        let ray_tuple = world_ray.map(|r| (r.origin, r.dir));
+        let now = Instant::now();
+        let raw_cmds = self.gizmo.tick_pointer(
+            targets,
+            self.state.gizmo_mode,
+            self.state.gizmo_space,
+            self.state.gizmo_snap,
+            camera_world_pos,
+            ray_tuple,
+            primary_down,
+            blocked_by_ui,
+            self.hit_t.is_some(),
+            now,
+        );
+        let cmds = raw_cmds.into_iter().map(map_gizmo_command).collect();
+        let mesh = self.gizmo.build_mesh(
+            targets,
+            self.state.gizmo_mode,
+            self.state.gizmo_space,
+            camera_world_pos,
+        );
+        (cmds, mesh)
+    }
+
+    /// Tick 3D Gizmo hover / drag / release and build the current-frame 3D Gizmo mesh (S14).
+    ///
+    /// Shared by both Desktop (mouse ray) and OpenXR (laser ray in world space).
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_gizmo(
+        &mut self,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+        camera_world_pos: Vec3,
+        world_ray: Option<Ray>,
+        primary_down: bool,
+        blocked_by_ui: bool,
+    ) -> (
+        Vec<SpatialLensCommand>,
+        Option<&crate::gizmo::GizmoMeshData>,
+    ) {
+        if !self.state.visible {
+            self.gizmo.cancel();
+            return (Vec::new(), None);
+        }
+        let targets = self.collect_selected_gizmo_targets(shared, frame);
+        self.tick_gizmo_with_targets(
+            &targets,
+            camera_world_pos,
+            world_ray,
+            primary_down,
+            blocked_by_ui,
+        )
+    }
+
+    /// Tick OpenXR two-hand direct manipulation using pre-collected targets (S14).
+    pub fn tick_two_hand_with_targets(
+        &mut self,
+        targets: &[crate::gizmo::GizmoTargetPose],
+        left_world_pos: Option<Vec3>,
+        right_world_pos: Option<Vec3>,
+        both_grab_down: bool,
+        blocked_by_ui: bool,
+    ) -> Vec<SpatialLensCommand> {
+        if !self.state.visible {
+            return Vec::new();
+        }
+        let now = Instant::now();
+        self.gizmo
+            .tick_two_hand(
+                targets,
+                self.state.gizmo_snap,
+                left_world_pos,
+                right_world_pos,
+                both_grab_down,
+                blocked_by_ui,
+                now,
+            )
+            .into_iter()
+            .map(map_gizmo_command)
+            .collect()
+    }
+
+    /// Tick OpenXR two-hand direct manipulation (both grips held simultaneously · S14).
+    #[allow(dead_code)]
+    pub fn tick_two_hand_manip(
+        &mut self,
+        shared: &SharedState,
+        frame: &FrameViewPair,
+        left_world_pos: Option<Vec3>,
+        right_world_pos: Option<Vec3>,
+        both_grab_down: bool,
+        blocked_by_ui: bool,
+    ) -> Vec<SpatialLensCommand> {
+        if !self.state.visible {
+            return Vec::new();
+        }
+        let targets = self.collect_selected_gizmo_targets(shared, frame);
+        self.tick_two_hand_with_targets(
+            &targets,
+            left_world_pos,
+            right_world_pos,
+            both_grab_down,
+            blocked_by_ui,
+        )
     }
 
     /// Cursor affordance for laser rendering based on active scrub / hovered binding / SoftLease.
@@ -742,6 +899,27 @@ pub fn append_rebased_panels(
         let new_panel = old_panel + panel_offset;
         rebased.panel_and_kind = (rebased.panel_and_kind & !0xffff) | u32::from(new_panel);
         dst_prims.push(rebased);
+    }
+}
+
+fn map_gizmo_command(cmd: crate::gizmo::GizmoCommand) -> SpatialLensCommand {
+    match cmd {
+        crate::gizmo::GizmoCommand::VolatileScrub {
+            entity_id,
+            pos,
+            rot,
+            scale,
+            dirty_mask,
+        } => SpatialLensCommand::VolatileTransformScrub {
+            entity_id,
+            pos,
+            rot,
+            scale,
+            dirty_mask,
+        },
+        crate::gizmo::GizmoCommand::Commit(entries) => {
+            SpatialLensCommand::CommitGizmoEntries(entries)
+        }
     }
 }
 

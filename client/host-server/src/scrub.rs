@@ -105,12 +105,9 @@ impl ScrubOverlayTable {
         if self.by_entity.is_empty() {
             return;
         }
-        let held: Vec<u32> = (0..world.user_root_slot_count())
-            .filter_map(|slot| world.grab_entity_id(slot))
-            .collect();
         let mut doomed = Vec::new();
         for (&entity_id, overlay) in &self.by_entity {
-            if held.contains(&entity_id) {
+            if world.is_grabbed_or_has_grabbed_relative(entity_id) {
                 doomed.push(entity_id);
                 continue;
             }
@@ -546,5 +543,90 @@ mod tests {
         );
         table.clear_entity(3);
         assert!(table.by_entity.is_empty());
+    }
+
+    #[test]
+    fn apply_to_poses_drops_descendant_scrub_when_ancestor_is_grabbed() {
+        use crate::sim::LocoMode;
+        use alchemy_protocol::{SceneEntry, SCENE_FLAG_GRABBABLE, USER_ROOT_ENTITY_FIRST};
+        let entries = vec![
+            SceneEntry {
+                entity_id: USER_ROOT_ENTITY_FIRST,
+                ..Default::default()
+            },
+            SceneEntry {
+                entity_id: 10,
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+                half_extent: 0.5,
+                flags: SCENE_FLAG_GRABBABLE,
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+                parent_entity_id: 0,
+                ..Default::default()
+            },
+            SceneEntry {
+                entity_id: 11,
+                x: 1.0,
+                y: 1.0,
+                z: 0.0,
+                half_extent: 0.25,
+                flags: SCENE_FLAG_GRABBABLE,
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+                parent_entity_id: 10,
+                ..Default::default()
+            },
+        ];
+        let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, 5.0);
+        // Slot 0 grabs parent entity 10 -> child 11 is in a grabbed subtree.
+        world.apply_grab(0, true, 10, (0.0, 1.0, 0.0));
+        assert!(world.is_in_grabbed_subtree(10));
+        assert!(world.is_in_grabbed_subtree(11));
+
+        let mut table = ScrubOverlayTable::default();
+        table.note(
+            11,
+            make_overlay(
+                99.0,
+                1.0,
+                0.0,
+                scrub_dirty::X,
+                1,
+                vec![0; 32],
+                Instant::now(),
+            ),
+        );
+        let mut poses = vec![(10, pose_at(0.0, 1.0, 0.0)), (11, pose_at(1.0, 1.0, 0.0))];
+        table.apply_to_poses(Instant::now(), &world, &mut poses);
+        // Descendant scrub must be discarded so parent Grab authority always wins.
+        assert!((poses[1].1.x - 1.0).abs() < 1e-6);
+        assert!(!table.by_entity.contains_key(&11));
+
+        // Reverse direction: release parent, grab child 11 -> parent 10 scrub must also be dropped.
+        world.apply_grab(0, false, 10, (0.0, 1.0, 0.0));
+        world.apply_grab(0, true, 11, (1.0, 1.0, 0.0));
+        assert!(world.is_grabbed_or_has_grabbed_relative(10));
+        assert!(world.is_grabbed_or_has_grabbed_relative(11));
+        table.note(
+            10,
+            make_overlay(
+                77.0,
+                1.0,
+                0.0,
+                scrub_dirty::X,
+                2,
+                vec![0; 32],
+                Instant::now(),
+            ),
+        );
+        table.apply_to_poses(Instant::now(), &world, &mut poses);
+        assert!((poses[0].1.x - 0.0).abs() < 1e-6);
+        assert!(!table.by_entity.contains_key(&10));
     }
 }

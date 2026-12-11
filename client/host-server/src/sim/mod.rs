@@ -3768,4 +3768,28 @@ mod tests {
             .iter()
             .any(|c| c.owner_entity_id == new_box));
     }
+
+    #[test]
+    fn s14_grab_gated_refuses_fresh_start_when_disallowed_and_keeps_active_hold() {
+        let mut world = test_world();
+        let box_id = 14u32;
+        let (bx, by, bz) = world.box_pose(4).0;
+        let aim = (bx - 0.1, by, bz - 0.2);
+
+        // Fresh grab blocked when `allow_start = false` (peer holds SoftLease).
+        world.apply_grab_with_rot_gated(0, true, box_id, aim, [0.0; 4], false);
+        assert_eq!(world.grab_entity_id(0), None);
+
+        // Fresh grab succeeds when `allow_start = true`.
+        world.apply_grab_with_rot_gated(0, true, box_id, aim, [0.0; 4], true);
+        assert_eq!(world.grab_entity_id(0), Some(box_id));
+
+        // Active grab continues even if `allow_start` is false on subsequent ticks.
+        world.apply_grab_with_rot_gated(0, true, box_id, aim, [0.0; 4], false);
+        assert_eq!(world.grab_entity_id(0), Some(box_id));
+
+        // Explicit fail-closed release clears grab without resetting user root.
+        world.release_grab_for_slot(0);
+        assert_eq!(world.grab_entity_id(0), None);
+    }
 }

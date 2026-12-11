@@ -54,6 +54,16 @@ impl SoftLeaseTable {
         self.leases.get(&entity_id).copied()
     }
 
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.leases.is_empty()
+    }
+
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = (EntityId, SoftLease)> + '_ {
+        self.leases.iter().map(|(&id, &lease)| (id, lease))
+    }
+
     /// Conflict check only — does **not** create or refresh a lease.
     ///
     /// Use before mutating the scene; call [`Self::try_acquire`] only after a

@@ -329,6 +329,10 @@ pub(crate) struct HostLoop {
     sim_state_cache: Arc<Mutex<Option<SimState>>>,
     /// Inspector POS volatile scrub → Frame overlay (x012a).
     scrub_overlays: SharedScrubOverlays,
+    /// Per-slot active physical-Grab SoftLease `(grabbed_entity_id, actor_id)` (S14).
+    slot_grab_leases: Vec<Option<(u32, u64)>>,
+    /// Reused scratch buffer for draining stale Grab SoftLeases on slot shrink (zero-alloc · S14).
+    stale_grab_leases_scratch: Vec<(u32, u64)>,
 }
 
 /// Wiring inputs for [`HostLoop::new`] (boot-owned arcs / inboxes / initial manifest).
@@ -407,6 +411,8 @@ impl HostLoop {
             room_id: parts.room_id,
             sim_state_cache: parts.sim_state_cache,
             scrub_overlays: parts.scrub_overlays,
+            slot_grab_leases: Vec::new(),
+            stale_grab_leases_scratch: Vec::new(),
         }
     }
 
@@ -861,6 +867,12 @@ impl HostLoop {
         for (entity_id, sub) in &reclaimed {
             let slot = (entity_id - crate::sim::USER_ROOT_ENTITY_FIRST) as usize;
             self.physics.release_slot(slot);
+            if let Some(Some((held_eid, held_actor))) =
+                self.slot_grab_leases.get_mut(slot).map(Option::take)
+            {
+                lock_or_fatal(&self.live_edit, "live_edit")
+                    .release_grab_lease(held_eid, held_actor);
+            }
             // Do not mutate `last_sent` here: it is the last wire view. Removals are
             // applied when removes are published, or wholesale on resume catch-up.
             if !sub.is_empty() {
@@ -894,6 +906,18 @@ impl HostLoop {
             self.last_manifest = Instant::now();
         }
 
+        // S14: Grab ↔ SoftLease unified arbitration (subtree mutual exclusion).
+        // Zero-alloc steady path; lock `live_edit` at most once per tick across all slots.
+        self.stale_grab_leases_scratch.clear();
+        if self.slot_grab_leases.len() > slot_count {
+            self.stale_grab_leases_scratch
+                .extend(self.slot_grab_leases.drain(slot_count..).flatten());
+        } else if self.slot_grab_leases.len() < slot_count {
+            self.slot_grab_leases.resize(slot_count, None);
+        }
+        // Check if any slot needs a fresh grab start check or release/renewal this tick.
+        let renew_due = self.physics_steps.is_multiple_of(30);
+        let mut need_live_edit_lock = !self.stale_grab_leases_scratch.is_empty();
         for (slot, (occupied_sub, &overlay)) in occupied
             .iter()
             .zip(by_slot.iter())
@@ -901,19 +925,110 @@ impl HostLoop {
             .enumerate()
         {
             if occupied_sub.is_none() {
+                if self.slot_grab_leases[slot].is_some() {
+                    need_live_edit_lock = true;
+                }
                 continue;
             }
             if overlay.active {
                 self.physics
                     .apply_user_intent(slot, overlay.x, overlay.y, overlay.z, self.dt);
             }
-            self.physics.apply_grab_with_rot(
-                slot,
-                overlay.grab,
-                overlay.grab_entity_id,
-                (overlay.aim_x, overlay.aim_y, overlay.aim_z),
-                overlay.grab_rot,
-            );
+            let prev_held = self.physics.grab_entity_id(slot);
+            if (prev_held.is_none() && overlay.grab && overlay.grab_entity_id != 0)
+                || (prev_held.is_some() && (!overlay.grab || renew_due))
+                || self.slot_grab_leases[slot].map(|(e, _)| e) != prev_held
+            {
+                need_live_edit_lock = true;
+            }
+        }
+
+        if need_live_edit_lock {
+            let mut led = lock_or_fatal(&self.live_edit, "live_edit");
+            for (stale_eid, stale_actor) in self.stale_grab_leases_scratch.drain(..) {
+                led.release_grab_lease(stale_eid, stale_actor);
+            }
+            for (slot, (occupied_sub, &overlay)) in occupied
+                .iter()
+                .zip(by_slot.iter())
+                .take(slot_count)
+                .enumerate()
+            {
+                let Some(sub) = occupied_sub.as_deref() else {
+                    if let Some((prev_eid, prev_actor)) = self.slot_grab_leases[slot].take() {
+                        led.release_grab_lease(prev_eid, prev_actor);
+                    }
+                    continue;
+                };
+                let actor_id = alchemy_shared_sim::actor_id_from_sub(sub);
+                let prev_held = self.physics.grab_entity_id(slot);
+                let allow_start = if overlay.grab
+                    && prev_held.is_none()
+                    && overlay.grab_entity_id != 0
+                    && actor_id != 0
+                {
+                    led.grab_lease_allows(overlay.grab_entity_id, actor_id)
+                } else {
+                    true
+                };
+                self.physics.apply_grab_with_rot_gated(
+                    slot,
+                    overlay.grab,
+                    overlay.grab_entity_id,
+                    (overlay.aim_x, overlay.aim_y, overlay.aim_z),
+                    overlay.grab_rot,
+                    allow_start,
+                );
+                let now_held = self.physics.grab_entity_id(slot);
+                let prev_lease = self.slot_grab_leases[slot];
+                let next_lease = now_held
+                    .filter(|_| actor_id != 0)
+                    .map(|eid| (eid, actor_id));
+                if prev_lease != next_lease {
+                    if let Some((prev_eid, prev_actor)) = prev_lease {
+                        led.release_grab_lease(prev_eid, prev_actor);
+                    }
+                    if let Some((eid, aid)) = next_lease {
+                        if led.refresh_grab_lease(eid, aid).is_ok() {
+                            self.slot_grab_leases[slot] = Some((eid, aid));
+                        } else {
+                            self.physics.release_grab_for_slot(slot);
+                            self.slot_grab_leases[slot] = None;
+                        }
+                    } else {
+                        self.slot_grab_leases[slot] = None;
+                    }
+                } else if renew_due {
+                    if let Some((eid, aid)) = next_lease {
+                        if !led.renew_held_grab_lease(eid, aid)
+                            && led.refresh_grab_lease(eid, aid).is_err()
+                        {
+                            self.physics.release_grab_for_slot(slot);
+                            self.slot_grab_leases[slot] = None;
+                        }
+                    }
+                }
+            }
+        } else {
+            // Fast steady path: no lease changes or TTL renewal needed this tick.
+            for (slot, (occupied_sub, &overlay)) in occupied
+                .iter()
+                .zip(by_slot.iter())
+                .take(slot_count)
+                .enumerate()
+            {
+                if occupied_sub.is_none() {
+                    continue;
+                }
+                self.physics.apply_grab_with_rot_gated(
+                    slot,
+                    overlay.grab,
+                    overlay.grab_entity_id,
+                    (overlay.aim_x, overlay.aim_y, overlay.aim_z),
+                    overlay.grab_rot,
+                    true,
+                );
+            }
         }
         let barrier_ok = self.physics.step_dt(self.dt).is_ok();
         let awaiting = std::mem::take(&mut self.live_awaiting_barrier);
