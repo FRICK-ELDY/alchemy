@@ -19,6 +19,7 @@ xr-emulator = []
 
 [dependencies]
 alchemy-protocol = { workspace = true }
+alchemy-client-core = { workspace = true }
 alchemy-shared-sim = { workspace = true }
 alchemy-client-trust = { workspace = true }
 alchemy-ui-core = { workspace = true }

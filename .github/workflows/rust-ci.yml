@@ -169,7 +169,7 @@ jobs:
   # foundation F1 / x00f7: ui-core must build for wasm and record size budget.
   # foundation F2.5 / x00f9: ui-text wasm (baked atlases only; no fdsm at runtime).
   ui-core-wasm-check:
-    name: "Rust — ui-core/ui-text wasm32"
+    name: "Rust — wasm32 crates (ui/shared-sim/client-core)"
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -186,6 +186,10 @@ jobs:
         run: cargo build -p alchemy-ui-core --target wasm32-unknown-unknown --release
       - name: cargo build ui-text (wasm release)
         run: cargo build -p alchemy-ui-text --target wasm32-unknown-unknown --release
+      - name: cargo build shared-sim (wasm release · S21)
+        run: cargo build -p alchemy-shared-sim --target wasm32-unknown-unknown --release
+      - name: cargo build client-core (wasm release · S21)
+        run: cargo build -p alchemy-client-core --target wasm32-unknown-unknown --release
       - name: Record wasm-target rlib size (budget ≤ 2 MiB ui-core)
         run: |
           set -euo pipefail

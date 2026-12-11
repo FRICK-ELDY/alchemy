@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "host-server",
     "app",
+    "client-core",
     "shared-sim",
     "e2e-probe",
     "zenoh-connect",
@@ -29,6 +30,7 @@ undocumented_unsafe_blocks = "deny"
 [workspace.dependencies]
 # Shared wire contract lives at repo-root protocol/ (not inside this workspace).
 alchemy-protocol = { path = "../protocol" }
+alchemy-client-core = { path = "client-core" }
 alchemy-shared-sim = { path = "shared-sim" }
 zenoh-connect = { path = "zenoh-connect" }
 alchemy-client-trust = { path = "trust" }
