@@ -42,9 +42,16 @@ pub const MAX_PENDING_EDITS: usize = 64;
 #[derive(Clone, Debug, Default)]
 pub struct PendingEditOverlay {
     ops: Vec<(u64, PendingEditOp)>,
+    revision: u64,
 }
 
 impl PendingEditOverlay {
+    /// Monotonic revision bumped on every mutation (`push` / `remove` / `clear` · S18).
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Record an in-flight edit for `op_id`.
     #[allow(dead_code)] // Wired from Inspector Commit senders in S3.
     pub fn push(&mut self, op_id: u64, op: PendingEditOp) {
@@ -53,19 +60,27 @@ impl PendingEditOverlay {
             self.ops.drain(..overflow);
         }
         self.ops.push((op_id, op));
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Remove all entries matching `op_id`. Returns `true` if any entry was removed.
     pub fn remove(&mut self, op_id: u64) -> bool {
         let before = self.ops.len();
         self.ops.retain(|(id, _)| *id != op_id);
-        self.ops.len() != before
+        let changed = self.ops.len() != before;
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        changed
     }
 
     /// Clear all pending entries (e.g. on room leave or full snapshot resync).
     #[allow(dead_code)] // Called on room reset / resync paths in S3+.
     pub fn clear(&mut self) {
-        self.ops.clear();
+        if !self.ops.is_empty() {
+            self.ops.clear();
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     /// Latest uncommitted value for `(entity_id, field_id)`, if any.
