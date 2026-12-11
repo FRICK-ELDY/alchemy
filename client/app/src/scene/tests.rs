@@ -1,0 +1,1031 @@
+use super::*;
+
+#[cfg(test)]
+mod uniforms_layout_tests {
+    use super::Uniforms;
+
+    #[test]
+    fn uniforms_match_wgsl_uniform_stride() {
+        // view_proj(64)+color(16)+scale_mul+pack(16)+extra_rot(16)+model(64)+opacity(16)+camera_pos(16)
+        assert_eq!(std::mem::size_of::<Uniforms>(), 208);
+        assert_eq!(std::mem::align_of::<Uniforms>(), 4);
+        assert_eq!(std::mem::offset_of!(Uniforms, camera_pos), 192);
+    }
+
+    #[test]
+    fn camera_pos_falls_back_to_origin_on_non_finite() {
+        let u_valid = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_camera_pos(glam::Vec3::new(1.0, 2.0, -3.0));
+        assert_eq!(u_valid.camera_pos, [1.0, 2.0, -3.0, 0.0]);
+
+        let u_nan = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_camera_pos(glam::Vec3::new(f32::NAN, 1.0, 0.0));
+        assert_eq!(u_nan.camera_pos, [0.0, 0.0, 0.0, 0.0]);
+
+        let u_inf = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_camera_pos(glam::Vec3::new(0.0, f32::INFINITY, 0.0));
+        assert_eq!(u_inf.camera_pos, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn mesh_vertex_layout_matches_wgsl_attributes() {
+        // position(12) + normal(12) + tangent(16) + uv0(8) = 48 bytes
+        assert_eq!(std::mem::size_of::<super::MeshVertex>(), 48);
+        assert_eq!(std::mem::align_of::<super::MeshVertex>(), 4);
+        assert_eq!(std::mem::offset_of!(super::MeshVertex, position), 0);
+        assert_eq!(std::mem::offset_of!(super::MeshVertex, normal), 12);
+        assert_eq!(std::mem::offset_of!(super::MeshVertex, tangent), 24);
+        assert_eq!(std::mem::offset_of!(super::MeshVertex, uv0), 40);
+    }
+
+    #[test]
+    fn unit_cube_mesh_has_per_face_normals() {
+        let (verts, indices) = super::unit_cube_mesh();
+        assert_eq!(verts.len(), 24);
+        assert_eq!(indices.len(), 36);
+        for v in &verts {
+            let n = v.normal;
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "non-unit normal: {n:?}");
+        }
+    }
+
+    #[test]
+    fn encode_srgb_and_opacity_flags_are_independent() {
+        let u = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_encode_srgb(true)
+            .with_opacity(0.4);
+        assert!((u.opacity[0] - 0.4).abs() < 1e-6);
+        assert!((u.opacity[1] - 1.0).abs() < 1e-6);
+
+        let u2 = u.with_encode_srgb(false);
+        assert!((u2.opacity[0] - 0.4).abs() < 1e-6);
+        assert!((u2.opacity[1] - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn srgb_rgba_to_linear_handles_boundaries_and_non_finite() {
+        let black = super::srgb_rgba_to_linear([0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(black, [0.0, 0.0, 0.0, 1.0]);
+
+        let white = super::srgb_rgba_to_linear([1.0, 1.0, 1.0, 0.5]);
+        assert!((white[0] - 1.0).abs() < 1e-6);
+        assert!((white[1] - 1.0).abs() < 1e-6);
+        assert!((white[2] - 1.0).abs() < 1e-6);
+        assert!((white[3] - 0.5).abs() < 1e-6);
+
+        // Mid-gray 0.5 in sRGB is ~0.214041 in Linear (not 0.5).
+        let mid = super::srgb_rgba_to_linear([0.5, 0.5, 0.5, 1.0]);
+        assert!((mid[0] - 0.214_041_14).abs() < 1e-5);
+
+        let bad = super::srgb_rgba_to_linear([f32::NAN, -1.0, 2.0, f32::INFINITY]);
+        assert_eq!(bad[0], 0.0);
+        assert_eq!(bad[1], 0.0);
+        assert!((bad[2] - 1.0).abs() < 1e-6);
+        assert_eq!(bad[3], 1.0);
+    }
+
+    /// The world shader must stay valid WGSL (no device needed): catches layout / syntax slips in
+    /// the `opacity` dither without a GPU.
+    #[test]
+    fn world_shader_parses_and_validates() {
+        use wgpu::naga::{
+            front::wgsl,
+            valid::{Capabilities, ValidationFlags, Validator},
+        };
+        let module = wgsl::parse_str(include_str!("../shader.wgsl")).expect("shader.wgsl parses");
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .expect("shader.wgsl validates");
+    }
+
+    /// Standard Toon + Outline shader (R1-3) must stay valid WGSL and share `@group(0)` and
+    /// `@group(2)` (`FrameLights`) bindings verbatim with PBS (`shader.wgsl`).
+    #[test]
+    fn toon_shader_parses_and_shares_frame_lights_bindings() {
+        use std::collections::BTreeSet;
+        use wgpu::naga::{
+            front::wgsl,
+            valid::{Capabilities, ValidationFlags, Validator},
+        };
+        let pbs = wgsl::parse_str(include_str!("../shader.wgsl")).expect("shader.wgsl parses");
+        let toon =
+            wgsl::parse_str(include_str!("../shader_toon.wgsl")).expect("shader_toon.wgsl parses");
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&toon)
+            .expect("shader_toon.wgsl validates");
+
+        let entry_names: BTreeSet<&str> =
+            toon.entry_points.iter().map(|e| e.name.as_str()).collect();
+        for expected in ["vs_main", "fs_toon", "vs_outline", "fs_outline"] {
+            assert!(
+                entry_names.contains(expected),
+                "shader_toon.wgsl missing entry point `{expected}`"
+            );
+        }
+
+        let shared_bindings = |m: &wgpu::naga::Module| -> BTreeSet<(u32, u32, String)> {
+            m.global_variables
+                .iter()
+                .filter_map(|(_, gv)| {
+                    let b = gv.binding.as_ref()?;
+                    if b.group == 0 || b.group == 2 {
+                        Some((b.group, b.binding, format!("{:?}", gv.space)))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(
+            shared_bindings(&pbs),
+            shared_bindings(&toon),
+            "PBS and Toon must share @group(0) and @group(2) (FrameLights) bindings & address spaces"
+        );
+    }
+
+    #[test]
+    fn opacity_defaults_to_opaque_and_is_clamped_fail_closed() {
+        use glam::Mat4;
+        let base = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0; 4]);
+        assert_eq!(base.opacity[0], 1.0);
+        assert_eq!(base.with_opacity(0.25).opacity[0], 0.25);
+        assert_eq!(base.with_opacity(7.0).opacity[0], 1.0);
+        assert_eq!(base.with_opacity(-1.0).opacity[0], 0.0);
+        assert_eq!(base.with_opacity(f32::NAN).opacity[0], 0.0, "NaN hides");
+    }
+}
+
+#[cfg(test)]
+mod draw_safe_pose_tests {
+    use glam::Vec3;
+
+    use super::{scale_mul_draw_safe, EntityPose};
+
+    #[test]
+    fn default_pose_is_draw_safe() {
+        assert!(EntityPose::default().is_draw_safe());
+    }
+
+    #[test]
+    fn rejects_non_finite_translation() {
+        let mut p = EntityPose::default();
+        p.y = f32::NAN;
+        assert!(!p.is_draw_safe());
+        p.y = f32::INFINITY;
+        assert!(!p.is_draw_safe());
+    }
+
+    #[test]
+    fn rejects_non_finite_rotation_or_scale() {
+        let mut p = EntityPose::default();
+        p.qw = f32::NAN;
+        assert!(!p.is_draw_safe());
+        p = EntityPose::default();
+        p.sx = f32::NAN;
+        assert!(!p.is_draw_safe());
+    }
+
+    #[test]
+    fn rejects_runaway_translation_and_scale() {
+        let mut p = EntityPose::default();
+        p.x = 1.0e5;
+        assert!(!p.is_draw_safe());
+        p = EntityPose::default();
+        p.sx = 1.0e4;
+        assert!(!p.is_draw_safe());
+    }
+
+    #[test]
+    fn zero_wire_scale_is_treated_as_identity_and_safe() {
+        let mut p = EntityPose::default();
+        p.sx = 0.0;
+        p.sy = 0.0;
+        p.sz = 0.0;
+        assert!(p.is_draw_safe());
+    }
+
+    #[test]
+    fn scale_mul_gate_rejects_non_finite_and_runaway() {
+        assert!(scale_mul_draw_safe(Vec3::splat(0.5)));
+        assert!(!scale_mul_draw_safe(Vec3::splat(f32::NAN)));
+        assert!(!scale_mul_draw_safe(Vec3::splat(1.0e4)));
+    }
+}
+
+#[cfg(test)]
+mod pending_world_mesh_tests {
+    use super::PendingWorldMeshState;
+    use crate::mesh::CpuMesh;
+
+    fn tiny_mesh(radius: f32) -> CpuMesh {
+        CpuMesh {
+            positions: vec![[0.0, 0.0, 0.0]],
+            normals: vec![crate::mesh::DEFAULT_NORMAL],
+            tangents: vec![crate::mesh::DEFAULT_TANGENT],
+            uv0: vec![[0.0, 0.0]],
+            indices: vec![0, 0, 0],
+            base_color: None,
+            radius,
+        }
+    }
+
+    #[test]
+    fn upsert_keeps_sibling_blake3() {
+        let mut state = PendingWorldMeshState::empty_shell();
+        assert!(state.empty_shell);
+        state.upsert("aa".into(), tiny_mesh(1.0));
+        state.upsert("bb".into(), tiny_mesh(2.0));
+        assert!(!state.empty_shell);
+        assert_eq!(state.meshes.len(), 2);
+        assert!((state.meshes["aa"].radius - 1.0).abs() < 1e-6);
+        assert!((state.meshes["bb"].radius - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clear_to_empty_shell_drops_all() {
+        let mut state = PendingWorldMeshState::default();
+        state.upsert("aa".into(), tiny_mesh(1.0));
+        state.clear_to_empty_shell();
+        assert!(state.empty_shell);
+        assert!(state.meshes.is_empty());
+    }
+
+    #[test]
+    fn clear_meshes_keep_session_shows_floor_path() {
+        let mut state = PendingWorldMeshState::empty_shell();
+        state.upsert("aa".into(), tiny_mesh(1.0));
+        state.clear_meshes_keep_session();
+        assert!(!state.empty_shell);
+        assert!(state.meshes.is_empty());
+    }
+
+    #[test]
+    fn s16_pending_world_mesh_over_budget_falls_back_to_cube() {
+        let mut state = PendingWorldMeshState::empty_shell();
+        state.budget = crate::asset_decode_budget::RoomAssetBudgetTracker::with_caps(
+            10, 100, 1_000_000, 1_000_000,
+        );
+        // Tiny mesh (1 vertex <= 10) is accepted as-is.
+        assert!(state
+            .upsert_with_budget("ok".into(), tiny_mesh(1.5))
+            .is_none());
+        assert_eq!(state.meshes["ok"].positions.len(), 1);
+
+        // Oversized mesh (20 vertices > 10) falls back to the placeholder unit cube.
+        let mut heavy = tiny_mesh(2.0);
+        heavy.positions = vec![[0.0; 3]; 20];
+        let fallback_reason = state.upsert_with_budget("heavy".into(), heavy);
+        assert!(fallback_reason.is_some());
+        let fallback = &state.meshes["heavy"];
+        let cube = crate::mesh::placeholder_error_mesh();
+        assert_eq!(fallback.positions.len(), cube.positions.len());
+        assert_eq!(fallback.indices.len(), cube.indices.len());
+    }
+}
+
+#[cfg(test)]
+mod eye_display_tests {
+    use std::sync::Arc;
+
+    use alchemy_shared_sim::bridge::EpochFaces;
+    use alchemy_shared_sim::{EpochSheet, WorldTransformf64};
+
+    use super::{
+        default_eye_pose, eye_cache_hit, resolve_user_root_display_pose, EntityPose,
+        LOCAL_USER_ROOT_UNSET,
+    };
+    use crate::epoch_mirror::{published_instant, EPOCH_FRAME_PERIOD};
+    use crate::epoch_view::build_display_frame;
+
+    fn mid_alpha_frame(entity_id: u32) -> Arc<crate::epoch_view::DisplayFrame> {
+        let mut prev = EpochSheet::with_capacity(1);
+        let h = prev.alloc_row();
+        prev.owner_scope[h.row_id as usize] = entity_id;
+        prev.set_transform(h.row_id, WorldTransformf64::identity_at([0.0, 1.6, 0.0]))
+            .unwrap();
+        let mut curr = prev.clone();
+        curr.set_transform(h.row_id, WorldTransformf64::identity_at([10.0, 1.6, 0.0]))
+            .unwrap();
+
+        let published_at_ns = 10_000_000u64;
+        let faces = Arc::new(EpochFaces {
+            prev: Arc::new(prev),
+            curr: Arc::new(curr),
+            published_at_ns,
+        });
+        let now = published_instant(published_at_ns).unwrap() + EPOCH_FRAME_PERIOD / 2;
+        let frame = build_display_frame(faces, now);
+        assert!((frame.alpha - 0.5).abs() < 0.05, "alpha={}", frame.alpha);
+        frame
+    }
+
+    #[test]
+    fn eye_trs_follows_display_lerp_not_wire_curr() {
+        let frame = mid_alpha_frame(7);
+        let wire = EntityPose {
+            x: 10.0,
+            y: 1.6,
+            z: 0.0,
+            r: 0.25,
+            ..Default::default()
+        };
+        let eye = resolve_user_root_display_pose(7, wire, Some(&frame));
+        assert!(
+            (eye.x - 5.0).abs() < 0.15,
+            "eye should be mid Prev/Curr, got {}",
+            eye.x
+        );
+        assert!(
+            (eye.x - wire.x).abs() > 1.0,
+            "eye must not equal wire Curr alone"
+        );
+        assert_eq!(eye.r, wire.r, "color stays on wire");
+    }
+
+    #[test]
+    fn unset_local_user_root_keeps_default_eye_wire() {
+        let frame = mid_alpha_frame(7);
+        let wire = default_eye_pose();
+        let eye = resolve_user_root_display_pose(LOCAL_USER_ROOT_UNSET, wire, Some(&frame));
+        assert_eq!(eye, wire);
+        assert!((eye.y - 1.6).abs() < 1e-5);
+        assert!((eye.z - 6.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn missing_display_row_falls_back_to_wire() {
+        let frame = mid_alpha_frame(7);
+        let wire = EntityPose {
+            x: 3.0,
+            y: 1.6,
+            z: 9.0,
+            ..Default::default()
+        };
+        let eye = resolve_user_root_display_pose(99, wire, Some(&frame));
+        assert_eq!(eye, wire);
+    }
+
+    #[test]
+    fn no_frame_falls_back_to_wire() {
+        let wire = EntityPose {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            ..Default::default()
+        };
+        let eye = resolve_user_root_display_pose(7, wire, None);
+        assert_eq!(eye, wire);
+    }
+
+    #[test]
+    fn eye_cache_hit_requires_matching_anchor_id() {
+        let pose = EntityPose {
+            x: 4.0,
+            y: 1.6,
+            z: 2.0,
+            ..Default::default()
+        };
+        assert_eq!(eye_cache_hit(Some((7, pose)), 7), Some(pose));
+        assert_eq!(eye_cache_hit(Some((7, pose)), 8), None);
+        assert_eq!(eye_cache_hit(None, 7), None);
+    }
+
+    /// XR / Desktop contract: freeze before reading eye (regression lock on source order).
+    /// x0120: display freeze lives in `XrFrameCore::step` (not OpenXR I/O).
+    #[test]
+    fn xr_session_freezes_before_user_root_pose() {
+        let src = include_str!("../surface/xr/core.rs");
+        let freeze = src
+            .find("shared.begin_display_frame();")
+            .expect("begin_display_frame call");
+        let eye = src
+            .find("shared.user_root_pose();")
+            .expect("user_root_pose call");
+        assert!(
+            freeze < eye,
+            "begin_display_frame must precede user_root_pose (x0092 floor/Grab same snap)"
+        );
+    }
+
+    /// Leave helper must clear yaw/pitch so re-Join starts at default facing (#327).
+    #[test]
+    fn reset_camera_look_clears_yaw_pitch() {
+        use std::sync::Mutex;
+
+        use super::{reset_camera_look, CameraLook};
+
+        let look = Mutex::new(CameraLook {
+            yaw: 1.25,
+            pitch: -0.4,
+        });
+        reset_camera_look(&look);
+        let cleared = look.lock().expect("look lock");
+        assert_eq!(cleared.yaw, 0.0);
+        assert_eq!(cleared.pitch, 0.0);
+    }
+
+    /// Wiring: `leave_room_local` must call the helper (behavior covered above).
+    #[test]
+    fn leave_room_local_calls_reset_camera_look() {
+        let src = include_str!("mod.rs");
+        let leave = src
+            .find("pub fn leave_room_local(&self)")
+            .expect("leave_room_local");
+        let call = src[leave..]
+            .find("reset_camera_look(&self.look)")
+            .expect("reset_camera_look call inside leave_room_local");
+        let next_fn = src[leave + 1..].find("\n    pub fn ").unwrap_or(usize::MAX);
+        assert!(
+            call < next_fn,
+            "leave_room_local must call reset_camera_look(&self.look) (#327)"
+        );
+    }
+
+    /// Wiring (x0151): Leave stops the voice threads and frees the report ring
+    /// (`VoiceRuntime::on_room_left` behavior is covered in `voice_control` / `bus::audio`).
+    #[test]
+    fn leave_room_local_ends_voice() {
+        let src = include_str!("mod.rs");
+        let leave = src
+            .find("pub fn leave_room_local(&self)")
+            .expect("leave_room_local");
+        let call = src[leave..]
+            .find("self.voice.on_room_left()")
+            .expect("voice.on_room_left call inside leave_room_local");
+        let next_fn = src[leave + 1..].find("\n    pub fn ").unwrap_or(usize::MAX);
+        assert!(
+            call < next_fn,
+            "leave_room_local must call self.voice.on_room_left() (x0151)"
+        );
+    }
+
+    /// Wiring (x0151): the rotation flag that keeps voice unarmed between the Manifest accepting
+    /// a new host generation and the Intent session renewal is lowered by the reset and by Leave,
+    /// and raised by the Manifest apply.
+    #[test]
+    fn host_rotation_flag_is_raised_by_manifest_and_lowered_by_reset_and_leave() {
+        let scene = include_str!("mod.rs");
+        for (name, marker) in [
+            (
+                "reset_for_host_generation",
+                "pub fn reset_for_host_generation(&self)",
+            ),
+            ("leave_room_local", "pub fn leave_room_local(&self)"),
+        ] {
+            let start = scene.find(marker).expect(name);
+            let end = scene[start + 1..]
+                .find("\n    pub fn ")
+                .map_or(scene.len(), |n| start + 1 + n);
+            assert!(
+                scene[start..end].contains("host_rotation_in_flight"),
+                "{name} must lower host_rotation_in_flight (x0151)"
+            );
+        }
+        let manifest = include_str!("../bus/manifest.rs");
+        assert!(
+            manifest.contains("host_rotation_in_flight"),
+            "Manifest apply must raise host_rotation_in_flight on a generation change (x0151)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod refresh_aead_tests {
+    use super::{
+        clear_pending_unless_newer, commit_pending_into_live, refresh_aead_action,
+        take_pending_if_grace_expired, PendingRoomAead, RefreshAeadAction,
+    };
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn epoch_zero_to_one_prepares_pending() {
+        assert_eq!(
+            refresh_aead_action(0, 1, false),
+            RefreshAeadAction::PreparePending
+        );
+    }
+
+    #[test]
+    fn epoch_gap_greater_than_one_is_key_stale() {
+        assert_eq!(
+            refresh_aead_action(0, 2, false),
+            RefreshAeadAction::KeyStale
+        );
+        assert_eq!(
+            refresh_aead_action(3, 5, false),
+            RefreshAeadAction::KeyStale
+        );
+    }
+
+    #[test]
+    fn epoch_advance_while_hard_stale_stays_key_stale() {
+        assert_eq!(refresh_aead_action(0, 1, true), RefreshAeadAction::KeyStale);
+    }
+
+    #[test]
+    fn same_epoch_commits_when_not_stale() {
+        assert_eq!(refresh_aead_action(3, 3, false), RefreshAeadAction::Commit);
+    }
+
+    #[test]
+    fn same_epoch_does_not_clear_stale() {
+        assert_eq!(
+            refresh_aead_action(3, 3, true),
+            RefreshAeadAction::IgnoreWhileStale
+        );
+    }
+
+    #[test]
+    fn backward_epoch_is_ignored() {
+        assert_eq!(
+            refresh_aead_action(5, 4, false),
+            RefreshAeadAction::IgnoreBackward
+        );
+    }
+
+    #[test]
+    fn commit_pending_requires_bus_and_live_key() {
+        let key = Arc::new([9u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]);
+        let mut pending = Some(PendingRoomAead {
+            key: Arc::clone(&key),
+            epoch: 4,
+            deadline: Instant::now() + Duration::from_secs(60),
+        });
+        let mut live = None;
+        assert!(
+            commit_pending_into_live(&mut live, &mut pending, 4, true).is_none(),
+            "Refuse write-back after Leave cleared live"
+        );
+        assert!(pending.is_some(), "pending must survive failed commit");
+
+        live = Some(Arc::new([1u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]));
+        assert!(
+            commit_pending_into_live(&mut live, &mut pending, 4, false).is_none(),
+            "Refuse when room bus is down"
+        );
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn commit_pending_clears_only_after_live_update() {
+        let new_key = Arc::new([9u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]);
+        let mut live = Some(Arc::new([1u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]));
+        let mut pending = Some(PendingRoomAead {
+            key: Arc::clone(&new_key),
+            epoch: 4,
+            deadline: Instant::now() + Duration::from_secs(60),
+        });
+        let (installed, epoch) =
+            commit_pending_into_live(&mut live, &mut pending, 4, true).expect("commit");
+        assert_eq!(epoch, 4);
+        assert_eq!(installed.as_ref(), new_key.as_ref());
+        assert_eq!(live.as_ref().map(|k| k.as_ref()), Some(new_key.as_ref()));
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn commit_pending_rejects_epoch_mismatch_without_clearing() {
+        let mut live = Some(Arc::new([1u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]));
+        let mut pending = Some(PendingRoomAead {
+            key: Arc::new([9u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]),
+            epoch: 4,
+            deadline: Instant::now() + Duration::from_secs(60),
+        });
+        assert!(commit_pending_into_live(&mut live, &mut pending, 3, true).is_none());
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn same_epoch_commit_keeps_newer_pending() {
+        let mut pending = Some(PendingRoomAead {
+            key: Arc::new([9u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]),
+            epoch: 5,
+            deadline: Instant::now() + Duration::from_secs(60),
+        });
+        clear_pending_unless_newer(&mut pending, 4);
+        assert_eq!(
+            pending.as_ref().map(|p| p.epoch),
+            Some(5),
+            "same-epoch Commit must not wipe pending ahead of live (x00d5 §8)"
+        );
+
+        clear_pending_unless_newer(&mut pending, 5);
+        assert!(
+            pending.is_none(),
+            "equal epoch may clear (stash already applied)"
+        );
+
+        pending = Some(PendingRoomAead {
+            key: Arc::new([8u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]),
+            epoch: 3,
+            deadline: Instant::now() + Duration::from_secs(60),
+        });
+        clear_pending_unless_newer(&mut pending, 4);
+        assert!(
+            pending.is_none(),
+            "stale pending behind commit epoch is cleared"
+        );
+    }
+
+    #[test]
+    fn grace_expired_takes_pending_once() {
+        let mut pending = Some(PendingRoomAead {
+            key: Arc::new([9u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]),
+            epoch: 7,
+            deadline: Instant::now() - Duration::from_secs(1),
+        });
+        assert_eq!(
+            take_pending_if_grace_expired(&mut pending, Instant::now()),
+            Some(7)
+        );
+        assert!(pending.is_none());
+        assert_eq!(
+            take_pending_if_grace_expired(&mut pending, Instant::now()),
+            None,
+            "second poll must not KeyStale after commit already cleared pending"
+        );
+    }
+
+    #[test]
+    fn grace_not_expired_keeps_pending() {
+        let mut pending = Some(PendingRoomAead {
+            key: Arc::new([9u8; alchemy_protocol::wire_aead::ROOM_KEY_LEN]),
+            epoch: 7,
+            deadline: Instant::now() + Duration::from_secs(60),
+        });
+        assert_eq!(
+            take_pending_if_grace_expired(&mut pending, Instant::now()),
+            None
+        );
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn entity_holder_for_user_root_maps_valid_slots_and_rejects_unset_or_oob() {
+        use super::{entity_holder_for_user_root, LOCAL_USER_ROOT_UNSET};
+        use alchemy_protocol::{
+            entity_holder_from_slot, USER_ROOT_ENTITY_FIRST, USER_ROOT_SLOTS_MAX,
+        };
+        assert_eq!(entity_holder_for_user_root(LOCAL_USER_ROOT_UNSET), None);
+        assert_eq!(entity_holder_for_user_root(0), None);
+        assert_eq!(
+            entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST - 1),
+            None
+        );
+        assert_eq!(
+            entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST),
+            Some(entity_holder_from_slot(0))
+        );
+        let last_slot = (USER_ROOT_SLOTS_MAX - 1) as u8;
+        assert_eq!(
+            entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST + u32::from(last_slot)),
+            Some(entity_holder_from_slot(last_slot))
+        );
+        assert_eq!(
+            entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST + USER_ROOT_SLOTS_MAX as u32),
+            None
+        );
+    }
+
+    #[test]
+    fn reconcile_held_step_wires_local_root_holders_tick_dedup_and_pending_local() {
+        use super::{
+            apply_pending_local_reconcile_action, entity_holder_for_user_root, reconcile_held_step,
+            PendingLocalReconcileAction,
+        };
+        use crate::epoch_mirror::KinematicPose;
+        use crate::owned_prediction::{OwnedPrediction, PredictionPose};
+        use crate::pending_local_ops::PendingLocalGate;
+        use alchemy_protocol::{
+            entity_holder_from_slot, ENTITY_HOLDER_NONE, USER_ROOT_ENTITY_FIRST,
+        };
+
+        let local_holder = entity_holder_for_user_root(USER_ROOT_ENTITY_FIRST + 2);
+        let mine = entity_holder_from_slot(2);
+        let other = entity_holder_from_slot(5);
+        assert_eq!(local_holder, Some(mine));
+
+        let mut owned = OwnedPrediction::new();
+        owned.reject_grace_frames = 1;
+        let pending = PendingLocalGate::new();
+
+        let pred = PredictionPose::xyz(4.0, 1.0, 0.0);
+        assert!(owned.begin_held(42, pred));
+        pending.push_pose(42, pred);
+
+        let auth = std::collections::HashMap::from([(
+            42,
+            KinematicPose {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                qx: 0.0,
+                qy: 0.0,
+                qz: 0.0,
+                qw: 1.0,
+                sx: 1.0,
+                sy: 1.0,
+                sz: 1.0,
+            },
+        )]);
+
+        // Same net tick arriving across 5 cells while wire_holder == NONE consumes only 1 grace frame.
+        let unheld_holders = std::collections::HashMap::from([(42, ENTITY_HOLDER_NONE)]);
+        for _ in 0..5 {
+            owned.predict_held(42, pred);
+            let act = reconcile_held_step(
+                &mut owned,
+                &auth,
+                &unheld_holders,
+                local_holder,
+                Some(10),
+                None,
+            );
+            assert_eq!(act, PendingLocalReconcileAction::Push(42, pred));
+            apply_pending_local_reconcile_action(&pending, act);
+            assert!(pending.display_override(42).is_some());
+            assert!(!owned.has_pending_reject());
+        }
+        assert_eq!(owned.held_auth_frames, 1);
+
+        // Subsequent ticks far from authority while wire holder == mine -> Keep + pending_local kept.
+        let mine_holders = std::collections::HashMap::from([(42, mine)]);
+        for tick in 11..=14 {
+            owned.predict_held(42, pred);
+            let act = reconcile_held_step(
+                &mut owned,
+                &auth,
+                &mine_holders,
+                local_holder,
+                Some(tick),
+                None,
+            );
+            assert_eq!(act, PendingLocalReconcileAction::Push(42, pred));
+            apply_pending_local_reconcile_action(&pending, act);
+            assert!(pending.display_override(42).is_some());
+            assert!(!owned.has_pending_reject());
+        }
+
+        // Another slot takes ownership -> Snap + Clear pending_local immediately.
+        let other_holders = std::collections::HashMap::from([(42, other)]);
+        let act = reconcile_held_step(
+            &mut owned,
+            &auth,
+            &other_holders,
+            local_holder,
+            Some(15),
+            None,
+        );
+        assert_eq!(act, PendingLocalReconcileAction::Clear(42));
+        apply_pending_local_reconcile_action(&pending, act);
+        assert!(pending.display_override(42).is_none());
+        assert!(owned.take_grab_rejected());
+
+        // Missing authority entity -> force_reject + Clear pending_local.
+        assert!(owned.begin_held(99, pred));
+        pending.push_pose(99, pred);
+        let act = reconcile_held_step(
+            &mut owned,
+            &auth,
+            &mine_holders,
+            local_holder,
+            Some(16),
+            None,
+        );
+        assert_eq!(act, PendingLocalReconcileAction::Clear(99));
+        apply_pending_local_reconcile_action(&pending, act);
+        assert!(pending.display_override(99).is_none());
+        assert!(owned.take_grab_rejected());
+    }
+
+    #[test]
+    fn grab_release_queue_merges_evicts_and_excludes_active_entity() {
+        use super::{drain_grab_release_commits_except_in, queue_grab_release_commit_into};
+        let mut q = Vec::new();
+        // Unmoved delta within epsilon is ignored.
+        queue_grab_release_commit_into(&mut q, 10, [1.0, 2.0, 3.0], [1.0, 2.0 + 1e-5, 3.0]);
+        assert!(q.is_empty());
+
+        // Same entity overwrite updates end_xyz; active entity stays queued during drain.
+        queue_grab_release_commit_into(&mut q, 10, [1.0, 2.0, 3.0], [2.0, 2.0, 3.0]);
+        queue_grab_release_commit_into(&mut q, 10, [2.0, 2.0, 3.0], [3.0, 2.0, 3.0]);
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].end_xyz, [3.0, 2.0, 3.0]);
+        assert!(drain_grab_release_commits_except_in(&mut q, 10).is_empty());
+        assert_eq!(q.len(), 1);
+
+        // Moving back to original start_xyz removes the pending entry.
+        queue_grab_release_commit_into(&mut q, 10, [3.0, 2.0, 3.0], [1.0, 2.0, 3.0]);
+        assert!(q.is_empty(), "returning to start_xyz removes entry");
+
+        // Capacity cap (16) evicts oldest FIFO.
+        for id in 1..=20u32 {
+            queue_grab_release_commit_into(&mut q, id, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        }
+        let all = drain_grab_release_commits_except_in(&mut q, 0);
+        assert_eq!(all.len(), 16);
+        assert_eq!(all.first().map(|r| r.entity_id), Some(5));
+        assert_eq!(all.last().map(|r| r.entity_id), Some(20));
+    }
+
+    #[test]
+    fn room_acked_intent_seq_zero_carries_over_to_cell_frames() {
+        use super::{resolve_local_acked_intent_seq, ACKED_INTENT_SEQ_UNSET};
+        let mine = Some(alchemy_protocol::entity_holder_from_slot(0));
+        // Before any Room ack: unset -> None.
+        assert_eq!(
+            resolve_local_acked_intent_seq(&[], ACKED_INTENT_SEQ_UNSET, mine),
+            None
+        );
+        // After Room ack == 0: Cell frame (&[]) carries over Some(0).
+        assert_eq!(resolve_local_acked_intent_seq(&[], 0, mine), Some(0));
+        // Without local_holder: always None even if cached.
+        assert_eq!(resolve_local_acked_intent_seq(&[5], 5, None), None);
+    }
+
+    #[test]
+    fn presence_outline_mode_maps_self_and_peer_to_uniform_z() {
+        use super::{presence_outline_mode, Uniforms};
+        use crate::soft_lease_hint::CoeditPresenceKind;
+
+        assert_eq!(presence_outline_mode(None), 0.0);
+        assert_eq!(
+            presence_outline_mode(Some(CoeditPresenceKind::SelfEditing)),
+            1.0
+        );
+        assert_eq!(
+            presence_outline_mode(Some(CoeditPresenceKind::PeerEditing)),
+            2.0
+        );
+
+        let u_peer = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_presence_outline(presence_outline_mode(Some(CoeditPresenceKind::PeerEditing)));
+        assert_eq!(u_peer.opacity[2], 2.0);
+        assert_eq!(u_peer.opacity[0], 1.0);
+
+        let u_nan = Uniforms::with_model(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY, [1.0; 4])
+            .with_presence_outline(f32::NAN);
+        assert_eq!(u_nan.opacity[2], 0.0);
+    }
+
+    #[test]
+    fn scene_store_projection_restores_late_join_duplicates_and_omits_trashed() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_protocol::{edit_field_id, SCENE_FLAG_GRABBABLE};
+        use alchemy_shared_sim::{CrdtOp, OpTimestamp, PropValue, RoomSnapshot, SceneStore};
+
+        let mut host_store = SceneStore::new();
+        assert!(host_store.seed_node(10, None));
+        let ts1 = OpTimestamp::new(1, 0);
+        let _ = host_store.apply_sparse(CrdtOp::SetProperty {
+            ts: ts1,
+            node: 10,
+            prop_key: edit_field_id::FLAGS,
+            value: PropValue::U32(SCENE_FLAG_GRABBABLE),
+        });
+        let _ = host_store.apply_sparse(CrdtOp::SetProperty {
+            ts: ts1,
+            node: 10,
+            prop_key: edit_field_id::HALF_EXTENT,
+            value: PropValue::F32(0.35),
+        });
+
+        let mesh_hex = "ab".repeat(32);
+        assert!(host_store.seed_node(11, Some(10)));
+        let _ = host_store.apply_sparse(CrdtOp::SetProperty {
+            ts: ts1,
+            node: 11,
+            prop_key: edit_field_id::BLAKE3,
+            value: PropValue::Bytes(mesh_hex.as_bytes().to_vec()),
+        });
+
+        // Duplicate subtree 10..11 → 100..101 on host.
+        let plan = alchemy_shared_sim::duplicate_subtree_in_store(
+            &mut host_store,
+            10,
+            None,
+            {
+                let mut next = 100u32;
+                move || {
+                    let id = next;
+                    next += 1;
+                    Some(id)
+                }
+            },
+            {
+                let mut next = 1u64;
+                move || {
+                    let id = next;
+                    next += 1;
+                    Some(id)
+                }
+            },
+            alchemy_shared_sim::ExternalRefPolicy::Keep,
+            OpTimestamp::new(2, 0),
+        )
+        .expect("duplicate subtree");
+        assert_eq!(plan.entity_map, vec![(10, 100), (11, 101)]);
+
+        // Late Join receives RoomSnapshot over the wire and projects render defs
+        // on top of canonical Manifest defs (which only contain 10 and 11).
+        let proto = RoomSnapshot::from_scene_store(&host_store, 0, 5, [0u8; 32]).to_proto();
+        let late_store = RoomSnapshot::from_proto(&proto).to_scene_store();
+
+        let mut box_defs = BoxDefs::default();
+        box_defs.half_extents.insert(10, 0.35);
+        box_defs.grabbable.insert(10);
+        let mut scene_meshes = vec![(11u32, mesh_hex.clone())];
+
+        let first_mesh =
+            project_render_defs_from_scene_store(&late_store, &mut box_defs, &mut scene_meshes);
+        assert_eq!(first_mesh, Some(11));
+        assert_eq!(box_defs.half_extents.get(&100), Some(&0.35));
+        assert!(box_defs.grabbable.contains(&100));
+        assert!(scene_meshes.contains(&(101, mesh_hex.clone())));
+
+        // Trashing entity 100 removes it from projected render defs on next sync.
+        let mut trashed_store = late_store;
+        let trash_ts = OpTimestamp::new(trashed_store.max_lamport().saturating_add(1), 0);
+        assert!(trashed_store.move_to_trash_sparse(100, trash_ts).is_ok());
+        assert!(trashed_store.is_trashed(100));
+        let _ =
+            project_render_defs_from_scene_store(&trashed_store, &mut box_defs, &mut scene_meshes);
+        assert!(!box_defs.half_extents.contains_key(&100));
+        assert!(!box_defs.grabbable.contains(&100));
+    }
+
+    #[test]
+    fn s23_draw_uniform_staging_handles_256_plus_entities_without_cap() {
+        use super::{DrawUniformStaging, Uniforms, INITIAL_DRAW_UNIFORM_CAPACITY};
+        use glam::{Mat4, Vec3};
+
+        let mut staging = DrawUniformStaging::new(256, INITIAL_DRAW_UNIFORM_CAPACITY);
+        let stride = staging.stride();
+        assert_eq!(stride % 256, 0);
+        assert!(stride as usize >= std::mem::size_of::<Uniforms>());
+
+        // Floor (1) + Meshes (64) + Boxes (256) + Remotes (16) = 337 slots (> old 16-slot cap).
+        let total = 1 + 64 + 256 + 16;
+        let mut offsets = Vec::with_capacity(total);
+        for i in 0..total {
+            let u = Uniforms::with_model(
+                Mat4::IDENTITY,
+                Mat4::from_translation(Vec3::new(i as f32, 0.0, 0.0)),
+                [1.0, 1.0, 1.0, 1.0],
+            );
+            let off = staging.push(&u).expect("slot within dynamic pool limit");
+            assert_eq!(off, (i as u32) * stride);
+            offsets.push(off);
+        }
+        assert_eq!(staging.slot_count(), total);
+        assert_eq!(staging.bytes().len(), total * (stride as usize));
+        assert_eq!(offsets.len(), total);
+    }
+
+    #[test]
+    fn s23_draw_uniform_staging_reuses_buffer_zero_realloc_in_steady_state() {
+        use super::{DrawUniformStaging, Uniforms, INITIAL_DRAW_UNIFORM_CAPACITY};
+        use glam::Mat4;
+
+        let mut staging = DrawUniformStaging::new(256, INITIAL_DRAW_UNIFORM_CAPACITY);
+        let u = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0, 1.0, 1.0, 1.0]);
+
+        // Frame 1: grow beyond initial 64 capacity to 256 slots.
+        staging.begin_pass();
+        for _ in 0..256 {
+            assert!(staging.push(&u).is_some());
+        }
+        let cap_after_warmup = staging.byte_capacity();
+
+        // Steady state: 10 frames of 256 slots must not reallocate.
+        for _ in 0..10 {
+            staging.begin_pass();
+            for _ in 0..256 {
+                assert!(staging.push(&u).is_some());
+            }
+            assert_eq!(staging.byte_capacity(), cap_after_warmup);
+        }
+    }
+
+    #[test]
+    fn s23_draw_uniform_staging_enforces_max_slots_and_custom_alignment() {
+        use super::{align_uniform_stride, DrawUniformStaging, Uniforms};
+        use glam::Mat4;
+
+        let stride_512 = align_uniform_stride(std::mem::size_of::<Uniforms>(), 512);
+        assert_eq!(stride_512 % 512, 0);
+        assert!(stride_512 as usize >= std::mem::size_of::<Uniforms>());
+
+        let mut staging = DrawUniformStaging::with_max_slots(512, 2, 3);
+        let u = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(staging.push(&u), Some(0));
+        assert_eq!(staging.push(&u), Some(stride_512));
+        assert_eq!(staging.push(&u), Some(stride_512 * 2));
+        let len_at_cap = staging.bytes().len();
+        assert_eq!(staging.push(&u), None);
+        assert_eq!(staging.slot_count(), 3);
+        assert_eq!(staging.bytes().len(), len_at_cap);
+    }
+}
