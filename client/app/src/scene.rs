@@ -2930,7 +2930,13 @@ fn create_srgb_texture_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: material_pbs_buffer.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: material_pbs_buffer,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(std::mem::size_of::<
+                        crate::material::MaterialPbsUniform,
+                    >() as u64),
+                }),
             },
         ],
     }))
@@ -2994,28 +3000,25 @@ pub struct SceneGpu {
     base_color_sampler: wgpu::Sampler,
     /// 1×1 white sRGB fallback bind group for untextured meshes / floor / boxes (R0-2).
     default_white_bg: wgpu::BindGroup,
-    /// Standard PBS material uniform buffer (`@group(1) @binding(2)`, R1-2).
-    material_pbs_gpu: crate::material::MaterialPbsGpu,
+    /// Per-entity dynamic-offset PBS & Toon material uniform table (S18).
+    material_table: crate::material::MaterialTableGpu,
     /// Standard Toon (lilToon core) pipeline & backface-extruded Outline pipeline (R1-3).
     /// Shares `@group(0)` and `@group(2)` (`FrameLights`) with the PBS `pipeline`.
-    #[allow(dead_code)] // Dispatched per-entity when Material component lands in R1-4.
     toon_pipeline: wgpu::RenderPipeline,
-    #[allow(dead_code)] // Dispatched per-entity when Material component lands in R1-4.
     toon_outline_pipeline: wgpu::RenderPipeline,
-    #[allow(dead_code)] // Used for per-mesh Toon material bind groups in R1-4.
+    #[allow(dead_code)] // Used for per-mesh Toon material bind groups.
     toon_material_bgl: wgpu::BindGroupLayout,
-    #[allow(dead_code)] // Updated via `upload()` in R1-4 Inspector/Material sync.
-    material_toon_gpu: crate::material::MaterialToonGpu,
-    #[allow(dead_code)] // Default Toon bind group (1x1 white baseColor + MatCap).
+    /// Default Toon bind group (1x1 white baseColor + MatCap + dynamic Toon uniform buffer).
     toon_default_bg: wgpu::BindGroup,
     /// Unified `@group(2)` FrameLights GPU buffers & bind group (R1-1).
     frame_lights_gpu: crate::lighting::FrameLightsGpu,
-    /// Active world shader mode (`0 = PBS`, `1 = Toon + Outline`; R1-5).
-    active_shader_kind: u32,
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
     epoch_entity_pack: HashMap<u32, u32>,
     /// Reusable per-frame buffer for active SoftLease co-editing presence outlines (S10).
     coedit_presence_buf: Mutex<HashMap<u32, crate::soft_lease_hint::CoeditPresenceKind>>,
+    /// Reusable per-pass PBS / Toon box draw buckets (zero per-frame Vec alloc · S18).
+    #[allow(clippy::type_complexity)]
+    box_draw_buckets: Mutex<(Vec<(usize, u32, f32)>, Vec<(usize, u32, f32)>)>,
 }
 
 impl SceneGpu {
@@ -3081,7 +3084,7 @@ impl SceneGpu {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
+                        has_dynamic_offset: true,
                         min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
                             crate::material::MaterialPbsUniform,
                         >()
@@ -3092,11 +3095,7 @@ impl SceneGpu {
             ],
         });
 
-        let material_pbs_gpu = crate::material::MaterialPbsGpu::new(
-            &device,
-            &queue,
-            crate::material::MaterialPbsUniform::default(),
-        );
+        let material_table = crate::material::MaterialTableGpu::new(&device, &queue);
 
         let base_color_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("world-base-color-sampler"),
@@ -3114,7 +3113,7 @@ impl SceneGpu {
             &queue,
             &material_bgl,
             &base_color_sampler,
-            &material_pbs_gpu.buffer,
+            &material_table.pbs_buffer,
             1,
             1,
             &[255, 255, 255, 255],
@@ -3208,7 +3207,7 @@ impl SceneGpu {
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
+                        has_dynamic_offset: true,
                         min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
                             crate::material::MaterialToonUniform,
                         >()
@@ -3228,12 +3227,6 @@ impl SceneGpu {
                 },
             ],
         });
-
-        let material_toon_gpu = crate::material::MaterialToonGpu::new(
-            &device,
-            &queue,
-            crate::material::MaterialToonUniform::default(),
-        );
 
         let toon_white_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("toon-default-white-tex"),
@@ -3283,7 +3276,13 @@ impl SceneGpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: material_toon_gpu.buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &material_table.toon_buffer,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(std::mem::size_of::<
+                            crate::material::MaterialToonUniform,
+                        >() as u64),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -3399,7 +3398,7 @@ impl SceneGpu {
                     &queue,
                     &material_bgl,
                     &base_color_sampler,
-                    &material_pbs_gpu.buffer,
+                    &material_table.pbs_buffer,
                     img.width,
                     img.height,
                     &img.pixels,
@@ -3564,16 +3563,15 @@ impl SceneGpu {
             material_bgl,
             base_color_sampler,
             default_white_bg,
-            material_pbs_gpu,
+            material_table,
             toon_pipeline,
             toon_outline_pipeline,
             toon_material_bgl,
-            material_toon_gpu,
             toon_default_bg,
             frame_lights_gpu,
-            active_shader_kind: 0,
             epoch_entity_pack: HashMap::new(),
             coedit_presence_buf: Mutex::new(HashMap::new()),
+            box_draw_buckets: Mutex::new((Vec::new(), Vec::new())),
         })
     }
 
@@ -3622,7 +3620,7 @@ impl SceneGpu {
                     &self.queue,
                     &self.material_bgl,
                     &self.base_color_sampler,
-                    &self.material_pbs_gpu.buffer,
+                    &self.material_table.pbs_buffer,
                     img.width,
                     img.height,
                     &img.pixels,
@@ -3826,38 +3824,25 @@ impl SceneGpu {
         }
     }
 
-    /// Apply Material / Light parameters from the frozen per-frame [`FrameViewPair`] to GPU buffers (S7).
+    /// Apply Per-Entity Material / Light parameters from the frozen per-frame [`FrameViewPair`]
+    /// to GPU buffers (S7 / S18).
     ///
+    /// Material table rebuild & upload is skipped when the scene generation is unchanged.
     /// Updates GPU uniform/storage buffers via `queue.write_buffer` only (no PSO rebuild).
     pub fn apply_frame_material_light(&mut self, frame: &crate::spatial_lens::FrameViewPair) {
-        use alchemy_protocol::edit_field_id;
-        use alchemy_shared_sim::{ComponentKind, PropValue};
+        self.apply_frame_material_light_with_overlay(frame, None, None);
+    }
 
-        let mut shader_kind: u32 = 0;
-        let mut metallic: f32 = 0.0;
-        let mut roughness: f32 = 0.5;
-        for comp in frame.scene.components_of_kind(ComponentKind::Material) {
-            if !comp.enabled || !frame.scene.is_live(comp.owner) {
-                continue;
-            }
-            if let Some(PropValue::U32(s)) = comp.property(edit_field_id::MATERIAL_SHADER) {
-                shader_kind = *s;
-            }
-            if let Some(PropValue::F32(m)) = comp.property(edit_field_id::MATERIAL_METALLIC) {
-                metallic = *m;
-            }
-            if let Some(PropValue::F32(r)) = comp.property(edit_field_id::MATERIAL_ROUGHNESS) {
-                roughness = *r;
-            }
-            break;
-        }
-        self.active_shader_kind = shader_kind;
-
-        let pbs = crate::material::MaterialPbsUniform {
-            pbr_params: [metallic, roughness, 1.0, 1.0],
-            ..Default::default()
-        };
-        self.material_pbs_gpu.upload(&self.queue, pbs);
+    /// Same as [`Self::apply_frame_material_light`], also folding uncommitted `pending` / `draft`
+    /// material edits for 0-latency local preview (S18).
+    pub fn apply_frame_material_light_with_overlay(
+        &mut self,
+        frame: &crate::spatial_lens::FrameViewPair,
+        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+    ) {
+        self.material_table
+            .upload_if_dirty(&self.queue, &frame.scene, pending, draft);
 
         let mut lights = crate::lighting::FrameLightsPacker::new_default();
         lights.pack_from_frame(frame);
@@ -3898,12 +3883,7 @@ impl SceneGpu {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            let use_toon = self.active_shader_kind == 1;
-            pass.set_pipeline(if use_toon {
-                &self.toon_pipeline
-            } else {
-                &self.pipeline
-            });
+            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(2, &self.frame_lights_gpu.bind_group, &[]);
 
             let view_proj = proj * view;
@@ -3941,15 +3921,7 @@ impl SceneGpu {
                     bytemuck::bytes_of(&floor_uniforms),
                 );
                 pass.set_bind_group(0, &self.floor_bind_group, &[]);
-                pass.set_bind_group(
-                    1,
-                    if use_toon {
-                        &self.toon_default_bg
-                    } else {
-                        &self.default_white_bg
-                    },
-                    &[],
-                );
+                pass.set_bind_group(1, &self.default_white_bg, &[0]);
                 pass.set_vertex_buffer(0, self.floor_vertex_buffer.slice(..));
                 pass.set_index_buffer(self.floor_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.floor_index_count, 0, 0..1);
@@ -4061,10 +4033,17 @@ impl SceneGpu {
                         0,
                         bytemuck::bytes_of(&mesh_uniforms),
                     );
+                    let (entity_is_toon, mat_offset) =
+                        self.material_table.resolve_entity_offset(id);
+                    pass.set_pipeline(if entity_is_toon {
+                        &self.toon_pipeline
+                    } else {
+                        &self.pipeline
+                    });
                     pass.set_bind_group(0, &self.mesh_bind_groups[slot], &[]);
                     pass.set_bind_group(
                         1,
-                        if use_toon {
+                        if entity_is_toon {
                             &self.toon_default_bg
                         } else if use_proxy_box {
                             &self.default_white_bg
@@ -4074,7 +4053,7 @@ impl SceneGpu {
                                 .as_ref()
                                 .unwrap_or(&self.default_white_bg)
                         },
-                        &[],
+                        &[mat_offset],
                     );
                     let draw_index_count = if use_proxy_box {
                         pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
@@ -4092,31 +4071,11 @@ impl SceneGpu {
                         gpu_mesh.index_count
                     };
                     pass.draw_indexed(0..draw_index_count, 0, 0..1);
-                    if use_toon || presence_mode > 0.5 {
-                        if !use_toon {
-                            pass.set_bind_group(1, &self.toon_default_bg, &[]);
-                        }
+                    if entity_is_toon || presence_mode > 0.5 {
+                        let outline_offset = if entity_is_toon { mat_offset } else { 0 };
+                        pass.set_bind_group(1, &self.toon_default_bg, &[outline_offset]);
                         pass.set_pipeline(&self.toon_outline_pipeline);
                         pass.draw_indexed(0..draw_index_count, 0, 0..1);
-                        pass.set_pipeline(if use_toon {
-                            &self.toon_pipeline
-                        } else {
-                            &self.pipeline
-                        });
-                        if !use_toon {
-                            pass.set_bind_group(
-                                1,
-                                if use_proxy_box {
-                                    &self.default_white_bg
-                                } else {
-                                    gpu_mesh
-                                        .base_color_bg
-                                        .as_ref()
-                                        .unwrap_or(&self.default_white_bg)
-                                },
-                                &[],
-                            );
-                        }
                     }
                     slot += 1;
                 }
@@ -4155,21 +4114,20 @@ impl SceneGpu {
                     (boxes, remotes)
                 })
                 .unwrap_or_default();
-            pass.set_bind_group(
-                1,
-                if use_toon {
-                    &self.toon_default_bg
-                } else {
-                    &self.default_white_bg
-                },
-                &[],
-            );
             pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
             pass.set_index_buffer(self.box_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             // Reserve UBO slots for remotes drawn this frame (wire entity count; local excluded).
             let remote_reserve = remotes.len().min(BOX_DRAW_SLOTS);
             let box_slots = BOX_DRAW_SLOTS.saturating_sub(remote_reserve);
             let identity_rot = glam::Quat::IDENTITY;
+            // S18: partition boxes into PBS / Toon buckets so pipeline switches are minimized (<= 2).
+            let mut buckets_guard = self
+                .box_draw_buckets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let (ref mut pbs_boxes, ref mut toon_boxes) = *buckets_guard;
+            pbs_boxes.clear();
+            toon_boxes.clear();
             // Slot advances only on accepted draws so skipped unsafe poses do not burn capacity.
             let mut box_slot = 0usize;
             for (id, wire) in boxes {
@@ -4214,25 +4172,50 @@ impl SceneGpu {
                     0,
                     bytemuck::bytes_of(&box_uniforms),
                 );
-                pass.set_bind_group(0, &self.box_bind_groups[box_slot], &[]);
-                pass.draw_indexed(0..self.box_index_count, 0, 0..1);
-                if use_toon || presence_mode > 0.5 {
-                    if !use_toon {
-                        pass.set_bind_group(1, &self.toon_default_bg, &[]);
-                    }
-                    pass.set_pipeline(&self.toon_outline_pipeline);
-                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
-                    pass.set_pipeline(if use_toon {
-                        &self.toon_pipeline
-                    } else {
-                        &self.pipeline
-                    });
-                    if !use_toon {
-                        pass.set_bind_group(1, &self.default_white_bg, &[]);
-                    }
+                let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
+                if entity_is_toon {
+                    toon_boxes.push((box_slot, mat_offset, presence_mode));
+                } else {
+                    pbs_boxes.push((box_slot, mat_offset, presence_mode));
                 }
                 box_slot += 1;
             }
+            if !pbs_boxes.is_empty() {
+                pass.set_pipeline(&self.pipeline);
+                for &(slot_idx, mat_offset, _) in pbs_boxes.iter() {
+                    pass.set_bind_group(0, &self.box_bind_groups[slot_idx], &[]);
+                    pass.set_bind_group(1, &self.default_white_bg, &[mat_offset]);
+                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                }
+                let mut outline_bound = false;
+                for &(slot_idx, _, presence_mode) in pbs_boxes.iter() {
+                    if presence_mode > 0.5 {
+                        if !outline_bound {
+                            pass.set_pipeline(&self.toon_outline_pipeline);
+                            pass.set_bind_group(1, &self.toon_default_bg, &[0]);
+                            outline_bound = true;
+                        }
+                        pass.set_bind_group(0, &self.box_bind_groups[slot_idx], &[]);
+                        pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                    }
+                }
+            }
+            if !toon_boxes.is_empty() {
+                pass.set_pipeline(&self.toon_pipeline);
+                for &(slot_idx, mat_offset, _) in toon_boxes.iter() {
+                    pass.set_bind_group(0, &self.box_bind_groups[slot_idx], &[]);
+                    pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
+                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                }
+                pass.set_pipeline(&self.toon_outline_pipeline);
+                for &(slot_idx, mat_offset, _) in toon_boxes.iter() {
+                    pass.set_bind_group(0, &self.box_bind_groups[slot_idx], &[]);
+                    pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
+                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                }
+            }
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(1, &self.default_white_bg, &[0]);
             // Remote players: reuse box mesh + last UBO slots.
             // Display TRS (same gate as boxes) so epoch/prediction match what is drawn.
             let mut remote_drawn = 0usize;

@@ -113,10 +113,12 @@ impl MaterialPbsUniform {
 }
 
 /// GPU uniform buffer holding `MaterialPbsUniform` (updated without PSO rebuild).
+#[allow(dead_code)] // Superseded by MaterialTableGpu in S18; kept for standalone buffer callers.
 pub struct MaterialPbsGpu {
     pub buffer: wgpu::Buffer,
 }
 
+#[allow(dead_code)]
 impl MaterialPbsGpu {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, initial: MaterialPbsUniform) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -275,6 +277,7 @@ pub struct MaterialToonGpu {
     pub buffer: wgpu::Buffer,
 }
 
+#[allow(dead_code)]
 impl MaterialToonGpu {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, initial: MaterialToonUniform) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -293,6 +296,376 @@ impl MaterialToonGpu {
     pub fn upload(&self, queue: &wgpu::Queue, params: MaterialToonUniform) {
         let sanitized = params.sanitized();
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&sanitized));
+    }
+}
+
+/// Maximum per-entity material slots per shader kind (slot 0 = default material · S18).
+pub const MAX_MATERIAL_SLOTS: usize = 256;
+
+/// Resolved shader pipeline and uniform slot for a single entity (S18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityMaterialSlot {
+    /// Standard Cook-Torrance PBS pipeline (`slot` into `pbs_slots`).
+    Pbs(u32),
+    /// Toon (lilToon core) pipeline (`slot` into `toon_slots`).
+    Toon(u32),
+}
+
+impl Default for EntityMaterialSlot {
+    fn default() -> Self {
+        Self::Pbs(0)
+    }
+}
+
+/// Snapshot key used to skip material table rebuild & GPU upload when nothing changed (S18).
+///
+/// Tracks `(scene_ptr, mutation_rev)` for the frozen `Arc<SceneStore>` snapshot alongside
+/// `pending_rev` and the active scalar draft. Because `SceneStoreSnapshot` holds the live
+/// `Arc<SceneStore>` across steady frames, pointer equality + `mutation_rev` detects both
+/// in-place mutations and full snapshot replacements without hashing the store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MaterialSyncKey {
+    scene_ptr: usize,
+    mutation_rev: u64,
+    pending_rev: u64,
+    draft_entity: u32,
+    draft_comp: u64,
+    draft_field: u32,
+    draft_value_bits: u32,
+}
+
+impl MaterialSyncKey {
+    fn from_inputs(
+        scene: &alchemy_shared_sim::SceneStore,
+        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+    ) -> Self {
+        let (draft_entity, draft_comp, draft_field, draft_value_bits) = match draft {
+            Some(crate::spatial_lens::frame_view::InspectorDraft::Scalar {
+                entity_id,
+                component_id: Some(cid),
+                field_id,
+                current_value,
+                ..
+            }) => (*entity_id, *cid, *field_id, current_value.to_bits()),
+            _ => (0, 0, 0, 0),
+        };
+        Self {
+            scene_ptr: scene as *const _ as usize,
+            mutation_rev: scene.mutation_rev(),
+            pending_rev: pending.map_or(0, |p| p.revision()),
+            draft_entity,
+            draft_comp,
+            draft_field,
+            draft_value_bits,
+        }
+    }
+}
+
+/// CPU-side per-entity material table (PBS + Toon, deterministic last-wins per entity · S18).
+///
+/// Guarantees:
+/// - Slot 0 of both `pbs_slots` and `toon_slots` is always the sanitized default material.
+/// - When multiple enabled `Material` components are attached to the same live entity,
+///   the one with the largest [`alchemy_shared_sim::ComponentId`] wins deterministically.
+/// - [`Self::sync_from_scene`] returns `false` and performs zero work when the scene
+///   generation, pending overlay revision, and active draft are unchanged.
+pub struct MaterialTableCpu {
+    last_key: Option<MaterialSyncKey>,
+    pbs_slots: Vec<MaterialPbsUniform>,
+    toon_slots: Vec<MaterialToonUniform>,
+    entity_slots: std::collections::HashMap<u32, EntityMaterialSlot>,
+    /// Reusable scratch buffers to avoid allocations during drag-scrub rebuilds (S18).
+    scratch_winning: std::collections::HashMap<u32, u64>,
+    scratch_owners: Vec<u32>,
+    rebuild_count: u64,
+}
+
+impl Default for MaterialTableCpu {
+    fn default() -> Self {
+        Self {
+            last_key: None,
+            pbs_slots: vec![MaterialPbsUniform::default()],
+            toon_slots: vec![MaterialToonUniform::default()],
+            entity_slots: std::collections::HashMap::new(),
+            scratch_winning: std::collections::HashMap::new(),
+            scratch_owners: Vec::new(),
+            rebuild_count: 0,
+        }
+    }
+}
+
+impl MaterialTableCpu {
+    /// Resolve the material slot for `entity_id` (defaults to `Pbs(0)` when unassigned).
+    #[inline]
+    pub fn resolve_entity(&self, entity_id: u32) -> EntityMaterialSlot {
+        self.entity_slots
+            .get(&entity_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[inline]
+    pub fn pbs_slots(&self) -> &[MaterialPbsUniform] {
+        &self.pbs_slots
+    }
+
+    #[inline]
+    pub fn toon_slots(&self) -> &[MaterialToonUniform] {
+        &self.toon_slots
+    }
+
+    #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn rebuild_count(&self) -> u64 {
+        self.rebuild_count
+    }
+
+    /// Rebuild slots from `scene` (+ optional uncommitted `pending` / `draft` overlay)
+    /// only when inputs changed. Returns `true` if a GPU upload is required.
+    pub fn sync_from_scene(
+        &mut self,
+        scene: &alchemy_shared_sim::SceneStore,
+        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+    ) -> bool {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{lookup_field_spec, ComponentKind, PropValue};
+
+        let key = MaterialSyncKey::from_inputs(scene, pending, draft);
+        if self.last_key == Some(key) {
+            return false;
+        }
+        self.last_key = Some(key);
+        self.rebuild_count = self.rebuild_count.wrapping_add(1);
+
+        self.pbs_slots.clear();
+        self.pbs_slots.push(MaterialPbsUniform::default());
+        self.toon_slots.clear();
+        self.toon_slots.push(MaterialToonUniform::default());
+        self.entity_slots.clear();
+
+        let empty_pending = crate::pending_edits::PendingEditOverlay::default();
+        let pending_ref = pending.unwrap_or(&empty_pending);
+
+        let spec_shader = lookup_field_spec(edit_field_id::MATERIAL_SHADER);
+        let spec_metallic = lookup_field_spec(edit_field_id::MATERIAL_METALLIC);
+        let spec_roughness = lookup_field_spec(edit_field_id::MATERIAL_ROUGHNESS);
+        let spec_emissive = lookup_field_spec(edit_field_id::MATERIAL_EMISSIVE_RGBA);
+
+        // `components_of_kind(Material)` yields attached components in ascending ComponentId order.
+        // Pick the last enabled component per live entity deterministically (reusing scratch buffers).
+        self.scratch_winning.clear();
+        for comp in scene.components_of_kind(ComponentKind::Material) {
+            if !comp.enabled || !scene.is_live(comp.owner) {
+                continue;
+            }
+            self.scratch_winning.insert(comp.owner, comp.id);
+        }
+
+        // Sort owners ascending so slot assignment is deterministic across runs/peers.
+        self.scratch_owners.clear();
+        self.scratch_owners
+            .extend(self.scratch_winning.keys().copied());
+        self.scratch_owners.sort_unstable();
+
+        for i in 0..self.scratch_owners.len() {
+            let owner = self.scratch_owners[i];
+            let cid = self.scratch_winning[&owner];
+            let shader_kind = match spec_shader.map(|spec| {
+                crate::spatial_lens::frame_view::resolve_component_field(
+                    scene,
+                    pending_ref,
+                    draft,
+                    owner,
+                    cid,
+                    spec,
+                )
+            }) {
+                Some(PropValue::U32(s)) => s,
+                _ => 0,
+            };
+            let metallic = match spec_metallic.map(|spec| {
+                crate::spatial_lens::frame_view::resolve_component_field(
+                    scene,
+                    pending_ref,
+                    draft,
+                    owner,
+                    cid,
+                    spec,
+                )
+            }) {
+                Some(PropValue::F32(m)) => m,
+                _ => 0.0,
+            };
+            let roughness = match spec_roughness.map(|spec| {
+                crate::spatial_lens::frame_view::resolve_component_field(
+                    scene,
+                    pending_ref,
+                    draft,
+                    owner,
+                    cid,
+                    spec,
+                )
+            }) {
+                Some(PropValue::F32(r)) => r,
+                _ => 0.5,
+            };
+            let emissive_rgba = match spec_emissive.map(|spec| {
+                crate::spatial_lens::frame_view::resolve_component_field(
+                    scene,
+                    pending_ref,
+                    draft,
+                    owner,
+                    cid,
+                    spec,
+                )
+            }) {
+                Some(PropValue::F32x4(e)) => e,
+                _ => [0.0, 0.0, 0.0, 0.0],
+            };
+            // `emissive_rgba[3] > 0` acts as an HDR intensity multiplier; `0` means
+            // "unscaled RGB" so RGB-only emissive writes still illuminate as expected.
+            let emissive_scale = if emissive_rgba[3].is_finite() && emissive_rgba[3] > 0.0 {
+                emissive_rgba[3]
+            } else {
+                1.0
+            };
+            let emissive_factor = [
+                emissive_rgba[0] * emissive_scale,
+                emissive_rgba[1] * emissive_scale,
+                emissive_rgba[2] * emissive_scale,
+                0.0,
+            ];
+            let base_color_factor = scene.node_color_rgba(owner).unwrap_or([1.0, 1.0, 1.0, 1.0]);
+
+            if shader_kind == 1 {
+                if self.toon_slots.len() < MAX_MATERIAL_SLOTS {
+                    let slot = self.toon_slots.len() as u32;
+                    let toon = MaterialToonUniform {
+                        base_color_factor,
+                        emissive_factor,
+                        ..Default::default()
+                    }
+                    .sanitized();
+                    self.toon_slots.push(toon);
+                    self.entity_slots
+                        .insert(owner, EntityMaterialSlot::Toon(slot));
+                } else {
+                    self.entity_slots.insert(owner, EntityMaterialSlot::Toon(0));
+                }
+            } else if self.pbs_slots.len() < MAX_MATERIAL_SLOTS {
+                let slot = self.pbs_slots.len() as u32;
+                let pbs = MaterialPbsUniform {
+                    base_color_factor,
+                    emissive_factor,
+                    pbr_params: [metallic, roughness, 1.0, 1.0],
+                }
+                .sanitized();
+                self.pbs_slots.push(pbs);
+                self.entity_slots
+                    .insert(owner, EntityMaterialSlot::Pbs(slot));
+            } else {
+                self.entity_slots.insert(owner, EntityMaterialSlot::Pbs(0));
+            }
+        }
+
+        true
+    }
+}
+
+/// GPU dynamic-offset uniform table for per-entity PBS & Toon materials (S18).
+pub struct MaterialTableGpu {
+    pub pbs_buffer: wgpu::Buffer,
+    pub toon_buffer: wgpu::Buffer,
+    stride: u32,
+    staging_bytes: Vec<u8>,
+    pub cpu: MaterialTableCpu,
+}
+
+impl MaterialTableGpu {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let align = device.limits().min_uniform_buffer_offset_alignment.max(256);
+        let max_size = std::mem::size_of::<MaterialPbsUniform>()
+            .max(std::mem::size_of::<MaterialToonUniform>()) as u32;
+        let stride = max_size.div_ceil(align) * align;
+        let total_bytes = (MAX_MATERIAL_SLOTS as u64) * (stride as u64);
+
+        let pbs_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("material-pbs-dynamic-table"),
+            size: total_bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let toon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("material-toon-dynamic-table"),
+            size: total_bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let table = Self {
+            pbs_buffer,
+            toon_buffer,
+            stride,
+            staging_bytes: Vec::new(),
+            cpu: MaterialTableCpu::default(),
+        };
+        // Seed slot 0 defaults immediately.
+        let pbs0 = MaterialPbsUniform::default().sanitized();
+        let toon0 = MaterialToonUniform::default().sanitized();
+        queue.write_buffer(&table.pbs_buffer, 0, bytemuck::bytes_of(&pbs0));
+        queue.write_buffer(&table.toon_buffer, 0, bytemuck::bytes_of(&toon0));
+        table
+    }
+
+    /// Sync from `scene` (+ optional overlays) and upload in batched `write_buffer` calls
+    /// only when dirty (S18).
+    pub fn upload_if_dirty(
+        &mut self,
+        queue: &wgpu::Queue,
+        scene: &alchemy_shared_sim::SceneStore,
+        pending: Option<&crate::pending_edits::PendingEditOverlay>,
+        draft: Option<&crate::spatial_lens::frame_view::InspectorDraft>,
+    ) -> bool {
+        if !self.cpu.sync_from_scene(scene, pending, draft) {
+            return false;
+        }
+        let stride = self.stride as usize;
+        let pbs_slots = self.cpu.pbs_slots();
+        if pbs_slots.len() > 1 {
+            let count = pbs_slots.len() - 1;
+            self.staging_bytes.clear();
+            self.staging_bytes.resize(count * stride, 0);
+            for (idx, pbs) in pbs_slots[1..].iter().enumerate() {
+                let bytes = bytemuck::bytes_of(pbs);
+                let dst = idx * stride;
+                self.staging_bytes[dst..dst + bytes.len()].copy_from_slice(bytes);
+            }
+            queue.write_buffer(&self.pbs_buffer, stride as u64, &self.staging_bytes);
+        }
+        let toon_slots = self.cpu.toon_slots();
+        if toon_slots.len() > 1 {
+            let count = toon_slots.len() - 1;
+            self.staging_bytes.clear();
+            self.staging_bytes.resize(count * stride, 0);
+            for (idx, toon) in toon_slots[1..].iter().enumerate() {
+                let bytes = bytemuck::bytes_of(toon);
+                let dst = idx * stride;
+                self.staging_bytes[dst..dst + bytes.len()].copy_from_slice(bytes);
+            }
+            queue.write_buffer(&self.toon_buffer, stride as u64, &self.staging_bytes);
+        }
+        true
+    }
+
+    /// Return `(is_toon, dynamic_offset_bytes)` for `entity_id`.
+    #[inline]
+    pub fn resolve_entity_offset(&self, entity_id: u32) -> (bool, u32) {
+        match self.cpu.resolve_entity(entity_id) {
+            EntityMaterialSlot::Pbs(slot) => (false, slot * self.stride),
+            EntityMaterialSlot::Toon(slot) => (true, slot * self.stride),
+        }
     }
 }
 
@@ -395,5 +768,157 @@ mod tests {
         assert_eq!(nan_toon.rim_color[3], 4.0);
         assert_eq!(nan_toon.outline_color[3], 0.0);
         assert_eq!(nan_toon.toon_params, [0.0, 0.08, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn s18_per_entity_pbs_metal_and_toon_emissive_coexist_independently() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(10, None));
+        assert!(store.seed_node(20, None));
+        assert!(store.seed_node(30, None)); // no material -> default PBS slot 0
+
+        // Entity 10: PBS metallic sphere (high metallic, low roughness).
+        store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 1),
+            component_id: 100,
+            owner: 10,
+            kind: ComponentKind::Material,
+        });
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(2, 1),
+            component_id: 100,
+            prop_key: edit_field_id::MATERIAL_SHADER,
+            value: PropValue::U32(0),
+        });
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(3, 1),
+            component_id: 100,
+            prop_key: edit_field_id::MATERIAL_METALLIC,
+            value: PropValue::F32(0.95),
+        });
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(4, 1),
+            component_id: 100,
+            prop_key: edit_field_id::MATERIAL_ROUGHNESS,
+            value: PropValue::F32(0.08),
+        });
+
+        // Entity 20: Toon emissive box (shader=1, high emissive).
+        store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(5, 1),
+            component_id: 200,
+            owner: 20,
+            kind: ComponentKind::Material,
+        });
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(6, 1),
+            component_id: 200,
+            prop_key: edit_field_id::MATERIAL_SHADER,
+            value: PropValue::U32(1),
+        });
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(7, 1),
+            component_id: 200,
+            prop_key: edit_field_id::MATERIAL_EMISSIVE_RGBA,
+            value: PropValue::F32x4([0.2, 0.8, 1.0, 3.0]),
+        });
+
+        let mut table = MaterialTableCpu::default();
+        assert!(table.sync_from_scene(&store, None, None));
+
+        let EntityMaterialSlot::Pbs(pbs_slot) = table.resolve_entity(10) else {
+            panic!("entity 10 must resolve to PBS");
+        };
+        assert_ne!(pbs_slot, 0);
+        let pbs = table.pbs_slots()[pbs_slot as usize];
+        assert!((pbs.pbr_params[0] - 0.95).abs() < 1e-5);
+        assert!((pbs.pbr_params[1] - 0.08).abs() < 1e-5);
+
+        let EntityMaterialSlot::Toon(toon_slot) = table.resolve_entity(20) else {
+            panic!("entity 20 must resolve to Toon");
+        };
+        assert_ne!(toon_slot, 0);
+        let toon = table.toon_slots()[toon_slot as usize];
+        assert!((toon.emissive_factor[0] - 0.6).abs() < 1e-5);
+        assert!((toon.emissive_factor[1] - 2.4).abs() < 1e-5);
+        assert!((toon.emissive_factor[2] - 3.0).abs() < 1e-5);
+
+        // Unassigned entity uses default PBS slot 0.
+        assert_eq!(table.resolve_entity(30), EntityMaterialSlot::Pbs(0));
+    }
+
+    #[test]
+    fn s18_unchanged_scene_generation_skips_material_rebuild() {
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(1, None));
+        store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 1),
+            component_id: 10,
+            owner: 1,
+            kind: ComponentKind::Material,
+        });
+
+        let mut table = MaterialTableCpu::default();
+        assert!(table.sync_from_scene(&store, None, None));
+        assert_eq!(table.rebuild_count(), 1);
+
+        // Repeated calls with unchanged scene must skip rebuild & GPU upload.
+        for _ in 0..10 {
+            assert!(!table.sync_from_scene(&store, None, None));
+        }
+        assert_eq!(table.rebuild_count(), 1);
+    }
+
+    #[test]
+    fn s18_draft_and_pending_preview_apply_and_rollback_on_reject() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(1, None));
+        store.apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 1),
+            component_id: 10,
+            owner: 1,
+            kind: ComponentKind::Material,
+        });
+        store.apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(2, 1),
+            component_id: 10,
+            prop_key: edit_field_id::MATERIAL_METALLIC,
+            value: PropValue::F32(0.1),
+        });
+
+        let mut table = MaterialTableCpu::default();
+        let mut pending = crate::pending_edits::PendingEditOverlay::default();
+        pending.push(
+            99,
+            crate::pending_edits::PendingEditOp::SetComponentField {
+                entity_id: 1,
+                component_id: 10,
+                field_id: edit_field_id::MATERIAL_METALLIC,
+                value: PropValue::F32(0.85),
+            },
+        );
+
+        // Pending edit reflects immediately.
+        assert!(table.sync_from_scene(&store, Some(&pending), None));
+        let EntityMaterialSlot::Pbs(slot) = table.resolve_entity(1) else {
+            panic!("expected PBS");
+        };
+        assert!((table.pbs_slots()[slot as usize].pbr_params[0] - 0.85).abs() < 1e-5);
+
+        // Reject removes pending entry -> automatically reverts to committed 0.1.
+        assert!(pending.remove(99));
+        assert!(table.sync_from_scene(&store, Some(&pending), None));
+        let EntityMaterialSlot::Pbs(slot2) = table.resolve_entity(1) else {
+            panic!("expected PBS");
+        };
+        assert!((table.pbs_slots()[slot2 as usize].pbr_params[0] - 0.1).abs() < 1e-5);
     }
 }
