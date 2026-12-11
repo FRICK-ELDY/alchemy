@@ -1,4 +1,4 @@
-//! Platform-independent client core logic (S21).
+//! Platform-independent client core logic (S21 / S27).
 //!
 //! # Guarantees
 //! - `#![forbid(unsafe_code)]`
@@ -12,7 +12,24 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod lighting;
+pub mod material;
+pub mod pending_edits;
 pub mod transport;
+pub mod undo_stack;
 
 pub use clock::{Clock, ManualClock};
+pub use lighting::{
+    GpuPunctualLight, WorldLightsUniform, AMBIENT_MODE_FLAT, AMBIENT_MODE_HEMISPHERE,
+    LIGHT_KIND_POINT, LIGHT_KIND_SPOT, MAX_PUNCTUAL_LIGHTS,
+};
+pub use material::{
+    MaterialPbsUniform, MaterialToonUniform, MAX_EMISSIVE, MAX_OUTLINE_WIDTH, MIN_ROUGHNESS,
+    MIN_SHADE_BLUR,
+};
+pub use pending_edits::{PendingEditOp, PendingEditOverlay, MAX_PENDING_EDITS};
 pub use transport::{SpaceTransport, SubscriptionId, TransportError};
+pub use undo_stack::{
+    allocate_undo_component_id, UndoDispatchPlan, UndoFlightKind, UndoRecord, UndoStack,
+    DEFAULT_MAX_DEPTH,
+};

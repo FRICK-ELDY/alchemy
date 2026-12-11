@@ -1,0 +1,887 @@
+use super::*;
+use crate::epoch_view::sync_topology_flat_roots;
+use crate::lighting::FrameLightsPacker;
+use alchemy_protocol::edit_field_id;
+use alchemy_shared_sim::tape::{EpochSheet, WorldTransformf64};
+use alchemy_shared_sim::{CrdtOp, OpTimestamp, SceneStore};
+
+fn epoch_with_one_row() -> EpochViewState {
+    let state = EpochViewState::new();
+    {
+        let mut live = EpochSheet::with_capacity(2);
+        let a = live.alloc_row();
+        live.owner_scope[a.row_id as usize] = 42;
+        live.set_transform(a.row_id, WorldTransformf64::identity_at([1.25, 2.5, -3.0]))
+            .unwrap();
+        state
+            .snapshots
+            .publish_arcs(Arc::new(live.clone()), Arc::new(live), 1);
+    }
+    sync_topology_flat_roots(&state);
+    state
+}
+
+fn frame_with_entity(entity_id: u32) -> FrameViewPair {
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(entity_id, None));
+    FrameViewPair::new(None, Arc::new(store))
+}
+
+#[test]
+fn initial_state_is_blank_until_home_clicked_and_clear_resets() {
+    let epoch = epoch_with_one_row();
+    let frame = frame_with_entity(42);
+    let pending = PendingEditOverlay::default();
+    let mut state = SpatialLensState {
+        visible: true,
+        ..Default::default()
+    };
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+
+    // Initially blank: no hierarchy rows, no selected object fields.
+    let n0 = pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert_eq!(n0, 0);
+    assert!(!prims.iter().any(|p| p.binding_id == hierarchy_binding(0)));
+    assert!(!prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
+
+    // Open Root -> hierarchy row 0 appears.
+    let (consumed, act) =
+        state.handle_click_with_frame(INSPECT_ACTION_OPEN_ROOT, &frame, &pending, &epoch);
+    assert!(consumed && act.is_none());
+    let n1 = pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert_eq!(n1, 1);
+    assert!(prims.iter().any(|p| p.binding_id == hierarchy_binding(0)));
+
+    // Select hierarchy row 0 -> selected_entity_id = Some(42).
+    let (consumed, act) =
+        state.handle_click_with_frame(hierarchy_binding(0), &frame, &pending, &epoch);
+    assert!(consumed && act.is_none());
+    assert_eq!(state.selected_entity_id, Some(42));
+    pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert!(prims.iter().any(|p| p.binding_id == INSPECT_FIELD_POS_X));
+
+    // Clear hierarchy resets selection and closes root.
+    let (consumed, _) =
+        state.handle_click_with_frame(INSPECT_ACTION_CLEAR_HIERARCHY, &frame, &pending, &epoch);
+    assert!(consumed);
+    assert_eq!(state.selected_entity_id, None);
+    let n2 = pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert_eq!(n2, 0);
+}
+
+#[test]
+fn component_attach_detach_collapse_and_enum_click_emit_actions() {
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(42, None));
+    assert!(store
+        .apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 0),
+            component_id: 1001,
+            owner: 42,
+            kind: ComponentKind::Material,
+        })
+        .is_success());
+    assert!(store
+        .apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(2, 0),
+            component_id: 1002,
+            owner: 42,
+            kind: ComponentKind::Light,
+        })
+        .is_success());
+    let frame = FrameViewPair::new(None, Arc::new(store));
+
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(42),
+        ..Default::default()
+    };
+
+    // Attach Light emits AttachComponent with a non-colliding component_id.
+    let (consumed, act) =
+        state.handle_click_with_frame(INSPECT_ACTION_ATTACH_LIGHT, &frame, &pending, &epoch);
+    assert!(consumed);
+    assert!(matches!(
+        act,
+        Some(InspectorAction::AttachComponent {
+            entity_id: 42,
+            component_id,
+            kind: ComponentKind::Light,
+        }) if component_id != 0 && component_id != 1001 && component_id != 1002
+    ));
+
+    // Collapse component 0 (1001) toggles collapsed_components locally (no network action).
+    let (consumed, act) =
+        state.handle_click_with_frame(comp_toggle_binding(0), &frame, &pending, &epoch);
+    assert!(consumed && act.is_none());
+    assert!(state.collapsed_components.contains(&1001));
+
+    // Remove component 1 (1002) emits DetachComponent(1002).
+    let (consumed, act) =
+        state.handle_click_with_frame(comp_remove_binding(1), &frame, &pending, &epoch);
+    assert!(consumed);
+    assert_eq!(
+        act,
+        Some(InspectorAction::DetachComponent { component_id: 1002 })
+    );
+
+    // Enum click on Light kind (comp_slot=1, field_idx=0) emits SetComponentField.
+    let light_kind_binding = comp_field_binding(1, 0, 0);
+    let (consumed, act) =
+        state.handle_click_with_frame(light_kind_binding, &frame, &pending, &epoch);
+    assert!(consumed);
+    assert_eq!(
+        act,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 42,
+            component_id: 1002,
+            field_id: edit_field_id::LIGHT_KIND,
+            value: PropValue::U32(1),
+        })
+    );
+}
+
+#[test]
+fn two_same_kind_lights_drag_draft_and_release_commit_independently() {
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(42, None));
+    assert!(store
+        .apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 0),
+            component_id: 1001,
+            owner: 42,
+            kind: ComponentKind::Light,
+        })
+        .is_success());
+    assert!(store
+        .apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(2, 0),
+            component_id: 1002,
+            owner: 42,
+            kind: ComponentKind::Light,
+        })
+        .is_success());
+    let frame = FrameViewPair::new(None, Arc::new(store));
+
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(42),
+        ..Default::default()
+    };
+
+    // Light A = comp_slot 0, LIGHT_RANGE = field_idx 2 (0=Kind, 1=Color, 2=Range, 3=SpotAngles).
+    let light_a_range = comp_field_binding(0, 2, 0);
+    let epoch = epoch_with_one_row();
+    let base = state
+        .scalar_value_for_binding(light_a_range, &frame, &pending, &epoch)
+        .expect("Light A range");
+    assert!(state.apply_scalar_drag_for_binding(light_a_range, &frame, base, 100.0, 50.0));
+    // Published SceneStore is never mutated during drag.
+    assert_eq!(
+        frame
+            .scene
+            .component_property(1001, edit_field_id::LIGHT_RANGE),
+        None
+    );
+    // Release emits SetComponentField targeting only Light A (1001).
+    let action = state.finish_scalar_drag(&epoch).expect("commit action");
+    assert!(matches!(
+        action,
+        InspectorAction::SetComponentField {
+            entity_id: 42,
+            component_id: 1001,
+            field_id: edit_field_id::LIGHT_RANGE,
+            value: PropValue::F32(v),
+        } if (v - (base + 5.0)).abs() < 1e-4
+    ));
+}
+
+#[test]
+fn same_frame_arc_scene_store_drives_hierarchy_inspector_and_frame_lights_packer() {
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(42, None));
+    assert!(store
+        .apply_sparse(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(1, 0),
+            component_id: 2001,
+            owner: 42,
+            kind: ComponentKind::Light,
+        })
+        .is_success());
+    assert!(store
+        .apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(2, 0),
+            component_id: 2001,
+            prop_key: edit_field_id::LIGHT_KIND,
+            value: PropValue::U32(2), // Point light
+        })
+        .is_success());
+    assert!(store
+        .apply_sparse(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(3, 0),
+            component_id: 2001,
+            prop_key: edit_field_id::LIGHT_RANGE,
+            value: PropValue::F32(18.0),
+        })
+        .is_success());
+
+    // Single frozen FrameViewPair shared across Hierarchy, Inspector, and 3D Light packing.
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let mut state = SpatialLensState {
+        visible: true,
+        hierarchy_root_open: true,
+        selected_entity_id: Some(42),
+        ..Default::default()
+    };
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+    let n = pack_personal_lens_with_frame(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert_eq!(n, 1);
+    assert!(prims
+        .iter()
+        .any(|p| p.binding_id == comp_field_binding(0, 2, 0)));
+
+    let mut packer = FrameLightsPacker::new_default();
+    packer.pack_from_frame(&frame);
+    assert_eq!(packer.punctual_count(), 1);
+}
+
+#[test]
+fn scrub_selected_entity_clears_when_removed_and_returns_scrub_entity() {
+    let empty_frame = FrameViewPair::new(None, Arc::new(SceneStore::new()));
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(42),
+        scrub: Some(InspectorScrub {
+            field_binding: INSPECT_FIELD_POS_X,
+            row: 0,
+            entity_id: 42,
+            start_uv: [0.0, 0.0],
+            last_uv: [0.0, 0.0],
+            base_xyz: [0.0; 3],
+            draft_xyz: [1.0, 0.0, 0.0],
+            dirty: [true, false, false],
+            expected_hash: [[0; 32]; 3],
+        }),
+        ..Default::default()
+    };
+    assert_eq!(scrub_selected_entity(&mut state, &empty_frame), Some(42));
+    assert_eq!(state.selected_entity_id, None);
+    assert!(state.scrub.is_none());
+}
+
+#[test]
+fn binding_ids_do_not_collide_with_hierarchy() {
+    for id in [
+        INSPECT_FIELD_POS_X,
+        INSPECT_FIELD_POS_Y,
+        INSPECT_FIELD_POS_Z,
+        INSPECT_FIELD_MAT_SHADER,
+        INSPECT_FIELD_MAT_METALLIC,
+        INSPECT_FIELD_MAT_ROUGHNESS,
+        INSPECT_FIELD_LIGHT_KIND,
+        INSPECT_FIELD_LIGHT_RANGE,
+        INSPECT_ACTION_OPEN_ROOT,
+        INSPECT_ACTION_CLEAR_HIERARCHY,
+        INSPECT_ACTION_CREATE_EMPTY,
+        INSPECT_ACTION_CREATE_BOX,
+        INSPECT_ACTION_CREATE_SPHERE,
+        INSPECT_ACTION_CREATE_LIGHT,
+        INSPECT_ACTION_DELETE_NODE,
+        INSPECT_ACTION_REPARENT_MODE,
+        INSPECT_ACTION_REPARENT_ROOT,
+        INSPECT_ACTION_SAVE_PREFAB,
+        INSPECT_FIELD_NAME,
+        INSPECT_FIELD_ACTIVE,
+    ] {
+        assert_eq!(decode_hierarchy_binding(id), None);
+    }
+}
+
+#[test]
+fn s13_crud_ui_create_rename_active_reparent_delete_and_save_prefab() {
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(10, None));
+    assert!(store.seed_node(20, None));
+    let frame = FrameViewPair::new(None, Arc::new(store));
+
+    let mut state = SpatialLensState {
+        visible: true,
+        hierarchy_root_open: true,
+        selected_entity_id: Some(10),
+        ..Default::default()
+    };
+
+    // 1) Create Empty / Box / Sphere / Light under selected entity 10.
+    let (_, act_e) =
+        state.handle_click_with_frame(INSPECT_ACTION_CREATE_EMPTY, &frame, &pending, &epoch);
+    assert!(matches!(
+        act_e,
+        Some(InspectorAction::CreateNode {
+            parent_entity_id: 10,
+            primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+            attach_light: false,
+            ..
+        })
+    ));
+    let (_, act_b) =
+        state.handle_click_with_frame(INSPECT_ACTION_CREATE_BOX, &frame, &pending, &epoch);
+    assert!(matches!(
+        act_b,
+        Some(InspectorAction::CreateNode {
+            parent_entity_id: 10,
+            primitive_kind: alchemy_protocol::primitive_kind::BOX,
+            attach_light: false,
+            ..
+        })
+    ));
+    let (_, act_s) =
+        state.handle_click_with_frame(INSPECT_ACTION_CREATE_SPHERE, &frame, &pending, &epoch);
+    assert!(matches!(
+        act_s,
+        Some(InspectorAction::CreateNode {
+            parent_entity_id: 10,
+            primitive_kind: alchemy_protocol::primitive_kind::SPHERE,
+            attach_light: false,
+            ..
+        })
+    ));
+    let (_, act_l) =
+        state.handle_click_with_frame(INSPECT_ACTION_CREATE_LIGHT, &frame, &pending, &epoch);
+    assert!(matches!(
+        act_l,
+        Some(InspectorAction::CreateNode {
+            parent_entity_id: 10,
+            primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+            attach_light: true,
+            ..
+        })
+    ));
+
+    // 2) Rename via inline Name field -> finish_name_edit emits SetNodeField(NODE_NAME).
+    let (consumed, _) = state.handle_click_with_frame(INSPECT_FIELD_NAME, &frame, &pending, &epoch);
+    assert!(consumed);
+    assert!(state.is_editing_name());
+    state.on_name_text_input("Lamp");
+    let rename_act = state.finish_name_edit().expect("rename commit");
+    assert_eq!(
+        rename_act,
+        InspectorAction::SetNodeField {
+            entity_id: 10,
+            field_id: alchemy_protocol::edit_field_id::NODE_NAME,
+            value: PropValue::Bytes(b"Lamp".to_vec()),
+        }
+    );
+
+    // 3) Active toggle emits SetNodeField(NODE_ACTIVE, false).
+    let (_, act_active) =
+        state.handle_click_with_frame(INSPECT_FIELD_ACTIVE, &frame, &pending, &epoch);
+    assert_eq!(
+        act_active,
+        Some(InspectorAction::SetNodeField {
+            entity_id: 10,
+            field_id: alchemy_protocol::edit_field_id::NODE_ACTIVE,
+            value: PropValue::Bool(false),
+        })
+    );
+
+    // 4) Reparent mode -> clicking row 1 (entity 20) emits ReparentNode(10 -> 20).
+    let _ = state.handle_click_with_frame(INSPECT_ACTION_REPARENT_MODE, &frame, &pending, &epoch);
+    assert_eq!(state.reparent_pending_child, Some(10));
+    let (_, act_rep) =
+        state.handle_click_with_frame(hierarchy_binding(1), &frame, &pending, &epoch);
+    assert_eq!(
+        act_rep,
+        Some(InspectorAction::ReparentNode {
+            child_entity_id: 10,
+            new_parent_entity_id: 20,
+        })
+    );
+    assert_eq!(state.reparent_pending_child, None);
+
+    // 5) Reparent mode -> clicking * Root emits ReparentNode(10 -> 0).
+    let _ = state.handle_click_with_frame(INSPECT_ACTION_REPARENT_MODE, &frame, &pending, &epoch);
+    let (_, act_rep_root) =
+        state.handle_click_with_frame(INSPECT_ACTION_REPARENT_ROOT, &frame, &pending, &epoch);
+    assert_eq!(
+        act_rep_root,
+        Some(InspectorAction::ReparentNode {
+            child_entity_id: 10,
+            new_parent_entity_id: 0,
+        })
+    );
+
+    // 6) Save Prefab emits SaveSubtreePrefab(10).
+    let (_, act_pref) =
+        state.handle_click_with_frame(INSPECT_ACTION_SAVE_PREFAB, &frame, &pending, &epoch);
+    assert_eq!(
+        act_pref,
+        Some(InspectorAction::SaveSubtreePrefab { root_entity_id: 10 })
+    );
+
+    // 7) Delete emits DeleteNode(10) and clears selection.
+    let (_, act_del) =
+        state.handle_click_with_frame(INSPECT_ACTION_DELETE_NODE, &frame, &pending, &epoch);
+    assert_eq!(act_del, Some(InspectorAction::DeleteNode { entity_id: 10 }));
+    assert_eq!(state.selected_entity_id, None);
+}
+
+#[test]
+fn s14_gizmo_toolbar_and_multi_select_actions() {
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(10, None));
+    assert!(store.seed_node(20, None));
+    assert!(store.seed_node(30, None));
+    let frame = FrameViewPair::new(None, Arc::new(store));
+
+    let mut state = SpatialLensState {
+        visible: true,
+        hierarchy_root_open: true,
+        selected_entity_id: Some(10),
+        ..Default::default()
+    };
+
+    // 1) Gizmo Mode / Space / Snap toolbar buttons update state cleanly.
+    let (c, a) =
+        state.handle_click_with_frame(INSPECT_ACTION_GIZMO_ROTATE, &frame, &pending, &epoch);
+    assert!(c && a.is_none());
+    assert_eq!(state.gizmo_mode, crate::gizmo::GizmoMode::Rotate);
+
+    let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_SPACE, &frame, &pending, &epoch);
+    assert_eq!(state.gizmo_space, crate::gizmo::GizmoSpace::Local);
+
+    let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_SNAP, &frame, &pending, &epoch);
+    assert!((state.gizmo_snap.angle_step_deg - 15.0).abs() < 1e-4);
+
+    let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_SCALE, &frame, &pending, &epoch);
+    assert_eq!(state.gizmo_mode, crate::gizmo::GizmoMode::Scale);
+    let _ = state.handle_click_with_frame(INSPECT_ACTION_GIZMO_TRANSLATE, &frame, &pending, &epoch);
+    assert_eq!(state.gizmo_mode, crate::gizmo::GizmoMode::Translate);
+
+    // 2) Multi-select mode toggles additional entities via Hierarchy clicks.
+    let _ =
+        state.handle_click_with_frame(INSPECT_ACTION_MULTI_SELECT_TOGGLE, &frame, &pending, &epoch);
+    assert!(state.multi_select_mode);
+    let _ = state.handle_click_with_frame(hierarchy_binding(1), &frame, &pending, &epoch);
+    let _ = state.handle_click_with_frame(hierarchy_binding(2), &frame, &pending, &epoch);
+    assert_eq!(state.all_selected_entity_ids(), vec![10, 20, 30]);
+    assert!(state.is_entity_selected(10) && state.is_entity_selected(30));
+
+    // 3) Multi-Duplicate and Multi-Delete emit batch actions.
+    let (_, act_dup) =
+        state.handle_click_with_frame(INSPECT_ACTION_MULTI_DUPLICATE, &frame, &pending, &epoch);
+    assert_eq!(
+        act_dup,
+        Some(InspectorAction::DuplicateMulti {
+            entity_ids: vec![10, 20, 30],
+        })
+    );
+
+    let (_, act_del) =
+        state.handle_click_with_frame(INSPECT_ACTION_MULTI_DELETE, &frame, &pending, &epoch);
+    assert_eq!(
+        act_del,
+        Some(InspectorAction::DeleteMulti {
+            entity_ids: vec![10, 20, 30],
+        })
+    );
+    // Selection is preserved until dispatch succeeds (or dead entities are pruned on next scene).
+    assert_eq!(state.all_selected_entity_ids(), vec![10, 20, 30]);
+}
+
+#[test]
+fn s15_dod_ui_ref_bind_and_duplicate_independent_switch_light() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{
+        apply_duplicate_plan_sparse, export_subtree_prefab, remap_subtree_prefab, ComponentKind,
+        CrdtOp, DualAstKernel, ExternalRefPolicy, LogicEffect, OpTimestamp,
+    };
+
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let mut store = SceneStore::new();
+    let mut lamport = 1u64;
+    let next_ts = |l: &mut u64| {
+        *l += 1;
+        OpTimestamp::new(*l, 1)
+    };
+    // Subtree: Parent(10) -> Switch(11) + Lamp(12, Light 200 initially OFF).
+    assert!(store.seed_node(10, None));
+    assert!(store.seed_node(11, Some(10)));
+    assert!(store.seed_node(12, Some(10)));
+    assert!(store
+        .apply_sparse(CrdtOp::AttachComponent {
+            ts: next_ts(&mut lamport),
+            component_id: 200,
+            owner: 12,
+            kind: ComponentKind::Light,
+        })
+        .is_success());
+    assert!(store
+        .apply_sparse(CrdtOp::SetComponentEnabled {
+            ts: next_ts(&mut lamport),
+            component_id: 200,
+            enabled: false,
+        })
+        .is_success());
+
+    let mut state = SpatialLensState {
+        visible: true,
+        hierarchy_root_open: true,
+        selected_entity_id: Some(11),
+        ..Default::default()
+    };
+
+    // 1) Attach Logic component to Switch(11) via Inspector `+ Logic` menu action.
+    let frame0 = FrameViewPair::new(None, Arc::new(store.clone()));
+    let (_, act_attach) =
+        state.handle_click_with_frame(INSPECT_ACTION_ATTACH_LOGIC, &frame0, &pending, &epoch);
+    let switch_cid = match act_attach {
+        Some(InspectorAction::AttachComponent {
+            entity_id: 11,
+            component_id,
+            kind: ComponentKind::Logic,
+        }) => {
+            assert!(store
+                .apply_sparse(CrdtOp::AttachComponent {
+                    ts: next_ts(&mut lamport),
+                    component_id,
+                    owner: 11,
+                    kind: ComponentKind::Logic,
+                })
+                .is_success());
+            component_id
+        }
+        other => panic!("expected AttachComponent(Logic), got {other:?}"),
+    };
+
+    // Locate Target Entity, Target Comp, and Trigger Pulse field indices from LOGIC_FIELD_SPECS.
+    let logic_spec = ComponentSpec::lookup(ComponentKind::Logic);
+    let target_e_fi = logic_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::LOGIC_TARGET_ENTITY)
+        .expect("target entity field") as u16;
+    let target_c_fi = logic_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::LOGIC_TARGET_COMPONENT)
+        .expect("target component field") as u16;
+    let pulse_fi = logic_spec
+        .fields
+        .iter()
+        .position(|f| f.field_id == edit_field_id::LOGIC_PULSE)
+        .expect("pulse field") as u16;
+
+    // 2) Click [Bind] on Target Entity -> 3D laser click Lamp(12) -> binds EntityRef(12).
+    let frame1 = FrameViewPair::new(None, Arc::new(store.clone()));
+    let bind_e_btn = comp_field_binding(0, target_e_fi, COMP_FIELD_SUB_PRIMARY);
+    let (consumed, act) = state.handle_click_with_frame(bind_e_btn, &frame1, &pending, &epoch);
+    assert!(consumed && act.is_none());
+    assert!(state.is_ref_bind_pending());
+
+    let act_bind_e = state
+        .try_complete_world_ref_bind(12, &frame1)
+        .expect("laser EntityRef bind");
+    assert!(!state.is_ref_bind_pending());
+    assert_eq!(
+        act_bind_e,
+        InspectorAction::SetComponentField {
+            entity_id: 11,
+            component_id: switch_cid,
+            field_id: edit_field_id::LOGIC_TARGET_ENTITY,
+            value: PropValue::EntityRef(12),
+        }
+    );
+    assert!(store
+        .apply_sparse(CrdtOp::SetComponentProperty {
+            ts: next_ts(&mut lamport),
+            component_id: switch_cid,
+            prop_key: edit_field_id::LOGIC_TARGET_ENTITY,
+            value: PropValue::EntityRef(12),
+        })
+        .is_success());
+
+    // 3) Test [Clr] clears reference back to 0, then re-bind via Hierarchy row click.
+    let clr_e_btn = comp_field_binding(0, target_e_fi, COMP_FIELD_SUB_CLEAR);
+    let (_, act_clr) = state.handle_click_with_frame(clr_e_btn, &frame1, &pending, &epoch);
+    assert_eq!(
+        act_clr,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 11,
+            component_id: switch_cid,
+            field_id: edit_field_id::LOGIC_TARGET_ENTITY,
+            value: PropValue::EntityRef(0),
+        })
+    );
+
+    // 4) Click [Bind] on Target Comp -> click Lamp(12) in Hierarchy (keeps bind mode!) -> click Component Header [Pick] -> ComponentRef(200).
+    let frame2 = FrameViewPair::new(None, Arc::new(store.clone()));
+    let bind_c_btn = comp_field_binding(0, target_c_fi, COMP_FIELD_SUB_PRIMARY);
+    let (consumed, _) = state.handle_click_with_frame(bind_c_btn, &frame2, &pending, &epoch);
+    assert!(consumed && state.is_ref_bind_pending());
+    // Click Lamp(12) row in Hierarchy via real UI binding; switches Inspector to 12 while keeping ComponentRef bind mode active!
+    let lamp_vis_idx = state
+        .ensure_hierarchy_cache(&frame2)
+        .iter()
+        .position(|r| r.entity_id == 12)
+        .expect("Lamp(12) row in hierarchy") as u32;
+    let (consumed_row, act_row) = state.handle_click_with_frame(
+        encode_hierarchy_binding(lamp_vis_idx),
+        &frame2,
+        &pending,
+        &epoch,
+    );
+    assert!(consumed_row && act_row.is_none());
+    assert_eq!(state.selected_entity_id, Some(12));
+    assert!(
+            state.is_ref_bind_pending(),
+            "selecting another entity via Hierarchy during ComponentRef bind must preserve pending mode for [Pick]"
+        );
+    // Verify packing emits the [Pick] button on Lamp(12)'s Light component header.
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+    pack_personal_lens_with_frame(
+        &mut state,
+        &frame2,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+    );
+    assert!(
+        prims
+            .iter()
+            .any(|p| p.binding_id == comp_pick_ref_binding(0)),
+        "ComponentRef pending mode must expose [Pick] button on component header"
+    );
+    let (_, act_pick_c) =
+        state.handle_click_with_frame(comp_pick_ref_binding(0), &frame2, &pending, &epoch);
+    assert_eq!(
+        act_pick_c,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 11,
+            component_id: switch_cid,
+            field_id: edit_field_id::LOGIC_TARGET_COMPONENT,
+            value: PropValue::ComponentRef(200),
+        })
+    );
+    assert!(!state.is_ref_bind_pending());
+    assert!(store
+        .apply_sparse(CrdtOp::SetComponentProperty {
+            ts: next_ts(&mut lamport),
+            component_id: switch_cid,
+            prop_key: edit_field_id::LOGIC_TARGET_COMPONENT,
+            value: PropValue::ComponentRef(200),
+        })
+        .is_success());
+
+    // 5) S11 Duplicate entire subtree (10 -> 11, 12) and verify independent driving via UI [Fire Pulse]!
+    let prefab = export_subtree_prefab(&store, 10).expect("export subtree");
+    let mut next_e = 100u32;
+    let mut next_c = 1000u64;
+    let plan = remap_subtree_prefab(
+        &prefab,
+        None,
+        || {
+            let id = next_e;
+            next_e += 1;
+            Some(id)
+        },
+        || {
+            let id = next_c;
+            next_c += 1;
+            Some(id)
+        },
+        ExternalRefPolicy::Keep,
+        next_ts(&mut lamport),
+    )
+    .expect("remap duplicate");
+    let dup_switch_eid = plan
+        .remap
+        .entity_map
+        .iter()
+        .find(|&&(o, _)| o == 11)
+        .map(|&(_, n)| n)
+        .unwrap();
+    let dup_switch_cid = plan
+        .remap
+        .component_map
+        .iter()
+        .find(|&&(o, _)| o == switch_cid)
+        .map(|&(_, n)| n)
+        .unwrap();
+    let dup_light_cid = plan
+        .remap
+        .component_map
+        .iter()
+        .find(|&&(o, _)| o == 200)
+        .map(|&(_, n)| n)
+        .unwrap();
+    assert!(apply_duplicate_plan_sparse(&mut store, &plan));
+
+    let mut kernel = DualAstKernel::new();
+    assert!(kernel.step(&store, 1.0 / 60.0).is_empty());
+
+    // Click [Fire Pulse] on ORIGINAL Switch(11) via UI: drives ONLY original Light(200).
+    state.selected_entity_id = Some(11);
+    let frame_orig = FrameViewPair::new(None, Arc::new(store.clone()));
+    let pulse_btn = comp_field_binding(0, pulse_fi, COMP_FIELD_SUB_PRIMARY);
+    let (_, act_pulse_orig) =
+        state.handle_click_with_frame(pulse_btn, &frame_orig, &pending, &epoch);
+    assert_eq!(
+        act_pulse_orig,
+        Some(InspectorAction::SetComponentField {
+            entity_id: 11,
+            component_id: switch_cid,
+            field_id: edit_field_id::LOGIC_PULSE,
+            value: PropValue::U32(1),
+        })
+    );
+    assert!(store
+        .apply_sparse(CrdtOp::SetComponentProperty {
+            ts: next_ts(&mut lamport),
+            component_id: switch_cid,
+            prop_key: edit_field_id::LOGIC_PULSE,
+            value: PropValue::U32(1),
+        })
+        .is_success());
+    assert_eq!(
+        kernel.step(&store, 1.0 / 60.0),
+        &[LogicEffect::SetComponentEnabled {
+            component_id: 200,
+            enabled: true,
+        }]
+    );
+
+    // Click [Fire Pulse] on DUPLICATED Switch via UI: drives ONLY duplicated Light!
+    state.selected_entity_id = Some(dup_switch_eid);
+    let frame_dup = FrameViewPair::new(None, Arc::new(store.clone()));
+    let (_, act_pulse_dup) = state.handle_click_with_frame(pulse_btn, &frame_dup, &pending, &epoch);
+    assert_eq!(
+        act_pulse_dup,
+        Some(InspectorAction::SetComponentField {
+            entity_id: dup_switch_eid,
+            component_id: dup_switch_cid,
+            field_id: edit_field_id::LOGIC_PULSE,
+            value: PropValue::U32(1),
+        })
+    );
+    assert!(store
+        .apply_sparse(CrdtOp::SetComponentProperty {
+            ts: next_ts(&mut lamport),
+            component_id: dup_switch_cid,
+            prop_key: edit_field_id::LOGIC_PULSE,
+            value: PropValue::U32(1),
+        })
+        .is_success());
+    assert_eq!(
+        kernel.step(&store, 1.0 / 60.0),
+        &[LogicEffect::SetComponentEnabled {
+            component_id: dup_light_cid,
+            enabled: true,
+        }]
+    );
+}
+
+#[test]
+fn spatial_lens_name_input_accepts_cjk_utf8_and_emits_set_node_field_s22() {
+    let mut state = SpatialLensState::default();
+    state.visible = true;
+    state.selected_entity_id = Some(42);
+    state.name_editing = true;
+    state.on_name_text_input("照明_メイン");
+    let action = state.finish_name_edit();
+    assert_eq!(
+        action,
+        Some(InspectorAction::SetNodeField {
+            entity_id: 42,
+            field_id: NODE_PROP_NAME,
+            value: PropValue::Bytes("照明_メイン".as_bytes().to_vec()),
+        })
+    );
+}
+
+#[test]
+fn s24_spatial_lens_cjk_name_emits_tier2_glyphs() {
+    use alchemy_shared_sim::{CrdtOp, OpTimestamp, SceneStore};
+
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(42, None));
+    let _ = store.apply_sparse(CrdtOp::SetProperty {
+        ts: OpTimestamp::new(1, 1),
+        node: 42,
+        prop_key: NODE_PROP_NAME,
+        value: PropValue::Bytes("照明_メイン".as_bytes().to_vec()),
+    });
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let pending = PendingEditOverlay::default();
+    let epoch = EpochViewState::new();
+    let mut state = SpatialLensState::default();
+    state.visible = true;
+    state.selected_entity_id = Some(42);
+    let mut headers = Vec::new();
+    let mut prims = Vec::new();
+    let mut atlas = alchemy_ui_text::Tier2Atlas::new();
+    atlas.begin_frame();
+    let _ = pack_personal_lens_with_frame_tier2(
+        &mut state,
+        &frame,
+        &pending,
+        &epoch,
+        &mut headers,
+        &mut prims,
+        Some((&mut atlas, crate::spatial_lens::Tier2GpuSlot::Boards)),
+    );
+    assert!(
+        prims.iter().any(|p| {
+            ((p.panel_and_kind >> 24) as u8 & alchemy_ui_text::FLAG_TIER2_RASTER) != 0
+        }),
+        "CJK entity name must emit Tier-2 raster glyph prims when atlas is wired"
+    );
+}
