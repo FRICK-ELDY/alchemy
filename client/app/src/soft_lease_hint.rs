@@ -181,6 +181,8 @@ mod tests {
             }],
             host_sig: vec![],
             lease_holder_actor_id: holder,
+            op_chain_hash: vec![],
+            host_epoch: 0,
         }
     }
 
@@ -200,6 +202,8 @@ mod tests {
             }],
             host_sig: vec![],
             lease_holder_actor_id: 0,
+            op_chain_hash: vec![],
+            host_epoch: 0,
         }
     }
 

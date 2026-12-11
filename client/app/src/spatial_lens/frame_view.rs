@@ -13,7 +13,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use alchemy_shared_sim::{ComponentId, EntityId, FieldSpec, PropValue, SceneStore};
@@ -54,27 +54,46 @@ pub struct HierarchyTreeRow {
 
 /// Flatten `scene` parent/child tree into deterministic DFS order (`EntityId` ascending).
 ///
-/// Guards against corrupted cycles via a visited set.
+/// Uses `SceneStore::children_of` (already sorted, O(1) lookup · S16) so normal scenes
+/// traverse in O(N) without rebuilding a `HashMap` or sorting every frame.
+/// Guards against orphan parents / disconnected cycles via a visited set.
 #[allow(dead_code)]
 pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
-    let entity_ids = scene.entity_ids();
-    let live: HashSet<EntityId> = entity_ids.iter().copied().collect();
-    let mut children_map: HashMap<Option<EntityId>, Vec<EntityId>> = HashMap::new();
-    for &eid in entity_ids {
-        let parent_key = scene.parent(eid).filter(|p| live.contains(p) && *p != eid);
-        children_map.entry(parent_key).or_default().push(eid);
-    }
-    for kids in children_map.values_mut() {
-        kids.sort_unstable();
+    let total = scene.len();
+    if total == 0 {
+        return Vec::new();
     }
 
-    let mut out = Vec::with_capacity(entity_ids.len());
-    let mut visited = HashSet::with_capacity(entity_ids.len());
+    let mut out = Vec::with_capacity(total);
+    let mut visited = HashSet::with_capacity(total);
     let mut stack: Vec<(EntityId, u16)> = Vec::new();
 
-    if let Some(roots) = children_map.get(&None) {
+    // Fast path: merge sorted `root_entity_ids` and virtual-trash children (both O(1) slice lookups)
+    // in descending EntityId order onto the DFS stack so even scenes with trashed nodes avoid a
+    // second full-store pass.
+    let roots = scene.root_entity_ids();
+    let trashed = scene.children_of(Some(alchemy_shared_sim::TRASH_ENTITY_ID));
+    if trashed.is_empty() {
         for &root in roots.iter().rev() {
             stack.push((root, 0));
+        }
+    } else {
+        let mut i = roots.len();
+        let mut j = trashed.len();
+        while i > 0 || j > 0 {
+            let take_root = match (i > 0, j > 0) {
+                (true, true) => roots[i - 1] >= trashed[j - 1],
+                (true, false) => true,
+                (false, true) => false,
+                (false, false) => unreachable!(),
+            };
+            if take_root {
+                i -= 1;
+                stack.push((roots[i], 0));
+            } else {
+                j -= 1;
+                stack.push((trashed[j], 0));
+            }
         }
     }
 
@@ -82,36 +101,75 @@ pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
         if !visited.insert(eid) {
             continue;
         }
-        let kids = children_map.get(&Some(eid));
-        let has_children = kids.is_some_and(|k| !k.is_empty());
+        let kids = scene.children_of(Some(eid));
+        let has_children = kids.iter().any(|&c| c != eid && scene.contains(c));
         out.push(HierarchyTreeRow {
             entity_id: eid,
             depth,
             has_children,
         });
-        if let Some(kids) = kids {
-            for &child in kids.iter().rev() {
-                if !visited.contains(&child) {
-                    stack.push((child, depth.saturating_add(1)));
-                }
+        for &child in kids.iter().rev() {
+            if child != eid && scene.contains(child) && !visited.contains(&child) {
+                stack.push((child, depth.saturating_add(1)));
             }
         }
     }
 
-    // Any disconnected cycle nodes not reachable from roots are appended at depth 0 deterministically.
-    if visited.len() < entity_ids.len() {
-        let mut remaining: Vec<EntityId> = entity_ids
+    // Slow path: orphan parents (e.g. missing parent or virtual TRASH) or disconnected cycles.
+    // Re-runs DFS with merged sorted roots so output order stays deterministic by EntityId.
+    if visited.len() < total {
+        out.clear();
+        visited.clear();
+        stack.clear();
+
+        let mut extra_roots: Vec<EntityId> = scene
+            .entity_ids()
             .iter()
             .copied()
-            .filter(|eid| !visited.contains(eid))
+            .filter(|&eid| {
+                scene
+                    .parent(eid)
+                    .is_none_or(|p| !scene.contains(p) || p == eid)
+            })
             .collect();
-        remaining.sort_unstable();
-        for eid in remaining {
+        extra_roots.sort_unstable();
+        for &root in extra_roots.iter().rev() {
+            stack.push((root, 0));
+        }
+
+        while let Some((eid, depth)) = stack.pop() {
+            if !visited.insert(eid) {
+                continue;
+            }
+            let kids = scene.children_of(Some(eid));
+            let has_children = kids.iter().any(|&c| c != eid && scene.contains(c));
             out.push(HierarchyTreeRow {
                 entity_id: eid,
-                depth: 0,
-                has_children: false,
+                depth,
+                has_children,
             });
+            for &child in kids.iter().rev() {
+                if child != eid && scene.contains(child) && !visited.contains(&child) {
+                    stack.push((child, depth.saturating_add(1)));
+                }
+            }
+        }
+
+        if visited.len() < total {
+            let mut remaining: Vec<EntityId> = scene
+                .entity_ids()
+                .iter()
+                .copied()
+                .filter(|eid| !visited.contains(eid))
+                .collect();
+            remaining.sort_unstable();
+            for eid in remaining {
+                out.push(HierarchyTreeRow {
+                    entity_id: eid,
+                    depth: 0,
+                    has_children: false,
+                });
+            }
         }
     }
 
@@ -479,6 +537,39 @@ mod tests {
                     has_children: false,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn s16_flatten_scene_hierarchy_5000_nodes_matches_dfs_and_within_budget() {
+        let mut store = SceneStore::new();
+        let mut next_id = 1u32;
+        for _ in 0..500 {
+            let root = next_id;
+            next_id += 1;
+            assert!(store.seed_node(root, None));
+            for _ in 0..9 {
+                let child = next_id;
+                next_id += 1;
+                assert!(store.seed_node(child, Some(root)));
+            }
+        }
+        assert_eq!(store.len(), 5_000);
+
+        let t0 = std::time::Instant::now();
+        let rows = flatten_scene_hierarchy(&store);
+        let elapsed = t0.elapsed();
+
+        assert_eq!(rows.len(), 5_000);
+        assert_eq!(rows[0].entity_id, 1);
+        assert_eq!(rows[0].depth, 0);
+        assert!(rows[0].has_children);
+        assert_eq!(rows[1].entity_id, 2);
+        assert_eq!(rows[1].depth, 1);
+        assert!(!rows[1].has_children);
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "flatten_scene_hierarchy(5,000 nodes) took {elapsed:?}"
         );
     }
 }

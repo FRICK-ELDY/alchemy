@@ -554,6 +554,108 @@ fn spawn_snapshot_queryable(
     Ok(())
 }
 
+/// Incremental `EditCommit` catchup queryable on `…/edit_log` (S16).
+///
+/// Serves contiguous host-signed commits from [`live_edit::LiveEditLedger`]'s bounded ring buffer,
+/// or fails closed with `snapshot_required = true` when the requested `from_scene_rev` is evicted.
+#[allow(clippy::too_many_arguments)]
+fn spawn_edit_log_queryable(
+    session: zenoh::Session,
+    edit_log_key_expr: String,
+    publish_snapshot: Arc<RwLock<HostPublishSnapshot>>,
+    room_id: String,
+    room_aead: room_aead::SharedRoomAead,
+    live_edit: live_edit::SharedLiveEdit,
+) -> Result<()> {
+    let queryable = session
+        .declare_queryable(edit_log_key_expr.clone())
+        .wait()
+        .map_err(|e| anyhow::anyhow!("declare_queryable edit_log failed: {e}"))?;
+
+    thread::Builder::new()
+        .name("zenoh-edit-log".into())
+        .spawn(move || {
+            log::info!("queryable ready on {edit_log_key_expr}");
+            while let Ok(query) = queryable.recv() {
+                let gate = read_publish_gate(&publish_snapshot, Instant::now());
+                if !gate.publish_allowed {
+                    if let Err(err) = query
+                        .reply_err("edit_log unavailable (credential hard expiry)")
+                        .wait()
+                    {
+                        log::warn!("edit_log reply_err failed: {err}");
+                    }
+                    continue;
+                }
+                let Some(payload) = query.payload() else {
+                    let _ = query.reply_err("edit_log request missing payload").wait();
+                    continue;
+                };
+                if payload.len() > 256 {
+                    let _ = query.reply_err("edit_log request too large").wait();
+                    continue;
+                }
+                let raw = payload.to_bytes();
+                let plain =
+                    match room_aead::open_shared(&room_aead, &room_id, AeadKind::EditLog, &raw) {
+                        Ok(pt) => pt,
+                        Err(err) => {
+                            log::warn!("edit_log AEAD open failed: {err}");
+                            let _ = query.reply_err("edit_log AEAD open failed").wait();
+                            continue;
+                        }
+                    };
+                let req = match alchemy_protocol::EditCatchupRequest::decode(plain.as_ref()) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        log::warn!("edit_log decode failed: {err}");
+                        let _ = query.reply_err("edit_log decode failed").wait();
+                        continue;
+                    }
+                };
+                let resp = match live_edit.lock() {
+                    Ok(led) => led.query_commits_since(req.from_scene_rev),
+                    Err(_) => {
+                        let _ = query.reply_err("edit_log ledger poisoned").wait();
+                        continue;
+                    }
+                };
+                let mut encoded = resp.encode_to_vec();
+                if encoded.len() > alchemy_protocol::decode_limits::MAX_FRAME_BYTES {
+                    log::warn!(
+                        "edit_log response {} B > MAX_FRAME_BYTES; falling back to snapshot_required",
+                        encoded.len()
+                    );
+                    let fallback = alchemy_protocol::EditCatchupResponse {
+                        commits: Vec::new(),
+                        snapshot_required: true,
+                        latest_scene_rev: resp.latest_scene_rev,
+                        latest_op_chain_hash: resp.latest_op_chain_hash,
+                    };
+                    encoded = fallback.encode_to_vec();
+                }
+                let env = match room_aead::seal_shared(
+                    &room_aead,
+                    &room_id,
+                    AeadKind::EditLog,
+                    &encoded,
+                ) {
+                    Ok(env) => env,
+                    Err(err) => {
+                        log::warn!("edit_log AEAD seal failed: {err}");
+                        let _ = query.reply_err("edit_log AEAD seal failed").wait();
+                        continue;
+                    }
+                };
+                if let Err(err) = query.reply(edit_log_key_expr.clone(), env).wait() {
+                    log::warn!("edit_log reply failed: {err}");
+                }
+            }
+        })
+        .context("spawn edit_log thread")?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_sim_state_queryable(
     session: zenoh::Session,
@@ -1041,6 +1143,9 @@ fn main() -> Result<()> {
     let despawn_resync_tx = despawn_tx.clone();
     let (live_tx, live_inbox) = live_edit::LiveEditInbox::pair();
     let live_edit = live_edit::new_shared_live_edit();
+    if let Ok(mut led) = live_edit.lock() {
+        led.configure_host_chain(creds.host_generation, host_signing_key.clone());
+    }
     // Seed working-tree mirrors from composed scene (parent / flags / color / blake3 · x00b8).
     {
         let scene = shared_scene
@@ -1384,6 +1489,15 @@ fn main() -> Result<()> {
         Arc::clone(&snapshot_cache),
         Arc::clone(&publish_snapshot),
         host_signing_key.clone(),
+        room_id.clone(),
+        Arc::clone(&room_aead),
+        Arc::clone(&live_edit),
+    )?;
+    // S16: incremental EditCommit catchup queryable (`…/edit_log`).
+    spawn_edit_log_queryable(
+        session.clone(),
+        alchemy_protocol::edit_log_key(&room_id, &wire_cap),
+        Arc::clone(&publish_snapshot),
         room_id.clone(),
         Arc::clone(&room_aead),
         Arc::clone(&live_edit),

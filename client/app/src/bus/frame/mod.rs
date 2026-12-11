@@ -405,25 +405,17 @@ fn fetch_snapshot_interest(
                                 {
                                     log::info!("snapshot applied from {key}");
                                     applied = true;
-                                    // S8 + S12: restore sparse SceneStore (nodes + components + props)
-                                    // and project live box/mesh/grab definitions for Late Join duplicates.
-                                    if let Some(proto_snap) = snap_scene {
-                                        let room_snap =
-                                            alchemy_shared_sim::RoomSnapshot::from_proto(
-                                                &proto_snap,
-                                            );
-                                        shared.scene_store.replace_from_room_snapshot(&room_snap);
+                                    // S8 + S12 + S16: atomically apply sparse SceneStore + watermark
+                                    // `(last_edit_scene_rev, last_op_chain_hash)` only if the snapshot
+                                    // is not behind already-applied live `EditCommit`s.
+                                    let room_snap = snap_scene
+                                        .as_ref()
+                                        .map(alchemy_shared_sim::RoomSnapshot::from_proto);
+                                    if shared.apply_snapshot_scene_and_watermark(
+                                        snap_scene_rev,
+                                        room_snap.as_ref(),
+                                    ) {
                                         shared.sync_render_defs_from_scene_store();
-                                    }
-                                    // x00b3: fold live tip so EditCommit gaps converge.
-                                    if snap_scene_rev != 0 {
-                                        if let Ok(mut slot) = shared.last_edit_scene_rev.lock() {
-                                            let next = match *slot {
-                                                Some(prev) => prev.max(snap_scene_rev),
-                                                None => snap_scene_rev,
-                                            };
-                                            *slot = Some(next);
-                                        }
                                     }
                                     // One success is enough (storage + queryable may both reply).
                                     break;

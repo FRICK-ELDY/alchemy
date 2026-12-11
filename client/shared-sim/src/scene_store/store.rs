@@ -120,6 +120,9 @@ pub struct SceneStore {
     nodes: SparseSet<NodeRecord>,
     /// First-class components keyed by globally unique [`ComponentId`].
     components: HashMap<ComponentId, ComponentRecord>,
+    /// Incrementally maintained `parent -> sorted direct children` index (S16).
+    /// `None` holds world-rooted entities; `Some(pid)` holds direct children of `pid`.
+    children_by_parent: HashMap<Option<EntityId>, Vec<EntityId>>,
     /// Highest lamport that successfully applied (drift gate base).
     /// Raised only on `Applied` / `AppliedAsReparent` — never on reject, never
     /// by clamping a far-future clock into the store.
@@ -195,6 +198,82 @@ impl SceneStore {
     #[inline]
     pub fn entity_ids(&self) -> &[EntityId] {
         self.nodes.dense_slots()
+    }
+
+    /// Direct children of `parent` (`None` = world roots), kept sorted by [`EntityId`] ascending (S16).
+    ///
+    /// Cost: O(1) lookup, zero allocations.
+    #[inline]
+    pub fn children_of(&self, parent: Option<EntityId>) -> &[EntityId] {
+        self.children_by_parent
+            .get(&parent)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// World-rooted entity IDs (`parent == None`), sorted by [`EntityId`] ascending (S16).
+    #[inline]
+    pub fn root_entity_ids(&self) -> &[EntityId] {
+        self.children_of(None)
+    }
+
+    /// Collect all live entity IDs in the subtree rooted at `root` in deterministic BFS order (S16).
+    ///
+    /// Cost: O(subtree size) via [`Self::children_of`] (no O(N) full-store scan).
+    pub fn subtree_entity_ids(&self, root: EntityId) -> Vec<EntityId> {
+        if root == 0 || !self.is_live(root) {
+            return Vec::new();
+        }
+        let mut visited = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        visited.insert(root);
+        queue.push_back(root);
+        while let Some(eid) = queue.pop_front() {
+            out.push(eid);
+            for &child in self.children_of(Some(eid)) {
+                if self.is_live(child) && visited.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+        out
+    }
+
+    #[inline]
+    fn index_insert_child(&mut self, parent: Option<EntityId>, child: EntityId) {
+        let kids = self.children_by_parent.entry(parent).or_default();
+        if let Err(pos) = kids.binary_search(&child) {
+            kids.insert(pos, child);
+        }
+    }
+
+    #[inline]
+    fn index_remove_child(&mut self, parent: Option<EntityId>, child: EntityId) {
+        let mut became_empty = false;
+        if let Some(kids) = self.children_by_parent.get_mut(&parent) {
+            if let Ok(pos) = kids.binary_search(&child) {
+                kids.remove(pos);
+            }
+            became_empty = kids.is_empty();
+        }
+        if became_empty {
+            self.children_by_parent.remove(&parent);
+        }
+    }
+
+    #[inline]
+    fn index_move_child(
+        &mut self,
+        old_parent: Option<EntityId>,
+        new_parent: Option<EntityId>,
+        child: EntityId,
+    ) {
+        if old_parent == new_parent {
+            return;
+        }
+        self.index_remove_child(old_parent, child);
+        self.index_insert_child(new_parent, child);
     }
 
     /// Current LWW value for `(entity_id, prop_key)`, if any.
@@ -381,10 +460,14 @@ impl SceneStore {
             }
         }
         let ts = OpTimestamp::new(self.max_lamport.saturating_add(1), 0);
+        let old_parent = self.nodes.get(node).map(|n| n.parent);
         if let Some(existing) = self.nodes.get_mut(node) {
             existing.parent_ts = ts;
             existing.parent = parent;
             // Props kept on re-seed (same as live re-Spawn contract).
+            if let Some(old) = old_parent {
+                self.index_move_child(old, parent, node);
+            }
         } else {
             self.nodes.insert(
                 node,
@@ -395,6 +478,7 @@ impl SceneStore {
                     component_ids: Vec::new(),
                 },
             );
+            self.index_insert_child(parent, node);
         }
         self.note_lamport(ts);
         self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
@@ -413,8 +497,7 @@ impl SceneStore {
     /// [`Self::remove_node_sparse`] — calling this from the facade while
     /// FrameBridge still owns dense free → **double FreeSlot**.
     ///
-    /// Cost: O(n) orphan scan over dense nodes (no child index yet — reverse
-    /// map only if despawn volume warrants it).
+    /// Cost: O(direct children) via `children_by_parent` reverse index (S16).
     pub fn remove_node(&mut self, entity_id: EntityId) -> bool {
         self.remove_node_inner(entity_id, true)
     }
@@ -466,11 +549,10 @@ impl SceneStore {
             return Err(ApplyOutcome::RejectedStale);
         }
 
-        for (child, n) in self
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.parent == Some(entity_id))
-        {
+        for &child in self.children_of(Some(entity_id)) {
+            let Some(n) = self.nodes.get(child) else {
+                continue;
+            };
             if ts <= n.parent_ts {
                 return Err(ApplyOutcome::RejectedStale);
             }
@@ -497,10 +579,9 @@ impl SceneStore {
         let restore_parent = self.preflight_move_to_trash_sparse(entity_id, ts)?;
 
         let snapshots: Vec<(EntityId, Option<EntityId>, OpTimestamp)> = self
-            .nodes
+            .children_of(Some(entity_id))
             .iter()
-            .filter(|(_, n)| n.parent == Some(entity_id))
-            .map(|(id, n)| (id, n.parent, n.parent_ts))
+            .filter_map(|&id| self.nodes.get(id).map(|n| (id, n.parent, n.parent_ts)))
             .collect();
 
         let lamport_before = self.max_lamport;
@@ -564,9 +645,13 @@ impl SceneStore {
                 return outcome;
             }
         }
+        let old_parent = self.nodes.get(entity_id).map(|r| r.parent);
         if let Some(rec) = self.nodes.get_mut(entity_id) {
             rec.parent = restore_parent;
             rec.parent_ts = ts;
+            if let Some(old) = old_parent {
+                self.index_move_child(old, restore_parent, entity_id);
+            }
             self.note_lamport(ts);
             self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
             ApplyOutcome::Applied
@@ -582,9 +667,13 @@ impl SceneStore {
         lamport_before: u64,
     ) {
         for &(child, old_parent, old_ts) in snapshots {
+            let current_parent = self.nodes.get(child).map(|r| r.parent);
             if let Some(rec) = self.nodes.get_mut(child) {
                 rec.parent = old_parent;
                 rec.parent_ts = old_ts;
+                if let Some(cur) = current_parent {
+                    self.index_move_child(cur, old_parent, child);
+                }
             }
         }
         self.max_lamport = lamport_before;
@@ -595,13 +684,12 @@ impl SceneStore {
             return false;
         }
         let orphans: Vec<EntityId> = self
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.parent == Some(entity_id))
-            .map(|(id, _)| id)
-            .collect();
+            .children_by_parent
+            .remove(&Some(entity_id))
+            .unwrap_or_default();
         let removed = self.nodes.remove(entity_id);
         if let Some(rec) = removed {
+            self.index_remove_child(rec.parent, entity_id);
             for cid in rec.component_ids {
                 self.components.remove(&cid);
             }
@@ -609,6 +697,7 @@ impl SceneStore {
         for id in orphans {
             if let Some(rec) = self.nodes.get_mut(id) {
                 rec.parent = None;
+                self.index_insert_child(None, id);
             }
         }
         if enqueue_patches {
@@ -770,6 +859,7 @@ impl SceneStore {
                 component_ids: Vec::new(),
             },
         );
+        self.index_insert_child(parent, node);
         self.note_lamport(ts);
         if enqueue_patches {
             self.patches.push(SimPatch::AllocateSlot {
@@ -818,16 +908,19 @@ impl SceneStore {
             }
         }
 
-        {
+        let old_parent = {
             let Some(record) = self.nodes.get_mut(node) else {
                 return ApplyOutcome::RejectedMissing;
             };
             if ts <= record.parent_ts {
                 return ApplyOutcome::RejectedStale;
             }
+            let prev = record.parent;
             record.parent_ts = ts;
             record.parent = new_parent;
-        }
+            prev
+        };
+        self.index_move_child(old_parent, new_parent, node);
         self.note_lamport(ts);
         if enqueue_patches {
             // Arena has no trash slot — emit SetParent with None (detached) for
@@ -2168,5 +2261,111 @@ mod tests {
         arena.apply_patches(&p_end);
         assert_eq!(arena.attached_bits(2), 0);
         assert_eq!(arena.enabled_bits(2), 0);
+    }
+
+    #[test]
+    fn s16_children_index_stays_consistent_across_spawn_move_trash_restore_remove() {
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(1, None));
+        assert!(store.seed_node(2, Some(1)));
+        assert!(store.seed_node(3, Some(1)));
+        assert!(store.seed_node(4, Some(2)));
+        assert_eq!(store.root_entity_ids(), &[1]);
+        assert_eq!(store.children_of(Some(1)), &[2, 3]);
+        assert_eq!(store.children_of(Some(2)), &[4]);
+        assert_eq!(store.subtree_entity_ids(1), vec![1, 2, 3, 4]);
+
+        // Move 4 under 3
+        assert_eq!(
+            store.apply_sparse(CrdtOp::MoveNode {
+                ts: ts(10, 1),
+                node: 4,
+                new_parent: Some(3),
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(store.children_of(Some(2)), &[] as &[u32]);
+        assert_eq!(store.children_of(Some(3)), &[4]);
+
+        // Move 3 to trash -> child 4 evacuates to 1
+        assert_eq!(store.move_to_trash_sparse(3, ts(20, 1)), Ok(Some(1)));
+        assert_eq!(store.children_of(Some(1)), &[2, 4]);
+        assert_eq!(store.children_of(Some(3)), &[] as &[u32]);
+        assert_eq!(store.children_of(Some(TRASH_ENTITY_ID)), &[3]);
+
+        // Restore 3 under 1
+        assert_eq!(
+            store.restore_from_trash_sparse(3, Some(1), ts(30, 1)),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(store.children_of(Some(1)), &[2, 3, 4]);
+        assert_eq!(store.children_of(Some(TRASH_ENTITY_ID)), &[] as &[u32]);
+
+        // Remove 1 -> children 2, 3, 4 become world roots
+        assert!(store.remove_node_sparse(1));
+        assert_eq!(store.root_entity_ids(), &[2, 3, 4]);
+        assert_eq!(store.children_of(Some(1)), &[] as &[u32]);
+    }
+
+    #[test]
+    fn s16_scale_5000_nodes_subtree_export_and_remove_within_budget() {
+        let mut store = SceneStore::new();
+        // 500 subtrees × 10 nodes each = 5,000 nodes
+        let mut next_id = 1u32;
+        let mut roots = Vec::with_capacity(500);
+        for _ in 0..500 {
+            let root = next_id;
+            next_id += 1;
+            roots.push(root);
+            assert!(store.seed_node(root, None));
+            let mut prev = root;
+            for depth in 0..9 {
+                let child = next_id;
+                next_id += 1;
+                let parent = if depth < 3 { root } else { prev };
+                assert!(store.seed_node(child, Some(parent)));
+                prev = child;
+            }
+        }
+        assert_eq!(store.len(), 5_000);
+        assert_eq!(store.root_entity_ids().len(), 500);
+
+        let target_root = roots[250];
+        let t0 = std::time::Instant::now();
+        let sub = store.subtree_entity_ids(target_root);
+        let prefab = crate::export_subtree_prefab(&store, target_root).expect("export subtree");
+        let mut next_dup_eid = 6_000u32;
+        let mut next_dup_cid = 100u64;
+        let plan = crate::remap_subtree_prefab(
+            &prefab,
+            None,
+            || {
+                let id = next_dup_eid;
+                next_dup_eid += 1;
+                Some(id)
+            },
+            || {
+                let id = next_dup_cid;
+                next_dup_cid += 1;
+                Some(id)
+            },
+            crate::ExternalRefPolicy::Keep,
+            ts(100_000, 1),
+        )
+        .expect("remap subtree");
+        let dup_applied = crate::apply_duplicate_plan_sparse(&mut store, &plan);
+        assert!(dup_applied);
+        let removed = store.remove_node_sparse(target_root);
+        assert!(removed);
+        let elapsed = t0.elapsed();
+
+        assert_eq!(sub.len(), 10);
+        assert_eq!(prefab.nodes.len(), 10);
+        assert_eq!(store.len(), 5_009);
+        // O(subtree) work on a 5,000-node store completes well within frame budget even in debug.
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "5,000-node subtree ops took {elapsed:?}"
+        );
     }
 }

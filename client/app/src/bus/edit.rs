@@ -10,7 +10,7 @@
 
 use alchemy_protocol::wire_aead::AeadKind;
 use alchemy_protocol::wire_crypto::verify_edit_commit;
-use alchemy_protocol::{EditCommit, Message};
+use alchemy_protocol::{EditCatchupRequest, EditCatchupResponse, EditCommit, Message};
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use std::thread;
@@ -19,10 +19,13 @@ use zenoh::bytes::ZBytes;
 use zenoh::Wait;
 
 use super::frame::fetch_snapshot;
-use super::wire::open_zenoh_payload;
+use super::wire::{open_zenoh_payload, seal_zenoh_payload};
 use crate::scene::SharedState;
 
 const EDIT_GAP_SNAPSHOT_COOLDOWN: Duration = Duration::from_millis(500);
+const EDIT_CATCHUP_GET_TIMEOUT: Duration = Duration::from_millis(500);
+/// Upper bound on commits accepted in one `EditCatchupResponse` (mirrors host `MAX_COMMIT_LOG_LEN` · S16).
+const MAX_EDIT_CATCHUP_COMMITS: usize = 256;
 
 /// True only when `commit.author_session_pub` matches this client's bound Intent session key.
 ///
@@ -157,79 +160,222 @@ pub fn spawn_edit_commit_subscriber(
                     continue;
                 }
                 if commit.accepted {
-                    let gap = edit_scene_rev_gap(&shared, commit.scene_rev);
+                    // `Op::Save` does not bump host `tip` or fold `op_chain_hash`. Handle it on a
+                    // dedicated path so it can never advance `last_edit_scene_rev` past a dropped
+                    // live edit, while still triggering catchup/snapshot if `commit.scene_rev`
+                    // reveals we fell behind.
+                    let is_save_only = !commit.ops.is_empty()
+                        && commit
+                            .ops
+                            .iter()
+                            .all(|o| matches!(o.op, Some(alchemy_protocol::edit_op::Op::Save(_))));
+                    if is_save_only {
+                        let prev_rev = shared.last_edit_scene_rev.lock().ok().and_then(|g| *g);
+                        if prev_rev.is_some_and(|p| commit.scene_rev > p) {
+                            let now = Instant::now();
+                            if now >= gap_cooldown_until {
+                                gap_cooldown_until = now + EDIT_GAP_SNAPSHOT_COOLDOWN;
+                                let room_id = shared.get_room_id();
+                                if let Some(wire_cap) = shared.wire_cap() {
+                                    let caught_up = match prev_rev {
+                                        Some(from_rev) if from_rev > 0 => fetch_edit_catchup(
+                                            &session,
+                                            room_id.as_ref(),
+                                            wire_cap.as_ref(),
+                                            &shared,
+                                            &host_pub,
+                                            from_rev,
+                                            commit.scene_rev,
+                                        ),
+                                        _ => false,
+                                    };
+                                    if !caught_up {
+                                        let _ = fetch_snapshot(
+                                            &session,
+                                            room_id.as_ref(),
+                                            wire_cap.as_ref(),
+                                            &shared,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        note_save_commit(&shared, &commit, true);
+                        log::info!(
+                            "EditCommit Save accepted op_id={} scene_rev={}",
+                            commit.op_id,
+                            commit.scene_rev
+                        );
+                        continue;
+                    }
+
+                    let prev_rev = shared.last_edit_scene_rev.lock().ok().and_then(|g| *g);
+                    let gap = edit_scene_rev_gap_from_prev(prev_rev, commit.scene_rev);
+                    let mut caught_up_via_log = false;
                     if gap {
                         let now = Instant::now();
                         if now >= gap_cooldown_until {
                             gap_cooldown_until = now + EDIT_GAP_SNAPSHOT_COOLDOWN;
                             let room_id = shared.get_room_id();
                             if let Some(wire_cap) = shared.wire_cap() {
-                                log::info!(
-                                    "EditCommit gap tip={} → snapshot resync",
-                                    commit.scene_rev
-                                );
-                                let _ = fetch_snapshot(
-                                    &session,
-                                    room_id.as_ref(),
-                                    wire_cap.as_ref(),
-                                    &shared,
-                                );
-                                // Watermark may already be advanced by fetch_snapshot;
-                                // still fold this commit tip.
+                                let caught_up = match prev_rev {
+                                    Some(from_rev) if from_rev > 0 => fetch_edit_catchup(
+                                        &session,
+                                        room_id.as_ref(),
+                                        wire_cap.as_ref(),
+                                        &shared,
+                                        &host_pub,
+                                        from_rev,
+                                        commit.scene_rev.saturating_sub(1),
+                                    ),
+                                    _ => false,
+                                };
+                                if caught_up {
+                                    caught_up_via_log = true;
+                                    log::info!(
+                                        "EditCommit gap tip={} recovered via incremental edit_log catchup",
+                                        commit.scene_rev
+                                    );
+                                } else {
+                                    log::info!(
+                                        "EditCommit gap tip={} → full snapshot resync",
+                                        commit.scene_rev
+                                    );
+                                    let _ = fetch_snapshot(
+                                        &session,
+                                        room_id.as_ref(),
+                                        wire_cap.as_ref(),
+                                        &shared,
+                                    );
+                                }
                             }
                         }
                     }
-                    let is_new_rev = {
-                        let mut slot = shared
+                    // If incremental catchup already applied up through `commit.scene_rev`
+                    // (including all post-commit hooks), skip duplicate processing of the
+                    // triggering commit.
+                    if caught_up_via_log {
+                        let cur_rev = shared.last_edit_scene_rev.lock().ok().and_then(|g| *g);
+                        if cur_rev.is_some_and(|r| r >= commit.scene_rev) {
+                            continue;
+                        }
+                    }
+
+                    enum CommitApplyOutcome {
+                        Applied { is_new_rev: bool, applied: bool },
+                        DroppedGap,
+                        HashMismatch,
+                    }
+                    // Atomically validate contiguity & op_chain_hash, advance `(last_edit_scene_rev, last_op_chain_hash)`,
+                    // and apply to `scene_store` under one critical section (prevents snapshot/edit races & gap skipping).
+                    let outcome = {
+                        let mut rev_slot = shared
                             .last_edit_scene_rev
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
-                        let newer = match *slot {
-                            Some(prev) => commit.scene_rev > prev,
-                            None => true,
-                        };
-                        let next = match *slot {
-                            Some(prev) => prev.max(commit.scene_rev),
-                            None => commit.scene_rev,
-                        };
-                        *slot = Some(next);
-                        newer
+                        let mut hash_slot = shared
+                            .last_op_chain_hash
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let prev = *rev_slot;
+                        if edit_scene_rev_gap_from_prev(prev, commit.scene_rev) {
+                            // Unrecovered gap (cooldown or failed catchup/snapshot): drop this out-of-order
+                            // commit so `last_edit_scene_rev` and `last_op_chain_hash` never desync.
+                            CommitApplyOutcome::DroppedGap
+                        } else {
+                            let newer = match prev {
+                                Some(p) => commit.scene_rev > p,
+                                None => true,
+                            };
+                            let mut mismatch = false;
+                            if newer && commit.op_chain_hash.len() == 32 {
+                                if prev.is_some_and(|p| commit.scene_rev == p.saturating_add(1)) {
+                                    let expected = alchemy_shared_sim::fold_edit_ops_chain(
+                                        &hash_slot,
+                                        commit.host_epoch,
+                                        commit.scene_rev,
+                                        &commit.ops,
+                                    );
+                                    if expected.as_slice() != commit.op_chain_hash.as_slice() {
+                                        mismatch = true;
+                                    } else {
+                                        *hash_slot = expected;
+                                    }
+                                } else if prev.is_none() && commit.scene_rev == 1 {
+                                    let expected = alchemy_shared_sim::fold_edit_ops_chain(
+                                        &[0u8; 32],
+                                        commit.host_epoch,
+                                        commit.scene_rev,
+                                        &commit.ops,
+                                    );
+                                    if expected.as_slice() != commit.op_chain_hash.as_slice() {
+                                        mismatch = true;
+                                    } else {
+                                        *hash_slot = expected;
+                                    }
+                                } else if prev.is_none() {
+                                    hash_slot.copy_from_slice(&commit.op_chain_hash);
+                                }
+                            }
+                            if mismatch {
+                                CommitApplyOutcome::HashMismatch
+                            } else {
+                                if newer {
+                                    *rev_slot = Some(commit.scene_rev);
+                                }
+                                let applied = apply_edit_commit_to_mirror(
+                                    &shared.scene_store,
+                                    &shared.pending_edits,
+                                    &commit,
+                                    newer,
+                                );
+                                CommitApplyOutcome::Applied {
+                                    is_new_rev: newer,
+                                    applied,
+                                }
+                            }
+                        }
+                    };
+                    let (is_new_rev, applied) = match outcome {
+                        CommitApplyOutcome::Applied {
+                            is_new_rev,
+                            applied,
+                        } => (is_new_rev, applied),
+                        CommitApplyOutcome::DroppedGap => {
+                            log::debug!(
+                                "drop out-of-order EditCommit op_id={} scene_rev={} (unrecovered gap)",
+                                commit.op_id,
+                                commit.scene_rev
+                            );
+                            continue;
+                        }
+                        CommitApplyOutcome::HashMismatch => {
+                            let now = Instant::now();
+                            if now >= gap_cooldown_until {
+                                gap_cooldown_until = now + EDIT_GAP_SNAPSHOT_COOLDOWN;
+                                let room_id = shared.get_room_id();
+                                if let Some(wire_cap) = shared.wire_cap() {
+                                    log::warn!(
+                                        "EditCommit op_chain_hash mismatch at scene_rev={} → full snapshot resync",
+                                        commit.scene_rev
+                                    );
+                                    let _ = fetch_snapshot(
+                                        &session,
+                                        room_id.as_ref(),
+                                        wire_cap.as_ref(),
+                                        &shared,
+                                    );
+                                }
+                            }
+                            continue;
+                        }
                     };
                     note_save_commit(&shared, &commit, true);
                     note_spawn_commit(&shared, &commit, true);
                     note_undo_commit(&shared, &commit, true);
-                    let applied = apply_edit_commit_to_mirror(
-                        &shared.scene_store,
-                        &shared.pending_edits,
-                        &commit,
-                        is_new_rev,
-                    );
                     note_pending_light_attach(&shared, &session, &commit);
                     if is_new_rev && applied {
-                        for edit_op in &commit.ops {
-                            match edit_op.op.as_ref() {
-                                Some(alchemy_protocol::edit_op::Op::Duplicate(d)) => {
-                                    let entity_map: Vec<(u32, u32)> = d
-                                        .entity_remap
-                                        .iter()
-                                        .map(|m| (m.old_entity_id, m.new_entity_id))
-                                        .collect();
-                                    shared.mirror_duplicate_render_defs(&entity_map);
-                                }
-                                Some(alchemy_protocol::edit_op::Op::CreateNode(c)) => {
-                                    shared.mirror_created_node_render_def(
-                                        c.new_entity_id,
-                                        c.half_extent,
-                                        c.flags,
-                                    );
-                                }
-                                Some(alchemy_protocol::edit_op::Op::SpawnPrefab(p)) => {
-                                    shared.mirror_spawn_prefab_render_defs(p);
-                                }
-                                _ => {}
-                            }
-                        }
-                        shared.sync_render_defs_from_scene_store();
+                        mirror_commit_render_defs(&shared, &commit);
                     }
                     note_soft_lease_hint(&shared, &commit);
                     log::info!(
@@ -286,11 +432,210 @@ pub(crate) fn edit_scene_rev_gap_from_prev(prev: Option<u64>, tip: u64) -> bool 
     }
 }
 
-fn edit_scene_rev_gap(shared: &SharedState, tip: u64) -> bool {
-    let Ok(slot) = shared.last_edit_scene_rev.lock() else {
+fn mirror_commit_render_defs_no_sync(shared: &SharedState, commit: &EditCommit) {
+    for edit_op in &commit.ops {
+        match edit_op.op.as_ref() {
+            Some(alchemy_protocol::edit_op::Op::Duplicate(d)) => {
+                let entity_map: Vec<(u32, u32)> = d
+                    .entity_remap
+                    .iter()
+                    .map(|m| (m.old_entity_id, m.new_entity_id))
+                    .collect();
+                shared.mirror_duplicate_render_defs(&entity_map);
+            }
+            Some(alchemy_protocol::edit_op::Op::CreateNode(c)) => {
+                shared.mirror_created_node_render_def(c.new_entity_id, c.half_extent, c.flags);
+            }
+            Some(alchemy_protocol::edit_op::Op::SpawnPrefab(p)) => {
+                shared.mirror_spawn_prefab_render_defs(p);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn mirror_commit_render_defs(shared: &SharedState, commit: &EditCommit) {
+    mirror_commit_render_defs_no_sync(shared, commit);
+    shared.sync_render_defs_from_scene_store();
+}
+
+/// Pre-verify all signatures, contiguity, and `op_chain_hash` folds in [`EditCatchupResponse`] (S16).
+///
+/// Fail-closed: requires a non-empty commit list bounded by [`MAX_EDIT_CATCHUP_COMMITS`] that
+/// reaches at least `min_target_rev` (typically `trigger_commit.scene_rev - 1`), otherwise
+/// returns `None` so callers fall back to full `fetch_snapshot`.
+pub(crate) fn verify_catchup_response(
+    start_rev: u64,
+    start_hash: [u8; 32],
+    min_target_rev: u64,
+    host_pub: &[u8],
+    resp: &EditCatchupResponse,
+) -> Option<(u64, [u8; 32])> {
+    if resp.snapshot_required
+        || resp.commits.is_empty()
+        || resp.commits.len() > MAX_EDIT_CATCHUP_COMMITS
+    {
+        return None;
+    }
+    let mut cur_rev = start_rev;
+    let mut cur_hash = start_hash;
+
+    for commit in &resp.commits {
+        if !commit.accepted {
+            return None;
+        }
+        if verify_edit_commit(host_pub, commit).is_err() {
+            return None;
+        }
+        let want_rev = cur_rev.checked_add(1)?;
+        if commit.scene_rev != want_rev {
+            return None;
+        }
+        if commit.op_chain_hash.len() != 32 {
+            return None;
+        }
+        let next_hash = alchemy_shared_sim::fold_edit_ops_chain(
+            &cur_hash,
+            commit.host_epoch,
+            commit.scene_rev,
+            &commit.ops,
+        );
+        if next_hash.as_slice() != commit.op_chain_hash.as_slice() {
+            return None;
+        }
+        cur_rev = want_rev;
+        cur_hash = next_hash;
+    }
+
+    if cur_rev < min_target_rev {
+        return None;
+    }
+
+    if resp.latest_op_chain_hash.len() == 32
+        && resp.latest_scene_rev == cur_rev
+        && resp.latest_op_chain_hash.as_slice() != cur_hash.as_slice()
+    {
+        return None;
+    }
+
+    Some((cur_rev, cur_hash))
+}
+
+/// Verify and apply a contiguous [`EditCatchupResponse`] onto `shared` (S16).
+///
+/// Fail-closed: returns `false` on `snapshot_required`, empty/incomplete catchup, bad `host_sig`,
+/// non-contiguous `scene_rev`, `op_chain_hash` mismatch, or concurrent watermark/generation change
+/// (CAS check prevents stale overwrite across snapshot / host-gen rotation / leave).
+pub(crate) fn apply_verified_catchup_commits(
+    shared: &SharedState,
+    session: &zenoh::Session,
+    host_pub: &[u8],
+    min_target_rev: u64,
+    resp: &EditCatchupResponse,
+) -> bool {
+    let gen_before = shared.bus_generation();
+    let (start_rev, start_hash) = {
+        let Ok(rev_guard) = shared.last_edit_scene_rev.lock() else {
+            return false;
+        };
+        let Some(rev) = *rev_guard else {
+            return false;
+        };
+        let hash = shared
+            .last_op_chain_hash
+            .lock()
+            .map(|g| *g)
+            .unwrap_or([0u8; 32]);
+        (rev, hash)
+    };
+
+    let Some((cur_rev, cur_hash)) =
+        verify_catchup_response(start_rev, start_hash, min_target_rev, host_pub, resp)
+    else {
         return false;
     };
-    edit_scene_rev_gap_from_prev(*slot, tip)
+
+    let mut applied_indices: Vec<usize> = Vec::with_capacity(resp.commits.len());
+    {
+        let Ok(mut rev_slot) = shared.last_edit_scene_rev.lock() else {
+            return false;
+        };
+        let Ok(mut hash_slot) = shared.last_op_chain_hash.lock() else {
+            return false;
+        };
+        // CAS gate: abort without mutating if a newer snapshot, leave, or host rotation raced.
+        if shared.bus_generation() != gen_before
+            || *rev_slot != Some(start_rev)
+            || *hash_slot != start_hash
+        {
+            return false;
+        }
+        for (idx, commit) in resp.commits.iter().enumerate() {
+            if apply_edit_commit_to_mirror(&shared.scene_store, &shared.pending_edits, commit, true)
+            {
+                applied_indices.push(idx);
+            }
+        }
+        *rev_slot = Some(cur_rev);
+        *hash_slot = cur_hash;
+    }
+
+    if !applied_indices.is_empty() {
+        for idx in applied_indices {
+            mirror_commit_render_defs_no_sync(shared, &resp.commits[idx]);
+        }
+        shared.sync_render_defs_from_scene_store();
+    }
+    // Post-commit hooks run after `last_edit_scene_rev` is advanced so auto-attached Light
+    // proposals carry the updated `base_scene_rev`.
+    for commit in &resp.commits {
+        note_save_commit(shared, commit, true);
+        note_spawn_commit(shared, commit, true);
+        note_undo_commit(shared, commit, true);
+        note_pending_light_attach(shared, session, commit);
+        note_soft_lease_hint(shared, commit);
+    }
+    true
+}
+
+/// Query `…/edit_log` for commits strictly after `from_scene_rev` and apply them if contiguous (S16).
+fn fetch_edit_catchup(
+    session: &zenoh::Session,
+    room_id: &str,
+    wire_cap: &str,
+    shared: &SharedState,
+    host_pub: &[u8],
+    from_scene_rev: u64,
+    min_target_rev: u64,
+) -> bool {
+    let key = alchemy_protocol::edit_log_key(room_id, wire_cap);
+    let req = EditCatchupRequest { from_scene_rev };
+    let Ok(sealed_req) = seal_zenoh_payload(shared, AeadKind::EditLog, &req.encode_to_vec()) else {
+        return false;
+    };
+    let Ok(replies) = session
+        .get(&key)
+        .payload(sealed_req)
+        .timeout(EDIT_CATCHUP_GET_TIMEOUT)
+        .wait()
+    else {
+        return false;
+    };
+    while let Ok(reply) = replies.recv() {
+        let Ok(sample) = reply.result() else {
+            continue;
+        };
+        let Ok((plain, _)) = open_zenoh_payload(shared, AeadKind::EditLog, sample.payload()) else {
+            continue;
+        };
+        let Ok(resp) = EditCatchupResponse::decode(plain.as_ref()) else {
+            continue;
+        };
+        if apply_verified_catchup_commits(shared, session, host_pub, min_target_rev, &resp) {
+            return true;
+        }
+    }
+    false
 }
 
 /// If `commit.op_id` matches a pending Room Save, publish Dash status (x00b7).
@@ -1111,5 +1456,148 @@ mod tests {
         let snap = scene_store.load();
         assert_eq!(snap.parent(60), Some(50));
         assert_eq!(snap.property(60, 9001), Some(&PropValue::EntityRef(0)));
+    }
+
+    #[test]
+    fn s16_incremental_catchup_recovers_dropped_commits_and_matches_op_chain_hash() {
+        use super::verify_catchup_response;
+        use alchemy_protocol::wire_crypto::{
+            generate_signing_key, public_key_bytes, sign_edit_commit,
+        };
+        use alchemy_protocol::{
+            edit_field_id, edit_op::Op, EditCatchupResponse, EditCreateNode, EditOp, EditSetField,
+        };
+        use alchemy_shared_sim::{fold_edit_ops_chain, PropValue};
+
+        let host_key = generate_signing_key();
+        let host_pub = public_key_bytes(&host_key);
+        let scene_store = SceneStoreSnapshot::default();
+        let pending_edits = Mutex::new(PendingEditOverlay::default());
+
+        // Host generates 5 contiguous commits (rev 1..=5) with op_chain_hash folds.
+        let host_epoch = 3u64;
+        let mut host_hash = [0u8; 32];
+        let mut commits = Vec::new();
+        for rev in 1..=5u64 {
+            let ops = if rev == 1 {
+                vec![EditOp {
+                    op: Some(Op::CreateNode(EditCreateNode {
+                        parent_entity_id: 0,
+                        name: "BaseNode".into(),
+                        flags: 0,
+                        half_extent: 0.5,
+                        primitive_kind: alchemy_protocol::primitive_kind::BOX,
+                        new_entity_id: 77,
+                        ..Default::default()
+                    })),
+                }]
+            } else {
+                vec![EditOp {
+                    op: Some(Op::SetField(EditSetField {
+                        entity_id: 77,
+                        field_id: edit_field_id::NODE_NAME,
+                        value: format!("NodeRev{rev}").into_bytes(),
+                        expected_value_hash: vec![],
+                        component_id: 0,
+                    })),
+                }]
+            };
+            host_hash = fold_edit_ops_chain(&host_hash, host_epoch, rev, &ops);
+            let mut commit = EditCommit {
+                scene_rev: rev,
+                op_id: rev,
+                author_session_pub: host_pub.to_vec(),
+                accepted: true,
+                reject_reason: 0,
+                ops,
+                host_sig: vec![],
+                lease_holder_actor_id: 0,
+                op_chain_hash: host_hash.to_vec(),
+                host_epoch,
+            };
+            sign_edit_commit(&host_key, &mut commit);
+            commits.push(commit);
+        }
+
+        // Client applies rev 1 normally, then drops rev 2, 3, 4.
+        assert!(apply_edit_commit_to_mirror(
+            &scene_store,
+            &pending_edits,
+            &commits[0],
+            true
+        ));
+        let mut client_rev = 1u64;
+        let mut client_hash = [0u8; 32];
+        client_hash.copy_from_slice(&commits[0].op_chain_hash);
+
+        // Fail-closed: tampered hash must be rejected without mutating local state.
+        let mut bad_resp = EditCatchupResponse {
+            commits: commits[1..].to_vec(),
+            snapshot_required: false,
+            latest_scene_rev: 5,
+            latest_op_chain_hash: host_hash.to_vec(),
+        };
+        bad_resp.commits[1].op_chain_hash[0] ^= 0xFF;
+        assert!(
+            verify_catchup_response(client_rev, client_hash, 4, &host_pub, &bad_resp).is_none()
+        );
+
+        // Fail-closed: empty or incomplete catchup (< min_target_rev) returns None.
+        let empty_resp = EditCatchupResponse {
+            commits: Vec::new(),
+            snapshot_required: false,
+            latest_scene_rev: 5,
+            latest_op_chain_hash: host_hash.to_vec(),
+        };
+        assert!(
+            verify_catchup_response(client_rev, client_hash, 4, &host_pub, &empty_resp).is_none()
+        );
+        let partial_resp = EditCatchupResponse {
+            commits: commits[1..3].to_vec(), // only rev 2, 3 (< min_target_rev 4)
+            snapshot_required: false,
+            latest_scene_rev: 3,
+            latest_op_chain_hash: commits[2].op_chain_hash.clone(),
+        };
+        assert!(
+            verify_catchup_response(client_rev, client_hash, 4, &host_pub, &partial_resp).is_none()
+        );
+
+        // Fail-closed: snapshot_required = true returns None.
+        let snap_req = EditCatchupResponse {
+            commits: Vec::new(),
+            snapshot_required: true,
+            latest_scene_rev: 5,
+            latest_op_chain_hash: host_hash.to_vec(),
+        };
+        assert!(
+            verify_catchup_response(client_rev, client_hash, 4, &host_pub, &snap_req).is_none()
+        );
+
+        // Valid incremental catchup verifies & applies rev 2..=5 and matches host op_chain_hash.
+        let ok_resp = EditCatchupResponse {
+            commits: commits[1..].to_vec(),
+            snapshot_required: false,
+            latest_scene_rev: 5,
+            latest_op_chain_hash: host_hash.to_vec(),
+        };
+        let (next_rev, next_hash) =
+            verify_catchup_response(client_rev, client_hash, 4, &host_pub, &ok_resp)
+                .expect("valid catchup response");
+        for commit in &ok_resp.commits {
+            assert!(apply_edit_commit_to_mirror(
+                &scene_store,
+                &pending_edits,
+                commit,
+                true
+            ));
+        }
+        client_rev = next_rev;
+        client_hash = next_hash;
+        assert_eq!(client_rev, 5);
+        assert_eq!(client_hash, host_hash);
+        assert_eq!(
+            scene_store.load().property(77, edit_field_id::NODE_NAME),
+            Some(&PropValue::Bytes(b"NodeRev5".to_vec()))
+        );
     }
 }

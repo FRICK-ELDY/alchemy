@@ -1361,6 +1361,8 @@ fn run_wan() -> Result<()> {
             ops: vec![],
             host_sig: vec![],
             lease_holder_actor_id: 0,
+            op_chain_hash: vec![],
+            host_epoch: 0,
         };
         sign_edit_commit(&key_a, &mut fake_commit);
         let fake_env = wire_aead::seal(

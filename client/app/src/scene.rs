@@ -527,6 +527,8 @@ pub struct PendingWorldMeshState {
     pub empty_shell: bool,
     /// blake3 hex → CPU mesh (ignored when `empty_shell`).
     pub meshes: HashMap<String, CpuMesh>,
+    /// Per-entity and room-wide vertex/VRAM budget tracker (S16).
+    pub budget: crate::asset_decode_budget::RoomAssetBudgetTracker,
 }
 
 impl PendingWorldMeshState {
@@ -534,23 +536,57 @@ impl PendingWorldMeshState {
         Self {
             empty_shell: true,
             meshes: HashMap::new(),
+            budget: crate::asset_decode_budget::RoomAssetBudgetTracker::standard(),
         }
     }
 
+    #[cfg(test)]
     pub fn upsert(&mut self, blake3: String, mesh: CpuMesh) {
         self.empty_shell = false;
         self.meshes.insert(blake3, mesh);
     }
 
+    /// Admit `mesh` under per-entity and room-wide vertex/VRAM caps (S16).
+    ///
+    /// When over budget, stores a lightweight fallback cube instead of the heavy mesh and
+    /// returns `Some(reason)` so callers can surface status without stalling or crashing.
+    pub fn upsert_with_budget(&mut self, blake3: String, mesh: CpuMesh) -> Option<String> {
+        use crate::asset_decode_budget::{estimate_mesh_usage, RoomAssetBudgetDecision};
+        self.empty_shell = false;
+        let usage = estimate_mesh_usage(
+            mesh.positions.len(),
+            mesh.indices.len(),
+            mesh.base_color.as_ref().map(|i| (i.width, i.height)),
+        );
+        match self.budget.try_admit(&blake3, usage) {
+            RoomAssetBudgetDecision::Accept => {
+                self.meshes.insert(blake3, mesh);
+                None
+            }
+            RoomAssetBudgetDecision::FallbackBox { reason } => {
+                self.meshes
+                    .insert(blake3, crate::mesh::placeholder_error_mesh());
+                Some(reason)
+            }
+        }
+    }
+
+    pub fn retain_keys(&mut self, keep: &HashSet<String>) {
+        self.meshes.retain(|blake3, _| keep.contains(blake3));
+        self.budget.retain(keep);
+    }
+
     pub fn clear_to_empty_shell(&mut self) {
         self.empty_shell = true;
         self.meshes.clear();
+        self.budget.clear();
     }
 
     /// Joined room with no mesh blake3: keep floor path off empty-shell, drop GLB cache.
     pub fn clear_meshes_keep_session(&mut self) {
         self.empty_shell = false;
         self.meshes.clear();
+        self.budget.clear();
     }
 }
 
@@ -632,6 +668,8 @@ pub struct SharedState {
     /// Monotonic tip of **accepted** `EditCommit.scene_rev` (host live tip; x00b3).
     /// Used as `EditProposal.base_scene_rev` — not overlay/Manifest revision; rejects do not update.
     pub last_edit_scene_rev: Mutex<Option<u64>>,
+    /// Latest host-verified 32-byte `op_chain_hash` matching `last_edit_scene_rev` (S16).
+    pub last_op_chain_hash: Mutex<[u8; 32]>,
     /// Pending Room Save `EditProposal.op_id` awaiting `EditCommit` (x00b7).
     pub pending_save_op_id: Mutex<Option<u64>>,
     /// Latest Save status for Dash (`saved` / `forbidden` / `conflict` / …).
@@ -901,10 +939,19 @@ impl SharedState {
         if self.wire_cap().is_none() {
             return false;
         }
-        pending.upsert(blake3, mesh);
+        let budget_fallback_reason = pending.upsert_with_budget(blake3.clone(), mesh);
         self.pending_mesh_epoch.fetch_add(1, Ordering::SeqCst);
-        Self::apply_remounted_update(&self.remounted_blake3, remounted);
-        Self::apply_asset_status_update(&self.asset_status, asset_status);
+        if let Some(reason) = budget_fallback_reason {
+            log::warn!(
+                "mesh remount over budget (fallback box) blake3={}: {reason}",
+                &blake3[..8.min(blake3.len())]
+            );
+            Self::apply_remounted_update(&self.remounted_blake3, RemountedBlake3Update::Unchanged);
+            Self::apply_asset_status_update(&self.asset_status, AssetStatusUpdate::Set(reason));
+        } else {
+            Self::apply_remounted_update(&self.remounted_blake3, remounted);
+            Self::apply_asset_status_update(&self.asset_status, asset_status);
+        }
         true
     }
 
@@ -948,7 +995,7 @@ impl SharedState {
             return;
         }
         let before = pending.meshes.len();
-        pending.meshes.retain(|blake3, _| keep.contains(blake3));
+        pending.retain_keys(keep);
         if let Ok(mut remounted) = self.remounted_blake3.lock() {
             remounted.retain(|blake3| keep.contains(blake3));
         }
@@ -1022,6 +1069,46 @@ impl SharedState {
         let state = guard.clone();
         *applied_epoch = epoch;
         Some(state)
+    }
+
+    /// Atomically replace `scene_store` and advance `(last_edit_scene_rev, last_op_chain_hash)`
+    /// from a verified Snapshot only when `snap_scene_rev` is not behind the live watermark (S16).
+    ///
+    /// Lock order: `last_edit_scene_rev` → `last_op_chain_hash` (with `scene_store` publish inside
+    /// the same critical section). Returns `true` when `scene_store` was updated and callers should
+    /// refresh render defs (`sync_render_defs_from_scene_store`).
+    pub fn apply_snapshot_scene_and_watermark(
+        &self,
+        snap_scene_rev: u64,
+        room_snap: Option<&alchemy_shared_sim::RoomSnapshot>,
+    ) -> bool {
+        let Ok(mut rev_slot) = self.last_edit_scene_rev.lock() else {
+            return false;
+        };
+        let Ok(mut hash_slot) = self.last_op_chain_hash.lock() else {
+            return false;
+        };
+        let is_fresh = match (*rev_slot, snap_scene_rev) {
+            (Some(prev), rev) if rev > 0 && rev < prev => false,
+            (Some(_), 0) => false,
+            _ => true,
+        };
+        if !is_fresh {
+            return false;
+        }
+        let mut updated_scene = false;
+        if let Some(snap) = room_snap {
+            self.scene_store.replace_from_room_snapshot(snap);
+            updated_scene = true;
+            if snap_scene_rev != 0 {
+                *rev_slot = Some(snap_scene_rev);
+            }
+            *hash_slot = snap.op_chain_hash;
+        } else if snap_scene_rev != 0 && rev_slot.is_none() {
+            // Legacy snapshot without embedded RoomSnapshot: seed watermark only on cold join.
+            *rev_slot = Some(snap_scene_rev);
+        }
+        updated_scene
     }
 
     pub fn remounted_blake3_contains(&self, hex: &str) -> bool {
@@ -2205,6 +2292,9 @@ impl SharedState {
         }
         if let Ok(mut edit_rev) = self.last_edit_scene_rev.lock() {
             *edit_rev = None;
+            if let Ok(mut chain_hash) = self.last_op_chain_hash.lock() {
+                *chain_hash = [0u8; 32];
+            }
         }
         if let Ok(mut pending) = self.pending_save_op_id.lock() {
             *pending = None;
@@ -2294,6 +2384,14 @@ impl SharedState {
         }
         if let Ok(mut slot) = self.presence_gen_rev.lock() {
             *slot = None;
+        }
+        // S16: clear edit watermark + op_chain_hash on host generation rotation so the new host's
+        // commits do not collide with the prior generation's scene_rev / chain tip.
+        if let Ok(mut edit_rev) = self.last_edit_scene_rev.lock() {
+            *edit_rev = None;
+            if let Ok(mut hash_slot) = self.last_op_chain_hash.lock() {
+                *hash_slot = [0u8; 32];
+            }
         }
         // entity ids belong to the old host generation: until the new Presence maps them again,
         // an unmapped entity is a non-friend (fail-closed) rather than someone else's friend.
@@ -2851,6 +2949,12 @@ struct GpuWorldMesh {
     has_source_base_color: bool,
 }
 
+#[derive(Default)]
+struct MeshLodCache {
+    pass_gen: u64,
+    entries: HashMap<u32, (crate::asset_decode_budget::MeshLodLevel, u64)>,
+}
+
 pub struct SceneGpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -2859,6 +2963,8 @@ pub struct SceneGpu {
     pub surface_format: wgpu::TextureFormat,
     /// blake3 → GPU mesh cache (multi-GLB; #354).
     world_meshes: HashMap<String, GpuWorldMesh>,
+    /// Per-entity distance LOD hysteresis state with pass-generation pruning (S16).
+    mesh_lod_state: Mutex<MeshLodCache>,
     /// MainHub / Leave: skip floor + world GLB draw.
     empty_shell: bool,
     floor_vertex_buffer: wgpu::Buffer,
@@ -3436,6 +3542,7 @@ impl SceneGpu {
             pipeline,
             surface_format,
             world_meshes,
+            mesh_lod_state: Mutex::new(MeshLodCache::default()),
             empty_shell,
             floor_vertex_buffer,
             floor_index_buffer,
@@ -3481,6 +3588,9 @@ impl SceneGpu {
     pub fn apply_world_mesh_state(&mut self, state: &PendingWorldMeshState) {
         if state.empty_shell {
             self.world_meshes.clear();
+            if let Ok(mut lod_state) = self.mesh_lod_state.lock() {
+                lod_state.entries.clear();
+            }
             self.empty_shell = true;
             log::info!("SceneGpu world meshes cleared (empty shell)");
             return;
@@ -3489,6 +3599,11 @@ impl SceneGpu {
         // Drop GPU entries no longer in the pending snapshot.
         self.world_meshes
             .retain(|blake3, _| state.meshes.contains_key(blake3));
+        if state.meshes.is_empty() {
+            if let Ok(mut lod_state) = self.mesh_lod_state.lock() {
+                lod_state.entries.clear();
+            }
+        }
         for (blake3, mesh) in &state.meshes {
             // Skip re-upload when GPU already has this key with matching index_count+radius
             // (same successful remount polled again by a second surface / recreate).
@@ -3871,6 +3986,14 @@ impl SceneGpu {
                     })
                     .unwrap_or_default();
                 let mesh_tilt = glam::Quat::from_rotation_x(0.25);
+                // S16: lock mesh_lod_state once per pass and track visibility via generation counter (zero per-pass HashSet alloc).
+                let mut lod_guard = self.mesh_lod_state.lock().ok();
+                let pass_gen = if let Some(ref mut state) = lod_guard {
+                    state.pass_gen = state.pass_gen.wrapping_add(1);
+                    state.pass_gen
+                } else {
+                    0
+                };
                 let mut slot = 0usize;
                 for (id, blake3, wire) in poses {
                     if slot >= MESH_DRAW_SLOTS {
@@ -3882,17 +4005,38 @@ impl SceneGpu {
                     if gpu_mesh.index_count == 0 {
                         continue;
                     }
-                    let visual_scale = (alchemy_shared_sim::PHYS_BALL_RADIUS * 0.95
-                        / gpu_mesh.radius.max(1e-3))
-                    .clamp(0.02, 4.0);
-                    let scale_mul = Vec3::splat(visual_scale);
                     // Mesh asset tilt stays client-local; TRS from display (Epoch or local pred).
                     // Height gradient uses display Y so color tracks the visible pose.
                     let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
-                    if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
+                    if !display.is_draw_safe() {
                         continue;
                     }
-                    let mesh_color = if gpu_mesh.base_color_bg.is_some() {
+                    let dist_m = Vec3::new(display.x, display.y, display.z).distance(camera_pos);
+                    let lod = if let Some(ref mut state) = lod_guard {
+                        let entry = state.entries.entry(id).or_default();
+                        let next = crate::asset_decode_budget::select_mesh_lod(dist_m, entry.0);
+                        *entry = (next, pass_gen);
+                        next
+                    } else {
+                        crate::asset_decode_budget::select_mesh_lod(
+                            dist_m,
+                            crate::asset_decode_budget::MeshLodLevel::Full,
+                        )
+                    };
+                    let use_proxy_box = lod == crate::asset_decode_budget::MeshLodLevel::ProxyBox;
+                    // ProxyBox uses unit cube (side 1.0), so match target visual diameter directly
+                    // instead of dividing by `gpu_mesh.radius`.
+                    let visual_scale = if use_proxy_box {
+                        alchemy_shared_sim::PHYS_BALL_RADIUS * 1.9
+                    } else {
+                        (alchemy_shared_sim::PHYS_BALL_RADIUS * 0.95 / gpu_mesh.radius.max(1e-3))
+                            .clamp(0.02, 4.0)
+                    };
+                    let scale_mul = Vec3::splat(visual_scale);
+                    if !scale_mul_draw_safe(scale_mul) {
+                        continue;
+                    }
+                    let mesh_color = if !use_proxy_box && gpu_mesh.base_color_bg.is_some() {
                         // Textured meshes use neutral white tint so baseColorTexture stays faithful.
                         [1.0, 1.0, 1.0, 1.0]
                     } else {
@@ -3927,6 +4071,8 @@ impl SceneGpu {
                         1,
                         if use_toon {
                             &self.toon_default_bg
+                        } else if use_proxy_box {
+                            &self.default_white_bg
                         } else {
                             gpu_mesh
                                 .base_color_bg
@@ -3935,18 +4081,28 @@ impl SceneGpu {
                         },
                         &[],
                     );
-                    pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
-                    pass.set_index_buffer(
-                        gpu_mesh.index_buffer.slice(..),
-                        wgpu::IndexFormat::Uint32,
-                    );
-                    pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
+                    let draw_index_count = if use_proxy_box {
+                        pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
+                        pass.set_index_buffer(
+                            self.box_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        self.box_index_count
+                    } else {
+                        pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
+                        pass.set_index_buffer(
+                            gpu_mesh.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        gpu_mesh.index_count
+                    };
+                    pass.draw_indexed(0..draw_index_count, 0, 0..1);
                     if use_toon || presence_mode > 0.5 {
                         if !use_toon {
                             pass.set_bind_group(1, &self.toon_default_bg, &[]);
                         }
                         pass.set_pipeline(&self.toon_outline_pipeline);
-                        pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
+                        pass.draw_indexed(0..draw_index_count, 0, 0..1);
                         pass.set_pipeline(if use_toon {
                             &self.toon_pipeline
                         } else {
@@ -3955,15 +4111,22 @@ impl SceneGpu {
                         if !use_toon {
                             pass.set_bind_group(
                                 1,
-                                gpu_mesh
-                                    .base_color_bg
-                                    .as_ref()
-                                    .unwrap_or(&self.default_white_bg),
+                                if use_proxy_box {
+                                    &self.default_white_bg
+                                } else {
+                                    gpu_mesh
+                                        .base_color_bg
+                                        .as_ref()
+                                        .unwrap_or(&self.default_white_bg)
+                                },
                                 &[],
                             );
                         }
                     }
                     slot += 1;
+                }
+                if let Some(ref mut state) = lod_guard {
+                    state.entries.retain(|_, (_, gen)| *gen == pass_gen);
                 }
             }
 
@@ -4699,6 +4862,29 @@ mod pending_world_mesh_tests {
         state.clear_meshes_keep_session();
         assert!(!state.empty_shell);
         assert!(state.meshes.is_empty());
+    }
+
+    #[test]
+    fn s16_pending_world_mesh_over_budget_falls_back_to_cube() {
+        let mut state = PendingWorldMeshState::empty_shell();
+        state.budget = crate::asset_decode_budget::RoomAssetBudgetTracker::with_caps(
+            10, 100, 1_000_000, 1_000_000,
+        );
+        // Tiny mesh (1 vertex <= 10) is accepted as-is.
+        assert!(state
+            .upsert_with_budget("ok".into(), tiny_mesh(1.5))
+            .is_none());
+        assert_eq!(state.meshes["ok"].positions.len(), 1);
+
+        // Oversized mesh (20 vertices > 10) falls back to the placeholder unit cube.
+        let mut heavy = tiny_mesh(2.0);
+        heavy.positions = vec![[0.0; 3]; 20];
+        let fallback_reason = state.upsert_with_budget("heavy".into(), heavy);
+        assert!(fallback_reason.is_some());
+        let fallback = &state.meshes["heavy"];
+        let cube = crate::mesh::placeholder_error_mesh();
+        assert_eq!(fallback.positions.len(), cube.positions.len());
+        assert_eq!(fallback.indices.len(), cube.indices.len());
     }
 }
 

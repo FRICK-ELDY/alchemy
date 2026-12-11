@@ -75,8 +75,8 @@ pub use duplicate::{
 };
 pub use op::{CrdtOp, PropValue};
 pub use op_chain::{
-    digest_crdt_op, digest_crdt_op_into, fold_op_chain, fold_op_chain_hash, fold_op_chain_into,
-    SequencedOp, OP_CHAIN_DOMAIN,
+    digest_crdt_op, digest_crdt_op_into, digest_edit_ops, fold_edit_ops_chain, fold_op_chain,
+    fold_op_chain_hash, fold_op_chain_into, SequencedOp, OP_CHAIN_DOMAIN,
 };
 pub use patch::SimPatch;
 pub use registry::{
