@@ -1,0 +1,16 @@
+[package]
+name = "alchemy-client-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Platform-independent client state, uniform packing, and Clock/SpaceTransport traits (wasm32-ready · S21)"
+
+[dependencies]
+# S21 wasm32-compatible foundation deps (staged migration from client/app).
+alchemy-protocol = { workspace = true }
+alchemy-shared-sim = { workspace = true }
+bytemuck = { workspace = true }
+glam = { workspace = true }
+
+[lints]
+workspace = true

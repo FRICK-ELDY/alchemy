@@ -17,6 +17,10 @@ hex = "0.4"
 chacha20poly1305 = "0.10"
 base64 = "0.22"
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# S21: enable JS entropy for rand/ed25519-dalek on wasm32-unknown-unknown (human-approved wasm-bindgen).
+getrandom = { version = "0.2", features = ["js"] }
+
 [[bin]]
 name = "manifest-seal-hash"
 path = "src/bin/manifest_seal_hash.rs"
