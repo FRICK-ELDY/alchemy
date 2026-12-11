@@ -1,28 +1,57 @@
-//! Collaborative Undo / Redo stack with selective 32-byte CAS preconditions (S9).
+//! Collaborative Undo / Redo stack with selective 32-byte CAS preconditions & structural ops (S9 / S13).
 //!
 //! Guarantees:
 //! - Normal Inspector edits record [`UndoRecord::Field`] with precomputed 32-byte Blake3 hashes
 //!   (`before_hash`, `after_hash`).
 //! - Grab-release POS commits record [`UndoRecord::PosAxes`] (1..=3 dirty `POS_{X,Y,Z}` `f64`
 //!   axes) as one atomic step with 32-byte `hash_f64` CAS preconditions.
-//! - Undo emits `value = before` (or field default when previously unset) with
-//!   `expected_value_hash = after_hash` (32 bytes) so host rejects with `STALE_PRECONDITION`
-//!   if another peer modified the field in the meantime (never silently overwrites a peer's edit).
-//! - Redo emits `value = after` with `expected_value_hash = before_hash` (32 bytes).
+//! - S13 structural / transform extensions:
+//!   - [`UndoRecord::Rot`] (`ROT_QUAT` 32-byte `hash_quat_f64` CAS)
+//!   - [`UndoRecord::ScaleAxes`] (`SCALE_{X,Y,Z}` 32-byte `hash_f64` CAS)
+//!   - [`UndoRecord::Reparent`] (`expected_parent_entity_id` CAS)
+//!   - [`UndoRecord::AttachComponent`] / [`UndoRecord::DetachComponent`] (re-attach with full
+//!     enabled + property snapshot via 1-`scene_rev` atomic Batch)
+//!   - [`UndoRecord::Despawn`] (Undo = `EditRestoreFromTrash`, Redo = `EditDespawn`)
+//!   - [`UndoRecord::Duplicate`] (Undo = atomic Batch `EditDespawn` of duplicated subtree,
+//!     Redo = `EditDuplicate` with ID remap refresh on commit)
+//!   - [`UndoRecord::CreateNode`] (Undo = `EditDespawn` → Trash, Redo = `EditRestoreFromTrash`)
 //! - Bounded stack depth (`DEFAULT_MAX_DEPTH = 64`); no unbounded growth.
 //!
 //! Non-guarantees:
-//! - Structural Spawn/Despawn/Attach/Detach Undo (field SetField + Grab POS Undo/Redo first).
 //! - Cross-session persistent Undo history.
+//! - Restoring a Despawned node after Trash TTL GC has expired on the host (host safely rejects
+//!   with `NOT_FOUND`).
 
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use alchemy_protocol::{edit_field_id, field_value_hash, hash_f64, UNSET_FIELD_HASH};
-use alchemy_shared_sim::{lookup_field_spec, PropValue};
+use alchemy_protocol::{
+    edit_field_id, field_value_hash, hash_f64, hash_quat_f64, EditCommit, EditCreateNode,
+    UNSET_FIELD_HASH,
+};
+use alchemy_shared_sim::{lookup_field_spec, ComponentKind, PropValue};
 
 pub const DEFAULT_MAX_DEPTH: usize = 64;
+
+/// Monotonic client-side component id generator for Undo/Redo re-attach (non-zero, high bit set
+/// to avoid collisions with demo / manifest seed ids).
+static UNDO_COMP_ID_SEQ: AtomicU64 = AtomicU64::new(0x4000_0000_0000_0001);
+
+pub fn allocate_undo_component_id() -> u64 {
+    let ts_mix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_nanos() as u64) & 0x00FF_FFFF)
+        .unwrap_or(1);
+    let seq = UNDO_COMP_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let id = (seq ^ (ts_mix << 24)) | 0x4000_0000_0000_0001;
+    if id == 0 {
+        1
+    } else {
+        id
+    }
+}
 
 /// One reversible `FieldSpec`-backed field edit with precomputed 32-byte CAS hashes (S9).
 #[derive(Clone, Debug, PartialEq)]
@@ -41,7 +70,7 @@ pub struct UndoFieldChange {
     pub after_hash: [u8; 32],
 }
 
-/// One reversible `POS_{X,Y,Z}` `f64` axis change from Grab release (S9).
+/// One reversible `POS_{X,Y,Z}` or `SCALE_{X,Y,Z}` `f64` axis change (S9 / S13).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UndoPosAxis {
     pub field_id: u32,
@@ -51,13 +80,56 @@ pub struct UndoPosAxis {
     pub after_hash: [u8; 32],
 }
 
-/// One atomic Undo / Redo step (Inspector field or multi-axis Grab POS commit).
+/// One atomic Undo / Redo step (Inspector field, Transform, or structural edit; S9 / S13).
 #[derive(Clone, Debug, PartialEq)]
 pub enum UndoRecord {
     Field(UndoFieldChange),
     PosAxes {
         entity_id: u32,
         axes: Vec<UndoPosAxis>,
+    },
+    Rot {
+        entity_id: u32,
+        before: [f64; 4],
+        after: [f64; 4],
+        before_hash: [u8; 32],
+        after_hash: [u8; 32],
+    },
+    ScaleAxes {
+        entity_id: u32,
+        axes: Vec<UndoPosAxis>,
+    },
+    Reparent {
+        child_entity_id: u32,
+        prev_parent_entity_id: u32,
+        new_parent_entity_id: u32,
+    },
+    AttachComponent {
+        entity_id: u32,
+        component_id: u64,
+        kind: ComponentKind,
+    },
+    DetachComponent {
+        entity_id: u32,
+        component_id: u64,
+        kind: ComponentKind,
+        enabled: bool,
+        properties: Vec<(u32, PropValue)>,
+    },
+    Despawn {
+        entity_id: u32,
+        prev_parent_entity_id: u32,
+    },
+    Duplicate {
+        source_entity_id: u32,
+        offset_xyz: [f64; 3],
+        /// Duplicated entity ids in bottom-up (children before parent) despawn order.
+        created_entity_ids: Vec<u32>,
+    },
+    CreateNode {
+        entity_id: u32,
+        parent_entity_id: u32,
+        spec: EditCreateNode,
     },
 }
 
@@ -66,6 +138,8 @@ pub enum UndoRecord {
 pub enum UndoStepValue {
     Prop(PropValue),
     PosF64(f64),
+    RotQuatF64([f64; 4]),
+    ScaleF64(f64),
 }
 
 /// One wire `EditSetField` operation ready for Undo / Redo dispatch.
@@ -78,6 +152,36 @@ pub struct UndoStepOp {
     pub expected_hash: [u8; 32],
 }
 
+/// Wire dispatch plan computed from an [`UndoRecord`] for Undo or Redo (S13).
+#[derive(Clone, Debug, PartialEq)]
+pub enum UndoDispatchPlan {
+    SetFields(Vec<UndoStepOp>),
+    Reparent {
+        child_entity_id: u32,
+        expected_parent_entity_id: u32,
+        new_parent_entity_id: u32,
+    },
+    DespawnMany(Vec<u32>),
+    RestoreFromTrash {
+        entity_id: u32,
+        restore_parent_entity_id: u32,
+    },
+    AttachComponentWithState {
+        entity_id: u32,
+        component_id: u64,
+        kind: ComponentKind,
+        enabled: bool,
+        properties: Vec<(u32, PropValue)>,
+    },
+    DetachComponent {
+        component_id: u64,
+    },
+    Duplicate {
+        source_entity_id: u32,
+        offset_xyz: [f64; 3],
+    },
+}
+
 /// Whether an in-flight `op_id` was an Undo or Redo request (for `STALE_PRECONDITION` feedback).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UndoFlightKind {
@@ -85,12 +189,22 @@ pub enum UndoFlightKind {
     Redo,
 }
 
-/// Bounded local Undo / Redo stack shared by Desktop and XR Context Radial (S9).
+#[derive(Clone, Debug)]
+enum PendingOriginOp {
+    CreateNode(EditCreateNode),
+    Duplicate {
+        source_entity_id: u32,
+        offset_xyz: [f64; 3],
+    },
+}
+
+/// Bounded local Undo / Redo stack shared by Desktop and XR Context Radial (S9 / S13).
 #[derive(Clone, Debug)]
 pub struct UndoStack {
     undo: Vec<UndoRecord>,
     redo: Vec<UndoRecord>,
     in_flight: HashMap<u64, (UndoFlightKind, UndoRecord)>,
+    pending_origin: HashMap<u64, PendingOriginOp>,
     max_depth: usize,
 }
 
@@ -106,8 +220,17 @@ impl UndoStack {
             undo: Vec::new(),
             redo: Vec::new(),
             in_flight: HashMap::new(),
+            pending_origin: HashMap::new(),
             max_depth: max_depth.max(1),
         }
+    }
+
+    fn push_undo_new(&mut self, rec: UndoRecord) {
+        self.redo.clear();
+        if self.undo.len() >= self.max_depth {
+            self.undo.remove(0);
+        }
+        self.undo.push(rec);
     }
 
     /// Record a completed single-field Inspector edit. Clears the Redo stack.
@@ -140,11 +263,7 @@ impl UndoStack {
             }
             None => UNSET_FIELD_HASH,
         };
-        self.redo.clear();
-        if self.undo.len() >= self.max_depth {
-            self.undo.remove(0);
-        }
-        self.undo.push(UndoRecord::Field(UndoFieldChange {
+        self.push_undo_new(UndoRecord::Field(UndoFieldChange {
             entity_id,
             component_id,
             field_id,
@@ -185,12 +304,241 @@ impl UndoStack {
         if axes.is_empty() {
             return false;
         }
-        self.redo.clear();
-        if self.undo.len() >= self.max_depth {
-            self.undo.remove(0);
-        }
-        self.undo.push(UndoRecord::PosAxes { entity_id, axes });
+        self.push_undo_new(UndoRecord::PosAxes { entity_id, axes });
         true
+    }
+
+    /// Record a rotation (`ROT_QUAT`) commit with 32-byte CAS hashes (S13).
+    ///
+    /// Values are quantized through `f32 -> f64` to match `PhysicsWorld`'s `f32` rotation storage.
+    pub fn record_rot(&mut self, entity_id: u32, before: [f64; 4], after: [f64; 4]) -> bool {
+        if entity_id == 0
+            || !before.iter().all(|v| v.is_finite())
+            || !after.iter().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        let before = before.map(|v| f64::from(v as f32));
+        let after = after.map(|v| f64::from(v as f32));
+        if before == after {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::Rot {
+            entity_id,
+            before,
+            after,
+            before_hash: hash_quat_f64(before),
+            after_hash: hash_quat_f64(after),
+        });
+        true
+    }
+
+    /// Record `SCALE_{X,Y,Z}` axis changes with 32-byte CAS hashes (S13).
+    ///
+    /// Values are quantized through `f32 -> f64` to match `PhysicsWorld`'s `f32` scale storage.
+    pub fn record_scale_axes(&mut self, entity_id: u32, entries: &[(u32, f64, f64)]) -> bool {
+        if entity_id == 0 {
+            return false;
+        }
+        let mut axes = Vec::with_capacity(entries.len());
+        for &(field_id, before, after) in entries {
+            if !alchemy_protocol::is_scale_field_id(field_id) {
+                return false;
+            }
+            if !before.is_finite() || !after.is_finite() || before <= 0.0 || after <= 0.0 {
+                continue;
+            }
+            let before = f64::from(before as f32);
+            let after = f64::from(after as f32);
+            if before <= 0.0 || after <= 0.0 || before == after {
+                continue;
+            }
+            axes.push(UndoPosAxis {
+                field_id,
+                before,
+                after,
+                before_hash: hash_f64(before),
+                after_hash: hash_f64(after),
+            });
+        }
+        if axes.is_empty() {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::ScaleAxes { entity_id, axes });
+        true
+    }
+
+    /// Record a structural Reparent (S13).
+    pub fn record_reparent(
+        &mut self,
+        child_entity_id: u32,
+        prev_parent_entity_id: u32,
+        new_parent_entity_id: u32,
+    ) -> bool {
+        if child_entity_id == 0 || prev_parent_entity_id == new_parent_entity_id {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::Reparent {
+            child_entity_id,
+            prev_parent_entity_id,
+            new_parent_entity_id,
+        });
+        true
+    }
+
+    /// Record a structural AttachComponent (S13).
+    pub fn record_attach_component(
+        &mut self,
+        entity_id: u32,
+        component_id: u64,
+        kind: ComponentKind,
+    ) -> bool {
+        if entity_id == 0 || component_id == 0 {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::AttachComponent {
+            entity_id,
+            component_id,
+            kind,
+        });
+        true
+    }
+
+    /// Record a structural DetachComponent with its prior enabled state & properties (S13).
+    pub fn record_detach_component(
+        &mut self,
+        entity_id: u32,
+        component_id: u64,
+        kind: ComponentKind,
+        enabled: bool,
+        properties: Vec<(u32, PropValue)>,
+    ) -> bool {
+        if entity_id == 0 || component_id == 0 {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::DetachComponent {
+            entity_id,
+            component_id,
+            kind,
+            enabled,
+            properties,
+        });
+        true
+    }
+
+    /// Record a Despawn (Trash move) for Undo restore (S13).
+    pub fn record_despawn(&mut self, entity_id: u32, prev_parent_entity_id: u32) -> bool {
+        if entity_id == 0 {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::Despawn {
+            entity_id,
+            prev_parent_entity_id,
+        });
+        true
+    }
+
+    /// Record a confirmed Duplicate (entity_ids should be ordered children-before-parent; S13).
+    pub fn record_duplicate(
+        &mut self,
+        source_entity_id: u32,
+        offset_xyz: [f64; 3],
+        created_entity_ids: Vec<u32>,
+    ) -> bool {
+        if source_entity_id == 0 || created_entity_ids.is_empty() {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::Duplicate {
+            source_entity_id,
+            offset_xyz,
+            created_entity_ids,
+        });
+        true
+    }
+
+    /// Record a confirmed CreateNode (S13).
+    pub fn record_create_node(&mut self, entity_id: u32, spec: EditCreateNode) -> bool {
+        if entity_id == 0 {
+            return false;
+        }
+        self.push_undo_new(UndoRecord::CreateNode {
+            entity_id,
+            parent_entity_id: spec.parent_entity_id,
+            spec,
+        });
+        true
+    }
+
+    /// Register a newly published CreateNode `op_id` so host's assigned `new_entity_id` is
+    /// automatically recorded on the Undo stack when `EditCommit` arrives (S13).
+    pub fn note_pending_create_node(&mut self, op_id: u64, spec: EditCreateNode) {
+        if self.pending_origin.len() >= self.max_depth {
+            if let Some(&oldest) = self.pending_origin.keys().min() {
+                self.pending_origin.remove(&oldest);
+            }
+        }
+        self.pending_origin
+            .insert(op_id, PendingOriginOp::CreateNode(spec));
+    }
+
+    /// Register a newly published Duplicate `op_id` so host's assigned `entity_remap` is
+    /// automatically recorded on the Undo stack when `EditCommit` arrives (S13).
+    pub fn note_pending_duplicate(
+        &mut self,
+        op_id: u64,
+        source_entity_id: u32,
+        offset_xyz: [f64; 3],
+    ) {
+        if self.pending_origin.len() >= self.max_depth {
+            if let Some(&oldest) = self.pending_origin.keys().min() {
+                self.pending_origin.remove(&oldest);
+            }
+        }
+        self.pending_origin.insert(
+            op_id,
+            PendingOriginOp::Duplicate {
+                source_entity_id,
+                offset_xyz,
+            },
+        );
+    }
+
+    /// Observe an `EditCommit` for pending origin CreateNode / Duplicate ops (non-Undo/Redo).
+    pub fn resolve_pending_origin(&mut self, commit: &EditCommit) {
+        let Some(origin) = self.pending_origin.remove(&commit.op_id) else {
+            return;
+        };
+        if !commit.accepted {
+            return;
+        }
+        use alchemy_protocol::edit_op::Op;
+        match origin {
+            PendingOriginOp::CreateNode(spec) => {
+                if let Some(Op::CreateNode(c)) = commit.ops.first().and_then(|o| o.op.as_ref()) {
+                    if c.new_entity_id != 0 {
+                        self.record_create_node(c.new_entity_id, spec);
+                    }
+                }
+            }
+            PendingOriginOp::Duplicate {
+                source_entity_id,
+                offset_xyz,
+            } => {
+                if let Some(Op::Duplicate(d)) = commit.ops.first().and_then(|o| o.op.as_ref()) {
+                    // entity_remap is parent-before-child; reverse to despawn leaves before root.
+                    let ids: Vec<u32> = d
+                        .entity_remap
+                        .iter()
+                        .rev()
+                        .map(|m| m.new_entity_id)
+                        .filter(|&id| id != 0)
+                        .collect();
+                    if !ids.is_empty() {
+                        self.record_duplicate(source_entity_id, offset_xyz, ids);
+                    }
+                }
+            }
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -201,33 +549,101 @@ impl UndoStack {
         !self.redo.is_empty()
     }
 
-    /// Pop the latest edit step for Undo and compute `(record, ops)` with 32-byte CAS hashes.
-    pub fn pop_undo(&mut self) -> Option<(UndoRecord, Vec<UndoStepOp>)> {
-        let rec = self.undo.pop()?;
-        let ops = match &rec {
+    /// Pop the latest edit step for Undo and compute `(record, dispatch_plan)` (S9 / S13).
+    pub fn pop_undo(&mut self) -> Option<(UndoRecord, UndoDispatchPlan)> {
+        let mut rec = self.undo.pop()?;
+        let plan = match &mut rec {
             UndoRecord::Field(ch) => {
                 let spec = lookup_field_spec(ch.field_id)?;
                 let restore_val = ch.before.clone().unwrap_or_else(|| (spec.default_value)());
-                vec![UndoStepOp {
+                UndoDispatchPlan::SetFields(vec![UndoStepOp {
                     entity_id: ch.entity_id,
                     component_id: ch.component_id,
                     field_id: ch.field_id,
                     value: UndoStepValue::Prop(restore_val),
                     expected_hash: ch.after_hash,
-                }]
+                }])
             }
-            UndoRecord::PosAxes { entity_id, axes } => axes
-                .iter()
-                .map(|a| UndoStepOp {
+            UndoRecord::PosAxes { entity_id, axes } => UndoDispatchPlan::SetFields(
+                axes.iter()
+                    .map(|a| UndoStepOp {
+                        entity_id: *entity_id,
+                        component_id: 0,
+                        field_id: a.field_id,
+                        value: UndoStepValue::PosF64(a.before),
+                        expected_hash: a.after_hash,
+                    })
+                    .collect(),
+            ),
+            UndoRecord::Rot {
+                entity_id,
+                before,
+                after_hash,
+                ..
+            } => UndoDispatchPlan::SetFields(vec![UndoStepOp {
+                entity_id: *entity_id,
+                component_id: 0,
+                field_id: edit_field_id::ROT_QUAT,
+                value: UndoStepValue::RotQuatF64(*before),
+                expected_hash: *after_hash,
+            }]),
+            UndoRecord::ScaleAxes { entity_id, axes } => UndoDispatchPlan::SetFields(
+                axes.iter()
+                    .map(|a| UndoStepOp {
+                        entity_id: *entity_id,
+                        component_id: 0,
+                        field_id: a.field_id,
+                        value: UndoStepValue::ScaleF64(a.before),
+                        expected_hash: a.after_hash,
+                    })
+                    .collect(),
+            ),
+            UndoRecord::Reparent {
+                child_entity_id,
+                prev_parent_entity_id,
+                new_parent_entity_id,
+            } => UndoDispatchPlan::Reparent {
+                child_entity_id: *child_entity_id,
+                expected_parent_entity_id: *new_parent_entity_id,
+                new_parent_entity_id: *prev_parent_entity_id,
+            },
+            UndoRecord::AttachComponent { component_id, .. } => UndoDispatchPlan::DetachComponent {
+                component_id: *component_id,
+            },
+            UndoRecord::DetachComponent {
+                entity_id,
+                component_id,
+                kind,
+                enabled,
+                properties,
+            } => {
+                // Detached component_id is tombstoned in SceneStore; allocate a fresh id on Undo
+                // and update the record so Redo detaches the newly attached component.
+                let new_id = allocate_undo_component_id();
+                *component_id = new_id;
+                UndoDispatchPlan::AttachComponentWithState {
                     entity_id: *entity_id,
-                    component_id: 0,
-                    field_id: a.field_id,
-                    value: UndoStepValue::PosF64(a.before),
-                    expected_hash: a.after_hash,
-                })
-                .collect(),
+                    component_id: new_id,
+                    kind: *kind,
+                    enabled: *enabled,
+                    properties: properties.clone(),
+                }
+            }
+            UndoRecord::Despawn {
+                entity_id,
+                prev_parent_entity_id,
+            } => UndoDispatchPlan::RestoreFromTrash {
+                entity_id: *entity_id,
+                restore_parent_entity_id: *prev_parent_entity_id,
+            },
+            UndoRecord::Duplicate {
+                created_entity_ids, ..
+            } => UndoDispatchPlan::DespawnMany(created_entity_ids.clone()),
+            UndoRecord::CreateNode { entity_id, .. } => {
+                UndoDispatchPlan::DespawnMany(vec![*entity_id])
+            }
         };
-        Some((rec, ops))
+        Some((rec, plan))
     }
 
     /// Push a record onto the Redo stack after Undo dispatch.
@@ -238,13 +654,11 @@ impl UndoStack {
         self.redo.push(rec);
     }
 
-    /// Pop the latest undone edit step for Redo and compute `(record, ops)` with 32-byte CAS hashes.
-    pub fn pop_redo(&mut self) -> Option<(UndoRecord, Vec<UndoStepOp>)> {
-        let rec = self.redo.pop()?;
-        let ops = match &rec {
+    /// Pop the latest undone edit step for Redo and compute `(record, dispatch_plan)` (S9 / S13).
+    pub fn pop_redo(&mut self) -> Option<(UndoRecord, UndoDispatchPlan)> {
+        let mut rec = self.redo.pop()?;
+        let plan = match &mut rec {
             UndoRecord::Field(ch) => {
-                // When `before` was None, Undo wrote `default_value()`, so Redo CAS expects the
-                // hash of what Undo actually wrote rather than UNSET_FIELD_HASH.
                 let expected_hash = if ch.before.is_some() {
                     ch.before_hash
                 } else if let Some(spec) = lookup_field_spec(ch.field_id) {
@@ -255,26 +669,97 @@ impl UndoStack {
                 } else {
                     ch.before_hash
                 };
-                vec![UndoStepOp {
+                UndoDispatchPlan::SetFields(vec![UndoStepOp {
                     entity_id: ch.entity_id,
                     component_id: ch.component_id,
                     field_id: ch.field_id,
                     value: UndoStepValue::Prop(ch.after.clone()),
                     expected_hash,
-                }]
+                }])
             }
-            UndoRecord::PosAxes { entity_id, axes } => axes
-                .iter()
-                .map(|a| UndoStepOp {
+            UndoRecord::PosAxes { entity_id, axes } => UndoDispatchPlan::SetFields(
+                axes.iter()
+                    .map(|a| UndoStepOp {
+                        entity_id: *entity_id,
+                        component_id: 0,
+                        field_id: a.field_id,
+                        value: UndoStepValue::PosF64(a.after),
+                        expected_hash: a.before_hash,
+                    })
+                    .collect(),
+            ),
+            UndoRecord::Rot {
+                entity_id,
+                after,
+                before_hash,
+                ..
+            } => UndoDispatchPlan::SetFields(vec![UndoStepOp {
+                entity_id: *entity_id,
+                component_id: 0,
+                field_id: edit_field_id::ROT_QUAT,
+                value: UndoStepValue::RotQuatF64(*after),
+                expected_hash: *before_hash,
+            }]),
+            UndoRecord::ScaleAxes { entity_id, axes } => UndoDispatchPlan::SetFields(
+                axes.iter()
+                    .map(|a| UndoStepOp {
+                        entity_id: *entity_id,
+                        component_id: 0,
+                        field_id: a.field_id,
+                        value: UndoStepValue::ScaleF64(a.after),
+                        expected_hash: a.before_hash,
+                    })
+                    .collect(),
+            ),
+            UndoRecord::Reparent {
+                child_entity_id,
+                prev_parent_entity_id,
+                new_parent_entity_id,
+            } => UndoDispatchPlan::Reparent {
+                child_entity_id: *child_entity_id,
+                expected_parent_entity_id: *prev_parent_entity_id,
+                new_parent_entity_id: *new_parent_entity_id,
+            },
+            UndoRecord::AttachComponent {
+                entity_id,
+                component_id,
+                kind,
+            } => {
+                // Previous component_id was tombstoned by Undo's Detach; allocate a fresh id.
+                let new_id = allocate_undo_component_id();
+                *component_id = new_id;
+                UndoDispatchPlan::AttachComponentWithState {
                     entity_id: *entity_id,
-                    component_id: 0,
-                    field_id: a.field_id,
-                    value: UndoStepValue::PosF64(a.after),
-                    expected_hash: a.before_hash,
-                })
-                .collect(),
+                    component_id: new_id,
+                    kind: *kind,
+                    enabled: true,
+                    properties: Vec::new(),
+                }
+            }
+            UndoRecord::DetachComponent { component_id, .. } => UndoDispatchPlan::DetachComponent {
+                component_id: *component_id,
+            },
+            UndoRecord::Despawn { entity_id, .. } => {
+                UndoDispatchPlan::DespawnMany(vec![*entity_id])
+            }
+            UndoRecord::Duplicate {
+                source_entity_id,
+                offset_xyz,
+                ..
+            } => UndoDispatchPlan::Duplicate {
+                source_entity_id: *source_entity_id,
+                offset_xyz: *offset_xyz,
+            },
+            UndoRecord::CreateNode {
+                entity_id,
+                parent_entity_id,
+                ..
+            } => UndoDispatchPlan::RestoreFromTrash {
+                entity_id: *entity_id,
+                restore_parent_entity_id: *parent_entity_id,
+            },
         };
-        Some((rec, ops))
+        Some((rec, plan))
     }
 
     /// Push a record back onto the Undo stack after Redo dispatch (or failed send rollback).
@@ -305,24 +790,53 @@ impl UndoStack {
         }
     }
 
-    /// Resolve an in-flight Undo/Redo `op_id` on `EditCommit`.
+    /// Resolve an in-flight Undo/Redo `op_id` on `EditCommit` (S9 / S13).
     ///
-    /// - `accepted == true`: moves record to the opposite stack (`Undo` → `redo`, `Redo` → `undo`).
+    /// - `accepted == true`: updates host-assigned IDs (e.g. `Duplicate` Redo remap) and moves
+    ///   record to the opposite stack (`Undo` → `redo`, `Redo` → `undo`).
     /// - `accepted == false`: restores record to the original stack on retryable errors
-    ///   (e.g. `SOFT_LEASE` / `APPLY`), or drops it on `STALE_PRECONDITION` (peer overwrote).
-    pub fn resolve_in_flight(
+    ///   (e.g. `SOFT_LEASE` / `APPLY`), or drops it on conflict / permanently gone errors
+    ///   (`STALE_PRECONDITION` / `NOT_FOUND`).
+    pub fn resolve_in_flight_commit(
         &mut self,
-        op_id: u64,
+        commit: &EditCommit,
         accepted: bool,
-        reject_reason: u32,
     ) -> Option<UndoFlightKind> {
-        let (kind, rec) = self.in_flight.remove(&op_id)?;
+        let (kind, mut rec) = self.in_flight.remove(&commit.op_id)?;
         if accepted {
+            if let (
+                UndoFlightKind::Redo,
+                UndoRecord::Duplicate {
+                    created_entity_ids, ..
+                },
+            ) = (kind, &mut rec)
+            {
+                use alchemy_protocol::edit_op::Op;
+                if let Some(Op::Duplicate(d)) = commit.ops.first().and_then(|o| o.op.as_ref()) {
+                    let ids: Vec<u32> = d
+                        .entity_remap
+                        .iter()
+                        .rev()
+                        .map(|m| m.new_entity_id)
+                        .filter(|&id| id != 0)
+                        .collect();
+                    if !ids.is_empty() {
+                        *created_entity_ids = ids;
+                    }
+                }
+            }
             match kind {
                 UndoFlightKind::Undo => self.push_redo(rec),
                 UndoFlightKind::Redo => self.push_undo(rec),
             }
-        } else if reject_reason != alchemy_protocol::edit_reject::STALE_PRECONDITION {
+        } else if !matches!(
+            commit.reject_reason,
+            alchemy_protocol::edit_reject::STALE_PRECONDITION
+                | alchemy_protocol::edit_reject::NOT_FOUND
+                | alchemy_protocol::edit_reject::OPS_COUNT
+                | alchemy_protocol::edit_reject::PAYLOAD
+                | alchemy_protocol::edit_reject::OP_UNSUPPORTED
+        ) {
             match kind {
                 UndoFlightKind::Undo => self.push_undo(rec),
                 UndoFlightKind::Redo => self.push_redo(rec),
@@ -336,13 +850,14 @@ impl UndoStack {
         self.undo.clear();
         self.redo.clear();
         self.in_flight.clear();
+        self.pending_origin.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alchemy_protocol::{edit_field_id, hash_f32, hash_f64};
+    use alchemy_protocol::{edit_field_id, hash_f32, hash_f64, hash_quat_f64};
 
     #[test]
     fn record_undo_redo_carries_exact_32b_cas_hashes() {
@@ -362,11 +877,12 @@ mod tests {
         assert!(!stack.can_redo());
 
         // Undo expects current value to still be 25.0 (32B CAS hash).
-        let (rec, ops) = stack.pop_undo().expect("undo entry");
+        let (rec, UndoDispatchPlan::SetFields(ops)) = stack.pop_undo().expect("undo entry") else {
+            panic!("expected SetFields");
+        };
         assert_eq!(ops.len(), 1);
         assert_eq!(ops[0].value, UndoStepValue::Prop(PropValue::F32(10.0)));
         assert_eq!(ops[0].expected_hash, hash_f32(25.0));
-        // If another peer overwrote 25.0 -> 30.0, host CAS rejects STALE_PRECONDITION.
         assert_ne!(ops[0].expected_hash, hash_f32(30.0));
         stack.push_redo(rec);
 
@@ -374,7 +890,10 @@ mod tests {
         assert!(stack.can_redo());
 
         // Redo expects current value to still be 10.0 (32B CAS hash).
-        let (rec2, ops2) = stack.pop_redo().expect("redo entry");
+        let (rec2, UndoDispatchPlan::SetFields(ops2)) = stack.pop_redo().expect("redo entry")
+        else {
+            panic!("expected SetFields");
+        };
         assert_eq!(ops2.len(), 1);
         assert_eq!(ops2[0].value, UndoStepValue::Prop(PropValue::F32(25.0)));
         assert_eq!(ops2[0].expected_hash, hash_f32(10.0));
@@ -404,7 +923,9 @@ mod tests {
             ));
         }
         assert_eq!(stack.undo.len(), 2);
-        let (_, ops) = stack.pop_undo().unwrap();
+        let (_, UndoDispatchPlan::SetFields(ops)) = stack.pop_undo().unwrap() else {
+            panic!("expected SetFields");
+        };
         assert_eq!(ops[0].value, UndoStepValue::Prop(PropValue::F32(3.0)));
     }
 
@@ -415,13 +936,16 @@ mod tests {
             7,
             &[
                 (edit_field_id::POS_X, 0.0, 2.5),
-                (edit_field_id::POS_Y, 1.0, 1.0), // unchanged -> skipped
+                (edit_field_id::POS_Y, 1.0, 1.0),
                 (edit_field_id::POS_Z, -1.0, 3.0),
             ],
         ));
         assert_eq!(stack.undo.len(), 1);
 
-        let (rec, undo_ops) = stack.pop_undo().expect("batch undo");
+        let (rec, UndoDispatchPlan::SetFields(undo_ops)) = stack.pop_undo().expect("batch undo")
+        else {
+            panic!("expected SetFields");
+        };
         assert_eq!(undo_ops.len(), 2);
         assert_eq!(undo_ops[0].field_id, edit_field_id::POS_X);
         assert_eq!(undo_ops[0].value, UndoStepValue::PosF64(0.0));
@@ -431,11 +955,181 @@ mod tests {
         assert_eq!(undo_ops[1].expected_hash, hash_f64(3.0));
 
         stack.push_redo(rec);
-        let (_, redo_ops) = stack.pop_redo().expect("batch redo");
+        let (_, UndoDispatchPlan::SetFields(redo_ops)) = stack.pop_redo().expect("batch redo")
+        else {
+            panic!("expected SetFields");
+        };
         assert_eq!(redo_ops.len(), 2);
         assert_eq!(redo_ops[0].value, UndoStepValue::PosF64(2.5));
         assert_eq!(redo_ops[0].expected_hash, hash_f64(0.0));
         assert_eq!(redo_ops[1].value, UndoStepValue::PosF64(3.0));
         assert_eq!(redo_ops[1].expected_hash, hash_f64(-1.0));
+    }
+
+    #[test]
+    fn structural_undo_redo_rot_scale_reparent_despawn_duplicate_components_and_create() {
+        let mut stack = UndoStack::default();
+
+        // 1) Rot with 32B CAS hashes (quantized to f32 precision to match PhysicsWorld).
+        let q0 = [0.0, 0.0, 0.0, 1.0];
+        let q1_raw = [
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+        ];
+        let q1 = q1_raw.map(|v| f64::from(v as f32));
+        assert!(stack.record_rot(10, q0, q1_raw));
+        let (r, plan) = stack.pop_undo().unwrap();
+        assert_eq!(
+            plan,
+            UndoDispatchPlan::SetFields(vec![UndoStepOp {
+                entity_id: 10,
+                component_id: 0,
+                field_id: edit_field_id::ROT_QUAT,
+                value: UndoStepValue::RotQuatF64(q0),
+                expected_hash: hash_quat_f64(q1),
+            }])
+        );
+        stack.push_redo(r);
+        let (_, redo_plan) = stack.pop_redo().unwrap();
+        assert_eq!(
+            redo_plan,
+            UndoDispatchPlan::SetFields(vec![UndoStepOp {
+                entity_id: 10,
+                component_id: 0,
+                field_id: edit_field_id::ROT_QUAT,
+                value: UndoStepValue::RotQuatF64(q1),
+                expected_hash: hash_quat_f64(q0),
+            }])
+        );
+
+        // 2) ScaleAxes with 32B CAS hashes.
+        assert!(stack.record_scale_axes(
+            10,
+            &[
+                (edit_field_id::SCALE_X, 1.0, 2.0),
+                (edit_field_id::SCALE_Y, 1.0, 1.0),
+            ],
+        ));
+        let (r, plan) = stack.pop_undo().unwrap();
+        assert_eq!(
+            plan,
+            UndoDispatchPlan::SetFields(vec![UndoStepOp {
+                entity_id: 10,
+                component_id: 0,
+                field_id: edit_field_id::SCALE_X,
+                value: UndoStepValue::ScaleF64(1.0),
+                expected_hash: hash_f64(2.0),
+            }])
+        );
+        stack.push_redo(r);
+        let _ = stack.pop_redo().unwrap();
+
+        // 3) Reparent carries expected_parent CAS in both directions.
+        assert!(stack.record_reparent(11, 0, 10));
+        let (r, plan) = stack.pop_undo().unwrap();
+        assert_eq!(
+            plan,
+            UndoDispatchPlan::Reparent {
+                child_entity_id: 11,
+                expected_parent_entity_id: 10,
+                new_parent_entity_id: 0,
+            }
+        );
+        stack.push_redo(r);
+        let (_, redo_plan) = stack.pop_redo().unwrap();
+        assert_eq!(
+            redo_plan,
+            UndoDispatchPlan::Reparent {
+                child_entity_id: 11,
+                expected_parent_entity_id: 0,
+                new_parent_entity_id: 10,
+            }
+        );
+
+        // 4) Despawn Undo = RestoreFromTrash, Redo = DespawnMany.
+        assert!(stack.record_despawn(11, 10));
+        let (r, plan) = stack.pop_undo().unwrap();
+        assert_eq!(
+            plan,
+            UndoDispatchPlan::RestoreFromTrash {
+                entity_id: 11,
+                restore_parent_entity_id: 10,
+            }
+        );
+        stack.push_redo(r);
+        let (_, redo_plan) = stack.pop_redo().unwrap();
+        assert_eq!(redo_plan, UndoDispatchPlan::DespawnMany(vec![11]));
+
+        // 5) Duplicate Undo = DespawnMany(leaves-first), Redo = Duplicate.
+        assert!(stack.record_duplicate(10, [0.6, 0.0, 0.0], vec![21, 20]));
+        let (r, plan) = stack.pop_undo().unwrap();
+        assert_eq!(plan, UndoDispatchPlan::DespawnMany(vec![21, 20]));
+        stack.push_redo(r);
+        let (_, redo_plan) = stack.pop_redo().unwrap();
+        assert_eq!(
+            redo_plan,
+            UndoDispatchPlan::Duplicate {
+                source_entity_id: 10,
+                offset_xyz: [0.6, 0.0, 0.0],
+            }
+        );
+
+        // 6) DetachComponent Undo re-attaches with fresh component_id & full state; Redo detaches new id.
+        assert!(stack.record_detach_component(
+            10,
+            500,
+            ComponentKind::Light,
+            false,
+            vec![(edit_field_id::LIGHT_RANGE, PropValue::F32(15.0))],
+        ));
+        let (r, plan) = stack.pop_undo().unwrap();
+        let new_cid = match plan {
+            UndoDispatchPlan::AttachComponentWithState {
+                entity_id,
+                component_id,
+                kind,
+                enabled,
+                properties,
+            } => {
+                assert_eq!(entity_id, 10);
+                assert_ne!(component_id, 500);
+                assert_eq!(kind, ComponentKind::Light);
+                assert!(!enabled);
+                assert_eq!(properties.len(), 1);
+                component_id
+            }
+            other => panic!("unexpected plan: {other:?}"),
+        };
+        stack.push_redo(r);
+        let (_, redo_plan) = stack.pop_redo().unwrap();
+        assert_eq!(
+            redo_plan,
+            UndoDispatchPlan::DetachComponent {
+                component_id: new_cid,
+            }
+        );
+
+        // 7) CreateNode Undo = Despawn, Redo = RestoreFromTrash.
+        assert!(stack.record_create_node(
+            30,
+            EditCreateNode {
+                parent_entity_id: 10,
+                name: "Node30".into(),
+                ..Default::default()
+            }
+        ));
+        let (r, plan) = stack.pop_undo().unwrap();
+        assert_eq!(plan, UndoDispatchPlan::DespawnMany(vec![30]));
+        stack.push_redo(r);
+        let (_, redo_plan) = stack.pop_redo().unwrap();
+        assert_eq!(
+            redo_plan,
+            UndoDispatchPlan::RestoreFromTrash {
+                entity_id: 30,
+                restore_parent_entity_id: 10,
+            }
+        );
     }
 }

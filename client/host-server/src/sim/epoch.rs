@@ -362,6 +362,8 @@ impl PhysicsWorld {
             snapshots,
             entity_rows,
             meshes,
+            empty_nodes: HashSet::new(),
+            trashed_backups: HashMap::new(),
             user_root_rows,
             user_root_spawns,
             user_root_quats,
@@ -671,8 +673,14 @@ impl PhysicsWorld {
                 }
                 self.pending_scale.push((entity_id, axis as u8, v));
             }
-            f if alchemy_protocol::is_material_or_light_field_id(f) => {
-                // Sparse Scene Store properties (R1-4): no dense physics row mutation needed;
+            f if alchemy_protocol::is_material_or_light_field_id(f)
+                || matches!(
+                    f,
+                    alchemy_protocol::edit_field_id::NODE_NAME
+                        | alchemy_protocol::edit_field_id::NODE_ACTIVE
+                ) =>
+            {
+                // Sparse Scene Store properties (R1-4 / S13): no dense physics row mutation needed;
                 // barrier completion commits the CRDT property and broadcasts EditCommit.
             }
             _ => return Err("unknown field"),
@@ -927,6 +935,37 @@ impl PhysicsWorld {
         self.pending_rot.clear();
         self.pending_scale.clear();
         self.pending_teleport_rows.clear();
+    }
+
+    /// Snapshot pending live queue depths before applying an atomic batch (S13).
+    pub fn capture_live_pending_checkpoint(&self) -> LivePendingCheckpoint {
+        LivePendingCheckpoint {
+            pending_parents: self.frame_bridge.pending_parents.clone(),
+            parents_dirty: self.frame_bridge.parents_dirty,
+            frame_bridge_pending_len: self.frame_bridge.pending.len(),
+            pending_flags_len: self.pending_flags.len(),
+            pending_colors_len: self.pending_colors.len(),
+            pending_pos_len: self.pending_pos.len(),
+            pending_rot_len: self.pending_rot.len(),
+            pending_scale_len: self.pending_scale.len(),
+            pending_teleport_rows_len: self.pending_teleport_rows.len(),
+        }
+    }
+
+    /// Rewind pending live queues back to a captured checkpoint without disturbing earlier ops (S13).
+    pub fn restore_live_pending_checkpoint(&mut self, cp: LivePendingCheckpoint) {
+        self.frame_bridge.pending_parents = cp.pending_parents;
+        self.frame_bridge.parents_dirty = cp.parents_dirty;
+        self.frame_bridge
+            .pending
+            .truncate(cp.frame_bridge_pending_len);
+        self.pending_flags.truncate(cp.pending_flags_len);
+        self.pending_colors.truncate(cp.pending_colors_len);
+        self.pending_pos.truncate(cp.pending_pos_len);
+        self.pending_rot.truncate(cp.pending_rot_len);
+        self.pending_scale.truncate(cp.pending_scale_len);
+        self.pending_teleport_rows
+            .truncate(cp.pending_teleport_rows_len);
     }
 
     /// Returns `Err` when the FrameBridge reparent barrier fail-closed (physics still stepped).

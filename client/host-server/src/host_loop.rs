@@ -188,6 +188,18 @@ fn append_mesh_poses_from_sim(world: &PhysicsWorld, out: &mut Vec<(u32, Pose)>) 
     }
 }
 
+fn append_empty_node_poses_from_sim(world: &PhysicsWorld, out: &mut Vec<(u32, Pose)>) {
+    for id in world.empty_node_entity_ids() {
+        let Some((t, q)) = world.mesh_pose_for(id) else {
+            continue;
+        };
+        let pose = pose_with_trs(t, q, world.scale_for(id), world.color_for(id));
+        if pose_trs_finite(&pose) {
+            out.push((id, pose));
+        }
+    }
+}
+
 fn fill_wire_poses_from_sim(
     world: &PhysicsWorld,
     occupied: &[Option<String>],
@@ -197,6 +209,7 @@ fn fill_wire_poses_from_sim(
 ) {
     out.clear();
     append_mesh_poses_from_sim(world, out);
+    append_empty_node_poses_from_sim(world, out);
     for (slot, occupied_sub) in occupied.iter().enumerate().take(slot_count) {
         if occupied_sub.is_some() {
             out.push((
@@ -413,13 +426,16 @@ impl HostLoop {
     /// `now` is the **publish-gate clock**. Pass the pre-sleep sample (legacy contract) so
     /// hard-expiry does not advance by up to one physics period relative to pre-x0099.
     pub(crate) fn tick(&mut self, now: Instant) {
-        // SoftLease clock (x00e2); independent of tip / scene_rev.
-        match self.live_edit.lock() {
+        // SoftLease + Trash GC clock (x00e2 / S13); independent of tip / scene_rev.
+        let gc_doomed = match self.live_edit.lock() {
             Ok(mut led) => led.advance_lease_tick(),
             Err(_) => {
                 log::error!("LiveEditLedger poisoned on SoftLease tick; aborting host");
                 std::process::exit(78);
             }
+        };
+        for eid in gc_doomed {
+            self.physics.drop_trashed_backup(eid);
         }
         // x00b1: restore in-flight bits from empty/fail puts before this tick's absorb.
         {
@@ -567,8 +583,16 @@ impl HostLoop {
                                 "despawn canonical sparse Failed entity_id={entity_id}; no XPBD (existence unchanged)"
                             );
                             }
-                            crate::live_edit::NoteLiveDespawn::Trashed { .. }
-                            | crate::live_edit::NoteLiveDespawn::SessionRecycled => {
+                            crate::live_edit::NoteLiveDespawn::Trashed { .. } => {
+                                let physics_ok = self.physics.despawn_entity_to_trash(entity_id);
+                                self.finish_despawn_accept(
+                                    entity_id,
+                                    physics_ok,
+                                    false,
+                                    edit_proposal.as_ref(),
+                                );
+                            }
+                            crate::live_edit::NoteLiveDespawn::SessionRecycled => {
                                 let physics_ok = self.physics.despawn_mesh_entity(entity_id);
                                 self.finish_despawn_accept(
                                     entity_id,
@@ -672,10 +696,45 @@ impl HostLoop {
                 crate::live_edit::ReadyLiveEdit::Duplicate { plan, offset, .. } => {
                     self.physics.spawn_duplicate_subtree(plan, *offset)
                 }
+                crate::live_edit::ReadyLiveEdit::CreateNode {
+                    entity_id,
+                    parent_entity_id,
+                    pose,
+                    flags,
+                    half_extent,
+                    primitive_kind,
+                    ..
+                } => self.physics.spawn_created_node(
+                    *entity_id,
+                    *parent_entity_id,
+                    *pose,
+                    *flags,
+                    *half_extent,
+                    *primitive_kind,
+                ),
+                crate::live_edit::ReadyLiveEdit::RestoreFromTrash {
+                    entity_id,
+                    restore_parent,
+                    ..
+                } => self
+                    .physics
+                    .restore_trashed_entity(*entity_id, *restore_parent),
+                crate::live_edit::ReadyLiveEdit::SpawnPrefab {
+                    plan,
+                    poses,
+                    offset,
+                    metas,
+                    ..
+                } => self
+                    .physics
+                    .spawn_prefab_subtree(plan, poses, *offset, metas),
+                crate::live_edit::ReadyLiveEdit::Batch { physics_ops, .. } => {
+                    Self::apply_batch_physics(&mut self.physics, physics_ops)
+                }
             };
             if let Err(e) = queue_ok {
-                // POS Epoch hash miss → STALE (same vocabulary as FLAGS expected_hash).
-                let reason = if e == "stale pose" {
+                // POS/ROT/SCALE Epoch hash miss → STALE (same vocabulary as FLAGS expected_hash).
+                let reason = if matches!(e, "stale pose" | "stale rot" | "stale scale") {
                     alchemy_protocol::edit_reject::STALE_PRECONDITION
                 } else {
                     alchemy_protocol::edit_reject::APPLY
@@ -710,6 +769,17 @@ impl HostLoop {
                     std::process::exit(78);
                 }
             };
+            for ready in reject_tail.iter().rev() {
+                if let crate::live_edit::ReadyLiveEdit::SpawnPrefab {
+                    registered_world_ids,
+                    ..
+                } = ready
+                {
+                    for &eid in registered_world_ids.iter().rev() {
+                        self.spawn_compensate_overlay_async(eid);
+                    }
+                }
+            }
             let pubber = self.require_live_commit();
             // Only the failing head keeps the specific reason (e.g. STALE); the
             // rest of the abort tail were cancelled, not independently stale.
@@ -860,6 +930,7 @@ impl HostLoop {
                 // Confirmed Reparent also feeds per-operator SlotUndoStack (x00e1).
                 let pubber = self.require_live_commit();
                 let mut scrub_clear = Vec::new();
+                let mut drop_trash_backups = Vec::new();
                 for ready in awaiting {
                     if let crate::live_edit::ReadyLiveEdit::Reparent {
                         proposal,
@@ -882,6 +953,25 @@ impl HostLoop {
                             }
                         }
                     }
+                    if let crate::live_edit::ReadyLiveEdit::Batch { physics_ops, .. } = &ready {
+                        for pop in physics_ops {
+                            match pop {
+                                crate::live_edit::BatchPhysicsOp::SetField(op)
+                                    if alchemy_protocol::is_transform_field_id(op.field_id) =>
+                                {
+                                    scrub_clear.push(op.entity_id);
+                                }
+                                crate::live_edit::BatchPhysicsOp::Despawn {
+                                    entity_id,
+                                    to_trash: false,
+                                    ..
+                                } => {
+                                    drop_trash_backups.push(*entity_id);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     if let crate::live_edit::ReadyLiveEdit::Duplicate { plan, .. } = &ready {
                         let poses: Vec<alchemy_protocol::Entity> = plan
                             .remap
@@ -894,6 +984,9 @@ impl HostLoop {
                     let tip = led.bump_tip();
                     // SoftLease acquiring actor fixed on Ready (x00f3); not table re-lookup.
                     pubber.publish_accept(ready.proposal(), tip, ready.lease_holder_actor_id());
+                }
+                for eid in drop_trash_backups {
+                    self.physics.drop_trashed_backup(eid);
                 }
                 if !scrub_clear.is_empty() {
                     if let Ok(mut overlays) = self.scrub_overlays.lock() {
@@ -909,9 +1002,34 @@ impl HostLoop {
                     // Tip stays put and reject is published even if compensating apply fails.
                     let mut rb_fail = 0usize;
                     for ready in awaiting.iter().rev() {
-                        if let crate::live_edit::ReadyLiveEdit::Duplicate { plan, .. } = ready {
-                            self.physics
-                                .rollback_duplicate_entities(&plan.remap.entity_map);
+                        match ready {
+                            crate::live_edit::ReadyLiveEdit::Duplicate { plan, .. } => {
+                                self.physics
+                                    .rollback_duplicate_entities(&plan.remap.entity_map);
+                            }
+                            crate::live_edit::ReadyLiveEdit::SpawnPrefab {
+                                plan,
+                                registered_world_ids,
+                                ..
+                            } => {
+                                self.physics
+                                    .rollback_duplicate_entities(&plan.remap.entity_map);
+                                for &eid in registered_world_ids.iter().rev() {
+                                    self.spawn_compensate_overlay_async(eid);
+                                }
+                            }
+                            crate::live_edit::ReadyLiveEdit::CreateNode { entity_id, .. } => {
+                                self.physics.rollback_created_node(*entity_id);
+                            }
+                            crate::live_edit::ReadyLiveEdit::RestoreFromTrash {
+                                entity_id, ..
+                            } => {
+                                let _ = self.physics.despawn_entity_to_trash(*entity_id);
+                            }
+                            crate::live_edit::ReadyLiveEdit::Batch { physics_ops, .. } => {
+                                Self::rollback_batch_physics(&mut self.physics, physics_ops);
+                            }
+                            _ => {}
                         }
                         if !led.rollback_mirrors(ready) {
                             rb_fail += 1;
@@ -1213,6 +1331,81 @@ impl HostLoop {
             entry_id,
             &blake3[..8.min(blake3.len())]
         );
+    }
+
+    /// Apply all physics sub-ops of an atomic `ReadyLiveEdit::Batch` (S13).
+    ///
+    /// On any error, unwinds all already-applied physics mutations in reverse order and restores
+    /// pending live queues to the pre-batch checkpoint so earlier accepted ops remain intact.
+    fn apply_batch_physics(
+        physics: &mut PhysicsWorld,
+        ops: &[crate::live_edit::BatchPhysicsOp],
+    ) -> Result<(), &'static str> {
+        let checkpoint = physics.capture_live_pending_checkpoint();
+        for (applied, op) in ops.iter().enumerate() {
+            let res = match op {
+                crate::live_edit::BatchPhysicsOp::Reparent(r) => {
+                    physics.queue_live_reparent(r.child_entity_id, r.new_parent_entity_id)
+                }
+                crate::live_edit::BatchPhysicsOp::SetField(f) => {
+                    physics.queue_live_set_field_ops(std::slice::from_ref(f))
+                }
+                crate::live_edit::BatchPhysicsOp::CreateNode {
+                    entity_id,
+                    parent_entity_id,
+                    pose,
+                    flags,
+                    half_extent,
+                    primitive_kind,
+                } => physics.spawn_created_node(
+                    *entity_id,
+                    *parent_entity_id,
+                    *pose,
+                    *flags,
+                    *half_extent,
+                    *primitive_kind,
+                ),
+                crate::live_edit::BatchPhysicsOp::Despawn { entity_id, .. } => {
+                    if physics.despawn_entity_to_trash(*entity_id) {
+                        Ok(())
+                    } else {
+                        Err("batch despawn missing in physics")
+                    }
+                }
+            };
+            if let Err(err) = res {
+                physics.restore_live_pending_checkpoint(checkpoint);
+                Self::rollback_batch_physics(physics, &ops[..applied]);
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// Compensating reverse rollback for immediate physics mutations (`CreateNode`/`Despawn`)
+    /// performed by a `ReadyLiveEdit::Batch` (S13). Deferred pending queues (`Reparent`/`SetField`)
+    /// are unwound by `restore_live_pending_checkpoint` (queue fail) or `abandon_live_pending`
+    /// (barrier fail).
+    fn rollback_batch_physics(
+        physics: &mut PhysicsWorld,
+        ops: &[crate::live_edit::BatchPhysicsOp],
+    ) {
+        for op in ops.iter().rev() {
+            match op {
+                crate::live_edit::BatchPhysicsOp::CreateNode { entity_id, .. } => {
+                    physics.rollback_created_node(*entity_id);
+                }
+                crate::live_edit::BatchPhysicsOp::Despawn {
+                    entity_id,
+                    restore_parent,
+                    ..
+                } => {
+                    let _ = physics.restore_trashed_entity(*entity_id, *restore_parent);
+                }
+                crate::live_edit::BatchPhysicsOp::Reparent(_)
+                | crate::live_edit::BatchPhysicsOp::SetField(_) => {}
+            }
+        }
     }
 
     /// Tip Accept + log after sparse despawn already succeeded (canonical sparse-first).

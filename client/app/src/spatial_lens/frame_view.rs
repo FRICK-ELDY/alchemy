@@ -21,12 +21,10 @@ use alchemy_shared_sim::{ComponentId, EntityId, FieldSpec, PropValue, SceneStore
 use crate::epoch_view::DisplayFrame;
 use crate::pending_edits::PendingEditOverlay;
 
-/// Local sparse property key for node Name (until wire `ENTITY_NAME` is added in S5).
-#[allow(dead_code)]
-pub const NODE_PROP_NAME: u32 = 0x0001_0001;
-/// Local sparse property key for node Active flag (until wire `ENTITY_ACTIVE` is added in S5).
-#[allow(dead_code)]
-pub const NODE_PROP_ACTIVE: u32 = 0x0001_0002;
+/// Wire sparse property key for node Name (`edit_field_id::NODE_NAME` · S13).
+pub const NODE_PROP_NAME: u32 = alchemy_protocol::edit_field_id::NODE_NAME;
+/// Wire sparse property key for node Active flag (`edit_field_id::NODE_ACTIVE` · S13).
+pub const NODE_PROP_ACTIVE: u32 = alchemy_protocol::edit_field_id::NODE_ACTIVE;
 
 /// Frozen pair of dense display frame + sparse `SceneStore` snapshot for one render frame (S3 · §8.2).
 #[derive(Clone, Debug)]

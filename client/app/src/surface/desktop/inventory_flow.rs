@@ -686,6 +686,90 @@ pub(super) fn run_put_back_for_entities_result(
     result
 }
 
+/// Export a subtree from live `SceneStore` + world poses and save it as a `schema_version: 2`
+/// Prefab on Drive (`assets-server`; S13).
+pub(super) fn run_put_back_subtree_prefab_result(
+    ui: &mut SystemUi,
+    shared: &SharedState,
+    root_entity_id: u32,
+) -> Result<String, String> {
+    let scene = shared.scene_store.load();
+    let doc = {
+        let world = shared.world.lock().ok();
+        alchemy_shared_sim::export_subtree_prefab_document(&scene, root_entity_id, |eid| {
+            world.as_ref().and_then(|w| {
+                w.entities
+                    .get(&eid)
+                    .map(|p| alchemy_shared_sim::PrefabNodeTrs {
+                        translation: [p.x as f64, p.y as f64, p.z as f64],
+                        rotation: [p.qx as f64, p.qy as f64, p.qz as f64, p.qw as f64],
+                        scale: [p.sx as f64, p.sy as f64, p.sz as f64],
+                    })
+            })
+        })
+    };
+    let Some(doc) = doc else {
+        let msg = "subtree export failed (missing or invalid entity)".to_string();
+        ui.state.inventory_status = msg.clone();
+        publish_put_back_outcome(ui, shared, false);
+        ui.rebuild();
+        return Err(msg);
+    };
+    let assets = shared.get_assets_url();
+    let access = {
+        let Ok(auth) = shared.auth.lock() else {
+            let msg = "auth lock failed".to_string();
+            ui.state.inventory_status = msg.clone();
+            publish_put_back_outcome(ui, shared, false);
+            ui.rebuild();
+            return Err(msg);
+        };
+        auth.access_token.clone()
+    };
+    let Some(access) = access else {
+        let msg = "sign in required".to_string();
+        ui.state.inventory_status = msg.clone();
+        publish_put_back_outcome(ui, shared, false);
+        ui.rebuild();
+        return Err(msg);
+    };
+    let custom_name = scene
+        .property(root_entity_id, alchemy_protocol::edit_field_id::NODE_NAME)
+        .and_then(|v| match v {
+            alchemy_shared_sim::PropValue::Bytes(b) => std::str::from_utf8(b).ok(),
+            _ => None,
+        })
+        .filter(|s| !s.is_empty());
+    let name = match custom_name {
+        Some(n) => format!("{n}-prefab"),
+        None => format!("prefab-e{root_entity_id}-n{}", doc.prefab.nodes.len()),
+    };
+    let node_count = doc.prefab.nodes.len();
+    let result = match crate::inventory::put_back_subtree_prefab(&assets, &access, &name, &doc) {
+        Ok(node) => {
+            if let Ok(nodes) = crate::inventory::list_drive_nodes(&assets, &access) {
+                ui.state.inventory_nodes = nodes
+                    .into_iter()
+                    .map(|n| (n.node_id, n.kind, n.name))
+                    .collect();
+            }
+            ui.state.scene_meshes = shared.scene_meshes();
+            Ok(format!("prefab saved {} ({node_count} nodes)", node.name))
+        }
+        Err(err) => {
+            log::warn!("inventory subtree put_back: {err:#}");
+            Err(format!("prefab save failed: {err:#}"))
+        }
+    };
+    let ok = result.is_ok();
+    match &result {
+        Ok(status) | Err(status) => ui.state.inventory_status = status.clone(),
+    }
+    publish_put_back_outcome(ui, shared, ok);
+    ui.rebuild();
+    result
+}
+
 pub(super) fn shared_has_host_inventory_token(shared: &SharedState) -> bool {
     shared
         .auth
@@ -871,19 +955,84 @@ fn run_paced_inventory_take_out(
         room_key_epoch,
         node_id,
     } = args;
-    let (blobs, spawn_ticket) =
-        match crate::inventory::take_out_blobs(assets, access, node_id, Some(room_id)) {
-            Ok((_node, blobs, ticket)) => {
-                let Some(ticket) = ticket.filter(|t| !t.is_empty()) else {
-                    return "take_out missing spawn_ticket".into();
-                };
-                (blobs, ticket)
+    let take_out = match crate::inventory::take_out_node(assets, access, node_id, Some(room_id)) {
+        Ok(res) => res,
+        Err(err) => {
+            log::warn!("inventory take_out: {err:#}");
+            return format!("take_out failed: {err:#}");
+        }
+    };
+    // Schema v2 subtree Prefab Take Out: single atomic EditSpawnPrefab with ExternalRefPolicy::Clear (S13).
+    if let Some(doc) = take_out.subtree {
+        let ticket = take_out.spawn_ticket.unwrap_or_default();
+        if !take_out.blobs.is_empty() && ticket.is_empty() {
+            return "take_out missing spawn_ticket".into();
+        }
+        let batch_gen = match begin_spawn_take_out_batch(shared) {
+            Some(g) => g,
+            None => return "spawn put failed: inventory_spawn_batch lock".into(),
+        };
+        if !shared.auth_work_is_current(epoch) {
+            abandon_spawn_take_out_batch(shared, batch_gen);
+            return "spawn put aborted 0/1 (left/logout)".into();
+        }
+        let op = doc.to_edit_spawn_prefab(0, [0.0, 0.0, 0.0], ticket);
+        let proposal = {
+            let Ok(mut gate) = shared.intent_session.lock() else {
+                abandon_spawn_take_out_batch(shared, batch_gen);
+                return "spawn put failed: intent_session lock".into();
+            };
+            let Some(intent) = gate.as_mut() else {
+                abandon_spawn_take_out_batch(shared, batch_gen);
+                return "spawn put failed: no Intent session (bind first)".into();
+            };
+            let base_scene_rev = shared
+                .last_edit_scene_rev
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .unwrap_or(0);
+            intent.sign_edit_spawn_prefab(room_id, base_scene_rev, op)
+        };
+        let encoded_len = alchemy_protocol::Message::encoded_len(&proposal);
+        if encoded_len > alchemy_protocol::decode_limits::MAX_INPUT_BYTES {
+            abandon_spawn_take_out_batch(shared, batch_gen);
+            return format!(
+                "spawn_prefab failed: prefab payload ({encoded_len} B) exceeds wire limit ({} B)",
+                alchemy_protocol::decode_limits::MAX_INPUT_BYTES
+            );
+        }
+        let op_id = proposal.op_id;
+        if let Ok(mut batch) = shared.inventory_spawn_batch.lock() {
+            if batch.generation == batch_gen && !batch.abandoned {
+                batch.pending_op_ids.insert(op_id);
             }
+        }
+        return match crate::inventory::publish_edit_proposal(
+            session,
+            room_id,
+            wire_cap,
+            room_key,
+            room_key_epoch,
+            &proposal,
+        ) {
+            Ok(()) => take_out_put_done_status(shared, batch_gen, 1, 1),
             Err(err) => {
-                log::warn!("inventory take_out: {err:#}");
-                return format!("take_out failed: {err:#}");
+                if !shared.auth_work_is_current(epoch) {
+                    abandon_spawn_take_out_batch(shared, batch_gen);
+                    return "spawn put aborted 0/1 (left/logout)".into();
+                }
+                log::warn!("inventory spawn_prefab: {err:#}");
+                abandon_spawn_take_out_batch(shared, batch_gen);
+                format!("spawn_prefab failed: {err:#}")
             }
         };
+    }
+
+    let blobs = take_out.blobs;
+    let Some(spawn_ticket) = take_out.spawn_ticket.filter(|t| !t.is_empty()) else {
+        return "take_out missing spawn_ticket".into();
+    };
     let total = blobs.len();
     if total == 0 {
         return "take_out returned 0 blobs".into();

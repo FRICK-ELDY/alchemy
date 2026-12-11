@@ -141,6 +141,43 @@ struct ActiveGrab {
     offset: [f32; 3],
 }
 
+/// Saved pending live queue depths for atomic rollback of a failing `ReadyLiveEdit::Batch` (S13).
+#[derive(Clone, Debug)]
+pub struct LivePendingCheckpoint {
+    pub(super) pending_parents: Option<Vec<u32>>,
+    pub(super) parents_dirty: bool,
+    pub(super) frame_bridge_pending_len: usize,
+    pub(super) pending_flags_len: usize,
+    pub(super) pending_colors_len: usize,
+    pub(super) pending_pos_len: usize,
+    pub(super) pending_rot_len: usize,
+    pub(super) pending_scale_len: usize,
+    pub(super) pending_teleport_rows_len: usize,
+}
+
+/// Kind of physics body backed up before logical Trash delete (for `EditRestoreFromTrash` · S13).
+#[derive(Clone, Copy, Debug)]
+enum TrashedBodyKind {
+    Mesh,
+    Box {
+        half_extent: f32,
+        grabbable: bool,
+        is_sphere: bool,
+    },
+    Empty,
+}
+
+/// Physics snapshot retained while an entity sits in Trash (evicted on Trash GC · S13).
+#[derive(Clone, Copy, Debug)]
+struct TrashedPhysicsEntry {
+    pos: [f64; 3],
+    rot: [f32; 4],
+    scale: [f32; 3],
+    color: (f32, f32, f32, f32),
+    flags: u32,
+    kind: TrashedBodyKind,
+}
+
 /// Authoritative host sim: EpochSheet + XPBD (x0093 / x00ad backend switch).
 pub struct PhysicsWorld {
     world: XpbdWorld,
@@ -150,6 +187,10 @@ pub struct PhysicsWorld {
     snapshots: EpochSnapshotPair,
     entity_rows: HashMap<u32, NodeHandle>,
     meshes: Vec<u32>,
+    /// Empty / non-collider transform nodes created via `EditCreateNode` / `EditSpawnPrefab` (S13).
+    empty_nodes: HashSet<u32>,
+    /// Physics backups for canonical entities moved to Trash (for Despawn Undo; S13).
+    trashed_backups: HashMap<u32, TrashedPhysicsEntry>,
     user_root_rows: [Option<NodeHandle>; USER_ROOT_SLOTS_MAX],
     user_root_spawns: [(f32, f32, f32); USER_ROOT_SLOTS_MAX],
     user_root_quats: [[f32; 4]; USER_ROOT_SLOTS_MAX],
@@ -272,6 +313,421 @@ impl PhysicsWorld {
         self.meshes.iter().copied()
     }
 
+    /// Snapshot physics state into `trashed_backups` and remove `entity_id` for Trash delete (S13).
+    pub fn despawn_entity_to_trash(&mut self, entity_id: u32) -> bool {
+        let backup = self.capture_trashed_backup(entity_id);
+        let removed = self.despawn_mesh_entity(entity_id);
+        if removed {
+            if let Some(entry) = backup {
+                self.trashed_backups.insert(entity_id, entry);
+            }
+        }
+        removed
+    }
+
+    fn capture_trashed_backup(&self, entity_id: u32) -> Option<TrashedPhysicsEntry> {
+        let handle = self.entity_rows.get(&entity_id)?;
+        let idx = handle.row_id as usize;
+        if idx >= self.world.curr.world_transforms.len() {
+            return None;
+        }
+        let xf = self.world.curr.world_transforms[idx];
+        let kind = if self.meshes.contains(&entity_id) {
+            TrashedBodyKind::Mesh
+        } else if let Some(pos) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
+            let is_sphere = self.world.curr.colliders[idx].shape_type == ColliderShape::SPHERE;
+            TrashedBodyKind::Box {
+                half_extent: self.boxes.half_extents[pos],
+                grabbable: self.boxes.grabbable[pos],
+                is_sphere,
+            }
+        } else if self.empty_nodes.contains(&entity_id) {
+            TrashedBodyKind::Empty
+        } else {
+            return None;
+        };
+        Some(TrashedPhysicsEntry {
+            pos: xf.position,
+            rot: xf.rotation,
+            scale: self.scale_for(entity_id),
+            color: self.color_for(entity_id),
+            flags: self.scene_flags.get(&entity_id).copied().unwrap_or(0),
+            kind,
+        })
+    }
+
+    /// Evict Trash physics backup when Trash GC hard-removes `entity_id` (S13).
+    pub fn drop_trashed_backup(&mut self, entity_id: u32) {
+        self.trashed_backups.remove(&entity_id);
+    }
+
+    /// Restore a logically trashed entity's physics body and parent link (Despawn Undo · S13).
+    pub fn restore_trashed_entity(
+        &mut self,
+        entity_id: u32,
+        restore_parent: u32,
+    ) -> Result<(), &'static str> {
+        if self.entity_rows.contains_key(&entity_id)
+            || self.meshes.contains(&entity_id)
+            || self.boxes.entity_ids.contains(&entity_id)
+            || self.empty_nodes.contains(&entity_id)
+        {
+            return Err("restore target already live in physics");
+        }
+        if restore_parent != 0 && !self.entity_rows.contains_key(&restore_parent) {
+            return Err("restore parent missing in physics");
+        }
+        let Some(backup) = self.trashed_backups.remove(&entity_id) else {
+            return Err("trashed physics backup missing");
+        };
+        let handle = match backup.kind {
+            TrashedBodyKind::Mesh => {
+                let h = alloc_dynamic_sphere(
+                    &mut self.world,
+                    backup.pos,
+                    backup.rot,
+                    backup.scale,
+                    entity_id,
+                    PHYS_BALL_RADIUS,
+                    true,
+                );
+                self.meshes.push(entity_id);
+                h
+            }
+            TrashedBodyKind::Box {
+                half_extent,
+                grabbable,
+                is_sphere,
+            } => {
+                let h = self.world.curr.alloc_row();
+                let inv_mass = if grabbable { 1.0 } else { 0.0 };
+                let xf = xf_at(backup.pos, backup.rot, backup.scale, inv_mass);
+                let _ = self.world.curr.set_transform(h.row_id, xf);
+                self.world.curr.colliders[h.row_id as usize] = ColliderShape {
+                    shape_type: if is_sphere {
+                        ColliderShape::SPHERE
+                    } else {
+                        ColliderShape::BOX
+                    },
+                    extents: [half_extent, half_extent, half_extent],
+                };
+                let mut mask = ReadinessMask(
+                    ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
+                );
+                if grabbable {
+                    mask = mask.with_bits(ReadinessMask::DYNAMIC);
+                }
+                self.world.curr.readiness[h.row_id as usize] = mask;
+                self.world.curr.owner_scope[h.row_id as usize] = entity_id;
+                self.boxes.entity_ids.push(entity_id);
+                self.boxes.grabbable.push(grabbable);
+                self.boxes.half_extents.push(half_extent);
+                h
+            }
+            TrashedBodyKind::Empty => {
+                let h = self.world.curr.alloc_row();
+                let xf = xf_at(backup.pos, backup.rot, backup.scale, 0.0);
+                let _ = self.world.curr.set_transform(h.row_id, xf);
+                self.world.curr.colliders[h.row_id as usize] = ColliderShape::default();
+                self.world.curr.readiness[h.row_id as usize] =
+                    ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
+                self.world.curr.owner_scope[h.row_id as usize] = entity_id;
+                self.empty_nodes.insert(entity_id);
+                h
+            }
+        };
+        xpbd::sync_prev_capacity(&mut self.world);
+        let row = handle.row_id as usize;
+        if row < self.world.prev.len() {
+            self.world.prev.world_transforms[row] = self.world.curr.world_transforms[row];
+        }
+        self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
+        self.colors.insert(entity_id, backup.color);
+        self.scene_flags.insert(entity_id, backup.flags);
+        self.scales.insert(entity_id, backup.scale);
+        self.entity_rows.insert(entity_id, handle);
+        self.ensure_topo_len();
+        if row < self.local_transforms.len() {
+            self.local_transforms[row] = self.world.curr.world_transforms[row];
+        }
+        if restore_parent != 0 {
+            if let Err(err) = self.queue_live_reparent(entity_id, restore_parent) {
+                let _ = self.despawn_mesh_entity(entity_id);
+                self.trashed_backups.insert(entity_id, backup);
+                return Err(err);
+            }
+        }
+        self.publish_dirty = true;
+        Ok(())
+    }
+
+    /// Spawn a live Empty / Box / Sphere node created via `EditCreateNode` (S13).
+    pub fn spawn_created_node(
+        &mut self,
+        entity_id: u32,
+        parent_entity_id: u32,
+        pose: [f64; 10],
+        flags: u32,
+        half_extent: f32,
+        primitive_kind: u32,
+    ) -> Result<(), &'static str> {
+        if entity_id == 0 || alchemy_protocol::scene_entry_is_user_root(entity_id) {
+            return Err("invalid created entity id");
+        }
+        if self.entity_rows.contains_key(&entity_id)
+            || self.meshes.contains(&entity_id)
+            || self.boxes.entity_ids.contains(&entity_id)
+            || self.empty_nodes.contains(&entity_id)
+        {
+            return Err("created entity id already exists in physics");
+        }
+        if parent_entity_id != 0 && !self.entity_rows.contains_key(&parent_entity_id) {
+            return Err("parent entity missing in physics");
+        }
+        if !pose.iter().all(|v| v.is_finite()) || pose[7] <= 0.0 || pose[8] <= 0.0 || pose[9] <= 0.0
+        {
+            return Err("invalid created node pose");
+        }
+        let pos = [pose[0], pose[1], pose[2]];
+        let rot = [
+            pose[3] as f32,
+            pose[4] as f32,
+            pose[5] as f32,
+            pose[6] as f32,
+        ];
+        let scale = [pose[7] as f32, pose[8] as f32, pose[9] as f32];
+        let can_grab = alchemy_protocol::scene_entry_grabbable(flags);
+
+        let handle =
+            if primitive_kind == alchemy_protocol::primitive_kind::EMPTY || half_extent <= 0.0 {
+                let h = self.world.curr.alloc_row();
+                let xf = xf_at(pos, rot, scale, 0.0);
+                let _ = self.world.curr.set_transform(h.row_id, xf);
+                self.world.curr.colliders[h.row_id as usize] = ColliderShape::default();
+                self.world.curr.readiness[h.row_id as usize] =
+                    ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
+                self.world.curr.owner_scope[h.row_id as usize] = entity_id;
+                self.empty_nodes.insert(entity_id);
+                h
+            } else {
+                let h = self.world.curr.alloc_row();
+                let inv_mass = if can_grab { 1.0 } else { 0.0 };
+                let xf = xf_at(pos, rot, scale, inv_mass);
+                let _ = self.world.curr.set_transform(h.row_id, xf);
+                let shape_type = if primitive_kind == alchemy_protocol::primitive_kind::SPHERE {
+                    ColliderShape::SPHERE
+                } else {
+                    ColliderShape::BOX
+                };
+                self.world.curr.colliders[h.row_id as usize] = ColliderShape {
+                    shape_type,
+                    extents: [half_extent, half_extent, half_extent],
+                };
+                let mut mask = ReadinessMask(
+                    ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
+                );
+                if can_grab {
+                    mask = mask.with_bits(ReadinessMask::DYNAMIC);
+                }
+                self.world.curr.readiness[h.row_id as usize] = mask;
+                self.world.curr.owner_scope[h.row_id as usize] = entity_id;
+                self.boxes.entity_ids.push(entity_id);
+                self.boxes.grabbable.push(can_grab);
+                self.boxes.half_extents.push(half_extent);
+                h
+            };
+
+        xpbd::sync_prev_capacity(&mut self.world);
+        let row = handle.row_id as usize;
+        if row < self.world.prev.len() {
+            self.world.prev.world_transforms[row] = self.world.curr.world_transforms[row];
+        }
+        self.world.curr.world_transforms[row].frame_delta_xyz = [0.0, 0.0, 0.0];
+        self.colors.insert(entity_id, (0.85, 0.85, 0.9, 1.0));
+        self.scene_flags.insert(entity_id, flags);
+        self.scales.insert(entity_id, scale);
+        self.entity_rows.insert(entity_id, handle);
+        self.ensure_topo_len();
+        if row < self.local_transforms.len() {
+            self.local_transforms[row] = self.world.curr.world_transforms[row];
+        }
+        if parent_entity_id != 0 {
+            if let Err(err) = self.queue_live_reparent(entity_id, parent_entity_id) {
+                let _ = self.despawn_mesh_entity(entity_id);
+                return Err(err);
+            }
+        }
+        self.publish_dirty = true;
+        Ok(())
+    }
+
+    /// Compensating rollback for a created node if the tick barrier fails (S13).
+    pub fn rollback_created_node(&mut self, entity_id: u32) {
+        let _ = self.despawn_mesh_entity(entity_id);
+    }
+
+    /// Sorted entity IDs of live Empty nodes (used for deterministic `RenderFrame` emission; S13).
+    pub fn empty_node_entity_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.empty_nodes.iter().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Spawn a full subtree Prefab (Empty / Primitive / Mesh nodes + hierarchy) atomically (S13).
+    pub fn spawn_prefab_subtree(
+        &mut self,
+        plan: &alchemy_shared_sim::DuplicatePlan,
+        poses: &[(u32, alchemy_shared_sim::PrefabNodeTrs)],
+        offset: [f64; 3],
+        metas: &[crate::live_edit::PrefabSpawnPhysicsMeta],
+    ) -> Result<(), &'static str> {
+        if !offset.iter().all(|v| v.is_finite()) {
+            return Err("non-finite prefab offset");
+        }
+        if plan.nodes.is_empty()
+            || plan.nodes.len() != poses.len()
+            || plan.nodes.len() != metas.len()
+        {
+            return Err("mismatched prefab plan lengths");
+        }
+        let mut new_ids: HashSet<u32> = HashSet::with_capacity(plan.nodes.len());
+        for node in &plan.nodes {
+            if node.entity_id == 0
+                || alchemy_protocol::scene_entry_is_user_root(node.entity_id)
+                || !new_ids.insert(node.entity_id)
+                || self.entity_rows.contains_key(&node.entity_id)
+                || self.meshes.contains(&node.entity_id)
+                || self.boxes.entity_ids.contains(&node.entity_id)
+                || self.empty_nodes.contains(&node.entity_id)
+            {
+                return Err("invalid or colliding prefab entity id");
+            }
+        }
+        for node in &plan.nodes {
+            if let Some(p) = node.parent {
+                if !self.entity_rows.contains_key(&p) && !new_ids.contains(&p) {
+                    return Err("prefab parent missing in physics");
+                }
+            }
+        }
+        let pose_by_new: HashMap<u32, alchemy_shared_sim::PrefabNodeTrs> =
+            poses.iter().copied().collect();
+        let meta_by_new: HashMap<u32, crate::live_edit::PrefabSpawnPhysicsMeta> =
+            metas.iter().map(|&m| (m.entity_id, m)).collect();
+
+        let mut spawned: Vec<u32> = Vec::with_capacity(plan.nodes.len());
+        for node in &plan.nodes {
+            let Some(&trs) = pose_by_new.get(&node.entity_id) else {
+                for id in spawned.into_iter().rev() {
+                    let _ = self.despawn_mesh_entity(id);
+                }
+                return Err("missing prefab node pose");
+            };
+            let Some(&crate::live_edit::PrefabSpawnPhysicsMeta {
+                flags,
+                half_extent,
+                primitive_kind,
+                is_mesh,
+                color,
+                ..
+            }) = meta_by_new.get(&node.entity_id)
+            else {
+                for id in spawned.into_iter().rev() {
+                    let _ = self.despawn_mesh_entity(id);
+                }
+                return Err("missing prefab node metadata");
+            };
+            let world_pos = [
+                trs.translation[0] + offset[0],
+                trs.translation[1] + offset[1],
+                trs.translation[2] + offset[2],
+            ];
+            if !world_pos.iter().all(|v| v.is_finite()) {
+                for id in spawned.into_iter().rev() {
+                    let _ = self.despawn_mesh_entity(id);
+                }
+                return Err("non-finite prefab world position");
+            }
+            if is_mesh {
+                let entry = SceneEntry {
+                    entity_id: node.entity_id,
+                    blake3: "0".repeat(64),
+                    x: world_pos[0],
+                    y: world_pos[1],
+                    z: world_pos[2],
+                    half_extent: 0.0,
+                    flags,
+                    r: color[0],
+                    g: color[1],
+                    b: color[2],
+                    a: color[3],
+                    qx: trs.rotation[0],
+                    qy: trs.rotation[1],
+                    qz: trs.rotation[2],
+                    qw: trs.rotation[3],
+                    sx: trs.scale[0],
+                    sy: trs.scale[1],
+                    sz: trs.scale[2],
+                    parent_entity_id: 0,
+                };
+                if !self.spawn_mesh_entry(&entry) {
+                    for id in spawned.into_iter().rev() {
+                        let _ = self.despawn_mesh_entity(id);
+                    }
+                    return Err("failed to spawn prefab mesh node");
+                }
+            } else {
+                let pose = [
+                    world_pos[0],
+                    world_pos[1],
+                    world_pos[2],
+                    trs.rotation[0],
+                    trs.rotation[1],
+                    trs.rotation[2],
+                    trs.rotation[3],
+                    trs.scale[0],
+                    trs.scale[1],
+                    trs.scale[2],
+                ];
+                if let Err(err) = self.spawn_created_node(
+                    node.entity_id,
+                    0,
+                    pose,
+                    flags,
+                    half_extent,
+                    primitive_kind,
+                ) {
+                    for id in spawned.into_iter().rev() {
+                        let _ = self.despawn_mesh_entity(id);
+                    }
+                    return Err(err);
+                }
+                self.colors
+                    .insert(node.entity_id, (color[0], color[1], color[2], color[3]));
+            }
+            spawned.push(node.entity_id);
+        }
+
+        let saved_parents_dirty = self.frame_bridge.parents_dirty;
+        let saved_pending_parents = self.frame_bridge.pending_parents.clone();
+        let saved_teleports = self.pending_teleport_rows.clone();
+        for node in &plan.nodes {
+            if let Some(parent_id) = node.parent {
+                if let Err(err) = self.queue_live_reparent(node.entity_id, parent_id) {
+                    self.frame_bridge.parents_dirty = saved_parents_dirty;
+                    self.frame_bridge.pending_parents = saved_pending_parents;
+                    self.pending_teleport_rows = saved_teleports;
+                    for id in spawned.into_iter().rev() {
+                        let _ = self.despawn_mesh_entity(id);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        self.publish_dirty = true;
+        Ok(())
+    }
+
     pub fn despawn_mesh_entity(&mut self, entity_id: u32) -> bool {
         if let Some(pos) = self.meshes.iter().position(|&id| id == entity_id) {
             let Some(handle) = self.entity_rows.remove(&entity_id) else {
@@ -318,6 +774,18 @@ impl PhysicsWorld {
                         g.index -= 1;
                     }
                 }
+            }
+            self.colors.remove(&entity_id);
+            self.scene_flags.remove(&entity_id);
+            self.scales.remove(&entity_id);
+            xpbd::sync_prev_capacity(&mut self.world);
+            self.publish_dirty = true;
+            return true;
+        }
+        // S13: also allow despawning empty transform nodes.
+        if self.empty_nodes.remove(&entity_id) {
+            if let Some(handle) = self.entity_rows.remove(&entity_id) {
+                let _ = self.world.curr.tombstone(handle);
             }
             self.colors.remove(&entity_id);
             self.scene_flags.remove(&entity_id);
@@ -450,13 +918,14 @@ impl PhysicsWorld {
                 return Err("non-finite duplicate position");
             }
             let is_mesh = self.meshes.contains(&old_id);
-            let box_idx = if is_mesh {
+            let is_empty = !is_mesh && self.empty_nodes.contains(&old_id);
+            let box_idx = if is_mesh || is_empty {
                 None
             } else {
                 self.boxes.entity_ids.iter().position(|&id| id == old_id)
             };
-            if !is_mesh && box_idx.is_none() {
-                return Err("source entity is neither mesh nor box");
+            if !is_mesh && !is_empty && box_idx.is_none() {
+                return Err("source entity is neither mesh, box, nor empty");
             }
             sources.push((old_id, new_id, is_mesh, box_idx));
         }
@@ -495,8 +964,7 @@ impl PhysicsWorld {
                 );
                 self.meshes.push(new_id);
                 h
-            } else {
-                let b_idx = box_idx.expect("validated box_idx");
+            } else if let Some(b_idx) = box_idx {
                 let he = self.boxes.half_extents[b_idx];
                 let can_grab = self.boxes.grabbable[b_idx];
                 let h = self.world.curr.alloc_row();
@@ -518,6 +986,16 @@ impl PhysicsWorld {
                 self.boxes.entity_ids.push(new_id);
                 self.boxes.grabbable.push(can_grab);
                 self.boxes.half_extents.push(he);
+                h
+            } else {
+                let h = self.world.curr.alloc_row();
+                let xf = xf_at(new_pos, rot, scale, 0.0);
+                let _ = self.world.curr.set_transform(h.row_id, xf);
+                self.world.curr.colliders[h.row_id as usize] = ColliderShape::default();
+                self.world.curr.readiness[h.row_id as usize] =
+                    ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
+                self.world.curr.owner_scope[h.row_id as usize] = new_id;
+                self.empty_nodes.insert(new_id);
                 h
             };
 
@@ -581,6 +1059,7 @@ impl PhysicsWorld {
                     }
                 }
             }
+            self.empty_nodes.remove(&new_id);
             if let Some(handle) = self.entity_rows.remove(&new_id) {
                 let _ = self.world.curr.tombstone(handle);
             }

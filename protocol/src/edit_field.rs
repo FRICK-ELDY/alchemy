@@ -2,6 +2,50 @@
 
 use crate::edit_field_id;
 
+/// Maximum UTF-8 byte length for a node name (`edit_field_id::NODE_NAME` · S13).
+pub const MAX_NODE_NAME_BYTES: usize = 64;
+
+/// Maximum ops allowed in one atomic multi-op `EditProposal` batch (S13).
+pub const MAX_EDIT_BATCH_OPS: usize = 32;
+
+/// DoS ceilings for `EditSpawnPrefab` (S13).
+pub const MAX_PREFAB_SPAWN_NODES: usize = 64;
+pub const MAX_PREFAB_SPAWN_COMPONENTS: usize = 256;
+pub const MAX_PREFAB_SPAWN_PROPS_PER_ITEM: usize = 32;
+
+/// Validate a node display name (UTF-8, ≤ 64 bytes, no ASCII control characters; S13).
+pub fn is_valid_node_name(name: &str) -> bool {
+    name.len() <= MAX_NODE_NAME_BYTES && !name.bytes().any(|b| b < 0x20 || b == 0x7F)
+}
+
+/// Encode node display name as UTF-8 bytes; `None` if invalid (S13).
+pub fn encode_node_name(name: &str) -> Option<Vec<u8>> {
+    is_valid_node_name(name).then(|| name.as_bytes().to_vec())
+}
+
+/// Decode node display name from UTF-8 bytes; `None` if invalid (S13).
+pub fn decode_node_name(value: &[u8]) -> Option<&str> {
+    if value.len() > MAX_NODE_NAME_BYTES {
+        return None;
+    }
+    let s = std::str::from_utf8(value).ok()?;
+    is_valid_node_name(s).then_some(s)
+}
+
+/// Encode boolean field as 1 byte (`0` / `1`; S13).
+pub fn encode_bool_u8(v: bool) -> [u8; 1] {
+    [u8::from(v)]
+}
+
+/// Decode boolean field from 1 byte (`0` / `1`); `None` for any other length or value (S13).
+pub fn decode_bool_u8(value: &[u8]) -> Option<bool> {
+    match value {
+        [0] => Some(false),
+        [1] => Some(true),
+        _ => None,
+    }
+}
+
 /// Encode EntityRef (`u32` LE, 0 = unset/null reference; S11).
 pub fn encode_entity_ref(entity_id: u32) -> [u8; 4] {
     entity_id.to_le_bytes()
@@ -165,7 +209,7 @@ pub fn is_material_or_light_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light).
+/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -175,6 +219,8 @@ pub fn known_field_id(field_id: u32) -> bool {
             | edit_field_id::POS_X
             | edit_field_id::POS_Y
             | edit_field_id::POS_Z
+            | edit_field_id::NODE_NAME
+            | edit_field_id::NODE_ACTIVE
             | edit_field_id::ROT_QUAT
             | edit_field_id::SCALE_X
             | edit_field_id::SCALE_Y

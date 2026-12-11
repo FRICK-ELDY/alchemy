@@ -397,8 +397,7 @@ where
     Ok(op_id)
 }
 
-/// Sign + put `EditAttachComponent` on `…/edit` (S6).
-#[allow(dead_code)] // Wired from Inspector UI actions in S7.
+/// Sign + put `EditAttachComponent` on `…/edit` and record Undo step (S6 / S13).
 pub fn publish_attach_component(
     shared: &SharedState,
     zenoh: &zenoh::Session,
@@ -412,19 +411,23 @@ pub fn publish_attach_component(
     if component_id == 0 {
         return Err(anyhow!("component_id must be non-zero"));
     }
-    publish_signed_edit_with_pending(shared, zenoh, None, |intent, room_id, base_rev| {
-        intent.sign_edit_attach_component(
-            room_id,
-            base_rev,
-            entity_id,
-            component_id,
-            u32::from(kind.as_u16()),
-        )
-    })
+    let op_id =
+        publish_signed_edit_with_pending(shared, zenoh, None, |intent, room_id, base_rev| {
+            intent.sign_edit_attach_component(
+                room_id,
+                base_rev,
+                entity_id,
+                component_id,
+                u32::from(kind.as_u16()),
+            )
+        })?;
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        stack.record_attach_component(entity_id, component_id, kind);
+    }
+    Ok(op_id)
 }
 
-/// Sign + put `EditDetachComponent` on `…/edit` (S6).
-#[allow(dead_code)] // Wired from Inspector UI actions in S7.
+/// Sign + put `EditDetachComponent` on `…/edit` and record Undo snapshot (S6 / S13).
 pub fn publish_detach_component(
     shared: &SharedState,
     zenoh: &zenoh::Session,
@@ -433,9 +436,25 @@ pub fn publish_detach_component(
     if component_id == 0 {
         return Err(anyhow!("component_id must be non-zero"));
     }
-    publish_signed_edit_with_pending(shared, zenoh, None, |intent, room_id, base_rev| {
-        intent.sign_edit_detach_component(room_id, base_rev, component_id)
-    })
+    let prior = shared
+        .scene_store
+        .load()
+        .component(component_id)
+        .map(|rec| {
+            let mut props = rec.properties();
+            props.sort_by_key(|(k, _)| *k);
+            (rec.owner, rec.kind, rec.enabled, props)
+        });
+    let op_id =
+        publish_signed_edit_with_pending(shared, zenoh, None, |intent, room_id, base_rev| {
+            intent.sign_edit_detach_component(room_id, base_rev, component_id)
+        })?;
+    if let Some((owner, kind, enabled, props)) = prior {
+        if let Ok(mut stack) = shared.undo_stack.lock() {
+            stack.record_detach_component(owner, component_id, kind, enabled, props);
+        }
+    }
+    Ok(op_id)
 }
 
 /// Sign + put `EditSetComponentEnabled` on `…/edit` (S6).
@@ -526,77 +545,258 @@ pub fn publish_set_component_field(
     )
 }
 
+fn restore_undo_record_on_error(
+    shared: &SharedState,
+    kind: crate::spatial_lens::undo_stack::UndoFlightKind,
+    rec: crate::spatial_lens::undo_stack::UndoRecord,
+) {
+    let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
+    match kind {
+        crate::spatial_lens::undo_stack::UndoFlightKind::Undo => stack.push_undo(rec),
+        crate::spatial_lens::undo_stack::UndoFlightKind::Redo => stack.push_redo(rec),
+    }
+}
+
 fn publish_undo_or_redo_step(
     shared: &SharedState,
     zenoh: &zenoh::Session,
     kind: crate::spatial_lens::undo_stack::UndoFlightKind,
     rec: crate::spatial_lens::undo_stack::UndoRecord,
-    ops: Vec<crate::spatial_lens::undo_stack::UndoStepOp>,
+    plan: crate::spatial_lens::undo_stack::UndoDispatchPlan,
 ) -> Result<()> {
-    let mut wire_fields = Vec::with_capacity(ops.len());
-    let mut pending_ops = Vec::with_capacity(ops.len());
-    for step in ops {
-        let expected_vec = step.expected_hash.to_vec();
-        let bytes = match step.value {
-            crate::spatial_lens::undo_stack::UndoStepValue::Prop(prop) => {
-                let b = match validate_and_encode_client_field(step.field_id, &prop, &expected_vec)
-                {
-                    Ok(b) => b,
-                    Err(err) => {
-                        let mut stack = shared.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
-                        match kind {
-                            crate::spatial_lens::undo_stack::UndoFlightKind::Undo => {
-                                stack.push_undo(rec)
+    use crate::spatial_lens::undo_stack::{UndoDispatchPlan, UndoStepValue};
+    use alchemy_protocol::edit_op::Op;
+    use alchemy_protocol::{
+        EditAttachComponent, EditDespawn, EditOp, EditSetComponentEnabled, EditSetField,
+    };
+
+    match plan {
+        UndoDispatchPlan::SetFields(ops) => {
+            let mut wire_fields = Vec::with_capacity(ops.len());
+            let mut pending_ops = Vec::with_capacity(ops.len());
+            for step in ops {
+                let expected_vec = step.expected_hash.to_vec();
+                let bytes = match step.value {
+                    UndoStepValue::Prop(prop) => {
+                        let b = match validate_and_encode_client_field(
+                            step.field_id,
+                            &prop,
+                            &expected_vec,
+                        ) {
+                            Ok(b) => b,
+                            Err(err) => {
+                                restore_undo_record_on_error(shared, kind, rec);
+                                return Err(err);
                             }
-                            crate::spatial_lens::undo_stack::UndoFlightKind::Redo => {
-                                stack.push_redo(rec)
+                        };
+                        pending_ops.push(if step.component_id > 0 {
+                            PendingEditOp::SetComponentField {
+                                entity_id: step.entity_id,
+                                component_id: step.component_id,
+                                field_id: step.field_id,
+                                value: prop,
                             }
-                        }
-                        return Err(err);
+                        } else {
+                            PendingEditOp::SetNodeField {
+                                entity_id: step.entity_id,
+                                field_id: step.field_id,
+                                value: prop,
+                            }
+                        });
+                        b
                     }
+                    UndoStepValue::PosF64(v) | UndoStepValue::ScaleF64(v) => {
+                        alchemy_protocol::encode_f64(v).to_vec()
+                    }
+                    UndoStepValue::RotQuatF64(q) => alchemy_protocol::encode_quat_f64(q).to_vec(),
                 };
-                pending_ops.push(if step.component_id > 0 {
-                    PendingEditOp::SetComponentField {
-                        entity_id: step.entity_id,
-                        component_id: step.component_id,
-                        field_id: step.field_id,
-                        value: prop,
-                    }
-                } else {
-                    PendingEditOp::SetNodeField {
-                        entity_id: step.entity_id,
-                        field_id: step.field_id,
-                        value: prop,
-                    }
+                wire_fields.push(EditSetField {
+                    entity_id: step.entity_id,
+                    field_id: step.field_id,
+                    value: bytes,
+                    expected_value_hash: expected_vec,
+                    component_id: step.component_id,
                 });
-                b
             }
-            crate::spatial_lens::undo_stack::UndoStepValue::PosF64(v) => {
-                alchemy_protocol::encode_f64(v).to_vec()
+            if wire_fields.is_empty() {
+                return Ok(());
             }
-        };
-        wire_fields.push(alchemy_protocol::EditSetField {
-            entity_id: step.entity_id,
-            field_id: step.field_id,
-            value: bytes,
-            expected_value_hash: expected_vec,
-            component_id: step.component_id,
-        });
+            publish_signed_edit_inner(
+                shared,
+                zenoh,
+                pending_ops,
+                Some((kind, rec)),
+                |intent, room_id, base_rev| {
+                    intent.sign_edit_set_fields(room_id, base_rev, wire_fields)
+                },
+            )
+            .map(|_| ())
+        }
+        UndoDispatchPlan::Reparent {
+            child_entity_id,
+            expected_parent_entity_id,
+            new_parent_entity_id,
+        } => publish_signed_edit_inner(
+            shared,
+            zenoh,
+            Vec::new(),
+            Some((kind, rec)),
+            |intent, room_id, base_rev| {
+                intent.sign_edit_reparent(
+                    room_id,
+                    base_rev,
+                    child_entity_id,
+                    new_parent_entity_id,
+                    expected_parent_entity_id,
+                )
+            },
+        )
+        .map(|_| ()),
+        UndoDispatchPlan::DespawnMany(entity_ids) => {
+            if entity_ids.is_empty() {
+                return Ok(());
+            }
+            let max_ops = alchemy_protocol::MAX_EDIT_BATCH_OPS;
+            let chunks: Vec<&[u32]> = entity_ids.chunks(max_ops).collect();
+            let last_idx = chunks.len().saturating_sub(1);
+            let mut in_flight_slot = Some((kind, rec));
+            for (idx, chunk) in chunks.into_iter().enumerate() {
+                let track = if idx == last_idx {
+                    in_flight_slot.take()
+                } else {
+                    None
+                };
+                if chunk.len() == 1 {
+                    let eid = chunk[0];
+                    publish_signed_edit_inner(
+                        shared,
+                        zenoh,
+                        Vec::new(),
+                        track,
+                        |intent, room_id, base_rev| {
+                            intent.sign_edit_despawn(room_id, base_rev, eid)
+                        },
+                    )?;
+                } else {
+                    let ops: Vec<EditOp> = chunk
+                        .iter()
+                        .map(|&entity_id| EditOp {
+                            op: Some(Op::Despawn(EditDespawn { entity_id })),
+                        })
+                        .collect();
+                    publish_signed_edit_inner(
+                        shared,
+                        zenoh,
+                        Vec::new(),
+                        track,
+                        |intent, room_id, base_rev| intent.sign_edit_batch(room_id, base_rev, ops),
+                    )?;
+                }
+            }
+            Ok(())
+        }
+        UndoDispatchPlan::RestoreFromTrash {
+            entity_id,
+            restore_parent_entity_id,
+        } => publish_signed_edit_inner(
+            shared,
+            zenoh,
+            Vec::new(),
+            Some((kind, rec)),
+            |intent, room_id, base_rev| {
+                intent.sign_edit_restore_from_trash(
+                    room_id,
+                    base_rev,
+                    entity_id,
+                    restore_parent_entity_id,
+                )
+            },
+        )
+        .map(|_| ()),
+        UndoDispatchPlan::AttachComponentWithState {
+            entity_id,
+            component_id,
+            kind: comp_kind,
+            enabled,
+            properties,
+        } => {
+            let mut ops = Vec::with_capacity(1 + usize::from(!enabled) + properties.len());
+            ops.push(EditOp {
+                op: Some(Op::AttachComponent(EditAttachComponent {
+                    entity_id,
+                    component_id,
+                    component_kind: u32::from(comp_kind.as_u16()),
+                })),
+            });
+            if !enabled {
+                ops.push(EditOp {
+                    op: Some(Op::SetComponentEnabled(EditSetComponentEnabled {
+                        component_id,
+                        enabled: false,
+                    })),
+                });
+            }
+            for (field_id, val) in properties {
+                if let Ok(bytes) = validate_and_encode_client_field(field_id, &val, &[]) {
+                    ops.push(EditOp {
+                        op: Some(Op::SetField(EditSetField {
+                            entity_id,
+                            field_id,
+                            value: bytes,
+                            expected_value_hash: Vec::new(),
+                            component_id,
+                        })),
+                    });
+                }
+            }
+            publish_signed_edit_inner(
+                shared,
+                zenoh,
+                Vec::new(),
+                Some((kind, rec)),
+                |intent, room_id, base_rev| {
+                    if ops.len() == 1 {
+                        intent.sign_edit_attach_component(
+                            room_id,
+                            base_rev,
+                            entity_id,
+                            component_id,
+                            u32::from(comp_kind.as_u16()),
+                        )
+                    } else {
+                        intent.sign_edit_batch(room_id, base_rev, ops)
+                    }
+                },
+            )
+            .map(|_| ())
+        }
+        UndoDispatchPlan::DetachComponent { component_id } => publish_signed_edit_inner(
+            shared,
+            zenoh,
+            Vec::new(),
+            Some((kind, rec)),
+            |intent, room_id, base_rev| {
+                intent.sign_edit_detach_component(room_id, base_rev, component_id)
+            },
+        )
+        .map(|_| ()),
+        UndoDispatchPlan::Duplicate {
+            source_entity_id,
+            offset_xyz,
+        } => publish_signed_edit_inner(
+            shared,
+            zenoh,
+            Vec::new(),
+            Some((kind, rec)),
+            |intent, room_id, base_rev| {
+                intent.sign_edit_duplicate(room_id, base_rev, source_entity_id, offset_xyz)
+            },
+        )
+        .map(|_| ()),
     }
-    if wire_fields.is_empty() {
-        return Ok(());
-    }
-    let res = publish_signed_edit_inner(
-        shared,
-        zenoh,
-        pending_ops,
-        Some((kind, rec)),
-        |intent, room_id, base_rev| intent.sign_edit_set_fields(room_id, base_rev, wire_fields),
-    );
-    res.map(|_| ())
 }
 
-/// Dispatch one collaborative Undo via 32-byte CAS `EditSetField` (S9).
+/// Dispatch one collaborative Undo (32-byte CAS field/transform or structural op; S9 / S13).
 pub fn publish_undo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'static str> {
     use crate::spatial_lens::undo_stack::UndoFlightKind;
     let popped = shared
@@ -604,14 +804,14 @@ pub fn publish_undo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'st
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .pop_undo();
-    let Some((rec, ops)) = popped else {
+    let Some((rec, plan)) = popped else {
         return Ok("Nothing to Undo");
     };
-    publish_undo_or_redo_step(shared, zenoh, UndoFlightKind::Undo, rec, ops)?;
+    publish_undo_or_redo_step(shared, zenoh, UndoFlightKind::Undo, rec, plan)?;
     Ok("Undo sent")
 }
 
-/// Dispatch one collaborative Redo via 32-byte CAS `EditSetField` (S9).
+/// Dispatch one collaborative Redo (32-byte CAS field/transform or structural op; S9 / S13).
 pub fn publish_redo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'static str> {
     use crate::spatial_lens::undo_stack::UndoFlightKind;
     let popped = shared
@@ -619,14 +819,14 @@ pub fn publish_redo(shared: &SharedState, zenoh: &zenoh::Session) -> Result<&'st
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .pop_redo();
-    let Some((rec, ops)) = popped else {
+    let Some((rec, plan)) = popped else {
         return Ok("Nothing to Redo");
     };
-    publish_undo_or_redo_step(shared, zenoh, UndoFlightKind::Redo, rec, ops)?;
+    publish_undo_or_redo_step(shared, zenoh, UndoFlightKind::Redo, rec, plan)?;
     Ok("Redo sent")
 }
 
-/// Sign + put `EditDuplicate` on `…/edit` for a grabbed entity subtree (S11).
+/// Sign + put `EditDuplicate` on `…/edit` for a grabbed entity subtree (S11 / S13 Undo tracking).
 pub fn publish_duplicate_entity(
     shared: &SharedState,
     zenoh: &zenoh::Session,
@@ -639,7 +839,7 @@ pub fn publish_duplicate_entity(
     if !offset_xyz.iter().all(|v| v.is_finite()) {
         return Err(anyhow!("duplicate offset must be finite"));
     }
-    publish_signed_edit_inner(
+    let op_id = publish_signed_edit_inner(
         shared,
         zenoh,
         Vec::new(),
@@ -647,6 +847,194 @@ pub fn publish_duplicate_entity(
         |intent, room_id, base_rev| {
             intent.sign_edit_duplicate(room_id, base_rev, source_entity_id, offset_xyz)
         },
+    )?;
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        stack.note_pending_duplicate(op_id, source_entity_id, offset_xyz);
+    }
+    Ok(op_id)
+}
+
+/// Sign + put `EditCreateNode` on `…/edit` and register pending Undo tracking (S13).
+pub fn publish_create_node(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    op: alchemy_protocol::EditCreateNode,
+) -> Result<u64> {
+    let spec_clone = op.clone();
+    let op_id = publish_signed_edit_inner(
+        shared,
+        zenoh,
+        Vec::new(),
+        None,
+        |intent, room_id, base_rev| intent.sign_edit_create_node(room_id, base_rev, op),
+    )?;
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        stack.note_pending_create_node(op_id, spec_clone);
+    }
+    Ok(op_id)
+}
+
+/// Sign + put `EditDespawn` (Trash move) and record Undo step (S13).
+pub fn publish_despawn_node(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_id: u32,
+) -> Result<u64> {
+    if entity_id == 0 {
+        return Err(anyhow!("entity_id must be non-zero"));
+    }
+    let prev_parent = shared.scene_store.load().parent(entity_id).unwrap_or(0);
+    let op_id = publish_signed_edit_inner(
+        shared,
+        zenoh,
+        Vec::new(),
+        None,
+        |intent, room_id, base_rev| intent.sign_edit_despawn(room_id, base_rev, entity_id),
+    )?;
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        stack.record_despawn(entity_id, prev_parent);
+    }
+    Ok(op_id)
+}
+
+/// Sign + put `EditReparent` with `expected_parent` CAS and record Undo step (S13).
+pub fn publish_reparent_node(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    child_entity_id: u32,
+    new_parent_entity_id: u32,
+) -> Result<u64> {
+    if child_entity_id == 0 || child_entity_id == new_parent_entity_id {
+        return Err(anyhow!("invalid reparent ids"));
+    }
+    let expected_parent = shared
+        .scene_store
+        .load()
+        .parent(child_entity_id)
+        .unwrap_or(0);
+    if expected_parent == new_parent_entity_id {
+        return Ok(0);
+    }
+    let op_id = publish_signed_edit_inner(
+        shared,
+        zenoh,
+        Vec::new(),
+        None,
+        |intent, room_id, base_rev| {
+            intent.sign_edit_reparent(
+                room_id,
+                base_rev,
+                child_entity_id,
+                new_parent_entity_id,
+                expected_parent,
+            )
+        },
+    )?;
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        stack.record_reparent(child_entity_id, expected_parent, new_parent_entity_id);
+    }
+    Ok(op_id)
+}
+
+/// Sign + put `EditSetField(ROT_QUAT)` with 32-byte CAS and record Undo step (S13).
+pub fn publish_set_node_rotation(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_id: u32,
+    before_quat: [f64; 4],
+    after_quat: [f64; 4],
+) -> Result<u64> {
+    if entity_id == 0
+        || !before_quat.iter().all(|v| v.is_finite())
+        || !after_quat.iter().all(|v| v.is_finite())
+    {
+        return Err(anyhow!("invalid rotation commit arguments"));
+    }
+    let expected = alchemy_protocol::hash_quat_f64(before_quat).to_vec();
+    let value = alchemy_protocol::encode_quat_f64(after_quat).to_vec();
+    let op_id = publish_signed_edit_inner(
+        shared,
+        zenoh,
+        Vec::new(),
+        None,
+        |intent, room_id, base_rev| {
+            intent.sign_edit_set_field(
+                room_id,
+                base_rev,
+                entity_id,
+                alchemy_protocol::edit_field_id::ROT_QUAT,
+                value,
+                expected,
+            )
+        },
+    )?;
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        stack.record_rot(entity_id, before_quat, after_quat);
+    }
+    Ok(op_id)
+}
+
+/// Sign + put `EditSetField(SCALE_{X,Y,Z})` with 32-byte CAS and record Undo step (S13).
+pub fn publish_set_node_scale(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_id: u32,
+    entries: &[(u32, f64, f64)],
+) -> Result<u64> {
+    if entity_id == 0 {
+        return Err(anyhow!("entity_id must be non-zero"));
+    }
+    let mut fields = Vec::with_capacity(entries.len());
+    for &(field_id, before, after) in entries {
+        if !alchemy_protocol::is_scale_field_id(field_id)
+            || !before.is_finite()
+            || !after.is_finite()
+            || before <= 0.0
+            || after <= 0.0
+            || before == after
+        {
+            continue;
+        }
+        fields.push(alchemy_protocol::EditSetField {
+            entity_id,
+            field_id,
+            value: alchemy_protocol::encode_f64(after).to_vec(),
+            expected_value_hash: alchemy_protocol::hash_f64(before).to_vec(),
+            component_id: 0,
+        });
+    }
+    if fields.is_empty() {
+        return Ok(0);
+    }
+    let op_id = publish_signed_edit_inner(
+        shared,
+        zenoh,
+        Vec::new(),
+        None,
+        |intent, room_id, base_rev| intent.sign_edit_set_fields(room_id, base_rev, fields),
+    )?;
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        stack.record_scale_axes(entity_id, entries);
+    }
+    Ok(op_id)
+}
+
+/// Sign + put an atomic multi-op `EditProposal` batch on `…/edit` (S13).
+#[allow(dead_code)]
+pub fn publish_edit_batch(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    ops: Vec<alchemy_protocol::EditOp>,
+) -> Result<u64> {
+    if ops.is_empty() || ops.len() > alchemy_protocol::MAX_EDIT_BATCH_OPS {
+        return Err(anyhow!("invalid batch op count"));
+    }
+    publish_signed_edit_inner(
+        shared,
+        zenoh,
+        Vec::new(),
+        None,
+        |intent, room_id, base_rev| intent.sign_edit_batch(room_id, base_rev, ops),
     )
 }
 

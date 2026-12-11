@@ -462,6 +462,535 @@ pub fn remap_subtree_with_fixed_map(
     )
 }
 
+/// World-space TRS pose paired with a [`PrefabNode`] for Drive Prefab persistence & Take Out (S13).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrefabNodeTrs {
+    pub translation: [f64; 3],
+    pub rotation: [f64; 4],
+    pub scale: [f64; 3],
+}
+
+impl Default for PrefabNodeTrs {
+    fn default() -> Self {
+        Self {
+            translation: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        }
+    }
+}
+
+impl PrefabNodeTrs {
+    /// True when all components are finite, scale is within `(0, 1000]`, and rotation is non-zero.
+    #[inline]
+    pub fn is_valid(&self) -> bool {
+        let q_len_sq = self.rotation[0] * self.rotation[0]
+            + self.rotation[1] * self.rotation[1]
+            + self.rotation[2] * self.rotation[2]
+            + self.rotation[3] * self.rotation[3];
+        self.translation.iter().all(|v| v.is_finite())
+            && self.rotation.iter().all(|v| v.is_finite())
+            && self
+                .scale
+                .iter()
+                .all(|v| v.is_finite() && *v > 0.0 && *v <= 1000.0)
+            && q_len_sq.is_finite()
+            && q_len_sq >= 1e-12
+    }
+
+    /// Normalize quaternion to unit length (returns `None` if invalid).
+    pub fn normalized(&self) -> Option<Self> {
+        if !self.is_valid() {
+            return None;
+        }
+        let inv = (self.rotation[0] * self.rotation[0]
+            + self.rotation[1] * self.rotation[1]
+            + self.rotation[2] * self.rotation[2]
+            + self.rotation[3] * self.rotation[3])
+            .sqrt()
+            .recip();
+        Some(Self {
+            translation: self.translation,
+            rotation: [
+                self.rotation[0] * inv,
+                self.rotation[1] * inv,
+                self.rotation[2] * inv,
+                self.rotation[3] * inv,
+            ],
+            scale: self.scale,
+        })
+    }
+}
+
+/// Self-contained subtree Prefab document combining sparse [`SubtreePrefab`] with relative TRS poses (S13).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubtreePrefabDocument {
+    pub prefab: SubtreePrefab,
+    /// Relative poses aligned 1:1 with `prefab.nodes` (root translation normalized to `[0, 0, 0]`).
+    pub poses: Vec<(EntityId, PrefabNodeTrs)>,
+}
+
+/// Export a live subtree + relative poses (root translated to origin) for Drive Prefab save (S13).
+pub fn export_subtree_prefab_document(
+    store: &SceneStore,
+    root: EntityId,
+    mut pose_of: impl FnMut(EntityId) -> Option<PrefabNodeTrs>,
+) -> Option<SubtreePrefabDocument> {
+    let prefab = export_subtree_prefab(store, root)?;
+    let root_origin = pose_of(root)
+        .and_then(|t| t.normalized())
+        .map(|t| t.translation)
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let mut poses = Vec::with_capacity(prefab.nodes.len());
+    for node in &prefab.nodes {
+        let raw = pose_of(node.entity_id)
+            .and_then(|t| t.normalized())
+            .unwrap_or_default();
+        let rel = PrefabNodeTrs {
+            translation: [
+                raw.translation[0] - root_origin[0],
+                raw.translation[1] - root_origin[1],
+                raw.translation[2] - root_origin[2],
+            ],
+            rotation: raw.rotation,
+            scale: raw.scale,
+        };
+        if !rel.is_valid() {
+            return None;
+        }
+        poses.push((node.entity_id, rel));
+    }
+    Some(SubtreePrefabDocument { prefab, poses })
+}
+
+/// Convert a `(prop_key, PropValue)` into wire [`alchemy_protocol::PrefabSpawnProp`] (S13).
+pub fn prop_value_to_spawn_proto(
+    prop_key: u32,
+    val: &PropValue,
+) -> alchemy_protocol::PrefabSpawnProp {
+    use alchemy_protocol::prefab_spawn_prop::Value as ProtoVal;
+    let value = match val {
+        PropValue::Bool(b) => Some(ProtoVal::BoolVal(*b)),
+        PropValue::U32(u) => Some(ProtoVal::U32Val(*u)),
+        PropValue::F32(f) => Some(ProtoVal::F32Val(*f)),
+        PropValue::F32x3(arr) => {
+            let mut b = Vec::with_capacity(12);
+            for v in arr {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            Some(ProtoVal::F32x3Val(b))
+        }
+        PropValue::F32x4(arr) => {
+            let mut b = Vec::with_capacity(16);
+            for v in arr {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            Some(ProtoVal::F32x4Val(b))
+        }
+        PropValue::Bytes(bytes) => Some(ProtoVal::BytesVal(bytes.clone())),
+        PropValue::Blake3(h) => Some(ProtoVal::Blake3Val(h.to_vec())),
+        PropValue::EntityRef(id) => Some(ProtoVal::EntityRefVal(*id)),
+        PropValue::ComponentRef(id) => Some(ProtoVal::ComponentRefVal(*id)),
+    };
+    alchemy_protocol::PrefabSpawnProp { prop_key, value }
+}
+
+/// Decode a wire [`alchemy_protocol::PrefabSpawnProp`] with finite-float / length validation (S13).
+pub fn prop_value_from_spawn_proto(
+    prop: &alchemy_protocol::PrefabSpawnProp,
+) -> Option<(u32, PropValue)> {
+    use alchemy_protocol::prefab_spawn_prop::Value as ProtoVal;
+    let val = match prop.value.as_ref()? {
+        ProtoVal::BoolVal(b) => PropValue::Bool(*b),
+        ProtoVal::U32Val(u) => PropValue::U32(*u),
+        ProtoVal::F32Val(f) => {
+            if !f.is_finite() {
+                return None;
+            }
+            PropValue::F32(*f)
+        }
+        ProtoVal::F32x3Val(b) => {
+            if b.len() != 12 {
+                return None;
+            }
+            let mut arr = [0.0f32; 3];
+            for (i, dst) in arr.iter_mut().enumerate() {
+                let v = f32::from_le_bytes(b[i * 4..(i + 1) * 4].try_into().ok()?);
+                if !v.is_finite() {
+                    return None;
+                }
+                *dst = v;
+            }
+            PropValue::F32x3(arr)
+        }
+        ProtoVal::F32x4Val(b) => {
+            if b.len() != 16 {
+                return None;
+            }
+            let mut arr = [0.0f32; 4];
+            for (i, dst) in arr.iter_mut().enumerate() {
+                let v = f32::from_le_bytes(b[i * 4..(i + 1) * 4].try_into().ok()?);
+                if !v.is_finite() {
+                    return None;
+                }
+                *dst = v;
+            }
+            PropValue::F32x4(arr)
+        }
+        ProtoVal::BytesVal(b) => {
+            if b.len() > alchemy_protocol::decode_limits::MAX_SCENE_SNAPSHOT_PROP_BYTES {
+                return None;
+            }
+            PropValue::Bytes(b.clone())
+        }
+        ProtoVal::Blake3Val(b) => {
+            let arr: [u8; 32] = b.as_slice().try_into().ok()?;
+            PropValue::Blake3(arr)
+        }
+        ProtoVal::EntityRefVal(id) => PropValue::EntityRef(*id),
+        ProtoVal::ComponentRefVal(id) => PropValue::ComponentRef(*id),
+    };
+    Some((prop.prop_key, val))
+}
+
+impl SubtreePrefabDocument {
+    /// Collect `(local_entity_id, blake3_hex, trs)` for every node carrying a mesh BLAKE3 (S13).
+    pub fn mesh_children(&self) -> Vec<(EntityId, String, PrefabNodeTrs)> {
+        let pose_map: HashMap<EntityId, PrefabNodeTrs> = self.poses.iter().copied().collect();
+        let mut out = Vec::new();
+        for node in &self.prefab.nodes {
+            if let Some((_, PropValue::Bytes(b))) = node
+                .props
+                .iter()
+                .find(|(k, _)| *k == alchemy_protocol::edit_field_id::BLAKE3)
+            {
+                if let Ok(hex) = std::str::from_utf8(b) {
+                    if hex.len() == 64 && hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                        let trs = pose_map.get(&node.entity_id).copied().unwrap_or_default();
+                        out.push((node.entity_id, hex.to_ascii_lowercase(), trs));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Encode this document into a wire [`alchemy_protocol::EditSpawnPrefab`] proposal payload (S13).
+    pub fn to_edit_spawn_prefab(
+        &self,
+        parent_entity_id: u32,
+        offset: [f64; 3],
+        spawn_ticket: String,
+    ) -> alchemy_protocol::EditSpawnPrefab {
+        let pose_map: HashMap<EntityId, PrefabNodeTrs> = self.poses.iter().copied().collect();
+        let node_set: HashSet<EntityId> = self.prefab.nodes.iter().map(|n| n.entity_id).collect();
+        let nodes = self
+            .prefab
+            .nodes
+            .iter()
+            .map(|n| {
+                let trs = pose_map.get(&n.entity_id).copied().unwrap_or_default();
+                let parent_local_id = if n.entity_id == self.prefab.root_entity_id {
+                    0
+                } else {
+                    n.parent.filter(|p| node_set.contains(p)).unwrap_or(0)
+                };
+                let blake3 = n
+                    .props
+                    .iter()
+                    .find_map(|(k, v)| {
+                        if *k == alchemy_protocol::edit_field_id::BLAKE3 {
+                            if let PropValue::Bytes(b) = v {
+                                return std::str::from_utf8(b).ok().map(str::to_ascii_lowercase);
+                            }
+                        }
+                        None
+                    })
+                    .unwrap_or_default();
+                let props = n
+                    .props
+                    .iter()
+                    .map(|(k, v)| prop_value_to_spawn_proto(*k, v))
+                    .collect();
+                alchemy_protocol::PrefabSpawnNode {
+                    local_entity_id: n.entity_id,
+                    parent_local_id,
+                    x: trs.translation[0],
+                    y: trs.translation[1],
+                    z: trs.translation[2],
+                    qx: trs.rotation[0],
+                    qy: trs.rotation[1],
+                    qz: trs.rotation[2],
+                    qw: trs.rotation[3],
+                    sx: trs.scale[0],
+                    sy: trs.scale[1],
+                    sz: trs.scale[2],
+                    blake3,
+                    props,
+                }
+            })
+            .collect();
+        let components = self
+            .prefab
+            .components
+            .iter()
+            .map(|c| alchemy_protocol::PrefabSpawnComponent {
+                local_component_id: c.component_id,
+                owner_local_id: c.owner,
+                component_kind: u32::from(c.kind.as_u16()),
+                enabled: c.enabled,
+                props: c
+                    .props
+                    .iter()
+                    .map(|(k, v)| prop_value_to_spawn_proto(*k, v))
+                    .collect(),
+            })
+            .collect();
+        alchemy_protocol::EditSpawnPrefab {
+            parent_entity_id,
+            offset_x: offset[0],
+            offset_y: offset[1],
+            offset_z: offset[2],
+            root_local_entity_id: self.prefab.root_entity_id,
+            nodes,
+            components,
+            spawn_ticket,
+            new_root_entity_id: 0,
+            entity_remap: Vec::new(),
+            component_remap: Vec::new(),
+        }
+    }
+}
+
+/// Validate and decode a wire [`alchemy_protocol::EditSpawnPrefab`] into a [`SubtreePrefabDocument`] (S13).
+///
+/// Enforces DoS ceilings, unique non-zero local IDs, acyclic single-root topology,
+/// finite normalized TRS, and consistent `blake3` declarations (fail-closed).
+pub fn subtree_prefab_from_edit_spawn_prefab(
+    msg: &alchemy_protocol::EditSpawnPrefab,
+) -> Option<SubtreePrefabDocument> {
+    if msg.nodes.is_empty()
+        || msg.nodes.len() > alchemy_protocol::MAX_PREFAB_SPAWN_NODES
+        || msg.components.len() > alchemy_protocol::MAX_PREFAB_SPAWN_COMPONENTS
+        || msg.root_local_entity_id == 0
+        || is_trash_entity_id(msg.root_local_entity_id)
+    {
+        return None;
+    }
+
+    let mut seen_nodes: HashSet<EntityId> = HashSet::with_capacity(msg.nodes.len());
+    let mut parent_by_id: HashMap<EntityId, Option<EntityId>> =
+        HashMap::with_capacity(msg.nodes.len());
+    let mut raw_nodes: Vec<(PrefabNode, PrefabNodeTrs)> = Vec::with_capacity(msg.nodes.len());
+
+    for n in &msg.nodes {
+        if n.local_entity_id == 0
+            || is_trash_entity_id(n.local_entity_id)
+            || !seen_nodes.insert(n.local_entity_id)
+        {
+            return None;
+        }
+        if n.props.len() > alchemy_protocol::MAX_PREFAB_SPAWN_PROPS_PER_ITEM {
+            return None;
+        }
+        let trs = PrefabNodeTrs {
+            translation: [n.x, n.y, n.z],
+            rotation: [n.qx, n.qy, n.qz, n.qw],
+            scale: [n.sx, n.sy, n.sz],
+        }
+        .normalized()?;
+
+        let mut props: Vec<(u32, PropValue)> = Vec::with_capacity(n.props.len());
+        let mut prop_keys: HashSet<u32> = HashSet::with_capacity(n.props.len());
+        let mut prop_blake3: Option<String> = None;
+        for p in &n.props {
+            let (k, v) = prop_value_from_spawn_proto(p)?;
+            if !prop_keys.insert(k) {
+                return None;
+            }
+            if let Some(spec) = super::registry::NODE_FIELD_SPECS
+                .iter()
+                .find(|f| f.field_id == k)
+            {
+                if !(spec.validate)(&v) {
+                    return None;
+                }
+                if k == alchemy_protocol::edit_field_id::HALF_EXTENT {
+                    let PropValue::F32(he) = v else {
+                        return None;
+                    };
+                    if !(0.05..=20.0).contains(&he) {
+                        return None;
+                    }
+                }
+            } else if !matches!(v, PropValue::EntityRef(_) | PropValue::ComponentRef(_)) {
+                return None;
+            }
+            if k == alchemy_protocol::edit_field_id::BLAKE3 {
+                let PropValue::Bytes(ref b) = v else {
+                    return None;
+                };
+                let s = std::str::from_utf8(b).ok()?;
+                if s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return None;
+                }
+                prop_blake3 = Some(s.to_ascii_lowercase());
+            }
+            props.push((k, v));
+        }
+        if !n.blake3.is_empty() {
+            if n.blake3.len() != 64 || !n.blake3.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let norm = n.blake3.to_ascii_lowercase();
+            if let Some(ref pb) = prop_blake3 {
+                if pb != &norm {
+                    return None;
+                }
+            } else {
+                props.push((
+                    alchemy_protocol::edit_field_id::BLAKE3,
+                    PropValue::Bytes(norm.into_bytes()),
+                ));
+            }
+        } else if prop_blake3.is_some() {
+            // Do not allow smuggling a BLAKE3 prop without declaring `node.blake3` (SpawnTicket gate).
+            return None;
+        }
+        props.sort_by_key(|(k, _)| *k);
+
+        let parent = (n.parent_local_id != 0).then_some(n.parent_local_id);
+        if n.local_entity_id == msg.root_local_entity_id && parent.is_some() {
+            return None;
+        }
+        if n.local_entity_id != msg.root_local_entity_id && parent.is_none() {
+            return None;
+        }
+        parent_by_id.insert(n.local_entity_id, parent);
+        raw_nodes.push((
+            PrefabNode {
+                entity_id: n.local_entity_id,
+                parent,
+                props,
+            },
+            trs,
+        ));
+    }
+
+    if !seen_nodes.contains(&msg.root_local_entity_id) {
+        return None;
+    }
+    // Validate every non-root parent exists in `seen_nodes` and reaches `root_local_entity_id` (acyclic).
+    for &id in &seen_nodes {
+        let mut cur = id;
+        let mut steps = 0usize;
+        while let Some(Some(p)) = parent_by_id.get(&cur) {
+            if !seen_nodes.contains(p) || *p == cur {
+                return None;
+            }
+            cur = *p;
+            steps += 1;
+            if steps > seen_nodes.len() {
+                return None;
+            }
+        }
+        if cur != msg.root_local_entity_id {
+            return None;
+        }
+    }
+
+    // Order nodes topologically (BFS from root, siblings sorted by local_entity_id).
+    let mut by_id: HashMap<EntityId, (PrefabNode, PrefabNodeTrs)> = raw_nodes
+        .into_iter()
+        .map(|(n, t)| (n.entity_id, (n, t)))
+        .collect();
+    let mut children_map: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+    for (&id, &parent) in &parent_by_id {
+        if let Some(p) = parent {
+            children_map.entry(p).or_default().push(id);
+        }
+    }
+    for kids in children_map.values_mut() {
+        kids.sort_unstable();
+    }
+
+    let mut nodes = Vec::with_capacity(by_id.len());
+    let mut poses = Vec::with_capacity(by_id.len());
+    let mut queue = VecDeque::new();
+    queue.push_back(msg.root_local_entity_id);
+    while let Some(eid) = queue.pop_front() {
+        let (node, trs) = by_id.remove(&eid)?;
+        nodes.push(node);
+        poses.push((eid, trs));
+        if let Some(kids) = children_map.get(&eid) {
+            for &kid in kids {
+                queue.push_back(kid);
+            }
+        }
+    }
+    if nodes.len() != seen_nodes.len() {
+        return None;
+    }
+
+    let mut seen_comps: HashSet<ComponentId> = HashSet::with_capacity(msg.components.len());
+    let mut components = Vec::with_capacity(msg.components.len());
+    for c in &msg.components {
+        if c.local_component_id == 0
+            || !seen_comps.insert(c.local_component_id)
+            || !seen_nodes.contains(&c.owner_local_id)
+            || c.props.len() > alchemy_protocol::MAX_PREFAB_SPAWN_PROPS_PER_ITEM
+        {
+            return None;
+        }
+        let kind_u16 = u16::try_from(c.component_kind).ok()?;
+        let kind = ComponentKind::from_u16(kind_u16)?;
+        let comp_spec = super::registry::ALL_COMPONENT_SPECS
+            .iter()
+            .copied()
+            .find(|s| s.kind == kind)?;
+        let mut props = Vec::with_capacity(c.props.len());
+        let mut prop_keys = HashSet::with_capacity(c.props.len());
+        for p in &c.props {
+            let (k, v) = prop_value_from_spawn_proto(p)?;
+            if !prop_keys.insert(k) {
+                return None;
+            }
+            if let Some(spec) = comp_spec.field(k) {
+                if !(spec.validate)(&v) {
+                    return None;
+                }
+            } else if !matches!(v, PropValue::EntityRef(_) | PropValue::ComponentRef(_)) {
+                return None;
+            }
+            props.push((k, v));
+        }
+        props.sort_by_key(|(k, _)| *k);
+        components.push(PrefabComponent {
+            component_id: c.local_component_id,
+            owner: c.owner_local_id,
+            kind,
+            enabled: c.enabled,
+            props,
+        });
+    }
+    // Sort components deterministically by (node topological order, local_component_id).
+    let node_rank: HashMap<EntityId, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.entity_id, i))
+        .collect();
+    components.sort_by_key(|c| (node_rank[&c.owner], c.component_id));
+
+    Some(SubtreePrefabDocument {
+        prefab: SubtreePrefab {
+            root_entity_id: msg.root_local_entity_id,
+            nodes,
+            components,
+        },
+        poses,
+    })
+}
+
 /// Apply all ops in a [`DuplicatePlan`] to `store` via [`SceneStore::apply`].
 ///
 /// Returns `true` if every op applied cleanly.

@@ -312,9 +312,10 @@ defmodule Assets.Drive do
     result =
       with :ok <- assert_blob_grant(owner_sub, payload_blake3),
            {:ok, json} <- CAS.read(payload_blake3),
-           {:ok, %Payload{children: children}} <- Payload.from_json(json),
+           {:ok, %Payload{children: children, subtree: subtree}} <- Payload.from_json(json),
            :ok <- Blobs.assert_child_grants(owner_sub, children) do
-        {:ok, %{node: node, blobs: children_to_take_out_blobs(children)}}
+        base = %{node: node, blobs: children_to_take_out_blobs(children)}
+        {:ok, if(is_map(subtree), do: Map.put(base, :subtree, subtree), else: base)}
       end
 
     map_prefab_take_out_error(result)

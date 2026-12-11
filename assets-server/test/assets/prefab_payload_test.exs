@@ -201,4 +201,242 @@ defmodule Assets.PrefabPayloadTest do
 
     assert {:error, {:invalid_child, 0, :invalid_trs_shape}} = Payload.from_json(json)
   end
+
+  # ---------------------------------------------------------------------------
+  # Schema v2 subtree Prefabs (S13)
+  # ---------------------------------------------------------------------------
+
+  test "v2 subtree prefab round-trips empty root + primitive child + light component" do
+    subtree = %{
+      "root_entity_id" => 10,
+      "nodes" => [
+        %{
+          "entity_id" => 10,
+          "parent" => nil,
+          "trs" => %{
+            "translation" => [0.0, 0.0, 0.0],
+            "rotation" => [0.0, 0.0, 0.0, 1.0],
+            "scale" => [1.0, 1.0, 1.0]
+          },
+          "props" => [
+            %{"prop_key" => 8, "type" => "bytes", "value" => Base.encode64("LampRoot")},
+            %{"prop_key" => 9, "type" => "bool", "value" => true}
+          ]
+        },
+        %{
+          "entity_id" => 11,
+          "parent" => 10,
+          "trs" => %{
+            "translation" => [0.0, 1.2, 0.0],
+            "rotation" => [0.0, 0.0, 0.0, 1.0],
+            "scale" => [1.0, 1.0, 1.0]
+          },
+          "props" => [
+            %{"prop_key" => 7, "type" => "f32", "value" => 0.35},
+            %{"prop_key" => 14, "type" => "u32", "value" => 1}
+          ]
+        }
+      ],
+      "components" => [
+        %{
+          "component_id" => 1001,
+          "owner" => 11,
+          "kind" => 2,
+          "enabled" => true,
+          "props" => [
+            %{"prop_key" => 20, "type" => "u32", "value" => 2},
+            %{"prop_key" => 22, "type" => "f32", "value" => 12.0}
+          ]
+        }
+      ]
+    }
+
+    assert {:ok, payload} = Payload.new(2, [], subtree)
+    assert {:ok, json} = Payload.to_json(payload)
+    assert {:ok, decoded} = Payload.from_json(json)
+    assert decoded.schema_version == 2
+    assert decoded.children == []
+    assert decoded.subtree["root_entity_id"] == 10
+    assert length(decoded.subtree["nodes"]) == 2
+    assert length(decoded.subtree["components"]) == 1
+  end
+
+  test "v2 subtree rejects undeclared blake3 in node or props (BlobGrant bypass prevention)" do
+    subtree = %{
+      "root_entity_id" => 10,
+      "nodes" => [
+        %{
+          "entity_id" => 10,
+          "parent" => nil,
+          "blake3" => @blake3,
+          "trs" => %{
+            "translation" => [0.0, 0.0, 0.0],
+            "rotation" => [0.0, 0.0, 0.0, 1.0],
+            "scale" => [1.0, 1.0, 1.0]
+          },
+          "props" => []
+        }
+      ],
+      "components" => []
+    }
+
+    assert {:error, :undeclared_subtree_blake3} = Payload.new(2, [], subtree)
+
+    smuggled_prop_subtree = %{
+      "root_entity_id" => 10,
+      "nodes" => [
+        %{
+          "entity_id" => 10,
+          "parent" => nil,
+          "trs" => %{
+            "translation" => [0.0, 0.0, 0.0],
+            "rotation" => [0.0, 0.0, 0.0, 1.0],
+            "scale" => [1.0, 1.0, 1.0]
+          },
+          "props" => [
+            %{"prop_key" => 3, "type" => "bytes", "value" => Base.encode64(@blake3)}
+          ]
+        }
+      ],
+      "components" => []
+    }
+
+    assert {:error, :invalid_subtree_blake3} = Payload.new(2, [], smuggled_prop_subtree)
+  end
+
+  test "v2 subtree rejects duplicate prop_key smuggling and undeclared typed blake3 props" do
+    smuggled_b3 = String.duplicate("b", 64)
+
+    dup_prop_subtree = %{
+      "root_entity_id" => 10,
+      "nodes" => [
+        %{
+          "entity_id" => 10,
+          "parent" => nil,
+          "blake3" => @blake3,
+          "trs" => %{
+            "translation" => [0.0, 0.0, 0.0],
+            "rotation" => [0.0, 0.0, 0.0, 1.0],
+            "scale" => [1.0, 1.0, 1.0]
+          },
+          "props" => [
+            %{"prop_key" => 3, "type" => "bytes", "value" => Base.encode64(smuggled_b3)},
+            %{"prop_key" => 3, "type" => "bytes", "value" => Base.encode64(@blake3)}
+          ]
+        }
+      ],
+      "components" => []
+    }
+
+    assert {:error, :duplicate_subtree_prop_key} =
+             Payload.from_json(
+               Jason.encode!(%{
+                 schema_version: 2,
+                 children: [%{local_id: "10", blake3: @blake3}],
+                 subtree: dup_prop_subtree
+               })
+             )
+
+    typed_b3_subtree = %{
+      "root_entity_id" => 10,
+      "nodes" => [
+        %{
+          "entity_id" => 10,
+          "parent" => nil,
+          "trs" => %{
+            "translation" => [0.0, 0.0, 0.0],
+            "rotation" => [0.0, 0.0, 0.0, 1.0],
+            "scale" => [1.0, 1.0, 1.0]
+          },
+          "props" => [
+            %{"prop_key" => 99, "type" => "blake3", "value" => smuggled_b3}
+          ]
+        }
+      ],
+      "components" => []
+    }
+
+    assert {:error, :undeclared_subtree_blake3} = Payload.new(2, [], typed_b3_subtree)
+  end
+
+  test "v2 subtree rejects invalid hierarchy, zero rotation, oversized bytes, and TRASH ids" do
+    valid_trs = %{
+      "translation" => [0.0, 0.0, 0.0],
+      "rotation" => [0.0, 0.0, 0.0, 1.0],
+      "scale" => [1.0, 1.0, 1.0]
+    }
+
+    # Root with non-nil parent
+    assert {:error, :invalid_subtree_root_parent} =
+             Payload.new(2, [], %{
+               "root_entity_id" => 10,
+               "nodes" => [
+                 %{"entity_id" => 10, "parent" => 99, "trs" => valid_trs, "props" => []}
+               ],
+               "components" => []
+             })
+
+    # Cycle between non-root nodes
+    assert {:error, :subtree_parent_cycle} =
+             Payload.new(2, [], %{
+               "root_entity_id" => 10,
+               "nodes" => [
+                 %{"entity_id" => 10, "parent" => nil, "trs" => valid_trs, "props" => []},
+                 %{"entity_id" => 11, "parent" => 12, "trs" => valid_trs, "props" => []},
+                 %{"entity_id" => 12, "parent" => 11, "trs" => valid_trs, "props" => []}
+               ],
+               "components" => []
+             })
+
+    # Zero rotation quaternion
+    assert {:error, :invalid_trs_shape} =
+             Payload.new(2, [], %{
+               "root_entity_id" => 10,
+               "nodes" => [
+                 %{
+                   "entity_id" => 10,
+                   "parent" => nil,
+                   "trs" => %{valid_trs | "rotation" => [0.0, 0.0, 0.0, 0.0]},
+                   "props" => []
+                 }
+               ],
+               "components" => []
+             })
+
+    # Raw bytes > 1024B
+    assert {:error, :subtree_prop_bytes_exceeded} =
+             Payload.new(2, [], %{
+               "root_entity_id" => 10,
+               "nodes" => [
+                 %{
+                   "entity_id" => 10,
+                   "parent" => nil,
+                   "trs" => valid_trs,
+                   "props" => [
+                     %{
+                       "prop_key" => 8,
+                       "type" => "bytes",
+                       "value" => Base.encode64(String.duplicate("a", 1025))
+                     }
+                   ]
+                 }
+               ],
+               "components" => []
+             })
+
+    # TRASH_ENTITY_ID (0xFFFF_FFFF) rejected
+    assert {:error, :invalid_subtree_shape} =
+             Payload.new(2, [], %{
+               "root_entity_id" => 4_294_967_295,
+               "nodes" => [
+                 %{
+                   "entity_id" => 4_294_967_295,
+                   "parent" => nil,
+                   "trs" => valid_trs,
+                   "props" => []
+                 }
+               ],
+               "components" => []
+             })
+  end
 end

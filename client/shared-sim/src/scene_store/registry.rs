@@ -12,9 +12,10 @@
 #![forbid(unsafe_code)]
 
 use alchemy_protocol::{
-    decode_color_rgba, decode_component_ref, decode_entity_ref, decode_f32, decode_flags,
-    edit_field_id, encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32,
-    encode_flags,
+    decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref, decode_f32,
+    decode_flags, decode_node_name, edit_field_id, encode_bool_u8, encode_color_rgba,
+    encode_component_ref, encode_entity_ref, encode_f32, encode_flags, is_valid_node_name,
+    primitive_kind,
 };
 
 use super::PropValue;
@@ -75,6 +76,8 @@ pub enum FieldValueKind {
     EntityRef,
     /// Reference to a ComponentId (`0` = unset; S11).
     ComponentRef,
+    /// UTF-8 node display name (≤ 64 bytes, no ASCII control characters; S13).
+    Utf8Name,
 }
 
 /// Single specification for a sparse property field (node or component).
@@ -210,6 +213,36 @@ fn decode_blake3_hex_prop(bytes: &[u8]) -> Option<PropValue> {
     Some(PropValue::Bytes(lower))
 }
 
+fn encode_bool_prop(v: &PropValue) -> Option<Vec<u8>> {
+    match *v {
+        PropValue::Bool(b) => Some(encode_bool_u8(b).to_vec()),
+        _ => None,
+    }
+}
+
+fn decode_bool_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_bool_u8(bytes).map(PropValue::Bool)
+}
+
+fn validate_any_bool(v: &PropValue) -> bool {
+    matches!(v, PropValue::Bool(_))
+}
+
+fn decode_node_name_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_node_name(bytes).map(|s| PropValue::Bytes(s.as_bytes().to_vec()))
+}
+
+fn validate_node_name(v: &PropValue) -> bool {
+    let PropValue::Bytes(b) = v else {
+        return false;
+    };
+    std::str::from_utf8(b).is_ok_and(is_valid_node_name)
+}
+
+fn validate_primitive_kind(v: &PropValue) -> bool {
+    matches!(v, PropValue::U32(k) if primitive_kind::is_valid(*k))
+}
+
 fn validate_any_u32(v: &PropValue) -> bool {
     matches!(v, PropValue::U32(_))
 }
@@ -302,6 +335,35 @@ pub static NODE_FIELD_SPECS: &[FieldSpec] = &[
         validate: validate_positive_f32,
         wire_encode: encode_f32_prop,
         wire_decode: decode_f32_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::NODE_NAME,
+        label: "Name",
+        kind: FieldValueKind::Utf8Name,
+        default_value: || PropValue::Bytes(Vec::new()),
+        validate: validate_node_name,
+        wire_encode: encode_bytes_prop,
+        wire_decode: decode_node_name_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::NODE_ACTIVE,
+        label: "Active",
+        kind: FieldValueKind::Bool,
+        default_value: || PropValue::Bool(true),
+        validate: validate_any_bool,
+        wire_encode: encode_bool_prop,
+        wire_decode: decode_bool_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::PRIMITIVE_KIND,
+        label: "Primitive Kind",
+        kind: FieldValueKind::U32Enum {
+            labels: &["Empty", "Box", "Sphere"],
+        },
+        default_value: || PropValue::U32(primitive_kind::EMPTY),
+        validate: validate_primitive_kind,
+        wire_encode: encode_u32_prop,
+        wire_decode: decode_u32_prop,
     },
 ];
 

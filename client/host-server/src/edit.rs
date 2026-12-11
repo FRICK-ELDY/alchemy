@@ -29,9 +29,11 @@ use alchemy_protocol::wire_crypto::{
 };
 use alchemy_protocol::{
     decode_f64, edit_reject, field_value_hash, is_pos_field_id, is_transform_field_id,
-    known_field_id, scene_entry_is_user_root, DuplicateComponentMapping, DuplicateEntityMapping,
-    EditAttachComponent, EditCommit, EditDetachComponent, EditDuplicate, EditOp, EditProposal,
-    EditReparent, EditSetComponentEnabled, EditSetField, EditSpawn, Message, UNSET_FIELD_HASH,
+    is_valid_node_name, known_field_id, primitive_kind, scene_entry_is_user_root,
+    DuplicateComponentMapping, DuplicateEntityMapping, EditAttachComponent, EditCommit,
+    EditCreateNode, EditDetachComponent, EditDuplicate, EditOp, EditProposal, EditReparent,
+    EditRestoreFromTrash, EditSetComponentEnabled, EditSetField, EditSpawn, EditSpawnPrefab,
+    Message, MAX_EDIT_BATCH_OPS, UNSET_FIELD_HASH,
 };
 use anyhow::{anyhow, Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,7 +47,10 @@ use crate::inventory_despawn::{prepare_despawn, DespawnPrepareError, ReadyDespaw
 use crate::inventory_spawn::{compensate_overlay_spawn_delete, ReadySpawn};
 use alchemy_shared_sim::PropValue;
 
-use crate::live_edit::{edit_reject_for_apply, LiveEditLedger, ReadyLiveEdit, SharedLiveEdit};
+use crate::live_edit::{
+    edit_reject_for_apply, BatchPhysicsOp, LiveEditLedger, NoteLiveDespawn, ReadyLiveEdit,
+    SharedLiveEdit,
+};
 use crate::room_aead::{self, SharedRoomAead};
 use crate::room_token::{
     append_room_scene_entry, install_shared_scene_if_newer, save_overlay_to_canonical, RoomScene,
@@ -191,6 +196,23 @@ pub fn edit_listener(
                     Ok((None, Some(ReadyEdit::Live(ready)))) => {
                         // Accept Commit is published by HostLoop after barrier — tip stays put.
                         if live_tx.send(ready.clone()).is_err() {
+                            if let ReadyLiveEdit::SpawnPrefab {
+                                registered_world_ids,
+                                ..
+                            } = &ready
+                            {
+                                for &eid in registered_world_ids.iter().rev() {
+                                    compensate_overlay_spawn_delete(
+                                        &world_url,
+                                        &room_id,
+                                        &http_auth,
+                                        &shared_scene,
+                                        &live_edit,
+                                        None,
+                                        eid,
+                                    );
+                                }
+                            }
                             let tip = match live_edit.lock() {
                                 Ok(mut led) => {
                                     // Tip unchanged + reject APPLY even if compensating apply fails.
@@ -424,6 +446,21 @@ fn process_proposal(
             apply_set_component_enabled(&proposal, e, live_edit, actor_id)
         }
         OpKind::Duplicate(d) => apply_duplicate(&proposal, d, shared_scene, live_edit, actor_id),
+        OpKind::CreateNode(c) => apply_create_node(&proposal, c, shared_scene, live_edit, actor_id),
+        OpKind::RestoreFromTrash(r) => apply_restore_from_trash(&proposal, r, live_edit, actor_id),
+        OpKind::SpawnPrefab(p) => apply_spawn_prefab(
+            &proposal,
+            p,
+            room_id,
+            world_url,
+            &auth.token,
+            &auth.pop_key,
+            http_auth,
+            shared_scene,
+            live_edit,
+            actor_id,
+        ),
+        OpKind::Batch(items) => apply_batch(&proposal, items, shared_scene, live_edit, actor_id),
     }
 }
 
@@ -433,11 +470,16 @@ fn op_blocked_by_protection_lock(op: &OpKind, live_edit: &SharedLiveEdit) -> Res
     let led = live_edit
         .lock()
         .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let blocked = op_blocked_by_protection_lock_locked(op, &led);
+    Ok(blocked)
+}
+
+fn op_blocked_by_protection_lock_locked(op: &OpKind, led: &LiveEditLedger) -> bool {
     let is_locked = |eid: u32| -> bool {
         led.flags_of(eid)
             .is_some_and(alchemy_protocol::scene_entry_locked)
     };
-    let blocked = match op {
+    match op {
         OpKind::Spawn(_) => false,
         OpKind::Save => true,
         OpKind::Despawn(eid) => is_locked(*eid),
@@ -459,6 +501,50 @@ fn op_blocked_by_protection_lock(op: &OpKind, live_edit: &SharedLiveEdit) -> Res
             let parent = led.parent_of(d.source_entity_id);
             led.subtree_has_locked(d.source_entity_id) || (parent != 0 && is_locked(parent))
         }
+        OpKind::CreateNode(c) => {
+            alchemy_protocol::scene_entry_locked(c.flags)
+                || (c.parent_entity_id != 0 && is_locked(c.parent_entity_id))
+        }
+        OpKind::RestoreFromTrash(r) => {
+            is_locked(r.entity_id)
+                || (r.restore_parent_entity_id != 0 && is_locked(r.restore_parent_entity_id))
+        }
+        OpKind::SpawnPrefab(p) => {
+            (p.parent_entity_id != 0 && is_locked(p.parent_entity_id))
+                || p.nodes.iter().any(|n| {
+                    n.props.iter().any(|prop| {
+                        prop.prop_key == alchemy_protocol::edit_field_id::FLAGS
+                            && matches!(
+                                prop.value,
+                                Some(alchemy_protocol::prefab_spawn_prop::Value::U32Val(f))
+                                    if alchemy_protocol::scene_entry_locked(f)
+                            )
+                    })
+                })
+        }
+        OpKind::Batch(items) => items.iter().any(|item| match item {
+            BatchSubOp::SetField(f) => {
+                op_blocked_by_protection_lock_locked(&OpKind::SetField(f.clone()), led)
+            }
+            BatchSubOp::Reparent(r) => {
+                op_blocked_by_protection_lock_locked(&OpKind::Reparent(*r), led)
+            }
+            BatchSubOp::AttachComponent(a) => {
+                op_blocked_by_protection_lock_locked(&OpKind::AttachComponent(*a), led)
+            }
+            BatchSubOp::DetachComponent(d) => {
+                op_blocked_by_protection_lock_locked(&OpKind::DetachComponent(*d), led)
+            }
+            BatchSubOp::SetComponentEnabled(e) => {
+                op_blocked_by_protection_lock_locked(&OpKind::SetComponentEnabled(*e), led)
+            }
+            BatchSubOp::Despawn(eid) => {
+                op_blocked_by_protection_lock_locked(&OpKind::Despawn(*eid), led)
+            }
+            BatchSubOp::CreateNode(c) => {
+                op_blocked_by_protection_lock_locked(&OpKind::CreateNode(c.clone()), led)
+            }
+        }),
         OpKind::SetField(f) => {
             let target_eid = if f.component_id > 0 {
                 led.component_owner_and_kind(f.component_id)
@@ -476,8 +562,17 @@ fn op_blocked_by_protection_lock(op: &OpKind, live_edit: &SharedLiveEdit) -> Res
                 false
             }
         }
-    };
-    Ok(blocked)
+    }
+}
+
+enum BatchSubOp {
+    SetField(EditSetField),
+    Reparent(EditReparent),
+    AttachComponent(EditAttachComponent),
+    DetachComponent(EditDetachComponent),
+    SetComponentEnabled(EditSetComponentEnabled),
+    Despawn(u32),
+    CreateNode(EditCreateNode),
 }
 
 enum OpKind {
@@ -492,54 +587,92 @@ enum OpKind {
     DetachComponent(EditDetachComponent),
     SetComponentEnabled(EditSetComponentEnabled),
     Duplicate(EditDuplicate),
+    CreateNode(EditCreateNode),
+    RestoreFromTrash(EditRestoreFromTrash),
+    SpawnPrefab(EditSpawnPrefab),
+    /// Atomic multi-op transaction (2..=MAX_EDIT_BATCH_OPS; S13).
+    Batch(Vec<BatchSubOp>),
 }
 
-/// Classify proposal ops: single structural op, or POS_* batch (x00f4).
+/// Classify proposal ops: single structural op, POS_* batch (x00f4), or atomic multi-op batch (S13).
 fn classify_ops(proposal: &EditProposal) -> Result<OpKind, u32> {
     let n = proposal.ops.len();
-    if n == 0 || n > 3 {
+    if n == 0 || n > MAX_EDIT_BATCH_OPS {
         return Err(edit_reject::OPS_COUNT);
     }
 
-    let mut pos_batch: Vec<EditSetField> = Vec::with_capacity(n);
-    let mut all_pos = true;
+    if n <= 3 {
+        let mut pos_batch: Vec<EditSetField> = Vec::with_capacity(n);
+        let mut all_pos = true;
+        for edit_op in &proposal.ops {
+            match edit_op.op.as_ref() {
+                Some(Op::SetField(f)) if f.component_id == 0 && is_pos_field_id(f.field_id) => {
+                    pos_batch.push(f.clone());
+                }
+                _ => {
+                    all_pos = false;
+                    break;
+                }
+            }
+        }
+        if all_pos && !pos_batch.is_empty() {
+            let first_eid = pos_batch[0].entity_id;
+            let same_entity = pos_batch.iter().all(|f| f.entity_id == first_eid);
+            if same_entity {
+                return validate_pos_batch(pos_batch);
+            }
+        }
+    }
+
+    if n == 1 {
+        return match proposal.ops[0].op.as_ref() {
+            Some(Op::Spawn(s)) => {
+                if !spawn_payload_ok(s) {
+                    return Err(edit_reject::PAYLOAD);
+                }
+                Ok(OpKind::Spawn(s.clone()))
+            }
+            Some(Op::Despawn(d)) => Ok(OpKind::Despawn(d.entity_id)),
+            Some(Op::Reparent(r)) => Ok(OpKind::Reparent(*r)),
+            Some(Op::SetField(f)) => Ok(OpKind::SetField(f.clone())),
+            Some(Op::Save(_)) => Ok(OpKind::Save),
+            Some(Op::AttachComponent(a)) => Ok(OpKind::AttachComponent(*a)),
+            Some(Op::DetachComponent(d)) => Ok(OpKind::DetachComponent(*d)),
+            Some(Op::SetComponentEnabled(e)) => Ok(OpKind::SetComponentEnabled(*e)),
+            Some(Op::Duplicate(d)) => Ok(OpKind::Duplicate(d.clone())),
+            Some(Op::CreateNode(c)) => Ok(OpKind::CreateNode(c.clone())),
+            Some(Op::RestoreFromTrash(r)) => Ok(OpKind::RestoreFromTrash(*r)),
+            Some(Op::SpawnPrefab(p)) => Ok(OpKind::SpawnPrefab(p.clone())),
+            None => Err(edit_reject::OP_UNSUPPORTED),
+        };
+    }
+
+    let mut batch = Vec::with_capacity(n);
+    let mut seen_fields: std::collections::HashSet<(u32, u64, u32)> =
+        std::collections::HashSet::with_capacity(n);
     for edit_op in &proposal.ops {
         match edit_op.op.as_ref() {
-            Some(Op::SetField(f)) if f.component_id == 0 && is_pos_field_id(f.field_id) => {
-                pos_batch.push(f.clone());
+            Some(Op::SetField(f)) => {
+                if !seen_fields.insert((f.entity_id, f.component_id, f.field_id)) {
+                    return Err(edit_reject::OPS_COUNT);
+                }
+                batch.push(BatchSubOp::SetField(f.clone()));
             }
-            _ => {
-                all_pos = false;
-                break;
-            }
+            Some(Op::Reparent(r)) => batch.push(BatchSubOp::Reparent(*r)),
+            Some(Op::AttachComponent(a)) => batch.push(BatchSubOp::AttachComponent(*a)),
+            Some(Op::DetachComponent(d)) => batch.push(BatchSubOp::DetachComponent(*d)),
+            Some(Op::SetComponentEnabled(e)) => batch.push(BatchSubOp::SetComponentEnabled(*e)),
+            Some(Op::Despawn(d)) => batch.push(BatchSubOp::Despawn(d.entity_id)),
+            Some(Op::CreateNode(c)) => batch.push(BatchSubOp::CreateNode(c.clone())),
+            Some(Op::Spawn(_))
+            | Some(Op::Save(_))
+            | Some(Op::Duplicate(_))
+            | Some(Op::RestoreFromTrash(_))
+            | Some(Op::SpawnPrefab(_)) => return Err(edit_reject::OPS_COUNT),
+            None => return Err(edit_reject::OP_UNSUPPORTED),
         }
     }
-    if all_pos && !pos_batch.is_empty() {
-        return validate_pos_batch(pos_batch);
-    }
-    if n != 1 {
-        return Err(edit_reject::OPS_COUNT);
-    }
-    match proposal.ops[0].op.as_ref() {
-        Some(Op::Spawn(s)) => {
-            if !spawn_payload_ok(s) {
-                return Err(edit_reject::PAYLOAD);
-            }
-            Ok(OpKind::Spawn(s.clone()))
-        }
-        Some(Op::Despawn(d)) => Ok(OpKind::Despawn(d.entity_id)),
-        Some(Op::Reparent(r)) => Ok(OpKind::Reparent(*r)),
-        Some(Op::SetField(f)) => {
-            // POS already handled above; remaining SetField is FLAGS/COLOR/BLAKE3.
-            Ok(OpKind::SetField(f.clone()))
-        }
-        Some(Op::Save(_)) => Ok(OpKind::Save),
-        Some(Op::AttachComponent(a)) => Ok(OpKind::AttachComponent(*a)),
-        Some(Op::DetachComponent(d)) => Ok(OpKind::DetachComponent(*d)),
-        Some(Op::SetComponentEnabled(e)) => Ok(OpKind::SetComponentEnabled(*e)),
-        Some(Op::Duplicate(d)) => Ok(OpKind::Duplicate(d.clone())),
-        None => Err(edit_reject::OP_UNSUPPORTED),
-    }
+    Ok(OpKind::Batch(batch))
 }
 
 fn validate_pos_batch(fields: Vec<EditSetField>) -> Result<OpKind, u32> {
@@ -974,8 +1107,12 @@ fn save_patches_from_ledger(
     }
 
     for &eid in led.entity_ids() {
-        // Pending spawns and session duplicates carry full entries in `spawns` / `duplicates`.
-        if led.pending_spawns.contains_key(&eid) || led.is_session_duplicate(eid) {
+        // Pending spawns, session duplicates, and session-local created nodes are not
+        // canonical entries in world-server; emitting update patches for them would fail Save.
+        if led.pending_spawns.contains_key(&eid)
+            || led.is_session_duplicate(eid)
+            || led.is_session_created(eid)
+        {
             continue;
         }
         // Trashed rows stay in sparse until GC/Save clear — not live Save diffs
@@ -1042,8 +1179,13 @@ fn save_patches_from_ledger(
     let mut despawns: Vec<u32> = led.pending_despawns.iter().copied().collect();
     despawns.sort_unstable();
 
-    // S12: include components owned by duplicated entities now that duplicates persist in Save.
-    let live_components = led.export_component_records();
+    // S12/S13: include components owned by canonical/overlay/duplicated entities,
+    // excluding unsaved session-local created nodes not present in world-server.
+    let live_components: Vec<_> = led
+        .export_component_records()
+        .into_iter()
+        .filter(|c| !led.is_session_created(c.owner_entity_id))
+        .collect();
     let components = if live_components == scene.components {
         None
     } else {
@@ -1664,6 +1806,885 @@ fn apply_set_component_field(
     Ok((Some(commit), None))
 }
 
+fn validate_create_node_payload(c: &EditCreateNode) -> Option<[f64; 10]> {
+    if c.new_entity_id != 0
+        || !primitive_kind::is_valid(c.primitive_kind)
+        || !is_valid_node_name(&c.name)
+        || (c.parent_entity_id != 0
+            && (scene_entry_is_user_root(c.parent_entity_id)
+                || alchemy_shared_sim::is_trash_entity_id(c.parent_entity_id)))
+    {
+        return None;
+    }
+    let he_ok = if c.primitive_kind == primitive_kind::EMPTY {
+        c.half_extent == 0.0
+    } else {
+        c.half_extent.is_finite() && (0.05..=20.0).contains(&c.half_extent)
+    };
+    if !he_ok {
+        return None;
+    }
+    let pose = [c.x, c.y, c.z, c.qx, c.qy, c.qz, c.qw, c.sx, c.sy, c.sz];
+    if !pose.iter().all(|v| v.is_finite())
+        || c.sx <= 0.0
+        || c.sy <= 0.0
+        || c.sz <= 0.0
+        || c.sx > 1000.0
+        || c.sy > 1000.0
+        || c.sz > 1000.0
+    {
+        return None;
+    }
+    let q_len_sq = c.qx * c.qx + c.qy * c.qy + c.qz * c.qz + c.qw * c.qw;
+    if !q_len_sq.is_finite() || q_len_sq < 1e-12 {
+        return None;
+    }
+    let inv = q_len_sq.sqrt().recip();
+    Some([
+        c.x,
+        c.y,
+        c.z,
+        c.qx * inv,
+        c.qy * inv,
+        c.qz * inv,
+        c.qw * inv,
+        c.sx,
+        c.sy,
+        c.sz,
+    ])
+}
+
+fn max_scene_entity_id(shared_scene: &Arc<RwLock<RoomScene>>) -> Result<u32> {
+    Ok(shared_scene
+        .read()
+        .map_err(|_| anyhow!("shared_scene poisoned"))?
+        .entries
+        .iter()
+        .map(|e| e.entity_id)
+        .filter(|&id| id < alchemy_protocol::USER_ROOT_ENTITY_FIRST)
+        .max()
+        .unwrap_or(0))
+}
+
+fn apply_create_node(
+    proposal: &EditProposal,
+    c: EditCreateNode,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    let max_eid = max_scene_entity_id(shared_scene)?;
+    let mut led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let tip = led.tip;
+    let Some(pose) = validate_create_node_payload(&c) else {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+            None,
+        ));
+    };
+    if c.parent_entity_id != 0 {
+        if !led.contains_entity(c.parent_entity_id) {
+            return Ok((
+                Some(reject_commit(proposal, edit_reject::NOT_FOUND, tip)),
+                None,
+            ));
+        }
+        if led.soft_lease_allows(c.parent_entity_id, actor_id).is_err() {
+            return Ok((
+                Some(reject_soft_lease(proposal, tip, &led, c.parent_entity_id)),
+                None,
+            ));
+        }
+    }
+    let Some(new_eid) = led.prepare_create_node(
+        c.parent_entity_id,
+        &c.name,
+        c.flags,
+        c.half_extent,
+        c.primitive_kind,
+        max_eid,
+    ) else {
+        return Ok((Some(reject_commit(proposal, edit_reject::APPLY, tip)), None));
+    };
+    let mut commit_proposal = proposal.clone();
+    let mut committed = c.clone();
+    committed.new_entity_id = new_eid;
+    committed.qx = pose[3];
+    committed.qy = pose[4];
+    committed.qz = pose[5];
+    committed.qw = pose[6];
+    commit_proposal.ops = vec![EditOp {
+        op: Some(Op::CreateNode(committed)),
+    }];
+    let _ = led.try_acquire_soft_lease(new_eid, actor_id);
+    Ok((
+        None,
+        Some(ReadyEdit::Live(ReadyLiveEdit::CreateNode {
+            proposal: commit_proposal,
+            entity_id: new_eid,
+            parent_entity_id: c.parent_entity_id,
+            pose,
+            flags: c.flags,
+            half_extent: c.half_extent,
+            primitive_kind: c.primitive_kind,
+            lease_holder_actor_id: actor_id,
+        })),
+    ))
+}
+
+fn apply_restore_from_trash(
+    proposal: &EditProposal,
+    r: EditRestoreFromTrash,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    let mut led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let tip = led.tip;
+    if r.entity_id == 0
+        || scene_entry_is_user_root(r.entity_id)
+        || alchemy_shared_sim::is_trash_entity_id(r.entity_id)
+        || (r.restore_parent_entity_id != 0
+            && (scene_entry_is_user_root(r.restore_parent_entity_id)
+                || alchemy_shared_sim::is_trash_entity_id(r.restore_parent_entity_id)
+                || r.restore_parent_entity_id == r.entity_id))
+    {
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+            None,
+        ));
+    }
+    if led.soft_lease_allows(r.entity_id, actor_id).is_err() {
+        return Ok((
+            Some(reject_soft_lease(proposal, tip, &led, r.entity_id)),
+            None,
+        ));
+    }
+    if r.restore_parent_entity_id != 0
+        && led
+            .soft_lease_allows(r.restore_parent_entity_id, actor_id)
+            .is_err()
+    {
+        return Ok((
+            Some(reject_soft_lease(
+                proposal,
+                tip,
+                &led,
+                r.restore_parent_entity_id,
+            )),
+            None,
+        ));
+    }
+    let was_canonical = !led.session_created_nodes.contains(&r.entity_id);
+    if let Err(reason) = led.prepare_restore_from_trash(r.entity_id, r.restore_parent_entity_id) {
+        return Ok((Some(reject_commit(proposal, reason, tip)), None));
+    }
+    let _ = led.try_acquire_soft_lease(r.entity_id, actor_id);
+    Ok((
+        None,
+        Some(ReadyEdit::Live(ReadyLiveEdit::RestoreFromTrash {
+            proposal: proposal.clone(),
+            entity_id: r.entity_id,
+            restore_parent: r.restore_parent_entity_id,
+            was_canonical,
+            lease_holder_actor_id: actor_id,
+        })),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_spawn_prefab(
+    proposal: &EditProposal,
+    p: EditSpawnPrefab,
+    room_id: &str,
+    world_url: &str,
+    token: &str,
+    pop_key: &SigningKey,
+    http_auth: &SharedHostHttpAuth,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    let offset = [p.offset_x, p.offset_y, p.offset_z];
+    let bad_envelope = p.new_root_entity_id != 0
+        || !p.entity_remap.is_empty()
+        || !p.component_remap.is_empty()
+        || !offset
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= MAX_DUPLICATE_OFFSET_M)
+        || (p.parent_entity_id != 0
+            && (scene_entry_is_user_root(p.parent_entity_id)
+                || alchemy_shared_sim::is_trash_entity_id(p.parent_entity_id)));
+
+    let Some(doc) = (!bad_envelope)
+        .then(|| alchemy_shared_sim::subtree_prefab_from_edit_spawn_prefab(&p))
+        .flatten()
+    else {
+        let tip = live_edit
+            .lock()
+            .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
+            .tip;
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+            None,
+        ));
+    };
+
+    // Enforce SpawnTicket for every mesh node in the Prefab (fail-closed; never skip verification).
+    let mesh_children = doc.mesh_children();
+    if !mesh_children.is_empty()
+        && (p.spawn_ticket.is_empty()
+            || p.spawn_ticket.len() > alchemy_protocol::decode_limits::MAX_JWT_STRING_BYTES)
+    {
+        let tip = live_edit
+            .lock()
+            .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
+            .tip;
+        return Ok((
+            Some(reject_commit(proposal, edit_reject::PAYLOAD, tip)),
+            None,
+        ));
+    }
+
+    // Pre-check target parent before any world HTTP call.
+    if p.parent_entity_id != 0 {
+        let led = live_edit
+            .lock()
+            .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+        let tip = led.tip;
+        if !led.contains_entity(p.parent_entity_id) {
+            return Ok((
+                Some(reject_commit(proposal, edit_reject::NOT_FOUND, tip)),
+                None,
+            ));
+        }
+        if led.soft_lease_allows(p.parent_entity_id, actor_id).is_err() {
+            return Ok((
+                Some(reject_soft_lease(proposal, tip, &led, p.parent_entity_id)),
+                None,
+            ));
+        }
+    }
+
+    let mut fixed_mesh_ids: std::collections::HashMap<u32, u32> =
+        std::collections::HashMap::with_capacity(mesh_children.len());
+    let mut registered_world_ids: Vec<u32> = Vec::with_capacity(mesh_children.len());
+    for (local_eid, blake3, trs) in &mesh_children {
+        match append_room_scene_entry(
+            world_url,
+            room_id,
+            token,
+            pop_key,
+            shared_scene,
+            blake3,
+            &p.spawn_ticket,
+            trs.translation[0] + offset[0],
+            trs.translation[1] + offset[1],
+            trs.translation[2] + offset[2],
+            trs.rotation[0],
+            trs.rotation[1],
+            trs.rotation[2],
+            trs.rotation[3],
+            trs.scale[0],
+            trs.scale[1],
+            trs.scale[2],
+        ) {
+            Ok((_scene, entry)) => {
+                fixed_mesh_ids.insert(*local_eid, entry.entity_id);
+                registered_world_ids.push(entry.entity_id);
+            }
+            Err(err) => {
+                for eid in registered_world_ids.into_iter().rev() {
+                    compensate_overlay_spawn_delete(
+                        world_url,
+                        room_id,
+                        http_auth,
+                        shared_scene,
+                        live_edit,
+                        None,
+                        eid,
+                    );
+                }
+                let tip = live_edit
+                    .lock()
+                    .map_err(|_| anyhow!("LiveEditLedger poisoned"))?
+                    .tip;
+                return Ok((
+                    Some(reject_commit(
+                        proposal,
+                        spawn_world_reject_reason(&err),
+                        tip,
+                    )),
+                    None,
+                ));
+            }
+        }
+    }
+
+    let max_eid = max_scene_entity_id(shared_scene)?;
+    let mut led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let tip = led.tip;
+    if p.parent_entity_id != 0 {
+        let mut reject_commit_opt: Option<EditCommit> = None;
+        if !led.contains_entity(p.parent_entity_id) {
+            reject_commit_opt = Some(reject_commit(proposal, edit_reject::NOT_FOUND, tip));
+        } else if led.soft_lease_allows(p.parent_entity_id, actor_id).is_err() {
+            reject_commit_opt = Some(reject_soft_lease(proposal, tip, &led, p.parent_entity_id));
+        } else if op_blocked_by_protection_lock_locked(&OpKind::SpawnPrefab(p.clone()), &led) {
+            reject_commit_opt = Some(reject_commit(proposal, edit_reject::AUTH, tip));
+        }
+        if let Some(rej) = reject_commit_opt {
+            drop(led);
+            for eid in registered_world_ids.into_iter().rev() {
+                compensate_overlay_spawn_delete(
+                    world_url,
+                    room_id,
+                    http_auth,
+                    shared_scene,
+                    live_edit,
+                    None,
+                    eid,
+                );
+            }
+            return Ok((Some(rej), None));
+        }
+    }
+
+    let Some(plan) = led.prepare_spawn_prefab(&doc, p.parent_entity_id, &fixed_mesh_ids, max_eid)
+    else {
+        drop(led);
+        for eid in registered_world_ids.into_iter().rev() {
+            compensate_overlay_spawn_delete(
+                world_url,
+                room_id,
+                http_auth,
+                shared_scene,
+                live_edit,
+                None,
+                eid,
+            );
+        }
+        return Ok((Some(reject_commit(proposal, edit_reject::APPLY, tip)), None));
+    };
+
+    let old_to_new: std::collections::HashMap<u32, u32> =
+        plan.remap.entity_map.iter().copied().collect();
+    let poses: Vec<(u32, alchemy_shared_sim::PrefabNodeTrs)> = doc
+        .poses
+        .iter()
+        .filter_map(|&(old_id, trs)| old_to_new.get(&old_id).map(|&new_id| (new_id, trs)))
+        .collect();
+    let metas: Vec<crate::live_edit::PrefabSpawnPhysicsMeta> = plan
+        .nodes
+        .iter()
+        .map(|node| {
+            let flags = node
+                .props
+                .iter()
+                .find_map(|(k, v)| {
+                    (*k == alchemy_protocol::edit_field_id::FLAGS)
+                        .then_some(v)
+                        .and_then(|v| match *v {
+                            PropValue::U32(f) => Some(f),
+                            _ => None,
+                        })
+                })
+                .unwrap_or(0);
+            let half_extent = node
+                .props
+                .iter()
+                .find_map(|(k, v)| {
+                    (*k == alchemy_protocol::edit_field_id::HALF_EXTENT)
+                        .then_some(v)
+                        .and_then(|v| match *v {
+                            PropValue::F32(he) => Some(he),
+                            _ => None,
+                        })
+                })
+                .unwrap_or(0.0);
+            let pk = node
+                .props
+                .iter()
+                .find_map(|(k, v)| {
+                    (*k == alchemy_protocol::edit_field_id::PRIMITIVE_KIND)
+                        .then_some(v)
+                        .and_then(|v| match *v {
+                            PropValue::U32(k) => Some(k),
+                            _ => None,
+                        })
+                })
+                .unwrap_or(if half_extent > 0.0 {
+                    primitive_kind::BOX
+                } else {
+                    primitive_kind::EMPTY
+                });
+            let is_mesh = node
+                .props
+                .iter()
+                .any(|(k, _)| *k == alchemy_protocol::edit_field_id::BLAKE3);
+            let default_color = if is_mesh {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                [0.85, 0.85, 0.9, 1.0]
+            };
+            let color = node
+                .props
+                .iter()
+                .find_map(|(k, v)| {
+                    (*k == alchemy_protocol::edit_field_id::COLOR_RGBA)
+                        .then_some(v)
+                        .and_then(|v| match *v {
+                            PropValue::F32x4(rgba) => Some(rgba),
+                            _ => None,
+                        })
+                })
+                .unwrap_or(default_color);
+            crate::live_edit::PrefabSpawnPhysicsMeta {
+                entity_id: node.entity_id,
+                flags,
+                half_extent,
+                primitive_kind: pk,
+                is_mesh,
+                color,
+            }
+        })
+        .collect();
+
+    let mut commit_proposal = proposal.clone();
+    let mut committed = p;
+    committed.spawn_ticket.clear(); // Do not echo bearer/ticket JWT on broadcast EditCommit.
+    committed.new_root_entity_id = plan.remap.root_entity_id;
+    committed.entity_remap = plan
+        .remap
+        .entity_map
+        .iter()
+        .map(|&(old_entity_id, new_entity_id)| DuplicateEntityMapping {
+            old_entity_id,
+            new_entity_id,
+        })
+        .collect();
+    committed.component_remap = plan
+        .remap
+        .component_map
+        .iter()
+        .map(
+            |&(old_component_id, new_component_id)| DuplicateComponentMapping {
+                old_component_id,
+                new_component_id,
+            },
+        )
+        .collect();
+    commit_proposal.ops = vec![EditOp {
+        op: Some(Op::SpawnPrefab(committed)),
+    }];
+
+    let _ = led.try_acquire_soft_lease(plan.remap.root_entity_id, actor_id);
+    Ok((
+        None,
+        Some(ReadyEdit::Live(ReadyLiveEdit::SpawnPrefab {
+            proposal: commit_proposal,
+            plan,
+            poses,
+            offset,
+            metas,
+            registered_world_ids,
+            lease_holder_actor_id: actor_id,
+        })),
+    ))
+}
+
+/// Apply an atomic multi-op transaction (`2..=MAX_EDIT_BATCH_OPS`) in one `scene_rev` (S13).
+///
+/// Any failure on any sub-op rolls back the entire ledger snapshot cleanly (`tip` unchanged).
+fn apply_batch(
+    proposal: &EditProposal,
+    items: Vec<BatchSubOp>,
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    actor_id: u64,
+) -> Result<(Option<EditCommit>, Option<ReadyEdit>)> {
+    let max_eid = max_scene_entity_id(shared_scene)?;
+    let mut led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    let tip = led.tip;
+    let rollback = led.capture_batch_snapshot();
+
+    let mut physics_ops: Vec<BatchPhysicsOp> = Vec::with_capacity(items.len());
+    let mut committed_ops: Vec<EditOp> = Vec::with_capacity(items.len());
+    let mut leased_entities: Vec<u32> = Vec::new();
+    let mut reject_lease_entity: Option<u32> = None;
+
+    let mut batch_err: Option<u32> = None;
+
+    for item in items {
+        match item {
+            BatchSubOp::SetField(f) => {
+                if !known_field_id(f.field_id) {
+                    batch_err = Some(edit_reject::OP_UNSUPPORTED);
+                    break;
+                }
+                if f.component_id > 0 {
+                    if is_transform_field_id(f.field_id) {
+                        batch_err = Some(edit_reject::OP_UNSUPPORTED);
+                        break;
+                    }
+                    let Some((owner, kind)) = led.component_owner_and_kind(f.component_id) else {
+                        batch_err = Some(edit_reject::NOT_FOUND);
+                        break;
+                    };
+                    if f.entity_id != owner {
+                        batch_err = Some(edit_reject::PAYLOAD);
+                        break;
+                    }
+                    let Some(spec) =
+                        alchemy_shared_sim::ComponentSpec::lookup(kind).field(f.field_id)
+                    else {
+                        batch_err = Some(edit_reject::OP_UNSUPPORTED);
+                        break;
+                    };
+                    let prop = match validate_and_decode_set_field(
+                        spec,
+                        led.component_property_of(f.component_id, f.field_id),
+                        &f,
+                        false,
+                    ) {
+                        Ok((_, p)) => p,
+                        Err(reason) => {
+                            batch_err = Some(reason);
+                            break;
+                        }
+                    };
+                    if led.soft_lease_allows(owner, actor_id).is_err() {
+                        reject_lease_entity = Some(owner);
+                        batch_err = Some(edit_reject::SOFT_LEASE);
+                        break;
+                    }
+                    let out = led.apply_set_component_field(f.component_id, f.field_id, prop);
+                    if !out.is_success() {
+                        batch_err = Some(edit_reject_for_apply(out));
+                        break;
+                    }
+                    leased_entities.push(owner);
+                    committed_ops.push(EditOp {
+                        op: Some(Op::SetField(f)),
+                    });
+                } else {
+                    if !led.contains_entity(f.entity_id) {
+                        batch_err = Some(edit_reject::NOT_FOUND);
+                        break;
+                    }
+                    if led.soft_lease_allows(f.entity_id, actor_id).is_err() {
+                        reject_lease_entity = Some(f.entity_id);
+                        batch_err = Some(edit_reject::SOFT_LEASE);
+                        break;
+                    }
+                    if is_transform_field_id(f.field_id) {
+                        let payload_ok = if alchemy_protocol::is_rot_field_id(f.field_id) {
+                            alchemy_protocol::decode_quat_f64(&f.value).is_some()
+                        } else if alchemy_protocol::is_scale_field_id(f.field_id) {
+                            decode_f64(&f.value)
+                                .is_some_and(|v| v.is_finite() && v > 0.0 && v <= 1000.0)
+                        } else {
+                            decode_f64(&f.value).is_some()
+                        };
+                        if !payload_ok || !matches!(f.expected_value_hash.len(), 0 | 32) {
+                            batch_err = Some(edit_reject::PAYLOAD);
+                            break;
+                        }
+                        physics_ops.push(BatchPhysicsOp::SetField(f.clone()));
+                    } else {
+                        let Some(spec) = lookup_field_spec(f.field_id) else {
+                            batch_err = Some(edit_reject::OP_UNSUPPORTED);
+                            break;
+                        };
+                        let prop = match validate_and_decode_set_field(
+                            spec,
+                            led.property_of(f.entity_id, f.field_id),
+                            &f,
+                            false,
+                        ) {
+                            Ok((_, p)) => p,
+                            Err(reason) => {
+                                batch_err = Some(reason);
+                                break;
+                            }
+                        };
+                        let out = led.apply_set_field(f.entity_id, f.field_id, prop);
+                        if !out.is_success() {
+                            batch_err = Some(edit_reject_for_apply(out));
+                            break;
+                        }
+                        if matches!(
+                            f.field_id,
+                            alchemy_protocol::edit_field_id::FLAGS
+                                | alchemy_protocol::edit_field_id::COLOR_RGBA
+                                | alchemy_protocol::edit_field_id::BLAKE3
+                        ) {
+                            physics_ops.push(BatchPhysicsOp::SetField(f.clone()));
+                        }
+                    }
+                    leased_entities.push(f.entity_id);
+                    committed_ops.push(EditOp {
+                        op: Some(Op::SetField(f)),
+                    });
+                }
+            }
+            BatchSubOp::Reparent(r) => {
+                if r.child_entity_id == 0
+                    || scene_entry_is_user_root(r.child_entity_id)
+                    || alchemy_shared_sim::is_trash_entity_id(r.child_entity_id)
+                    || alchemy_shared_sim::is_trash_entity_id(r.new_parent_entity_id)
+                    || (r.new_parent_entity_id != 0
+                        && scene_entry_is_user_root(r.new_parent_entity_id))
+                {
+                    batch_err = Some(edit_reject::NOT_FOUND);
+                    break;
+                }
+                if !led.contains_entity(r.child_entity_id)
+                    || (r.new_parent_entity_id != 0 && !led.contains_entity(r.new_parent_entity_id))
+                {
+                    batch_err = Some(edit_reject::NOT_FOUND);
+                    break;
+                }
+                if led.parent_of(r.child_entity_id) != r.expected_parent_entity_id {
+                    batch_err = Some(edit_reject::STALE_PRECONDITION);
+                    break;
+                }
+                if led.soft_lease_allows(r.child_entity_id, actor_id).is_err() {
+                    reject_lease_entity = Some(r.child_entity_id);
+                    batch_err = Some(edit_reject::SOFT_LEASE);
+                    break;
+                }
+                let out = led.apply_reparent(r.child_entity_id, r.new_parent_entity_id);
+                if !out.is_success() {
+                    batch_err = Some(edit_reject_for_apply(out));
+                    break;
+                }
+                leased_entities.push(r.child_entity_id);
+                physics_ops.push(BatchPhysicsOp::Reparent(r));
+                committed_ops.push(EditOp {
+                    op: Some(Op::Reparent(r)),
+                });
+            }
+            BatchSubOp::AttachComponent(a) => {
+                let Some(kind) = u16::try_from(a.component_kind)
+                    .ok()
+                    .and_then(alchemy_shared_sim::ComponentKind::from_u16)
+                else {
+                    batch_err = Some(edit_reject::PAYLOAD);
+                    break;
+                };
+                if a.entity_id == 0 || a.component_id == 0 {
+                    batch_err = Some(edit_reject::PAYLOAD);
+                    break;
+                }
+                if !led.contains_entity(a.entity_id) {
+                    batch_err = Some(edit_reject::NOT_FOUND);
+                    break;
+                }
+                if led.soft_lease_allows(a.entity_id, actor_id).is_err() {
+                    reject_lease_entity = Some(a.entity_id);
+                    batch_err = Some(edit_reject::SOFT_LEASE);
+                    break;
+                }
+                let out = led.apply_attach_component(a.entity_id, a.component_id, kind);
+                if !out.is_success() {
+                    batch_err = Some(edit_reject_for_apply(out));
+                    break;
+                }
+                leased_entities.push(a.entity_id);
+                committed_ops.push(EditOp {
+                    op: Some(Op::AttachComponent(a)),
+                });
+            }
+            BatchSubOp::DetachComponent(d) => {
+                if d.component_id == 0 {
+                    batch_err = Some(edit_reject::PAYLOAD);
+                    break;
+                }
+                let Some(owner) = led.component_owner(d.component_id) else {
+                    batch_err = Some(edit_reject::NOT_FOUND);
+                    break;
+                };
+                if led.soft_lease_allows(owner, actor_id).is_err() {
+                    reject_lease_entity = Some(owner);
+                    batch_err = Some(edit_reject::SOFT_LEASE);
+                    break;
+                }
+                let out = led.apply_detach_component(d.component_id);
+                if !out.is_success() {
+                    batch_err = Some(edit_reject_for_apply(out));
+                    break;
+                }
+                leased_entities.push(owner);
+                committed_ops.push(EditOp {
+                    op: Some(Op::DetachComponent(d)),
+                });
+            }
+            BatchSubOp::SetComponentEnabled(e) => {
+                if e.component_id == 0 {
+                    batch_err = Some(edit_reject::PAYLOAD);
+                    break;
+                }
+                let Some(owner) = led.component_owner(e.component_id) else {
+                    batch_err = Some(edit_reject::NOT_FOUND);
+                    break;
+                };
+                if led.soft_lease_allows(owner, actor_id).is_err() {
+                    reject_lease_entity = Some(owner);
+                    batch_err = Some(edit_reject::SOFT_LEASE);
+                    break;
+                }
+                let out = led.apply_set_component_enabled(e.component_id, e.enabled);
+                if !out.is_success() {
+                    batch_err = Some(edit_reject_for_apply(out));
+                    break;
+                }
+                leased_entities.push(owner);
+                committed_ops.push(EditOp {
+                    op: Some(Op::SetComponentEnabled(e)),
+                });
+            }
+            BatchSubOp::Despawn(eid) => {
+                if eid == 0
+                    || scene_entry_is_user_root(eid)
+                    || alchemy_shared_sim::is_trash_entity_id(eid)
+                {
+                    batch_err = Some(edit_reject::PAYLOAD);
+                    break;
+                }
+                if !led.contains_entity(eid) {
+                    batch_err = Some(edit_reject::NOT_FOUND);
+                    break;
+                }
+                // Overlay deletes require external world-server HTTP and cannot be rolled back atomically.
+                if led.overlay_entity_ids.contains(&eid) {
+                    batch_err = Some(edit_reject::OP_UNSUPPORTED);
+                    break;
+                }
+                if led.soft_lease_allows(eid, actor_id).is_err() {
+                    reject_lease_entity = Some(eid);
+                    batch_err = Some(edit_reject::SOFT_LEASE);
+                    break;
+                }
+                let restore_parent = led.parent_of(eid);
+                match led.note_live_despawn(eid) {
+                    NoteLiveDespawn::Trashed { .. } => {
+                        physics_ops.push(BatchPhysicsOp::Despawn {
+                            entity_id: eid,
+                            to_trash: true,
+                            restore_parent,
+                        });
+                    }
+                    NoteLiveDespawn::SessionRecycled => {
+                        physics_ops.push(BatchPhysicsOp::Despawn {
+                            entity_id: eid,
+                            to_trash: false,
+                            restore_parent,
+                        });
+                    }
+                    NoteLiveDespawn::Failed => {
+                        batch_err = Some(edit_reject::APPLY);
+                        break;
+                    }
+                }
+                committed_ops.push(EditOp {
+                    op: Some(Op::Despawn(alchemy_protocol::EditDespawn {
+                        entity_id: eid,
+                    })),
+                });
+            }
+            BatchSubOp::CreateNode(c) => {
+                let Some(pose) = validate_create_node_payload(&c) else {
+                    batch_err = Some(edit_reject::PAYLOAD);
+                    break;
+                };
+                if c.parent_entity_id != 0 {
+                    if !led.contains_entity(c.parent_entity_id) {
+                        batch_err = Some(edit_reject::NOT_FOUND);
+                        break;
+                    }
+                    if led.soft_lease_allows(c.parent_entity_id, actor_id).is_err() {
+                        reject_lease_entity = Some(c.parent_entity_id);
+                        batch_err = Some(edit_reject::SOFT_LEASE);
+                        break;
+                    }
+                }
+                let Some(new_eid) = led.prepare_create_node(
+                    c.parent_entity_id,
+                    &c.name,
+                    c.flags,
+                    c.half_extent,
+                    c.primitive_kind,
+                    max_eid,
+                ) else {
+                    batch_err = Some(edit_reject::APPLY);
+                    break;
+                };
+                leased_entities.push(new_eid);
+                physics_ops.push(BatchPhysicsOp::CreateNode {
+                    entity_id: new_eid,
+                    parent_entity_id: c.parent_entity_id,
+                    pose,
+                    flags: c.flags,
+                    half_extent: c.half_extent,
+                    primitive_kind: c.primitive_kind,
+                });
+                let mut committed = c;
+                committed.new_entity_id = new_eid;
+                committed.qx = pose[3];
+                committed.qy = pose[4];
+                committed.qz = pose[5];
+                committed.qw = pose[6];
+                committed_ops.push(EditOp {
+                    op: Some(Op::CreateNode(committed)),
+                });
+            }
+        }
+    }
+
+    if let Some(reason) = batch_err {
+        led.restore_batch_snapshot(&rollback);
+        if reason == edit_reject::SOFT_LEASE {
+            if let Some(eid) = reject_lease_entity {
+                return Ok((Some(reject_soft_lease(proposal, tip, &led, eid)), None));
+            }
+        }
+        return Ok((Some(reject_commit(proposal, reason, tip)), None));
+    }
+
+    for eid in leased_entities {
+        let _ = led.try_acquire_soft_lease(eid, actor_id);
+    }
+
+    let mut commit_proposal = proposal.clone();
+    commit_proposal.ops = committed_ops;
+
+    if physics_ops.is_empty() {
+        // Pure sparse batch (e.g. multiple component attach/enable/field edits): commit immediately in 1 scene_rev.
+        led.tip = led.tip.saturating_add(1);
+        let mut commit = accept_commit(&commit_proposal, led.tip);
+        commit.lease_holder_actor_id = actor_id;
+        return Ok((Some(commit), None));
+    }
+
+    Ok((
+        None,
+        Some(ReadyEdit::Live(ReadyLiveEdit::Batch {
+            proposal: commit_proposal,
+            physics_ops,
+            rollback,
+            lease_holder_actor_id: actor_id,
+        })),
+    ))
+}
+
 fn accept_commit(proposal: &EditProposal, scene_rev: u64) -> EditCommit {
     EditCommit {
         scene_rev,
@@ -2281,7 +3302,7 @@ mod tests {
             room_id: "local".into(),
         };
         sign_edit_proposal(&key, &mut mixed);
-        assert_eq!(classify_ops(&mixed).err(), Some(edit_reject::OPS_COUNT));
+        assert!(matches!(classify_ops(&mixed), Ok(OpKind::Batch(ref v)) if v.len() == 2));
 
         let mut other_entity = EditProposal {
             session_pub: public_key_bytes(&key),
@@ -2310,10 +3331,59 @@ mod tests {
             room_id: "local".into(),
         };
         sign_edit_proposal(&key, &mut other_entity);
-        assert_eq!(
-            classify_ops(&other_entity).err(),
-            Some(edit_reject::OPS_COUNT)
-        );
+        assert!(matches!(classify_ops(&other_entity), Ok(OpKind::Batch(ref v)) if v.len() == 2));
+
+        // Duplicate (entity, component, field) inside a batch is still rejected fail-closed.
+        let mut dup_batch = EditProposal {
+            session_pub: public_key_bytes(&key),
+            control_seq: 4,
+            base_scene_rev: 0,
+            op_id: 4,
+            ops: vec![
+                EditOp {
+                    op: Some(Op::SetField(EditSetField {
+                        entity_id: 10,
+                        field_id: alchemy_protocol::edit_field_id::FLAGS,
+                        value: alchemy_protocol::encode_flags(1).to_vec(),
+                        expected_value_hash: vec![],
+                        component_id: 0,
+                    })),
+                },
+                EditOp {
+                    op: Some(Op::SetField(EditSetField {
+                        entity_id: 10,
+                        field_id: alchemy_protocol::edit_field_id::FLAGS,
+                        value: alchemy_protocol::encode_flags(0).to_vec(),
+                        expected_value_hash: vec![],
+                        component_id: 0,
+                    })),
+                },
+            ],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(&key, &mut dup_batch);
+        assert_eq!(classify_ops(&dup_batch).err(), Some(edit_reject::OPS_COUNT));
+
+        // Disallowed op (Save) inside a batch is rejected fail-closed.
+        let mut with_save = EditProposal {
+            session_pub: public_key_bytes(&key),
+            control_seq: 5,
+            base_scene_rev: 0,
+            op_id: 5,
+            ops: vec![
+                EditOp {
+                    op: Some(Op::Despawn(EditDespawn { entity_id: 10 })),
+                },
+                EditOp {
+                    op: Some(Op::Save(alchemy_protocol::EditSave {})),
+                },
+            ],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(&key, &mut with_save);
+        assert_eq!(classify_ops(&with_save).err(), Some(edit_reject::OPS_COUNT));
     }
 
     #[test]
@@ -3105,5 +4175,419 @@ mod tests {
             apply_duplicate(&proposal, forged, &shared_scene, &live, 7).expect("forged");
         assert!(ready_none.is_none());
         assert_eq!(rej.unwrap().reject_reason, edit_reject::PAYLOAD);
+    }
+
+    #[test]
+    fn create_node_and_restore_from_trash_roundtrip_conflict_and_gc() {
+        let key = generate_signing_key();
+        let live = crate::live_edit::new_shared_live_edit();
+        let shared_scene = Arc::new(RwLock::new(RoomScene {
+            revision: 1,
+            entries: vec![],
+            components: vec![],
+            owner_sub: None,
+            locomotion: None,
+        }));
+        let mk_prop = |seq: u64, op: Op| {
+            let mut p = EditProposal {
+                session_pub: public_key_bytes(&key),
+                control_seq: seq,
+                base_scene_rev: 0,
+                op_id: seq,
+                ops: vec![EditOp { op: Some(op) }],
+                sig: vec![],
+                room_id: "local".into(),
+            };
+            sign_edit_proposal(&key, &mut p);
+            p
+        };
+
+        // 1) Create Empty root node.
+        let create_empty = EditCreateNode {
+            parent_entity_id: 0,
+            name: "GroupA".into(),
+            flags: 0,
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 1.0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
+            half_extent: 0.0,
+            primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+            new_entity_id: 0,
+        };
+        let prop1 = mk_prop(1, Op::CreateNode(create_empty.clone()));
+        let (imm1, ready1) =
+            apply_create_node(&prop1, create_empty, &shared_scene, &live, 7).expect("create empty");
+        assert!(imm1.is_none());
+        let root_id = match ready1 {
+            Some(ReadyEdit::Live(ReadyLiveEdit::CreateNode { entity_id, .. })) => entity_id,
+            _ => panic!("expected ReadyLiveEdit::CreateNode"),
+        };
+        assert!(live.lock().unwrap().contains_entity(root_id));
+
+        // 2) Create Box child under GroupA.
+        let create_box = EditCreateNode {
+            parent_entity_id: root_id,
+            name: "BoxChild".into(),
+            flags: alchemy_protocol::SCENE_FLAG_GRABBABLE,
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 1.0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
+            half_extent: 0.25,
+            primitive_kind: alchemy_protocol::primitive_kind::BOX,
+            new_entity_id: 0,
+        };
+        let prop2 = mk_prop(2, Op::CreateNode(create_box.clone()));
+        let (_, ready2) =
+            apply_create_node(&prop2, create_box, &shared_scene, &live, 7).expect("create box");
+        let child_id = match ready2 {
+            Some(ReadyEdit::Live(ReadyLiveEdit::CreateNode { entity_id, .. })) => entity_id,
+            _ => panic!("expected ReadyLiveEdit::CreateNode"),
+        };
+        assert_eq!(live.lock().unwrap().parent_of(child_id), root_id);
+
+        // 3) Despawn child -> Trash, then RestoreFromTrash back to root_id.
+        {
+            let mut led = live.lock().unwrap();
+            assert!(matches!(
+                led.note_live_despawn(child_id),
+                crate::live_edit::NoteLiveDespawn::Trashed { .. }
+            ));
+            assert!(!led.contains_entity(child_id));
+            assert!(led.is_trashed(child_id));
+        }
+        let restore_op = EditRestoreFromTrash {
+            entity_id: child_id,
+            restore_parent_entity_id: root_id,
+        };
+        let prop3 = mk_prop(3, Op::RestoreFromTrash(restore_op));
+        let (imm3, ready3) =
+            apply_restore_from_trash(&prop3, restore_op, &live, 7).expect("restore");
+        assert!(imm3.is_none());
+        assert!(matches!(
+            ready3,
+            Some(ReadyEdit::Live(ReadyLiveEdit::RestoreFromTrash {
+                entity_id,
+                restore_parent,
+                ..
+            })) if entity_id == child_id && restore_parent == root_id
+        ));
+        assert!(live.lock().unwrap().contains_entity(child_id));
+        assert_eq!(live.lock().unwrap().parent_of(child_id), root_id);
+
+        // 4) Restoring again when already live: peer actor hits SOFT_LEASE, same actor hits NOT_FOUND.
+        let prop4 = mk_prop(4, Op::RestoreFromTrash(restore_op));
+        let (imm4, ready4) =
+            apply_restore_from_trash(&prop4, restore_op, &live, 8).expect("peer conflict restore");
+        assert!(ready4.is_none());
+        assert_eq!(imm4.unwrap().reject_reason, edit_reject::SOFT_LEASE);
+
+        let (imm4b, ready4b) =
+            apply_restore_from_trash(&prop4, restore_op, &live, 7).expect("dup restore");
+        assert!(ready4b.is_none());
+        assert_eq!(
+            imm4b.unwrap().reject_reason,
+            edit_reject::STALE_PRECONDITION
+        );
+
+        // 5) Despawn again and expire Trash TTL -> RestoreFromTrash rejected after GC.
+        {
+            let mut led = live.lock().unwrap();
+            assert!(matches!(
+                led.note_live_despawn(child_id),
+                crate::live_edit::NoteLiveDespawn::Trashed { .. }
+            ));
+            let mut evicted = Vec::new();
+            for _ in 0..=(alchemy_shared_sim::TRASH_TTL_TICKS + 2) {
+                evicted.extend(led.advance_lease_tick());
+            }
+            assert!(evicted.contains(&child_id));
+        }
+        let prop5 = mk_prop(5, Op::RestoreFromTrash(restore_op));
+        let (imm5, ready5) =
+            apply_restore_from_trash(&prop5, restore_op, &live, 7).expect("post-gc restore");
+        assert!(ready5.is_none());
+        assert_eq!(imm5.unwrap().reject_reason, edit_reject::NOT_FOUND);
+    }
+
+    #[test]
+    fn spawn_prefab_clears_external_refs_and_requires_ticket_for_mesh() {
+        let key = generate_signing_key();
+        let live = crate::live_edit::new_shared_live_edit();
+        let shared_scene = Arc::new(RwLock::new(RoomScene {
+            revision: 1,
+            entries: vec![],
+            components: vec![],
+            owner_sub: None,
+            locomotion: None,
+        }));
+        let pop_key = generate_signing_key();
+        let http_auth = SharedHostHttpAuth::new("host".into(), pop_key.clone(), "sub".into());
+
+        let mut src = alchemy_shared_sim::SceneStore::new();
+        let ts = alchemy_shared_sim::OpTimestamp::new(1, 1);
+        assert!(src
+            .apply(alchemy_shared_sim::CrdtOp::SpawnNode {
+                node: 10,
+                parent: None,
+                ts,
+            })
+            .is_success());
+        assert!(src
+            .apply(alchemy_shared_sim::CrdtOp::SpawnNode {
+                node: 11,
+                parent: Some(10),
+                ts,
+            })
+            .is_success());
+        assert!(src
+            .apply(alchemy_shared_sim::CrdtOp::SetProperty {
+                node: 10,
+                prop_key: alchemy_protocol::edit_field_id::NODE_NAME,
+                value: alchemy_shared_sim::PropValue::Bytes(b"Rig".to_vec()),
+                ts,
+            })
+            .is_success());
+        assert!(src
+            .apply(alchemy_shared_sim::CrdtOp::SetProperty {
+                node: 11,
+                prop_key: alchemy_protocol::edit_field_id::PRIMITIVE_KIND,
+                value: alchemy_shared_sim::PropValue::U32(alchemy_protocol::primitive_kind::BOX),
+                ts,
+            })
+            .is_success());
+        assert!(src
+            .apply(alchemy_shared_sim::CrdtOp::SetProperty {
+                node: 11,
+                prop_key: 9001,
+                value: alchemy_shared_sim::PropValue::EntityRef(999),
+                ts,
+            })
+            .is_success());
+        assert!(src
+            .apply(alchemy_shared_sim::CrdtOp::AttachComponent {
+                owner: 10,
+                component_id: 50,
+                kind: alchemy_shared_sim::ComponentKind::Light,
+                ts,
+            })
+            .is_success());
+        let poses = std::collections::HashMap::from([
+            (10u32, alchemy_shared_sim::PrefabNodeTrs::default()),
+            (
+                11u32,
+                alchemy_shared_sim::PrefabNodeTrs {
+                    translation: [0.0, 1.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+            ),
+        ]);
+        let doc = alchemy_shared_sim::export_subtree_prefab_document(&src, 10, |eid| {
+            poses.get(&eid).copied()
+        })
+        .expect("export doc");
+        let spawn_proto = doc.to_edit_spawn_prefab(0, [2.0, 0.0, 0.0], String::new());
+        let mut prop = EditProposal {
+            session_pub: public_key_bytes(&key),
+            control_seq: 1,
+            base_scene_rev: 0,
+            op_id: 1,
+            ops: vec![EditOp {
+                op: Some(Op::SpawnPrefab(spawn_proto.clone())),
+            }],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(&key, &mut prop);
+
+        let (imm, ready) = apply_spawn_prefab(
+            &prop,
+            spawn_proto,
+            "local",
+            "http://127.0.0.1:9",
+            "tok",
+            &pop_key,
+            &http_auth,
+            &shared_scene,
+            &live,
+            7,
+        )
+        .expect("spawn non-mesh prefab");
+        assert!(imm.is_none());
+        let plan = match ready {
+            Some(ReadyEdit::Live(ReadyLiveEdit::SpawnPrefab { plan, .. })) => plan,
+            _ => panic!("expected ReadyLiveEdit::SpawnPrefab"),
+        };
+        assert_eq!(plan.remap.entity_map.len(), 2);
+        let new_child = plan
+            .remap
+            .entity_map
+            .iter()
+            .find(|&&(o, _)| o == 11)
+            .map(|&(_, n)| n)
+            .expect("mapped child");
+        {
+            let led = live.lock().unwrap();
+            assert!(led.contains_entity(plan.remap.root_entity_id));
+            assert_eq!(led.parent_of(new_child), plan.remap.root_entity_id);
+            assert_eq!(
+                led.property_of(new_child, 9001),
+                Some(&alchemy_shared_sim::PropValue::EntityRef(0))
+            );
+        }
+
+        // Mesh prefab without spawn_ticket must fail-closed with PAYLOAD.
+        let mut mesh_proto = doc.to_edit_spawn_prefab(0, [0.0, 0.0, 0.0], String::new());
+        mesh_proto.nodes[1].blake3 = "a".repeat(64);
+        let (mesh_rej, mesh_ready) = apply_spawn_prefab(
+            &prop,
+            mesh_proto,
+            "local",
+            "http://127.0.0.1:9",
+            "tok",
+            &pop_key,
+            &http_auth,
+            &shared_scene,
+            &live,
+            7,
+        )
+        .expect("mesh prefab missing ticket");
+        assert!(mesh_ready.is_none());
+        assert_eq!(mesh_rej.unwrap().reject_reason, edit_reject::PAYLOAD);
+
+        // Out-of-range HALF_EXTENT and control-char NODE_NAME must fail-closed at decode/validation.
+        let mut bad_he = doc.to_edit_spawn_prefab(0, [0.0, 0.0, 0.0], String::new());
+        bad_he.nodes[1]
+            .props
+            .push(alchemy_shared_sim::prop_value_to_spawn_proto(
+                alchemy_protocol::edit_field_id::HALF_EXTENT,
+                &PropValue::F32(50.0),
+            ));
+        assert!(alchemy_shared_sim::subtree_prefab_from_edit_spawn_prefab(&bad_he).is_none());
+
+        let mut bad_name = doc.to_edit_spawn_prefab(0, [0.0, 0.0, 0.0], String::new());
+        bad_name.nodes[0]
+            .props
+            .push(alchemy_shared_sim::prop_value_to_spawn_proto(
+                alchemy_protocol::edit_field_id::NODE_NAME,
+                &PropValue::Bytes(b"bad\x00name".to_vec()),
+            ));
+        assert!(alchemy_shared_sim::subtree_prefab_from_edit_spawn_prefab(&bad_name).is_none());
+
+        // Session-created nodes must not emit bogus Save patches or orphan components.
+        let save_scene = RoomScene {
+            revision: 1,
+            entries: vec![],
+            components: vec![],
+            owner_sub: None,
+            locomotion: None,
+        };
+        let patches = {
+            let led = live.lock().unwrap();
+            save_patches_from_ledger(&led, &save_scene, &std::collections::HashMap::new())
+        };
+        assert!(patches.parents.is_empty());
+        assert!(patches.fields.is_empty());
+        assert!(patches.components.is_none());
+    }
+
+    #[test]
+    fn batch_transaction_atomic_apply_and_rollback_on_failure() {
+        let key = generate_signing_key();
+        let live = crate::live_edit::new_shared_live_edit();
+        let shared_scene = Arc::new(RwLock::new(RoomScene {
+            revision: 1,
+            entries: vec![],
+            components: vec![],
+            owner_sub: None,
+            locomotion: None,
+        }));
+        {
+            let mut led = live.lock().unwrap();
+            assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], String::new()));
+            assert!(led.note_spawn_with_parent(11, 0, 0, [1.0; 4], String::new()));
+        }
+
+        let comp_id = 777;
+        let ops_ok = vec![
+            BatchSubOp::AttachComponent(alchemy_protocol::EditAttachComponent {
+                entity_id: 10,
+                component_id: comp_id,
+                component_kind: alchemy_shared_sim::ComponentKind::Light.as_u16() as u32,
+            }),
+            BatchSubOp::SetComponentEnabled(alchemy_protocol::EditSetComponentEnabled {
+                component_id: comp_id,
+                enabled: false,
+            }),
+            BatchSubOp::SetField(EditSetField {
+                entity_id: 10,
+                field_id: alchemy_protocol::edit_field_id::LIGHT_RANGE,
+                value: alchemy_protocol::encode_f32(12.5).to_vec(),
+                expected_value_hash: vec![],
+                component_id: comp_id,
+            }),
+        ];
+        let prop1 = EditProposal {
+            session_pub: public_key_bytes(&key),
+            control_seq: 1,
+            base_scene_rev: 0,
+            op_id: 1,
+            ops: vec![],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        let (imm1, ready1) =
+            apply_batch(&prop1, ops_ok, &shared_scene, &live, 7).expect("atomic sparse batch");
+        assert!(ready1.is_none());
+        let c1 = imm1.expect("immediate commit");
+        assert!(c1.accepted);
+        assert_eq!(c1.scene_rev, 1);
+        {
+            let led = live.lock().unwrap();
+            assert_eq!(led.tip, 1);
+            assert_eq!(led.component_owner(comp_id), Some(10));
+            assert_eq!(
+                led.component_property_of(comp_id, alchemy_protocol::edit_field_id::LIGHT_RANGE),
+                Some(&alchemy_shared_sim::PropValue::F32(12.5))
+            );
+        }
+
+        let ops_fail = vec![
+            BatchSubOp::SetField(EditSetField {
+                entity_id: 10,
+                field_id: alchemy_protocol::edit_field_id::NODE_NAME,
+                value: alchemy_protocol::encode_node_name("ShouldRollback").unwrap(),
+                expected_value_hash: vec![],
+                component_id: 0,
+            }),
+            BatchSubOp::Despawn(99999),
+        ];
+        let (imm2, ready2) =
+            apply_batch(&prop1, ops_fail, &shared_scene, &live, 7).expect("failing batch");
+        assert!(ready2.is_none());
+        let c2 = imm2.expect("reject commit");
+        assert!(!c2.accepted);
+        assert_eq!(c2.reject_reason, edit_reject::NOT_FOUND);
+        {
+            let led = live.lock().unwrap();
+            assert_eq!(led.tip, 1);
+            assert!(led
+                .property_of(10, alchemy_protocol::edit_field_id::NODE_NAME)
+                .is_none());
+        }
     }
 }

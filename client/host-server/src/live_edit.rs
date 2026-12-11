@@ -59,9 +59,10 @@ use alchemy_protocol::{
 };
 use alchemy_shared_sim::{
     apply_duplicate_plan_sparse, export_subtree_prefab, fold_op_chain, is_trash_entity_id,
-    lookup_field_spec, remap_subtree_prefab, ApplyOutcome, CrdtOp, DuplicatePlan,
-    ExternalRefPolicy, OpTimestamp, PropValue, SceneStore, SequencedOp, SlotTransition,
-    SlotUndoStack, SoftLease, SoftLeaseConflict, SoftLeaseTable, TrashStore, SOFT_LEASE_TTL_TICKS,
+    lookup_field_spec, remap_subtree_prefab, remap_subtree_with_fixed_map, ApplyOutcome, CrdtOp,
+    DuplicatePlan, ExternalRefPolicy, OpTimestamp, PrefabNodeTrs, PropValue, SceneStore,
+    SequencedOp, SlotTransition, SlotUndoStack, SoftLease, SoftLeaseConflict, SoftLeaseTable,
+    SubtreePrefabDocument, TrashStore, SOFT_LEASE_TTL_TICKS,
 };
 #[cfg(test)]
 use alchemy_shared_sim::{UndoError, TRASH_ENTITY_ID};
@@ -115,6 +116,9 @@ pub struct LiveEditLedger {
     /// Session-local entity ids created by live `EditDuplicate` (not yet persisted in world-server),
     /// mapped to their canonical provenance `source_entity_id` for Room Save verification (S12).
     pub session_duplicates: HashMap<u32, u32>,
+    /// Session-local entity ids created via `EditCreateNode` or mesh-less `EditSpawnPrefab` (S13).
+    /// Despawn moves them to Trash (supports Despawn Undo) without polluting world `pending_despawns`.
+    pub session_created_nodes: HashSet<u32>,
     /// Duplicate entity ids optimistically added by `edit_listener` and awaiting `HostLoop`
     /// physics barrier confirmation (blocks concurrent Room Save until barrier resolves; S12).
     in_flight_duplicate_ids: HashSet<u32>,
@@ -202,21 +206,26 @@ impl LiveEditLedger {
     }
 
     /// Advance SoftLease + Trash GC clock (call once per host physics tick).
-    pub fn advance_lease_tick(&mut self) {
+    ///
+    /// Returns entity IDs hard-removed by Trash GC so physics can evict their Trash backups (S13).
+    pub fn advance_lease_tick(&mut self) -> Vec<u32> {
         self.lease_tick = self.lease_tick.saturating_add(1);
         self.soft_leases.purge_expired(self.lease_tick);
-        self.gc_trash();
+        self.gc_trash()
     }
 
     /// Hard-remove TrashStore GC candidates (`remove_node_sparse`).
     ///
     /// [`Self::pending_despawns`] is **kept** until Save folds them. Undo of a
     /// GC'd child is No-op (`Ok(None)`).
-    fn gc_trash(&mut self) {
-        for entity_id in self.trash.gc(self.lease_tick) {
+    fn gc_trash(&mut self) -> Vec<u32> {
+        let doomed = self.trash.gc(self.lease_tick);
+        for &entity_id in &doomed {
             let _ = self.store.remove_node_sparse(entity_id);
+            self.session_created_nodes.remove(&entity_id);
             self.soft_leases.clear(entity_id);
         }
+        doomed
     }
 
     /// Test helper: force Trash GC with custom TTL/cap (does not advance tick).
@@ -496,6 +505,12 @@ impl LiveEditLedger {
         self.session_duplicates.contains_key(&entity_id)
     }
 
+    /// True when `entity_id` is an unsaved session-local created node (Empty/Primitive/mesh-less Prefab; S13).
+    #[inline]
+    pub fn is_session_created(&self, entity_id: u32) -> bool {
+        self.session_created_nodes.contains(&entity_id)
+    }
+
     /// True when any live unsaved session duplicate currently references `source_entity_id`
     /// as its provenance source (S12).
     pub fn has_live_duplicate_from_source(&self, source_entity_id: u32) -> bool {
@@ -720,6 +735,291 @@ impl LiveEditLedger {
             self.next_component_id = self.next_component_id.max(component_id.saturating_add(1));
         }
         out
+    }
+
+    /// Allocate the next deterministic session `EntityId` strictly below `USER_ROOT_ENTITY_FIRST` (S13).
+    pub fn alloc_next_entity_id(&self, max_scene_entity_id: u32) -> Option<u32> {
+        let mut next_eid = max_scene_entity_id.saturating_add(1).max(1);
+        for &eid in self.store.entity_ids() {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        for &eid in &self.reserved {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        for &eid in &self.pending_despawns {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        for &eid in &self.session_created_nodes {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        while next_eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+            let cand = next_eid;
+            next_eid = next_eid.saturating_add(1);
+            if cand == 0
+                || is_trash_entity_id(cand)
+                || self.store.contains(cand)
+                || self.reserved.contains(&cand)
+                || self.pending_despawns.contains(&cand)
+            {
+                continue;
+            }
+            return Some(cand);
+        }
+        None
+    }
+
+    /// True if `entity_id` is currently logically deleted in Trash (S13).
+    #[cfg(test)]
+    #[inline]
+    pub fn is_trashed(&self, entity_id: u32) -> bool {
+        self.store.is_trashed(entity_id)
+    }
+
+    /// Optimistically create a new Empty / Box / Sphere node in sparse `SceneStore` (S13).
+    pub fn prepare_create_node(
+        &mut self,
+        parent_entity_id: u32,
+        name: &str,
+        flags: u32,
+        half_extent: f32,
+        primitive_kind: u32,
+        max_scene_entity_id: u32,
+    ) -> Option<u32> {
+        if parent_entity_id != 0 && !self.store.is_live(parent_entity_id) {
+            return None;
+        }
+        let new_eid = self.alloc_next_entity_id(max_scene_entity_id)?;
+        let ts = self.next_ts();
+        let outcome = self.store.apply_sparse(CrdtOp::SpawnNode {
+            ts,
+            node: new_eid,
+            parent: wire_parent(parent_entity_id),
+        });
+        if !outcome.is_success() {
+            return None;
+        }
+        let mut ok = true;
+        if !name.is_empty() {
+            ok &= self
+                .apply_set_field(
+                    new_eid,
+                    edit_field_id::NODE_NAME,
+                    PropValue::Bytes(name.as_bytes().to_vec()),
+                )
+                .is_success();
+        }
+        ok &= self
+            .apply_set_field(new_eid, edit_field_id::NODE_ACTIVE, PropValue::Bool(true))
+            .is_success();
+        if flags != 0 {
+            ok &= self
+                .apply_set_field(new_eid, edit_field_id::FLAGS, PropValue::U32(flags))
+                .is_success();
+        }
+        if half_extent > 0.0 && half_extent.is_finite() {
+            ok &= self
+                .apply_set_field(
+                    new_eid,
+                    edit_field_id::HALF_EXTENT,
+                    PropValue::F32(half_extent),
+                )
+                .is_success();
+        }
+        if primitive_kind != alchemy_protocol::primitive_kind::EMPTY {
+            ok &= self
+                .apply_set_field(
+                    new_eid,
+                    edit_field_id::PRIMITIVE_KIND,
+                    PropValue::U32(primitive_kind),
+                )
+                .is_success();
+        }
+        if !ok {
+            let _ = self.store.remove_node_sparse(new_eid);
+            return None;
+        }
+        self.session_created_nodes.insert(new_eid);
+        Some(new_eid)
+    }
+
+    /// Optimistically restore a logically deleted (trashed) node back to `restore_parent` (S13).
+    pub fn prepare_restore_from_trash(
+        &mut self,
+        entity_id: u32,
+        restore_parent: u32,
+    ) -> Result<(), u32> {
+        use alchemy_protocol::edit_reject;
+        if !self.store.contains(entity_id) {
+            return Err(edit_reject::NOT_FOUND);
+        }
+        if !self.store.is_trashed(entity_id) {
+            return Err(edit_reject::STALE_PRECONDITION);
+        }
+        if restore_parent != 0 && !self.store.is_live(restore_parent) {
+            return Err(edit_reject::STALE_PRECONDITION);
+        }
+        let ts = self.next_ts();
+        let outcome =
+            self.store
+                .restore_from_trash_sparse(entity_id, wire_parent(restore_parent), ts);
+        if !outcome.is_success() {
+            return Err(edit_reject_for_apply(outcome));
+        }
+        self.trash.forget(entity_id);
+        self.pending_despawns.remove(&entity_id);
+        Ok(())
+    }
+
+    /// Deterministically remap (`ExternalRefPolicy::Clear`) and optimistically materialize a
+    /// [`SubtreePrefabDocument`] into sparse `SceneStore` (S13).
+    ///
+    /// `fixed_mesh_ids` maps `local_entity_id -> world-assigned entity_id` for nodes carrying a
+    /// mesh `blake3` (already validated via `SpawnTicket` against `world-server`).
+    pub fn prepare_spawn_prefab(
+        &mut self,
+        doc: &SubtreePrefabDocument,
+        parent_entity_id: u32,
+        fixed_mesh_ids: &HashMap<u32, u32>,
+        max_scene_entity_id: u32,
+    ) -> Option<DuplicatePlan> {
+        if parent_entity_id != 0 && !self.store.is_live(parent_entity_id) {
+            return None;
+        }
+        let mut next_eid = max_scene_entity_id.saturating_add(1).max(1);
+        for &eid in self.store.entity_ids() {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        for &eid in &self.reserved {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        for &eid in &self.pending_despawns {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        for &eid in &self.session_created_nodes {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        for &eid in fixed_mesh_ids.values() {
+            if eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                next_eid = next_eid.max(eid.saturating_add(1));
+            }
+        }
+        let mut next_cid = self.next_component_id.max(1);
+        let ts = self.next_ts();
+        let mut entity_map: Vec<(u32, u32)> = Vec::with_capacity(doc.prefab.nodes.len());
+        let mut used_new_eids: HashSet<u32> = HashSet::with_capacity(doc.prefab.nodes.len());
+        for node in &doc.prefab.nodes {
+            let new_eid = if let Some(&fixed) = fixed_mesh_ids.get(&node.entity_id) {
+                if fixed == 0
+                    || is_trash_entity_id(fixed)
+                    || self.store.contains(fixed)
+                    || used_new_eids.contains(&fixed)
+                {
+                    return None;
+                }
+                fixed
+            } else {
+                let mut found = None;
+                while next_eid < alchemy_protocol::USER_ROOT_ENTITY_FIRST {
+                    let cand = next_eid;
+                    next_eid = next_eid.saturating_add(1);
+                    if cand == 0
+                        || is_trash_entity_id(cand)
+                        || self.store.contains(cand)
+                        || self.reserved.contains(&cand)
+                        || self.pending_despawns.contains(&cand)
+                        || used_new_eids.contains(&cand)
+                    {
+                        continue;
+                    }
+                    found = Some(cand);
+                    break;
+                }
+                found?
+            };
+            if !used_new_eids.insert(new_eid) {
+                return None;
+            }
+            entity_map.push((node.entity_id, new_eid));
+        }
+        let mut component_map: Vec<(u64, u64)> = Vec::with_capacity(doc.prefab.components.len());
+        for comp in &doc.prefab.components {
+            let mut found = None;
+            while next_cid < u64::MAX {
+                let cand = next_cid;
+                next_cid = next_cid.saturating_add(1);
+                if cand == 0 || self.store.component(cand).is_some() {
+                    continue;
+                }
+                found = Some(cand);
+                break;
+            }
+            component_map.push((comp.component_id, found?));
+        }
+
+        let plan = remap_subtree_with_fixed_map(
+            &doc.prefab,
+            Some(wire_parent(parent_entity_id)),
+            &entity_map,
+            &component_map,
+            ExternalRefPolicy::Clear,
+            ts,
+        )?;
+        if !apply_duplicate_plan_sparse(&mut self.store, &plan) {
+            for &(_, new_cid) in &plan.remap.component_map {
+                let _ = self.apply_detach_component(new_cid);
+            }
+            for &(_, new_eid) in plan.remap.entity_map.iter().rev() {
+                let _ = self.store.remove_node_sparse(new_eid);
+            }
+            return None;
+        }
+        self.next_component_id = self.next_component_id.max(next_cid);
+        for &(old_id, new_eid) in &plan.remap.entity_map {
+            if fixed_mesh_ids.contains_key(&old_id) {
+                self.overlay_entity_ids.insert(new_eid);
+            } else {
+                self.session_created_nodes.insert(new_eid);
+            }
+        }
+        Some(plan)
+    }
+
+    /// Capture sparse ledger state before an atomic multi-op batch (S13).
+    pub fn capture_batch_snapshot(&self) -> BatchRollbackSnapshot {
+        BatchRollbackSnapshot {
+            store: Box::new(self.store.clone()),
+            pending_despawns: self.pending_despawns.clone(),
+            session_created_nodes: self.session_created_nodes.clone(),
+            session_duplicates: self.session_duplicates.clone(),
+            trash: self.trash.clone(),
+            next_component_id: self.next_component_id,
+        }
+    }
+
+    /// Restore sparse ledger state after a failed multi-op batch (tip unchanged; S13).
+    pub fn restore_batch_snapshot(&mut self, snap: &BatchRollbackSnapshot) {
+        self.store = (*snap.store).clone();
+        self.pending_despawns = snap.pending_despawns.clone();
+        self.session_created_nodes = snap.session_created_nodes.clone();
+        self.session_duplicates = snap.session_duplicates.clone();
+        self.trash = snap.trash.clone();
+        self.next_component_id = snap.next_component_id;
     }
 
     /// Export, deterministically remap, and optimistically apply a subtree duplicate
@@ -1358,6 +1658,21 @@ impl LiveEditLedger {
             self.soft_leases.clear(entity_id);
             self.prune_undo_for_entity(entity_id);
             NoteLiveDespawn::SessionRecycled
+        } else if self.session_created_nodes.contains(&entity_id) {
+            // S13: session-created nodes move to Trash (supporting Despawn Undo) without
+            // emitting a world-server `pending_despawns` entry (canonical scene has no row).
+            match self.note_despawn(entity_id) {
+                Some(restore_parent) => NoteLiveDespawn::Trashed { restore_parent },
+                None => {
+                    if self.store.is_trashed(entity_id) {
+                        NoteLiveDespawn::Trashed {
+                            restore_parent: None,
+                        }
+                    } else {
+                        NoteLiveDespawn::Failed
+                    }
+                }
+            }
         } else {
             self.pending_despawns.insert(entity_id);
             match self.note_despawn(entity_id) {
@@ -1540,6 +1855,48 @@ impl LiveEditLedger {
                 }
                 ok
             }
+            ReadyLiveEdit::CreateNode { entity_id, .. } => {
+                self.soft_leases.clear(*entity_id);
+                self.session_created_nodes.remove(entity_id);
+                if self.store.contains(*entity_id) {
+                    self.store.remove_node_sparse(*entity_id)
+                } else {
+                    true
+                }
+            }
+            ReadyLiveEdit::RestoreFromTrash {
+                entity_id,
+                was_canonical,
+                ..
+            } => {
+                if *was_canonical {
+                    self.pending_despawns.insert(*entity_id);
+                }
+                self.note_despawn(*entity_id).is_some()
+            }
+            ReadyLiveEdit::SpawnPrefab { plan, .. } => {
+                let mut ok = true;
+                for &(_, new_cid) in &plan.remap.component_map {
+                    if self.store.component(new_cid).is_some()
+                        && !self.apply_detach_component(new_cid).is_success()
+                    {
+                        ok = false;
+                    }
+                }
+                for &(_, new_eid) in plan.remap.entity_map.iter().rev() {
+                    self.soft_leases.clear(new_eid);
+                    self.session_created_nodes.remove(&new_eid);
+                    self.overlay_entity_ids.remove(&new_eid);
+                    if self.store.contains(new_eid) && !self.store.remove_node_sparse(new_eid) {
+                        ok = false;
+                    }
+                }
+                ok
+            }
+            ReadyLiveEdit::Batch { rollback, .. } => {
+                self.restore_batch_snapshot(rollback);
+                true
+            }
         };
         if !ok {
             log::error!(
@@ -1583,6 +1940,48 @@ fn prop_from_field_bytes(field_id: u32, bytes: &[u8]) -> Option<PropValue> {
     lookup_field_spec(field_id)?.decode_and_validate(bytes)
 }
 
+/// Snapshot of sparse [`LiveEditLedger`] state for atomic multi-op batch rollback (S13).
+#[derive(Clone, Debug)]
+pub struct BatchRollbackSnapshot {
+    pub store: Box<SceneStore>,
+    pub pending_despawns: HashSet<u32>,
+    pub session_created_nodes: HashSet<u32>,
+    pub session_duplicates: HashMap<u32, u32>,
+    pub trash: TrashStore,
+    pub next_component_id: u64,
+}
+
+/// One physics-facing sub-operation inside [`ReadyLiveEdit::Batch`] (S13).
+#[derive(Clone, Debug)]
+pub enum BatchPhysicsOp {
+    Reparent(EditReparent),
+    SetField(EditSetField),
+    CreateNode {
+        entity_id: u32,
+        parent_entity_id: u32,
+        pose: [f64; 10],
+        flags: u32,
+        half_extent: f32,
+        primitive_kind: u32,
+    },
+    Despawn {
+        entity_id: u32,
+        to_trash: bool,
+        restore_parent: u32,
+    },
+}
+
+/// Per-node physics materialization metadata for [`ReadyLiveEdit::SpawnPrefab`] (S13).
+#[derive(Clone, Copy, Debug)]
+pub struct PrefabSpawnPhysicsMeta {
+    pub entity_id: u32,
+    pub flags: u32,
+    pub half_extent: f32,
+    pub primitive_kind: u32,
+    pub is_mesh: bool,
+    pub color: [f32; 4],
+}
+
 /// Accepted live op awaiting FrameBridge queue + barrier before tip/Commit.
 #[derive(Clone, Debug)]
 pub enum ReadyLiveEdit {
@@ -1609,6 +2008,43 @@ pub enum ReadyLiveEdit {
         plan: DuplicatePlan,
         lease_holder_actor_id: u64,
     },
+    /// Live empty/primitive node creation awaiting physics spawn + barrier (S13).
+    CreateNode {
+        proposal: EditProposal,
+        entity_id: u32,
+        parent_entity_id: u32,
+        pose: [f64; 10],
+        flags: u32,
+        half_extent: f32,
+        primitive_kind: u32,
+        lease_holder_actor_id: u64,
+    },
+    /// Despawn Undo (Trash restore) awaiting physics restore + barrier (S13).
+    RestoreFromTrash {
+        proposal: EditProposal,
+        entity_id: u32,
+        restore_parent: u32,
+        was_canonical: bool,
+        lease_holder_actor_id: u64,
+    },
+    /// Subtree Prefab Take Out awaiting physics materialize + barrier (S13).
+    SpawnPrefab {
+        proposal: EditProposal,
+        plan: DuplicatePlan,
+        poses: Vec<(u32, PrefabNodeTrs)>,
+        offset: [f64; 3],
+        metas: Vec<PrefabSpawnPhysicsMeta>,
+        /// World-server overlay entity IDs registered for mesh nodes; compensated on queue/barrier fail.
+        registered_world_ids: Vec<u32>,
+        lease_holder_actor_id: u64,
+    },
+    /// Atomic multi-op transaction applied in one `scene_rev` (S13).
+    Batch {
+        proposal: EditProposal,
+        physics_ops: Vec<BatchPhysicsOp>,
+        rollback: BatchRollbackSnapshot,
+        lease_holder_actor_id: u64,
+    },
 }
 
 impl ReadyLiveEdit {
@@ -1616,7 +2052,11 @@ impl ReadyLiveEdit {
         match self {
             Self::Reparent { proposal, .. }
             | Self::SetField { proposal, .. }
-            | Self::Duplicate { proposal, .. } => proposal,
+            | Self::Duplicate { proposal, .. }
+            | Self::CreateNode { proposal, .. }
+            | Self::RestoreFromTrash { proposal, .. }
+            | Self::SpawnPrefab { proposal, .. }
+            | Self::Batch { proposal, .. } => proposal,
         }
     }
 
@@ -1633,6 +2073,22 @@ impl ReadyLiveEdit {
                 ..
             }
             | Self::Duplicate {
+                lease_holder_actor_id,
+                ..
+            }
+            | Self::CreateNode {
+                lease_holder_actor_id,
+                ..
+            }
+            | Self::RestoreFromTrash {
+                lease_holder_actor_id,
+                ..
+            }
+            | Self::SpawnPrefab {
+                lease_holder_actor_id,
+                ..
+            }
+            | Self::Batch {
                 lease_holder_actor_id,
                 ..
             } => *lease_holder_actor_id,

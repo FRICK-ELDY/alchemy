@@ -26,13 +26,15 @@ use super::binding::{
     action_binding, comp_field_binding, comp_header_binding, decode_inspector_binding,
     encode_hierarchy_binding, slot_attr_binding, InspectorSection, ACTION_ATTACH_LIGHT,
     ACTION_ATTACH_MATERIAL, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY, ACTION_CLEAR_SELECTION,
-    ACTION_CLOSE_PANEL, ACTION_OPEN_ROOT, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE,
+    ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_EMPTY, ACTION_CREATE_LIGHT,
+    ACTION_CREATE_SPHERE, ACTION_DELETE_NODE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE,
+    ACTION_REPARENT_ROOT, ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_HEADER_COLLAPSE,
     COMP_HEADER_ENABLED, COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS,
     SLOT_ATTR_READY, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
 };
 use super::frame_view::{
     flatten_scene_hierarchy, resolve_component_field, resolve_node_active, resolve_node_name,
-    FrameViewPair, HierarchyTreeRow, InspectorDraft, NODE_PROP_NAME,
+    FrameViewPair, HierarchyTreeRow, InspectorDraft, NODE_PROP_ACTIVE, NODE_PROP_NAME,
 };
 use super::glass::{
     card_payload, control_payload, shell_payload, shell_rect_inset, ACCENT, CARD_FILL, CHROME_FILL,
@@ -106,11 +108,43 @@ pub enum InspectorAction {
         field_id: u32,
         value: PropValue,
     },
-    #[allow(dead_code)]
     SetNodeField {
         entity_id: u32,
         field_id: u32,
         value: PropValue,
+    },
+    /// Create a new Empty / Primitive (Box / Sphere / Light) node (S13).
+    CreateNode {
+        parent_entity_id: u32,
+        name: String,
+        primitive_kind: u32,
+        attach_light: bool,
+    },
+    /// Delete (Trash-move) a node (S13).
+    DeleteNode {
+        entity_id: u32,
+    },
+    /// Reparent a node onto a new parent (`0` = root; S13).
+    ReparentNode {
+        child_entity_id: u32,
+        new_parent_entity_id: u32,
+    },
+    /// Export & save a subtree Prefab to Drive (S13).
+    SaveSubtreePrefab {
+        root_entity_id: u32,
+    },
+    /// Commit a node rotation quaternion with 32B CAS + Undo (S13).
+    SetNodeRotation {
+        entity_id: u32,
+        before_quat: [f64; 4],
+        after_quat: [f64; 4],
+    },
+    /// Commit a node scale axis with 32B CAS + Undo (S13).
+    SetNodeScaleAxis {
+        entity_id: u32,
+        field_id: u32,
+        before: f64,
+        after: f64,
     },
 }
 
@@ -120,6 +154,34 @@ const fn component_kind_title(kind: ComponentKind) -> &'static str {
         ComponentKind::Material => "Material",
         ComponentKind::Light => "Light",
     }
+}
+
+#[inline]
+fn quat_to_euler_deg(q: [f32; 4]) -> [f64; 3] {
+    let gq = glam::Quat::from_xyzw(q[0], q[1], q[2], q[3]);
+    let norm = if gq.length_squared() > 1e-12 {
+        gq.normalize()
+    } else {
+        glam::Quat::IDENTITY
+    };
+    let (y, x, z) = norm.to_euler(glam::EulerRot::YXZ);
+    [
+        (x as f64).to_degrees(),
+        (y as f64).to_degrees(),
+        (z as f64).to_degrees(),
+    ]
+}
+
+#[inline]
+fn euler_deg_to_quat(deg: [f64; 3]) -> [f64; 4] {
+    let q = glam::Quat::from_euler(
+        glam::EulerRot::YXZ,
+        (deg[1] as f32).to_radians(),
+        (deg[0] as f32).to_radians(),
+        (deg[2] as f32).to_radians(),
+    )
+    .normalize();
+    [q.x as f64, q.y as f64, q.z as f64, q.w as f64]
 }
 
 /// In-flight horizontal scalar scrub for component Float fields (S7).
@@ -173,6 +235,8 @@ pub struct SpatialLensState {
     pub name_editing: bool,
     /// True while the `+ Attach Component` picker menu is open (I-1).
     pub attach_menu_open: bool,
+    /// When `Some(child_id)`, the next Hierarchy click reparents `child_id` onto the clicked target (S13).
+    pub reparent_pending_child: Option<u32>,
     /// In-flight POS scrub (None when idle).
     pub scrub: Option<InspectorScrub>,
     /// In-flight component scalar scrub (None when idle).
@@ -228,6 +292,7 @@ impl Default for SpatialLensState {
             last_hover_uv: None,
             name_editing: false,
             attach_menu_open: false,
+            reparent_pending_child: None,
             scrub: None,
             scalar_scrub: None,
             soft_lease: None,
@@ -278,9 +343,33 @@ impl SpatialLensState {
         self.visible && self.name_editing && self.selected_entity_id.is_some()
     }
 
-    /// Finish editing the Name field.
+    /// Finish editing the Name field and emit a `SetNodeField(NODE_NAME)` action if valid (S13).
     #[inline]
-    pub fn finish_name_edit(&mut self) {
+    pub fn finish_name_edit(&mut self) -> Option<InspectorAction> {
+        self.name_editing = false;
+        if let Some(InspectorDraft::Text {
+            entity_id,
+            field_id,
+            text,
+        }) = self.draft.take()
+        {
+            if field_id == NODE_PROP_NAME
+                && entity_id != 0
+                && alchemy_protocol::is_valid_node_name(&text)
+            {
+                return Some(InspectorAction::SetNodeField {
+                    entity_id,
+                    field_id: NODE_PROP_NAME,
+                    value: PropValue::Bytes(text.into_bytes()),
+                });
+            }
+        }
+        None
+    }
+
+    /// Cancel inline Name editing without emitting a network edit (Esc).
+    #[inline]
+    pub fn cancel_name_edit(&mut self) {
         self.name_editing = false;
         if matches!(self.draft, Some(InspectorDraft::Text { .. })) {
             self.draft = None;
@@ -361,15 +450,29 @@ impl SpatialLensState {
         }
     }
 
-    /// Read current scalar value for a ComponentField Float binding from the 4-tier overlay (S7).
+    /// Read current scalar value for a ComponentField Float or SlotAttr Rot/Scale binding (S7 / S13).
     pub fn scalar_value_for_binding(
         &self,
         binding: u32,
         frame: &FrameViewPair,
         pending: &PendingEditOverlay,
+        epoch: &EpochViewState,
     ) -> Option<f32> {
         let eid = self.selected_entity_id?;
         let dec = decode_inspector_binding(binding)?;
+        if dec.section == InspectorSection::SlotAttr {
+            let row_id = row_id_for_entity(epoch, eid)?;
+            let curr = epoch.snapshots.load_curr();
+            let xf = curr.world_transforms.get(row_id as usize)?;
+            return match dec.field_idx {
+                SLOT_ATTR_ROT => {
+                    let deg = quat_to_euler_deg(xf.rotation);
+                    deg.get(dec.sub_slot as usize).map(|&v| v as f32)
+                }
+                SLOT_ATTR_SCALE => xf.scale.get(dec.sub_slot as usize).copied(),
+                _ => None,
+            };
+        }
         if dec.section != InspectorSection::ComponentField {
             return None;
         }
@@ -399,7 +502,7 @@ impl SpatialLensState {
         }
     }
 
-    /// Apply horizontal drag delta (px) to a ComponentField Float draft (never mutates SceneStore · S7).
+    /// Apply horizontal drag delta (px) to a ComponentField Float or SlotAttr Rot/Scale draft (S7 / S13).
     pub fn apply_scalar_drag_for_binding(
         &mut self,
         binding: u32,
@@ -417,6 +520,47 @@ impl SpatialLensState {
         let Some(dec) = decode_inspector_binding(binding) else {
             return false;
         };
+        if dec.section == InspectorSection::SlotAttr {
+            let (field_id, step, min_v, max_v) = match (dec.field_idx, dec.sub_slot) {
+                (SLOT_ATTR_ROT, 0..=2) => (
+                    alchemy_protocol::edit_field_id::ROT_QUAT,
+                    0.5_f32,
+                    -360.0_f32,
+                    360.0_f32,
+                ),
+                (SLOT_ATTR_SCALE, 0) => (
+                    alchemy_protocol::edit_field_id::SCALE_X,
+                    0.01_f32,
+                    0.01_f32,
+                    100.0_f32,
+                ),
+                (SLOT_ATTR_SCALE, 1) => (
+                    alchemy_protocol::edit_field_id::SCALE_Y,
+                    0.01_f32,
+                    0.01_f32,
+                    100.0_f32,
+                ),
+                (SLOT_ATTR_SCALE, 2) => (
+                    alchemy_protocol::edit_field_id::SCALE_Z,
+                    0.01_f32,
+                    0.01_f32,
+                    100.0_f32,
+                ),
+                _ => return false,
+            };
+            let clamped = (base_value + du_px * step).clamp(min_v, max_v);
+            self.draft = Some(InspectorDraft::Scalar {
+                entity_id: eid,
+                component_id: None,
+                field_id,
+                sub_slot: dec.sub_slot,
+                binding,
+                start_u,
+                base_value,
+                current_value: clamped,
+            });
+            return true;
+        }
         if dec.section != InspectorSection::ComponentField {
             return false;
         }
@@ -452,8 +596,8 @@ impl SpatialLensState {
         true
     }
 
-    /// Commit an active component scalar draft on mouse release (S7).
-    pub fn finish_scalar_drag(&mut self) -> Option<InspectorAction> {
+    /// Commit an active component or Transform Rot/Scale scalar draft on mouse release (S7 / S13).
+    pub fn finish_scalar_drag(&mut self, epoch: &EpochViewState) -> Option<InspectorAction> {
         self.scalar_scrub = None;
         let draft = self.draft.take()?;
         match draft {
@@ -472,6 +616,46 @@ impl SpatialLensState {
                     value: PropValue::F32(current_value),
                 })
             }
+            InspectorDraft::Scalar {
+                entity_id,
+                component_id: None,
+                field_id,
+                sub_slot,
+                base_value,
+                current_value,
+                ..
+            } if (current_value - base_value).abs() > 1e-6 => {
+                if field_id == alchemy_protocol::edit_field_id::ROT_QUAT {
+                    let row_id = row_id_for_entity(epoch, entity_id)?;
+                    let curr = epoch.snapshots.load_curr();
+                    let xf = curr.world_transforms.get(row_id as usize)?;
+                    let before_quat = [
+                        xf.rotation[0] as f64,
+                        xf.rotation[1] as f64,
+                        xf.rotation[2] as f64,
+                        xf.rotation[3] as f64,
+                    ];
+                    let mut deg = quat_to_euler_deg(xf.rotation);
+                    if let Some(slot) = deg.get_mut(sub_slot as usize) {
+                        *slot = current_value as f64;
+                    }
+                    let after_quat = euler_deg_to_quat(deg);
+                    Some(InspectorAction::SetNodeRotation {
+                        entity_id,
+                        before_quat,
+                        after_quat,
+                    })
+                } else if alchemy_protocol::is_scale_field_id(field_id) {
+                    Some(InspectorAction::SetNodeScaleAxis {
+                        entity_id,
+                        field_id,
+                        before: base_value as f64,
+                        after: current_value as f64,
+                    })
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -484,10 +668,11 @@ impl SpatialLensState {
         epoch.set_xray_row(row_id_for_entity(epoch, entity_id));
     }
 
-    /// Drop transient Name typing, Attach popup, active draft, and scalar scrub.
+    /// Drop transient Name typing, Attach popup, reparent pick mode, active draft, and scalar scrub.
     pub fn reset_transient_ui(&mut self) {
         self.name_editing = false;
         self.attach_menu_open = false;
+        self.reparent_pending_child = None;
         self.scalar_scrub = None;
         self.draft = None;
     }
@@ -500,7 +685,7 @@ impl SpatialLensState {
         epoch.set_xray_row(None);
     }
 
-    /// Handle a primary click on a Lens binding using the frozen [`FrameViewPair`] (S7).
+    /// Handle a primary click on a Lens binding using the frozen [`FrameViewPair`] (S7 / S13).
     ///
     /// Returns `(consumed, optional_network_action)`.
     pub fn handle_click_with_frame(
@@ -511,12 +696,17 @@ impl SpatialLensState {
         epoch: &EpochViewState,
     ) -> (bool, Option<InspectorAction>) {
         if binding == 0 {
-            self.finish_name_edit();
+            let name_act = self.finish_name_edit();
             self.attach_menu_open = false;
-            return (false, None);
+            return (false, name_act);
         }
         if binding != INSPECT_FIELD_NAME {
-            self.finish_name_edit();
+            if let Some(name_act) = self.finish_name_edit() {
+                // Commit an in-progress name edit on focus loss so clicking another
+                // toolbar button never silently discards the typed rename.
+                self.attach_menu_open = false;
+                return (true, Some(name_act));
+            }
         }
         if !matches!(
             binding,
@@ -531,6 +721,18 @@ impl SpatialLensState {
         if let Some(vis_idx) = decode_hierarchy_binding(binding) {
             self.ensure_hierarchy_cache(frame);
             if let Some(row) = self.hierarchy_cache.get(vis_idx as usize).copied() {
+                if let Some(child) = self.reparent_pending_child.take() {
+                    if child != row.entity_id {
+                        return (
+                            true,
+                            Some(InspectorAction::ReparentNode {
+                                child_entity_id: child,
+                                new_parent_entity_id: row.entity_id,
+                            }),
+                        );
+                    }
+                    return (true, None);
+                }
                 self.select_entity(row.entity_id, epoch);
                 return (true, None);
             }
@@ -561,6 +763,115 @@ impl SpatialLensState {
                 return (true, None);
             }
             INSPECT_ACTION_ATTACH_MENU_BG => return (true, None),
+            INSPECT_ACTION_CREATE_EMPTY => {
+                self.hierarchy_root_open = true;
+                self.reparent_pending_child = None;
+                return (
+                    true,
+                    Some(InspectorAction::CreateNode {
+                        parent_entity_id: selected_entity.unwrap_or(0),
+                        name: "Empty".to_string(),
+                        primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+                        attach_light: false,
+                    }),
+                );
+            }
+            INSPECT_ACTION_CREATE_BOX => {
+                self.hierarchy_root_open = true;
+                self.reparent_pending_child = None;
+                return (
+                    true,
+                    Some(InspectorAction::CreateNode {
+                        parent_entity_id: selected_entity.unwrap_or(0),
+                        name: "Box".to_string(),
+                        primitive_kind: alchemy_protocol::primitive_kind::BOX,
+                        attach_light: false,
+                    }),
+                );
+            }
+            INSPECT_ACTION_CREATE_SPHERE => {
+                self.hierarchy_root_open = true;
+                self.reparent_pending_child = None;
+                return (
+                    true,
+                    Some(InspectorAction::CreateNode {
+                        parent_entity_id: selected_entity.unwrap_or(0),
+                        name: "Sphere".to_string(),
+                        primitive_kind: alchemy_protocol::primitive_kind::SPHERE,
+                        attach_light: false,
+                    }),
+                );
+            }
+            INSPECT_ACTION_CREATE_LIGHT => {
+                self.hierarchy_root_open = true;
+                self.reparent_pending_child = None;
+                return (
+                    true,
+                    Some(InspectorAction::CreateNode {
+                        parent_entity_id: selected_entity.unwrap_or(0),
+                        name: "Light".to_string(),
+                        primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+                        attach_light: true,
+                    }),
+                );
+            }
+            INSPECT_ACTION_DELETE_NODE => {
+                if let Some(eid) = selected_entity {
+                    self.clear_selection(epoch);
+                    return (true, Some(InspectorAction::DeleteNode { entity_id: eid }));
+                }
+                return (false, None);
+            }
+            INSPECT_ACTION_REPARENT_MODE => {
+                if let Some(eid) = selected_entity {
+                    if self.reparent_pending_child == Some(eid) {
+                        self.reparent_pending_child = None;
+                    } else {
+                        self.reparent_pending_child = Some(eid);
+                        self.hierarchy_root_open = true;
+                    }
+                    return (true, None);
+                }
+                return (false, None);
+            }
+            INSPECT_ACTION_REPARENT_ROOT => {
+                if let Some(child) = self.reparent_pending_child.take() {
+                    return (
+                        true,
+                        Some(InspectorAction::ReparentNode {
+                            child_entity_id: child,
+                            new_parent_entity_id: 0,
+                        }),
+                    );
+                }
+                return (true, None);
+            }
+            INSPECT_ACTION_SAVE_PREFAB => {
+                if let Some(eid) = selected_entity {
+                    self.reparent_pending_child = None;
+                    return (
+                        true,
+                        Some(InspectorAction::SaveSubtreePrefab {
+                            root_entity_id: eid,
+                        }),
+                    );
+                }
+                return (false, None);
+            }
+            INSPECT_FIELD_ACTIVE => {
+                if let Some(eid) = selected_entity {
+                    let cur = resolve_node_active(&frame.scene, pending, eid);
+                    return (
+                        true,
+                        Some(InspectorAction::SetNodeField {
+                            entity_id: eid,
+                            field_id: NODE_PROP_ACTIVE,
+                            value: PropValue::Bool(!cur),
+                        }),
+                    );
+                }
+                return (false, None);
+            }
             INSPECT_FIELD_NAME => {
                 if let Some(eid) = selected_entity {
                     let cur = resolve_node_name(&frame.scene, pending, self.draft.as_ref(), eid)
@@ -742,6 +1053,15 @@ pub const INSPECT_ACTION_ATTACH_MATERIAL: u32 = action_binding(ACTION_ATTACH_MAT
 pub const INSPECT_ACTION_ATTACH_LIGHT: u32 = action_binding(ACTION_ATTACH_LIGHT);
 /// Attach popup background (non-zero so clicks do not fall through to controls behind it).
 pub const INSPECT_ACTION_ATTACH_MENU_BG: u32 = action_binding(ACTION_ATTACH_MENU_BG);
+/// Node CRUD & subtree Prefab action bindings (S13).
+pub const INSPECT_ACTION_CREATE_EMPTY: u32 = action_binding(ACTION_CREATE_EMPTY);
+pub const INSPECT_ACTION_CREATE_BOX: u32 = action_binding(ACTION_CREATE_BOX);
+pub const INSPECT_ACTION_CREATE_SPHERE: u32 = action_binding(ACTION_CREATE_SPHERE);
+pub const INSPECT_ACTION_CREATE_LIGHT: u32 = action_binding(ACTION_CREATE_LIGHT);
+pub const INSPECT_ACTION_DELETE_NODE: u32 = action_binding(ACTION_DELETE_NODE);
+pub const INSPECT_ACTION_REPARENT_MODE: u32 = action_binding(ACTION_REPARENT_MODE);
+pub const INSPECT_ACTION_REPARENT_ROOT: u32 = action_binding(ACTION_REPARENT_ROOT);
+pub const INSPECT_ACTION_SAVE_PREFAB: u32 = action_binding(ACTION_SAVE_PREFAB);
 
 const MAX_COMPONENT_BINDINGS: u32 = 4096;
 
@@ -1318,10 +1638,44 @@ pub fn build_lens_view(
         Some(border),
     );
 
-    // Left toolbar: Home icon button (opens Root hierarchy)
+    // Left toolbar: Create buttons (+E, +B, +S, +L · S13) + Home icon button (opens Root hierarchy)
     let home_w = 28.0;
     let home_x = left_x + left_w - home_w - 6.0;
     let home_y = left_card_y + 4.0;
+    let create_buttons = [
+        (INSPECT_ACTION_CREATE_EMPTY, "+E"),
+        (INSPECT_ACTION_CREATE_BOX, "+B"),
+        (INSPECT_ACTION_CREATE_SPHERE, "+S"),
+        (INSPECT_ACTION_CREATE_LIGHT, "+L"),
+    ];
+    let mut cx = left_x + 6.0;
+    let btn_w = 34.0;
+    for (b_id, lbl) in create_buttons {
+        if cx + btn_w + 4.0 > home_x {
+            break;
+        }
+        let b_fill = if state.hovered_binding == b_id {
+            CONTROL_HOT
+        } else {
+            CONTROL_IDLE
+        };
+        view.push_rect_bound(
+            b_id,
+            LayoutRect::new(cx, home_y, btn_w, TOOL_H - 4.0),
+            layout_color(b_fill),
+            Some(control_payload()),
+            Some(border),
+        );
+        view.push_label_bound(
+            0,
+            LayoutRect::new(cx + 6.0, home_y + 4.0, btn_w - 8.0, 14.0),
+            LabelText::Static(lbl),
+            layout_color(TEXT),
+            label_scale(14.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+        cx += btn_w + 4.0;
+    }
     let home_fill = if state.hovered_binding == INSPECT_ACTION_OPEN_ROOT {
         CONTROL_HOT
     } else if state.hierarchy_root_open {
@@ -1350,11 +1704,29 @@ pub fn build_lens_view(
         let clip = LayoutRect::new(left_x + 2.0, left_body_y, left_w - 4.0, left_body_h);
         view.with_clip(clip, |view| {
             let mut y = left_body_y + 2.0;
-            // Root header line
+            // Root header line (clickable drop target when reparent_pending_child is active · S13)
+            if state.reparent_pending_child.is_some() {
+                let root_fill = if state.hovered_binding == INSPECT_ACTION_REPARENT_ROOT {
+                    CONTROL_HOT
+                } else {
+                    ROW_SELECT
+                };
+                view.push_rect_bound(
+                    INSPECT_ACTION_REPARENT_ROOT,
+                    LayoutRect::new(left_x + 6.0, y, left_w - 12.0, ROW_H - 2.0),
+                    layout_color(root_fill),
+                    Some(control_payload()),
+                    Some(ACCENT.packed()),
+                );
+            }
             view.push_label_bound(
-                0,
+                INSPECT_ACTION_REPARENT_ROOT,
                 LayoutRect::new(left_x + 10.0, y + 4.0, left_w - 20.0, 16.0),
-                LabelText::Static("* Root"),
+                LabelText::Static(if state.reparent_pending_child.is_some() {
+                    "* Root (Drop)"
+                } else {
+                    "* Root"
+                }),
                 layout_color(ACCENT),
                 label_scale(16.0),
                 Some(MSDF_ADVANCE_SCALE),
@@ -1467,9 +1839,76 @@ pub fn build_lens_view(
         Some(border),
     );
 
+    // Right toolbar: Reparent / Save Prefab / Delete (S13)
+    let right_tool_y = right_card_y + 4.0;
+    if selected_entity.is_some() {
+        let gap = 4.0;
+        let avail_w = (right_w - 12.0 - 2.0 * gap).max(60.0);
+        let bw = avail_w / 3.0;
+        let rep_active = state.reparent_pending_child == selected_entity;
+        let tool_btns = [
+            (
+                INSPECT_ACTION_REPARENT_MODE,
+                if rep_active {
+                    "Pick Parent"
+                } else {
+                    "Reparent"
+                },
+                if rep_active {
+                    ROW_SELECT
+                } else if state.hovered_binding == INSPECT_ACTION_REPARENT_MODE {
+                    CONTROL_HOT
+                } else {
+                    CONTROL_IDLE
+                },
+            ),
+            (
+                INSPECT_ACTION_SAVE_PREFAB,
+                "Save Prefab",
+                if state.hovered_binding == INSPECT_ACTION_SAVE_PREFAB {
+                    CONTROL_HOT
+                } else {
+                    CONTROL_IDLE
+                },
+            ),
+            (
+                INSPECT_ACTION_DELETE_NODE,
+                "Delete",
+                if state.hovered_binding == INSPECT_ACTION_DELETE_NODE {
+                    CONTROL_DANGER
+                } else {
+                    CONTROL_IDLE
+                },
+            ),
+        ];
+        for (idx, (b_id, lbl, fill)) in tool_btns.iter().enumerate() {
+            let bx = right_x + 6.0 + (idx as f32) * (bw + gap);
+            view.push_rect_bound(
+                *b_id,
+                LayoutRect::new(bx, right_tool_y, bw, TOOL_H - 4.0),
+                layout_color(*fill),
+                Some(control_payload()),
+                Some(if idx == 2 { DANGER.packed() } else { border }),
+            );
+            view.push_label_bound(
+                0,
+                LayoutRect::new(bx + 6.0, right_tool_y + 4.0, (bw - 10.0).max(8.0), 14.0),
+                LabelText::Static(lbl),
+                layout_color(TEXT),
+                label_scale(13.0),
+                Some(MSDF_ADVANCE_SCALE),
+            );
+        }
+    }
+
     // Right body (above footer)
     let footer_y = right_card_y + right_card_h - FOOTER_H - 4.0;
-    let right_body_y = right_card_y + 4.0;
+    let right_body_y = right_card_y
+        + if selected_entity.is_some() {
+            TOOL_H + 2.0
+        } else {
+            4.0
+        };
     let right_body_h = (footer_y - right_body_y - 4.0).max(0.0);
 
     // Clamp with last frame's content height before painting, so an overshoot never shows a
@@ -1696,10 +2135,40 @@ fn push_inspector_fields(
     }
     y += ROW_H;
 
-    // 2. Active + Position / Rotation / Scale
+    // 2. Active + Position / Rotation / Scale (live world_transforms + active scalar draft · S13)
     let active = resolve_node_active(&frame.scene, pending, entity_id);
-    let rot = [0.0_f64, 0.0, 0.0];
-    let scale = [1.0_f64, 1.0, 1.0];
+    let (mut rot, mut scale) = row_id_for_entity(epoch, entity_id)
+        .and_then(|row_id| {
+            let curr = epoch.snapshots.load_curr();
+            curr.world_transforms.get(row_id as usize).map(|xf| {
+                (
+                    quat_to_euler_deg(xf.rotation),
+                    [xf.scale[0] as f64, xf.scale[1] as f64, xf.scale[2] as f64],
+                )
+            })
+        })
+        .unwrap_or(([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]));
+    if let Some(InspectorDraft::Scalar {
+        entity_id: d_eid,
+        component_id: None,
+        field_id,
+        sub_slot,
+        current_value,
+        ..
+    }) = draft
+    {
+        if *d_eid == entity_id {
+            if *field_id == alchemy_protocol::edit_field_id::ROT_QUAT {
+                if let Some(slot) = rot.get_mut(*sub_slot as usize) {
+                    *slot = *current_value as f64;
+                }
+            } else if let Some(axis) = alchemy_protocol::scale_field_axis(*field_id) {
+                if let Some(slot) = scale.get_mut(axis) {
+                    *slot = *current_value as f64;
+                }
+            }
+        }
+    }
 
     let slot_rows = [
         PropertyRow {
@@ -2213,8 +2682,9 @@ mod tests {
 
         // Light A = comp_slot 0, LIGHT_RANGE = field_idx 2 (0=Kind, 1=Color, 2=Range, 3=SpotAngles).
         let light_a_range = comp_field_binding(0, 2, 0);
+        let epoch = epoch_with_one_row();
         let base = state
-            .scalar_value_for_binding(light_a_range, &frame, &pending)
+            .scalar_value_for_binding(light_a_range, &frame, &pending, &epoch)
             .expect("Light A range");
         assert!(state.apply_scalar_drag_for_binding(light_a_range, &frame, base, 100.0, 50.0));
         // Published SceneStore is never mutated during drag.
@@ -2225,7 +2695,7 @@ mod tests {
             None
         );
         // Release emits SetComponentField targeting only Light A (1001).
-        let action = state.finish_scalar_drag().expect("commit action");
+        let action = state.finish_scalar_drag(&epoch).expect("commit action");
         assert!(matches!(
             action,
             InspectorAction::SetComponentField {
@@ -2333,10 +2803,151 @@ mod tests {
             INSPECT_FIELD_LIGHT_RANGE,
             INSPECT_ACTION_OPEN_ROOT,
             INSPECT_ACTION_CLEAR_HIERARCHY,
+            INSPECT_ACTION_CREATE_EMPTY,
+            INSPECT_ACTION_CREATE_BOX,
+            INSPECT_ACTION_CREATE_SPHERE,
+            INSPECT_ACTION_CREATE_LIGHT,
+            INSPECT_ACTION_DELETE_NODE,
+            INSPECT_ACTION_REPARENT_MODE,
+            INSPECT_ACTION_REPARENT_ROOT,
+            INSPECT_ACTION_SAVE_PREFAB,
             INSPECT_FIELD_NAME,
             INSPECT_FIELD_ACTIVE,
         ] {
             assert_eq!(decode_hierarchy_binding(id), None);
         }
+    }
+
+    #[test]
+    fn s13_crud_ui_create_rename_active_reparent_delete_and_save_prefab() {
+        let epoch = epoch_with_one_row();
+        let pending = PendingEditOverlay::default();
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(10, None));
+        assert!(store.seed_node(20, None));
+        let frame = FrameViewPair::new(None, Arc::new(store));
+
+        let mut state = SpatialLensState {
+            visible: true,
+            hierarchy_root_open: true,
+            selected_entity_id: Some(10),
+            ..Default::default()
+        };
+
+        // 1) Create Empty / Box / Sphere / Light under selected entity 10.
+        let (_, act_e) =
+            state.handle_click_with_frame(INSPECT_ACTION_CREATE_EMPTY, &frame, &pending, &epoch);
+        assert!(matches!(
+            act_e,
+            Some(InspectorAction::CreateNode {
+                parent_entity_id: 10,
+                primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+                attach_light: false,
+                ..
+            })
+        ));
+        let (_, act_b) =
+            state.handle_click_with_frame(INSPECT_ACTION_CREATE_BOX, &frame, &pending, &epoch);
+        assert!(matches!(
+            act_b,
+            Some(InspectorAction::CreateNode {
+                parent_entity_id: 10,
+                primitive_kind: alchemy_protocol::primitive_kind::BOX,
+                attach_light: false,
+                ..
+            })
+        ));
+        let (_, act_s) =
+            state.handle_click_with_frame(INSPECT_ACTION_CREATE_SPHERE, &frame, &pending, &epoch);
+        assert!(matches!(
+            act_s,
+            Some(InspectorAction::CreateNode {
+                parent_entity_id: 10,
+                primitive_kind: alchemy_protocol::primitive_kind::SPHERE,
+                attach_light: false,
+                ..
+            })
+        ));
+        let (_, act_l) =
+            state.handle_click_with_frame(INSPECT_ACTION_CREATE_LIGHT, &frame, &pending, &epoch);
+        assert!(matches!(
+            act_l,
+            Some(InspectorAction::CreateNode {
+                parent_entity_id: 10,
+                primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+                attach_light: true,
+                ..
+            })
+        ));
+
+        // 2) Rename via inline Name field -> finish_name_edit emits SetNodeField(NODE_NAME).
+        let (consumed, _) =
+            state.handle_click_with_frame(INSPECT_FIELD_NAME, &frame, &pending, &epoch);
+        assert!(consumed);
+        assert!(state.is_editing_name());
+        state.on_name_text_input("Lamp");
+        let rename_act = state.finish_name_edit().expect("rename commit");
+        assert_eq!(
+            rename_act,
+            InspectorAction::SetNodeField {
+                entity_id: 10,
+                field_id: alchemy_protocol::edit_field_id::NODE_NAME,
+                value: PropValue::Bytes(b"Lamp".to_vec()),
+            }
+        );
+
+        // 3) Active toggle emits SetNodeField(NODE_ACTIVE, false).
+        let (_, act_active) =
+            state.handle_click_with_frame(INSPECT_FIELD_ACTIVE, &frame, &pending, &epoch);
+        assert_eq!(
+            act_active,
+            Some(InspectorAction::SetNodeField {
+                entity_id: 10,
+                field_id: alchemy_protocol::edit_field_id::NODE_ACTIVE,
+                value: PropValue::Bool(false),
+            })
+        );
+
+        // 4) Reparent mode -> clicking row 1 (entity 20) emits ReparentNode(10 -> 20).
+        let _ =
+            state.handle_click_with_frame(INSPECT_ACTION_REPARENT_MODE, &frame, &pending, &epoch);
+        assert_eq!(state.reparent_pending_child, Some(10));
+        let (_, act_rep) =
+            state.handle_click_with_frame(hierarchy_binding(1), &frame, &pending, &epoch);
+        assert_eq!(
+            act_rep,
+            Some(InspectorAction::ReparentNode {
+                child_entity_id: 10,
+                new_parent_entity_id: 20,
+            })
+        );
+        assert_eq!(state.reparent_pending_child, None);
+
+        // 5) Reparent mode -> clicking * Root emits ReparentNode(10 -> 0).
+        let _ =
+            state.handle_click_with_frame(INSPECT_ACTION_REPARENT_MODE, &frame, &pending, &epoch);
+        let (_, act_rep_root) =
+            state.handle_click_with_frame(INSPECT_ACTION_REPARENT_ROOT, &frame, &pending, &epoch);
+        assert_eq!(
+            act_rep_root,
+            Some(InspectorAction::ReparentNode {
+                child_entity_id: 10,
+                new_parent_entity_id: 0,
+            })
+        );
+
+        // 6) Save Prefab emits SaveSubtreePrefab(10).
+        let (_, act_pref) =
+            state.handle_click_with_frame(INSPECT_ACTION_SAVE_PREFAB, &frame, &pending, &epoch);
+        assert_eq!(
+            act_pref,
+            Some(InspectorAction::SaveSubtreePrefab { root_entity_id: 10 })
+        );
+
+        // 7) Delete emits DeleteNode(10) and clears selection.
+        let (_, act_del) =
+            state.handle_click_with_frame(INSPECT_ACTION_DELETE_NODE, &frame, &pending, &epoch);
+        assert_eq!(act_del, Some(InspectorAction::DeleteNode { entity_id: 10 }));
+        assert_eq!(state.selected_entity_id, None);
     }
 }
