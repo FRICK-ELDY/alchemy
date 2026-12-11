@@ -10,8 +10,8 @@
 //! Non-guarantees: WorldRoot Lens sync / Tear-Off; color on tape; topology-driven draw; TPS/Live camera.
 //! Spatial Hierarchy/Inspector personal panels: see `spatial_lens` (x00ba–x00bd).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -111,39 +111,125 @@ fn interpolate(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-/// One display-frame freeze: same faces + α + packed rows + entity pose cache.
+/// One display-frame freeze: same faces + α + packed rows + dense entity pose lookup.
 ///
 /// Grab / GPU upload / coin color must all read this — not a fresh `Instant::now()`.
 /// Shared as [`Arc`] so readers (per-mesh coin color, Grab list, sync) cheaply clone the pointer.
+/// Buffers are recycled in-place across frames via [`EpochViewState`] double-buffering (S17).
 #[derive(Debug)]
 pub struct DisplayFrame {
     pub faces: Arc<EpochFaces>,
     pub alpha: f32,
     pub prev_rows: Vec<GpuEpochRow>,
     pub curr_rows: Vec<GpuEpochRow>,
-    /// `entity_id` → lerped row (full active pack).
-    pub poses: HashMap<u32, GpuEpochRow>,
+    /// CPU-interpolated rows aligned 1:1 with `curr_rows`.
+    pub lerped_rows: Vec<GpuEpochRow>,
+    /// Sorted `(entity_id, packed_row_index)` dense lookup table (replaces per-frame `HashMap`).
+    pose_index: Vec<(u32, u32)>,
+}
+
+impl DisplayFrame {
+    /// Look up the lerped pose for `entity_id` via binary search on the dense sorted table.
+    #[inline]
+    pub fn pose_for_entity(&self, entity_id: u32) -> Option<&GpuEpochRow> {
+        let idx = self
+            .pose_index
+            .binary_search_by_key(&entity_id, |&(eid, _)| eid)
+            .ok()?;
+        let row_idx = self.pose_index[idx].1 as usize;
+        self.lerped_rows.get(row_idx)
+    }
+}
+
+/// Populate `frame` in place from `faces` + `alpha`, reusing all internal `Vec` capacities.
+///
+/// Returns the number of internal buffers whose capacity grew during this call (0 in steady state).
+fn fill_display_frame_into(
+    frame: &mut DisplayFrame,
+    faces: Arc<EpochFaces>,
+    alpha: f32,
+    scratch_ids: &mut Vec<u32>,
+) -> u64 {
+    let alpha = alpha.clamp(0.0, 1.0);
+    let cap_scratch = scratch_ids.capacity();
+    let cap_prev = frame.prev_rows.capacity();
+    let cap_curr = frame.curr_rows.capacity();
+    let cap_lerped = frame.lerped_rows.capacity();
+    let cap_index = frame.pose_index.capacity();
+
+    aligned_row_ids_into(&faces.prev, &faces.curr, false, scratch_ids);
+    pack_aligned_gpu_faces_into(
+        &faces.prev,
+        &faces.curr,
+        scratch_ids,
+        &mut frame.prev_rows,
+        &mut frame.curr_rows,
+    );
+
+    frame.lerped_rows.clear();
+    frame.pose_index.clear();
+    for (i, (p, c)) in frame
+        .prev_rows
+        .iter()
+        .zip(frame.curr_rows.iter())
+        .enumerate()
+    {
+        let out = lerp_gpu_rows(p, c, alpha);
+        frame.lerped_rows.push(out);
+        if let Some(&eid) = faces.curr.owner_scope.get(out.row_id as usize) {
+            frame.pose_index.push((eid, i as u32));
+        }
+    }
+    frame.pose_index.sort_unstable();
+    // Deterministic last-write-wins deduplication if multiple rows share an `entity_id`
+    // (matches prior `HashMap::insert` semantics).
+    if frame.pose_index.len() > 1 {
+        let mut write = 0usize;
+        for read in 1..frame.pose_index.len() {
+            if frame.pose_index[read].0 == frame.pose_index[write].0 {
+                frame.pose_index[write] = frame.pose_index[read];
+            } else {
+                write += 1;
+                frame.pose_index[write] = frame.pose_index[read];
+            }
+        }
+        frame.pose_index.truncate(write + 1);
+    }
+    frame.faces = faces;
+    frame.alpha = alpha;
+
+    let mut reallocs = 0u64;
+    if scratch_ids.capacity() > cap_scratch {
+        reallocs += 1;
+    }
+    if frame.prev_rows.capacity() > cap_prev {
+        reallocs += 1;
+    }
+    if frame.curr_rows.capacity() > cap_curr {
+        reallocs += 1;
+    }
+    if frame.lerped_rows.capacity() > cap_lerped {
+        reallocs += 1;
+    }
+    if frame.pose_index.capacity() > cap_index {
+        reallocs += 1;
+    }
+    reallocs
 }
 
 /// Build a display-frame snap from one `load_pair` + explicit α (testable pure helper).
 pub fn build_display_frame_with_alpha(faces: Arc<EpochFaces>, alpha: f32) -> Arc<DisplayFrame> {
-    let alpha = alpha.clamp(0.0, 1.0);
-    let ids = aligned_row_ids(&faces.prev, &faces.curr, false);
-    let (prev_rows, curr_rows) = pack_aligned_gpu_faces(&faces.prev, &faces.curr, &ids);
-    let mut poses = HashMap::with_capacity(curr_rows.len());
-    for (p, c) in prev_rows.iter().zip(curr_rows.iter()) {
-        let out = lerp_gpu_rows(p, c, alpha);
-        if let Some(&eid) = faces.curr.owner_scope.get(out.row_id as usize) {
-            poses.insert(eid, out);
-        }
-    }
-    Arc::new(DisplayFrame {
-        faces,
-        alpha,
-        prev_rows,
-        curr_rows,
-        poses,
-    })
+    let mut frame = DisplayFrame {
+        faces: Arc::clone(&faces),
+        alpha: 0.0,
+        prev_rows: Vec::new(),
+        curr_rows: Vec::new(),
+        lerped_rows: Vec::new(),
+        pose_index: Vec::new(),
+    };
+    let mut scratch_ids = Vec::new();
+    let _ = fill_display_frame_into(&mut frame, faces, alpha, &mut scratch_ids);
+    Arc::new(frame)
 }
 
 /// Build a display-frame snap; α from wall-clock publish time (legacy / cold jitter).
@@ -154,6 +240,13 @@ pub fn build_display_frame(faces: Arc<EpochFaces>, now: Instant) -> Arc<DisplayF
         now,
     );
     build_display_frame_with_alpha(faces, alpha)
+}
+
+/// Double-buffered [`DisplayFrame`] pair protected by a single mutex (S17).
+#[derive(Default)]
+struct DisplayFrameSlots {
+    current: Option<Arc<DisplayFrame>>,
+    recycle: Option<Arc<DisplayFrame>>,
 }
 
 /// Owns lock-free snapshots + topology for Hierarchy / X-Ray.
@@ -169,8 +262,12 @@ pub struct EpochViewState {
     pub mvcc: Mutex<MvccFrameMirror>,
     /// `sim_tick` / `host_time_ms` jitter clock (x00aa).
     pub jitter: Mutex<SimJitterState>,
-    /// Frozen display faces/α/poses for the current client frame (x0091).
-    display_frame: Mutex<Option<Arc<DisplayFrame>>>,
+    /// Frozen display faces/α/poses + recycled double-buffer slot (x0091 / S17).
+    display_frame: Mutex<DisplayFrameSlots>,
+    /// Reusable scratch buffer for [`aligned_row_ids_into`] (S17).
+    scratch_row_ids: Mutex<Vec<u32>>,
+    /// Total buffer capacity growths observed inside `begin_display_frame` (S17 telemetry/DoD).
+    display_frame_realloc_count: AtomicU64,
     /// Hierarchy collapse set. Ingest clears tombstoned + freshly allocated row ids
     /// (freelist reuse); [`scrub_hierarchy_collapsed`] also drops non-live ids.
     pub hierarchy_collapsed: Mutex<HashSet<u32>>,
@@ -189,9 +286,17 @@ impl EpochViewState {
             mirror: Mutex::new(EpochFrameMirror::default()),
             mvcc: Mutex::new(MvccFrameMirror::new()),
             jitter: Mutex::new(SimJitterState::default()),
-            display_frame: Mutex::new(None),
+            display_frame: Mutex::new(DisplayFrameSlots::default()),
+            scratch_row_ids: Mutex::new(Vec::new()),
+            display_frame_realloc_count: AtomicU64::new(0),
             hierarchy_collapsed: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Total internal buffer reallocations observed in [`Self::begin_display_frame`] (S17).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn display_frame_realloc_count(&self) -> u64 {
+        self.display_frame_realloc_count.load(Ordering::Relaxed)
     }
 
     /// Prefer sim-tick jitter α when a publish pair exists; else wall-clock Frame period.
@@ -208,12 +313,60 @@ impl EpochViewState {
     }
 
     /// Freeze Prev/Curr + α + pose cache for this display frame (call once at frame start).
+    ///
+    /// Reuses a recycled `Arc<DisplayFrame>` in-place via [`Arc::get_mut`] when uniquely
+    /// owned so steady-state frames incur zero heap allocations (S17).
     pub fn begin_display_frame(&self, now: Instant) {
         let faces = self.snapshots.load_pair();
         let alpha = self.display_alpha(&faces, now);
-        let frame = build_display_frame_with_alpha(faces, alpha);
-        if let Ok(mut slot) = self.display_frame.lock() {
-            *slot = Some(frame);
+
+        let recycled = self
+            .display_frame
+            .lock()
+            .ok()
+            .and_then(|mut slots| slots.recycle.take());
+        let mut frame_arc = match recycled {
+            Some(mut arc) => {
+                if Arc::get_mut(&mut arc).is_some() {
+                    arc
+                } else {
+                    Arc::new(DisplayFrame {
+                        faces: Arc::clone(&faces),
+                        alpha: 0.0,
+                        prev_rows: Vec::new(),
+                        curr_rows: Vec::new(),
+                        lerped_rows: Vec::new(),
+                        pose_index: Vec::new(),
+                    })
+                }
+            }
+            None => Arc::new(DisplayFrame {
+                faces: Arc::clone(&faces),
+                alpha: 0.0,
+                prev_rows: Vec::new(),
+                curr_rows: Vec::new(),
+                lerped_rows: Vec::new(),
+                pose_index: Vec::new(),
+            }),
+        };
+
+        let frame_mut = Arc::get_mut(&mut frame_arc).expect("fresh or uniquely owned DisplayFrame");
+        let reallocs = if let Ok(mut scratch) = self.scratch_row_ids.lock() {
+            fill_display_frame_into(frame_mut, faces, alpha, &mut scratch)
+        } else {
+            let mut scratch = Vec::new();
+            fill_display_frame_into(frame_mut, faces, alpha, &mut scratch)
+        };
+        if reallocs > 0 {
+            self.display_frame_realloc_count
+                .fetch_add(reallocs, Ordering::Relaxed);
+        }
+
+        if let Ok(mut slots) = self.display_frame.lock() {
+            let prev_frame = slots.current.replace(frame_arc);
+            if let Some(old) = prev_frame {
+                slots.recycle = Some(old);
+            }
         }
     }
 
@@ -236,20 +389,20 @@ impl EpochViewState {
             .display_frame
             .lock()
             .ok()
-            .map(|s| s.is_none())
+            .map(|s| s.current.is_none())
             .unwrap_or(true);
         if needs_build {
             let faces = self.snapshots.load_pair();
             let alpha = self.display_alpha(&faces, now);
             let frame = build_display_frame_with_alpha(faces, alpha);
             if let Ok(mut slot) = self.display_frame.lock() {
-                if slot.is_none() {
-                    *slot = Some(frame);
+                if slot.current.is_none() {
+                    slot.current = Some(frame);
                 }
             }
         }
         let slot = self.display_frame.lock().ok()?;
-        Some(f(slot.as_ref()?))
+        Some(f(slot.current.as_ref()?))
     }
 
     /// Cheap [`Arc`] clone of the frozen frame (ensure + clone under one lock).
@@ -258,7 +411,7 @@ impl EpochViewState {
             .display_frame
             .lock()
             .ok()
-            .map(|s| s.is_none())
+            .map(|s| s.current.is_none())
             .unwrap_or(true);
         if needs_build {
             let now = Instant::now();
@@ -266,15 +419,15 @@ impl EpochViewState {
             let alpha = self.display_alpha(&faces, now);
             let frame = build_display_frame_with_alpha(faces, alpha);
             if let Ok(mut slot) = self.display_frame.lock() {
-                if slot.is_none() {
-                    *slot = Some(frame);
+                if slot.current.is_none() {
+                    slot.current = Some(frame);
                 }
             }
         }
         self.display_frame
             .lock()
             .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone))
+            .and_then(|slot| slot.current.as_ref().map(Arc::clone))
     }
 
     pub fn set_xray_row(&self, row: Option<u32>) {
@@ -306,43 +459,47 @@ fn row_is_live(sheet: &EpochSheet, row: u32) -> bool {
 /// Sentinel pack index: vertex shader uses `model_override` instead of `epoch_out`.
 pub const PACK_INDEX_MODEL_OVERRIDE: u32 = u32::MAX;
 
+/// Populate `out` in place with the sorted `row_id` list shared by Prev/Curr packs (S17).
+///
+/// Reuses `out`'s allocation (no `BTreeSet` heap churn). Tombstoned rows are dropped.
+pub fn aligned_row_ids_into(
+    prev: &EpochSheet,
+    curr: &EpochSheet,
+    dirty_only: bool,
+    out: &mut Vec<u32>,
+) {
+    out.clear();
+    if dirty_only {
+        out.extend(prev.iter_dirty_rows().filter(|&r| row_is_live(curr, r)));
+        out.extend(curr.iter_dirty_rows().filter(|&r| row_is_live(curr, r)));
+    } else {
+        out.extend(prev.iter_active_rows().filter(|&r| row_is_live(curr, r)));
+        out.extend(curr.iter_active_rows().filter(|&r| row_is_live(curr, r)));
+    }
+    out.sort_unstable();
+    out.dedup();
+}
+
 /// Sorted `row_id` list shared by Prev/Curr packs so GPU index `i` is the same entity.
 ///
 /// `dirty_only`: union of both sheets' dirty bits (still one aligned id list).
 /// Tombstoned rows are dropped. **Draw path (x0091) uses full active** (`dirty_only=false`).
 pub fn aligned_row_ids(prev: &EpochSheet, curr: &EpochSheet, dirty_only: bool) -> Vec<u32> {
-    let mut ids = BTreeSet::new();
-    if dirty_only {
-        for r in prev.iter_dirty_rows() {
-            ids.insert(r);
-        }
-        for r in curr.iter_dirty_rows() {
-            ids.insert(r);
-        }
-    } else {
-        for r in prev.iter_active_rows() {
-            ids.insert(r);
-        }
-        for r in curr.iter_active_rows() {
-            ids.insert(r);
-        }
-    }
-    ids.into_iter().filter(|&r| row_is_live(curr, r)).collect()
+    let mut ids = Vec::new();
+    aligned_row_ids_into(prev, curr, dirty_only, &mut ids);
+    ids
 }
 
-/// Pack Prev/Curr faces with identical `row_id` order (index-aligned for WGSL mix).
-/// Skips ids that are TOMBSTONE on Curr.
-///
-/// ABA / freelist reuse: if Prev is missing, TOMBSTONE, or generation ≠ Curr,
-/// Prev sample is copied from Curr (no ghost→new entity lerp). Matches x008e
-/// Prev/Curr ABA contract.
-pub fn pack_aligned_gpu_faces(
+/// Pack Prev/Curr faces in place into `prev_rows` / `curr_rows` (reusing allocations · S17).
+pub fn pack_aligned_gpu_faces_into(
     prev: &EpochSheet,
     curr: &EpochSheet,
     row_ids: &[u32],
-) -> (Vec<GpuEpochRow>, Vec<GpuEpochRow>) {
-    let mut prev_rows = Vec::with_capacity(row_ids.len());
-    let mut curr_rows = Vec::with_capacity(row_ids.len());
+    prev_rows: &mut Vec<GpuEpochRow>,
+    curr_rows: &mut Vec<GpuEpochRow>,
+) {
+    prev_rows.clear();
+    curr_rows.clear();
     for &row in row_ids {
         if !row_is_live(curr, row) {
             continue;
@@ -362,6 +519,22 @@ pub fn pack_aligned_gpu_faces(
         prev_rows.push(GpuEpochRow::from_world(row, &pxf));
         curr_rows.push(GpuEpochRow::from_world(row, &cxf));
     }
+}
+
+/// Pack Prev/Curr faces with identical `row_id` order (index-aligned for WGSL mix).
+/// Skips ids that are TOMBSTONE on Curr.
+///
+/// ABA / freelist reuse: if Prev is missing, TOMBSTONE, or generation ≠ Curr,
+/// Prev sample is copied from Curr (no ghost→new entity lerp). Matches x008e
+/// Prev/Curr ABA contract.
+pub fn pack_aligned_gpu_faces(
+    prev: &EpochSheet,
+    curr: &EpochSheet,
+    row_ids: &[u32],
+) -> (Vec<GpuEpochRow>, Vec<GpuEpochRow>) {
+    let mut prev_rows = Vec::with_capacity(row_ids.len());
+    let mut curr_rows = Vec::with_capacity(row_ids.len());
+    pack_aligned_gpu_faces_into(prev, curr, row_ids, &mut prev_rows, &mut curr_rows);
     (prev_rows, curr_rows)
 }
 
@@ -1243,7 +1416,7 @@ mod tests {
             published_at_ns: 0,
         });
         let frame = build_display_frame_with_alpha(faces, 0.25);
-        let pose = frame.poses.get(&7).expect("entity 7");
+        let pose = frame.pose_for_entity(7).expect("entity 7");
         assert!(
             (pose.pos[0] - 5.0).abs() < 1e-5,
             "teleport must snap to Curr even at α=0.25; got {:?}",
@@ -1292,7 +1465,7 @@ mod tests {
             published_at_ns: 1, // published_instant(1) ≈ process_start + 1ns
         });
         let frame = build_display_frame(faces, start);
-        assert!(frame.poses.contains_key(&42));
+        assert!(frame.pose_for_entity(42).is_some());
         assert_eq!(frame.prev_rows.len(), frame.curr_rows.len());
         // α from faces.published_at_ns, not a second load_pair.
         assert!((0.0..=1.0).contains(&frame.alpha));
@@ -1318,5 +1491,49 @@ mod tests {
         assert_eq!(c[0].pos[0], 1.0);
         // Must not lerp from ghost 9.0 → 1.0.
         assert_eq!(p[0].pos[0], 1.0);
+    }
+
+    #[test]
+    fn s17_begin_display_frame_300_steady_frames_zero_reallocs() {
+        let state = EpochViewState::new();
+        {
+            let mut sheet = EpochSheet::with_capacity(64);
+            for i in 0..64u32 {
+                let h = sheet.alloc_row();
+                sheet.owner_scope[h.row_id as usize] = 100 + i;
+                sheet
+                    .set_transform(
+                        h.row_id,
+                        WorldTransformf64::identity_at([i as f64, 0.0, 0.0]),
+                    )
+                    .unwrap();
+            }
+            state
+                .snapshots
+                .publish_arcs(Arc::new(sheet.clone()), Arc::new(sheet), 1);
+        }
+
+        let now = Instant::now();
+        // Warm up both double-buffered DisplayFrame slots (frames 0 and 1).
+        state.begin_display_frame(now);
+        state.begin_display_frame(now);
+
+        let before = state.display_frame_realloc_count();
+        for _ in 0..300 {
+            state.begin_display_frame(now);
+            let snap = state
+                .display_frame_snapshot()
+                .expect("display frame present");
+            assert_eq!(snap.curr_rows.len(), 64);
+            assert!(snap.pose_for_entity(100).is_some());
+            assert!(snap.pose_for_entity(163).is_some());
+            drop(snap);
+        }
+        let after = state.display_frame_realloc_count();
+        assert_eq!(
+            after - before,
+            0,
+            "S17 DoD: 300 steady-state begin_display_frame calls must incur 0 reallocations"
+        );
     }
 }

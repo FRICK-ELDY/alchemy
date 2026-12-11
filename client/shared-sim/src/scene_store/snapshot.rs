@@ -227,4 +227,149 @@ mod tests {
         let client_snap = RoomSnapshot::from_scene_store(&client, 2, 42, [0xAB; 32]);
         assert_eq!(client_snap, room_snap);
     }
+
+    #[test]
+    fn s17_cow_apply_sparse_5000_nodes_10000_components_fast() {
+        let mut store = SceneStore::new();
+        let mut cid = 1u64;
+        for eid in 1..=5_000u32 {
+            assert!(store.seed_node(eid, None));
+            let kind_a = if eid % 2 == 0 {
+                ComponentKind::Material
+            } else {
+                ComponentKind::Logic
+            };
+            assert_eq!(
+                store.apply_sparse(CrdtOp::AttachComponent {
+                    ts: ts(1),
+                    component_id: cid,
+                    owner: eid,
+                    kind: kind_a,
+                }),
+                ApplyOutcome::Applied
+            );
+            cid += 1;
+            let kind_b = if eid <= 8 {
+                ComponentKind::Light
+            } else {
+                ComponentKind::Material
+            };
+            assert_eq!(
+                store.apply_sparse(CrdtOp::AttachComponent {
+                    ts: ts(1),
+                    component_id: cid,
+                    owner: eid,
+                    kind: kind_b,
+                }),
+                ApplyOutcome::Applied
+            );
+            cid += 1;
+        }
+        assert_eq!(store.len(), 5_000);
+        assert_eq!(store.component_count(), 10_000);
+        assert_eq!(store.component_ids_of_kind(ComponentKind::Light).len(), 8);
+
+        let snap = SceneStoreSnapshot::new(store);
+        // Hold a reader snapshot across edits to force COW structural sharing.
+        let reader_gen = snap.load();
+
+        let iters = 100u64;
+        let start = std::time::Instant::now();
+        for i in 0..iters {
+            let outcome = snap.apply_sparse(CrdtOp::SetComponentProperty {
+                ts: ts(10 + i),
+                component_id: 2,
+                prop_key: alchemy_protocol::edit_field_id::LIGHT_RANGE,
+                value: PropValue::F32(10.0 + i as f32),
+            });
+            assert_eq!(outcome, ApplyOutcome::Applied);
+        }
+        let elapsed = start.elapsed();
+        let avg_us = elapsed.as_micros() / iters as u128;
+
+        // Frozen reader still sees original state (no Light range set).
+        assert_eq!(
+            reader_gen.component_property(2, alchemy_protocol::edit_field_id::LIGHT_RANGE),
+            None
+        );
+        // Latest snapshot sees final edit.
+        let latest = snap.load();
+        assert_eq!(
+            latest.component_property(2, alchemy_protocol::edit_field_id::LIGHT_RANGE),
+            Some(&PropValue::F32(10.0 + (iters - 1) as f32))
+        );
+
+        #[cfg(not(debug_assertions))]
+        assert!(
+            avg_us <= 100,
+            "S17 DoD: 1 property edit on 5,000 nodes / 10,000 components must be <= 100 us (got {avg_us} us)"
+        );
+        #[cfg(debug_assertions)]
+        assert!(
+            avg_us <= 5_000,
+            "S17 COW edit should stay well below full-clone cost even in debug (got {avg_us} us)"
+        );
+    }
+
+    #[test]
+    fn s17_components_of_kind_tracks_attach_detach_and_remove() {
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(1, None));
+        assert!(store.seed_node(2, None));
+        assert_eq!(
+            store.apply_sparse(CrdtOp::AttachComponent {
+                ts: ts(1),
+                component_id: 10,
+                owner: 1,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.apply_sparse(CrdtOp::AttachComponent {
+                ts: ts(2),
+                component_id: 20,
+                owner: 2,
+                kind: ComponentKind::Material,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.apply_sparse(CrdtOp::AttachComponent {
+                ts: ts(3),
+                component_id: 30,
+                owner: 2,
+                kind: ComponentKind::Light,
+            }),
+            ApplyOutcome::Applied
+        );
+
+        assert_eq!(store.component_ids_of_kind(ComponentKind::Light), &[10, 30]);
+        assert_eq!(store.component_ids_of_kind(ComponentKind::Material), &[20]);
+        assert!(store.component_ids_of_kind(ComponentKind::Logic).is_empty());
+
+        // Detach removes from kind index.
+        assert_eq!(
+            store.apply_sparse(CrdtOp::DetachComponent {
+                ts: ts(4),
+                component_id: 10,
+            }),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(store.component_ids_of_kind(ComponentKind::Light), &[30]);
+        assert_eq!(
+            store
+                .components_of_kind(ComponentKind::Light)
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec![30]
+        );
+
+        // Removing owner node removes its components from kind index.
+        assert!(store.remove_node_sparse(2));
+        assert!(store.component_ids_of_kind(ComponentKind::Light).is_empty());
+        assert!(store
+            .component_ids_of_kind(ComponentKind::Material)
+            .is_empty());
+    }
 }

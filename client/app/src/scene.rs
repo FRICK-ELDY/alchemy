@@ -1253,8 +1253,7 @@ impl SharedState {
             .epoch
             .with_display_frame(std::time::Instant::now(), |frame| {
                 frame
-                    .poses
-                    .get(&entity_id)
+                    .pose_for_entity(entity_id)
                     .map(|out| entity_pose_from_gpu_row(out, wire))
                     .unwrap_or(wire)
             })
@@ -3837,24 +3836,20 @@ impl SceneGpu {
         let mut shader_kind: u32 = 0;
         let mut metallic: f32 = 0.0;
         let mut roughness: f32 = 0.5;
-        'mat: for &eid in frame.scene.entity_ids() {
-            for comp in frame.scene.entity_components(eid) {
-                if comp.kind == ComponentKind::Material && comp.enabled {
-                    if let Some(PropValue::U32(s)) = comp.property(edit_field_id::MATERIAL_SHADER) {
-                        shader_kind = *s;
-                    }
-                    if let Some(PropValue::F32(m)) = comp.property(edit_field_id::MATERIAL_METALLIC)
-                    {
-                        metallic = *m;
-                    }
-                    if let Some(PropValue::F32(r)) =
-                        comp.property(edit_field_id::MATERIAL_ROUGHNESS)
-                    {
-                        roughness = *r;
-                    }
-                    break 'mat;
-                }
+        for comp in frame.scene.components_of_kind(ComponentKind::Material) {
+            if !comp.enabled || !frame.scene.is_live(comp.owner) {
+                continue;
             }
+            if let Some(PropValue::U32(s)) = comp.property(edit_field_id::MATERIAL_SHADER) {
+                shader_kind = *s;
+            }
+            if let Some(PropValue::F32(m)) = comp.property(edit_field_id::MATERIAL_METALLIC) {
+                metallic = *m;
+            }
+            if let Some(PropValue::F32(r)) = comp.property(edit_field_id::MATERIAL_ROUGHNESS) {
+                roughness = *r;
+            }
+            break;
         }
         self.active_shader_kind = shader_kind;
 
@@ -4320,7 +4315,7 @@ fn resolve_user_root_display_pose(
         return wire;
     }
     frame
-        .and_then(|f| f.poses.get(&local_id))
+        .and_then(|f| f.pose_for_entity(local_id))
         .map(|out| entity_pose_from_gpu_row(out, wire))
         .unwrap_or(wire)
 }

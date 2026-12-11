@@ -31,6 +31,19 @@ pub enum ComponentKind {
 }
 
 impl ComponentKind {
+    /// Total number of registered component kinds (for fixed-size kind-indexed tables · S17).
+    pub const COUNT: usize = 3;
+
+    /// Dense 0-based index into kind-indexed tables (`0..Self::COUNT`).
+    #[inline]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Material => 0,
+            Self::Light => 1,
+            Self::Logic => 2,
+        }
+    }
+
     /// Convert to wire/digest `u16` discriminant.
     #[inline]
     pub const fn as_u16(self) -> u16 {

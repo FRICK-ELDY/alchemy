@@ -174,6 +174,7 @@ pub struct FrameLightsPacker {
     world: WorldLightsUniform,
     punctual: [GpuPunctualLight; MAX_PUNCTUAL_LIGHTS],
     count: usize,
+    last_scanned_components: usize,
 }
 
 impl FrameLightsPacker {
@@ -182,7 +183,15 @@ impl FrameLightsPacker {
             world: WorldLightsUniform::default(),
             punctual: [GpuPunctualLight::default(); MAX_PUNCTUAL_LIGHTS],
             count: 0,
+            last_scanned_components: 0,
         }
+    }
+
+    /// Number of light components scanned during the most recent [`Self::pack_from_frame`] (S17).
+    #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn last_scanned_components(&self) -> usize {
+        self.last_scanned_components
     }
 
     /// Reset punctual light count for the next frame (zero allocation).
@@ -221,9 +230,11 @@ impl FrameLightsPacker {
     }
 
     /// Pack all live & enabled `Light` components from a frozen [`crate::spatial_lens::FrameViewPair`]
-    /// directly without locking `shared.world` or heap-allocating (S5 · §8.2).
+    /// directly without locking `shared.world` or heap-allocating (S5 · §8.2, S17).
     ///
-    /// Deterministic order: `SceneStore::entity_ids()` ascending → `entity_components()` attach order.
+    /// Cost: O(Light components) via [`alchemy_shared_sim::SceneStore::components_of_kind`],
+    /// independent of total entity count.
+    /// Deterministic order: `components_of_kind(Light)` (`ComponentId` ascending).
     /// Punctual lights beyond [`MAX_PUNCTUAL_LIGHTS`] (32) are truncated deterministically.
     #[allow(dead_code)]
     pub fn pack_from_frame(&mut self, frame: &crate::spatial_lens::FrameViewPair) {
@@ -231,10 +242,18 @@ impl FrameLightsPacker {
         use alchemy_shared_sim::{ComponentKind, PropValue};
 
         self.reset_punctual();
+        self.last_scanned_components = 0;
         let mut saw_directional = false;
 
-        for &eid in frame.scene.entity_ids() {
-            let pose = frame.display.as_ref().and_then(|d| d.poses.get(&eid));
+        for rec in frame.scene.components_of_kind(ComponentKind::Light) {
+            self.last_scanned_components += 1;
+            if !rec.enabled || !frame.scene.is_live(rec.owner) {
+                continue;
+            }
+            let pose = frame
+                .display
+                .as_ref()
+                .and_then(|d| d.pose_for_entity(rec.owner));
             let world_pos = pose.map_or([0.0, 2.5, 0.0], |p| p.pos);
             let world_rot = pose.map_or(glam::Quat::IDENTITY, |p| {
                 let q = glam::Quat::from_xyzw(p.rot[0], p.rot[1], p.rot[2], p.rot[3]);
@@ -245,54 +264,49 @@ impl FrameLightsPacker {
                 }
             });
 
-            for rec in frame.scene.entity_components(eid) {
-                if !rec.enabled || rec.kind != ComponentKind::Light {
-                    continue;
-                }
-                let kind_val = match rec.property(edit_field_id::LIGHT_KIND) {
-                    Some(PropValue::U32(k)) => *k,
-                    _ => 1,
-                };
-                let color_rgba = match rec.property(edit_field_id::LIGHT_COLOR_RGBA) {
-                    Some(PropValue::F32x4(c)) => *c,
-                    _ => [1.0, 0.98, 0.94, 1.15],
-                };
-                match kind_val {
-                    0 => {}
-                    1 => {
-                        if !saw_directional {
-                            saw_directional = true;
-                            let dir = (world_rot * glam::Vec3::Y).normalize_or_zero();
-                            let mut w = self.world;
-                            w.dir_direction = [dir.x, dir.y, dir.z, 0.0];
-                            w.dir_color_intensity = color_rgba;
-                            self.set_world(w);
-                        }
+            let kind_val = match rec.property(edit_field_id::LIGHT_KIND) {
+                Some(PropValue::U32(k)) => *k,
+                _ => 1,
+            };
+            let color_rgba = match rec.property(edit_field_id::LIGHT_COLOR_RGBA) {
+                Some(PropValue::F32x4(c)) => *c,
+                _ => [1.0, 0.98, 0.94, 1.15],
+            };
+            match kind_val {
+                0 => {}
+                1 => {
+                    if !saw_directional {
+                        saw_directional = true;
+                        let dir = (world_rot * glam::Vec3::Y).normalize_or_zero();
+                        let mut w = self.world;
+                        w.dir_direction = [dir.x, dir.y, dir.z, 0.0];
+                        w.dir_color_intensity = color_rgba;
+                        self.set_world(w);
                     }
-                    2 | 3 => {
-                        let range = match rec.property(edit_field_id::LIGHT_RANGE) {
-                            Some(PropValue::F32(r)) => *r,
-                            _ => 12.0,
-                        };
-                        let spot_angles = match rec.property(edit_field_id::LIGHT_SPOT_ANGLES) {
-                            Some(PropValue::F32x4(a)) => *a,
-                            _ => [0.92, 0.75, 0.0, 0.0],
-                        };
-                        let emit_dir = (world_rot * glam::Vec3::NEG_Y).normalize_or_zero();
-                        let gpu_kind = if kind_val == 3 {
-                            LIGHT_KIND_SPOT
-                        } else {
-                            LIGHT_KIND_POINT
-                        };
-                        let _ = self.push_punctual(GpuPunctualLight {
-                            pos_range: [world_pos[0], world_pos[1], world_pos[2], range],
-                            color_intensity: color_rgba,
-                            dir_inner_cos: [emit_dir.x, emit_dir.y, emit_dir.z, spot_angles[0]],
-                            params: [gpu_kind, spot_angles[1], -1.0, 0.0],
-                        });
-                    }
-                    _ => {}
                 }
+                2 | 3 => {
+                    let range = match rec.property(edit_field_id::LIGHT_RANGE) {
+                        Some(PropValue::F32(r)) => *r,
+                        _ => 12.0,
+                    };
+                    let spot_angles = match rec.property(edit_field_id::LIGHT_SPOT_ANGLES) {
+                        Some(PropValue::F32x4(a)) => *a,
+                        _ => [0.92, 0.75, 0.0, 0.0],
+                    };
+                    let emit_dir = (world_rot * glam::Vec3::NEG_Y).normalize_or_zero();
+                    let gpu_kind = if kind_val == 3 {
+                        LIGHT_KIND_SPOT
+                    } else {
+                        LIGHT_KIND_POINT
+                    };
+                    let _ = self.push_punctual(GpuPunctualLight {
+                        pos_range: [world_pos[0], world_pos[1], world_pos[2], range],
+                        color_intensity: color_rgba,
+                        dir_inner_cos: [emit_dir.x, emit_dir.y, emit_dir.z, spot_angles[0]],
+                        params: [gpu_kind, spot_angles[1], -1.0, 0.0],
+                    });
+                }
+                _ => {}
             }
         }
     }
@@ -579,5 +593,43 @@ mod tests {
             packer.punctual_buffer_slice()[MAX_PUNCTUAL_LIGHTS - 1].pos_range[3],
             33.0
         );
+    }
+
+    #[test]
+    fn s17_pack_from_frame_scans_only_light_components_on_5000_entities() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+        use std::sync::Arc;
+
+        let mut store = SceneStore::new();
+        for eid in 1..=5_000u32 {
+            assert!(store.seed_node(eid, None));
+            if eid <= 8 {
+                let cid = 10_000 + u64::from(eid);
+                store.apply_sparse(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(1, 1),
+                    component_id: cid,
+                    owner: eid,
+                    kind: ComponentKind::Light,
+                });
+                store.apply_sparse(CrdtOp::SetComponentProperty {
+                    ts: OpTimestamp::new(2, 1),
+                    component_id: cid,
+                    prop_key: edit_field_id::LIGHT_KIND,
+                    value: PropValue::U32(2),
+                });
+            }
+        }
+
+        let frame = crate::spatial_lens::FrameViewPair::new(None, Arc::new(store));
+        let mut packer = FrameLightsPacker::new_default();
+        packer.pack_from_frame(&frame);
+
+        assert_eq!(
+            packer.last_scanned_components(),
+            8,
+            "S17 DoD: pack_from_frame must scan only 8 Light components in a 5,000-entity scene"
+        );
+        assert_eq!(packer.punctual_count(), 8);
     }
 }
