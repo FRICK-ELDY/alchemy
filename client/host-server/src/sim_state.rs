@@ -322,6 +322,171 @@ pub fn quarantine_sim_state(
     Ok(())
 }
 
+/// Complete planned-handover state bundle combining physics (`SimState`), sparse scene
+/// (`RoomSnapshot` + `op_chain_hash`), and Dual-AST runtime state (S20).
+#[derive(Debug, Clone)]
+pub struct PlannedHandoverBundle {
+    pub sim_state: SimState,
+    pub room_snapshot: alchemy_shared_sim::RoomSnapshot,
+    pub duplicate_origins: Vec<alchemy_protocol::SimDuplicateOrigin>,
+    pub dual_ast_state: alchemy_shared_sim::DualAstRuntimeState,
+}
+
+/// Fail-closed quarantine errors for [`PlannedHandoverBundle`] import (S20).
+#[derive(Debug, Clone, PartialEq)]
+pub enum HandoverBundleError {
+    SimState(QuarantineError),
+    OpChainHashMismatch {
+        expected: [u8; 32],
+        actual: [u8; 32],
+    },
+    NonFiniteRoomProp {
+        owner_id: u64,
+        prop_key: u32,
+    },
+    NonFiniteExecPose {
+        entity_id: u32,
+    },
+    InvalidDualAstState {
+        component_id: u64,
+    },
+}
+
+impl std::fmt::Display for HandoverBundleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SimState(e) => write!(f, "handover sim_state quarantine failed: {e}"),
+            Self::OpChainHashMismatch { .. } => {
+                write!(f, "handover room_snapshot op_chain_hash mismatch")
+            }
+            Self::NonFiniteRoomProp { owner_id, prop_key } => {
+                write!(
+                    f,
+                    "handover room_snapshot non-finite prop owner={owner_id} key={prop_key}"
+                )
+            }
+            Self::NonFiniteExecPose { entity_id } => {
+                write!(
+                    f,
+                    "handover room_snapshot non-finite exec_pose entity={entity_id}"
+                )
+            }
+            Self::InvalidDualAstState { component_id } => {
+                write!(
+                    f,
+                    "handover dual_ast invalid runtime state component={component_id}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for HandoverBundleError {}
+
+fn prop_value_is_finite(val: &alchemy_shared_sim::PropValue) -> bool {
+    match val {
+        alchemy_shared_sim::PropValue::F32(v) => v.is_finite(),
+        alchemy_shared_sim::PropValue::F32x3(v) => v.iter().all(|x| x.is_finite()),
+        alchemy_shared_sim::PropValue::F32x4(v) => v.iter().all(|x| x.is_finite()),
+        _ => true,
+    }
+}
+
+/// Export a complete handover bundle from the outgoing host (S20).
+pub fn export_planned_handover_bundle(
+    sim_state: SimState,
+    ledger: &crate::live_edit::LiveEditLedger,
+    dual_ast: &alchemy_shared_sim::DualAstKernel,
+) -> PlannedHandoverBundle {
+    PlannedHandoverBundle {
+        sim_state,
+        room_snapshot: ledger.room_snapshot(),
+        duplicate_origins: ledger.export_duplicate_origins(),
+        dual_ast_state: dual_ast.export_runtime_state(),
+    }
+}
+
+/// Fail-closed quarantine for a received [`PlannedHandoverBundle`] (S20).
+pub fn quarantine_planned_handover_bundle(
+    bundle: &PlannedHandoverBundle,
+    expected_op_chain_hash: Option<[u8; 32]>,
+) -> Result<(), HandoverBundleError> {
+    quarantine_sim_state(&bundle.sim_state, SimStateImportKind::Planned)
+        .map_err(HandoverBundleError::SimState)?;
+
+    if let Some(expected) = expected_op_chain_hash {
+        if bundle.room_snapshot.op_chain_hash != expected {
+            return Err(HandoverBundleError::OpChainHashMismatch {
+                expected,
+                actual: bundle.room_snapshot.op_chain_hash,
+            });
+        }
+    }
+
+    for node in &bundle.room_snapshot.nodes {
+        for (prop_key, val) in &node.props {
+            if !prop_value_is_finite(val) {
+                return Err(HandoverBundleError::NonFiniteRoomProp {
+                    owner_id: u64::from(node.entity_id),
+                    prop_key: *prop_key,
+                });
+            }
+        }
+    }
+    for comp in &bundle.room_snapshot.components {
+        for (prop_key, val) in &comp.props {
+            if !prop_value_is_finite(val) {
+                return Err(HandoverBundleError::NonFiniteRoomProp {
+                    owner_id: comp.component_id,
+                    prop_key: *prop_key,
+                });
+            }
+        }
+    }
+
+    for pose in &bundle.room_snapshot.exec_poses {
+        if !pose.pos.iter().all(|v| v.is_finite())
+            || !pose.rot.iter().all(|v| v.is_finite())
+            || !pose.scale.iter().all(|v| v.is_finite())
+        {
+            return Err(HandoverBundleError::NonFiniteExecPose {
+                entity_id: pose.entity_id,
+            });
+        }
+    }
+
+    for (&cid, st) in &bundle.dual_ast_state.states {
+        if !st.output.is_finite()
+            || !st.timer_accum_sec.is_finite()
+            || st.timer_accum_sec < 0.0
+            || st.last_applied_output.is_some_and(|v| !v.is_finite())
+        {
+            return Err(HandoverBundleError::InvalidDualAstState { component_id: cid });
+        }
+    }
+
+    Ok(())
+}
+
+/// Quarantine and import a [`PlannedHandoverBundle`] into the incoming host (S20).
+pub fn apply_planned_handover_bundle(
+    bundle: PlannedHandoverBundle,
+    expected_op_chain_hash: Option<[u8; 32]>,
+    ledger: &mut crate::live_edit::LiveEditLedger,
+    dual_ast: &mut alchemy_shared_sim::DualAstKernel,
+    canonical_ids: &std::collections::HashSet<u32>,
+) -> Result<SimState, HandoverBundleError> {
+    quarantine_planned_handover_bundle(&bundle, expected_op_chain_hash)?;
+    ledger.restore_from_sim_state(
+        &bundle.room_snapshot,
+        &bundle.duplicate_origins,
+        canonical_ids,
+        &bundle.sim_state.entities,
+    );
+    dual_ast.import_runtime_state(bundle.dual_ast_state);
+    Ok(bundle.sim_state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +638,84 @@ mod tests {
         ));
         state.entities[0].flags = 1; // ALLOCATED-ish non-zero
         assert!(quarantine_sim_state(&state, SimStateImportKind::Planned).is_ok());
+    }
+
+    #[test]
+    fn planned_handover_bundle_preserves_scene_store_dual_ast_and_op_chain_hash_s20() {
+        let mut outgoing_led = crate::live_edit::LiveEditLedger::default();
+        assert!(outgoing_led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Door".into()));
+        assert!(outgoing_led
+            .apply_attach_component(10, 501, alchemy_shared_sim::ComponentKind::Logic)
+            .is_success());
+        let commit = alchemy_protocol::EditCommit {
+            accepted: true,
+            ..Default::default()
+        };
+        let _ = outgoing_led.bump_tip_sign_and_log(commit);
+        let expected_hash = outgoing_led.op_chain_hash;
+
+        let mut outgoing_ast = alchemy_shared_sim::DualAstKernel::new();
+        let mut ast_state = alchemy_shared_sim::DualAstRuntimeState::default();
+        ast_state.states.insert(
+            501,
+            alchemy_shared_sim::NodeRuntimeState {
+                output: 1.0,
+                prev_pulse: 3,
+                timer_accum_sec: 0.42,
+                initialized: true,
+                last_applied_output: Some(1.0),
+            },
+        );
+        outgoing_ast.import_runtime_state(ast_state.clone());
+
+        let mut sim_e = entity(10, 1.5, 0.0);
+        sim_e.flags = 1;
+        let sim_state = SimState {
+            protocol_pin: "pin".into(),
+            room_id: "local".into(),
+            entities: vec![sim_e],
+            ..Default::default()
+        };
+
+        let bundle = export_planned_handover_bundle(sim_state, &outgoing_led, &outgoing_ast);
+
+        // Fail-closed: mismatched op_chain_hash must be rejected.
+        let bad_hash = [0xFF; 32];
+        assert!(matches!(
+            quarantine_planned_handover_bundle(&bundle, Some(bad_hash)),
+            Err(HandoverBundleError::OpChainHashMismatch { .. })
+        ));
+
+        // Fail-closed: non-finite Dual-AST timer must be rejected.
+        let mut corrupt_bundle = bundle.clone();
+        corrupt_bundle
+            .dual_ast_state
+            .states
+            .get_mut(&501)
+            .unwrap()
+            .timer_accum_sec = f32::NAN;
+        assert!(matches!(
+            quarantine_planned_handover_bundle(&corrupt_bundle, Some(expected_hash)),
+            Err(HandoverBundleError::InvalidDualAstState { component_id: 501 })
+        ));
+
+        // Happy path: incoming host restores SceneStore, components, Dual-AST state, and op_chain_hash.
+        let mut incoming_led = crate::live_edit::LiveEditLedger::default();
+        let mut incoming_ast = alchemy_shared_sim::DualAstKernel::new();
+        let canonical = std::collections::HashSet::from([10u32]);
+        let restored_sim = apply_planned_handover_bundle(
+            bundle,
+            Some(expected_hash),
+            &mut incoming_led,
+            &mut incoming_ast,
+            &canonical,
+        )
+        .expect("apply planned handover bundle");
+
+        assert_eq!(restored_sim.entities.len(), 1);
+        assert!(incoming_led.contains_entity(10));
+        assert!(incoming_led.store().component(501).is_some());
+        assert_eq!(incoming_led.op_chain_hash, expected_hash);
+        assert_eq!(incoming_ast.export_runtime_state(), ast_state);
     }
 }

@@ -66,9 +66,11 @@ pub use topology::{
 };
 
 pub use dual_ast::{
-    parse_dsl_text, DslParseError, DualAstKernel, DualAstRuntimeState, LogicCompareOp, LogicEffect,
-    LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp, NodeRuntimeState, MAX_DSL_TEXT_BYTES,
+    parse_dsl_text, DslParseError, DualAstKernel, DualAstRuntimeState, DualAstStepOutput,
+    LogicCompareOp, LogicEffect, LogicGraph, LogicGraphNode, LogicNodeKind, LogicTargetOp,
+    NodeRuntimeState, Ring1DiscreteEffect, VolatileRing2Effect, MAX_DSL_TEXT_BYTES,
     MAX_LOGIC_EFFECTS_PER_TICK, MAX_LOGIC_NODES_PER_TICK, MAX_LOGIC_OPS_PER_TICK,
+    MAX_RING1_WRITES_PER_SEC_PER_COMPONENT,
 };
 pub use ids::{
     entity_id_from_stable_embed, entity_id_from_wire, local_from_entity_id, make_peer_component_id,
