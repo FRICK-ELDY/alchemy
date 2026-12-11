@@ -3736,8 +3736,11 @@ impl SceneGpu {
     }
 
     fn rebuild_draw_bind_groups(&mut self) {
-        self.draw_uniforms
-            .rebuild_bind_group(&self.device, &self.draw_bgl, &self.epoch_buffers.out);
+        self.draw_uniforms.rebuild_bind_group(
+            &self.device,
+            &self.draw_bgl,
+            &self.epoch_buffers.out,
+        );
     }
 
     /// Resolve draw uniforms: epoch pack when mirrored, else CPU `EntityPose` model.
