@@ -6,7 +6,7 @@
 //! Guarantees: draw with caller-supplied view/proj; grabbable boxes from Manifest (x0027);
 //! remote roots in the protocol user_root band (x0015 / x009b);
 //! remounted world GLBs keyed by blake3, drawn at each Manifest mesh entry pose with the matching
-//! GPU asset (multi-GLB; first [`MESH_DRAW_SLOTS`] poses only);
+//! GPU asset (multi-GLB; dynamic draw uniform pool);
 //! [`SharedState::asset_status`] sticky Home overlay for auth asset failure (x0048);
 //! empty shell skips floor+world mesh (MainHub; x007d);
 //! [`SceneGpu::apply_world_mesh_state`] + [`SharedState::pending_world_mesh`] for Manifest remount;
@@ -15,7 +15,7 @@
 //! [`SharedState::begin_display_frame`] freezes α/PrevCurr/pose cache once per frame; Grab /
 //! coin Y / GPU upload / FPS eye / XR floor anchor all read that snap (x002b / x0091 / x0092);
 //! mesh/box/remote draws skip non-finite or runaway display TRS / scale_mul (#314).
-//! Non-guarantees: mesh draw beyond [`MESH_DRAW_SLOTS`]; GET failure auto-retry for the same blake3
+//! Non-guarantees: draw slots beyond [`MAX_DRAW_UNIFORM_CAPACITY`]; GET failure auto-retry for the same blake3
 //! within a session (sticky until Leave / re-Join); color on tape (height gradient uses display Y
 //! when mirrored); healing the underlying sticky pose (skip only); TPS / Live camera modes;
 //! XR swapchain ownership, system_ui layout, avatar GLB.
@@ -53,11 +53,12 @@ pub const LOCAL_USER_ROOT_UNSET: u32 = 0;
 
 /// Sentinel for [`SharedState::last_acked_intent_seq`] before any Room frame ack is observed (#565).
 pub const ACKED_INTENT_SEQ_UNSET: u64 = u64::MAX;
-/// Max cuboid draw UBOs (demo has 9; headroom for Manifest-driven scenes).
-pub const BOX_DRAW_SLOTS: usize = 16;
-/// Max remounted-GLB instances (primary coin + take-out meshes; x006d / x007f).
-/// Match [`BOX_DRAW_SLOTS`] headroom so multi-child Prefab + DemoScene coin fit before clip.
-pub const MESH_DRAW_SLOTS: usize = 16;
+/// Initial dynamic draw uniform pool capacity (grows automatically as needed; S23).
+pub const INITIAL_DRAW_UNIFORM_CAPACITY: usize = 64;
+/// Upper bound on dynamic draw uniform slots per pass (S23).
+pub const MAX_DRAW_UNIFORM_CAPACITY: usize = 65_536;
+/// Multi-GLB download channel capacity headroom (`room.rs`; draw slot cap removed in S23).
+pub const MESH_DRAW_SLOTS: usize = 64;
 /// Default half-extent when Manifest omits per-entity size.
 pub use alchemy_shared_sim::DEFAULT_BOX_HALF_EXTENT as BOX_HALF_EXTENT;
 /// Placeholder size for remote player (meters half-extent).
@@ -2968,24 +2969,20 @@ pub struct SceneGpu {
     pub surface_format: wgpu::TextureFormat,
     /// blake3 → GPU mesh cache (multi-GLB; #354).
     world_meshes: HashMap<String, GpuWorldMesh>,
-    /// Per-entity distance LOD hysteresis state with pass-generation pruning (S16).
-    mesh_lod_state: Mutex<MeshLodCache>,
+    /// Per-entity distance LOD hysteresis state with pass-generation pruning (S16 / S23).
+    mesh_lod_state: MeshLodCache,
     /// MainHub / Leave: skip floor + world GLB draw.
     empty_shell: bool,
     floor_vertex_buffer: wgpu::Buffer,
     floor_index_buffer: wgpu::Buffer,
     floor_index_count: u32,
-    floor_uniform_buffer: wgpu::Buffer,
-    floor_bind_group: wgpu::BindGroup,
-    /// One UBO per mesh instance slot.
-    mesh_uniform_buffers: Vec<wgpu::Buffer>,
-    mesh_bind_groups: Vec<wgpu::BindGroup>,
     box_vertex_buffer: wgpu::Buffer,
     box_index_buffer: wgpu::Buffer,
     box_index_count: u32,
-    /// One uniform+bind group per box slot — wgpu cannot safely rewrite one UBO mid-pass.
-    box_uniform_buffers: Vec<wgpu::Buffer>,
-    box_bind_groups: Vec<wgpu::BindGroup>,
+    /// Dynamic-offset uniform slot pool shared by floor, meshes, boxes, and remotes (S23).
+    draw_uniforms: DrawUniformPool,
+    /// Reusable per-frame pose & draw-list cache populated once per frame in `sync_epoch_gpu` (S23).
+    draw_cache: DrawFrameCache,
     shared: Arc<SharedState>,
     last_pose_log: Instant,
     /// Prev/Curr/Out storage + params for appearance-only interpolate (x0090/x0091).
@@ -3014,11 +3011,8 @@ pub struct SceneGpu {
     frame_lights_gpu: crate::lighting::FrameLightsGpu,
     /// `entity_id` → index in last `epoch_out` pack (full active; x0091).
     epoch_entity_pack: HashMap<u32, u32>,
-    /// Reusable per-frame buffer for active SoftLease co-editing presence outlines (S10).
-    coedit_presence_buf: Mutex<HashMap<u32, crate::soft_lease_hint::CoeditPresenceKind>>,
-    /// Reusable per-pass PBS / Toon box draw buckets (zero per-frame Vec alloc · S18).
-    #[allow(clippy::type_complexity)]
-    box_draw_buckets: Mutex<(Vec<(usize, u32, f32)>, Vec<(usize, u32, f32)>)>,
+    /// Reusable per-frame buffer for active SoftLease co-editing presence outlines (S10 / S23).
+    coedit_presence_buf: HashMap<u32, crate::soft_lease_hint::CoeditPresenceKind>,
 }
 
 impl SceneGpu {
@@ -3042,8 +3036,10 @@ impl SceneGpu {
                     visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<Uniforms>() as u64,
+                        ),
                     },
                     count: None,
                 },
@@ -3461,12 +3457,6 @@ impl SceneGpu {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        let floor_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("floor-uniforms"),
-            size: std::mem::size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         const EPOCH_GPU_INITIAL_CAPACITY: u32 = 64;
         let (epoch_interp_pipeline, epoch_interp_bgl) =
             crate::epoch_view::create_interpolate_pipeline(&device);
@@ -3474,26 +3464,6 @@ impl SceneGpu {
             crate::epoch_view::EpochGpuBuffers::new(&device, EPOCH_GPU_INITIAL_CAPACITY);
         let epoch_interp_bg =
             crate::epoch_view::make_interp_bind_group(&device, &epoch_interp_bgl, &epoch_buffers);
-
-        let mut mesh_uniform_buffers = Vec::with_capacity(MESH_DRAW_SLOTS);
-        let mut mesh_bind_groups = Vec::with_capacity(MESH_DRAW_SLOTS);
-        for i in 0..MESH_DRAW_SLOTS {
-            let buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(&format!("mesh-uniforms-{i}")),
-                size: std::mem::size_of::<Uniforms>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bg = make_draw_bind_group(
-                &device,
-                &bind_group_layout,
-                &buf,
-                &epoch_buffers.out,
-                &format!("mesh-bg-{i}"),
-            );
-            mesh_uniform_buffers.push(buf);
-            mesh_bind_groups.push(bg);
-        }
 
         let (box_verts, box_indices) = unit_cube_mesh();
         let box_vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -3506,32 +3476,12 @@ impl SceneGpu {
             contents: bytemuck::cast_slice(&box_indices),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let mut box_uniform_buffers = Vec::with_capacity(BOX_DRAW_SLOTS);
-        let mut box_bind_groups = Vec::with_capacity(BOX_DRAW_SLOTS);
-        for i in 0..BOX_DRAW_SLOTS {
-            let buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(&format!("box-uniforms-{i}")),
-                size: std::mem::size_of::<Uniforms>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bg = make_draw_bind_group(
-                &device,
-                &bind_group_layout,
-                &buf,
-                &epoch_buffers.out,
-                &format!("box-bg-{i}"),
-            );
-            box_uniform_buffers.push(buf);
-            box_bind_groups.push(bg);
-        }
 
-        let floor_bind_group = make_draw_bind_group(
+        let draw_uniforms = DrawUniformPool::new(
             &device,
             &bind_group_layout,
-            &floor_uniform_buffer,
             &epoch_buffers.out,
-            "floor-bg",
+            INITIAL_DRAW_UNIFORM_CAPACITY,
         );
 
         Ok(Self {
@@ -3540,20 +3490,16 @@ impl SceneGpu {
             pipeline,
             surface_format,
             world_meshes,
-            mesh_lod_state: Mutex::new(MeshLodCache::default()),
+            mesh_lod_state: MeshLodCache::default(),
             empty_shell,
             floor_vertex_buffer,
             floor_index_buffer,
             floor_index_count: floor_indices.len() as u32,
-            floor_uniform_buffer,
-            floor_bind_group,
-            mesh_uniform_buffers,
-            mesh_bind_groups,
             box_vertex_buffer,
             box_index_buffer,
             box_index_count: box_indices.len() as u32,
-            box_uniform_buffers,
-            box_bind_groups,
+            draw_uniforms,
+            draw_cache: DrawFrameCache::default(),
             shared,
             last_pose_log: Instant::now(),
             epoch_buffers,
@@ -3570,8 +3516,7 @@ impl SceneGpu {
             toon_default_bg,
             frame_lights_gpu,
             epoch_entity_pack: HashMap::new(),
-            coedit_presence_buf: Mutex::new(HashMap::new()),
-            box_draw_buckets: Mutex::new((Vec::new(), Vec::new())),
+            coedit_presence_buf: HashMap::new(),
         })
     }
 
@@ -3585,9 +3530,7 @@ impl SceneGpu {
     pub fn apply_world_mesh_state(&mut self, state: &PendingWorldMeshState) {
         if state.empty_shell {
             self.world_meshes.clear();
-            if let Ok(mut lod_state) = self.mesh_lod_state.lock() {
-                lod_state.entries.clear();
-            }
+            self.mesh_lod_state.entries.clear();
             self.empty_shell = true;
             log::info!("SceneGpu world meshes cleared (empty shell)");
             return;
@@ -3597,9 +3540,7 @@ impl SceneGpu {
         self.world_meshes
             .retain(|blake3, _| state.meshes.contains_key(blake3));
         if state.meshes.is_empty() {
-            if let Ok(mut lod_state) = self.mesh_lod_state.lock() {
-                lod_state.entries.clear();
-            }
+            self.mesh_lod_state.entries.clear();
         }
         for (blake3, mesh) in &state.meshes {
             // Skip re-upload when GPU already has this key with matching index_count+radius
@@ -3713,6 +3654,7 @@ impl SceneGpu {
     /// CPU pose cache (Grab/color) and GPU compute both apply the same frozen α —
     /// intentional dual path (no readback). Future MDI / CPU-only draw may drop compute.
     pub fn sync_epoch_gpu(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        self.refresh_draw_pose_cache();
         // Reuse frame-start freeze (Grab/color); only begin here if nothing froze yet.
         let Some(frame) = self.shared.epoch.display_frame_snapshot() else {
             return;
@@ -3754,32 +3696,51 @@ impl SceneGpu {
         }
     }
 
+    /// Snapshot world poses once per frame into reusable scratch buffers so [`Self::draw_world`]
+    /// never locks `shared.world` or allocates per-eye `Vec`s (S23).
+    fn refresh_draw_pose_cache(&mut self) {
+        self.draw_cache.mesh_poses.clear();
+        self.draw_cache.box_poses.clear();
+        self.draw_cache.remote_poses.clear();
+
+        let listed = self.shared.scene_meshes();
+        let box_defs = self.shared.box_defs_snapshot();
+        let local_root = self.shared.local_user_root();
+
+        if let Ok(w) = self.shared.world.lock() {
+            if listed.is_empty() {
+                let mid = self.shared.mesh_entity_id();
+                let id = if mid != 0 { mid } else { MESH_ENTITY_ID };
+                if let Some(&pose) = w.entities.get(&id) {
+                    self.draw_cache.mesh_poses.push((id, String::new(), pose));
+                }
+            } else {
+                for (id, blake3) in listed {
+                    if let Some(&pose) = w.entities.get(&id) {
+                        self.draw_cache.mesh_poses.push((id, blake3, pose));
+                    }
+                }
+            }
+
+            for (&id, &pose) in &w.entities {
+                if let Some(&he) = box_defs.half_extents.get(&id) {
+                    self.draw_cache.box_poses.push((id, pose, he));
+                }
+                if is_user_root_entity(id)
+                    && (local_root == LOCAL_USER_ROOT_UNSET || id != local_root)
+                {
+                    self.draw_cache.remote_poses.push((id, pose));
+                }
+            }
+        }
+    }
+
     fn rebuild_draw_bind_groups(&mut self) {
-        self.floor_bind_group = make_draw_bind_group(
+        self.draw_uniforms.rebuild_bind_group(
             &self.device,
             &self.draw_bgl,
-            &self.floor_uniform_buffer,
             &self.epoch_buffers.out,
-            "floor-bg",
         );
-        for (i, buf) in self.mesh_uniform_buffers.iter().enumerate() {
-            self.mesh_bind_groups[i] = make_draw_bind_group(
-                &self.device,
-                &self.draw_bgl,
-                buf,
-                &self.epoch_buffers.out,
-                &format!("mesh-bg-{i}"),
-            );
-        }
-        for (i, buf) in self.box_uniform_buffers.iter().enumerate() {
-            self.box_bind_groups[i] = make_draw_bind_group(
-                &self.device,
-                &self.draw_bgl,
-                buf,
-                &self.epoch_buffers.out,
-                &format!("box-bg-{i}"),
-            );
-        }
     }
 
     /// Resolve draw uniforms: epoch pack when mirrored, else CPU `EntityPose` model.
@@ -3849,9 +3810,15 @@ impl SceneGpu {
         self.frame_lights_gpu.upload(&self.queue, &lights);
     }
 
+    /// Render the world into `color_view` / `depth_view`.
+    ///
+    /// # Precondition
+    /// Callers must call [`Self::sync_epoch_gpu`] once per displayed frame before calling
+    /// [`Self::draw_world`] (Desktop once; XR once before the eye loop) so `draw_cache` and
+    /// `epoch_buffers` hold the current frame's frozen pose snapshot.
     #[allow(clippy::too_many_arguments)] // render pass bundling; highlight is Desktop-only pad
     pub fn draw_world(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
@@ -3861,6 +3828,202 @@ impl SceneGpu {
         // Desktop aim / held Grab highlight (entity id), if any.
         highlight_entity: Option<u32>,
     ) {
+        let view_proj = proj * view;
+        let view_det = view.determinant();
+        let camera_pos = if view_det.is_finite() && view_det.abs() > 1e-12 {
+            view.inverse().col(3).truncate()
+        } else {
+            Vec3::ZERO
+        };
+
+        let local_actor_id = self.shared.local_actor_id();
+        if let Ok(mut hints) = self.shared.soft_lease_hints.lock() {
+            hints.fill_active_presence(
+                std::time::Instant::now(),
+                local_actor_id,
+                &mut self.coedit_presence_buf,
+            );
+        } else {
+            self.coedit_presence_buf.clear();
+        }
+
+        // Phase 1 (before render pass): pack all uniforms into the dynamic-offset pool with zero
+        // fixed 16-slot cap and zero `shared.world.lock()` inside `draw_world` (S23).
+        self.draw_uniforms.begin_pass();
+        self.draw_cache.mesh_draws.clear();
+        self.draw_cache.pbs_box_draws.clear();
+        self.draw_cache.toon_box_draws.clear();
+        self.draw_cache.remote_draws.clear();
+
+        let floor_offset = if !self.empty_shell {
+            let floor_uniforms =
+                Uniforms::with_model(view_proj, Mat4::IDENTITY, [0.22, 0.24, 0.28, 1.0])
+                    .with_encode_srgb(!self.surface_format.is_srgb())
+                    .with_camera_pos(camera_pos);
+            let floor_off = self.draw_uniforms.push(&floor_uniforms);
+
+            let mesh_tilt = glam::Quat::from_rotation_x(0.25);
+            self.mesh_lod_state.pass_gen = self.mesh_lod_state.pass_gen.wrapping_add(1);
+            let pass_gen = self.mesh_lod_state.pass_gen;
+
+            for (pose_idx, &(id, ref blake3, wire)) in self.draw_cache.mesh_poses.iter().enumerate()
+            {
+                let Some(gpu_mesh) = self.world_meshes.get(blake3.as_str()) else {
+                    continue;
+                };
+                if gpu_mesh.index_count == 0 {
+                    continue;
+                }
+                let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
+                if !display.is_draw_safe() {
+                    continue;
+                }
+                let dist_m = Vec3::new(display.x, display.y, display.z).distance(camera_pos);
+                let entry = self.mesh_lod_state.entries.entry(id).or_default();
+                let lod = crate::asset_decode_budget::select_mesh_lod(dist_m, entry.0);
+                *entry = (lod, pass_gen);
+                let use_proxy_box = lod == crate::asset_decode_budget::MeshLodLevel::ProxyBox;
+                let visual_scale = if use_proxy_box {
+                    alchemy_shared_sim::PHYS_BALL_RADIUS * 1.9
+                } else {
+                    (alchemy_shared_sim::PHYS_BALL_RADIUS * 0.95 / gpu_mesh.radius.max(1e-3))
+                        .clamp(0.02, 4.0)
+                };
+                let scale_mul = Vec3::splat(visual_scale);
+                if !scale_mul_draw_safe(scale_mul) {
+                    continue;
+                }
+                let mesh_color = if !use_proxy_box && gpu_mesh.base_color_bg.is_some() {
+                    [1.0, 1.0, 1.0, 1.0]
+                } else {
+                    let height_t = (display.y / 5.0).clamp(0.0, 1.0);
+                    [
+                        (0.95 * height_t + 0.15).min(1.0),
+                        (0.75 * (1.0 - height_t) + 0.25).min(1.0),
+                        0.2,
+                        1.0,
+                    ]
+                };
+                let presence_mode =
+                    presence_outline_mode(self.coedit_presence_buf.get(&id).copied());
+                let mesh_uniforms = self
+                    .draw_uniforms_for(
+                        view_proj,
+                        camera_pos,
+                        id,
+                        display,
+                        pred_override,
+                        scale_mul,
+                        mesh_tilt,
+                        mesh_color,
+                    )
+                    .with_presence_outline(presence_mode);
+                let Some(uniform_offset) = self.draw_uniforms.push(&mesh_uniforms) else {
+                    break;
+                };
+                let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
+                self.draw_cache.mesh_draws.push(PreparedMeshDraw {
+                    pose_idx,
+                    uniform_offset,
+                    entity_is_toon,
+                    mat_offset,
+                    use_proxy_box,
+                    presence_mode,
+                });
+            }
+            self.mesh_lod_state
+                .entries
+                .retain(|_, (_, gen)| *gen == pass_gen);
+            floor_off
+        } else {
+            None
+        };
+
+        let identity_rot = glam::Quat::IDENTITY;
+        for &(id, wire, he) in &self.draw_cache.box_poses {
+            let scale_mul = Vec3::splat(he * 2.0);
+            let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
+            if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
+                continue;
+            }
+            let mut color = wire.color();
+            if highlight_entity == Some(id) {
+                color = [
+                    (color[0] * 0.35 + 0.65).min(1.0),
+                    (color[1] * 0.35 + 0.65).min(1.0),
+                    (color[2] * 0.35 + 0.65).min(1.0),
+                    1.0,
+                ];
+            }
+            let presence_mode = presence_outline_mode(self.coedit_presence_buf.get(&id).copied());
+            let box_uniforms = self
+                .draw_uniforms_for(
+                    view_proj,
+                    camera_pos,
+                    id,
+                    display,
+                    pred_override,
+                    scale_mul,
+                    identity_rot,
+                    color,
+                )
+                .with_presence_outline(presence_mode);
+            let Some(uniform_offset) = self.draw_uniforms.push(&box_uniforms) else {
+                break;
+            };
+            let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
+            if entity_is_toon {
+                self.draw_cache
+                    .toon_box_draws
+                    .push((uniform_offset, mat_offset, presence_mode));
+            } else {
+                self.draw_cache
+                    .pbs_box_draws
+                    .push((uniform_offset, mat_offset, presence_mode));
+            }
+        }
+
+        // Personal-space fade (x0152): the viewer is the display-frame eye of local user_root.
+        let eye = self.shared.user_root_pose().position();
+        for &(id, pose) in &self.draw_cache.remote_poses {
+            let scale_mul = Vec3::splat(REMOTE_ROOT_HALF_EXTENT * 2.0);
+            let (display, pred_override) = self.shared.display_pose_for_draw(id, pose);
+            if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
+                continue;
+            }
+            let opacity = self
+                .shared
+                .avatar_opacity(id, (display.position() - eye).length());
+            if opacity <= 0.0 {
+                continue;
+            }
+            let box_uniforms = self
+                .draw_uniforms_for(
+                    view_proj,
+                    camera_pos,
+                    id,
+                    display,
+                    pred_override,
+                    scale_mul,
+                    identity_rot,
+                    display.color(),
+                )
+                .with_opacity(opacity);
+            let Some(uniform_offset) = self.draw_uniforms.push(&box_uniforms) else {
+                break;
+            };
+            self.draw_cache.remote_draws.push(uniform_offset);
+        }
+
+        // Single batched upload (auto-growing GPU buffer when slot_count > capacity).
+        self.draw_uniforms.upload(
+            &self.device,
+            &self.queue,
+            &self.draw_bgl,
+            &self.epoch_buffers.out,
+        );
+
+        // Phase 2: render pass reading the single dynamic-offset uniform bind group.
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene-pass"),
@@ -3886,166 +4049,29 @@ impl SceneGpu {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(2, &self.frame_lights_gpu.bind_group, &[]);
 
-            let view_proj = proj * view;
-            let view_det = view.determinant();
-            let camera_pos = if view_det.is_finite() && view_det.abs() > 1e-12 {
-                view.inverse().col(3).truncate()
-            } else {
-                Vec3::ZERO
-            };
-
-            let local_actor_id = self.shared.local_actor_id();
-            let mut coedit_presence = self
-                .coedit_presence_buf
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if let Ok(mut hints) = self.shared.soft_lease_hints.lock() {
-                hints.fill_active_presence(
-                    std::time::Instant::now(),
-                    local_actor_id,
-                    &mut coedit_presence,
-                );
-            } else {
-                coedit_presence.clear();
-            }
-
-            // MainHub / Leave empty shell: clear color only (no floor / world mesh; x007d).
-            if !self.empty_shell {
-                let floor_uniforms =
-                    Uniforms::with_model(view_proj, Mat4::IDENTITY, [0.22, 0.24, 0.28, 1.0])
-                        .with_encode_srgb(!self.surface_format.is_srgb())
-                        .with_camera_pos(camera_pos);
-                self.queue.write_buffer(
-                    &self.floor_uniform_buffer,
-                    0,
-                    bytemuck::bytes_of(&floor_uniforms),
-                );
-                pass.set_bind_group(0, &self.floor_bind_group, &[]);
+            if let Some(floor_off) = floor_offset {
+                pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[floor_off]);
                 pass.set_bind_group(1, &self.default_white_bg, &[0]);
                 pass.set_vertex_buffer(0, self.floor_vertex_buffer.slice(..));
                 pass.set_index_buffer(self.floor_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.floor_index_count, 0, 0..1);
 
-                // Per-entity blake3 → GPU cache (#354 multi-GLB).
-                let mesh_entries: Vec<(u32, String)> = {
-                    let listed = self.shared.scene_meshes();
-                    if listed.is_empty() {
-                        // Boot / no Manifest mesh list yet: primary id with anonymous GPU key.
-                        let mid = self.shared.mesh_entity_id();
-                        let id = if mid != 0 { mid } else { MESH_ENTITY_ID };
-                        vec![(id, String::new())]
-                    } else {
-                        listed
-                    }
-                };
-                let poses: Vec<(u32, String, EntityPose)> = self
-                    .shared
-                    .world
-                    .lock()
-                    .ok()
-                    .map(|w| {
-                        mesh_entries
-                            .into_iter()
-                            .filter_map(|(id, blake3)| {
-                                w.entities.get(&id).copied().map(|p| (id, blake3, p))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let mesh_tilt = glam::Quat::from_rotation_x(0.25);
-                // S16: lock mesh_lod_state once per pass and track visibility via generation counter (zero per-pass HashSet alloc).
-                let mut lod_guard = self.mesh_lod_state.lock().ok();
-                let pass_gen = if let Some(ref mut state) = lod_guard {
-                    state.pass_gen = state.pass_gen.wrapping_add(1);
-                    state.pass_gen
-                } else {
-                    0
-                };
-                let mut slot = 0usize;
-                for (id, blake3, wire) in poses {
-                    if slot >= MESH_DRAW_SLOTS {
-                        break;
-                    }
-                    let Some(gpu_mesh) = self.world_meshes.get(&blake3) else {
+                for draw in &self.draw_cache.mesh_draws {
+                    let (_, ref blake3, _) = self.draw_cache.mesh_poses[draw.pose_idx];
+                    let Some(gpu_mesh) = self.world_meshes.get(blake3.as_str()) else {
                         continue;
                     };
-                    if gpu_mesh.index_count == 0 {
-                        continue;
-                    }
-                    // Mesh asset tilt stays client-local; TRS from display (Epoch or local pred).
-                    // Height gradient uses display Y so color tracks the visible pose.
-                    let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
-                    if !display.is_draw_safe() {
-                        continue;
-                    }
-                    let dist_m = Vec3::new(display.x, display.y, display.z).distance(camera_pos);
-                    let lod = if let Some(ref mut state) = lod_guard {
-                        let entry = state.entries.entry(id).or_default();
-                        let next = crate::asset_decode_budget::select_mesh_lod(dist_m, entry.0);
-                        *entry = (next, pass_gen);
-                        next
-                    } else {
-                        crate::asset_decode_budget::select_mesh_lod(
-                            dist_m,
-                            crate::asset_decode_budget::MeshLodLevel::Full,
-                        )
-                    };
-                    let use_proxy_box = lod == crate::asset_decode_budget::MeshLodLevel::ProxyBox;
-                    // ProxyBox uses unit cube (side 1.0), so match target visual diameter directly
-                    // instead of dividing by `gpu_mesh.radius`.
-                    let visual_scale = if use_proxy_box {
-                        alchemy_shared_sim::PHYS_BALL_RADIUS * 1.9
-                    } else {
-                        (alchemy_shared_sim::PHYS_BALL_RADIUS * 0.95 / gpu_mesh.radius.max(1e-3))
-                            .clamp(0.02, 4.0)
-                    };
-                    let scale_mul = Vec3::splat(visual_scale);
-                    if !scale_mul_draw_safe(scale_mul) {
-                        continue;
-                    }
-                    let mesh_color = if !use_proxy_box && gpu_mesh.base_color_bg.is_some() {
-                        // Textured meshes use neutral white tint so baseColorTexture stays faithful.
-                        [1.0, 1.0, 1.0, 1.0]
-                    } else {
-                        let height_t = (display.y / 5.0).clamp(0.0, 1.0);
-                        [
-                            (0.95 * height_t + 0.15).min(1.0),
-                            (0.75 * (1.0 - height_t) + 0.25).min(1.0),
-                            0.2,
-                            1.0,
-                        ]
-                    };
-                    let presence_mode = presence_outline_mode(coedit_presence.get(&id).copied());
-                    let mesh_uniforms = self
-                        .draw_uniforms_for(
-                            view_proj,
-                            camera_pos,
-                            id,
-                            display,
-                            pred_override,
-                            scale_mul,
-                            mesh_tilt,
-                            mesh_color,
-                        )
-                        .with_presence_outline(presence_mode);
-                    self.queue.write_buffer(
-                        &self.mesh_uniform_buffers[slot],
-                        0,
-                        bytemuck::bytes_of(&mesh_uniforms),
-                    );
-                    let (entity_is_toon, mat_offset) =
-                        self.material_table.resolve_entity_offset(id);
-                    pass.set_pipeline(if entity_is_toon {
+                    pass.set_pipeline(if draw.entity_is_toon {
                         &self.toon_pipeline
                     } else {
                         &self.pipeline
                     });
-                    pass.set_bind_group(0, &self.mesh_bind_groups[slot], &[]);
+                    pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[draw.uniform_offset]);
                     pass.set_bind_group(
                         1,
-                        if entity_is_toon {
+                        if draw.entity_is_toon {
                             &self.toon_default_bg
-                        } else if use_proxy_box {
+                        } else if draw.use_proxy_box {
                             &self.default_white_bg
                         } else {
                             gpu_mesh
@@ -4053,9 +4079,9 @@ impl SceneGpu {
                                 .as_ref()
                                 .unwrap_or(&self.default_white_bg)
                         },
-                        &[mat_offset],
+                        &[draw.mat_offset],
                     );
-                    let draw_index_count = if use_proxy_box {
+                    let draw_index_count = if draw.use_proxy_box {
                         pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
                         pass.set_index_buffer(
                             self.box_index_buffer.slice(..),
@@ -4071,193 +4097,62 @@ impl SceneGpu {
                         gpu_mesh.index_count
                     };
                     pass.draw_indexed(0..draw_index_count, 0, 0..1);
-                    if entity_is_toon || presence_mode > 0.5 {
-                        let outline_offset = if entity_is_toon { mat_offset } else { 0 };
+                    if draw.entity_is_toon || draw.presence_mode > 0.5 {
+                        let outline_offset = if draw.entity_is_toon {
+                            draw.mat_offset
+                        } else {
+                            0
+                        };
                         pass.set_bind_group(1, &self.toon_default_bg, &[outline_offset]);
                         pass.set_pipeline(&self.toon_outline_pipeline);
                         pass.draw_indexed(0..draw_index_count, 0, 0..1);
                     }
-                    slot += 1;
-                }
-                if let Some(ref mut state) = lod_guard {
-                    state.entries.retain(|_, (_, gen)| *gen == pass_gen);
                 }
             }
 
-            // Cuboid boxes (`half_extent > 0`) + remote user_roots: unit cube mesh.
-            // Grab highlight uses `SCENE_FLAG_GRABBABLE`; draw is independent of flags (x0027).
-            // Per-slot UBOs — rewriting one buffer inside the pass would show only the last cube.
-            let local_root = self.shared.local_user_root();
-            type PoseList = Vec<(u32, EntityPose)>;
-            let box_defs = self.shared.box_defs_snapshot();
-            let (boxes, remotes): (PoseList, PoseList) = self
-                .shared
-                .world
-                .lock()
-                .ok()
-                .map(|w| {
-                    let boxes: PoseList = w
-                        .entities
-                        .iter()
-                        .filter(|(id, _)| box_defs.half_extents.contains_key(*id))
-                        .map(|(id, p)| (*id, *p))
-                        .collect();
-                    let remotes: PoseList = w
-                        .entities
-                        .iter()
-                        .filter(|(id, _)| {
-                            is_user_root_entity(**id)
-                                && (local_root == LOCAL_USER_ROOT_UNSET || **id != local_root)
-                        })
-                        .map(|(id, p)| (*id, *p))
-                        .collect();
-                    (boxes, remotes)
-                })
-                .unwrap_or_default();
             pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
             pass.set_index_buffer(self.box_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            // Reserve UBO slots for remotes drawn this frame (wire entity count; local excluded).
-            let remote_reserve = remotes.len().min(BOX_DRAW_SLOTS);
-            let box_slots = BOX_DRAW_SLOTS.saturating_sub(remote_reserve);
-            let identity_rot = glam::Quat::IDENTITY;
-            // S18: partition boxes into PBS / Toon buckets so pipeline switches are minimized (<= 2).
-            let mut buckets_guard = self
-                .box_draw_buckets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let (ref mut pbs_boxes, ref mut toon_boxes) = *buckets_guard;
-            pbs_boxes.clear();
-            toon_boxes.clear();
-            // Slot advances only on accepted draws so skipped unsafe poses do not burn capacity.
-            let mut box_slot = 0usize;
-            for (id, wire) in boxes {
-                if box_slot >= box_slots {
-                    break;
-                }
-                let he = box_defs
-                    .half_extents
-                    .get(&id)
-                    .copied()
-                    .unwrap_or(BOX_HALF_EXTENT);
-                let scale_mul = Vec3::splat(he * 2.0);
-                let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
-                if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
-                    continue;
-                }
-                let mut color = wire.color();
-                if highlight_entity == Some(id) {
-                    // Brighten so look-aim / Grab target is obvious without a crosshair.
-                    color = [
-                        (color[0] * 0.35 + 0.65).min(1.0),
-                        (color[1] * 0.35 + 0.65).min(1.0),
-                        (color[2] * 0.35 + 0.65).min(1.0),
-                        1.0,
-                    ];
-                }
-                let presence_mode = presence_outline_mode(coedit_presence.get(&id).copied());
-                let box_uniforms = self
-                    .draw_uniforms_for(
-                        view_proj,
-                        camera_pos,
-                        id,
-                        display,
-                        pred_override,
-                        scale_mul,
-                        identity_rot,
-                        color,
-                    )
-                    .with_presence_outline(presence_mode);
-                self.queue.write_buffer(
-                    &self.box_uniform_buffers[box_slot],
-                    0,
-                    bytemuck::bytes_of(&box_uniforms),
-                );
-                let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
-                if entity_is_toon {
-                    toon_boxes.push((box_slot, mat_offset, presence_mode));
-                } else {
-                    pbs_boxes.push((box_slot, mat_offset, presence_mode));
-                }
-                box_slot += 1;
-            }
-            if !pbs_boxes.is_empty() {
+            if !self.draw_cache.pbs_box_draws.is_empty() {
                 pass.set_pipeline(&self.pipeline);
-                for &(slot_idx, mat_offset, _) in pbs_boxes.iter() {
-                    pass.set_bind_group(0, &self.box_bind_groups[slot_idx], &[]);
+                for &(uniform_offset, mat_offset, _) in &self.draw_cache.pbs_box_draws {
+                    pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
                     pass.set_bind_group(1, &self.default_white_bg, &[mat_offset]);
                     pass.draw_indexed(0..self.box_index_count, 0, 0..1);
                 }
                 let mut outline_bound = false;
-                for &(slot_idx, _, presence_mode) in pbs_boxes.iter() {
+                for &(uniform_offset, _, presence_mode) in &self.draw_cache.pbs_box_draws {
                     if presence_mode > 0.5 {
                         if !outline_bound {
                             pass.set_pipeline(&self.toon_outline_pipeline);
                             pass.set_bind_group(1, &self.toon_default_bg, &[0]);
                             outline_bound = true;
                         }
-                        pass.set_bind_group(0, &self.box_bind_groups[slot_idx], &[]);
+                        pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
                         pass.draw_indexed(0..self.box_index_count, 0, 0..1);
                     }
                 }
             }
-            if !toon_boxes.is_empty() {
+            if !self.draw_cache.toon_box_draws.is_empty() {
                 pass.set_pipeline(&self.toon_pipeline);
-                for &(slot_idx, mat_offset, _) in toon_boxes.iter() {
-                    pass.set_bind_group(0, &self.box_bind_groups[slot_idx], &[]);
+                for &(uniform_offset, mat_offset, _) in &self.draw_cache.toon_box_draws {
+                    pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
                     pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
                     pass.draw_indexed(0..self.box_index_count, 0, 0..1);
                 }
                 pass.set_pipeline(&self.toon_outline_pipeline);
-                for &(slot_idx, mat_offset, _) in toon_boxes.iter() {
-                    pass.set_bind_group(0, &self.box_bind_groups[slot_idx], &[]);
+                for &(uniform_offset, mat_offset, _) in &self.draw_cache.toon_box_draws {
+                    pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
                     pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
                     pass.draw_indexed(0..self.box_index_count, 0, 0..1);
                 }
             }
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(1, &self.default_white_bg, &[0]);
-            // Remote players: reuse box mesh + last UBO slots.
-            // Display TRS (same gate as boxes) so epoch/prediction match what is drawn.
-            let mut remote_drawn = 0usize;
-            // Personal-space fade (x0152): the viewer is the display-frame eye of local user_root.
-            let eye = self.shared.user_root_pose().position();
-            for (id, pose) in remotes.iter() {
-                if remote_drawn >= remote_reserve {
-                    break;
+            if !self.draw_cache.remote_draws.is_empty() {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(1, &self.default_white_bg, &[0]);
+                for &uniform_offset in &self.draw_cache.remote_draws {
+                    pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
+                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
                 }
-                let scale_mul = Vec3::splat(REMOTE_ROOT_HALF_EXTENT * 2.0);
-                let (display, pred_override) = self.shared.display_pose_for_draw(*id, *pose);
-                if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
-                    continue;
-                }
-                let opacity = self
-                    .shared
-                    .avatar_opacity(*id, (display.position() - eye).length());
-                if opacity <= 0.0 {
-                    // Fully faded (or blocked): nothing to draw, and no slot is burned.
-                    continue;
-                }
-                let slot = BOX_DRAW_SLOTS - 1 - remote_drawn;
-                let box_uniforms = self
-                    .draw_uniforms_for(
-                        view_proj,
-                        camera_pos,
-                        *id,
-                        display,
-                        pred_override,
-                        scale_mul,
-                        identity_rot,
-                        display.color(),
-                    )
-                    .with_opacity(opacity);
-                self.queue.write_buffer(
-                    &self.box_uniform_buffers[slot],
-                    0,
-                    bytemuck::bytes_of(&box_uniforms),
-                );
-                pass.set_bind_group(0, &self.box_bind_groups[slot], &[]);
-                pass.draw_indexed(0..self.box_index_count, 0, 0..1);
-                remote_drawn += 1;
             }
         }
     }
@@ -4464,6 +4359,204 @@ fn entity_pose_from_gpu_row(out: &crate::epoch_view::GpuEpochRow, wire: EntityPo
     }
 }
 
+/// Align `size` up to `alignment` (power of two, minimum 1).
+#[inline]
+pub(crate) fn align_uniform_stride(raw_size: usize, min_alignment: usize) -> u32 {
+    let align = min_alignment.max(1);
+    let rem = raw_size % align;
+    let aligned = if rem == 0 {
+        raw_size
+    } else {
+        raw_size + (align - rem)
+    };
+    aligned as u32
+}
+
+/// Pure CPU staging buffer for dynamic-offset [`Uniforms`] packing (testable without GPU; S23).
+pub(crate) struct DrawUniformStaging {
+    staging: Vec<u8>,
+    stride: u32,
+    slot_count: usize,
+    max_slots: usize,
+}
+
+impl DrawUniformStaging {
+    #[cfg(test)]
+    pub(crate) fn new(min_alignment: usize, initial_capacity: usize) -> Self {
+        Self::with_max_slots(min_alignment, initial_capacity, MAX_DRAW_UNIFORM_CAPACITY)
+    }
+
+    pub(crate) fn with_max_slots(
+        min_alignment: usize,
+        initial_capacity: usize,
+        max_slots: usize,
+    ) -> Self {
+        let stride = align_uniform_stride(std::mem::size_of::<Uniforms>(), min_alignment);
+        let max_slots = max_slots.clamp(1, MAX_DRAW_UNIFORM_CAPACITY);
+        let init = initial_capacity.min(max_slots);
+        Self {
+            staging: Vec::with_capacity(init.saturating_mul(stride as usize)),
+            stride,
+            slot_count: 0,
+            max_slots,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn begin_pass(&mut self) {
+        self.staging.clear();
+        self.slot_count = 0;
+    }
+
+    /// Append one [`Uniforms`] block and return its dynamic byte offset, or `None` if capped.
+    #[inline]
+    pub(crate) fn push(&mut self, uniforms: &Uniforms) -> Option<u32> {
+        if self.slot_count >= self.max_slots {
+            return None;
+        }
+        let slot_idx = self.slot_count;
+        let offset = (slot_idx as u32).checked_mul(self.stride)?;
+        let bytes = bytemuck::bytes_of(uniforms);
+        self.staging.extend_from_slice(bytes);
+        let pad = (self.stride as usize).saturating_sub(bytes.len());
+        if pad > 0 {
+            self.staging.resize(self.staging.len() + pad, 0);
+        }
+        self.slot_count += 1;
+        Some(offset)
+    }
+
+    #[inline]
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slot_count
+    }
+
+    #[inline]
+    pub(crate) fn stride(&self) -> u32 {
+        self.stride
+    }
+
+    #[inline]
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.staging
+    }
+
+    #[inline]
+    #[cfg(test)]
+    pub(crate) fn byte_capacity(&self) -> usize {
+        self.staging.capacity()
+    }
+}
+
+/// Single dynamic-offset uniform buffer + bind group shared across all draws in a pass (S23).
+struct DrawUniformPool {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    staging: DrawUniformStaging,
+    capacity: usize,
+}
+
+impl DrawUniformPool {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        epoch_out: &wgpu::Buffer,
+        initial_capacity: usize,
+    ) -> Self {
+        let limits = device.limits();
+        let min_align = limits.min_uniform_buffer_offset_alignment.max(256) as usize;
+        let stride = align_uniform_stride(std::mem::size_of::<Uniforms>(), min_align);
+        let max_by_device = (limits.max_buffer_size / u64::from(stride))
+            .min(MAX_DRAW_UNIFORM_CAPACITY as u64) as usize;
+        let max_slots = max_by_device.max(1);
+        let cap = initial_capacity.clamp(1, max_slots);
+        let staging = DrawUniformStaging::with_max_slots(min_align, cap, max_slots);
+        let buffer = Self::create_buffer(device, cap, staging.stride());
+        let bind_group =
+            make_draw_bind_group(device, layout, &buffer, epoch_out, "draw-uniforms-pool-bg");
+        Self {
+            buffer,
+            bind_group,
+            staging,
+            capacity: cap,
+        }
+    }
+
+    fn create_buffer(device: &wgpu::Device, capacity: usize, stride: u32) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("draw-uniforms-pool"),
+            size: (capacity as u64) * u64::from(stride),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn rebuild_bind_group(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        epoch_out: &wgpu::Buffer,
+    ) {
+        self.bind_group = make_draw_bind_group(
+            device,
+            layout,
+            &self.buffer,
+            epoch_out,
+            "draw-uniforms-pool-bg",
+        );
+    }
+
+    #[inline]
+    fn begin_pass(&mut self) {
+        self.staging.begin_pass();
+    }
+
+    #[inline]
+    fn push(&mut self, uniforms: &Uniforms) -> Option<u32> {
+        self.staging.push(uniforms)
+    }
+
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        epoch_out: &wgpu::Buffer,
+    ) {
+        let needed = self.staging.slot_count();
+        if needed == 0 {
+            return;
+        }
+        if needed > self.capacity {
+            let new_cap = needed.next_power_of_two().min(self.staging.max_slots);
+            self.buffer = Self::create_buffer(device, new_cap, self.staging.stride());
+            self.capacity = new_cap;
+            self.rebuild_bind_group(device, layout, epoch_out);
+        }
+        queue.write_buffer(&self.buffer, 0, self.staging.bytes());
+    }
+}
+
+struct PreparedMeshDraw {
+    pose_idx: usize,
+    uniform_offset: u32,
+    entity_is_toon: bool,
+    mat_offset: u32,
+    use_proxy_box: bool,
+    presence_mode: f32,
+}
+
+#[derive(Default)]
+struct DrawFrameCache {
+    mesh_poses: Vec<(u32, String, EntityPose)>,
+    box_poses: Vec<(u32, EntityPose, f32)>,
+    remote_poses: Vec<(u32, EntityPose)>,
+    mesh_draws: Vec<PreparedMeshDraw>,
+    pbs_box_draws: Vec<(u32, u32, f32)>,
+    toon_box_draws: Vec<(u32, u32, f32)>,
+    remote_draws: Vec<u32>,
+}
+
 fn make_draw_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -4477,7 +4570,11 @@ fn make_draw_bind_group(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: uniform,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(std::mem::size_of::<Uniforms>() as u64),
+                }),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -5587,5 +5684,78 @@ mod refresh_aead_tests {
             project_render_defs_from_scene_store(&trashed_store, &mut box_defs, &mut scene_meshes);
         assert!(!box_defs.half_extents.contains_key(&100));
         assert!(!box_defs.grabbable.contains(&100));
+    }
+
+    #[test]
+    fn s23_draw_uniform_staging_handles_256_plus_entities_without_cap() {
+        use super::{DrawUniformStaging, Uniforms, INITIAL_DRAW_UNIFORM_CAPACITY};
+        use glam::{Mat4, Vec3};
+
+        let mut staging = DrawUniformStaging::new(256, INITIAL_DRAW_UNIFORM_CAPACITY);
+        let stride = staging.stride();
+        assert_eq!(stride % 256, 0);
+        assert!(stride as usize >= std::mem::size_of::<Uniforms>());
+
+        // Floor (1) + Meshes (64) + Boxes (256) + Remotes (16) = 337 slots (> old 16-slot cap).
+        let total = 1 + 64 + 256 + 16;
+        let mut offsets = Vec::with_capacity(total);
+        for i in 0..total {
+            let u = Uniforms::with_model(
+                Mat4::IDENTITY,
+                Mat4::from_translation(Vec3::new(i as f32, 0.0, 0.0)),
+                [1.0, 1.0, 1.0, 1.0],
+            );
+            let off = staging.push(&u).expect("slot within dynamic pool limit");
+            assert_eq!(off, (i as u32) * stride);
+            offsets.push(off);
+        }
+        assert_eq!(staging.slot_count(), total);
+        assert_eq!(staging.bytes().len(), total * (stride as usize));
+        assert_eq!(offsets.len(), total);
+    }
+
+    #[test]
+    fn s23_draw_uniform_staging_reuses_buffer_zero_realloc_in_steady_state() {
+        use super::{DrawUniformStaging, Uniforms, INITIAL_DRAW_UNIFORM_CAPACITY};
+        use glam::Mat4;
+
+        let mut staging = DrawUniformStaging::new(256, INITIAL_DRAW_UNIFORM_CAPACITY);
+        let u = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0, 1.0, 1.0, 1.0]);
+
+        // Frame 1: grow beyond initial 64 capacity to 256 slots.
+        staging.begin_pass();
+        for _ in 0..256 {
+            assert!(staging.push(&u).is_some());
+        }
+        let cap_after_warmup = staging.byte_capacity();
+
+        // Steady state: 10 frames of 256 slots must not reallocate.
+        for _ in 0..10 {
+            staging.begin_pass();
+            for _ in 0..256 {
+                assert!(staging.push(&u).is_some());
+            }
+            assert_eq!(staging.byte_capacity(), cap_after_warmup);
+        }
+    }
+
+    #[test]
+    fn s23_draw_uniform_staging_enforces_max_slots_and_custom_alignment() {
+        use super::{align_uniform_stride, DrawUniformStaging, Uniforms};
+        use glam::Mat4;
+
+        let stride_512 = align_uniform_stride(std::mem::size_of::<Uniforms>(), 512);
+        assert_eq!(stride_512 % 512, 0);
+        assert!(stride_512 as usize >= std::mem::size_of::<Uniforms>());
+
+        let mut staging = DrawUniformStaging::with_max_slots(512, 2, 3);
+        let u = Uniforms::with_model(Mat4::IDENTITY, Mat4::IDENTITY, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(staging.push(&u), Some(0));
+        assert_eq!(staging.push(&u), Some(stride_512));
+        assert_eq!(staging.push(&u), Some(stride_512 * 2));
+        let len_at_cap = staging.bytes().len();
+        assert_eq!(staging.push(&u), None);
+        assert_eq!(staging.slot_count(), 3);
+        assert_eq!(staging.bytes().len(), len_at_cap);
     }
 }
