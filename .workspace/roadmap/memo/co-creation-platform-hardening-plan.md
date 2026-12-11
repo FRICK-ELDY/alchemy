@@ -197,3 +197,9 @@
 | 複数ピアの同時コンポーネント追加で `ComponentId` が衝突せず、永続フォーマットが `StableUuid` 共存へ移行できること | オフライン長期分岐の自動 3-way マージ UI（Spatial VCS の別スライス） |
 | Dual-AST の 60Hz 連続駆動が Ring 1 CRDT を溢れさせず、計画的 Host Handover で疎状態・Dual-AST 状態が欠落なく継承されること | ホスト端末の完全突然死（クラッシュ直前の未配信ローカル状態）の 0 ロス復元 |
 | シミュレーション・SceneStore・Spatial Lens・Undo・パッカ層がネイティブ依存ゼロで `wasm32-unknown-unknown` ビルドを常時通過すること | ブラウザ単体での完全動作（WebTransport ブリッジ・WebXR セッション実装自体は S21 の後に W1〜W4 として着手） |
+
+---
+
+**S17〜S22 実装状況と後続の締め直し計画（2026-12-11）**:
+- S17（PR [#621](https://github.com/FRICK-ELDY/alchemy/pull/621)）〜 S22（PR [#626](https://github.com/FRICK-ELDY/alchemy/pull/626)）のコア実装は `main` へマージ済み。
+- ただし実コード再評価で、描画スロット `16` 上限・Spatial Lens CJK 描画の未結線・`PlannedHandoverBundle` のワイヤ未接続・ホスト物理三重管理・`client-core` の実質未移設が判明した。これらは [`co-creation-platform-consolidation-plan.md`](co-creation-platform-consolidation-plan.md)（S23〜S28）へ切り出して管理する。
