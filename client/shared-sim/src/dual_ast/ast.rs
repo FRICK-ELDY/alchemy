@@ -35,6 +35,12 @@ pub enum LogicNodeKind {
     Variable = 2,
     Branch = 3,
     Driver = 4,
+    /// Linear interpolation: clamps upstream `t ∈ [0, 1]` and outputs `value_a + (value_b - value_a) * t` (S28).
+    MathLerp = 5,
+    /// Addition: outputs `upstream + value_a` (or `value_a + value_b` when no upstream · S28).
+    MathAdd = 6,
+    /// Multiplication: outputs `upstream * value_a` (or `value_a * value_b` when no upstream · S28).
+    MathMul = 7,
 }
 
 impl LogicNodeKind {
@@ -46,6 +52,9 @@ impl LogicNodeKind {
             2 => Some(Self::Variable),
             3 => Some(Self::Branch),
             4 => Some(Self::Driver),
+            5 => Some(Self::MathLerp),
+            6 => Some(Self::MathAdd),
+            7 => Some(Self::MathMul),
             _ => None,
         }
     }
@@ -58,6 +67,9 @@ impl LogicNodeKind {
             Self::Variable => "Variable",
             Self::Branch => "Branch",
             Self::Driver => "Driver",
+            Self::MathLerp => "MathLerp",
+            Self::MathAdd => "MathAdd",
+            Self::MathMul => "MathMul",
         }
     }
 
@@ -68,6 +80,9 @@ impl LogicNodeKind {
             "Variable" => Some(Self::Variable),
             "Branch" => Some(Self::Branch),
             "Driver" => Some(Self::Driver),
+            "MathLerp" => Some(Self::MathLerp),
+            "MathAdd" => Some(Self::MathAdd),
+            "MathMul" => Some(Self::MathMul),
             _ => None,
         }
     }
@@ -85,6 +100,8 @@ pub enum LogicTargetOp {
     RotateDoorYaw = 4,
     SetNodeActive = 5,
     ToggleVariable = 6,
+    /// Generic registry-validated F32 component field write (`target_component`, field id = `value_b as u32` · S28).
+    SetComponentFieldF32 = 7,
 }
 
 impl LogicTargetOp {
@@ -98,6 +115,7 @@ impl LogicTargetOp {
             4 => Some(Self::RotateDoorYaw),
             5 => Some(Self::SetNodeActive),
             6 => Some(Self::ToggleVariable),
+            7 => Some(Self::SetComponentFieldF32),
             _ => None,
         }
     }
@@ -112,6 +130,7 @@ impl LogicTargetOp {
             Self::RotateDoorYaw => "RotateDoorYaw",
             Self::SetNodeActive => "SetNodeActive",
             Self::ToggleVariable => "ToggleVariable",
+            Self::SetComponentFieldF32 => "SetComponentFieldF32",
         }
     }
 
@@ -124,6 +143,7 @@ impl LogicTargetOp {
             "RotateDoorYaw" => Some(Self::RotateDoorYaw),
             "SetNodeActive" => Some(Self::SetNodeActive),
             "ToggleVariable" => Some(Self::ToggleVariable),
+            "SetComponentFieldF32" => Some(Self::SetComponentFieldF32),
             _ => None,
         }
     }

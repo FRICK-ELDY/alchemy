@@ -314,11 +314,11 @@ fn validate_spot_angles(v: &PropValue) -> bool {
 }
 
 fn validate_logic_kind(v: &PropValue) -> bool {
-    matches!(v, PropValue::U32(k) if *k <= 4)
+    matches!(v, PropValue::U32(k) if *k <= 7)
 }
 
 fn validate_logic_target_op(v: &PropValue) -> bool {
-    matches!(v, PropValue::U32(k) if *k <= 6)
+    matches!(v, PropValue::U32(k) if *k <= 7)
 }
 
 fn validate_logic_compare_op(v: &PropValue) -> bool {
@@ -501,7 +501,9 @@ pub static LIGHT_FIELD_SPECS: &[FieldSpec] = &[
     },
 ];
 
-static LOGIC_KIND_LABELS: &[&str] = &["Switch", "Timer", "Variable", "Branch", "Driver"];
+static LOGIC_KIND_LABELS: &[&str] = &[
+    "Switch", "Timer", "Variable", "Branch", "Driver", "MathLerp", "MathAdd", "MathMul",
+];
 static LOGIC_TARGET_OP_LABELS: &[&str] = &[
     "ToggleLight",
     "LightIntensity",
@@ -510,6 +512,7 @@ static LOGIC_TARGET_OP_LABELS: &[&str] = &[
     "RotateDoorYaw",
     "SetNodeActive",
     "ToggleVar",
+    "SetFieldF32",
 ];
 static LOGIC_COMPARE_OP_LABELS: &[&str] = &["Truthy", "Equal", "Greater", "Less", "Not"];
 

@@ -885,3 +885,48 @@ fn s24_spatial_lens_cjk_name_emits_tier2_glyphs() {
         "CJK entity name must emit Tier-2 raster glyph prims when atlas is wired"
     );
 }
+
+#[test]
+fn s28_hierarchy_filter_matches_ascii_cjk_and_entity_id() {
+    let mut store = SceneStore::new();
+    for (id, name) in [
+        (10, "Main_Light"),
+        (20, "照明_メイン"),
+        (30, "Door_Entrance"),
+    ] {
+        assert!(store.seed_node(id, None));
+        let _ = store.apply_sparse(CrdtOp::SetProperty {
+            ts: OpTimestamp::new(1, u64::from(id)),
+            node: id,
+            prop_key: NODE_PROP_NAME,
+            value: PropValue::Bytes(name.as_bytes().to_vec()),
+        });
+    }
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let mut state = SpatialLensState::default();
+
+    // Unfiltered: all 3 rows visible.
+    assert_eq!(state.ensure_hierarchy_cache(&frame).len(), 3);
+
+    // Case-insensitive ASCII substring.
+    state.set_hierarchy_filter("  main_l ");
+    let rows = state.ensure_hierarchy_cache(&frame);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].entity_id, 10);
+
+    // CJK substring.
+    state.set_hierarchy_filter("メイン");
+    let rows = state.ensure_hierarchy_cache(&frame);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].entity_id, 20);
+
+    // Decimal entity ID match.
+    state.set_hierarchy_filter("30");
+    let rows = state.ensure_hierarchy_cache(&frame);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].entity_id, 30);
+
+    // Clear restores all rows.
+    state.clear_hierarchy_filter();
+    assert_eq!(state.ensure_hierarchy_cache(&frame).len(), 3);
+}

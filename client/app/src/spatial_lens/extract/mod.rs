@@ -272,6 +272,9 @@ pub struct SpatialLensState {
     pub hierarchy_root_open: bool,
     pub hierarchy_scroll: usize,
     pub hierarchy_window: usize,
+    /// Case-insensitive substring filter applied to Hierarchy rows (entity name or decimal ID · S28).
+    /// Mutate via [`Self::set_hierarchy_filter`] / [`Self::clear_hierarchy_filter`] so cache invalidation stays consistent.
+    hierarchy_filter: String,
     /// Right-pane vertical scroll offset in px (I-1).
     pub inspector_scroll: f32,
     /// Right-pane content height in px from the last build (scroll upper bound · I-1).
@@ -352,6 +355,7 @@ impl Default for SpatialLensState {
             hierarchy_root_open: false,
             hierarchy_scroll: 0,
             hierarchy_window: 14,
+            hierarchy_filter: String::new(),
             inspector_scroll: 0.0,
             inspector_content_h: 0.0,
             selected_entity_id: None,
@@ -389,6 +393,23 @@ impl SpatialLensState {
         self.lod_level = update_panel_lod(self.world_matrix, eye, self.lod_level);
     }
 
+    /// Update the Hierarchy search filter (invalidates the flattened cache and resets scroll · S28).
+    pub fn set_hierarchy_filter(&mut self, query: &str) {
+        let trimmed = query.trim();
+        if self.hierarchy_filter != trimmed {
+            self.hierarchy_filter.clear();
+            self.hierarchy_filter.push_str(trimmed);
+            self.hierarchy_cache_key = (0, 0, 0);
+            self.hierarchy_scroll = 0;
+        }
+    }
+
+    /// Clear the Hierarchy search filter (S28).
+    #[inline]
+    pub fn clear_hierarchy_filter(&mut self) {
+        self.set_hierarchy_filter("");
+    }
+
     /// Refresh flattened Hierarchy cache only when `frame.scene` generation changed (S7).
     pub fn ensure_hierarchy_cache(&mut self, frame: &FrameViewPair) -> &[HierarchyTreeRow] {
         let key = (
@@ -397,7 +418,31 @@ impl SpatialLensState {
             frame.scene.len(),
         );
         if self.hierarchy_cache_key != key {
-            self.hierarchy_cache = flatten_scene_hierarchy(&frame.scene);
+            let mut rows = flatten_scene_hierarchy(&frame.scene);
+            if !self.hierarchy_filter.is_empty() {
+                let needle = self.hierarchy_filter.to_lowercase();
+                let needle_is_digits = needle.bytes().all(|b| b.is_ascii_digit());
+                let mut id_buf = String::with_capacity(16);
+                rows.retain(|row| {
+                    let name_matches = match frame.scene.property(row.entity_id, NODE_PROP_NAME) {
+                        Some(PropValue::Bytes(b)) => {
+                            std::str::from_utf8(b).is_ok_and(|s| s.to_lowercase().contains(&needle))
+                        }
+                        _ => false,
+                    };
+                    if name_matches {
+                        return true;
+                    }
+                    if !needle_is_digits {
+                        return false;
+                    }
+                    id_buf.clear();
+                    let _ =
+                        std::fmt::Write::write_fmt(&mut id_buf, format_args!("{}", row.entity_id));
+                    id_buf.contains(&needle)
+                });
+            }
+            self.hierarchy_cache = rows;
             self.hierarchy_cache_key = key;
             self.prune_dead_multi_selected(&frame.scene);
         }
@@ -982,6 +1027,7 @@ impl SpatialLensState {
             INSPECT_ACTION_CLEAR_HIERARCHY => {
                 self.hierarchy_root_open = false;
                 self.hierarchy_scroll = 0;
+                self.clear_hierarchy_filter();
                 self.clear_selection(epoch);
                 return (true, None);
             }
