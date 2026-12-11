@@ -179,7 +179,7 @@ impl LiveEditLedger {
     }
 
     #[cfg(test)]
-    fn store_mut(&mut self) -> &mut SceneStore {
+    pub(crate) fn store_mut(&mut self) -> &mut SceneStore {
         &mut self.store
     }
 

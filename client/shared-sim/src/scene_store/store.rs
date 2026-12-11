@@ -199,6 +199,35 @@ impl SceneStore {
         self.nodes.get(entity_id).and_then(|n| n.parent)
     }
 
+    /// Walk ancestors from `entity_id` up to `MAX_PARENT_HOPS` (64) and return the first
+    /// non-empty `EDIT_SCOPE_OWNER_SUB` (S22 subtree partial ACL).
+    ///
+    /// Returns `Err` fail-closed if the ancestor chain exceeds `MAX_PARENT_HOPS` (cycle/corrupt).
+    pub fn effective_edit_scope_owner(
+        &self,
+        entity_id: EntityId,
+    ) -> Result<Option<&str>, &'static str> {
+        const MAX_PARENT_HOPS: usize = 64;
+        let mut cur = Some(entity_id);
+        for _ in 0..=MAX_PARENT_HOPS {
+            let Some(eid) = cur else {
+                return Ok(None);
+            };
+            if let Some(PropValue::Bytes(raw)) =
+                self.property(eid, alchemy_protocol::edit_field_id::EDIT_SCOPE_OWNER_SUB)
+            {
+                let owner = core::str::from_utf8(raw)
+                    .map_err(|_| "invalid utf-8 in EDIT_SCOPE_OWNER_SUB")?;
+                let trimmed = owner.trim();
+                if !trimmed.is_empty() {
+                    return Ok(Some(trimmed));
+                }
+            }
+            cur = self.parent(eid).filter(|&p| !is_trash_entity_id(p));
+        }
+        Err("parent hop limit exceeded")
+    }
+
     /// `true` when the node is present and parented under the virtual trash.
     #[inline]
     pub fn is_trashed(&self, entity_id: EntityId) -> bool {

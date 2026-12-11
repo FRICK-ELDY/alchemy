@@ -507,12 +507,13 @@ impl SpatialLensState {
             }
         };
         for ch in text.chars() {
-            if buf.len() >= MAX_ENTITY_NAME_LEN {
+            if ch.is_control() {
+                continue;
+            }
+            if buf.len() + ch.len_utf8() > MAX_ENTITY_NAME_LEN {
                 break;
             }
-            if ch.is_ascii() && !ch.is_ascii_control() {
-                buf.push(ch);
-            }
+            buf.push(ch);
         }
     }
 
@@ -4146,6 +4147,24 @@ mod tests {
                 component_id: dup_light_cid,
                 enabled: true,
             }]
+        );
+    }
+
+    #[test]
+    fn spatial_lens_name_input_accepts_cjk_utf8_and_emits_set_node_field_s22() {
+        let mut state = SpatialLensState::default();
+        state.visible = true;
+        state.selected_entity_id = Some(42);
+        state.name_editing = true;
+        state.on_name_text_input("照明_メイン");
+        let action = state.finish_name_edit();
+        assert_eq!(
+            action,
+            Some(InspectorAction::SetNodeField {
+                entity_id: 42,
+                field_id: NODE_PROP_NAME,
+                value: PropValue::Bytes("照明_メイン".as_bytes().to_vec()),
+            })
         );
     }
 }

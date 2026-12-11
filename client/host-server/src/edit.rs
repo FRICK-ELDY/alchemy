@@ -365,7 +365,7 @@ fn process_proposal(
             ));
         }
     }
-    let (actor_id, auth_level) = {
+    let (actor_id, editor_sub, auth_level) = {
         let mut table = sessions
             .lock()
             .map_err(|_| anyhow!("SessionTable poisoned"))?;
@@ -390,17 +390,25 @@ fn process_proposal(
                 None,
             ));
         };
-        (actor_id_from_sub(sub), level)
+        (actor_id_from_sub(sub), sub.to_string(), level)
     };
 
-    // S9: Enforce entity protection lock (`SCENE_FLAG_LOCKED`) for non-privileged Co-Editors.
-    if auth_level != crate::session::EditAuthLevel::Privileged
-        && op_blocked_by_protection_lock(&op, live_edit)?
-    {
-        return Ok((
-            Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
-            None,
-        ));
+    // S9 / S22: Enforce entity protection lock (`SCENE_FLAG_LOCKED`) and subtree partial ACL
+    // (`EDIT_SCOPE_OWNER_SUB`) under a single ledger lock for non-privileged Co-Editors.
+    if auth_level != crate::session::EditAuthLevel::Privileged {
+        let blocked = {
+            let led = live_edit
+                .lock()
+                .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+            op_blocked_by_protection_lock_locked(&op, &led)
+                || op_blocked_by_subtree_acl_locked(&op, &led, &editor_sub)
+        };
+        if blocked {
+            return Ok((
+                Some(reject_commit(&proposal, edit_reject::AUTH, reject_rev)),
+                None,
+            ));
+        }
     }
 
     match op {
@@ -465,8 +473,118 @@ fn process_proposal(
     }
 }
 
+/// True when `editor_sub` is permitted to edit `entity_id` under subtree partial ACL (S22).
+///
+/// Host / world owner (`is_host_or_owner = true`) overrides all scopes.
+/// For Co-Editors, walks ancestors up to `MAX_PARENT_HOPS` and requires the nearest
+/// `EDIT_SCOPE_OWNER_SUB` (if any) to match `editor_sub` (fail-closed on cycle/overflow).
+pub fn subtree_acl_allows(
+    store: &alchemy_shared_sim::SceneStore,
+    entity_id: u32,
+    editor_sub: &str,
+    is_host_or_owner: bool,
+) -> bool {
+    if is_host_or_owner {
+        return true;
+    }
+    match store.effective_edit_scope_owner(entity_id) {
+        Ok(None) => true,
+        Ok(Some(owner_sub)) => owner_sub == editor_sub,
+        Err(_) => false,
+    }
+}
+
+/// True when a non-privileged Co-Editor op violates subtree partial ACL (`EDIT_SCOPE_OWNER_SUB` · S22).
+#[cfg(test)]
+fn op_blocked_by_subtree_acl(
+    op: &OpKind,
+    live_edit: &SharedLiveEdit,
+    editor_sub: &str,
+) -> Result<bool> {
+    let led = live_edit
+        .lock()
+        .map_err(|_| anyhow!("LiveEditLedger poisoned"))?;
+    Ok(op_blocked_by_subtree_acl_locked(op, &led, editor_sub))
+}
+
+fn op_blocked_by_subtree_acl_locked(op: &OpKind, led: &LiveEditLedger, editor_sub: &str) -> bool {
+    let blocked_entity =
+        |eid: u32| -> bool { eid != 0 && !subtree_acl_allows(led.store(), eid, editor_sub, false) };
+    match op {
+        OpKind::Spawn(_) | OpKind::Save => false,
+        OpKind::Despawn(eid) => blocked_entity(*eid),
+        OpKind::Reparent(r) => {
+            let cur_parent = led.parent_of(r.child_entity_id);
+            blocked_entity(r.child_entity_id)
+                || blocked_entity(cur_parent)
+                || blocked_entity(r.new_parent_entity_id)
+        }
+        OpKind::SetFieldsPos(fs) => fs.iter().any(|f| blocked_entity(f.entity_id)),
+        OpKind::SetField(f) => {
+            if f.component_id == 0
+                && f.field_id == alchemy_protocol::edit_field_id::EDIT_SCOPE_OWNER_SUB
+            {
+                return true;
+            }
+            if f.component_id > 0 {
+                return led
+                    .component_owner_and_kind(f.component_id)
+                    .is_some_and(|(owner, _)| blocked_entity(owner));
+            }
+            blocked_entity(f.entity_id)
+        }
+        OpKind::AttachComponent(a) => blocked_entity(a.entity_id),
+        OpKind::DetachComponent(d) => led
+            .component_owner_and_kind(d.component_id)
+            .is_some_and(|(owner, _)| blocked_entity(owner)),
+        OpKind::SetComponentEnabled(e) => led
+            .component_owner_and_kind(e.component_id)
+            .is_some_and(|(owner, _)| blocked_entity(owner)),
+        OpKind::Duplicate(d) => {
+            let parent = led.parent_of(d.source_entity_id);
+            blocked_entity(d.source_entity_id) || blocked_entity(parent)
+        }
+        OpKind::CreateNode(c) => blocked_entity(c.parent_entity_id),
+        OpKind::RestoreFromTrash(r) => {
+            blocked_entity(r.entity_id) || blocked_entity(r.restore_parent_entity_id)
+        }
+        OpKind::SpawnPrefab(p) => {
+            blocked_entity(p.parent_entity_id)
+                || p.nodes.iter().any(|n| {
+                    n.props.iter().any(|pr| {
+                        pr.prop_key == alchemy_protocol::edit_field_id::EDIT_SCOPE_OWNER_SUB
+                    })
+                })
+        }
+        OpKind::Batch(subs) => subs.iter().any(|sub| match sub {
+            BatchSubOp::SetField(f) => {
+                op_blocked_by_subtree_acl_locked(&OpKind::SetField(f.clone()), led, editor_sub)
+            }
+            BatchSubOp::Reparent(r) => {
+                op_blocked_by_subtree_acl_locked(&OpKind::Reparent(*r), led, editor_sub)
+            }
+            BatchSubOp::AttachComponent(a) => {
+                op_blocked_by_subtree_acl_locked(&OpKind::AttachComponent(*a), led, editor_sub)
+            }
+            BatchSubOp::DetachComponent(d) => {
+                op_blocked_by_subtree_acl_locked(&OpKind::DetachComponent(*d), led, editor_sub)
+            }
+            BatchSubOp::SetComponentEnabled(e) => {
+                op_blocked_by_subtree_acl_locked(&OpKind::SetComponentEnabled(*e), led, editor_sub)
+            }
+            BatchSubOp::Despawn(eid) => {
+                op_blocked_by_subtree_acl_locked(&OpKind::Despawn(*eid), led, editor_sub)
+            }
+            BatchSubOp::CreateNode(c) => {
+                op_blocked_by_subtree_acl_locked(&OpKind::CreateNode(c.clone()), led, editor_sub)
+            }
+        }),
+    }
+}
+
 /// True when a non-privileged Co-Editor op targets a `SCENE_FLAG_LOCKED` entity
 /// or attempts a privileged-only action (Save / toggling `SCENE_FLAG_LOCKED` · S9).
+#[cfg(test)]
 fn op_blocked_by_protection_lock(op: &OpKind, live_edit: &SharedLiveEdit) -> Result<bool> {
     let led = live_edit
         .lock()
@@ -5028,5 +5146,70 @@ mod tests {
         )
         .unwrap();
         assert!(!commit_reuse.expect("detached reuse rejected").accepted);
+    }
+
+    #[test]
+    fn subtree_partial_acl_allows_own_zone_and_blocks_foreign_zone_s22() {
+        let live = crate::live_edit::new_shared_live_edit();
+        {
+            let mut led = live.lock().unwrap();
+            // Zone A (root 10, child 11) owned by "co_editor_a"
+            assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "ZoneA".into()));
+            assert!(led.note_spawn_with_parent(11, 10, 0, [1.0; 4], "ZoneA_Child".into()));
+            assert!(led
+                .store_mut()
+                .apply_sparse(alchemy_shared_sim::CrdtOp::SetProperty {
+                    ts: alchemy_shared_sim::OpTimestamp::new(1, 1),
+                    node: 10,
+                    prop_key: alchemy_protocol::edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                    value: alchemy_shared_sim::PropValue::Bytes(b"co_editor_a".to_vec()),
+                })
+                .is_success());
+
+            // Zone B (root 20, child 21) owned by "co_editor_b"
+            assert!(led.note_spawn_with_parent(20, 0, 0, [1.0; 4], "ZoneB".into()));
+            assert!(led.note_spawn_with_parent(21, 20, 0, [1.0; 4], "ZoneB_Child".into()));
+            assert!(led
+                .store_mut()
+                .apply_sparse(alchemy_shared_sim::CrdtOp::SetProperty {
+                    ts: alchemy_shared_sim::OpTimestamp::new(2, 1),
+                    node: 20,
+                    prop_key: alchemy_protocol::edit_field_id::EDIT_SCOPE_OWNER_SUB,
+                    value: alchemy_shared_sim::PropValue::Bytes(b"co_editor_b".to_vec()),
+                })
+                .is_success());
+        }
+
+        let edit_zone_a_child = OpKind::SetField(EditSetField {
+            entity_id: 11,
+            field_id: alchemy_protocol::edit_field_id::POS_X,
+            value: alchemy_protocol::encode_f64(1.0).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        });
+        let edit_zone_b_child = OpKind::SetField(EditSetField {
+            entity_id: 21,
+            field_id: alchemy_protocol::edit_field_id::POS_X,
+            value: alchemy_protocol::encode_f64(2.0).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        });
+        let hijack_scope = OpKind::SetField(EditSetField {
+            entity_id: 10,
+            field_id: alchemy_protocol::edit_field_id::EDIT_SCOPE_OWNER_SUB,
+            value: b"co_editor_a".to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        });
+
+        // Co-Editor A can edit Zone A child, but is fail-closed blocked on Zone B child and scope hijack.
+        assert!(!op_blocked_by_subtree_acl(&edit_zone_a_child, &live, "co_editor_a").unwrap());
+        assert!(op_blocked_by_subtree_acl(&edit_zone_b_child, &live, "co_editor_a").unwrap());
+        assert!(op_blocked_by_subtree_acl(&hijack_scope, &live, "co_editor_a").unwrap());
+
+        // Host / world owner overrides all zones.
+        let led = live.lock().unwrap();
+        assert!(subtree_acl_allows(led.store(), 11, "host_owner", true));
+        assert!(subtree_acl_allows(led.store(), 21, "host_owner", true));
     }
 }

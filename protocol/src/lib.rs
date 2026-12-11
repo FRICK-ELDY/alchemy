@@ -209,6 +209,8 @@ pub mod edit_field_id {
     pub const LOGIC_VALUE_B: u32 = 48;
     /// Monotonic trigger pulse counter (`u32` LE; incremented on interact / Fire button).
     pub const LOGIC_PULSE: u32 = 49;
+    /// Optional subtree edit-scope owner subject (`UTF-8` string; empty = inherit parent · S22).
+    pub const EDIT_SCOPE_OWNER_SUB: u32 = 50;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).
