@@ -1,4 +1,23 @@
 //! Epoch / Arena sim path: construction, `step_dt`, FrameBridge barrier, hierarchy, ground / sanitize / frame delta.
+//!
+//! # Sheet sync × SimPatch（S26 / P2-3）
+//!
+//! Publish 経路では同一 Work 面へ **2 本の書き込み**が並走する。実行順と競合は下表が正本
+//! （[`PhysicsWorld::step_dt`] 内・Carry-Over 直後）。引退条件は roadmap
+//! `scene_store_sim_arena.md` §9。
+//!
+//! | 段階 | 書き手 | 対象列 | 同一列競合時 |
+//! |:---|:---|:---|:---|
+//! | 1 | `SimArena::carry_over` | dirty 窓の pos/rot/state_bits | 前 Published → Work の種 |
+//! | 2 | `sync_dirty_sheet_to_arena_work` | dirty EpochSheet 行の pos/rot | Sheet（f64→f32）が Work を上書き |
+//! | 3 | `pending_sim_patches` → `SimArena::apply_patches` | remapped `SimPatch` | **SimPatch が勝ち**（Sheet sync を上書き）。`SetLocalTransform.teleport` は sticky OR（`false` は消さない） |
+//! | 4 | `pending_teleport_rows` / enabled rising | TELEPORT ビット | `write_teleport(..., true)` の再主張のみ |
+//!
+//! 保証: 未マップ / 高 wire ID の `SimPatch` は [`PhysicsWorld::apply_sim_patches`] で
+//! fail-closed スキップ（Arena をリサイズしない）。Idle（`moved==false` かつ
+//! pending 空）は Carry/Sync/Patch/Rotate を丸ごとスキップする。
+//! 非保証: Facade の `apply_sparse` が SimPatch を積むこと（構造編集は FrameBridge
+//! 密経路のまま）。`drain_sim_patches` 結線は S26 済み。
 
 use super::*;
 
@@ -690,17 +709,17 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// Queue one Ready's SetField ops atomically (x00f4).
-    ///
-    /// POS_* ops are **verify-all-then-push**: on any stale/decode error, nothing from
-    /// this call is appended to `pending_pos` (no half-applied multi-axis batch).
-    /// Non-POS ops (len 1) use the single-field path.
-    /// Remap Ring 1 → Ring 2 [`alchemy_shared_sim::SimPatch`] `EntityId`s to dense
+    /// Remap Ring 1 → Ring 2 [`alchemy_shared_sim::SimPatch`] entity IDs to dense
     /// `SimArena` row indices via `self.entity_rows` and enqueue them for application
-    /// immediately after Carry-Over + Sheet sync inside [`Self::step_dt`] (S26).
+    /// **after** Carry-Over + Sheet sync inside [`Self::step_dt`] (S26).
+    ///
+    /// Conflict: queued patches **win** over the same-tick
+    /// `sync_dirty_sheet_to_arena_work` write on overlapping columns (see module
+    /// table). Within the batch, Arena last-write-wins; TELEPORT is sticky OR.
     ///
     /// Unknown or out-of-range entity IDs are skipped fail-closed so high wire IDs
     /// (e.g. `user_root` `0x1000_0000`) can never resize the dense Arena.
+    /// Returns the number of patches actually queued (skipped IDs excluded).
     pub fn apply_sim_patches(&mut self, patches: &[alchemy_shared_sim::SimPatch]) -> usize {
         use alchemy_shared_sim::SimPatch;
         let mut queued = 0usize;
@@ -1241,7 +1260,13 @@ impl PhysicsWorld {
             .truncate(cp.pending_teleport_rows_len);
     }
 
+    /// Advance one sim tick.
+    ///
     /// Returns `Err` when the FrameBridge reparent barrier fail-closed (physics still stepped).
+    ///
+    /// On the publish path (`moved` or pending SimPatches), Arena Work writers run in
+    /// fixed order — see the module-level Sheet sync × SimPatch table (Carry-Over →
+    /// Sheet sync → SimPatch → TELEPORT re-assert → publish/rotate).
     pub fn step_dt(&mut self, dt: f32) -> Result<(), &'static str> {
         let dt = if dt.is_finite() && dt > 0.0 {
             f64::from(dt)

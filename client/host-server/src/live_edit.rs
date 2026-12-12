@@ -1,6 +1,6 @@
-//! Host live edit facade over `shared-sim::scene_store` (x00e0…x00e5).
+//! Host live edit facade over `shared-sim::scene_store` (x00e0…x00e5 · S16 / S26).
 //!
-//! Contract (x00b3 / x00b9 / x00e0 / x00e1 / x00e2 / x00e3 / x00e5):
+//! Contract (x00b3 / x00b9 / x00e0 / x00e1 / x00e2 / x00e3 / x00e5 / S26):
 //! - Sparse SSoT is [`SceneStore`] (parents / fields / entities) — **no** host
 //!   HashMap second copy.
 //! - Host keeps quarantine, `tip` (`scene_rev`) sequencing, pending spawn/despawn
@@ -31,16 +31,24 @@
 //!   retry without another actor stealing mid-window; physical grab
 //!   (`holder_slot`) is a separate SSoT.
 //!
-//! Facade structural ops use [`SceneStore::apply_sparse`] (no `SimPatch` enqueue):
-//! FrameBridge already owns dense Reparent/SetField until Arena drain is wired
-//! from this ledger. Barrier / queue failure rolls back **LIFO** (reverse apply order).
+//! ## SimPatch / Arena（S26）
+//!
+//! Facade structural ops still use [`SceneStore::apply_sparse`] (no `SimPatch`
+//! enqueue): FrameBridge owns dense Reparent/SetField until a sparse→dense
+//! cutover. Separately, [`Self::drain_sim_patches`] is **wired in production**:
+//! `host_loop` → [`crate::sim::PhysicsWorld::apply_sim_patches`] (tick-前
+//! remap/enqueue) → `step_dt` 内で Carry-Over + Sheet sync の**後**に
+//! `SimArena::apply_patches`。Callers that `SceneStore::apply` /
+//! `enqueue_patch` feed that path. Same-tick conflict rules (Sheet sync loses
+//! to SimPatch) live in `sim/epoch.rs` module docs. Barrier / queue failure
+//! rolls back **LIFO** (reverse apply order).
 //!
 //! Non-guarantees: crash durability of unsaved pending; Spatial VCS flush;
 //! Undo Intent / tip bump / EditCommit path; **production despawn does not call
 //! [`Self::note_despawn_undo`]** (test peel only until Intent wires operator +
-//! `from_parent`); leave-time `undo_stacks` eviction; Arena SimPatch drain
-//! wiring; SoftLease ↔ physical grab integration; StableUuid full path
-//! (→ x00e4).
+//! `from_parent`); leave-time `undo_stacks` eviction; SoftLease ↔ physical grab
+//! integration; StableUuid full wire path; facade `apply_sparse` emitting
+//! SimPatches (drain is live; enqueue from this facade is not).
 //!
 //! Despawn SSoT (x0110): [`Self::preflight_live_despawn`] before overlay HTTP /
 //! XPBD side effects; HostLoop on [`NoteLiveDespawn::Failed`] after a physics
