@@ -29,9 +29,7 @@ pub const NODE_PROP_ACTIVE: u32 = alchemy_protocol::edit_field_id::NODE_ACTIVE;
 /// Frozen pair of dense display frame + sparse `SceneStore` snapshot for one render frame (S3 · §8.2).
 #[derive(Clone, Debug)]
 pub struct FrameViewPair {
-    #[allow(dead_code)]
     pub display: Option<Arc<DisplayFrame>>,
-    #[allow(dead_code)]
     pub scene: Arc<SceneStore>,
 }
 
@@ -45,7 +43,6 @@ impl FrameViewPair {
 
 /// One flattened visible row in the Hierarchy tree derived from `SceneStore`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct HierarchyTreeRow {
     pub entity_id: EntityId,
     pub depth: u16,
@@ -57,7 +54,6 @@ pub struct HierarchyTreeRow {
 /// Uses `SceneStore::children_of` (already sorted, O(1) lookup · S16) so normal scenes
 /// traverse in O(N) without rebuilding a `HashMap` or sorting every frame.
 /// Guards against orphan parents / disconnected cycles via a visited set.
-#[allow(dead_code)]
 pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
     let total = scene.len();
     if total == 0 {
@@ -178,7 +174,6 @@ pub fn flatten_scene_hierarchy(scene: &SceneStore) -> Vec<HierarchyTreeRow> {
 
 /// Active unsubmitted UI edit draft (at most one item at a time; never mutates Published `SceneStore`).
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)]
 pub enum InspectorDraft {
     /// Active keyboard text input (e.g. Entity Name).
     Text {
@@ -204,7 +199,6 @@ pub enum InspectorDraft {
 /// 2. [`PendingEditOverlay`]
 /// 3. [`SceneStore`] (`ComponentRecord::props`)
 /// 4. [`FieldSpec::default_value`]
-#[allow(dead_code)]
 pub fn resolve_component_field(
     scene: &SceneStore,
     pending: &PendingEditOverlay,
@@ -242,7 +236,6 @@ pub fn resolve_component_field(
 }
 
 /// Resolve an entity's display name (`Draft → Pending → SceneStore → None`).
-#[allow(dead_code)]
 pub fn resolve_node_name<'a>(
     scene: &'a SceneStore,
     pending: &'a PendingEditOverlay,
@@ -273,7 +266,6 @@ pub fn resolve_node_name<'a>(
 }
 
 /// Resolve an entity's `Active` flag (`Pending → SceneStore → true`).
-#[allow(dead_code)]
 pub fn resolve_node_active(
     scene: &SceneStore,
     pending: &PendingEditOverlay,

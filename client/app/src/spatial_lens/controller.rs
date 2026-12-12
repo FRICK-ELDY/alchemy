@@ -132,6 +132,17 @@ impl SpatialLensController {
     }
 
     #[inline]
+    pub fn is_editing_hierarchy_filter(&self) -> bool {
+        self.state.is_editing_hierarchy_filter()
+    }
+
+    /// True when Name or Hierarchy filter is capturing keyboard input.
+    #[inline]
+    pub fn is_editing_text(&self) -> bool {
+        self.state.is_editing_text()
+    }
+
+    #[inline]
     pub fn hit_t(&self) -> Option<f32> {
         self.hit_t
     }
@@ -257,30 +268,6 @@ impl SpatialLensController {
             .into_iter()
             .map(map_gizmo_command)
             .collect()
-    }
-
-    /// Tick OpenXR two-hand direct manipulation (both grips held simultaneously · S14).
-    #[allow(dead_code)]
-    pub fn tick_two_hand_manip(
-        &mut self,
-        shared: &SharedState,
-        frame: &FrameViewPair,
-        left_world_pos: Option<Vec3>,
-        right_world_pos: Option<Vec3>,
-        both_grab_down: bool,
-        blocked_by_ui: bool,
-    ) -> Vec<SpatialLensCommand> {
-        if !self.state.visible {
-            return Vec::new();
-        }
-        let targets = self.collect_selected_gizmo_targets(shared, frame);
-        self.tick_two_hand_with_targets(
-            &targets,
-            left_world_pos,
-            right_world_pos,
-            both_grab_down,
-            blocked_by_ui,
-        )
     }
 
     /// Cursor affordance for laser rendering based on active scrub / hovered binding / SoftLease.
@@ -442,15 +429,23 @@ impl SpatialLensController {
         self.fresh_pack = false;
     }
 
-    /// Forward text input (Desktop keyboard or XR Virtual Keyboard) to the active Name editor.
+    /// Forward text input (Desktop keyboard or XR Virtual Keyboard) to Name or Hierarchy filter.
     pub fn on_text_input(&mut self, text: &str) {
-        self.state.on_name_text_input(text);
+        if self.state.is_editing_hierarchy_filter() {
+            self.state.on_hierarchy_filter_text_input(text);
+        } else {
+            self.state.on_name_text_input(text);
+        }
         self.fresh_pack = false;
     }
 
-    /// Forward backspace (Desktop keyboard or XR Virtual Keyboard) to the active Name editor.
+    /// Forward backspace (Desktop keyboard or XR Virtual Keyboard) to Name or Hierarchy filter.
     pub fn on_backspace(&mut self) {
-        self.state.on_name_backspace();
+        if self.state.is_editing_hierarchy_filter() {
+            self.state.on_hierarchy_filter_backspace();
+        } else {
+            self.state.on_name_backspace();
+        }
         self.fresh_pack = false;
     }
 
@@ -465,6 +460,18 @@ impl SpatialLensController {
     /// Cancel inline Name editing (Esc) without emitting a network edit.
     pub fn cancel_name_edit(&mut self) {
         self.state.cancel_name_edit();
+        self.fresh_pack = false;
+    }
+
+    /// Keep Hierarchy filter text and release keyboard focus (Enter / focus loss · P2-2).
+    pub fn finish_hierarchy_filter_edit(&mut self) {
+        self.state.finish_hierarchy_filter_edit();
+        self.fresh_pack = false;
+    }
+
+    /// Clear Hierarchy filter and release keyboard focus (Esc · P2-2).
+    pub fn cancel_hierarchy_filter_edit(&mut self) {
+        self.state.cancel_hierarchy_filter_edit();
         self.fresh_pack = false;
     }
 

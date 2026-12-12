@@ -1624,10 +1624,10 @@ impl XrFrameCore {
         if lens_active {
             let stage_ray_opt = smooth_aim_pose.map(|(p, o)| pose_to_ray(p, o));
 
-            let editing_name = self.lens.is_editing_name();
-            self.lens_keyboard.set_visible(editing_name);
+            let editing_text = self.lens.is_editing_text();
+            self.lens_keyboard.set_visible(editing_text);
             let mut kb_consumed_ray = false;
-            if editing_name {
+            if editing_text {
                 if let Some(stage_ray) = stage_ray_opt {
                     if let Some(kb_hit) = ray_hit_keyboard_board(head_pos, head_orient, stage_ray) {
                         kb_consumed_ray = true;
@@ -1745,7 +1745,7 @@ impl XrFrameCore {
                     q.extend(gizmo_cmds);
                 }
             }
-            self.lens_keyboard.set_visible(self.lens.is_editing_name());
+            self.lens_keyboard.set_visible(self.lens.is_editing_text());
         } else {
             if self.lens.is_visible() && !context_closed_this_frame {
                 self.lens.suspend_interaction(shared);
@@ -2078,7 +2078,7 @@ impl XrFrameCore {
         }
     }
 
-    /// Route an XR Virtual Keyboard event into the shared [`SpatialLensController`] Name editor (S10 / S13).
+    /// Route an XR Virtual Keyboard event into Name or Hierarchy-filter editing (S10 / S13 / P2-2).
     fn apply_lens_keyboard_event(
         &mut self,
         ev: KeyboardEvent,
@@ -2092,7 +2092,14 @@ impl XrFrameCore {
                 self.lens.on_backspace();
                 None
             }
-            KeyboardEvent::Enter | KeyboardEvent::Hide => self.lens.finish_name_edit(),
+            KeyboardEvent::Enter | KeyboardEvent::Hide => {
+                if self.lens.is_editing_hierarchy_filter() {
+                    self.lens.finish_hierarchy_filter_edit();
+                    None
+                } else {
+                    self.lens.finish_name_edit()
+                }
+            }
             KeyboardEvent::ImeToggle | KeyboardEvent::ImeCycleProfile => None,
         }
     }

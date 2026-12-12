@@ -2,11 +2,16 @@
 //!
 //! Guarantees: 1 panel = 1 board; GpuUiPrim packing; instanced 1 prim = 1 quad draw (x00f8 S1);
 //! per panel **color then depth shell**; **view-space Z back-to-front** among panels;
-//! Hierarchy/Inspector extract from Epoch; panel OBB→UV hit + Stickiness; G0 glass via ui-core
-//! Theme (x00ec / x00f7); Tier-1 font atlases via ui-text (x00ed → x00f9); Inspector POS scrub →
-//! SetField Commit (x00f2); SoftLease chrome (`LK` + holder · x00f3); multi-axis draft + 1 proposal
-//! (x00f4); AdaptedLayout view path (x0103 F5.1); distance LOD1 bake (x0104 F5.2).
+//! Hierarchy/Inspector extract from a per-frame [`FrameViewPair`] (`Arc<SceneStore>` + display
+//! snapshot); **Hierarchy name / EntityId substring filter** (S28); panel OBB→UV hit + Stickiness;
+//! G0 glass via ui-core Theme (x00ec / x00f7); Tier-1 font atlases via ui-text (x00ed → x00f9);
+//! Inspector POS scrub → signed `EditSetField` Commit (x00f2); signed edit ACL via
+//! `inspector_edit` + [`PendingEditOverlay`] rollback on reject; Dual-AST Ring 2 volatile preview
+//! hooks for light/material intensity without mutating Ring 1 `scene_rev` (S24); SoftLease chrome
+//! (`LK` + holder · x00f3); multi-axis draft + 1 proposal (x00f4); AdaptedLayout view path
+//! (x0103 F5.1); distance LOD1 bake (x0104 F5.2).
 //! Non-guarantees: WorldRoot CRDT sync; Tear-Off; CustomUIX flex; scene UI entities;
+//! peer-issued `CreateNode` / remote `EntityId` allocation in the Lens chrome;
 //! background blur (G1); Context / KB / candidates still CPU-pack every draw (Dash clean-frame
 //! pack skip is in `system_ui::dash_panel` via `DashPackKey`, issue #316; Tier2 Dash/boards
 //! atlases are separate); sharing FontSystem across those atlases (future);

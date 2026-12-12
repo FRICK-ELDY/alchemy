@@ -458,7 +458,6 @@ pub fn publish_detach_component(
 }
 
 /// Sign + put `EditSetComponentEnabled` on `…/edit` (S6).
-#[allow(dead_code)] // Wired from Inspector UI actions in S7.
 pub fn publish_set_component_enabled(
     shared: &SharedState,
     zenoh: &zenoh::Session,
@@ -495,7 +494,6 @@ fn validate_and_encode_client_field(
 
 /// Sign + put component-level `EditSetField` (`component_id > 0`) on `…/edit` and record
 /// [`PendingEditOp::SetComponentField`] (S6).
-#[allow(dead_code)] // Wired from Inspector UI actions in S7.
 pub fn publish_set_component_field(
     shared: &SharedState,
     zenoh: &zenoh::Session,
@@ -1497,7 +1495,6 @@ pub fn publish_duplicate_nodes_multi(
 
 /// Sign + put node-level `EditSetField` (`component_id == 0`) on `…/edit` and record
 /// [`PendingEditOp::SetNodeField`] (S6).
-#[allow(dead_code)] // Wired from Inspector UI actions in S7.
 pub fn publish_set_node_field(
     shared: &SharedState,
     zenoh: &zenoh::Session,
