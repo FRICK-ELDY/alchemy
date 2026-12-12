@@ -1,15 +1,16 @@
 //! Presentation surface selection: Desktop (winit) vs OpenXR vs XR emulator.
 //!
 //! Guarantees: `ALCHEMY_FORCE_DESKTOP=1` → Desktop; runtime missing → Desktop;
+//! non-Win/Linux (e.g. macOS Metal) → Desktop (`xr::probe` is false; no Vulkan HAL);
 //! `--xremulator` / `ALCHEMY_XR_EMULATOR` → emulator without OpenXR probe (x0121/x0122,
-//! feature-gated); OpenXR boot runs XR session + Desktop companion (x0053
-//! hotswitch / F8); before XR READY, Desktop owns input (no boot dead zone);
+//! feature-gated); on Windows/Linux, OpenXR boot runs XR session + Desktop companion
+//! (x0053 hotswitch / F8); before XR READY, Desktop owns input (no boot dead zone);
 //! OpenXR **init** failure demotes to Desktop Solo-like (process stays up);
 //! XR thread panic always clears `xr_session_live` (catch_unwind);
 //! Zenoh `Session` is owned only by Desktop (XR uses presentation request flags).
-//! Non-guarantees: WSL HMD; Quest standalone; Virtual Desktop presence parity;
-//! companion window GPU cost while `vr_active` (best-effort mirror every frame);
-//! emulator conformance / HMD performance.
+//! Non-guarantees: WSL HMD; macOS HMD / OpenXR; Quest standalone; Virtual Desktop
+//! presence parity; companion window GPU cost while `vr_active` (best-effort mirror
+//! every frame); emulator conformance / HMD performance.
 
 mod desktop;
 mod hotswitch;
