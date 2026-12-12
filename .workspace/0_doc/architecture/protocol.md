@@ -74,7 +74,7 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 ### SimState / PlannedHandover（`proto/sim_state.proto`）— x00b0 + S12/S20/S24
 
 - `SimState` に `scene_snapshot`（S12）と `dual_ast_states[]`（`DualAstNodeState`・S20/S24）を載せる
-- host は `PlannedHandoverBundle`（物理 + SceneSnapshot + duplicate 出所 + Dual-AST 実行状態）を 1 単位で封緘。受信側は quarantine 後にのみ適用（本番の期待 `op_chain_hash` 照合は P1-4）
+- host は `PlannedHandoverBundle`（物理 + SceneSnapshot + duplicate 出所 + Dual-AST 実行状態）を 1 単位で封緘。受信側は quarantine 後にのみ適用。**P1-4:** 期待 `op_chain_hash` は env `ALCHEMY_EXPECTED_OP_CHAIN_HASH`（world/supervisor 注入想定・HTTP 永続と HostSupervisor 結線は未）；tip 進行時は必須。Planned の `scene_snapshot` 欠落は起動停止。CrashPromote は `select_best_crash_scene_candidate` 経由（生存ピア複数収集は未）
 
 ### InputEvent（`proto/input_events.proto`）— Intent + session（x0023）+ capability（x002a）
 
