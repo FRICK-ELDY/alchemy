@@ -185,7 +185,10 @@ pub fn assert_shared_vectors() {
     assert_eq!(file.now_unix, VECTOR_NOW_UNIX);
 
     for v in &file.vectors {
-        let endpoint = v.wt_endpoint.as_deref().unwrap_or(file.wt_endpoint.as_str());
+        let endpoint = v
+            .wt_endpoint
+            .as_deref()
+            .unwrap_or(file.wt_endpoint.as_str());
         let opts = ValidateOpts {
             wt_endpoint: endpoint,
             now_unix: file.now_unix,
@@ -203,12 +206,7 @@ pub fn assert_shared_vectors() {
             "reject" => {
                 let reason = v.reason.as_deref().expect("reject vector needs reason");
                 match result {
-                    Err(r) => assert_eq!(
-                        r.as_str(),
-                        reason,
-                        "vector {} reason mismatch",
-                        v.id
-                    ),
+                    Err(r) => assert_eq!(r.as_str(), reason, "vector {} reason mismatch", v.id),
                     Ok(()) => panic!("vector {} expected reject({})", v.id, reason),
                 }
             }
