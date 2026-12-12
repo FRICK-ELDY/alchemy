@@ -56,4 +56,17 @@ mod tests {
         assert!(gate_presence_pin(PROTOCOL_PIN).is_ok());
         assert_eq!(gate_presence_pin("bogus-pin"), Err("protocol_pin mismatch"));
     }
+
+    #[test]
+    fn entry_gates_reject_previous_protocol_pin() {
+        use alchemy_protocol::PREVIOUS_PROTOCOL_PIN;
+        assert_eq!(
+            gate_manifest_identity(PREVIOUS_PROTOCOL_PIN, "local", 32, "local"),
+            Err("protocol_pin mismatch")
+        );
+        assert_eq!(
+            gate_presence_pin(PREVIOUS_PROTOCOL_PIN),
+            Err("protocol_pin mismatch")
+        );
+    }
 }

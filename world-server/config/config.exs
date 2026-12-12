@@ -42,7 +42,7 @@ config :world,
   room_token_private_key_path: "priv/room_jwt_private.pem",
   room_token_generate_key_on_startup: true,
   # Must match alchemy-protocol `PROTOCOL_PIN` (ManifestSeal hash input · x0039 / x004e).
-  protocol_pin: "alchemy-protocol/0.28.0-s562",
+  protocol_pin: "alchemy-protocol/0.29.0-s24",
   # x00b5 SpawnTicket: verify assets-issued JWTs (JWKS fetch; issuer must match assets).
   # Local single-stack default (:4004). Multi-env / non-default ports MUST set ASSETS_JWKS_URL
   # (runtime.exs); prod requires it. Silent cross-env trust is #357.

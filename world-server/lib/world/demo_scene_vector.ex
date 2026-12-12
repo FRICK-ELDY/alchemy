@@ -20,7 +20,7 @@ defmodule World.DemoSceneVector do
   @host_pub_hex String.duplicate("11", 32)
   @host_attestation "x0079-demo-scene-vector-attestation"
   # alchemy_protocol::demo_scene_vector::DEMO_SCENE_VECTOR_BLAKE3
-  @blake3 "5f5034a0c95950317a4044c3d158712ebf34dac359867e61d50973364088c07a"
+  @blake3 "278896029bdd0a93416d5cecc8d549ec7e3f590a284120d44bc90c0ae10979cf"
 
   @doc "Fixed room_id for the shared vector."
   @spec room_id() :: String.t()
