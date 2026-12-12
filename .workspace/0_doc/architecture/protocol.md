@@ -57,6 +57,7 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 - 静止 Entity は `upserts` に載せない（**回転 / scale 変化も upsert**）。late join / **tick 欠落再同期**は `…/snapshot` queryable（同スキーマ・全 Entity upsert）
 - Snapshot 成功条件: **`upserts` 非空**（空は未準備。host は `reply_err`）。client は snapshot に tick ゲートをかけない
 - **`SceneSnapshot`（field 10・S8）:** `…/snapshot` 応答および `SimState` に載せる疎 SceneStore（`host_epoch` / `room_seq` / `op_chain_hash` / nodes / components / `duplicate_origins`）。60Hz デルタには載せない
+- **`SnapshotQueryRequest`（P1-1・additive）:** 任意の `…/snapshot` get payload（`session_pub` 32B）。欠落は匿名 soft bucket。`PROTOCOL_PIN` 非対象（`host_sig` 非関与）
 - **`visual_overrides`（field 11・S24）:** Dual-AST Ring2 の揮発上書き（LightIntensity / MaterialEmissive）。**`frame_signing_bytes` に含まれる**ため PIN `0.29.0-s24`（異版は Manifest/Presence 入口で拒否）
 - デルタ tick: host は空デルタで `net_tick` を進めない。snapshot キャッシュ tick は **最後に publish した値**（次の未送 `net_tick` 禁止）。client は `FRAME_TICK_GAP_RESYNC`（既定 1）超過で適用せず snapshot（x0024）
 - `host_sig`: encode（sig 空）を host 秘密鍵で署名

@@ -601,7 +601,9 @@ pub(crate) fn apply_verified_catchup_commits(
 }
 
 /// Query `…/edit_log` for commits strictly after `from_scene_rev` and apply them if contiguous (S16).
-fn fetch_edit_catchup(
+///
+/// Also used by Interest-enter recovery (P1-1) before falling back to full `…/snapshot`.
+pub(crate) fn fetch_edit_catchup(
     session: &zenoh::Session,
     room_id: &str,
     wire_cap: &str,

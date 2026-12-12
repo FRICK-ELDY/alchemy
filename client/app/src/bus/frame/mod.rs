@@ -16,10 +16,12 @@
 //! - **x00c6**: cell mainline subscribes Moore 3³ **per-key ≤27** (`frame_cell_key`), follows
 //!   wire `local_user_root` with hysteresis (x00c1), diffs resub on center change. Interest
 //!   **enter** (new Moore cell) → rate-limited Room snapshot that is **deferred, never
-//!   dropped** (`enter_snapshot_pending`); a successful **gap→Interest snapshot clears
-//!   pending** (enter need already satisfied). **exit** prune runs in the same world lock as
-//!   snapshot replace. Fan-in uses `try_send` (full → drop + count) so snapshot `get` cannot
-//!   stall Zenoh callbacks. `…/frame/cell/*` is not the default path (debug/ACL helper only)
+//!   dropped** (`enter_snapshot_pending`); P1-1 prefers `…/edit_log` catchup first when an
+//!   edit watermark exists, then falls back to full Room snapshot for pose AOI; a successful
+//!   **gap→Interest snapshot clears pending** (enter need already satisfied). **exit** prune
+//!   runs in the same world lock as snapshot replace. Fan-in uses `try_send` (full → drop +
+//!   count) so snapshot `get` cannot stall Zenoh callbacks. `…/frame/cell/*` is not the
+//!   default path (debug/ACL helper only)
 //! - **x0107**: host ≤1Hz cell keyframes recover missed soft-puts; client runs **periodic**
 //!   Moore(+lod) exterior prune (AOI-invariant far ghosts) on
 //!   [`subscription::AOI_PERIODIC_PRUNE_INTERVAL`]
@@ -70,14 +72,16 @@ use alchemy_protocol::wire_aead::AeadKind;
 use alchemy_protocol::wire_crypto::{frame_entities_finite, verify_frame};
 use alchemy_protocol::{
     decide_cell_frame_tick, decide_room_frame_tick, scene_entry_is_user_root, snapshot_key,
-    FrameTickDecision, Message, RenderFrame, FRAME_TICK_GAP_RESYNC, MOORE_NEIGHBORHOOD_LEN,
+    FrameTickDecision, Message, RenderFrame, SnapshotQueryRequest, FRAME_TICK_GAP_RESYNC,
+    MOORE_NEIGHBORHOOD_LEN,
 };
 use alchemy_shared_sim::sim_pages::CellId;
 use anyhow::{Context, Result};
 use zenoh::bytes::ZBytes;
 use zenoh::Wait;
 
-use super::wire::open_zenoh_payload;
+use super::edit::fetch_edit_catchup;
+use super::wire::{open_zenoh_payload, seal_zenoh_payload};
 use super::GATE_LOG_INTERVAL;
 use crate::scene::{self, EntityPose, SharedState, LOCAL_USER_ROOT_UNSET};
 
@@ -264,6 +268,11 @@ fn apply_frame(
     // epoch/owned_prediction lock order and keep DropStale/NeedResync lock-free w.r.t. owned).
     // Only clone `entity_holders` while a local Grab hold is active (0 alloc on non-grab frames).
     let applied_snapshot = if outcome == ApplyFrameOutcome::Applied {
+        if frame.scene_rev > 0 {
+            shared
+                .last_observed_host_scene_rev
+                .fetch_max(frame.scene_rev, Ordering::Relaxed);
+        }
         let poses = world
             .entities
             .iter()
@@ -368,8 +377,15 @@ fn fetch_snapshot_interest(
     let mut applied = false;
     let mut dropped_limits: u64 = 0;
     let mut dropped_aead: u64 = 0;
+    // P1-1: optional sealed SnapshotQueryRequest so host can key the soft token bucket.
+    let sealed_req = snapshot_query_request_payload(shared);
     // Cap get so cold-join Manifest→snapshot (and gap) cannot stall threads on Zenoh's 10s default.
-    match session.get(&key).timeout(SNAPSHOT_GET_TIMEOUT).wait() {
+    let get_builder = session.get(&key).timeout(SNAPSHOT_GET_TIMEOUT);
+    let get_builder = match sealed_req.as_ref() {
+        Some(payload) => get_builder.payload(payload.clone()),
+        None => get_builder,
+    };
+    match get_builder.wait() {
         Ok(receiver) => {
             while let Ok(reply) = receiver.recv() {
                 match reply.result() {
@@ -449,6 +465,71 @@ fn fetch_snapshot_interest(
 
 /// Cap snapshot get (Zenoh default query timeout is 10s; #306 cold-join / gap bound).
 const SNAPSHOT_GET_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Optional sealed `SnapshotQueryRequest` for host per-`session_pub` soft rate limit (P1-1).
+///
+/// Seal failure (missing room key) omits the payload — host treats that as anonymous.
+/// Bound clients with a live room key should always succeed here.
+fn snapshot_query_request_payload(shared: &SharedState) -> Option<Vec<u8>> {
+    let session_pub = shared
+        .intent_session
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.session_pub().to_vec()))?;
+    if session_pub.len() != 32 {
+        return None;
+    }
+    let req = SnapshotQueryRequest { session_pub };
+    match seal_zenoh_payload(shared, AeadKind::Snapshot, &req.encode_to_vec()) {
+        Ok(sealed) => Some(sealed),
+        Err(err) => {
+            log::debug!("snapshot query request seal skipped (anonymous fallback): {err}");
+            None
+        }
+    }
+}
+
+/// Interest-enter: prefer incremental `…/edit_log` catchup when the edit watermark is behind
+/// the last observed Frame tip (P1-1).
+///
+/// Pose AOI convergence still needs Room `…/snapshot` afterward — catchup alone does not
+/// clear `enter_snapshot_pending`. Returns whether catchup advanced the watermark.
+fn try_interest_enter_edit_catchup(
+    session: &zenoh::Session,
+    shared: &SharedState,
+    room_id: &str,
+    wire_cap: &str,
+) -> bool {
+    let from_rev = shared
+        .last_edit_scene_rev
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .filter(|&r| r > 0);
+    let Some(from_rev) = from_rev else {
+        return false;
+    };
+    let host_tip = shared
+        .last_observed_host_scene_rev
+        .load(Ordering::Relaxed);
+    // No observed tip, or already caught up — skip the queryable RTT.
+    if host_tip == 0 || from_rev >= host_tip {
+        return false;
+    }
+    let host_pub = shared.host_pub.lock().ok().and_then(|g| g.clone());
+    let Some(host_pub) = host_pub else {
+        return false;
+    };
+    fetch_edit_catchup(
+        session,
+        room_id,
+        wire_cap,
+        shared,
+        &host_pub,
+        from_rev,
+        host_tip,
+    )
+}
 
 /// Minimum spacing between gap-triggered snapshot gets (x0024). Applied **before**
 /// `fetch_snapshot` so success and failure share the same 500ms wait (load shed;
@@ -1104,9 +1185,22 @@ pub(crate) fn spawn_cell_interest_subscriber(
                         }
                         resync_cooldown_until = Instant::now() + SNAPSHOT_GAP_RESYNC_COOLDOWN;
                         let applied = if let Some(cap) = shared.wire_cap() {
+                            let room_id = shared.get_room_id();
+                            // P1-1: prefer incremental edit_log catchup; full snapshot remains
+                            // the pose-AOI authority for newly entered Moore cells.
+                            if try_interest_enter_edit_catchup(
+                                &session,
+                                &shared,
+                                room_id.as_ref(),
+                                &cap,
+                            ) {
+                                log::info!(
+                                    "cell interest enter: edit_log catchup ok; fetching Room snapshot for pose AOI"
+                                );
+                            }
                             fetch_snapshot_interest(
                                 &session,
-                                shared.get_room_id().as_ref(),
+                                room_id.as_ref(),
                                 &cap,
                                 &shared,
                                 Some(&near_cells),
