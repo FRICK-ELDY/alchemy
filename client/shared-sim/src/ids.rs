@@ -126,6 +126,10 @@ pub const PEER_ENTITY_BAND_START: u32 = 0x0100_0000;
 ///   against currently live `SceneStore` IDs before proposing (same contract as `alloc_component_id`).
 /// - IDs in this band exceed [`WIRE_TO_LOCAL_DENSE_LIMIT`] and route through [`WireToLocal`]'s sparse
 ///   `HashMap` tier (O(1) lookup, zero dense `Vec` OOM risk).
+///
+/// **Production wiring (P2-2):** not used by the live `CreateNode` path. Clients must send
+/// `new_entity_id = 0`; the host assigns IDs in `prepare_create_node` / `alloc_next_entity_id`.
+/// Enabling peer-proposed IDs needs host validation + wire contract changes — out of scope for P2-2.
 #[inline]
 pub const fn make_peer_entity_id(actor_id: u64, local_seq: u32) -> u32 {
     let peer_part = ((actor_id as u32) & 0x0FFF) << 12;

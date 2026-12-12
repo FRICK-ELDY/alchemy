@@ -21,7 +21,6 @@ pub const DEFAULT_LABEL_W: f32 = 92.0;
 
 /// Supported widget kinds in the Inspector Property Schema.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)] // Color / Bool / Enum are consumed by R1-4 Light / Material schemas.
 pub enum PropertyKind {
     Float {
         decimals: u8,
@@ -75,10 +74,12 @@ impl PropertyDescriptor {
 
 /// Runtime value paired with a [`PropertyDescriptor`] for one Inspector frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)] // Color / Bool / Enum are consumed by R1-4 Light / Material schemas.
 pub enum PropertyValue {
     Float(f64),
     Vec3([f64; 3]),
+    /// Constructed by Color schema rows / tests; live Material color still emits Float channels.
+    #[allow(dead_code)]
+    // P2-2: 公開API — Color row emitter; production still packs Float for MR
     Color([f32; 4]),
     Bool(bool),
     Enum(usize),

@@ -48,7 +48,8 @@ pub struct SceneGpu {
     /// Shares `@group(0)` and `@group(2)` (`FrameLights`) with the PBS `pipeline`.
     toon_pipeline: wgpu::RenderPipeline,
     toon_outline_pipeline: wgpu::RenderPipeline,
-    #[allow(dead_code)] // Used for per-mesh Toon material bind groups.
+    #[allow(dead_code)]
+    // P2-2: 未結線 — retained layout; per-draw Toon uses material_table dynamic offsets
     toon_material_bgl: wgpu::BindGroupLayout,
     /// Default Toon bind group (1x1 white baseColor + MatCap + dynamic Toon uniform buffer).
     toon_default_bg: wgpu::BindGroup,

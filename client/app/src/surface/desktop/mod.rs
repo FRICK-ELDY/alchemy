@@ -1825,6 +1825,8 @@ impl App {
                             .map(|(_, p)| [p.x as f64, (p.y as f64).max(0.8), (p.z as f64) - 1.5])
                     })
                     .unwrap_or([0.0, 1.2, -1.5]);
+                // Host assigns `new_entity_id` (fail-closed if non-zero). Peer-band
+                // `make_peer_entity_id` stays out of scope until wire/host accept client IDs (P2-2).
                 let op = alchemy_protocol::EditCreateNode {
                     parent_entity_id,
                     name,
@@ -2125,7 +2127,7 @@ impl App {
         // Context radial must not suppress locomotion (unlike Dash · x00ce).
         // Dash and the Lens Name field both own the keyboard: no locomotion / action buttons
         // while Name is being typed (I-1). Movement keys are still tracked in `keys_down`.
-        let dash_open = self.ui.state.open || self.lens.is_editing_name();
+        let dash_open = self.ui.state.open || self.lens.is_editing_text();
         let (eye, look) = self.eye_and_look();
         // One look→aim map per frame for Intent + prediction (#307 review).
         let held_world_aim = self
@@ -2805,7 +2807,7 @@ impl ApplicationHandler for App {
                             && self.owns_input()
                             && !shortcut_chord
                             && !self.ui.accepts_text_input()
-                            && !self.lens.is_editing_name()
+                            && !self.lens.is_editing_text()
                         {
                             use crate::system_ui::voice_ui::{self, VoiceUiOp};
                             use crate::voice_control::TalkMode;
@@ -2841,30 +2843,49 @@ impl ApplicationHandler for App {
                             _ => {}
                         }
                     }
-                    // Name field capture (I-1): consume key *presses* only. Releases fall through so
-                    // held-key state (movement, PTT, grab) still clears when the key is let go.
+                    // Name / Hierarchy-filter capture (I-1 / P2-2): consume key *presses* only.
+                    // Releases fall through so held-key state (movement, PTT, grab) still clears.
                     if pressed
                         && !is_synthetic
                         && !shortcut_chord
                         && self.owns_input()
                         && !self.ui.state.open
-                        && self.lens.is_editing_name()
+                        && self.lens.is_editing_text()
                     {
-                        match code {
-                            KeyCode::Enter | KeyCode::NumpadEnter => {
-                                if let Some(act) = self.lens.finish_name_edit() {
-                                    self.dispatch_inspector_action(act);
+                        if self.lens.is_editing_hierarchy_filter() {
+                            match code {
+                                KeyCode::Enter | KeyCode::NumpadEnter => {
+                                    self.lens.finish_hierarchy_filter_edit();
+                                }
+                                KeyCode::Escape => {
+                                    self.lens.cancel_hierarchy_filter_edit();
+                                }
+                                KeyCode::Backspace => {
+                                    self.lens.on_backspace();
+                                }
+                                _ => {
+                                    if let Some(text) = event.text.as_deref() {
+                                        self.lens.on_text_input(text);
+                                    }
                                 }
                             }
-                            KeyCode::Escape => {
-                                self.lens.cancel_name_edit();
-                            }
-                            KeyCode::Backspace => {
-                                self.lens.on_backspace();
-                            }
-                            _ => {
-                                if let Some(text) = event.text.as_deref() {
-                                    self.lens.on_text_input(text);
+                        } else if self.lens.is_editing_name() {
+                            match code {
+                                KeyCode::Enter | KeyCode::NumpadEnter => {
+                                    if let Some(act) = self.lens.finish_name_edit() {
+                                        self.dispatch_inspector_action(act);
+                                    }
+                                }
+                                KeyCode::Escape => {
+                                    self.lens.cancel_name_edit();
+                                }
+                                KeyCode::Backspace => {
+                                    self.lens.on_backspace();
+                                }
+                                _ => {
+                                    if let Some(text) = event.text.as_deref() {
+                                        self.lens.on_text_input(text);
+                                    }
                                 }
                             }
                         }
@@ -2915,7 +2936,7 @@ impl ApplicationHandler for App {
                         && self.lens.is_visible()
                         && !self.ui.state.open
                         && !self.context_radial.open
-                        && !self.lens.is_editing_name()
+                        && !self.lens.is_editing_text()
                         && !self.modifiers.control_key()
                         && !self.modifiers.alt_key()
                         && !self.modifiers.super_key()

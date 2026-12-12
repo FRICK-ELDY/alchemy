@@ -45,13 +45,11 @@ impl FrameLightsPacker {
     }
 
     /// Reset punctual light count for the next frame (zero allocation).
-    #[allow(dead_code)] // Consumed by R1-4 dynamic light sync.
     pub fn reset_punctual(&mut self) {
         self.count = 0;
         self.world.params[1] = 0;
     }
 
-    #[allow(dead_code)] // Consumed by R1-4 WorldLighting sync.
     pub fn set_world(&mut self, world: WorldLightsUniform) {
         let mut sanitized = world.sanitized();
         sanitized.params[1] = self.count as u32;
@@ -59,7 +57,7 @@ impl FrameLightsPacker {
     }
 
     /// Set primary directional light intensity (clamped to `>= 0.0`, non-finite → `0.0`).
-    #[allow(dead_code)]
+    #[allow(dead_code)] // P2-2: 未結線 — prod derives dir intensity from Light components in pack_from_frame_with_overrides
     pub fn set_dir_intensity(&mut self, intensity: f32) {
         self.world.dir_color_intensity[3] = if intensity.is_finite() {
             intensity.max(0.0)
@@ -86,7 +84,7 @@ impl FrameLightsPacker {
     /// independent of total entity count.
     /// Deterministic order: `components_of_kind(Light)` (`ComponentId` ascending).
     /// Punctual lights beyond [`MAX_PUNCTUAL_LIGHTS`] (32) are truncated deterministically.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // P2-2: 公開API — prod uses pack_from_frame_with_overrides
     pub fn pack_from_frame(&mut self, frame: &crate::spatial_lens::FrameViewPair) {
         self.pack_from_frame_with_overrides(frame, None);
     }
@@ -187,7 +185,6 @@ impl FrameLightsPacker {
     }
 
     #[inline]
-    #[allow(dead_code)]
     pub fn punctual_count(&self) -> usize {
         self.count
     }

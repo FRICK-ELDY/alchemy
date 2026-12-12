@@ -53,7 +53,6 @@ impl PendingEditOverlay {
     }
 
     /// Record an in-flight edit for `op_id`.
-    #[allow(dead_code)] // Wired from Inspector Commit senders in S3.
     pub fn push(&mut self, op_id: u64, op: PendingEditOp) {
         if self.ops.len() >= MAX_PENDING_EDITS {
             let overflow = self.ops.len() + 1 - MAX_PENDING_EDITS;
@@ -75,7 +74,6 @@ impl PendingEditOverlay {
     }
 
     /// Clear all pending entries (e.g. on room leave or full snapshot resync).
-    #[allow(dead_code)] // Called on room reset / resync paths in S3+.
     pub fn clear(&mut self) {
         if !self.ops.is_empty() {
             self.ops.clear();
@@ -84,7 +82,6 @@ impl PendingEditOverlay {
     }
 
     /// Latest uncommitted value for `(entity_id, field_id)`, if any.
-    #[allow(dead_code)] // Read by 3-layer overlay resolution in S3.
     pub fn node_field(&self, entity_id: EntityId, field_id: u32) -> Option<&PropValue> {
         self.ops.iter().rev().find_map(|(_, op)| match op {
             PendingEditOp::SetNodeField {
@@ -97,7 +94,6 @@ impl PendingEditOverlay {
     }
 
     /// Latest uncommitted value for `(entity_id, component_id, field_id)`, if any.
-    #[allow(dead_code)]
     pub fn component_field(
         &self,
         entity_id: EntityId,
@@ -116,7 +112,7 @@ impl PendingEditOverlay {
     }
 
     /// Latest uncommitted parent override for `entity_id`, if any.
-    #[allow(dead_code)] // Read by Hierarchy overlay in S3.
+    #[allow(dead_code)] // P2-2: 未結線 — reparent pending is recorded but Hierarchy does not read parent_override
     pub fn parent_override(&self, entity_id: EntityId) -> Option<Option<EntityId>> {
         self.ops.iter().rev().find_map(|(_, op)| match op {
             PendingEditOp::Reparent {
@@ -127,13 +123,13 @@ impl PendingEditOverlay {
         })
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code)] // P2-2: テスト専用
     #[inline]
     pub fn len(&self) -> usize {
         self.ops.len()
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code)] // P2-2: テスト専用
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()

@@ -2,17 +2,19 @@
 //!
 //! Guarantees: Resonite-style 2-pane layout (Hierarchy left, Inspector right);
 //! Home button opens Root hierarchy; Clear (`×`) resets pane to blank;
+//! Hierarchy search filter (name / decimal EntityId substring · S28) via left-pane field;
 //! viewport-window extract only; DirectNumber pose fields without String;
 //! short ASCII MsdfGlyph labels (Tier-1 Static MSDF) + Tier-1 MSDF icons;
 //! selected_entity_id scrub when entity is not live; scroll clamp; Inspector POS scrub draft preview (x00f2);
 //! SoftLease chrome (`LK` + holder; mine/other color · x00f3);
-//! multi-axis draft_xyz + 2D scrub (x00f4); paint keys carry `binding_id` for [`pick_panel`] (x0103).
+//! multi-axis draft_xyz + 2D scrub (x00f4); paint keys carry `binding_id` for [`pick_panel`] (x0103);
+//! Node CRUD / Attach / SetField Commit over `…/edit` (S6–S15).
 //!
 //! Paint contract types live in `system_ui::paint` (Dash + Lens consumer). Input remains
 //! `GpuUiPrim.binding_id` / [`crate::spatial_lens::hit`]; AdaptedHit is not wired for Lens.
 //!
-//! Non-guarantees: CJK labels; WorldRoot CRDT sync for Name/Active/Rotation/Scale/Attach (local
-//! state in I-1; protocol sync follows in C-0..C-3); XR Personal Lens wiring.
+//! Non-guarantees: CJK glyph coverage beyond Tier-1 MSDF; client-proposed peer EntityId on
+//! `CreateNode` (`make_peer_entity_id` — host assigns `new_entity_id`; P2-2 scope-out).
 
 #![forbid(unsafe_code)]
 
@@ -29,11 +31,12 @@ use super::binding::{
     ACTION_CLEAR_SELECTION, ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_EMPTY,
     ACTION_CREATE_LIGHT, ACTION_CREATE_SPHERE, ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE,
     ACTION_GIZMO_SCALE, ACTION_GIZMO_SNAP, ACTION_GIZMO_SPACE, ACTION_GIZMO_TRANSLATE,
-    ACTION_MULTI_DELETE, ACTION_MULTI_DUPLICATE, ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT,
-    ACTION_REPARENT_MODE, ACTION_REPARENT_ROOT, ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU,
-    COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY, COMP_HEADER_COLLAPSE, COMP_HEADER_ENABLED,
-    COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS,
-    SLOT_ATTR_READY, SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
+    ACTION_HIERARCHY_FILTER, ACTION_MULTI_DELETE, ACTION_MULTI_DUPLICATE,
+    ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE, ACTION_REPARENT_ROOT,
+    ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY,
+    COMP_HEADER_COLLAPSE, COMP_HEADER_ENABLED, COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE,
+    SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS, SLOT_ATTR_READY, SLOT_ATTR_ROT,
+    SLOT_ATTR_SCALE,
 };
 use super::frame_view::{
     flatten_scene_hierarchy, resolve_component_field, resolve_node_active, resolve_node_name,
@@ -300,6 +303,8 @@ pub struct SpatialLensState {
     pub last_hover_uv: Option<[f32; 2]>,
     /// True while the Name input field has desktop keyboard focus (I-1).
     pub name_editing: bool,
+    /// True while the Hierarchy search field has keyboard focus (S28 / P2-2).
+    pub hierarchy_filter_editing: bool,
     /// True while the `+ Attach Component` picker menu is open (I-1).
     pub attach_menu_open: bool,
     /// When `Some(child_id)`, the next Hierarchy click reparents `child_id` onto the clicked target (S13).
@@ -331,6 +336,7 @@ pub struct SpatialLensState {
 pub const LEFT_PANE_W: f32 = 260.0;
 const PANE_GAP: f32 = 8.0;
 const MAX_ENTITY_NAME_LEN: usize = 48;
+const MAX_HIERARCHY_FILTER_LEN: usize = 48;
 
 /// Largest useful right-pane scroll for `content_h` px of rows in a `body_h` px viewport (I-1).
 fn inspector_max_scroll(content_h: f32, body_h: f32) -> f32 {
@@ -369,6 +375,7 @@ impl Default for SpatialLensState {
             hovered_binding: 0,
             last_hover_uv: None,
             name_editing: false,
+            hierarchy_filter_editing: false,
             attach_menu_open: false,
             reparent_pending_child: None,
             ref_bind_pending: None,
@@ -399,8 +406,7 @@ impl SpatialLensState {
         if self.hierarchy_filter != trimmed {
             self.hierarchy_filter.clear();
             self.hierarchy_filter.push_str(trimmed);
-            self.hierarchy_cache_key = (0, 0, 0);
-            self.hierarchy_scroll = 0;
+            self.invalidate_hierarchy_cache();
         }
     }
 
@@ -408,6 +414,18 @@ impl SpatialLensState {
     #[inline]
     pub fn clear_hierarchy_filter(&mut self) {
         self.set_hierarchy_filter("");
+    }
+
+    /// Borrow the current Hierarchy search filter text (may include untrimmed draft while editing).
+    #[inline]
+    pub fn hierarchy_filter(&self) -> &str {
+        &self.hierarchy_filter
+    }
+
+    #[inline]
+    fn invalidate_hierarchy_cache(&mut self) {
+        self.hierarchy_cache_key = (0, 0, 0);
+        self.hierarchy_scroll = 0;
     }
 
     /// Refresh flattened Hierarchy cache only when `frame.scene` generation changed (S7).
@@ -419,8 +437,9 @@ impl SpatialLensState {
         );
         if self.hierarchy_cache_key != key {
             let mut rows = flatten_scene_hierarchy(&frame.scene);
-            if !self.hierarchy_filter.is_empty() {
-                let needle = self.hierarchy_filter.to_lowercase();
+            let filter = self.hierarchy_filter.trim();
+            if !filter.is_empty() {
+                let needle = filter.to_lowercase();
                 let needle_is_digits = needle.bytes().all(|b| b.is_ascii_digit());
                 let mut id_buf = String::with_capacity(16);
                 rows.retain(|row| {
@@ -491,6 +510,18 @@ impl SpatialLensState {
         self.visible && self.name_editing && self.selected_entity_id.is_some()
     }
 
+    /// True when the Hierarchy search field is capturing keyboard input (S28 / P2-2).
+    #[inline]
+    pub fn is_editing_hierarchy_filter(&self) -> bool {
+        self.visible && self.hierarchy_filter_editing
+    }
+
+    /// True when either Name or Hierarchy filter is capturing keyboard input.
+    #[inline]
+    pub fn is_editing_text(&self) -> bool {
+        self.is_editing_name() || self.is_editing_hierarchy_filter()
+    }
+
     /// Finish editing the Name field and emit a `SetNodeField(NODE_NAME)` action if valid (S13).
     #[inline]
     pub fn finish_name_edit(&mut self) -> Option<InspectorAction> {
@@ -521,6 +552,62 @@ impl SpatialLensState {
         self.name_editing = false;
         if matches!(self.draft, Some(InspectorDraft::Text { .. })) {
             self.draft = None;
+        }
+    }
+
+    /// Begin Hierarchy search field focus (opens Root so filtered rows are visible · S28 / P2-2).
+    pub fn begin_hierarchy_filter_edit(&mut self) {
+        let _ = self.finish_name_edit();
+        self.hierarchy_filter_editing = true;
+        self.hierarchy_root_open = true;
+        self.attach_menu_open = false;
+    }
+
+    /// Keep the current filter and release keyboard focus (Enter / focus loss · S28 / P2-2).
+    #[inline]
+    pub fn finish_hierarchy_filter_edit(&mut self) {
+        if !self.hierarchy_filter_editing {
+            return;
+        }
+        self.hierarchy_filter_editing = false;
+        self.set_hierarchy_filter(&self.hierarchy_filter.clone());
+    }
+
+    /// Clear the filter and release keyboard focus (Esc · S28 / P2-2).
+    #[inline]
+    pub fn cancel_hierarchy_filter_edit(&mut self) {
+        self.hierarchy_filter_editing = false;
+        self.clear_hierarchy_filter();
+    }
+
+    /// Append printable text to the Hierarchy search filter (S28 / P2-2).
+    pub fn on_hierarchy_filter_text_input(&mut self, text: &str) {
+        if !self.is_editing_hierarchy_filter() {
+            return;
+        }
+        let mut changed = false;
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if self.hierarchy_filter.len() + ch.len_utf8() > MAX_HIERARCHY_FILTER_LEN {
+                continue;
+            }
+            self.hierarchy_filter.push(ch);
+            changed = true;
+        }
+        if changed {
+            self.invalidate_hierarchy_cache();
+        }
+    }
+
+    /// Delete one character from the Hierarchy search filter (S28 / P2-2).
+    pub fn on_hierarchy_filter_backspace(&mut self) {
+        if !self.is_editing_hierarchy_filter() {
+            return;
+        }
+        if self.hierarchy_filter.pop().is_some() {
+            self.invalidate_hierarchy_cache();
         }
     }
 
@@ -875,9 +962,10 @@ impl SpatialLensState {
         }
     }
 
-    /// Drop transient Name typing, Attach popup, reparent pick mode, active draft, and scalar scrub.
+    /// Drop transient Name / Hierarchy-filter typing, Attach popup, reparent pick mode, active draft, and scalar scrub.
     pub fn reset_transient_ui(&mut self) {
         self.name_editing = false;
+        self.finish_hierarchy_filter_edit();
         self.attach_menu_open = false;
         self.reparent_pending_child = None;
         self.ref_bind_pending = None;
@@ -956,6 +1044,7 @@ impl SpatialLensState {
     ) -> (bool, Option<InspectorAction>) {
         if binding == 0 {
             let name_act = self.finish_name_edit();
+            self.finish_hierarchy_filter_edit();
             self.attach_menu_open = false;
             return (false, name_act);
         }
@@ -964,8 +1053,15 @@ impl SpatialLensState {
                 // Commit an in-progress name edit on focus loss so clicking another
                 // toolbar button never silently discards the typed rename.
                 self.attach_menu_open = false;
+                // One-click focus transfer: Name → Hierarchy search (P2-2 review).
+                if binding == INSPECT_ACTION_HIERARCHY_FILTER {
+                    self.begin_hierarchy_filter_edit();
+                }
                 return (true, Some(name_act));
             }
+        }
+        if binding != INSPECT_ACTION_HIERARCHY_FILTER {
+            self.finish_hierarchy_filter_edit();
         }
         if !matches!(
             binding,
@@ -1027,6 +1123,7 @@ impl SpatialLensState {
             INSPECT_ACTION_CLEAR_HIERARCHY => {
                 self.hierarchy_root_open = false;
                 self.hierarchy_scroll = 0;
+                self.hierarchy_filter_editing = false;
                 self.clear_hierarchy_filter();
                 self.clear_selection(epoch);
                 return (true, None);
@@ -1034,6 +1131,10 @@ impl SpatialLensState {
             INSPECT_ACTION_OPEN_ROOT => {
                 self.hierarchy_root_open = true;
                 self.hierarchy_scroll = 0;
+                return (true, None);
+            }
+            INSPECT_ACTION_HIERARCHY_FILTER => {
+                self.begin_hierarchy_filter_edit();
                 return (true, None);
             }
             INSPECT_ACTION_CLEAR_SELECTION => {
@@ -1207,6 +1308,7 @@ impl SpatialLensState {
             }
             INSPECT_FIELD_NAME => {
                 if let Some(eid) = selected_entity {
+                    self.finish_hierarchy_filter_edit();
                     let cur = resolve_node_name(&frame.scene, pending, self.draft.as_ref(), eid)
                         .unwrap_or("")
                         .to_string();
@@ -1481,20 +1583,21 @@ pub const INSPECT_FIELD_READY: u32 = slot_attr_binding(SLOT_ATTR_READY, 0);
 pub const INSPECT_FIELD_NAME: u32 = slot_attr_binding(SLOT_ATTR_NAME, 0);
 pub const INSPECT_FIELD_ACTIVE: u32 = slot_attr_binding(SLOT_ATTR_ACTIVE, 0);
 pub const INSPECT_FIELD_ROT_X: u32 = slot_attr_binding(SLOT_ATTR_ROT, 0);
-#[allow(dead_code)]
+#[allow(dead_code)] // P2-2: 未結線 — Inspector shows Rot X only; Y/Z axes reserved
 pub const INSPECT_FIELD_ROT_Y: u32 = slot_attr_binding(SLOT_ATTR_ROT, 1);
-#[allow(dead_code)]
+#[allow(dead_code)] // P2-2: 未結線 — Inspector shows Rot X only; Y/Z axes reserved
 pub const INSPECT_FIELD_ROT_Z: u32 = slot_attr_binding(SLOT_ATTR_ROT, 2);
 pub const INSPECT_FIELD_SCALE_X: u32 = slot_attr_binding(SLOT_ATTR_SCALE, 0);
-#[allow(dead_code)]
+#[allow(dead_code)] // P2-2: 未結線 — Inspector shows Scale X only; Y/Z axes reserved
 pub const INSPECT_FIELD_SCALE_Y: u32 = slot_attr_binding(SLOT_ATTR_SCALE, 1);
-#[allow(dead_code)]
+#[allow(dead_code)] // P2-2: 未結線 — Inspector shows Scale X only; Y/Z axes reserved
 pub const INSPECT_FIELD_SCALE_Z: u32 = slot_attr_binding(SLOT_ATTR_SCALE, 2);
 
 /// Panel / pane chrome action bindings (structured S3 · §7.2).
 pub const INSPECT_ACTION_CLOSE_PANEL: u32 = action_binding(ACTION_CLOSE_PANEL);
 pub const INSPECT_ACTION_CLEAR_HIERARCHY: u32 = action_binding(ACTION_CLEAR_HIERARCHY);
 pub const INSPECT_ACTION_OPEN_ROOT: u32 = action_binding(ACTION_OPEN_ROOT);
+pub const INSPECT_ACTION_HIERARCHY_FILTER: u32 = action_binding(ACTION_HIERARCHY_FILTER);
 pub const INSPECT_ACTION_CLEAR_SELECTION: u32 = action_binding(ACTION_CLEAR_SELECTION);
 pub const INSPECT_ACTION_TOGGLE_ATTACH_MENU: u32 = action_binding(ACTION_TOGGLE_ATTACH_MENU);
 pub const INSPECT_ACTION_ATTACH_MATERIAL: u32 = action_binding(ACTION_ATTACH_MATERIAL);
@@ -1705,7 +1808,7 @@ pub fn decode_inspector_pos_binding(binding: u32) -> Option<u32> {
 }
 
 /// Map any Inspector binding (Transform / Material / Light) → wire `edit_field_id::*` (R1-4).
-#[allow(dead_code)] // Consumed by Inspector component panels.
+#[allow(dead_code)] // P2-2: 公開API — schema decode helper; click path uses decode_inspector_binding
 pub fn decode_inspector_field_binding(binding: u32) -> Option<u32> {
     decode_schema_edit_field(TRANSFORM_SCHEMA, binding)
         .or_else(|| decode_schema_edit_field(MATERIAL_SCHEMA, binding))
@@ -1848,6 +1951,7 @@ fn multi_del_label(count: usize) -> &'static str {
 }
 
 const ROW_H: f32 = 26.0;
+const SEARCH_H: f32 = 26.0;
 const TITLE_H: f32 = 30.0;
 const BAR_H: f32 = 26.0;
 const TOOL_H: f32 = 28.0;
@@ -1923,7 +2027,7 @@ pub fn place_in_front_of_ray(
 /// Place the Spatial Lens board `distance_m` in front of `(eye, look)`,
 /// **horizon-locked** (no roll) via [`crate::world_hit::horizon_locked_orient`] —
 /// same contract as Desktop Dash plates.
-#[allow(dead_code)] // Retained for existing callers / unit tests; S10 uses `place_in_front_of_ray`.
+#[allow(dead_code)] // P2-2: テスト専用 — prod uses place_in_front_of_ray
 pub fn place_in_front_of_eye(
     state: &mut SpatialLensState,
     eye: EntityPose,
@@ -2240,9 +2344,69 @@ pub fn build_lens_view(
         layout_color(TEXT),
     );
 
+    // Hierarchy search field (S28 / P2-2)
+    let search_y = left_card_y + TOOL_H + 2.0;
+    let search_x = left_x + 6.0;
+    let search_w = (left_w - 12.0).max(40.0);
+    let filter_editing = state.is_editing_hierarchy_filter();
+    let search_fill = if filter_editing {
+        FIELD_FOCUS
+    } else if state.hovered_binding == INSPECT_ACTION_HIERARCHY_FILTER {
+        CONTROL_HOT
+    } else {
+        FIELD_IDLE
+    };
+    let search_border = if filter_editing {
+        ACCENT.packed()
+    } else {
+        border
+    };
+    view.push_rect_bound(
+        INSPECT_ACTION_HIERARCHY_FILTER,
+        LayoutRect::new(search_x, search_y, search_w, SEARCH_H - 4.0),
+        layout_color(search_fill),
+        Some(control_payload()),
+        Some(search_border),
+    );
+    let filter_text = state.hierarchy_filter();
+    if filter_text.is_empty() && !filter_editing {
+        view.push_label_bound(
+            0,
+            LayoutRect::new(search_x + 6.0, search_y + 3.0, search_w - 12.0, 16.0),
+            LabelText::Static("Search..."),
+            layout_color(MUTED),
+            label_scale(14.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+    } else if !filter_text.is_empty() {
+        view.push_label_bound(
+            0,
+            LayoutRect::new(search_x + 6.0, search_y + 3.0, search_w - 12.0, 16.0),
+            LabelText::Shared(Arc::from(filter_text)),
+            layout_color(TEXT),
+            label_scale(14.0),
+            Some(MSDF_ADVANCE_SCALE),
+        );
+    }
+    if filter_editing {
+        let typed_w = if filter_text.is_empty() {
+            0.0
+        } else {
+            measure_ascii_width(filter_text, label_scale(14.0) * 12.0, MSDF_ADVANCE_SCALE)
+        };
+        let caret_x = (search_x + 6.0 + typed_w).min(search_x + search_w - 4.0);
+        view.push_rect_bound(
+            0,
+            LayoutRect::new(caret_x, search_y + 4.0, 2.0, SEARCH_H - 12.0),
+            layout_color(ACCENT),
+            None,
+            None,
+        );
+    }
+
     // Left body (clipped)
-    let left_body_y = left_card_y + TOOL_H + 2.0;
-    let left_body_h = (left_card_h - TOOL_H - 6.0).max(0.0);
+    let left_body_y = search_y + SEARCH_H + 2.0;
+    let left_body_h = (left_card_h - TOOL_H - SEARCH_H - 8.0).max(0.0);
     if state.hierarchy_root_open && left_body_h > 0.0 {
         let clip = LayoutRect::new(left_x + 2.0, left_body_y, left_w - 4.0, left_body_h);
         view.with_clip(clip, |view| {
@@ -3315,7 +3479,7 @@ pub fn pack_personal_lens_with_frame_tier2(
 }
 
 /// Demo prims for Uber-SDF pipeline tests (no Epoch). Keeps direct GpuUiPrim path.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))] // P2-2: 公開API — Uber-SDF demo helper (warn under test if unused)
 pub fn pack_demo_panel(
     tick: f64,
     out_headers: &mut Vec<GpuPanelHeader>,
