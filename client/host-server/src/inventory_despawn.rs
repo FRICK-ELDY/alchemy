@@ -18,9 +18,13 @@
 //! Scene Store（`LiveEditLedger`）・XPBD を正本に揃えて reseal する。再取得できないとき
 //! （HTTP 失敗・キュー満杯）は、共有ビューが既に行を持たなければ共有ビューを正本として同経路で
 //! 収束し、行を持つなら overlay 印を保ったまま諦める（印を外すと次の despawn が CanonicalHide
-//! に誤誘導され Save が壊れる）。**world と ManifestSeal(shared) のずれは次の成功 install まで
-//! 残りうる**。収束の保証は「再取得できた正本の世代に対して」のみ。再取得〜適用のあいだに別
-//! install が進んだ場合は再取得を繰り返し（最大 `MAX_RESYNC_ROUNDS` 回）、尽きたら上記の諦め経路。
+//! に誤誘導され Save が壊れる）。打ち切りは HostLoop と共有する
+//! [`host_server::metrics::OverlayResyncTracker`] に未収束 id として残り、後続の成功
+//! install（共有ビュー更新）で物理スレッドが突き合わせて収束／解消する（P2-4）。
+//! **打ち切り〜後続 install までのあいだ** world と ManifestSeal(shared) のずれは残りうる。
+//! 収束の保証は「再取得できた正本の世代」または「後続 install が共有ビューを進めた世代」に
+//! 対してのみ。再取得〜適用のあいだに別 install が進んだ場合は再取得を繰り返し（最大
+//! `MAX_RESYNC_ROUNDS` 回）、尽きたら上記の諦め＋追跡。
 
 use alchemy_protocol::control_plane;
 use alchemy_protocol::inventory_despawn_key;
@@ -38,6 +42,7 @@ use zenoh::Wait;
 
 use crate::control_rate::SharedControlRate;
 use crate::live_edit::SharedLiveEdit;
+use host_server::metrics::OverlayResyncTracker;
 use host_server::room_token::{
     delete_room_scene_entry, install_shared_scene_if_newer, RoomScene, SharedHostHttpAuth,
 };
@@ -568,15 +573,100 @@ pub fn next_resync_round(round: u32) -> Option<u32> {
 }
 
 /// Last resort when the world scene cannot be re-fetched / judged and the shared view still
-/// lists the id: **log only**. The overlay mark is kept on purpose — clearing it while shared
-/// lists the id would route the next despawn to `CanonicalHide` and poison Save with a
-/// non-canonical `pending_despawns` entry (same rule as
-/// [`crate::inventory_spawn::should_clear_overlay_after_compensate`]). Skew between world and
-/// shared / Scene Store / XPBD may remain until the next successful install.
-pub fn abandon_overlay_resync(entity_id: u32, reason: &str) {
+/// lists the id. The overlay mark is kept on purpose — clearing it while shared lists the id
+/// would route the next despawn to `CanonicalHide` and poison Save with a non-canonical
+/// `pending_despawns` entry (same rule as
+/// [`crate::inventory_spawn::should_clear_overlay_after_compensate`]). The abandon is recorded
+/// on `tracker` (with the shared revision at abandon) so a **later** install that advances the
+/// shared view can reconcile (P2-4); skew may remain until that reconcile or an explicit
+/// resync converge.
+pub fn abandon_overlay_resync(
+    entity_id: u32,
+    reason: &str,
+    shared_revision: u64,
+    tracker: &OverlayResyncTracker,
+) {
+    tracker.note_abandon(entity_id, shared_revision);
     log::warn!(
-        "overlay despawn resync abandoned entity_id={entity_id} ({reason}); overlay mark kept; world/shared skew may remain until next successful install"
+        "overlay despawn resync abandoned entity_id={entity_id} shared_rev={shared_revision} ({reason}); overlay mark kept; outstanding={} until later install reconcile",
+        tracker.outstanding_len()
     );
+}
+
+/// After a later shared-view install (physics tick with outstanding abandons): settle each
+/// abandoned id only when shared `revision` moved past the abandon snapshot.
+///
+/// - Newer shared lacks the id → same converge as [`apply_overlay_resync`] Absent + clear.
+/// - Newer shared still lists the id → clear outstanding only (row reaffirmed; mark stays).
+/// - Same or older revision → leave outstanding (avoid clearing on the abandon tick itself).
+///
+/// Returns how many outstanding ids were cleared this call.
+pub fn reconcile_abandoned_overlay_resync(
+    shared_scene: &Arc<RwLock<RoomScene>>,
+    live_edit: &SharedLiveEdit,
+    force_reseal: &AtomicBool,
+    tracker: &OverlayResyncTracker,
+    mut remove_mesh: impl FnMut(u32) -> bool,
+) -> usize {
+    let entries = tracker.outstanding_entries();
+    if entries.is_empty() {
+        return 0;
+    }
+    let mut cleared = 0usize;
+    for (entity_id, abandoned_at) in entries {
+        // Judge under a **write** lock (same reason as `settle_shared_view`): a concurrent
+        // install must not slip between the generation/listed check and the decision.
+        let decision = match shared_scene.write() {
+            Ok(guard) => {
+                let shared_revision = guard.revision;
+                if shared_revision <= abandoned_at {
+                    None
+                } else if guard.entries.iter().any(|e| e.entity_id == entity_id) {
+                    Some((shared_revision, true))
+                } else {
+                    Some((shared_revision, false))
+                }
+            }
+            Err(_) => {
+                log::error!(
+                    "overlay resync reconcile aborted: shared scene RwLock poisoned entity_id={entity_id}"
+                );
+                continue;
+            }
+        };
+        let Some((shared_revision, listed)) = decision else {
+            continue;
+        };
+        if listed {
+            if tracker.note_reconcile(entity_id) {
+                cleared += 1;
+                log::info!(
+                    "overlay despawn resync reconciled entity_id={entity_id} (shared rev {shared_revision} > {abandoned_at} still lists; abandon cleared)"
+                );
+            }
+            continue;
+        }
+        // Lock released: same non-guarantee as `apply_overlay_resync` (a later install may
+        // re-list the id before forget/XPBD; that is a new generation on its own path).
+        match live_edit.lock() {
+            Ok(mut led) => led.forget_world_absent_entity(entity_id),
+            Err(_) => {
+                log::error!(
+                    "overlay resync reconcile aborted: LiveEditLedger poisoned entity_id={entity_id}"
+                );
+                continue;
+            }
+        }
+        let physics_removed = remove_mesh(entity_id);
+        force_reseal.store(true, Ordering::SeqCst);
+        if tracker.note_reconcile(entity_id) {
+            cleared += 1;
+            log::info!(
+                "overlay despawn resync reconciled entity_id={entity_id} (shared rev {shared_revision} > {abandoned_at} absent; physics_removed={physics_removed})"
+            );
+        }
+    }
+    cleared
 }
 
 /// Snapshot of the shared view to converge on when the world could not be re-fetched but the
@@ -598,9 +688,28 @@ fn fallback_to_shared_view(
     entity_id: u32,
     round: u32,
     reason: &str,
+    tracker: &Arc<OverlayResyncTracker>,
 ) {
-    match shared_view_if_absent(shared_scene, entity_id) {
-        Some(world) => {
+    // One read: listed vs absent and the revision must come from the same snapshot, or a
+    // concurrent install that drops the id between checks can pin `abandoned_at` to the new
+    // revision and stall reconcile forever (P2-4).
+    let snapshot = match shared_scene.read() {
+        Ok(g) => {
+            let revision = g.revision;
+            let listed = g.entries.iter().any(|e| e.entity_id == entity_id);
+            if listed {
+                Err(revision)
+            } else {
+                Ok((g.clone(), revision))
+            }
+        }
+        Err(_) => {
+            abandon_overlay_resync(entity_id, "shared scene poisoned", 0, tracker);
+            return;
+        }
+    };
+    match snapshot {
+        Ok((world, revision)) => {
             let ready = ReadyDespawn {
                 entity_id,
                 // Keep the caller's round: if shared re-lists the id before the physics thread
@@ -610,14 +719,21 @@ fn fallback_to_shared_view(
                 compensate_entry: None,
             };
             if tx.send(ready).is_err() {
-                abandon_overlay_resync(entity_id, "despawn inbox closed");
+                // Absent at observation: use revision-1 so the next physics tick can settle
+                // without waiting for another install bump.
+                abandon_overlay_resync(
+                    entity_id,
+                    "despawn inbox closed",
+                    revision.saturating_sub(1),
+                    tracker,
+                );
             } else {
                 log::warn!(
                     "overlay despawn resync entity_id={entity_id} ({reason}); converging on shared view that already lacks the id"
                 );
             }
         }
-        None => abandon_overlay_resync(entity_id, reason),
+        Err(revision) => abandon_overlay_resync(entity_id, reason, revision, tracker),
     }
 }
 
@@ -629,6 +745,7 @@ struct ResyncJob {
     tx: Sender<ReadyDespawn>,
     entity_id: u32,
     round: u32,
+    overlay_resync: Arc<OverlayResyncTracker>,
 }
 
 /// Cap burst memory if many lost-race despawns queue at once.
@@ -693,7 +810,13 @@ fn run_resync_job(job: ResyncJob) {
                 compensate_entry: None,
             };
             if job.tx.send(ready).is_err() {
-                abandon_overlay_resync(entity_id, "despawn inbox closed");
+                let rev = job
+                    .shared_scene
+                    .read()
+                    .map(|g| g.revision)
+                    .unwrap_or(0)
+                    .saturating_sub(1);
+                abandon_overlay_resync(entity_id, "despawn inbox closed", rev, &job.overlay_resync);
             }
         }
         Err(err) => fallback_to_shared_view(
@@ -702,6 +825,7 @@ fn run_resync_job(job: ResyncJob) {
             entity_id,
             job.round,
             &format!("world scene fetch failed: {err:#}"),
+            &job.overlay_resync,
         ),
     }
 }
@@ -718,6 +842,7 @@ pub fn enqueue_overlay_despawn_resync(
     tx: Sender<ReadyDespawn>,
     entity_id: u32,
     round: u32,
+    overlay_resync: Arc<OverlayResyncTracker>,
 ) {
     let job = ResyncJob {
         world_url,
@@ -727,15 +852,26 @@ pub fn enqueue_overlay_despawn_resync(
         tx: tx.clone(),
         entity_id,
         round,
+        overlay_resync: Arc::clone(&overlay_resync),
     };
     match resync_tx().try_send(job) {
         Ok(()) => {}
-        Err(mpsc::TrySendError::Full(_)) => {
-            fallback_to_shared_view(&shared_scene, &tx, entity_id, round, "resync queue full")
-        }
-        Err(mpsc::TrySendError::Disconnected(_)) => {
-            fallback_to_shared_view(&shared_scene, &tx, entity_id, round, "resync queue closed")
-        }
+        Err(mpsc::TrySendError::Full(_)) => fallback_to_shared_view(
+            &shared_scene,
+            &tx,
+            entity_id,
+            round,
+            "resync queue full",
+            &overlay_resync,
+        ),
+        Err(mpsc::TrySendError::Disconnected(_)) => fallback_to_shared_view(
+            &shared_scene,
+            &tx,
+            entity_id,
+            round,
+            "resync queue closed",
+            &overlay_resync,
+        ),
     }
 }
 #[cfg(test)]
@@ -1177,20 +1313,24 @@ mod tests {
     #[test]
     fn fallback_sends_resync_only_when_shared_lacks_id() {
         let (tx, rx) = mpsc::channel();
+        let tracker = OverlayResyncTracker::new_shared();
         let listed = Arc::new(RwLock::new(scene_with(6, &[100])));
-        fallback_to_shared_view(&listed, &tx, 100, 1, "test");
+        fallback_to_shared_view(&listed, &tx, 100, 1, "test", &tracker);
         assert!(
             rx.try_recv().is_err(),
             "shared still lists: keep mark, no converge"
         );
+        assert!(tracker.outstanding_ids().contains(&100));
 
         let absent = Arc::new(RwLock::new(scene_with(8, &[200])));
-        fallback_to_shared_view(&absent, &tx, 100, 1, "test");
+        let tracker2 = OverlayResyncTracker::new_shared();
+        fallback_to_shared_view(&absent, &tx, 100, 1, "test", &tracker2);
         let ready = rx.try_recv().expect("resync queued");
         assert!(matches!(
             ready.prepare,
             DespawnPrepare::Resync { round: 1, .. }
         ));
+        assert!(tracker2.outstanding_ids().is_empty());
     }
     #[test]
     fn resync_job_fetch_failure_falls_back_to_shared_view_with_round() {
@@ -1218,6 +1358,7 @@ mod tests {
             tx,
             entity_id: 100,
             round: 2,
+            overlay_resync: OverlayResyncTracker::new_shared(),
         });
         let ready = rx.try_recv().expect("fallback Resync from shared view");
         assert!(matches!(

@@ -1,19 +1,21 @@
 //! Minimal localhost Prometheus text metrics (x0049 / P3-4; tick/input duration #321;
-//! Sheet→Arena sync x0116).
+//! Sheet→Arena sync x0116; overlay despawn resync abandon / reconcile P2-4).
 //!
 //! Guarantees: optional `ALCHEMY_METRICS_ADDR` (loopback only) serves `GET /metrics`;
 //! tick lateness + JWKS gauges/counters; fixed-bucket tick / zenoh-input duration
 //! histograms and rolling-window p50/p99 gauges; Sheet→Arena sync duration histogram +
 //! rows counter (separate from full-tick #321); zenoh-input gate counters
 //! (`alchemy_host_input_{accepted,leaves,dropped_*}_total`) with fixed low-cardinality
-//! names. When scrape is off (or bind/parse fails), a side thread emits `tick_timing` /
-//! self-contained `input_timing` info logs (gate deltas + duration percentiles;
-//! `tick_timing` includes sheet→arena sync window when samples exist).
+//! names; overlay-despawn resync abandon / reconcile counters + outstanding gauge
+//! ([`OverlayResyncTracker`]). When scrape is off (or bind/parse fails), a side thread emits
+//! `tick_timing` / self-contained `input_timing` info logs (gate deltas + duration
+//! percentiles; `tick_timing` includes sheet→arena sync window when samples exist).
 //! Non-guarantees: OTLP; public scrape; PromQL histogram_quantile accuracy beyond
 //! fixed buckets; `sub`/`room_id` labels; window samples skipped under scrape contention
 //! (`try_lock`). When scrape is enabled (bind ok), no `tick_timing` / `input_timing`
 //! info logs — p50/p99 and gate counters come from `/metrics` only.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -24,6 +26,94 @@ use std::time::{Duration, Instant};
 /// Ticks late by more than this many ms count toward `alchemy_host_tick_late_total`.
 /// 60Hz period ≈16.7ms; 5ms ignores sleep-wake jitter while flagging real schedule slip.
 pub const TICK_LATE_THRESHOLD_MS: u64 = 5;
+
+/// Per-host tracker for overlay-despawn resync abandon → later-install reconcile (P2-4).
+///
+/// Guarantees: abandon records `(entity_id, shared_revision_at_abandon)` and increments a
+/// process counter; reconcile runs only after the shared view moves past that revision, then
+/// removes the entry and increments another; outstanding gauge is this host's map size.
+/// HostLoop and the HTTP resync worker share one [`Arc`].
+/// Non-guarantees: per-entity labels; persistence across host restart.
+#[derive(Debug, Default)]
+pub struct OverlayResyncTracker {
+    abandoned_total: AtomicU64,
+    reconciled_total: AtomicU64,
+    /// entity_id → shared `revision` observed at abandon (reconcile waits for a newer rev).
+    outstanding: Mutex<HashMap<u32, u64>>,
+}
+
+impl OverlayResyncTracker {
+    pub fn new_shared() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Record a bounded-resync abandon. Idempotent for the same id (counter bumps once;
+    /// keeps the earliest shared revision so a later re-abandon cannot hide progress).
+    pub fn note_abandon(&self, entity_id: u32, shared_revision: u64) {
+        let inserted = self
+            .outstanding
+            .lock()
+            .map(|mut g| match g.entry(entity_id) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(shared_revision);
+                    true
+                }
+                std::collections::hash_map::Entry::Occupied(mut o) => {
+                    let prev = *o.get();
+                    if shared_revision < prev {
+                        o.insert(shared_revision);
+                    }
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if inserted {
+            self.abandoned_total.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Clear one abandoned id after a later install / shared-view settle. Returns whether
+    /// it was outstanding.
+    pub fn note_reconcile(&self, entity_id: u32) -> bool {
+        let removed = self
+            .outstanding
+            .lock()
+            .map(|mut g| g.remove(&entity_id).is_some())
+            .unwrap_or(false);
+        if removed {
+            self.reconciled_total.fetch_add(1, Ordering::Relaxed);
+        }
+        removed
+    }
+
+    /// Snapshot of `(entity_id, shared_revision_at_abandon)` still waiting.
+    pub fn outstanding_entries(&self) -> Vec<(u32, u64)> {
+        self.outstanding
+            .lock()
+            .map(|g| g.iter().map(|(&id, &rev)| (id, rev)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Snapshot of ids still waiting for a later install to converge.
+    pub fn outstanding_ids(&self) -> Vec<u32> {
+        self.outstanding_entries()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    pub fn outstanding_len(&self) -> u64 {
+        self.outstanding.lock().map(|g| g.len() as u64).unwrap_or(0)
+    }
+
+    pub fn abandoned_total(&self) -> u64 {
+        self.abandoned_total.load(Ordering::Relaxed)
+    }
+
+    pub fn reconciled_total(&self) -> u64 {
+        self.reconciled_total.load(Ordering::Relaxed)
+    }
+}
 
 /// Inclusive upper bounds (µs) for physics-tick duration buckets; last slot is +Inf.
 pub const TICK_DURATION_BUCKET_LE_US: &[u64] = &[
@@ -263,6 +353,8 @@ pub struct HostMetrics {
     input_dropped_full: AtomicU64,
     /// True while the duration timing logger owns 5s input aggregates (`input_timing`).
     duration_logger_active: AtomicBool,
+    /// Overlay despawn resync abandon / reconcile (shared with HostLoop; P2-4).
+    overlay_resync: Arc<OverlayResyncTracker>,
 }
 
 impl Default for HostMetrics {
@@ -288,6 +380,7 @@ impl Default for HostMetrics {
             input_dropped_rate: AtomicU64::new(0),
             input_dropped_full: AtomicU64::new(0),
             duration_logger_active: AtomicBool::new(false),
+            overlay_resync: OverlayResyncTracker::new_shared(),
         }
     }
 }
@@ -302,6 +395,11 @@ fn window_percentiles(window: &Mutex<DurationWindow>) -> Option<DurationPercenti
 }
 
 impl HostMetrics {
+    /// Shared with HostLoop / overlay-despawn resync worker (P2-4).
+    pub fn overlay_resync(&self) -> Arc<OverlayResyncTracker> {
+        Arc::clone(&self.overlay_resync)
+    }
+
     pub fn set_tick_lateness_ms(&self, ms: u64) {
         self.tick_lateness_ms.store(ms, Ordering::Relaxed);
         if ms > TICK_LATE_THRESHOLD_MS {
@@ -601,6 +699,30 @@ impl HostMetrics {
         out.push_str(&format!(
             "alchemy_jwks_hard_stale_total{{service=\"host\"}} {}\n",
             self.jwks_hard_stale_total.load(Ordering::Relaxed)
+        ));
+        out.push_str(
+            "# HELP alchemy_host_overlay_resync_abandoned_total Overlay despawn resync abandons (bounded re-fetch exhausted)\n",
+        );
+        out.push_str("# TYPE alchemy_host_overlay_resync_abandoned_total counter\n");
+        out.push_str(&format!(
+            "alchemy_host_overlay_resync_abandoned_total {}\n",
+            self.overlay_resync.abandoned_total()
+        ));
+        out.push_str(
+            "# HELP alchemy_host_overlay_resync_reconciled_total Abandoned overlay resyncs cleared by a later install / shared settle\n",
+        );
+        out.push_str("# TYPE alchemy_host_overlay_resync_reconciled_total counter\n");
+        out.push_str(&format!(
+            "alchemy_host_overlay_resync_reconciled_total {}\n",
+            self.overlay_resync.reconciled_total()
+        ));
+        out.push_str(
+            "# HELP alchemy_host_overlay_resync_outstanding Entity ids still awaiting overlay despawn resync converge\n",
+        );
+        out.push_str("# TYPE alchemy_host_overlay_resync_outstanding gauge\n");
+        out.push_str(&format!(
+            "alchemy_host_overlay_resync_outstanding {}\n",
+            self.overlay_resync.outstanding_len()
         ));
         out
     }
