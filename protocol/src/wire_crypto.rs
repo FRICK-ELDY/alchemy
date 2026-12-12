@@ -368,6 +368,32 @@ mod tests {
     }
 
     #[test]
+    fn frame_visual_overrides_are_covered_by_host_sig() {
+        let key = generate_signing_key();
+        let mut frame = RenderFrame {
+            tick: 7,
+            host_time_ms: 100,
+            upserts: vec![crate::entity_at(1, 1.0, 2.0, 3.0, 1.0, 1.0, 1.0, 1.0)],
+            removes: vec![],
+            host_sig: vec![],
+            visual_overrides: vec![crate::VolatileVisualOverride {
+                component_id: 9,
+                kind: 1,
+                v0: 1.25,
+                v1: 0.0,
+                v2: 0.0,
+            }],
+            ..Default::default()
+        };
+        sign_frame(&key, &mut frame);
+        let host_pub = public_key_bytes(&key);
+        assert!(verify_frame(&host_pub, &frame).is_ok());
+
+        frame.visual_overrides[0].v0 = 9.0;
+        assert!(verify_frame(&host_pub, &frame).is_err());
+    }
+
+    #[test]
     fn rejects_non_finite_entity() {
         let mut e = crate::entity_at(1, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0);
         assert!(entity_is_finite(&e));

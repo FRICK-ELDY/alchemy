@@ -55,6 +55,23 @@ jobs:
           workspaces: protocol -> target
       - run: cargo test
 
+  # P0-1 / W1: dedicated named gate (also covered by rust-test). Kept separate so pin/signature
+  # regressions surface as their own check rather than a generic cargo-test failure.
+  render-frame-pin-compat:
+    name: "Rust — RenderFrame pin / signature compat"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: protocol
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: protocol -> target
+      - name: Cross-version RenderFrame golden + PROTOCOL_PIN gate
+        run: cargo test --test render_frame_pin_compat -- --nocapture
+
   # x004c / P3-9: short libFuzzer smoke (not part of make ci).
   cargo-fuzz:
     name: "Rust — protocol cargo-fuzz smoke"

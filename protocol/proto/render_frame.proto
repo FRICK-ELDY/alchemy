@@ -33,6 +33,8 @@ message RenderFrame {
   // on …/snapshot replies (None / 0 bytes on 60Hz …/frame deltas).
   SceneSnapshot scene_snapshot = 10;
   // S24: Ring 2 volatile continuous visual overrides from Dual-AST (bypasses Ring 1 CRDT).
+  // Included in host_sig signing bytes — PROTOCOL_PIN bumps when this field is added/changed
+  // incompatibly (see alchemy-protocol/0.29.0-s24).
   repeated VolatileVisualOverride visual_overrides = 11;
 }
 

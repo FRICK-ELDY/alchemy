@@ -69,6 +69,7 @@ pub mod http_pop;
 pub mod item_ref;
 pub mod manifest_seal_json;
 pub mod port_framing;
+pub mod render_frame_compat;
 pub mod sim_capability;
 pub mod vcs_object;
 pub mod vcs_object_port;
@@ -106,7 +107,15 @@ pub use edit_field::{
 /// x0149: `PresenceAssignment.session_pub` (additive field 3) + audio wire (`AudioFrame` /
 ///        `AudioCheckpoint` on `…/audio/{sender_sub}`).
 /// s-562: `InputEvent.grab_rot_{x,y,z,w}` (additive fields 21..24; signed in `sign_input`).
-pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.28.0-s562";
+/// s24: `RenderFrame.visual_overrides` (field 11) enters `frame_signing_bytes`. Peers that drop
+///      unknown fields when re-encoding for verify reject non-empty overrides; pin must differ
+///      so Manifest/Presence mismatch fails closed at join instead of silent Frame discard.
+pub const PROTOCOL_PIN: &str = "alchemy-protocol/0.29.0-s24";
+
+/// Pin string that remained after S24 added `visual_overrides` until this crate bumped to
+/// [`PROTOCOL_PIN`] (`0.29.0-s24`). Compat tests assert [`protocol_pin_matches`] rejects it —
+/// the same predicate used by Manifest/Presence entry gates (`alchemy-client-trust`).
+pub const PREVIOUS_PROTOCOL_PIN: &str = "alchemy-protocol/0.28.0-s562";
 
 /// `EditCommit.reject_reason` codes (x00b2 / x00b3 / x00b7).
 pub mod edit_reject {
@@ -1688,6 +1697,8 @@ mod tests {
         assert!(validate_wire_cap(LOCAL_WIRE_CAP).is_ok());
         assert!(protocol_pin_matches(PROTOCOL_PIN));
         assert!(!protocol_pin_matches("alchemy-protocol/0.9.0-x0022"));
+        assert!(!protocol_pin_matches(PREVIOUS_PROTOCOL_PIN));
+        assert_ne!(PROTOCOL_PIN, PREVIOUS_PROTOCOL_PIN);
     }
 
     /// x0144: zoning enum wire numbers are the shared contract (JWT / Room atoms / future fields).

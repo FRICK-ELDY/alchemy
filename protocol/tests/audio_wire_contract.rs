@@ -139,12 +139,6 @@ fn audio_messages_roundtrip() {
 }
 
 #[test]
-fn pin_is_bumped_for_x0149() {
-    // Bumped from 0.27.0-x0149 to 0.28.0-s562 when InputEvent gained signed `grab_rot_*`.
-    assert_eq!(PROTOCOL_PIN, "alchemy-protocol/0.28.0-s562");
-}
-
-#[test]
 fn audio_wire_class_gates() {
     assert!(check_payload_bytes(WireClass::Audio, MAX_AUDIO_FRAME_BYTES).is_ok());
     assert!(matches!(
