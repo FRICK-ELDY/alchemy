@@ -1409,8 +1409,7 @@ mod tests {
             xf.rotation = [0.0, 0.0, 0.0, 1.0];
             xf.frame_delta_xyz = [0.0, 0.0, 0.0];
             let mask = world.world.curr.readiness[row as usize];
-            world.world.curr.readiness[row as usize] =
-                mask.with_bits(ReadinessMask::SLEEPING);
+            world.world.curr.readiness[row as usize] = mask.with_bits(ReadinessMask::SLEEPING);
         }
         // Align Verlet prev so XPBD does not invent velocity before Sheet sync.
         world.world.prev.world_transforms[row as usize] =
