@@ -669,9 +669,9 @@ pub fn reconcile_abandoned_overlay_resync(
     cleared
 }
 
-/// Snapshot of the shared view to converge on when the world could not be re-fetched but the
-/// shared view **already lacks** the id (a newer install removed it). `None` while shared
-/// still lists the id (nothing can be concluded) or is poisoned.
+/// Snapshot of the shared view when it **already lacks** the id (unit tests only; production
+/// uses the single-lock path in [`fallback_to_shared_view`]).
+#[cfg(test)]
 fn shared_view_if_absent(
     shared_scene: &Arc<RwLock<RoomScene>>,
     entity_id: u32,
@@ -834,6 +834,7 @@ fn run_resync_job(job: ResyncJob) {
 ///
 /// `round` is 0 for the first request; callers pass [`next_resync_round`] after
 /// [`ResyncOutcome::Superseded`] and stop when it returns `None`.
+#[allow(clippy::too_many_arguments)] // job fields + tracker Arc; keep call sites flat
 pub fn enqueue_overlay_despawn_resync(
     world_url: String,
     room_id: String,
