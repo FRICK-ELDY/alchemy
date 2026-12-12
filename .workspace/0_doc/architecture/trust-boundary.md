@@ -51,19 +51,28 @@ flowchart TB
 
 ## Web Guest / WebTransport Gateway（設計方針）
 
-> **実装状態**: 未実装。方針の正本メモは [`../../roadmap/memo/web-guest-transport-auth-design.md`](../../roadmap/memo/web-guest-transport-auth-design.md)。本節は信頼境界上の役割だけを固定する。
+> **実装状態**: 未実装。方針の正本メモは [`../../roadmap/memo/web-guest-transport-auth-design.md`](../../roadmap/memo/web-guest-transport-auth-design.md)。分割は [`../../roadmap/memo/web-guest-slice-plan.md`](../../roadmap/memo/web-guest-slice-plan.md)。本節は信頼境界上の役割だけを固定する。
 
 ブラウザ Guest は zenohd へ直接 mTLS しない。代わりに **WebTransport Gateway**（当面は公式またはワールド運営者の**強信頼**ノードのみ。**zenohd と同居**し CDN エッジには置かない）が第1壁を代行する。
+
+**連合向けの役割分離（妥協しない中核）:**
+
+| 役割 | 誰 | 備考 |
+|:---|:---|:---|
+| **部屋の権威** | world | WT ticket / Room Token / `room_key` / JWKS を発行。入場証明の根 |
+| **輸送の門番** | 当該 zenohd 拠点の **relay-agent（拠点 CA）** | 証明を JWKS で検証してから短命 mTLS を署名。オープンリレーの一般形 |
+| **同一運営ショートカット** | world 直接 mTLS（x0066） | native 互換として残してよい。**Web allocate をここへ寄せない**（部屋権威と拠点 CA の再結合になる） |
 
 | 層 | Web Guest 経路での役割 |
 |:---|:---|
 | **Gateway（準信頼エッジ）** | world 発行 WT ticket（`aud` = 当該 Gateway URI）を **1-RTT（制御 Stream）既定**で検証し、guest mTLS 秘密鍵をプロセス内で保持して zenohd へ接続する。**1 WT = 1 mTLS = 1 部屋 `allowed_prefix`**。ciphertext 中継。User JWT / Room Token / `room_key` / session 秘密鍵は扱わない |
-| **relay-agent（allocate）** | Gateway は **CSR と WT ticket を同梱**して渡す。relay-agent が world JWKS で ticket を検証し `room_id` / `wire_cap` / `role` / `aud` を確認してから短命 guest cert を署名する（**案 A′**）。**無 ticket の CSR には署名しない** → Gateway の allocate 特権は「有効な ticket 1 枚分」に閉じる |
+| **relay-agent（allocate・案 A′）** | Gateway は **CSR と WT ticket を同梱**して渡す。relay-agent が world JWKS で ticket を検証し `room_id` / `wire_cap` / `role` / `aud` を確認してから **拠点 CA** で短命 guest cert を署名する。**無 ticket の CSR には署名しない** → Gateway の allocate 特権は「有効な ticket 1 枚分」に閉じる。**Web の署名実行点は agent** |
 | **第1壁（zenohd）** | 従来どおり JWT 非解釈。Gateway が出した guest CN + ACL |
 | **第2壁（wasm）** | Room AEAD + session / host 署名。平文と鍵はブラウザ側 |
+| **ワイヤ正本** | WT ticket claim・制御フレーム・kind／`protocols` の定義とテストベクタは **`protocol/`**（Web 専用方言禁止） |
 
-**保証する:** Gateway が第2壁の鍵を持たないこと；ticket 検証前に Zenoh 代行を開かないこと；**無 ticket allocate をしないこと**；テナント間で prefix 外のバイトを混ぜないこと（設計上）。  
-**保証しない:** Gateway プロセス侵害時の、**既に提示済みの有効 ticket 範囲内**での接続メタ・タイミング・偽 ciphertext 注入・DoS（第2壁は平文を守る）。侵害時の爆風は「端末1台」より広いため、当面オープンな第三者リレーを案 A′ の Gateway にしない。  
+**保証する:** Gateway が第2壁の鍵を持たないこと；ticket 検証前に Zenoh 代行を開かないこと；**無 ticket allocate をしないこと**；テナント間で prefix 外のバイトを混ぜないこと（設計上）；**部屋権威と拠点 CA の分離が Web 経路で崩れないこと**。  
+**保証しない:** Gateway プロセス侵害時の、**既に提示済みの有効 ticket 範囲内**での接続メタ・タイミング・偽 ciphertext 注入・DoS（第2壁は平文を守る）。侵害時の爆風は「端末1台」より広いため、当面オープンな第三者リレーを案 A′ の Gateway にしない。オープンリレー運用・課金・S2S JWKS 連合の本実装。  
 **ネイティブ client** の第1壁（端末＝client プロセスが mTLS 鍵を持つ）は本節の対象外で従来どおり。「端末」と「Gateway 上の代行セッション」を混同しない。
 
 ## Zenoh キー × 脅威 × 防御
