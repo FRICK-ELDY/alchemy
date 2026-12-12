@@ -11,8 +11,10 @@ host-server/src/
 ├── network_worker/      # Zenoh 配信
 │   └── publish/         # room · cell · lod
 ├── sim/                 # epoch · mvcc · grab · resume
-├── live_edit.rs · edit.rs · inventory_* · kick_evict …
-└── sim_backend.rs · sim_state.rs · wire_tick.rs …
+├── live_edit.rs · edit.rs   # 12種 EditOp · RBAC · SoftLease · edit_log
+├── inventory_* · kick_evict …
+├── sim_backend.rs · sim_state.rs  # PlannedHandoverBundle · CrashPromote
+└── wire_tick.rs …
 ```
 
 ---
@@ -39,21 +41,25 @@ flowchart TB
     subgraph simLayer["シミュレーション"]
         backend["sim_backend.rs"]
         simMod["sim/ epoch · mvcc · grab"]
-        shared["alchemy-shared-sim"]
+        shared["alchemy-shared-sim<br/>dual_ast · scene_store"]
         tick["wire_tick · pose_delta · control_rate"]
+        handover["sim_state.rs<br/>PlannedHandover · CrashPromote"]
     end
 
     subgraph spaceOps["空間操作"]
-        edit["edit · live_edit"]
+        edit["edit · live_edit<br/>RBAC · SoftLease · Batch · catchup"]
         inv["inventory_spawn · inventory_despawn"]
         kick["kick_evict · presence · session"]
     end
 
     main --> loop & ipc
     loop --> authN & net & simLayer & spaceOps
+    loop -->|"step_dual_ast 60Hz"| shared
     backend --> shared & simMod
+    handover --> shared
     net -->|"zenoh-connect"| zenohd["relay-server"]
     authN -->|"HTTPS + PoP"| world["world-server"]
+    edit -->|"Save / overlay / SpawnTicket"| world
 ```
 
 ---
@@ -95,6 +101,16 @@ flowchart TB
 ```
 
 ---
+
+## 編集・交代（S1〜S28 要点）
+
+| 箱 | 繋がり |
+|:---|:---|
+| `edit` / `live_edit` | `…/edit` Proposal→Commit；保護ロック・サブツリー ACL・SoftLease；`op_chain_hash`；`…/edit_log` catchup |
+| `host_loop.step_dual_ast` | shared-sim Kernel → Ring1=`EditCommit` / Ring2=`visual_overrides`（Light/Emissive）＋ transform delta |
+| `sim_state` | `PlannedHandoverBundle`（SimState+SceneSnapshot+Dual-AST）・CrashScene promotion |
+
+権限・失敗時の正本は [trust-boundary.md](../trust-boundary.md) 編集 op 表。
 
 ## 親との境界
 

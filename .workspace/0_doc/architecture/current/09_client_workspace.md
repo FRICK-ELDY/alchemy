@@ -6,6 +6,7 @@
 client/
 ├── Cargo.toml          # workspace 定義
 ├── app/                # 親プロセス VRAlchemy (crate name: client)
+├── client-core/        # 共有編集・マテリアル等（S27）
 ├── host-server/        # 子プロセス空間ホスト
 ├── shared-sim/         # 両者共有シミュレーション
 ├── zenoh-connect/      # Zenoh セッション open 共通
@@ -38,6 +39,7 @@ flowchart TB
     probe["e2e-probe"]:::bin
 
     sim["shared-sim"]:::lib
+    core["client-core"]:::lib
     zc["zenoh-connect"]:::lib
     trust["trust"]:::lib
     uiCore["ui-core"]:::lib
@@ -49,8 +51,9 @@ flowchart TB
     vBus["voice-bus"]:::lib
     vProbe["voice-e2e-probe"]:::bin
 
-    protocol --> app & host & sim & zc & trust & vcs & probe & audIo & vClip & vBus & vProbe
-    sim --> app & host
+    protocol --> app & host & sim & core & zc & trust & vcs & probe & audIo & vClip & vBus & vProbe
+    sim --> app & host & core
+    core --> app
     zc --> app & host & trust & probe
     trust --> app
     uiCore --> app & uiText

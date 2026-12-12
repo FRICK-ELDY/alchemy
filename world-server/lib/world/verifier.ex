@@ -4,9 +4,10 @@ defmodule World.Verifier do
 
   Guarantees: resolves `:world, :ripple_engine` (default `NoopRippleEngine`) so
   proprietary engines can inject without editing this OSS tree. Schema /
-  ManifestSeal / size / `op_chain_hash` gates on Save and related HTTP paths
-  remain the primary OSS defenses; this Behaviour is the reserved extension
-  hook beside them.
+  ManifestSeal / size gates on Save and related HTTP paths remain the primary
+  OSS defenses; this Behaviour is the reserved extension hook beside them.
+  `op_chain_hash` folding and catchup verification live on host/client (EditCommit /
+  edit_log / snapshot), not on world HTTP Save.
   Non-guarantees: **live host computation correctness** — Frame Spot-Check is
   not pursued (plan B). No production caller invokes `verify_ripple/3` yet
   (injection point only). Signature / liveliness / failover paths do not imply

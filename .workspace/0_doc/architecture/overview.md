@@ -20,7 +20,7 @@
 |:---|:---|:---|
 | **Formula** | 空間ギミック用の DSL／ノード表面（ノードグラフ ⇄ テキスト） | Dual Representation の言語面。実行器ではない |
 | **Dual Representation** | ノード＆テキスト両対応の共通規格（シェーダー＝WGSL 面、ギミック＝Formula 面） | どちらも単一の共通 AST へ変換 |
-| **Dual-AST Kernel** | 共通 AST を評価する Pure Rust 実行器（目標・未実装） | 旧称 **Formula VM**。旧 Elixir Formula NIF とは別物 |
+| **Dual-AST Kernel** | 共通 AST を評価する Pure Rust 実行器（`alchemy-shared-sim` · S15/S20/S28 実装済み。`ComponentKind::Logic` sandbox・Ring1/Ring2・host tick 結線） | 旧称 **Formula VM**。旧 Elixir Formula NIF とは別物。接触/視線トリガーや VR ワイヤー可視化などは未保証（[client.md](client.md)） |
 | **`FormulaTest`** | v1 第一級コンテンツの歴史名・識別子 | コンテンツ ID として非置換 |
 
 通信フロー番号（①〜⑭）は図下部のエッジラベルに対応する。

@@ -17,16 +17,19 @@
 //! (x00e8; host tick unwired);
 //! [`rigid_solver::RigidSolver`] Ring 2 Step 2 boundary + [`rigid_solver::NoopRigidSolver`]
 //! (x00e9; host tick unwired / Noop — solver body は別決).
-//! Non-guarantees: Rapier / Dual-AST Kernel / prediction; Elixir `DemoScene` codegen
+//! Non-guarantees: Rapier / client-side Dual-AST prediction; contact/gaze Logic
+//! triggers and VR wire visualization (Kernel itself is in [`dual_ast`]; host
+//! `step_dual_ast` wiring is host-server); Elixir `DemoScene` codegen
 //! (Rust mirror in [`demo`]; seal drift caught by x0079 vector); arbitrary-depth
 //! Slot graphs (→ x0059); Zenoh edit / Save I/O (host `LiveEditLedger` facade);
 //! GPU wiring (client `epoch_view`); PROTOCOL_PIN quantized pose（[`delta_codec`]
 //! は x00ae；host dirty 30Hz は x00b1; not V_ack/XOR）; cross-arch determinism (Q2).
 //! Host `SimBackend` + contact-on wiring is x00ad (`host-server`);
 //! MVCC gate x00a6–x00a9 + Phase 2 app x00aa–x00ac are in [`sim_pages`] / client;
-//! SoA inertia SIMD (x00a5) is not on the tick path yet; physical grab remains
-//! `holder_slot` (SoftLease is structural only); full StableUuid wire/Save cutover;
-//! wire carriage of `op_chain_hash`; `…/snapshot` / `…/sim_state` replacement.
+//! SoA inertia SIMD (x00a5) is not on the tick path yet; SoftLease↔grab mediation
+//! lives in host-server (this crate exposes SoftLease primitives); full StableUuid
+//! wire/Save cutover; host/SceneStore live ownership of [`WireToLocal`] (skeleton
+//! only · S26); `…/snapshot` / `…/sim_state` transport replacement.
 
 #![forbid(unsafe_code)]
 

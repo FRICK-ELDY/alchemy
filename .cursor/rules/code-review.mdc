@@ -16,6 +16,7 @@ alwaysApply: false
 3. **可読性** — 命名の明確さ、関数の責務の分離、コメントの適切さ
 4. **安全性** — 未定義動作、unsafe ブロックの妥当性（Rust の場合）
 5. **設計** — 既存のアーキテクチャとの整合性、責務の分離
+6. **architecture/ 同期** — 構成・接続・保証・脅威防御が変わる差分なのに `.workspace/0_doc/architecture/`（保証表・[trust-boundary.md](../../.workspace/0_doc/architecture/trust-boundary.md)・[`current/`](../../.workspace/0_doc/architecture/current/README.md)）の更新が無い／古い非保証表記が残る場合は指摘する。更新不要なら PR の「architecture/ 更新」欄の理由が妥当か確認する
 
 ## 出力フォーマット
 

@@ -7,7 +7,8 @@ host-server と client/app の **両方に静的リンク**される純ロジッ
 ```
 shared-sim/src/
 ├── lib.rs
-├── scene_store/     # SparseSet · LWW · SoftLease · Trash · Snapshot
+├── scene_store/     # SparseSet · LWW · SoftLease · Trash · Snapshot · op_chain
+├── dual_ast/        # Logic AST · DualAstKernel（S15/S20/S28）
 ├── sim_arena/       # 3-face Arena
 ├── sim_pages/       # MVCC pages · publish bridge
 ├── avatar_rig/      # 二次ボーン XPBD（host tick 未配線あり）
@@ -32,6 +33,7 @@ flowchart TB
 
     subgraph store["状態"]
         ss["scene_store/"]:::core
+        dual["dual_ast/"]:::core
         slots["slot_graph · slot_undo"]:::core
         ids["ids · demo"]:::core
     end
@@ -52,7 +54,7 @@ flowchart TB
     delta["delta_codec.rs"]:::core
 
     proto --> ss & ids & delta
-    ss --> arena & slots
+    ss --> arena & slots & dual
     arena --> pages & bridge
     pages --> bridge
     xpbd --> avatar
@@ -76,9 +78,11 @@ flowchart LR
 
 | サブフォルダ | 保証の要点 | 非保証（現状） |
 |:---|:---|:---|
-| `scene_store/` | SparseSet・LWW・cycle reject・SoftLease・Trash | ワイヤへのフル StableUuid 移行 |
+| `scene_store/` | SparseSet・LWW・cycle reject・SoftLease・Trash・`op_chain_hash` 畳み込み・`SimPatch`→Arena | ワイヤへのフル StableUuid 移行 |
+| `ids` / `WireToLocal` | 3 層 ID（StableUuid / WireSlot / Local）と dense/sparse 骨格（x00e4 / S26） | host/SceneStore 本番経路での `WireToLocal` 保持・PROTOCOL_PIN の uuid 切替 |
+| `dual_ast/` | `ComponentKind::Logic` sandbox・Ring1/Ring2 分離・tick 予算・handover state export/import（S15–S28） | 接触/視線イベントトリガー；VR ワイヤー可視化；client 側予測評価 |
 | `sim_arena/` / `sim_pages/` | 3-face・Carry-Over・MVCC gate | クロスアーキ決定論 |
 | `avatar_rig/` / `rigid_solver/` | バッファ／境界型 | host tick 本配線・本求解 |
 | `delta_codec/` | PROTOCOL_PIN 準拠量子化 | V_ack/XOR 系 |
 
-Dual-AST Kernel / Rapier 本実装は **未実装**（`lib.rs` Non-guarantees 参照）。
+Rapier 本実装は **未実装**。Dual-AST Kernel は上表どおり実装済み（host `step_dual_ast` 結線は [11_host_server.md](11_host_server.md)）。

@@ -2,7 +2,7 @@
 
 > **正本**: [`protocol/`](../../../protocol/)  
 > **配送契約**: [`protocol/peer-delivery.md`](../../../protocol/peer-delivery.md)（x0024）  
-> **PROTOCOL_PIN**: `alchemy-protocol/0.29.0-s24`（`RenderFrame.visual_overrides` が `frame_signing_bytes` に入る · s24；前ピン `0.28.0-s562` は Manifest/Presence で拒否。`InputEvent.grab_rot_{x,y,z,w}` · s-562；`PresenceAssignment.session_pub` + 音声ワイヤ `AudioFrame` / `AudioCheckpoint` on `…/audio/{sender_sub}` · x0149；`InspectorPosScrub` on `…/scrub` · x012a；`EditCommit.lease_holder_actor_id` SoftLease 見える化 · x00f3；`SceneEntry.parent_entity_id` + Save 時 parent/SetField 永続 · x00b8；`EditSave` overlay→canonical · x00b7；`EditSpawn.spawn_ticket` · x00b5；ライブ Reparent/SetField + `RenderFrame.scene_rev` · x00b3；`…/edit` · x00b2；`sim_tick` / `holder` / `release_*` · x00af；user_root 帯高位化 · x009b；制御面 session 署名 + HTTP PoP · x0081；x003b decode limits / x0055 ItemRef 草案は pin 非対象）。**x00b9**: ワイヤ `EditSpawn` 形は維持；`POST …/scene/save` JSON に `spawns`/`despawns`（PIN 非バンプ）
+> **PROTOCOL_PIN**: `alchemy-protocol/0.29.0-s24`（`RenderFrame.visual_overrides` が `frame_signing_bytes` に入る · s24；前ピン `0.28.0-s562` は Manifest/Presence で拒否。`InputEvent.grab_rot_{x,y,z,w}` · s-562；`PresenceAssignment.session_pub` + 音声ワイヤ `AudioFrame` / `AudioCheckpoint` on `…/audio/{sender_sub}` · x0149；`InspectorPosScrub` on `…/scrub` · x012a；`EditCommit.lease_holder_actor_id` SoftLease 見える化 · x00f3；`EditCommit.op_chain_hash` / `host_epoch` + `…/edit_log` catchup · S16；`SceneSnapshot` on snapshot/`SimState` · S8/S12；`DualAstNodeState` · S20/S24；`SceneEntry.parent_entity_id` + Save 時 parent/SetField 永続 · x00b8；`EditSave` overlay→canonical · x00b7；`EditSpawn.spawn_ticket` · x00b5；ライブ Reparent/SetField + `RenderFrame.scene_rev` · x00b3；12 種 `EditOp`（Spawn〜SpawnPrefab）+ 原子バッチ · S1–S13；`…/edit` · x00b2；`sim_tick` / `holder` / `release_*` · x00af；user_root 帯高位化 · x009b；制御面 session 署名 + HTTP PoP · x0081；x003b decode limits / x0055 ItemRef 草案は pin 非対象）。**x00b9**: ワイヤ `EditSpawn` 形は維持；`POST …/scene/save` JSON に `spawns`/`despawns`/`components`（PIN 非バンプ）
 
 ## 置き場の方針
 
@@ -48,17 +48,32 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 - **host_generation**: HostAttestation / ManifestSeal claim とワイヤ一致。同一 generation 内は revision 単調非減少かつ **`host_pub` 固定**（不一致は discard）。generation 切替は world が認めた新鍵（handoff）のみ。world `claim_host_generation` は CAS（二重 host 起動を脅威に含む）
 - **定義の正本は world 発行 entries**（host は実行・配信、client は描画/Grab）。**GLB バイトは載せない**（assets-server CAS 参照のみ）
 
-### RenderFrame（`proto/render_frame.proto`）— 高頻度デルタ + 署名（x0023）+ TRS（x0029）
+### RenderFrame（`proto/render_frame.proto`）— 高頻度デルタ + 署名（x0023）+ TRS（x0029）+ S8/S16/S24
 
-- `RenderFrame { tick, host_time_ms, upserts[], removes[], host_sig }`
+- `RenderFrame { tick, host_time_ms, upserts[], removes[], host_sig, scene_rev?, scene_snapshot?, visual_overrides[] }`
 - `Entity { id, x,y,z, r,g,b,a, qx,qy,qz,qw, sx,sy,sz }`（位置・色・**単位 quat xyzw**・**scale**。すべて描画境界は double / float 明示）
   - quat: 発行側は未使用時も identity `(0,0,0,1)`（proto3 ゼロ quat は不正）
   - scale: identity `(1,1,1)`。全ゼロは unset → 消費側は `(1,1,1)`。box 見た目 = Manifest `half_extent*2` × Frame scale
 - 静止 Entity は `upserts` に載せない（**回転 / scale 変化も upsert**）。late join / **tick 欠落再同期**は `…/snapshot` queryable（同スキーマ・全 Entity upsert）
 - Snapshot 成功条件: **`upserts` 非空**（空は未準備。host は `reply_err`）。client は snapshot に tick ゲートをかけない
+- **`SceneSnapshot`（field 10・S8）:** `…/snapshot` 応答および `SimState` に載せる疎 SceneStore（`host_epoch` / `room_seq` / `op_chain_hash` / nodes / components / `duplicate_origins`）。60Hz デルタには載せない
+- **`visual_overrides`（field 11・S24）:** Dual-AST Ring2 の揮発上書き（LightIntensity / MaterialEmissive）。**`frame_signing_bytes` に含まれる**ため PIN `0.29.0-s24`（異版は Manifest/Presence 入口で拒否）
 - デルタ tick: host は空デルタで `net_tick` を進めない。snapshot キャッシュ tick は **最後に publish した値**（次の未送 `net_tick` 禁止）。client は `FRAME_TICK_GAP_RESYNC`（既定 1）超過で適用せず snapshot（x0024）
 - `host_sig`: encode（sig 空）を host 秘密鍵で署名
 - entity id は Manifest entries 由来（デモ: Coin=`1`、user_root=`0x1000_0000..`＝entries 本数、grabbable boxes=`10..18`）。Presence 容量は連続 user_root entries（protocol DoS 天井 `USER_ROOT_SLOTS_MAX`・x004d / x009b）。client/host は ID 帯ハードコードで Grab しない（x0027）
+
+### EditProposal / EditCommit（`proto/edit.proto`）— x00b2〜 + S5–S16
+
+- `EditProposal { session_pub, control_seq, base_scene_rev, op_id, ops[], sig, room_id }` — client → `…/edit`（`AeadKind::EditProposal`）
+- `EditOp` oneof（12 種）: `spawn` / `despawn` / `reparent` / `set_field` / `save` / `attach_component` / `detach_component` / `set_component_enabled` / `duplicate` / `create_node` / `restore_from_trash` / `spawn_prefab`。バッチは `repeated`（上限 32・分類は host）
+- `EditCommit { scene_rev, op_id, author_session_pub, accepted, reject_reason, ops[], host_sig, lease_holder_actor_id, op_chain_hash, host_epoch }` — host 署名。reject 時 tip 非巻戻し。`op_chain_hash` は受理後の BLAKE3 tip（32B）
+- `EditCatchupRequest` / `EditCatchupResponse` on `…/edit_log`（S16）: 連続受理コミット or `snapshot_required`
+- 権限・検証・失敗時の正本: [trust-boundary.md](trust-boundary.md) 編集 op 表
+
+### SimState / PlannedHandover（`proto/sim_state.proto`）— x00b0 + S12/S20/S24
+
+- `SimState` に `scene_snapshot`（S12）と `dual_ast_states[]`（`DualAstNodeState`・S20/S24）を載せる
+- host は `PlannedHandoverBundle`（物理 + SceneSnapshot + duplicate 出所 + Dual-AST 実行状態）を 1 単位で封緘。受信側は quarantine 後にのみ適用（本番の期待 `op_chain_hash` 照合は P1-4）
 
 ### InputEvent（`proto/input_events.proto`）— Intent + session（x0023）+ capability（x002a）
 
@@ -92,7 +107,7 @@ HTTP_* の実行側は world の `role == "host"`（Elixir）。表の正本は�
 
 ## キー式ヘルパ（x0017 + x0022 liveliness + x0023 snapshot + x004e wire_cap + x006d/x007b inventory）
 
-式: `alchemy/dev/room/{room_id}/{wire_cap}/{manifest|frame|frame/cell/{cx}_{cy}_{cz}|frame/lod/{lx}_{ly}_{lz}|input|presence|host_control|snapshot|sim_state|edit|audio/{sender_sub}|inventory/spawn|inventory/despawn|alive/{sub}/{jti}}`。  
+式: `alchemy/dev/room/{room_id}/{wire_cap}/{manifest|frame|frame/cell/{cx}_{cy}_{cz}|frame/lod/{lx}_{ly}_{lz}|input|presence|host_control|snapshot|sim_state|edit|edit_log|audio/{sender_sub}|inventory/spawn|inventory/despawn|alive/{sub}/{jti}}`。  
 `*_KEY_LOCAL` は `room_id=local` + fixture `LOCAL_WIRE_CAP` の別名。host/client は `ROOM_ID` + Token の `wire_cap` を `validate_*` してから `*_key` で declare する。
 
 | 定数 / 関数 | 既定 |
@@ -109,6 +124,7 @@ HTTP_* の実行側は world の `role == "host"`（Elixir）。表の正本は�
 | `SNAPSHOT_KEY_LOCAL` / `snapshot_key(room_id, wire_cap)` | `…/snapshot` |
 | `SIM_STATE_KEY_LOCAL` / `sim_state_key(room_id, wire_cap)` | `…/sim_state`（計画的 handover・x00b0） |
 | `EDIT_KEY_LOCAL` / `edit_key` | `…/edit`（確定レーン提案・x00b2；EditCommit も同キー） |
+| `edit_log_key(room_id, wire_cap)`（**S16**） | `…/edit_log`（増分 `EditCatchupRequest` / `EditCatchupResponse`） |
 | `audio_key(room_id, wire_cap, sender_sub)` / `audio_wildcard_key` / `audio_sender_sub_from_key(room_id, wire_cap, key)` / `validate_audio_sender_sub`（**x0149**） | `…/audio/{sender_sub}` / `…/audio/*`。フレーム（`AeadKind::Audio`）とチェックポイント（`AeadKind::AudioCheckpoint`）が同キー。署名・カノニカルバイト列は `alchemy_protocol::audio_wire`、ベクタは `protocol/testdata/audio/` |
 | `INVENTORY_SPAWN_KEY_LOCAL` / `inventory_spawn_key` | `…/inventory/spawn`（x006d / x0081；x00b2 以降 dual-subscribe） |
 | `INVENTORY_DESPAWN_KEY_LOCAL` / `inventory_despawn_key` | `…/inventory/despawn`（x007b / x0081；x00b2 以降 dual-subscribe） |

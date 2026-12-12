@@ -15,9 +15,9 @@
 
 | 層 | 保証する | 保証しない |
 |:---|:---|:---|
-| **host（ライブ）** | 署名 + `host_sub` による出所追跡（否認不能） | **ライブ Frame / XPBD の物理的正しさ・host メモリ改ざんの検出**（Frame Spot-Check は追わない） |
-| **world-server（波及）** | Save / RoomSnapshot / 所有権・付与などを **既存 HTTP 門番**（schema・finite・ManifestSeal・サイズ・`op_chain_hash` 等）で検証。`World.Verifier.verify_ripple/3` は拡張注入点（既定 Noop・**呼び出し元は未配線**） | 公開ルームで任意 host が誠実であること・ライブ改ざんの自動 BAN・`verify_ripple` 本配線そのもの |
-| **client（自衛）** | 悪意 host でもクラッシュしない（decode 上限・generation/revision ゲート）・自分のアカウントと資産を失わない | host 経由で届く他者表現の真正性 |
+| **host（ライブ）** | 署名 + `host_sub` による出所追跡（否認不能）。編集レーン（12 種 op＋原子バッチ）の Dual-auth / SoftLease / 保護ロック / サブツリー ACL / `op_chain_hash` 畳み込み。Dual-AST Ring1→`EditCommit`・Ring2 揮発＝`visual_overrides`（Light/Emissive）＋ transform delta（別経路） | **ライブ Frame / XPBD の物理的正しさ・host メモリ改ざんの検出**（Frame Spot-Check は追わない）。**Logic 駆動 Ring1 はアクター RBAC / 保護ロック / サブツリー ACL / SoftLease の外**（host 署名で台帳へ直接反映） |
+| **world-server（波及）** | Save / overlay / scene entries / 所有権・付与などを **既存 HTTP 門番**（schema・finite・ManifestSeal・サイズ・SpawnTicket・writer ACL・Save の destructive 件数しきい値・duplicate 出所・`components` 全置換）で検証。`World.Verifier.verify_ripple/3` は拡張注入点（既定 Noop・**呼び出し元は未配線**） | 公開ルームで任意 host が誠実であること・ライブ改ざんの自動 BAN・`verify_ripple` 本配線・**world 側での `op_chain_hash` 照合**（連鎖検証は host/client の EditCommit / catchup / snapshot） |
+| **client（自衛）** | 悪意 host でもクラッシュしない（decode 上限・generation/revision ゲート）・自分のアカウントと資産を失わない。`EditCommit` catchup の署名・連続性・`op_chain_hash` 照合 | host 経由で届く他者表現の真正性。**受理 `EditCommit` が人の Proposal 由来か Dual-AST Ring1 由来かの区別**（いずれも host 署名） |
 
 ## 信頼境界の図
 
@@ -62,11 +62,35 @@ flowchart TB
 | `…/manifest` | 改ざん配置・偽 host_pub・旧 seal replay・同一 gen 鍵すり替え・巨大 payload・**他 room 平文読取** | **WAN:** mTLS + role CN キー族 ACL（guest は sim **put ingress** deny・**put egress** allow；x0067）+ **Room 鍵 AEAD**（x0069；`wire_cap` はルーティングのみ）；`world_seal` + HostAttestation + **`(generation, revision)` 単調ゲート** + **同一 gen 内 `host_pub` 固定**（x0026 / x003a）；失敗は **discard**（x0038）；**decode 上限**（x003b） | UGC 編集 ACL；完全な handoff UX；二重 host の generation フリップフロップ；LAN tcp（ACL オフ）；トピック名秘匿 |
 | `…/alive` | 偽 Delete で退室 | host: liveliness を検証済み jti に紐付け（x0022） | WAN liveliness ACL |
 | `…/snapshot` | 偽全置換・巨大 payload・他 room 平文盗聴 | **Room 鍵 AEAD**（x0069）+ client: Frame と同じ host_sig / finite + **decode 上限**（x003b）で適用 | queryable 認証の別チャネル；`wire_cap` 秘匿 |
-| `…/edit` | 偽 tip / overlay・spawn 状態・Save UI；鍵漏洩時の ciphertext 注入・DoS | **WAN ACL:** guest の `…/edit` put ingress 可（Proposal/Commit をキー族で区別しない）。**host:** `EditProposal` のみ受理（開封前封筒上限 Input 級 32 KiB + Room AEAD kind + session Ed25519 + Dual-auth（host sub または `owner_sub`）+ 単調 `control_seq` + SharedControlRate 8/10s・**x00b2**）；正当な `EditCommit` 公開者は host；Spawn は SpawnTicket（**x00b5**）・live/overlay は **x00b3** 以降；Save は world HTTP（**x00b7**）；reject 時 tip **非巻戻し**。**client:** 改ざん `EditCommit` は AEAD kind + `host_sig` で discard | put 到達＝accept；ACL による Commit 種別拒否；apply 失敗後の `control_seq` 進行；`editor_subs` の制御面許可；router QoS；overlay クラッシュ永続 |
-| `…/sim_state` | 計画 handover 時の偽 full physics 植え付け | **WAN:** host のみ（guest put/sub deny・**x0108** 否定系）；queryable + Room AEAD `SimState`（x00b0）；**1 MiB** + decode_limits；`protocol_pin` / `room_id` / `host_sig`；quarantine；client 未購読 | 連続 query レート；crash 完全復元・`drot`；鍵漏洩下の秘匿；旧 `host_pub` 自動調達 |
+| `…/edit` | 偽 tip / overlay・spawn 状態・Save UI；鍵漏洩時の ciphertext 注入・DoS | **WAN ACL:** guest の `…/edit` put ingress 可（Proposal/Commit をキー族で区別しない）。**host:** `EditProposal` のみ受理（開封前封筒上限 Input 級 32 KiB + Room AEAD kind + session Ed25519 + Dual-auth（Privileged＝host sub または `owner_sub`、CoEditor＝`role=editor` または `co_editor_subs`）+ 単調 `control_seq` + SharedControlRate 8/10s・**x00b2**）+ 保護ロック（`SCENE_FLAG_LOCKED`・S9）+ サブツリー ACL（`EDIT_SCOPE_OWNER_SUB`・S22）+ SoftLease；正当な `EditCommit` 公開者は host（`op_chain_hash` / `host_epoch`・S16）；Spawn は SpawnTicket（**x00b5**）・live/overlay は **x00b3** 以降；Save は world HTTP（**x00b7**）；reject 時 tip **非巻戻し**。**`…/edit_log`:** 増分 catchup（リング ≤256・範囲外は `snapshot_required`）。**client:** 改ざん `EditCommit` は AEAD kind + `host_sig` で discard；catchup は署名・連続性・`op_chain_hash` 照合。op 別表は下節 | put 到達＝accept；ACL による Commit 種別拒否；apply 失敗後の `control_seq` 進行；**world 発行 `editor` role / `co_editor_subs` の本番付与**（経路は実装済み・付与は未配線）；router QoS；overlay クラッシュ永続 |
+| `…/edit_log` | 偽 catchup・旧 tip 植え付け | **Room 鍵 AEAD**（`AeadKind::EditLog`）+ host queryable；要求 ≤256B；credential hard expiry 後は `reply_err`；各 `EditCommit` が単独 `host_sig` + `op_chain_hash`；リング ≤256・応答バイト超過は `snapshot_required`；client は連続 `scene_rev` と tip hash を検証（S16） | **WAN ACL への `…/edit_log` 明示許可**（現行 `config.wan*.json5` は `…/edit` のみ・`default_permission: deny` のため catchup が届かず snapshot へ落ちうる）；連続 query レート；リング外の履歴；world 永続の op ログ |
+| `…/sim_state` | 計画 handover 時の偽 full physics / SceneStore / Dual-AST 植え付け | **WAN:** host のみ（guest put/sub deny・**x0108** 否定系）；queryable + Room AEAD `SimState`（x00b0；`scene_snapshot` / `dual_ast_states`・S12/S20/S24）；**1 MiB** + decode_limits；`protocol_pin` / `room_id` / `host_sig`；`PlannedHandoverBundle` quarantine（finite・Dual-AST 状態）；client 未購読 | 連続 query レート；本番での期待 `op_chain_hash` 照合（現状 `None`・P1-4）；`select_best_crash_scene_candidate` 本番結線；crash 完全復元・`drot`；鍵漏洩下の秘匿；旧 `host_pub` 自動調達 |
 | `…/host_control` | 遠隔プロセス停止 | **既定オフ**（x001e）。ローカル停止は client `HostSupervisor` の localhost IPC | WAN 上の無認証 Zenoh control |
 
 キー式の一覧は [relay-server.md](relay-server.md) の MVP 表および protocol の `*_key` ヘルパ。
+
+## 編集 op（12 種＋バッチ）× 発行者 × 検証 × 失敗時
+
+`EditProposal.ops` は最大 `MAX_EDIT_BATCH_OPS=32`。専用 batch メッセージは無く、host `classify_ops` が次を振り分ける: (1) 空 / >32 → `OPS_COUNT` (2) ≤3 かつ同一 entity の `POS_X/Y/Z` → POS バッチ (3) 単一 op → 12 種のいずれか (4) それ以外 → 原子 `Batch`（許可: SetField / Reparent / Attach・Detach・SetComponentEnabled / Despawn / CreateNode。Spawn / Save / Duplicate / RestoreFromTrash / SpawnPrefab はバッチ不可）。失敗時は **tip 非巻戻し**の `EditCommit(accepted=false)`；`control_seq` は apply 前に確定（失敗後も進行しうる）。
+
+**共通前段（全 op・`process_proposal` の実順序）:** `room_id` / `session_pub` 長不正 → `PAYLOAD` → 署名不正 → `SIG` → `classify_ops`（空/>32・不許可混在・重複 → `OPS_COUNT` 等。形状系は auth **前**）→ 未 bind / view-only / `control_seq` 後退 → `AUTH` → レート超過 → `RATE` → CoEditor の保護ロック／サブツリー ACL 拒否 → `AUTH`（下表の op 別理由に加えて適用）。
+
+| op | 発行者（host 制御面） | 検証箇所 | 失敗時の挙動 |
+|:---|:---|:---|:---|
+| `spawn` | Privileged / CoEditor | **host** payload 形状（blake3 長・ticket 非空等）；**world** overlay POST で SpawnTicket 署名・消費（active host） | `PAYLOAD` / `AUTH`(403 ticket/writer) / `STALE_PRECONDITION`(409) / `WORLD` / `APPLY` |
+| `despawn` | Privileged / CoEditor（ロック・サブツリー ACL・SoftLease） | **host** SoftLease/ACL；**world** overlay DELETE | `AUTH`(ロック/ACL) / `SOFT_LEASE` / `PAYLOAD`(overlay 欠落) / `WORLD` / `APPLY` |
+| `reparent` | Privileged / CoEditor | **host** live（楽観 `expected_parent`・cycle・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `STALE_PRECONDITION` / `CYCLE` / `SOFT_LEASE` / `APPLY` |
+| `set_field` | Privileged / CoEditor（`FLAGS` LOCKED 書込・`EDIT_SCOPE_OWNER_SUB` 書換は Privileged のみ） | **host** live（`expected_value_hash`・ComponentSpec・SoftLease） | `OP_UNSUPPORTED` / `NOT_FOUND` / `PAYLOAD` / `STALE_PRECONDITION` / `SOFT_LEASE` / `AUTH` / `APPLY` |
+| `save` | **Privileged のみ**（CoEditor は保護ロック検査で `AUTH`） | **host** → **world** `POST …/scene/save`（active host + `owner∪editor_subs`・packed CAS・destructive 件数しきい値・duplicate 出所・任意 `components` 全置換） | `SAVE_FORBIDDEN`(403) / `SAVE_CONFLICT`(409) / `PAYLOAD` / `CYCLE` / `WORLD`；HTTP 422 `destructive_save_rejected` |
+| `attach_component` / `detach_component` / `set_component_enabled` | Privileged / CoEditor | **host** live（owner・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `APPLY` |
+| `duplicate` | Privileged / CoEditor（サブツリー LOCKED 含む） | **host** live（決定論的 ID remap・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `APPLY` |
+| `create_node` | Privileged / CoEditor（親ロック・ACL） | **host** live（payload・ID 採番・SoftLease） | `PAYLOAD` / `NOT_FOUND` / `SOFT_LEASE` / `AUTH` |
+| `restore_from_trash` | Privileged / CoEditor | **host** live（TrashStore） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `STALE_PRECONDITION` |
+| `spawn_prefab` | Privileged / CoEditor（prefab 内 LOCKED / scope owner prop は Co 制限） | **host** live payload；blake3 付きは **world**/assets の SpawnTicket 検証 | `NOT_FOUND` / `SOFT_LEASE` / `PAYLOAD` / `AUTH`(403) / `WORLD` |
+| POS バッチ（≤3） | Privileged / CoEditor | **host** live（単一 entity の `POS_*`） | 軸重複 `OPS_COUNT`；他は `set_field` と同型（共通前段の `AUTH` 含む） |
+| 原子 `Batch`（2..32） | Privileged / CoEditor | **host** live（snapshot＋LIFO ロールバックで 1 `scene_rev`） | 不許可 op 混在・同一 `(entity,component,field)` 重複は `OPS_COUNT`；途中失敗は全体 rollback + 当該 reject；共通前段の `AUTH` |
+
+**権限の実装状態:** Privileged＝`role=host`∧`sub==host_sub` または `sub==owner_sub`。CoEditor＝`binding.role=="editor"` または `co_editor_subs`。world Room Token の role は現状 `host`/`guest` のみで、`co_editor_subs` の本番付与も未配線のため、**実効の編集者は Privileged にほぼ限られる**（判定コードと否定系テストは存在する）。world `editor_subs` は **Save / canonical scene 書込**の HTTP writer 門番であり、host 制御面の `co_editor_subs` とは別系統。
 
 ## HTTP 門番
 

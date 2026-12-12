@@ -38,7 +38,7 @@ flowchart TB
 
     subgraph renderLayer["描画・予測"]
         wgpu["render_wgpu/"]
-        scene["scene.rs · mesh.rs"]
+        scene["scene/{mod,gpu,tests}.rs<br/>動的 draw uniform（S23）"]
         epoch["epoch_mirror · epoch_view · mvcc_mirror"]
         pred["owned_prediction · pending_local_ops"]
     end
@@ -68,6 +68,8 @@ flowchart LR
     mod --> wire & frame & manifest & presence & input & edit & live
     wire -->|"alchemy-protocol decode + AEAD"| proto["protocol"]
     manifest & presence -->|"trust gates"| trust["client/trust"]
+    edit -->|"EditCommit + edit_log catchup<br/>op_chain_hash"| proto
+    frame -->|"SceneSnapshot · visual_overrides"| proto
 ```
 
 ---
