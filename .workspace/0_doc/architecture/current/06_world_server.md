@@ -97,6 +97,7 @@ flowchart TB
 
     subgraph trustGate["門番"]
         token["token/keys.ex<br/>Room Token RS256"]
+        wtTicket["wt_ticket.ex<br/>guest WT ticket（x0155）"]
         seal["manifest_seal.ex<br/>+ ManifestSealHash.Worker"]
         attest["host_attestation.ex"]
         spawn["spawn_ticket.ex<br/>assets JWT 消費"]
@@ -121,9 +122,12 @@ flowchart TB
     trustGate --> s2s
     token --> mtls["mtls_issuer.ex"]
     token --> alloc["allocation_token.ex"]
+    token --> wtTicket
     adapter --> zenohex & stub
     ver -->|"verify_ripple/3 フック"| roomsPkg
 ```
+
+guest `POST …/tokens` 成功時は Room Token / Allocation に加え **`wt_ticket` + `wt_endpoint`**（`aud` = 設定 Gateway URI、`renewable_until > exp`）。host には ticket を付けない。claim 正本は `protocol/testdata/wt_ticket/`。
 
 ### Verifier（OSS 境界）
 

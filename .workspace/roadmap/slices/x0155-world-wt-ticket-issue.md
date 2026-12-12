@@ -1,6 +1,6 @@
 # x0155 — world-server：WebTransport ticket 発行
 
-> **ID:** `x0155` · **slug:** `world-wt-ticket-issue` · **status:** `planned` · **area:** `[world, protocol, docs]` · **depends_on:** `[]`
+> **ID:** `x0155` · **slug:** `world-wt-ticket-issue` · **status:** `done` · **area:** `[world, protocol, docs]` · **depends_on:** `[]` · **issue:** [#649](https://github.com/FRICK-ELDY/alchemy/issues/649)
 
 体感 1 文: 入室 Token と一緒に、どの Gateway へどう乗るかが券面で分かる。
 
@@ -25,6 +25,12 @@
 3. host role や不正 `wire_cap` 欠落で ticket を出さない（fail-closed）。
 4. [web-guest-transport-auth-design.md](../memo/web-guest-transport-auth-design.md) §6.1 と claim が一致する。
 5. **`protocol/` に共有ベクタ**（少なくとも: 正当 ticket、欠落 claim、偽 `aud`、期限切れ）があり、パスがスライス／設計メモから辿れる。
+
+## 実装メモ
+
+- Claim 正本ベクタ: [`protocol/testdata/wt_ticket/`](../../../protocol/testdata/wt_ticket/)（Rust `alchemy_protocol::wt_ticket`）
+- 発行: `World.WtTicket` → guest `POST …/tokens` 応答の `wt_ticket` / `wt_endpoint`
+- 関係: `renewable_until > exp`（TTL 300s / renewable 28800s 既定）
 
 ## 後続
 

@@ -441,6 +441,19 @@ defmodule WorldWeb.RoomControllerTest do
     assert body["room_key_epoch"] == 0
     refute Map.has_key?(alloc_claims, "room_key_epoch")
 
+    # x0155: WT ticket + wt_endpoint; aud === wt_endpoint (normalized); renewable_until > exp
+    assert is_binary(body["wt_ticket"]) and body["wt_ticket"] != ""
+    assert is_binary(body["wt_endpoint"]) and body["wt_endpoint"] != ""
+    assert body["wt_endpoint"] == World.WtTicket.normalize_endpoint(body["wt_endpoint"])
+    assert {:ok, wt_claims} = World.WtTicket.verify(body["wt_ticket"])
+    assert wt_claims["aud"] == body["wt_endpoint"]
+    assert wt_claims["role"] == "guest"
+    assert wt_claims["room_id"] == "owned"
+    assert wt_claims["wire_cap"] == body["wire_cap"]
+    assert wt_claims["sub"] == guest
+    assert wt_claims["renewable_until"] > wt_claims["exp"]
+    refute wt_claims["aud"] == "alchemy-wt-gateway"
+
     # Same room → same room_key / epoch on re-issue (no rotate)
     body2 =
       conn
@@ -451,6 +464,68 @@ defmodule WorldWeb.RoomControllerTest do
     assert body2["room_key_epoch"] == body["room_key_epoch"]
     # No grace yet → host Token also omits prev
     refute Map.has_key?(body2, "room_key_prev")
+  end
+
+  test "host token omits wt_ticket and wt_endpoint (x0155 fail-closed)", %{
+    conn: conn,
+    signer: signer
+  } do
+    owner = "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1"
+    room = "wt-host-omit"
+
+    assert %{"room_id" => ^room} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
+             |> json_response(201)
+
+    activate_host!(signer, owner, room)
+
+    body =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, owner)
+      |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "host"}))
+      |> json_response(200)
+
+    assert body["role"] == "host"
+    assert is_binary(body["token"]) and body["token"] != ""
+    refute Map.has_key?(body, "wt_ticket")
+    refute Map.has_key?(body, "wt_endpoint")
+  end
+
+  test "guest token with unconfigured wt_endpoint is 500 and counts issue errors (x0155)", %{
+    conn: conn,
+    signer: signer
+  } do
+    owner = "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2"
+    guest = "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"
+    room = "wt-endpoint-miss"
+    previous = Application.fetch_env!(:world, :wt_endpoint)
+
+    assert %{"room_id" => ^room} =
+             conn
+             |> TestAuthHelpers.put_auth(signer, owner)
+             |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
+             |> json_response(201)
+
+    errors_before = World.Metrics.get(:token_issue_errors_total)
+
+    try do
+      Application.put_env(:world, :wt_endpoint, "   ")
+
+      body =
+        build_conn()
+        |> TestAuthHelpers.put_auth(signer, guest)
+        |> post("/api/v1/rooms/#{room}/tokens", token_params(%{role: "guest"}))
+        |> json_response(500)
+
+      assert body == %{"error" => "wt_endpoint_unconfigured"}
+      refute Map.has_key?(body, "token")
+      refute Map.has_key?(body, "wt_ticket")
+      assert World.Metrics.get(:token_issue_errors_total) == errors_before + 1
+    after
+      Application.put_env(:world, :wt_endpoint, previous)
+    end
   end
 
   test "after leave, stranger cannot host; owner reclaims via handover nil (advisory)", %{

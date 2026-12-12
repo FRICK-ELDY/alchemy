@@ -55,7 +55,7 @@
 | `jti` | UUID |
 | `cnf.spk` | Intent 用 Ed25519 `session_pub`（base64url・32B・x003e）。`POST …/tokens` で必須 |
 
-Token **応答 JSON**（JWT 外・同梱）: `wire_cap`（ルーティング）・`room_key` / `room_key_epoch`（x0069 / x007e）・任意 `mtls`（x0066）・host のみ任意 `room_key_prev*`（x007e）。Allocation JWT には `room_key` を載せない。
+Token **応答 JSON**（JWT 外・同梱）: `wire_cap`（ルーティング）・`room_key` / `room_key_epoch`（x0069 / x007e）・任意 `mtls`（x0066）・host のみ任意 `room_key_prev*`（x007e）。**guest 成功時のみ** `wt_ticket`（短命 JWT）+ `wt_endpoint`（Gateway URI・ticket `aud` と一致・x0155）。host には WT ticket を付けない。Allocation JWT には `room_key` を載せない。WT claim 正本は [`protocol/testdata/wt_ticket/`](../../../protocol/testdata/wt_ticket/)。
 
 検証は host-server が JWKS を取得して行う（転送経路は Zenoh、権威は Token）。bind 時は Intent の `session_pub` と `cnf.spk` の一致が必須（盗聴 JWT だけでは別鍵 bind 不可）。HTTP credential（scene / attest / seal）は **host `role` + `cnf.spk` PoP**（x0081 / x00d4: `x-alchemy-pop-ts` / `x-alchemy-pop-nonce` / `x-alchemy-pop-sig`。署名 `alchemy/pop/v1|METHOD|path|ts|nonce|raw_body`；`{jti,nonce}` は ETS 一回限り・`exp=pop_ts+skew`。盗んだ Token alone → 401。nonce は解放しないため host は毎リクエスト fresh）。
 
@@ -83,7 +83,7 @@ Token **応答 JSON**（JWT 外・同梱）: `wire_cap`（ルーティング）�
 | POST | `/api/v1/rooms` | Bearer（auth JWT） | Room 作成（任意 `visibility` / **`content_rating`**（x0146・minor は `all_ages` のみ）；初期 `state=dormant`） |
 | PUT | `/api/v1/rooms/:room_id/visibility` | Bearer（auth JWT） | owner のみ更新 |
 | PUT | `/api/v1/rooms/:room_id/content_rating` | Bearer（auth JWT）+ owner | `content_rating` を stricter な帯へ昇格 + key epoch bump（1 CAS・同一値 no-op・降格 422・x0147） |
-| POST | `/api/v1/rooms/:room_id/tokens` | Bearer（auth JWT） | Token 発行（`session_pub` 必須・任意 `csr_pem`→`mtls`・x0066；応答に `wire_cap` / `room_key` / `room_key_epoch`・x0069/x007e；host は active_host / owner-resume・x0080；応答に `content_rating`・**minor × 成人レーティングは 403 `content_rating_forbidden`**・x0146；応答に `allow_p2p`（本波は常時 `false`・x014b）；成功時に接続メタデータ監査行を記録し、記録失敗は 503 `audit_log_unavailable`・x014c） |
+| POST | `/api/v1/rooms/:room_id/tokens` | Bearer（auth JWT） | Token 発行（`session_pub` 必須・任意 `csr_pem`→`mtls`・x0066；応答に `wire_cap` / `room_key` / `room_key_epoch`・x0069/x007e；**guest のみ** `wt_ticket` + `wt_endpoint`（`aud` = Gateway URI・`renewable_until > exp`・x0155）；host は active_host / owner-resume・x0080（WT ticket なし）；応答に `content_rating`・**minor × 成人レーティングは 403 `content_rating_forbidden`**・x0146；応答に `allow_p2p`（本波は常時 `false`・x014b）；成功時に接続メタデータ監査行を記録し、記録失敗は 503 `audit_log_unavailable`・x014c） |
 | POST | `/api/v1/moderation/voice_reports` | Bearer（auth JWT） | 音声通報受付（クエリ `room_id` / `target_sub` / `reason` / `request_id`・本文は任意の `VoiceReportClip`・201 `{report}`・422 帰属／署名／上限拒否・409 `request_id_conflict`・413 / 408 本文上限・429 / 503 `verification_busy` / `voice_clip_store_unavailable` / `voice_intake_unavailable`・x0153） |
 | POST | `/api/v1/rooms/:room_id/handover` | Bearer（auth JWT） | Handover stage A（candidate 記録・prior host 維持 / null → dormant・x00a1 / #445） |
 | POST | `/api/v1/rooms/:room_id/handover/accept` | Bearer（auth JWT） | Handover stage B（candidate accept CAS → claimed dormant・x00a1 / #308 / #445） |

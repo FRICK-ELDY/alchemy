@@ -23,6 +23,8 @@
 //! - [`voice_report_intake`] bounded `VoiceReportClip` parse / digest reply for the
 //!   `voice-report-intake --serve` Port (x0153; **does not bump** pin — no wire change; signature
 //!   verification and issuance attribution stay on the OTP side).
+//! - [`wt_ticket`] WebTransport ticket **claim** contract + shared vectors (x0155; **does not
+//!   bump** pin — JWT claims, not peer protobuf; signature stays with world JWKS).
 //! - [`generation_gate`] monotonic `(host_generation, revision)` (x003a).
 //! - [`decode_limits`] class-specific pre/post decode ceilings (x003b; **does not bump** pin —
 //!   local validation, wire-compatible with x003a peers).
@@ -53,6 +55,7 @@
 //!   world report intake (x0149 ships wire + crypto contract only).
 //! - Live-frame computation correctness, checkpoint delivery, or whole-conversation integrity
 //!   (checkpoints cover only spans whose frames all arrived).
+//! - WT ticket JWT signature / lease renewal / Gateway runtime (x0155 ships claim vectors only).
 
 #![forbid(unsafe_code)]
 
@@ -76,6 +79,7 @@ pub mod vcs_object_port;
 pub mod voice_report_intake;
 pub mod wire_aead;
 pub mod wire_crypto;
+pub mod wt_ticket;
 
 pub use edit_field::{
     blake3_hash_32, decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref,

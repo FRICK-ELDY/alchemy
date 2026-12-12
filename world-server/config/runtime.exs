@@ -46,6 +46,60 @@ if System.get_env("ROOM_TOKEN_GENERATE_KEY") in ~w(true 1) do
   config :world, room_token_generate_key_on_startup: true
 end
 
+# x0155: WebTransport Gateway URI (`aud` / `wt_endpoint`). test ignores shell leftovers.
+# Track TTL/renewable locally — `config/2` is applied after this file, so Application.get_env
+# would still see compile-time defaults mid-file.
+if config_env() != :test do
+  case System.get_env("WORLD_WT_ENDPOINT") do
+    nil ->
+      :ok
+
+    raw ->
+      trimmed = String.trim(raw)
+
+      if trimmed != "" do
+        config :world, wt_endpoint: trimmed
+      end
+  end
+
+  wt_ttl =
+    case System.get_env("WORLD_WT_TICKET_TTL_SECONDS") do
+      blank when blank in [nil, ""] ->
+        Application.get_env(:world, :wt_ticket_ttl_seconds, 300)
+
+      raw ->
+        case Integer.parse(String.trim(raw)) do
+          {sec, ""} when sec > 0 ->
+            config :world, wt_ticket_ttl_seconds: sec
+            sec
+
+          _ ->
+            raise "WORLD_WT_TICKET_TTL_SECONDS must be an integer >= 1 (got: #{inspect(raw)})"
+        end
+    end
+
+  wt_renewable =
+    case System.get_env("WORLD_WT_TICKET_RENEWABLE_SECONDS") do
+      blank when blank in [nil, ""] ->
+        Application.get_env(:world, :wt_ticket_renewable_seconds, 28_800)
+
+      raw ->
+        case Integer.parse(String.trim(raw)) do
+          {sec, ""} when sec > 0 ->
+            config :world, wt_ticket_renewable_seconds: sec
+            sec
+
+          _ ->
+            raise "WORLD_WT_TICKET_RENEWABLE_SECONDS must be an integer >= 1 (got: #{inspect(raw)})"
+        end
+    end
+
+  # Fail loud at boot if lease ceiling is not strictly after ticket exp window (D12 / x0155).
+  if is_integer(wt_ttl) and is_integer(wt_renewable) and wt_renewable <= wt_ttl do
+    raise "WORLD_WT_TICKET_RENEWABLE_SECONDS (#{wt_renewable}) must be > WORLD_WT_TICKET_TTL_SECONDS (#{wt_ttl})"
+  end
+end
+
 # Explicit true enables anon escape hatch; otherwise keep config default (false).
 if System.get_env("WORLD_ALLOW_ANON_TOKENS") in ~w(true 1) do
   config :world, allow_anon_tokens: true

@@ -51,7 +51,7 @@ flowchart TB
 
 ## Web Guest / WebTransport Gateway（設計方針）
 
-> **実装状態**: 未実装。方針の正本メモは [`../../roadmap/memo/web-guest-transport-auth-design.md`](../../roadmap/memo/web-guest-transport-auth-design.md)。分割は [`../../roadmap/memo/web-guest-slice-plan.md`](../../roadmap/memo/web-guest-slice-plan.md)。本節は信頼境界上の役割だけを固定する。
+> **実装状態**: **x0155** で world が guest `/tokens` に WT ticket（`aud` = Gateway URI）+ `wt_endpoint` を発行。claim ベクタは [`protocol/testdata/wt_ticket/`](../../../protocol/testdata/wt_ticket/)。Gateway / relay-agent allocate（x0156–x0157）は未実装。方針メモ: [`../../roadmap/memo/web-guest-transport-auth-design.md`](../../roadmap/memo/web-guest-transport-auth-design.md)。分割: [`../../roadmap/memo/web-guest-slice-plan.md`](../../roadmap/memo/web-guest-slice-plan.md)。
 
 ブラウザ Guest は zenohd へ直接 mTLS しない。代わりに **WebTransport Gateway**（当面は公式またはワールド運営者の**強信頼**ノードのみ。**zenohd と同居**し CDN エッジには置かない）が第1壁を代行する。
 

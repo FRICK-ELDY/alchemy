@@ -221,6 +221,8 @@ sequenceDiagram
 
 `/tokens` に `wt_endpoint` を含め、Browser は `aud` と照合（ドリフト検出）。
 
+**Claim 共有ベクタ（x0155 / D19）:** [`protocol/testdata/wt_ticket/`](../../../protocol/testdata/wt_ticket/)（正当 / 欠落 claim / 偽 `aud` / 期限切れ）。Gateway・relay-agent はここを参照（クレート内コピー禁止）。
+
 ---
 
 ## 7. Gateway マルチテナント隔離
