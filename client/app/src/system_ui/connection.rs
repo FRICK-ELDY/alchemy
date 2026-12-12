@@ -60,7 +60,13 @@ impl SystemUi {
 
     /// Recent row Connect (x0128): restore stored 4 endpoints as Custom individual mode.
     pub(super) fn connect_recent_profile(&mut self, index: usize) -> UiAction {
-        let Some(profile) = self.state.connection.connection_profiles.get(index).cloned() else {
+        let Some(profile) = self
+            .state
+            .connection
+            .connection_profiles
+            .get(index)
+            .cloned()
+        else {
             return UiAction::None;
         };
         self.state.connection.operator = OperatorKind::Custom;
@@ -76,7 +82,8 @@ impl SystemUi {
     pub(super) fn delete_recent_profile(&mut self, index: usize) -> UiAction {
         let Some(id) = self
             .state
-            .connection.connection_profiles
+            .connection
+            .connection_profiles
             .get(index)
             .map(|p| p.id.clone())
         else {
@@ -168,7 +175,13 @@ impl SystemUi {
         if !self.settings_connection_change_allowed() {
             return UiAction::None;
         }
-        let Some(profile) = self.state.connection.connection_profiles.get(index).cloned() else {
+        let Some(profile) = self
+            .state
+            .connection
+            .connection_profiles
+            .get(index)
+            .cloned()
+        else {
             return UiAction::None;
         };
         let draft = self.state.connection_draft();

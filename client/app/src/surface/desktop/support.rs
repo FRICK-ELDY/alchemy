@@ -33,7 +33,8 @@ pub(super) fn publish_worlds_mirror_from_ui(ui: &SystemUi, shared: &SharedState)
 /// Catalog `owner_sub` for the given room id (empty → `None`).
 pub(super) fn catalog_owner_sub_for_room(ui: &SystemUi, room_id: &str) -> Option<String> {
     ui.state
-        .room.worlds_rooms
+        .room
+        .worlds_rooms
         .iter()
         .find(|(id, ..)| id == room_id)
         .map(|(_, _, _, owner)| owner.clone())

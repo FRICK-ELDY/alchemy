@@ -661,7 +661,10 @@ fn step1_browse_federation_opens_stub() {
     let rect = page_hit_rect(&ui, WidgetId::OperatorFederation).expect("browse federation");
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
-    assert_eq!(ui.state.connection.shell, OnboardingShell::Step1FederationStub);
+    assert_eq!(
+        ui.state.connection.shell,
+        OnboardingShell::Step1FederationStub
+    );
     assert_eq!(ui.state.connection.operator, OperatorKind::Federation);
     let overlay = ui.page_overlay().expect("federation stub overlay");
     assert!(

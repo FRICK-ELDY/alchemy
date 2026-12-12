@@ -29,7 +29,10 @@ fn register_tab_cycle_visits_confirm_between_password_and_birthday() {
     let mut ui = register_ui();
     ui.state.focus_home_field(HomeField::Password);
     ui.state.cycle_home_focus();
-    assert_eq!(ui.state.connection.home_focus, Some(HomeField::PasswordConfirm));
+    assert_eq!(
+        ui.state.connection.home_focus,
+        Some(HomeField::PasswordConfirm)
+    );
     ui.state.cycle_home_focus();
     assert_eq!(ui.state.connection.home_focus, Some(HomeField::Birthday));
 }
@@ -259,13 +262,18 @@ fn register_mode_status_is_not_sign_in_prompt() {
         .rect;
     let _ = ui.on_click(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
     assert!(
-        ui.state.connection.home_status.to_ascii_lowercase().contains("create"),
+        ui.state
+            .connection
+            .home_status
+            .to_ascii_lowercase()
+            .contains("create"),
         "Register tab status should describe account creation, got {:?}",
         ui.state.connection.home_status
     );
     assert!(!ui
         .state
-        .connection.home_status
+        .connection
+        .home_status
         .to_ascii_lowercase()
         .contains("sign in"));
 }

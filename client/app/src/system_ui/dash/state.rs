@@ -1017,7 +1017,8 @@ impl SharedDashLogic {
 
     /// Apply Esc/Menu chrome + Settings. Clears hover when layout identity changes.
     pub fn apply_chrome_to(&self, s: &mut DashState) -> bool {
-        let layout_changed = s.open != self.open || s.tab != self.tab || s.connection.shell != self.shell;
+        let layout_changed =
+            s.open != self.open || s.tab != self.tab || s.connection.shell != self.shell;
         let mut changed = layout_changed;
         if s.open != self.open {
             s.open = self.open;
@@ -1448,7 +1449,10 @@ impl DashState {
                 } else {
                     expand_custom(&self.connection.custom_host)
                 };
-                crate::operator_prefs::display_name_for_connection(&self.connection.custom_host, &ep)
+                crate::operator_prefs::display_name_for_connection(
+                    &self.connection.custom_host,
+                    &ep,
+                )
             }
             OperatorKind::Federation => "Federation (coming soon)".into(),
         }
@@ -1496,7 +1500,8 @@ impl DashState {
 
     /// Warning to render while a remote-cleartext confirmation is pending on this screen.
     pub fn cleartext_remote_warning(&self) -> Option<&'static str> {
-        self.connection.cleartext_remote_pending
+        self.connection
+            .cleartext_remote_pending
             .as_ref()
             .filter(|p| p.shell == self.connection.shell && p.tab == self.tab)
             .map(|_| CLEARTEXT_REMOTE_WARNING)
@@ -1505,7 +1510,8 @@ impl DashState {
     /// Like [`Self::cleartext_remote_warning`], but only when the pending confirmation is
     /// for exactly `ep` (marks the one Recent row that was blocked).
     pub fn cleartext_remote_warning_for(&self, ep: &Endpoints) -> Option<&'static str> {
-        self.connection.cleartext_remote_pending
+        self.connection
+            .cleartext_remote_pending
             .as_ref()
             .filter(|p| p.shell == self.connection.shell && p.tab == self.tab && p.endpoints == *ep)
             .map(|_| CLEARTEXT_REMOTE_WARNING)
@@ -1515,7 +1521,8 @@ impl DashState {
     /// (called on every UI rebuild), so returning later starts over.
     pub fn discard_cleartext_remote_if_off_screen(&mut self) {
         if self
-            .connection.cleartext_remote_pending
+            .connection
+            .cleartext_remote_pending
             .as_ref()
             .is_some_and(|p| p.shell != self.connection.shell || p.tab != self.tab)
         {
@@ -1573,7 +1580,8 @@ impl DashState {
     /// Mark the active editable field as fully selected (replace on next edit · #362).
     pub fn select_all_focused_field(&mut self) -> bool {
         if self.connection_endpoint_edit_active()
-            && (self.connection.custom_host_focus || self.connection.custom_endpoint_focus.is_some())
+            && (self.connection.custom_host_focus
+                || self.connection.custom_endpoint_focus.is_some())
         {
             self.connection.field_select_all = true;
             return true;
@@ -1606,7 +1614,8 @@ impl DashState {
     }
 
     pub fn home_field_error_for(&self, field: HomeField) -> Option<&str> {
-        self.connection.home_field_error
+        self.connection
+            .home_field_error
             .as_ref()
             .filter(|(f, _)| *f == field)
             .map(|(_, msg)| msg.as_str())
@@ -1624,7 +1633,8 @@ impl DashState {
                 self.connection.field_select_all = false;
             }
             for ch in text.chars() {
-                if !ch.is_control() && self.connection.custom_host.chars().count() < CUSTOM_ENDPOINT_FIELD_MAX
+                if !ch.is_control()
+                    && self.connection.custom_host.chars().count() < CUSTOM_ENDPOINT_FIELD_MAX
                 {
                     self.connection.custom_host.push(ch);
                 }
@@ -1707,7 +1717,8 @@ impl DashState {
             }
         }
         if self
-            .connection.home_field_error
+            .connection
+            .home_field_error
             .as_ref()
             .is_some_and(|(f, _)| *f == field)
         {
@@ -1782,7 +1793,8 @@ impl DashState {
             target.pop();
         }
         if self
-            .connection.home_field_error
+            .connection
+            .home_field_error
             .as_ref()
             .is_some_and(|(f, _)| *f == err_field)
         {
@@ -1798,7 +1810,8 @@ impl DashState {
             return false;
         }
         match self
-            .room.worlds_rooms
+            .room
+            .worlds_rooms
             .iter()
             .find(|(id, ..)| id == &self.room.home_room_id)
         {
@@ -2270,7 +2283,8 @@ impl DashState {
     pub const WORLDS_ORGANIZING_VISIBLE_ROWS: usize = 8;
 
     pub fn worlds_organizing_max_scroll(&self) -> usize {
-        self.room.worlds_rooms
+        self.room
+            .worlds_rooms
             .len()
             .saturating_sub(Self::WORLDS_ORGANIZING_VISIBLE_ROWS)
     }

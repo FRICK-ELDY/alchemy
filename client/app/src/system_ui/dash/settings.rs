@@ -571,7 +571,11 @@ fn paint_settings_connection(
         view.register_hit(WidgetId::SettingsConnSwitchFrick, use_btn);
         conn_y += SETTINGS_CONN_SWITCH_ROW_H + SETTINGS_CONN_SWITCH_GAP;
     }
-    let recent_slots = state.connection.connection_profiles.len().min(RECENT_PROFILE_UI_SLOTS);
+    let recent_slots = state
+        .connection
+        .connection_profiles
+        .len()
+        .min(RECENT_PROFILE_UI_SLOTS);
     for i in 0..recent_slots {
         let Some(profile) = state.connection.connection_profiles.get(i) else {
             break;

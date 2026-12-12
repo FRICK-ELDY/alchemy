@@ -60,7 +60,8 @@ impl SystemUi {
                 self.state.tab = DashTab::Home;
                 self.state.connection.shell = OnboardingShell::MainHub;
                 self.state.main_hub_tab = MainHubTab::Participation;
-                self.state.connection.home_status = "Main hub - join a session or organize a world".into();
+                self.state.connection.home_status =
+                    "Main hub - join a session or organize a world".into();
                 self.mark_dash_chrome_dirty();
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -69,7 +70,8 @@ impl SystemUi {
             WidgetId::WorldsJoinGuest => UiAction::WorldsJoinGuest,
             WidgetId::WorldsHostRoom => {
                 if !self.state.server_operator {
-                    self.state.connection.home_status = "Enable Server Operator in Settings to host".into();
+                    self.state.connection.home_status =
+                        "Enable Server Operator in Settings to host".into();
                     self.state.room.worlds_status = self.state.connection.home_status.clone();
                     self.mark_dash_form_dirty();
                     self.rebuild();

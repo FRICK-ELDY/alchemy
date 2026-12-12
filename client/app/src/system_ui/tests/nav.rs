@@ -33,7 +33,11 @@ fn room_tab_blocked_when_not_in_room() {
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
     assert_eq!(ui.state.tab, DashTab::Home);
-    assert!(ui.state.connection.home_status.contains("Join a room to open Room"));
+    assert!(ui
+        .state
+        .connection
+        .home_status
+        .contains("Join a room to open Room"));
 }
 
 #[test]
@@ -191,12 +195,14 @@ fn session_enter_bus_bound_marks_wait_and_logs_phases() {
     assert!(!ui.state.room.session_enter_seen_manifest);
     assert!(ui
         .state
-        .room.session_enter_logs
+        .room
+        .session_enter_logs
         .iter()
         .any(|l| l.contains("listening for Manifest")));
     assert!(ui
         .state
-        .room.session_enter_title
+        .room
+        .session_enter_title
         .contains("Waiting for host publish"));
     ui.state.apply_session_enter_progress(
         0.96,
@@ -205,7 +211,8 @@ fn session_enter_bus_bound_marks_wait_and_logs_phases() {
     );
     assert!(ui
         .state
-        .room.session_enter_logs
+        .room
+        .session_enter_logs
         .iter()
         .any(|l| l.contains("Manifest accepted")));
 }
@@ -251,12 +258,14 @@ fn session_enter_folds_unicode_punct_to_ascii() {
     }
     assert!(ui
         .state
-        .room.session_enter_logs
+        .room
+        .session_enter_logs
         .iter()
         .any(|l| l.contains("4s - subscribed - waiting Manifest")));
     assert!(ui
         .state
-        .room.session_enter_logs
+        .room
+        .session_enter_logs
         .iter()
         .any(|l| l.contains("Manifest accepted gen=1 rev=1 - waiting for first Frame")));
 
@@ -284,8 +293,14 @@ fn session_enter_mirrors_folded_title_to_status() {
         .apply_session_enter_progress(0.86, "Binding room bus…", "Opening Zenoh");
     ui.state.mirror_session_enter_title_to_status();
     assert_eq!(ui.state.room.session_enter_title, "Binding room bus...");
-    assert_eq!(ui.state.connection.home_status, ui.state.room.session_enter_title);
-    assert_eq!(ui.state.room.worlds_status, ui.state.room.session_enter_title);
+    assert_eq!(
+        ui.state.connection.home_status,
+        ui.state.room.session_enter_title
+    );
+    assert_eq!(
+        ui.state.room.worlds_status,
+        ui.state.room.session_enter_title
+    );
 
     // Richer enter-time status (bus bind success) still folds; may differ from title.
     ui.state
@@ -431,7 +446,8 @@ fn session_shell_inventory_tab_stays_on_session() {
     assert!(ui.state.session_shell_active());
     assert!(ui
         .state
-        .room.worlds_status
+        .room
+        .worlds_status
         .contains("Inventory is available when Live"));
 }
 
@@ -507,7 +523,11 @@ fn main_hub_organizing_requires_server_operator() {
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
     assert_eq!(ui.state.main_hub_tab, MainHubTab::Participation);
-    assert!(ui.state.connection.home_status.contains("Enable Server Operator"));
+    assert!(ui
+        .state
+        .connection
+        .home_status
+        .contains("Enable Server Operator"));
 }
 
 #[test]

@@ -139,7 +139,11 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
                         ui.button_ex(
                             locale_k,
-                            if state.connection.step1_locale_ja { "JA" } else { "EN" },
+                            if state.connection.step1_locale_ja {
+                                "JA"
+                            } else {
+                                "EN"
+                            },
                             ButtonVariant::Neutral,
                         );
                     });
@@ -253,11 +257,20 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                                 let nk = step1_widget_key(wid);
                                                 map.bind(nk, wid);
                                                 let f_focus =
-                                                    state.connection.custom_endpoint_focus == Some(*field);
-                                                let selected = f_focus && state.connection.field_select_all;
+                                                    state.connection.custom_endpoint_focus
+                                                        == Some(*field);
+                                                let selected =
+                                                    f_focus && state.connection.field_select_all;
                                                 let mut shown = value.to_string();
-                                                if f_focus && !state.connection.ime_preedit_paint.is_empty() {
-                                                    shown.push_str(&state.connection.ime_preedit_paint);
+                                                if f_focus
+                                                    && !state
+                                                        .connection
+                                                        .ime_preedit_paint
+                                                        .is_empty()
+                                                {
+                                                    shown.push_str(
+                                                        &state.connection.ime_preedit_paint,
+                                                    );
                                                 }
                                                 if shown.is_empty() {
                                                     shown = if f_focus {
@@ -335,7 +348,8 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                             1 + ((space_for_recent - row_h) / row_stride).floor() as usize
                         };
                         let recent_slots = state
-                            .connection.connection_profiles
+                            .connection
+                            .connection_profiles
                             .len()
                             .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
                             .min(fit_slots);
@@ -512,7 +526,11 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
                         ui.button_ex(
                             locale_k,
-                            if state.connection.step1_locale_ja { "JA" } else { "EN" },
+                            if state.connection.step1_locale_ja {
+                                "JA"
+                            } else {
+                                "EN"
+                            },
                             ButtonVariant::Neutral,
                         );
                     });
@@ -632,7 +650,12 @@ fn build_main_hub_view_inner(
     cw: f32,
     ch: f32,
 ) {
-    view.push_label(Rect::new(cx, cy0, cw, 18.0), &state.connection.home_status, MUTED, 1.0);
+    view.push_label(
+        Rect::new(cx, cy0, cw, 18.0),
+        &state.connection.home_status,
+        MUTED,
+        1.0,
+    );
 
     let tab_y = cy0 + 28.0;
     let tab_h = 36.0;
@@ -779,7 +802,8 @@ fn build_main_hub_participation_view(
         view.with_clip(list, |view| {
             for (vis_i, &id) in MAIN_PUBLIC_ROW_IDS.iter().enumerate().take(visible) {
                 let room_i = start + vis_i;
-                let Some((room_id, visibility, _role, _owner)) = state.room.worlds_rooms.get(room_i)
+                let Some((room_id, visibility, _role, _owner)) =
+                    state.room.worlds_rooms.get(room_i)
                 else {
                     break;
                 };
@@ -811,7 +835,8 @@ fn build_main_hub_participation_view(
     let join_y = y + list_h + join_gap;
     let join = Rect::new(cx, join_y, cw.min(280.0), join_h);
     let join_enabled = state
-        .room.worlds_selected
+        .room
+        .worlds_selected
         .as_ref()
         .is_some_and(|sel| state.room.worlds_rooms.iter().any(|(id, ..)| id == sel));
     let join_c = if join_enabled { ACCENT } else { BTN };
@@ -941,7 +966,8 @@ fn build_main_hub_organizing_view(
         } else {
             for (vis_i, &id) in MAIN_MY_WORLD_ROW_IDS.iter().enumerate().take(visible) {
                 let room_i = start + vis_i;
-                let Some((room_id, visibility, _role, _owner)) = state.room.worlds_rooms.get(room_i)
+                let Some((room_id, visibility, _role, _owner)) =
+                    state.room.worlds_rooms.get(room_i)
                 else {
                     break;
                 };
@@ -983,7 +1009,8 @@ fn build_main_hub_organizing_view(
         // tuple: (room_id, visibility, role_hint, owner_sub)
         let host_enabled = state.room.worlds_selected.as_ref().is_some_and(|sel| {
             state
-                .room.worlds_rooms
+                .room
+                .worlds_rooms
                 .iter()
                 .any(|(id, _, role, _)| id == sel && role == "owner")
         });

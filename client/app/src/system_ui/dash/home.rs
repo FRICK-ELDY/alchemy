@@ -318,7 +318,10 @@ fn build_home_main_pane(
         y += 40.0;
         view.push_label(
             Rect::new(x, y, fw, 18.0),
-            format!("current room_id={} (after Join/Host)", state.room.home_room_id),
+            format!(
+                "current room_id={} (after Join/Host)",
+                state.room.home_room_id
+            ),
             MUTED,
             1.0,
         );

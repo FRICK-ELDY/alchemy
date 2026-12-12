@@ -110,7 +110,9 @@ fn field_value(state: &DashState, field: HomeField) -> String {
     match field {
         HomeField::Identifier => state.connection.home_identifier.clone(),
         HomeField::Password => "*".repeat(state.connection.home_password.chars().count()),
-        HomeField::PasswordConfirm => "*".repeat(state.connection.home_password_confirm.chars().count()),
+        HomeField::PasswordConfirm => {
+            "*".repeat(state.connection.home_password_confirm.chars().count())
+        }
         HomeField::Username => state.connection.home_username.clone(),
         HomeField::Email => state.connection.home_email.clone(),
         HomeField::Birthday => state.connection.home_birthday.clone(),

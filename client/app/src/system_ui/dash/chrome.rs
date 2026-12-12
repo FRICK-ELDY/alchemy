@@ -648,7 +648,8 @@ fn push_session_enter_overlay(
     let line_h = 16.0;
     let max_lines = ((log_h - 12.0) / line_h).floor() as usize;
     let start = state
-        .room.session_enter_logs
+        .room
+        .session_enter_logs
         .len()
         .saturating_sub(max_lines.max(1));
     for line in state.room.session_enter_logs.iter().skip(start) {

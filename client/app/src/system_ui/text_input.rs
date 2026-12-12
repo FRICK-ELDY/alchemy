@@ -7,7 +7,9 @@ use super::*;
 
 impl SystemUi {
     pub(super) fn clear_settings_connection_focus(&mut self) {
-        if self.state.connection.custom_host_focus || self.state.connection.custom_endpoint_focus.is_some() {
+        if self.state.connection.custom_host_focus
+            || self.state.connection.custom_endpoint_focus.is_some()
+        {
             self.state.connection.custom_host_focus = false;
             self.state.connection.custom_endpoint_focus = None;
             self.state.connection.field_select_all = false;
@@ -22,7 +24,9 @@ impl SystemUi {
             dirty = true;
         }
         // Leaving Settings must not leave connection-edit focus accepting text (x0129).
-        if self.state.connection.custom_host_focus || self.state.connection.custom_endpoint_focus.is_some() {
+        if self.state.connection.custom_host_focus
+            || self.state.connection.custom_endpoint_focus.is_some()
+        {
             self.state.connection.custom_host_focus = false;
             self.state.connection.custom_endpoint_focus = None;
             dirty = true;
@@ -134,7 +138,9 @@ impl SystemUi {
             return;
         }
         // RoomId must not be edited from Home (invisible) even if focus leaked.
-        if self.state.connection.home_focus == Some(HomeField::RoomId) && !self.allows_settings_room_edit() {
+        if self.state.connection.home_focus == Some(HomeField::RoomId)
+            && !self.allows_settings_room_edit()
+        {
             return;
         }
         if self.state.connection.home_focus == Some(HomeField::KickSub)
@@ -156,7 +162,8 @@ impl SystemUi {
         if !matches!(
             self.state.connection.shell,
             OnboardingShell::Step2Auth | OnboardingShell::Dash
-        ) || (self.state.connection.shell == OnboardingShell::Dash && self.state.tab != DashTab::Home)
+        ) || (self.state.connection.shell == OnboardingShell::Dash
+            && self.state.tab != DashTab::Home)
         {
             return;
         }
@@ -184,7 +191,8 @@ impl SystemUi {
         if !matches!(
             self.state.connection.shell,
             OnboardingShell::Step2Auth | OnboardingShell::Dash
-        ) || (self.state.connection.shell == OnboardingShell::Dash && self.state.tab != DashTab::Home)
+        ) || (self.state.connection.shell == OnboardingShell::Dash
+            && self.state.tab != DashTab::Home)
         {
             return UiAction::None;
         }
@@ -219,7 +227,9 @@ impl SystemUi {
                 UiAction::AuthLogin
             }
             HomeMode::Register => {
-                if self.state.connection.home_password == self.state.connection.home_password_confirm {
+                if self.state.connection.home_password
+                    == self.state.connection.home_password_confirm
+                {
                     UiAction::AuthRegister
                 } else {
                     self.state.connection.home_password.clear();

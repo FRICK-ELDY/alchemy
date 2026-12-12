@@ -2352,7 +2352,8 @@ impl XrFrameCore {
             UiAction::ApplyOperatorEndpoints => {
                 self.ui.push_dash_logic(shared);
                 shared.presentation.request_apply_operator_endpoints();
-                self.ui.state.connection.home_status = "Applying server… (Desktop owns endpoints)".into();
+                self.ui.state.connection.home_status =
+                    "Applying server… (Desktop owns endpoints)".into();
                 self.ui.rebuild();
             }
             UiAction::AuthLogin => {
@@ -2365,7 +2366,8 @@ impl XrFrameCore {
                     });
                 }
                 shared.presentation.request_auth_login();
-                self.ui.state.connection.home_status = "Signing in… (Desktop owns auth HTTP)".into();
+                self.ui.state.connection.home_status =
+                    "Signing in… (Desktop owns auth HTTP)".into();
                 self.ui.rebuild();
             }
             UiAction::AuthRegister => {
@@ -2381,7 +2383,8 @@ impl XrFrameCore {
                     });
                 }
                 shared.presentation.request_auth_register();
-                self.ui.state.connection.home_status = "Registering… (Desktop owns auth HTTP)".into();
+                self.ui.state.connection.home_status =
+                    "Registering… (Desktop owns auth HTTP)".into();
                 self.ui.rebuild();
             }
             UiAction::AuthLogout => {

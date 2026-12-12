@@ -49,8 +49,11 @@ impl SystemUi {
             }
             WidgetId::OperatorCustomAdvanced => {
                 self.state.connection.operator = OperatorKind::Custom;
-                self.state.connection.custom_advanced_open = !self.state.connection.custom_advanced_open;
-                if self.state.connection.custom_advanced_open && !self.state.connection.custom_endpoints_manual {
+                self.state.connection.custom_advanced_open =
+                    !self.state.connection.custom_advanced_open;
+                if self.state.connection.custom_advanced_open
+                    && !self.state.connection.custom_endpoints_manual
+                {
                     self.state.refresh_custom_endpoints_from_host();
                 }
                 if !self.state.connection.custom_advanced_open {
@@ -157,7 +160,8 @@ impl SystemUi {
                 // Account fields are gone; only Custom URL may accept text (#362).
                 self.state.connection.home_focus = None;
                 self.state.connection.custom_endpoint_focus = None;
-                self.state.connection.custom_host_focus = self.state.connection.operator == OperatorKind::Custom;
+                self.state.connection.custom_host_focus =
+                    self.state.connection.operator == OperatorKind::Custom;
                 self.state.connection.field_select_all = self.state.connection.custom_host_focus;
                 self.mark_dash_logic_dirty();
                 self.rebuild();

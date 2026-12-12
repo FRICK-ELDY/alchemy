@@ -124,7 +124,9 @@ impl SystemUi {
                 rebuild_after = store.logic.apply_chrome_to(&mut self.state);
                 self.dash_chrome_rev = store.chrome_revision;
                 self.dash_chrome_dirty = false;
-                if self.state.room.home_session_actions_enabled && local_in_session != peer_in_session {
+                if self.state.room.home_session_actions_enabled
+                    && local_in_session != peer_in_session
+                {
                     // Leave (local false / peer true) or Join (local true / peer false):
                     // keep Desktop shell landing and retry push so store.in_session matches.
                     self.state.connection.shell = saved_shell;

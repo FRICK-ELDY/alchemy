@@ -160,7 +160,9 @@ impl SystemUi {
                 if self.block_nav_while_session("Leave session before opening Main hub") {
                     return Some(UiAction::None);
                 }
-                if self.state.connection.home_logged_in_as.is_some() && !self.state.room.home_create_open {
+                if self.state.connection.home_logged_in_as.is_some()
+                    && !self.state.room.home_create_open
+                {
                     let already_hub = self.state.connection.shell == OnboardingShell::MainHub;
                     self.state.connection.shell = OnboardingShell::MainHub;
                     self.state.tab = DashTab::Home;

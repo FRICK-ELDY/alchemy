@@ -314,7 +314,10 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
     assert_eq!(ui.state.connection.operator, OperatorKind::Custom);
     assert!(ui.state.connection.custom_endpoints_manual);
     assert_eq!(ui.state.connection.custom_auth_url, "https://edit.example");
-    assert_eq!(ui.state.connection.custom_zenoh_connect, "tls/relay.other:7447");
+    assert_eq!(
+        ui.state.connection.custom_zenoh_connect,
+        "tls/relay.other:7447"
+    );
     assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
 
     // Simulate Desktop apply path writing prefs (same RMW as session_flow).
@@ -339,7 +342,8 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
     ui.state.reload_connection_profiles();
     let step1 = ui
         .state
-        .connection.connection_profiles
+        .connection
+        .connection_profiles
         .iter()
         .find(|p| p.auth_url == "https://edit.example")
         .expect("Step1 Recent must include Settings-applied profile");
@@ -433,7 +437,10 @@ fn settings_connection_advanced_edit_accepts_text() {
     assert!(ui.accepts_text_input());
     ui.on_text_input("tls/relay.other:7447");
     assert!(ui.state.connection.custom_endpoints_manual);
-    assert_eq!(ui.state.connection.custom_zenoh_connect, "tls/relay.other:7447");
+    assert_eq!(
+        ui.state.connection.custom_zenoh_connect,
+        "tls/relay.other:7447"
+    );
     // Apply sits above the Advanced fields — keep that scroll for the hit.
     ui.rebuild();
     let apply = ui
@@ -448,7 +455,10 @@ fn settings_connection_advanced_edit_accepts_text() {
         ui.on_click(apply[0] + 1.0, apply[1] + 1.0),
         UiAction::ApplyOperatorEndpoints
     );
-    assert_eq!(ui.state.connection.custom_zenoh_connect, "tls/relay.other:7447");
+    assert_eq!(
+        ui.state.connection.custom_zenoh_connect,
+        "tls/relay.other:7447"
+    );
     assert!(ui.state.connection.custom_endpoints_manual);
 }
 

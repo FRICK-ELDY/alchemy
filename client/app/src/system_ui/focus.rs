@@ -28,7 +28,8 @@ pub fn accepts_text_input(state: &DashState) -> bool {
     if state.connection.shell == OnboardingShell::Step1Operator {
         // Step1 edits easy host or Advanced endpoint fields. Stale `home_focus` must not
         // accept text (#362).
-        return state.connection.custom_host_focus || state.connection.custom_endpoint_focus.is_some();
+        return state.connection.custom_host_focus
+            || state.connection.custom_endpoint_focus.is_some();
     }
     if matches!(state.connection.shell, OnboardingShell::Step2Auth) {
         return state.connection.home_focus.is_some();

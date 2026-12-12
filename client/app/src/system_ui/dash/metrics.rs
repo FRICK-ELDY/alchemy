@@ -60,7 +60,8 @@ pub(super) fn laser_show_reset_widths(row_w: f32) -> (f32, f32, f32) {
 /// Keep in sync with [`super::settings::build_settings_view`] Connection profile offsets.
 pub(super) fn settings_connection_profile_block_h(state: &DashState) -> f32 {
     let recent_n = state
-        .connection.connection_profiles
+        .connection
+        .connection_profiles
         .len()
         .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS) as f32;
     // title(+26) + hint(+36) + Current(+22) + name(+20) + summary(+36) + Switch(+20)
@@ -106,11 +107,12 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
         SettingsCategory::Voice => TOP_PAD + settings_voice_h(state) + 16.0,
         SettingsCategory::Connection => TOP_PAD + settings_connection_profile_block_h(state) + 12.0,
         SettingsCategory::ServerOperator => {
-            let status_h = if state.session_shell_active() && !state.connection.home_status.is_empty() {
-                36.0
-            } else {
-                0.0
-            };
+            let status_h =
+                if state.session_shell_active() && !state.connection.home_status.is_empty() {
+                    36.0
+                } else {
+                    0.0
+                };
             TOP_PAD + 68.0 + 40.0 + status_h + 24.0
         }
         SettingsCategory::Safety => TOP_PAD + SETTINGS_SAFETY_H + 16.0,

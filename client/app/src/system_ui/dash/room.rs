@@ -76,7 +76,8 @@ fn build_session_shell_view(
             || state.room.worlds_nominated_host;
         if host_cta {
             if state.server_operator {
-                let (label, widget) = if state.room.worlds_can_takeover && !state.room.worlds_can_host_rescue
+                let (label, widget) = if state.room.worlds_can_takeover
+                    && !state.room.worlds_can_host_rescue
                 {
                     ("Take over host", WidgetId::WorldsTakeover)
                 } else if state.room.worlds_nominated_host && !state.room.worlds_can_host_rescue {
@@ -145,7 +146,12 @@ fn build_session_shell_view(
         && state.room.worlds_host_disconnect
         && state.room.worlds_status == HOST_CONNECTION_LOST_MSG;
     if !state.room.worlds_status.is_empty() && !skip_status_dup {
-        view.push_label(Rect::new(cx, y, cw, 20.0), &state.room.worlds_status, MUTED, 1.0);
+        view.push_label(
+            Rect::new(cx, y, cw, 20.0),
+            &state.room.worlds_status,
+            MUTED,
+            1.0,
+        );
         y += 24.0;
     }
 

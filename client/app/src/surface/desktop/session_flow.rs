@@ -757,7 +757,8 @@ pub(super) fn start_session(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
     if !ui.state.server_operator {
-        ui.state.connection.home_status = "Enable Server Operator in Settings to start a host".into();
+        ui.state.connection.home_status =
+            "Enable Server Operator in Settings to start a host".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
@@ -954,7 +955,8 @@ pub(super) fn join_room(
     // Owner Rescue CTA only if catalog already marked this room as ours.
     let catalog_role = ui
         .state
-        .room.worlds_rooms
+        .room
+        .worlds_rooms
         .iter()
         .find(|(id, _, _, _)| id == &room)
         .map(|(_, _, role, _)| role.as_str());
@@ -1029,7 +1031,8 @@ pub(super) fn worlds_join_guest(
     };
     let Some((_, _, role_hint, _)) = ui
         .state
-        .room.worlds_rooms
+        .room
+        .worlds_rooms
         .iter()
         .find(|(id, ..)| id == &room_id)
         .cloned()
@@ -1102,7 +1105,8 @@ pub(super) fn worlds_host_room(
     }
     let room_id = match ui
         .state
-        .room.worlds_selected
+        .room
+        .worlds_selected
         .as_ref()
         .and_then(|sel| ui.state.room.worlds_rooms.iter().find(|(id, ..)| id == sel))
     {
@@ -1340,7 +1344,8 @@ pub(super) fn tick_worlds_session_ui(
                 if ui.state.room.session_enter_active {
                     let waited = ui
                         .state
-                        .room.session_enter_wait_since
+                        .room
+                        .session_enter_wait_since
                         .map(|t0| now.duration_since(t0).as_secs())
                         .unwrap_or(0);
                     ui.state.set_session_enter_progress(1.0);
@@ -1483,14 +1488,16 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
     const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(2);
     let due = ui
         .state
-        .room.session_enter_last_detail_at
+        .room
+        .session_enter_last_detail_at
         .map(|t| now.duration_since(t) >= HEARTBEAT)
         .unwrap_or(true);
     if due {
         ui.state.room.session_enter_last_detail_at = Some(now);
         let elapsed = ui
             .state
-            .room.session_enter_wait_since
+            .room
+            .session_enter_wait_since
             .map(|t| now.duration_since(t).as_secs())
             .unwrap_or(0);
         let bus = shared
@@ -1582,8 +1589,15 @@ fn prepare_worlds_peer_ui(
                 ui.rebuild();
                 return None;
             }
-            if !ui.state.room.worlds_rooms.iter().any(|(id, ..)| id == room_id) {
-                ui.state.room.worlds_status = "Select a room first (refresh catalog if empty)".into();
+            if !ui
+                .state
+                .room
+                .worlds_rooms
+                .iter()
+                .any(|(id, ..)| id == room_id)
+            {
+                ui.state.room.worlds_status =
+                    "Select a room first (refresh catalog if empty)".into();
                 ui.rebuild();
                 return None;
             }
@@ -1596,8 +1610,15 @@ fn prepare_worlds_peer_ui(
                 ui.rebuild();
                 return None;
             }
-            if !ui.state.room.worlds_rooms.iter().any(|(id, ..)| id == room_id) {
-                ui.state.room.worlds_status = "Select a room to host (refresh catalog if empty)".into();
+            if !ui
+                .state
+                .room
+                .worlds_rooms
+                .iter()
+                .any(|(id, ..)| id == room_id)
+            {
+                ui.state.room.worlds_status =
+                    "Select a room to host (refresh catalog if empty)".into();
                 ui.rebuild();
                 return None;
             }
@@ -1714,7 +1735,8 @@ fn kick_waiting_host_session_poll(
     const PERIOD: std::time::Duration = std::time::Duration::from_secs(3);
     if ui
         .state
-        .room.worlds_session_poll_at
+        .room
+        .worlds_session_poll_at
         .is_some_and(|t| now.duration_since(t) < PERIOD)
     {
         return;

@@ -167,8 +167,11 @@ impl SystemUi {
                     return Some(UiAction::None);
                 }
                 self.state.connection.operator = OperatorKind::Custom;
-                self.state.connection.custom_advanced_open = !self.state.connection.custom_advanced_open;
-                if self.state.connection.custom_advanced_open && !self.state.connection.custom_endpoints_manual {
+                self.state.connection.custom_advanced_open =
+                    !self.state.connection.custom_advanced_open;
+                if self.state.connection.custom_advanced_open
+                    && !self.state.connection.custom_endpoints_manual
+                {
                     self.state.refresh_custom_endpoints_from_host();
                 }
                 if !self.state.connection.custom_advanced_open {

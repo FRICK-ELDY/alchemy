@@ -248,7 +248,8 @@ mod tests {
         ));
         assert!(ui
             .state
-            .room.tos_reconsent
+            .room
+            .tos_reconsent
             .as_ref()
             .is_some_and(|p| p.needs_fetch()));
         assert!(ui.state.connection.home_status.contains("Terms of Service"));
@@ -267,7 +268,8 @@ mod tests {
         );
         let sent = ui
             .state
-            .room.tos_reconsent
+            .room
+            .tos_reconsent
             .as_mut()
             .and_then(TosPrompt::begin_accept);
         assert_eq!(sent.as_deref(), Some("A"));
@@ -279,7 +281,12 @@ mod tests {
                 tos_url: "https://x/B".into(),
             })),
         );
-        let p = ui.state.room.tos_reconsent.as_ref().expect("prompt stays open");
+        let p = ui
+            .state
+            .room
+            .tos_reconsent
+            .as_ref()
+            .expect("prompt stays open");
         assert!(p.can_accept());
         assert_eq!(p.info.as_ref().map(|i| i.tos_version.as_str()), Some("B"));
     }
@@ -297,19 +304,25 @@ mod tests {
         );
         let _ = ui
             .state
-            .room.tos_reconsent
+            .room
+            .tos_reconsent
             .as_mut()
             .and_then(TosPrompt::begin_accept);
         apply_accepted(&mut ui, Err("HTTP 500".into()));
         assert!(ui
             .state
-            .room.tos_reconsent
+            .room
+            .tos_reconsent
             .as_ref()
             .is_some_and(|p| p.can_accept()));
 
         apply_accepted(&mut ui, Ok(TosAcceptOutcome::Accepted));
         assert!(ui.state.room.tos_reconsent.is_none());
-        assert!(ui.state.connection.home_status.contains("join the room again"));
+        assert!(ui
+            .state
+            .connection
+            .home_status
+            .contains("join the room again"));
     }
 
     #[test]
@@ -337,7 +350,8 @@ mod tests {
         apply_info(&mut ui, Err("network".into()));
         assert!(ui
             .state
-            .room.tos_reconsent
+            .room
+            .tos_reconsent
             .as_ref()
             .is_some_and(|p| !p.can_accept()));
     }
