@@ -18,6 +18,9 @@
 //! - `…/manifest` queryable for cold join host_pub (#306; same AEAD as put; refused while gated / empty)
 //! - `…/sim_state` queryable for planned handover (x00b0; Room AEAD + host sig; refused while gated)
 //! - `ALCHEMY_HOST_BOOT_MODE=cold|planned_handover|crash_promote` (default cold)
+//! - P1-4: `ALCHEMY_EXPECTED_OP_CHAIN_HASH` (64 hex) from world/supervisor for Planned /
+//!   CrashPromote SceneStore quarantine; CrashPromote uses `select_best_crash_scene_candidate`;
+//!   Planned fails closed when wire `SimState` lacks `scene_snapshot`
 //! - Empty deltas: **no publish and no `net_tick` advance**; snapshot tick = last published (x0024)
 //! - Per-`sub` Intent/Grab → Manifest user_root slots (≤ `USER_ROOT_SLOTS_MAX` DoS; x004d / x009b);
 //!   Presence Leave / liveliness jti grace (x0022)
@@ -42,6 +45,9 @@
 //! - Join denial while soft-global is drained by failed-JWT flood; new-pub join while
 //!   bind-pub map is full and every row stays hot within `BIND_PUB_IDLE`
 //! - App→host last-good IPC; automatic prev `host_pub` discovery; `drot` restore; `…/edit`
+//! - P1-4: world HTTP persistence of `op_chain_hash`; HostSupervisor auto-inject of
+//!   `ALCHEMY_EXPECTED_OP_CHAIN_HASH`; multi-peer crash scene candidate collection
+//!   (host receives env + selects among candidates already provided)
 
 #![forbid(unsafe_code)]
 
@@ -1006,6 +1012,10 @@ fn parse_prev_host_pub_hex() -> Result<Vec<u8>> {
     Ok(out)
 }
 
+fn parse_expected_op_chain_hash_env() -> Result<Option<[u8; 32]>> {
+    sim_state::expected_op_chain_hash_from_env().map_err(anyhow::Error::msg)
+}
+
 fn spawn_liveliness_watcher(
     session: zenoh::Session,
     room_id: &str,
@@ -1475,6 +1485,13 @@ fn main() -> Result<()> {
             }
         }
     };
+    let expected_op_chain_hash = parse_expected_op_chain_hash_env()?;
+    if let Some(hash) = expected_op_chain_hash {
+        log::info!(
+            "boot expected op_chain_hash from ALCHEMY_EXPECTED_OP_CHAIN_HASH ({:02x}…)",
+            hash[0]
+        );
+    }
     let decision = decide_boot(boot_source);
     let (physics, resume_sim_tick, initial_dual_ast_state) = match decision {
         sim_state::BootDecision::FailClosed { reason } => {
@@ -1499,63 +1516,75 @@ fn main() -> Result<()> {
             cold_manifest: false,
             import: Some(import),
         } => {
-            let resume = state.sim_tick;
+            // S24/P1-4: SceneStore quarantine before physics so fail-closed does not
+            // build XPBD from a rejected handover tip.
+            let (state_for_physics, restored_dual_ast) = if import
+                == sim_state::SimStateImportKind::Planned
+            {
+                let canonical_ids: std::collections::HashSet<u32> =
+                    room_scene.entries.iter().map(|e| e.entity_id).collect();
+                let mut led = live_edit
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
+                let mut tmp_ast = alchemy_shared_sim::DualAstKernel::new();
+                let restored_sim = sim_state::apply_planned_handover_from_wire(
+                    *state,
+                    expected_op_chain_hash,
+                    &mut led,
+                    &mut tmp_ast,
+                    &canonical_ids,
+                )
+                .map_err(|e| {
+                    log::error!("planned_handover SceneStore restore fail-closed: {e}");
+                    anyhow::anyhow!("planned_handover bundle fail-closed: {e}")
+                })?;
+                if restored_sim.scene_rev != 0 {
+                    led.raise_tip_to(restored_sim.scene_rev);
+                }
+                (Box::new(restored_sim), Some(tmp_ast.export_runtime_state()))
+            } else {
+                // S25/P1-4: CrashPromote — select best surviving SceneStore candidate.
+                let candidates = sim_state::crash_scene_candidates_from_sim_state(&state);
+                if !candidates.is_empty() {
+                    let canonical_ids: std::collections::HashSet<u32> =
+                        room_scene.entries.iter().map(|e| e.entity_id).collect();
+                    let mut led = live_edit
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
+                    let promoted = sim_state::apply_best_crash_scene_promotion(
+                        candidates,
+                        expected_op_chain_hash,
+                        &mut led,
+                        &canonical_ids,
+                        &state.entities,
+                    )
+                    .map_err(|e| {
+                        log::error!("crash_promote scene_store fail-closed: {e}");
+                        anyhow::anyhow!("crash_promote scene_store fail-closed: {e}")
+                    })?;
+                    if let Some(tip) = promoted {
+                        match expected_op_chain_hash {
+                            Some(_) => log::info!(
+                                "crash_promote: promoted SceneStore tip={tip} (world op_chain_hash matched)"
+                            ),
+                            None => log::info!(
+                                "crash_promote: promoted SceneStore tip={tip} (empty chain; no world hash)"
+                            ),
+                        }
+                    }
+                }
+                (state, None)
+            };
+            let resume = state_for_physics.sim_tick;
             let physics = PhysicsWorld::from_sim_state_with_backend(
                 &room_scene.entries,
                 loco_mode,
                 move_speed,
                 sim_backend,
-                &state,
+                &state_for_physics,
                 import,
             )
             .map_err(anyhow::Error::msg)?;
-            // S24: fail-closed quarantine & restore PlannedHandoverBundle on Planned handover;
-            // Unplanned (CrashPoseOnly) failover restores sparse SceneStore without Planned flags.
-            let restored_dual_ast = if import == sim_state::SimStateImportKind::Planned {
-                if let Some(bundle) = sim_state::PlannedHandoverBundle::from_sim_state_wire(*state)
-                {
-                    let canonical_ids: std::collections::HashSet<u32> =
-                        room_scene.entries.iter().map(|e| e.entity_id).collect();
-                    let mut led = live_edit
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
-                    let mut tmp_ast = alchemy_shared_sim::DualAstKernel::new();
-                    let restored_sim = sim_state::apply_planned_handover_bundle(
-                        bundle,
-                        None,
-                        &mut led,
-                        &mut tmp_ast,
-                        &canonical_ids,
-                    )
-                    .map_err(|e| anyhow::anyhow!("planned_handover bundle fail-closed: {e}"))?;
-                    if restored_sim.scene_rev != 0 {
-                        led.raise_tip_to(restored_sim.scene_rev);
-                    }
-                    Some(tmp_ast.export_runtime_state())
-                } else {
-                    None
-                }
-            } else {
-                // S25: CrashPromote fail-closed SceneStore promotion from surviving snapshot.
-                if let Some(ref proto_snap) = state.scene_snapshot {
-                    let candidate =
-                        sim_state::CrashSceneCandidate::from_proto(state.scene_rev, proto_snap);
-                    let canonical_ids: std::collections::HashSet<u32> =
-                        room_scene.entries.iter().map(|e| e.entity_id).collect();
-                    let mut led = live_edit
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
-                    sim_state::apply_crash_scene_promotion(
-                        &candidate,
-                        None,
-                        &mut led,
-                        &canonical_ids,
-                        &state.entities,
-                    )
-                    .map_err(|e| anyhow::anyhow!("crash_promote scene_store fail-closed: {e}"))?;
-                }
-                None
-            };
             (physics, resume, restored_dual_ast)
         }
         sim_state::BootDecision::Start { .. } => {

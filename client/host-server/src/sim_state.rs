@@ -5,10 +5,15 @@
 //! - Crash path: last-good preferred; 1 frame → velocity 0; unknown + no snapshot →
 //!   [`BootDecision::FailClosed`] (no Manifest cold start).
 //! - Non-finite / overspeed / bad holder rejected by quarantine helpers.
+//! - P1-4: Planned / CrashPromote SceneStore restore pass world-injected
+//!   `ALCHEMY_EXPECTED_OP_CHAIN_HASH` into quarantine; CrashPromote selects via
+//!   [`select_best_crash_scene_candidate`]; Planned refuses boot when
+//!   `scene_snapshot` is absent (`from_sim_state_wire` → `None`).
 //!
 //! # Non-guarantees
 //! - App→host last-good IPC; automatic old-host `host_pub` discovery; cross-arch bit match;
-//! - `drot` restore; supervisor wiring of [`HostBootMode`]; `…/edit`.
+//! - `drot` restore; supervisor wiring of [`HostBootMode`]; `…/edit`;
+//! - world HTTP persistence of `op_chain_hash` (injection is env today).
 
 use std::collections::HashMap;
 
@@ -49,6 +54,37 @@ impl HostBootMode {
     pub fn from_env() -> Result<Self, String> {
         Self::from_env_value(std::env::var("ALCHEMY_HOST_BOOT_MODE").ok().as_deref())
     }
+}
+
+/// Parse world/supervisor-injected expected `op_chain_hash` (P1-4).
+///
+/// `ALCHEMY_EXPECTED_OP_CHAIN_HASH`: unset/empty → `Ok(None)`; 64 hex chars → `Ok(Some)`;
+/// any other length/charset → `Err` (fail-closed).
+pub fn parse_expected_op_chain_hash_hex(raw: Option<&str>) -> Result<Option<[u8; 32]>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.len() != 64 {
+        return Err(format!(
+            "ALCHEMY_EXPECTED_OP_CHAIN_HASH must be 64 hex chars, got {}",
+            raw.len()
+        ));
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16)
+            .map_err(|e| format!("ALCHEMY_EXPECTED_OP_CHAIN_HASH hex at byte {i}: {e}"))?;
+    }
+    Ok(Some(out))
+}
+
+/// Read [`parse_expected_op_chain_hash_hex`] from `ALCHEMY_EXPECTED_OP_CHAIN_HASH`.
+pub fn expected_op_chain_hash_from_env() -> Result<Option<[u8; 32]>, String> {
+    parse_expected_op_chain_hash_hex(
+        std::env::var("ALCHEMY_EXPECTED_OP_CHAIN_HASH")
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// One accepted (x0024) frame pose used as crash last-good material.
@@ -419,6 +455,14 @@ pub enum HandoverBundleError {
         component_id: u64,
     },
     MissingOpChainHash,
+    /// Tip advanced (or non-zero hash) but `ALCHEMY_EXPECTED_OP_CHAIN_HASH` was not injected (P1-4).
+    /// Used by both Planned (`resolve_planned_expected_op_chain_hash`) and CrashPromote
+    /// (`resolve_crash_expected_op_chain_hash`).
+    MissingExpectedOpChainHash,
+    /// Planned wire `SimState` lacked `scene_snapshot` (P1-4 fail-closed).
+    MissingPlannedSceneSnapshot,
+    /// CrashPromote had scene candidates but none passed quarantine (P1-4).
+    NoValidCrashSceneCandidate,
 }
 
 impl std::fmt::Display for HandoverBundleError {
@@ -447,9 +491,24 @@ impl std::fmt::Display for HandoverBundleError {
                 )
             }
             Self::MissingOpChainHash => {
+                write!(f, "scene_rev > 0 but op_chain_hash is zero (fail-closed)")
+            }
+            Self::MissingExpectedOpChainHash => {
                 write!(
                     f,
-                    "crash scene candidate has scene_rev > 0 but zero op_chain_hash"
+                    "ALCHEMY_EXPECTED_OP_CHAIN_HASH required when scene_rev/op_chain_hash advanced"
+                )
+            }
+            Self::MissingPlannedSceneSnapshot => {
+                write!(
+                    f,
+                    "planned_handover SimState missing scene_snapshot (fail-closed)"
+                )
+            }
+            Self::NoValidCrashSceneCandidate => {
+                write!(
+                    f,
+                    "crash_promote: no crash scene candidate passed op_chain_hash quarantine"
                 )
             }
         }
@@ -528,6 +587,48 @@ fn quarantine_room_snapshot_finiteness(
     Ok(())
 }
 
+/// Tip 0 + zero hash may proceed without injection; otherwise world expectation is required (P1-4).
+fn resolve_expected_op_chain_hash_for_tip(
+    scene_rev: u64,
+    op_chain_hash: [u8; 32],
+    from_world: Option<[u8; 32]>,
+) -> Result<[u8; 32], HandoverBundleError> {
+    match from_world {
+        Some(hash) => Ok(hash),
+        None if scene_rev == 0 && op_chain_hash == [0u8; 32] => Ok([0u8; 32]),
+        None => Err(HandoverBundleError::MissingExpectedOpChainHash),
+    }
+}
+
+/// Resolve world-injected expected `op_chain_hash` for Planned quarantine (P1-4).
+pub fn resolve_planned_expected_op_chain_hash(
+    bundle: &PlannedHandoverBundle,
+    from_world: Option<[u8; 32]>,
+) -> Result<[u8; 32], HandoverBundleError> {
+    resolve_expected_op_chain_hash_for_tip(
+        bundle.sim_state.scene_rev,
+        bundle.room_snapshot.op_chain_hash,
+        from_world,
+    )
+}
+
+/// Resolve world-injected expected `op_chain_hash` before CrashPromote selection (P1-4).
+///
+/// Any candidate with `scene_rev > 0` or a non-zero hash requires injection.
+pub fn resolve_crash_expected_op_chain_hash(
+    candidates: &[CrashSceneCandidate],
+    from_world: Option<[u8; 32]>,
+) -> Result<[u8; 32], HandoverBundleError> {
+    let advanced = candidates
+        .iter()
+        .any(|c| c.scene_rev > 0 || c.room_snapshot.op_chain_hash != [0u8; 32]);
+    if advanced {
+        from_world.ok_or(HandoverBundleError::MissingExpectedOpChainHash)
+    } else {
+        Ok(from_world.unwrap_or([0u8; 32]))
+    }
+}
+
 /// Fail-closed quarantine for a received [`PlannedHandoverBundle`] (S20).
 pub fn quarantine_planned_handover_bundle(
     bundle: &PlannedHandoverBundle,
@@ -536,13 +637,25 @@ pub fn quarantine_planned_handover_bundle(
     quarantine_sim_state(&bundle.sim_state, SimStateImportKind::Planned)
         .map_err(HandoverBundleError::SimState)?;
 
-    if let Some(expected) = expected_op_chain_hash {
-        if bundle.room_snapshot.op_chain_hash != expected {
-            return Err(HandoverBundleError::OpChainHashMismatch {
-                expected,
-                actual: bundle.room_snapshot.op_chain_hash,
-            });
+    // Tip advanced with an all-zero chain hash is never valid (even if world expected zeros).
+    if bundle.sim_state.scene_rev > 0 && bundle.room_snapshot.op_chain_hash == [0u8; 32] {
+        return Err(HandoverBundleError::MissingOpChainHash);
+    }
+    match expected_op_chain_hash {
+        Some(expected) => {
+            if bundle.room_snapshot.op_chain_hash != expected {
+                return Err(HandoverBundleError::OpChainHashMismatch {
+                    expected,
+                    actual: bundle.room_snapshot.op_chain_hash,
+                });
+            }
         }
+        None if bundle.sim_state.scene_rev > 0
+            || bundle.room_snapshot.op_chain_hash != [0u8; 32] =>
+        {
+            return Err(HandoverBundleError::MissingExpectedOpChainHash);
+        }
+        None => {}
     }
 
     quarantine_room_snapshot_finiteness(&bundle.room_snapshot)?;
@@ -579,6 +692,22 @@ pub fn apply_planned_handover_bundle(
     Ok(bundle.sim_state)
 }
 
+/// Decode Planned wire state, require world expected hash, and restore ledger + Dual-AST (P1-4).
+///
+/// `from_sim_state_wire` → `None` is fail-closed ([`HandoverBundleError::MissingPlannedSceneSnapshot`]).
+pub fn apply_planned_handover_from_wire(
+    state: SimState,
+    from_world_expected: Option<[u8; 32]>,
+    ledger: &mut crate::live_edit::LiveEditLedger,
+    dual_ast: &mut alchemy_shared_sim::DualAstKernel,
+    canonical_ids: &std::collections::HashSet<u32>,
+) -> Result<SimState, HandoverBundleError> {
+    let bundle = PlannedHandoverBundle::from_sim_state_wire(state)
+        .ok_or(HandoverBundleError::MissingPlannedSceneSnapshot)?;
+    let expected = resolve_planned_expected_op_chain_hash(&bundle, from_world_expected)?;
+    apply_planned_handover_bundle(bundle, Some(expected), ledger, dual_ast, canonical_ids)
+}
+
 /// Candidate sparse `RoomSnapshot` + `scene_rev` held by a surviving client during
 /// `CrashPromote` (S25).
 #[derive(Debug, Clone)]
@@ -605,23 +734,30 @@ pub fn quarantine_crash_scene_candidate(
     candidate: &CrashSceneCandidate,
     expected_op_chain_hash: Option<[u8; 32]>,
 ) -> Result<(), HandoverBundleError> {
-    if let Some(expected) = expected_op_chain_hash {
-        if candidate.room_snapshot.op_chain_hash != expected {
-            return Err(HandoverBundleError::OpChainHashMismatch {
-                expected,
-                actual: candidate.room_snapshot.op_chain_hash,
-            });
-        }
-    } else if candidate.scene_rev > 0 && candidate.room_snapshot.op_chain_hash == [0u8; 32] {
+    // Tip advanced with an all-zero chain hash is never valid (even if world expected zeros).
+    if candidate.scene_rev > 0 && candidate.room_snapshot.op_chain_hash == [0u8; 32] {
         return Err(HandoverBundleError::MissingOpChainHash);
+    }
+    match expected_op_chain_hash {
+        Some(expected) => {
+            if candidate.room_snapshot.op_chain_hash != expected {
+                return Err(HandoverBundleError::OpChainHashMismatch {
+                    expected,
+                    actual: candidate.room_snapshot.op_chain_hash,
+                });
+            }
+        }
+        None if candidate.scene_rev > 0 || candidate.room_snapshot.op_chain_hash != [0u8; 32] => {
+            return Err(HandoverBundleError::MissingExpectedOpChainHash);
+        }
+        None => {}
     }
 
     quarantine_room_snapshot_finiteness(&candidate.room_snapshot)
 }
 
 /// Deterministically select the highest `scene_rev` candidate that passes fail-closed
-/// quarantine (tie-breaker: lexicographically largest `op_chain_hash` · S25).
-#[cfg_attr(not(test), allow(dead_code))]
+/// quarantine (tie-breaker: lexicographically largest `op_chain_hash` · S25 / P1-4).
 pub fn select_best_crash_scene_candidate(
     candidates: Vec<CrashSceneCandidate>,
     expected_op_chain_hash: Option<[u8; 32]>,
@@ -636,6 +772,40 @@ pub fn select_best_crash_scene_candidate(
                     .cmp(&b.room_snapshot.op_chain_hash)
             })
         })
+}
+
+/// Collect scene candidates from a crash boot `SimState` and select the best (P1-4).
+///
+/// Today the sole seed is the surviving old-host `scene_snapshot`; additional peer
+/// candidates can be appended by callers before selection.
+pub fn crash_scene_candidates_from_sim_state(state: &SimState) -> Vec<CrashSceneCandidate> {
+    match state.scene_snapshot.as_ref() {
+        Some(proto) => vec![CrashSceneCandidate::from_proto(state.scene_rev, proto)],
+        None => Vec::new(),
+    }
+}
+
+/// Select + promote the best crash scene candidate into the ledger (S25 / P1-4).
+///
+/// - No candidates → `Ok(None)` (pose-only crash seed without SceneStore).
+/// - Tip advanced without world expectation → [`HandoverBundleError::MissingExpectedOpChainHash`].
+/// - Candidates present but all fail quarantine → [`HandoverBundleError::NoValidCrashSceneCandidate`].
+pub fn apply_best_crash_scene_promotion(
+    candidates: Vec<CrashSceneCandidate>,
+    from_world_expected: Option<[u8; 32]>,
+    ledger: &mut crate::live_edit::LiveEditLedger,
+    canonical_ids: &std::collections::HashSet<u32>,
+    entities: &[SimEntity],
+) -> Result<Option<u64>, HandoverBundleError> {
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let expected = resolve_crash_expected_op_chain_hash(&candidates, from_world_expected)?;
+    let chosen = select_best_crash_scene_candidate(candidates, Some(expected))
+        .ok_or(HandoverBundleError::NoValidCrashSceneCandidate)?;
+    let tip =
+        apply_crash_scene_promotion(&chosen, Some(expected), ledger, canonical_ids, entities)?;
+    Ok(Some(tip))
 }
 
 /// Quarantine and promote a [`CrashSceneCandidate`] into the incoming crash-promoted host's
@@ -704,6 +874,137 @@ mod tests {
         );
         assert!(HostBootMode::from_env_value(Some("planned-handover")).is_err());
         assert!(HostBootMode::from_env_value(Some("nope")).is_err());
+    }
+
+    #[test]
+    fn expected_op_chain_hash_hex_parse_p1_4() {
+        assert_eq!(parse_expected_op_chain_hash_hex(None).unwrap(), None);
+        assert_eq!(parse_expected_op_chain_hash_hex(Some("")).unwrap(), None);
+        assert_eq!(parse_expected_op_chain_hash_hex(Some("  ")).unwrap(), None);
+        let hex = "aa".repeat(32);
+        let parsed = parse_expected_op_chain_hash_hex(Some(&hex))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed, [0xAAu8; 32]);
+        assert!(parse_expected_op_chain_hash_hex(Some("abcd")).is_err());
+        assert!(parse_expected_op_chain_hash_hex(Some(&("zz".repeat(32)))).is_err());
+    }
+
+    #[test]
+    fn resolve_planned_expected_requires_world_hash_when_tip_advanced_p1_4() {
+        let mut led = crate::live_edit::LiveEditLedger::default();
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Door".into()));
+        let _ = led.bump_tip_sign_and_log(alchemy_protocol::EditCommit {
+            accepted: true,
+            ..Default::default()
+        });
+        let mut sim_e = entity(10, 1.0, 0.0);
+        sim_e.flags = 1;
+        let bundle = export_planned_handover_bundle(
+            SimState {
+                protocol_pin: "pin".into(),
+                room_id: "local".into(),
+                entities: vec![sim_e],
+                ..Default::default()
+            },
+            &led,
+            &alchemy_shared_sim::DualAstKernel::new(),
+        );
+        assert!(matches!(
+            resolve_planned_expected_op_chain_hash(&bundle, None),
+            Err(HandoverBundleError::MissingExpectedOpChainHash)
+        ));
+        assert_eq!(
+            resolve_planned_expected_op_chain_hash(&bundle, Some(led.op_chain_hash)).unwrap(),
+            led.op_chain_hash
+        );
+    }
+
+    #[test]
+    fn apply_planned_handover_from_wire_fail_closed_without_scene_snapshot_p1_4() {
+        let mut sim_e = entity(10, 1.0, 0.0);
+        sim_e.flags = 1;
+        let state = SimState {
+            protocol_pin: "pin".into(),
+            room_id: "local".into(),
+            entities: vec![sim_e],
+            scene_snapshot: None,
+            ..Default::default()
+        };
+        let mut led = crate::live_edit::LiveEditLedger::default();
+        let mut ast = alchemy_shared_sim::DualAstKernel::new();
+        let canonical = std::collections::HashSet::from([10u32]);
+        assert_eq!(
+            apply_planned_handover_from_wire(
+                state,
+                Some([1u8; 32]),
+                &mut led,
+                &mut ast,
+                &canonical
+            ),
+            Err(HandoverBundleError::MissingPlannedSceneSnapshot)
+        );
+    }
+
+    #[test]
+    fn apply_planned_handover_from_wire_requires_world_hash_and_rejects_mismatch_p1_4() {
+        let mut outgoing_led = crate::live_edit::LiveEditLedger::default();
+        assert!(outgoing_led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Door".into()));
+        let _ = outgoing_led.bump_tip_sign_and_log(alchemy_protocol::EditCommit {
+            accepted: true,
+            ..Default::default()
+        });
+        let mut sim_e = entity(10, 1.0, 0.0);
+        sim_e.flags = 1;
+        let wire = export_planned_handover_bundle(
+            SimState {
+                protocol_pin: "pin".into(),
+                room_id: "local".into(),
+                entities: vec![sim_e],
+                ..Default::default()
+            },
+            &outgoing_led,
+            &alchemy_shared_sim::DualAstKernel::new(),
+        )
+        .into_sim_state_wire();
+        let canonical = std::collections::HashSet::from([10u32]);
+
+        assert_eq!(
+            apply_planned_handover_from_wire(
+                wire.clone(),
+                None,
+                &mut crate::live_edit::LiveEditLedger::default(),
+                &mut alchemy_shared_sim::DualAstKernel::new(),
+                &canonical,
+            ),
+            Err(HandoverBundleError::MissingExpectedOpChainHash)
+        );
+        assert_eq!(
+            apply_planned_handover_from_wire(
+                wire.clone(),
+                Some([0xFFu8; 32]),
+                &mut crate::live_edit::LiveEditLedger::default(),
+                &mut alchemy_shared_sim::DualAstKernel::new(),
+                &canonical,
+            ),
+            Err(HandoverBundleError::OpChainHashMismatch {
+                expected: [0xFFu8; 32],
+                actual: outgoing_led.op_chain_hash,
+            })
+        );
+
+        let mut led = crate::live_edit::LiveEditLedger::default();
+        let mut ast = alchemy_shared_sim::DualAstKernel::new();
+        let _ = apply_planned_handover_from_wire(
+            wire,
+            Some(outgoing_led.op_chain_hash),
+            &mut led,
+            &mut ast,
+            &canonical,
+        )
+        .expect("matching world hash must restore");
+        assert!(led.contains_entity(10));
+        assert_eq!(led.op_chain_hash, outgoing_led.op_chain_hash);
     }
 
     #[test]
@@ -893,6 +1194,38 @@ mod tests {
     }
 
     #[test]
+    fn planned_quarantine_rejects_tip_advanced_zero_hash_even_with_world_expectation_p1_4() {
+        let mut led = crate::live_edit::LiveEditLedger::default();
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Door".into()));
+        let _ = led.bump_tip_sign_and_log(alchemy_protocol::EditCommit {
+            accepted: true,
+            ..Default::default()
+        });
+        let mut sim_e = entity(10, 1.0, 0.0);
+        sim_e.flags = 1;
+        let mut bundle = export_planned_handover_bundle(
+            SimState {
+                protocol_pin: "pin".into(),
+                room_id: "local".into(),
+                entities: vec![sim_e],
+                ..Default::default()
+            },
+            &led,
+            &alchemy_shared_sim::DualAstKernel::new(),
+        );
+        bundle.room_snapshot.op_chain_hash = [0u8; 32];
+        assert!(bundle.sim_state.scene_rev > 0);
+        assert_eq!(
+            quarantine_planned_handover_bundle(&bundle, Some([0u8; 32])),
+            Err(HandoverBundleError::MissingOpChainHash)
+        );
+        assert_eq!(
+            quarantine_planned_handover_bundle(&bundle, None),
+            Err(HandoverBundleError::MissingOpChainHash)
+        );
+    }
+
+    #[test]
     fn s24_planned_handover_bundle_wire_roundtrip_preserves_dual_ast_and_scene() {
         let mut outgoing_led = crate::live_edit::LiveEditLedger::default();
         assert!(outgoing_led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Door".into()));
@@ -984,12 +1317,20 @@ mod tests {
             duplicate_origins: vec![],
         };
         assert_eq!(
-            quarantine_crash_scene_candidate(&cand_c_corrupt, None),
+            quarantine_crash_scene_candidate(&cand_c_corrupt, Some(expected_hash_b)),
             Err(HandoverBundleError::MissingOpChainHash)
         );
+        assert_eq!(
+            quarantine_crash_scene_candidate(&cand_a, None),
+            Err(HandoverBundleError::MissingExpectedOpChainHash)
+        );
 
-        let chosen = select_best_crash_scene_candidate(vec![cand_a, cand_c_corrupt, cand_b], None)
-            .expect("must select highest valid scene_rev candidate");
+        // World expectation matches peer B; peer A mismatches and peer C is zero-hash.
+        let chosen = select_best_crash_scene_candidate(
+            vec![cand_a, cand_c_corrupt, cand_b],
+            Some(expected_hash_b),
+        )
+        .expect("must select highest valid scene_rev candidate");
         assert_eq!(chosen.scene_rev, 7);
 
         let mut promoted_led = crate::live_edit::LiveEditLedger::default();
@@ -1007,5 +1348,91 @@ mod tests {
         assert_eq!(new_tip, 7);
         assert_eq!(promoted_led.op_chain_hash, expected_hash_b);
         assert!(promoted_led.store().component(701).is_some());
+    }
+
+    #[test]
+    fn apply_best_crash_scene_promotion_wires_select_and_rejects_all_bad_p1_4() {
+        let mut good_led = crate::live_edit::LiveEditLedger::default();
+        assert!(good_led.note_spawn_with_parent(10, 0, 0, [1.0; 4], "Table".into()));
+        let _ = good_led.bump_tip_sign_and_log(alchemy_protocol::EditCommit {
+            accepted: true,
+            ..Default::default()
+        });
+        let expected = good_led.op_chain_hash;
+        let good = CrashSceneCandidate {
+            scene_rev: 4,
+            room_snapshot: good_led.room_snapshot(),
+            duplicate_origins: good_led.export_duplicate_origins(),
+        };
+        let mut bad_snap = good.room_snapshot.clone();
+        bad_snap.op_chain_hash = [0u8; 32];
+        let bad = CrashSceneCandidate {
+            scene_rev: 99,
+            room_snapshot: bad_snap,
+            duplicate_origins: vec![],
+        };
+
+        let mut led = crate::live_edit::LiveEditLedger::default();
+        let canonical = std::collections::HashSet::from([10u32]);
+        let entities = vec![entity(10, 1.0, 0.0)];
+
+        // Tip advanced without world expectation → fail-closed.
+        assert_eq!(
+            apply_best_crash_scene_promotion(
+                vec![good.clone()],
+                None,
+                &mut crate::live_edit::LiveEditLedger::default(),
+                &canonical,
+                &entities,
+            ),
+            Err(HandoverBundleError::MissingExpectedOpChainHash)
+        );
+
+        // Mismatch expected hash → no valid candidate after quarantine.
+        assert_eq!(
+            apply_best_crash_scene_promotion(
+                vec![good.clone()],
+                Some([0xFFu8; 32]),
+                &mut crate::live_edit::LiveEditLedger::default(),
+                &canonical,
+                &entities,
+            ),
+            Err(HandoverBundleError::NoValidCrashSceneCandidate)
+        );
+
+        let tip = apply_best_crash_scene_promotion(
+            vec![bad.clone(), good],
+            Some(expected),
+            &mut led,
+            &canonical,
+            &entities,
+        )
+        .expect("valid candidate must promote")
+        .expect("Some tip");
+        assert_eq!(tip, 4);
+        assert_eq!(led.op_chain_hash, expected);
+
+        // Zero-hash advanced tip still rejected even with a world expectation.
+        assert_eq!(
+            apply_best_crash_scene_promotion(
+                vec![bad],
+                Some(expected),
+                &mut crate::live_edit::LiveEditLedger::default(),
+                &canonical,
+                &entities,
+            ),
+            Err(HandoverBundleError::NoValidCrashSceneCandidate)
+        );
+        assert_eq!(
+            apply_best_crash_scene_promotion(
+                vec![],
+                None,
+                &mut crate::live_edit::LiveEditLedger::default(),
+                &canonical,
+                &entities,
+            )
+            .unwrap(),
+            None
+        );
     }
 }
