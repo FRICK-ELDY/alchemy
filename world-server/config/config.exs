@@ -71,8 +71,9 @@ config :world,
   # Zenoh control-plane adapter (NIF isolated behind World.Network.Zenoh.Client).
   zenoh_adapter: World.Network.Zenoh.ZenohexAdapter,
   zenoh_connect: "tcp/127.0.0.1:7447",
-  # OSS default: no-op ripple hook. Live Frame Spot-Check is not pursued (plan B).
-  ripple_engine: World.Verifier.NoopRippleEngine
+  # OSS default: permission-based Save ACL via verify_ripple/3 (P1-2).
+  # Live Frame Spot-Check is not pursued (plan B). Swap for private plugins.
+  ripple_engine: World.Verifier.DefaultRippleEngine
 
 # x010f: room_token / room_catalog carry optional `:short` (10s floor) for burst 429 (#363).
 config :world, World.RateLimit,

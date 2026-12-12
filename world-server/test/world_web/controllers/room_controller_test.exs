@@ -2778,18 +2778,23 @@ defmodule WorldWeb.RoomControllerTest do
              |> json_response(422)
   end
 
-  test "S25: scene/save rejects unauthorized non-writer host (403) and destructive full-room wipe (422)",
+  test "S25/P1-2: scene/save writer ACL + owner wipe ok + editor canonical despawn rejected",
        %{conn: conn, signer: signer} do
     owner = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1"
+    editor = "c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3"
     stranger = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2"
     room = "s25-acl-save"
     {pub, priv} = TestAuthHelpers.session_keypair()
+    {editor_pub, editor_priv} = TestAuthHelpers.session_keypair()
 
     assert %{"room_id" => ^room} =
              conn
              |> TestAuthHelpers.put_auth(signer, owner)
              |> post("/api/v1/rooms", %{room_id: room, visibility: "public"})
              |> json_response(201)
+
+    assert :ok = World.Rooms.set_editor_subs(room, owner, [editor])
+    assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [editor])
 
     # Non-writer (stranger) cannot Save canonical scene (403 fail-closed).
     %{"token" => stranger_token} =
@@ -2811,8 +2816,8 @@ defmodule WorldWeb.RoomControllerTest do
              )
              |> json_response(403)
 
-    # Owner host is authorized to Save, but wiping all entities (>= 2) in one Save is rejected (422).
-    %{"token" => host_token} =
+    # Snapshot DemoScene ids while owner hosts, then hand compute to editor.
+    %{"token" => owner_token} =
       build_conn()
       |> TestAuthHelpers.put_auth(signer, owner)
       |> post(
@@ -2823,7 +2828,7 @@ defmodule WorldWeb.RoomControllerTest do
 
     scene =
       build_conn()
-      |> TestAuthHelpers.get_host(host_token, priv, "/api/v1/rooms/#{room}/scene")
+      |> TestAuthHelpers.get_host(owner_token, priv, "/api/v1/rooms/#{room}/scene")
       |> json_response(200)
 
     non_user_root_ids =
@@ -2832,19 +2837,123 @@ defmodule WorldWeb.RoomControllerTest do
       |> Enum.reject(&(&1 >= 0x1000_0000 and &1 < 0x1000_0100))
 
     assert length(non_user_root_ids) >= 2
+    keep_one = hd(non_user_root_ids)
+    wipe_rest = tl(non_user_root_ids)
+
+    assert {:ok, _} = World.Rooms.handover(room, owner, nil)
+
+    assert %{"state" => "dormant", "active_host_sub" => ^editor} =
+             build_conn()
+             |> TestAuthHelpers.put_auth(signer, editor)
+             |> post("/api/v1/rooms/#{room}/takeover", %{})
+             |> json_response(200)
+
+    %{"token" => editor_token} =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, editor)
+      |> post(
+        "/api/v1/rooms/#{room}/tokens",
+        token_params(%{
+          role: "host",
+          session_pub: TestAuthHelpers.session_pub_b64(editor_pub)
+        })
+      )
+      |> json_response(200)
+
+    assert {:ok, %{state: "active"}} = World.Rooms.activate_as_host(room, editor)
+
+    editor_scene =
+      build_conn()
+      |> TestAuthHelpers.get_host(editor_token, editor_priv, "/api/v1/rooms/#{room}/scene")
+      |> json_response(200)
+
+    # Editor Save without canonical despawn succeeds (writer ACL still allows Save).
+    assert %{"revision" => editor_ok_rev} =
+             build_conn()
+             |> TestAuthHelpers.post_host_json(
+               editor_token,
+               editor_priv,
+               "/api/v1/rooms/#{room}/scene/save",
+               %{
+                 expected_revision: editor_scene["revision"],
+                 fields: [
+                   %{
+                     "entity_id" => keep_one,
+                     "r" => 0.5,
+                     "g" => 0.5,
+                     "b" => 0.5,
+                     "a" => 1.0
+                   }
+                 ]
+               }
+             )
+             |> json_response(200)
+
+    # Editor Save that despawns even one canonical entity is rejected (422).
+    # Leave-one / partial wipe must not bypass the permission gate.
+    assert %{"error" => "destructive_save_rejected"} =
+             build_conn()
+             |> TestAuthHelpers.post_host_json(
+               editor_token,
+               editor_priv,
+               "/api/v1/rooms/#{room}/scene/save",
+               %{
+                 expected_revision: editor_ok_rev,
+                 despawns: wipe_rest
+               }
+             )
+             |> json_response(422)
 
     assert %{"error" => "destructive_save_rejected"} =
              build_conn()
              |> TestAuthHelpers.post_host_json(
-               host_token,
-               priv,
+               editor_token,
+               editor_priv,
                "/api/v1/rooms/#{room}/scene/save",
                %{
-                 expected_revision: scene["revision"],
-                 despawns: non_user_root_ids
+                 expected_revision: editor_ok_rev,
+                 despawns: [keep_one]
                }
              )
              |> json_response(422)
+
+    # Owner resumes and may wipe all canonical non-user-root entities.
+    assert {:ok, _} = World.Rooms.handover(room, editor, nil)
+    assert {:ok, _} = World.Rooms.activate_as_host(room, owner)
+
+    %{"token" => owner_token2} =
+      build_conn()
+      |> TestAuthHelpers.put_auth(signer, owner)
+      |> post(
+        "/api/v1/rooms/#{room}/tokens",
+        token_params(%{role: "host", session_pub: TestAuthHelpers.session_pub_b64(pub)})
+      )
+      |> json_response(200)
+
+    owner_scene =
+      build_conn()
+      |> TestAuthHelpers.get_host(owner_token2, priv, "/api/v1/rooms/#{room}/scene")
+      |> json_response(200)
+
+    wiped =
+      build_conn()
+      |> TestAuthHelpers.post_host_json(
+        owner_token2,
+        priv,
+        "/api/v1/rooms/#{room}/scene/save",
+        %{
+          expected_revision: owner_scene["revision"],
+          despawns: non_user_root_ids
+        }
+      )
+      |> json_response(200)
+
+    remaining_non_user_root =
+      wiped["entries"]
+      |> Enum.map(& &1["entity_id"])
+      |> Enum.reject(&(&1 >= 0x1000_0000 and &1 < 0x1000_0100))
+
+    assert remaining_non_user_root == []
   end
 
   test "handover null dormants session and drops public catalog (x0080)", %{

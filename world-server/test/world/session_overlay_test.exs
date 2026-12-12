@@ -430,9 +430,13 @@ defmodule World.SessionOverlayTest do
              })
 
     assert {:ok, after_despawn} =
-             Rooms.save_overlay_to_canonical(room_id, canon1, overlay1, %{
-               "despawns" => [existing_id]
-             })
+             Rooms.save_overlay_to_canonical(
+               room_id,
+               canon1,
+               overlay1,
+               %{"despawns" => [existing_id]},
+               %{actor_sub: @owner}
+             )
 
     refute Enum.any?(after_despawn["entries"], &(&1["entity_id"] == existing_id))
     assert Enum.any?(after_despawn["entries"], &(&1["entity_id"] == new_id))
@@ -459,10 +463,16 @@ defmodule World.SessionOverlayTest do
     new_id = 50_101
 
     assert {:ok, replaced} =
-             Rooms.save_overlay_to_canonical(room_id, canon1, overlay1, %{
-               "despawns" => [old_id],
-               "spawns" => [%{"entity_id" => new_id, "blake3" => @blake3, "x" => 9.0}]
-             })
+             Rooms.save_overlay_to_canonical(
+               room_id,
+               canon1,
+               overlay1,
+               %{
+                 "despawns" => [old_id],
+                 "spawns" => [%{"entity_id" => new_id, "blake3" => @blake3, "x" => 9.0}]
+               },
+               %{actor_sub: @owner}
+             )
 
     refute Enum.any?(replaced["entries"], &(&1["entity_id"] == old_id))
     kept = Enum.find(replaced["entries"], &(&1["entity_id"] == new_id))
@@ -478,16 +488,22 @@ defmodule World.SessionOverlayTest do
     parent_id = hd(composed0["entries"])["entity_id"]
 
     assert {:error, :invalid_entry} =
-             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
-               "despawns" => [parent_id],
-               "spawns" => [
-                 %{
-                   "entity_id" => 50_200,
-                   "blake3" => @blake3,
-                   "parent_entity_id" => parent_id
-                 }
-               ]
-             })
+             Rooms.save_overlay_to_canonical(
+               room_id,
+               canon0,
+               overlay0,
+               %{
+                 "despawns" => [parent_id],
+                 "spawns" => [
+                   %{
+                     "entity_id" => 50_200,
+                     "blake3" => @blake3,
+                     "parent_entity_id" => parent_id
+                   }
+                 ]
+               },
+               %{actor_sub: @owner}
+             )
   end
 
   test "canonical save at overlay stride ceiling resets to 0 and unlocks dormant (x0109)" do
@@ -871,11 +887,15 @@ defmodule World.SessionOverlayTest do
                ]
              })
 
-    # Canonical Box despawn succeeds on Save; user_root despawn stays fail-closed.
+    # Canonical Box despawn succeeds on Save (owner actor); user_root despawn stays fail-closed.
     assert {:ok, after_box_despawn} =
-             Rooms.save_overlay_to_canonical(room_id, canon0, overlay0, %{
-               "despawns" => [box_src["entity_id"]]
-             })
+             Rooms.save_overlay_to_canonical(
+               room_id,
+               canon0,
+               overlay0,
+               %{"despawns" => [box_src["entity_id"]]},
+               %{actor_sub: @owner}
+             )
 
     refute Enum.any?(after_box_despawn["entries"], &(&1["entity_id"] == box_src["entity_id"]))
     assert {:ok, canon1, overlay1} = Rooms.unpack_revision(after_box_despawn["revision"])

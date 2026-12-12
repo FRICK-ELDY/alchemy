@@ -2,14 +2,13 @@ defmodule World.Verifier.RippleEngine do
   @moduledoc """
   Behaviour for **ripple** (room-external) operation verification hooks.
 
-  Guarantees: OSS (`world-server`) keeps only this injection surface. Callers
-  that touch Save / RoomSnapshot / ownership / grant paths may resolve
-  `:world, :ripple_engine` (default `NoopRippleEngine`).
+  Guarantees: OSS (`world-server`) keeps this injection surface. Save production
+  path calls `verify_ripple/3` with `:save`; default `DefaultRippleEngine`
+  enforces owner-only canonical despawn. Callers for RoomSnapshot / ownership /
+  grant may resolve `:world, :ripple_engine` the same way.
   Non-guarantees: live Frame / XPBD physical correctness — Alchemy does **not**
-  Spot-Check host computation (plan B; see trust-boundary). No production
-  caller invokes `verify_ripple/3` yet (injection point only). Concrete
-  thresholds or proprietary scoring belong in private modules configured via
-  `:world, :ripple_engine`.
+  Spot-Check host computation (plan B; see trust-boundary). Concrete proprietary
+  scoring belongs in private modules configured via `:world, :ripple_engine`.
   """
 
   @type room_id :: String.t()

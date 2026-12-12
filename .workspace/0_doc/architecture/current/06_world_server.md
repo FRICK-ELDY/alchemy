@@ -100,7 +100,7 @@ flowchart TB
         seal["manifest_seal.ex<br/>+ ManifestSealHash.Worker"]
         attest["host_attestation.ex"]
         spawn["spawn_ticket.ex<br/>assets JWT 消費"]
-        ver["verifier/<br/>RippleEngine Behaviour<br/>NoopRippleEngine<br/>（verify_ripple 呼び出し元未配線）"]
+        ver["verifier/<br/>RippleEngine Behaviour<br/>DefaultRippleEngine<br/>（Save が verify_ripple 本番呼び出し）"]
         pop["http_pop/"]
     end
 
@@ -130,10 +130,11 @@ flowchart TB
 | 置く（OSS） | 置かない（Proprietary / ライセンス境界） |
 |:---|:---|
 | `verifier/ripple_engine.ex` Behaviour | ライブ Frame Spot-Check |
-| `noop_ripple_engine.ex` デフォルト | Proprietary 閾値ヒューリスティック |
+| `default_ripple_engine.ex`（Save: owner のみ canonical despawn） | Proprietary 閾値ヒューリスティック |
+| `noop_ripple_engine.ex`（常時 `:ok`・テスト／置換用） | |
 | schema / ManifestSeal / サイズ門番・Save の `components` 全置換・duplicate 出所（HTTP パス側） | |
 
-**責務外・未配線（ライセンスとは別）:** `op_chain_hash` 照合は host/client 側；`verify_ripple/3` 呼び出し元は未配線。Save の destructive **件数**しきい値（before≥2→after==0）は現行の単純な HTTP 門番として OSS に残る（`license-and-boundaries` が禁じる「波及検証の Proprietary 閾値ヒューリスティック」とは区別。権限ベース化は [P1-2](../../evaluation/improvement-plan-2026-12-12.md)）。
+**責務外（ライセンスとは別）:** `op_chain_hash` 照合は host/client 側；`:room_snapshot` / `:ownership` / `:grant` の `verify_ripple/3` は未配線。Save の正本 despawn ACL は件数しきい値ではなく権限（[P1-2](../../evaluation/improvement-plan-2026-12-12.md)）。
 
 ---
 
