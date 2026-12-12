@@ -48,6 +48,7 @@
 //! existence stays aligned (tip still rejected).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -102,6 +103,9 @@ pub const MAX_COMMIT_LOG_LEN: usize = 256;
 pub struct LiveEditLedger {
     /// Monotonic EditCommit tip (advanced only after barrier success).
     pub tip: u64,
+    /// Lock-free tip mirror for `…/snapshot` cache hits (P1-1). Updated by
+    /// [`Self::bump_tip`] / [`Self::raise_tip_to`] / restore paths.
+    tip_watch: Arc<AtomicU64>,
     /// Active `host_generation` mirrored from `HostPublishSnapshot` for `op_chain_hash` folds (S16).
     pub host_epoch: u64,
     /// Host-sequenced op chain tip (x00e5 / S16). Updated on every accepted tip bump
@@ -191,7 +195,25 @@ impl LiveEditLedger {
 
     pub fn bump_tip(&mut self) -> u64 {
         self.tip = self.tip.saturating_add(1);
+        self.publish_tip_watch();
         self.tip
+    }
+
+    /// Raise tip to at least `tip` and publish [`Self::tip_watch`] (handover / crash restore).
+    pub fn raise_tip_to(&mut self, tip: u64) {
+        self.tip = self.tip.max(tip);
+        self.publish_tip_watch();
+    }
+
+    /// Lock-free tip observe for snapshot cache (P1-1).
+    #[inline]
+    pub fn tip_watch(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.tip_watch)
+    }
+
+    #[inline]
+    fn publish_tip_watch(&self) {
+        self.tip_watch.store(self.tip, Ordering::Release);
     }
 
     /// Configure initial `host_epoch` and host signing key so accepted commits are folded,
@@ -961,7 +983,7 @@ impl LiveEditLedger {
         sim_entities: &[alchemy_protocol::SimEntity],
     ) {
         self.store = snap.to_scene_store();
-        self.tip = self.tip.max(snap.room_seq);
+        self.raise_tip_to(snap.room_seq);
         self.op_chain_hash = snap.op_chain_hash;
         self.commit_log.clear();
         self.session_duplicates.clear();

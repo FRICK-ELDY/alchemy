@@ -655,7 +655,7 @@ pub fn apply_crash_scene_promotion(
         entities,
     );
     if candidate.scene_rev != 0 {
-        ledger.tip = ledger.tip.max(candidate.scene_rev);
+        ledger.raise_tip_to(candidate.scene_rev);
     }
     Ok(ledger.tip)
 }

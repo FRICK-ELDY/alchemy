@@ -108,6 +108,15 @@ message SceneSnapshotF32x4 {
   float w = 4;
 }
 
+// Optional sealed query payload on `…/snapshot` (P1-1). Absent payload keeps
+// backward-compatible cold-join / probes; host then uses the anonymous soft bucket.
+// Present but invalid (decode fail / session_pub ≠ 32B) → host `reply_err` (fail-closed).
+// PROTOCOL_PIN unchanged (additive request; not part of RenderFrame host_sig).
+message SnapshotQueryRequest {
+  // Exactly 32-byte Ed25519 session_pub for per-client token-bucket fairness.
+  bytes session_pub = 1;
+}
+
 message Entity {
   uint32 id = 1;
   // Spatial position at the render boundary (binary64 / f64).
