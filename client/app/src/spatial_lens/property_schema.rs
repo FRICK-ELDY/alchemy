@@ -78,7 +78,8 @@ pub enum PropertyValue {
     Float(f64),
     Vec3([f64; 3]),
     /// Constructed by Color schema rows / tests; live Material color still emits Float channels.
-    #[allow(dead_code)] // P2-2: 公開API — Color row emitter; production still packs Float for MR
+    #[allow(dead_code)]
+    // P2-2: 公開API — Color row emitter; production still packs Float for MR
     Color([f32; 4]),
     Bool(bool),
     Enum(usize),
