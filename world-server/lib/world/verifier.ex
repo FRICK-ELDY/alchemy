@@ -2,16 +2,17 @@ defmodule World.Verifier do
   @moduledoc """
   Façade for **ripple** (room-external) operation verification.
 
-  Guarantees: resolves `:world, :ripple_engine` (default `NoopRippleEngine`) so
+  Guarantees: resolves `:world, :ripple_engine` (default `DefaultRippleEngine`) so
   proprietary engines can inject without editing this OSS tree. Schema /
   ManifestSeal / size gates on Save and related HTTP paths remain the primary
   OSS defenses; this Behaviour is the reserved extension hook beside them.
-  `op_chain_hash` folding and catchup verification live on host/client (EditCommit /
-  edit_log / snapshot), not on world HTTP Save.
+  Production Save calls `verify_ripple(room_id, :save, ctx)` from
+  `World.Rooms.Scene` (permission-based canonical despawn ACL in the default
+  engine). `op_chain_hash` folding and catchup verification live on host/client
+  (EditCommit / edit_log / snapshot), not on world HTTP Save.
   Non-guarantees: **live host computation correctness** — Frame Spot-Check is
-  not pursued (plan B). No production caller invokes `verify_ripple/3` yet
-  (injection point only). Signature / liveliness / failover paths do not imply
-  physical re-simulation. Detailed heuristics stay behind
+  not pursued (plan B). Signature / liveliness / failover paths do not imply
+  physical re-simulation. Detailed proprietary heuristics stay behind
   `World.Verifier.RippleEngine` in private plugins when needed.
   """
 
@@ -23,6 +24,6 @@ defmodule World.Verifier do
   end
 
   defp engine do
-    Application.get_env(:world, :ripple_engine, World.Verifier.NoopRippleEngine)
+    Application.get_env(:world, :ripple_engine, World.Verifier.DefaultRippleEngine)
   end
 end

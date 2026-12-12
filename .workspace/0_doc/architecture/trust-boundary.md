@@ -16,7 +16,7 @@
 | 層 | 保証する | 保証しない |
 |:---|:---|:---|
 | **host（ライブ）** | 署名 + `host_sub` による出所追跡（否認不能）。編集レーン（12 種 op＋原子バッチ）の Dual-auth / SoftLease / 保護ロック / サブツリー ACL / `op_chain_hash` 畳み込み。Dual-AST Ring1→`EditCommit`・Ring2 揮発＝`visual_overrides`（Light/Emissive）＋ transform delta（別経路） | **ライブ Frame / XPBD の物理的正しさ・host メモリ改ざんの検出**（Frame Spot-Check は追わない）。**Logic 駆動 Ring1 はアクター RBAC / 保護ロック / サブツリー ACL / SoftLease の外**（host 署名で台帳へ直接反映） |
-| **world-server（波及）** | Save / overlay / scene entries / 所有権・付与などを **既存 HTTP 門番**（schema・finite・ManifestSeal・サイズ・SpawnTicket・writer ACL・Save の destructive 件数しきい値・duplicate 出所・`components` 全置換）で検証。`World.Verifier.verify_ripple/3` は拡張注入点（既定 Noop・**呼び出し元は未配線**） | 公開ルームで任意 host が誠実であること・ライブ改ざんの自動 BAN・`verify_ripple` 本配線・**world 側での `op_chain_hash` 照合**（連鎖検証は host/client の EditCommit / catchup / snapshot） |
+| **world-server（波及）** | Save / overlay / scene entries / 所有権・付与などを **既存 HTTP 門番**（schema・finite・ManifestSeal・サイズ・SpawnTicket・writer ACL・duplicate 出所・`components` 全置換）で検証。Save の正本 despawn は `World.Verifier.verify_ripple/3`（既定 `DefaultRippleEngine`・**owner のみ canonical despawn**・P1-2） | 公開ルームで任意 host が誠実であること・ライブ改ざんの自動 BAN・Save 以外の `verify_ripple` 結線・**world 側での `op_chain_hash` 照合**（連鎖検証は host/client の EditCommit / catchup / snapshot） |
 | **client（自衛）** | 悪意 host でもクラッシュしない（decode 上限・generation/revision ゲート）・自分のアカウントと資産を失わない。`EditCommit` catchup の署名・連続性・`op_chain_hash` 照合 | host 経由で届く他者表現の真正性。**受理 `EditCommit` が人の Proposal 由来か Dual-AST Ring1 由来かの区別**（いずれも host 署名） |
 
 ## 信頼境界の図
@@ -81,7 +81,7 @@ flowchart TB
 | `despawn` | Privileged / CoEditor（ロック・サブツリー ACL・SoftLease） | **host** SoftLease/ACL；**world** overlay DELETE | `AUTH`(ロック/ACL) / `SOFT_LEASE` / `PAYLOAD`(overlay 欠落) / `WORLD` / `APPLY` |
 | `reparent` | Privileged / CoEditor | **host** live（楽観 `expected_parent`・cycle・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `STALE_PRECONDITION` / `CYCLE` / `SOFT_LEASE` / `APPLY` |
 | `set_field` | Privileged / CoEditor（`FLAGS` LOCKED 書込・`EDIT_SCOPE_OWNER_SUB` 書換は Privileged のみ） | **host** live（`expected_value_hash`・ComponentSpec・SoftLease） | `OP_UNSUPPORTED` / `NOT_FOUND` / `PAYLOAD` / `STALE_PRECONDITION` / `SOFT_LEASE` / `AUTH` / `APPLY` |
-| `save` | **Privileged のみ**（CoEditor は保護ロック検査で `AUTH`） | **host** → **world** `POST …/scene/save`（active host + `owner∪editor_subs`・packed CAS・destructive 件数しきい値・duplicate 出所・任意 `components` 全置換） | `SAVE_FORBIDDEN`(403) / `SAVE_CONFLICT`(409) / `PAYLOAD` / `CYCLE` / `WORLD`；HTTP 422 `destructive_save_rejected` |
+| `save` | **Privileged のみ**（CoEditor は保護ロック検査で `AUTH`） | **host** → **world** `POST …/scene/save`（active host + `owner∪editor_subs`・packed CAS・`verify_ripple(:save)` で owner 以外の canonical despawn 拒否・duplicate 出所・任意 `components` 全置換） | `SAVE_FORBIDDEN`(403) / `SAVE_CONFLICT`(409) / `PAYLOAD` / `CYCLE` / `WORLD`；HTTP 422 `destructive_save_rejected` |
 | `attach_component` / `detach_component` / `set_component_enabled` | Privileged / CoEditor | **host** live（owner・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `APPLY` |
 | `duplicate` | Privileged / CoEditor（サブツリー LOCKED 含む） | **host** live（決定論的 ID remap・SoftLease） | 共通前段の `AUTH` + `NOT_FOUND` / `SOFT_LEASE` / `APPLY` |
 | `create_node` | Privileged / CoEditor（親ロック・ACL） | **host** live（payload・ID 採番・SoftLease） | `PAYLOAD` / `NOT_FOUND` / `SOFT_LEASE` / `AUTH` |
