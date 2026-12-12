@@ -1,10 +1,11 @@
-# x0163 — Web Gateway：Kick 即時 revoke（公開前必須）
+# x015c — Web Gateway：Kick 即時 revoke（公開前必須）
 
-> **ID:** `x0163` · **slug:** `web-gateway-kick-revoke` · **status:** `planned` · **area:** `[world, relay, docs]` · **depends_on:** `[x0160]`
+> **ID:** `x015c` · **slug:** `web-gateway-kick-revoke` · **status:** `planned` · **area:** `[world, relay, docs]` · **depends_on:** `[x015a]`  
+> **旧 ID:** `x0163`（2026-12-13 renumber・出荷順でリースより前の ID に配置）
 
 体感 1 文: 追い出された Web Guest の接続は、TTL を待たず切れる。
 
-根拠: [web-guest-transport-auth-design.md](../memo/web-guest-transport-auth-design.md) D18 · お客さま保護
+根拠: [web-guest-transport-auth-design.md](../memo/web-guest-transport-auth-design.md) D18 · お客さま保護 · [web-guest-slice-plan.md](../memo/web-guest-slice-plan.md) 出荷順
 
 ---
 
@@ -24,6 +25,7 @@
 
 ## 位置づけ
 
-**公開 Web 導線の前に必須。**
+**公開 Web 導線の前に必須。**  
+**出荷順:** 本スライスを [x015d](x015d-web-guest-lease-renewal.md)（リース）より**先**に完了する。
 
-← [分割計画](../memo/web-guest-slice-plan.md) · [x0160](x0160-web-guest-minimal-join.md)
+← [分割計画](../memo/web-guest-slice-plan.md) · [x015a](x015a-web-guest-minimal-join.md)

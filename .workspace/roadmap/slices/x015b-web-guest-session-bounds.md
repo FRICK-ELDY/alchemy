@@ -1,6 +1,7 @@
-# x0161 — Web Guest：二重タブ境界（locks + HB UX）
+# x015b — Web Guest：二重タブ境界（locks + HB UX）
 
-> **ID:** `x0161` · **slug:** `web-guest-session-bounds` · **status:** `planned` · **area:** `[client, docs]` · **surface:** `[web]` · **depends_on:** `[x0160]`
+> **ID:** `x015b` · **slug:** `web-guest-session-bounds` · **status:** `planned` · **area:** `[client, docs]` · **surface:** `[web]` · **depends_on:** `[x015a]`  
+> **旧 ID:** `x0161`（2026-12-13 renumber）
 
 体感 1 文: タブを増やしても、盗まれたセッションで自分を蹴り出し続けられない。
 
@@ -22,4 +23,4 @@
 2. サーバが 3 本目を拒否したとき、正規 2 本が維持される（x0156 の回帰を含む）。
 3. 「最古を切って入れ替え」経路がコードに残っていない。
 
-← [分割計画](../memo/web-guest-slice-plan.md) · [x0160](x0160-web-guest-minimal-join.md)
+← [分割計画](../memo/web-guest-slice-plan.md) · [x015a](x015a-web-guest-minimal-join.md)
