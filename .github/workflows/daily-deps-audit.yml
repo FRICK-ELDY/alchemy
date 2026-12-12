@@ -1,0 +1,87 @@
+# P1-3 / W6: path-filter で main の赤が見逃されないよう、日次で hex.audit / cargo deny を回す。
+name: Daily dependency audit
+
+on:
+  schedule:
+    # 04:00 UTC — path filter 無しで auth / assets / world / client を監査
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: daily-deps-audit
+  # Do not cancel: overlapping schedule + workflow_dispatch must both finish.
+  cancel-in-progress: false
+
+jobs:
+  hex-audit-world:
+    name: "hex.audit — world-server"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: world-server
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+      - run: mix deps.get
+      - run: mix hex.audit
+
+  hex-audit-auth:
+    name: "hex.audit — auth-server"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: auth-server
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+      - run: mix deps.get
+      - run: mix hex.audit
+
+  hex-audit-assets:
+    name: "hex.audit — assets-server"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: assets-server
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+      - run: mix deps.get
+      - run: mix hex.audit
+
+  cargo-deny-client:
+    name: "cargo deny — client"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: client/Cargo.toml
+          command: check
+
+  cargo-deny-relay-agent:
+    name: "cargo deny — relay-agent"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: relay-agent/Cargo.toml
+          command: check

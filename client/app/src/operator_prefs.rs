@@ -33,9 +33,31 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// remember-me over a concurrent clear (x00cf).
 static PREFS_IO_LOCK: Mutex<()> = Mutex::new(());
 
-/// Bumped whenever remember-me durability is cleared (logout / OFF / scrub / rotate fail).
-/// `persist_remember_me` refuses to install a key if this changes across vault `store`.
-static REMEMBER_CLEAR_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// Remember-me clear epoch handle (P1-3 / W8).
+///
+/// Production uses the process-wide static. Under `cfg(test)`, each test thread gets
+/// its own epoch (optional reset via `RememberClearEpochGuard::install_isolated`) so
+/// parallel workspace suites cannot poison epoch assertions across modules.
+#[derive(Debug, Default)]
+pub(crate) struct RememberClearEpoch {
+    value: AtomicU64,
+}
+
+impl RememberClearEpoch {
+    pub(crate) const fn new() -> Self {
+        Self {
+            value: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn bump(&self) {
+        self.value.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn load(&self) -> u64 {
+        self.value.load(Ordering::SeqCst)
+    }
+}
 
 fn prefs_io_lock() -> MutexGuard<'static, ()> {
     PREFS_IO_LOCK
@@ -44,7 +66,74 @@ fn prefs_io_lock() -> MutexGuard<'static, ()> {
 }
 
 fn bump_remember_clear_epoch() {
-    REMEMBER_CLEAR_EPOCH.fetch_add(1, Ordering::SeqCst);
+    current_remember_clear_epoch(|epoch| epoch.bump());
+}
+
+fn load_remember_clear_epoch() -> u64 {
+    current_remember_clear_epoch(|epoch| epoch.load())
+}
+
+#[cfg(not(test))]
+fn current_remember_clear_epoch<R>(f: impl FnOnce(&RememberClearEpoch) -> R) -> R {
+    static PROCESS_REMEMBER_CLEAR_EPOCH: RememberClearEpoch = RememberClearEpoch::new();
+    f(&PROCESS_REMEMBER_CLEAR_EPOCH)
+}
+
+#[cfg(test)]
+mod remember_clear_epoch_test_support {
+    use super::RememberClearEpoch;
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    thread_local! {
+        /// Default per-test-thread epoch (never the process static).
+        static THREAD_EPOCH: Arc<RememberClearEpoch> = Arc::new(RememberClearEpoch::new());
+        static REMEMBER_CLEAR_EPOCH_OVERRIDE: RefCell<Option<Arc<RememberClearEpoch>>> =
+            const { RefCell::new(None) };
+    }
+
+    pub(super) fn with_current<R>(f: impl FnOnce(&RememberClearEpoch) -> R) -> R {
+        REMEMBER_CLEAR_EPOCH_OVERRIDE.with(|cell| {
+            if let Some(ref epoch) = *cell.borrow() {
+                f(epoch)
+            } else {
+                THREAD_EPOCH.with(|epoch| f(epoch))
+            }
+        })
+    }
+
+    /// Reset the current test thread to a fresh epoch (restored on drop).
+    #[must_use = "hold the guard for the duration of the epoch-sensitive assertions"]
+    pub(crate) struct RememberClearEpochGuard {
+        previous: Option<Arc<RememberClearEpoch>>,
+    }
+
+    impl RememberClearEpochGuard {
+        pub(crate) fn install_isolated() -> Self {
+            let previous = REMEMBER_CLEAR_EPOCH_OVERRIDE.with(|cell| cell.borrow().clone());
+            let epoch = Arc::new(RememberClearEpoch::new());
+            REMEMBER_CLEAR_EPOCH_OVERRIDE.with(|cell| {
+                *cell.borrow_mut() = Some(epoch);
+            });
+            Self { previous }
+        }
+    }
+
+    impl Drop for RememberClearEpochGuard {
+        fn drop(&mut self) {
+            REMEMBER_CLEAR_EPOCH_OVERRIDE.with(|cell| {
+                *cell.borrow_mut() = self.previous.take();
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+use remember_clear_epoch_test_support::RememberClearEpochGuard;
+
+#[cfg(test)]
+fn current_remember_clear_epoch<R>(f: impl FnOnce(&RememberClearEpoch) -> R) -> R {
+    remember_clear_epoch_test_support::with_current(f)
 }
 
 /// Aligns with auth-server `refresh_token_inactivity_days: 7`.
@@ -491,7 +580,7 @@ impl OnboardingPrefs {
     /// Clear remember-me + username fields. Returns the prior vault key (delete **outside**
     /// the prefs IO lock). Does not touch the OS vault itself.
     ///
-    /// [`REMEMBER_CLEAR_EPOCH`] advances only when durable remember-me material was
+    /// Remember-clear epoch advances only when durable remember-me material was
     /// present (vault key or legacy plaintext) so a no-op logout cannot orphan a
     /// concurrent [`persist_remember_me`].
     pub fn clear_session_fields(&mut self) -> Option<String> {
@@ -634,7 +723,7 @@ pub fn migrate_legacy_refresh(prefs: &mut OnboardingPrefs, vault: &dyn RefreshVa
 
 /// Production remember-me persist: brief prefs read → vault I/O → locked prefs RMW.
 ///
-/// If logout / remember-me OFF bumps [`REMEMBER_CLEAR_EPOCH`] between `store` and the
+/// If logout / remember-me OFF bumps the remember-clear epoch between `store` and the
 /// prefs write, the key is **not** installed and the just-stored vault entry is deleted
 /// (same orphan policy as [`sync_rotated_refresh`]).
 pub fn persist_remember_me(
@@ -644,7 +733,7 @@ pub fn persist_remember_me(
     mut apply_non_session: impl FnMut(&mut OnboardingPrefs),
 ) -> bool {
     let key = refresh_vault::key_id_for_username(username);
-    let epoch = REMEMBER_CLEAR_EPOCH.load(Ordering::SeqCst);
+    let epoch = load_remember_clear_epoch();
     let old_key = {
         let _g = prefs_io_lock();
         load_unlocked().refresh_vault_key
@@ -662,7 +751,7 @@ pub fn persist_remember_me(
         Ok(()) => {
             let orphaned = update_prefs(|prefs| {
                 apply_non_session(prefs);
-                if REMEMBER_CLEAR_EPOCH.load(Ordering::SeqCst) != epoch {
+                if load_remember_clear_epoch() != epoch {
                     // Clear won the race — do not resurrect refresh_vault_key.
                     prefs.refresh_token = None;
                     prefs.username = Some(username.to_string());
@@ -1539,23 +1628,24 @@ mod tests {
 
     #[test]
     fn clear_without_remember_me_does_not_bump_epoch() {
-        // The epoch is process-global: serialise with the tests that bump it on purpose.
-        let _guard = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let before = REMEMBER_CLEAR_EPOCH.load(Ordering::SeqCst);
+        let _env = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _epoch = RememberClearEpochGuard::install_isolated();
+        let before = load_remember_clear_epoch();
         let mut prefs = OnboardingPrefs::default();
         assert!(prefs.clear_session_fields().is_none());
-        assert_eq!(REMEMBER_CLEAR_EPOCH.load(Ordering::SeqCst), before);
+        assert_eq!(load_remember_clear_epoch(), before);
         assert!(clear_remember_me_fields(&mut prefs).is_none());
-        assert_eq!(REMEMBER_CLEAR_EPOCH.load(Ordering::SeqCst), before);
+        assert_eq!(load_remember_clear_epoch(), before);
 
         prefs.refresh_vault_key = Some("user:x".into());
         assert_eq!(prefs.clear_session_fields().as_deref(), Some("user:x"));
-        assert_eq!(REMEMBER_CLEAR_EPOCH.load(Ordering::SeqCst), before + 1);
+        assert_eq!(load_remember_clear_epoch(), before + 1);
     }
 
     #[test]
     fn persist_remember_me_deletes_orphan_when_clear_races_store() {
-        let _guard = PREFS_ENV_LOCK.lock().unwrap();
+        let _env = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _epoch = RememberClearEpochGuard::install_isolated();
         struct ClearOnStoreVault {
             inner: refresh_vault::MemoryRefreshVault,
         }
@@ -1585,7 +1675,7 @@ mod tests {
         let prev_home = std::env::var("HOME").ok();
         std::env::set_var("APPDATA", &dir);
         std::env::remove_var("HOME");
-        // Seed an existing key so mid-store clear bumps REMEMBER_CLEAR_EPOCH.
+        // Seed an existing key so mid-store clear bumps the isolated epoch.
         let mut seeded = OnboardingPrefs::default();
         seeded.refresh_vault_key = Some("user:kara".into());
         seeded.last_login_at = Some(1);
@@ -1608,7 +1698,8 @@ mod tests {
 
     #[test]
     fn unrelated_prefs_rmw_does_not_resurrect_cleared_remember_me() {
-        let _guard = PREFS_ENV_LOCK.lock().unwrap();
+        let _env = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _epoch = RememberClearEpochGuard::install_isolated();
         let vault = refresh_vault::MemoryRefreshVault::new();
         let mut prefs = OnboardingPrefs::default();
         assert!(persist_refresh_secret(
@@ -1677,7 +1768,8 @@ mod tests {
 
     #[test]
     fn sync_rotated_refresh_updates_vault_and_last_login() {
-        let _guard = PREFS_ENV_LOCK.lock().unwrap();
+        let _env = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _epoch = RememberClearEpochGuard::install_isolated();
         let vault = refresh_vault::MemoryRefreshVault::new();
         let mut prefs = OnboardingPrefs::default();
         assert!(persist_refresh_secret(
@@ -1716,7 +1808,8 @@ mod tests {
 
     #[test]
     fn sync_rotated_refresh_failure_drops_remember_me() {
-        let _guard = PREFS_ENV_LOCK.lock().unwrap();
+        let _env = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _epoch = RememberClearEpochGuard::install_isolated();
         // Seed prefs on a temp path, then rotate against an unavailable vault.
         let mem = refresh_vault::MemoryRefreshVault::new();
         let mut prefs = OnboardingPrefs::default();
@@ -1777,7 +1870,8 @@ mod tests {
 
     #[test]
     fn sync_rotated_refresh_does_not_resurrect_cleared_remember_me() {
-        let _guard = PREFS_ENV_LOCK.lock().unwrap();
+        let _env = PREFS_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _epoch = RememberClearEpochGuard::install_isolated();
         let vault = ClearPrefsOnStoreVault {
             inner: refresh_vault::MemoryRefreshVault::new(),
         };
