@@ -177,7 +177,7 @@ impl App {
     /// Surface SendInput discard without clobbering auth/join progress `home_status`.
     #[cfg(windows)]
     fn notify_ime_inject_discarded(&mut self, no_hwnd: bool) {
-        let status = &self.ui.state.home_status;
+        let status = &self.ui.state.connection.home_status;
         // Progress strings in session_flow use `…` / `...` — leave them alone.
         if status.contains('…') || status.contains("...") {
             return;
@@ -188,10 +188,10 @@ impl App {
             // Fail-closed after async focus_window: leading keys may drop until FG matches.
             "Bring the Desktop window to the foreground to type"
         };
-        if self.ui.state.home_status == msg {
+        if self.ui.state.connection.home_status == msg {
             return;
         }
-        self.ui.state.home_status = msg.into();
+        self.ui.state.connection.home_status = msg.into();
         self.ui.mark_dash_form_dirty();
         self.ui.rebuild();
         self.ui.push_dash_logic(&self.shared);

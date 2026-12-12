@@ -32,7 +32,7 @@ fn close_rect(agree: Rect, inner_w: f32) -> Rect {
 }
 
 pub(crate) fn build_tos_reconsent_view(out: &mut AdaptedLayout, state: &DashState) {
-    let Some(prompt) = state.tos_reconsent.as_ref() else {
+    let Some(prompt) = state.room.tos_reconsent.as_ref() else {
         return;
     };
     let body = page_body_rect(state);
@@ -132,7 +132,7 @@ mod tests {
             },
             "",
         );
-        s.tos_reconsent = Some(p);
+        s.room.tos_reconsent = Some(p);
         s
     }
 
@@ -150,7 +150,7 @@ mod tests {
     fn prompt_yields_to_settings_and_exit_tabs() {
         use super::super::{page_overlay_kind, DashTab, PageOverlayKind};
         let mut s = ready_state();
-        s.home_logged_in_as = Some("alice".into());
+        s.connection.home_logged_in_as = Some("alice".into());
         s.tab = DashTab::Home;
         assert!(matches!(
             page_overlay_kind(&s),
@@ -178,7 +178,7 @@ mod tests {
             TosPhase::Accepting,
             TosPhase::Failed,
         ] {
-            let p = s.tos_reconsent.as_mut().expect("prompt");
+            let p = s.room.tos_reconsent.as_mut().expect("prompt");
             p.phase = phase;
             let view = view_of(&s);
             assert!(
@@ -210,9 +210,9 @@ mod tests {
     #[test]
     fn overlay_kind_prefers_the_prompt_when_logged_in() {
         let mut s = ready_state();
-        s.home_logged_in_as = Some("alice".into());
+        s.connection.home_logged_in_as = Some("alice".into());
         assert_eq!(page_overlay_kind(&s), Some(PageOverlayKind::TosReconsent));
-        s.tos_reconsent = None;
+        s.room.tos_reconsent = None;
         assert_ne!(page_overlay_kind(&s), Some(PageOverlayKind::TosReconsent));
     }
 }

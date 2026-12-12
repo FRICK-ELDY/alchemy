@@ -6,7 +6,7 @@ use super::*;
 fn on_pointer_sets_hover_on_open_dash() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Exit;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -34,7 +34,7 @@ fn on_pointer_sets_hover_on_open_dash() {
 fn step1_stepper_label_gaps() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -81,8 +81,8 @@ fn step1_stepper_label_gaps() {
 fn bottom_bar_omits_worlds_tab() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -101,8 +101,8 @@ fn settings_gear_sits_top_right_of_chrome() {
 
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.time_label = "14:45".into();
     ui.state.fps_label = "FPS 90".into();
     ui.state.canvas_w = 960.0;
@@ -159,7 +159,7 @@ fn top_chrome_omits_synced_close_session_and_x() {
     ] {
         let mut ui = SystemUi::new();
         ui.state.open = true;
-        ui.state.shell = shell;
+        ui.state.connection.shell = shell;
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
@@ -230,7 +230,7 @@ fn chrome_bars_match_height_clock_centered_tabs_icon_name_row() {
 
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.time_label = "14:45".into();
     ui.state.fps_label = "FPS 90".into();
     ui.state.canvas_w = 960.0;
@@ -300,8 +300,8 @@ fn chrome_bars_match_height_clock_centered_tabs_icon_name_row() {
     );
 
     // Voice cluster (left) must not cover the clock (clamp · x0141).
-    ui.state.shell = OnboardingShell::Dash;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::Dash;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.rebuild();
     let hud = ui.hud_overlay().expect("hud");
     let time = hud
@@ -335,8 +335,8 @@ fn float_chrome_bars_inset_rounded_and_clear_center() {
     ] {
         let mut ui = SystemUi::new();
         ui.state.open = true;
-        ui.state.shell = shell;
-        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.connection.shell = shell;
+        ui.state.connection.home_logged_in_as = Some("alice".into());
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         if shell == OnboardingShell::Dash {
@@ -423,9 +423,9 @@ fn float_chrome_bars_inset_rounded_and_clear_center() {
 fn settings_overlay_hits_match_paint_rects() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -445,7 +445,7 @@ fn settings_overlay_hits_match_paint_rects() {
 fn prepare_dash_frame_rebuilds_empty_chrome_when_open() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     // Simulate surface setting open without rebuild (x00ff XR regression).
@@ -461,9 +461,9 @@ fn prepare_dash_frame_rebuilds_empty_chrome_when_open() {
 fn chrome_and_enter_hits_match_paint_rects() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -496,7 +496,7 @@ fn chrome_and_enter_hits_match_paint_rects() {
 fn home_and_exit_overlay_hits_match_paint_rects() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.tab = DashTab::Home;
@@ -527,9 +527,9 @@ fn home_and_exit_overlay_hits_match_paint_rects() {
 fn home_register_fits_panel_and_does_not_cover_bottom_tabs() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_mode = HomeMode::Register;
+    ui.state.connection.home_mode = HomeMode::Register;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -606,7 +606,7 @@ fn register_confirm_field_and_checkbox_row_fit_default_panel() {
     }
     // Login keeps a single password field.
     let mut login = register_ui();
-    login.state.home_mode = HomeMode::Login;
+    login.state.connection.home_mode = HomeMode::Login;
     login.rebuild();
     assert!(!login
         .page_overlay()
@@ -620,8 +620,8 @@ fn register_confirm_field_and_checkbox_row_fit_default_panel() {
 fn step2_auth_overlay_hits_match_paint_and_not_settings() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step2Auth;
-    ui.state.home_mode = HomeMode::Register;
+    ui.state.connection.shell = OnboardingShell::Step2Auth;
+    ui.state.connection.home_mode = HomeMode::Register;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -701,9 +701,9 @@ fn chrono_lite_now_matches_hh_mm_ss() {
 fn settings_overlay_skips_rebuild_on_clock_tick() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -722,7 +722,7 @@ fn settings_overlay_skips_rebuild_on_clock_tick() {
 fn home_overlay_skips_rebuild_on_clock_tick() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -741,31 +741,31 @@ fn mainhub_room_inventory_step1_overlay_hits_match_paint_rects() {
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
 
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.rebuild();
     assert_overlay_hits_match_paint(&ui, "main hub");
 
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Room;
-    ui.state.worlds_in_room = true;
+    ui.state.room.worlds_in_room = true;
     ui.rebuild();
     assert_overlay_hits_match_paint(&ui, "room");
 
     ui.state.tab = DashTab::Inventory;
-    ui.state.worlds_waiting_host = false;
-    ui.state.worlds_key_stale = false;
-    ui.state.session_enter_active = false;
+    ui.state.room.worlds_waiting_host = false;
+    ui.state.room.worlds_key_stale = false;
+    ui.state.room.session_enter_active = false;
     ui.rebuild();
     assert_overlay_hits_match_paint(&ui, "inventory");
 
-    ui.state.shell = OnboardingShell::Step1Operator;
-    ui.state.home_logged_in_as = None;
-    ui.state.worlds_in_room = false;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.home_logged_in_as = None;
+    ui.state.room.worlds_in_room = false;
     ui.rebuild();
     assert_overlay_hits_match_paint(&ui, "step1");
 
-    ui.state.shell = OnboardingShell::Step1FederationStub;
+    ui.state.connection.shell = OnboardingShell::Step1FederationStub;
     ui.rebuild();
     assert_overlay_hits_match_paint(&ui, "federation");
 }
@@ -774,7 +774,7 @@ fn mainhub_room_inventory_step1_overlay_hits_match_paint_rects() {
 fn step1_and_mainhub_overlay_skips_rebuild_on_clock_tick() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -784,8 +784,8 @@ fn step1_and_mainhub_overlay_skips_rebuild_on_clock_tick() {
     assert_eq!(ui.page_view_epoch, epoch);
     assert!(ui.page_overlay().is_some());
 
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.rebuild();
     let epoch = ui.page_view_epoch;
     ui.state.time_label = "still-not-now".into();
@@ -798,7 +798,7 @@ fn step1_and_mainhub_overlay_skips_rebuild_on_clock_tick() {
 fn clock_and_hud_updates_do_not_bump_static_chrome_or_page_epochs() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -818,7 +818,7 @@ fn clock_and_hud_updates_do_not_bump_static_chrome_or_page_epochs() {
     assert!(ui.hud_view_epoch > hud_ep);
 
     // Session Enter modal must hide HUD so top-bar indicators never draw over the modal.
-    ui.state.session_enter_active = true;
+    ui.state.room.session_enter_active = true;
     ui.rebuild();
     assert!(
         ui.hud_overlay().is_none(),

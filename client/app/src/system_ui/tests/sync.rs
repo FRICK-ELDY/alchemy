@@ -17,7 +17,7 @@ fn chrome_only_push_does_not_clobber_peer_form() {
     ui.dash_logic_rev = 3;
     ui.dash_chrome_rev = 1;
     ui.state.open = false;
-    ui.state.home_identifier.clear();
+    ui.state.connection.home_identifier.clear();
     ui.toggle(); // chrome-only dirty
     ui.push_dash_store(&dash);
 
@@ -45,13 +45,13 @@ fn form_dirty_still_pulls_peer_chrome() {
     ui.dash_chrome_rev = 1;
     ui.state.open = false;
     ui.state.tab = DashTab::Home;
-    ui.state.home_identifier = "typing...".into();
+    ui.state.connection.home_identifier = "typing...".into();
     ui.mark_dash_form_dirty();
 
     assert!(ui.pull_dash_store(&dash));
     assert!(ui.state.open);
     assert_eq!(ui.state.tab, DashTab::Settings);
-    assert_eq!(ui.state.home_identifier, "typing...");
+    assert_eq!(ui.state.connection.home_identifier, "typing...");
     assert!(ui.dash_form_dirty);
 }
 
@@ -99,14 +99,17 @@ fn desktop_apply_chrome_does_not_latch_peer_in_session() {
         ..Default::default()
     };
     let mut desktop = DashState {
-        home_session_actions_enabled: true,
-        in_session_peer: false,
-        worlds_in_room: false,
+        room: RoomSession {
+            home_session_actions_enabled: true,
+            in_session_peer: false,
+            worlds_in_room: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     logic.apply_chrome_to(&mut desktop);
     assert!(
-        !desktop.in_session_peer,
+        !desktop.room.in_session_peer,
         "Desktop must not latch peer in_session into in_session_peer"
     );
     assert!(!desktop.inventory_blocked());
@@ -123,42 +126,54 @@ fn xr_apply_chrome_echoes_in_session_peer() {
         ..Default::default()
     };
     let mut xr = DashState {
-        home_session_actions_enabled: false,
-        in_session_peer: false,
-        inventory_live_peer: false,
+        room: RoomSession {
+            home_session_actions_enabled: false,
+            in_session_peer: false,
+            inventory_live_peer: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     logic.apply_chrome_to(&mut xr);
-    assert!(xr.in_session_peer);
-    assert!(!xr.inventory_live_peer);
+    assert!(xr.room.in_session_peer);
+    assert!(!xr.room.inventory_live_peer);
     assert!(xr.inventory_blocked());
 }
 
 #[test]
 fn inventory_unblocked_when_live() {
     let desktop = DashState {
-        home_session_actions_enabled: true,
-        worlds_in_room: true,
-        worlds_waiting_host: false,
-        worlds_key_stale: false,
-        session_enter_active: false,
+        room: RoomSession {
+            home_session_actions_enabled: true,
+            worlds_in_room: true,
+            worlds_waiting_host: false,
+            worlds_key_stale: false,
+            session_enter_active: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert!(desktop.inventory_live_allowed());
     assert!(!desktop.inventory_blocked());
 
     let waiting = DashState {
-        home_session_actions_enabled: true,
-        worlds_in_room: true,
-        worlds_waiting_host: true,
+        room: RoomSession {
+            home_session_actions_enabled: true,
+            worlds_in_room: true,
+            worlds_waiting_host: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert!(waiting.inventory_blocked());
 
     let xr_live = DashState {
-        home_session_actions_enabled: false,
-        in_session_peer: true,
-        inventory_live_peer: true,
+        room: RoomSession {
+            home_session_actions_enabled: false,
+            in_session_peer: true,
+            inventory_live_peer: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     assert!(!xr_live.inventory_blocked());
@@ -177,20 +192,20 @@ fn leave_cas_miss_keeps_main_hub_and_retries_in_session_false() {
     }
 
     let mut desktop = SystemUi::new();
-    desktop.state.home_session_actions_enabled = true;
+    desktop.state.room.home_session_actions_enabled = true;
     desktop.state.open = true;
-    desktop.state.shell = OnboardingShell::MainHub;
+    desktop.state.connection.shell = OnboardingShell::MainHub;
     desktop.state.tab = DashTab::Home;
-    desktop.state.worlds_in_room = false;
-    desktop.state.worlds_waiting_host = false;
-    desktop.state.worlds_key_stale = false;
-    desktop.state.in_session_peer = false;
+    desktop.state.room.worlds_in_room = false;
+    desktop.state.room.worlds_waiting_host = false;
+    desktop.state.room.worlds_key_stale = false;
+    desktop.state.room.in_session_peer = false;
     desktop.dash_chrome_rev = 1; // stale vs store rev 2
     desktop.dash_chrome_dirty = true;
 
     desktop.push_dash_store(&dash);
 
-    assert_eq!(desktop.state.shell, OnboardingShell::MainHub);
+    assert_eq!(desktop.state.connection.shell, OnboardingShell::MainHub);
     assert!(!desktop.state.in_session_for_store());
     assert!(
         desktop.dash_chrome_dirty,
@@ -219,18 +234,18 @@ fn join_cas_miss_retries_in_session_true() {
     }
 
     let mut desktop = SystemUi::new();
-    desktop.state.home_session_actions_enabled = true;
+    desktop.state.room.home_session_actions_enabled = true;
     desktop.state.open = true;
-    desktop.state.shell = OnboardingShell::Dash;
+    desktop.state.connection.shell = OnboardingShell::Dash;
     desktop.state.tab = DashTab::Home;
-    desktop.state.worlds_in_room = true;
-    desktop.state.worlds_waiting_host = true;
+    desktop.state.room.worlds_in_room = true;
+    desktop.state.room.worlds_waiting_host = true;
     desktop.dash_chrome_rev = 1;
     desktop.dash_chrome_dirty = true;
 
     desktop.push_dash_store(&dash);
     assert!(desktop.state.session_shell_active());
-    assert_eq!(desktop.state.shell, OnboardingShell::Dash);
+    assert_eq!(desktop.state.connection.shell, OnboardingShell::Dash);
     assert!(desktop.dash_chrome_dirty);
 
     desktop.dash_chrome_rev = dash.lock().unwrap().chrome_revision;
@@ -256,7 +271,7 @@ fn form_only_push_does_not_rewrite_chrome() {
     ui.dash_logic_rev = 2;
     ui.state.open = false; // stale local chrome - must not be written
     ui.state.tab = DashTab::Home;
-    ui.state.home_identifier = "alice".into();
+    ui.state.connection.home_identifier = "alice".into();
     ui.mark_dash_form_dirty();
     ui.push_dash_store(&dash);
 
@@ -279,7 +294,7 @@ fn noop_form_dirty_does_not_bump_revision() {
 
     let mut ui = SystemUi::new();
     ui.dash_logic_rev = 4;
-    ui.state.home_status = "same".into();
+    ui.state.connection.home_status = "same".into();
     ui.mark_dash_form_dirty();
     ui.push_dash_store(&dash);
 

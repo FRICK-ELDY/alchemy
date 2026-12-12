@@ -6,12 +6,12 @@ use super::*;
 fn session_shell_shows_leave_while_waiting() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Room;
     ui.state.room_sub_tab = RoomSubTab::Settings;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.worlds_in_room = true;
-    ui.state.worlds_waiting_host = true;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.worlds_in_room = true;
+    ui.state.room.worlds_waiting_host = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -23,9 +23,9 @@ fn session_shell_shows_leave_while_waiting() {
 fn room_tab_blocked_when_not_in_room() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -33,17 +33,21 @@ fn room_tab_blocked_when_not_in_room() {
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
     assert_eq!(ui.state.tab, DashTab::Home);
-    assert!(ui.state.home_status.contains("Join a room to open Room"));
+    assert!(ui
+        .state
+        .connection
+        .home_status
+        .contains("Join a room to open Room"));
 }
 
 #[test]
 fn rebuild_heals_stale_room_tab_to_home() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Room;
     ui.state.room_sub_tab = RoomSubTab::Users;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -56,10 +60,10 @@ fn rebuild_heals_stale_room_tab_to_home() {
 fn room_tab_opens_when_in_room_and_subtabs_switch() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.worlds_in_room = true;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.worlds_in_room = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -80,10 +84,10 @@ fn room_tab_opens_when_in_room_and_subtabs_switch() {
 fn session_enter_overlay_shows_progress_cancel_and_logs() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.connection.shell = OnboardingShell::MainHub;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.home_room_id = "demo".into();
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.home_room_id = "demo".into();
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.begin_session_enter("Starting local host...");
@@ -141,9 +145,9 @@ fn session_enter_overlay_shows_progress_cancel_and_logs() {
 fn session_enter_from_settings_keeps_cancel_above_settings() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -166,8 +170,8 @@ fn session_enter_from_settings_keeps_cancel_above_settings() {
 fn session_enter_clears_mainhub_overlay_for_cancel() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -187,15 +191,17 @@ fn session_enter_bus_bound_marks_wait_and_logs_phases() {
     let mut ui = SystemUi::new();
     ui.state.begin_session_enter("Joining...");
     ui.state.mark_session_enter_bus_bound();
-    assert!(ui.state.session_enter_wait_since.is_some());
-    assert!(!ui.state.session_enter_seen_manifest);
+    assert!(ui.state.room.session_enter_wait_since.is_some());
+    assert!(!ui.state.room.session_enter_seen_manifest);
     assert!(ui
         .state
+        .room
         .session_enter_logs
         .iter()
         .any(|l| l.contains("listening for Manifest")));
     assert!(ui
         .state
+        .room
         .session_enter_title
         .contains("Waiting for host publish"));
     ui.state.apply_session_enter_progress(
@@ -205,6 +211,7 @@ fn session_enter_bus_bound_marks_wait_and_logs_phases() {
     );
     assert!(ui
         .state
+        .room
         .session_enter_logs
         .iter()
         .any(|l| l.contains("Manifest accepted")));
@@ -229,8 +236,8 @@ fn session_enter_folds_unicode_punct_to_ascii() {
 
     let mut ui = SystemUi::new();
     ui.state.begin_session_enter("Joining room…");
-    assert_eq!(ui.state.session_enter_title, "Joining room...");
-    assert_chrome_punct_folded(&ui.state.session_enter_title);
+    assert_eq!(ui.state.room.session_enter_title, "Joining room...");
+    assert_chrome_punct_folded(&ui.state.room.session_enter_title);
 
     ui.state.set_session_enter_title("Waiting for Manifest…");
     ui.state.set_session_enter_progress(0.92);
@@ -242,20 +249,22 @@ fn session_enter_folds_unicode_punct_to_ascii() {
         "Manifest accepted gen=1 rev=1 — waiting for first Frame",
     );
     assert_eq!(
-        ui.state.session_enter_title,
+        ui.state.room.session_enter_title,
         "Manifest OK - waiting for Frame..."
     );
-    assert_chrome_punct_folded(&ui.state.session_enter_title);
-    for line in &ui.state.session_enter_logs {
+    assert_chrome_punct_folded(&ui.state.room.session_enter_title);
+    for line in &ui.state.room.session_enter_logs {
         assert_chrome_punct_folded(line);
     }
     assert!(ui
         .state
+        .room
         .session_enter_logs
         .iter()
         .any(|l| l.contains("4s - subscribed - waiting Manifest")));
     assert!(ui
         .state
+        .room
         .session_enter_logs
         .iter()
         .any(|l| l.contains("Manifest accepted gen=1 rev=1 - waiting for first Frame")));
@@ -263,9 +272,9 @@ fn session_enter_folds_unicode_punct_to_ascii() {
     // CJK title path: punct folds, non-ASCII script kept (not a full-ASCII contract).
     ui.state.set_session_enter_title("待機中… — ホスト");
     ui.state.push_session_enter_log("ログ — 進行中…");
-    assert_eq!(ui.state.session_enter_title, "待機中... - ホスト");
-    assert_chrome_punct_folded(&ui.state.session_enter_title);
-    let last = ui.state.session_enter_logs.last().expect("cjk log");
+    assert_eq!(ui.state.room.session_enter_title, "待機中... - ホスト");
+    assert_chrome_punct_folded(&ui.state.room.session_enter_title);
+    let last = ui.state.room.session_enter_logs.last().expect("cjk log");
     assert_eq!(last, "ログ - 進行中...");
     assert_chrome_punct_folded(last);
 }
@@ -276,53 +285,59 @@ fn session_enter_mirrors_folded_title_to_status() {
     let mut ui = SystemUi::new();
     ui.state.begin_session_enter("Joining room…");
     ui.state.mirror_session_enter_title_to_status();
-    assert_eq!(ui.state.home_status, "Joining room...");
-    assert_eq!(ui.state.worlds_status, "Joining room...");
-    assert_chrome_punct_folded(&ui.state.home_status);
+    assert_eq!(ui.state.connection.home_status, "Joining room...");
+    assert_eq!(ui.state.room.worlds_status, "Joining room...");
+    assert_chrome_punct_folded(&ui.state.connection.home_status);
 
     ui.state
         .apply_session_enter_progress(0.86, "Binding room bus…", "Opening Zenoh");
     ui.state.mirror_session_enter_title_to_status();
-    assert_eq!(ui.state.session_enter_title, "Binding room bus...");
-    assert_eq!(ui.state.home_status, ui.state.session_enter_title);
-    assert_eq!(ui.state.worlds_status, ui.state.session_enter_title);
+    assert_eq!(ui.state.room.session_enter_title, "Binding room bus...");
+    assert_eq!(
+        ui.state.connection.home_status,
+        ui.state.room.session_enter_title
+    );
+    assert_eq!(
+        ui.state.room.worlds_status,
+        ui.state.room.session_enter_title
+    );
 
     // Richer enter-time status (bus bind success) still folds; may differ from title.
     ui.state
         .set_enter_time_status("Joined as guest (not owner) — waiting for host (wanted Public)");
     assert_eq!(
-        ui.state.home_status,
+        ui.state.connection.home_status,
         "Joined as guest (not owner) - waiting for host (wanted Public)"
     );
-    assert_eq!(ui.state.worlds_status, ui.state.home_status);
-    assert_chrome_punct_folded(&ui.state.home_status);
+    assert_eq!(ui.state.room.worlds_status, ui.state.connection.home_status);
+    assert_chrome_punct_folded(&ui.state.connection.home_status);
 
     // Heartbeat updates modal title only — must not wipe distinct bind status.
-    let kept = ui.state.home_status.clone();
+    let kept = ui.state.connection.home_status.clone();
     ui.state.set_session_enter_progress(0.92);
     ui.state.set_session_enter_title("Waiting for Manifest…");
-    assert_eq!(ui.state.session_enter_title, "Waiting for Manifest...");
-    assert_eq!(ui.state.home_status, kept);
-    assert_eq!(ui.state.worlds_status, kept);
+    assert_eq!(ui.state.room.session_enter_title, "Waiting for Manifest...");
+    assert_eq!(ui.state.connection.home_status, kept);
+    assert_eq!(ui.state.room.worlds_status, kept);
 }
 
 #[test]
 fn session_shell_home_tab_does_not_escape_to_main_hub() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Room;
     ui.state.room_sub_tab = RoomSubTab::Settings;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.worlds_in_room = true;
-    ui.state.worlds_waiting_host = true;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.worlds_in_room = true;
+    ui.state.room.worlds_waiting_host = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
     let rect = chrome_hit_rect(&ui, WidgetId::TabHome).expect("home tab");
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
-    assert_eq!(ui.state.shell, OnboardingShell::Dash);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Dash);
     assert_eq!(ui.state.tab, DashTab::Home);
     assert!(ui.state.session_shell_active());
     ui.rebuild();
@@ -338,13 +353,13 @@ fn session_shell_home_tab_does_not_escape_to_main_hub() {
 fn session_allows_settings_and_host_rescue_enable() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Room;
     ui.state.room_sub_tab = RoomSubTab::Settings;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.worlds_in_room = true;
-    ui.state.worlds_waiting_host = true;
-    ui.state.worlds_can_host_rescue = true;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.worlds_in_room = true;
+    ui.state.room.worlds_waiting_host = true;
+    ui.state.room.worlds_can_host_rescue = true;
     ui.state.server_operator = false;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -416,11 +431,11 @@ fn session_allows_settings_and_host_rescue_enable() {
 fn session_shell_inventory_tab_stays_on_session() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.worlds_in_room = true;
-    ui.state.worlds_waiting_host = true;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.worlds_in_room = true;
+    ui.state.room.worlds_waiting_host = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -431,6 +446,7 @@ fn session_shell_inventory_tab_stays_on_session() {
     assert!(ui.state.session_shell_active());
     assert!(ui
         .state
+        .room
         .worlds_status
         .contains("Inventory is available when Live"));
 }
@@ -439,14 +455,14 @@ fn session_shell_inventory_tab_stays_on_session() {
 fn live_session_allows_inventory_tab() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.home_session_actions_enabled = true;
-    ui.state.worlds_in_room = true;
-    ui.state.worlds_waiting_host = false;
-    ui.state.worlds_key_stale = false;
-    ui.state.session_enter_active = false;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.home_session_actions_enabled = true;
+    ui.state.room.worlds_in_room = true;
+    ui.state.room.worlds_waiting_host = false;
+    ui.state.room.worlds_key_stale = false;
+    ui.state.room.session_enter_active = false;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -465,24 +481,24 @@ fn live_session_allows_inventory_tab() {
 fn main_hub_home_reclick_skips_worlds_refresh() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.connection.shell = OnboardingShell::MainHub;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
     let rect = chrome_hit_rect(&ui, WidgetId::TabHome).expect("home tab");
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
-    assert_eq!(ui.state.shell, OnboardingShell::MainHub);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::MainHub);
 }
 
 #[test]
 fn main_hub_defaults_to_participation_tabs() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -497,8 +513,8 @@ fn main_hub_defaults_to_participation_tabs() {
 fn main_hub_organizing_requires_server_operator() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.server_operator = false;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -507,15 +523,19 @@ fn main_hub_organizing_requires_server_operator() {
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
     assert_eq!(ui.state.main_hub_tab, MainHubTab::Participation);
-    assert!(ui.state.home_status.contains("Enable Server Operator"));
+    assert!(ui
+        .state
+        .connection
+        .home_status
+        .contains("Enable Server Operator"));
 }
 
 #[test]
 fn main_hub_organizing_tab_keeps_shell_and_shows_create() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.server_operator = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -524,7 +544,7 @@ fn main_hub_organizing_tab_keeps_shell_and_shows_create() {
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     // x0080: entering Organizing refreshes mine catalog (dormant rooms).
     assert_eq!(action, UiAction::WorldsRefresh);
-    assert_eq!(ui.state.shell, OnboardingShell::MainHub);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::MainHub);
     assert_eq!(ui.state.main_hub_tab, MainHubTab::Organizing);
     assert!(page_has_hit(&ui, WidgetId::MainHubCreateWorld));
 }
@@ -533,14 +553,14 @@ fn main_hub_organizing_tab_keeps_shell_and_shows_create() {
 fn main_hub_organizing_scroll_reveals_create_when_list_full() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.server_operator = true;
     ui.state.main_hub_tab = MainHubTab::Organizing;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     // Eight owned rows fill the My-worlds window and push Create below the body.
-    ui.state.worlds_rooms = (0..8)
+    ui.state.room.worlds_rooms = (0..8)
         .map(|i| {
             (
                 format!("room-{i}"),
@@ -564,20 +584,20 @@ fn main_hub_organizing_scroll_reveals_create_when_list_full() {
     assert!(page_has_hit(&ui, WidgetId::MainHubCreateWorld));
     let create = page_hit_rect(&ui, WidgetId::MainHubCreateWorld).expect("create");
     let _ = ui.on_click(create.x + 1.0, create.y + 1.0);
-    assert!(ui.state.home_create_open);
-    assert_eq!(ui.state.shell, OnboardingShell::Dash);
+    assert!(ui.state.room.home_create_open);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Dash);
 }
 
 fn organizing_ui_with_overflow() -> SystemUi {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.server_operator = true;
     ui.state.main_hub_tab = MainHubTab::Organizing;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    ui.state.worlds_rooms = (0..8)
+    ui.state.room.worlds_rooms = (0..8)
         .map(|i| {
             (
                 format!("room-{i}"),

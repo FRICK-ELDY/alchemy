@@ -6,15 +6,15 @@ use super::*;
 fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Connection;
-    ui.state.home_session_actions_enabled = true;
-    ui.state.operator = OperatorKind::Custom;
-    ui.state.custom_host = "http://lab.example".into();
+    ui.state.room.home_session_actions_enabled = true;
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host = "http://lab.example".into();
     ui.state.refresh_custom_endpoints_from_host();
     // Recent rows push Apply well below the section header.
-    ui.state.connection_profiles = (0..3)
+    ui.state.connection.connection_profiles = (0..3)
         .map(|i| crate::operator_prefs::ConnectionProfile {
             id: format!("auth:https://r{i}.example"),
             display_name: format!("R{i}"),
@@ -40,7 +40,7 @@ fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
     };
     let r = apply(&ui);
     assert_eq!(ui.on_click(r[0] + 1.0, r[1] + 1.0), UiAction::None);
-    assert_eq!(ui.state.shell, OnboardingShell::Dash);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Dash);
     ui.rebuild();
     // The warning must sit right above the Apply row (Recent rows can push Apply far
     // below the section header), not just exist somewhere in the page.
@@ -75,12 +75,12 @@ fn settings_apply_with_remote_http_needs_second_press_and_shows_warning() {
 fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Connection;
-    ui.state.home_session_actions_enabled = true;
-    ui.state.operator = OperatorKind::Official;
-    ui.state.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
+    ui.state.room.home_session_actions_enabled = true;
+    ui.state.connection.operator = OperatorKind::Official;
+    ui.state.connection.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
         id: "auth:http://plain.example:4002".into(),
         display_name: "Plain".into(),
         auth_url: "http://plain.example:4002".into(),
@@ -110,8 +110,8 @@ fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
         before,
         "a blocked Use must not change what Current shows"
     );
-    assert_eq!(ui.state.operator, OperatorKind::Official);
-    assert!(ui.state.cleartext_remote_pending.is_some());
+    assert_eq!(ui.state.connection.operator, OperatorKind::Official);
+    assert!(ui.state.connection.cleartext_remote_pending.is_some());
     ui.rebuild();
     let row_has_warning = ui
         .settings_overlay()
@@ -130,17 +130,17 @@ fn settings_recent_use_blocked_keeps_current_and_marks_the_row() {
         UiAction::ApplyOperatorEndpoints,
         "second Use on the same row confirms"
     );
-    assert_eq!(ui.state.operator, OperatorKind::Custom);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Custom);
 }
 
 #[test]
 fn settings_server_operator_toggle_persists_action() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::ServerOperator;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.server_operator = false;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -162,14 +162,14 @@ fn settings_server_operator_toggle_persists_action() {
 fn settings_connection_profile_switch_frick_applies_and_resigns() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Connection;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.home_session_actions_enabled = true;
-    ui.state.operator = OperatorKind::Custom;
-    ui.state.custom_host = "https://lab.example".into();
-    ui.state.custom_endpoints_manual = true;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.home_session_actions_enabled = true;
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host = "https://lab.example".into();
+    ui.state.connection.custom_endpoints_manual = true;
     ui.state
         .set_custom_endpoints(&crate::operator_prefs::Endpoints {
             auth_url: "https://lab.example".into(),
@@ -255,10 +255,10 @@ fn settings_connection_profile_switch_frick_applies_and_resigns() {
         ui.on_click(rect[0] + 1.0, rect[1] + 1.0),
         UiAction::ApplyOperatorEndpoints
     );
-    assert_eq!(ui.state.operator, OperatorKind::Official);
-    assert!(ui.state.home_logged_in_as.is_none());
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
-    assert!(!ui.state.custom_endpoints_manual);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Official);
+    assert!(ui.state.connection.home_logged_in_as.is_none());
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
+    assert!(!ui.state.connection.custom_endpoints_manual);
 }
 
 #[test]
@@ -284,11 +284,11 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
 
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Connection;
-    ui.state.home_session_actions_enabled = true;
-    ui.state.home_logged_in_as = None;
+    ui.state.room.home_session_actions_enabled = true;
+    ui.state.connection.home_logged_in_as = None;
     ui.state.reload_connection_profiles();
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -296,7 +296,7 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
     ui.rebuild();
 
     assert!(
-        !ui.state.connection_profiles.is_empty(),
+        !ui.state.connection.connection_profiles.is_empty(),
         "Settings must see the same Recent prefs as Step1"
     );
     let recent = ui
@@ -311,16 +311,19 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
         ui.on_click(recent[0] + 1.0, recent[1] + 1.0),
         UiAction::ApplyOperatorEndpoints
     );
-    assert_eq!(ui.state.operator, OperatorKind::Custom);
-    assert!(ui.state.custom_endpoints_manual);
-    assert_eq!(ui.state.custom_auth_url, "https://edit.example");
-    assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other:7447");
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Custom);
+    assert!(ui.state.connection.custom_endpoints_manual);
+    assert_eq!(ui.state.connection.custom_auth_url, "https://edit.example");
+    assert_eq!(
+        ui.state.connection.custom_zenoh_connect,
+        "tls/relay.other:7447"
+    );
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
 
     // Simulate Desktop apply path writing prefs (same RMW as session_flow).
-    let custom_host = ui.state.custom_host.clone();
-    let custom_manual = ui.state.custom_endpoints_manual;
-    let operator = ui.state.operator;
+    let custom_host = ui.state.connection.custom_host.clone();
+    let custom_manual = ui.state.connection.custom_endpoints_manual;
+    let operator = ui.state.connection.operator;
     let applied = ui.state.current_connection_endpoints();
     crate::operator_prefs::update_prefs(|prefs| {
         prefs.operator_chosen = true;
@@ -335,10 +338,11 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
     });
 
     // Step1 Recent reload must see the same Auth-keyed profile.
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.reload_connection_profiles();
     let step1 = ui
         .state
+        .connection
         .connection_profiles
         .iter()
         .find(|p| p.auth_url == "https://edit.example")
@@ -365,14 +369,14 @@ fn settings_connection_profile_recent_and_edit_share_prefs_with_step1() {
 fn settings_connection_profile_blocks_while_in_session() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Connection;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.home_session_actions_enabled = true;
-    ui.state.worlds_in_room = true;
-    ui.state.worlds_waiting_host = true;
-    ui.state.operator = OperatorKind::Custom;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.home_session_actions_enabled = true;
+    ui.state.room.worlds_in_room = true;
+    ui.state.room.worlds_waiting_host = true;
+    ui.state.connection.operator = OperatorKind::Custom;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.scroll_settings_by(720.0);
@@ -386,11 +390,11 @@ fn settings_connection_profile_blocks_while_in_session() {
         .map(|h| h.rect)
         .expect("frick use");
     assert_eq!(ui.on_click(rect[0] + 1.0, rect[1] + 1.0), UiAction::None);
-    assert!(ui.state.home_status.contains("Leave"));
-    assert_eq!(ui.state.operator, OperatorKind::Custom);
-    assert!(ui.state.home_logged_in_as.is_some());
+    assert!(ui.state.connection.home_status.contains("Leave"));
+    assert_eq!(ui.state.connection.operator, OperatorKind::Custom);
+    assert!(ui.state.connection.home_logged_in_as.is_some());
     // Apply must not mutate operator before the Leave-first gate.
-    ui.state.operator = OperatorKind::Official;
+    ui.state.connection.operator = OperatorKind::Official;
     let apply = ui
         .settings_overlay()
         .expect("settings")
@@ -400,19 +404,19 @@ fn settings_connection_profile_blocks_while_in_session() {
         .map(|h| h.rect)
         .expect("apply");
     assert_eq!(ui.on_click(apply[0] + 1.0, apply[1] + 1.0), UiAction::None);
-    assert_eq!(ui.state.operator, OperatorKind::Official);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Official);
 }
 
 #[test]
 fn settings_connection_advanced_edit_accepts_text() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Connection;
-    ui.state.home_session_actions_enabled = true;
-    ui.state.operator = OperatorKind::Custom;
-    ui.state.custom_host = "https://lab.example".into();
+    ui.state.room.home_session_actions_enabled = true;
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host = "https://lab.example".into();
     ui.state.refresh_custom_endpoints_from_host();
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -427,13 +431,16 @@ fn settings_connection_advanced_edit_accepts_text() {
         .map(|h| h.rect)
         .expect("advanced");
     assert_eq!(ui.on_click(adv[0] + 1.0, adv[1] + 1.0), UiAction::None);
-    assert!(ui.state.custom_advanced_open);
+    assert!(ui.state.connection.custom_advanced_open);
     // Focus Relay via the same path as the Advanced field hit (x0127 model).
     ui.state.focus_custom_endpoint(CustomEndpointField::Relay);
     assert!(ui.accepts_text_input());
     ui.on_text_input("tls/relay.other:7447");
-    assert!(ui.state.custom_endpoints_manual);
-    assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other:7447");
+    assert!(ui.state.connection.custom_endpoints_manual);
+    assert_eq!(
+        ui.state.connection.custom_zenoh_connect,
+        "tls/relay.other:7447"
+    );
     // Apply sits above the Advanced fields — keep that scroll for the hit.
     ui.rebuild();
     let apply = ui
@@ -448,18 +455,21 @@ fn settings_connection_advanced_edit_accepts_text() {
         ui.on_click(apply[0] + 1.0, apply[1] + 1.0),
         UiAction::ApplyOperatorEndpoints
     );
-    assert_eq!(ui.state.custom_zenoh_connect, "tls/relay.other:7447");
-    assert!(ui.state.custom_endpoints_manual);
+    assert_eq!(
+        ui.state.connection.custom_zenoh_connect,
+        "tls/relay.other:7447"
+    );
+    assert!(ui.state.connection.custom_endpoints_manual);
 }
 
 #[test]
 fn settings_laser_show_in_desktop_and_nudge() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Laser;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -508,10 +518,10 @@ fn settings_laser_show_in_desktop_and_nudge() {
 fn settings_ui_with_overflow() -> SystemUi {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Laser;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -597,7 +607,7 @@ fn settings_scrollbar_thumb_drag_updates_scroll() {
 fn settings_left_pane_switches_category_and_resets_scroll() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -641,10 +651,10 @@ fn settings_left_pane_switches_category_and_resets_scroll() {
 fn settings_category_switch_drops_text_focus_and_shows_each_category() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Connection;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -656,19 +666,19 @@ fn settings_category_switch_drops_text_focus_and_shows_each_category() {
     // Switching category drops that focus so the hidden field stops taking text.
     let laser_btn = page_hit_rect(&ui, WidgetId::SettingsCatLaser).expect("laser cat");
     ui.on_click(laser_btn.x + 1.0, laser_btn.y + 1.0);
-    assert!(!ui.state.custom_host_focus);
+    assert!(!ui.state.connection.custom_host_focus);
     assert!(!ui.accepts_text_input());
 
     // The Advanced room_id field accepts text only on the Debug category.
-    ui.state.home_focus = Some(HomeField::RoomId);
+    ui.state.connection.home_focus = Some(HomeField::RoomId);
     assert!(!ui.accepts_text_input(), "Laser shows no room_id field");
     let debug_btn = page_hit_rect(&ui, WidgetId::SettingsCatDebug).expect("debug cat");
     ui.on_click(debug_btn.x + 1.0, debug_btn.y + 1.0);
-    ui.state.home_focus = Some(HomeField::RoomId);
+    ui.state.connection.home_focus = Some(HomeField::RoomId);
     assert!(ui.accepts_text_input(), "Debug shows the room_id field");
     ui.on_click(laser_btn.x + 1.0, laser_btn.y + 1.0);
     assert!(
-        ui.state.home_focus.is_none(),
+        ui.state.connection.home_focus.is_none(),
         "leaving Debug drops room_id focus"
     );
     assert!(!ui.accepts_text_input());
@@ -704,7 +714,7 @@ fn settings_category_switch_drops_text_focus_and_shows_each_category() {
 fn settings_desktop_hud_help_toggle_persists_action() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Interface;
     ui.state.canvas_w = 960.0;

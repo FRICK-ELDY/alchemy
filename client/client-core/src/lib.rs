@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod gizmo;
 pub mod lighting;
 pub mod material;
 pub mod pending_edits;
@@ -19,6 +20,10 @@ pub mod transport;
 pub mod undo_stack;
 
 pub use clock::{Clock, ManualClock};
+pub use gizmo::{
+    GizmoAxis, GizmoCommand, GizmoCommitEntry, GizmoMeshData, GizmoMode, GizmoRuntime, GizmoSpace,
+    GizmoTargetPose, GizmoVertex, SnapConfig, GIZMO_SCRUB_PUT_MIN_MS,
+};
 pub use lighting::{
     GpuPunctualLight, WorldLightsUniform, AMBIENT_MODE_FLAT, AMBIENT_MODE_HEMISPHERE,
     LIGHT_KIND_POINT, LIGHT_KIND_SPOT, MAX_PUNCTUAL_LIGHTS,

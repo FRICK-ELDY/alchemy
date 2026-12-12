@@ -33,7 +33,7 @@ impl SystemUi {
                 // the Settings tab).
                 self.clear_settings_room_focus();
                 self.clear_ime_paint();
-                self.state.cleartext_remote_pending = None;
+                self.state.connection.cleartext_remote_pending = None;
                 self.state.settings_category = cat;
                 self.state.settings_scroll = 0.0;
                 self.state.clear_settings_scrollbar_drag();
@@ -149,14 +149,14 @@ impl SystemUi {
                 if !self.settings_connection_change_allowed() {
                     return Some(UiAction::None);
                 }
-                self.state.operator = OperatorKind::Custom;
+                self.state.connection.operator = OperatorKind::Custom;
                 self.apply_settings_connection_profile()
             }
             WidgetId::SettingsConnHost => {
                 if !self.settings_connection_change_allowed() {
                     return Some(UiAction::None);
                 }
-                self.state.operator = OperatorKind::Custom;
+                self.state.connection.operator = OperatorKind::Custom;
                 self.state.focus_custom_host();
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -166,15 +166,18 @@ impl SystemUi {
                 if !self.settings_connection_change_allowed() {
                     return Some(UiAction::None);
                 }
-                self.state.operator = OperatorKind::Custom;
-                self.state.custom_advanced_open = !self.state.custom_advanced_open;
-                if self.state.custom_advanced_open && !self.state.custom_endpoints_manual {
+                self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_advanced_open =
+                    !self.state.connection.custom_advanced_open;
+                if self.state.connection.custom_advanced_open
+                    && !self.state.connection.custom_endpoints_manual
+                {
                     self.state.refresh_custom_endpoints_from_host();
                 }
-                if !self.state.custom_advanced_open {
-                    self.state.custom_endpoint_focus = None;
+                if !self.state.connection.custom_advanced_open {
+                    self.state.connection.custom_endpoint_focus = None;
                 }
-                self.state.home_focus = None;
+                self.state.connection.home_focus = None;
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 UiAction::None
@@ -183,8 +186,8 @@ impl SystemUi {
                 if !self.settings_connection_change_allowed() {
                     return Some(UiAction::None);
                 }
-                self.state.operator = OperatorKind::Custom;
-                self.state.custom_advanced_open = true;
+                self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_advanced_open = true;
                 self.state.focus_custom_endpoint(CustomEndpointField::Auth);
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -194,8 +197,8 @@ impl SystemUi {
                 if !self.settings_connection_change_allowed() {
                     return Some(UiAction::None);
                 }
-                self.state.operator = OperatorKind::Custom;
-                self.state.custom_advanced_open = true;
+                self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_advanced_open = true;
                 self.state.focus_custom_endpoint(CustomEndpointField::World);
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -205,8 +208,8 @@ impl SystemUi {
                 if !self.settings_connection_change_allowed() {
                     return Some(UiAction::None);
                 }
-                self.state.operator = OperatorKind::Custom;
-                self.state.custom_advanced_open = true;
+                self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_advanced_open = true;
                 self.state
                     .focus_custom_endpoint(CustomEndpointField::Assets);
                 self.mark_dash_form_dirty();
@@ -217,8 +220,8 @@ impl SystemUi {
                 if !self.settings_connection_change_allowed() {
                     return Some(UiAction::None);
                 }
-                self.state.operator = OperatorKind::Custom;
-                self.state.custom_advanced_open = true;
+                self.state.connection.operator = OperatorKind::Custom;
+                self.state.connection.custom_advanced_open = true;
                 self.state.focus_custom_endpoint(CustomEndpointField::Relay);
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -241,8 +244,8 @@ impl SystemUi {
                 } else {
                     "Server Operator OFF - join-only"
                 };
-                self.state.home_status = msg.into();
-                self.state.worlds_status = msg.into();
+                self.state.connection.home_status = msg.into();
+                self.state.room.worlds_status = msg.into();
                 self.mark_dash_chrome_dirty();
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -257,7 +260,7 @@ impl SystemUi {
                 UiAction::ServerOperatorChanged
             }
             WidgetId::SettingsRoomId => {
-                if self.state.home_logged_in_as.is_some() {
+                if self.state.connection.home_logged_in_as.is_some() {
                     self.state.focus_home_field(HomeField::RoomId);
                 } else {
                     self.clear_settings_room_focus();

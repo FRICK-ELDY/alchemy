@@ -686,9 +686,9 @@ impl XrFrameCore {
         let mut ui = SystemUi::new();
         // false: Desktop authors session shell / Inventory Live peers (x007f / x0123).
         // Start/HostRescue still emit UiAction; this surface delegates via PresentationGate.
-        ui.state.home_session_actions_enabled = false;
+        ui.state.room.home_session_actions_enabled = false;
         ui.vr_keyboard_enabled = true;
-        ui.state.home_room_id = shared.get_room_id().to_string();
+        ui.state.room.home_room_id = shared.get_room_id().to_string();
         ui.state.hotswitch_available = false;
         ui.state.hotswitch_auto = shared
             .presentation
@@ -703,10 +703,10 @@ impl XrFrameCore {
             let prefs = crate::operator_prefs::load();
             ui.state.server_operator = prefs.server_operator;
             ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
-            ui.state.connection_profiles = prefs.recent_profiles();
+            ui.state.connection.connection_profiles = prefs.recent_profiles();
         }
         ui.state.laser = crate::laser_prefs::load();
-        if shared.overlay_asset_home_status(&mut ui.state.home_status) {
+        if shared.overlay_asset_home_status(&mut ui.state.connection.home_status) {
             ui.state.open = true;
             ui.state.tab = crate::system_ui::DashTab::Home;
             ui.mark_dash_logic_dirty();
@@ -763,13 +763,13 @@ impl XrFrameCore {
         let _ = self.ui.pull_ime_snapshot(shared);
         let _ = shared.poll_pending_room_aead_grace();
         let stale = shared.key_stale();
-        if self.ui.state.worlds_key_stale != stale {
-            self.ui.state.worlds_key_stale = stale;
+        if self.ui.state.room.worlds_key_stale != stale {
+            self.ui.state.room.worlds_key_stale = stale;
             if stale {
-                self.ui.state.worlds_status = "Room updated — reconnect required".into();
+                self.ui.state.room.worlds_status = "Room updated — reconnect required".into();
                 self.ui.state.open = true;
                 self.ui.state.tab = crate::system_ui::DashTab::Home;
-                self.ui.state.shell = crate::system_ui::OnboardingShell::Dash;
+                self.ui.state.connection.shell = crate::system_ui::OnboardingShell::Dash;
             }
             self.ui.mark_dash_chrome_dirty();
             self.ui.rebuild();
@@ -1249,7 +1249,7 @@ impl XrFrameCore {
         let trigger_down =
             trigger_l >= PRIMARY_TRIGGER_THRESHOLD || trigger_r >= PRIMARY_TRIGGER_THRESHOLD;
         let select_down_for_ui = select_bool || trigger_down;
-        if shared.overlay_asset_home_status(&mut self.ui.state.home_status) {
+        if shared.overlay_asset_home_status(&mut self.ui.state.connection.home_status) {
             self.ui.state.open = true;
             self.ui.state.tab = crate::system_ui::DashTab::Home;
             self.ui.mark_dash_logic_dirty();
@@ -2352,63 +2352,66 @@ impl XrFrameCore {
             UiAction::ApplyOperatorEndpoints => {
                 self.ui.push_dash_logic(shared);
                 shared.presentation.request_apply_operator_endpoints();
-                self.ui.state.home_status = "Applying server… (Desktop owns endpoints)".into();
+                self.ui.state.connection.home_status =
+                    "Applying server… (Desktop owns endpoints)".into();
                 self.ui.rebuild();
             }
             UiAction::AuthLogin => {
                 self.ui.push_dash_logic(shared);
                 if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
                     *slot = Some(crate::surface::XrAuthHandoff::Login {
-                        identifier: self.ui.state.home_identifier.clone(),
-                        password: self.ui.state.home_password.clone(),
-                        remember: self.ui.state.home_remember_me,
+                        identifier: self.ui.state.connection.home_identifier.clone(),
+                        password: self.ui.state.connection.home_password.clone(),
+                        remember: self.ui.state.connection.home_remember_me,
                     });
                 }
                 shared.presentation.request_auth_login();
-                self.ui.state.home_status = "Signing in… (Desktop owns auth HTTP)".into();
+                self.ui.state.connection.home_status =
+                    "Signing in… (Desktop owns auth HTTP)".into();
                 self.ui.rebuild();
             }
             UiAction::AuthRegister => {
                 self.ui.push_dash_logic(shared);
                 if let Ok(mut slot) = shared.xr_auth_handoff.lock() {
                     *slot = Some(crate::surface::XrAuthHandoff::Register {
-                        username: self.ui.state.home_username.clone(),
-                        email: self.ui.state.home_email.clone(),
-                        birthday: self.ui.state.home_birthday.clone(),
-                        password: self.ui.state.home_password.clone(),
-                        remember: self.ui.state.home_remember_me,
-                        tos_agreed: self.ui.state.home_tos_agreed,
+                        username: self.ui.state.connection.home_username.clone(),
+                        email: self.ui.state.connection.home_email.clone(),
+                        birthday: self.ui.state.connection.home_birthday.clone(),
+                        password: self.ui.state.connection.home_password.clone(),
+                        remember: self.ui.state.connection.home_remember_me,
+                        tos_agreed: self.ui.state.connection.home_tos_agreed,
                     });
                 }
                 shared.presentation.request_auth_register();
-                self.ui.state.home_status = "Registering… (Desktop owns auth HTTP)".into();
+                self.ui.state.connection.home_status =
+                    "Registering… (Desktop owns auth HTTP)".into();
                 self.ui.rebuild();
             }
             UiAction::AuthLogout => {
                 shared.presentation.request_leave();
                 self.ui.state.end_session_enter();
-                self.ui.state.worlds_waiting_host = false;
-                self.ui.state.worlds_host_disconnect = false;
-                self.ui.state.worlds_can_host_rescue = false;
-                self.ui.state.worlds_seen_frame_tick = None;
-                self.ui.state.worlds_last_frame_at = None;
-                self.ui.state.worlds_in_room = false;
-                self.ui.state.worlds_key_stale = false;
-                self.ui.state.worlds_rooms.clear();
-                self.ui.state.worlds_selected = None;
-                self.ui.state.worlds_catalog_scroll = 0;
-                self.ui.state.worlds_catalog_scroll_accum = 0.0;
-                self.ui.state.worlds_status.clear();
-                self.ui.state.in_session_peer = false;
-                self.ui.state.inventory_live_peer = false;
+                self.ui.state.room.worlds_waiting_host = false;
+                self.ui.state.room.worlds_host_disconnect = false;
+                self.ui.state.room.worlds_can_host_rescue = false;
+                self.ui.state.room.worlds_seen_frame_tick = None;
+                self.ui.state.room.worlds_last_frame_at = None;
+                self.ui.state.room.worlds_in_room = false;
+                self.ui.state.room.worlds_key_stale = false;
+                self.ui.state.room.worlds_rooms.clear();
+                self.ui.state.room.worlds_selected = None;
+                self.ui.state.room.worlds_catalog_scroll = 0;
+                self.ui.state.room.worlds_catalog_scroll_accum = 0.0;
+                self.ui.state.room.worlds_status.clear();
+                self.ui.state.room.in_session_peer = false;
+                self.ui.state.room.inventory_live_peer = false;
                 if self.ui.state.tab == crate::system_ui::DashTab::Room {
                     self.ui.state.tab = crate::system_ui::DashTab::Home;
                 }
                 self.ui.state.room_sub_tab = crate::system_ui::RoomSubTab::Settings;
-                self.ui.state.home_logged_in_as = None;
-                self.ui.state.home_create_open = false;
-                self.ui.state.shell = crate::system_ui::OnboardingShell::Step1Operator;
-                self.ui.state.home_status =
+                self.ui.state.connection.home_logged_in_as = None;
+                self.ui.state.room.home_create_open = false;
+                self.ui.state.connection.shell = crate::system_ui::OnboardingShell::Step1Operator;
+                self.ui.state.connection.home_status =
                     "Signing out… (Desktop owns Zenoh leave) — choose where to connect".into();
                 self.ui.state.reload_connection_profiles();
                 self.ui.mark_dash_chrome_dirty();
@@ -2425,12 +2428,12 @@ impl XrFrameCore {
                 }
                 shared.presentation.request_session_leave();
                 self.ui.state.end_session_enter();
-                self.ui.state.worlds_waiting_host = false;
-                self.ui.state.worlds_host_disconnect = false;
-                self.ui.state.worlds_in_room = false;
-                self.ui.state.worlds_status = "Leaving… (Desktop owns Zenoh leave)".into();
-                self.ui.state.in_session_peer = false;
-                self.ui.state.inventory_live_peer = false;
+                self.ui.state.room.worlds_waiting_host = false;
+                self.ui.state.room.worlds_host_disconnect = false;
+                self.ui.state.room.worlds_in_room = false;
+                self.ui.state.room.worlds_status = "Leaving… (Desktop owns Zenoh leave)".into();
+                self.ui.state.room.in_session_peer = false;
+                self.ui.state.room.inventory_live_peer = false;
                 if self.ui.state.tab == crate::system_ui::DashTab::Room {
                     self.ui.state.tab = crate::system_ui::DashTab::Home;
                 }
@@ -2440,7 +2443,7 @@ impl XrFrameCore {
             }
             UiAction::WorldsRejoin => {
                 shared.presentation.request_rejoin();
-                self.ui.state.worlds_status = "Rejoining… (Desktop owns HTTP/Zenoh)".into();
+                self.ui.state.room.worlds_status = "Rejoining… (Desktop owns HTTP/Zenoh)".into();
                 self.ui.mark_dash_chrome_dirty();
                 self.ui.mark_dash_form_dirty();
                 self.ui.rebuild();
@@ -2449,7 +2452,7 @@ impl XrFrameCore {
                 // x0123: PCVR companion owns HTTP/Zenoh/HostSupervisor — pull form on Desktop.
                 self.ui.push_dash_logic(shared);
                 shared.presentation.request_start_session();
-                self.ui.state.home_status =
+                self.ui.state.connection.home_status =
                     "Starting session… (Desktop owns host HTTP/Zenoh)".into();
                 self.ui.mark_dash_form_dirty();
                 self.ui.rebuild();
@@ -2458,9 +2461,9 @@ impl XrFrameCore {
                 // x0123: push chrome so Desktop sees server_operator; rescue eligibility stays Desktop-local.
                 self.ui.push_dash_logic(shared);
                 shared.presentation.request_host_rescue();
-                self.ui.state.worlds_status =
+                self.ui.state.room.worlds_status =
                     "Hosting… (Desktop owns Host Rescue HTTP/Zenoh)".into();
-                self.ui.state.home_status = self.ui.state.worlds_status.clone();
+                self.ui.state.connection.home_status = self.ui.state.room.worlds_status.clone();
                 self.ui.mark_dash_form_dirty();
                 self.ui.rebuild();
             }
@@ -2535,8 +2538,8 @@ fn enqueue_worlds_peer(ui: &mut SystemUi, shared: &SharedState, action: UiAction
             WorldsPeerRequest::JoinRoom
         }
         UiAction::WorldsJoinGuest => {
-            let Some(room_id) = ui.state.worlds_selected.clone() else {
-                ui.state.worlds_status = "Select a room first".into();
+            let Some(room_id) = ui.state.room.worlds_selected.clone() else {
+                ui.state.room.worlds_status = "Select a room first".into();
                 ui.rebuild();
                 return;
             };
@@ -2544,8 +2547,8 @@ fn enqueue_worlds_peer(ui: &mut SystemUi, shared: &SharedState, action: UiAction
         }
         UiAction::WorldsHostRoom => {
             ui.push_dash_logic(shared);
-            let Some(room_id) = ui.state.worlds_selected.clone() else {
-                ui.state.worlds_status = "Select a room to host".into();
+            let Some(room_id) = ui.state.room.worlds_selected.clone() else {
+                ui.state.room.worlds_status = "Select a room to host".into();
                 ui.rebuild();
                 return;
             };
@@ -2570,8 +2573,8 @@ fn enqueue_worlds_peer(ui: &mut SystemUi, shared: &SharedState, action: UiAction
     match shared.worlds_peer_actions.lock() {
         Ok(mut q) => q.push(req),
         Err(_) => {
-            ui.state.worlds_status = "worlds peer queue unavailable".into();
-            ui.state.home_status = ui.state.worlds_status.clone();
+            ui.state.room.worlds_status = "worlds peer queue unavailable".into();
+            ui.state.connection.home_status = ui.state.room.worlds_status.clone();
             ui.rebuild();
             log::warn!("worlds_peer_actions lock poisoned — XR Worlds op dropped");
             return;
@@ -2579,24 +2582,24 @@ fn enqueue_worlds_peer(ui: &mut SystemUi, shared: &SharedState, action: UiAction
     }
     match action {
         UiAction::JoinRoom => {
-            ui.state.home_status = "Joining… (Desktop owns HTTP/Zenoh)".into();
+            ui.state.connection.home_status = "Joining… (Desktop owns HTTP/Zenoh)".into();
             ui.mark_dash_form_dirty();
         }
         UiAction::WorldsRefresh => {
-            ui.state.worlds_status = "Refreshing… (Desktop owns catalog HTTP)".into();
-            ui.state.home_status = ui.state.worlds_status.clone();
+            ui.state.room.worlds_status = "Refreshing… (Desktop owns catalog HTTP)".into();
+            ui.state.connection.home_status = ui.state.room.worlds_status.clone();
         }
         UiAction::WorldsJoinGuest => {
-            ui.state.worlds_status = "Joining… (Desktop owns HTTP/Zenoh)".into();
-            ui.state.home_status = ui.state.worlds_status.clone();
+            ui.state.room.worlds_status = "Joining… (Desktop owns HTTP/Zenoh)".into();
+            ui.state.connection.home_status = ui.state.room.worlds_status.clone();
         }
         UiAction::WorldsHostRoom => {
-            ui.state.worlds_status = "Hosting… (Desktop owns host HTTP/Zenoh)".into();
-            ui.state.home_status = ui.state.worlds_status.clone();
+            ui.state.room.worlds_status = "Hosting… (Desktop owns host HTTP/Zenoh)".into();
+            ui.state.connection.home_status = ui.state.room.worlds_status.clone();
         }
         UiAction::WorldsTakeover => {
-            ui.state.worlds_status = "Taking over… (Desktop owns host HTTP/Zenoh)".into();
-            ui.state.home_status = ui.state.worlds_status.clone();
+            ui.state.room.worlds_status = "Taking over… (Desktop owns host HTTP/Zenoh)".into();
+            ui.state.connection.home_status = ui.state.room.worlds_status.clone();
         }
         UiAction::RoomKick => {
             ui.state.room_kick_status = "Kicking… (Desktop owns HTTP)".into();
@@ -3317,8 +3320,8 @@ mod tests {
         let mut core = core_for_logic_tests();
         core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
         core.ui.state.open = true;
-        core.ui.state.shell = crate::system_ui::OnboardingShell::MainHub;
-        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.state.connection.shell = crate::system_ui::OnboardingShell::MainHub;
+        core.ui.state.connection.home_logged_in_as = Some("tester".into());
         core.ui.rebuild();
         core.ui.prepare_dash_frame();
 
@@ -3406,8 +3409,8 @@ mod tests {
         let mut core = core_for_logic_tests();
         core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
         core.ui.state.open = true;
-        core.ui.state.shell = crate::system_ui::OnboardingShell::MainHub;
-        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.state.connection.shell = crate::system_ui::OnboardingShell::MainHub;
+        core.ui.state.connection.home_logged_in_as = Some("tester".into());
         core.ui.rebuild();
         core.ui.prepare_dash_frame();
 
@@ -3655,8 +3658,8 @@ mod tests {
         let mut core = core_for_logic_tests();
         core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
         core.ui.state.open = true;
-        core.ui.state.shell = crate::system_ui::OnboardingShell::MainHub;
-        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.state.connection.shell = crate::system_ui::OnboardingShell::MainHub;
+        core.ui.state.connection.home_logged_in_as = Some("tester".into());
         core.ui.state.mic_mode_menu_open = true;
         core.ui.rebuild();
         core.ui.prepare_dash_frame();
@@ -3719,8 +3722,8 @@ mod tests {
         let mut core = core_for_logic_tests();
         core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
         core.ui.state.open = true;
-        core.ui.state.shell = crate::system_ui::OnboardingShell::Dash;
-        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.state.connection.shell = crate::system_ui::OnboardingShell::Dash;
+        core.ui.state.connection.home_logged_in_as = Some("tester".into());
         core.ui.state.tab = crate::system_ui::DashTab::Settings;
         core.ui.state.settings_category = crate::system_ui::SettingsCategory::Laser;
         core.ui.rebuild();
@@ -3785,8 +3788,8 @@ mod tests {
         let mut core = core_for_logic_tests();
         core.ui.set_canvas_size(UI_CANVAS_W, UI_CANVAS_H);
         core.ui.state.open = true;
-        core.ui.state.shell = crate::system_ui::OnboardingShell::Dash;
-        core.ui.state.home_logged_in_as = Some("tester".into());
+        core.ui.state.connection.shell = crate::system_ui::OnboardingShell::Dash;
+        core.ui.state.connection.home_logged_in_as = Some("tester".into());
         core.ui.state.tab = crate::system_ui::DashTab::Settings;
         core.ui.state.settings_category = crate::system_ui::SettingsCategory::Laser;
         core.ui.rebuild();
@@ -3975,8 +3978,6 @@ mod tests {
 
     #[test]
     fn s14_xr_laser_ray_to_world_drives_gizmo_scrub_and_commit_converging_with_floor_model() {
-        use std::time::{Duration, Instant};
-
         use crate::gizmo::{GizmoCommand, GizmoMode, GizmoSpace, GizmoTargetPose, SnapConfig};
 
         let mut core = core_for_logic_tests();
@@ -3992,7 +3993,7 @@ mod tests {
         let cam_world = floor_model
             .inverse()
             .transform_point3(Vec3::new(0.0, 1.0, 0.0));
-        let t0 = Instant::now();
+        let t0_ms: u64 = 0;
 
         // Stage-space laser pointing at Gizmo +X arrow (world x=2.5, y=1.0, z=0.0 -> stage x=0.5, y=1.0, z=-5.0).
         let stage_ray_start = Ray {
@@ -4010,7 +4011,7 @@ mod tests {
             true,
             false,
             false,
-            t0,
+            t0_ms,
         );
         assert!(core.lens.gizmo.is_dragging());
 
@@ -4030,7 +4031,7 @@ mod tests {
             true,
             false,
             false,
-            t0 + Duration::from_millis(50),
+            t0_ms + 50,
         );
         assert_eq!(scrub_cmds.len(), 1);
         assert!(matches!(
@@ -4057,7 +4058,7 @@ mod tests {
             false,
             false,
             false,
-            t0 + Duration::from_millis(90),
+            t0_ms + 90,
         );
         assert_eq!(rel_cmds.len(), 1);
         match &rel_cmds[0] {
@@ -4082,7 +4083,7 @@ mod tests {
                 right_p,
                 false, // withheld on grab_released_this_frame
                 true,  // two_hand_blocked = true
-                t0 + Duration::from_millis(120),
+                t0_ms + 120,
             )
             .is_empty());
         assert!(!core.lens.gizmo.is_dragging());
@@ -4096,7 +4097,7 @@ mod tests {
                 right_p,
                 true,  // next frame: clean rising edge while both grips remain held
                 false, // two_hand_blocked = false
-                t0 + Duration::from_millis(136),
+                t0_ms + 136,
             )
             .is_empty());
         assert!(core.lens.gizmo.is_dragging());

@@ -60,6 +60,7 @@ pub(super) fn laser_show_reset_widths(row_w: f32) -> (f32, f32, f32) {
 /// Keep in sync with [`super::settings::build_settings_view`] Connection profile offsets.
 pub(super) fn settings_connection_profile_block_h(state: &DashState) -> f32 {
     let recent_n = state
+        .connection
         .connection_profiles
         .len()
         .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS) as f32;
@@ -68,8 +69,8 @@ pub(super) fn settings_connection_profile_block_h(state: &DashState) -> f32 {
     let frick = SETTINGS_CONN_SWITCH_ROW_H + SETTINGS_CONN_SWITCH_GAP;
     let recent = recent_n * (SETTINGS_CONN_SWITCH_ROW_H + SETTINGS_CONN_SWITCH_GAP);
     let edit_header = 24.0;
-    let edit_body = if state.custom_advanced_open {
-        let manual_note = if state.custom_endpoints_manual {
+    let edit_body = if state.connection.custom_advanced_open {
+        let manual_note = if state.connection.custom_endpoints_manual {
             18.0
         } else {
             0.0
@@ -89,7 +90,7 @@ pub(super) fn organizing_content_height(state: &DashState) -> f32 {
     const ROW_H: f32 = 32.0;
     const GAP: f32 = 4.0;
     let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
-    let shown = state.worlds_rooms.len().min(visible).max(1);
+    let shown = state.room.worlds_rooms.len().min(visible).max(1);
     let list_h = 8.0 + shown as f32 * (ROW_H + GAP) + 4.0;
     // Popular title+card, My worlds header, list, list->Host gap (8), Host row (48), Create (44), bottom pad.
     24.0 + 68.0 + 28.0 + list_h + 8.0 + 48.0 + 44.0 + 12.0
@@ -106,11 +107,12 @@ pub(super) fn settings_content_height(state: &DashState) -> f32 {
         SettingsCategory::Voice => TOP_PAD + settings_voice_h(state) + 16.0,
         SettingsCategory::Connection => TOP_PAD + settings_connection_profile_block_h(state) + 12.0,
         SettingsCategory::ServerOperator => {
-            let status_h = if state.session_shell_active() && !state.home_status.is_empty() {
-                36.0
-            } else {
-                0.0
-            };
+            let status_h =
+                if state.session_shell_active() && !state.connection.home_status.is_empty() {
+                    36.0
+                } else {
+                    0.0
+                };
             TOP_PAD + 68.0 + 40.0 + status_h + 24.0
         }
         SettingsCategory::Safety => TOP_PAD + SETTINGS_SAFETY_H + 16.0,
@@ -167,13 +169,13 @@ pub(super) fn settings_voice_h(state: &DashState) -> f32 {
 pub(super) fn page_body_rect(state: &DashState) -> Rect {
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
-    let float = state.shell.float_chrome_bars();
+    let float = state.connection.shell.float_chrome_bars();
     let top_gap = if float {
         CHROME_EDGE + TOP_H + CHROME_STACK_GAP
     } else {
         TOP_H + 24.0
     };
-    let bot_gap = if !state.shell.shows_bottom_tabs() {
+    let bot_gap = if !state.connection.shell.shows_bottom_tabs() {
         if float {
             CHROME_EDGE + CHROME_STACK_GAP
         } else {
@@ -205,7 +207,7 @@ pub(super) fn step1_float_shell_rect(state: &DashState) -> Rect {
     let h = state.canvas_h.max(1.0);
     let pw = (w - 2.0 * CHROME_EDGE).max(1.0);
     let top_gap = CHROME_EDGE + TOP_H + CHROME_STACK_GAP;
-    let bot_gap = if state.shell.shows_bottom_tabs() {
+    let bot_gap = if state.connection.shell.shows_bottom_tabs() {
         CHROME_EDGE + BOTTOM_H + CHROME_STACK_GAP
     } else {
         28.0

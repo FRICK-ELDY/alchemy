@@ -35,7 +35,7 @@ impl SystemUi {
         }
         let mut entered_secret = false;
         if !self.dash_form_dirty && store.revision != self.dash_logic_rev {
-            let prev_focus = self.state.home_focus;
+            let prev_focus = self.state.connection.home_focus;
             changed |= store.logic.apply_form_to(&mut self.state);
             self.dash_logic_rev = store.revision;
             // Peer Tab/click → Password: cancel composition on this surface too (P0-1).
@@ -66,7 +66,7 @@ impl SystemUi {
         let Ok(store) = dash.lock() else {
             return false;
         };
-        let prev_focus = self.state.home_focus;
+        let prev_focus = self.state.connection.home_focus;
         let changed = store.logic.apply_form_to(&mut self.state);
         self.dash_logic_rev = store.revision;
         // Drop local form-dirty: state now matches store (XR SoT for this request).
@@ -118,16 +118,18 @@ impl SystemUi {
                 );
                 let peer_in_session = store.logic.in_session;
                 let local_in_session = self.state.in_session_for_store();
-                let saved_shell = self.state.shell;
+                let saved_shell = self.state.connection.shell;
                 let saved_tab = self.state.tab;
                 let saved_open = self.state.open;
                 rebuild_after = store.logic.apply_chrome_to(&mut self.state);
                 self.dash_chrome_rev = store.chrome_revision;
                 self.dash_chrome_dirty = false;
-                if self.state.home_session_actions_enabled && local_in_session != peer_in_session {
+                if self.state.room.home_session_actions_enabled
+                    && local_in_session != peer_in_session
+                {
                     // Leave (local false / peer true) or Join (local true / peer false):
                     // keep Desktop shell landing and retry push so store.in_session matches.
-                    self.state.shell = saved_shell;
+                    self.state.connection.shell = saved_shell;
                     self.state.tab = saved_tab;
                     self.state.open = saved_open;
                     self.dash_chrome_dirty = true;

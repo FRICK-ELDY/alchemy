@@ -102,10 +102,10 @@ pub(super) fn poll_auth_job(
         match next {
             Err(()) => {
                 *auth_job = None;
-                if ui.state.session_enter_active {
+                if ui.state.room.session_enter_active {
                     ui.state.end_session_enter();
                 }
-                ui.state.home_status = "Auth worker disconnected".into();
+                ui.state.connection.home_status = "Auth worker disconnected".into();
                 ui.mark_dash_form_dirty();
                 ui.rebuild();
                 log::warn!("auth worker disconnected before result");
@@ -198,17 +198,17 @@ fn apply_auth_outcome(
         AuthJobOutcome::TosInfo(result) => tos_flow::apply_info(ui, result),
         AuthJobOutcome::TosAccepted(result) => tos_flow::apply_accepted(ui, result),
         AuthJobOutcome::LoginOk { username } => {
-            ui.state.tos_reconsent = None; // a new sign-in is a new account / consent context
+            ui.state.room.tos_reconsent = None; // a new sign-in is a new account / consent context
             persist_session_prefs(ui, shared, &username);
-            ui.state.home_logged_in_as = Some(username);
+            ui.state.connection.home_logged_in_as = Some(username);
             sync_viewer_age_tier(ui, shared);
-            ui.state.home_password.clear();
-            ui.state.home_password_confirm.clear();
-            ui.state.home_create_open = false;
+            ui.state.connection.home_password.clear();
+            ui.state.connection.home_password_confirm.clear();
+            ui.state.room.home_create_open = false;
             ui.state.clear_home_field_error();
-            ui.state.shell = OnboardingShell::MainHub;
+            ui.state.connection.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
-            ui.state.home_status = "Signed in — join a public session".into();
+            ui.state.connection.home_status = "Signed in — join a public session".into();
             ui.mark_dash_logic_dirty();
             ui.rebuild();
             log::info!("auth login ok (no auto-join)");
@@ -217,17 +217,17 @@ fn apply_auth_outcome(
             username,
             email_verified,
         } => {
-            ui.state.tos_reconsent = None;
+            ui.state.room.tos_reconsent = None;
             persist_session_prefs(ui, shared, &username);
-            ui.state.home_logged_in_as = Some(username);
+            ui.state.connection.home_logged_in_as = Some(username);
             sync_viewer_age_tier(ui, shared);
-            ui.state.home_password.clear();
-            ui.state.home_password_confirm.clear();
-            ui.state.home_create_open = false;
+            ui.state.connection.home_password.clear();
+            ui.state.connection.home_password_confirm.clear();
+            ui.state.room.home_create_open = false;
             ui.state.clear_home_field_error();
-            ui.state.shell = OnboardingShell::MainHub;
+            ui.state.connection.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
-            ui.state.home_status = if email_verified {
+            ui.state.connection.home_status = if email_verified {
                 "Account created — join a public session".into()
             } else {
                 "Account created — check your email to verify, then join a public session".into()
@@ -237,14 +237,14 @@ fn apply_auth_outcome(
             log::info!("auth register ok (no auto-join, email_verified={email_verified})");
         }
         AuthJobOutcome::LoginFailed(err) => {
-            ui.state.home_status = format!("Login failed: {err}");
+            ui.state.connection.home_status = format!("Login failed: {err}");
             ui.state.clear_home_field_error();
             ui.mark_dash_form_dirty();
             ui.rebuild();
             log::warn!("login failed: {err}");
         }
         AuthJobOutcome::RegisterFailed { message, field_key } => {
-            ui.state.home_status = format!("Register failed: {message}");
+            ui.state.connection.home_status = format!("Register failed: {message}");
             apply_register_field_error(ui, &message, field_key.as_deref());
             ui.mark_dash_form_dirty();
             ui.rebuild();
@@ -280,7 +280,7 @@ fn apply_auth_outcome(
         }
         AuthJobOutcome::WorldsList { result, mine_only } => {
             // Stale completion after logout / account switch — drop payload.
-            if ui.state.home_logged_in_as.is_none() {
+            if ui.state.connection.home_logged_in_as.is_none() {
                 clear_worlds_catalog(ui, shared);
                 ui.mark_dash_logic_dirty();
                 ui.rebuild();
@@ -291,32 +291,32 @@ fn apply_auth_outcome(
                 // Mismatched tab (Participation ↔ Organizing race). poll_auth_job re-refreshes.
                 return;
             }
-            ui.state.worlds_mine_only = mine_only;
+            ui.state.room.worlds_mine_only = mine_only;
             match result {
                 Ok(rooms) => {
-                    ui.state.worlds_rooms = rooms
+                    ui.state.room.worlds_rooms = rooms
                         .into_iter()
                         .map(|r| (r.room_id, r.visibility, r.role_hint, r.owner_sub))
                         .collect();
-                    if let Some(sel) = ui.state.worlds_selected.as_ref() {
-                        if !ui.state.worlds_rooms.iter().any(|(id, ..)| id == sel) {
-                            ui.state.worlds_selected = None;
+                    if let Some(sel) = ui.state.room.worlds_selected.as_ref() {
+                        if !ui.state.room.worlds_rooms.iter().any(|(id, ..)| id == sel) {
+                            ui.state.room.worlds_selected = None;
                         }
                     }
                     ui.state.clamp_worlds_catalog_scroll();
-                    ui.state.worlds_status =
-                        format!("{} visible room(s)", ui.state.worlds_rooms.len());
+                    ui.state.room.worlds_status =
+                        format!("{} visible room(s)", ui.state.room.worlds_rooms.len());
                     publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();
                     ui.rebuild();
                 }
                 Err(err) => {
                     // #434: do not keep prior rows after a failed GET (ghost join targets).
-                    ui.state.worlds_rooms.clear();
-                    ui.state.worlds_selected = None;
-                    ui.state.worlds_catalog_scroll = 0;
-                    ui.state.worlds_catalog_scroll_accum = 0.0;
-                    ui.state.worlds_status = format!("Catalog failed: {err}");
+                    ui.state.room.worlds_rooms.clear();
+                    ui.state.room.worlds_selected = None;
+                    ui.state.room.worlds_catalog_scroll = 0;
+                    ui.state.room.worlds_catalog_scroll_accum = 0.0;
+                    ui.state.room.worlds_status = format!("Catalog failed: {err}");
                     publish_worlds_mirror_from_ui(ui, shared);
                     ui.mark_dash_logic_dirty();
                     ui.rebuild();
@@ -334,10 +334,10 @@ fn apply_auth_outcome(
 /// to what the **token's** age tier may hold (minor → `all_ages`). World still gates (x0146).
 fn create_rating_for(ui: &SystemUi, access_token: &str) -> crate::content_rating::ContentRating {
     let tier = crate::jwt_sub::age_tier_unverified(access_token);
-    let panel_open = ui.state.home_create_open
+    let panel_open = ui.state.room.home_create_open
         && ui.state.tab == DashTab::Home
-        && ui.state.shell == OnboardingShell::Dash;
-    resolve_create_rating(panel_open, ui.state.home_content_rating, tier)
+        && ui.state.connection.shell == OnboardingShell::Dash;
+    resolve_create_rating(panel_open, ui.state.room.home_content_rating, tier)
 }
 
 /// Pure core of [`create_rating_for`] (unit-tested).
@@ -363,7 +363,7 @@ pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
         .as_deref()
         .map(crate::jwt_sub::age_tier_unverified)
         .unwrap_or_default();
-    ui.state.home_content_rating = crate::content_rating::ContentRating::AllAges;
+    ui.state.room.home_content_rating = crate::content_rating::ContentRating::AllAges;
     ui.state.apply_viewer_age_tier(tier);
     // Same claim drives the personal-space shield's minor lock (x0152). Unverified here, which
     // is acceptable: a wrong claim can only change this client's own protection preference; the
@@ -378,11 +378,11 @@ pub(super) fn sync_viewer_age_tier(ui: &mut SystemUi, shared: &SharedState) {
 }
 
 fn persist_session_prefs(ui: &SystemUi, shared: &SharedState, username: &str) {
-    let operator = ui.state.operator;
-    let custom_host = ui.state.custom_host.clone();
-    let custom_manual = ui.state.custom_endpoints_manual;
+    let operator = ui.state.connection.operator;
+    let custom_host = ui.state.connection.custom_host.clone();
+    let custom_manual = ui.state.connection.custom_endpoints_manual;
     let custom_ep = ui.state.custom_endpoints();
-    let remember_me = ui.state.home_remember_me;
+    let remember_me = ui.state.connection.home_remember_me;
     let refresh = shared
         .auth
         .lock()
@@ -451,17 +451,17 @@ pub(super) fn auth_login(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
     if auth_job.is_some() {
-        ui.state.home_status = "Auth busy…".into();
+        ui.state.connection.home_status = "Auth busy…".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
     }
-    let identifier = ui.state.home_identifier.clone();
-    let password = ui.state.home_password.clone();
-    let remember = ui.state.home_remember_me;
+    let identifier = ui.state.connection.home_identifier.clone();
+    let password = ui.state.connection.home_password.clone();
+    let remember = ui.state.connection.home_remember_me;
     let auth_url = shared.get_auth_url();
     let shared_job = Arc::clone(shared);
-    ui.state.home_status = "Signing in…".into();
+    ui.state.connection.home_status = "Signing in…".into();
     ui.mark_dash_form_dirty();
     ui.rebuild();
     let (tx, rx) = mpsc::channel();
@@ -520,23 +520,23 @@ pub(super) fn auth_register(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
     if auth_job.is_some() {
-        ui.state.home_status = "Auth busy…".into();
+        ui.state.connection.home_status = "Auth busy…".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
     }
-    let username = ui.state.home_username.clone();
-    let email = ui.state.home_email.clone();
-    let password = ui.state.home_password.clone();
-    let birthday = ui.state.home_birthday.clone();
-    let remember = ui.state.home_remember_me;
-    let tos_agreed = ui.state.home_tos_agreed;
+    let username = ui.state.connection.home_username.clone();
+    let email = ui.state.connection.home_email.clone();
+    let password = ui.state.connection.home_password.clone();
+    let birthday = ui.state.connection.home_birthday.clone();
+    let remember = ui.state.connection.home_remember_me;
+    let tos_agreed = ui.state.connection.home_tos_agreed;
     // Required fields before ToS so empty forms surface field hints first (#527 review).
     // PasswordConfirm mismatch is gated earlier in `home_submit_action` (per-surface confirm).
     if let Some((field, msg)) = register_client_gate(&username, &email, &password, &birthday) {
         ui.state.set_home_field_error(field, msg.clone());
-        ui.state.home_status = msg;
-        let prev_focus = ui.state.home_focus;
+        ui.state.connection.home_status = msg;
+        let prev_focus = ui.state.connection.home_focus;
         ui.state.focus_home_field(field);
         if field.is_secret() {
             ui.maybe_enter_secret_focus(prev_focus);
@@ -547,7 +547,7 @@ pub(super) fn auth_register(
     }
     if !tos_agreed {
         ui.state.clear_home_field_error();
-        ui.state.home_status = "Agree to the Terms of Service to register".into();
+        ui.state.connection.home_status = "Agree to the Terms of Service to register".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
@@ -555,7 +555,7 @@ pub(super) fn auth_register(
     ui.state.clear_home_field_error();
     let auth_url = shared.get_auth_url();
     let shared_job = Arc::clone(shared);
-    ui.state.home_status = "Creating account…".into();
+    ui.state.connection.home_status = "Creating account…".into();
     ui.mark_dash_form_dirty();
     ui.rebuild();
     let (tx, rx) = mpsc::channel();
@@ -692,7 +692,7 @@ fn apply_register_field_error(ui: &mut SystemUi, message: &str, field_key: Optio
     });
     if let Some(field) = field {
         ui.state.set_home_field_error(field, hint);
-        let prev_focus = ui.state.home_focus;
+        let prev_focus = ui.state.connection.home_focus;
         ui.state.focus_home_field(field);
         if field.is_secret() {
             ui.maybe_enter_secret_focus(prev_focus);
@@ -731,11 +731,11 @@ pub(super) fn auth_logout(
     shared.voice.on_sign_out();
     let key = operator_prefs::clear_session_rmw();
     operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
-    ui.state.home_logged_in_as = None;
-    ui.state.tos_reconsent = None;
-    ui.state.home_create_open = false;
-    ui.state.shell = OnboardingShell::Step1Operator;
-    ui.state.home_status = "Signed out — choose where to connect".into();
+    ui.state.connection.home_logged_in_as = None;
+    ui.state.room.tos_reconsent = None;
+    ui.state.room.home_create_open = false;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.home_status = "Signed out — choose where to connect".into();
     ui.state.tab = DashTab::Home;
     ui.state.reload_connection_profiles();
     ui.mark_dash_logic_dirty();
@@ -757,28 +757,29 @@ pub(super) fn start_session(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
     if !ui.state.server_operator {
-        ui.state.home_status = "Enable Server Operator in Settings to start a host".into();
+        ui.state.connection.home_status =
+            "Enable Server Operator in Settings to start a host".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
     }
     if auth_job.is_some() {
-        ui.state.home_status = "Auth busy…".into();
+        ui.state.connection.home_status = "Auth busy…".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
     }
     // Create panel must not reuse an existing room (e.g. `local`) — that keeps
     // prior take-out/despawn scene. Mint once more if the field was never refreshed.
-    if ui.state.home_create_open {
-        let cur = ui.state.home_room_id.trim();
+    if ui.state.room.home_create_open {
+        let cur = ui.state.room.home_room_id.trim();
         if cur.is_empty() || cur.eq_ignore_ascii_case("local") {
-            ui.state.home_room_id = crate::system_ui::fresh_create_room_id();
+            ui.state.room.home_room_id = crate::system_ui::fresh_create_room_id();
         }
     }
-    let room = ui.state.home_room_id.trim().to_string();
+    let room = ui.state.room.home_room_id.trim().to_string();
     if room.is_empty() {
-        ui.state.home_status =
+        ui.state.connection.home_status =
             "Set room_id before Start (Settings Advanced or create panel)".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
@@ -792,7 +793,7 @@ pub(super) fn start_session(
         .map(|g| (g.access_token.clone(), g.access_expires_in_remaining()))
         .unwrap_or((None, None));
     let Some(access) = access else {
-        ui.state.home_status = "Sign in before starting a session".into();
+        ui.state.connection.home_status = "Sign in before starting a session".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
@@ -801,8 +802,8 @@ pub(super) fn start_session(
     leave_room(shared, zenoh);
     clear_worlds_session_shell(ui);
     shared.set_room_id(Arc::<str>::from(room.as_str()));
-    ui.state.home_room_id = room;
-    let level = ui.state.home_access_level;
+    ui.state.room.home_room_id = room;
+    let level = ui.state.room.home_access_level;
     let rating = create_rating_for(ui, &access);
     let shared_job = Arc::clone(shared);
     begin_enter_ui(
@@ -931,14 +932,14 @@ pub(super) fn join_room(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
     if auth_job.is_some() {
-        ui.state.home_status = "Auth busy…".into();
+        ui.state.connection.home_status = "Auth busy…".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
     }
-    let room = ui.state.home_room_id.trim().to_string();
+    let room = ui.state.room.home_room_id.trim().to_string();
     if room.is_empty() {
-        ui.state.home_status = "Set room_id before Join (Settings Advanced)".into();
+        ui.state.connection.home_status = "Set room_id before Join (Settings Advanced)".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
@@ -946,7 +947,7 @@ pub(super) fn join_room(
     // Auth gate before Leave (same order as Worlds Join/Host).
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let Some(access) = access else {
-        ui.state.home_status = "Sign in before joining".into();
+        ui.state.connection.home_status = "Sign in before joining".into();
         ui.mark_dash_form_dirty();
         ui.rebuild();
         return;
@@ -954,6 +955,7 @@ pub(super) fn join_room(
     // Owner Rescue CTA only if catalog already marked this room as ours.
     let catalog_role = ui
         .state
+        .room
         .worlds_rooms
         .iter()
         .find(|(id, _, _, _)| id == &room)
@@ -965,7 +967,7 @@ pub(super) fn join_room(
     leave_room(shared, zenoh);
     clear_worlds_session_shell(ui);
     shared.set_room_id(Arc::<str>::from(room.as_str()));
-    ui.state.home_room_id = room;
+    ui.state.room.home_room_id = room;
     let shared_job = Arc::clone(shared);
     let tip = if ownership_unknown {
         "Joining… (Refresh catalog if you need Host Rescue as owner)"
@@ -1018,36 +1020,37 @@ pub(super) fn worlds_join_guest(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
     if auth_job.is_some() {
-        ui.state.worlds_status = "Auth busy…".into();
+        ui.state.room.worlds_status = "Auth busy…".into();
         ui.rebuild();
         return;
     }
-    let Some(room_id) = ui.state.worlds_selected.clone() else {
-        ui.state.worlds_status = "Select a room first".into();
+    let Some(room_id) = ui.state.room.worlds_selected.clone() else {
+        ui.state.room.worlds_status = "Select a room first".into();
         ui.rebuild();
         return;
     };
     let Some((_, _, role_hint, _)) = ui
         .state
+        .room
         .worlds_rooms
         .iter()
         .find(|(id, ..)| id == &room_id)
         .cloned()
     else {
-        ui.state.worlds_status = "Select a room first".into();
+        ui.state.room.worlds_status = "Select a room first".into();
         ui.rebuild();
         return;
     };
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let Some(access) = access else {
-        ui.state.worlds_status = "Sign in before joining".into();
+        ui.state.room.worlds_status = "Sign in before joining".into();
         ui.rebuild();
         return;
     };
     let can_host_rescue_on_ok = role_hint == "owner";
     leave_room(shared, zenoh);
     shared.set_room_id(Arc::<str>::from(room_id.as_str()));
-    ui.state.home_room_id = room_id;
+    ui.state.room.home_room_id = room_id;
     // Only set can_host_rescue after successful join (see AuthJobOutcome::JoinRoom).
     clear_worlds_session_shell(ui);
     let shared_job = Arc::clone(shared);
@@ -1096,24 +1099,25 @@ pub(super) fn worlds_host_room(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
     if !ui.state.server_operator {
-        ui.state.worlds_status = "Enable Server Operator in Settings to host".into();
+        ui.state.room.worlds_status = "Enable Server Operator in Settings to host".into();
         ui.rebuild();
         return;
     }
     let room_id = match ui
         .state
+        .room
         .worlds_selected
         .as_ref()
-        .and_then(|sel| ui.state.worlds_rooms.iter().find(|(id, ..)| id == sel))
+        .and_then(|sel| ui.state.room.worlds_rooms.iter().find(|(id, ..)| id == sel))
     {
         Some((id, _, role, _)) if role == "owner" => id.clone(),
         Some(_) => {
-            ui.state.worlds_status = "Only the owner can host this room".into();
+            ui.state.room.worlds_status = "Only the owner can host this room".into();
             ui.rebuild();
             return;
         }
         None => {
-            ui.state.worlds_status = "Select a room to host".into();
+            ui.state.room.worlds_status = "Select a room to host".into();
             ui.rebuild();
             return;
         }
@@ -1130,23 +1134,23 @@ pub(super) fn worlds_host_rescue(
 ) {
     // Ignore catalog selection — always the actually joined room.
     if !ui.state.server_operator {
-        ui.state.worlds_status = "Enable Server Operator in Settings to host this room".into();
+        ui.state.room.worlds_status = "Enable Server Operator in Settings to host this room".into();
         ui.rebuild();
         return;
     }
     // Prefer accept when local is the nominated candidate (even if also owner).
-    let kind = if ui.state.worlds_nominated_host {
+    let kind = if ui.state.room.worlds_nominated_host {
         HostStartKind::Nominated
-    } else if ui.state.worlds_can_host_rescue {
+    } else if ui.state.room.worlds_can_host_rescue {
         HostStartKind::Owner
     } else {
-        ui.state.worlds_status = "Not allowed to host this room".into();
+        ui.state.room.worlds_status = "Not allowed to host this room".into();
         ui.rebuild();
         return;
     };
     let room_id = shared.get_room_id().to_string();
     if room_id.is_empty() {
-        ui.state.worlds_status = "Not in a room to host".into();
+        ui.state.room.worlds_status = "Not in a room to host".into();
         ui.rebuild();
         return;
     }
@@ -1161,18 +1165,18 @@ pub(super) fn worlds_takeover(
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
     if !ui.state.server_operator {
-        ui.state.worlds_status = "Enable Server Operator in Settings to take over host".into();
+        ui.state.room.worlds_status = "Enable Server Operator in Settings to take over host".into();
         ui.rebuild();
         return;
     }
-    if !ui.state.worlds_can_takeover {
-        ui.state.worlds_status = "Takeover unavailable (session still active)".into();
+    if !ui.state.room.worlds_can_takeover {
+        ui.state.room.worlds_status = "Takeover unavailable (session still active)".into();
         ui.rebuild();
         return;
     }
     let room_id = shared.get_room_id().to_string();
     if room_id.is_empty() {
-        ui.state.worlds_status = "Not in a room to take over".into();
+        ui.state.room.worlds_status = "Not in a room to take over".into();
         ui.rebuild();
         return;
     }
@@ -1197,7 +1201,7 @@ pub(super) fn worlds_leave(
     // Invalidate in-flight Join/Host so Leave status is not overwritten by Auth busy.
     // #434: after Leave, re-fetch catalog (auth_job is free post-discard) so kicked /
     // ended rooms do not linger as joinable rows. Brief Auth busy is preferred over ghosts.
-    let aborting_enter = ui.state.session_enter_active && !ui.state.worlds_in_room;
+    let aborting_enter = ui.state.room.session_enter_active && !ui.state.room.worlds_in_room;
     let local_host = shared.host_supervisor.owns_local_host();
     discard_auth_job(ui, shared, auth_job);
     room_bind.clear();
@@ -1212,7 +1216,7 @@ pub(super) fn worlds_leave(
         stop_supervised_host(shared);
     }
     clear_worlds_session_shell(ui);
-    ui.state.home_status = if aborting_enter {
+    ui.state.connection.home_status = if aborting_enter {
         "Enter cancelled — back to Main hub".into()
     } else if local_host {
         "Left as host — session dormant".into()
@@ -1220,7 +1224,7 @@ pub(super) fn worlds_leave(
         "Left session — back to Main hub".into()
     };
     ui.state.tab = DashTab::Home;
-    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.connection.shell = OnboardingShell::MainHub;
     ui.state.main_hub_tab = MainHubTab::Participation;
     ui.mark_dash_chrome_dirty();
     // Clear stale rows immediately, then replace via GET (status set by refresh helper).
@@ -1240,7 +1244,7 @@ pub(super) fn worlds_rejoin(
     let room_id = shared.get_room_id().to_string();
     let (access, restore_host_inventory) = {
         let Ok(auth) = shared.auth.lock() else {
-            ui.state.worlds_status = "Rejoin failed: auth lock".into();
+            ui.state.room.worlds_status = "Rejoin failed: auth lock".into();
             ui.rebuild();
             return;
         };
@@ -1251,17 +1255,17 @@ pub(super) fn worlds_rejoin(
     leave_room(shared, zenoh);
     clear_worlds_session_shell(ui);
     let Some(access) = access else {
-        ui.state.worlds_status = "Rejoin failed: not signed in".into();
+        ui.state.room.worlds_status = "Rejoin failed: not signed in".into();
         ui.state.tab = DashTab::Home;
-        ui.state.shell = OnboardingShell::MainHub;
+        ui.state.connection.shell = OnboardingShell::MainHub;
         ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
         ui.rebuild();
         return;
     };
     if room_id.is_empty() {
-        ui.state.worlds_status = "Rejoin failed: no room".into();
+        ui.state.room.worlds_status = "Rejoin failed: no room".into();
         ui.state.tab = DashTab::Home;
-        ui.state.shell = OnboardingShell::MainHub;
+        ui.state.connection.shell = OnboardingShell::MainHub;
         ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
         ui.rebuild();
         return;
@@ -1291,7 +1295,7 @@ pub(super) fn worlds_rejoin(
             can_host_rescue_on_ok: false,
         },
     );
-    ui.state.worlds_key_stale = false;
+    ui.state.room.worlds_key_stale = false;
     ui.mark_dash_chrome_dirty();
     ui.rebuild();
 }
@@ -1311,12 +1315,12 @@ pub(super) fn tick_worlds_session_ui(
     // x00d5: pending grace → hard KeyStale even when no wire sample arrives.
     let _ = shared.poll_pending_room_aead_grace();
     let stale = shared.key_stale();
-    if ui.state.worlds_key_stale != stale {
-        ui.state.worlds_key_stale = stale;
+    if ui.state.room.worlds_key_stale != stale {
+        ui.state.room.worlds_key_stale = stale;
         if stale {
-            ui.state.worlds_status = "Room updated — reconnect required".into();
+            ui.state.room.worlds_status = "Room updated — reconnect required".into();
             ui.state.tab = DashTab::Home;
-            ui.state.shell = OnboardingShell::Dash;
+            ui.state.connection.shell = OnboardingShell::Dash;
             ui.state.open = true;
         }
         dirty = true;
@@ -1328,18 +1332,19 @@ pub(super) fn tick_worlds_session_ui(
         dirty = true;
     }
     if let Some(t) = tick {
-        if ui.state.worlds_seen_frame_tick != Some(t) {
-            ui.state.worlds_seen_frame_tick = Some(t);
-            ui.state.worlds_last_frame_at = Some(now);
-            if ui.state.worlds_waiting_host || ui.state.session_enter_active {
-                ui.state.worlds_waiting_host = false;
-                ui.state.worlds_host_disconnect = false;
+        if ui.state.room.worlds_seen_frame_tick != Some(t) {
+            ui.state.room.worlds_seen_frame_tick = Some(t);
+            ui.state.room.worlds_last_frame_at = Some(now);
+            if ui.state.room.worlds_waiting_host || ui.state.room.session_enter_active {
+                ui.state.room.worlds_waiting_host = false;
+                ui.state.room.worlds_host_disconnect = false;
                 // Last enter-time status write (modal still up) — fold then end (#330).
                 ui.state
                     .set_enter_time_status("Live — host frames arriving");
-                if ui.state.session_enter_active {
+                if ui.state.room.session_enter_active {
                     let waited = ui
                         .state
+                        .room
                         .session_enter_wait_since
                         .map(|t0| now.duration_since(t0).as_secs())
                         .unwrap_or(0);
@@ -1349,7 +1354,7 @@ pub(super) fn tick_worlds_session_ui(
                     ));
                     // Enter opened the dash; dismiss only if the user did not Esc/Menu
                     // toggle in the meantime (#446).
-                    let close_dash = ui.state.session_enter_close_dash_on_live;
+                    let close_dash = ui.state.room.session_enter_close_dash_on_live;
                     ui.state.end_session_enter();
                     if close_dash {
                         ui.state.open = false;
@@ -1362,21 +1367,21 @@ pub(super) fn tick_worlds_session_ui(
     // Live stall / recovery: host skips empty Frame deltas without advancing
     // net_tick (x0024). Presence/Manifest keepalive must count as alive.
     const FRAME_STALL: std::time::Duration = std::time::Duration::from_secs(10);
-    if ui.state.worlds_waiting_host
-        && ui.state.worlds_host_disconnect
+    if ui.state.room.worlds_waiting_host
+        && ui.state.room.worlds_host_disconnect
         && shared
             .last_host_alive_at()
             .is_some_and(|at| now.duration_since(at) < FRAME_STALL)
     {
-        ui.state.worlds_waiting_host = false;
-        ui.state.worlds_host_disconnect = false;
-        ui.state.worlds_status = "Live — host signals arriving".into();
-        ui.state.home_status = "Live — host signals arriving".into();
+        ui.state.room.worlds_waiting_host = false;
+        ui.state.room.worlds_host_disconnect = false;
+        ui.state.room.worlds_status = "Live — host signals arriving".into();
+        ui.state.connection.home_status = "Live — host signals arriving".into();
         dirty = true;
     }
-    if ui.state.worlds_in_room
-        && !ui.state.worlds_waiting_host
-        && ui.state.worlds_seen_frame_tick.is_some()
+    if ui.state.room.worlds_in_room
+        && !ui.state.room.worlds_waiting_host
+        && ui.state.room.worlds_seen_frame_tick.is_some()
         && shared
             .last_host_alive_at()
             .is_some_and(|at| now.duration_since(at) > FRAME_STALL)
@@ -1388,11 +1393,11 @@ pub(super) fn tick_worlds_session_ui(
             "Host connection lost: no accepted Frame/Presence/Manifest for >{stall_secs}s; requesting Intent+liveliness rebind"
         );
         shared.request_intent_rebind("host alive stall");
-        ui.state.worlds_waiting_host = true;
-        ui.state.worlds_host_disconnect = true;
+        ui.state.room.worlds_waiting_host = true;
+        ui.state.room.worlds_host_disconnect = true;
         // Single canonical copy (#525); Room body paints it — status mirrors for Settings.
-        ui.state.worlds_status = HOST_CONNECTION_LOST_MSG.into();
-        ui.state.home_status = HOST_CONNECTION_LOST_MSG.into();
+        ui.state.room.worlds_status = HOST_CONNECTION_LOST_MSG.into();
+        ui.state.connection.home_status = HOST_CONNECTION_LOST_MSG.into();
         // Inventory is Live-only (x007f): stall → Waiting opens Room so
         // Leave / host CTA stay reachable (x00b6). Settings may stay.
         if matches!(
@@ -1402,7 +1407,7 @@ pub(super) fn tick_worlds_session_ui(
             ui.state.tab = DashTab::Room;
             ui.state.room_sub_tab = crate::system_ui::RoomSubTab::Settings;
         }
-        ui.state.shell = OnboardingShell::Dash;
+        ui.state.connection.shell = OnboardingShell::Dash;
         ui.state.open = true;
         dirty = true;
     }
@@ -1439,7 +1444,7 @@ fn begin_enter_ui(ui: &mut SystemUi, title: &str, first_log: &str) {
     ui.state.mirror_session_enter_title_to_status();
     ui.state.open = true;
     ui.state.tab = DashTab::Home;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.mark_dash_chrome_dirty();
     ui.rebuild();
 }
@@ -1447,21 +1452,21 @@ fn begin_enter_ui(ui: &mut SystemUi, title: &str, first_log: &str) {
 /// While enter overlay waits for first Frame: Manifest detection + elapsed heartbeats.
 /// Returns true when UI was updated (caller should rebuild).
 fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> bool {
-    if !ui.state.session_enter_active || !ui.state.worlds_in_room {
+    if !ui.state.room.session_enter_active || !ui.state.room.worlds_in_room {
         return false;
     }
     let now = std::time::Instant::now();
     let mut dirty = false;
 
-    if ui.state.session_enter_wait_since.is_none() {
-        ui.state.session_enter_wait_since = Some(now);
+    if ui.state.room.session_enter_wait_since.is_none() {
+        ui.state.room.session_enter_wait_since = Some(now);
     }
 
     // Manifest accepted before first Frame (host seal/publish often dominates wait).
-    if !ui.state.session_enter_seen_manifest {
+    if !ui.state.room.session_enter_seen_manifest {
         if let Ok(guard) = shared.manifest_gen_rev.lock() {
             if let Some(gr) = *guard {
-                ui.state.session_enter_seen_manifest = true;
+                ui.state.room.session_enter_seen_manifest = true;
                 // Typographic punct OK here — fold runs in apply / status helper (#330).
                 ui.state.apply_session_enter_progress(
                     0.96,
@@ -1471,7 +1476,7 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
                         gr.host_generation, gr.revision
                     ),
                 );
-                ui.state.session_enter_last_detail_at = Some(now);
+                ui.state.room.session_enter_last_detail_at = Some(now);
                 // Distinct from modal title; still enter-time status → fold (#330).
                 ui.state
                     .set_enter_time_status("Manifest received — waiting for Frame…");
@@ -1483,13 +1488,15 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
     const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(2);
     let due = ui
         .state
+        .room
         .session_enter_last_detail_at
         .map(|t| now.duration_since(t) >= HEARTBEAT)
         .unwrap_or(true);
     if due {
-        ui.state.session_enter_last_detail_at = Some(now);
+        ui.state.room.session_enter_last_detail_at = Some(now);
         let elapsed = ui
             .state
+            .room
             .session_enter_wait_since
             .map(|t| now.duration_since(t).as_secs())
             .unwrap_or(0);
@@ -1497,7 +1504,7 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
             .room_bus_started
             .load(std::sync::atomic::Ordering::SeqCst);
         let host_key = shared.host_pub.lock().ok().is_some_and(|g| g.is_some());
-        let phase = if ui.state.session_enter_seen_manifest {
+        let phase = if ui.state.room.session_enter_seen_manifest {
             "host Frame not yet applied (tick)"
         } else if host_key {
             "host_pub set; Manifest watermark pending"
@@ -1508,7 +1515,7 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
         };
         ui.state
             .push_session_enter_log(format!("{elapsed}s — {phase}"));
-        if !ui.state.session_enter_seen_manifest {
+        if !ui.state.room.session_enter_seen_manifest {
             ui.state.set_session_enter_progress(0.92);
             // Title only — do not mirror. Bus-bind / Manifest distinct status stays
             // until set_enter_time_status or first Frame (#330).
@@ -1523,21 +1530,21 @@ fn poll_session_enter_wait_details(ui: &mut SystemUi, shared: &SharedState) -> b
 
 /// Clear Worlds in-room / Waiting / stall / enter state (Leave, Logout, failed join/host).
 pub(super) fn clear_worlds_session_shell(ui: &mut SystemUi) {
-    ui.state.worlds_waiting_host = false;
-    ui.state.worlds_host_disconnect = false;
-    ui.state.worlds_can_host_rescue = false;
-    ui.state.worlds_can_takeover = false;
-    ui.state.worlds_nominated_host = false;
-    ui.state.worlds_session_poll_at = None;
-    ui.state.worlds_seen_frame_tick = None;
-    ui.state.worlds_last_frame_at = None;
-    ui.state.worlds_in_room = false;
-    ui.state.worlds_key_stale = false;
+    ui.state.room.worlds_waiting_host = false;
+    ui.state.room.worlds_host_disconnect = false;
+    ui.state.room.worlds_can_host_rescue = false;
+    ui.state.room.worlds_can_takeover = false;
+    ui.state.room.worlds_nominated_host = false;
+    ui.state.room.worlds_session_poll_at = None;
+    ui.state.room.worlds_seen_frame_tick = None;
+    ui.state.room.worlds_last_frame_at = None;
+    ui.state.room.worlds_in_room = false;
+    ui.state.room.worlds_key_stale = false;
     ui.state.room_save_enabled = false;
     ui.state.room_save_status.clear();
     ui.state.end_session_enter();
     // Drop peer bit so Leave/Logout can push in_session=false (XR Inventory unblocks).
-    ui.state.in_session_peer = false;
+    ui.state.room.in_session_peer = false;
     // Room tab is in-session only (x00b6).
     if ui.state.tab == DashTab::Room {
         ui.state.tab = DashTab::Home;
@@ -1549,11 +1556,11 @@ pub(super) fn clear_worlds_session_shell(ui: &mut SystemUi) {
 /// Drop catalog + selection (logout / XR leave). Does not touch session shell flags.
 /// Publishes an empty [`WorldsMirror`] so XR drops stale rows (x0124).
 pub(super) fn clear_worlds_catalog(ui: &mut SystemUi, shared: &SharedState) {
-    ui.state.worlds_rooms.clear();
-    ui.state.worlds_selected = None;
-    ui.state.worlds_catalog_scroll = 0;
-    ui.state.worlds_catalog_scroll_accum = 0.0;
-    ui.state.worlds_status.clear();
+    ui.state.room.worlds_rooms.clear();
+    ui.state.room.worlds_selected = None;
+    ui.state.room.worlds_catalog_scroll = 0;
+    ui.state.room.worlds_catalog_scroll_accum = 0.0;
+    ui.state.room.worlds_status.clear();
     publish_worlds_mirror_from_ui(ui, shared);
 }
 
@@ -1567,7 +1574,7 @@ fn prepare_worlds_peer_ui(
     use crate::system_ui::UiAction;
     match req {
         WorldsPeerRequest::Refresh { mine_only } => {
-            ui.state.worlds_mine_only = *mine_only;
+            ui.state.room.worlds_mine_only = *mine_only;
             ui.state.main_hub_tab = if *mine_only {
                 MainHubTab::Organizing
             } else {
@@ -1578,30 +1585,44 @@ fn prepare_worlds_peer_ui(
         WorldsPeerRequest::JoinRoom => Some(UiAction::JoinRoom),
         WorldsPeerRequest::JoinGuest { room_id } => {
             if room_id.trim().is_empty() {
-                ui.state.worlds_status = "Select a room first".into();
+                ui.state.room.worlds_status = "Select a room first".into();
                 ui.rebuild();
                 return None;
             }
-            if !ui.state.worlds_rooms.iter().any(|(id, ..)| id == room_id) {
-                ui.state.worlds_status = "Select a room first (refresh catalog if empty)".into();
+            if !ui
+                .state
+                .room
+                .worlds_rooms
+                .iter()
+                .any(|(id, ..)| id == room_id)
+            {
+                ui.state.room.worlds_status =
+                    "Select a room first (refresh catalog if empty)".into();
                 ui.rebuild();
                 return None;
             }
-            ui.state.worlds_selected = Some(room_id.clone());
+            ui.state.room.worlds_selected = Some(room_id.clone());
             Some(UiAction::WorldsJoinGuest)
         }
         WorldsPeerRequest::HostRoom { room_id } => {
             if room_id.trim().is_empty() {
-                ui.state.worlds_status = "Select a room to host".into();
+                ui.state.room.worlds_status = "Select a room to host".into();
                 ui.rebuild();
                 return None;
             }
-            if !ui.state.worlds_rooms.iter().any(|(id, ..)| id == room_id) {
-                ui.state.worlds_status = "Select a room to host (refresh catalog if empty)".into();
+            if !ui
+                .state
+                .room
+                .worlds_rooms
+                .iter()
+                .any(|(id, ..)| id == room_id)
+            {
+                ui.state.room.worlds_status =
+                    "Select a room to host (refresh catalog if empty)".into();
                 ui.rebuild();
                 return None;
             }
-            ui.state.worlds_selected = Some(room_id.clone());
+            ui.state.room.worlds_selected = Some(room_id.clone());
             Some(UiAction::WorldsHostRoom)
         }
         WorldsPeerRequest::Takeover => Some(UiAction::WorldsTakeover),
@@ -1701,7 +1722,7 @@ fn kick_waiting_host_session_poll(
     job: &mut Option<Receiver<WaitingSessionSnapshot>>,
     now: std::time::Instant,
 ) {
-    if !ui.state.worlds_in_room || !ui.state.worlds_waiting_host {
+    if !ui.state.room.worlds_in_room || !ui.state.room.worlds_waiting_host {
         *job = None;
         return;
     }
@@ -1714,6 +1735,7 @@ fn kick_waiting_host_session_poll(
     const PERIOD: std::time::Duration = std::time::Duration::from_secs(3);
     if ui
         .state
+        .room
         .worlds_session_poll_at
         .is_some_and(|t| now.duration_since(t) < PERIOD)
     {
@@ -1728,7 +1750,7 @@ fn kick_waiting_host_session_poll(
     if room_id.is_empty() {
         return;
     }
-    ui.state.worlds_session_poll_at = Some(now);
+    ui.state.room.worlds_session_poll_at = Some(now);
     let world_url = shared.get_world_url();
     let (tx, rx) = mpsc::channel();
     *job = Some(rx);
@@ -1762,24 +1784,24 @@ fn apply_waiting_host_session_poll(
         Ok(snap) => {
             *job = None;
             if shared.host_supervisor.owns_local_host()
-                || !ui.state.worlds_in_room
-                || !ui.state.worlds_waiting_host
+                || !ui.state.room.worlds_in_room
+                || !ui.state.room.worlds_waiting_host
             {
                 return (false, false);
             }
             let mut dirty = false;
-            if ui.state.worlds_nominated_host != snap.nominated {
-                ui.state.worlds_nominated_host = snap.nominated;
+            if ui.state.room.worlds_nominated_host != snap.nominated {
+                ui.state.room.worlds_nominated_host = snap.nominated;
                 dirty = true;
             }
-            if ui.state.worlds_can_takeover != snap.can_takeover {
-                ui.state.worlds_can_takeover = snap.can_takeover;
+            if ui.state.room.worlds_can_takeover != snap.can_takeover {
+                ui.state.room.worlds_can_takeover = snap.can_takeover;
                 dirty = true;
             }
             let auto_start =
                 snap.auto_start && snap.nominated && !shared.host_supervisor.owns_local_host();
             if auto_start {
-                ui.state.worlds_status = "Nominated as host — starting local host…".into();
+                ui.state.room.worlds_status = "Nominated as host — starting local host…".into();
                 dirty = true;
             }
             (dirty, auto_start)
@@ -1890,23 +1912,23 @@ fn is_host_authority_conflict(err: &str) -> bool {
 
 fn apply_host_authority_conflict(ui: &mut SystemUi, shared: &SharedState, err: &str) {
     stop_supervised_host(shared);
-    ui.state.worlds_nominated_host = false;
+    ui.state.room.worlds_nominated_host = false;
     // Stay in-room Waiting when already joined; otherwise clear enter shell only.
     // Do not invent Takeover CTA — pending candidate still yields server 409 until poll.
-    if ui.state.worlds_in_room {
-        ui.state.worlds_waiting_host = true;
-        ui.state.worlds_can_takeover = false;
-        ui.state.worlds_can_host_rescue = false;
-        ui.state.session_enter_active = false;
-        ui.state.session_enter_close_dash_on_live = false;
-        ui.state.home_status =
+    if ui.state.room.worlds_in_room {
+        ui.state.room.worlds_waiting_host = true;
+        ui.state.room.worlds_can_takeover = false;
+        ui.state.room.worlds_can_host_rescue = false;
+        ui.state.room.session_enter_active = false;
+        ui.state.room.session_enter_close_dash_on_live = false;
+        ui.state.connection.home_status =
             "Host claim lost (409) — waiting; Takeover when dormant (no re-login)".into();
-        ui.state.worlds_status = ui.state.home_status.clone();
+        ui.state.room.worlds_status = ui.state.connection.home_status.clone();
     } else {
         clear_worlds_session_shell(ui);
-        ui.state.home_status =
+        ui.state.connection.home_status =
             "Host claim lost (409) — another host holds the room (no re-login)".into();
-        ui.state.worlds_status = ui.state.home_status.clone();
+        ui.state.room.worlds_status = ui.state.connection.home_status.clone();
     }
     log::warn!("host authority conflict (session kept): {err}");
 }
@@ -1948,30 +1970,30 @@ pub(super) fn complete_pending_room_bind(
     match bind_room_after_join(shared, zenoh) {
         Ok(()) => match pending.success {
             PendingBindSuccess::StartGuestNotOwner { wanted } => {
-                ui.state.home_create_open = false;
+                ui.state.room.home_create_open = false;
                 // Enter modal still up until first Frame — fold enter-time status (#330).
                 ui.state.set_enter_time_status(format!(
                     "Joined as guest (not owner) — waiting for host (wanted {wanted})"
                 ));
-                ui.state.worlds_waiting_host = true;
-                ui.state.worlds_host_disconnect = false;
-                ui.state.worlds_can_host_rescue = false;
-                ui.state.worlds_can_takeover = false;
-                ui.state.worlds_nominated_host = false;
-                ui.state.worlds_seen_frame_tick = None;
-                ui.state.worlds_last_frame_at = None;
-                ui.state.worlds_in_room = true;
+                ui.state.room.worlds_waiting_host = true;
+                ui.state.room.worlds_host_disconnect = false;
+                ui.state.room.worlds_can_host_rescue = false;
+                ui.state.room.worlds_can_takeover = false;
+                ui.state.room.worlds_nominated_host = false;
+                ui.state.room.worlds_seen_frame_tick = None;
+                ui.state.room.worlds_last_frame_at = None;
+                ui.state.room.worlds_in_room = true;
                 ui.state.mark_session_enter_bus_bound();
                 ui.state.push_session_enter_log(
                     "Joined existing room as guest — waiting Manifest then Frame",
                 );
                 ui.state.open = true;
                 ui.state.tab = DashTab::Home;
-                ui.state.shell = OnboardingShell::Dash;
+                ui.state.connection.shell = OnboardingShell::Dash;
                 log::info!("start session joined existing as guest (wanted {wanted})");
             }
             PendingBindSuccess::Host { name, wanted } => {
-                ui.state.home_create_open = false;
+                ui.state.room.home_create_open = false;
                 let mut status = if name.is_empty() {
                     format!("Hosting — waiting for first frame ({wanted})")
                 } else {
@@ -1987,19 +2009,19 @@ pub(super) fn complete_pending_room_bind(
                     publish_inventory_mirror_from_ui(ui, shared);
                 }
                 ui.state.set_enter_time_status(status);
-                ui.state.worlds_waiting_host = true;
-                ui.state.worlds_host_disconnect = false;
-                ui.state.worlds_can_host_rescue = true;
-                ui.state.worlds_seen_frame_tick = None;
-                ui.state.worlds_last_frame_at = None;
-                ui.state.worlds_in_room = true;
+                ui.state.room.worlds_waiting_host = true;
+                ui.state.room.worlds_host_disconnect = false;
+                ui.state.room.worlds_can_host_rescue = true;
+                ui.state.room.worlds_seen_frame_tick = None;
+                ui.state.room.worlds_last_frame_at = None;
+                ui.state.room.worlds_in_room = true;
                 ui.state.mark_session_enter_bus_bound();
                 ui.state.push_session_enter_log(
                     "Local host joined — next: Manifest seal/publish, then Frame",
                 );
                 ui.state.open = true;
                 ui.state.tab = DashTab::Home;
-                ui.state.shell = OnboardingShell::Dash;
+                ui.state.connection.shell = OnboardingShell::Dash;
                 log::info!("start/host session ok; local host up; wanted={wanted}");
             }
             PendingBindSuccess::Join {
@@ -2008,17 +2030,17 @@ pub(super) fn complete_pending_room_bind(
                 can_host_rescue,
                 enter_log_detail,
             } => {
-                ui.state.home_create_open = false;
+                ui.state.room.home_create_open = false;
                 ui.state.set_enter_time_status(ok_status);
-                ui.state.worlds_host_disconnect = false;
-                ui.state.worlds_seen_frame_tick = None;
-                ui.state.worlds_last_frame_at = None;
-                ui.state.worlds_can_host_rescue = can_host_rescue;
-                ui.state.worlds_in_room = true;
-                ui.state.home_room_id = shared.get_room_id().to_string();
-                ui.state.worlds_waiting_host = true;
+                ui.state.room.worlds_host_disconnect = false;
+                ui.state.room.worlds_seen_frame_tick = None;
+                ui.state.room.worlds_last_frame_at = None;
+                ui.state.room.worlds_can_host_rescue = can_host_rescue;
+                ui.state.room.worlds_in_room = true;
+                ui.state.room.home_room_id = shared.get_room_id().to_string();
+                ui.state.room.worlds_waiting_host = true;
                 ui.state.tab = DashTab::Home;
-                ui.state.shell = OnboardingShell::Dash;
+                ui.state.connection.shell = OnboardingShell::Dash;
                 ui.state.open = true;
                 ui.state.mark_session_enter_bus_bound();
                 ui.state.push_session_enter_log(enter_log_detail);
@@ -2030,7 +2052,7 @@ pub(super) fn complete_pending_room_bind(
                 stop_supervised_host(shared);
             }
             clear_worlds_session_shell(ui);
-            ui.state.home_status = format!("Joined but room bus failed: {err:#}");
+            ui.state.connection.home_status = format!("Joined but room bus failed: {err:#}");
             log::warn!("room bus after join/start failed: {err:#}");
             // #434: session aborted — drop stale catalog rows via fresh GET.
             clear_worlds_catalog(ui, shared);
@@ -2062,8 +2084,8 @@ fn apply_start_session_result(
     visibility: Result<world_api::VisibilityEnsure, String>,
     join: Result<(), String>,
 ) {
-    let wanted = ui.state.home_access_level.as_str();
-    let name = resolve_session_name(&ui.state.home_session_name);
+    let wanted = ui.state.room.home_access_level.as_str();
+    let name = resolve_session_name(&ui.state.room.home_session_name);
     match (&visibility, join) {
         (Ok(world_api::VisibilityEnsure::Applied), Ok(())) => {
             schedule_binding_room_bus(
@@ -2096,13 +2118,13 @@ fn apply_start_session_result(
         }
         (vis, Err(err)) => {
             // x00a1: accept/claim failure must drop nominated so Waiting does not auto-retry forever.
-            ui.state.worlds_nominated_host = false;
+            ui.state.room.worlds_nominated_host = false;
             if is_host_authority_conflict(&err) {
                 apply_host_authority_conflict(ui, shared, &err);
             } else {
                 stop_supervised_host(shared);
                 clear_worlds_session_shell(ui);
-                ui.state.home_status = match vis {
+                ui.state.connection.home_status = match vis {
                     Ok(world_api::VisibilityEnsure::Applied) => {
                         format!("Access level applied ({wanted}) but join failed: {err}")
                     }
@@ -2113,7 +2135,7 @@ fn apply_start_session_result(
                         format!("Start failed: visibility={vis_err}; join={err}")
                     }
                 };
-                ui.state.worlds_status = ui.state.home_status.clone();
+                ui.state.room.worlds_status = ui.state.connection.home_status.clone();
                 // x014a: world asked for Terms re-consent — open the prompt (no auto-retry).
                 tos_flow::note_join_error(ui, &err);
                 log::warn!("start session join failed: {err}");
@@ -2123,9 +2145,9 @@ fn apply_start_session_result(
         (Err(vis_err), Ok(())) => {
             stop_supervised_host(shared);
             clear_worlds_session_shell(ui);
-            ui.state.home_status =
+            ui.state.connection.home_status =
                 format!("Joined — visibility step failed ({vis_err}); existing ACL");
-            ui.state.worlds_status = ui.state.home_status.clone();
+            ui.state.room.worlds_status = ui.state.connection.home_status.clone();
             log::warn!("unexpected visibility Err + join Ok: {vis_err}");
         }
     }
@@ -2175,18 +2197,18 @@ fn apply_join_result(
             if is_host_authority_conflict(&err) {
                 // Takeover race while Waiting — keep Waiting shell; access JWT stays.
                 // CTA from next session poll only (pending candidate must not flash Takeover).
-                ui.state.worlds_nominated_host = false;
-                ui.state.worlds_can_takeover = false;
-                ui.state.session_enter_active = false;
-                ui.state.session_enter_close_dash_on_live = false;
-                ui.state.home_status =
+                ui.state.room.worlds_nominated_host = false;
+                ui.state.room.worlds_can_takeover = false;
+                ui.state.room.session_enter_active = false;
+                ui.state.room.session_enter_close_dash_on_live = false;
+                ui.state.connection.home_status =
                     "Takeover lost (409) — another host claimed; wait or retry".into();
-                ui.state.worlds_status = ui.state.home_status.clone();
+                ui.state.room.worlds_status = ui.state.connection.home_status.clone();
                 log::warn!("takeover conflict (session kept): {err}");
             } else {
                 clear_worlds_session_shell(ui);
-                ui.state.home_status = format!("Join failed: {err}");
-                ui.state.worlds_status = format!("Join failed: {err}");
+                ui.state.connection.home_status = format!("Join failed: {err}");
+                ui.state.room.worlds_status = format!("Join failed: {err}");
                 // x014a: world asked for Terms re-consent — open the prompt (no auto-retry).
                 tos_flow::note_join_error(ui, &err);
                 log::warn!("join failed (session kept): {err}");
@@ -2219,12 +2241,12 @@ fn start_worlds_host(
     kind: HostStartKind,
 ) {
     if auth_job.is_some() {
-        ui.state.worlds_status = "Auth busy…".into();
+        ui.state.room.worlds_status = "Auth busy…".into();
         ui.rebuild();
         return;
     }
     if room_id.is_empty() {
-        ui.state.worlds_status = "Select a room to host".into();
+        ui.state.room.worlds_status = "Select a room to host".into();
         ui.rebuild();
         return;
     }
@@ -2235,18 +2257,18 @@ fn start_worlds_host(
         .map(|g| (g.access_token.clone(), g.access_expires_in_remaining()))
         .unwrap_or((None, None));
     let Some(access) = access else {
-        ui.state.worlds_status = "Sign in before hosting".into();
+        ui.state.room.worlds_status = "Sign in before hosting".into();
         ui.rebuild();
         return;
     };
-    let level = ui.state.home_access_level;
+    let level = ui.state.room.home_access_level;
     // Host / Rescue / Takeover never intend to create a room; if the row is gone and the POST
     // creates it anyway, it is `all_ages` regardless of any stale picker state (x0148).
     let rating = crate::content_rating::ContentRating::AllAges;
     // MVP vs slice: leave → spawn → rejoin (not stay-joined rescue).
     leave_room(shared, zenoh);
     shared.set_room_id(Arc::<str>::from(room_id.as_str()));
-    ui.state.home_room_id = room_id;
+    ui.state.room.home_room_id = room_id;
     clear_worlds_session_shell(ui);
     let shared_job = Arc::clone(shared);
     begin_enter_ui(
@@ -2449,33 +2471,33 @@ fn start_worlds_host(
     });
 }
 
-/// Load Worlds catalog into `ui.state.worlds_rooms` (MainHub Participation / Dash Worlds).
+/// Load Worlds catalog into `ui.state.room.worlds_rooms` (MainHub Participation / Dash Worlds).
 pub(super) fn start_worlds_catalog_refresh(
     ui: &mut SystemUi,
     shared: &Arc<SharedState>,
     auth_job: &mut Option<(u64, Receiver<AuthJobOutcome>)>,
 ) {
-    if ui.state.tos_reconsent.is_some() {
+    if ui.state.room.tos_reconsent.is_some() {
         // x014a: keep the auth slot free for the Terms prompt (its fetch / agree run there) and
         // do not overwrite its status; the catalog reloads on the next refresh after the prompt.
         return;
     }
     let access = shared.auth.lock().ok().and_then(|g| g.access_token.clone());
     let Some(access) = access else {
-        ui.state.worlds_status = "Sign in to load Worlds".into();
+        ui.state.room.worlds_status = "Sign in to load Worlds".into();
         ui.rebuild();
         return;
     };
     if auth_job.is_some() {
-        ui.state.worlds_status = "Auth busy…".into();
+        ui.state.room.worlds_status = "Auth busy…".into();
         ui.rebuild();
         return;
     }
     // x0080: Participation = Public active sessions; Organizing = mine (incl. dormant).
-    ui.state.worlds_mine_only = ui.state.main_hub_tab == MainHubTab::Organizing;
-    let mine = ui.state.worlds_mine_only;
+    ui.state.room.worlds_mine_only = ui.state.main_hub_tab == MainHubTab::Organizing;
+    let mine = ui.state.room.worlds_mine_only;
     let shared_job = Arc::clone(shared);
-    ui.state.worlds_status = if mine {
+    ui.state.room.worlds_status = if mine {
         "Loading my worlds…".into()
     } else {
         "Loading public sessions…".into()
@@ -2511,7 +2533,7 @@ pub(super) fn apply_operator_endpoints(
     shared: &SharedState,
     zenoh: &mut Option<zenoh::Session>,
 ) {
-    if ui.state.operator == OperatorKind::Federation {
+    if ui.state.connection.operator == OperatorKind::Federation {
         return;
     }
     let had_access = shared
@@ -2521,14 +2543,14 @@ pub(super) fn apply_operator_endpoints(
         .is_some_and(|g| g.access_token.is_some());
     let custom_ep = ui.state.custom_endpoints();
     let ep = endpoints_for(
-        ui.state.operator,
-        &ui.state.custom_host,
-        ui.state.custom_endpoints_manual,
+        ui.state.connection.operator,
+        &ui.state.connection.custom_host,
+        ui.state.connection.custom_endpoints_manual,
         &custom_ep,
     );
     shared.apply_endpoints(&ep);
     // A Terms prompt belongs to the previous auth server / account (x014a).
-    ui.state.tos_reconsent = None;
+    ui.state.room.tos_reconsent = None;
     // Drop any pre-join / stale session so join opens the new endpoint.
     close_zenoh(zenoh);
     shared
@@ -2544,9 +2566,9 @@ pub(super) fn apply_operator_endpoints(
     // A different operator is a different account namespace: local voice policy and report drafts
     // do not carry over, signed in or not (x0151).
     shared.voice.on_sign_out();
-    let operator = ui.state.operator;
-    let custom_host = ui.state.custom_host.clone();
-    let custom_manual = ui.state.custom_endpoints_manual;
+    let operator = ui.state.connection.operator;
+    let custom_host = ui.state.connection.custom_host.clone();
+    let custom_manual = ui.state.connection.custom_endpoints_manual;
     // RMW under prefs lock — must not resurrect a cleared refresh_vault_key.
     operator_prefs::update_prefs(|prefs| {
         prefs.operator_chosen = true;
@@ -2669,18 +2691,18 @@ mod tests {
     #[test]
     fn x0148_create_rating_for_reads_panel_state_and_token_tier() {
         let mut ui = SystemUi::new();
-        ui.state.home_content_rating = ContentRating::Nsfw;
+        ui.state.room.home_content_rating = ContentRating::Nsfw;
         let adult = token_for_tier("adult");
         let minor = token_for_tier("minor");
 
         // Create panel not open (Settings Advanced Start / Worlds Host path).
-        ui.state.home_create_open = false;
+        ui.state.room.home_create_open = false;
         ui.state.tab = DashTab::Home;
-        ui.state.shell = OnboardingShell::Dash;
+        ui.state.connection.shell = OnboardingShell::Dash;
         assert_eq!(create_rating_for(&ui, &adult), ContentRating::AllAges);
 
         // Open panel on Home / Dash → adult pick is sent; minor token clamps it.
-        ui.state.home_create_open = true;
+        ui.state.room.home_create_open = true;
         assert_eq!(create_rating_for(&ui, &adult), ContentRating::Nsfw);
         assert_eq!(create_rating_for(&ui, &minor), ContentRating::AllAges);
         assert_eq!(create_rating_for(&ui, "garbage"), ContentRating::AllAges);
@@ -2689,7 +2711,7 @@ mod tests {
         ui.state.tab = DashTab::Settings;
         assert_eq!(create_rating_for(&ui, &adult), ContentRating::AllAges);
         ui.state.tab = DashTab::Home;
-        ui.state.shell = OnboardingShell::MainHub;
+        ui.state.connection.shell = OnboardingShell::MainHub;
         assert_eq!(create_rating_for(&ui, &adult), ContentRating::AllAges);
     }
 
@@ -2698,24 +2720,24 @@ mod tests {
         let mut ui = SystemUi::new();
         ui.state.begin_session_enter("Joining…");
         ui.state.open = true;
-        assert!(ui.state.session_enter_close_dash_on_live);
+        assert!(ui.state.room.session_enter_close_dash_on_live);
 
         // Esc during enter: user owns open/closed (#446).
         ui.toggle();
         assert!(!ui.state.open);
-        assert!(!ui.state.session_enter_close_dash_on_live);
-        assert!(ui.state.session_enter_active);
+        assert!(!ui.state.room.session_enter_close_dash_on_live);
+        assert!(ui.state.room.session_enter_active);
 
         ui.toggle();
         assert!(ui.state.open);
 
-        let close_dash = ui.state.session_enter_close_dash_on_live;
+        let close_dash = ui.state.room.session_enter_close_dash_on_live;
         ui.state.end_session_enter();
         if close_dash {
             ui.state.open = false;
         }
         assert!(ui.state.open, "Live must not clobber Esc-opened dash");
-        assert!(!ui.state.session_enter_active);
+        assert!(!ui.state.room.session_enter_active);
     }
 
     #[test]
@@ -2724,13 +2746,13 @@ mod tests {
         ui.state.begin_session_enter("Joining…");
         ui.state.open = true;
 
-        let close_dash = ui.state.session_enter_close_dash_on_live;
+        let close_dash = ui.state.room.session_enter_close_dash_on_live;
         ui.state.end_session_enter();
         if close_dash {
             ui.state.open = false;
         }
         assert!(!ui.state.open);
-        assert!(!ui.state.session_enter_active);
+        assert!(!ui.state.room.session_enter_active);
     }
 
     #[test]
@@ -2747,14 +2769,14 @@ mod tests {
         let action =
             prepare_worlds_peer_ui(&mut ui, &WorldsPeerRequest::Refresh { mine_only: true });
         assert_eq!(action, Some(UiAction::WorldsRefresh));
-        assert!(ui.state.worlds_mine_only);
+        assert!(ui.state.room.worlds_mine_only);
         assert_eq!(ui.state.main_hub_tab, MainHubTab::Organizing);
     }
 
     #[test]
     fn worlds_peer_join_guest_copies_selection() {
         let mut ui = SystemUi::new();
-        ui.state.worlds_rooms = vec![(
+        ui.state.room.worlds_rooms = vec![(
             "room-1".into(),
             "public".into(),
             "joinable".into(),
@@ -2767,7 +2789,7 @@ mod tests {
             },
         );
         assert_eq!(action, Some(UiAction::WorldsJoinGuest));
-        assert_eq!(ui.state.worlds_selected.as_deref(), Some("room-1"));
+        assert_eq!(ui.state.room.worlds_selected.as_deref(), Some("room-1"));
     }
 
     #[test]
