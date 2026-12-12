@@ -104,7 +104,12 @@ pub fn choose() -> SurfaceKind {
             SurfaceKind::OpenXr
         }
         Ok(false) => {
+            #[cfg(any(windows, target_os = "linux"))]
             log::info!("surface: no OpenXR HMD system → Desktop");
+            #[cfg(not(any(windows, target_os = "linux")))]
+            log::info!(
+                "surface: OpenXR Vulkan unavailable on this platform → Desktop"
+            );
             SurfaceKind::Desktop
         }
         Err(err) => {
