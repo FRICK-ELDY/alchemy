@@ -31,6 +31,9 @@
 //! recycle 失敗は `publish_recycle_misses` 累積（メトリクス export 未配線）.
 //! **x0116**: Sheet→Arena 写しは `last_sheet_arena_sync_*` + HostMetrics
 //! `alchemy_host_sheet_arena_sync_*`（全 tick 壁時計とは別）。
+//! **S26 / P2-3**: `drain_sim_patches` → `apply_sim_patches` は tick 前の
+//! remap/enqueue。Arena 適用（`SimArena::apply_patches`）は Carry-Over + Sheet
+//! sync の**後**（同一列は SimPatch 勝ち）。順序表は `sim/epoch.rs`。
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -1381,6 +1384,103 @@ mod tests {
         world.publish_dirty = true;
         let _ = world.step_dt(DEFAULT_DT as f32);
         assert!(world.last_sheet_arena_sync_ran);
+    }
+
+    #[test]
+    fn sim_patch_wins_over_same_tick_sheet_arena_sync() {
+        // P2-3: Carry-Over → Sheet sync → SimPatch. Same-column conflict → SimPatch wins.
+        use alchemy_shared_sim::SimPatch;
+
+        let mut world =
+            PhysicsWorld::from_entries(&demo_entries_for_test(), LocoMode::Noclip, 10.0);
+        world.world.gravity = [0.0, 0.0, 0.0];
+        for _ in 0..8 {
+            let _ = world.step_dt(DEFAULT_DT as f32);
+        }
+
+        let mesh_id = world.mesh_entity_id().expect("demo mesh");
+        let row = world.entity_row(mesh_id).unwrap().row_id;
+        let sheet_pos = [11.0_f64, 22.0, 33.0];
+        let patch_pos = [77.0_f32, 88.0, 99.0];
+
+        {
+            let xf = &mut world.world.curr.world_transforms[row as usize];
+            xf.position = sheet_pos;
+            xf.rotation = [0.0, 0.0, 0.0, 1.0];
+            xf.frame_delta_xyz = [0.0, 0.0, 0.0];
+            let mask = world.world.curr.readiness[row as usize];
+            world.world.curr.readiness[row as usize] =
+                mask.with_bits(ReadinessMask::SLEEPING);
+        }
+        // Align Verlet prev so XPBD does not invent velocity before Sheet sync.
+        world.world.prev.world_transforms[row as usize] =
+            world.world.curr.world_transforms[row as usize];
+        world.world.curr.mark_dirty(row);
+
+        let queued = world.apply_sim_patches(&[SimPatch::SetLocalTransform {
+            slot: mesh_id,
+            pos: patch_pos,
+            rot: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+            teleport: false,
+        }]);
+        assert_eq!(queued, 1, "known entity must remap and queue");
+
+        let _ = world.step_dt(DEFAULT_DT as f32);
+        assert!(
+            world.last_sheet_arena_sync_ran,
+            "pending SimPatch must force publish/sync path"
+        );
+        assert!(
+            world.last_sheet_arena_sync_rows >= 1,
+            "Sheet sync must write at least the planted dirty row (rows={})",
+            world.last_sheet_arena_sync_rows
+        );
+
+        // After rotate, the face that received Sheet sync + SimPatch is Published.
+        let published = world.arena.published().pos(row);
+        assert!(
+            (published[0] - patch_pos[0]).abs() < 1e-5
+                && (published[1] - patch_pos[1]).abs() < 1e-5
+                && (published[2] - patch_pos[2]).abs() < 1e-5,
+            "SimPatch must beat Sheet sync on Arena Work/Published; got {published:?} want {patch_pos:?}"
+        );
+        assert!(
+            (published[0] - sheet_pos[0] as f32).abs() > 1.0
+                || (published[1] - sheet_pos[1] as f32).abs() > 1.0
+                || (published[2] - sheet_pos[2] as f32).abs() > 1.0,
+            "published pose must not remain at the Sheet-synced value near {sheet_pos:?}; got {published:?}"
+        );
+    }
+
+    #[test]
+    fn apply_sim_patches_skips_unmapped_high_wire_ids() {
+        // S26 fail-closed: IDs absent from entity_rows never resize Arena.
+        use alchemy_shared_sim::SimPatch;
+
+        let mut world = test_world();
+        let orphan = 0x0FFF_FFFE_u32;
+        assert!(
+            world.entity_row(orphan).is_none(),
+            "fixture must not map the orphan wire id"
+        );
+        let before = world.arena.slot_count();
+        let queued = world.apply_sim_patches(&[
+            SimPatch::SetLocalTransform {
+                slot: orphan,
+                pos: [1.0, 2.0, 3.0],
+                rot: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+                teleport: false,
+            },
+            SimPatch::AllocateSlot {
+                slot: 0xDEAD_BEEF,
+                parent: None,
+            },
+        ]);
+        assert_eq!(queued, 0);
+        assert_eq!(world.arena.slot_count(), before);
+        assert!(world.pending_sim_patches.is_empty());
     }
 
     #[test]

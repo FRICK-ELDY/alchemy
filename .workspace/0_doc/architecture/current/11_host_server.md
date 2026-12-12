@@ -109,6 +109,7 @@ flowchart TB
 | `edit` / `live_edit` | `…/edit` Proposal→Commit；保護ロック・サブツリー ACL・SoftLease；`op_chain_hash`；`…/edit_log` catchup |
 | `snapshot_query` | `…/snapshot` tip キー `SceneSnapshot` キャッシュ（COW ロック外再構築）＋ per-`session_pub`/匿名 soft レート（P1-1） |
 | `host_loop.step_dual_ast` | shared-sim Kernel → Ring1=`EditCommit` / Ring2=`visual_overrides`（Light/Emissive）＋ transform delta |
+| Sheet sync × SimPatch（S26） | `drain_sim_patches` → `apply_sim_patches`（tick 前 remap/enqueue）→ `step_dt` 内 Carry-Over → Sheet sync → `SimArena::apply_patches`（同一列は SimPatch 勝ち） |
 | `sim_state` | `PlannedHandoverBundle`（SimState+SceneSnapshot+Dual-AST）・CrashScene promotion |
 
 権限・失敗時の正本は [trust-boundary.md](../trust-boundary.md) 編集 op 表。
