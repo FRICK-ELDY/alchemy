@@ -2869,7 +2869,7 @@ impl ApplicationHandler for App {
                                     }
                                 }
                             }
-                        } else {
+                        } else if self.lens.is_editing_name() {
                             match code {
                                 KeyCode::Enter | KeyCode::NumpadEnter => {
                                     if let Some(act) = self.lens.finish_name_edit() {
