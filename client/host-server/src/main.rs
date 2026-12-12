@@ -531,7 +531,7 @@ fn spawn_snapshot_queryable(
 
                 // P1-1: soft rate limit before any ledger / SceneStore work.
                 let session_pub = match query.payload() {
-                    Some(payload) if payload.len() > 0 => {
+                    Some(payload) if !payload.is_empty() => {
                         if payload.len() > 256 {
                             let _ = query.reply_err("snapshot request too large").wait();
                             continue;
