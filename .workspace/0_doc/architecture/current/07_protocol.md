@@ -27,20 +27,20 @@ Elixir はクレートをリンクせず、`blake3-hash` / `vcs-object` / `manif
 ```mermaid
 flowchart LR
     subgraph protos["proto/"]
-        rf["render_frame.proto"]
+        rf["render_frame.proto<br/>SceneSnapshot · visual_overrides"]
         ie["input_events.proto"]
         sm["scene_manifest.proto"]
         pr["presence.proto"]
-        ed["edit.proto"]
-        ss["sim_state.proto"]
+        ed["edit.proto<br/>12 EditOp · catchup · op_chain_hash"]
+        ss["sim_state.proto<br/>dual_ast_states"]
         sc["scrub.proto"]
         au["audio.proto"]
         zo["zoning.proto"]
     end
 
-    host["host-server<br/>network_worker · sim"]
+    host["host-server<br/>network_worker · sim · edit"]
     bus["client/app/bus/"]
-    sim["shared-sim"]
+    sim["shared-sim<br/>dual_ast · op_chain"]
     world["world-server<br/>canonical_manifest 等"]
     vbus["client/voice-bus · voice-clip"]
     appInt["client/app<br/>intent_session · spatial_lens"]
@@ -62,7 +62,7 @@ flowchart LR
     zo -.->|"名前を写す"| appCr
 ```
 
-`zoning.proto` は年齢層・コンテンツレーティングの名前と数値の契約で、実行時は auth JWT の `age_tier`・Room の `content_rating` が **小文字の文字列**（`minor` / `adult`、`all_ages` 等）として使う（auth は同じ文字列を返し、world・client が名前を写す。auth の `age_tier` は `.proto` を参照しない）。ピア間メッセージにはまだ載らない。`audio.proto` の `VoiceReportClip` は Zenoh ではなく **client → world の HTTP 本文**（通報）として使う。
+現行 `PROTOCOL_PIN` は `alchemy-protocol/0.29.0-s24`（詳細は [protocol.md](../protocol.md)）。`zoning.proto` は年齢層・コンテンツレーティングの名前と数値の契約で、実行時は auth JWT の `age_tier`・Room の `content_rating` が **小文字の文字列**（`minor` / `adult`、`all_ages` 等）として使う（auth は同じ文字列を返し、world・client が名前を写す。auth の `age_tier` は `.proto` を参照しない）。ピア間メッセージにはまだ載らない。`audio.proto` の `VoiceReportClip` は Zenoh ではなく **client → world の HTTP 本文**（通報）として使う。
 
 ---
 
