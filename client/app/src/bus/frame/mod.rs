@@ -509,9 +509,7 @@ fn try_interest_enter_edit_catchup(
     let Some(from_rev) = from_rev else {
         return false;
     };
-    let host_tip = shared
-        .last_observed_host_scene_rev
-        .load(Ordering::Relaxed);
+    let host_tip = shared.last_observed_host_scene_rev.load(Ordering::Relaxed);
     // No observed tip, or already caught up — skip the queryable RTT.
     if host_tip == 0 || from_rev >= host_tip {
         return false;
@@ -521,13 +519,7 @@ fn try_interest_enter_edit_catchup(
         return false;
     };
     fetch_edit_catchup(
-        session,
-        room_id,
-        wire_cap,
-        shared,
-        &host_pub,
-        from_rev,
-        host_tip,
+        session, room_id, wire_cap, shared, &host_pub, from_rev, host_tip,
     )
 }
 

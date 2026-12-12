@@ -182,8 +182,9 @@ impl SnapshotQueryLimiter {
         if self.by_session_pub.len() < MAX_SNAPSHOT_PUBS {
             return true;
         }
-        self.by_session_pub
-            .retain(|_, entry| now.saturating_duration_since(entry.last_consume) < SNAPSHOT_PUB_IDLE);
+        self.by_session_pub.retain(|_, entry| {
+            now.saturating_duration_since(entry.last_consume) < SNAPSHOT_PUB_IDLE
+        });
         self.by_session_pub.len() < MAX_SNAPSHOT_PUBS
     }
 }
@@ -257,9 +258,7 @@ impl SceneSnapshotCache {
         &mut self,
         live_edit: &SharedLiveEdit,
     ) -> Result<Option<CowSnapshotMaterial>, &'static str> {
-        let led = live_edit
-            .lock()
-            .map_err(|_| "live_edit Mutex poisoned")?;
+        let led = live_edit.lock().map_err(|_| "live_edit Mutex poisoned")?;
         if self.tip_watch.is_none() {
             self.tip_watch = Some(led.tip_watch());
         }
@@ -293,23 +292,28 @@ impl SceneSnapshotCache {
         live_edit: &SharedLiveEdit,
     ) -> Result<(u64, SceneSnapshot), &'static str> {
         {
-            let guard = cache.lock().map_err(|_| "scene_snap_cache Mutex poisoned")?;
+            let guard = cache
+                .lock()
+                .map_err(|_| "scene_snap_cache Mutex poisoned")?;
             if let Some(hit) = guard.try_cached_hit() {
                 return Ok(hit);
             }
         }
 
         let material = {
-            let mut guard = cache.lock().map_err(|_| "scene_snap_cache Mutex poisoned")?;
+            let mut guard = cache
+                .lock()
+                .map_err(|_| "scene_snap_cache Mutex poisoned")?;
             match guard.take_cow_material_if_miss(live_edit)? {
                 None => {
                     // Lost race: another thread filled the tip while we waited.
                     return guard
                         .try_cached_hit()
                         .or_else(|| {
-                            guard.entry.as_ref().map(|e| {
-                                (e.scene_rev, (*e.scene_snapshot).clone())
-                            })
+                            guard
+                                .entry
+                                .as_ref()
+                                .map(|e| (e.scene_rev, (*e.scene_snapshot).clone()))
                         })
                         .ok_or("snapshot cache empty after miss race");
                 }
@@ -319,7 +323,9 @@ impl SceneSnapshotCache {
 
         let scene_rev = material.tip;
         let scene_snapshot = build_scene_snapshot_proto(&material);
-        let mut guard = cache.lock().map_err(|_| "scene_snap_cache Mutex poisoned")?;
+        let mut guard = cache
+            .lock()
+            .map_err(|_| "scene_snap_cache Mutex poisoned")?;
         // If a newer tip landed while we built, serve that instead of a stale rebuild.
         if let Some(cached) = guard.entry.as_ref() {
             if cached.scene_rev > scene_rev {

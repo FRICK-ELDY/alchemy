@@ -537,12 +537,8 @@ fn spawn_snapshot_queryable(
                             continue;
                         }
                         let raw = payload.to_bytes();
-                        match room_aead::open_shared(
-                            &room_aead,
-                            &room_id,
-                            AeadKind::Snapshot,
-                            &raw,
-                        ) {
+                        match room_aead::open_shared(&room_aead, &room_id, AeadKind::Snapshot, &raw)
+                        {
                             Ok(plain) => {
                                 match snapshot_query::session_pub_from_snapshot_query_plain(
                                     plain.as_ref(),
@@ -578,19 +574,20 @@ fn spawn_snapshot_queryable(
                 }
                 // P1-1 / x00b3 + S8 + S12: tip-keyed SceneSnapshot cache; COW rebuild
                 // outside `live_edit` (and outside the cache Mutex during proto encode).
-                let (scene_rev, scene_snapshot) =
-                    match snapshot_query::SceneSnapshotCache::resolve(&scene_snap_cache, &live_edit)
-                    {
-                        Ok(v) => v,
-                        Err(msg) => {
-                            log::warn!("snapshot cache rebuild failed: {msg}");
-                            if let Ok(mut lim) = query_limiter.lock() {
-                                lim.refund(session_pub.as_ref().map(|p| p.as_slice()), now);
-                            }
-                            let _ = query.reply_err(msg).wait();
-                            continue;
+                let (scene_rev, scene_snapshot) = match snapshot_query::SceneSnapshotCache::resolve(
+                    &scene_snap_cache,
+                    &live_edit,
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        log::warn!("snapshot cache rebuild failed: {msg}");
+                        if let Ok(mut lim) = query_limiter.lock() {
+                            lim.refund(session_pub.as_ref().map(|p| p.as_slice()), now);
                         }
-                    };
+                        let _ = query.reply_err(msg).wait();
+                        continue;
+                    }
+                };
                 frame.scene_rev = scene_rev;
                 frame.scene_snapshot = Some(scene_snapshot);
                 sign_frame(&host_key, &mut frame);
