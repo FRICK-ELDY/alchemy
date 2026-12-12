@@ -86,7 +86,7 @@ pub(crate) fn build_home_view(out: &mut AdaptedLayout, state: &DashState, step2:
     let cy0 = body.y;
     let cw = body.w;
     let ch = body.h;
-    if state.home_logged_in_as.is_some() && state.home_create_open {
+    if state.connection.home_logged_in_as.is_some() && state.room.home_create_open {
         build_home_create_view(out, state, cx, cy0, cw, ch);
         return;
     }
@@ -132,7 +132,7 @@ pub(super) fn build_home_left_pane(view: &mut PageViewBuilder<'_>, state: &DashS
     );
     let name_x = x + avatar + 10.0;
     let name_w = (iw - avatar - 10.0).max(40.0);
-    if let Some(name) = state.home_logged_in_as.as_ref() {
+    if let Some(name) = state.connection.home_logged_in_as.as_ref() {
         view.push_label(
             Rect::new(name_x, y + 6.0, name_w, 20.0),
             name.as_str(),
@@ -236,7 +236,7 @@ fn build_home_main_pane(
     }
     view.push_label(
         Rect::new(cx + pad, cy0 + pad + 28.0, content_w, 18.0),
-        &state.home_status,
+        &state.connection.home_status,
         MUTED,
         1.0,
     );
@@ -245,7 +245,7 @@ fn build_home_main_pane(
     let mut y = cy0 + pad + 56.0;
     let fw = content_w.min(520.0);
 
-    if let Some(name) = state.home_logged_in_as.as_ref() {
+    if let Some(name) = state.connection.home_logged_in_as.as_ref() {
         // Profile + logout live on the left rail when split; keep a short echo here.
         if show_auth_entry_inline {
             view.push_label(
@@ -318,7 +318,7 @@ fn build_home_main_pane(
         y += 40.0;
         view.push_label(
             Rect::new(x, y, fw, 18.0),
-            format!("current room_id={} (after Join/Host)", state.home_room_id),
+            format!("current room_id={} (after Join/Host)", state.room.home_room_id),
             MUTED,
             1.0,
         );
@@ -336,12 +336,12 @@ fn build_home_main_pane(
     let mode_w = 120.0;
     let login_r = Rect::new(x, y, mode_w, 32.0);
     let reg_r = Rect::new(x + mode_w + 8.0, y, mode_w, 32.0);
-    let login_base = if state.home_mode == HomeMode::Login {
+    let login_base = if state.connection.home_mode == HomeMode::Login {
         ACCENT
     } else {
         BTN
     };
-    let reg_base = if state.home_mode == HomeMode::Register {
+    let reg_base = if state.connection.home_mode == HomeMode::Register {
         ACCENT
     } else {
         BTN
@@ -364,7 +364,7 @@ fn build_home_main_pane(
     view.register_hit(WidgetId::HomeModeRegister, reg_r);
     y += 44.0;
 
-    match state.home_mode {
+    match state.connection.home_mode {
         HomeMode::Login => {
             y = view.push_field(
                 state,
@@ -443,9 +443,9 @@ fn build_home_main_pane(
 
     // Remember me row. Register puts the ToS checkbox on the same row so the extra
     // Confirm password row still fits the default 960x540 panel (x00fc / #503).
-    let register = matches!(state.home_mode, HomeMode::Register);
+    let register = matches!(state.connection.home_mode, HomeMode::Register);
     let remember = Rect::new(x, y, REMEMBER_W.min(fw), 28.0);
-    let rem_label = if state.home_remember_me {
+    let rem_label = if state.connection.home_remember_me {
         "[x] Remember me"
     } else {
         "[ ] Remember me"
@@ -465,7 +465,7 @@ fn build_home_main_pane(
         let tos_x = x + remember.w + CHECK_GAP;
         let tos_w = (fw - remember.w - CHECK_GAP).clamp(0.0, TOS_W);
         let tos = Rect::new(tos_x, y, tos_w, 28.0);
-        let tos_label = if state.home_tos_agreed {
+        let tos_label = if state.connection.home_tos_agreed {
             "[x] I agree to the Terms of Service"
         } else {
             "[ ] I agree to the Terms of Service"
@@ -482,12 +482,12 @@ fn build_home_main_pane(
     y += 40.0;
     let submit = Rect::new(x, y, 200.0_f32.min(fw), 44.0);
     let submit_label = if step2 {
-        match state.home_mode {
+        match state.connection.home_mode {
             HomeMode::Login => "Start",
             HomeMode::Register => "Create & Start",
         }
     } else {
-        match state.home_mode {
+        match state.connection.home_mode {
             HomeMode::Login => "Sign in",
             HomeMode::Register => "Create account",
         }
@@ -574,7 +574,7 @@ fn build_home_create_body(
     );
     view.push_label(
         Rect::new(cx + 24.0, cy0 + 48.0, cw - 48.0, 16.0),
-        &state.home_status,
+        &state.connection.home_status,
         MUTED,
         1.0,
     );
@@ -672,7 +672,7 @@ fn build_home_create_body(
         Rect::new(right_x + 12.0, ry, right_w - 24.0, 14.0),
         format!(
             "room_id={} (minted for this Create; DemoScene on first Start)",
-            state.home_room_id
+            state.room.home_room_id
         ),
         MUTED,
         1.0,
@@ -704,7 +704,7 @@ fn build_home_create_body(
     let col_w = (right_w - 24.0 - 8.0) * 0.5;
     for (i, level) in AccessLevel::ALL.iter().copied().enumerate() {
         let id = access_widget(level);
-        let selected = state.home_access_level == level;
+        let selected = state.room.home_access_level == level;
         let col = i % 2;
         let row_i = i / 2;
         let row = Rect::new(
@@ -738,9 +738,9 @@ fn build_home_create_body(
         let gap = 6.0;
         let col_w = ((right_w - 24.0 - gap * (n - 1.0)) / n).max(40.0);
         // Only bands this viewer may hold; defence in depth with `DashState` clamp.
-        for (i, rating) in ContentRating::selectable_for(state.viewer_age_tier).enumerate() {
+        for (i, rating) in ContentRating::selectable_for(state.room.viewer_age_tier).enumerate() {
             let id = rating_widget(rating);
-            let selected = state.home_content_rating == rating;
+            let selected = state.room.home_content_rating == rating;
             let row = Rect::new(
                 right_x + 12.0 + i as f32 * (col_w + gap),
                 ry,

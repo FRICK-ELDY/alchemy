@@ -63,11 +63,11 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
     let content_h = (body.h - FEDERATION_H).max(80.0);
     let panel = PanelSize::new(body.w, content_h);
 
-    let mut host_shown = state.custom_host.clone();
-    let focused = state.custom_host_focus;
-    let field_selected = focused && state.field_select_all;
-    if focused && !state.ime_preedit_paint.is_empty() {
-        host_shown.push_str(&state.ime_preedit_paint);
+    let mut host_shown = state.connection.custom_host.clone();
+    let focused = state.connection.custom_host_focus;
+    let field_selected = focused && state.connection.field_select_all;
+    if focused && !state.connection.ime_preedit_paint.is_empty() {
+        host_shown.push_str(&state.connection.ime_preedit_paint);
     }
     if host_shown.is_empty() {
         host_shown = if focused {
@@ -139,7 +139,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
                         ui.button_ex(
                             locale_k,
-                            if state.step1_locale_ja { "JA" } else { "EN" },
+                            if state.connection.step1_locale_ja { "JA" } else { "EN" },
                             ButtonVariant::Neutral,
                         );
                     });
@@ -168,7 +168,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                     });
 
                 // Direct connect card
-                let direct_selected = state.operator == OperatorKind::Custom;
+                let direct_selected = state.connection.operator == OperatorKind::Custom;
                 ui.card_ex(NodeKey::new(20), direct_selected, |ui| {
                     let host_k = step1_widget_key(WidgetId::OperatorCustomHost);
                     map.bind(host_k, WidgetId::OperatorCustomHost);
@@ -176,7 +176,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                     map.bind(connect_k, WidgetId::OperatorCustom);
                     let adv_k = step1_widget_key(WidgetId::OperatorCustomAdvanced);
                     map.bind(adv_k, WidgetId::OperatorCustomAdvanced);
-                    let adv_label = if state.custom_advanced_open {
+                    let adv_label = if state.connection.custom_advanced_open {
                         "Advanced (hide)"
                     } else {
                         "Advanced"
@@ -200,26 +200,26 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                             },
                         ],
                     });
-                    if state.custom_advanced_open {
+                    if state.connection.custom_advanced_open {
                         let fields = [
                             (
                                 CustomEndpointField::Auth,
-                                state.custom_auth_url.as_str(),
+                                state.connection.custom_auth_url.as_str(),
                                 "https://example.com",
                             ),
                             (
                                 CustomEndpointField::World,
-                                state.custom_world_url.as_str(),
+                                state.connection.custom_world_url.as_str(),
                                 "https://example.com",
                             ),
                             (
                                 CustomEndpointField::Assets,
-                                state.custom_assets_url.as_str(),
+                                state.connection.custom_assets_url.as_str(),
                                 "https://example.com",
                             ),
                             (
                                 CustomEndpointField::Relay,
-                                state.custom_zenoh_connect.as_str(),
+                                state.connection.custom_zenoh_connect.as_str(),
                                 "tls/relay.example.com:7447",
                             ),
                         ];
@@ -253,11 +253,11 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                                                 let nk = step1_widget_key(wid);
                                                 map.bind(nk, wid);
                                                 let f_focus =
-                                                    state.custom_endpoint_focus == Some(*field);
-                                                let selected = f_focus && state.field_select_all;
+                                                    state.connection.custom_endpoint_focus == Some(*field);
+                                                let selected = f_focus && state.connection.field_select_all;
                                                 let mut shown = value.to_string();
-                                                if f_focus && !state.ime_preedit_paint.is_empty() {
-                                                    shown.push_str(&state.ime_preedit_paint);
+                                                if f_focus && !state.connection.ime_preedit_paint.is_empty() {
+                                                    shown.push_str(&state.connection.ime_preedit_paint);
                                                 }
                                                 if shown.is_empty() {
                                                     shown = if f_focus {
@@ -308,7 +308,7 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                         ui.section_label(NodeKey::new(30), "Connections");
 
                         // FRICK public row
-                        let frick_selected = state.operator == OperatorKind::Official;
+                        let frick_selected = state.connection.operator == OperatorKind::Official;
                         ui.list_row(
                             NodeKey::new(31),
                             "server",
@@ -335,12 +335,12 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                             1 + ((space_for_recent - row_h) / row_stride).floor() as usize
                         };
                         let recent_slots = state
-                            .connection_profiles
+                            .connection.connection_profiles
                             .len()
                             .min(crate::operator_prefs::RECENT_PROFILE_UI_SLOTS)
                             .min(fit_slots);
                         for i in 0..recent_slots {
-                            let Some(profile) = state.connection_profiles.get(i) else {
+                            let Some(profile) = state.connection.connection_profiles.get(i) else {
                                 break;
                             };
                             let Some(connect_id) = recent_connect_id(i) else {
@@ -349,11 +349,11 @@ pub(crate) fn build_step1_operator_view(out: &mut AdaptedLayout, state: &DashSta
                             let Some(delete_id) = recent_delete_id(i) else {
                                 break;
                             };
-                            let selected = state.operator == OperatorKind::Custom
-                                && state.custom_auth_url == profile.auth_url
-                                && state.custom_world_url == profile.world_url
-                                && state.custom_assets_url == profile.assets_url
-                                && state.custom_zenoh_connect == profile.zenoh_connect;
+                            let selected = state.connection.operator == OperatorKind::Custom
+                                && state.connection.custom_auth_url == profile.auth_url
+                                && state.connection.custom_world_url == profile.world_url
+                                && state.connection.custom_assets_url == profile.assets_url
+                                && state.connection.custom_zenoh_connect == profile.zenoh_connect;
                             ui.list_row(
                                 NodeKey::new(40 + i as u32),
                                 "server",
@@ -512,7 +512,7 @@ pub(crate) fn build_federation_stub_view(out: &mut AdaptedLayout, state: &DashSt
                         map.bind(locale_k, WidgetId::Step1LocaleToggle);
                         ui.button_ex(
                             locale_k,
-                            if state.step1_locale_ja { "JA" } else { "EN" },
+                            if state.connection.step1_locale_ja { "JA" } else { "EN" },
                             ButtonVariant::Neutral,
                         );
                     });
@@ -583,12 +583,12 @@ pub(crate) fn build_main_hub_view(out: &mut AdaptedLayout, state: &DashState) {
     view.push_center_board(state, main);
     view.with_clip(main, |view| {
         // Narrow hub: keep logout reachable without the left rail.
-        let (hub_y, hub_h) = if !split && state.home_logged_in_as.is_some() {
+        let (hub_y, hub_h) = if !split && state.connection.home_logged_in_as.is_some() {
             let logout_w = 132.0_f32.min(main_w);
             let logout = Rect::new(main_x + main_w - logout_w, cy0 + 2.0, logout_w, 28.0);
             let name_w = (logout.x - main_x - 16.0).max(0.0);
             if name_w >= 40.0 {
-                let name = state.home_logged_in_as.as_deref().unwrap_or("");
+                let name = state.connection.home_logged_in_as.as_deref().unwrap_or("");
                 view.push_label(
                     Rect::new(main_x + 8.0, cy0 + 4.0, name_w, 18.0),
                     name,
@@ -632,7 +632,7 @@ fn build_main_hub_view_inner(
     cw: f32,
     ch: f32,
 ) {
-    view.push_label(Rect::new(cx, cy0, cw, 18.0), &state.home_status, MUTED, 1.0);
+    view.push_label(Rect::new(cx, cy0, cw, 18.0), &state.connection.home_status, MUTED, 1.0);
 
     let tab_y = cy0 + 28.0;
     let tab_h = 36.0;
@@ -756,7 +756,7 @@ fn build_main_hub_participation_view(
 
     // Catalog API already returns visible/joinable rooms only (x007c).
     let page_label;
-    if state.worlds_rooms.is_empty() {
+    if state.room.worlds_rooms.is_empty() {
         page_label = None;
         let empty_hint = if state.server_operator {
             "No public sessions yet. Refresh, or create one under Organizing."
@@ -773,19 +773,19 @@ fn build_main_hub_participation_view(
         let row_h = 36.0;
         let gap = 4.0;
         let visible = DashState::worlds_catalog_visible_rows(list_h);
-        let max_scroll = state.worlds_rooms.len().saturating_sub(visible);
-        let start = state.worlds_catalog_scroll.min(max_scroll);
-        let end = (start + visible).min(state.worlds_rooms.len());
+        let max_scroll = state.room.worlds_rooms.len().saturating_sub(visible);
+        let start = state.room.worlds_catalog_scroll.min(max_scroll);
+        let end = (start + visible).min(state.room.worlds_rooms.len());
         view.with_clip(list, |view| {
             for (vis_i, &id) in MAIN_PUBLIC_ROW_IDS.iter().enumerate().take(visible) {
                 let room_i = start + vis_i;
-                let Some((room_id, visibility, _role, _owner)) = state.worlds_rooms.get(room_i)
+                let Some((room_id, visibility, _role, _owner)) = state.room.worlds_rooms.get(room_i)
                 else {
                     break;
                 };
                 let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
                 let r = Rect::new(cx + 8.0, ry, cw - 16.0, row_h);
-                let selected = state.worlds_selected.as_deref() == Some(room_id.as_str());
+                let selected = state.room.worlds_selected.as_deref() == Some(room_id.as_str());
                 let base = if selected { ACCENT } else { BTN };
                 view.push_rect(r, state.interact(id, base));
                 view.push_label(
@@ -801,7 +801,7 @@ fn build_main_hub_participation_view(
             Some(format!(
                 "{start}-{end}/{n}",
                 start = start + 1,
-                n = state.worlds_rooms.len()
+                n = state.room.worlds_rooms.len()
             ))
         } else {
             None
@@ -811,9 +811,9 @@ fn build_main_hub_participation_view(
     let join_y = y + list_h + join_gap;
     let join = Rect::new(cx, join_y, cw.min(280.0), join_h);
     let join_enabled = state
-        .worlds_selected
+        .room.worlds_selected
         .as_ref()
-        .is_some_and(|sel| state.worlds_rooms.iter().any(|(id, ..)| id == sel));
+        .is_some_and(|sel| state.room.worlds_rooms.iter().any(|(id, ..)| id == sel));
     let join_c = if join_enabled { ACCENT } else { BTN };
     view.push_rect(join, state.interact(WidgetId::MainHubJoin, join_c));
     view.push_label(
@@ -834,7 +834,7 @@ fn build_main_hub_participation_view(
             0.9,
         );
     }
-    if !state.worlds_status.is_empty() {
+    if !state.room.worlds_status.is_empty() {
         let status_w = if page_label.is_some() {
             (cw - join.w - 12.0 - 96.0).max(40.0)
         } else {
@@ -842,7 +842,7 @@ fn build_main_hub_participation_view(
         };
         view.push_label(
             Rect::new(cx + join.w + 12.0, join_y + 10.0, status_w, 16.0),
-            &state.worlds_status,
+            &state.room.worlds_status,
             MUTED,
             1.0,
         );
@@ -859,7 +859,7 @@ fn build_main_hub_organizing_view(
 ) {
     let body = Rect::new(cx, y0, cw, ch);
     // Outer float shell already paints the board; skip flat fill so corners stay (x0142).
-    if !state.shell.float_chrome_bars() {
+    if !state.connection.shell.float_chrome_bars() {
         view.push_rect(body, Color::rgba(0.12, 0.13, 0.16, 1.0));
     }
 
@@ -925,13 +925,13 @@ fn build_main_hub_organizing_view(
         let gap = 4.0;
         let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
         debug_assert_eq!(visible, MAIN_MY_WORLD_ROW_IDS.len());
-        let max_scroll = state.worlds_rooms.len().saturating_sub(visible);
-        let start = state.worlds_catalog_scroll.min(max_scroll);
-        let shown = state.worlds_rooms.len().min(visible).max(1);
+        let max_scroll = state.room.worlds_rooms.len().saturating_sub(visible);
+        let start = state.room.worlds_catalog_scroll.min(max_scroll);
+        let shown = state.room.worlds_rooms.len().min(visible).max(1);
         let list_h = 8.0 + shown as f32 * (row_h + gap) + 4.0;
         let list = Rect::new(cx, y, content_w, list_h);
         view.push_rect(list, Color::rgba(0.10, 0.11, 0.14, 1.0));
-        if state.worlds_rooms.is_empty() {
+        if state.room.worlds_rooms.is_empty() {
             view.push_label(
                 Rect::new(cx + 12.0, y + 20.0, (content_w - 24.0).max(0.0), 40.0),
                 "No owned worlds yet. Create one below, or Refresh after Hosting.",
@@ -941,13 +941,13 @@ fn build_main_hub_organizing_view(
         } else {
             for (vis_i, &id) in MAIN_MY_WORLD_ROW_IDS.iter().enumerate().take(visible) {
                 let room_i = start + vis_i;
-                let Some((room_id, visibility, _role, _owner)) = state.worlds_rooms.get(room_i)
+                let Some((room_id, visibility, _role, _owner)) = state.room.worlds_rooms.get(room_i)
                 else {
                     break;
                 };
                 let ry = y + 8.0 + vis_i as f32 * (row_h + gap);
                 let r = Rect::new(cx + 8.0, ry, (content_w - 16.0).max(0.0), row_h);
-                let selected = state.worlds_selected.as_deref() == Some(room_id.as_str());
+                let selected = state.room.worlds_selected.as_deref() == Some(room_id.as_str());
                 let base = if selected { ACCENT } else { BTN };
                 view.push_rect(r, state.interact(id, base));
                 view.push_label(
@@ -969,8 +969,8 @@ fn build_main_hub_organizing_view(
                     format!(
                         "{}-{} / {} (row scroll)",
                         start + 1,
-                        (start + visible).min(state.worlds_rooms.len()),
-                        state.worlds_rooms.len()
+                        (start + visible).min(state.room.worlds_rooms.len()),
+                        state.room.worlds_rooms.len()
                     ),
                     MUTED,
                     0.9,
@@ -981,9 +981,9 @@ fn build_main_hub_organizing_view(
 
         let host = Rect::new(cx, y, content_w.min(280.0), 36.0);
         // tuple: (room_id, visibility, role_hint, owner_sub)
-        let host_enabled = state.worlds_selected.as_ref().is_some_and(|sel| {
+        let host_enabled = state.room.worlds_selected.as_ref().is_some_and(|sel| {
             state
-                .worlds_rooms
+                .room.worlds_rooms
                 .iter()
                 .any(|(id, _, role, _)| id == sel && role == "owner")
         });

@@ -1,4 +1,7 @@
-//! Dash enums / DashState / SharedDash* (x011a · x010c next unit).
+//! Dash enums / DashState / ConnectionEdit / RoomSession / SharedDash* (W5 · P2-1 boundary; x011a · x010c next unit).
+//!
+//! [`ConnectionEdit`] holds credential / connection-editing fields; [`RoomSession`] holds
+//! room-entry / session-progression fields. Both are nested inside [`DashState`].
 //!
 //! Guarantees: public state shape and chrome/form CAS helpers match pre-split.
 //! Non-guarantees: UI art; further field renaming.
@@ -269,32 +272,12 @@ pub struct ConnectionDraft {
     endpoints: Endpoints,
 }
 
+/// Credential / connection-editing state (W5 · P2-1 boundary).
+///
+/// Guarantees: field shapes and CAS semantics unchanged from pre-split DashState.
+/// Non-guarantees: further renaming or sub-splitting within ConnectionEdit.
 #[derive(Clone, Debug)]
-pub struct DashState {
-    pub open: bool,
-    pub tab: DashTab,
-    pub time_label: String,
-    pub fps_label: String,
-    pub canvas_w: f32,
-    pub canvas_h: f32,
-    /// Personal max move speed (m/s). Displayed in Settings; edit via virtual keyboard later.
-    pub max_speed: f32,
-    pub max_speed_label: String,
-    pub turn: TurnSettings,
-    pub turn_mode_label: String,
-    pub snap_degrees_label: String,
-    pub smooth_turn_label: String,
-    /// Interaction laser knobs (x00ee); prefs-backed, chrome-synced Desktop↔XR.
-    pub laser: InteractionLaserConfig,
-    /// XR companion present (x0053); when false, hotswitch row is muted.
-    pub hotswitch_available: bool,
-    pub hotswitch_auto: bool,
-    pub hotswitch_suppressed: bool,
-    pub hotswitch_label: String,
-    /// Front-most hit under pointer / laser (Button hover).
-    pub hover: Option<WidgetId>,
-    /// Hit while primary is down (Button press).
-    pub pressed: Option<WidgetId>,
+pub struct ConnectionEdit {
     /// Home / account shell (x0018).
     pub home_mode: HomeMode,
     pub home_focus: Option<HomeField>,
@@ -314,28 +297,13 @@ pub struct DashState {
     /// Register: ToS checkbox (must be true to submit; x P3 hygiene).
     pub home_tos_agreed: bool,
     /// Per-field hint under the control (register validation · #527). Not in SharedDashLogic.
+    /// Lives on [`ConnectionEdit`] even for [`HomeField::SessionName`] / [`HomeField::RoomId`]
+    /// (data in [`RoomSession`]): one focus/error channel for the Home form across both nests.
     pub home_field_error: Option<(HomeField, String)>,
     pub home_status: String,
     pub home_logged_in_as: Option<String>,
-    /// When true, Home shows create-world placeholder panel (x0037).
-    pub home_create_open: bool,
-    pub home_session_name: String,
-    pub home_access_level: AccessLevel,
-    /// x0148: room `content_rating` sent on create. Never holds an adult band for a minor tier
-    /// (see [`DashState::apply_viewer_age_tier`]); world AccessGate remains the SSoT (x0146).
-    pub home_content_rating: ContentRating,
-    /// x0148: viewer age tier from the (unverified) JWT claim; fail-closed `Minor`. UI hint only.
-    pub viewer_age_tier: AgeTier,
-    /// Zenoh / world `room_id` (from env); shown read-only on create panel.
-    pub home_room_id: String,
-    /// When false (XR), local HTTP is off; Start/Join/Worlds/Kick delegate to Desktop
-    /// (x0123 / x0124). Not a reason to hide those CTAs.
-    pub home_session_actions_enabled: bool,
     /// Onboarding / main-hub shell (Step1-3).
     pub shell: OnboardingShell,
-    /// MainHub: Participation (default) vs Organizing.
-    /// Not in [`SharedDashLogic`] - Desktop↔XR do not sync this sub-tab (same as `worlds_*`).
-    pub main_hub_tab: MainHubTab,
     pub operator: OperatorKind,
     pub custom_host: String,
     /// Focus for Step1 easy host / Auth URL field.
@@ -360,23 +328,67 @@ pub struct DashState {
     /// reloads from prefs (Desktop boot/logout/Connect; XR should call
     /// [`DashState::reload_connection_profiles`] when entering Step1).
     pub connection_profiles: Vec<ConnectionProfile>,
-    /// Local host / Organizing gate (Settings). Distinct from Step1 [`OperatorKind`].
-    pub server_operator: bool,
-    /// Show Desktop 3D idle controls hint HUD after 3s idle (Settings Interface · #361).
-    pub show_desktop_hud_help: bool,
-    /// Inventory Drive rows (x006d); filled by surface after refresh.
-    pub inventory_nodes: Vec<(String, String, String)>, // node_id, kind, name
-    pub inventory_selected: Option<usize>,
-    /// One-shot take-out target (XR peer / lag); not mirrored.
-    /// Consumed at InventoryTakeOut entry (discarded on busy/blocked - XR re-fires).
-    pub inventory_take_out_override: Option<(String, String)>,
-    /// Peer/Context Save PutBack correlation; consumed on put_back mirror publish (x00ce).
-    pub inventory_put_back_correlation: Option<u64>,
-    /// Scene mesh rows for put-back (x006e); `(entity_id, blake3)`.
-    pub scene_meshes: Vec<(u32, String)>,
-    /// Multi-select indices into `scene_meshes` (x007f put-back). Despawn uses first.
-    pub scene_selected: Vec<usize>,
-    pub inventory_status: String,
+}
+
+impl Default for ConnectionEdit {
+    fn default() -> Self {
+        let custom_ep = expand_custom(CUSTOM_DEFAULT_HOST);
+        Self {
+            home_mode: HomeMode::Login,
+            // Step1 has no account fields; Identifier focus waits for Step2 (#362).
+            home_focus: None,
+            ime_preedit_paint: String::new(),
+            // Select-all on focus replaces without backspacing (#362).
+            field_select_all: false,
+            home_identifier: String::new(),
+            home_password: String::new(),
+            home_password_confirm: String::new(),
+            home_username: String::new(),
+            home_email: String::new(),
+            home_birthday: String::new(),
+            home_remember_me: true,
+            home_tos_agreed: false,
+            home_field_error: None,
+            home_status: "Sign in to create or join a world".into(),
+            home_logged_in_as: None,
+            shell: OnboardingShell::Step1Operator,
+            operator: OperatorKind::Official,
+            custom_host: CUSTOM_DEFAULT_HOST.into(),
+            custom_host_focus: false,
+            custom_advanced_open: false,
+            step1_locale_ja: false,
+            custom_endpoints_manual: false,
+            custom_auth_url: custom_ep.auth_url,
+            custom_world_url: custom_ep.world_url,
+            custom_assets_url: custom_ep.assets_url,
+            custom_zenoh_connect: custom_ep.zenoh_connect,
+            custom_endpoint_focus: None,
+            cleartext_remote_pending: None,
+            connection_profiles: Vec::new(),
+        }
+    }
+}
+
+/// Room entry and session progression state (W5 · P2-1 boundary).
+///
+/// Guarantees: field shapes and CAS semantics unchanged from pre-split DashState.
+/// Non-guarantees: further renaming or sub-splitting within RoomSession.
+#[derive(Clone, Debug)]
+pub struct RoomSession {
+    /// When true, Home shows create-world placeholder panel (x0037).
+    pub home_create_open: bool,
+    pub home_session_name: String,
+    pub home_access_level: AccessLevel,
+    /// x0148: room `content_rating` sent on create. Never holds an adult band for a minor tier
+    /// (see [`DashState::apply_viewer_age_tier`]); world AccessGate remains the SSoT (x0146).
+    pub home_content_rating: ContentRating,
+    /// x0148: viewer age tier from the (unverified) JWT claim; fail-closed `Minor`. UI hint only.
+    pub viewer_age_tier: AgeTier,
+    /// Zenoh / world `room_id` (from env); shown read-only on create panel.
+    pub home_room_id: String,
+    /// When false (XR), local HTTP is off; Start/Join/Worlds/Kick delegate to Desktop
+    /// (x0123 / x0124). Not a reason to hide those CTAs.
+    pub home_session_actions_enabled: bool,
     /// Worlds catalog rows (x007c): room_id, visibility, role_hint, owner_sub.
     pub worlds_rooms: Vec<(String, String, String, String)>,
     /// Selected catalog room_id (stable across Refresh reorder).
@@ -431,6 +443,100 @@ pub struct DashState {
     pub session_enter_seen_manifest: bool,
     /// Last enter-wait detail / heartbeat log.
     pub session_enter_last_detail_at: Option<std::time::Instant>,
+}
+
+impl Default for RoomSession {
+    fn default() -> Self {
+        Self {
+            home_create_open: false,
+            // Empty + placeholder; avoids appending after prefilled default (#362).
+            home_session_name: String::new(),
+            home_access_level: AccessLevel::Public,
+            home_content_rating: ContentRating::default(),
+            viewer_age_tier: AgeTier::default(),
+            home_room_id: "local".into(),
+            home_session_actions_enabled: true,
+            worlds_rooms: Vec::new(),
+            worlds_selected: None,
+            worlds_mine_only: false,
+            worlds_catalog_scroll: 0,
+            worlds_catalog_scroll_accum: 0.0,
+            worlds_status: String::new(),
+            in_session_peer: false,
+            inventory_live_peer: false,
+            worlds_waiting_host: false,
+            worlds_can_host_rescue: false,
+            worlds_can_takeover: false,
+            worlds_nominated_host: false,
+            worlds_session_poll_at: None,
+            worlds_host_disconnect: false,
+            worlds_seen_frame_tick: None,
+            worlds_last_frame_at: None,
+            worlds_in_room: false,
+            worlds_key_stale: false,
+            session_enter_active: false,
+            tos_reconsent: None,
+            session_enter_close_dash_on_live: false,
+            session_enter_progress: 0.0,
+            session_enter_title: String::new(),
+            session_enter_logs: Vec::new(),
+            session_enter_wait_since: None,
+            session_enter_seen_manifest: false,
+            session_enter_last_detail_at: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DashState {
+    pub open: bool,
+    pub tab: DashTab,
+    pub time_label: String,
+    pub fps_label: String,
+    pub canvas_w: f32,
+    pub canvas_h: f32,
+    /// Personal max move speed (m/s). Displayed in Settings; edit via virtual keyboard later.
+    pub max_speed: f32,
+    pub max_speed_label: String,
+    pub turn: TurnSettings,
+    pub turn_mode_label: String,
+    pub snap_degrees_label: String,
+    pub smooth_turn_label: String,
+    /// Interaction laser knobs (x00ee); prefs-backed, chrome-synced Desktop↔XR.
+    pub laser: InteractionLaserConfig,
+    /// XR companion present (x0053); when false, hotswitch row is muted.
+    pub hotswitch_available: bool,
+    pub hotswitch_auto: bool,
+    pub hotswitch_suppressed: bool,
+    pub hotswitch_label: String,
+    /// Front-most hit under pointer / laser (Button hover).
+    pub hover: Option<WidgetId>,
+    /// Hit while primary is down (Button press).
+    pub pressed: Option<WidgetId>,
+    /// Credential / connection-editing state (W5 · P2-1 boundary).
+    pub connection: ConnectionEdit,
+    /// Room entry / session-progression state (W5 · P2-1 boundary).
+    pub room: RoomSession,
+    /// MainHub: Participation (default) vs Organizing.
+    /// Not in [`SharedDashLogic`] - Desktop↔XR do not sync this sub-tab (same as `worlds_*`).
+    pub main_hub_tab: MainHubTab,
+    /// Local host / Organizing gate (Settings). Distinct from Step1 [`OperatorKind`].
+    pub server_operator: bool,
+    /// Show Desktop 3D idle controls hint HUD after 3s idle (Settings Interface · #361).
+    pub show_desktop_hud_help: bool,
+    /// Inventory Drive rows (x006d); filled by surface after refresh.
+    pub inventory_nodes: Vec<(String, String, String)>, // node_id, kind, name
+    pub inventory_selected: Option<usize>,
+    /// One-shot take-out target (XR peer / lag); not mirrored.
+    /// Consumed at InventoryTakeOut entry (discarded on busy/blocked - XR re-fires).
+    pub inventory_take_out_override: Option<(String, String)>,
+    /// Peer/Context Save PutBack correlation; consumed on put_back mirror publish (x00ce).
+    pub inventory_put_back_correlation: Option<u64>,
+    /// Scene mesh rows for put-back (x006e); `(entity_id, blake3)`.
+    pub scene_meshes: Vec<(u32, String)>,
+    /// Multi-select indices into `scene_meshes` (x007f put-back). Despawn uses first.
+    pub scene_selected: Vec<usize>,
+    pub inventory_status: String,
     /// Room tab sub-menu (local; not mirrored Desktop↔XR - x00b6).
     pub room_sub_tab: RoomSubTab,
     /// Soft UI: host Token **or** catalog owner match (#427 / x0098; Desktop authors;
@@ -469,7 +575,6 @@ impl Default for DashState {
     fn default() -> Self {
         let max_speed = alchemy_protocol::DEFAULT_MOVE_SPEED;
         let turn = TurnSettings::default();
-        let custom_ep = expand_custom(CUSTOM_DEFAULT_HOST);
         Self {
             open: false,
             tab: DashTab::Home,
@@ -490,46 +595,9 @@ impl Default for DashState {
             hotswitch_label: "VR hotswitch: Desktop-only".into(),
             hover: None,
             pressed: None,
-            home_mode: HomeMode::Login,
-            // Step1 has no account fields; Identifier focus waits for Step2 (#362).
-            home_focus: None,
-            ime_preedit_paint: String::new(),
-            field_select_all: false,
-            home_identifier: String::new(),
-            home_password: String::new(),
-            home_password_confirm: String::new(),
-            home_username: String::new(),
-            home_email: String::new(),
-            // Empty + placeholder; select-all on focus replaces without backspacing (#362).
-            home_birthday: String::new(),
-            home_remember_me: true,
-            home_tos_agreed: false,
-            home_field_error: None,
-            home_status: "Sign in to create or join a world".into(),
-            home_logged_in_as: None,
-            home_create_open: false,
-            // Empty + placeholder; avoids appending after prefilled default (#362).
-            home_session_name: String::new(),
-            home_access_level: AccessLevel::Public,
-            home_content_rating: ContentRating::default(),
-            viewer_age_tier: AgeTier::default(),
-            home_room_id: "local".into(),
-            home_session_actions_enabled: true,
-            shell: OnboardingShell::Step1Operator,
+            connection: ConnectionEdit::default(),
+            room: RoomSession::default(),
             main_hub_tab: MainHubTab::Participation,
-            operator: OperatorKind::Official,
-            custom_host: CUSTOM_DEFAULT_HOST.into(),
-            custom_host_focus: false,
-            custom_advanced_open: false,
-            step1_locale_ja: false,
-            custom_endpoints_manual: false,
-            custom_auth_url: custom_ep.auth_url,
-            custom_world_url: custom_ep.world_url,
-            custom_assets_url: custom_ep.assets_url,
-            custom_zenoh_connect: custom_ep.zenoh_connect,
-            custom_endpoint_focus: None,
-            cleartext_remote_pending: None,
-            connection_profiles: Vec::new(),
             server_operator: false,
             show_desktop_hud_help: true,
             inventory_nodes: Vec::new(),
@@ -539,23 +607,6 @@ impl Default for DashState {
             scene_meshes: Vec::new(),
             scene_selected: Vec::new(),
             inventory_status: String::new(),
-            worlds_rooms: Vec::new(),
-            worlds_selected: None,
-            worlds_mine_only: false,
-            worlds_catalog_scroll: 0,
-            worlds_catalog_scroll_accum: 0.0,
-            worlds_status: String::new(),
-            in_session_peer: false,
-            inventory_live_peer: false,
-            worlds_waiting_host: false,
-            worlds_can_host_rescue: false,
-            worlds_can_takeover: false,
-            worlds_nominated_host: false,
-            worlds_session_poll_at: None,
-            worlds_host_disconnect: false,
-            worlds_seen_frame_tick: None,
-            worlds_last_frame_at: None,
-            worlds_in_room: false,
             room_sub_tab: RoomSubTab::Settings,
             room_save_enabled: false,
             room_save_status: String::new(),
@@ -566,16 +617,6 @@ impl Default for DashState {
             voice_selected: None,
             mic_mode_menu_open: false,
             report: Default::default(),
-            worlds_key_stale: false,
-            session_enter_active: false,
-            tos_reconsent: None,
-            session_enter_close_dash_on_live: false,
-            session_enter_progress: 0.0,
-            session_enter_title: String::new(),
-            session_enter_logs: Vec::new(),
-            session_enter_wait_since: None,
-            session_enter_seen_manifest: false,
-            session_enter_last_detail_at: None,
             settings_category: SettingsCategory::Locomotion,
             settings_scroll: 0.0,
             settings_scroll_drag: None,
@@ -707,46 +748,46 @@ pub(crate) fn fold_chrome_ascii_punct(s: &str) -> String {
 /// Desktop authors `in_session` from `worlds_*` only. XR echoes `in_session_peer`
 /// so a CAS-miss adopt cannot re-latch Desktop after Leave.
 fn dash_in_session_for_store(s: &DashState) -> bool {
-    if s.home_session_actions_enabled {
+    if s.room.home_session_actions_enabled {
         s.session_shell_active()
     } else {
-        s.in_session_peer
+        s.room.in_session_peer
     }
 }
 
 /// Live-only Inventory gate (x007f): in-room, not waiting / KeyStale / entering.
 fn dash_inventory_live_for_store(s: &DashState) -> bool {
-    if s.home_session_actions_enabled {
+    if s.room.home_session_actions_enabled {
         s.inventory_live_allowed()
     } else {
-        s.inventory_live_peer
+        s.room.inventory_live_peer
     }
 }
 
 /// Desktop authors session-shell worlds_* into SharedDash; XR ignores them for chrome_eq
 /// so a chrome push cannot force a revision bump / clobber (x0123).
 fn session_shell_worlds_eq(logic: &SharedDashLogic, s: &DashState) -> bool {
-    if !s.home_session_actions_enabled {
+    if !s.room.home_session_actions_enabled {
         return true;
     }
-    logic.worlds_waiting_host == s.worlds_waiting_host
-        && logic.worlds_can_host_rescue == s.worlds_can_host_rescue
-        && logic.worlds_can_takeover == s.worlds_can_takeover
-        && logic.worlds_nominated_host == s.worlds_nominated_host
-        && logic.worlds_key_stale == s.worlds_key_stale
-        && logic.worlds_host_disconnect == s.worlds_host_disconnect
-        && logic.worlds_in_room == s.worlds_in_room
+    logic.worlds_waiting_host == s.room.worlds_waiting_host
+        && logic.worlds_can_host_rescue == s.room.worlds_can_host_rescue
+        && logic.worlds_can_takeover == s.room.worlds_can_takeover
+        && logic.worlds_nominated_host == s.room.worlds_nominated_host
+        && logic.worlds_key_stale == s.room.worlds_key_stale
+        && logic.worlds_host_disconnect == s.room.worlds_host_disconnect
+        && logic.worlds_in_room == s.room.worlds_in_room
 }
 
 /// Desktop authors enter modal into SharedDash; XR ignores for chrome_eq (x0125).
 fn session_enter_eq(logic: &SharedDashLogic, s: &DashState) -> bool {
-    if !s.home_session_actions_enabled {
+    if !s.room.home_session_actions_enabled {
         return true;
     }
-    logic.session_enter_active == s.session_enter_active
-        && (logic.session_enter_progress - s.session_enter_progress).abs() < f32::EPSILON
-        && logic.session_enter_title == s.session_enter_title
-        && logic.session_enter_logs == s.session_enter_logs
+    logic.session_enter_active == s.room.session_enter_active
+        && (logic.session_enter_progress - s.room.session_enter_progress).abs() < f32::EPSILON
+        && logic.session_enter_title == s.room.session_enter_title
+        && logic.session_enter_logs == s.room.session_enter_logs
 }
 
 impl SharedDashLogic {
@@ -754,7 +795,7 @@ impl SharedDashLogic {
         Self {
             open: s.open,
             tab: s.tab,
-            shell: s.shell,
+            shell: s.connection.shell,
             max_speed: s.max_speed,
             max_speed_label: s.max_speed_label.clone(),
             turn: s.turn,
@@ -762,32 +803,32 @@ impl SharedDashLogic {
             snap_degrees_label: s.snap_degrees_label.clone(),
             smooth_turn_label: s.smooth_turn_label.clone(),
             laser: s.laser,
-            home_mode: s.home_mode,
-            home_focus: s.home_focus,
-            home_identifier: s.home_identifier.clone(),
-            home_username: s.home_username.clone(),
-            home_email: s.home_email.clone(),
-            home_birthday: s.home_birthday.clone(),
-            home_remember_me: s.home_remember_me,
-            home_tos_agreed: s.home_tos_agreed,
-            home_status: s.home_status.clone(),
-            home_logged_in_as: s.home_logged_in_as.clone(),
-            home_create_open: s.home_create_open,
-            home_session_name: s.home_session_name.clone(),
-            home_access_level: s.home_access_level,
-            home_content_rating: s.home_content_rating,
-            viewer_age_tier: s.viewer_age_tier,
-            home_room_id: s.home_room_id.clone(),
-            operator: s.operator,
-            custom_host: s.custom_host.clone(),
-            custom_host_focus: s.custom_host_focus,
-            custom_advanced_open: s.custom_advanced_open,
-            custom_endpoints_manual: s.custom_endpoints_manual,
-            custom_auth_url: s.custom_auth_url.clone(),
-            custom_world_url: s.custom_world_url.clone(),
-            custom_assets_url: s.custom_assets_url.clone(),
-            custom_zenoh_connect: s.custom_zenoh_connect.clone(),
-            custom_endpoint_focus: s.custom_endpoint_focus,
+            home_mode: s.connection.home_mode,
+            home_focus: s.connection.home_focus,
+            home_identifier: s.connection.home_identifier.clone(),
+            home_username: s.connection.home_username.clone(),
+            home_email: s.connection.home_email.clone(),
+            home_birthday: s.connection.home_birthday.clone(),
+            home_remember_me: s.connection.home_remember_me,
+            home_tos_agreed: s.connection.home_tos_agreed,
+            home_status: s.connection.home_status.clone(),
+            home_logged_in_as: s.connection.home_logged_in_as.clone(),
+            home_create_open: s.room.home_create_open,
+            home_session_name: s.room.home_session_name.clone(),
+            home_access_level: s.room.home_access_level,
+            home_content_rating: s.room.home_content_rating,
+            viewer_age_tier: s.room.viewer_age_tier,
+            home_room_id: s.room.home_room_id.clone(),
+            operator: s.connection.operator,
+            custom_host: s.connection.custom_host.clone(),
+            custom_host_focus: s.connection.custom_host_focus,
+            custom_advanced_open: s.connection.custom_advanced_open,
+            custom_endpoints_manual: s.connection.custom_endpoints_manual,
+            custom_auth_url: s.connection.custom_auth_url.clone(),
+            custom_world_url: s.connection.custom_world_url.clone(),
+            custom_assets_url: s.connection.custom_assets_url.clone(),
+            custom_zenoh_connect: s.connection.custom_zenoh_connect.clone(),
+            custom_endpoint_focus: s.connection.custom_endpoint_focus,
             server_operator: s.server_operator,
             show_desktop_hud_help: s.show_desktop_hud_help,
             in_session: dash_in_session_for_store(s),
@@ -795,58 +836,58 @@ impl SharedDashLogic {
             room_save_enabled: s.room_save_enabled,
             room_save_status: s.room_save_status.clone(),
             // Desktop SoT only; XR from_state must not seed false over a live store.
-            worlds_waiting_host: if s.home_session_actions_enabled {
-                s.worlds_waiting_host
+            worlds_waiting_host: if s.room.home_session_actions_enabled {
+                s.room.worlds_waiting_host
             } else {
                 false
             },
-            worlds_can_host_rescue: if s.home_session_actions_enabled {
-                s.worlds_can_host_rescue
+            worlds_can_host_rescue: if s.room.home_session_actions_enabled {
+                s.room.worlds_can_host_rescue
             } else {
                 false
             },
-            worlds_can_takeover: if s.home_session_actions_enabled {
-                s.worlds_can_takeover
+            worlds_can_takeover: if s.room.home_session_actions_enabled {
+                s.room.worlds_can_takeover
             } else {
                 false
             },
-            worlds_nominated_host: if s.home_session_actions_enabled {
-                s.worlds_nominated_host
+            worlds_nominated_host: if s.room.home_session_actions_enabled {
+                s.room.worlds_nominated_host
             } else {
                 false
             },
-            worlds_key_stale: if s.home_session_actions_enabled {
-                s.worlds_key_stale
+            worlds_key_stale: if s.room.home_session_actions_enabled {
+                s.room.worlds_key_stale
             } else {
                 false
             },
-            worlds_host_disconnect: if s.home_session_actions_enabled {
-                s.worlds_host_disconnect
+            worlds_host_disconnect: if s.room.home_session_actions_enabled {
+                s.room.worlds_host_disconnect
             } else {
                 false
             },
-            worlds_in_room: if s.home_session_actions_enabled {
-                s.worlds_in_room
+            worlds_in_room: if s.room.home_session_actions_enabled {
+                s.room.worlds_in_room
             } else {
                 false
             },
-            session_enter_active: if s.home_session_actions_enabled {
-                s.session_enter_active
+            session_enter_active: if s.room.home_session_actions_enabled {
+                s.room.session_enter_active
             } else {
                 false
             },
-            session_enter_progress: if s.home_session_actions_enabled {
-                s.session_enter_progress
+            session_enter_progress: if s.room.home_session_actions_enabled {
+                s.room.session_enter_progress
             } else {
                 0.0
             },
-            session_enter_title: if s.home_session_actions_enabled {
-                s.session_enter_title.clone()
+            session_enter_title: if s.room.home_session_actions_enabled {
+                s.room.session_enter_title.clone()
             } else {
                 String::new()
             },
-            session_enter_logs: if s.home_session_actions_enabled {
-                s.session_enter_logs.clone()
+            session_enter_logs: if s.room.home_session_actions_enabled {
+                s.room.session_enter_logs.clone()
             } else {
                 Vec::new()
             },
@@ -856,7 +897,7 @@ impl SharedDashLogic {
     pub fn chrome_eq(&self, s: &DashState) -> bool {
         self.open == s.open
             && self.tab == s.tab
-            && self.shell == s.shell
+            && self.shell == s.connection.shell
             && self.max_speed == s.max_speed
             && self.max_speed_label == s.max_speed_label
             && self.turn == s.turn
@@ -875,40 +916,40 @@ impl SharedDashLogic {
     }
 
     pub fn form_eq(&self, s: &DashState) -> bool {
-        self.home_mode == s.home_mode
-            && self.home_focus == s.home_focus
-            && self.home_identifier == s.home_identifier
-            && self.home_username == s.home_username
-            && self.home_email == s.home_email
-            && self.home_birthday == s.home_birthday
-            && self.home_remember_me == s.home_remember_me
-            && self.home_tos_agreed == s.home_tos_agreed
-            && self.home_status == s.home_status
-            && self.home_logged_in_as == s.home_logged_in_as
-            && self.home_create_open == s.home_create_open
-            && self.home_session_name == s.home_session_name
-            && self.home_access_level == s.home_access_level
-            && self.home_content_rating == s.home_content_rating
+        self.home_mode == s.connection.home_mode
+            && self.home_focus == s.connection.home_focus
+            && self.home_identifier == s.connection.home_identifier
+            && self.home_username == s.connection.home_username
+            && self.home_email == s.connection.home_email
+            && self.home_birthday == s.connection.home_birthday
+            && self.home_remember_me == s.connection.home_remember_me
+            && self.home_tos_agreed == s.connection.home_tos_agreed
+            && self.home_status == s.connection.home_status
+            && self.home_logged_in_as == s.connection.home_logged_in_as
+            && self.home_create_open == s.room.home_create_open
+            && self.home_session_name == s.room.home_session_name
+            && self.home_access_level == s.room.home_access_level
+            && self.home_content_rating == s.room.home_content_rating
             // x0148: tier is Desktop-authored (XR never pushes it) — XR must not see a diff here.
-            && (!s.home_session_actions_enabled || self.viewer_age_tier == s.viewer_age_tier)
-            && self.home_room_id == s.home_room_id
-            && self.operator == s.operator
-            && self.custom_host == s.custom_host
-            && self.custom_host_focus == s.custom_host_focus
-            && self.custom_advanced_open == s.custom_advanced_open
-            && self.custom_endpoints_manual == s.custom_endpoints_manual
-            && self.custom_auth_url == s.custom_auth_url
-            && self.custom_world_url == s.custom_world_url
-            && self.custom_assets_url == s.custom_assets_url
-            && self.custom_zenoh_connect == s.custom_zenoh_connect
-            && self.custom_endpoint_focus == s.custom_endpoint_focus
+            && (!s.room.home_session_actions_enabled || self.viewer_age_tier == s.room.viewer_age_tier)
+            && self.home_room_id == s.room.home_room_id
+            && self.operator == s.connection.operator
+            && self.custom_host == s.connection.custom_host
+            && self.custom_host_focus == s.connection.custom_host_focus
+            && self.custom_advanced_open == s.connection.custom_advanced_open
+            && self.custom_endpoints_manual == s.connection.custom_endpoints_manual
+            && self.custom_auth_url == s.connection.custom_auth_url
+            && self.custom_world_url == s.connection.custom_world_url
+            && self.custom_assets_url == s.connection.custom_assets_url
+            && self.custom_zenoh_connect == s.connection.custom_zenoh_connect
+            && self.custom_endpoint_focus == s.connection.custom_endpoint_focus
     }
 
     /// Write chrome fields only (push path - does not touch form).
     pub fn write_chrome_from(&mut self, s: &DashState) {
         self.open = s.open;
         self.tab = s.tab;
-        self.shell = s.shell;
+        self.shell = s.connection.shell;
         self.max_speed = s.max_speed;
         self.max_speed_label = s.max_speed_label.clone();
         self.turn = s.turn;
@@ -925,58 +966,58 @@ impl SharedDashLogic {
         // Desktop authors session-shell worlds_* / enter modal SoT. XR only latches
         // on apply and must not clobber the store when pushing unrelated chrome
         // (x0123 / x0125).
-        if s.home_session_actions_enabled {
-            self.worlds_waiting_host = s.worlds_waiting_host;
-            self.worlds_can_host_rescue = s.worlds_can_host_rescue;
-            self.worlds_can_takeover = s.worlds_can_takeover;
-            self.worlds_nominated_host = s.worlds_nominated_host;
-            self.worlds_key_stale = s.worlds_key_stale;
-            self.worlds_host_disconnect = s.worlds_host_disconnect;
-            self.worlds_in_room = s.worlds_in_room;
-            self.session_enter_active = s.session_enter_active;
-            self.session_enter_progress = s.session_enter_progress;
-            self.session_enter_title = s.session_enter_title.clone();
-            self.session_enter_logs = s.session_enter_logs.clone();
+        if s.room.home_session_actions_enabled {
+            self.worlds_waiting_host = s.room.worlds_waiting_host;
+            self.worlds_can_host_rescue = s.room.worlds_can_host_rescue;
+            self.worlds_can_takeover = s.room.worlds_can_takeover;
+            self.worlds_nominated_host = s.room.worlds_nominated_host;
+            self.worlds_key_stale = s.room.worlds_key_stale;
+            self.worlds_host_disconnect = s.room.worlds_host_disconnect;
+            self.worlds_in_room = s.room.worlds_in_room;
+            self.session_enter_active = s.room.session_enter_active;
+            self.session_enter_progress = s.room.session_enter_progress;
+            self.session_enter_title = s.room.session_enter_title.clone();
+            self.session_enter_logs = s.room.session_enter_logs.clone();
         }
     }
 
     /// Write form fields only (push path - does not touch chrome / password).
     pub fn write_form_from(&mut self, s: &DashState) {
-        self.home_mode = s.home_mode;
-        self.home_focus = s.home_focus;
-        self.home_identifier = s.home_identifier.clone();
-        self.home_username = s.home_username.clone();
-        self.home_email = s.home_email.clone();
-        self.home_birthday = s.home_birthday.clone();
-        self.home_remember_me = s.home_remember_me;
-        self.home_tos_agreed = s.home_tos_agreed;
-        self.home_status = s.home_status.clone();
-        self.home_logged_in_as = s.home_logged_in_as.clone();
-        self.home_create_open = s.home_create_open;
-        self.home_session_name = s.home_session_name.clone();
-        self.home_access_level = s.home_access_level;
-        self.home_content_rating = s.home_content_rating;
+        self.home_mode = s.connection.home_mode;
+        self.home_focus = s.connection.home_focus;
+        self.home_identifier = s.connection.home_identifier.clone();
+        self.home_username = s.connection.home_username.clone();
+        self.home_email = s.connection.home_email.clone();
+        self.home_birthday = s.connection.home_birthday.clone();
+        self.home_remember_me = s.connection.home_remember_me;
+        self.home_tos_agreed = s.connection.home_tos_agreed;
+        self.home_status = s.connection.home_status.clone();
+        self.home_logged_in_as = s.connection.home_logged_in_as.clone();
+        self.home_create_open = s.room.home_create_open;
+        self.home_session_name = s.room.home_session_name.clone();
+        self.home_access_level = s.room.home_access_level;
+        self.home_content_rating = s.room.home_content_rating;
         // x0148: Desktop holds the token and is the only writer of the tier (like `worlds_*`);
         // a stale / token-less XR push must not flip it back to Adult.
-        if s.home_session_actions_enabled {
-            self.viewer_age_tier = s.viewer_age_tier;
+        if s.room.home_session_actions_enabled {
+            self.viewer_age_tier = s.room.viewer_age_tier;
         }
-        self.home_room_id = s.home_room_id.clone();
-        self.operator = s.operator;
-        self.custom_host = s.custom_host.clone();
-        self.custom_host_focus = s.custom_host_focus;
-        self.custom_advanced_open = s.custom_advanced_open;
-        self.custom_endpoints_manual = s.custom_endpoints_manual;
-        self.custom_auth_url = s.custom_auth_url.clone();
-        self.custom_world_url = s.custom_world_url.clone();
-        self.custom_assets_url = s.custom_assets_url.clone();
-        self.custom_zenoh_connect = s.custom_zenoh_connect.clone();
-        self.custom_endpoint_focus = s.custom_endpoint_focus;
+        self.home_room_id = s.room.home_room_id.clone();
+        self.operator = s.connection.operator;
+        self.custom_host = s.connection.custom_host.clone();
+        self.custom_host_focus = s.connection.custom_host_focus;
+        self.custom_advanced_open = s.connection.custom_advanced_open;
+        self.custom_endpoints_manual = s.connection.custom_endpoints_manual;
+        self.custom_auth_url = s.connection.custom_auth_url.clone();
+        self.custom_world_url = s.connection.custom_world_url.clone();
+        self.custom_assets_url = s.connection.custom_assets_url.clone();
+        self.custom_zenoh_connect = s.connection.custom_zenoh_connect.clone();
+        self.custom_endpoint_focus = s.connection.custom_endpoint_focus;
     }
 
     /// Apply Esc/Menu chrome + Settings. Clears hover when layout identity changes.
     pub fn apply_chrome_to(&self, s: &mut DashState) -> bool {
-        let layout_changed = s.open != self.open || s.tab != self.tab || s.shell != self.shell;
+        let layout_changed = s.open != self.open || s.tab != self.tab || s.connection.shell != self.shell;
         let mut changed = layout_changed;
         if s.open != self.open {
             s.open = self.open;
@@ -984,31 +1025,31 @@ impl SharedDashLogic {
                 s.mic_mode_menu_open = false;
             }
             // Peer Menu/Esc toggled open during enter — Desktop must not auto-close on Live (#446).
-            if s.home_session_actions_enabled && s.session_enter_active {
-                s.session_enter_close_dash_on_live = false;
+            if s.room.home_session_actions_enabled && s.room.session_enter_active {
+                s.room.session_enter_close_dash_on_live = false;
             }
         }
         // Session flags before tab gates: XR must see peer `in_session` /
         // `inventory_live` / session-shell worlds_* / session_enter_* in the same
         // chrome update as `tab=Room|Inventory` (x007f / x00b6 / x0123 / x0125).
         // Desktop never latches peer bits into `*_peer`, local `worlds_*`, or enter modal.
-        if s.home_session_actions_enabled {
-            if s.in_session_peer {
-                s.in_session_peer = false;
+        if s.room.home_session_actions_enabled {
+            if s.room.in_session_peer {
+                s.room.in_session_peer = false;
                 changed = true;
             }
-            if s.inventory_live_peer {
-                s.inventory_live_peer = false;
+            if s.room.inventory_live_peer {
+                s.room.inventory_live_peer = false;
                 changed = true;
             }
             // Desktop owns room_save_*, worlds_* shell, session_enter_*; peer must not overwrite.
         } else {
-            if s.in_session_peer != self.in_session {
-                s.in_session_peer = self.in_session;
+            if s.room.in_session_peer != self.in_session {
+                s.room.in_session_peer = self.in_session;
                 changed = true;
             }
-            if s.inventory_live_peer != self.inventory_live {
-                s.inventory_live_peer = self.inventory_live;
+            if s.room.inventory_live_peer != self.inventory_live {
+                s.room.inventory_live_peer = self.inventory_live;
                 changed = true;
             }
             if s.room_save_enabled != self.room_save_enabled {
@@ -1019,48 +1060,48 @@ impl SharedDashLogic {
                 s.room_save_status = self.room_save_status.clone();
                 changed = true;
             }
-            if s.worlds_waiting_host != self.worlds_waiting_host {
-                s.worlds_waiting_host = self.worlds_waiting_host;
+            if s.room.worlds_waiting_host != self.worlds_waiting_host {
+                s.room.worlds_waiting_host = self.worlds_waiting_host;
                 changed = true;
             }
-            if s.worlds_can_host_rescue != self.worlds_can_host_rescue {
-                s.worlds_can_host_rescue = self.worlds_can_host_rescue;
+            if s.room.worlds_can_host_rescue != self.worlds_can_host_rescue {
+                s.room.worlds_can_host_rescue = self.worlds_can_host_rescue;
                 changed = true;
             }
-            if s.worlds_can_takeover != self.worlds_can_takeover {
-                s.worlds_can_takeover = self.worlds_can_takeover;
+            if s.room.worlds_can_takeover != self.worlds_can_takeover {
+                s.room.worlds_can_takeover = self.worlds_can_takeover;
                 changed = true;
             }
-            if s.worlds_nominated_host != self.worlds_nominated_host {
-                s.worlds_nominated_host = self.worlds_nominated_host;
+            if s.room.worlds_nominated_host != self.worlds_nominated_host {
+                s.room.worlds_nominated_host = self.worlds_nominated_host;
                 changed = true;
             }
-            if s.worlds_key_stale != self.worlds_key_stale {
-                s.worlds_key_stale = self.worlds_key_stale;
+            if s.room.worlds_key_stale != self.worlds_key_stale {
+                s.room.worlds_key_stale = self.worlds_key_stale;
                 changed = true;
             }
-            if s.worlds_host_disconnect != self.worlds_host_disconnect {
-                s.worlds_host_disconnect = self.worlds_host_disconnect;
+            if s.room.worlds_host_disconnect != self.worlds_host_disconnect {
+                s.room.worlds_host_disconnect = self.worlds_host_disconnect;
                 changed = true;
             }
-            if s.worlds_in_room != self.worlds_in_room {
-                s.worlds_in_room = self.worlds_in_room;
+            if s.room.worlds_in_room != self.worlds_in_room {
+                s.room.worlds_in_room = self.worlds_in_room;
                 changed = true;
             }
-            if s.session_enter_active != self.session_enter_active {
-                s.session_enter_active = self.session_enter_active;
+            if s.room.session_enter_active != self.session_enter_active {
+                s.room.session_enter_active = self.session_enter_active;
                 changed = true;
             }
-            if (s.session_enter_progress - self.session_enter_progress).abs() >= f32::EPSILON {
-                s.session_enter_progress = self.session_enter_progress;
+            if (s.room.session_enter_progress - self.session_enter_progress).abs() >= f32::EPSILON {
+                s.room.session_enter_progress = self.session_enter_progress;
                 changed = true;
             }
-            if s.session_enter_title != self.session_enter_title {
-                s.session_enter_title = self.session_enter_title.clone();
+            if s.room.session_enter_title != self.session_enter_title {
+                s.room.session_enter_title = self.session_enter_title.clone();
                 changed = true;
             }
-            if s.session_enter_logs != self.session_enter_logs {
-                s.session_enter_logs = self.session_enter_logs.clone();
+            if s.room.session_enter_logs != self.session_enter_logs {
+                s.room.session_enter_logs = self.session_enter_logs.clone();
                 changed = true;
             }
         }
@@ -1077,8 +1118,8 @@ impl SharedDashLogic {
                 s.tab = self.tab;
             }
         }
-        if s.shell != self.shell {
-            s.shell = self.shell;
+        if s.connection.shell != self.shell {
+            s.connection.shell = self.shell;
         }
         if s.max_speed != self.max_speed {
             s.max_speed = self.max_speed;
@@ -1128,130 +1169,130 @@ impl SharedDashLogic {
     /// Apply Home / onboarding form fields (not password).
     pub fn apply_form_to(&self, s: &mut DashState) -> bool {
         let mut changed = false;
-        if s.home_mode != self.home_mode {
-            s.home_mode = self.home_mode;
+        if s.connection.home_mode != self.home_mode {
+            s.connection.home_mode = self.home_mode;
             // Same rule as the local Login/Register buttons: confirm never survives a switch (#503).
-            s.home_password_confirm.clear();
+            s.connection.home_password_confirm.clear();
             changed = true;
         }
-        if s.home_focus != self.home_focus {
-            s.home_focus = self.home_focus;
+        if s.connection.home_focus != self.home_focus {
+            s.connection.home_focus = self.home_focus;
             // Selection is local-only; drop it when peer focus moves (#362).
-            s.field_select_all = false;
+            s.connection.field_select_all = false;
             changed = true;
         }
-        if s.home_identifier != self.home_identifier {
-            s.home_identifier = self.home_identifier.clone();
+        if s.connection.home_identifier != self.home_identifier {
+            s.connection.home_identifier = self.home_identifier.clone();
             changed = true;
         }
-        if s.home_username != self.home_username {
-            s.home_username = self.home_username.clone();
+        if s.connection.home_username != self.home_username {
+            s.connection.home_username = self.home_username.clone();
             changed = true;
         }
-        if s.home_email != self.home_email {
-            s.home_email = self.home_email.clone();
+        if s.connection.home_email != self.home_email {
+            s.connection.home_email = self.home_email.clone();
             changed = true;
         }
-        if s.home_birthday != self.home_birthday {
-            s.home_birthday = self.home_birthday.clone();
+        if s.connection.home_birthday != self.home_birthday {
+            s.connection.home_birthday = self.home_birthday.clone();
             changed = true;
         }
-        if s.home_remember_me != self.home_remember_me {
-            s.home_remember_me = self.home_remember_me;
+        if s.connection.home_remember_me != self.home_remember_me {
+            s.connection.home_remember_me = self.home_remember_me;
             changed = true;
         }
-        if s.home_tos_agreed != self.home_tos_agreed {
-            s.home_tos_agreed = self.home_tos_agreed;
+        if s.connection.home_tos_agreed != self.home_tos_agreed {
+            s.connection.home_tos_agreed = self.home_tos_agreed;
             changed = true;
         }
-        if s.home_status != self.home_status {
-            s.home_status = self.home_status.clone();
+        if s.connection.home_status != self.home_status {
+            s.connection.home_status = self.home_status.clone();
             changed = true;
         }
-        if s.home_logged_in_as != self.home_logged_in_as {
-            s.home_logged_in_as = self.home_logged_in_as.clone();
+        if s.connection.home_logged_in_as != self.home_logged_in_as {
+            s.connection.home_logged_in_as = self.home_logged_in_as.clone();
             changed = true;
         }
-        if s.home_create_open != self.home_create_open {
-            s.home_create_open = self.home_create_open;
+        if s.room.home_create_open != self.home_create_open {
+            s.room.home_create_open = self.home_create_open;
             changed = true;
         }
-        if s.home_session_name != self.home_session_name {
-            s.home_session_name = self.home_session_name.clone();
+        if s.room.home_session_name != self.home_session_name {
+            s.room.home_session_name = self.home_session_name.clone();
             changed = true;
         }
-        if s.home_access_level != self.home_access_level {
-            s.home_access_level = self.home_access_level;
+        if s.room.home_access_level != self.home_access_level {
+            s.room.home_access_level = self.home_access_level;
             changed = true;
         }
         // Desktop never adopts a peer's tier (XR has no token); XR latches Desktop's tier.
-        if !s.home_session_actions_enabled && s.viewer_age_tier != self.viewer_age_tier {
-            s.viewer_age_tier = self.viewer_age_tier;
+        if !s.room.home_session_actions_enabled && s.room.viewer_age_tier != self.viewer_age_tier {
+            s.room.viewer_age_tier = self.viewer_age_tier;
             changed = true;
         }
         // Re-clamp against *this* side's tier (Desktop: token-derived), so a peer that sends
         // `rating=nsfw` cannot raise a minor Desktop's selection.
-        let want_rating = self.home_content_rating.clamp_for(s.viewer_age_tier);
-        if s.home_content_rating != want_rating {
-            s.home_content_rating = want_rating;
+        let want_rating = self.home_content_rating.clamp_for(s.room.viewer_age_tier);
+        if s.room.home_content_rating != want_rating {
+            s.room.home_content_rating = want_rating;
             changed = true;
         }
-        if s.home_room_id != self.home_room_id {
-            s.home_room_id = self.home_room_id.clone();
+        if s.room.home_room_id != self.home_room_id {
+            s.room.home_room_id = self.home_room_id.clone();
             changed = true;
         }
         // A peer surface changed the connection fields: a pending cleartext confirmation
         // was for the old values.
-        if s.operator != self.operator
-            || s.custom_host != self.custom_host
-            || s.custom_endpoints_manual != self.custom_endpoints_manual
-            || s.custom_auth_url != self.custom_auth_url
-            || s.custom_world_url != self.custom_world_url
-            || s.custom_assets_url != self.custom_assets_url
-            || s.custom_zenoh_connect != self.custom_zenoh_connect
+        if s.connection.operator != self.operator
+            || s.connection.custom_host != self.custom_host
+            || s.connection.custom_endpoints_manual != self.custom_endpoints_manual
+            || s.connection.custom_auth_url != self.custom_auth_url
+            || s.connection.custom_world_url != self.custom_world_url
+            || s.connection.custom_assets_url != self.custom_assets_url
+            || s.connection.custom_zenoh_connect != self.custom_zenoh_connect
         {
-            s.cleartext_remote_pending = None;
+            s.connection.cleartext_remote_pending = None;
         }
-        if s.operator != self.operator {
-            s.operator = self.operator;
+        if s.connection.operator != self.operator {
+            s.connection.operator = self.operator;
             changed = true;
         }
-        if s.custom_host != self.custom_host {
-            s.custom_host = self.custom_host.clone();
+        if s.connection.custom_host != self.custom_host {
+            s.connection.custom_host = self.custom_host.clone();
             changed = true;
         }
-        if s.custom_host_focus != self.custom_host_focus {
-            s.custom_host_focus = self.custom_host_focus;
-            s.field_select_all = false;
+        if s.connection.custom_host_focus != self.custom_host_focus {
+            s.connection.custom_host_focus = self.custom_host_focus;
+            s.connection.field_select_all = false;
             changed = true;
         }
-        if s.custom_advanced_open != self.custom_advanced_open {
-            s.custom_advanced_open = self.custom_advanced_open;
+        if s.connection.custom_advanced_open != self.custom_advanced_open {
+            s.connection.custom_advanced_open = self.custom_advanced_open;
             changed = true;
         }
-        if s.custom_endpoints_manual != self.custom_endpoints_manual {
-            s.custom_endpoints_manual = self.custom_endpoints_manual;
+        if s.connection.custom_endpoints_manual != self.custom_endpoints_manual {
+            s.connection.custom_endpoints_manual = self.custom_endpoints_manual;
             changed = true;
         }
-        if s.custom_auth_url != self.custom_auth_url {
-            s.custom_auth_url = self.custom_auth_url.clone();
+        if s.connection.custom_auth_url != self.custom_auth_url {
+            s.connection.custom_auth_url = self.custom_auth_url.clone();
             changed = true;
         }
-        if s.custom_world_url != self.custom_world_url {
-            s.custom_world_url = self.custom_world_url.clone();
+        if s.connection.custom_world_url != self.custom_world_url {
+            s.connection.custom_world_url = self.custom_world_url.clone();
             changed = true;
         }
-        if s.custom_assets_url != self.custom_assets_url {
-            s.custom_assets_url = self.custom_assets_url.clone();
+        if s.connection.custom_assets_url != self.custom_assets_url {
+            s.connection.custom_assets_url = self.custom_assets_url.clone();
             changed = true;
         }
-        if s.custom_zenoh_connect != self.custom_zenoh_connect {
-            s.custom_zenoh_connect = self.custom_zenoh_connect.clone();
+        if s.connection.custom_zenoh_connect != self.custom_zenoh_connect {
+            s.connection.custom_zenoh_connect = self.custom_zenoh_connect.clone();
             changed = true;
         }
-        if s.custom_endpoint_focus != self.custom_endpoint_focus {
-            s.custom_endpoint_focus = self.custom_endpoint_focus;
-            s.field_select_all = false;
+        if s.connection.custom_endpoint_focus != self.custom_endpoint_focus {
+            s.connection.custom_endpoint_focus = self.custom_endpoint_focus;
+            s.connection.field_select_all = false;
             changed = true;
         }
         changed
@@ -1360,54 +1401,54 @@ impl DashState {
     /// Current Advanced / stored Custom endpoint bundle (x0127).
     pub fn custom_endpoints(&self) -> Endpoints {
         Endpoints {
-            auth_url: self.custom_auth_url.clone(),
-            world_url: self.custom_world_url.clone(),
-            assets_url: self.custom_assets_url.clone(),
-            zenoh_connect: self.custom_zenoh_connect.clone(),
+            auth_url: self.connection.custom_auth_url.clone(),
+            world_url: self.connection.custom_world_url.clone(),
+            assets_url: self.connection.custom_assets_url.clone(),
+            zenoh_connect: self.connection.custom_zenoh_connect.clone(),
         }
     }
 
     /// Apply an Endpoints bundle into the Advanced fields (does not flip manual).
     pub fn set_custom_endpoints(&mut self, ep: &Endpoints) {
-        self.custom_auth_url = ep.auth_url.clone();
-        self.custom_world_url = ep.world_url.clone();
-        self.custom_assets_url = ep.assets_url.clone();
-        self.custom_zenoh_connect = ep.zenoh_connect.clone();
+        self.connection.custom_auth_url = ep.auth_url.clone();
+        self.connection.custom_world_url = ep.world_url.clone();
+        self.connection.custom_assets_url = ep.assets_url.clone();
+        self.connection.custom_zenoh_connect = ep.zenoh_connect.clone();
     }
 
     /// Easy-host edit path: re-expand 4 fields and leave individual mode (x0127).
     pub fn refresh_custom_endpoints_from_host(&mut self) {
         // Any edit that re-expands the endpoints discards a pending cleartext confirmation.
-        self.cleartext_remote_pending = None;
-        let ep = expand_custom(&self.custom_host);
+        self.connection.cleartext_remote_pending = None;
+        let ep = expand_custom(&self.connection.custom_host);
         self.set_custom_endpoints(&ep);
-        self.custom_endpoints_manual = false;
+        self.connection.custom_endpoints_manual = false;
     }
 
     /// Reload Step1 / Settings Recent rows from disk prefs (x0128 / x0129).
     pub fn reload_connection_profiles(&mut self) {
-        self.connection_profiles = crate::operator_prefs::load().recent_profiles();
+        self.connection.connection_profiles = crate::operator_prefs::load().recent_profiles();
     }
 
     /// True when easy/Advanced connection fields accept text (Step1 or Settings Connection · x0129).
     pub fn connection_endpoint_edit_active(&self) -> bool {
-        self.shell == OnboardingShell::Step1Operator
-            || (self.shell == OnboardingShell::Dash
+        self.connection.shell == OnboardingShell::Step1Operator
+            || (self.connection.shell == OnboardingShell::Dash
                 && self.tab == DashTab::Settings
                 && self.settings_category == SettingsCategory::Connection)
     }
 
     /// Display name for the currently selected connection (Settings Current · x0129).
     pub fn current_connection_display_name(&self) -> String {
-        match self.operator {
+        match self.connection.operator {
             OperatorKind::Official => crate::operator_prefs::FRICK_PUBLIC_DISPLAY_NAME.to_string(),
             OperatorKind::Custom => {
-                let ep = if self.custom_endpoints_manual {
+                let ep = if self.connection.custom_endpoints_manual {
                     self.custom_endpoints()
                 } else {
-                    expand_custom(&self.custom_host)
+                    expand_custom(&self.connection.custom_host)
                 };
-                crate::operator_prefs::display_name_for_connection(&self.custom_host, &ep)
+                crate::operator_prefs::display_name_for_connection(&self.connection.custom_host, &ep)
             }
             OperatorKind::Federation => "Federation (coming soon)".into(),
         }
@@ -1417,9 +1458,9 @@ impl DashState {
     pub fn current_connection_endpoints(&self) -> Endpoints {
         let manual = self.custom_endpoints();
         crate::operator_prefs::endpoints_for(
-            self.operator,
-            &self.custom_host,
-            self.custom_endpoints_manual,
+            self.connection.operator,
+            &self.connection.custom_host,
+            self.connection.custom_endpoints_manual,
             &manual,
         )
     }
@@ -1437,36 +1478,36 @@ impl DashState {
     pub fn block_unconfirmed_cleartext_remote(&mut self) -> bool {
         let endpoints = self.current_connection_endpoints();
         if !crate::operator_prefs::endpoint_is_cleartext_remote(&endpoints) {
-            self.cleartext_remote_pending = None;
+            self.connection.cleartext_remote_pending = None;
             return false;
         }
         let attempt = CleartextRemotePending {
-            shell: self.shell,
+            shell: self.connection.shell,
             tab: self.tab,
             endpoints,
         };
-        if self.cleartext_remote_pending.as_ref() == Some(&attempt) {
-            self.cleartext_remote_pending = None;
+        if self.connection.cleartext_remote_pending.as_ref() == Some(&attempt) {
+            self.connection.cleartext_remote_pending = None;
             return false;
         }
-        self.cleartext_remote_pending = Some(attempt);
+        self.connection.cleartext_remote_pending = Some(attempt);
         true
     }
 
     /// Warning to render while a remote-cleartext confirmation is pending on this screen.
     pub fn cleartext_remote_warning(&self) -> Option<&'static str> {
-        self.cleartext_remote_pending
+        self.connection.cleartext_remote_pending
             .as_ref()
-            .filter(|p| p.shell == self.shell && p.tab == self.tab)
+            .filter(|p| p.shell == self.connection.shell && p.tab == self.tab)
             .map(|_| CLEARTEXT_REMOTE_WARNING)
     }
 
     /// Like [`Self::cleartext_remote_warning`], but only when the pending confirmation is
     /// for exactly `ep` (marks the one Recent row that was blocked).
     pub fn cleartext_remote_warning_for(&self, ep: &Endpoints) -> Option<&'static str> {
-        self.cleartext_remote_pending
+        self.connection.cleartext_remote_pending
             .as_ref()
-            .filter(|p| p.shell == self.shell && p.tab == self.tab && p.endpoints == *ep)
+            .filter(|p| p.shell == self.connection.shell && p.tab == self.tab && p.endpoints == *ep)
             .map(|_| CLEARTEXT_REMOTE_WARNING)
     }
 
@@ -1474,71 +1515,71 @@ impl DashState {
     /// (called on every UI rebuild), so returning later starts over.
     pub fn discard_cleartext_remote_if_off_screen(&mut self) {
         if self
-            .cleartext_remote_pending
+            .connection.cleartext_remote_pending
             .as_ref()
-            .is_some_and(|p| p.shell != self.shell || p.tab != self.tab)
+            .is_some_and(|p| p.shell != self.connection.shell || p.tab != self.tab)
         {
-            self.cleartext_remote_pending = None;
+            self.connection.cleartext_remote_pending = None;
         }
     }
 
     /// Snapshot of the editable connection selection (Settings Use reverts it when blocked).
     pub fn connection_draft(&self) -> ConnectionDraft {
         ConnectionDraft {
-            operator: self.operator,
-            custom_host: self.custom_host.clone(),
-            manual: self.custom_endpoints_manual,
-            advanced_open: self.custom_advanced_open,
+            operator: self.connection.operator,
+            custom_host: self.connection.custom_host.clone(),
+            manual: self.connection.custom_endpoints_manual,
+            advanced_open: self.connection.custom_advanced_open,
             endpoints: self.custom_endpoints(),
         }
     }
 
     /// Restore a [`ConnectionDraft`] **without** touching a pending cleartext confirmation.
     pub fn restore_connection_draft(&mut self, draft: ConnectionDraft) {
-        self.operator = draft.operator;
-        self.custom_host = draft.custom_host;
-        self.custom_endpoints_manual = draft.manual;
-        self.custom_advanced_open = draft.advanced_open;
+        self.connection.operator = draft.operator;
+        self.connection.custom_host = draft.custom_host;
+        self.connection.custom_endpoints_manual = draft.manual;
+        self.connection.custom_advanced_open = draft.advanced_open;
         self.set_custom_endpoints(&draft.endpoints);
     }
 
     /// Focus Step1 / Settings easy host field (clears Advanced field focus).
     pub fn focus_custom_host(&mut self) {
-        let newly = !self.custom_host_focus;
-        self.custom_host_focus = true;
-        self.custom_endpoint_focus = None;
-        self.home_focus = None;
-        self.field_select_all = newly;
+        let newly = !self.connection.custom_host_focus;
+        self.connection.custom_host_focus = true;
+        self.connection.custom_endpoint_focus = None;
+        self.connection.home_focus = None;
+        self.connection.field_select_all = newly;
     }
 
     /// Focus one Advanced endpoint field (clears easy-host focus).
     pub fn focus_custom_endpoint(&mut self, field: CustomEndpointField) {
-        let newly = self.custom_endpoint_focus != Some(field);
-        self.custom_endpoint_focus = Some(field);
-        self.custom_host_focus = false;
-        self.home_focus = None;
-        self.field_select_all = newly;
+        let newly = self.connection.custom_endpoint_focus != Some(field);
+        self.connection.custom_endpoint_focus = Some(field);
+        self.connection.custom_host_focus = false;
+        self.connection.home_focus = None;
+        self.connection.field_select_all = newly;
     }
 
     fn custom_endpoint_target_mut(&mut self, field: CustomEndpointField) -> &mut String {
         match field {
-            CustomEndpointField::Auth => &mut self.custom_auth_url,
-            CustomEndpointField::World => &mut self.custom_world_url,
-            CustomEndpointField::Assets => &mut self.custom_assets_url,
-            CustomEndpointField::Relay => &mut self.custom_zenoh_connect,
+            CustomEndpointField::Auth => &mut self.connection.custom_auth_url,
+            CustomEndpointField::World => &mut self.connection.custom_world_url,
+            CustomEndpointField::Assets => &mut self.connection.custom_assets_url,
+            CustomEndpointField::Relay => &mut self.connection.custom_zenoh_connect,
         }
     }
 
     /// Mark the active editable field as fully selected (replace on next edit · #362).
     pub fn select_all_focused_field(&mut self) -> bool {
         if self.connection_endpoint_edit_active()
-            && (self.custom_host_focus || self.custom_endpoint_focus.is_some())
+            && (self.connection.custom_host_focus || self.connection.custom_endpoint_focus.is_some())
         {
-            self.field_select_all = true;
+            self.connection.field_select_all = true;
             return true;
         }
-        if self.home_field_edit_allowed() && self.home_focus.is_some() {
-            self.field_select_all = true;
+        if self.home_field_edit_allowed() && self.connection.home_focus.is_some() {
+            self.connection.field_select_all = true;
             return true;
         }
         false
@@ -1547,25 +1588,25 @@ impl DashState {
     /// Focus an account / hub field. Select-all only on focus *transition* (#362).
     /// Re-clicking the same field clears selection so the next key appends.
     pub fn focus_home_field(&mut self, field: HomeField) {
-        let same_field = self.home_focus == Some(field)
-            && !self.custom_host_focus
-            && self.custom_endpoint_focus.is_none();
-        self.home_focus = Some(field);
-        self.custom_host_focus = false;
-        self.custom_endpoint_focus = None;
-        self.field_select_all = !same_field;
+        let same_field = self.connection.home_focus == Some(field)
+            && !self.connection.custom_host_focus
+            && self.connection.custom_endpoint_focus.is_none();
+        self.connection.home_focus = Some(field);
+        self.connection.custom_host_focus = false;
+        self.connection.custom_endpoint_focus = None;
+        self.connection.field_select_all = !same_field;
     }
 
     pub fn set_home_field_error(&mut self, field: HomeField, message: impl Into<String>) {
-        self.home_field_error = Some((field, message.into()));
+        self.connection.home_field_error = Some((field, message.into()));
     }
 
     pub fn clear_home_field_error(&mut self) {
-        self.home_field_error = None;
+        self.connection.home_field_error = None;
     }
 
     pub fn home_field_error_for(&self, field: HomeField) -> Option<&str> {
-        self.home_field_error
+        self.connection.home_field_error
             .as_ref()
             .filter(|(f, _)| *f == field)
             .map(|(_, msg)| msg.as_str())
@@ -1573,19 +1614,19 @@ impl DashState {
 
     pub fn append_home_text(&mut self, text: &str) {
         let has_insert = text.chars().any(|ch| !ch.is_control());
-        if self.connection_endpoint_edit_active() && self.custom_host_focus {
+        if self.connection_endpoint_edit_active() && self.connection.custom_host_focus {
             // Empty Commit must not wipe a select-all selection / exit individual mode.
             if !has_insert {
                 return;
             }
-            if self.field_select_all {
-                self.custom_host.clear();
-                self.field_select_all = false;
+            if self.connection.field_select_all {
+                self.connection.custom_host.clear();
+                self.connection.field_select_all = false;
             }
             for ch in text.chars() {
-                if !ch.is_control() && self.custom_host.chars().count() < CUSTOM_ENDPOINT_FIELD_MAX
+                if !ch.is_control() && self.connection.custom_host.chars().count() < CUSTOM_ENDPOINT_FIELD_MAX
                 {
-                    self.custom_host.push(ch);
+                    self.connection.custom_host.push(ch);
                 }
             }
             // Easy edit re-expands Advanced preview and exits individual mode (x0127).
@@ -1593,14 +1634,14 @@ impl DashState {
             return;
         }
         if self.connection_endpoint_edit_active() {
-            if let Some(field) = self.custom_endpoint_focus {
+            if let Some(field) = self.connection.custom_endpoint_focus {
                 // Empty Commit must not flip individual mode.
                 if !has_insert {
                     return;
                 }
-                let clear_first = self.field_select_all;
+                let clear_first = self.connection.field_select_all;
                 if clear_first {
-                    self.field_select_all = false;
+                    self.connection.field_select_all = false;
                 }
                 {
                     let target = self.custom_endpoint_target_mut(field);
@@ -1613,15 +1654,15 @@ impl DashState {
                         }
                     }
                 }
-                self.custom_endpoints_manual = true;
-                self.cleartext_remote_pending = None;
+                self.connection.custom_endpoints_manual = true;
+                self.connection.cleartext_remote_pending = None;
                 return;
             }
         }
         if !self.home_field_edit_allowed() {
             return;
         }
-        let Some(field) = self.home_focus else {
+        let Some(field) = self.connection.home_focus else {
             return;
         };
         // Birthday only accepts date digits/hyphens. Any other character in the
@@ -1639,19 +1680,19 @@ impl DashState {
             }
         }
         let target = match field {
-            HomeField::Identifier => &mut self.home_identifier,
-            HomeField::Password => &mut self.home_password,
-            HomeField::PasswordConfirm => &mut self.home_password_confirm,
-            HomeField::Username => &mut self.home_username,
-            HomeField::Email => &mut self.home_email,
-            HomeField::Birthday => &mut self.home_birthday,
-            HomeField::SessionName => &mut self.home_session_name,
-            HomeField::RoomId => &mut self.home_room_id,
+            HomeField::Identifier => &mut self.connection.home_identifier,
+            HomeField::Password => &mut self.connection.home_password,
+            HomeField::PasswordConfirm => &mut self.connection.home_password_confirm,
+            HomeField::Username => &mut self.connection.home_username,
+            HomeField::Email => &mut self.connection.home_email,
+            HomeField::Birthday => &mut self.connection.home_birthday,
+            HomeField::SessionName => &mut self.room.home_session_name,
+            HomeField::RoomId => &mut self.room.home_room_id,
             HomeField::KickSub => &mut self.room_kick_sub,
         };
-        if self.field_select_all && has_insert {
+        if self.connection.field_select_all && has_insert {
             target.clear();
-            self.field_select_all = false;
+            self.connection.field_select_all = false;
         }
         let max = match field {
             HomeField::SessionName => SESSION_NAME_MAX,
@@ -1666,7 +1707,7 @@ impl DashState {
             }
         }
         if self
-            .home_field_error
+            .connection.home_field_error
             .as_ref()
             .is_some_and(|(f, _)| *f == field)
         {
@@ -1675,15 +1716,15 @@ impl DashState {
     }
 
     pub fn home_backspace(&mut self) {
-        if self.connection_endpoint_edit_active() && self.custom_host_focus {
+        if self.connection_endpoint_edit_active() && self.connection.custom_host_focus {
             let mut changed = false;
-            if self.field_select_all {
-                self.field_select_all = false;
-                if !self.custom_host.is_empty() {
-                    self.custom_host.clear();
+            if self.connection.field_select_all {
+                self.connection.field_select_all = false;
+                if !self.connection.custom_host.is_empty() {
+                    self.connection.custom_host.clear();
                     changed = true;
                 }
-            } else if self.custom_host.pop().is_some() {
+            } else if self.connection.custom_host.pop().is_some() {
                 changed = true;
             }
             if changed {
@@ -1692,10 +1733,10 @@ impl DashState {
             return;
         }
         if self.connection_endpoint_edit_active() {
-            if let Some(field) = self.custom_endpoint_focus {
-                let clear_all = self.field_select_all;
+            if let Some(field) = self.connection.custom_endpoint_focus {
+                let clear_all = self.connection.field_select_all;
                 if clear_all {
-                    self.field_select_all = false;
+                    self.connection.field_select_all = false;
                 }
                 let mut changed = false;
                 {
@@ -1710,8 +1751,8 @@ impl DashState {
                     }
                 }
                 if changed {
-                    self.custom_endpoints_manual = true;
-                    self.cleartext_remote_pending = None;
+                    self.connection.custom_endpoints_manual = true;
+                    self.connection.cleartext_remote_pending = None;
                 }
                 return;
             }
@@ -1719,29 +1760,29 @@ impl DashState {
         if !self.home_field_edit_allowed() {
             return;
         }
-        let Some(field) = self.home_focus else {
+        let Some(field) = self.connection.home_focus else {
             return;
         };
         let err_field = field;
         let target = match field {
-            HomeField::Identifier => &mut self.home_identifier,
-            HomeField::Password => &mut self.home_password,
-            HomeField::PasswordConfirm => &mut self.home_password_confirm,
-            HomeField::Username => &mut self.home_username,
-            HomeField::Email => &mut self.home_email,
-            HomeField::Birthday => &mut self.home_birthday,
-            HomeField::SessionName => &mut self.home_session_name,
-            HomeField::RoomId => &mut self.home_room_id,
+            HomeField::Identifier => &mut self.connection.home_identifier,
+            HomeField::Password => &mut self.connection.home_password,
+            HomeField::PasswordConfirm => &mut self.connection.home_password_confirm,
+            HomeField::Username => &mut self.connection.home_username,
+            HomeField::Email => &mut self.connection.home_email,
+            HomeField::Birthday => &mut self.connection.home_birthday,
+            HomeField::SessionName => &mut self.room.home_session_name,
+            HomeField::RoomId => &mut self.room.home_room_id,
             HomeField::KickSub => &mut self.room_kick_sub,
         };
-        if self.field_select_all {
+        if self.connection.field_select_all {
             target.clear();
-            self.field_select_all = false;
+            self.connection.field_select_all = false;
         } else {
             target.pop();
         }
         if self
-            .home_field_error
+            .connection.home_field_error
             .as_ref()
             .is_some_and(|(f, _)| *f == err_field)
         {
@@ -1753,13 +1794,13 @@ impl DashState {
     /// XR (`home_session_actions_enabled=false`) still shows Kick; surface delegates HTTP.
     /// Catalog miss (Advanced ROOM_ID) leaves enablement to the server (`owner_only`).
     pub fn room_kick_ui_enabled(&self) -> bool {
-        if self.home_logged_in_as.is_none() || !self.worlds_in_room {
+        if self.connection.home_logged_in_as.is_none() || !self.room.worlds_in_room {
             return false;
         }
         match self
-            .worlds_rooms
+            .room.worlds_rooms
             .iter()
-            .find(|(id, ..)| id == &self.home_room_id)
+            .find(|(id, ..)| id == &self.room.home_room_id)
         {
             Some((_, _, role_hint, _)) => role_hint == "owner",
             None => true,
@@ -1768,19 +1809,19 @@ impl DashState {
 
     /// Defense in depth for hub / create / RoomId (SystemUi still gates Settings tab).
     fn home_field_edit_allowed(&self) -> bool {
-        let Some(field) = self.home_focus else {
+        let Some(field) = self.connection.home_focus else {
             return false;
         };
-        if self.home_logged_in_as.is_none() {
+        if self.connection.home_logged_in_as.is_none() {
             return !matches!(
                 field,
                 HomeField::SessionName | HomeField::RoomId | HomeField::KickSub
             );
         }
         match field {
-            HomeField::SessionName => self.home_create_open,
+            HomeField::SessionName => self.room.home_create_open,
             // RoomId / KickSub: DashState cannot see tab; SystemUi gates the tab.
-            HomeField::RoomId | HomeField::KickSub => !self.home_create_open,
+            HomeField::RoomId | HomeField::KickSub => !self.room.home_create_open,
             // Logged-in hub has no account fields.
             HomeField::Identifier
             | HomeField::Password
@@ -1792,14 +1833,14 @@ impl DashState {
     }
 
     pub fn cycle_home_focus(&mut self) {
-        if self.home_logged_in_as.is_some() {
-            if self.home_create_open {
+        if self.connection.home_logged_in_as.is_some() {
+            if self.room.home_create_open {
                 self.focus_home_field(HomeField::SessionName);
             }
             // Hub: no focus cycle (would walk invisible login fields).
             return;
         }
-        let fields: &[HomeField] = match self.home_mode {
+        let fields: &[HomeField] = match self.connection.home_mode {
             HomeMode::Login => &[HomeField::Identifier, HomeField::Password],
             HomeMode::Register => &[
                 HomeField::Username,
@@ -1809,61 +1850,61 @@ impl DashState {
                 HomeField::Birthday,
             ],
         };
-        let next = match self.home_focus {
+        let next = match self.connection.home_focus {
             None => fields.first().copied(),
             Some(cur) => {
                 let i = fields.iter().position(|f| *f == cur).unwrap_or(0);
                 Some(fields[(i + 1) % fields.len()])
             }
         };
-        self.home_focus = next;
-        self.custom_host_focus = false;
-        self.custom_endpoint_focus = None;
+        self.connection.home_focus = next;
+        self.connection.custom_host_focus = false;
+        self.connection.custom_endpoint_focus = None;
         // Tab into a field selects contents so typing replaces (#362).
-        self.field_select_all = next.is_some();
+        self.connection.field_select_all = next.is_some();
     }
 }
 
 impl DashState {
     /// x0148: store the viewer's age tier and drop an adult create-rating a minor cannot hold.
     pub fn apply_viewer_age_tier(&mut self, tier: AgeTier) {
-        self.viewer_age_tier = tier;
-        self.home_content_rating = self.home_content_rating.clamp_for(tier);
+        self.room.viewer_age_tier = tier;
+        self.room.home_content_rating = self.room.home_content_rating.clamp_for(tier);
     }
 
     /// x0148: show the create-panel rating picker only to a signed-in adult.
     /// A minor sees no adult band (nothing to choose; room is created `all_ages`).
     pub fn content_rating_picker_visible(&self) -> bool {
-        self.home_logged_in_as.is_some() && self.viewer_age_tier.is_adult()
+        self.connection.home_logged_in_as.is_some() && self.room.viewer_age_tier.is_adult()
     }
 
     /// True while Join/Host has an active room session (Waiting / Live / KeyStale / Entering).
     pub fn session_shell_active(&self) -> bool {
-        self.session_enter_active
-            || self.worlds_in_room
-            || self.worlds_waiting_host
-            || self.worlds_key_stale
+        self.room.session_enter_active
+            || self.room.worlds_in_room
+            || self.room.worlds_waiting_host
+            || self.room.worlds_key_stale
     }
 
     /// Open the enter modal (Create / Join / Host until first frame or Cancel).
     pub fn begin_session_enter(&mut self, title: &str) {
-        self.session_enter_active = true;
-        self.session_enter_close_dash_on_live = true;
-        self.session_enter_progress = 0.05;
+        self.room.session_enter_active = true;
+        self.room.session_enter_close_dash_on_live = true;
+        self.room.session_enter_progress = 0.05;
         self.set_session_enter_title(title);
-        self.session_enter_logs.clear();
-        self.session_enter_wait_since = None;
-        self.session_enter_seen_manifest = false;
-        self.session_enter_last_detail_at = None;
+        self.room.session_enter_logs.clear();
+        self.room.session_enter_wait_since = None;
+        self.room.session_enter_seen_manifest = false;
+        self.room.session_enter_last_detail_at = None;
     }
 
     pub fn set_session_enter_progress(&mut self, progress: f32) {
-        self.session_enter_progress = progress.clamp(0.0, 1.0);
+        self.room.session_enter_progress = progress.clamp(0.0, 1.0);
     }
 
     /// Set enter-modal title; folds typographic punct so English chrome stays Tier1 MSDF (#330).
     pub fn set_session_enter_title(&mut self, title: impl AsRef<str>) {
-        self.session_enter_title = fold_chrome_ascii_punct(title.as_ref());
+        self.room.session_enter_title = fold_chrome_ascii_punct(title.as_ref());
     }
 
     /// Copy folded [`Self::session_enter_title`] into home/worlds status.
@@ -1872,11 +1913,11 @@ impl DashState {
     /// After bus bind, prefer [`Self::set_enter_time_status`] for a distinct message and do
     /// **not** re-mirror on heartbeat title ticks (#330).
     pub fn mirror_session_enter_title_to_status(&mut self) {
-        if self.session_enter_title.is_empty() {
+        if self.room.session_enter_title.is_empty() {
             return;
         }
-        self.home_status = self.session_enter_title.clone();
-        self.worlds_status = self.session_enter_title.clone();
+        self.connection.home_status = self.room.session_enter_title.clone();
+        self.room.worlds_status = self.room.session_enter_title.clone();
     }
 
     /// Fold and set home/worlds status while the enter modal may still be up (#330).
@@ -1885,8 +1926,8 @@ impl DashState {
     /// heartbeat `set_session_enter_title` until the next explicit status write.
     pub fn set_enter_time_status(&mut self, status: impl AsRef<str>) {
         let s = fold_chrome_ascii_punct(status.as_ref());
-        self.home_status = s.clone();
-        self.worlds_status = s;
+        self.connection.home_status = s.clone();
+        self.room.worlds_status = s;
     }
 
     pub fn push_session_enter_log(&mut self, line: impl AsRef<str>) {
@@ -1898,15 +1939,15 @@ impl DashState {
         if s.is_empty() {
             return;
         }
-        self.session_enter_logs.push(s);
-        if self.session_enter_logs.len() > MAX {
-            let drop_n = self.session_enter_logs.len() - MAX;
-            self.session_enter_logs.drain(0..drop_n);
+        self.room.session_enter_logs.push(s);
+        if self.room.session_enter_logs.len() > MAX {
+            let drop_n = self.room.session_enter_logs.len() - MAX;
+            self.room.session_enter_logs.drain(0..drop_n);
         }
     }
 
     pub fn apply_session_enter_progress(&mut self, progress: f32, title: &str, log: &str) {
-        if !self.session_enter_active {
+        if !self.room.session_enter_active {
             self.begin_session_enter(title);
         } else if !title.is_empty() {
             self.set_session_enter_title(title);
@@ -1920,9 +1961,9 @@ impl DashState {
     /// Mark post-join wait (bus bound; listening for Manifest then Frame).
     pub fn mark_session_enter_bus_bound(&mut self) {
         let now = std::time::Instant::now();
-        self.session_enter_wait_since = Some(now);
-        self.session_enter_seen_manifest = false;
-        self.session_enter_last_detail_at = Some(now);
+        self.room.session_enter_wait_since = Some(now);
+        self.room.session_enter_seen_manifest = false;
+        self.room.session_enter_last_detail_at = Some(now);
         self.apply_session_enter_progress(
             0.90,
             "Waiting for host publish...",
@@ -1931,41 +1972,41 @@ impl DashState {
     }
 
     pub fn end_session_enter(&mut self) {
-        self.session_enter_active = false;
-        self.session_enter_close_dash_on_live = false;
-        self.session_enter_progress = 0.0;
-        self.session_enter_title.clear();
-        self.session_enter_logs.clear();
-        self.session_enter_wait_since = None;
-        self.session_enter_seen_manifest = false;
-        self.session_enter_last_detail_at = None;
+        self.room.session_enter_active = false;
+        self.room.session_enter_close_dash_on_live = false;
+        self.room.session_enter_progress = 0.0;
+        self.room.session_enter_title.clear();
+        self.room.session_enter_logs.clear();
+        self.room.session_enter_wait_since = None;
+        self.room.session_enter_seen_manifest = false;
+        self.room.session_enter_last_detail_at = None;
     }
 
     /// Live session allows Inventory (x007f). Waiting / KeyStale / Entering stay blocked.
     pub fn inventory_live_allowed(&self) -> bool {
-        self.worlds_in_room
-            && !self.worlds_waiting_host
-            && !self.worlds_key_stale
-            && !self.session_enter_active
+        self.room.worlds_in_room
+            && !self.room.worlds_waiting_host
+            && !self.room.worlds_key_stale
+            && !self.room.session_enter_active
     }
 
     /// Inventory blocked outside Live while a session shell is active.
     /// Desktop: local `worlds_*`. XR: Desktop-authored flags via `*_peer`.
     pub fn inventory_blocked(&self) -> bool {
-        if self.home_session_actions_enabled {
+        if self.room.home_session_actions_enabled {
             self.session_shell_active() && !self.inventory_live_allowed()
         } else {
-            self.in_session_peer && !self.inventory_live_peer
+            self.room.in_session_peer && !self.room.inventory_live_peer
         }
     }
 
     /// Room tab allowed while in a room session (Waiting / Live / KeyStale / Entering - x00b6).
     /// Desktop: local `worlds_*`. XR: Desktop-authored `in_session` via `in_session_peer`.
     pub fn room_tab_allowed(&self) -> bool {
-        if self.home_session_actions_enabled {
+        if self.room.home_session_actions_enabled {
             self.session_shell_active()
         } else {
-            self.in_session_peer
+            self.room.in_session_peer
         }
     }
 
@@ -1973,10 +2014,10 @@ impl DashState {
     /// Same Live gate as Inventory: Desktop `inventory_live_allowed`, XR `inventory_live_peer`
     /// (Waiting / KeyStale / Entering are not Live on either surface).
     pub fn room_save_live(&self) -> bool {
-        if self.home_session_actions_enabled {
+        if self.room.home_session_actions_enabled {
             self.inventory_live_allowed()
         } else {
-            self.inventory_live_peer
+            self.room.inventory_live_peer
         }
     }
 
@@ -2185,7 +2226,7 @@ impl DashState {
 
     pub fn worlds_catalog_max_scroll(&self, list_h: f32) -> usize {
         let visible = Self::worlds_catalog_visible_rows(list_h);
-        self.worlds_rooms.len().saturating_sub(visible)
+        self.room.worlds_rooms.len().saturating_sub(visible)
     }
 
     /// Friends stub + Public header height above the catalog list (single source for layout/scroll).
@@ -2204,7 +2245,7 @@ impl DashState {
         let pad = HOME_PANE_PAD;
         let mut y = main.y + pad;
         let mut h = (main.h - pad * 2.0).max(80.0);
-        if !split && self.home_logged_in_as.is_some() {
+        if !split && self.connection.home_logged_in_as.is_some() {
             y += Self::WORLDS_NARROW_LOGOUT_STRIP_H;
             h = (h - Self::WORLDS_NARROW_LOGOUT_STRIP_H).max(80.0);
         }
@@ -2229,7 +2270,7 @@ impl DashState {
     pub const WORLDS_ORGANIZING_VISIBLE_ROWS: usize = 8;
 
     pub fn worlds_organizing_max_scroll(&self) -> usize {
-        self.worlds_rooms
+        self.room.worlds_rooms
             .len()
             .saturating_sub(Self::WORLDS_ORGANIZING_VISIBLE_ROWS)
     }
@@ -2245,40 +2286,40 @@ impl DashState {
 
     pub fn clamp_worlds_catalog_scroll(&mut self) {
         let max = self.worlds_active_catalog_max_scroll();
-        if self.worlds_catalog_scroll > max {
-            self.worlds_catalog_scroll = max;
+        if self.room.worlds_catalog_scroll > max {
+            self.room.worlds_catalog_scroll = max;
         }
     }
 
     /// Scroll catalog by room rows (`delta_rows` > 0 -> later rooms).
     pub fn scroll_worlds_catalog_by(&mut self, delta_rows: i32) {
         let max = self.worlds_active_catalog_max_scroll() as i32;
-        let next = (self.worlds_catalog_scroll as i32 + delta_rows).clamp(0, max);
-        self.worlds_catalog_scroll = next as usize;
+        let next = (self.room.worlds_catalog_scroll as i32 + delta_rows).clamp(0, max);
+        self.room.worlds_catalog_scroll = next as usize;
     }
 
     /// Accumulate wheel/trackpad pixels; step one row per ~40px.
     pub fn scroll_worlds_catalog_pixels(&mut self, delta_y: f32) -> bool {
         const STEP_PX: f32 = 40.0;
-        self.worlds_catalog_scroll_accum += delta_y;
+        self.room.worlds_catalog_scroll_accum += delta_y;
         let mut stepped = false;
-        while self.worlds_catalog_scroll_accum >= STEP_PX {
-            self.worlds_catalog_scroll_accum -= STEP_PX;
-            let before = self.worlds_catalog_scroll;
+        while self.room.worlds_catalog_scroll_accum >= STEP_PX {
+            self.room.worlds_catalog_scroll_accum -= STEP_PX;
+            let before = self.room.worlds_catalog_scroll;
             self.scroll_worlds_catalog_by(1);
-            stepped |= self.worlds_catalog_scroll != before;
-            if self.worlds_catalog_scroll == before {
-                self.worlds_catalog_scroll_accum = 0.0;
+            stepped |= self.room.worlds_catalog_scroll != before;
+            if self.room.worlds_catalog_scroll == before {
+                self.room.worlds_catalog_scroll_accum = 0.0;
                 break;
             }
         }
-        while self.worlds_catalog_scroll_accum <= -STEP_PX {
-            self.worlds_catalog_scroll_accum += STEP_PX;
-            let before = self.worlds_catalog_scroll;
+        while self.room.worlds_catalog_scroll_accum <= -STEP_PX {
+            self.room.worlds_catalog_scroll_accum += STEP_PX;
+            let before = self.room.worlds_catalog_scroll;
             self.scroll_worlds_catalog_by(-1);
-            stepped |= self.worlds_catalog_scroll != before;
-            if self.worlds_catalog_scroll == before {
-                self.worlds_catalog_scroll_accum = 0.0;
+            stepped |= self.room.worlds_catalog_scroll != before;
+            if self.room.worlds_catalog_scroll == before {
+                self.room.worlds_catalog_scroll_accum = 0.0;
                 break;
             }
         }

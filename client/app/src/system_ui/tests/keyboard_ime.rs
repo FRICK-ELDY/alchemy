@@ -6,17 +6,17 @@ use super::*;
 fn ime_preedit_and_commit_into_home_field() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_focus = Some(HomeField::Identifier);
-    ui.state.home_logged_in_as = None;
+    ui.state.connection.home_focus = Some(HomeField::Identifier);
+    ui.state.connection.home_logged_in_as = None;
     assert!(ui.accepts_text_input());
     assert_eq!(ui.wants_ime(), ui.accepts_text_input());
     ui.on_ime_preedit("あ", Some((0, 1)));
     assert_eq!(ui.ime_preedit(), "あ");
     ui.on_ime_commit("亜");
     assert!(ui.ime_preedit().is_empty());
-    assert!(ui.state.home_identifier.contains('亜'));
+    assert!(ui.state.connection.home_identifier.contains('亜'));
     ui.on_ime_disabled();
     assert!(ui.ime_preedit().is_empty());
 }
@@ -26,9 +26,9 @@ fn official_keyboard_hidden_without_text_focus() {
     let mut ui = SystemUi::new();
     ui.set_canvas_size(960, 540);
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_focus = None;
+    ui.state.connection.home_focus = None;
     ui.rebuild();
     assert!(ui.keyboard_overlay().is_none());
     assert!(!ui.keyboard.visible);
@@ -38,10 +38,10 @@ fn focus_home_identifier() -> SystemUi {
     let mut ui = SystemUi::new();
     ui.set_canvas_size(960, 540);
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_focus = Some(HomeField::Identifier);
-    ui.state.home_logged_in_as = None;
+    ui.state.connection.home_focus = Some(HomeField::Identifier);
+    ui.state.connection.home_logged_in_as = None;
     ui.rebuild();
     ui
 }
@@ -81,16 +81,16 @@ fn official_keyboard_xr_queues_ime_inject_not_direct_write() {
     assert!(ui.keyboard_overlay().is_some());
     assert_eq!(click_key(&mut ui, KeyId::Char('a')), UiAction::None);
     assert!(
-        ui.state.home_identifier.is_empty(),
+        ui.state.connection.home_identifier.is_empty(),
         "XR KB must not direct-write; got {:?}",
-        ui.state.home_identifier
+        ui.state.connection.home_identifier
     );
     assert_eq!(ui.drain_ime_injects(), vec![ImeKeyInject::Char('a')]);
 }
 
 fn focus_home_password_vr_kb() -> SystemUi {
     let mut ui = focus_home_identifier_vr_kb();
-    ui.state.home_focus = Some(HomeField::Password);
+    ui.state.connection.home_focus = Some(HomeField::Password);
     ui.rebuild();
     ui
 }
@@ -108,13 +108,13 @@ fn official_keyboard_xr_password_bypasses_ime_inject() {
     );
     assert_eq!(click_key(&mut ui, KeyId::Char('s')), UiAction::None);
     assert_eq!(click_key(&mut ui, KeyId::Char('e')), UiAction::None);
-    assert_eq!(ui.state.home_password, "se");
+    assert_eq!(ui.state.connection.home_password, "se");
     assert!(
         ui.drain_ime_injects().is_empty(),
         "password must never enter pending_ime_injects / SendInput"
     );
     assert_eq!(click_key(&mut ui, KeyId::Backspace), UiAction::None);
-    assert_eq!(ui.state.home_password, "s");
+    assert_eq!(ui.state.connection.home_password, "s");
     assert!(ui.drain_ime_injects().is_empty());
     // IME chrome keys are no-ops on secret fields (still no inject queue).
     assert_eq!(click_key(&mut ui, KeyId::ImeToggle), UiAction::None);
@@ -152,14 +152,14 @@ fn focusing_password_cancels_prior_ime_composition() {
 fn wants_ime_false_while_password_focused() {
     let mut ui = focus_home_identifier();
     assert!(ui.wants_ime());
-    ui.state.home_focus = Some(HomeField::Password);
+    ui.state.connection.home_focus = Some(HomeField::Password);
     assert!(ui.accepts_text_input());
     assert!(
         !ui.wants_ime(),
         "password must keep set_ime_allowed(false) on Desktop"
     );
     ui.on_text_input("secret");
-    assert_eq!(ui.state.home_password, "secret");
+    assert_eq!(ui.state.connection.home_password, "secret");
 }
 
 #[test]
@@ -167,20 +167,20 @@ fn ime_commit_and_preedit_rejected_on_secret_focus() {
     let mut ui = focus_home_identifier();
     ui.on_ime_preedit("に", Some((0, 1)));
     assert_eq!(ui.ime_preedit(), "に");
-    assert_eq!(ui.state.ime_preedit_paint, "に");
-    ui.state.home_focus = Some(HomeField::Password);
+    assert_eq!(ui.state.connection.ime_preedit_paint, "に");
+    ui.state.connection.home_focus = Some(HomeField::Password);
     // Late Preedit / Commit after focus move must not touch home_password.
     ui.on_ime_preedit("にほん", Some((0, 3)));
     assert!(ui.ime_preedit().is_empty());
     assert!(
-        ui.state.ime_preedit_paint.is_empty(),
+        ui.state.connection.ime_preedit_paint.is_empty(),
         "secret Preedit reject must clear field paint suffix"
     );
     ui.on_ime_commit("日本");
     assert!(
-        ui.state.home_password.is_empty(),
+        ui.state.connection.home_password.is_empty(),
         "OS IME Commit must not write secret fields; got {:?}",
-        ui.state.home_password
+        ui.state.connection.home_password
     );
 }
 
@@ -211,9 +211,9 @@ fn tab_into_password_cancels_composition_like_click() {
 
     let mut ui = focus_home_identifier();
     ui.ime_preedit = "にほん".into();
-    ui.state.home_mode = HomeMode::Login;
+    ui.state.connection.home_mode = HomeMode::Login;
     ui.on_home_tab_key();
-    assert_eq!(ui.state.home_focus, Some(HomeField::Password));
+    assert_eq!(ui.state.connection.home_focus, Some(HomeField::Password));
     assert!(ui.ime_preedit.is_empty());
     assert_eq!(
         ui.drain_ime_injects(),
@@ -297,7 +297,7 @@ fn official_keyboard_shift_uppercase_and_hit_paint() {
     assert_eq!(click_key(&mut ui, KeyId::Shift), UiAction::None);
     assert_eq!(click_key(&mut ui, KeyId::Char('a')), UiAction::None);
     assert_eq!(ui.drain_ime_injects(), vec![ImeKeyInject::Char('A')]);
-    assert!(ui.state.home_identifier.is_empty());
+    assert!(ui.state.connection.home_identifier.is_empty());
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn official_keyboard_backspace_enter_hide_sink() {
 
     let mut ui = focus_home_identifier_vr_kb();
     assert_eq!(click_key(&mut ui, KeyId::Hide), UiAction::None);
-    assert!(ui.state.home_focus.is_none());
+    assert!(ui.state.connection.home_focus.is_none());
     assert!(!ui.accepts_text_input());
     assert!(ui.keyboard_overlay().is_none());
     assert_eq!(
@@ -379,7 +379,7 @@ fn ime_preedit_paints_into_focused_field() {
     ui.on_ime_preedit("あ", Some((0, 1)));
     assert_eq!(ui.ime_preedit(), "あ");
     assert!(
-        ui.state.ime_preedit_paint == "あ"
+        ui.state.connection.ime_preedit_paint == "あ"
             || ui
                 .page_overlay()
                 .map(|p| p.meta.iter().any(|m| {
@@ -398,11 +398,11 @@ fn on_ime_disabled_clears_preedit_paint() {
     let mut ui = focus_home_identifier();
     ui.on_ime_preedit("あ", Some((0, 1)));
     assert!(!ui.ime_preedit().is_empty());
-    assert_eq!(ui.state.ime_preedit_paint, "あ");
+    assert_eq!(ui.state.connection.ime_preedit_paint, "あ");
     ui.on_ime_disabled();
     assert!(ui.ime_preedit().is_empty());
     assert!(
-        ui.state.ime_preedit_paint.is_empty(),
+        ui.state.connection.ime_preedit_paint.is_empty(),
         "Disabled must clear field paint suffix"
     );
 }

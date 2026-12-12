@@ -5,15 +5,15 @@ use super::*;
 fn ui_with_report_modal() -> SystemUi {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     // Debug shows the Advanced room_id field, so the focus is a real text target behind the dialog.
     ui.state.settings_category = SettingsCategory::Debug;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     // A text field of the page underneath holds focus when the dialog opens.
-    ui.state.home_focus = Some(HomeField::RoomId);
+    ui.state.connection.home_focus = Some(HomeField::RoomId);
     let ring = std::sync::Arc::new(Mutex::new(alchemy_voice_clip::VoiceClipRingBuffer::new(
         alchemy_voice_clip::VoiceClipConfig::default(),
     )));

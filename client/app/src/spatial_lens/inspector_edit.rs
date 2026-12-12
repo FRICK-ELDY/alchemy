@@ -1779,8 +1779,6 @@ mod tests {
 
     #[test]
     fn s14_gizmo_drag_scrub_and_commit_wire_convergence_desktop_and_xr() {
-        use std::time::{Duration, Instant};
-
         use alchemy_protocol::wire_crypto::{verify_edit_proposal, verify_inspector_pos_scrub};
         use alchemy_protocol::{decode_f64, edit_field_id, edit_op::Op, scrub_dirty};
         use glam::Vec3;
@@ -1796,7 +1794,7 @@ mod tests {
             rot: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0, 1.0, 1.0],
         };
-        let t0 = Instant::now();
+        let t0_ms: u64 = 0;
         let snap = SnapConfig {
             grid_step_m: 0.25,
             angle_step_deg: 15.0,
@@ -1817,7 +1815,7 @@ mod tests {
             true,
             false,
             false,
-            t0,
+            t0_ms,
         );
         assert!(cmds_press.is_empty());
         assert!(desktop_rt.is_dragging());
@@ -1833,7 +1831,7 @@ mod tests {
             true,
             false,
             false,
-            t0 + Duration::from_millis(50),
+            t0_ms + 50,
         );
         assert_eq!(cmds_drag.len(), 1);
         match &cmds_drag[0] {
@@ -1872,7 +1870,7 @@ mod tests {
             false,
             false,
             false,
-            t0 + Duration::from_millis(90),
+            t0_ms + 90,
         );
         assert_eq!(cmds_rel.len(), 1);
         let entries = match &cmds_rel[0] {
@@ -1903,7 +1901,7 @@ mod tests {
                 Some(Vec3::new(0.25, 1.0, 0.0)),
                 true,
                 false,
-                t0,
+                t0_ms,
             )
             .is_empty());
         let xr_scrub = xr_rt.tick_two_hand(
@@ -1913,7 +1911,7 @@ mod tests {
             Some(Vec3::new(0.0, 1.5, -0.5)),
             true,
             false,
-            t0 + Duration::from_millis(50),
+            t0_ms + 50,
         );
         assert_eq!(xr_scrub.len(), 1);
         match &xr_scrub[0] {
@@ -1947,7 +1945,7 @@ mod tests {
             Some(Vec3::new(0.0, 1.5, -0.5)),
             false,
             false,
-            t0 + Duration::from_millis(90),
+            t0_ms + 90,
         );
         assert_eq!(xr_rel.len(), 1);
         let xr_entries = match &xr_rel[0] {

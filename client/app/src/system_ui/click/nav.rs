@@ -29,7 +29,7 @@ impl SystemUi {
             | WidgetId::TabRoom
             | WidgetId::TabSettings
             | WidgetId::TabWorlds
-                if self.state.shell.locks_nav_tabs() =>
+                if self.state.connection.shell.locks_nav_tabs() =>
             {
                 UiAction::None
             }
@@ -37,7 +37,7 @@ impl SystemUi {
                 self.clear_settings_room_focus();
                 self.state.clear_settings_scrollbar_drag();
                 self.state.clear_organizing_scrollbar_drag();
-                self.state.shell = OnboardingShell::Dash;
+                self.state.connection.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Exit;
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
@@ -45,7 +45,7 @@ impl SystemUi {
             }
             WidgetId::TabSettings => {
                 // Allowed during session so Server Operator can be enabled for Host Rescue.
-                self.state.shell = OnboardingShell::Dash;
+                self.state.connection.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Settings;
                 self.state.settings_scroll = 0.0;
                 self.state.clear_settings_scrollbar_drag();
@@ -64,8 +64,8 @@ impl SystemUi {
                     return Some(UiAction::None);
                 }
                 self.clear_settings_room_focus();
-                self.state.home_create_open = false;
-                self.state.shell = OnboardingShell::MainHub;
+                self.state.room.home_create_open = false;
+                self.state.connection.shell = OnboardingShell::MainHub;
                 self.state.tab = DashTab::Home;
                 self.state.main_hub_tab = MainHubTab::Participation;
                 self.mark_dash_chrome_dirty();
@@ -79,7 +79,7 @@ impl SystemUi {
                     return Some(UiAction::None);
                 }
                 self.clear_settings_room_focus();
-                self.state.shell = OnboardingShell::Dash;
+                self.state.connection.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Inventory;
                 self.mark_dash_chrome_dirty();
                 self.rebuild();
@@ -90,14 +90,14 @@ impl SystemUi {
                 self.state.clear_settings_scrollbar_drag();
                 self.state.clear_organizing_scrollbar_drag();
                 if !self.state.room_tab_allowed() {
-                    self.state.worlds_status = "Join a room to open Room".into();
-                    self.state.home_status = "Join a room to open Room".into();
+                    self.state.room.worlds_status = "Join a room to open Room".into();
+                    self.state.connection.home_status = "Join a room to open Room".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
                     return Some(UiAction::None);
                 }
                 self.clear_settings_room_focus();
-                self.state.shell = OnboardingShell::Dash;
+                self.state.connection.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Room;
                 // Always land on Session sub so Leave / host CTA are visible.
                 self.state.room_sub_tab = RoomSubTab::Settings;
@@ -130,14 +130,14 @@ impl SystemUi {
                 self.state.clear_settings_scrollbar_drag();
                 self.state.clear_organizing_scrollbar_drag();
                 if !self.state.room_tab_allowed() {
-                    self.state.worlds_status = "Join a room to open Voice".into();
-                    self.state.home_status = "Join a room to open Voice".into();
+                    self.state.room.worlds_status = "Join a room to open Voice".into();
+                    self.state.connection.home_status = "Join a room to open Voice".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
                     return Some(UiAction::None);
                 }
                 self.clear_settings_room_focus();
-                self.state.shell = OnboardingShell::Dash;
+                self.state.connection.shell = OnboardingShell::Dash;
                 self.state.tab = DashTab::Room;
                 self.state.room_sub_tab = RoomSubTab::Voice;
                 self.mark_dash_chrome_dirty();
@@ -150,7 +150,7 @@ impl SystemUi {
                 self.state.clear_organizing_scrollbar_drag();
                 // In-room: stay on Dash Home (hint to use Room tab); do not open MainHub.
                 if self.state.session_shell_active() {
-                    self.state.shell = OnboardingShell::Dash;
+                    self.state.connection.shell = OnboardingShell::Dash;
                     self.state.tab = DashTab::Home;
                     self.mark_dash_chrome_dirty();
                     self.rebuild();
@@ -160,9 +160,9 @@ impl SystemUi {
                 if self.block_nav_while_session("Leave session before opening Main hub") {
                     return Some(UiAction::None);
                 }
-                if self.state.home_logged_in_as.is_some() && !self.state.home_create_open {
-                    let already_hub = self.state.shell == OnboardingShell::MainHub;
-                    self.state.shell = OnboardingShell::MainHub;
+                if self.state.connection.home_logged_in_as.is_some() && !self.state.room.home_create_open {
+                    let already_hub = self.state.connection.shell == OnboardingShell::MainHub;
+                    self.state.connection.shell = OnboardingShell::MainHub;
                     self.state.tab = DashTab::Home;
                     self.mark_dash_chrome_dirty();
                     self.rebuild();
@@ -173,7 +173,7 @@ impl SystemUi {
                         UiAction::WorldsRefresh
                     }
                 } else {
-                    self.state.shell = OnboardingShell::Dash;
+                    self.state.connection.shell = OnboardingShell::Dash;
                     self.state.tab = DashTab::Home;
                     self.mark_dash_chrome_dirty();
                     self.rebuild();

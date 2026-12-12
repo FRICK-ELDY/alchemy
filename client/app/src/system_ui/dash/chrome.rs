@@ -62,7 +62,7 @@ struct TopBarHudLayout {
 impl TopBarHudLayout {
     fn compute(state: &DashState) -> Self {
         let canvas_w = state.canvas_w.max(1.0);
-        let float_bars = state.shell.float_chrome_bars();
+        let float_bars = state.connection.shell.float_chrome_bars();
         let edge_dp = if float_bars { CHROME_EDGE } else { 0.0 };
         let bar_right = canvas_w - edge_dp - 12.0;
         let icon_y = edge_dp + (TOP_H - ICON_SIDE) * 0.5;
@@ -114,9 +114,9 @@ pub(crate) fn build_chrome_view(
 
     let w = state.canvas_w.max(1.0);
     let h = state.canvas_h.max(1.0);
-    let float_bars = state.shell.float_chrome_bars();
-    let show_bottom_tabs = state.shell.shows_bottom_tabs();
-    let tabs_locked = state.shell.locks_nav_tabs();
+    let float_bars = state.connection.shell.float_chrome_bars();
+    let show_bottom_tabs = state.connection.shell.shows_bottom_tabs();
+    let tabs_locked = state.connection.shell.locks_nav_tabs();
     let hud = TopBarHudLayout::compute(state);
     let edge_dp = hud.edge_dp;
     let bar_w = (w - 2.0 * edge_dp).max(1.0);
@@ -235,7 +235,7 @@ pub(crate) fn build_chrome_view(
         paint_mic_mode_menu(&mut view, state, mic_menu_anchor_x, edge_dp, w, h);
     }
 
-    if state.session_enter_active {
+    if state.room.session_enter_active {
         let mut enter = AdaptedLayout::default();
         {
             let mut view = AdaptedViewBuilder::new(&mut enter);
@@ -276,7 +276,7 @@ fn meter_track_color(tint: Color) -> Color {
 /// Empty when Dash is closed or while the full-canvas Session Enter modal is active.
 pub(crate) fn build_chrome_hud_view(out: &mut AdaptedLayout, state: &DashState) {
     out.clear();
-    if !state.open || state.session_enter_active {
+    if !state.open || state.room.session_enter_active {
         return;
     }
     let hud = TopBarHudLayout::compute(state);
@@ -555,7 +555,7 @@ fn place_top_right_chrome(
         hud.settings_hit_side,
         hud.settings_hit_side,
     );
-    let settings_locked = state.shell.locks_nav_tabs();
+    let settings_locked = state.connection.shell.locks_nav_tabs();
     let settings_tint = if settings_locked {
         MUTED
     } else if state.tab == DashTab::Settings {
@@ -603,24 +603,24 @@ fn push_session_enter_overlay(
     let pad = 20.0;
     view.push_label(
         Rect::new(px + pad, py + 16.0, pw - pad * 2.0, 24.0),
-        if state.session_enter_title.is_empty() {
+        if state.room.session_enter_title.is_empty() {
             "Entering world..."
         } else {
-            state.session_enter_title.as_str()
+            state.room.session_enter_title.as_str()
         },
         TEXT,
         1.6,
     );
     view.push_label(
         Rect::new(px + pad, py + 44.0, pw - pad * 2.0, 16.0),
-        format!("room {}", state.home_room_id),
+        format!("room {}", state.room.home_room_id),
         MUTED,
         1.0,
     );
 
     let track = Rect::new(px + pad, py + 78.0, pw - pad * 2.0, 14.0);
     view.push_rect(track, Color::rgba(0.08, 0.09, 0.12, 1.0));
-    let progress = state.session_enter_progress.clamp(0.0, 1.0);
+    let progress = state.room.session_enter_progress.clamp(0.0, 1.0);
     if progress > 0.0 {
         let fill_w = (track.w * progress).max(2.0);
         view.push_rect(
@@ -632,7 +632,7 @@ fn push_session_enter_overlay(
         Rect::new(px + pad, py + 98.0, pw - pad * 2.0, 14.0),
         format!(
             "{:.0}%",
-            state.session_enter_progress.clamp(0.0, 1.0) * 100.0
+            state.room.session_enter_progress.clamp(0.0, 1.0) * 100.0
         ),
         MUTED,
         0.95,
@@ -648,10 +648,10 @@ fn push_session_enter_overlay(
     let line_h = 16.0;
     let max_lines = ((log_h - 12.0) / line_h).floor() as usize;
     let start = state
-        .session_enter_logs
+        .room.session_enter_logs
         .len()
         .saturating_sub(max_lines.max(1));
-    for line in state.session_enter_logs.iter().skip(start) {
+    for line in state.room.session_enter_logs.iter().skip(start) {
         view.push_label(
             Rect::new(px + pad + 8.0, ly, pw - pad * 2.0 - 16.0, line_h),
             line.clone(),

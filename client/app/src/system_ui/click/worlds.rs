@@ -13,10 +13,10 @@ impl SystemUi {
             // x014a: explicit consent only; the flow sends the version currently displayed.
             WidgetId::TosReconsentAgree => UiAction::TosReconsentAccept,
             WidgetId::TosReconsentClose => {
-                self.state.tos_reconsent = None;
+                self.state.room.tos_reconsent = None;
                 let status = "Terms of Service not accepted - rooms stay locked until you agree";
-                self.state.home_status = status.into();
-                self.state.worlds_status = status.into();
+                self.state.connection.home_status = status.into();
+                self.state.room.worlds_status = status.into();
                 self.mark_dash_chrome_dirty();
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -26,7 +26,7 @@ impl SystemUi {
             WidgetId::WorldsFilterAll | WidgetId::WorldsFilterMine => UiAction::None,
             WidgetId::WorldsCreate | WidgetId::HomeNewWorld | WidgetId::MainHubCreateWorld => {
                 if !self.state.server_operator {
-                    self.state.home_status =
+                    self.state.connection.home_status =
                         "Enable Server Operator in Settings to create or host".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
@@ -34,17 +34,17 @@ impl SystemUi {
                 }
                 // Mint a fresh room_id so Start creates DemoScene - do not reuse `local`
                 // (existing rooms keep take-out/despawn history in world DB).
-                self.state.home_room_id = dash::fresh_create_room_id();
+                self.state.room.home_room_id = dash::fresh_create_room_id();
                 // x0148: each Create starts at the safest band; adults opt up explicitly.
-                self.state.home_content_rating = ContentRating::AllAges;
-                self.state.home_create_open = true;
+                self.state.room.home_content_rating = ContentRating::AllAges;
+                self.state.room.home_create_open = true;
                 self.state.tab = DashTab::Home;
-                self.state.shell = OnboardingShell::Dash;
+                self.state.connection.shell = OnboardingShell::Dash;
                 self.state
                     .focus_home_field(crate::system_ui::HomeField::SessionName);
-                self.state.home_status = format!(
+                self.state.connection.home_status = format!(
                     "New room_id={} - pick access, then Start (DemoScene)",
-                    self.state.home_room_id
+                    self.state.room.home_room_id
                 );
                 self.mark_dash_chrome_dirty();
                 self.mark_dash_form_dirty();
@@ -56,11 +56,11 @@ impl SystemUi {
                     return Some(UiAction::None);
                 }
                 self.clear_settings_room_focus();
-                self.state.home_create_open = false;
+                self.state.room.home_create_open = false;
                 self.state.tab = DashTab::Home;
-                self.state.shell = OnboardingShell::MainHub;
+                self.state.connection.shell = OnboardingShell::MainHub;
                 self.state.main_hub_tab = MainHubTab::Participation;
-                self.state.home_status = "Main hub - join a session or organize a world".into();
+                self.state.connection.home_status = "Main hub - join a session or organize a world".into();
                 self.mark_dash_chrome_dirty();
                 self.mark_dash_form_dirty();
                 self.rebuild();
@@ -69,8 +69,8 @@ impl SystemUi {
             WidgetId::WorldsJoinGuest => UiAction::WorldsJoinGuest,
             WidgetId::WorldsHostRoom => {
                 if !self.state.server_operator {
-                    self.state.home_status = "Enable Server Operator in Settings to host".into();
-                    self.state.worlds_status = self.state.home_status.clone();
+                    self.state.connection.home_status = "Enable Server Operator in Settings to host".into();
+                    self.state.room.worlds_status = self.state.connection.home_status.clone();
                     self.mark_dash_form_dirty();
                     self.rebuild();
                     UiAction::None
@@ -80,7 +80,7 @@ impl SystemUi {
             }
             WidgetId::WorldsHostRescue => {
                 if !self.state.server_operator {
-                    self.state.worlds_status =
+                    self.state.room.worlds_status =
                         "Enable Server Operator in Settings to host this room".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
@@ -91,7 +91,7 @@ impl SystemUi {
             }
             WidgetId::WorldsTakeover => {
                 if !self.state.server_operator {
-                    self.state.worlds_status =
+                    self.state.room.worlds_status =
                         "Enable Server Operator in Settings to take over host".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
@@ -194,7 +194,7 @@ impl SystemUi {
                     self.state.clear_organizing_scrollbar_drag();
                 }
                 self.state.main_hub_tab = MainHubTab::Participation;
-                self.state.home_status = "Participation - join a public session".into();
+                self.state.connection.home_status = "Participation - join a public session".into();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 // Catalog refresh only when entering Participation (Refresh button otherwise).
@@ -206,7 +206,7 @@ impl SystemUi {
             }
             WidgetId::MainTabOrganizing => {
                 if !self.state.server_operator {
-                    self.state.home_status =
+                    self.state.connection.home_status =
                         "Enable Server Operator in Settings to organize worlds".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
@@ -218,7 +218,7 @@ impl SystemUi {
                     self.state.clear_organizing_scrollbar_drag();
                 }
                 self.state.main_hub_tab = MainHubTab::Organizing;
-                self.state.home_status = "Organizing - create or host a world".into();
+                self.state.connection.home_status = "Organizing - create or host a world".into();
                 self.mark_dash_form_dirty();
                 self.rebuild();
                 // x0080: mine=1 catalog on enter (symmetric with Participation refresh).
@@ -252,11 +252,11 @@ impl SystemUi {
                 };
                 let list_h = self.state.worlds_catalog_list_h();
                 let visible = DashState::worlds_catalog_visible_rows(list_h);
-                let max_scroll = self.state.worlds_rooms.len().saturating_sub(visible);
-                let start = self.state.worlds_catalog_scroll.min(max_scroll);
+                let max_scroll = self.state.room.worlds_rooms.len().saturating_sub(visible);
+                let start = self.state.room.worlds_catalog_scroll.min(max_scroll);
                 let idx = start + vis;
-                if let Some((room_id, ..)) = self.state.worlds_rooms.get(idx) {
-                    self.state.worlds_selected = Some(room_id.clone());
+                if let Some((room_id, ..)) = self.state.room.worlds_rooms.get(idx) {
+                    self.state.room.worlds_selected = Some(room_id.clone());
                     self.rebuild();
                 }
                 UiAction::None
@@ -281,11 +281,11 @@ impl SystemUi {
                     _ => 0,
                 };
                 let visible = DashState::WORLDS_ORGANIZING_VISIBLE_ROWS;
-                let max_scroll = self.state.worlds_rooms.len().saturating_sub(visible);
-                let start = self.state.worlds_catalog_scroll.min(max_scroll);
+                let max_scroll = self.state.room.worlds_rooms.len().saturating_sub(visible);
+                let start = self.state.room.worlds_catalog_scroll.min(max_scroll);
                 let idx = start + vis;
-                if let Some((room_id, ..)) = self.state.worlds_rooms.get(idx) {
-                    self.state.worlds_selected = Some(room_id.clone());
+                if let Some((room_id, ..)) = self.state.room.worlds_rooms.get(idx) {
+                    self.state.room.worlds_selected = Some(room_id.clone());
                     self.rebuild();
                 }
                 UiAction::None

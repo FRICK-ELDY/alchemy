@@ -6,12 +6,12 @@ use super::*;
 fn step1_enter_grants_ime_via_accepts_text_input() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
-    ui.state.home_session_actions_enabled = true;
-    ui.state.home_focus = Some(HomeField::Identifier);
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.room.home_session_actions_enabled = true;
+    ui.state.connection.home_focus = Some(HomeField::Identifier);
     let _ = ui.on_home_enter();
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
-    assert_eq!(ui.state.home_focus, Some(HomeField::Identifier));
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
+    assert_eq!(ui.state.connection.home_focus, Some(HomeField::Identifier));
     assert!(
         ui.wants_ime(),
         "Enter→Step2 must enable IME without a click"
@@ -22,7 +22,7 @@ fn step1_enter_grants_ime_via_accepts_text_input() {
 fn step1_shows_connection_list_without_next() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -237,16 +237,16 @@ fn step1_shows_connection_list_without_next() {
 fn step1_frick_public_connect_goes_to_step2() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorOfficial).expect("frick public connect");
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::ApplyOperatorEndpoints);
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
     assert_eq!(
-        ui.state.operator,
+        ui.state.connection.operator,
         crate::operator_prefs::OperatorKind::Official
     );
     assert!(ui
@@ -261,21 +261,21 @@ fn step1_frick_public_connect_goes_to_step2() {
 fn step1_direct_connect_goes_to_step2_as_custom() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    ui.state.custom_host = "192.168.1.10".into();
+    ui.state.connection.custom_host = "192.168.1.10".into();
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorCustom).expect("direct connect");
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::ApplyOperatorEndpoints);
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
-    assert_eq!(ui.state.operator, OperatorKind::Custom);
-    assert!(!ui.state.custom_endpoints_manual);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Custom);
+    assert!(!ui.state.connection.custom_endpoints_manual);
     let ep = crate::operator_prefs::endpoints_for(
-        ui.state.operator,
-        &ui.state.custom_host,
-        ui.state.custom_endpoints_manual,
+        ui.state.connection.operator,
+        &ui.state.connection.custom_host,
+        ui.state.connection.custom_endpoints_manual,
         &ui.state.custom_endpoints(),
     );
     assert_eq!(
@@ -288,10 +288,10 @@ fn step1_direct_connect_goes_to_step2_as_custom() {
 fn step1_direct_connect_ui(host: &str) -> (SystemUi, f32, f32) {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    ui.state.custom_host = host.into();
+    ui.state.connection.custom_host = host.into();
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorCustom).expect("direct connect");
     (ui, rect.x + 1.0, rect.y + 1.0)
@@ -302,10 +302,10 @@ fn step1_direct_connect_bare_remote_host_is_https_without_confirmation() {
     let (mut ui, x, y) = step1_direct_connect_ui("example.com");
     let action = ui.on_click(x, y);
     assert_eq!(action, UiAction::ApplyOperatorEndpoints);
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
     let ep = ui.state.current_connection_endpoints();
     assert_eq!(ep.auth_url, "https://example.com");
-    assert!(ui.state.cleartext_remote_pending.is_none());
+    assert!(ui.state.connection.cleartext_remote_pending.is_none());
 }
 
 #[test]
@@ -317,8 +317,8 @@ fn step1_direct_connect_explicit_remote_http_needs_second_press() {
         UiAction::None,
         "remote http must not connect at once"
     );
-    assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
-    assert!(ui.state.cleartext_remote_pending.is_some());
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step1Operator);
+    assert!(ui.state.connection.cleartext_remote_pending.is_some());
     assert!(ui.state.cleartext_remote_warning().is_some());
     ui.rebuild();
     // Step1 does not draw `home_status`: the warning must be painted on the page itself.
@@ -329,28 +329,28 @@ fn step1_direct_connect_explicit_remote_http_needs_second_press() {
     let rect = page_hit_rect(&ui, WidgetId::OperatorCustom).expect("direct connect");
     let second = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(second, UiAction::ApplyOperatorEndpoints);
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
-    assert!(ui.state.cleartext_remote_pending.is_none());
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
+    assert!(ui.state.connection.cleartext_remote_pending.is_none());
 }
 
 #[test]
 fn step1_enter_key_on_remote_http_needs_second_press() {
     let (mut ui, _, _) = step1_direct_connect_ui("http://example.com");
-    ui.state.operator = OperatorKind::Custom;
+    ui.state.connection.operator = OperatorKind::Custom;
     assert_eq!(ui.on_home_enter(), UiAction::None);
-    assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step1Operator);
     assert_eq!(ui.on_home_enter(), UiAction::ApplyOperatorEndpoints);
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
 }
 
 #[test]
 fn step1_recent_profile_with_remote_http_needs_second_press() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    ui.state.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
+    ui.state.connection.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
         id: "auth:http://plain.example:4002".into(),
         display_name: "Plain".into(),
         auth_url: "http://plain.example:4002".into(),
@@ -362,25 +362,25 @@ fn step1_recent_profile_with_remote_http_needs_second_press() {
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorRecentConnect0).expect("recent connect");
     assert_eq!(ui.on_click(rect.x + 1.0, rect.y + 1.0), UiAction::None);
-    assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step1Operator);
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorRecentConnect0).expect("recent connect");
     assert_eq!(
         ui.on_click(rect.x + 1.0, rect.y + 1.0),
         UiAction::ApplyOperatorEndpoints
     );
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
 }
 
 #[test]
 fn cleartext_confirmation_does_not_survive_leaving_and_returning() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
-    ui.state.home_session_actions_enabled = true;
-    ui.state.operator = OperatorKind::Custom;
-    ui.state.custom_host = "http://lab.example".into();
+    ui.state.room.home_session_actions_enabled = true;
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host = "http://lab.example".into();
     ui.state.refresh_custom_endpoints_from_host();
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
@@ -388,7 +388,7 @@ fn cleartext_confirmation_does_not_survive_leaving_and_returning() {
     assert!(ui.state.block_unconfirmed_cleartext_remote());
     ui.state.tab = DashTab::Home;
     ui.rebuild();
-    assert!(ui.state.cleartext_remote_pending.is_none());
+    assert!(ui.state.connection.cleartext_remote_pending.is_none());
     ui.state.tab = DashTab::Settings;
     ui.rebuild();
     assert!(
@@ -401,26 +401,29 @@ fn cleartext_confirmation_does_not_survive_leaving_and_returning() {
 #[test]
 fn cleartext_confirmation_is_discarded_by_edit_and_other_screen_starts_over() {
     let mut state = DashState {
-        operator: OperatorKind::Custom,
-        custom_host: "http://example.com".into(),
+        connection: ConnectionEdit {
+            operator: OperatorKind::Custom,
+            custom_host: "http://example.com".into(),
+            ..Default::default()
+        },
         ..DashState::default()
     };
     state.refresh_custom_endpoints_from_host();
     assert!(state.block_unconfirmed_cleartext_remote());
     assert!(state.cleartext_remote_warning().is_some());
     // Edit then revert: the earlier warning must not count as a confirmation.
-    state.custom_host_focus = true;
-    state.field_select_all = false;
-    state.shell = OnboardingShell::Step1Operator;
+    state.connection.custom_host_focus = true;
+    state.connection.field_select_all = false;
+    state.connection.shell = OnboardingShell::Step1Operator;
     state.append_home_text("x");
     state.home_backspace();
-    assert!(state.cleartext_remote_pending.is_none());
+    assert!(state.connection.cleartext_remote_pending.is_none());
     assert!(
         state.block_unconfirmed_cleartext_remote(),
         "re-warns after edit"
     );
     // Different screen: not shown there and a press there starts over.
-    state.shell = OnboardingShell::Dash;
+    state.connection.shell = OnboardingShell::Dash;
     state.tab = DashTab::Settings;
     assert!(state.cleartext_remote_warning().is_none());
     assert!(state.block_unconfirmed_cleartext_remote());
@@ -432,7 +435,7 @@ fn step1_direct_connect_editing_host_invalidates_cleartext_confirmation() {
     let (mut ui, x, y) = step1_direct_connect_ui("http://example.com");
     assert_eq!(ui.on_click(x, y), UiAction::None);
     // Different remote host: the earlier confirmation must not carry over.
-    ui.state.custom_host = "http://other.example".into();
+    ui.state.connection.custom_host = "http://other.example".into();
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorCustom).expect("direct connect");
     assert_eq!(
@@ -440,29 +443,29 @@ fn step1_direct_connect_editing_host_invalidates_cleartext_confirmation() {
         UiAction::None,
         "changed endpoints need their own confirmation"
     );
-    assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step1Operator);
 }
 
 #[test]
 fn step1_direct_connect_lan_http_needs_no_confirmation() {
     let (mut ui, x, y) = step1_direct_connect_ui("http://192.168.1.10");
     assert_eq!(ui.on_click(x, y), UiAction::ApplyOperatorEndpoints);
-    assert!(ui.state.cleartext_remote_pending.is_none());
+    assert!(ui.state.connection.cleartext_remote_pending.is_none());
 }
 
 #[test]
 fn step1_advanced_toggle_shows_endpoint_fields() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorCustomAdvanced).expect("advanced toggle");
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
-    assert!(ui.state.custom_advanced_open);
-    assert_eq!(ui.state.operator, OperatorKind::Custom);
+    assert!(ui.state.connection.custom_advanced_open);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Custom);
     ui.rebuild();
     assert!(page_hit_rect(&ui, WidgetId::OperatorCustomAuth).is_some());
     assert!(page_hit_rect(&ui, WidgetId::OperatorCustomWorld).is_some());
@@ -474,30 +477,30 @@ fn step1_advanced_toggle_shows_endpoint_fields() {
 fn step1_advanced_relay_override_enters_manual_mode() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    ui.state.custom_host = "https://example.com".into();
+    ui.state.connection.custom_host = "https://example.com".into();
     ui.state.refresh_custom_endpoints_from_host();
-    ui.state.custom_advanced_open = true;
+    ui.state.connection.custom_advanced_open = true;
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorCustomRelay).expect("relay field");
     assert_eq!(ui.on_click(rect.x + 1.0, rect.y + 1.0), UiAction::None);
     assert_eq!(
-        ui.state.custom_endpoint_focus,
+        ui.state.connection.custom_endpoint_focus,
         Some(CustomEndpointField::Relay)
     );
     ui.on_text_input("tls/relay.other.example:7447");
-    assert!(ui.state.custom_endpoints_manual);
+    assert!(ui.state.connection.custom_endpoints_manual);
     assert_eq!(
-        ui.state.custom_zenoh_connect,
+        ui.state.connection.custom_zenoh_connect,
         "tls/relay.other.example:7447"
     );
-    assert_eq!(ui.state.custom_auth_url, "https://example.com");
+    assert_eq!(ui.state.connection.custom_auth_url, "https://example.com");
     let ep = crate::operator_prefs::endpoints_for(
         OperatorKind::Custom,
-        &ui.state.custom_host,
-        ui.state.custom_endpoints_manual,
+        &ui.state.connection.custom_host,
+        ui.state.connection.custom_endpoints_manual,
         &ui.state.custom_endpoints(),
     );
     assert_eq!(ep.zenoh_connect, "tls/relay.other.example:7447");
@@ -510,15 +513,15 @@ fn step1_advanced_relay_override_enters_manual_mode() {
 fn step1_easy_host_edit_exits_manual_mode() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
-    ui.state.operator = OperatorKind::Custom;
-    ui.state.custom_host = "https://example.com".into();
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host = "https://example.com".into();
     ui.state.refresh_custom_endpoints_from_host();
-    ui.state.custom_endpoints_manual = true;
-    ui.state.custom_zenoh_connect = "tls/relay.other.example:7447".into();
+    ui.state.connection.custom_endpoints_manual = true;
+    ui.state.connection.custom_zenoh_connect = "tls/relay.other.example:7447".into();
     ui.state.focus_custom_host();
     ui.on_text_input("https://other.example");
-    assert!(!ui.state.custom_endpoints_manual);
+    assert!(!ui.state.connection.custom_endpoints_manual);
     assert_eq!(
         ui.state.custom_endpoints(),
         crate::operator_prefs::expand_custom("https://other.example")
@@ -529,23 +532,23 @@ fn step1_easy_host_edit_exits_manual_mode() {
 fn step1_frick_public_connect_clears_manual_flag() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
-    ui.state.custom_host = "https://example.com".into();
+    ui.state.connection.custom_host = "https://example.com".into();
     ui.state.refresh_custom_endpoints_from_host();
-    ui.state.custom_endpoints_manual = true;
-    ui.state.custom_advanced_open = true;
-    ui.state.custom_zenoh_connect = "tls/relay.other.example:7447".into();
+    ui.state.connection.custom_endpoints_manual = true;
+    ui.state.connection.custom_advanced_open = true;
+    ui.state.connection.custom_zenoh_connect = "tls/relay.other.example:7447".into();
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorOfficial).expect("frick public connect");
     assert_eq!(
         ui.on_click(rect.x + 1.0, rect.y + 1.0),
         UiAction::ApplyOperatorEndpoints
     );
-    assert!(!ui.state.custom_endpoints_manual);
-    assert!(!ui.state.custom_advanced_open);
-    assert_eq!(ui.state.operator, OperatorKind::Official);
+    assert!(!ui.state.connection.custom_endpoints_manual);
+    assert!(!ui.state.connection.custom_advanced_open);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Official);
     assert_eq!(
         ui.state.custom_endpoints(),
         crate::operator_prefs::expand_custom("https://example.com"),
@@ -557,12 +560,12 @@ fn step1_frick_public_connect_clears_manual_flag() {
 fn step1_recent_connect_restores_endpoints() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     let mut ep = crate::operator_prefs::expand_custom("https://hub.example");
     ep.zenoh_connect = "tls/relay.hub.example:7447".into();
-    ui.state.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
+    ui.state.connection.connection_profiles = vec![crate::operator_prefs::ConnectionProfile {
         id: crate::operator_prefs::profile_id_for_auth_url(&ep.auth_url),
         display_name: "hub".into(),
         auth_url: ep.auth_url.clone(),
@@ -579,11 +582,11 @@ fn step1_recent_connect_restores_endpoints() {
         ui.on_click(rect.x + 1.0, rect.y + 1.0),
         UiAction::ApplyOperatorEndpoints
     );
-    assert_eq!(ui.state.shell, OnboardingShell::Step2Auth);
-    assert_eq!(ui.state.operator, OperatorKind::Custom);
-    assert!(ui.state.custom_endpoints_manual);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step2Auth);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Custom);
+    assert!(ui.state.connection.custom_endpoints_manual);
     assert_eq!(ui.state.custom_endpoints(), ep);
-    assert_eq!(ui.state.custom_host, ep.auth_url);
+    assert_eq!(ui.state.connection.custom_host, ep.auth_url);
 }
 
 #[test]
@@ -604,7 +607,7 @@ fn step1_recent_delete_removes_row() {
 
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.reload_connection_profiles();
@@ -612,7 +615,7 @@ fn step1_recent_delete_removes_row() {
     assert!(page_has_hit(&ui, WidgetId::OperatorRecentConnect0));
     let rect = page_hit_rect(&ui, WidgetId::OperatorRecentDelete0).expect("recent delete");
     assert_eq!(ui.on_click(rect.x + 1.0, rect.y + 1.0), UiAction::None);
-    assert!(ui.state.connection_profiles.is_empty());
+    assert!(ui.state.connection.connection_profiles.is_empty());
     assert!(!page_has_hit(&ui, WidgetId::OperatorRecentConnect0));
     // FRICK public preset remains.
     assert!(page_has_hit(&ui, WidgetId::OperatorOfficial));
@@ -632,17 +635,17 @@ fn step1_recent_delete_removes_row() {
 fn step1_empty_commit_does_not_exit_manual_mode() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
-    ui.state.operator = OperatorKind::Custom;
-    ui.state.custom_host = "https://example.com".into();
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host = "https://example.com".into();
     ui.state.refresh_custom_endpoints_from_host();
-    ui.state.custom_endpoints_manual = true;
-    ui.state.custom_zenoh_connect = "tls/relay.other.example:7447".into();
+    ui.state.connection.custom_endpoints_manual = true;
+    ui.state.connection.custom_zenoh_connect = "tls/relay.other.example:7447".into();
     ui.state.focus_custom_host();
     ui.on_text_input("");
-    assert!(ui.state.custom_endpoints_manual);
+    assert!(ui.state.connection.custom_endpoints_manual);
     assert_eq!(
-        ui.state.custom_zenoh_connect,
+        ui.state.connection.custom_zenoh_connect,
         "tls/relay.other.example:7447"
     );
 }
@@ -651,15 +654,15 @@ fn step1_empty_commit_does_not_exit_manual_mode() {
 fn step1_browse_federation_opens_stub() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
     let rect = page_hit_rect(&ui, WidgetId::OperatorFederation).expect("browse federation");
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::None);
-    assert_eq!(ui.state.shell, OnboardingShell::Step1FederationStub);
-    assert_eq!(ui.state.operator, OperatorKind::Federation);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step1FederationStub);
+    assert_eq!(ui.state.connection.operator, OperatorKind::Federation);
     let overlay = ui.page_overlay().expect("federation stub overlay");
     assert!(
         overlay.meta.iter().any(|m| m.brand_mark),
@@ -677,14 +680,14 @@ fn step1_browse_federation_opens_stub() {
 fn step1_locale_toggle_mock_flips_label_only() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
-    assert!(!ui.state.step1_locale_ja);
+    assert!(!ui.state.connection.step1_locale_ja);
     let rect = page_hit_rect(&ui, WidgetId::Step1LocaleToggle).expect("locale toggle");
     assert_eq!(ui.on_click(rect.x + 1.0, rect.y + 1.0), UiAction::None);
-    assert!(ui.state.step1_locale_ja);
+    assert!(ui.state.connection.step1_locale_ja);
     let overlay = ui.page_overlay().expect("step1 overlay");
     assert!(overlay
         .meta
@@ -707,16 +710,16 @@ fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
     ] {
         let mut ui = SystemUi::new();
         ui.state.open = true;
-        ui.state.shell = shell;
+        ui.state.connection.shell = shell;
         ui.state.canvas_w = 960.0;
         ui.state.canvas_h = 540.0;
         ui.rebuild();
         assert!(
-            ui.state.shell.shows_bottom_tabs(),
+            ui.state.connection.shell.shows_bottom_tabs(),
             "{shell:?} must show bottom tabs"
         );
         assert!(
-            ui.state.shell.locks_nav_tabs(),
+            ui.state.connection.shell.locks_nav_tabs(),
             "{shell:?} must lock nav tabs (only Exit stays interactive)"
         );
         assert!(!chrome_has_hit(&ui, WidgetId::TabHome));
@@ -820,7 +823,7 @@ fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
             ui.on_click(exit_before.x + 1.0, exit_before.y + 1.0),
             UiAction::None
         );
-        assert_eq!(ui.state.shell, OnboardingShell::Dash);
+        assert_eq!(ui.state.connection.shell, OnboardingShell::Dash);
         assert_eq!(ui.state.tab, DashTab::Exit);
     }
 }
@@ -829,11 +832,11 @@ fn step1_and_step2_bottom_bar_locks_nav_tabs_keeps_exit() {
 fn step1_custom_host_focus_accepts_text_input() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
-    ui.state.operator = OperatorKind::Custom;
-    ui.state.custom_host_focus = true;
-    ui.state.home_focus = None;
-    ui.state.custom_host.clear();
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host_focus = true;
+    ui.state.connection.home_focus = None;
+    ui.state.connection.custom_host.clear();
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -843,27 +846,27 @@ fn step1_custom_host_focus_accepts_text_input() {
     );
     assert_eq!(ui.wants_ime(), ui.accepts_text_input());
     ui.on_text_input("localhost:4000");
-    assert_eq!(ui.state.custom_host, "localhost:4000");
+    assert_eq!(ui.state.connection.custom_host, "localhost:4000");
     ui.on_ime_commit(":1");
-    assert_eq!(ui.state.custom_host, "localhost:4000:1");
+    assert_eq!(ui.state.connection.custom_host, "localhost:4000:1");
 }
 
 #[test]
 fn step1_stale_home_focus_does_not_accept_or_pollute_identifier() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
-    ui.state.operator = OperatorKind::Custom;
-    ui.state.custom_host_focus = false;
-    ui.state.home_focus = Some(HomeField::Identifier);
-    ui.state.home_identifier.clear();
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_host_focus = false;
+    ui.state.connection.home_focus = Some(HomeField::Identifier);
+    ui.state.connection.home_identifier.clear();
     assert!(
         !ui.accepts_text_input(),
         "Step1 must not accept text via stale home_focus (#362)"
     );
     ui.on_text_input("should-not-leak");
     assert!(
-        ui.state.home_identifier.is_empty(),
+        ui.state.connection.home_identifier.is_empty(),
         "CUSTOM URL typing must not land in Username/Identifier on Step1"
     );
 }
@@ -872,21 +875,21 @@ fn step1_stale_home_focus_does_not_accept_or_pollute_identifier() {
 fn step1_advanced_auth_select_all_replaces_existing_url() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
-    ui.state.operator = OperatorKind::Custom;
-    ui.state.custom_advanced_open = true;
-    ui.state.custom_auth_url = "http://localhost:4002".into();
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.operator = OperatorKind::Custom;
+    ui.state.connection.custom_advanced_open = true;
+    ui.state.connection.custom_auth_url = "http://localhost:4002".into();
     ui.state.focus_custom_endpoint(CustomEndpointField::Auth);
     // Simulate re-clicking Auth field (select-all cleared), then pressing Ctrl+A (#362).
     ui.state.focus_custom_endpoint(CustomEndpointField::Auth);
-    assert!(!ui.state.field_select_all);
+    assert!(!ui.state.connection.field_select_all);
 
     ui.on_select_all();
     assert!(
-        ui.state.field_select_all,
+        ui.state.connection.field_select_all,
         "Ctrl+A on Step1 Advanced Auth must arm select-all (#362)"
     );
     ui.on_text_input("http://127.0.0.1:4102");
-    assert_eq!(ui.state.custom_auth_url, "http://127.0.0.1:4102");
-    assert!(!ui.state.field_select_all);
+    assert_eq!(ui.state.connection.custom_auth_url, "http://127.0.0.1:4102");
+    assert!(!ui.state.connection.field_select_all);
 }

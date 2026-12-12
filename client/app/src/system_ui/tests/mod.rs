@@ -125,8 +125,8 @@ fn assert_chrome_punct_folded(s: &str) {
 fn register_ui() -> SystemUi {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step2Auth;
-    ui.state.home_mode = HomeMode::Register;
+    ui.state.connection.shell = OnboardingShell::Step2Auth;
+    ui.state.connection.home_mode = HomeMode::Register;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();

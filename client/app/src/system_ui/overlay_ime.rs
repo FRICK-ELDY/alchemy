@@ -32,10 +32,10 @@ impl SystemUi {
                     self.pending_ime_injects
                         .push(ImeKeyInject::CancelComposition);
                 }
-                self.state.home_focus = None;
-                self.state.custom_host_focus = false;
-                self.state.custom_endpoint_focus = None;
-                self.state.field_select_all = false;
+                self.state.connection.home_focus = None;
+                self.state.connection.custom_host_focus = false;
+                self.state.connection.custom_endpoint_focus = None;
+                self.state.connection.field_select_all = false;
                 self.ime_preedit.clear();
                 self.candidates.clear();
                 self.candidates_view.clear();
@@ -48,13 +48,13 @@ impl SystemUi {
 
     /// True when Active Focus is a secret field (password) — no IME / SendInput (P0-1).
     pub fn focus_is_secret(&self) -> bool {
-        focus::focus_is_secret(self.state.home_focus)
+        focus::focus_is_secret(self.state.connection.home_focus)
     }
 
     /// Drop local composition paint (preedit / candidates / suffix).
     pub(super) fn clear_ime_paint(&mut self) {
         self.ime_preedit.clear();
-        self.state.ime_preedit_paint.clear();
+        self.state.connection.ime_preedit_paint.clear();
         self.candidates.clear();
         self.candidates_view.clear();
     }
@@ -72,7 +72,7 @@ impl SystemUi {
 
     /// If `home_focus` just became secret, run [`Self::enter_secret_focus`].
     pub(crate) fn maybe_enter_secret_focus(&mut self, prev_focus: Option<HomeField>) {
-        if focus::secret_focus_entered(prev_focus, self.state.home_focus) {
+        if focus::secret_focus_entered(prev_focus, self.state.connection.home_focus) {
             self.enter_secret_focus();
         }
     }
@@ -105,7 +105,7 @@ impl SystemUi {
             self.ime_snap_gen,
             self.focus_is_secret(),
             &self.ime_preedit,
-            self.state.ime_preedit_paint.is_empty(),
+            self.state.connection.ime_preedit_paint.is_empty(),
             self.candidates.visible,
             self.keyboard.ime_on,
         );

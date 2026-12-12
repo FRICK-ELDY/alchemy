@@ -7,38 +7,38 @@ use super::*;
 
 impl SystemUi {
     pub(super) fn clear_settings_connection_focus(&mut self) {
-        if self.state.custom_host_focus || self.state.custom_endpoint_focus.is_some() {
-            self.state.custom_host_focus = false;
-            self.state.custom_endpoint_focus = None;
-            self.state.field_select_all = false;
+        if self.state.connection.custom_host_focus || self.state.connection.custom_endpoint_focus.is_some() {
+            self.state.connection.custom_host_focus = false;
+            self.state.connection.custom_endpoint_focus = None;
+            self.state.connection.field_select_all = false;
             self.mark_dash_form_dirty();
         }
     }
 
     pub(super) fn clear_settings_room_focus(&mut self) {
         let mut dirty = false;
-        if self.state.home_focus == Some(HomeField::RoomId) {
-            self.state.home_focus = None;
+        if self.state.connection.home_focus == Some(HomeField::RoomId) {
+            self.state.connection.home_focus = None;
             dirty = true;
         }
         // Leaving Settings must not leave connection-edit focus accepting text (x0129).
-        if self.state.custom_host_focus || self.state.custom_endpoint_focus.is_some() {
-            self.state.custom_host_focus = false;
-            self.state.custom_endpoint_focus = None;
+        if self.state.connection.custom_host_focus || self.state.connection.custom_endpoint_focus.is_some() {
+            self.state.connection.custom_host_focus = false;
+            self.state.connection.custom_endpoint_focus = None;
             dirty = true;
         }
         if dirty {
-            self.state.field_select_all = false;
+            self.state.connection.field_select_all = false;
             self.mark_dash_form_dirty();
         }
     }
 
     /// Settings Advanced room_id field is editable only while the Debug category is shown.
     pub(super) fn allows_settings_room_edit(&self) -> bool {
-        self.state.shell == OnboardingShell::Dash
+        self.state.connection.shell == OnboardingShell::Dash
             && self.state.tab == DashTab::Settings
             && self.state.settings_category == SettingsCategory::Debug
-            && self.state.home_focus == Some(HomeField::RoomId)
+            && self.state.connection.home_focus == Some(HomeField::RoomId)
     }
 
     /// True when a focused field can accept typed / IME text (SSoT · x00fa).
@@ -66,7 +66,7 @@ impl SystemUi {
     pub fn on_ime_preedit(&mut self, text: &str, _cursor: Option<(usize, usize)>) {
         if !self.accepts_text_input() || self.focus_is_secret() {
             let had_paint = !self.ime_preedit.is_empty()
-                || !self.state.ime_preedit_paint.is_empty()
+                || !self.state.connection.ime_preedit_paint.is_empty()
                 || self.candidates.visible;
             self.clear_ime_paint();
             if had_paint {
@@ -97,10 +97,10 @@ impl SystemUi {
     /// winit `Ime::Disabled` / focus lost — drop composition without committing.
     pub fn on_ime_disabled(&mut self) {
         let had_paint = !self.ime_preedit.is_empty()
-            || !self.state.ime_preedit_paint.is_empty()
+            || !self.state.connection.ime_preedit_paint.is_empty()
             || self.candidates.visible;
         self.ime_preedit.clear();
-        self.state.ime_preedit_paint.clear();
+        self.state.connection.ime_preedit_paint.clear();
         self.candidates.clear();
         self.candidates_view.clear();
         if had_paint {
@@ -134,11 +134,11 @@ impl SystemUi {
             return;
         }
         // RoomId must not be edited from Home (invisible) even if focus leaked.
-        if self.state.home_focus == Some(HomeField::RoomId) && !self.allows_settings_room_edit() {
+        if self.state.connection.home_focus == Some(HomeField::RoomId) && !self.allows_settings_room_edit() {
             return;
         }
-        if self.state.home_focus == Some(HomeField::KickSub)
-            && !(self.state.shell == OnboardingShell::Dash
+        if self.state.connection.home_focus == Some(HomeField::KickSub)
+            && !(self.state.connection.shell == OnboardingShell::Dash
                 && self.state.tab == DashTab::Room
                 && self.state.room_sub_tab == RoomSubTab::Users)
         {
@@ -154,14 +154,14 @@ impl SystemUi {
             return;
         }
         if !matches!(
-            self.state.shell,
+            self.state.connection.shell,
             OnboardingShell::Step2Auth | OnboardingShell::Dash
-        ) || (self.state.shell == OnboardingShell::Dash && self.state.tab != DashTab::Home)
+        ) || (self.state.connection.shell == OnboardingShell::Dash && self.state.tab != DashTab::Home)
         {
             return;
         }
         // Hub: cycle is a no-op (see DashState::cycle_home_focus).
-        let prev_focus = self.state.home_focus;
+        let prev_focus = self.state.connection.home_focus;
         self.state.cycle_home_focus();
         // Tab → Password must cancel composition just like Password click (P0-1).
         self.maybe_enter_secret_focus(prev_focus);
@@ -175,23 +175,23 @@ impl SystemUi {
         if !self.state.open || self.state.report.modal.is_some() {
             return UiAction::None;
         }
-        if self.state.shell == OnboardingShell::Step1Operator
-            && self.state.operator != OperatorKind::Federation
+        if self.state.connection.shell == OnboardingShell::Step1Operator
+            && self.state.connection.operator != OperatorKind::Federation
         {
             // Same Official/Custom cleanup + Apply as Connect buttons (x0127).
             return self.advance_step1_operator();
         }
         if !matches!(
-            self.state.shell,
+            self.state.connection.shell,
             OnboardingShell::Step2Auth | OnboardingShell::Dash
-        ) || (self.state.shell == OnboardingShell::Dash && self.state.tab != DashTab::Home)
+        ) || (self.state.connection.shell == OnboardingShell::Dash && self.state.tab != DashTab::Home)
         {
             return UiAction::None;
         }
-        if self.state.home_logged_in_as.is_some() {
-            if self.state.home_create_open {
+        if self.state.connection.home_logged_in_as.is_some() {
+            if self.state.room.home_create_open {
                 if !self.state.server_operator {
-                    self.state.home_status =
+                    self.state.connection.home_status =
                         "Enable Server Operator in Settings to start a host".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
@@ -213,25 +213,25 @@ impl SystemUi {
     /// On mismatch both fields are cleared (masked, so the user cannot tell which is wrong)
     /// and focus returns to Password.
     pub(super) fn home_submit_action(&mut self) -> UiAction {
-        match self.state.home_mode {
+        match self.state.connection.home_mode {
             HomeMode::Login => {
                 self.state.clear_home_field_error();
                 UiAction::AuthLogin
             }
             HomeMode::Register => {
-                if self.state.home_password == self.state.home_password_confirm {
+                if self.state.connection.home_password == self.state.connection.home_password_confirm {
                     UiAction::AuthRegister
                 } else {
-                    self.state.home_password.clear();
-                    self.state.home_password_confirm.clear();
-                    let prev_focus = self.state.home_focus;
+                    self.state.connection.home_password.clear();
+                    self.state.connection.home_password_confirm.clear();
+                    let prev_focus = self.state.connection.home_focus;
                     self.state.focus_home_field(HomeField::Password);
                     self.maybe_enter_secret_focus(prev_focus);
                     self.state.set_home_field_error(
                         HomeField::Password,
                         "Passwords do not match".to_string(),
                     );
-                    self.state.home_status =
+                    self.state.connection.home_status =
                         "Passwords do not match - enter both password fields again".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();

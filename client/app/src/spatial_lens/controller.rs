@@ -180,7 +180,6 @@ impl SpatialLensController {
             return (Vec::new(), None);
         }
         let ray_tuple = world_ray.map(|r| (r.origin, r.dir));
-        let now = Instant::now();
         let raw_cmds = self.gizmo.tick_pointer(
             targets,
             self.state.gizmo_mode,
@@ -191,7 +190,7 @@ impl SpatialLensController {
             primary_down,
             blocked_by_ui,
             self.hit_t.is_some(),
-            now,
+            crate::gizmo::gizmo_now_ms(),
         );
         let cmds = raw_cmds.into_iter().map(map_gizmo_command).collect();
         let mesh = self.gizmo.build_mesh(
@@ -245,7 +244,6 @@ impl SpatialLensController {
         if !self.state.visible {
             return Vec::new();
         }
-        let now = Instant::now();
         self.gizmo
             .tick_two_hand(
                 targets,
@@ -254,7 +252,7 @@ impl SpatialLensController {
                 right_world_pos,
                 both_grab_down,
                 blocked_by_ui,
-                now,
+                crate::gizmo::gizmo_now_ms(),
             )
             .into_iter()
             .map(map_gizmo_command)
