@@ -1030,6 +1030,68 @@ defmodule WorldWeb.VoiceReportControllerTest do
       assert stored_objects(dir) == []
     end
 
+    test "accepted report clears the pre-PUT put_pending tombstone",
+         %{conn: conn, signer: signer, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+
+      assert %{"report" => %{"status" => "accepted"}} =
+               conn |> report(signer, body) |> json_response(201)
+
+      assert count("voice_report_clip_tombstones") == 0
+    end
+
+    test "failed clip PUT clears the put_pending tombstone and leaves the pending row",
+         %{conn: conn, signer: signer, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+
+      Application.put_env(:world, :voice_report_clip_store, FailingStore)
+      assert json_response(report(conn, signer, body), 503)
+
+      assert count("voice_reports") == 1
+      assert count("voice_report_clip_tombstones") == 0
+    end
+
+    test "sweep skips a put_pending tombstone while an open row still owns the clip",
+         %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
+      seed_both!(rkp, tkp)
+      {rctx, _tctx, rframes, _} = two_party_clip(rkp, tkp)
+      body = Clip.encode_clip(@room, [Clip.stream(rctx, rframes)])
+
+      assert %{"report" => %{"report_id" => id}} =
+               conn |> report(signer, body) |> json_response(201)
+
+      key = ClipStore.key_for(id)
+
+      Repo.query!(
+        "INSERT INTO voice_report_clip_tombstones (clip_key, reason, attempts, created_at) VALUES (?, 'put_pending', 1, '2026-01-01T00:00:00Z')",
+        [key]
+      )
+
+      assert [_] = stored_objects(dir)
+
+      assert %{rows: [[nil]]} =
+               Repo.query!(
+                 "SELECT last_attempt_at FROM voice_report_clip_tombstones WHERE clip_key = ?",
+                 [key]
+               )
+
+      assert {:ok, %{orphans_deleted: 0, orphans_failed: 0}} = VoiceReports.purge()
+      assert count("voice_report_clip_tombstones") == 1
+      assert [_] = stored_objects(dir)
+
+      assert %{rows: [[attempted]]} =
+               Repo.query!(
+                 "SELECT last_attempt_at FROM voice_report_clip_tombstones WHERE clip_key = ?",
+                 [key]
+               )
+
+      assert is_binary(attempted)
+    end
+
     test "a retry never resurrects a closed case; a closed case cannot be fetched",
          %{conn: conn, signer: signer, dir: dir, rkp: rkp, tkp: tkp} do
       seed_both!(rkp, tkp)

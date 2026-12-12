@@ -1678,6 +1678,7 @@ fn main() -> Result<()> {
         spawn_inbox,
         despawn_inbox,
         despawn_resync_tx,
+        overlay_resync: Some(host_metrics.overlay_resync()),
         live_inbox,
         live_edit: Arc::clone(&live_edit),
         live_commit,

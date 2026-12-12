@@ -292,6 +292,8 @@ pub(crate) struct HostLoop {
     /// Resync worker → this loop (P2-6): re-fetched world scene after a lost overlay despawn.
     despawn_resync_tx: std::sync::mpsc::Sender<inventory_despawn::ReadyDespawn>,
     resync_sink: ResyncSink,
+    /// Abandoned overlay-despawn resyncs awaiting a later install (P2-4); shared with metrics.
+    overlay_resync: Arc<host_server::metrics::OverlayResyncTracker>,
     live_inbox: crate::live_edit::LiveEditInbox,
     live_edit: crate::live_edit::SharedLiveEdit,
     /// Queued this tick; tip/Commit after barrier Ok (None in unit tests).
@@ -356,6 +358,8 @@ pub(crate) struct HostLoopParts {
     pub spawn_inbox: SpawnInbox,
     pub despawn_inbox: DespawnInbox,
     pub despawn_resync_tx: std::sync::mpsc::Sender<inventory_despawn::ReadyDespawn>,
+    /// When `None`, HostLoop allocates a fresh tracker (unit tests).
+    pub overlay_resync: Option<Arc<host_server::metrics::OverlayResyncTracker>>,
     pub live_inbox: crate::live_edit::LiveEditInbox,
     pub live_edit: crate::live_edit::SharedLiveEdit,
     /// Production: `Some(publisher)`. Unit tests may leave `None` (no reject/accept put).
@@ -395,6 +399,9 @@ impl HostLoop {
             despawn_inbox: parts.despawn_inbox,
             despawn_resync_tx: parts.despawn_resync_tx,
             resync_sink: ResyncSink::Worker,
+            overlay_resync: parts
+                .overlay_resync
+                .unwrap_or_else(host_server::metrics::OverlayResyncTracker::new_shared),
             live_inbox: parts.live_inbox,
             live_edit: parts.live_edit,
             live_commit: parts.live_commit,
@@ -574,6 +581,14 @@ impl HostLoop {
         for eid in gc_doomed {
             self.physics.drop_trashed_backup(eid);
         }
+        // P2-4: abandoned overlay-despawn resyncs vs current shared view (later install).
+        let _ = inventory_despawn::reconcile_abandoned_overlay_resync(
+            &self.shared_scene,
+            &self.live_edit,
+            &self.force_reseal,
+            &self.overlay_resync,
+            |id| self.physics.despawn_mesh_entity(id),
+        );
         // x00b1: restore in-flight bits from empty/fail puts before this tick's absorb.
         {
             let mut q = self
@@ -1539,6 +1554,7 @@ impl HostLoop {
             |id| self.physics.despawn_mesh_entity(id),
         ) {
             Ok(inventory_despawn::ResyncOutcome::Removed { physics_removed }) => {
+                let _ = self.overlay_resync.note_reconcile(entity_id);
                 log::info!(
                     "despawn resync converged entity_id={entity_id} world_rev={world_revision} physics_removed={physics_removed}"
                 );
@@ -1551,10 +1567,50 @@ impl HostLoop {
             Ok(inventory_despawn::ResyncOutcome::Superseded) => {
                 match inventory_despawn::next_resync_round(round) {
                     Some(next) => self.request_overlay_resync(entity_id, next),
-                    None => inventory_despawn::abandon_overlay_resync(
-                        entity_id,
-                        "shared stayed newer than every fetched generation",
-                    ),
+                    None => {
+                        // Re-observe under one lock: credential_worker may have advanced
+                        // `shared_scene` after `apply_overlay_resync` released its write guard.
+                        // If the id is already gone, converge; if still listed, abandon at
+                        // *that* revision (single snapshot — same rule as fallback_to_shared_view).
+                        let decision = match self.shared_scene.write() {
+                            Ok(guard) => {
+                                let rev = guard.revision;
+                                let listed = guard.entries.iter().any(|e| e.entity_id == entity_id);
+                                Some((rev, listed))
+                            }
+                            Err(_) => None,
+                        };
+                        match decision {
+                            Some((rev, true)) => inventory_despawn::abandon_overlay_resync(
+                                entity_id,
+                                "shared stayed newer than every fetched generation",
+                                rev,
+                                &self.overlay_resync,
+                            ),
+                            Some((_, false)) => {
+                                match self.live_edit.lock() {
+                                    Ok(mut led) => led.forget_world_absent_entity(entity_id),
+                                    Err(_) => {
+                                        log::error!("LiveEditLedger poisoned on resync abandon converge; aborting host");
+                                        std::process::exit(78);
+                                    }
+                                }
+                                let physics_removed = self.physics.despawn_mesh_entity(entity_id);
+                                self.force_reseal
+                                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                                let _ = self.overlay_resync.note_reconcile(entity_id);
+                                log::info!(
+                                    "despawn resync rounds exhausted but shared already lacks entity_id={entity_id}; converged physics_removed={physics_removed}"
+                                );
+                            }
+                            None => inventory_despawn::abandon_overlay_resync(
+                                entity_id,
+                                "shared scene poisoned at abandon",
+                                0,
+                                &self.overlay_resync,
+                            ),
+                        }
+                    }
                 }
             }
             Err(err) => {
@@ -1576,6 +1632,7 @@ impl HostLoop {
                 self.despawn_resync_tx.clone(),
                 entity_id,
                 round,
+                Arc::clone(&self.overlay_resync),
             ),
             #[cfg(test)]
             ResyncSink::Recorded(requests) => requests.push((entity_id, round)),
@@ -1993,6 +2050,7 @@ mod tests {
             spawn_inbox: SpawnInbox::empty_for_test(),
             despawn_inbox,
             despawn_resync_tx: std::sync::mpsc::channel().0,
+            overlay_resync: None,
             live_inbox: crate::live_edit::LiveEditInbox::empty_for_test(),
             live_edit: crate::live_edit::new_shared_live_edit(),
             live_commit: None,
@@ -2188,7 +2246,84 @@ mod tests {
         let led = host.live_edit_for_test().lock().unwrap();
         assert!(led.contains_entity(100) && led.is_overlay_entity(100));
         assert!(!led.pending_despawns.contains(&100));
+        assert!(
+            host.overlay_resync.outstanding_ids().contains(&100),
+            "abandon must leave an observable outstanding id"
+        );
     }
+
+    /// P2-4: after bounded resync abandon, a later shared install that drops the id converges
+    /// Scene Store / XPBD and clears the outstanding tracker.
+    #[test]
+    fn abandoned_overlay_resync_reconciles_when_later_install_drops_id() {
+        let (tx, inbox) = DespawnInbox::pair();
+        let mut host = test_loop_with_despawn_inbox(true, inbox);
+        let entry = alchemy_protocol::SceneEntry {
+            entity_id: 100,
+            blake3: "bb".repeat(32),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            half_extent: 0.0,
+            flags: 0,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+            qx: 0.0,
+            qy: 0.0,
+            qz: 0.0,
+            qw: 1.0,
+            sx: 1.0,
+            sy: 1.0,
+            sz: 1.0,
+            parent_entity_id: 0,
+        };
+        assert!(host.physics_for_test().spawn_mesh_entry(&entry));
+        {
+            let mut shared = host.shared_scene_for_test().write().unwrap();
+            shared.revision = 9;
+            shared.entries.push(entry);
+        }
+        {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            assert!(led.note_spawn_with_parent(100, 0, 0, [1.0; 4], String::new()));
+            led.note_overlay_spawn(100);
+        }
+        for round in 0..inventory_despawn::MAX_RESYNC_ROUNDS {
+            let mut world = host.shared_scene_for_test().read().unwrap().clone();
+            world.revision = 6;
+            world.entries.retain(|e| e.entity_id != 100);
+            tx.send(inventory_despawn::ReadyDespawn {
+                entity_id: 100,
+                prepare: inventory_despawn::DespawnPrepare::Resync { world, round },
+                edit_proposal: None,
+                compensate_entry: None,
+            })
+            .unwrap();
+            host.tick(Instant::now());
+        }
+        assert!(host.overlay_resync.outstanding_ids().contains(&100));
+
+        // Later install: shared advances and drops the id (credential poll / newer scene).
+        {
+            let mut shared = host.shared_scene_for_test().write().unwrap();
+            shared.revision = 10;
+            shared.entries.retain(|e| e.entity_id != 100);
+        }
+        host.tick(Instant::now());
+
+        assert!(!host.overlay_resync.outstanding_ids().contains(&100));
+        assert!(!host
+            .physics_for_test()
+            .mesh_entity_ids()
+            .any(|id| id == 100));
+        let led = host.live_edit_for_test().lock().unwrap();
+        assert!(!led.contains_entity(100));
+        assert!(!led.is_overlay_entity(100));
+        assert!(!led.pending_despawns.contains(&100));
+    }
+
     /// P2-6: a resync for the previous holder of a world-reused id may clear the overlay mark
     /// between CAS and physics apply; applying the new spawn must re-assert it.
     #[test]

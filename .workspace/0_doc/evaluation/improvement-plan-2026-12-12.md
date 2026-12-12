@@ -67,6 +67,6 @@
 - **対象**: `client/host-server/src/sim/epoch.rs`, `client/host-server/src/live_edit.rs`
 - **対応**: `sync_dirty_sheet_to_arena_work` と `apply_sim_patches` の実行順・競合ルールを表とテストで固定し、`live_edit.rs` 冒頭文書を S26 時点へ更新する。
 
-### P2-4. 部分失敗の残件収束（W12 / -1, W13 / -1）
+### P2-4. 部分失敗の残件収束（W12 / -1, W13 / -1） — **出荷中**
 - **対象**: `world-server/lib/world/moderation/voice_reports.ex`, `client/host-server/src/inventory_despawn.rs`, `client/host-server/src/host_loop.rs`
-- **対応**: 通報クリップ PUT 前の削除義務事前記録の検討、およびオーバーレイ脱スポーン再取得打切り時の未収束状態メトリクス・後続 install 突き合わせ。
+- **対応**: 通報クリップ PUT 前の `put_pending` 墓標（所有行ありは sweep スキップ）と、オーバーレイ脱スポーン再取得打切りの `OverlayResyncTracker`（メトリクス＋後続 install 突き合わせ）。

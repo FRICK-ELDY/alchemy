@@ -24,12 +24,16 @@ defmodule World.Moderation.VoiceReports do
   - **Retention.** `purge/1` deletes clip then row for: reports older than
     `:voice_report_retention_days` (default 180), closed reports, and stale `pending` rows. A
     failed object delete keeps the row so the next sweep retries (no orphan, no silent loss).
-  - **Orphan objects are retried until gone.** When an accept loses its race (row purged or
-    closed mid-flight) the object it just wrote has no row to drive a purge. If deleting it fails
-    too, a tombstone (`voice_report_clip_tombstones`: object key, coarse reason, attempt count,
-    timestamps; no audio, no identity) is persisted, and every `purge/1` sweep retries the
-    object delete until it succeeds, then removes the tombstone. The tombstone is keyed by object
-    key, so it survives the row.
+  - **Orphan objects are retried until gone.** Clip PUT is preceded by a `put_pending` tombstone
+    (`voice_report_clip_tombstones`: object key, coarse reason, attempt count, timestamps; no
+    audio, no identity). If the DB is unavailable for that pre-record, the object is **never**
+    written. When an accept loses its race (row purged or closed mid-flight) the same table is
+    bumped (`row_gone` / `closed_mid_flight`) if an immediate delete fails. Every `purge/1` sweep
+    retries object deletes for tombstones that have **no open owning row** (`closed_at IS NULL`)
+    until the delete succeeds, then removes the tombstone. The tombstone is keyed by object key,
+    so it survives the row. A successful accept clears the tombstone (best-effort); while an open
+    row still owns the key the sweep skips so a live clip is never deleted by a stale
+    `put_pending` marker.
   - **Controlled reads.** `fetch_clip/2` (internal only; no HTTP route) writes the access-audit
     row (`operator`, `report_id`, time) **before** returning bytes and fails closed if it cannot.
 
@@ -39,10 +43,10 @@ defmodule World.Moderation.VoiceReports do
   E2EE), access-audit retention (rows are kept; no purge in this slice), cross-node
   coordination (SQLite, single writer), recovery after purge, idempotency **after deletion**
   (a clip tombstone only schedules an object delete; it is not an idempotency record: once a case
-  is closed / expired and deleted, the same `request_id` is simply a new report), and an orphan
-  object whose tombstone **could not be written** (DB unavailable at that moment) or whose row
-  state could not even be read right after the object write: both are logged at error level
-  (with the object key) and are not recoverable by the sweep.
+  is closed / expired and deleted, the same `request_id` is simply a new report), and refusing a
+  clip write when the pre-PUT tombstone itself cannot be persisted (caller sees `:storage_error`;
+  no object is created). Accept-flip DB errors after a durable PUT leave the pre-recorded
+  tombstone for the sweep once no open row owns the key.
   """
 
   require Logger
@@ -271,7 +275,8 @@ defmodule World.Moderation.VoiceReports do
         {:ok,
          %{
            orphans_deleted: Enum.count(results, &(&1 == :ok)),
-           orphans_failed: Enum.count(results, &(&1 != :ok))
+           # `:skipped_owned` is neither success nor failure — an open row still needs the clip.
+           orphans_failed: Enum.count(results, &match?({:error, _}, &1))
          }}
 
       {:error, _} ->
@@ -284,28 +289,58 @@ defmodule World.Moderation.VoiceReports do
   # The tombstone is removed only while its `revision` is the one read before the object delete.
   # A concurrent identical retry of a `pending` case can write the same key again and tombstone it
   # again (revision bumped) after our delete: that newer delete obligation must survive.
+  # An open `voice_reports` row (`closed_at IS NULL`) still owns the object: skip so a live
+  # `put_pending` marker never deletes a clip the case still needs.
   defp retry_tombstone(key, revision, now) do
-    with :ok <- ClipStore.delete(key),
-         :ok <- remove_tombstone(key, revision) do
-      :ok
+    if open_clip_owner?(key) do
+      # Rotate owned markers off the front of `ORDER BY COALESCE(last_attempt_at, '')`
+      # so a stuck `put_pending` cannot starve real orphans for the whole `@purge_batch`.
+      # Bound by `revision` so a concurrent re-tombstone (NULL last_attempt_at) is not pushed back.
+      _ =
+        exec(
+          "UPDATE voice_report_clip_tombstones SET last_attempt_at = ? " <>
+            "WHERE clip_key = ? AND revision = ?",
+          [format_dt(now), key, revision]
+        )
+
+      :skipped_owned
     else
-      {:error, :tombstone_superseded} ->
-        # A newer obligation (not yet attempted by any sweep) replaced the one we read: leave its
-        # attempt metadata alone so it keeps its place at the front of the next sweep.
-        {:error, :tombstone_superseded}
+      with :ok <- ClipStore.delete(key),
+           :ok <- remove_tombstone(key, revision) do
+        :ok
+      else
+        {:error, :tombstone_superseded} ->
+          # A newer obligation (not yet attempted by any sweep) replaced the one we read: leave its
+          # attempt metadata alone so it keeps its place at the front of the next sweep.
+          {:error, :tombstone_superseded}
 
-      {:error, reason} ->
-        Logger.warning("voice report orphan object delete deferred: #{inspect(reason)}")
+        {:error, reason} ->
+          Logger.warning("voice report orphan object delete deferred: #{inspect(reason)}")
 
-        _ =
-          exec(
-            "UPDATE voice_report_clip_tombstones SET attempts = attempts + 1, " <>
-              "last_attempt_at = ? WHERE clip_key = ?",
-            [format_dt(now), key]
-          )
+          _ =
+            exec(
+              "UPDATE voice_report_clip_tombstones SET attempts = attempts + 1, " <>
+                "last_attempt_at = ? WHERE clip_key = ? AND revision = ?",
+              [format_dt(now), key, revision]
+            )
 
-        {:error, reason}
+          {:error, reason}
+      end
     end
+  end
+
+  # Fail-closed: any storage / unexpected result means "treat as owned" so a live clip is never
+  # deleted while we cannot prove there is no open row.
+  defp open_clip_owner?(key) do
+    sql = "SELECT 1 FROM voice_reports WHERE clip_key = ? AND closed_at IS NULL LIMIT 1"
+
+    case Repo.query(sql, [key]) do
+      {:ok, %{rows: [_]}} -> true
+      {:ok, %{rows: []}} -> false
+      _ -> true
+    end
+  rescue
+    _ -> true
   end
 
   defp remove_tombstone(key, revision) do
@@ -320,11 +355,13 @@ defmodule World.Moderation.VoiceReports do
     _ -> {:error, :storage_error}
   end
 
-  # Delete an object that has no row driving a purge any more. If that fails, persist a
+  # Delete an object that has no row driving a purge any more. If that fails, bump / persist a
   # tombstone so `purge/1` keeps retrying; losing the object silently is never an option.
+  # A successful delete also clears any pre-PUT `put_pending` marker.
   defp discard_orphan_object(key, reason) do
     case ClipStore.delete(key) do
       :ok ->
+        _ = clear_tombstone(key)
         :ok
 
       {:error, delete_error} ->
@@ -346,6 +383,16 @@ defmodule World.Moderation.VoiceReports do
       {:error, _} ->
         Logger.error("voice report orphan object tombstone not written: #{key}")
         {:error, :storage_error}
+    end
+  end
+
+  # Best-effort: a successful accept (or concurrent identical accept) owns the object, so the
+  # pre-PUT `put_pending` marker must not drive a later sweep delete while the row is open.
+  # Failure is safe — `retry_tombstone/3` skips keys with an open owner.
+  defp clear_tombstone(key) do
+    case exec("DELETE FROM voice_report_clip_tombstones WHERE clip_key = ?", [key]) do
+      {:ok, _} -> :ok
+      {:error, _} -> {:error, :storage_error}
     end
   end
 
@@ -486,6 +533,12 @@ defmodule World.Moderation.VoiceReports do
   defp resolve_existing(%{request_fingerprint: fp} = row, fp, body) do
     case row do
       %{status: "accepted"} ->
+        # A prior accept may have left a `put_pending` marker if `clear_tombstone` failed.
+        case row do
+          %{clip_key: key} when is_binary(key) -> _ = clear_tombstone(key)
+          _ -> :ok
+        end
+
         {:ok, view(row)}
 
       %{status: "pending", clip_key: key} when is_binary(key) ->
@@ -498,15 +551,25 @@ defmodule World.Moderation.VoiceReports do
 
   defp resolve_existing(_row, _fingerprint, _body), do: {:error, :request_id_conflict}
 
-  # The row is `pending`; make the object durable, then flip to `accepted`.
+  # The row is `pending`. Record a delete obligation **before** the object write, then PUT, then
+  # flip to `accepted`. Pre-recording means a later accept / DB outage cannot leave an object
+  # with no purge path; refuse the PUT when that obligation cannot be persisted.
   defp store_and_accept(report_id, key, body) do
-    case ClipStore.put(key, body) do
+    case record_tombstone(key, "put_pending") do
       :ok ->
-        accept(report_id, key)
+        case ClipStore.put(key, body) do
+          :ok ->
+            accept(report_id, key)
 
-      {:error, reason} ->
-        Logger.error("voice report clip store failed: #{inspect(reason)}")
-        {:error, :clip_store_unavailable}
+          {:error, reason} ->
+            _ = clear_tombstone(key)
+            Logger.error("voice report clip store failed: #{inspect(reason)}")
+            {:error, :clip_store_unavailable}
+        end
+
+      {:error, _} ->
+        Logger.error("voice report put_pending tombstone not written: #{key}")
+        {:error, :storage_error}
     end
   end
 
@@ -521,12 +584,14 @@ defmodule World.Moderation.VoiceReports do
 
     case Repo.query(sql, [report_id]) do
       {:ok, %{num_rows: 1}} ->
+        _ = clear_tombstone(key)
         respond(report_id)
 
       {:ok, _} ->
         settle_lost_flip(report_id, key)
 
       {:error, _} ->
+        # Pre-PUT tombstone remains; sweep deletes once no open row owns the key.
         log_unsettled_object(report_id, key)
         {:error, :storage_error}
     end
@@ -536,24 +601,25 @@ defmodule World.Moderation.VoiceReports do
       {:error, :storage_error}
   end
 
-  # The DB failed right after the object was made durable, so whether a row still owns the
-  # object is unknown (and a tombstone would need the same DB). A surviving `pending` row is
-  # reclaimed by `purge/1`; if the row is gone the object is an orphan only an operator can find,
-  # hence the error-level trail (object key embeds only a report UUID).
+  # Accept flip / row lookup failed after the object was made durable. A `put_pending` tombstone
+  # was recorded before the PUT, so `purge/1` can still reclaim the object once no open row owns
+  # the key. The error trail names the key for operators while that catch-up is pending.
   defp log_unsettled_object(report_id, key) do
     Logger.error(
-      "voice report accept could not be settled after object write: report_id=#{report_id} key=#{key}"
+      "voice report accept could not be settled after object write: report_id=#{report_id} key=#{key} (put_pending tombstone retained for sweep)"
     )
   end
 
   defp settle_lost_flip(report_id, key) do
     case get(report_id) do
       {:ok, %{status: "accepted", closed_at: nil} = row} ->
+        _ = clear_tombstone(key)
         {:ok, view(row)}
 
       {:ok, nil} ->
         # Purged mid-flight: the object just written has no row any more, so no purge would ever
-        # find it. A failed delete is tombstoned (retried by `purge/1`).
+        # find it. A failed delete is tombstoned (retried by `purge/1`); the pre-PUT marker is
+        # bumped to `row_gone` so the sweep reason stays accurate.
         _ = discard_orphan_object(key, "row_gone")
         {:error, :storage_error}
 
