@@ -122,6 +122,38 @@ jobs:
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - run: cargo test --workspace
 
+  # P2-1 / W5: list-only LOC report for the Rust CI path filter (client / protocol /
+  # relay-agent). Elixir trees (auth/world/assets) are out of scope for this job.
+  oversized-source-report:
+    name: "Rust — oversized source report (client/protocol/relay-agent, >2000 lines)"
+    runs-on: ubuntu-latest
+    # Report-only: unexpected script/env failures must not block merge (W5 / P2-1).
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: List production .rs files over 2000 lines
+        run: |
+          set -euo pipefail
+          LIMIT=2000
+          echo "Rust CI trees (client / protocol / relay-agent) with more than ${LIMIT} lines"
+          echo "(tests/ and benches/ excluded; report only — not a gate)"
+          echo
+          found=0
+          # Prefer ripgrep-friendly find; skip generated / target trees.
+          while IFS= read -r -d '' f; do
+            case "$f" in
+              */tests/*|*/benches/*|*/target/*) continue ;;
+            esac
+            lines=$(wc -l < "$f")
+            if [ "$lines" -gt "$LIMIT" ]; then
+              printf '%6d  %s\n' "$lines" "$f"
+              found=1
+            fi
+          done < <(find client protocol relay-agent -name '*.rs' -print0 2>/dev/null | sort -z)
+          if [ "$found" -eq 0 ]; then
+            echo "(none)"
+          fi
+
   # mvcc_xpbd / RCE: crate-root forbid must not regress (app XR intentionally excluded).
   forbid-unsafe-roots:
     name: "Rust — forbid(unsafe_code) crate roots"

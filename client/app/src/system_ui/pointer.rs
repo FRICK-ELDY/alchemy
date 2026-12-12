@@ -19,7 +19,7 @@ impl SystemUi {
     pub fn toggle(&mut self) {
         self.state.open = !self.state.open;
         // Local Esc/Menu owns open/closed; first Live Frame must not force-close (#446).
-        self.state.session_enter_close_dash_on_live = false;
+        self.state.room.session_enter_close_dash_on_live = false;
         if !self.state.open {
             self.state.hover = None;
             self.state.pressed = None;
@@ -77,11 +77,11 @@ impl SystemUi {
             self.rebuild();
             return;
         }
-        if self.state.shell != OnboardingShell::MainHub
-            || self.state.home_logged_in_as.is_none()
+        if self.state.connection.shell != OnboardingShell::MainHub
+            || self.state.connection.home_logged_in_as.is_none()
             || self.state.session_shell_active()
             // ToS re-consent covers the MainHub body (same gate as `on_pointer`).
-            || self.state.tos_reconsent.is_some()
+            || self.state.room.tos_reconsent.is_some()
         {
             return;
         }
@@ -173,13 +173,13 @@ impl SystemUi {
         }
 
         // Same gate as the Organizing body paint; a modal (Report / ToS) owns the pointer.
-        let organizing_active = self.state.shell == OnboardingShell::MainHub
+        let organizing_active = self.state.connection.shell == OnboardingShell::MainHub
             && self.state.main_hub_tab == MainHubTab::Organizing
             && self.state.server_operator
-            && self.state.home_logged_in_as.is_some()
+            && self.state.connection.home_logged_in_as.is_some()
             && !self.state.session_shell_active()
             && self.state.report.modal.is_none()
-            && self.state.tos_reconsent.is_none();
+            && self.state.room.tos_reconsent.is_none();
         if organizing_active {
             if primary_down {
                 if self.state.organizing_scroll_drag.is_some() {

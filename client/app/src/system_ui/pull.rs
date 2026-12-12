@@ -46,11 +46,11 @@ impl SystemUi {
         if m.revision == self.worlds_mirror_rev {
             return false;
         }
-        let prev_sel = self.state.worlds_selected.clone();
-        self.state.worlds_rooms = m.rooms.clone();
-        self.state.worlds_selected =
-            rematch_worlds_selection(&self.state.worlds_rooms, prev_sel.as_deref());
-        self.state.worlds_status = m.status.clone();
+        let prev_sel = self.state.room.worlds_selected.clone();
+        self.state.room.worlds_rooms = m.rooms.clone();
+        self.state.room.worlds_selected =
+            rematch_worlds_selection(&self.state.room.worlds_rooms, prev_sel.as_deref());
+        self.state.room.worlds_status = m.status.clone();
         self.state.clamp_worlds_catalog_scroll();
         self.worlds_mirror_rev = m.revision;
         true
@@ -147,7 +147,7 @@ impl SystemUi {
         let now = std::time::Instant::now();
         if matches!(op, ReportOp::OpenSelected | ReportOp::OpenPicker) {
             // Opening the dialog blurs any text field of the page under it.
-            self.state.home_focus = None;
+            self.state.connection.home_focus = None;
             self.clear_settings_connection_focus();
             self.clear_ime_paint();
         }

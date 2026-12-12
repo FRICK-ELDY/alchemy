@@ -42,7 +42,7 @@ impl SystemUi {
                     || self.page_view.paint.prims.is_empty()
                     || self.page_view_kind != Some(kind) =>
             {
-                self.state.ime_preedit_paint = self.ime_preedit.clone();
+                self.state.connection.ime_preedit_paint = self.ime_preedit.clone();
                 build_page_view(&mut self.page_view, &self.state, kind);
                 self.page_view_kind = Some(kind);
                 self.page_view_epoch = self.page_view_epoch.saturating_add(1);

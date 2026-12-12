@@ -70,7 +70,7 @@ impl SystemUi {
             return UiAction::None;
         };
         if let Some(level) = access_level_from_widget(hit) {
-            self.state.home_access_level = level;
+            self.state.room.home_access_level = level;
             self.mark_dash_form_dirty();
             self.rebuild();
             return UiAction::None;
@@ -78,9 +78,9 @@ impl SystemUi {
         if let Some(rating) = rating_from_widget(hit) {
             // x0148: UI gate only — a minor cannot pick an adult band (world 403s regardless).
             if self.state.content_rating_picker_visible()
-                && rating.allowed_for(self.state.viewer_age_tier)
+                && rating.allowed_for(self.state.room.viewer_age_tier)
             {
-                self.state.home_content_rating = rating;
+                self.state.room.home_content_rating = rating;
                 self.mark_dash_form_dirty();
                 self.rebuild();
             }

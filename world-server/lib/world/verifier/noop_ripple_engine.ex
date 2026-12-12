@@ -1,8 +1,9 @@
 defmodule World.Verifier.NoopRippleEngine do
   @moduledoc """
-  Default ripple engine: always `:ok`.
+  Always-`:ok` ripple engine (tests / private base).
 
-  Proprietary ripple heuristics may replace this via `:world, :ripple_engine`.
+  Production default is `World.Verifier.DefaultRippleEngine` (Save ACL).
+  Inject this via `:world, :ripple_engine` when a pure pass-through is needed.
   Does **not** audit live host Frames (Spot-Check abandoned).
   """
 

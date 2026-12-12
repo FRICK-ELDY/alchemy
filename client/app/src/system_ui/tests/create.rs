@@ -6,10 +6,10 @@ use super::*;
 fn create_panel_ui(tier: AgeTier, w: f32, h: f32) -> SystemUi {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.home_create_open = true;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.home_create_open = true;
     ui.state.canvas_w = w;
     ui.state.canvas_h = h;
     ui.state.apply_viewer_age_tier(tier);
@@ -47,23 +47,23 @@ fn x0148_adult_create_panel_picks_rating_and_keeps_access_grid() {
             page_has_hit(&ui, WidgetId::HomeAccessPublic),
             "access grid must stay reachable at {w}x{h}"
         );
-        assert_eq!(ui.state.home_content_rating, ContentRating::AllAges);
+        assert_eq!(ui.state.room.home_content_rating, ContentRating::AllAges);
         let nsfw = page_hit_rect(&ui, WidgetId::HomeRatingNsfw).expect("nsfw");
         let _ = ui.on_click(nsfw.x + 1.0, nsfw.y + 1.0);
-        assert_eq!(ui.state.home_content_rating, ContentRating::Nsfw);
+        assert_eq!(ui.state.room.home_content_rating, ContentRating::Nsfw);
         let all = page_hit_rect(&ui, WidgetId::HomeRatingAllAges).expect("all ages");
         let _ = ui.on_click(all.x + 1.0, all.y + 1.0);
-        assert_eq!(ui.state.home_content_rating, ContentRating::AllAges);
+        assert_eq!(ui.state.room.home_content_rating, ContentRating::AllAges);
     }
 }
 
 #[test]
 fn x0148_viewer_age_tier_downgrade_clamps_adult_selection() {
     let mut ui = create_panel_ui(AgeTier::Adult, 1280.0, 720.0);
-    ui.state.home_content_rating = ContentRating::AdultSocial;
+    ui.state.room.home_content_rating = ContentRating::AdultSocial;
     // Account switch / re-login as a minor must not keep an adult band selected.
     ui.state.apply_viewer_age_tier(AgeTier::Minor);
-    assert_eq!(ui.state.home_content_rating, ContentRating::AllAges);
+    assert_eq!(ui.state.room.home_content_rating, ContentRating::AllAges);
     ui.rebuild();
     for id in RATING_WIDGETS {
         assert!(!page_has_hit(&ui, id));
@@ -74,21 +74,24 @@ fn x0148_viewer_age_tier_downgrade_clamps_adult_selection() {
 fn x0148_desktop_never_adopts_peer_tier_or_adult_rating() {
     // XR (no token) pushes a form claiming Adult + Nsfw.
     let mut xr = DashState {
-        home_session_actions_enabled: false,
+        room: RoomSession {
+            home_session_actions_enabled: false,
+            ..Default::default()
+        },
         ..DashState::default()
     };
-    xr.viewer_age_tier = AgeTier::Adult;
-    xr.home_content_rating = ContentRating::Nsfw;
+    xr.room.viewer_age_tier = AgeTier::Adult;
+    xr.room.home_content_rating = ContentRating::Nsfw;
     let forged = SharedDashLogic::from_state(&xr);
 
     // Desktop holds a minor token.
     let mut desktop = DashState::default();
-    assert!(desktop.home_session_actions_enabled);
-    desktop.home_logged_in_as = Some("alice".into());
+    assert!(desktop.room.home_session_actions_enabled);
+    desktop.connection.home_logged_in_as = Some("alice".into());
     desktop.apply_viewer_age_tier(AgeTier::Minor);
     forged.apply_form_to(&mut desktop);
-    assert_eq!(desktop.viewer_age_tier, AgeTier::Minor);
-    assert_eq!(desktop.home_content_rating, ContentRating::AllAges);
+    assert_eq!(desktop.room.viewer_age_tier, AgeTier::Minor);
+    assert_eq!(desktop.room.home_content_rating, ContentRating::AllAges);
     assert!(!desktop.content_rating_picker_visible());
 }
 
@@ -101,13 +104,16 @@ fn x0148_xr_latches_desktop_tier_and_only_desktop_writes_it() {
 
     // XR latches Desktop's tier from the store.
     let mut xr = DashState {
-        home_session_actions_enabled: false,
+        room: RoomSession {
+            home_session_actions_enabled: false,
+            ..Default::default()
+        },
         ..DashState::default()
     };
     assert!(store.apply_form_to(&mut xr));
-    assert_eq!(xr.viewer_age_tier, AgeTier::Adult);
+    assert_eq!(xr.room.viewer_age_tier, AgeTier::Adult);
     // XR's own push must not overwrite the store tier (nor count as a diff).
-    xr.viewer_age_tier = AgeTier::Minor;
+    xr.room.viewer_age_tier = AgeTier::Minor;
     assert!(store.form_eq(&xr));
     store.write_form_from(&xr);
     assert_eq!(store.viewer_age_tier, AgeTier::Adult);
@@ -140,10 +146,10 @@ fn x0148_create_panel_picker_fits_inside_panel() {
 #[test]
 fn x0148_picker_requires_signed_in_adult() {
     let mut state = DashState::default();
-    state.viewer_age_tier = AgeTier::Adult;
-    state.home_logged_in_as = None;
+    state.room.viewer_age_tier = AgeTier::Adult;
+    state.connection.home_logged_in_as = None;
     assert!(!state.content_rating_picker_visible());
-    state.home_logged_in_as = Some("alice".into());
+    state.connection.home_logged_in_as = Some("alice".into());
     assert!(state.content_rating_picker_visible());
     state.apply_viewer_age_tier(AgeTier::Minor);
     assert!(!state.content_rating_picker_visible());

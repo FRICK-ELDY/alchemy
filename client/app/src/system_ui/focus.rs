@@ -25,19 +25,20 @@ pub fn accepts_text_input(state: &DashState) -> bool {
     if state.report.modal.is_some() {
         return false;
     }
-    if state.shell == OnboardingShell::Step1Operator {
+    if state.connection.shell == OnboardingShell::Step1Operator {
         // Step1 edits easy host or Advanced endpoint fields. Stale `home_focus` must not
         // accept text (#362).
-        return state.custom_host_focus || state.custom_endpoint_focus.is_some();
+        return state.connection.custom_host_focus
+            || state.connection.custom_endpoint_focus.is_some();
     }
-    if matches!(state.shell, OnboardingShell::Step2Auth) {
-        return state.home_focus.is_some();
+    if matches!(state.connection.shell, OnboardingShell::Step2Auth) {
+        return state.connection.home_focus.is_some();
     }
-    if state.shell != OnboardingShell::Dash {
+    if state.connection.shell != OnboardingShell::Dash {
         return false;
     }
     if state.connection_endpoint_edit_active()
-        && (state.custom_host_focus || state.custom_endpoint_focus.is_some())
+        && (state.connection.custom_host_focus || state.connection.custom_endpoint_focus.is_some())
     {
         // Settings Connection profile edit (x0129) — same fields as Step1 Advanced.
         // Gated on the visible category: `settings_category` is surface-local, while the
@@ -48,10 +49,10 @@ pub fn accepts_text_input(state: &DashState) -> bool {
         return true;
     }
     // x0105: Room → Users kick sub field (same gate as Kick button).
-    if state.shell == OnboardingShell::Dash
+    if state.connection.shell == OnboardingShell::Dash
         && state.tab == DashTab::Room
         && state.room_sub_tab == RoomSubTab::Users
-        && state.home_focus == Some(HomeField::KickSub)
+        && state.connection.home_focus == Some(HomeField::KickSub)
         && state.room_kick_ui_enabled()
     {
         return true;
@@ -59,41 +60,44 @@ pub fn accepts_text_input(state: &DashState) -> bool {
     if state.tab != DashTab::Home {
         return false;
     }
-    if state.home_logged_in_as.is_some() && !state.home_create_open {
+    if state.connection.home_logged_in_as.is_some() && !state.room.home_create_open {
         return false;
     }
-    if state.home_logged_in_as.is_some()
-        && state.home_create_open
-        && state.home_focus != Some(HomeField::SessionName)
+    if state.connection.home_logged_in_as.is_some()
+        && state.room.home_create_open
+        && state.connection.home_focus != Some(HomeField::SessionName)
     {
         return false;
     }
-    state.home_focus.is_some()
+    state.connection.home_focus.is_some()
 }
 
 fn allows_settings_room_edit(state: &DashState) -> bool {
-    state.shell == OnboardingShell::Dash
+    state.connection.shell == OnboardingShell::Dash
         && state.tab == DashTab::Settings
         && state.settings_category == SettingsCategory::Debug
-        && state.home_focus == Some(HomeField::RoomId)
+        && state.connection.home_focus == Some(HomeField::RoomId)
 }
 
 /// True when Desktop should `set_ime_allowed(true)` (any focus path · x00fa / P0-1).
 pub fn wants_ime(state: &DashState) -> bool {
-    accepts_text_input(state) && !focus_is_secret(state.home_focus)
+    accepts_text_input(state) && !focus_is_secret(state.connection.home_focus)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_ui::HomeMode;
+    use crate::system_ui::{ConnectionEdit, HomeMode};
 
     fn step2_login() -> DashState {
         DashState {
             open: true,
-            shell: OnboardingShell::Step2Auth,
-            home_mode: HomeMode::Login,
-            home_focus: Some(HomeField::Identifier),
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Step2Auth,
+                home_mode: HomeMode::Login,
+                home_focus: Some(HomeField::Identifier),
+                ..Default::default()
+            },
             ..DashState::default()
         }
     }
@@ -103,13 +107,13 @@ mod tests {
         let mut s = step2_login();
         assert!(accepts_text_input(&s));
         assert!(wants_ime(&s));
-        assert!(!focus_is_secret(s.home_focus));
+        assert!(!focus_is_secret(s.connection.home_focus));
         assert!(secret_focus_entered(
-            s.home_focus,
+            s.connection.home_focus,
             Some(HomeField::Password)
         ));
-        s.home_focus = Some(HomeField::Password);
-        assert!(focus_is_secret(s.home_focus));
+        s.connection.home_focus = Some(HomeField::Password);
+        assert!(focus_is_secret(s.connection.home_focus));
         assert!(accepts_text_input(&s));
         assert!(!wants_ime(&s));
         assert!(!secret_focus_entered(

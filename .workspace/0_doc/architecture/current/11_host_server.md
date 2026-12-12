@@ -107,8 +107,11 @@ flowchart TB
 | 箱 | 繋がり |
 |:---|:---|
 | `edit` / `live_edit` | `…/edit` Proposal→Commit；保護ロック・サブツリー ACL・SoftLease；`op_chain_hash`；`…/edit_log` catchup |
+| `snapshot_query` | `…/snapshot` tip キー `SceneSnapshot` キャッシュ（COW ロック外再構築）＋ per-`session_pub`/匿名 soft レート（P1-1） |
 | `host_loop.step_dual_ast` | shared-sim Kernel → Ring1=`EditCommit` / Ring2=`visual_overrides`（Light/Emissive）＋ transform delta |
+| Sheet sync × SimPatch（S26） | `drain_sim_patches` → `apply_sim_patches`（tick 前 remap/enqueue）→ `step_dt` 内 Carry-Over → Sheet sync → `SimArena::apply_patches`（同一列は SimPatch 勝ち） |
 | `sim_state` | `PlannedHandoverBundle`（SimState+SceneSnapshot+Dual-AST）・CrashScene promotion |
+| overlay despawn resync（P2-6 / P2-4） | 失われた overlay DELETE 後の正本再取得（最大 `MAX_RESYNC_ROUNDS`）。打ち切りは `OverlayResyncTracker` に未収束 id を残し、後続の共有ビュー更新で突き合わせて収束／解消。メトリクス: `alchemy_host_overlay_resync_{abandoned,reconciled}_total` / `outstanding` |
 
 権限・失敗時の正本は [trust-boundary.md](../trust-boundary.md) 編集 op 表。
 

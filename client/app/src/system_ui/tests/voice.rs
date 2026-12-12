@@ -6,11 +6,11 @@ fn voice_room_ui() -> SystemUi {
     use voice_ui::{VoicePeerRow, VoiceView};
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Room;
     ui.state.room_sub_tab = RoomSubTab::Voice;
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.worlds_in_room = true;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.room.worlds_in_room = true;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.voice = VoiceView {
@@ -233,9 +233,9 @@ fn the_chrome_mic_mode_menu_selects_mute_normal_and_stubs_stay_gray() {
     // Outside a room: open menu, pick Normal → status, no voice op.
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -243,7 +243,7 @@ fn the_chrome_mic_mode_menu_selects_mute_normal_and_stubs_stay_gray() {
     ui.on_click(open.x + 1.0, open.y + 1.0);
     let normal = chrome_hit_rect(&ui, WidgetId::MicModeNormal).expect("normal");
     assert_eq!(ui.on_click(normal.x + 1.0, normal.y + 1.0), UiAction::None);
-    assert!(ui.state.home_status.contains("Join a room"));
+    assert!(ui.state.connection.home_status.contains("Join a room"));
 }
 
 #[test]
@@ -531,10 +531,10 @@ fn settings_voice_rows_map_to_ops() {
 
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Dash;
+    ui.state.connection.shell = OnboardingShell::Dash;
     ui.state.tab = DashTab::Settings;
     ui.state.settings_category = SettingsCategory::Voice;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.state.voice.talk_mode = TalkMode::Toggle;

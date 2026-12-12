@@ -1825,6 +1825,8 @@ impl App {
                             .map(|(_, p)| [p.x as f64, (p.y as f64).max(0.8), (p.z as f64) - 1.5])
                     })
                     .unwrap_or([0.0, 1.2, -1.5]);
+                // Host assigns `new_entity_id` (fail-closed if non-zero). Peer-band
+                // `make_peer_entity_id` stays out of scope until wire/host accept client IDs (P2-2).
                 let op = alchemy_protocol::EditCreateNode {
                     parent_entity_id,
                     name,
@@ -2125,7 +2127,7 @@ impl App {
         // Context radial must not suppress locomotion (unlike Dash · x00ce).
         // Dash and the Lens Name field both own the keyboard: no locomotion / action buttons
         // while Name is being typed (I-1). Movement keys are still tracked in `keys_down`.
-        let dash_open = self.ui.state.open || self.lens.is_editing_name();
+        let dash_open = self.ui.state.open || self.lens.is_editing_text();
         let (eye, look) = self.eye_and_look();
         // One look→aim map per frame for Intent + prediction (#307 review).
         let held_world_aim = self
@@ -2805,7 +2807,7 @@ impl ApplicationHandler for App {
                             && self.owns_input()
                             && !shortcut_chord
                             && !self.ui.accepts_text_input()
-                            && !self.lens.is_editing_name()
+                            && !self.lens.is_editing_text()
                         {
                             use crate::system_ui::voice_ui::{self, VoiceUiOp};
                             use crate::voice_control::TalkMode;
@@ -2841,30 +2843,49 @@ impl ApplicationHandler for App {
                             _ => {}
                         }
                     }
-                    // Name field capture (I-1): consume key *presses* only. Releases fall through so
-                    // held-key state (movement, PTT, grab) still clears when the key is let go.
+                    // Name / Hierarchy-filter capture (I-1 / P2-2): consume key *presses* only.
+                    // Releases fall through so held-key state (movement, PTT, grab) still clears.
                     if pressed
                         && !is_synthetic
                         && !shortcut_chord
                         && self.owns_input()
                         && !self.ui.state.open
-                        && self.lens.is_editing_name()
+                        && self.lens.is_editing_text()
                     {
-                        match code {
-                            KeyCode::Enter | KeyCode::NumpadEnter => {
-                                if let Some(act) = self.lens.finish_name_edit() {
-                                    self.dispatch_inspector_action(act);
+                        if self.lens.is_editing_hierarchy_filter() {
+                            match code {
+                                KeyCode::Enter | KeyCode::NumpadEnter => {
+                                    self.lens.finish_hierarchy_filter_edit();
+                                }
+                                KeyCode::Escape => {
+                                    self.lens.cancel_hierarchy_filter_edit();
+                                }
+                                KeyCode::Backspace => {
+                                    self.lens.on_backspace();
+                                }
+                                _ => {
+                                    if let Some(text) = event.text.as_deref() {
+                                        self.lens.on_text_input(text);
+                                    }
                                 }
                             }
-                            KeyCode::Escape => {
-                                self.lens.cancel_name_edit();
-                            }
-                            KeyCode::Backspace => {
-                                self.lens.on_backspace();
-                            }
-                            _ => {
-                                if let Some(text) = event.text.as_deref() {
-                                    self.lens.on_text_input(text);
+                        } else if self.lens.is_editing_name() {
+                            match code {
+                                KeyCode::Enter | KeyCode::NumpadEnter => {
+                                    if let Some(act) = self.lens.finish_name_edit() {
+                                        self.dispatch_inspector_action(act);
+                                    }
+                                }
+                                KeyCode::Escape => {
+                                    self.lens.cancel_name_edit();
+                                }
+                                KeyCode::Backspace => {
+                                    self.lens.on_backspace();
+                                }
+                                _ => {
+                                    if let Some(text) = event.text.as_deref() {
+                                        self.lens.on_text_input(text);
+                                    }
                                 }
                             }
                         }
@@ -2915,7 +2936,7 @@ impl ApplicationHandler for App {
                         && self.lens.is_visible()
                         && !self.ui.state.open
                         && !self.context_radial.open
-                        && !self.lens.is_editing_name()
+                        && !self.lens.is_editing_text()
                         && !self.modifiers.control_key()
                         && !self.modifiers.alt_key()
                         && !self.modifiers.super_key()
@@ -3257,7 +3278,7 @@ impl ApplicationHandler for App {
         // x0048: re-apply sticky asset failure after Login/Start/Join settle (skips "…").
         if self
             .shared
-            .overlay_asset_home_status(&mut self.ui.state.home_status)
+            .overlay_asset_home_status(&mut self.ui.state.connection.home_status)
         {
             self.ui.state.open = true;
             self.ui.state.tab = DashTab::Home;
@@ -3461,21 +3482,21 @@ pub fn run(
         event_loop.set_control_flow(ControlFlow::Poll);
     }
     let mut ui = SystemUi::new();
-    ui.state.home_room_id = shared.get_room_id().to_string();
+    ui.state.room.home_room_id = shared.get_room_id().to_string();
     let prefs = operator_prefs::load();
-    ui.state.operator = prefs.operator;
-    ui.state.custom_host = prefs.custom_host.clone();
+    ui.state.connection.operator = prefs.operator;
+    ui.state.connection.custom_host = prefs.custom_host.clone();
     // Restore Advanced individual mode only for Custom; otherwise re-expand from host.
-    ui.state.custom_endpoints_manual =
+    ui.state.connection.custom_endpoints_manual =
         prefs.custom_endpoints_manual && prefs.operator == operator_prefs::OperatorKind::Custom;
-    if ui.state.custom_endpoints_manual {
+    if ui.state.connection.custom_endpoints_manual {
         ui.state.set_custom_endpoints(&prefs.endpoints());
     } else {
         ui.state.refresh_custom_endpoints_from_host();
     }
     ui.state.server_operator = prefs.server_operator;
     ui.state.show_desktop_hud_help = prefs.show_desktop_hud_help;
-    ui.state.connection_profiles = prefs.recent_profiles();
+    ui.state.connection.connection_profiles = prefs.recent_profiles();
     let laser_cfg = crate::laser_prefs::load();
     ui.state.laser = laser_cfg;
     ui.state.hotswitch_available = role == DesktopRole::Companion;
@@ -3498,43 +3519,43 @@ pub fn run(
     session_flow::sync_viewer_age_tier(&mut ui, &shared);
     // Boot never auto-joins; `joined` is defensive only (should be false at surface start).
     if joined {
-        ui.state.home_logged_in_as = username;
-        ui.state.shell = OnboardingShell::Dash;
+        ui.state.connection.home_logged_in_as = username;
+        ui.state.connection.shell = OnboardingShell::Dash;
         ui.state.tab = DashTab::Home;
-        ui.state.worlds_in_room = true;
-        ui.state.home_status = "In room - use Session for Leave / Host Rescue".into();
-        ui.state.worlds_status = "In room - Leave or Host Rescue from Session".into();
+        ui.state.room.worlds_in_room = true;
+        ui.state.connection.home_status = "In room - use Session for Leave / Host Rescue".into();
+        ui.state.room.worlds_status = "In room - Leave or Host Rescue from Session".into();
     } else {
         ui.state.open = true;
         ui.state.tab = DashTab::Home;
         if authenticated {
-            ui.state.home_logged_in_as = username;
-            ui.state.shell = OnboardingShell::MainHub;
+            ui.state.connection.home_logged_in_as = username;
+            ui.state.connection.shell = OnboardingShell::MainHub;
             ui.state.main_hub_tab = crate::system_ui::MainHubTab::Participation;
             // ASCII hyphen (not em-dash) so this label stays on Tier1 MSDF until i18n lands.
-            ui.state.home_status = "Signed in - join a public session".into();
+            ui.state.connection.home_status = "Signed in - join a public session".into();
         } else if !prefs.operator_chosen {
-            ui.state.shell = OnboardingShell::Step1Operator;
-            ui.state.home_status = "Choose where to connect".into();
+            ui.state.connection.shell = OnboardingShell::Step1Operator;
+            ui.state.connection.home_status = "Choose where to connect".into();
         } else {
-            ui.state.shell = OnboardingShell::Step2Auth;
-            ui.state.home_status = "Sign in to continue".into();
+            ui.state.connection.shell = OnboardingShell::Step2Auth;
+            ui.state.connection.home_status = "Sign in to continue".into();
         }
     }
     // x0048: sticky asset failure → Home status (not Coin fixture).
-    if shared.overlay_asset_home_status(&mut ui.state.home_status) {
+    if shared.overlay_asset_home_status(&mut ui.state.connection.home_status) {
         ui.state.open = true;
         ui.state.tab = DashTab::Home;
-        if ui.state.shell == OnboardingShell::MainHub {
-            ui.state.shell = OnboardingShell::Dash;
+        if ui.state.connection.shell == OnboardingShell::MainHub {
+            ui.state.connection.shell = OnboardingShell::Dash;
         }
     }
     // Seed SharedState so XR can pull the same logical shell before first redraw.
     ui.mark_dash_logic_dirty();
     ui.push_dash_logic(&shared);
     let last_owns_input = role.owns_input(&shared.presentation);
-    let boot_catalog = ui.state.shell == OnboardingShell::MainHub
-        && ui.state.home_logged_in_as.is_some()
+    let boot_catalog = ui.state.connection.shell == OnboardingShell::MainHub
+        && ui.state.connection.home_logged_in_as.is_some()
         && !joined;
     let mut app = App {
         mesh,

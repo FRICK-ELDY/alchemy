@@ -651,6 +651,16 @@ defmodule World.Rooms do
   defdelegate save_overlay_to_canonical(room_id, expected_canonical, expected_overlay, patches),
     to: Scene
 
+  @doc "See `World.Rooms.Scene.save_overlay_to_canonical/5` (P1-2: `meta.actor_sub`)."
+  defdelegate save_overlay_to_canonical(
+                room_id,
+                expected_canonical,
+                expected_overlay,
+                patches,
+                meta
+              ),
+              to: Scene
+
   @doc "See `World.Rooms.Scene.append_scene_entry/4`."
   defdelegate append_scene_entry(room_id, entry, expected_canonical, expected_overlay),
     to: Scene

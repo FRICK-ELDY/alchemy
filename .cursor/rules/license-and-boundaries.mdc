@@ -33,7 +33,7 @@ alwaysApply: true
 
 ### `world-server` Verifier（MPL-2.0）
 
-- **置く**: 空間台帳の署名検証・死活／フェイルオーバー、`World.Verifier.RippleEngine` Behaviour、`World.Verifier` ファサード（`:world, :ripple_engine`、デフォルト `NoopRippleEngine`）。**ライブ計算正当性は保証しない**（Frame Spot-Check は追わない）。波及操作の拡張フックは `verify_ripple/3`（現状 Noop；Save 等の schema／ManifestSeal 門番は既存パス）
+- **置く**: 空間台帳の署名検証・死活／フェイルオーバー、`World.Verifier.RippleEngine` Behaviour、`World.Verifier` ファサード（`:world, :ripple_engine`、デフォルト `DefaultRippleEngine`＝Save の owner のみ canonical despawn ACL；常時 `:ok` は `NoopRippleEngine`）。**ライブ計算正当性は保証しない**（Frame Spot-Check は追わない）。波及操作の拡張フックは `verify_ripple/3`（Save 本番が呼び出し；schema／ManifestSeal 門番は既存 HTTP パス）
 - **置かない**: ライブ Frame の抜き打ち検疫・メモリ改ざん検知の具体閾値・統計アルゴリズム（B 案で断念。波及側の Proprietary 閾値も OSS にハードコードしない）
 
 ### `market-server`（未導入 / BSL-1.1）

@@ -38,11 +38,11 @@ pub(super) fn note_join_error(ui: &mut SystemUi, err: &str) -> bool {
     if !tos_gate::is_reconsent_error(err) {
         return false;
     }
-    if ui.state.tos_reconsent.is_none() {
-        ui.state.tos_reconsent = Some(TosPrompt::pending());
+    if ui.state.room.tos_reconsent.is_none() {
+        ui.state.room.tos_reconsent = Some(TosPrompt::pending());
     }
-    ui.state.home_status = PROMPT_STATUS.into();
-    ui.state.worlds_status = PROMPT_STATUS.into();
+    ui.state.connection.home_status = PROMPT_STATUS.into();
+    ui.state.room.worlds_status = PROMPT_STATUS.into();
     true
 }
 
@@ -57,7 +57,7 @@ pub(super) fn tick_idle(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: 
     if auth_job.is_some() {
         return;
     }
-    let Some(prompt) = ui.state.tos_reconsent.as_mut() else {
+    let Some(prompt) = ui.state.room.tos_reconsent.as_mut() else {
         return;
     };
     let recovered = prompt.recover_without_job();
@@ -72,7 +72,7 @@ pub(super) fn tick_idle(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: 
 /// hotswitch, endpoint switch) and redraws. Returns true if it dropped one.
 pub(super) fn drop_prompt_if_signed_out(ui: &mut SystemUi) -> bool {
     if prompt_orphaned(ui) {
-        ui.state.tos_reconsent = None;
+        ui.state.room.tos_reconsent = None;
         refresh_ui(ui);
         return true;
     }
@@ -80,18 +80,18 @@ pub(super) fn drop_prompt_if_signed_out(ui: &mut SystemUi) -> bool {
 }
 
 fn prompt_orphaned(ui: &SystemUi) -> bool {
-    ui.state.home_logged_in_as.is_none() && ui.state.tos_reconsent.is_some()
+    ui.state.connection.home_logged_in_as.is_none() && ui.state.room.tos_reconsent.is_some()
 }
 
 fn start_info_fetch(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mut AuthJobSlot) {
     let Some(access) = access_token(shared) else {
-        if let Some(p) = ui.state.tos_reconsent.as_mut() {
+        if let Some(p) = ui.state.room.tos_reconsent.as_mut() {
             p.fail("Sign in to review the Terms");
         }
         refresh_ui(ui);
         return;
     };
-    if let Some(p) = ui.state.tos_reconsent.as_mut() {
+    if let Some(p) = ui.state.room.tos_reconsent.as_mut() {
         p.mark_loading();
     }
     refresh_ui(ui);
@@ -117,13 +117,13 @@ fn send_failure(shared: &SharedState, epoch: u64, tx: &mpsc::Sender<AuthJobOutco
 /// User pressed "I agree": record consent for the displayed version on the auth worker.
 pub(super) fn accept(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mut AuthJobSlot) {
     if auth_job.is_some() {
-        if let Some(p) = ui.state.tos_reconsent.as_mut() {
+        if let Some(p) = ui.state.room.tos_reconsent.as_mut() {
             p.notice = "Auth busy - try again in a moment".into();
         }
         refresh_ui(ui);
         return;
     }
-    let Some(prompt) = ui.state.tos_reconsent.as_mut() else {
+    let Some(prompt) = ui.state.room.tos_reconsent.as_mut() else {
         return;
     };
     // `None` unless the Terms are on screen and agreeable (ignores double clicks).
@@ -189,7 +189,7 @@ pub(super) fn accept(ui: &mut SystemUi, shared: &Arc<SharedState>, auth_job: &mu
 }
 
 pub(super) fn apply_info(ui: &mut SystemUi, result: Result<TosInfo, String>) {
-    if let Some(p) = ui.state.tos_reconsent.as_mut() {
+    if let Some(p) = ui.state.room.tos_reconsent.as_mut() {
         match result {
             Ok(info) => p.show_info(info, "Review the updated Terms, then agree to continue"),
             Err(err) => {
@@ -205,16 +205,16 @@ pub(super) fn apply_accepted(ui: &mut SystemUi, result: Result<TosAcceptOutcome,
     match result {
         Ok(TosAcceptOutcome::Accepted) => {
             // No prompt = it was dropped (sign-out / endpoint switch): stay silent.
-            if ui.state.tos_reconsent.take().is_some() {
+            if ui.state.room.tos_reconsent.take().is_some() {
                 let status = "Terms accepted - join the room again";
-                ui.state.home_status = status.into();
-                ui.state.worlds_status = status.into();
+                ui.state.connection.home_status = status.into();
+                ui.state.room.worlds_status = status.into();
             }
             log::info!("tos re-consent recorded");
         }
         Ok(TosAcceptOutcome::Stale(info)) => {
             // Consent was NOT recorded: show the newer version and ask again explicitly.
-            if let Some(p) = ui.state.tos_reconsent.as_mut() {
+            if let Some(p) = ui.state.room.tos_reconsent.as_mut() {
                 let notice = format!(
                     "Terms changed again (version {}) - review and agree again",
                     info.tos_version
@@ -224,7 +224,7 @@ pub(super) fn apply_accepted(ui: &mut SystemUi, result: Result<TosAcceptOutcome,
         }
         Err(err) => {
             log::warn!("tos accept failed: {err}");
-            if let Some(p) = ui.state.tos_reconsent.as_mut() {
+            if let Some(p) = ui.state.room.tos_reconsent.as_mut() {
                 p.accept_failed(format!("Could not record consent: {err}"));
             }
         }
@@ -240,7 +240,7 @@ mod tests {
     fn note_join_error_opens_prompt_only_for_reconsent() {
         let mut ui = SystemUi::new();
         assert!(!note_join_error(&mut ui, "room access denied (sub_denied)"));
-        assert!(ui.state.tos_reconsent.is_none());
+        assert!(ui.state.room.tos_reconsent.is_none());
 
         assert!(note_join_error(
             &mut ui,
@@ -248,10 +248,11 @@ mod tests {
         ));
         assert!(ui
             .state
+            .room
             .tos_reconsent
             .as_ref()
             .is_some_and(|p| p.needs_fetch()));
-        assert!(ui.state.home_status.contains("Terms of Service"));
+        assert!(ui.state.connection.home_status.contains("Terms of Service"));
     }
 
     #[test]
@@ -267,6 +268,7 @@ mod tests {
         );
         let sent = ui
             .state
+            .room
             .tos_reconsent
             .as_mut()
             .and_then(TosPrompt::begin_accept);
@@ -279,7 +281,12 @@ mod tests {
                 tos_url: "https://x/B".into(),
             })),
         );
-        let p = ui.state.tos_reconsent.as_ref().expect("prompt stays open");
+        let p = ui
+            .state
+            .room
+            .tos_reconsent
+            .as_ref()
+            .expect("prompt stays open");
         assert!(p.can_accept());
         assert_eq!(p.info.as_ref().map(|i| i.tos_version.as_str()), Some("B"));
     }
@@ -297,19 +304,25 @@ mod tests {
         );
         let _ = ui
             .state
+            .room
             .tos_reconsent
             .as_mut()
             .and_then(TosPrompt::begin_accept);
         apply_accepted(&mut ui, Err("HTTP 500".into()));
         assert!(ui
             .state
+            .room
             .tos_reconsent
             .as_ref()
             .is_some_and(|p| p.can_accept()));
 
         apply_accepted(&mut ui, Ok(TosAcceptOutcome::Accepted));
-        assert!(ui.state.tos_reconsent.is_none());
-        assert!(ui.state.home_status.contains("join the room again"));
+        assert!(ui.state.room.tos_reconsent.is_none());
+        assert!(ui
+            .state
+            .connection
+            .home_status
+            .contains("join the room again"));
     }
 
     #[test]
@@ -317,16 +330,16 @@ mod tests {
         let mut ui = SystemUi::new();
         note_join_error(&mut ui, "tos_reconsent_required");
 
-        ui.state.home_logged_in_as = Some("alice".into());
+        ui.state.connection.home_logged_in_as = Some("alice".into());
         assert!(
             !drop_prompt_if_signed_out(&mut ui),
             "signed-in user keeps it"
         );
-        assert!(ui.state.tos_reconsent.is_some());
+        assert!(ui.state.room.tos_reconsent.is_some());
 
-        ui.state.home_logged_in_as = None;
+        ui.state.connection.home_logged_in_as = None;
         assert!(drop_prompt_if_signed_out(&mut ui));
-        assert!(ui.state.tos_reconsent.is_none());
+        assert!(ui.state.room.tos_reconsent.is_none());
         assert!(!drop_prompt_if_signed_out(&mut ui), "nothing left to drop");
     }
 
@@ -337,6 +350,7 @@ mod tests {
         apply_info(&mut ui, Err("network".into()));
         assert!(ui
             .state
+            .room
             .tos_reconsent
             .as_ref()
             .is_some_and(|p| !p.can_accept()));

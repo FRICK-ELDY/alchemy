@@ -955,7 +955,7 @@ fn row_has_children(topo: &FlatTopology, row: u32) -> bool {
 /// Active-only Hierarchy window for Settings (skips tombstones via shared walk).
 ///
 /// Locks `hierarchy_collapsed` then `topology` briefly — no HashSet clone.
-#[allow(dead_code)]
+#[allow(dead_code)] // P2-2: 未結線 — Lens Hierarchy uses SceneStore flatten
 pub fn hierarchy_panel_rows(
     state: &EpochViewState,
     window_start: usize,

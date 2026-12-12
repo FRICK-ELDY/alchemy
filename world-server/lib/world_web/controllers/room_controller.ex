@@ -868,7 +868,9 @@ defmodule WorldWeb.RoomController do
          },
          {:ok, scene} <-
            room_id
-           |> Rooms.save_overlay_to_canonical(canon_exp, overlay_exp, patches)
+           |> Rooms.save_overlay_to_canonical(canon_exp, overlay_exp, patches, %{
+             actor_sub: claims["sub"]
+           })
            |> release_save_spawns_on_cas_conflict(claimed) do
       json(conn, Map.put(scene, "room_id", room_id))
     else

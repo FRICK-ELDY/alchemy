@@ -13,7 +13,7 @@ fn build_session_shell_view(
 ) {
     view.push_label(
         Rect::new(cx, cy0, cw, 16.0),
-        format!("room {}", state.home_room_id),
+        format!("room {}", state.room.home_room_id),
         MUTED,
         1.0,
     );
@@ -22,7 +22,7 @@ fn build_session_shell_view(
     let btn_h = 36.0;
     let gap = 10.0;
 
-    if state.worlds_key_stale {
+    if state.room.worlds_key_stale {
         view.push_label(
             Rect::new(cx, y, cw, 18.0),
             "Room updated - reconnect required (key rotated).",
@@ -49,8 +49,8 @@ fn build_session_shell_view(
         );
         view.register_hit(WidgetId::WorldsLeave, leave);
         y += btn_h + gap;
-    } else if state.worlds_waiting_host {
-        let wait_msg = if state.worlds_host_disconnect {
+    } else if state.room.worlds_waiting_host {
+        let wait_msg = if state.room.worlds_host_disconnect {
             HOST_CONNECTION_LOST_MSG
         } else {
             "Waiting for host - ticket OK; space starts when a host publishes."
@@ -71,15 +71,16 @@ fn build_session_shell_view(
             1.2,
         );
         view.register_hit(WidgetId::WorldsLeave, leave);
-        let host_cta = state.worlds_can_host_rescue
-            || state.worlds_can_takeover
-            || state.worlds_nominated_host;
+        let host_cta = state.room.worlds_can_host_rescue
+            || state.room.worlds_can_takeover
+            || state.room.worlds_nominated_host;
         if host_cta {
             if state.server_operator {
-                let (label, widget) = if state.worlds_can_takeover && !state.worlds_can_host_rescue
+                let (label, widget) = if state.room.worlds_can_takeover
+                    && !state.room.worlds_can_host_rescue
                 {
                     ("Take over host", WidgetId::WorldsTakeover)
-                } else if state.worlds_nominated_host && !state.worlds_can_host_rescue {
+                } else if state.room.worlds_nominated_host && !state.room.worlds_can_host_rescue {
                     ("Start as nominated host", WidgetId::WorldsHostRescue)
                 } else {
                     ("Host this room now", WidgetId::WorldsHostRescue)
@@ -119,7 +120,7 @@ fn build_session_shell_view(
             );
             y += 36.0;
         }
-    } else if state.worlds_in_room {
+    } else if state.room.worlds_in_room {
         view.push_label(
             Rect::new(cx, y, cw, 18.0),
             "Live - space is running.",
@@ -141,11 +142,16 @@ fn build_session_shell_view(
 
     // #525: skip only when status mirrors the disconnect banner. Other status text
     // written while disconnected (host-rescue / takeover errors) must still show.
-    let skip_status_dup = state.worlds_waiting_host
-        && state.worlds_host_disconnect
-        && state.worlds_status == HOST_CONNECTION_LOST_MSG;
-    if !state.worlds_status.is_empty() && !skip_status_dup {
-        view.push_label(Rect::new(cx, y, cw, 20.0), &state.worlds_status, MUTED, 1.0);
+    let skip_status_dup = state.room.worlds_waiting_host
+        && state.room.worlds_host_disconnect
+        && state.room.worlds_status == HOST_CONNECTION_LOST_MSG;
+    if !state.room.worlds_status.is_empty() && !skip_status_dup {
+        view.push_label(
+            Rect::new(cx, y, cw, 20.0),
+            &state.room.worlds_status,
+            MUTED,
+            1.0,
+        );
         y += 24.0;
     }
 
@@ -288,8 +294,8 @@ fn build_room_view_inner(
             let field = Rect::new(cx, body_y + 36.0, (cw - 120.0).max(160.0), 36.0);
             let kick_btn = Rect::new(field.x + field.w + 12.0, body_y + 36.0, 100.0, 36.0);
             let kick_ok = state.room_kick_ui_enabled();
-            let focused = kick_ok && state.home_focus == Some(HomeField::KickSub);
-            let selected = focused && state.field_select_all;
+            let focused = kick_ok && state.connection.home_focus == Some(HomeField::KickSub);
+            let selected = focused && state.connection.field_select_all;
             view.push_rect(
                 field,
                 if selected {

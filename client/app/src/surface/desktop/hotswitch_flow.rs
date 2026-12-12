@@ -92,10 +92,10 @@ pub(super) fn poll_presentation_requests(
         shared.voice.on_sign_out();
         let key = operator_prefs::clear_session_rmw();
         operator_prefs::delete_refresh_vault_key(key, &crate::refresh_vault::OsRefreshVault);
-        ui.state.home_logged_in_as = None;
-        ui.state.home_create_open = false;
-        ui.state.shell = OnboardingShell::Step1Operator;
-        ui.state.home_status = if had_zenoh {
+        ui.state.connection.home_logged_in_as = None;
+        ui.state.room.home_create_open = false;
+        ui.state.connection.shell = OnboardingShell::Step1Operator;
+        ui.state.connection.home_status = if had_zenoh {
             "Signed out — Leave sent; choose where to connect".into()
         } else {
             "Signed out — local only; choose where to connect".into()
@@ -177,9 +177,9 @@ pub(super) fn poll_presentation_auth_requests(
                 password,
                 remember,
             }) => {
-                ui.state.home_identifier = identifier;
-                ui.state.home_password = password;
-                ui.state.home_remember_me = remember;
+                ui.state.connection.home_identifier = identifier;
+                ui.state.connection.home_password = password;
+                ui.state.connection.home_remember_me = remember;
                 auth_login(ui, shared, auth_job);
                 log::info!("hotswitch: Desktop auth_login for XR");
             }
@@ -209,12 +209,12 @@ pub(super) fn poll_presentation_auth_requests(
                 remember,
                 tos_agreed,
             }) => {
-                ui.state.home_username = username;
-                ui.state.home_email = email;
-                ui.state.home_birthday = birthday;
-                ui.state.home_password = password;
-                ui.state.home_remember_me = remember;
-                ui.state.home_tos_agreed = tos_agreed;
+                ui.state.connection.home_username = username;
+                ui.state.connection.home_email = email;
+                ui.state.connection.home_birthday = birthday;
+                ui.state.connection.home_password = password;
+                ui.state.connection.home_remember_me = remember;
+                ui.state.connection.home_tos_agreed = tos_agreed;
                 auth_register(ui, shared, auth_job);
                 log::info!("hotswitch: Desktop auth_register for XR");
             }
@@ -233,7 +233,7 @@ pub(super) fn poll_presentation_auth_requests(
 
 /// Clear XR "Signing in…" by pushing a failure status through SharedDashStore.
 fn publish_xr_auth_miss(ui: &mut SystemUi, shared: &Arc<SharedState>, status: &str) {
-    ui.state.home_status = status.into();
+    ui.state.connection.home_status = status.into();
     ui.mark_dash_form_dirty();
     ui.rebuild();
     ui.push_dash_logic(shared);

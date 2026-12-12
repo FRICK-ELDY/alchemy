@@ -132,6 +132,8 @@ pub const ACTION_MULTI_DUPLICATE: u16 = 22;
 pub const ACTION_MULTI_DELETE: u16 = 23;
 /// Dual-AST Logic component attach action (S15).
 pub const ACTION_ATTACH_LOGIC: u16 = 24;
+/// Hierarchy search filter field focus (S28 / P2-2).
+pub const ACTION_HIERARCHY_FILTER: u16 = 25;
 
 /// Slot attribute IDs for [`InspectorSection::SlotAttr`].
 pub const SLOT_ATTR_POS: u16 = 0;
@@ -143,7 +145,6 @@ pub const SLOT_ATTR_SCALE: u16 = 5;
 
 /// Sub-slot IDs for [`InspectorSection::ComponentHeader`].
 pub const COMP_HEADER_COLLAPSE: u8 = 0;
-#[allow(dead_code)]
 pub const COMP_HEADER_ENABLED: u8 = 1;
 pub const COMP_HEADER_REMOVE: u8 = 2;
 /// Pick this component as the target of a pending `ComponentRef` laser bind (S15).

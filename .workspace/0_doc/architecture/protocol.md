@@ -57,6 +57,7 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 - 静止 Entity は `upserts` に載せない（**回転 / scale 変化も upsert**）。late join / **tick 欠落再同期**は `…/snapshot` queryable（同スキーマ・全 Entity upsert）
 - Snapshot 成功条件: **`upserts` 非空**（空は未準備。host は `reply_err`）。client は snapshot に tick ゲートをかけない
 - **`SceneSnapshot`（field 10・S8）:** `…/snapshot` 応答および `SimState` に載せる疎 SceneStore（`host_epoch` / `room_seq` / `op_chain_hash` / nodes / components / `duplicate_origins`）。60Hz デルタには載せない
+- **`SnapshotQueryRequest`（P1-1・additive）:** 任意の `…/snapshot` get payload（`session_pub` 32B）。欠落は匿名 soft bucket。`PROTOCOL_PIN` 非対象（`host_sig` 非関与）
 - **`visual_overrides`（field 11・S24）:** Dual-AST Ring2 の揮発上書き（LightIntensity / MaterialEmissive）。**`frame_signing_bytes` に含まれる**ため PIN `0.29.0-s24`（異版は Manifest/Presence 入口で拒否）
 - デルタ tick: host は空デルタで `net_tick` を進めない。snapshot キャッシュ tick は **最後に publish した値**（次の未送 `net_tick` 禁止）。client は `FRAME_TICK_GAP_RESYNC`（既定 1）超過で適用せず snapshot（x0024）
 - `host_sig`: encode（sig 空）を host 秘密鍵で署名
@@ -73,7 +74,7 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 ### SimState / PlannedHandover（`proto/sim_state.proto`）— x00b0 + S12/S20/S24
 
 - `SimState` に `scene_snapshot`（S12）と `dual_ast_states[]`（`DualAstNodeState`・S20/S24）を載せる
-- host は `PlannedHandoverBundle`（物理 + SceneSnapshot + duplicate 出所 + Dual-AST 実行状態）を 1 単位で封緘。受信側は quarantine 後にのみ適用（本番の期待 `op_chain_hash` 照合は P1-4）
+- host は `PlannedHandoverBundle`（物理 + SceneSnapshot + duplicate 出所 + Dual-AST 実行状態）を 1 単位で封緘。受信側は quarantine 後にのみ適用。**P1-4:** 期待 `op_chain_hash` は env `ALCHEMY_EXPECTED_OP_CHAIN_HASH`（world/supervisor 注入想定・HTTP 永続と HostSupervisor 結線は未）；tip 進行時は必須。Planned の `scene_snapshot` 欠落は起動停止。CrashPromote は `select_best_crash_scene_candidate` 経由（生存ピア複数収集は未）
 
 ### InputEvent（`proto/input_events.proto`）— Intent + session（x0023）+ capability（x002a）
 

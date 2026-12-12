@@ -1,6 +1,6 @@
-//! Host live edit facade over `shared-sim::scene_store` (x00e0…x00e5).
+//! Host live edit facade over `shared-sim::scene_store` (x00e0…x00e5 · S16 / S26).
 //!
-//! Contract (x00b3 / x00b9 / x00e0 / x00e1 / x00e2 / x00e3 / x00e5):
+//! Contract (x00b3 / x00b9 / x00e0 / x00e1 / x00e2 / x00e3 / x00e5 / S26):
 //! - Sparse SSoT is [`SceneStore`] (parents / fields / entities) — **no** host
 //!   HashMap second copy.
 //! - Host keeps quarantine, `tip` (`scene_rev`) sequencing, pending spawn/despawn
@@ -31,16 +31,24 @@
 //!   retry without another actor stealing mid-window; physical grab
 //!   (`holder_slot`) is a separate SSoT.
 //!
-//! Facade structural ops use [`SceneStore::apply_sparse`] (no `SimPatch` enqueue):
-//! FrameBridge already owns dense Reparent/SetField until Arena drain is wired
-//! from this ledger. Barrier / queue failure rolls back **LIFO** (reverse apply order).
+//! ## SimPatch / Arena（S26）
+//!
+//! Facade structural ops still use [`SceneStore::apply_sparse`] (no `SimPatch`
+//! enqueue): FrameBridge owns dense Reparent/SetField until a sparse→dense
+//! cutover. Separately, [`Self::drain_sim_patches`] is **wired in production**:
+//! `host_loop` → [`crate::sim::PhysicsWorld::apply_sim_patches`] (tick-前
+//! remap/enqueue) → `step_dt` 内で Carry-Over + Sheet sync の**後**に
+//! `SimArena::apply_patches`。Callers that `SceneStore::apply` /
+//! `enqueue_patch` feed that path. Same-tick conflict rules (Sheet sync loses
+//! to SimPatch) live in `sim/epoch.rs` module docs. Barrier / queue failure
+//! rolls back **LIFO** (reverse apply order).
 //!
 //! Non-guarantees: crash durability of unsaved pending; Spatial VCS flush;
 //! Undo Intent / tip bump / EditCommit path; **production despawn does not call
 //! [`Self::note_despawn_undo`]** (test peel only until Intent wires operator +
-//! `from_parent`); leave-time `undo_stacks` eviction; Arena SimPatch drain
-//! wiring; SoftLease ↔ physical grab integration; StableUuid full path
-//! (→ x00e4).
+//! `from_parent`); leave-time `undo_stacks` eviction; SoftLease ↔ physical grab
+//! integration; StableUuid full wire path; facade `apply_sparse` emitting
+//! SimPatches (drain is live; enqueue from this facade is not).
 //!
 //! Despawn SSoT (x0110): [`Self::preflight_live_despawn`] before overlay HTTP /
 //! XPBD side effects; HostLoop on [`NoteLiveDespawn::Failed`] after a physics
@@ -48,6 +56,7 @@
 //! existence stays aligned (tip still rejected).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -102,6 +111,9 @@ pub const MAX_COMMIT_LOG_LEN: usize = 256;
 pub struct LiveEditLedger {
     /// Monotonic EditCommit tip (advanced only after barrier success).
     pub tip: u64,
+    /// Lock-free tip mirror for `…/snapshot` cache hits (P1-1). Updated by
+    /// [`Self::bump_tip`] / [`Self::raise_tip_to`] / restore paths.
+    tip_watch: Arc<AtomicU64>,
     /// Active `host_generation` mirrored from `HostPublishSnapshot` for `op_chain_hash` folds (S16).
     pub host_epoch: u64,
     /// Host-sequenced op chain tip (x00e5 / S16). Updated on every accepted tip bump
@@ -191,7 +203,25 @@ impl LiveEditLedger {
 
     pub fn bump_tip(&mut self) -> u64 {
         self.tip = self.tip.saturating_add(1);
+        self.publish_tip_watch();
         self.tip
+    }
+
+    /// Raise tip to at least `tip` and publish [`Self::tip_watch`] (handover / crash restore).
+    pub fn raise_tip_to(&mut self, tip: u64) {
+        self.tip = self.tip.max(tip);
+        self.publish_tip_watch();
+    }
+
+    /// Lock-free tip observe for snapshot cache (P1-1).
+    #[inline]
+    pub fn tip_watch(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.tip_watch)
+    }
+
+    #[inline]
+    fn publish_tip_watch(&self) {
+        self.tip_watch.store(self.tip, Ordering::Release);
     }
 
     /// Configure initial `host_epoch` and host signing key so accepted commits are folded,
@@ -961,7 +991,7 @@ impl LiveEditLedger {
         sim_entities: &[alchemy_protocol::SimEntity],
     ) {
         self.store = snap.to_scene_store();
-        self.tip = self.tip.max(snap.room_seq);
+        self.raise_tip_to(snap.room_seq);
         self.op_chain_hash = snap.op_chain_hash;
         self.commit_log.clear();
         self.session_duplicates.clear();

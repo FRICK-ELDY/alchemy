@@ -930,3 +930,45 @@ fn s28_hierarchy_filter_matches_ascii_cjk_and_entity_id() {
     state.clear_hierarchy_filter();
     assert_eq!(state.ensure_hierarchy_cache(&frame).len(), 3);
 }
+
+#[test]
+fn p2_2_hierarchy_filter_field_accepts_keyboard_and_filters_rows() {
+    let mut store = SceneStore::new();
+    for (id, name) in [(10, "Main_Light"), (30, "Door_Entrance")] {
+        assert!(store.seed_node(id, None));
+        let _ = store.apply_sparse(CrdtOp::SetProperty {
+            ts: OpTimestamp::new(1, u64::from(id)),
+            node: id,
+            prop_key: NODE_PROP_NAME,
+            value: PropValue::Bytes(name.as_bytes().to_vec()),
+        });
+    }
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let pending = PendingEditOverlay::default();
+    let epoch = EpochViewState::default();
+    let mut state = SpatialLensState::default();
+    state.visible = true;
+
+    let (consumed, act) =
+        state.handle_click_with_frame(INSPECT_ACTION_HIERARCHY_FILTER, &frame, &pending, &epoch);
+    assert!(consumed);
+    assert!(act.is_none());
+    assert!(state.is_editing_hierarchy_filter());
+    assert!(state.hierarchy_root_open);
+
+    state.on_hierarchy_filter_text_input("door");
+    assert_eq!(state.hierarchy_filter(), "door");
+    let rows = state.ensure_hierarchy_cache(&frame);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].entity_id, 30);
+
+    state.finish_hierarchy_filter_edit();
+    assert!(!state.is_editing_hierarchy_filter());
+    assert_eq!(state.hierarchy_filter(), "door");
+
+    state.begin_hierarchy_filter_edit();
+    state.cancel_hierarchy_filter_edit();
+    assert!(!state.is_editing_hierarchy_filter());
+    assert_eq!(state.hierarchy_filter(), "");
+    assert_eq!(state.ensure_hierarchy_cache(&frame).len(), 2);
+}

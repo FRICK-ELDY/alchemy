@@ -34,8 +34,8 @@ impl SystemUi {
                 self.state.mic_mode_menu_open = false;
                 self.mark_dash_chrome_dirty();
                 if !self.state.room_tab_allowed() {
-                    self.state.worlds_status = "Join a room to use the microphone".into();
-                    self.state.home_status = "Join a room to use the microphone".into();
+                    self.state.room.worlds_status = "Join a room to use the microphone".into();
+                    self.state.connection.home_status = "Join a room to use the microphone".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
                     return Some(UiAction::None);
@@ -46,8 +46,8 @@ impl SystemUi {
                 self.state.mic_mode_menu_open = false;
                 self.mark_dash_chrome_dirty();
                 if !self.state.room_tab_allowed() {
-                    self.state.worlds_status = "Join a room to use the microphone".into();
-                    self.state.home_status = "Join a room to use the microphone".into();
+                    self.state.room.worlds_status = "Join a room to use the microphone".into();
+                    self.state.connection.home_status = "Join a room to use the microphone".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
                     return Some(UiAction::None);
@@ -58,8 +58,8 @@ impl SystemUi {
             WidgetId::Mic | WidgetId::MicOff | WidgetId::VoiceMicToggle => {
                 if !self.state.room_tab_allowed() {
                     // The mic only exists inside a room (a new voice bus starts muted anyway).
-                    self.state.worlds_status = "Join a room to use the microphone".into();
-                    self.state.home_status = "Join a room to use the microphone".into();
+                    self.state.room.worlds_status = "Join a room to use the microphone".into();
+                    self.state.connection.home_status = "Join a room to use the microphone".into();
                     self.mark_dash_form_dirty();
                     self.rebuild();
                     return Some(UiAction::None);

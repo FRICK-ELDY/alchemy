@@ -571,9 +571,13 @@ fn paint_settings_connection(
         view.register_hit(WidgetId::SettingsConnSwitchFrick, use_btn);
         conn_y += SETTINGS_CONN_SWITCH_ROW_H + SETTINGS_CONN_SWITCH_GAP;
     }
-    let recent_slots = state.connection_profiles.len().min(RECENT_PROFILE_UI_SLOTS);
+    let recent_slots = state
+        .connection
+        .connection_profiles
+        .len()
+        .min(RECENT_PROFILE_UI_SLOTS);
     for i in 0..recent_slots {
-        let Some(profile) = state.connection_profiles.get(i) else {
+        let Some(profile) = state.connection.connection_profiles.get(i) else {
             break;
         };
         let Some(use_id) = settings_conn_recent_id(i) else {
@@ -636,8 +640,8 @@ fn paint_settings_connection(
         SETTINGS_CONN_APPLY_W,
         36.0,
     );
-    let host_focused = state.custom_host_focus;
-    let host_selected = host_focused && state.field_select_all;
+    let host_focused = state.connection.custom_host_focus;
+    let host_selected = host_focused && state.connection.field_select_all;
     let host_fc = if host_selected {
         FIELD_SELECT
     } else if host_focused {
@@ -649,9 +653,9 @@ fn paint_settings_connection(
         host_field,
         state.interact(WidgetId::SettingsConnHost, host_fc),
     );
-    let mut host_shown = state.custom_host.clone();
-    if host_focused && !state.ime_preedit_paint.is_empty() {
-        host_shown.push_str(&state.ime_preedit_paint);
+    let mut host_shown = state.connection.custom_host.clone();
+    if host_focused && !state.connection.ime_preedit_paint.is_empty() {
+        host_shown.push_str(&state.connection.ime_preedit_paint);
     }
     if host_shown.is_empty() {
         host_shown = if host_focused {
@@ -670,7 +674,7 @@ fn paint_settings_connection(
             20.0,
         ),
         &host_shown,
-        if state.custom_host.is_empty() && !host_focused {
+        if state.connection.custom_host.is_empty() && !host_focused {
             MUTED
         } else {
             TEXT
@@ -697,7 +701,7 @@ fn paint_settings_connection(
     conn_y += 44.0;
 
     let adv_toggle = Rect::new(cx + 24.0, conn_y, 160.0, 22.0);
-    let adv_label = if state.custom_advanced_open {
+    let adv_label = if state.connection.custom_advanced_open {
         "Advanced (hide)"
     } else {
         "Advanced"
@@ -711,26 +715,26 @@ fn paint_settings_connection(
     view.register_hit(WidgetId::SettingsConnAdvanced, adv_toggle);
     conn_y += 26.0;
 
-    if state.custom_advanced_open {
+    if state.connection.custom_advanced_open {
         let fields = [
             (
                 CustomEndpointField::Auth,
-                state.custom_auth_url.as_str(),
+                state.connection.custom_auth_url.as_str(),
                 "https://example.com",
             ),
             (
                 CustomEndpointField::World,
-                state.custom_world_url.as_str(),
+                state.connection.custom_world_url.as_str(),
                 "https://example.com",
             ),
             (
                 CustomEndpointField::Assets,
-                state.custom_assets_url.as_str(),
+                state.connection.custom_assets_url.as_str(),
                 "https://example.com",
             ),
             (
                 CustomEndpointField::Relay,
-                state.custom_zenoh_connect.as_str(),
+                state.connection.custom_zenoh_connect.as_str(),
                 "tls/relay.example.com:7447",
             ),
         ];
@@ -749,8 +753,8 @@ fn paint_settings_connection(
                 (row_w - label_w - 8.0).max(80.0),
                 28.0,
             );
-            let focused = state.custom_endpoint_focus == Some(field);
-            let selected = focused && state.field_select_all;
+            let focused = state.connection.custom_endpoint_focus == Some(field);
+            let selected = focused && state.connection.field_select_all;
             let fc = if selected {
                 FIELD_SELECT
             } else if focused {
@@ -760,8 +764,8 @@ fn paint_settings_connection(
             };
             view.push_control(row_field, state.interact(wid, fc));
             let mut shown = value.to_string();
-            if focused && !state.ime_preedit_paint.is_empty() {
-                shown.push_str(&state.ime_preedit_paint);
+            if focused && !state.connection.ime_preedit_paint.is_empty() {
+                shown.push_str(&state.connection.ime_preedit_paint);
             }
             if shown.is_empty() {
                 shown = if focused {
@@ -790,7 +794,7 @@ fn paint_settings_connection(
             view.register_hit(wid, row_field);
             conn_y += 34.0;
         }
-        if state.custom_endpoints_manual {
+        if state.connection.custom_endpoints_manual {
             view.push_label(
                 Rect::new(cx + 24.0, conn_y, cw - 48.0, 16.0),
                 "Individual mode - Apply uses these four URLs",
@@ -800,10 +804,10 @@ fn paint_settings_connection(
             conn_y += 18.0;
         }
     } else {
-        let preview_ep = if state.custom_endpoints_manual {
+        let preview_ep = if state.connection.custom_endpoints_manual {
             state.custom_endpoints()
         } else {
-            expand_custom(&state.custom_host)
+            expand_custom(&state.connection.custom_host)
         };
         let preview = format!(
             "auth {}  |  world {}  |  assets {}  |  relay {}",
@@ -856,10 +860,10 @@ fn paint_settings_server_operator(
     );
     view.register_hit(WidgetId::ServerOperatorToggle, so);
 
-    if state.session_shell_active() && !state.home_status.is_empty() {
+    if state.session_shell_active() && !state.connection.home_status.is_empty() {
         view.push_label(
             Rect::new(cx + 24.0, so_y + 116.0, cw - 48.0, 28.0),
-            &state.home_status,
+            &state.connection.home_status,
             Color::rgba(0.95, 0.75, 0.35, 1.0),
             1.1,
         );
@@ -947,9 +951,9 @@ fn paint_settings_debug(
     );
 
     let room_field = Rect::new(cx + 24.0, adv_y + 60.0, (cw - 48.0).min(420.0), 36.0);
-    let room_editable = state.home_logged_in_as.is_some();
-    let room_focused = room_editable && state.home_focus == Some(HomeField::RoomId);
-    let room_selected = room_focused && state.field_select_all;
+    let room_editable = state.connection.home_logged_in_as.is_some();
+    let room_focused = room_editable && state.connection.home_focus == Some(HomeField::RoomId);
+    let room_selected = room_focused && state.connection.field_select_all;
     view.push_rect(
         room_field,
         if room_selected {
@@ -963,15 +967,15 @@ fn paint_settings_debug(
         },
     );
     let room_label = if !room_editable {
-        if state.home_room_id.is_empty() {
+        if state.room.home_room_id.is_empty() {
             "room_id (sign in to edit)".into()
         } else {
-            format!("room_id: {} (sign in to edit)", state.home_room_id)
+            format!("room_id: {} (sign in to edit)", state.room.home_room_id)
         }
-    } else if state.home_room_id.is_empty() {
+    } else if state.room.home_room_id.is_empty() {
         "room_id (click + type)".into()
     } else {
-        format!("room_id: {}", state.home_room_id)
+        format!("room_id: {}", state.room.home_room_id)
     };
     view.push_label(
         Rect::new(
@@ -992,7 +996,7 @@ fn paint_settings_debug(
     let join = Rect::new(cx + 24.0, btn_y, 160.0, 40.0);
     let start = Rect::new(cx + 200.0, btn_y, 180.0, 40.0);
     // Join / Start are PCVR-delegable (x0123 Start · x0124 Join); Desktop owns HTTP.
-    let signed_in = state.home_logged_in_as.is_some();
+    let signed_in = state.connection.home_logged_in_as.is_some();
     let not_in_session = !state.session_shell_active();
     let join_ok = signed_in && not_in_session;
     let start_ok = signed_in && not_in_session;
@@ -1008,7 +1012,7 @@ fn paint_settings_debug(
     } else {
         let join_l = if state.session_shell_active() {
             "Join (Leave first)"
-        } else if state.home_logged_in_as.is_none() {
+        } else if state.connection.home_logged_in_as.is_none() {
             "Join (sign in)"
         } else {
             "Join (Desktop)"
@@ -1049,7 +1053,7 @@ fn paint_settings_debug(
     }
     view.push_label(
         Rect::new(cx + 24.0, btn_y + 48.0, cw - 48.0, 18.0),
-        &state.home_status,
+        &state.connection.home_status,
         MUTED,
         1.0,
     );

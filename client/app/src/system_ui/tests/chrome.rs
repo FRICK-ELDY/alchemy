@@ -6,15 +6,15 @@ use super::*;
 fn chrome_does_not_host_login_or_logout() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step1Operator;
+    ui.state.connection.shell = OnboardingShell::Step1Operator;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
     assert!(!chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
     assert!(!chrome_has_hit(&ui, WidgetId::ChromeLogout));
 
-    ui.state.home_logged_in_as = Some("alice".into());
-    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
     ui.rebuild();
     assert!(!chrome_has_hit(&ui, WidgetId::ChromeLogout));
     assert!(!chrome_has_hit(&ui, WidgetId::ChromeLoginRegister));
@@ -24,9 +24,9 @@ fn chrome_does_not_host_login_or_logout() {
 fn mainhub_left_pane_logout_returns_auth_logout_action() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
+    ui.state.connection.shell = OnboardingShell::MainHub;
     ui.state.tab = DashTab::Home;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -35,14 +35,14 @@ fn mainhub_left_pane_logout_returns_auth_logout_action() {
     let rect = page_hit_rect(&ui, WidgetId::HomeLogout).expect("home logout");
     let action = ui.on_click(rect.x + 1.0, rect.y + 1.0);
     assert_eq!(action, UiAction::AuthLogout);
-    assert_eq!(ui.state.shell, OnboardingShell::Step1Operator);
+    assert_eq!(ui.state.connection.shell, OnboardingShell::Step1Operator);
 }
 
 #[test]
 fn home_left_pane_shows_profile_stub_when_signed_out() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::Step2Auth;
+    ui.state.connection.shell = OnboardingShell::Step2Auth;
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -58,8 +58,8 @@ fn home_left_pane_shows_profile_stub_when_signed_out() {
 fn narrow_mainhub_keeps_logout_hittable() {
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 480.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();
@@ -73,8 +73,8 @@ fn mainhub_join_clears_bottom_pane_pad() {
 
     let mut ui = SystemUi::new();
     ui.state.open = true;
-    ui.state.shell = OnboardingShell::MainHub;
-    ui.state.home_logged_in_as = Some("alice".into());
+    ui.state.connection.shell = OnboardingShell::MainHub;
+    ui.state.connection.home_logged_in_as = Some("alice".into());
     ui.state.canvas_w = 960.0;
     ui.state.canvas_h = 540.0;
     ui.rebuild();

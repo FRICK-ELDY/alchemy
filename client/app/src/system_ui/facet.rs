@@ -15,7 +15,7 @@ pub struct DashRoot;
 
 impl DashRoot {
     /// Official default Facet set shipped with the client (this Slice: code-defined).
-    #[allow(dead_code)] // Retained API; bottom strip is Home/Inventory/Room/Exit (Settings = top gear).
+    #[allow(dead_code)] // P2-2: テスト専用 — bottom strip is Home/Inventory/Room/Exit (Settings = top gear)
     pub fn official_facets() -> &'static [FacetId] {
         OFFICIAL_DEFAULT_FACETS
     }
@@ -63,7 +63,7 @@ impl FacetId {
 }
 
 /// Code-defined official defaults (reorder / user Facets are later Slices).
-#[allow(dead_code)] // Used by `official_facets` / facet unit tests.
+#[allow(dead_code)] // P2-2: テスト専用 — bottom strip is Home/Inventory/Room/Exit (Settings = top gear)
 pub const OFFICIAL_DEFAULT_FACETS: &[FacetId] = &[
     FacetId::Chrome,
     FacetId::Home,

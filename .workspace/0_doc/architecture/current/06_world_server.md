@@ -100,7 +100,7 @@ flowchart TB
         seal["manifest_seal.ex<br/>+ ManifestSealHash.Worker"]
         attest["host_attestation.ex"]
         spawn["spawn_ticket.ex<br/>assets JWT 消費"]
-        ver["verifier/<br/>RippleEngine Behaviour<br/>NoopRippleEngine<br/>（verify_ripple 呼び出し元未配線）"]
+        ver["verifier/<br/>RippleEngine Behaviour<br/>DefaultRippleEngine<br/>（Save が verify_ripple 本番呼び出し）"]
         pop["http_pop/"]
     end
 
@@ -130,10 +130,11 @@ flowchart TB
 | 置く（OSS） | 置かない（Proprietary / ライセンス境界） |
 |:---|:---|
 | `verifier/ripple_engine.ex` Behaviour | ライブ Frame Spot-Check |
-| `noop_ripple_engine.ex` デフォルト | Proprietary 閾値ヒューリスティック |
+| `default_ripple_engine.ex`（Save: owner のみ canonical despawn） | Proprietary 閾値ヒューリスティック |
+| `noop_ripple_engine.ex`（常時 `:ok`・テスト／置換用） | |
 | schema / ManifestSeal / サイズ門番・Save の `components` 全置換・duplicate 出所（HTTP パス側） | |
 
-**責務外・未配線（ライセンスとは別）:** `op_chain_hash` 照合は host/client 側；`verify_ripple/3` 呼び出し元は未配線。Save の destructive **件数**しきい値（before≥2→after==0）は現行の単純な HTTP 門番として OSS に残る（`license-and-boundaries` が禁じる「波及検証の Proprietary 閾値ヒューリスティック」とは区別。権限ベース化は [P1-2](../../evaluation/improvement-plan-2026-12-12.md)）。
+**責務外（ライセンスとは別）:** `op_chain_hash` 照合は host/client 側；`:room_snapshot` / `:ownership` / `:grant` の `verify_ripple/3` は未配線。Save の正本 despawn ACL は件数しきい値ではなく権限（[P1-2](../../evaluation/improvement-plan-2026-12-12.md)）。
 
 ---
 
@@ -186,7 +187,7 @@ flowchart TB
 |:---|:---|:---|
 | `tos_version` / `age_tier` / `content_rating` / `voice_routing` | Token・Allocation 発行時の fail-closed 判定（誤設定は拒否側に倒す） | 年齢の証明（`age_tier` は自己申告の誕生日由来）、P2P 実接続（未実装） |
 | `audit/connection_audit_log` | 発行ごとに、帰属項目（`user_id`・room・`jti`・`session_pub`・epoch・発行／失効時刻）と詳細項目（IP・port・証明書指紋・レーティング）を永続化。通常の参照・通報の検証は帰属項目だけを読み、詳細項目は専用の関数からしか読めない | 入室・発話の事実（発行は在室の証拠ではない） |
-| `moderation/voice_reports` + `verifier` | 検証してから保存し、受理 = 永続。`(reporter, request_id)` で冪等 | 在室・聴取の証明、検証者に対する秘匿（E2EE ではない） |
+| `moderation/voice_reports` + `verifier` | 検証してから保存し、受理 = 永続。`(reporter, request_id)` で冪等。Clip PUT 前に `put_pending` 墓標（書けなければ PUT しない）。開いている所有行があるキーは sweep スキップ | 在室・聴取の証明、検証者に対する秘匿（E2EE ではない） |
 | `moderation/clip_store` | 検疫専用の私有ストア（公開 CAS と別系統・HTTP の読出口なし） | バックエンド側の保存時暗号化と権限の最小化（運用項目） |
 
 運用タスク: `mix world.audit.issuances`（帰属項目のみ。IP・port・証明書指紋・レーティングは出さない）・`mix world.voice_report.fetch`・`mix world.voice_report.close`。

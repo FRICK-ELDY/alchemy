@@ -8,12 +8,16 @@
 //!   Toon shade blur (`>= MIN_SHADE_BLUR`), outline width (`0..=MAX_OUTLINE_WIDTH`),
 //!   `base_color_factor` (`[0, 1]`), and `emissive_factor` (`[0, MAX_EMISSIVE]`) stay finite
 //!   and free of division by zero or tone-map overflow.
-//! - Parameter updates go through `MaterialPbsGpu::upload()` / `MaterialToonGpu::upload()`
-//!   (`queue.write_buffer` only; no pipeline/PSO rebuild).
+//! - Per-entity GPU parameters are the single source of truth in [`MaterialTableGpu`]
+//!   (`upload_if_dirty_with_overrides`; dynamic-offset PBS & Toon tables · S18/S24).
+//! - R1-4 Inspector material sync resolves through the CPU table + `pending` / `draft` overlays
+//!   and batched `write_buffer` uploads (no pipeline/PSO rebuild).
 //!
 //! # Non-guarantees
-//! - Does not manage texture atlases, glTF metallic-roughness texture sampling, or CRDT
-//!   persistence (handled by later slices / R1-4).
+//! - Does not manage texture atlases or glTF metallic-roughness texture sampling.
+//! - Does not own CRDT persistence of material props (SceneStore / host Save path).
+//! - Standalone per-buffer `MaterialPbsGpu` (superseded by the dynamic table) is not provided.
+//! - `MaterialToonGpu` remains a thin helper; production draw path uses [`MaterialTableGpu`].
 
 #![forbid(unsafe_code)]
 
@@ -23,38 +27,12 @@ pub use alchemy_client_core::material::{
     MIN_SHADE_BLUR,
 };
 
-/// GPU uniform buffer holding `MaterialPbsUniform` (updated without PSO rebuild).
-#[allow(dead_code)] // Superseded by MaterialTableGpu in S18; kept for standalone buffer callers.
-pub struct MaterialPbsGpu {
-    pub buffer: wgpu::Buffer,
-}
-
-#[allow(dead_code)]
-impl MaterialPbsGpu {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, initial: MaterialPbsUniform) -> Self {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("material-pbs-uniform"),
-            size: std::mem::size_of::<MaterialPbsUniform>() as wgpu::BufferAddress,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let gpu = Self { buffer };
-        gpu.upload(queue, initial);
-        gpu
-    }
-
-    /// Upload sanitized PBS parameters to the GPU without rebuilding any pipeline.
-    pub fn upload(&self, queue: &wgpu::Queue, params: MaterialPbsUniform) {
-        let sanitized = params.sanitized();
-        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&sanitized));
-    }
-}
-
 /// GPU uniform buffer holding `MaterialToonUniform` (updated without PSO rebuild).
 pub struct MaterialToonGpu {
     pub buffer: wgpu::Buffer,
 }
 
+// P2-2: 未結線 — production uses MaterialTableGpu
 #[allow(dead_code)]
 impl MaterialToonGpu {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, initial: MaterialToonUniform) -> Self {
@@ -70,7 +48,7 @@ impl MaterialToonGpu {
     }
 
     /// Upload sanitized Toon parameters to the GPU without rebuilding any pipeline.
-    #[allow(dead_code)] // Consumed by R1-4 Inspector/Material sync.
+    #[allow(dead_code)] // P2-2: 未結線 — production uses MaterialTableGpu
     pub fn upload(&self, queue: &wgpu::Queue, params: MaterialToonUniform) {
         let sanitized = params.sanitized();
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&sanitized));
@@ -204,7 +182,7 @@ impl MaterialTableCpu {
 
     /// Rebuild slots from `scene` (+ optional uncommitted `pending` / `draft` overlay)
     /// only when inputs changed. Returns `true` if a GPU upload is required.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code))] // P2-2: 公開API — prod uses sync_from_scene_with_overrides
     pub fn sync_from_scene(
         &mut self,
         scene: &alchemy_shared_sim::SceneStore,
@@ -423,7 +401,7 @@ impl MaterialTableGpu {
 
     /// Sync from `scene` (+ optional overlays) and upload in batched `write_buffer` calls
     /// only when dirty (S18).
-    #[allow(dead_code)]
+    #[allow(dead_code)] // P2-2: 公開API — prod uses upload_if_dirty_with_overrides
     pub fn upload_if_dirty(
         &mut self,
         queue: &wgpu::Queue,

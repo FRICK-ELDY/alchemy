@@ -79,26 +79,31 @@ flowchart TB
 
 ---
 
-## 4. 決めるべきこと（未決）
+## 4. 決めるべきこと（未決）→ 方針ドラフト
 
-| 項目 | 論点 |
+輸送・認証の方針たたき台（Guest Web・案 A′・S0 等）:
+
+- [memo/web-guest-transport-auth-design.md](memo/web-guest-transport-auth-design.md)
+- 実装分割: [memo/web-guest-slice-plan.md](memo/web-guest-slice-plan.md)（**x0155–x015e**）
+
+| 項目 | 状態 |
 |:---|:---|
-| ネットワーク | `zenoh` をブラウザから使う方法（WebSocket / WebTransport のブリッジ、または別の経路） |
-| 認証 | ブラウザでのトークン保管（Cookie / メモリ）と、既存の JWT・Room Token の流れとの整合 |
-| 配布 | 静的ホスティング、COOP / COEP ヘッダ、wasm のサイズ予算 |
-| 物理・シミュレーション | host-server をブラウザ内で動かすか、常にリモートにするか |
-| アセット | assets-server からの取得（CORS・署名 URL の扱い） |
+| ネットワーク | **方針固定寄り**（WT Gateway・zenohd 同居・protocol 正本）。実装は x0156–x0158 |
+| 認証 | **方針固定寄り**（S0・WT ticket・**案 A′＝relay-agent 拠点 CA**。world 寄せ却下）。x0155 / x0157 |
+| 配布 | 公開入口は x015e（CSP 等）。出荷順 Kick→リース→CSP。サイズ予算は未決 |
+| 物理・シミュレーション | **当面リモート／ネイティブ Host のみ**（ブラウザ Host 否） |
+| アセット | CORS 詳細は未決（ライブ snapshot は Zenoh。assets は CAS） |
 
 ---
 
-## 5. 段階（構想・未発行）
+## 5. 段階
 
-| 段階 | 内容 | 前提 |
+| 段階 | 内容 | 前提 / スライス |
 |:---|:---|:---|
-| W0 | ui-core / ui-text の wasm ビルドを CI に入れる | foundation F1 |
-| W1 | Dash だけをブラウザの canvas に表示するデモ（ネットワークなし） | foundation F2・F2.5 |
+| W0 | ui-core / ui-text の wasm ビルドを CI に入れる | foundation F1（既存） |
+| W1 | Dash だけをブラウザの canvas に表示するデモ（ネットワークなし） | foundation F2・F2.5 · **本鎖と並行可** |
 | W2 | IME ブリッジ・IndexedDB キャッシュ・Worker | W1 |
-| W3 | ネットワーク方針の決定と接続 | §4 の決定 |
+| W3 | ネットワーク接続（Guest） | §4 方針 · **x0155–x015b**（出荷門 **x015c→x015d→x015e**） |
 | W4 | WebXR | W3 |
 
 ---

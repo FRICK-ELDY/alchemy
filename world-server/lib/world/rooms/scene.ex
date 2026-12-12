@@ -3,14 +3,16 @@ defmodule World.Rooms.Scene do
   Room scene definition: canonical scene + session overlay packed CAS (x00d6 split from `World.Rooms`).
 
   Guarantees: `append_scene_entry/4` / `delete_scene_entry/4` / overlay mutators /
-  `save_overlay_to_canonical/3,4` are **atomic packed CAS** (`expected_canonical` +
+  `save_overlay_to_canonical/3,4,5` are **atomic packed CAS** (`expected_canonical` +
   `expected_overlay`) with SceneBudget enforcement (x00a2). Overlay-only mutators
   bump overlay revision; **canonical advance** (save / scene CAS) resets overlay
   revision to **0** (x0109; save also clears entries). Empty overlay + empty patches
   Save stays idempotent (x00b7) — stride-ceiling recovery then needs scene CAS or a
   non-empty Save, not an empty Save short-circuit.
   **Canonical writer authorization is the caller's responsibility** (`World.Rooms.ensure_active_host/2`
-  and `World.Rooms.ensure_scene_writer/2`); nothing here checks the caller identity.
+  and `World.Rooms.ensure_scene_writer/2`). Save additionally calls
+  `World.Verifier.verify_ripple/3` (`:save`) with `actor_sub` (5th arg / meta) for
+  owner-only canonical despawn ACL (P1-2).
 
   Non-guarantees: host lease / role checks, Room key rotation, catalog listing.
 
@@ -27,9 +29,11 @@ defmodule World.Rooms.Scene do
     ]
 
   alias World.Rooms.Room
+  alias World.Verifier
 
   @type room_id :: String.t()
   @type storage_error :: :storage_error
+  @type save_meta :: %{optional(:actor_sub) => String.t(), optional(String.t()) => term()}
 
   @revision_stride World.Rooms.Internal.revision_stride()
 
@@ -283,6 +287,47 @@ defmodule World.Rooms.Scene do
       when is_binary(room_id) and is_integer(expected_canonical_revision) and
              expected_canonical_revision >= 0 and is_integer(expected_overlay_revision) and
              expected_overlay_revision >= 0 and is_map(patches) do
+    save_overlay_to_canonical(
+      room_id,
+      expected_canonical_revision,
+      expected_overlay_revision,
+      patches,
+      %{}
+    )
+  end
+
+  def save_overlay_to_canonical(_, _, _, _), do: {:error, :invalid_room_id}
+
+  @spec save_overlay_to_canonical(
+          room_id(),
+          non_neg_integer(),
+          non_neg_integer(),
+          map(),
+          save_meta()
+        ) ::
+          {:ok, map()}
+          | {:error,
+             :invalid_room_id
+             | :not_found
+             | :invalid_entry
+             | :parent_cycle
+             | :scene_revision_conflict
+             | :invalid_scene_revision
+             | :invalid_revision
+             | :scene_entries_exceeded
+             | :scene_bytes_exceeded
+             | :destructive_save_rejected
+             | storage_error()}
+  def save_overlay_to_canonical(
+        room_id,
+        expected_canonical_revision,
+        expected_overlay_revision,
+        patches,
+        meta
+      )
+      when is_binary(room_id) and is_integer(expected_canonical_revision) and
+             expected_canonical_revision >= 0 and is_integer(expected_overlay_revision) and
+             expected_overlay_revision >= 0 and is_map(patches) and is_map(meta) do
     with :ok <- validate_room_id(room_id),
          {:ok, %Room{} = room} <- fetch_room(room_id, :save_overlay_to_canonical),
          {:ok, overlay} <- require_overlay(room.session_overlay),
@@ -296,27 +341,27 @@ defmodule World.Rooms.Scene do
         room,
         overlay,
         normalized,
-        expected_canonical_revision,
-        expected_overlay_revision
+        %{
+          canon: expected_canonical_revision,
+          overlay: expected_overlay_revision,
+          actor_sub: meta_actor_sub(meta)
+        }
       )
     end
   end
 
-  def save_overlay_to_canonical(_, _, _, _), do: {:error, :invalid_room_id}
+  def save_overlay_to_canonical(_, _, _, _, _), do: {:error, :invalid_room_id}
 
   # x00b7: empty overlay + empty patches → no CAS (rev 不変). x0109: that short-circuit
   # also skips overlay rev→0, so stride-ceiling recovery with empty overlay needs scene
   # CAS or a non-empty Save — not this path.
-  defp maybe_commit_save_canonical(room_id, room, overlay, normalized, canon_exp, overlay_exp) do
+  defp maybe_commit_save_canonical(room_id, room, overlay, normalized, expected) do
     overlay_entries = scene_entries(overlay)
 
     if empty_save_fold?(overlay_entries, normalized) do
       compose_room_scene(room)
     else
-      commit_save_canonical(room_id, room.scene, overlay_entries, normalized, %{
-        canon: canon_exp,
-        overlay: overlay_exp
-      })
+      commit_save_canonical(room_id, room, overlay_entries, normalized, expected)
     end
   end
 
@@ -332,18 +377,39 @@ defmodule World.Rooms.Scene do
       duplicates == [] and despawns == [] and is_nil(components)
   end
 
-  # S25: Untrusted Host × ACL boundary — live edit rejection is host responsibility,
-  # while durable Save approval (owner/co-editor writer check + destructive wipe guard)
-  # is enforced fail-closed by world-server.
-  defp ensure_non_destructive_save(merged_entries, after_despawns, spawns, duplicates) do
-    before_scene_objs = Enum.count(merged_entries, &non_user_root_entry?/1)
-    after_scene_objs = Enum.count(after_despawns, &non_user_root_entry?/1)
-
-    if before_scene_objs >= 2 and after_scene_objs == 0 and spawns == [] and duplicates == [] do
-      {:error, :destructive_save_rejected}
-    else
-      :ok
+  defp meta_actor_sub(meta) when is_map(meta) do
+    case Map.get(meta, :actor_sub) || Map.get(meta, "actor_sub") do
+      sub when is_binary(sub) and sub != "" -> sub
+      _ -> nil
     end
+  end
+
+  # P1-2 / S25: durable Save ACL via Verifier.verify_ripple(:save). Count thresholds
+  # are not used — owner may wipe; non-owner cannot despawn canonical scene objects.
+  defp ensure_save_ripple(room_id, room, actor_sub, despawns) do
+    ctx = %{
+      actor_sub: actor_sub,
+      owner_sub: room.owner_sub,
+      canonical_despawns: canonical_despawn_ids(room.scene, despawns)
+    }
+
+    case Verifier.verify_ripple(room_id, :save, ctx) do
+      :ok -> :ok
+      {:reject, _} -> {:error, :destructive_save_rejected}
+      # Engine/infrastructure failure ≠ ACL reject (keep 422 for permission only).
+      {:error, _} -> {:error, :storage_error}
+    end
+  end
+
+  defp canonical_despawn_ids(scene, despawns) when is_list(despawns) do
+    canonical_ids =
+      scene
+      |> scene_entries()
+      |> Enum.filter(&non_user_root_entry?/1)
+      |> Enum.map(&entry_entity_id/1)
+      |> MapSet.new()
+
+    Enum.filter(despawns, &MapSet.member?(canonical_ids, &1))
   end
 
   defp non_user_root_entry?(entry) do
@@ -351,7 +417,7 @@ defmodule World.Rooms.Scene do
   end
 
   # patches + expected packed to keep arity ≤ 8 (Credo).
-  defp commit_save_canonical(room_id, scene, overlay_entries, patches, expected) do
+  defp commit_save_canonical(room_id, room, overlay_entries, patches, expected) do
     %{
       parents: parents,
       fields: fields,
@@ -361,16 +427,17 @@ defmodule World.Rooms.Scene do
       components: components
     } = patches
 
-    %{canon: canon_exp, overlay: overlay_exp} = expected
+    %{canon: canon_exp, overlay: overlay_exp, actor_sub: actor_sub} = expected
+    scene = room.scene
 
     # x0109: overlay resets to 0 on canonical advance — only canon needs headroom.
     with :ok <- ensure_revision_headroom(canon_exp),
          {:ok, merged} <- build_merged_canonical_scene(scene, overlay_entries, canon_exp),
          merged_entries = scene_entries(merged),
+         # P1-2: permission gate before mutating entries (owner-only canonical despawn).
+         :ok <- ensure_save_ripple(room_id, room, actor_sub, despawns),
          # x00b9: despawn before spawn so deleted entities are removed before new spawns apply.
          {:ok, after_despawns} <- apply_save_despawns(merged_entries, despawns),
-         # S25: Untrusted Host boundary — reject destructive wipe of a multi-entity room.
-         :ok <- ensure_non_destructive_save(merged_entries, after_despawns, spawns, duplicates),
          {:ok, after_spawns} <- apply_save_spawns(after_despawns, spawns),
          # S12: verify duplicate provenance against pre-despawn room entries + authorized spawns
          # so arbitrary unauthenticated blake3 injection is impossible.

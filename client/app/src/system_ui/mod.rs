@@ -49,11 +49,12 @@ const VOICE_PULL_EVERY: std::time::Duration = std::time::Duration::from_millis(1
 
 #[allow(unused_imports)] // public re-export; store.logic type for callers
 pub use dash::SharedDashLogic;
+#[allow(unused_imports)] // public re-export (ConnectionEdit / RoomSession · P2-1)
 pub use dash::{
-    access_level_from_widget, fresh_create_room_id, rating_from_widget, CustomEndpointField,
-    DashState, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSubTab,
-    SettingsCategory, SharedDashStore, DEFAULT_SESSION_NAME, HOST_CONNECTION_LOST_MSG,
-    INTENT_BIND_PENDING_STATUS, SESSION_NAME_MAX,
+    access_level_from_widget, fresh_create_room_id, rating_from_widget, ConnectionEdit,
+    CustomEndpointField, DashState, DashTab, HomeField, HomeMode, MainHubTab, OnboardingShell,
+    RoomSession, RoomSubTab, SettingsCategory, SharedDashStore, DEFAULT_SESSION_NAME,
+    HOST_CONNECTION_LOST_MSG, INTENT_BIND_PENDING_STATUS, SESSION_NAME_MAX,
 };
 #[allow(unused_imports)] // re-export for surfaces / tests
 pub use dash_panel::{DashHudKey, DashPackKey, DashPanelPack};

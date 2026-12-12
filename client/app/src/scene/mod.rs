@@ -722,6 +722,9 @@ pub struct SharedState {
     pub last_edit_scene_rev: Mutex<Option<u64>>,
     /// Latest host-verified 32-byte `op_chain_hash` matching `last_edit_scene_rev` (S16).
     pub last_op_chain_hash: Mutex<[u8; 32]>,
+    /// Highest verified `RenderFrame.scene_rev` observed on Frame/snapshot apply (P1-1).
+    /// Used so Interest-enter catchup is skipped when the edit watermark is already caught up.
+    pub last_observed_host_scene_rev: AtomicU64,
     /// Pending Room Save `EditProposal.op_id` awaiting `EditCommit` (x00b7).
     pub pending_save_op_id: Mutex<Option<u64>>,
     /// Latest Save status for Dash (`saved` / `forbidden` / `conflict` / …).
@@ -2352,6 +2355,8 @@ impl SharedState {
                 *chain_hash = [0u8; 32];
             }
         }
+        self.last_observed_host_scene_rev
+            .store(0, Ordering::Relaxed);
         if let Ok(mut pending) = self.pending_save_op_id.lock() {
             *pending = None;
         }
@@ -2449,6 +2454,8 @@ impl SharedState {
                 *hash_slot = [0u8; 32];
             }
         }
+        self.last_observed_host_scene_rev
+            .store(0, Ordering::Relaxed);
         // entity ids belong to the old host generation: until the new Presence maps them again,
         // an unmapped entity is a non-friend (fail-closed) rather than someone else's friend.
         if let Ok(mut peers) = self.presence_peer_entities.lock() {

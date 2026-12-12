@@ -11,11 +11,16 @@
 //!   Resume synthesizes wire `removes` + full upserts from the last `last_sent` view
 //! - x0042: Zenoh Frame/Manifest/Presence `put().wait()` on `zenoh-publish`; physics
 //!   submits wire-agnostic pose samples / jobs (encode+sign stay in the worker)
-//! - `…/snapshot` queryable for late join (refused while gated); cache = full `last_sent`
-//!   roster (#359), not dirty-only Frame samples; pure pose deltas on `…/frame`
+//! - `…/snapshot` queryable for late join (refused while gated); pose cache = full `last_sent`
+//!   roster (#359), not dirty-only Frame samples; pure pose deltas on `…/frame`.
+//!   P1-1: tip-keyed `SceneSnapshot` proto cache rebuilt from COW outside `live_edit`;
+//!   per-`session_pub` / anonymous soft token buckets before ledger work
 //! - `…/manifest` queryable for cold join host_pub (#306; same AEAD as put; refused while gated / empty)
 //! - `…/sim_state` queryable for planned handover (x00b0; Room AEAD + host sig; refused while gated)
 //! - `ALCHEMY_HOST_BOOT_MODE=cold|planned_handover|crash_promote` (default cold)
+//! - P1-4: `ALCHEMY_EXPECTED_OP_CHAIN_HASH` (64 hex) from world/supervisor for Planned /
+//!   CrashPromote SceneStore quarantine; CrashPromote uses `select_best_crash_scene_candidate`;
+//!   Planned fails closed when wire `SimState` lacks `scene_snapshot`
 //! - Empty deltas: **no publish and no `net_tick` advance**; snapshot tick = last published (x0024)
 //! - Per-`sub` Intent/Grab → Manifest user_root slots (≤ `USER_ROOT_SLOTS_MAX` DoS; x004d / x009b);
 //!   Presence Leave / liveliness jti grace (x0022)
@@ -40,6 +45,9 @@
 //! - Join denial while soft-global is drained by failed-JWT flood; new-pub join while
 //!   bind-pub map is full and every row stays hot within `BIND_PUB_IDLE`
 //! - App→host last-good IPC; automatic prev `host_pub` discovery; `drot` restore; `…/edit`
+//! - P1-4: world HTTP persistence of `op_chain_hash`; HostSupervisor auto-inject of
+//!   `ALCHEMY_EXPECTED_OP_CHAIN_HASH`; multi-peer crash scene candidate collection
+//!   (host receives env + selects among candidates already provided)
 
 #![forbid(unsafe_code)]
 
@@ -60,6 +68,7 @@ mod scrub;
 mod sim;
 mod sim_backend;
 mod sim_state;
+mod snapshot_query;
 mod wire_tick;
 
 use host_server::{intent_rate, metrics, room_aead, room_token, session};
@@ -495,13 +504,17 @@ fn spawn_snapshot_queryable(
         .wait()
         .map_err(|e| anyhow::anyhow!("declare_queryable snapshot failed: {e}"))?;
 
+    let scene_snap_cache = snapshot_query::SceneSnapshotCache::new_shared();
+    let query_limiter = snapshot_query::SnapshotQueryLimiter::new_shared();
+
     thread::Builder::new()
         .name("zenoh-snapshot".into())
         .spawn(move || {
             log::info!("queryable ready on {snapshot_key_expr}");
             while let Ok(query) = queryable.recv() {
                 // x003d: hard-expiry fail-closed includes snapshot (same as Frame).
-                let gate = read_publish_gate(&publish_snapshot, Instant::now());
+                let now = Instant::now();
+                let gate = read_publish_gate(&publish_snapshot, now);
                 if !gate.publish_allowed {
                     if let Err(err) = query
                         .reply_err("snapshot unavailable (credential hard expiry)")
@@ -511,22 +524,78 @@ fn spawn_snapshot_queryable(
                     }
                     continue;
                 }
+
                 let mut frame = lock_or_fatal(&snapshot, "snapshot").clone();
                 // Contract: empty = not ready. Do not sign an empty frame as success.
+                // Check readiness before consuming the soft token bucket (cold-join retry).
                 if frame.upserts.is_empty() {
                     if let Err(err) = query.reply_err("snapshot not ready (no poses yet)").wait() {
                         log::warn!("snapshot reply_err failed: {err}");
                     }
                     continue;
                 }
-                // x00b3 + S8 + S12: stamp live tip and sparse SceneStore snapshot
-                // (including `duplicate_origins` for crash-promotion recovery).
-                if let Ok(led) = live_edit.lock() {
-                    frame.scene_rev = led.tip;
-                    let mut proto = led.room_snapshot().to_proto();
-                    proto.duplicate_origins = led.export_duplicate_origins();
-                    frame.scene_snapshot = Some(proto);
+
+                // P1-1: soft rate limit before any ledger / SceneStore work.
+                let session_pub = match query.payload() {
+                    Some(payload) if !payload.is_empty() => {
+                        if payload.len() > 256 {
+                            let _ = query.reply_err("snapshot request too large").wait();
+                            continue;
+                        }
+                        let raw = payload.to_bytes();
+                        match room_aead::open_shared(&room_aead, &room_id, AeadKind::Snapshot, &raw)
+                        {
+                            Ok(plain) => {
+                                match snapshot_query::session_pub_from_snapshot_query_plain(
+                                    plain.as_ref(),
+                                ) {
+                                    Ok(pub_bytes) => Some(pub_bytes),
+                                    Err(msg) => {
+                                        let _ = query.reply_err(msg).wait();
+                                        continue;
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                log::warn!("snapshot request AEAD open failed: {err}");
+                                let _ = query.reply_err("snapshot request AEAD open failed").wait();
+                                continue;
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                let allowed = match query_limiter.lock() {
+                    Ok(mut lim) => lim.allow(session_pub.as_ref().map(|p| p.as_slice()), now),
+                    Err(_) => {
+                        let _ = query.reply_err("snapshot rate limiter poisoned").wait();
+                        continue;
+                    }
+                };
+                if !allowed {
+                    if let Err(err) = query.reply_err("snapshot rate limited").wait() {
+                        log::warn!("snapshot reply_err failed: {err}");
+                    }
+                    continue;
                 }
+                // P1-1 / x00b3 + S8 + S12: tip-keyed SceneSnapshot cache; COW rebuild
+                // outside `live_edit` (and outside the cache Mutex during proto encode).
+                let (scene_rev, scene_snapshot) = match snapshot_query::SceneSnapshotCache::resolve(
+                    &scene_snap_cache,
+                    &live_edit,
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        log::warn!("snapshot cache rebuild failed: {msg}");
+                        if let Ok(mut lim) = query_limiter.lock() {
+                            lim.refund(session_pub.as_ref().map(|p| p.as_slice()), now);
+                        }
+                        let _ = query.reply_err(msg).wait();
+                        continue;
+                    }
+                };
+                frame.scene_rev = scene_rev;
+                frame.scene_snapshot = Some(scene_snapshot);
                 sign_frame(&host_key, &mut frame);
                 let key = snapshot_key_expr.clone();
                 let env = match room_aead::seal_shared(
@@ -941,6 +1010,10 @@ fn parse_prev_host_pub_hex() -> Result<Vec<u8>> {
             .map_err(|e| anyhow::anyhow!("ALCHEMY_PREV_HOST_PUB hex: {e}"))?;
     }
     Ok(out)
+}
+
+fn parse_expected_op_chain_hash_env() -> Result<Option<[u8; 32]>> {
+    sim_state::expected_op_chain_hash_from_env().map_err(anyhow::Error::msg)
 }
 
 fn spawn_liveliness_watcher(
@@ -1412,6 +1485,13 @@ fn main() -> Result<()> {
             }
         }
     };
+    let expected_op_chain_hash = parse_expected_op_chain_hash_env()?;
+    if let Some(hash) = expected_op_chain_hash {
+        log::info!(
+            "boot expected op_chain_hash from ALCHEMY_EXPECTED_OP_CHAIN_HASH ({:02x}…)",
+            hash[0]
+        );
+    }
     let decision = decide_boot(boot_source);
     let (physics, resume_sim_tick, initial_dual_ast_state) = match decision {
         sim_state::BootDecision::FailClosed { reason } => {
@@ -1436,63 +1516,75 @@ fn main() -> Result<()> {
             cold_manifest: false,
             import: Some(import),
         } => {
-            let resume = state.sim_tick;
+            // S24/P1-4: SceneStore quarantine before physics so fail-closed does not
+            // build XPBD from a rejected handover tip.
+            let (state_for_physics, restored_dual_ast) = if import
+                == sim_state::SimStateImportKind::Planned
+            {
+                let canonical_ids: std::collections::HashSet<u32> =
+                    room_scene.entries.iter().map(|e| e.entity_id).collect();
+                let mut led = live_edit
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
+                let mut tmp_ast = alchemy_shared_sim::DualAstKernel::new();
+                let restored_sim = sim_state::apply_planned_handover_from_wire(
+                    *state,
+                    expected_op_chain_hash,
+                    &mut led,
+                    &mut tmp_ast,
+                    &canonical_ids,
+                )
+                .map_err(|e| {
+                    log::error!("planned_handover SceneStore restore fail-closed: {e}");
+                    anyhow::anyhow!("planned_handover bundle fail-closed: {e}")
+                })?;
+                if restored_sim.scene_rev != 0 {
+                    led.raise_tip_to(restored_sim.scene_rev);
+                }
+                (Box::new(restored_sim), Some(tmp_ast.export_runtime_state()))
+            } else {
+                // S25/P1-4: CrashPromote — select best surviving SceneStore candidate.
+                let candidates = sim_state::crash_scene_candidates_from_sim_state(&state);
+                if !candidates.is_empty() {
+                    let canonical_ids: std::collections::HashSet<u32> =
+                        room_scene.entries.iter().map(|e| e.entity_id).collect();
+                    let mut led = live_edit
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
+                    let promoted = sim_state::apply_best_crash_scene_promotion(
+                        candidates,
+                        expected_op_chain_hash,
+                        &mut led,
+                        &canonical_ids,
+                        &state.entities,
+                    )
+                    .map_err(|e| {
+                        log::error!("crash_promote scene_store fail-closed: {e}");
+                        anyhow::anyhow!("crash_promote scene_store fail-closed: {e}")
+                    })?;
+                    if let Some(tip) = promoted {
+                        match expected_op_chain_hash {
+                            Some(_) => log::info!(
+                                "crash_promote: promoted SceneStore tip={tip} (world op_chain_hash matched)"
+                            ),
+                            None => log::info!(
+                                "crash_promote: promoted SceneStore tip={tip} (empty chain; no world hash)"
+                            ),
+                        }
+                    }
+                }
+                (state, None)
+            };
+            let resume = state_for_physics.sim_tick;
             let physics = PhysicsWorld::from_sim_state_with_backend(
                 &room_scene.entries,
                 loco_mode,
                 move_speed,
                 sim_backend,
-                &state,
+                &state_for_physics,
                 import,
             )
             .map_err(anyhow::Error::msg)?;
-            // S24: fail-closed quarantine & restore PlannedHandoverBundle on Planned handover;
-            // Unplanned (CrashPoseOnly) failover restores sparse SceneStore without Planned flags.
-            let restored_dual_ast = if import == sim_state::SimStateImportKind::Planned {
-                if let Some(bundle) = sim_state::PlannedHandoverBundle::from_sim_state_wire(*state)
-                {
-                    let canonical_ids: std::collections::HashSet<u32> =
-                        room_scene.entries.iter().map(|e| e.entity_id).collect();
-                    let mut led = live_edit
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
-                    let mut tmp_ast = alchemy_shared_sim::DualAstKernel::new();
-                    let restored_sim = sim_state::apply_planned_handover_bundle(
-                        bundle,
-                        None,
-                        &mut led,
-                        &mut tmp_ast,
-                        &canonical_ids,
-                    )
-                    .map_err(|e| anyhow::anyhow!("planned_handover bundle fail-closed: {e}"))?;
-                    if restored_sim.scene_rev != 0 {
-                        led.tip = led.tip.max(restored_sim.scene_rev);
-                    }
-                    Some(tmp_ast.export_runtime_state())
-                } else {
-                    None
-                }
-            } else {
-                // S25: CrashPromote fail-closed SceneStore promotion from surviving snapshot.
-                if let Some(ref proto_snap) = state.scene_snapshot {
-                    let candidate =
-                        sim_state::CrashSceneCandidate::from_proto(state.scene_rev, proto_snap);
-                    let canonical_ids: std::collections::HashSet<u32> =
-                        room_scene.entries.iter().map(|e| e.entity_id).collect();
-                    let mut led = live_edit
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("LiveEditLedger poisoned"))?;
-                    sim_state::apply_crash_scene_promotion(
-                        &candidate,
-                        None,
-                        &mut led,
-                        &canonical_ids,
-                        &state.entities,
-                    )
-                    .map_err(|e| anyhow::anyhow!("crash_promote scene_store fail-closed: {e}"))?;
-                }
-                None
-            };
             (physics, resume, restored_dual_ast)
         }
         sim_state::BootDecision::Start { .. } => {
@@ -1586,6 +1678,7 @@ fn main() -> Result<()> {
         spawn_inbox,
         despawn_inbox,
         despawn_resync_tx,
+        overlay_resync: Some(host_metrics.overlay_resync()),
         live_inbox,
         live_edit: Arc::clone(&live_edit),
         live_commit,

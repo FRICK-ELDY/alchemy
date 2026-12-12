@@ -37,9 +37,9 @@ pub(crate) use self::state::fold_chrome_ascii_punct;
 pub use self::state::interact_color;
 pub use self::state::{
     access_level_from_widget, access_widget, fresh_create_room_id, laser_float_nudge,
-    rating_from_widget, rating_widget, CustomEndpointField, DashState, DashTab, HomeField,
-    HomeMode, MainHubTab, OnboardingShell, RoomSubTab, SettingsCategory, SharedDashLogic,
-    SharedDashStore, DEFAULT_SESSION_NAME, SESSION_NAME_MAX,
+    rating_from_widget, rating_widget, ConnectionEdit, CustomEndpointField, DashState, DashTab,
+    HomeField, HomeMode, MainHubTab, OnboardingShell, RoomSession, RoomSubTab, SettingsCategory,
+    SharedDashLogic, SharedDashStore, DEFAULT_SESSION_NAME, SESSION_NAME_MAX,
 };
 // Child views (`use super::*`) resolve these through the dash namespace.
 // Keep as private `use` (not `pub use`): metrics items are `pub(super)` and cannot
@@ -108,14 +108,16 @@ fn shell_border_packed() -> u32 {
 
 fn field_value(state: &DashState, field: HomeField) -> String {
     match field {
-        HomeField::Identifier => state.home_identifier.clone(),
-        HomeField::Password => "*".repeat(state.home_password.chars().count()),
-        HomeField::PasswordConfirm => "*".repeat(state.home_password_confirm.chars().count()),
-        HomeField::Username => state.home_username.clone(),
-        HomeField::Email => state.home_email.clone(),
-        HomeField::Birthday => state.home_birthday.clone(),
-        HomeField::SessionName => state.home_session_name.clone(),
-        HomeField::RoomId => state.home_room_id.clone(),
+        HomeField::Identifier => state.connection.home_identifier.clone(),
+        HomeField::Password => "*".repeat(state.connection.home_password.chars().count()),
+        HomeField::PasswordConfirm => {
+            "*".repeat(state.connection.home_password_confirm.chars().count())
+        }
+        HomeField::Username => state.connection.home_username.clone(),
+        HomeField::Email => state.connection.home_email.clone(),
+        HomeField::Birthday => state.connection.home_birthday.clone(),
+        HomeField::SessionName => state.room.home_session_name.clone(),
+        HomeField::RoomId => state.room.home_room_id.clone(),
         HomeField::KickSub => state.room_kick_sub.clone(),
     }
 }
@@ -165,7 +167,7 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
     }
 
     fn push_center_board(&mut self, state: &DashState, rect: Rect) {
-        if state.shell.float_chrome_bars() {
+        if state.connection.shell.float_chrome_bars() {
             self.push_shell(rect, BG);
         } else {
             self.push_rect(rect, Color::rgba(0.12, 0.13, 0.16, 1.0));
@@ -214,8 +216,8 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
         let field_err = state.home_field_error_for(field);
         self.push_label(Rect::new(x, y, w, 16.0), label, MUTED, 1.0);
         let r = Rect::new(x, y + 16.0, w, h);
-        let focused = state.home_focus == Some(field);
-        let selected = focused && state.field_select_all;
+        let focused = state.connection.home_focus == Some(field);
+        let selected = focused && state.connection.field_select_all;
         let base = if selected {
             FIELD_SELECT
         } else if focused {
@@ -228,8 +230,8 @@ impl PageViewDashExt for AdaptedViewBuilder<'_> {
         };
         self.push_control(r, state.interact(id, base));
         let mut shown = field_value(state, field);
-        if focused && !state.ime_preedit_paint.is_empty() {
-            shown.push_str(&state.ime_preedit_paint);
+        if focused && !state.connection.ime_preedit_paint.is_empty() {
+            shown.push_str(&state.connection.ime_preedit_paint);
         }
         let placeholder_text = match field {
             HomeField::Birthday => Some("YYYY-MM-DD"),
@@ -284,7 +286,7 @@ pub(crate) enum PageOverlayKind {
 
 /// Which page body (if any) should occupy the single page overlay slot.
 pub(crate) fn page_overlay_kind(state: &DashState) -> Option<PageOverlayKind> {
-    if !state.open || state.session_enter_active {
+    if !state.open || state.room.session_enter_active {
         return None;
     }
     // x0154: an open report dialog owns the page slot (its own Cancel is always reachable).
@@ -293,22 +295,22 @@ pub(crate) fn page_overlay_kind(state: &DashState) -> Option<PageOverlayKind> {
     }
     // x014a: the prompt only makes sense for a signed-in user (consent needs their access JWT).
     // Settings (endpoint / sign-out) and Exit stay reachable while the prompt is open.
-    if state.tos_reconsent.is_some()
-        && state.home_logged_in_as.is_some()
+    if state.room.tos_reconsent.is_some()
+        && state.connection.home_logged_in_as.is_some()
         && !matches!(state.tab, DashTab::Settings | DashTab::Exit)
     {
         return Some(PageOverlayKind::TosReconsent);
     }
     let onboarding = !state.session_shell_active()
         && matches!(
-            state.shell,
+            state.connection.shell,
             OnboardingShell::Step1Operator
                 | OnboardingShell::Step1FederationStub
                 | OnboardingShell::Step2Auth
                 | OnboardingShell::MainHub
         );
     if onboarding {
-        return match state.shell {
+        return match state.connection.shell {
             OnboardingShell::Step1Operator => Some(PageOverlayKind::Step1Operator),
             OnboardingShell::Step1FederationStub => Some(PageOverlayKind::Step1FederationStub),
             OnboardingShell::Step2Auth => Some(PageOverlayKind::Home { step2: true }),
@@ -387,10 +389,13 @@ mod tests {
     fn open_exit_tab_has_exit_hits() {
         let mut state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Exit,
             canvas_w: 960.0,
             canvas_h: 540.0,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut chrome = AdaptedLayout::default();
@@ -412,10 +417,13 @@ mod tests {
     fn open_home_tab_has_submit() {
         let mut state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Home,
             canvas_w: 960.0,
             canvas_h: 540.0,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut chrome = AdaptedLayout::default();
@@ -436,11 +444,14 @@ mod tests {
     fn logged_in_hub_points_to_worlds_not_join() {
         let state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Home,
             canvas_w: 960.0,
             canvas_h: 540.0,
-            home_logged_in_as: Some("alice".into()),
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                home_logged_in_as: Some("alice".into()),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let view = home_view(&state, false);
@@ -462,12 +473,15 @@ mod tests {
     fn settings_advanced_has_join_start_when_signed_in() {
         let mut state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
             settings_category: SettingsCategory::Debug,
             canvas_w: 960.0,
             canvas_h: 540.0,
-            home_logged_in_as: Some("alice".into()),
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                home_logged_in_as: Some("alice".into()),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let view = settings_view(&state);
@@ -501,13 +515,19 @@ mod tests {
         // x0123 Start + x0124 Join: both PCVR-delegable (HTTP stays on Desktop).
         let state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
             settings_category: SettingsCategory::Debug,
             canvas_w: 960.0,
             canvas_h: 540.0,
-            home_logged_in_as: Some("alice".into()),
-            home_session_actions_enabled: false,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                home_logged_in_as: Some("alice".into()),
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let view = settings_view(&state);
@@ -529,12 +549,15 @@ mod tests {
     fn settings_advanced_room_id_not_editable_when_signed_out() {
         let state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
             settings_category: SettingsCategory::Debug,
             canvas_w: 960.0,
             canvas_h: 540.0,
-            home_logged_in_as: None,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                home_logged_in_as: None,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let view = settings_view(&state);
@@ -548,13 +571,19 @@ mod tests {
     fn create_panel_has_all_access_levels_and_start_at_default_canvas() {
         let state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Home,
             canvas_w: 960.0,
             canvas_h: 540.0,
-            home_logged_in_as: Some("alice".into()),
-            home_create_open: true,
-            home_access_level: AccessLevel::Friends,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                home_logged_in_as: Some("alice".into()),
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_create_open: true,
+                home_access_level: AccessLevel::Friends,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let view = home_view(&state, false);
@@ -581,13 +610,19 @@ mod tests {
         // x0123: XR still registers Start; surface delegates HTTP to Desktop.
         let state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Home,
             canvas_w: 960.0,
             canvas_h: 540.0,
-            home_logged_in_as: Some("alice".into()),
-            home_create_open: true,
-            home_session_actions_enabled: false,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                home_logged_in_as: Some("alice".into()),
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_create_open: true,
+                home_session_actions_enabled: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let view = home_view(&state, false);
@@ -600,16 +635,22 @@ mod tests {
     #[test]
     fn logged_in_hub_focus_cycle_does_not_touch_login_fields() {
         let mut state = DashState {
-            home_logged_in_as: Some("alice".into()),
-            home_create_open: false,
-            home_focus: Some(HomeField::Identifier),
-            home_identifier: "keep".into(),
+            connection: ConnectionEdit {
+                home_logged_in_as: Some("alice".into()),
+                home_focus: Some(HomeField::Identifier),
+                home_identifier: "keep".into(),
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_create_open: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         state.cycle_home_focus();
-        assert_eq!(state.home_focus, Some(HomeField::Identifier));
+        assert_eq!(state.connection.home_focus, Some(HomeField::Identifier));
         state.home_backspace();
-        assert_eq!(state.home_identifier, "keep");
+        assert_eq!(state.connection.home_identifier, "keep");
     }
 
     #[test]
@@ -628,10 +669,13 @@ mod tests {
     fn rebuild_heals_stale_room_tab_highlight() {
         let mut state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Room,
             canvas_w: 960.0,
             canvas_h: 540.0,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut chrome = AdaptedLayout::default();
@@ -671,12 +715,15 @@ mod tests {
     fn settings_tab_shows_hotswitch_when_available() {
         let mut state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
             canvas_w: 960.0,
             canvas_h: 540.0,
             hotswitch_available: true,
             hotswitch_auto: true,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
             ..Default::default()
         };
         state.refresh_hotswitch_label();
@@ -694,8 +741,11 @@ mod tests {
     fn settings_tab_shows_max_speed() {
         let state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Settings,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(
@@ -736,10 +786,13 @@ mod tests {
     fn hover_exit_button_changes_draw_color() {
         let mut state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Exit,
             canvas_w: 960.0,
             canvas_h: 540.0,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let id = WidgetId::ExitClientAndHost;
@@ -774,20 +827,26 @@ mod tests {
         let src = DashState {
             open: true,
             tab: DashTab::Settings,
-            shell: OnboardingShell::Dash,
             max_speed: 2.5,
-            home_status: "from desktop".into(),
-            home_logged_in_as: Some("alice".into()),
-            home_password: "secret".into(),
             hotswitch_auto: true,
             hotswitch_available: true,
-            home_session_actions_enabled: true,
             hover: Some(WidgetId::CloseSession),
             pressed: Some(WidgetId::TabHome),
             time_label: "12:00".into(),
             fps_label: "60 FPS".into(),
             canvas_w: 1280.0,
             canvas_h: 540.0,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                home_status: "from desktop".into(),
+                home_logged_in_as: Some("alice".into()),
+                home_password: "secret".into(),
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let logic = SharedDashLogic::from_state(&src);
@@ -795,34 +854,40 @@ mod tests {
         let mut dst = DashState {
             open: false,
             tab: DashTab::Home,
-            shell: OnboardingShell::Step2Auth,
-            home_password: "xr-local".into(),
-            home_password_confirm: "xr-confirm".into(),
             hotswitch_auto: false,
             hotswitch_available: false,
-            home_session_actions_enabled: false,
             hover: Some(WidgetId::TabExit),
             pressed: Some(WidgetId::ExitClientAndHost),
             time_label: "xr-clock".into(),
             fps_label: "90 FPS".into(),
             canvas_w: 960.0,
             canvas_h: 540.0,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Step2Auth,
+                home_password: "xr-local".into(),
+                home_password_confirm: "xr-confirm".into(),
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         logic.apply_to(&mut dst);
 
         assert!(dst.open);
         assert_eq!(dst.tab, DashTab::Settings);
-        assert_eq!(dst.shell, OnboardingShell::Dash);
+        assert_eq!(dst.connection.shell, OnboardingShell::Dash);
         assert!((dst.max_speed - 2.5).abs() < f32::EPSILON);
-        assert_eq!(dst.home_status, "from desktop");
-        assert_eq!(dst.home_logged_in_as.as_deref(), Some("alice"));
+        assert_eq!(dst.connection.home_status, "from desktop");
+        assert_eq!(dst.connection.home_logged_in_as.as_deref(), Some("alice"));
         // Password + hotswitch stay per-surface / Gate - not in SharedDashLogic.
-        assert_eq!(dst.home_password, "xr-local");
-        assert_eq!(dst.home_password_confirm, "xr-confirm");
+        assert_eq!(dst.connection.home_password, "xr-local");
+        assert_eq!(dst.connection.home_password_confirm, "xr-confirm");
         assert!(!dst.hotswitch_auto);
         assert!(!dst.hotswitch_available);
-        assert!(!dst.home_session_actions_enabled);
+        assert!(!dst.room.home_session_actions_enabled);
         assert_eq!(dst.time_label, "xr-clock");
         assert_eq!(dst.fps_label, "90 FPS");
         assert!((dst.canvas_w - 960.0).abs() < f32::EPSILON);
@@ -838,13 +903,16 @@ mod tests {
             ..SharedDashLogic::default()
         };
         let mut dst = DashState {
-            home_mode: HomeMode::Register,
-            home_password_confirm: "stale".into(),
+            connection: ConnectionEdit {
+                home_mode: HomeMode::Register,
+                home_password_confirm: "stale".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         logic.apply_form_to(&mut dst);
-        assert_eq!(dst.home_mode, HomeMode::Login);
-        assert!(dst.home_password_confirm.is_empty());
+        assert_eq!(dst.connection.home_mode, HomeMode::Login);
+        assert!(dst.connection.home_password_confirm.is_empty());
     }
 
     #[test]
@@ -858,9 +926,12 @@ mod tests {
         let mut s = DashState {
             open: true,
             tab: DashTab::Home,
-            shell: OnboardingShell::Dash,
             hover: Some(WidgetId::HomeSubmit),
             pressed: Some(WidgetId::TabHome),
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(logic.apply_chrome_to(&mut s));
@@ -884,14 +955,20 @@ mod tests {
         let mut xr = DashState {
             open: true,
             tab: DashTab::Home,
-            shell: OnboardingShell::Dash,
-            home_session_actions_enabled: false,
-            in_session_peer: false,
-            inventory_live_peer: false,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                in_session_peer: false,
+                inventory_live_peer: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         logic.apply_chrome_to(&mut xr);
-        assert!(xr.in_session_peer);
+        assert!(xr.room.in_session_peer);
         assert_eq!(xr.tab, DashTab::Room);
     }
 
@@ -916,50 +993,68 @@ mod tests {
         let mut xr = DashState {
             open: true,
             tab: DashTab::Home,
-            shell: OnboardingShell::Dash,
-            home_session_actions_enabled: false,
-            worlds_waiting_host: false,
-            worlds_can_host_rescue: false,
-            worlds_in_room: false,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                worlds_waiting_host: false,
+                worlds_can_host_rescue: false,
+                worlds_in_room: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         logic.apply_chrome_to(&mut xr);
-        assert!(xr.worlds_waiting_host);
-        assert!(xr.worlds_can_host_rescue);
-        assert!(xr.worlds_host_disconnect);
-        assert!(xr.worlds_in_room);
-        assert!(!xr.worlds_can_takeover);
-        assert!(!xr.worlds_key_stale);
+        assert!(xr.room.worlds_waiting_host);
+        assert!(xr.room.worlds_can_host_rescue);
+        assert!(xr.room.worlds_host_disconnect);
+        assert!(xr.room.worlds_in_room);
+        assert!(!xr.room.worlds_can_takeover);
+        assert!(!xr.room.worlds_key_stale);
     }
 
     #[test]
     fn room_kick_ui_enabled_on_xr_when_in_room_owner() {
         // x0124: Kick CTA is not gated on home_session_actions_enabled (Desktop owns HTTP).
         let xr = DashState {
-            home_logged_in_as: Some("alice".into()),
-            home_session_actions_enabled: false,
-            worlds_in_room: true,
-            home_room_id: "room-a".into(),
-            worlds_rooms: vec![(
-                "room-a".into(),
-                "public".into(),
-                "owner".into(),
-                "alice".into(),
-            )],
+            connection: ConnectionEdit {
+                home_logged_in_as: Some("alice".into()),
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                worlds_in_room: true,
+                home_room_id: "room-a".into(),
+                worlds_rooms: vec![(
+                    "room-a".into(),
+                    "public".into(),
+                    "owner".into(),
+                    "alice".into(),
+                )],
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(xr.room_kick_ui_enabled());
         let guest = DashState {
-            home_logged_in_as: Some("bob".into()),
-            home_session_actions_enabled: false,
-            worlds_in_room: true,
-            home_room_id: "room-a".into(),
-            worlds_rooms: vec![(
-                "room-a".into(),
-                "public".into(),
-                "joinable".into(),
-                "alice".into(),
-            )],
+            connection: ConnectionEdit {
+                home_logged_in_as: Some("bob".into()),
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                worlds_in_room: true,
+                home_room_id: "room-a".into(),
+                worlds_rooms: vec![(
+                    "room-a".into(),
+                    "public".into(),
+                    "joinable".into(),
+                    "alice".into(),
+                )],
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(!guest.room_kick_ui_enabled());
@@ -974,16 +1069,19 @@ mod tests {
             ..Default::default()
         };
         let mut desktop = DashState {
-            home_session_actions_enabled: true,
-            worlds_waiting_host: false,
-            worlds_can_host_rescue: false,
-            worlds_in_room: false,
+            room: RoomSession {
+                home_session_actions_enabled: true,
+                worlds_waiting_host: false,
+                worlds_can_host_rescue: false,
+                worlds_in_room: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         logic.apply_chrome_to(&mut desktop);
-        assert!(!desktop.worlds_waiting_host);
-        assert!(!desktop.worlds_can_host_rescue);
-        assert!(!desktop.worlds_in_room);
+        assert!(!desktop.room.worlds_waiting_host);
+        assert!(!desktop.room.worlds_can_host_rescue);
+        assert!(!desktop.room.worlds_in_room);
     }
 
     #[test]
@@ -997,11 +1095,14 @@ mod tests {
             ..Default::default()
         };
         let xr = DashState {
-            home_session_actions_enabled: false,
-            worlds_waiting_host: false,
-            worlds_can_host_rescue: false,
-            worlds_in_room: false,
             open: true,
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                worlds_waiting_host: false,
+                worlds_can_host_rescue: false,
+                worlds_in_room: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(session_shell_unchanged_on_xr_write(
@@ -1044,17 +1145,23 @@ mod tests {
         let mut xr = DashState {
             open: true,
             tab: DashTab::Home,
-            shell: OnboardingShell::Dash,
-            home_session_actions_enabled: false,
-            session_enter_active: false,
-            session_enter_progress: 0.0,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                session_enter_active: false,
+                session_enter_progress: 0.0,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(logic.apply_chrome_to(&mut xr));
-        assert!(xr.session_enter_active);
-        assert!((xr.session_enter_progress - 0.42).abs() < f32::EPSILON);
-        assert_eq!(xr.session_enter_title, "Starting local host...");
-        assert_eq!(xr.session_enter_logs.len(), 2);
+        assert!(xr.room.session_enter_active);
+        assert!((xr.room.session_enter_progress - 0.42).abs() < f32::EPSILON);
+        assert_eq!(xr.room.session_enter_title, "Starting local host...");
+        assert_eq!(xr.room.session_enter_logs.len(), 2);
     }
 
     #[test]
@@ -1067,18 +1174,21 @@ mod tests {
             ..Default::default()
         };
         let mut desktop = DashState {
-            home_session_actions_enabled: true,
-            session_enter_active: false,
-            session_enter_progress: 0.1,
-            session_enter_title: "local".into(),
-            session_enter_logs: Vec::new(),
+            room: RoomSession {
+                home_session_actions_enabled: true,
+                session_enter_active: false,
+                session_enter_progress: 0.1,
+                session_enter_title: "local".into(),
+                session_enter_logs: Vec::new(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         logic.apply_chrome_to(&mut desktop);
-        assert!(!desktop.session_enter_active);
-        assert!((desktop.session_enter_progress - 0.1).abs() < f32::EPSILON);
-        assert_eq!(desktop.session_enter_title, "local");
-        assert!(desktop.session_enter_logs.is_empty());
+        assert!(!desktop.room.session_enter_active);
+        assert!((desktop.room.session_enter_progress - 0.1).abs() < f32::EPSILON);
+        assert_eq!(desktop.room.session_enter_title, "local");
+        assert!(desktop.room.session_enter_logs.is_empty());
     }
 
     #[test]
@@ -1089,16 +1199,19 @@ mod tests {
             ..Default::default()
         };
         let mut desktop = DashState {
-            home_session_actions_enabled: true,
             open: false,
-            session_enter_active: true,
-            session_enter_close_dash_on_live: true,
+            room: RoomSession {
+                home_session_actions_enabled: true,
+                session_enter_active: true,
+                session_enter_close_dash_on_live: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(logic.apply_chrome_to(&mut desktop));
         assert!(desktop.open);
-        assert!(!desktop.session_enter_close_dash_on_live);
-        assert!(desktop.session_enter_active);
+        assert!(!desktop.room.session_enter_close_dash_on_live);
+        assert!(desktop.room.session_enter_active);
     }
 
     #[test]
@@ -1111,9 +1224,12 @@ mod tests {
             ..Default::default()
         };
         let xr = DashState {
-            home_session_actions_enabled: false,
-            session_enter_active: false,
             open: true,
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                session_enter_active: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         store.write_chrome_from(&xr);
@@ -1136,13 +1252,19 @@ mod tests {
         let mut xr = DashState {
             open: true,
             tab: DashTab::Home,
-            shell: OnboardingShell::Dash,
-            home_session_actions_enabled: false,
-            in_session_peer: false,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                in_session_peer: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         logic.apply_chrome_to(&mut xr);
-        assert!(!xr.in_session_peer);
+        assert!(!xr.room.in_session_peer);
         assert_eq!(xr.tab, DashTab::Home);
     }
 
@@ -1159,15 +1281,21 @@ mod tests {
         let mut xr = DashState {
             open: true,
             tab: DashTab::Home,
-            shell: OnboardingShell::Dash,
-            home_session_actions_enabled: false,
-            in_session_peer: true,
-            inventory_live_peer: false,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                in_session_peer: true,
+                inventory_live_peer: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(xr.inventory_blocked());
         logic.apply_chrome_to(&mut xr);
-        assert!(xr.inventory_live_peer);
+        assert!(xr.room.inventory_live_peer);
         assert!(!xr.inventory_blocked());
         assert_eq!(xr.tab, DashTab::Inventory);
     }
@@ -1186,15 +1314,21 @@ mod tests {
         let mut xr = DashState {
             open: true,
             tab: DashTab::Home,
-            shell: OnboardingShell::Dash,
-            home_session_actions_enabled: false,
-            in_session_peer: false,
-            inventory_live_peer: false,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                in_session_peer: false,
+                inventory_live_peer: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         logic.apply_chrome_to(&mut xr);
-        assert!(xr.in_session_peer);
-        assert!(xr.inventory_live_peer);
+        assert!(xr.room.in_session_peer);
+        assert!(xr.room.inventory_live_peer);
         assert_eq!(xr.tab, DashTab::Inventory);
     }
 
@@ -1214,16 +1348,22 @@ mod tests {
         let mut xr = DashState {
             open: true,
             tab: DashTab::Home,
-            shell: OnboardingShell::Dash,
-            home_session_actions_enabled: false,
-            in_session_peer: false,
-            inventory_live_peer: false,
             room_save_enabled: false,
             room_save_status: String::new(),
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                home_session_actions_enabled: false,
+                in_session_peer: false,
+                inventory_live_peer: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         logic.apply_chrome_to(&mut xr);
-        assert!(xr.inventory_live_peer);
+        assert!(xr.room.inventory_live_peer);
         assert!(xr.room_save_enabled);
         assert_eq!(xr.room_save_status, "saved");
         assert!(xr.room_save_soft_enabled());
@@ -1247,15 +1387,21 @@ mod tests {
         // #329: Live soft-disable keeps muted look but hit remains so click can show a reason.
         let state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Room,
             room_sub_tab: RoomSubTab::Settings,
             canvas_w: 960.0,
             canvas_h: 540.0,
-            worlds_in_room: true,
             room_save_enabled: false,
             room_save_status: String::new(),
-            home_session_actions_enabled: true,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                worlds_in_room: true,
+                home_session_actions_enabled: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(state.room_save_live());
@@ -1269,15 +1415,21 @@ mod tests {
         // #329: in-flight Save stays non-hit (debounce).
         let state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Room,
             room_sub_tab: RoomSubTab::Settings,
             canvas_w: 960.0,
             canvas_h: 540.0,
-            worlds_in_room: true,
             room_save_enabled: true,
             room_save_status: "saving…".into(),
-            home_session_actions_enabled: true,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                worlds_in_room: true,
+                home_session_actions_enabled: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(state.room_save_busy());
@@ -1291,16 +1443,22 @@ mod tests {
         // #329: Waiting / not-Live stays non-hit; only Live soft-disable gets click-reason.
         let state = DashState {
             open: true,
-            shell: OnboardingShell::Dash,
             tab: DashTab::Room,
             room_sub_tab: RoomSubTab::Settings,
             canvas_w: 960.0,
             canvas_h: 540.0,
-            worlds_in_room: true,
-            worlds_waiting_host: true,
             room_save_enabled: false,
             room_save_status: String::new(),
-            home_session_actions_enabled: true,
+            connection: ConnectionEdit {
+                shell: OnboardingShell::Dash,
+                ..Default::default()
+            },
+            room: RoomSession {
+                worlds_in_room: true,
+                worlds_waiting_host: true,
+                home_session_actions_enabled: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(!state.room_save_live());

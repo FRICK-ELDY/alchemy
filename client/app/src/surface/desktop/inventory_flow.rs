@@ -83,7 +83,7 @@ pub(super) fn apply_inventory_peer_request(
 pub(super) fn inventory_refresh(ui: &mut SystemUi, shared: &SharedState) {
     if ui.state.inventory_blocked() {
         ui.state.tab = DashTab::Home;
-        ui.state.home_status = "Inventory is available when Live (x007f)".into();
+        ui.state.connection.home_status = "Inventory is available when Live (x007f)".into();
         ui.mark_dash_chrome_dirty();
         ui.rebuild();
         return;
@@ -143,7 +143,7 @@ pub(super) fn inventory_take_out(
     let override_target = ui.state.inventory_take_out_override.take();
     if ui.state.inventory_blocked() {
         ui.state.tab = DashTab::Home;
-        ui.state.home_status = "Inventory is available when Live (x007f)".into();
+        ui.state.connection.home_status = "Inventory is available when Live (x007f)".into();
         ui.mark_dash_chrome_dirty();
         ui.rebuild();
         return;
@@ -295,7 +295,7 @@ pub(super) fn apply_inventory_job_outcome(
 pub(super) fn inventory_put_back(ui: &mut SystemUi, shared: &SharedState) {
     if ui.state.inventory_blocked() {
         ui.state.tab = DashTab::Home;
-        ui.state.home_status = "Inventory is available when Live (x007f)".into();
+        ui.state.connection.home_status = "Inventory is available when Live (x007f)".into();
         ui.state.inventory_status = "Inventory is available when Live (x007f)".into();
         // Peer/Context Save must not hang on Live reject (x00ce).
         publish_put_back_outcome(ui, shared, false);
@@ -339,7 +339,7 @@ pub(super) fn inventory_despawn(
 ) {
     if ui.state.inventory_blocked() {
         ui.state.tab = DashTab::Home;
-        ui.state.home_status = "Inventory is available when Live (x007f)".into();
+        ui.state.connection.home_status = "Inventory is available when Live (x007f)".into();
         ui.mark_dash_chrome_dirty();
         ui.rebuild();
         return;
