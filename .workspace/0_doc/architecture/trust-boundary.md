@@ -49,6 +49,23 @@ flowchart TB
 
 **原則:** zenohd は JWT を見ない（[relay-server](relay-server.md)）。WAN では **world（x0066）** が CSR から短命 mTLS を署名する（互換として **Relay Agent** が Allocation Token を検証して発行してもよい）。zenohd は同一 client CA で検証し、role CN + **キー族 × 非対称 put + `declare_subscriber` egress** ACL（第1壁・[x0067](../../roadmap/slices/x0067-zenohd-acl-put-family-host-guest.md)）で未認証 peer と Guest の sim 偽装 put を弾く（Host→Guest: Guest **put egress** + Host **`declare_subscriber` egress**；Guest→Host 連続 Intent: Guest **put ingress** + Guest **`declare_subscriber` egress** on input；Guest sim **put ingress** は deny）。部屋の**機密性**は **Room 鍵 AEAD**（第2壁・[x0069](../../roadmap/slices/x0069-room-key-aead.md)）+ アプリ署名。`wire_cap` はキー式ルーティング用であり、WAN ACL のワイルドカード購読では**トピック名として列挙されうる**（秘匿を保証しない）。transport TLS alone は盗聴耐性であり、なりすましの唯一の防御ではない。送信元 IP allowlist は任意硬化であり保証しない。
 
+## Web Guest / WebTransport Gateway（設計方針）
+
+> **実装状態**: 未実装。方針の正本メモは [`../../roadmap/memo/web-guest-transport-auth-design.md`](../../roadmap/memo/web-guest-transport-auth-design.md)。本節は信頼境界上の役割だけを固定する。
+
+ブラウザ Guest は zenohd へ直接 mTLS しない。代わりに **WebTransport Gateway**（当面は公式またはワールド運営者の**強信頼**ノードのみ。**zenohd と同居**し CDN エッジには置かない）が第1壁を代行する。
+
+| 層 | Web Guest 経路での役割 |
+|:---|:---|
+| **Gateway（準信頼エッジ）** | world 発行 WT ticket（`aud` = 当該 Gateway URI）を **1-RTT（制御 Stream）既定**で検証し、guest mTLS 秘密鍵をプロセス内で保持して zenohd へ接続する。**1 WT = 1 mTLS = 1 部屋 `allowed_prefix`**。ciphertext 中継。User JWT / Room Token / `room_key` / session 秘密鍵は扱わない |
+| **relay-agent（allocate）** | Gateway は **CSR と WT ticket を同梱**して渡す。relay-agent が world JWKS で ticket を検証し `room_id` / `wire_cap` / `role` / `aud` を確認してから短命 guest cert を署名する（**案 A′**）。**無 ticket の CSR には署名しない** → Gateway の allocate 特権は「有効な ticket 1 枚分」に閉じる |
+| **第1壁（zenohd）** | 従来どおり JWT 非解釈。Gateway が出した guest CN + ACL |
+| **第2壁（wasm）** | Room AEAD + session / host 署名。平文と鍵はブラウザ側 |
+
+**保証する:** Gateway が第2壁の鍵を持たないこと；ticket 検証前に Zenoh 代行を開かないこと；**無 ticket allocate をしないこと**；テナント間で prefix 外のバイトを混ぜないこと（設計上）。  
+**保証しない:** Gateway プロセス侵害時の、**既に提示済みの有効 ticket 範囲内**での接続メタ・タイミング・偽 ciphertext 注入・DoS（第2壁は平文を守る）。侵害時の爆風は「端末1台」より広いため、当面オープンな第三者リレーを案 A′ の Gateway にしない。  
+**ネイティブ client** の第1壁（端末＝client プロセスが mTLS 鍵を持つ）は本節の対象外で従来どおり。「端末」と「Gateway 上の代行セッション」を混同しない。
+
 ## Zenoh キー × 脅威 × 防御
 
 | Zenoh key 族 | 偽 publish の被害 | 現状の防御 | 保証しない |
