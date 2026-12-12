@@ -44,7 +44,6 @@ winit = { workspace = true }
 zenoh = { workspace = true }
 zenoh-connect = { workspace = true }
 openxr = { workspace = true }
-ash = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "2", features = ["json"] }
@@ -54,6 +53,10 @@ png = "0.17"
 libc = "0.2"
 # Human-approved (2026-11-17): MIT OR Apache-2.0; P1-6 OS vault (x00cf).
 keyring = "4"
+
+# Vulkan enable2 / wgpu-hal interop (x0050–x0052). Not linked on macOS (Metal only).
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+ash = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

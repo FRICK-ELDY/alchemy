@@ -12,31 +12,39 @@
 //! XR 描画は wgpu SceneGpu + overlays 既定（x0052）。ash は Vulkan enable／hal interop のみ。
 //! x0053: session stays alive while Desktop companion presents; empty layers when
 //! `!vr_active`; `XR_EXT_user_presence` drives auto hotswitch when enabled.
+//! OpenXR Vulkan session is Windows/Linux only (wgpu `hal::vulkan`); macOS probe → Desktop.
 //! Non-guarantees: WSL HMD, Quest standalone, Vive trackpad-only,
 //! Facet rearrange / WorldRoot, Steal, CompositionLayerQuad dash,
 //! PBR maps, SteamVR rendermodels path loading; multiview; Bevy;
-//! Virtual Desktop / broken near-sensor auto (F8 still works).
+//! Virtual Desktop / broken near-sensor auto (F8 still works); macOS HMD.
 
 pub(crate) mod backend;
 pub(crate) mod core;
 pub(crate) mod input;
+#[cfg(any(windows, target_os = "linux"))]
 mod loader;
 mod loco;
 pub(crate) mod math;
+#[cfg(any(windows, target_os = "linux"))]
 mod render_model;
 pub(crate) mod sample;
+#[cfg(any(windows, target_os = "linux"))]
 mod wgpu_interop;
 pub(crate) mod wgpu_overlays;
+#[cfg(any(windows, target_os = "linux"))]
 mod wgpu_session;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 
 use crate::mesh::CpuMesh;
 use crate::scene::SharedState;
 use std::sync::Arc;
 
 /// Returns Ok(true) if an HMD form-factor system is available.
+#[cfg(any(windows, target_os = "linux"))]
 pub fn probe() -> Result<bool> {
+    use anyhow::Context;
+
     // Safety: OpenXR loader is process-global; probe is best-effort.
     let entry = unsafe { loader::load_entry() }.context("load OpenXR loader")?;
     let exts = entry
@@ -69,7 +77,19 @@ pub fn probe() -> Result<bool> {
     }
 }
 
+/// Platforms without wgpu Vulkan HAL (e.g. macOS Metal) never advertise an HMD.
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn probe() -> Result<bool> {
+    Ok(false)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 pub fn run(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
     log::info!("surface/xr: wgpu SceneGpu session (x0052); no Zenoh (Desktop owns)");
     wgpu_session::run_session(mesh, shared)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn run(_mesh: CpuMesh, _shared: Arc<SharedState>) -> Result<()> {
+    bail!("OpenXR Vulkan surface is not available on this platform")
 }
