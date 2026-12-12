@@ -180,7 +180,7 @@ flowchart TB
         subgraph ClientProcess["親プロセス：client — VRAlchemy (100% Pure Rust ※リレー無しエンドポイント)"]
             direction TB
 
-            ClientBootAndOSC["① 起動・VR自動判定・OSC 受信 (app / window / xr / input)<br/>・Steam/直起動は client のみ（全員 Client Only）。host-server はまだ起動しない<br/>・OpenXR あり ➔ VR / なし ➔ Desktop<br/>・OSC over UDP (rosc) ➔ is_finite() ➔ Protobuf ➔ Zenoh"]:::local
+            ClientBootAndOSC["① 起動・VR自動判定・OSC 受信 (app / window / xr / input)<br/>・Steam/直起動は client のみ（全員 Client Only）。host-server はまだ起動しない<br/>・Win/Linux で OpenXR あり ➔ VR / なし・macOS ➔ Desktop<br/>・OSC over UDP (rosc) ➔ is_finite() ➔ Protobuf ➔ Zenoh"]:::local
 
             HostSupervisor["①b HostSupervisor（薄い保証単位）<br/>・Join: host 未起動 / ソロ・ホスト開始: 子プロセスとして host-server をオンデマンド spawn<br/>・ready の ipc= で loopback IPC / Job Object(Win)・PDEATHSIG(Linux) でクラッシュ道連れ<br/>・終了: Handover stub → IPC SHUTDOWN（失敗時は部屋終了）。Exit Client only は廃止"]:::launcher
 
@@ -224,7 +224,7 @@ flowchart TB
         subgraph TargetPlatforms["単一 Pure Rust コードベースからのマルチプラットフォーム展開ロードマップ (Step 1〜5)"]
             direction LR
             Step1["Step 1: Windows<br/>DX12/Vulkan + OpenXR<br/>(別プロセス host-server)"]:::platform
-            Step2["Step 2: Linux / macOS<br/>Vulkan/Metal + OpenXR<br/>(別プロセス host-server)"]:::platform
+            Step2["Step 2: Linux / macOS<br/>Linux: Vulkan + OpenXR / macOS: Metal Desktop（OpenXR Vulkan 未対応）<br/>(別プロセス host-server)"]:::platform
             Step3["Step 3: Web (Browser)<br/>Wasm32 + WebGPU + WebXR<br/>(インプロセス Worker Host<br/>+ Zenoh over WebTransport)"]:::platform
             Step4["Step 4: Android / iOS<br/>Vulkan/Metal + Touch/AR<br/>(インプロセス Worker Host)"]:::platform
             Step5["Step 5: Quest等 Standalone VR<br/>Android Vulkan + OpenXR<br/>(インプロセス Worker Host<br/>+ 軽量KTX2/LOD自動取得)"]:::platform

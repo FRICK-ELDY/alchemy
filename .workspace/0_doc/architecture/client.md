@@ -15,7 +15,7 @@
 | `client/voice-bus` | 本番音声ゲート・送受信・ミックス（`alchemy-voice-bus`・x0151；GUI と `voice-e2e-probe` が共有） |
 | `client/voice-e2e-probe` | Hermetic WAN／負荷プローブ（x0154・合成フレーム） |
 | `client/app/src/system_ui/` | 個人 DashRoot + 公式 Facet（OpenXR / Room を知らない）。`UiAction` を出すだけ（x00d0） |
-| `client/app/src/surface/` | boot: Desktop (winit) / OpenXR。デバイス差の吸収 |
+| `client/app/src/surface/` | boot: Desktop (winit) / OpenXR（Vulkan session は Windows/Linux のみ；macOS は probe→Desktop）。デバイス差の吸収 |
 | `client/app/src/surface/desktop/` | Desktop 実行器（x00d0）: `session_flow` / `inventory_flow` / `hotswitch_flow` + `job` + 葉 `support`；`mod.rs` は winit・入力・薄い `UiAction` ディスパッチ |
 | `client/app/assets/icons/` | Material Icons（静的同梱） |
 | `client/host-server` | オンデマンド子プロセスの計算ホスト（XPBD + user_root loco） |
@@ -52,8 +52,8 @@
 | Session shell（x007c / x00b6）: カタログ＝見える／Join＝入れる／Live＝読める／Host＝回す。Join と Host 分離（Rescue は owner・実入室のみ）。Waiting / Live / KeyStale / Entering の Leave・host CTA は **Room → Session** サブ；固定 ROOM_ID Join/Start は Settings Advanced。XR KeyStale Rejoin/Leave は PresentationGate → Desktop（x00d5）。PCVR companion の Catalog Refresh／Join／Kick／Takeover／HostRoom は `WorldsPeerRequest`＋`WorldsMirror` → Desktop `session_flow`（x0124；Start／HostRescue は x0123 Gate） | Quest standalone のカタログ HTTP／Join/Host；Host Rescue の入室維持パス |
 | Room key epoch / KeyStale（x007e / **x00d2** / **x00d5**）: Token の `room_key_epoch` を AEAD AAD に束縛；≈15s probe は `GET …/room_key_epoch`（Room Token・PoP 不要）で、epoch 不変時（**pending 一致含む**）は `/tokens` を再発行しない。refresh で epoch 前進（**`0→1` のみ pending**；`+2` 以上は KeyStale）→ **pending AEAD stash** + dual-open；新 epoch Manifest seal 成功で `room_key`→`pending` 順に live←pending（pending クリアは live 更新後）・epoch 変化時のみ `bus_generation` bump（Leave なし）。grace（≈300s）失敗は同一 pending ロック内で再確認して KeyStale。XR は `shared.key_stale()` overlay 同期 + Rejoin/Leave を Desktop 委譲 | Zenoh epoch bump ヒント；XR 単独 HTTP Join/Host；grace 失敗時の自動 Rejoin；同 epoch soft-TTL refresh での bus bump |
 | visibility 正本は world DB。host `ROOM_VISIBILITY` は **初回 create 既定**；owner の client PUT が後勝ち。Start session は visibility Applied → local host spawn → join（LeftExisting は spawn しない） | 異アカウントが先に create したときの host 昇格 |
-| OpenXR ランタイムあり → XR session **+ Desktop companion**（[x0053](../../roadmap/slices/x0053-xr-desktop-hotswitch.md)）。なし／`ALCHEMY_FORCE_DESKTOP` → Desktop のみ。**READY 前は Desktop が Intent 所有**（SteamVR 待ちのデッドゾーンなし）。READY 後 F8 / Settings / presence で切替。`ALCHEMY_HOTSWITCH=0` で auto 初期 OFF。**init 失敗は Desktop Solo 相当継続**。Zenoh 正本は Desktop のみ。XR スレッド panic でも `xr_session_live` をクリア | WSL2 実 HMD；Quest/WebXR 同等 UX；Virtual Desktop presence 完全一致；壊れた近接センサの万能救済（auto 抑止＋F8）；companion 窓の VR 中ミラー描画コスト；Zenoh 無し時の Leave/host shutdown put |
-| OpenXR: XR Vulkan を wgpu-hal で採用し SceneGpu dual-eye＋UI／レーザー／コントローラ overlay（x0052 既定）。ash は enable／interop のみ。Desktop 非 active 時は empty layers で session 維持 | multiview；CompositionLayerQuad；Bevy；単一 GPU での窓+swapchain 共有 |
+| OpenXR ランタイムあり（**Windows/Linux**）→ XR session **+ Desktop companion**（[x0053](../../roadmap/slices/x0053-xr-desktop-hotswitch.md)）。なし／`ALCHEMY_FORCE_DESKTOP`／**macOS（wgpu Vulkan HAL 無し）** → Desktop のみ。**READY 前は Desktop が Intent 所有**（SteamVR 待ちのデッドゾーンなし）。READY 後 F8 / Settings / presence で切替。`ALCHEMY_HOTSWITCH=0` で auto 初期 OFF。**init 失敗は Desktop Solo 相当継続**。Zenoh 正本は Desktop のみ。XR スレッド panic でも `xr_session_live` をクリア | WSL2 実 HMD；**macOS HMD / OpenXR**；Quest/WebXR 同等 UX；Virtual Desktop presence 完全一致；壊れた近接センサの万能救済（auto 抑止＋F8）；companion 窓の VR 中ミラー描画コスト；Zenoh 無し時の Leave/host shutdown put |
+| OpenXR: XR Vulkan を wgpu-hal で採用し SceneGpu dual-eye＋UI／レーザー／コントローラ overlay（x0052 既定・**Windows/Linux**）。ash は enable／interop のみ（`cfg(any(windows, target_os = "linux"))`；macOS 非リンク）。Desktop 非 active 時は empty layers で session 維持 | macOS Metal 上の OpenXR；multiview；CompositionLayerQuad；Bevy；単一 GPU での窓+swapchain 共有 |
 
 ## チャネル分離（C-C + E + x0009 / x004e）
 
