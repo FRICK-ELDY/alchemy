@@ -1,0 +1,19 @@
+[package]
+name = "alchemy-web-guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Web Guest S0 join shell (socket-free orchestration · x015a); live WT is a follow-up"
+
+[lib]
+name = "alchemy_web_guest"
+path = "src/lib.rs"
+
+[dependencies]
+alchemy-client-core = { workspace = true }
+alchemy-protocol = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

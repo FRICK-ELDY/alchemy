@@ -1,12 +1,14 @@
-//! x0158 / x0159: SpaceTransport **kind → carriage** contract (design §5.1 / D11 / D19).
+//! x0158 / x0159 / x015a: SpaceTransport **kind → carriage** contract (design §5.1 / D11 / D19).
 //!
 //! # Guarantees
 //! - Kind numbers and required carriage live here (no Web-only dialect in Gateway/wasm).
-//! - `control` / harness control-echo travel on a **dedicated Reliable Stream** (not Datagram).
-//! - Datagram-lane kinds (`audio`, harness datagram-echo) travel as **Datagram** when
-//!   **wire** size (`payload_len + SPACE_FRAME_HEADER_BYTES`) ≤ path `maxDatagramSize`;
+//! - `control` / harness control-echo / [`KIND_SNAPSHOT_QUERY`] travel on a **dedicated Reliable
+//!   Stream** (not Datagram).
+//! - Datagram-lane kinds (`audio`, [`KIND_INPUT`], harness datagram-echo) travel as **Datagram**
+//!   when **wire** size (`payload_len + SPACE_FRAME_HEADER_BYTES`) ≤ path `maxDatagramSize`;
 //!   oversized signed `frame_delta` uses **one uni Stream** (never split across Datagrams).
-//! - Echo harness key suffixes under a P2 `allowed_prefix` are fixed for Gateway tests.
+//! - Narrow-join Zenoh key suffixes (`input` / `frame` / `snapshot`) and Echo harness suffixes
+//!   under a P2 `allowed_prefix` are fixed here.
 //! - Shared vectors under `testdata/space_transport/` (accept / mismatch / oversized) — consumers
 //!   must **reference** them (no crate-local copy).
 //!
@@ -14,7 +16,8 @@
 //! - Live WebTransport / Zenoh I/O (Gateway crate).
 //! - Client execution adapters ([x0159](../../.workspace/roadmap/slices/x0159-web-space-transport-contract.md)
 //!   lives in `client-core`; this module remains the SSoT).
-//! - Production Intent/Frame semantics ([x015a](../../.workspace/roadmap/slices/x015a-web-guest-minimal-join.md)).
+//! - Full Moore Interest mesh, voice, edit bus, live browser E2E
+//!   ([x015a](../../.workspace/roadmap/slices/x015a-web-guest-minimal-join.md) narrow slice only).
 //!
 //! Does **not** bump `PROTOCOL_PIN` — WT framing is not peer protobuf.
 
@@ -30,6 +33,10 @@ pub const KIND_EDIT: u16 = 0x0011;
 pub const KIND_FRAME_DELTA: u16 = 0x0012;
 /// Audio: Datagram only when **wire** ≤ maxDatagramSize (no uni fallback).
 pub const KIND_AUDIO: u16 = 0x0013;
+/// Sealed Intent / input put (x015a). Datagram only when **wire** ≤ maxDatagramSize (no uni).
+pub const KIND_INPUT: u16 = 0x0014;
+/// Gap / enter resync request (x015a). Dedicated control Stream only; Gateway queries `…/snapshot`.
+pub const KIND_SNAPSHOT_QUERY: u16 = 0x0015;
 
 /// Harness-only: Echo payload that **must** ride the control Stream (x0158).
 pub const KIND_ECHO_CONTROL: u16 = 0x00E0;
@@ -43,6 +50,13 @@ pub const KIND_ECHO_DATAGRAM: u16 = 0x00E1;
 pub const ECHO_CONTROL_KEY_SUFFIX: &str = "echo/control";
 /// Zenoh key suffix for datagram-lane Echo under `allowed_prefix`.
 pub const ECHO_DATAGRAM_KEY_SUFFIX: &str = "echo/datagram";
+
+/// Narrow-join Zenoh key suffix: sealed Intent put (x015a).
+pub const INPUT_KEY_SUFFIX: &str = "input";
+/// Narrow-join Zenoh key suffix: room frame (x015a; cell path is `{prefix}frame/cell/…`).
+pub const FRAME_KEY_SUFFIX: &str = "frame";
+/// Narrow-join Zenoh key suffix: snapshot queryable (x015a / D13).
+pub const SNAPSHOT_KEY_SUFFIX: &str = "snapshot";
 
 /// Header: kind (2) + payload_len (4) — same layout family as [`crate::wt_control`].
 pub const SPACE_FRAME_HEADER_BYTES: usize = 6;
@@ -78,7 +92,7 @@ impl Default for PathLimits {
 /// How a kind must be carried on WebTransport (D11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Carriage {
-    /// Dedicated Reliable bidi/control Stream (`control`, `echo/control`).
+    /// Dedicated Reliable bidi/control Stream (`control`, `snapshot_query`, `echo/control`).
     ControlStream,
     /// Separate Reliable Stream for edits (not control).
     EditStream,
@@ -124,8 +138,8 @@ pub fn space_frame_wire_len(payload_len: usize) -> Option<usize> {
 ///
 /// `max_datagram_size` is the path `maxDatagramSize` (entire Datagram). Datagram-lane
 /// kinds compare [`space_frame_wire_len`] — not bare `payload_len` — so the 6-byte header
-/// cannot push a "fits" decision over the API limit. `audio` / `echo_datagram` never fall
-/// back to uni Stream (oversized → [`CarriageError::DatagramTooLarge`]); only
+/// cannot push a "fits" decision over the API limit. `audio` / `input` / `echo_datagram`
+/// never fall back to uni Stream (oversized → [`CarriageError::DatagramTooLarge`]); only
 /// [`KIND_FRAME_DELTA`] uses uni Stream when wire size exceeds the Datagram ceiling.
 pub fn required_carriage(
     kind: u16,
@@ -133,9 +147,9 @@ pub fn required_carriage(
     max_datagram_size: usize,
 ) -> Result<Carriage, CarriageError> {
     match kind {
-        KIND_CONTROL | KIND_ECHO_CONTROL => Ok(Carriage::ControlStream),
+        KIND_CONTROL | KIND_SNAPSHOT_QUERY | KIND_ECHO_CONTROL => Ok(Carriage::ControlStream),
         KIND_EDIT => Ok(Carriage::EditStream),
-        KIND_AUDIO | KIND_ECHO_DATAGRAM => {
+        KIND_AUDIO | KIND_INPUT | KIND_ECHO_DATAGRAM => {
             let wire = space_frame_wire_len(payload_len).unwrap_or(usize::MAX);
             if wire > max_datagram_size {
                 Err(CarriageError::DatagramTooLarge {
@@ -180,6 +194,37 @@ pub fn echo_control_key(allowed_prefix: &str) -> String {
 /// `{allowed_prefix}echo/datagram`.
 pub fn echo_datagram_key(allowed_prefix: &str) -> String {
     format!("{allowed_prefix}{ECHO_DATAGRAM_KEY_SUFFIX}")
+}
+
+/// `{allowed_prefix}input` (prefix must already end with `/`).
+///
+/// Same suffix as [`crate::input_key`] under `alchemy/dev/room/{room}/{wire_cap}/`.
+pub fn input_bus_key(allowed_prefix: &str) -> String {
+    format!("{allowed_prefix}{INPUT_KEY_SUFFIX}")
+}
+
+/// `{allowed_prefix}frame`.
+///
+/// Same suffix as [`crate::frame_key`] under the P2 room prefix.
+pub fn frame_bus_key(allowed_prefix: &str) -> String {
+    format!("{allowed_prefix}{FRAME_KEY_SUFFIX}")
+}
+
+/// `{allowed_prefix}frame/cell/{segment}` using [`crate::format_cell_id_segment`].
+///
+/// Same cell path as [`crate::frame_cell_key`] when `allowed_prefix` is that room's P2 prefix.
+pub fn frame_cell_bus_key(allowed_prefix: &str, cx: i32, cy: i32, cz: i32) -> String {
+    format!(
+        "{allowed_prefix}{FRAME_KEY_SUFFIX}/cell/{}",
+        crate::format_cell_id_segment(cx, cy, cz)
+    )
+}
+
+/// `{allowed_prefix}snapshot`.
+///
+/// Same suffix as [`crate::snapshot_key`] under the P2 room prefix.
+pub fn snapshot_bus_key(allowed_prefix: &str) -> String {
+    format!("{allowed_prefix}{SNAPSHOT_KEY_SUFFIX}")
 }
 
 /// Encode `kind` + payload (u16 BE + u32 BE + bytes).
@@ -414,6 +459,44 @@ mod tests {
     }
 
     #[test]
+    fn narrow_join_keys_match_native_room_keys() {
+        let room = "r1";
+        let cap = "wirecap01abcdef";
+        let p = format!("alchemy/dev/room/{room}/{cap}/");
+        assert_eq!(input_bus_key(&p), crate::input_key(room, cap));
+        assert_eq!(frame_bus_key(&p), crate::frame_key(room, cap));
+        assert_eq!(
+            frame_cell_bus_key(&p, 0, 0, 0),
+            crate::frame_cell_key(room, cap, 0, 0, 0)
+        );
+        assert_eq!(snapshot_bus_key(&p), crate::snapshot_key(room, cap));
+    }
+
+    #[test]
+    fn input_rejects_oversized_like_audio() {
+        assert!(matches!(
+            required_carriage(KIND_INPUT, 2000, 1200),
+            Err(CarriageError::DatagramTooLarge { .. })
+        ));
+        assert_eq!(
+            required_carriage(KIND_INPUT, 100, 1200).unwrap(),
+            Carriage::Datagram
+        );
+    }
+
+    #[test]
+    fn snapshot_query_is_control_stream_only() {
+        assert_eq!(
+            required_carriage(KIND_SNAPSHOT_QUERY, 0, 1200).unwrap(),
+            Carriage::ControlStream
+        );
+        assert_eq!(
+            assert_inbound_carriage(KIND_SNAPSHOT_QUERY, 0, 1200, Carriage::Datagram),
+            Err(CarriageError::CarriageMismatch)
+        );
+    }
+
+    #[test]
     fn space_frame_roundtrip() {
         let enc = encode_space_frame(KIND_ECHO_CONTROL, b"ping").unwrap();
         let (k, p) = decode_space_frame(&enc).unwrap();
@@ -427,6 +510,8 @@ mod tests {
         assert_eq!(KIND_EDIT, 0x0011);
         assert_eq!(KIND_FRAME_DELTA, 0x0012);
         assert_eq!(KIND_AUDIO, 0x0013);
+        assert_eq!(KIND_INPUT, 0x0014);
+        assert_eq!(KIND_SNAPSHOT_QUERY, 0x0015);
         assert_eq!(KIND_ECHO_CONTROL, 0x00E0);
         assert_eq!(KIND_ECHO_DATAGRAM, 0x00E1);
         assert_eq!(SPACE_FRAME_HEADER_BYTES, 6);

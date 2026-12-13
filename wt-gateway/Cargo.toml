@@ -3,7 +3,7 @@ name = "alchemy-wt-gateway"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "WebTransport Gateway: 1-RTT auth + co-located zenohd Echo (x0156 / x0158)"
+description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join (x0156 / x0158 / x015a)"
 
 [lib]
 name = "alchemy_wt_gateway"
@@ -33,6 +33,10 @@ required-features = ["vector-harness"]
 
 [[test]]
 name = "zenoh_echo_harness"
+required-features = ["vector-harness"]
+
+[[test]]
+name = "narrow_join_harness"
 required-features = ["vector-harness"]
 
 [lints]

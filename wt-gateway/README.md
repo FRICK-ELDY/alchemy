@@ -1,6 +1,6 @@
-# alchemy-wt-gateway (x0156 / x0158)
+# alchemy-wt-gateway (x0156 / x0158 / x015a)
 
-WebTransport Gateway (Apache-2.0): **1-RTT auth** plus **co-located zenohd Echo**.
+WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, and **narrow join** (`input` / `frame` / `snapshot`).
 
 ## Deployment (D3d) — required
 
@@ -24,6 +24,8 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
   OpenSSL CLI) → optional mTLS open to zenohd
 - Echo: [`alchemy_protocol::space_transport`](../protocol/src/space_transport.rs) kinds — **control
   Stream** and **Datagram** lanes stay distinct; foreign `room_id` / `wire_cap` keys are denied
+- Narrow join (x015a): `KIND_INPUT` → `{prefix}input`; subscribed `{prefix}frame` or one
+  `frame/cell/…` → `KIND_FRAME_DELTA`; `KIND_SNAPSHOT_QUERY` → `{prefix}snapshot` query
 - Host generation change does **not** close WT (D14)
 - Origin allowlist; Cookie WT auth not implemented
 
@@ -31,7 +33,7 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 
 - Live `wtransport` server binary / browser E2E
 - CDN edge / remote PoP deployment
-- Production Intent/Frame (x015a); lease renewal (x015d)
+- Full Moore Interest, voice, edit bus; lease renewal (x015d)
 
 ## Environment
 
@@ -50,6 +52,8 @@ cd wt-gateway
 cargo test --features vector-harness
 cargo deny check
 ```
+
+Narrow join harness: `cargo test --features vector-harness narrow_join_harness`.
 
 Live mTLS smoke (ignored by default): set `ZENOH_CONNECT`, `ZENOH_TLS_CONNECT_CERT`,
 `ZENOH_TLS_CONNECT_KEY`, `ALCHEMY_ALLOWED_PREFIX`, then

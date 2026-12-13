@@ -11,7 +11,7 @@
 | `protocol/` | Protobuf・Rust ワイヤクレート・Port 用バイナリ | Apache-2.0 |
 | `relay-server/` | zenohd 用設定 | Apache-2.0 |
 | `relay-agent/` | Allocation Token / WT ticket（案 A′・x0157）検証・短命 mTLS 証明書発行 | Apache-2.0 |
-| `wt-gateway/` | WebTransport Gateway 認証骨格（1-RTT ticket・T1・P2 prefix・x0156） | Apache-2.0 |
+| `wt-gateway/` | WebTransport Gateway（1-RTT 認証・Echo・狭い join x0156/x0158/x015a） | Apache-2.0 |
 | `auth-server/` | 認証・社交・JWKS | MPL-2.0 |
 | `assets-server/` | CAS・Drive・VCS・SpawnTicket | MPL-2.0 |
 | `world-server/` | 部屋の管理・Room Token・Verifier フック・モデレーション | MPL-2.0 |

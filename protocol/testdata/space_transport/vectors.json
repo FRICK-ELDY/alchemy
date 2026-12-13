@@ -170,6 +170,64 @@
       "reason": "datagram_too_large"
     },
     {
+      "id": "input_on_datagram",
+      "kind": 20,
+      "payload_len": 64,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "datagram"
+    },
+    {
+      "id": "input_exact_max_datagram",
+      "kind": 20,
+      "payload_len": 1194,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "datagram"
+    },
+    {
+      "id": "input_one_over_max_reject",
+      "kind": 20,
+      "payload_len": 1195,
+      "max_datagram": 1200,
+      "expect": "reject",
+      "reason": "datagram_too_large"
+    },
+    {
+      "id": "input_on_control_mismatch",
+      "kind": 20,
+      "payload_len": 64,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "input_oversized_reject",
+      "kind": 20,
+      "payload_len": 2000,
+      "max_datagram": 1200,
+      "expect": "reject",
+      "reason": "datagram_too_large"
+    },
+    {
+      "id": "snapshot_query_on_control_stream",
+      "kind": 21,
+      "payload_len": 0,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "snapshot_query_on_datagram_mismatch",
+      "kind": 21,
+      "payload_len": 0,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
       "id": "echo_control_on_datagram_mismatch",
       "kind": 224,
       "payload_len": 4,

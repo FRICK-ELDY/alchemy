@@ -27,8 +27,8 @@
 //!   bump** pin — JWT claims, not peer protobuf; signature stays with world JWKS).
 //! - [`wt_control`] WebTransport Gateway control framing / close codes / P2 prefix / `protocols`
 //!   (x0156; **does not bump** pin — not peer protobuf).
-//! - [`space_transport`] SpaceTransport kind → carriage (D11) + Echo harness keys (x0158 / x0159;
-//!   **does not bump** pin — WT framing, not peer protobuf).
+//! - [`space_transport`] SpaceTransport kind → carriage (D11) + Echo / narrow-join keys
+//!   (x0158 / x0159 / x015a; **does not bump** pin — WT framing, not peer protobuf).
 //! - [`generation_gate`] monotonic `(host_generation, revision)` (x003a).
 //! - [`decode_limits`] class-specific pre/post decode ceilings (x003b; **does not bump** pin —
 //!   local validation, wire-compatible with x003a peers).
@@ -61,8 +61,8 @@
 //!   (checkpoints cover only spans whose frames all arrived).
 //! - WT ticket JWT signature / lease renewal (x0155 ships claim vectors only).
 //! - Live `wtransport` bind (x0156/x0158 runtime is `wt-gateway/`; this crate is the wire SSoT).
-//! - Live WebTransport sockets in wasm (x015a); client-core executes carriage via `wt_space` (x0159).
-//!   Gateway Echo I/O remains `wt-gateway/` (x0158).
+//! - Live WebTransport sockets in the browser (follow-up after x015a harness); client-core
+//!   executes carriage via `wt_space` (x0159). Gateway Echo / narrow-join I/O is `wt-gateway/`.
 
 #![forbid(unsafe_code)]
 

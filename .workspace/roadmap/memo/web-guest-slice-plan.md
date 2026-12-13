@@ -3,7 +3,7 @@
 * **種別**: `memo/` 実装分割（正本は各 [`../slices/x0155`…](../slices/)）
 * **日付**: 2026-12-13（改訂: 連合再判定・protocol 正本・出荷順・**x015a–x015e renumber**）
 * **親設計**: [`web-guest-transport-auth-design.md`](web-guest-transport-auth-design.md)
-* **状態**: 全スライス `planned`（Issue 起票・着手前）
+* **状態**: x0155–x0159 `done`；**x015a** は方針 A（ハーネス縦切り・ライブ WT は後続 B）で着手。x015b–x015e は `planned`
 
 ---
 
@@ -15,7 +15,7 @@
 | **protocol 正本** | ticket ベクタ・制御フレーム・kind／`protocols`／close code は **`protocol/`**。新規は protocol 先行 |
 | **適合** | x0156 / x0157 / x0158 / x0159 は **同じ protocol ベクタ**を参照（クレート内コピー禁止） |
 | **Echo** | x0158 は protocol ハーネス往復必須（単一 Reliable 寄せは不合格） |
-| **x015a** | 完了条件を狭く: S0→ticket→WT→**Intent 1 + frame/cell 受信 1 + snapshot 1** |
+| **x015a** | 完了条件を狭く: S0→ticket→WT→**Intent 1 + frame/cell 受信 1 + snapshot 1**。**方針 A**: ハーネス＋ソケット無しシェルで固定。ライブ `wtransport`/ブラウザ E2E は薄い **B** |
 | **出荷門順** | **x015b → x015c（Kick）→ x015d（リース）→ x015e（CSP）**（ID 順＝出荷順） |
 
 W1（オフライン Dash）は [`../web_surface_plan.md`](../web_surface_plan.md) 側。本鎖と**並行可・依存なし**。
@@ -71,7 +71,7 @@ flowchart TB
 | x0157 | `relay-agent` allocate（案 A′）。**同一ベクタ**で否定系 |
 | x0158 | Gateway + zenohd 結線。**protocol 消費者ハーネス**で往復 |
 | x0159 | `client-core` / wasm adapter（**protocol 定義の実行**。描画入室は次） |
-| x015a | wasm 配布シェル + **狭い** Join 縦切り |
+| x015a | `client/web-guest` S0 シェル + Gateway `NarrowJoinBridge`（**狭い** Join）。ライブ WT は後続 B |
 | x015b | Browser locks + HB UX |
 | x015c | world→Gateway revoke（**リースより先**） |
 | x015d | world/Gateway/Browser リース |

@@ -1,4 +1,4 @@
-# x0158 / x0159 SpaceTransport kind → carriage
+# x0158 / x0159 / x015a SpaceTransport kind → carriage
 
 SSoT for post-auth WebTransport **kind** numbers and D11 carriage rules
 (design §5.1 / D11 / D19). Implemented in Rust: `alchemy_protocol::space_transport`.
@@ -13,6 +13,8 @@ copy into other crates.
 | `edit` | `0x0011` | Separate Reliable Stream (not control) |
 | `frame_delta` | `0x0012` | Datagram if **wire** ≤ maxDatagramSize; else **one** uni Stream (never split) |
 | `audio` | `0x0013` | Datagram only (wire ≤ maxDatagramSize; **no** uni fallback) |
+| `input` (x015a Intent) | `0x0014` | Datagram only (wire ≤ maxDatagramSize; **no** uni fallback) |
+| `snapshot_query` (x015a) | `0x0015` | Control Stream only |
 | `echo_control` (harness) | `0x00E0` | Control Stream only |
 | `echo_datagram` (harness) | `0x00E1` | Datagram only (oversized → reject; **no** uni fallback) |
 
@@ -38,5 +40,14 @@ Echo Zenoh key suffixes under P2 `allowed_prefix`:
 |:---|:---|
 | control | `echo/control` |
 | datagram | `echo/datagram` |
+
+Narrow-join Zenoh key suffixes (x015a; same room bus as native):
+
+| Kind / role | Suffix |
+|:---|:---|
+| `input` put | `input` |
+| `frame_delta` sub (room) | `frame` |
+| `frame_delta` sub (one cell) | `frame/cell/{cx}_{cy}_{cz}` |
+| `snapshot_query` | `snapshot` |
 
 `maxDatagramSize` is path-negotiated — do not hard-code a Gateway MTU as the contract.

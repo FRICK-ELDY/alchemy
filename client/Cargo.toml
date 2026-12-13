@@ -4,6 +4,7 @@ members = [
     "host-server",
     "app",
     "client-core",
+    "web-guest",
     "shared-sim",
     "e2e-probe",
     "zenoh-connect",
