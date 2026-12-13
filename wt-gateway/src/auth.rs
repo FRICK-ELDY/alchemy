@@ -7,6 +7,7 @@ use alchemy_protocol::wt_control::{
     decode_auth_ticket_frame, negotiate_protocols, NegotiatedProtocols, WtCloseCode,
     AUTH_DEADLINE_MS,
 };
+#[cfg(feature = "vector-harness")]
 use serde_json::Value;
 
 use crate::allocate::{AllocateClient, AllocateRequest, AllocateResponse};

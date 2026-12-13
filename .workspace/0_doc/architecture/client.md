@@ -11,7 +11,7 @@
 |:---|:---|
 | `client/Cargo.toml` | workspace 根（将来 submodule の根） |
 | `client/app` | 画面プロセス（パッケージ名 `client`） |
-| `client/client-core` | プラットフォーム非依存の編集・マテリアル・Gizmo 幾何コア等（`alchemy-client-core`・S21/S27/P2-1） |
+| `client/client-core` | プラットフォーム非依存の編集・マテリアル・Gizmo 幾何コア等（`alchemy-client-core`・S21/S27/P2-1）。**x0159:** `wt_space` が [`protocol/space_transport`](../../../protocol/src/space_transport.rs) / `wt_control` の**実行 API**（kind→carriage・`protocols`・`PathLimits`・Datagram 黙殺検出・gap→`…/snapshot` 契約；Web 専用 kind 禁止） |
 | `client/voice-bus` | 本番音声ゲート・送受信・ミックス（`alchemy-voice-bus`・x0151；GUI と `voice-e2e-probe` が共有） |
 | `client/voice-e2e-probe` | Hermetic WAN／負荷プローブ（x0154・合成フレーム） |
 | `client/app/src/system_ui/` | 個人 DashRoot + 公式 Facet（OpenXR / Room を知らない）。`UiAction` を出すだけ（x00d0）。`DashState` は資格情報・接続編集（`ConnectionEdit`）と入室・セッション進行（`RoomSession`）を型で分離（P2-1 / W5） |

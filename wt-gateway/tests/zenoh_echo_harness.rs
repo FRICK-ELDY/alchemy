@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use alchemy_protocol::space_transport::{
-    encode_space_frame, CarriageError, KIND_ECHO_CONTROL, KIND_ECHO_DATAGRAM, KIND_FRAME_DELTA,
+    assert_shared_carriage_vectors, encode_space_frame, CarriageError, KIND_ECHO_CONTROL,
+    KIND_ECHO_DATAGRAM, KIND_FRAME_DELTA,
 };
 use alchemy_protocol::wt_control::WT_PROTOCOL_PIN;
 use alchemy_protocol::wt_ticket::{load_shared_vectors, VECTOR_NOW_UNIX};
@@ -17,6 +18,12 @@ use alchemy_wt_gateway::{
     ClaimsTicketVerifier, ConnectionId, EchoBridge, GatewayConfig, InMemoryRoomBus, PathLimits,
     RecordingAllocate, RoomBus,
 };
+
+#[test]
+fn space_transport_shared_carriage_vectors() {
+    // D19: Gateway consumes protocol vectors — no local carriage JSON copy.
+    assert_shared_carriage_vectors();
+}
 
 fn gateway() -> AuthGateway<ClaimsTicketVerifier, RecordingAllocate> {
     let mut g = AuthGateway::new(

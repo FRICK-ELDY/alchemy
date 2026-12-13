@@ -1,7 +1,15 @@
-//! Platform-independent spatial transport abstraction (S21).
+//! Platform-independent spatial transport abstraction (S21 / x0159).
 //!
-//! Native `client/app` implements this over Zenoh; future Web clients implement it
-//! over WebTransport / WebSocket gateway bridges without altering core state machines.
+//! Native `client/app` implements this over Zenoh; Web clients implement it over a
+//! WebTransport Gateway bridge without altering core state machines.
+//!
+//! # Interest / gap → snapshot (D13 · native x0024 / x00c6)
+//! - Subscribe Moore / Interest cell keys as today on native.
+//! - On Datagram seq gap or Interest enter, call [`SpaceTransport::query`] with
+//!   [`crate::wt_space::snapshot_key`] (`{allowed_prefix}snapshot`) — same Room
+//!   snapshot queryable; do not invent Gateway-only AoI or assets-hosted live snapshot.
+//! - WT kind → Stream/Datagram carriage is **not** this trait; see [`crate::wt_space`]
+//!   (protocol execution API).
 
 use core::fmt;
 

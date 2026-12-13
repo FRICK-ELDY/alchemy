@@ -40,12 +40,13 @@ mod session;
 mod ticket;
 mod zenoh_open;
 
+pub use alchemy_protocol::space_transport::PathLimits;
 pub use allocate::{
     AllocateClient, AllocateRequest, AllocateResponse, GuestIdentity, RecordingAllocate,
 };
 pub use auth::{AuthEvent, AuthGateway, AuthOutcome, GatewayConfig, PreAuthAction};
 pub use bind::bind_zenoh_echo;
-pub use bridge::{try_put_key, BridgeEvent, BridgeOutcome, BridgeReject, EchoBridge, PathLimits};
+pub use bridge::{try_put_key, BridgeEvent, BridgeOutcome, BridgeReject, EchoBridge};
 pub use http_allocate::{HttpAllocateError, HttpWtAllocate};
 pub use metrics::AuthMetrics;
 pub use origin::OriginAllowlist;
