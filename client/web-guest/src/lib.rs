@@ -23,11 +23,11 @@
 //!   [`static/public/`](../static/public/) (shell demo: `?diag=`).
 //!
 //! # Non-guarantees
-//! - Live `fetch` / WebTransport / `navigator.locks` bindings (inject [`HttpClient`] /
-//!   [`RoomTabLock`]; browser adapters are follow-ups).
+//! - Native `fetch` / `navigator.locks` browser bindings (inject [`HttpClient`] /
+//!   [`RoomTabLock`]; shell.js owns the live WT demo path).
 //! - Live renew timer loop (caller schedules using [`lease::RENEW_HINT_SECS`]).
 //! - Re-entrant room-lock `try_acquire` while already holding (release first).
-//! - Wiring close events from a live WT stack into the shell (demo uses `?diag=`).
+//! - Production JWKS ticket mint in the static shell (demo ticket is operator-supplied).
 //! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host.
 //! - `aud` <-> `wt_endpoint` drift UI (caller may compare strings from [`WtConnectMaterial`]).
 //! - Server T1 reimplementation (wt-gateway x0156).
@@ -36,6 +36,7 @@
 
 mod diagnostics;
 mod lease;
+mod live_join;
 mod session_bounds;
 
 pub use diagnostics::{
@@ -44,6 +45,10 @@ pub use diagnostics::{
 pub use lease::{
     build_lease_renew_frame, decode_lease_renew_ack_payload, LeaseDenyReason, LeaseRenewAck,
     KIND_LEASE_RENEW, KIND_LEASE_RENEW_ACK, LEASE_ACK_DENIED, LEASE_ACK_OK, RENEW_HINT_SECS,
+};
+pub use live_join::{
+    decode_inbound_space_frame, encode_connect_ticket_frame, encode_intent_datagram,
+    encode_snapshot_query, is_frame_delta, is_snapshot_reply, live_protocol_offer,
 };
 pub use session_bounds::{
     poll_wait_acquire, reason_from_close_code, reason_from_close_code_name, room_lock_name,

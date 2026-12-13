@@ -1,10 +1,14 @@
 /**
- * x015e public-edge shell demo (CSP: external script only).
+ * x015e public-edge shell + x015f live WebTransport demo (CSP: external script only).
  *
  * Demo query (localhost / 127.0.0.1 / ::1, or explicit ?demo=1):
  *   ?diag=protocol_mismatch  → reload CTA (completion condition 2)
  *   ?diag=udp_unreachable    → UDP/443 unavailable message (condition 3)
  *   ?diag=auth_failed        → ticket reject copy
+ *
+ * Live join (x015f; localhost / demo only):
+ *   ?live=1&wt=https://127.0.0.1:PORT/wt&ticket=JWT&certhash=BASE64URL_SHA256
+ *   Optional: &origin=https://app.example (defaults to location.origin)
  *
  * Machine keys match protocol WtCloseCode::as_str (plus client-local udp_unreachable).
  * Keep MESSAGES keys in lockstep with alchemy_web_guest::PublicEdgeReason::as_str
@@ -64,6 +68,12 @@
     protocol_mismatch: true,
   });
 
+  var WT_PROTOCOL_PIN = "alchemy-wt/1";
+  var KIND_AUTH_TICKET = 0x0001;
+  var KIND_INPUT = 0x0014;
+  var KIND_FRAME_DELTA = 0x0012;
+  var KIND_SNAPSHOT_QUERY = 0x0015;
+
   function param(name) {
     try {
       return new URLSearchParams(window.location.search).get(name);
@@ -81,6 +91,13 @@
     return param("demo") === "1";
   }
 
+  function setStatus(text) {
+    var status = document.getElementById("status");
+    if (status) {
+      status.textContent = text;
+    }
+  }
+
   function showDiag(key) {
     if (typeof key !== "string" || !Object.prototype.hasOwnProperty.call(MESSAGES, key)) {
       return;
@@ -88,16 +105,183 @@
     var msg = MESSAGES[key];
     var diag = document.getElementById("diag");
     var hint = document.getElementById("reload-hint");
-    var status = document.getElementById("status");
     if (diag) {
       diag.hidden = false;
       diag.textContent = msg;
     }
-    if (status) {
-      status.textContent = "Diagnostic: " + key;
-    }
+    setStatus("Diagnostic: " + key);
     if (hint && Object.prototype.hasOwnProperty.call(RELOAD_KEYS, key) && RELOAD_KEYS[key]) {
       hint.hidden = false;
+    }
+  }
+
+  function encodeBe16(n) {
+    return new Uint8Array([(n >>> 8) & 0xff, n & 0xff]);
+  }
+
+  function encodeBe32(n) {
+    return new Uint8Array([
+      (n >>> 24) & 0xff,
+      (n >>> 16) & 0xff,
+      (n >>> 8) & 0xff,
+      n & 0xff,
+    ]);
+  }
+
+  function concatBytes(parts) {
+    var total = 0;
+    var i;
+    for (i = 0; i < parts.length; i++) {
+      total += parts[i].length;
+    }
+    var out = new Uint8Array(total);
+    var off = 0;
+    for (i = 0; i < parts.length; i++) {
+      out.set(parts[i], off);
+      off += parts[i].length;
+    }
+    return out;
+  }
+
+  function encodeSpaceFrame(kind, payloadBytes) {
+    return concatBytes([
+      encodeBe16(kind),
+      encodeBe32(payloadBytes.length),
+      payloadBytes,
+    ]);
+  }
+
+  function decodeSpaceFrame(buf) {
+    if (buf.byteLength < 6) {
+      throw new Error("truncated frame");
+    }
+    var view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    var kind = view.getUint16(0);
+    var len = view.getUint32(2);
+    if (6 + len !== buf.byteLength) {
+      throw new Error("frame length mismatch");
+    }
+    return { kind: kind, payload: buf.subarray(6) };
+  }
+
+  function base64UrlToBytes(s) {
+    var b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) {
+      b64 += "=";
+    }
+    var bin = atob(b64);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function utf8Bytes(str) {
+    return new TextEncoder().encode(str);
+  }
+
+  async function runLiveJoin() {
+    if (typeof WebTransport === "undefined") {
+      showDiag("udp_unreachable");
+      return;
+    }
+    var wtUrl = param("wt");
+    var ticket = param("ticket");
+    var certhash = param("certhash");
+    if (!wtUrl || !ticket || !certhash) {
+      setStatus(
+        "Live join needs ?live=1&wt=…&ticket=…&certhash=… (see static/README.md)."
+      );
+      return;
+    }
+
+    setStatus("Connecting WebTransport…");
+    var hashBytes = base64UrlToBytes(certhash);
+    var transport;
+    try {
+      transport = new WebTransport(wtUrl, {
+        protocols: [WT_PROTOCOL_PIN],
+        serverCertificateHashes: [
+          {
+            algorithm: "sha-256",
+            value: hashBytes.buffer.slice(
+              hashBytes.byteOffset,
+              hashBytes.byteOffset + hashBytes.byteLength
+            ),
+          },
+        ],
+      });
+      await transport.ready;
+    } catch (err) {
+      showDiag("udp_unreachable");
+      return;
+    }
+
+    try {
+      var stream = await transport.createBidirectionalStream();
+      var writer = stream.writable.getWriter();
+      var reader = stream.readable.getReader();
+      var ticketFrame = encodeSpaceFrame(KIND_AUTH_TICKET, utf8Bytes(ticket));
+      await writer.write(ticketFrame);
+      // Wait briefly for Gateway auth before Intent / snapshot (pre-auth Datagram is discarded).
+      await new Promise(function (resolve) {
+        setTimeout(resolve, 100);
+      });
+
+      var intent = encodeSpaceFrame(KIND_INPUT, utf8Bytes("browser-intent-1"));
+      await transport.datagrams.writable.getWriter().write(intent);
+
+      var snap = encodeSpaceFrame(KIND_SNAPSHOT_QUERY, new Uint8Array(0));
+      await writer.write(snap);
+
+      var sawFrame = false;
+      var sawSnap = false;
+      var deadline = Date.now() + 5000;
+      var dgramReader = transport.datagrams.readable.getReader();
+
+      while (Date.now() < deadline && (!sawFrame || !sawSnap)) {
+        var dgramWait = dgramReader.read().then(function (r) {
+          return { kind: "dgram", r: r };
+        });
+        var ctrlWait = reader.read().then(function (r) {
+          return { kind: "ctrl", r: r };
+        });
+        var timed = new Promise(function (resolve) {
+          setTimeout(function () {
+            resolve({ kind: "tick" });
+          }, 50);
+        });
+        var next = await Promise.race([dgramWait, ctrlWait, timed]);
+        if (next.kind === "tick") {
+          continue;
+        }
+        if (next.r.done) {
+          break;
+        }
+        var decoded = decodeSpaceFrame(new Uint8Array(next.r.value));
+        if (next.kind === "dgram" && decoded.kind === KIND_FRAME_DELTA) {
+          sawFrame = true;
+        }
+        if (next.kind === "ctrl" && decoded.kind === KIND_SNAPSHOT_QUERY) {
+          sawSnap = true;
+        }
+      }
+
+      if (sawFrame && sawSnap) {
+        setStatus("Live join OK: intent sent; frame_delta + snapshot received.");
+      } else {
+        setStatus(
+          "Live join partial (frame=" +
+            sawFrame +
+            " snapshot=" +
+            sawSnap +
+            "). Host must put frame/snapshot on the room bus."
+        );
+      }
+      transport.close();
+    } catch (err) {
+      showDiag("auth_failed");
     }
   }
 
@@ -114,5 +298,9 @@
   var key = param("diag");
   if (key) {
     showDiag(key);
+    return;
+  }
+  if (param("live") === "1") {
+    runLiveJoin();
   }
 })();

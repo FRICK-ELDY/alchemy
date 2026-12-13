@@ -336,8 +336,13 @@ jobs:
           manifest-path: wt-gateway/Cargo.toml
           command: check
       - run: cargo fmt --all -- --check
+      # Default (no live-wt) stays the harness-shaped artifact.
       - run: cargo clippy --all-targets --features vector-harness -- -D warnings
-      - run: cargo build --features vector-harness
       - run: cargo test --features vector-harness
+        env:
+          OPENSSL_BIN: openssl
+      # x015f thin B: live wtransport accept loop.
+      - run: cargo clippy --all-targets --features vector-harness,live-wt -- -D warnings
+      - run: cargo test --features vector-harness,live-wt
         env:
           OPENSSL_BIN: openssl

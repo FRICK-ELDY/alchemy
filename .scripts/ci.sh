@@ -68,6 +68,9 @@ run_wt_gateway() {
   fi
   step "wt-gateway cargo build" cargo build --features vector-harness
   step "wt-gateway cargo test" cargo test --features vector-harness
+  # x015f thin B: live wtransport (parity with rust-ci wt-gateway-check).
+  step "wt-gateway cargo clippy live-wt" cargo clippy --all-targets --features vector-harness,live-wt -- -D warnings
+  step "wt-gateway cargo test live-wt" cargo test --features vector-harness,live-wt
   popd >/dev/null
 }
 

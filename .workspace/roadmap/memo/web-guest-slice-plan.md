@@ -3,7 +3,7 @@
 * **種別**: `memo/` 実装分割（正本は各 [`../slices/x0155`…](../slices/)）
 * **日付**: 2026-12-13（改訂: 連合再判定・protocol 正本・出荷順・**x015a–x015e renumber**）
 * **親設計**: [`web-guest-transport-auth-design.md`](web-guest-transport-auth-design.md)
-* **状態**: x0155–x015e `done`
+* **状態**: x0155–x015e `done` · **x015f（薄い B）** `done`
 
 ---
 
@@ -15,8 +15,8 @@
 | **protocol 正本** | ticket ベクタ・制御フレーム・kind／`protocols`／close code は **`protocol/`**。新規は protocol 先行 |
 | **適合** | x0156 / x0157 / x0158 / x0159 は **同じ protocol ベクタ**を参照（クレート内コピー禁止） |
 | **Echo** | x0158 は protocol ハーネス往復必須（単一 Reliable 寄せは不合格） |
-| **x015a** | 完了条件を狭く: S0→ticket→WT→**Intent 1 + frame/cell 受信 1 + snapshot 1**。**方針 A**: ハーネス＋ソケット無しシェルで固定。ライブ `wtransport`/ブラウザ E2E は薄い **B** |
-| **出荷門順** | **x015b → x015c（Kick）→ x015d（リース）→ x015e（CSP）**（ID 順＝出荷順） |
+| **x015a** | 完了条件を狭く: S0→ticket→WT→**Intent 1 + frame/cell 受信 1 + snapshot 1**。**方針 A**: ハーネス＋ソケット無しシェルで固定。ライブ `wtransport`/ブラウザ E2E は薄い **B**（**x015f**） |
+| **出荷門順** | **x015b → x015c（Kick）→ x015d（リース）→ x015e（CSP）**（ID 順＝出荷順）。薄い B は門後の **x015f** |
 
 W1（オフライン Dash）は [`../web_surface_plan.md`](../web_surface_plan.md) 側。本鎖と**並行可・依存なし**。
 
@@ -50,6 +50,8 @@ flowchart TB
   x015a --> x015c["x015c Kick 即時"]
   x015c --> x015d["x015d リース更新"]
   x015a --> x015e["x015e 公開入口"]
+  x015a --> x015f["x015f 薄い B<br/>ライブ WT"]
+  x015e --> x015f
 ```
 
 | 波 | スライス | 目的 | 公開前必須 |
@@ -59,6 +61,7 @@ flowchart TB
 | **B 中継** | [x0158](../slices/x0158-wt-gateway-zenoh-echo.md) | mTLS + Stream/Datagram Echo（**§5.1 ハーネス**） | — |
 | **C クライアント** | [x0159](../slices/x0159-web-space-transport-contract.md) · [x015a](../slices/x015a-web-guest-minimal-join.md) · [x015b](../slices/x015b-web-guest-session-bounds.md) | protocol 上の契約・狭い入室・二重タブ | — |
 | **D 出荷門** | [x015c](../slices/x015c-web-gateway-kick-revoke.md) · [x015d](../slices/x015d-web-guest-lease-renewal.md) · [x015e](../slices/x015e-web-guest-public-edge.md) | **Kick → リース → CSP/UDP** | **はい** |
+| **E ライブ** | [x015f](../slices/x015f-web-guest-live-wt.md) | **薄い B**: `wtransport` + ブラウザ WebTransport | デモ必須・公開は門済前提 |
 
 ---
 
@@ -76,8 +79,9 @@ flowchart TB
 | x015c | world→Gateway revoke（**リースより先**） |
 | x015d | world/Gateway/Browser リース |
 | x015e | 静的ホストヘッダ・診断 UI（close code 表は protocol 参照） |
+| x015f | `wt-gateway` feature `live-wt`（`wtransport`+`tokio`）+ `web-guest` framing / `shell.js` ライブ導線 |
 
-新規依存（`wtransport` 等）は **着手前に人承認**（guardrails）。
+新規依存（`wtransport` 等）は **着手前に人承認**（guardrails）。**x015f: `wtransport` 人承認 2026-12-13**（runtime `tokio` 同梱注記）。
 
 **暗黙依存（CI の hard でなくてよい）:** x015d は x0155 の `renewable_until` claim。x015c は x0156 の session マップ。x0158 は x0159 と同波で framing を食い違わせない（ハーネスで固定）。
 
