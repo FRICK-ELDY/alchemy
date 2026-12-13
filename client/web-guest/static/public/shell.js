@@ -1,5 +1,5 @@
 /**
- * x015e public-edge shell + x015f live WebTransport demo (CSP: external script only).
+ * x015e public-edge shell + x015f/x0160 live WebTransport demo (CSP: external script only).
  *
  * Demo query (localhost / 127.0.0.1 / ::1, or explicit ?demo=1):
  *   ?diag=protocol_mismatch  → reload CTA (completion condition 2)
@@ -181,6 +181,52 @@
     return new TextEncoder().encode(str);
   }
 
+  /**
+   * Read frames from one stream until `wantKind` or `deadlineMs`.
+   * Only one outstanding reader.read() — never race two reads on the same stream.
+   */
+  function waitForKind(reader, wantKind, deadlineMs) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (!done) {
+          done = true;
+          resolve(false);
+        }
+      }, Math.max(0, deadlineMs - Date.now()));
+
+      (async function () {
+        try {
+          while (!done) {
+            var chunk = await reader.read();
+            if (done) {
+              return;
+            }
+            if (chunk.done) {
+              done = true;
+              clearTimeout(timer);
+              resolve(false);
+              return;
+            }
+            var decoded = decodeSpaceFrame(new Uint8Array(chunk.value));
+            if (decoded.kind === wantKind) {
+              done = true;
+              clearTimeout(timer);
+              resolve(true);
+              return;
+            }
+          }
+        } catch (_) {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve(false);
+          }
+        }
+      })();
+    });
+  }
+
   async function runLiveJoin() {
     if (typeof WebTransport === "undefined") {
       showDiag("udp_unreachable");
@@ -214,7 +260,17 @@
       });
       await transport.ready;
     } catch (err) {
-      showDiag("udp_unreachable");
+      var detail = String(err && err.message ? err.message : err);
+      setStatus(
+        "WebTransport connect failed (UDP/QUIC, cert hash, or Gateway rejected protocols/Origin). See console. " +
+          detail
+      );
+      // Prefer protocol_mismatch copy when the message hints at it; else UDP.
+      if (/protocol|mismatch|403|forbidden/i.test(detail)) {
+        showDiag("protocol_mismatch");
+      } else {
+        showDiag("udp_unreachable");
+      }
       return;
     }
 
@@ -224,49 +280,28 @@
       var reader = stream.readable.getReader();
       var ticketFrame = encodeSpaceFrame(KIND_AUTH_TICKET, utf8Bytes(ticket));
       await writer.write(ticketFrame);
+      setStatus("Ticket sent; waiting for auth…");
       // Wait briefly for Gateway auth before Intent / snapshot (pre-auth Datagram is discarded).
       await new Promise(function (resolve) {
-        setTimeout(resolve, 100);
+        setTimeout(resolve, 200);
       });
 
       var intent = encodeSpaceFrame(KIND_INPUT, utf8Bytes("browser-intent-1"));
       await transport.datagrams.writable.getWriter().write(intent);
+      setStatus("Intent sent; requesting snapshot…");
 
       var snap = encodeSpaceFrame(KIND_SNAPSHOT_QUERY, new Uint8Array(0));
       await writer.write(snap);
 
-      var sawFrame = false;
-      var sawSnap = false;
+      // Different streams may be waited in parallel; never race two .read() on one stream.
       var deadline = Date.now() + 5000;
       var dgramReader = transport.datagrams.readable.getReader();
-
-      while (Date.now() < deadline && (!sawFrame || !sawSnap)) {
-        var dgramWait = dgramReader.read().then(function (r) {
-          return { kind: "dgram", r: r };
-        });
-        var ctrlWait = reader.read().then(function (r) {
-          return { kind: "ctrl", r: r };
-        });
-        var timed = new Promise(function (resolve) {
-          setTimeout(function () {
-            resolve({ kind: "tick" });
-          }, 50);
-        });
-        var next = await Promise.race([dgramWait, ctrlWait, timed]);
-        if (next.kind === "tick") {
-          continue;
-        }
-        if (next.r.done) {
-          break;
-        }
-        var decoded = decodeSpaceFrame(new Uint8Array(next.r.value));
-        if (next.kind === "dgram" && decoded.kind === KIND_FRAME_DELTA) {
-          sawFrame = true;
-        }
-        if (next.kind === "ctrl" && decoded.kind === KIND_SNAPSHOT_QUERY) {
-          sawSnap = true;
-        }
-      }
+      var settled = await Promise.all([
+        waitForKind(reader, KIND_SNAPSHOT_QUERY, deadline),
+        waitForKind(dgramReader, KIND_FRAME_DELTA, deadline),
+      ]);
+      var sawSnap = settled[0];
+      var sawFrame = settled[1];
 
       if (sawFrame && sawSnap) {
         setStatus("Live join OK: intent sent; frame_delta + snapshot received.");

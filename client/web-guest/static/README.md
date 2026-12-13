@@ -1,6 +1,6 @@
-# Web Guest 公開入口（x015e）+ ライブ WT デモ（x015f）
+# Web Guest 公開入口（x015e）+ ライブ WT デモ（x015f / x0160）
 
-静的シェルと応答ヘッダのテンプレ。x015f でブラウザ `WebTransport` ライブ入室デモを追加（localhost / `?demo=1`）。
+静的シェルと応答ヘッダのテンプレ。x015f でブラウザ `WebTransport` 契約、x0160 で**ローカル確認用デモ Gateway**を追加。
 
 ## 保証する / しない
 
@@ -8,17 +8,18 @@
 |:---|:---|
 | デプロイ木 `public/` に CSP（`wasm-unsafe-eval`）+ Trusted Types 方針名 `alchemy-web-guest`（**`default` 無し**；シェルは createHTML/Script/ScriptURL をすべて deny・sink 未使用で CSP が主防御） | 全 UGC / XSS の根絶；アダプタ実装後の TT ポリシー強度 |
 | HTML / `shell.js` は `Cache-Control: no-store`、ハッシュ付き成果物は **`/assets/*` のみ** immutable | `/assets/` 外に置いた wasm/JS のキャッシュ方針（ビルドは `/assets/<hash>.*` を出すこと） |
-| COOP `same-origin` + COEP `require-corp` | 第三者 CDN の CORP 自動付与；HSTS（Cloudflare / TLS 終端の責務） |
+| 本番向け [`Caddyfile.example`](Caddyfile.example) / `_headers` は COOP `same-origin` + COEP `require-corp` | 第三者 CDN の CORP 自動付与；HSTS（Cloudflare / TLS 終端の責務） |
 | 公式 Origin 集合の**雛形**を文書化（Gateway allowlist は運営が揃える） | 雛形と Gateway 設定の自動一致検査；正規化（大小・末尾 `/`・既定ポート） |
 | 診断キーは protocol `WtCloseCode::as_str`（+ クライアントローカル `udp_unreachable`）；シェルは localhost または `?demo=1` でのみ `?diag=` / `?live=` を表示 | 独自 close code 数値体系；`connect-src` の公式ホスト固定（出荷前に運営が `https:`/`wss:` を公式 Origin へ置換）；JS/Rust 文言のバイト一致（キー一致は CI） |
-| `?live=1` で `protocols: ['alchemy-wt/1']` + `serverCertificateHashes` による狭い入室デモ | 本番 JWKS ticket 自動発行・描画・フル Moore |
+| `?live=1` + デモ bin で狭い入室（Intent / frame / snapshot）をローカル確認できる | 本番 JWKS ticket・描画・フル Moore；デモ bin の公開配置 |
 
 ## レイアウト
 
 | パス | デプロイ対象 | 役割 |
 |:---|:---|:---|
 | [`public/`](public/) | **はい** | `index.html` / `shell.js` / `_headers` / `assets/` |
-| [`Caddyfile.example`](Caddyfile.example) | いいえ | Compose / ローカル検証 |
+| [`Caddyfile.example`](Caddyfile.example) | いいえ | 本番相当ヘッダ検証 |
+| [`Caddyfile.live-demo.example`](Caddyfile.live-demo.example) | いいえ | **ローカルライブ確認**（COEP 緩和） |
 | [`origins.official.example`](origins.official.example) | いいえ | 公式 Origin 雛形 |
 | 本 README | いいえ | 手順 |
 
@@ -53,30 +54,54 @@ curl -sI http://127.0.0.1:8080/index.html | tr -d '\r' | grep -i cache-control
 
 本番ホスト名では `?diag=` / `?live=` alone は無視（偽診断リンクの摩擦）。
 
-## ライブ WebTransport（x015f）
+## ブラウザでライブ入室を確認する（x0160・推奨）
 
-自動検証の正本は Gateway 側:
+**前提:** Chrome / Chromium。デモ Gateway は **Fixed JWT（任意 ticket）・InMemoryRoomBus・loopback のみ**。本番には出さない。
+
+### 端末 1 — デモ Gateway
+
+```powershell
+cd wt-gateway
+cargo run --features live-wt --bin alchemy-wt-gateway-demo
+```
+
+起動ログに `certhash` と **Open Chrome** 用の完全 URL が出る。コピーする。
+
+環境変数（任意）:
+
+| 変数 | 既定 | 意味 |
+|:---|:---|:---|
+| `WT_DEMO_BIND` | `127.0.0.1:4433` | 待受（loopback 以外は拒否） |
+| `WT_DEMO_SHELL_ORIGIN` | `http://127.0.0.1:8080` | Origin allowlist に入れるシェル Origin |
+
+### 端末 2 — 静的シェル（COEP 緩和版）
+
+```powershell
+# リポジトリ根から
+caddy run --config client/web-guest/static/Caddyfile.live-demo.example --adapter caddyfile
+```
+
+`Caddyfile.live-demo.example` は本番 `_headers` と違い **COEP を外し**、`connect-src` に `http:` を足している（クロスポート WT 用・ローカル専用）。
+
+### ブラウザ
+
+1. デモ Gateway が印字した URL を Chrome で開く（例）:
+
+```
+http://127.0.0.1:8080/?live=1&wt=https://127.0.0.1:4433/wt&ticket=demo.local.ticket&certhash=...
+```
+
+2. ページ本文が `Live join OK: intent sent; frame_delta + snapshot received.` になれば成功。
+
+**注意:** `ticket=` を URL に載せるのはローカルデモ専用。本番シェルではメモリ内 ticket のみ。
+
+## 自動検証（x015f 正本）
 
 ```powershell
 cd wt-gateway
 cargo test --features vector-harness,live-wt live_wt_intent
 ```
 
-ブラウザ手動（Chrome 系・UDP/443 到達可能なループバック）:
-
-1. feature `live-wt` の Gateway を自己署名で待受（統合テストと同型の `Identity::self_signed`）。
-2. 証明書 SHA-256 を **base64url（padding なし）** にした `certhash` を用意する。
-3. Origin allowlist にページ Origin（例: `http://127.0.0.1:8080`）を入れる。
-4. 静的シェルを開き:
-
-```
-http://127.0.0.1:8080/?live=1&wt=https://127.0.0.1:PORT/wt&ticket=HEADER.PAYLOAD.SIG&certhash=BASE64URL
-```
-
-**注意:** `ticket=` を URL に載せるのは**ローカルデモ専用**（履歴・Referer・アクセスログに残る）。本番シェルではメモリ内 ticket のみを使う。
-
-5. シェルは `alchemy-wt/1` で CONNECT → 制御 Stream に auth ticket →（短待機）Intent Datagram → snapshot 制御クエリ。frame/snapshot は Host（またはテストの `InMemoryRoomBus` put）側が載せる。認証前 Datagram は Gateway が破棄する。
-
 Rust 側の正本コピーは `alchemy_web_guest::{PublicEdgeReason, diagnose_*, encode_connect_ticket_frame, …}`（`WtCloseCode::ALL` 参照）。
 
-← [x015e](../../../.workspace/roadmap/slices/x015e-web-guest-public-edge.md) · [x015f](../../../.workspace/roadmap/slices/x015f-web-guest-live-wt.md)
+← [x015e](../../../.workspace/roadmap/slices/x015e-web-guest-public-edge.md) · [x015f](../../../.workspace/roadmap/slices/x015f-web-guest-live-wt.md) · [x0160](../../../.workspace/roadmap/slices/x0160-web-guest-live-demo-bin.md)

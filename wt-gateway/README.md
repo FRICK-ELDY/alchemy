@@ -65,6 +65,16 @@ cargo deny check --all-features
 Narrow join harness: `cargo test --features vector-harness narrow_join_harness`.  
 Live WT (x015f): `cargo test --features vector-harness,live-wt live_wt_intent`.
 
+### Browser local demo (x0160)
+
+**Local-only** Fixed-JWT Gateway (prints cert hash + Chrome URL):
+
+```powershell
+cargo run --features live-wt --bin alchemy-wt-gateway-demo
+```
+
+Then serve the shell with [`../client/web-guest/static/Caddyfile.live-demo.example`](../client/web-guest/static/Caddyfile.live-demo.example) and open the printed URL. See [`../client/web-guest/static/README.md`](../client/web-guest/static/README.md).
+
 Live mTLS smoke (ignored by default): set `ZENOH_CONNECT`, `ZENOH_TLS_CONNECT_CERT`,
 `ZENOH_TLS_CONNECT_KEY`, `ALCHEMY_ALLOWED_PREFIX`, then
 `cargo test --features vector-harness live_zenoh_mtls_smoke -- --ignored`.

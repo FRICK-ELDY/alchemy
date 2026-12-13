@@ -3,8 +3,9 @@
 //! # Guarantees
 //! - Origin from the WT session request is checked via [`AuthGateway::accept`]
 //!   (**missing Origin → [`WtCloseCode::OriginDenied`]**).
-//! - Offered `protocols` come only from `wt-available-protocols` (comma-separated).
-//!   Empty / missing → [`WtCloseCode::ProtocolMismatch`] (no silent default pin).
+//! - Offered `protocols` come from `wt-available-protocols` (comma-separated).
+//!   **Empty / missing** (common for current Chrome WebTransport) → treat as
+//!   offering [`WT_PROTOCOL_PIN`] only. Present-but-no-pin → [`WtCloseCode::ProtocolMismatch`].
 //! - Pre-auth Datagram / extra streams are fed to [`AuthGateway`] as discard events
 //!   (same contract as the event harness: not processed, not buffered for later).
 //! - After auth, [`NarrowJoinBridge`] runs on the caller-supplied [`RoomBus`](crate::RoomBus).
@@ -50,15 +51,23 @@ impl ConnIdGen {
     }
 }
 
-/// Parse `wt-available-protocols` into owned tokens.
+/// Parse `wt-available-protocols` (and common aliases) into owned tokens.
 pub fn offered_protocols_from_headers(headers: &HashMap<String, String>) -> Vec<String> {
     let raw = headers
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("wt-available-protocols"))
+        .find(|(k, _)| {
+            let k = k.as_str();
+            k.eq_ignore_ascii_case("wt-available-protocols")
+                || k.eq_ignore_ascii_case("sec-websocket-protocol")
+        })
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
     raw.split(',')
-        .map(|s| s.trim().to_string())
+        .map(|s| {
+            let s = s.trim();
+            // Chrome sends structured-field quoted tokens: `"alchemy-wt/1"`.
+            s.trim_matches('"').trim().to_string()
+        })
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -82,10 +91,11 @@ pub async fn accept_if_allowed<V: TicketVerifier, A: AllocateClient>(
         session_request.forbidden().await;
         return Err(WtCloseCode::OriginDenied);
     };
-    let offered_owned = offered_protocols_from_headers(session_request.headers());
+    let mut offered_owned = offered_protocols_from_headers(session_request.headers());
+    // Chrome often omits WT-Available-Protocols even when JS passes `protocols: […]`.
+    // Missing → pin-only offer. Explicit list without pin still fails negotiate.
     if offered_owned.is_empty() {
-        session_request.forbidden().await;
-        return Err(WtCloseCode::ProtocolMismatch);
+        offered_owned.push(alchemy_protocol::wt_control::WT_PROTOCOL_PIN.to_string());
     }
     let offered: Vec<&str> = offered_owned.iter().map(String::as_str).collect();
     if let Err(code) = gateway.accept(conn_id, &origin, &offered) {
@@ -451,4 +461,19 @@ pub fn memory_bus_factory(
     store: std::sync::Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>,
 ) -> impl FnOnce(&str) -> InMemoryRoomBus {
     move |prefix: &str| InMemoryRoomBus::with_shared_store(prefix.to_string(), store)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alchemy_protocol::wt_control::WT_PROTOCOL_PIN;
+    use std::collections::HashMap;
+
+    #[test]
+    fn chrome_quoted_wt_available_protocols_strips_quotes() {
+        let mut h = HashMap::new();
+        h.insert("wt-available-protocols".into(), "\"alchemy-wt/1\"".into());
+        let offered = offered_protocols_from_headers(&h);
+        assert_eq!(offered, vec![WT_PROTOCOL_PIN]);
+    }
 }
