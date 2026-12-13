@@ -10,12 +10,17 @@
 //! # Non-guarantees
 //! - Native Allocation `/v1/allocate` retirement; Kick/revoke ([x015c]).
 //! - Gateway / Zenoh runtime wiring ([x0158]).
+//! - `session_sk` PoP (Gateway control Stream owns D12 proof; this endpoint is
+//!   Gateway-facing / loopback — see trust-boundary). `lease_renew` still requires a
+//!   prior jti reservation on this agent.
 
 use std::collections::BTreeMap;
 use std::net::TcpStream;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use alchemy_protocol::wt_ticket::{validate_claims, RejectReason, ValidateOpts};
+use alchemy_protocol::wt_ticket::{
+    validate_claims, ClaimTimeMode, RejectReason, ValidateOpts,
+};
 use anyhow::{anyhow, Result};
 use jsonwebtoken::{decode, Algorithm, Validation};
 use serde::{Deserialize, Serialize};
@@ -50,6 +55,9 @@ struct WtAllocateRequest {
     /// Binding: must equal ticket `wire_cap`.
     #[serde(default)]
     wire_cap: Option<String>,
+    /// x015d: re-allocate under the same ticket within `renewable_until`.
+    #[serde(default)]
+    lease_renew: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -114,11 +122,22 @@ pub fn finish_wt_claims(
     wt_endpoint: &str,
     now_unix: i64,
 ) -> Result<WtTicketClaims, RejectReason> {
+    finish_wt_claims_mode(claims, wt_endpoint, now_unix, ClaimTimeMode::FreshExp)
+}
+
+/// Finish claims with an explicit time mode (initial vs lease renew).
+pub fn finish_wt_claims_mode(
+    claims: &BTreeMap<String, Value>,
+    wt_endpoint: &str,
+    now_unix: i64,
+    time_mode: ClaimTimeMode,
+) -> Result<WtTicketClaims, RejectReason> {
     validate_claims(
         claims,
         &ValidateOpts {
             wt_endpoint,
             now_unix,
+            time_mode,
         },
     )?;
     let sub = claim_str(claims, "sub")?.to_string();
@@ -143,6 +162,15 @@ pub fn finish_wt_claims(
 impl AgentState {
     /// Verify compact WT ticket JWT (world JWKS + protocol claim contract).
     pub fn verify_wt_ticket(&self, token: &str) -> Result<WtTicketClaims> {
+        self.verify_wt_ticket_mode(token, ClaimTimeMode::FreshExp)
+    }
+
+    /// Verify WT ticket with initial or lease-renew time rules (x015d).
+    pub fn verify_wt_ticket_mode(
+        &self,
+        token: &str,
+        time_mode: ClaimTimeMode,
+    ) -> Result<WtTicketClaims> {
         let key = self.decoding_key_for_jwt(token)?;
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_issuer(&[ISSUER]);
@@ -162,7 +190,7 @@ impl AgentState {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        finish_wt_claims(&claims, &self.wt_endpoint, now)
+        finish_wt_claims_mode(&claims, &self.wt_endpoint, now, time_mode)
             .map_err(|r| anyhow!("wt ticket claims: {}", r.as_str()))
     }
 }
@@ -212,7 +240,12 @@ pub fn handle_wt_allocate(
         return write_http(stream, 400, "{\"error\":\"wire_cap_required\"}");
     }
 
-    let claims = match state.verify_wt_ticket(ticket_raw) {
+    let time_mode = if req.lease_renew {
+        ClaimTimeMode::WithinRenewable
+    } else {
+        ClaimTimeMode::FreshExp
+    };
+    let claims = match state.verify_wt_ticket_mode(ticket_raw, time_mode) {
         Ok(c) => c,
         Err(e) => {
             log::warn!("wt allocate deny: {e:#}");
@@ -277,16 +310,35 @@ pub fn handle_wt_allocate(
         }
     }
 
-    if let Err(e) = state.try_reserve_jti(&claims.jti) {
+    let jti_result = if req.lease_renew {
+        state.allow_jti_lease_renew(&claims.jti)
+    } else {
+        state.try_reserve_jti(&claims.jti)
+    };
+    if let Err(e) = jti_result {
         log::warn!("wt allocate deny: {e:#} ticket_jti={}", claims.jti);
         metrics.inc_wt_allocate_err();
-        return write_http(stream, 401, "{\"error\":\"jti_reused\"}");
+        let err = if req.lease_renew {
+            "{\"error\":\"jti_renew_denied\"}"
+        } else {
+            "{\"error\":\"jti_reused\"}"
+        };
+        return write_http(stream, 401, err);
     }
+
+    // On initial allocate failure, free the jti so the client can retry.
+    // On lease_renew failure, **keep** the reservation — releasing would make later
+    // renewals impossible until a new ticket (`allow_jti_lease_renew` requires prior jti).
+    let rollback_jti = |state: &AgentState, jti: &str, lease_renew: bool| {
+        if !lease_renew {
+            state.release_jti(jti);
+        }
+    };
 
     let subj = match wt_guest_subject(&claims.sub, claims.spk_hash.as_deref()) {
         Ok(s) => s,
         Err(e) => {
-            state.release_jti(&claims.jti);
+            rollback_jti(state, &claims.jti, req.lease_renew);
             log::warn!("wt allocate deny: subject: {e:#}");
             metrics.inc_wt_allocate_err();
             return write_http(stream, 400, "{\"error\":\"invalid_identity\"}");
@@ -296,7 +348,7 @@ pub fn handle_wt_allocate(
     let (cert_pem, ca_pem) = match state.sign_csr_with_subj(csr_pem, &subj) {
         Ok(v) => v,
         Err(e) => {
-            state.release_jti(&claims.jti);
+            rollback_jti(state, &claims.jti, req.lease_renew);
             log::error!("wt cert issue: {e:#} ticket_jti={}", claims.jti);
             metrics.inc_wt_allocate_err();
             return write_http(stream, 500, "{\"error\":\"cert_issue_failed\"}");
@@ -319,7 +371,7 @@ pub fn handle_wt_allocate(
     let body = match serde_json::to_string(&resp) {
         Ok(b) => b,
         Err(e) => {
-            state.release_jti(&claims.jti);
+            rollback_jti(state, &claims.jti, req.lease_renew);
             metrics.inc_wt_allocate_err();
             return Err(e.into());
         }
@@ -336,7 +388,7 @@ pub fn handle_wt_allocate(
             Ok(())
         }
         Err(e) => {
-            state.release_jti(&claims.jti);
+            rollback_jti(state, &claims.jti, req.lease_renew);
             metrics.inc_wt_allocate_err();
             Err(e)
         }

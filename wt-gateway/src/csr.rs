@@ -44,6 +44,11 @@ impl From<std::io::Error> for CsrError {
     }
 }
 
+/// OpenSSL binary resolution (CSR + SHA-256 hex for lease `spk_hash`).
+pub(crate) fn openssl_bin_for_hash() -> PathBuf {
+    openssl_bin()
+}
+
 fn openssl_bin() -> PathBuf {
     if let Ok(bin) = std::env::var("OPENSSL_BIN") {
         if !bin.is_empty() {

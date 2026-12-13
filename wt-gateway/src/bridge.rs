@@ -8,7 +8,7 @@
 //! - One [`EchoBridge`] owns one [`RoomBus`] (no pooling across WT connections).
 //!
 //! # Non-guarantees
-//! - Live `wtransport` bind; lease renewal.
+//! - Live `wtransport` bind; caller-driven mTLS swap after lease renew.
 //! - Narrow production keys (`input` / `frame` / `snapshot`) — see [`crate::join`].
 
 use alchemy_protocol::space_transport::{

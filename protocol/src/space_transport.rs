@@ -25,7 +25,7 @@ use serde::Deserialize;
 
 use crate::wt_control::FrameError;
 
-/// Post-auth control kind (lease / HB / leave / version). Dedicated control Stream only.
+/// Post-auth control kind (HB / leave / version). Dedicated control Stream only.
 pub const KIND_CONTROL: u16 = 0x0010;
 /// Reliable edit stream (must not share the control Stream).
 pub const KIND_EDIT: u16 = 0x0011;
@@ -37,6 +37,10 @@ pub const KIND_AUDIO: u16 = 0x0013;
 pub const KIND_INPUT: u16 = 0x0014;
 /// Gap / enter resync request (x015a). Dedicated control Stream only; Gateway queries `…/snapshot`.
 pub const KIND_SNAPSHOT_QUERY: u16 = 0x0015;
+/// Lease renew request (x015d / D12). Dedicated control Stream only; see [`crate::wt_lease`].
+pub const KIND_LEASE_RENEW: u16 = crate::wt_lease::KIND_LEASE_RENEW;
+/// Lease renew ack (x015d / D12). Dedicated control Stream only; see [`crate::wt_lease`].
+pub const KIND_LEASE_RENEW_ACK: u16 = crate::wt_lease::KIND_LEASE_RENEW_ACK;
 
 /// Harness-only: Echo payload that **must** ride the control Stream (x0158).
 pub const KIND_ECHO_CONTROL: u16 = 0x00E0;
@@ -147,7 +151,8 @@ pub fn required_carriage(
     max_datagram_size: usize,
 ) -> Result<Carriage, CarriageError> {
     match kind {
-        KIND_CONTROL | KIND_SNAPSHOT_QUERY | KIND_ECHO_CONTROL => Ok(Carriage::ControlStream),
+        KIND_CONTROL | KIND_SNAPSHOT_QUERY | KIND_LEASE_RENEW | KIND_LEASE_RENEW_ACK
+        | KIND_ECHO_CONTROL => Ok(Carriage::ControlStream),
         KIND_EDIT => Ok(Carriage::EditStream),
         KIND_AUDIO | KIND_INPUT | KIND_ECHO_DATAGRAM => {
             let wire = space_frame_wire_len(payload_len).unwrap_or(usize::MAX);

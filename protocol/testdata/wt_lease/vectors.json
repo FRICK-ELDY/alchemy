@@ -1,0 +1,38 @@
+{
+  "vectors": [
+    {
+      "id": "lease_renew_on_control_stream",
+      "kind": 22,
+      "payload_len": 105,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "lease_renew_ack_on_control_stream",
+      "kind": 23,
+      "payload_len": 16,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "lease_renew_on_datagram_mismatch",
+      "kind": 22,
+      "payload_len": 105,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "lease_renew_ack_on_datagram_mismatch",
+      "kind": 23,
+      "payload_len": 16,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    }
+  ]
+}

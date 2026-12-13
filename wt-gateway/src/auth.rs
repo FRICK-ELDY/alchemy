@@ -52,6 +52,8 @@ struct ConnState {
     negotiated: NegotiatedProtocols,
     session_key: Option<SessionKey>,
     verified: Option<VerifiedTicket>,
+    /// Compact JWT retained for lease renew allocate (x015d).
+    ticket_jwt: Option<String>,
 }
 
 /// Inbound transport events (no live QUIC dependency in this skeleton).
@@ -92,6 +94,18 @@ pub enum AuthOutcome {
         ticket: Box<VerifiedTicket>,
         allowed_prefix: String,
         allocate: AllocateResponse,
+    },
+    /// Lease renew succeeded (x015d); WT stays open. Caller **must** swap RoomBus / mTLS
+    /// when `allocate.identity` is present (no-stop rollover). `ack_frame` goes on the
+    /// control Stream.
+    LeaseRenewed {
+        allocate: AllocateResponse,
+        ack_frame: Vec<u8>,
+    },
+    /// Lease renew soft-denied; WT stays open. Deliver `ack_frame` on the control Stream.
+    LeaseDeniedAck {
+        ack_frame: Vec<u8>,
+        reason: &'static str,
     },
     /// Connection must close with this code.
     Close(WtCloseCode),
@@ -153,6 +167,7 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
                 negotiated,
                 session_key: None,
                 verified: None,
+                ticket_jwt: None,
             },
         );
         Ok(())
@@ -279,7 +294,14 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
         };
         match state.phase {
             Phase::Closed => return AuthOutcome::Close(WtCloseCode::AuthFailed),
-            Phase::Authenticated => return AuthOutcome::Pending,
+            Phase::Authenticated => {
+                if state.control_stream != Some(stream_id) {
+                    self.metrics.incr("post_auth_non_control_discarded");
+                    return AuthOutcome::Pending;
+                }
+                state.control_buf.extend_from_slice(&data);
+                return self.on_authenticated_control(conn);
+            }
             Phase::AwaitingTicket => {}
         }
         if state.control_stream != Some(stream_id) {
@@ -316,6 +338,103 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
         }
     }
 
+    /// Post-auth control Stream: lease renew (x015d). Other kinds stay Pending (HB etc.).
+    fn on_authenticated_control(&mut self, conn: ConnectionId) -> AuthOutcome {
+        use alchemy_protocol::space_transport::{
+            decode_space_frame, SPACE_FRAME_HEADER_BYTES, MAX_SPACE_PAYLOAD_BYTES,
+        };
+        use alchemy_protocol::wt_lease::KIND_LEASE_RENEW;
+
+        loop {
+            let Some(state) = self.conns.get_mut(&conn) else {
+                return AuthOutcome::Close(WtCloseCode::AuthFailed);
+            };
+            if state.phase != Phase::Authenticated {
+                return AuthOutcome::Close(WtCloseCode::AuthFailed);
+            }
+            if state.control_buf.len() > SPACE_FRAME_HEADER_BYTES + MAX_SPACE_PAYLOAD_BYTES {
+                return self.close_conn(conn, WtCloseCode::FrameTooLarge);
+            }
+            if state.control_buf.len() < SPACE_FRAME_HEADER_BYTES {
+                return AuthOutcome::Pending;
+            }
+            let kind = u16::from_be_bytes([state.control_buf[0], state.control_buf[1]]);
+            let len = u32::from_be_bytes([
+                state.control_buf[2],
+                state.control_buf[3],
+                state.control_buf[4],
+                state.control_buf[5],
+            ]) as usize;
+            if len > MAX_SPACE_PAYLOAD_BYTES {
+                return self.close_conn(conn, WtCloseCode::FrameTooLarge);
+            }
+            let total = SPACE_FRAME_HEADER_BYTES + len;
+            if state.control_buf.len() < total {
+                return AuthOutcome::Pending;
+            }
+            let frame: Vec<u8> = state.control_buf.drain(..total).collect();
+            let Ok((frame_kind, payload)) = decode_space_frame(&frame) else {
+                return self.close_conn(conn, WtCloseCode::LeaseDenied);
+            };
+            if frame_kind != kind {
+                return self.close_conn(conn, WtCloseCode::LeaseDenied);
+            }
+            if kind != KIND_LEASE_RENEW {
+                // HB / leave / version — not handled here; consume and continue.
+                self.metrics.incr("control_ignored");
+                continue;
+            }
+            return self.finish_lease_renew(conn, payload);
+        }
+    }
+
+    fn finish_lease_renew(&mut self, conn: ConnectionId, payload: &[u8]) -> AuthOutcome {
+        let Some(state) = self.conns.get(&conn) else {
+            return AuthOutcome::Close(WtCloseCode::AuthFailed);
+        };
+        if state.phase != Phase::Authenticated {
+            return AuthOutcome::Close(WtCloseCode::LeaseDenied);
+        }
+        let Some(ticket) = state.verified.clone() else {
+            return AuthOutcome::Close(WtCloseCode::LeaseDenied);
+        };
+        let ticket_jwt = state.ticket_jwt.clone().unwrap_or_default();
+        let now = self.now();
+        let outcome = crate::lease::process_lease_renew(
+            &mut self.allocate,
+            &ticket,
+            &ticket_jwt,
+            payload,
+            now,
+        );
+        match outcome {
+            crate::lease::LeaseOutcome::Renewed {
+                allocate,
+                ack_frame,
+            } => {
+                // Kick may have raced during allocate: do not hand out new mTLS if gone.
+                if !self.is_authenticated(conn) {
+                    self.metrics.incr("lease_renew_race_revoked");
+                    return AuthOutcome::Close(WtCloseCode::SessionRevoked);
+                }
+                self.metrics.incr("lease_renew_ok");
+                AuthOutcome::LeaseRenewed {
+                    allocate,
+                    ack_frame,
+                }
+            }
+            crate::lease::LeaseOutcome::DeniedAck { ack_frame, reason } => {
+                self.metrics.incr("lease_renew_denied");
+                self.metrics.incr(reason);
+                AuthOutcome::LeaseDeniedAck { ack_frame, reason }
+            }
+            crate::lease::LeaseOutcome::Close(code) => {
+                self.metrics.incr("lease_renew_close");
+                self.close_conn(conn, code)
+            }
+        }
+    }
+
     fn fail_verify(&mut self, conn: ConnectionId, err: TicketVerifyError) -> AuthOutcome {
         self.metrics.incr(err.metric_label());
         self.close_conn(conn, WtCloseCode::AuthFailed)
@@ -346,6 +465,7 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
                 state.phase = Phase::Authenticated;
                 state.session_key = Some(key);
                 state.verified = Some(ticket.clone());
+                state.ticket_jwt = Some(ticket_jwt);
             }
             return AuthOutcome::Authenticated {
                 allowed_prefix: ticket.allowed_prefix.clone(),
@@ -353,6 +473,7 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
                 allocate: AllocateResponse {
                     ok: true,
                     identity: None,
+                    expires_in: 300,
                 },
             };
         }
@@ -360,7 +481,7 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
             return self.close_conn(conn, WtCloseCode::SessionConflict);
         }
 
-        let req = AllocateRequest::from_verified(&ticket, ticket_jwt);
+        let req = AllocateRequest::from_verified(&ticket, ticket_jwt.clone());
         let allocate = match self.allocate.allocate(&req) {
             Ok(resp) if resp.ok => resp,
             Ok(_) | Err(_) => {
@@ -374,6 +495,7 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
             state.phase = Phase::Authenticated;
             state.session_key = Some(key);
             state.verified = Some(ticket.clone());
+            state.ticket_jwt = Some(ticket_jwt);
         }
         self.metrics.incr("auth_ok");
         AuthOutcome::Authenticated {

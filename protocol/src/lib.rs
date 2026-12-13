@@ -59,7 +59,7 @@
 //!   world report intake (x0149 ships wire + crypto contract only).
 //! - Live-frame computation correctness, checkpoint delivery, or whole-conversation integrity
 //!   (checkpoints cover only spans whose frames all arrived).
-//! - WT ticket JWT signature / lease renewal (x0155 ships claim vectors only).
+//! - WT ticket JWT signature (x0155 claim vectors; x015d lease framing is [`wt_lease`]).
 //! - Live `wtransport` bind (x0156/x0158 runtime is `wt-gateway/`; this crate is the wire SSoT).
 //! - Live WebTransport sockets in the browser (follow-up after x015a harness); client-core
 //!   executes carriage via `wt_space` (x0159). Gateway Echo / narrow-join I/O is `wt-gateway/`.
@@ -88,6 +88,7 @@ pub mod voice_report_intake;
 pub mod wire_aead;
 pub mod wire_crypto;
 pub mod wt_control;
+pub mod wt_lease;
 pub mod wt_ticket;
 
 pub use edit_field::{

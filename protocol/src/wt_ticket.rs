@@ -10,7 +10,8 @@
 //!
 //! # Non-guarantees
 //! - JWT signature / JWKS verification (issuer / Gateway / relay-agent).
-//! - Lease renewal execution ([x015d](../../.workspace/roadmap/slices/x015d-web-guest-lease-renewal.md)).
+//! - Lease renew **runtime** (Gateway / Browser). Claim time mode
+//!   [`ClaimTimeMode::WithinRenewable`] is the allocate-side contract for x015d.
 //! - Gateway / Browser runtime.
 //!
 //! Does **not** bump `PROTOCOL_PIN` — claims are not peer protobuf wire.
@@ -59,13 +60,43 @@ impl RejectReason {
     }
 }
 
+/// How [`validate_claims`] treats `exp` vs `renewable_until` against `now_unix`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClaimTimeMode {
+    /// Initial WT connect / first allocate: require `exp > now_unix`.
+    #[default]
+    FreshExp,
+    /// Lease renew allocate (x015d): allow `exp <= now` when `now < renewable_until`.
+    WithinRenewable,
+}
+
 /// Options for [`validate_claims`].
 #[derive(Debug, Clone)]
 pub struct ValidateOpts<'a> {
     /// Configured Gateway URI (`wt_endpoint`); compared to claim `aud` after normalize.
     pub wt_endpoint: &'a str,
-    /// Unix seconds for `exp` freshness (`exp > now_unix`).
+    /// Unix seconds for time checks.
     pub now_unix: i64,
+    /// Initial vs lease-renew freshness (default [`ClaimTimeMode::FreshExp`]).
+    pub time_mode: ClaimTimeMode,
+}
+
+impl<'a> ValidateOpts<'a> {
+    pub fn fresh(wt_endpoint: &'a str, now_unix: i64) -> Self {
+        Self {
+            wt_endpoint,
+            now_unix,
+            time_mode: ClaimTimeMode::FreshExp,
+        }
+    }
+
+    pub fn within_renewable(wt_endpoint: &'a str, now_unix: i64) -> Self {
+        Self {
+            wt_endpoint,
+            now_unix,
+            time_mode: ClaimTimeMode::WithinRenewable,
+        }
+    }
 }
 
 /// Trim ASCII whitespace; strip **one** trailing `/` unless the value is exactly `/`.
@@ -135,11 +166,21 @@ pub fn validate_claims(
         return Err(RejectReason::AudMismatch);
     }
 
-    if exp <= opts.now_unix {
-        return Err(RejectReason::Expired);
-    }
     if renewable_until <= exp {
         return Err(RejectReason::RenewableUntilNotAfterExp);
+    }
+    match opts.time_mode {
+        ClaimTimeMode::FreshExp => {
+            if exp <= opts.now_unix {
+                return Err(RejectReason::Expired);
+            }
+        }
+        ClaimTimeMode::WithinRenewable => {
+            // Bus lease ceiling is renewable_until (D12); exp may already be past.
+            if renewable_until <= opts.now_unix {
+                return Err(RejectReason::Expired);
+            }
+        }
     }
 
     if let Some(spk) = claims.get("spk_hash") {
@@ -214,10 +255,7 @@ pub fn load_shared_vectors() -> Vec<SharedVector> {
 /// Load and assert every entry in `testdata/wt_ticket/vectors.json`.
 pub fn assert_shared_vectors() {
     for v in load_shared_vectors() {
-        let opts = ValidateOpts {
-            wt_endpoint: v.wt_endpoint.as_str(),
-            now_unix: v.now_unix,
-        };
+        let opts = ValidateOpts::fresh(v.wt_endpoint.as_str(), v.now_unix);
         let result = validate_claims(&v.claims, &opts);
         if v.expect_accept {
             assert!(
@@ -278,13 +316,47 @@ mod tests {
             Value::from(VECTOR_NOW_UNIX + 8 * 3600),
         );
         claims.insert("spk_hash".into(), Value::String("not-hex".into()));
-        let opts = ValidateOpts {
-            wt_endpoint: "https://gateway.example/wt",
-            now_unix: VECTOR_NOW_UNIX,
-        };
+        let opts = ValidateOpts::fresh("https://gateway.example/wt", VECTOR_NOW_UNIX);
         assert_eq!(
             validate_claims(&claims, &opts),
             Err(RejectReason::InvalidSpkHash)
+        );
+    }
+
+    #[test]
+    fn within_renewable_allows_past_exp_before_ceiling() {
+        let mut claims = BTreeMap::new();
+        for (k, v) in [
+            ("aud", Value::String("https://gateway.example/wt".into())),
+            ("sub", Value::String("u".into())),
+            ("room_id", Value::String("demo-room".into())),
+            ("wire_cap", Value::String("wirecap01abcdef".into())),
+            ("role", Value::String("guest".into())),
+            ("jti", Value::String("j".into())),
+        ] {
+            claims.insert(k.into(), v);
+        }
+        // exp already past; renewable_until still ahead (x015d allocate path).
+        claims.insert("exp".into(), Value::from(VECTOR_NOW_UNIX + 300));
+        claims.insert(
+            "renewable_until".into(),
+            Value::from(VECTOR_NOW_UNIX + 8 * 3600),
+        );
+        let past_exp = VECTOR_NOW_UNIX + 400;
+        let fresh = ValidateOpts::fresh("https://gateway.example/wt", past_exp);
+        assert_eq!(
+            validate_claims(&claims, &fresh),
+            Err(RejectReason::Expired)
+        );
+        let renew = ValidateOpts::within_renewable("https://gateway.example/wt", past_exp);
+        assert!(validate_claims(&claims, &renew).is_ok());
+        let after_ceiling = ValidateOpts::within_renewable(
+            "https://gateway.example/wt",
+            VECTOR_NOW_UNIX + 8 * 3600,
+        );
+        assert_eq!(
+            validate_claims(&claims, &after_ceiling),
+            Err(RejectReason::Expired)
         );
     }
 }

@@ -301,6 +301,7 @@ fn http_wt_allocate_posts_csr_and_returns_identity() {
             wire_cap: "wirecap01abcdef".into(),
             allowed_prefix: "alchemy/dev/room/demo-room/wirecap01abcdef/".into(),
             ticket_jwt: "aaa.bbb.ccc".into(),
+            lease_renew: false,
         })
         .expect("allocate");
     assert!(resp.ok);
