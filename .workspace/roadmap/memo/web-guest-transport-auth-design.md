@@ -53,7 +53,7 @@
 | **D3d** | 配備 | Gateway は **zenohd と同居**（同一ホスト／同一ラック・loopback）。**CDN エッジに置かない** |
 | **D4** | WT ticket | **案 A′**: world 発行。**`aud` = Gateway URI**（`wt_endpoint` と一致）。Browser の一致確認は設定ドリフト検出（攻撃防御の主ではない） |
 | **D4b** | 握手 | **正（既定）= 1-RTT**: 制御 Stream で ticket（認証完了まで allocate/zenohd 非接続・サイズ/締切・他 Stream/Datagram 破棄）。**最適化**: `headers` 対応時は CONNECT に Bearer を載せ 1 RTT 短縮。分岐は `protocols` 交渉（try/catch 禁止）。Cookie で WT 認証する道は**将来も無い** |
-| **D4c** | allocate | Gateway は CSR と **WT ticket を同梱**して **relay-agent** へ。agent が world JWKS で ticket を検証し `room_id` / `wire_cap` / `role` / `aud` を確認してから **拠点 CA** で署名（**案 A′**）。CN に `sub`（および可能な限り `spk_hash`）。**Web の署名実行点は agent**（world へ寄せない — §10） |
+| **D4c** | allocate | Gateway は CSR と **WT ticket を同梱**して **relay-agent** へ。agent が world JWKS で ticket を検証し `room_id` / `wire_cap` / `role` / `aud` を確認してから **拠点 CA** で署名（**案 A′**）。role CN は WAN ACL 互換の **`alchemy-guest`**；`sub`（および可能な限り `spk_hash`）は Subject `UID` / `serialNumber` と応答・監査へ（x0157）。**Web の署名実行点は agent**（world へ寄せない — §10） |
 | **D4d** | 権威の分離 | **部屋の権威** = world（ticket / Room Token / `room_key` / JWKS）。**輸送の門番** = 当該 zenohd 拠点の relay-agent（拠点 CA）。同一運営ショートカットの world 直接 mTLS（x0066）は native 互換として残してよいが、**Web／連合の一般形は証明→拠点 CA** |
 | **D5** | Remember Me | **S0 正**。**S1** 将来。**S2** 却下。リース更新（D12）と混同しない |
 | **D6** | Gateway 隔離 | **1 WT = 1 ticket 束縛 = 1 guest mTLS = 1 `allowed_prefix`** |
@@ -309,7 +309,7 @@ sequenceDiagram
 |:---|:---|
 | 未決 | `jti` の N 回再利用規則の数値 |
 | 未決 | `renewable_until` の具体時間・lease 間隔 |
-| 未決 | CN への `spk_hash` 載せ方の wire 詳細 |
+| 固定（x0157） | CN は WAN ACL 互換で **`alchemy-guest` 固定**。`sub` は Subject `UID`、`spk_hash`（任意）は `serialNumber`。応答 JSON と監査ログ（`ticket_jti`）にも載せる |
 | 未決 | framing バイトレイアウトの**具体バイト**（正本置き場は D19 で `protocol/` に固定。レイアウト値は x0155/x0159 で決める） |
 | 未決 | access TTL 短縮を初期から入れるか |
 | 未決 | 公式ホスト名の具体、assets CORS |

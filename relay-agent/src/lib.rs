@@ -1,4 +1,4 @@
-//! Alchemy Relay Agent (x004e / x0068 / x007a / x0088 / P0-4 / P1-5).
+//! Alchemy Relay Agent (x004e / x0068 / x007a / x0088 / x0157 / P0-4 / P1-5).
 //!
 //! Guarantees: `POST /v1/allocate` verifies Allocation Token (`aud=alchemy-relay`) via world JWKS
 //! (soft refresh + hard TTL), then **signs a client-supplied CSR** with forced CN
@@ -9,16 +9,22 @@
 //! Under loopback/tunnel, peer IP is often `127.0.0.1` so the IP axis is process-wide. Optional
 //! loopback `/metrics` + `room_jti` log correlation (x007a).
 //!
+//! **x0157 / 案 A′:** `POST /v1/wt/allocate` verifies a world-issued **WT ticket** (claim contract
+//! from [`alchemy_protocol::wt_ticket`], no local vector copy) + CSR, checks binding
+//! `room_id`/`wire_cap`/`aud`/`role`, then signs a guest cert with site CA. Ticket-less CSR is
+//! refused on this path; native Allocation allocate remains separate.
+//!
 //! JWKS fetch uses **ureq** (x00d3 / P2-7; no curl subprocess). OpenSSL remains for CSR signing
 //! and must be **3.4+** (`x509 -not_before/-not_after`); startup refuses an older or unknown
 //! binary with an explicit error (P1-5, see `openssl_version`).
 //!
 //! Non-guarantees: CCU/QoS, multi-relay discovery, L7 Zenoh proxy, TLS-terminated non-loopback,
-//! distributed rate counters, `X-Forwarded-For`.
+//! distributed rate counters, `X-Forwarded-For`, Kick/revoke.
 
 mod metrics;
 mod openssl_version;
 mod throughput;
+mod wt_allocate;
 
 use anyhow::{anyhow, Context, Result};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
@@ -104,7 +110,7 @@ pub struct AllocateResponse {
     pub cn: String,
 }
 
-struct KeyCache {
+pub(crate) struct KeyCache {
     keys: HashMap<String, DecodingKey>,
     fetched_at: Instant,
 }
@@ -155,6 +161,8 @@ impl Default for JtiDedupe {
 pub struct AgentState {
     pub jwks_url: String,
     pub relay_id: String,
+    /// Configured Gateway URI; WT ticket `aud` must match after normalize (x0157).
+    pub wt_endpoint: String,
     pub client_ca_cert: PathBuf,
     pub client_ca_key: PathBuf,
     pub work_dir: PathBuf,
@@ -162,7 +170,7 @@ pub struct AgentState {
     pub openssl: PathBuf,
     cert_issue_lock: Mutex<()>,
     /// Arc so [`CounterGuard`] can outlive borrows into `thread::spawn`.
-    in_flight: Arc<Mutex<usize>>,
+    pub(crate) in_flight: Arc<Mutex<usize>>,
     connections: Arc<Mutex<usize>>,
     jti_seen: Mutex<JtiDedupe>,
     /// Per-kid cooldown after unknown kid (avoids process-wide allocate DoS).
@@ -171,12 +179,12 @@ pub struct AgentState {
     throughput: Mutex<SubjectThroughput>,
 }
 
-struct CounterGuard {
+pub(crate) struct CounterGuard {
     slot: Arc<Mutex<usize>>,
 }
 
 impl CounterGuard {
-    fn try_acquire(slot: &Arc<Mutex<usize>>, max: usize) -> Option<Self> {
+    pub(crate) fn try_acquire(slot: &Arc<Mutex<usize>>, max: usize) -> Option<Self> {
         let mut n = slot.lock().ok()?;
         if *n >= max {
             return None;
@@ -283,6 +291,9 @@ pub fn run() -> Result<()> {
     let jwks_url = std::env::var("WORLD_JWKS_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:4003/.well-known/jwks.json".into());
     let relay_id = std::env::var("RELAY_ID").unwrap_or_else(|_| "alchemy-official".into());
+    let wt_endpoint = std::env::var("RELAY_AGENT_WT_ENDPOINT")
+        .or_else(|_| std::env::var("WT_ENDPOINT"))
+        .unwrap_or_else(|_| "https://gateway.example/wt".into());
     let tls_dir =
         PathBuf::from(std::env::var("RELAY_TLS_DIR").unwrap_or_else(|_| "/etc/alchemy/tls".into()));
     let work_dir = PathBuf::from(
@@ -293,6 +304,7 @@ pub fn run() -> Result<()> {
     let state = Arc::new(AgentState {
         jwks_url,
         relay_id,
+        wt_endpoint,
         client_ca_cert: tls_dir.join("client-ca-cert.pem"),
         client_ca_key: tls_dir.join("client-ca-key.pem"),
         work_dir,
@@ -329,9 +341,10 @@ pub fn run() -> Result<()> {
     ensure_bound_loopback(&listener)?;
     let bound = listener.local_addr().context("local_addr after bind")?;
     log::info!(
-        "relay-agent x0083/x0088 (CSR-only + subject throughput) listening on http://{bound} (listen={listen}) relay_id={} jwks={} cert_ttl_secs={CERT_TTL_SECS} max_body={MAX_BODY_BYTES} max_in_flight={MAX_IN_FLIGHT} max_connections={MAX_CONNECTIONS}",
+        "relay-agent x0083/x0088/x0157 (CSR-only + WT ticket allocate + subject throughput) listening on http://{bound} (listen={listen}) relay_id={} jwks={} wt_endpoint={} cert_ttl_secs={CERT_TTL_SECS} max_body={MAX_BODY_BYTES} max_in_flight={MAX_IN_FLIGHT} max_connections={MAX_CONNECTIONS}",
         state.relay_id,
-        state.jwks_url
+        state.jwks_url,
+        state.wt_endpoint
     );
 
     for stream in listener.incoming() {
@@ -405,7 +418,8 @@ impl AgentState {
         }
     }
 
-    pub fn verify_allocation(&self, token: &str) -> Result<AllocClaims> {
+    /// Resolve RS256 decoding key for `token` (soft/hard JWKS + unknown-kid cooldown).
+    pub(crate) fn decoding_key_for_jwt(&self, token: &str) -> Result<DecodingKey> {
         {
             let cache = self
                 .cache
@@ -497,14 +511,19 @@ impl AgentState {
             .cache
             .read()
             .map_err(|_| anyhow!("jwks lock poisoned"))?;
-        let key = cache
+        cache
             .keys
             .get(&kid)
-            .ok_or_else(|| anyhow!("unknown kid={kid}"))?;
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown kid={kid}"))
+    }
+
+    pub fn verify_allocation(&self, token: &str) -> Result<AllocClaims> {
+        let key = self.decoding_key_for_jwt(token)?;
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_issuer(&[ISSUER]);
         validation.set_audience(&[AUDIENCE]);
-        let data = decode::<AllocClaims>(token, key, &validation)
+        let data = decode::<AllocClaims>(token, &key, &validation)
             .map_err(|e| anyhow!("allocation verify: {e}"))?;
         if data.claims.relay_id != self.relay_id {
             return Err(anyhow!(
@@ -561,11 +580,16 @@ impl AgentState {
     /// Sign `csr_pem` for an authorized role. CSR Subject is ignored (`-subj` forces CN).
     /// Returns `(cert_pem, ca_pem)` — never a client private key (P0-4).
     pub fn sign_csr(&self, csr_pem: &str, role: &str) -> Result<(String, String)> {
+        let cn = if role == "host" { CN_HOST } else { CN_GUEST };
+        self.sign_csr_with_subj(csr_pem, &format!("/CN={cn}"))
+    }
+
+    /// Sign CSR with an explicit OpenSSL `-subj` (WT path embeds UID / serialNumber).
+    pub fn sign_csr_with_subj(&self, csr_pem: &str, subj: &str) -> Result<(String, String)> {
         let _guard = self
             .cert_issue_lock
             .lock()
             .map_err(|_| anyhow!("cert_issue_lock poisoned"))?;
-        let cn = if role == "host" { CN_HOST } else { CN_GUEST };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -616,7 +640,7 @@ impl AgentState {
                 "-not_after",
                 &not_after,
                 "-subj",
-                &format!("/CN={cn}"),
+                subj,
                 "-extfile",
                 ext_path.to_str().ok_or_else(|| anyhow!("ext path utf8"))?,
             ],
@@ -635,7 +659,7 @@ impl AgentState {
     }
 }
 
-fn run_openssl(bin: &Path, args: &[&str]) -> Result<()> {
+pub(crate) fn run_openssl(bin: &Path, args: &[&str]) -> Result<()> {
     let out = Command::new(bin)
         .args(args)
         .output()
@@ -714,23 +738,42 @@ pub fn handle_client(mut stream: TcpStream, state: &AgentState) -> Result<()> {
     if first.starts_with("GET /health") {
         return write_http(&mut stream, 200, "{\"ok\":true}");
     }
-    if !first.starts_with("POST /v1/allocate") {
+    let is_wt_allocate = first.starts_with("POST /v1/wt/allocate");
+    let is_allocate = first.starts_with("POST /v1/allocate");
+    if !is_wt_allocate && !is_allocate {
         return write_http(&mut stream, 404, "{\"error\":\"not_found\"}");
     }
 
     let _inflight = match CounterGuard::try_acquire(&state.in_flight, MAX_IN_FLIGHT) {
         Some(g) => g,
-        None => return allocate_deny(&mut stream, 503, "{\"error\":\"too_many_requests\"}"),
+        None => {
+            if is_wt_allocate {
+                relay_metrics().inc_wt_allocate_err();
+                return write_http(&mut stream, 503, "{\"error\":\"too_many_requests\"}");
+            }
+            return allocate_deny(&mut stream, 503, "{\"error\":\"too_many_requests\"}");
+        }
     };
 
     let body = match find_body_start(&buf) {
         Some(i) => &buf[i..],
-        None => return allocate_deny(&mut stream, 400, "{\"error\":\"bad_request\"}"),
+        None => {
+            if is_wt_allocate {
+                relay_metrics().inc_wt_allocate_err();
+                return write_http(&mut stream, 400, "{\"error\":\"bad_request\"}");
+            }
+            return allocate_deny(&mut stream, 400, "{\"error\":\"bad_request\"}");
+        }
     };
     // Size rejects stay on write_http (same as pre-path 413) — not allocate_errors_total.
     if body.len() > MAX_BODY_BYTES {
         return write_http(&mut stream, 413, "{\"error\":\"too_large\"}");
     }
+
+    if is_wt_allocate {
+        return wt_allocate::handle_wt_allocate(&mut stream, state, body, relay_metrics());
+    }
+
     let req_json: AllocateRequest = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => return allocate_deny(&mut stream, 400, "{\"error\":\"invalid_json\"}"),
@@ -984,6 +1027,7 @@ mod tests {
         let state = AgentState {
             jwks_url: "http://127.0.0.1:9/.well-known/jwks.json".into(),
             relay_id: "alchemy-official".into(),
+            wt_endpoint: "https://gateway.example/wt".into(),
             client_ca_cert: work.join("missing-ca.pem"),
             client_ca_key: work.join("missing-key.pem"),
             work_dir: work.join("w"),
@@ -1062,6 +1106,7 @@ mod tests {
         AgentState {
             jwks_url: "http://127.0.0.1:9/.well-known/jwks.json".into(),
             relay_id: "alchemy-official".into(),
+            wt_endpoint: "https://gateway.example/wt".into(),
             client_ca_cert: work.join("missing-ca.pem"),
             client_ca_key: work.join("missing-key.pem"),
             work_dir: work.join("w"),
@@ -1688,6 +1733,7 @@ mod tests {
         let state = AgentState {
             jwks_url: "http://127.0.0.1:9/.well-known/jwks.json".into(),
             relay_id: "alchemy-official".into(),
+            wt_endpoint: "https://gateway.example/wt".into(),
             client_ca_cert: ca_cert,
             client_ca_key: ca_key,
             work_dir: work.join("issue"),
