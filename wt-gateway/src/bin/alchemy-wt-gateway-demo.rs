@@ -22,9 +22,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use alchemy_protocol::space_transport::{frame_bus_key, snapshot_bus_key, PathLimits};
 use alchemy_protocol::wt_control::WT_PROTOCOL_PIN;
 use alchemy_wt_gateway::{
-    accept_if_allowed, drive_connection, revoke_listen_config_from_env, serve_revoke_listener,
-    AuthGateway, ConnCancelRegistry, ConnIdGen, GatewayConfig, InMemoryRoomBus, RecordingAllocate,
-    RoomBus, TicketVerifier, TicketVerifyError, VerifiedTicket,
+    accept_if_allowed, base64url_nopad, drive_connection, revoke_listen_config_from_env,
+    serve_revoke_listener, AuthGateway, ConnCancelRegistry, ConnIdGen, GatewayConfig,
+    InMemoryRoomBus, RecordingAllocate, RoomBus, TicketVerifier, TicketVerifyError, VerifiedTicket,
 };
 use serde_json::Value;
 use wtransport::{Endpoint, Identity, ServerConfig};
@@ -77,35 +77,6 @@ fn demo_ticket(now: i64) -> VerifiedTicket {
         allowed_prefix: DEMO_PREFIX.into(),
         spk_hash: None,
     }
-}
-
-fn base64url_nopad(bytes: &[u8]) -> String {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let mut i = 0;
-    while i + 3 <= bytes.len() {
-        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
-        out.push(T[((n >> 18) & 63) as usize] as char);
-        out.push(T[((n >> 12) & 63) as usize] as char);
-        out.push(T[((n >> 6) & 63) as usize] as char);
-        out.push(T[(n & 63) as usize] as char);
-        i += 3;
-    }
-    match bytes.len() - i {
-        1 => {
-            let n = (bytes[i] as u32) << 16;
-            out.push(T[((n >> 18) & 63) as usize] as char);
-            out.push(T[((n >> 12) & 63) as usize] as char);
-        }
-        2 => {
-            let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
-            out.push(T[((n >> 18) & 63) as usize] as char);
-            out.push(T[((n >> 12) & 63) as usize] as char);
-            out.push(T[((n >> 6) & 63) as usize] as char);
-        }
-        _ => {}
-    }
-    out
 }
 
 fn assert_loopback(addr: SocketAddr) {

@@ -34,9 +34,9 @@
 //! - Live `wtransport` / QUIC bind without feature `live-wt` (default builds stay event/harness).
 //! - CDN edge deployment (D3d: Gateway **must** co-locate with zenohd; loopback).
 //! - Browser `navigator.locks` bindings (client [`alchemy-web-guest`] x015b owns UX).
-//! - Full Moore Interest, voice, edit bus; browser E2E against production JWKS.
-//! - Live browser renew timer (harness / shell may inject events + `now_unix`).
-//! - Demo bin default path still uses [`InMemoryRoomBus`] (x0160); set env for Zenoh factory.
+//! - Full Moore Interest, voice, edit bus; Chrome CI / static shell login·`/tokens`.
+//! - Demo bin default path still uses [`InMemoryRoomBus`] (x0160); production bin uses
+//!   [`JwtTicketVerifier`] + [`HttpWtAllocate`] + [`zenoh_bus_factory`] (x0163).
 //!
 //! # Live revoke (x0162, feature `live-wt`)
 //! - Loopback `POST /internal/v1/wt/revoke` + `x-alchemy-internal-token` →
@@ -97,6 +97,8 @@ pub use room_bus::{
 pub use session::{
     ConnectionId, SessionConflict, SessionKey, SessionTable, MAX_SESSIONS_PER_SUB_ROOM,
 };
+/// Base64url without padding (WT cert hashes).
+pub use sha256_hex::base64url_nopad;
 /// SHA-256 hex of `session_pub` (world `spk_hash` binding; OpenSSL CLI).
 pub use sha256_hex::sha256_hex as spk_hash_hex;
 pub use ticket::{

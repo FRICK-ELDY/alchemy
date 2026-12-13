@@ -1,9 +1,40 @@
 //! SHA-256 hex via OpenSSL CLI (same toolchain as CSR; no new crate dep).
+//! Also: URL-safe base64 without padding (cert hashes for WebTransport).
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 use crate::csr::openssl_bin_for_hash;
+
+/// Base64url (RFC 4648 §5) without `=` padding — WT `serverCertificateHashes`.
+pub fn base64url_nopad(bytes: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(T[((n >> 6) & 63) as usize] as char);
+        out.push(T[(n & 63) as usize] as char);
+        i += 3;
+    }
+    match bytes.len() - i {
+        1 => {
+            let n = (bytes[i] as u32) << 16;
+            out.push(T[((n >> 18) & 63) as usize] as char);
+            out.push(T[((n >> 12) & 63) as usize] as char);
+        }
+        2 => {
+            let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
+            out.push(T[((n >> 18) & 63) as usize] as char);
+            out.push(T[((n >> 12) & 63) as usize] as char);
+            out.push(T[((n >> 6) & 63) as usize] as char);
+        }
+        _ => {}
+    }
+    out
+}
 
 /// Lowercase hex SHA-256 of `data` (matches world `WtTicket.spk_hash/1`).
 pub fn sha256_hex(data: &[u8]) -> Result<String, String> {
@@ -59,5 +90,12 @@ mod tests {
             h,
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+    }
+
+    #[test]
+    fn base64url_nopad_round_shapes() {
+        assert_eq!(base64url_nopad(b""), "");
+        assert_eq!(base64url_nopad(&[0xff, 0xee]), "_-4");
+        assert!(!base64url_nopad(&[1, 2, 3, 4]).contains('='));
     }
 }

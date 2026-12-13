@@ -13,7 +13,8 @@
 //!   `session_conflict` → user message. Lock API has **no** steal / oldest-kick path.
 //!   Callers compose [`RoomTabLock`] before join (not auto-wired into login/tokens).
 //!
-//! - x015d: [`lease::build_lease_renew_frame`] signs control-stream renew with `session_sk`
+//! - x015d / x0163: [`lease::build_lease_renew_frame`] signs control-stream renew with
+//!   `session_sk`; [`lease::LeaseRenewScheduler`] drives due renews from injected `now`
 //!   (access JWT not required; Gateway mTLS rollover is independent).
 //!
 //! - x015e: [`PublicEdgeReason`] / [`diagnose_close_u32`] map protocol
@@ -25,7 +26,7 @@
 //! # Non-guarantees
 //! - Native `fetch` / `navigator.locks` browser bindings (inject [`HttpClient`] /
 //!   [`RoomTabLock`]; shell.js owns the live WT demo path).
-//! - Live renew timer loop (caller schedules using [`lease::RENEW_HINT_SECS`]).
+//! - Carriage send loop / wall-clock timer (caller polls [`LeaseRenewScheduler`] with `now`).
 //! - Re-entrant room-lock `try_acquire` while already holding (release first).
 //! - Production JWKS ticket mint in the static shell (demo ticket is operator-supplied).
 //! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host.
@@ -44,7 +45,8 @@ pub use diagnostics::{
 };
 pub use lease::{
     build_lease_renew_frame, decode_lease_renew_ack_payload, LeaseDenyReason, LeaseRenewAck,
-    KIND_LEASE_RENEW, KIND_LEASE_RENEW_ACK, LEASE_ACK_DENIED, LEASE_ACK_OK, RENEW_HINT_SECS,
+    LeaseRenewScheduler, KIND_LEASE_RENEW, KIND_LEASE_RENEW_ACK, LEASE_ACK_DENIED, LEASE_ACK_OK,
+    RENEW_HINT_SECS,
 };
 pub use live_join::{
     decode_inbound_space_frame, encode_connect_ticket_frame, encode_intent_datagram,

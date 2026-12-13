@@ -150,6 +150,23 @@ impl JwtTicketVerifier {
         }
     }
 
+    /// Production: `WORLD_JWKS_URL` (required; empty / missing → Err).
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_url_str(std::env::var("WORLD_JWKS_URL").ok().as_deref())
+    }
+
+    /// Fail-closed parse of a JWKS URL (used by [`Self::from_env`]; testable without env).
+    pub fn from_url_str(url: Option<&str>) -> Result<Self, String> {
+        match url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => Ok(Self::new(u)),
+            None => Err("WORLD_JWKS_URL unset/empty".into()),
+        }
+    }
+
+    pub fn jwks_url(&self) -> &str {
+        &self.jwks_url
+    }
+
     pub fn install_keys_for_test(&self, keys: HashMap<String, DecodingKey>) {
         *self.test_keys.lock().expect("test_keys") = Some(keys);
     }
