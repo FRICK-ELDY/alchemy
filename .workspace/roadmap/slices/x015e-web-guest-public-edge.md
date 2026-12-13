@@ -1,7 +1,7 @@
 # x015e — Web Guest 公開入口（CSP・UDP 診断・版不一致）
 
-> **ID:** `x015e` · **slug:** `web-guest-public-edge` · **status:** `planned` · **area:** `[client, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015a]`  
-> **旧 ID:** `x0164`（2026-12-13 renumber）
+> **ID:** `x015e` · **slug:** `web-guest-public-edge` · **status:** `done` · **area:** `[client, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x015a]`  
+> **Issue:** [#668](https://github.com/FRICK-ELDY/alchemy/issues/668) · **旧 ID:** `x0164`（2026-12-13 renumber）
 
 体感 1 文: 公開ページは XSS 面が締まり、入れない理由がユーザーに分かる。
 
@@ -20,10 +20,16 @@
 
 ## 完了条件
 
-1. 公開用ホスト設定（または Compose）で CSP が付くことを検証手順で確認できる。
-2. 版不一致 close で「再読み込み」導線が出る。
-3. UDP 失敗時に「このネットワークでは Web 入室不可」系の文言が出る（手動可）。
-4. 診断が独自 close code 体系を増やしていない（protocol／Gateway と対応表で一致）。
+1. [x] 公開用ホスト設定（または Compose）で CSP が付くことを検証手順で確認できる。
+2. [x] 版不一致 close で「再読み込み」導線が出る（`PublicEdgeReason::reload_suggested` + シェル `/?diag=protocol_mismatch` で Reload ボタン表示。ライブ WT 結線は非保証）。
+3. [x] UDP 失敗時に「このネットワークでは Web 入室不可」系の文言が出る（手動可・`/?diag=udp_unreachable`）。
+4. [x] 診断が独自 close code 体系を増やしていない（protocol／Gateway と対応表で一致・`WtCloseCode::ALL`）。
+
+## 実装メモ
+
+- `client/web-guest/static/public/` — デプロイ木（`_headers` / `index.html` / `shell.js`）；隣に `Caddyfile.example` / `origins.official.example` + [README](../../../client/web-guest/static/README.md)
+- `alchemy_web_guest::{PublicEdgeReason, diagnose_*}` — `WtCloseCode` → ユーザー文言；`ProtocolMismatch.reload_suggested`；`UdpUnreachable` はクライアントローカル
+- CI: `.scripts/check-web-guest-public-edge.sh`（`rust-ci` job `web-guest-public-edge`）
 
 ## 位置づけ
 

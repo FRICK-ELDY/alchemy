@@ -66,6 +66,22 @@ pub enum WtCloseCode {
 }
 
 impl WtCloseCode {
+    /// All defined close codes (x015e diagnostics). Keep in sync when adding a
+    /// variant: update `as_str` / `from_u32` / this array together. Consumers
+    /// should prefer this over hand-copied lists; exhaustiveness of consumer
+    /// `match` on [`Self`] is the compile-time backstop.
+    pub const ALL: [Self; 9] = [
+        Self::AuthFailed,
+        Self::OriginDenied,
+        Self::AuthTimeout,
+        Self::FrameTooLarge,
+        Self::ProtocolMismatch,
+        Self::SessionConflict,
+        Self::PreAuthTraffic,
+        Self::SessionRevoked,
+        Self::LeaseDenied,
+    ];
+
     pub const fn as_u32(self) -> u32 {
         self as u32
     }
@@ -97,6 +113,11 @@ impl WtCloseCode {
             x if x == Self::LeaseDenied as u32 => Some(Self::LeaseDenied),
             _ => None,
         }
+    }
+
+    /// Resolve a stable name (`as_str`) to a close code.
+    pub fn from_str_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_str() == name)
     }
 }
 
@@ -300,5 +321,21 @@ mod tests {
             WtCloseCode::from_u32(WtCloseCode::LeaseDenied.as_u32()),
             Some(WtCloseCode::LeaseDenied)
         );
+    }
+
+    #[test]
+    fn all_close_codes_roundtrip_names_and_u32() {
+        // Unique names + u32 roundtrip. Adding a variant without updating ALL
+        // is caught when consumers' exhaustive matches fail to compile.
+        let mut names = std::collections::BTreeSet::new();
+        let mut nums = std::collections::BTreeSet::new();
+        for code in WtCloseCode::ALL {
+            assert!(names.insert(code.as_str()), "duplicate name in ALL");
+            assert!(nums.insert(code.as_u32()), "duplicate u32 in ALL");
+            assert_eq!(WtCloseCode::from_str_name(code.as_str()), Some(code));
+            assert_eq!(WtCloseCode::from_u32(code.as_u32()), Some(code));
+        }
+        assert_eq!(names.len(), WtCloseCode::ALL.len());
+        assert!(WtCloseCode::from_str_name("udp_unreachable").is_none());
     }
 }

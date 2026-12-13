@@ -19,3 +19,8 @@ Close code names (numeric in `WtCloseCode`): `auth_failed`, `origin_denied`,
 `auth_timeout`, `frame_too_large`, `protocol_mismatch`, `session_conflict`,
 `pre_auth_traffic`, `session_revoked` (x015c / D18 kick revoke),
 `lease_denied` (x015d / D12 lease hard failure).
+
+**x015e diagnostics:** user-facing copy maps these names via
+`alchemy_web_guest::{PublicEdgeReason, diagnose_*}` using `WtCloseCode::ALL`
+(no parallel close-code dialect). UDP/443 failure is client-local
+(`udp_unreachable`) and is **not** a `WtCloseCode`.

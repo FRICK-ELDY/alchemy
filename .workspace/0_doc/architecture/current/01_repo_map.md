@@ -17,7 +17,7 @@
 | `world-server/` | 部屋の管理・Room Token・Verifier フック・モデレーション | MPL-2.0 |
 | `shared/` | Elixir 共通パッケージ | MPL-2.0 |
 | `client/` | Cargo workspace（親 client・子 host-server・共有クレート） | MPL-2.0 |
-| `edge/` | cloudflared 設定例 | — |
+| `edge/` | cloudflared 設定例（HTTPS Tunnel）。Web Guest 静的入口ヘッダは `client/web-guest/static/`（x015e） | — |
 
 ## ビルド時依存（提供側 → 利用側）
 

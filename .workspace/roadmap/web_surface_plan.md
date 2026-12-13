@@ -90,7 +90,7 @@ flowchart TB
 |:---|:---|
 | ネットワーク | **方針固定寄り**（WT Gateway・zenohd 同居・protocol 正本）。実装は x0156–x0158 |
 | 認証 | **方針固定寄り**（S0・WT ticket・**案 A′＝relay-agent 拠点 CA**。world 寄せ却下）。x0155 / x0157 |
-| 配布 | 公開入口は x015e（CSP 等）。出荷順 Kick→リース→CSP。サイズ予算は未決 |
+| 配布 | 公開入口 **x015e done**（`client/web-guest/static/` CSP・TT・診断）。出荷順 Kick→リース→CSP。サイズ予算は未決 |
 | 物理・シミュレーション | **当面リモート／ネイティブ Host のみ**（ブラウザ Host 否） |
 | アセット | CORS 詳細は未決（ライブ snapshot は Zenoh。assets は CAS） |
 

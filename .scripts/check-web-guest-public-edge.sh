@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# x015e — assert public-edge static headers + Caddy parity + diagnostics contract.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+HEADERS="${ROOT}/client/web-guest/static/public/_headers"
+CADDY="${ROOT}/client/web-guest/static/Caddyfile.example"
+INDEX="${ROOT}/client/web-guest/static/public/index.html"
+SHELL_JS="${ROOT}/client/web-guest/static/public/shell.js"
+DIAG="${ROOT}/client/web-guest/src/diagnostics.rs"
+WT_CONTROL="${ROOT}/protocol/src/wt_control.rs"
+
+for f in "$HEADERS" "$CADDY" "$INDEX" "$SHELL_JS" "$DIAG" "$WT_CONTROL"; do
+  if [[ ! -f "$f" ]]; then
+    echo "missing $f" >&2
+    exit 1
+  fi
+done
+
+extract_csp_headers() {
+  grep -E '^[[:space:]]*Content-Security-Policy:' "$HEADERS" | head -n1 | sed 's/^[[:space:]]*Content-Security-Policy:[[:space:]]*//'
+}
+
+extract_csp_caddy() {
+  # Caddyfile: Content-Security-Policy "...."
+  grep -E 'Content-Security-Policy' "$CADDY" | head -n1 | sed -n 's/.*"\(.*\)".*/\1/p'
+}
+
+csp_line="$(extract_csp_headers)"
+if [[ -z "$csp_line" ]]; then
+  echo "_headers missing Content-Security-Policy line" >&2
+  exit 1
+fi
+
+echo "$csp_line" | grep -Fq "wasm-unsafe-eval" || {
+  echo "CSP line missing wasm-unsafe-eval" >&2
+  exit 1
+}
+echo "$csp_line" | grep -Fq "require-trusted-types-for" || {
+  echo "CSP line missing require-trusted-types-for" >&2
+  exit 1
+}
+echo "$csp_line" | grep -Eq "trusted-types[[:space:]]+alchemy-web-guest([[:space:]]|;|$)" || {
+  echo "CSP line missing trusted-types alchemy-web-guest" >&2
+  exit 1
+}
+# Forbid a Trusted Types *policy name* of `default` (not `default-src`).
+if echo "$csp_line" | grep -Eq '(^|[;[:space:]])trusted-types([^;]*[[:space:]]|[[:space:]]+)default([;[:space:]]|$)'; then
+  echo "CSP must not allow Trusted Types default policy" >&2
+  exit 1
+fi
+# Deny classic XSS escape hatches in script-src (wasm-unsafe-eval is required separately).
+if echo "$csp_line" | grep -Fq "'unsafe-inline'"; then
+  echo "CSP must not include 'unsafe-inline'" >&2
+  exit 1
+fi
+if echo "$csp_line" | grep -Fq "'unsafe-eval'"; then
+  echo "CSP must not include 'unsafe-eval' (use wasm-unsafe-eval only)" >&2
+  exit 1
+fi
+
+grep -Eq 'Cross-Origin-Opener-Policy:[[:space:]]*same-origin' "$HEADERS" || {
+  echo "_headers missing COOP same-origin" >&2
+  exit 1
+}
+grep -Eq 'Cross-Origin-Embedder-Policy:[[:space:]]*require-corp' "$HEADERS" || {
+  echo "_headers missing COEP require-corp" >&2
+  exit 1
+}
+
+awk '
+  BEGIN { block=""; ok=0 }
+  /^[^[:space:]#]/ { block=$0 }
+  /Cache-Control:[[:space:]]*no-store/ {
+    if (block ~ /index\.html/ || block == "/" || block ~ /shell\.js/) ok=1
+  }
+  END { exit ok ? 0 : 1 }
+' "$HEADERS" || {
+  echo "_headers: Cache-Control no-store not bound to / or /index.html or /shell.js" >&2
+  exit 1
+}
+
+awk '
+  BEGIN { block=""; ok=0 }
+  /^[^[:space:]#]/ { block=$0 }
+  /Cache-Control:[[:space:]].*immutable/ {
+    if (block ~ /assets/) ok=1
+  }
+  END { exit ok ? 0 : 1 }
+' "$HEADERS" || {
+  echo "_headers: immutable Cache-Control not bound to /assets/*" >&2
+  exit 1
+}
+
+if grep -Eqi '<script>' "$INDEX"; then
+  echo "index.html has inline <script>; forbidden under CSP" >&2
+  exit 1
+fi
+grep -Eqi '<script[^>]+src=' "$INDEX" || {
+  echo "index.html must load an external <script src=...>" >&2
+  exit 1
+}
+grep -Fq 'shell.js' "$INDEX" || {
+  echo "index.html must load shell.js" >&2
+  exit 1
+}
+
+grep -Fq 'protocol_mismatch' "$SHELL_JS" || {
+  echo "shell.js missing protocol_mismatch demo" >&2
+  exit 1
+}
+grep -Fq 'udp_unreachable' "$SHELL_JS" || {
+  echo "shell.js missing udp_unreachable demo" >&2
+  exit 1
+}
+grep -Fq 'demoEnabled' "$SHELL_JS" || {
+  echo "shell.js must gate ?diag= behind demoEnabled (localhost or ?demo=1)" >&2
+  exit 1
+}
+grep -Fq 'Reload page' "$INDEX" || {
+  echo "index.html missing Reload page control" >&2
+  exit 1
+}
+
+# shell.js MESSAGES keys must cover every WtCloseCode::as_str (+ udp_unreachable).
+mapfile -t CLOSE_NAMES < <(grep -E 'Self::[A-Za-z]+ => "[a-z_]+"' "$WT_CONTROL" | sed -n 's/.*"\([a-z_]*\)".*/\1/p' | sort -u)
+if [[ ${#CLOSE_NAMES[@]} -lt 9 ]]; then
+  echo "failed to extract WtCloseCode as_str names from wt_control.rs" >&2
+  exit 1
+fi
+for name in "${CLOSE_NAMES[@]}" udp_unreachable; do
+  grep -Fq "${name}:" "$SHELL_JS" || {
+    echo "shell.js MESSAGES missing key: ${name}" >&2
+    exit 1
+  }
+done
+
+caddy_csp="$(extract_csp_caddy)"
+if [[ -z "$caddy_csp" ]]; then
+  echo "Caddyfile.example missing quoted Content-Security-Policy" >&2
+  exit 1
+fi
+# Required tokens must appear in both CSPs (full-string equality is brittle across quoting).
+for tok in "default-src 'self'" "object-src 'none'" "frame-ancestors 'none'" "wasm-unsafe-eval" "require-trusted-types-for 'script'" "trusted-types alchemy-web-guest"; do
+  echo "$csp_line" | grep -Fq "$tok" || {
+    echo "_headers CSP missing token: $tok" >&2
+    exit 1
+  }
+  echo "$caddy_csp" | grep -Fq "$tok" || {
+    echo "Caddyfile CSP missing token: $tok" >&2
+    exit 1
+  }
+done
+if echo "$caddy_csp" | grep -Eq '(^|[;[:space:]])trusted-types([^;]*[[:space:]]|[[:space:]]+)default([;[:space:]]|$)'; then
+  echo "Caddyfile must not allow Trusted Types default policy" >&2
+  exit 1
+fi
+if echo "$caddy_csp" | grep -Fq "'unsafe-inline'" || echo "$caddy_csp" | grep -Fq "'unsafe-eval'"; then
+  echo "Caddyfile CSP must not include unsafe-inline / unsafe-eval" >&2
+  exit 1
+fi
+grep -Fq 'no-store' "$CADDY" || {
+  echo "Caddyfile.example missing no-store" >&2
+  exit 1
+}
+grep -Fq 'immutable' "$CADDY" || {
+  echo "Caddyfile.example missing immutable" >&2
+  exit 1
+}
+# Caddy should bind immutable to assets path matcher.
+grep -Eq 'path /assets/\*|@hashed' "$CADDY" || {
+  echo "Caddyfile.example missing /assets/* path matcher for immutable" >&2
+  exit 1
+}
+
+grep -Fq 'WtCloseCode' "$DIAG" || {
+  echo "diagnostics.rs missing WtCloseCode" >&2
+  exit 1
+}
+grep -Fq 'WtCloseCode::ALL' "$DIAG" || {
+  echo "diagnostics.rs must use WtCloseCode::ALL (no hand-copied close list)" >&2
+  exit 1
+}
+grep -Fq 'ProtocolMismatch' "$DIAG" || {
+  echo "diagnostics.rs missing ProtocolMismatch" >&2
+  exit 1
+}
+grep -Fq 'UdpUnreachable' "$DIAG" || {
+  echo "diagnostics.rs missing UdpUnreachable" >&2
+  exit 1
+}
+grep -Fq 'reload_suggested' "$DIAG" || {
+  echo "diagnostics.rs missing reload_suggested" >&2
+  exit 1
+}
+
+# Soft reminder: example connect-src is wide open (ops must tighten for prod).
+if echo "$csp_line" | grep -Fq "https:"; then
+  echo "note: connect-src still allows https: (tighten to official Origins before public launch)" >&2
+fi
+
+echo "web-guest public-edge headers + shell + diagnostics contract OK"

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Alchemy Web Guest</title>
+    <!--
+      x015e: CSP / Trusted Types / COOP/COEP are enforced by the static host
+      (`_headers` / Caddyfile.example), not by a meta CSP here (meta cannot set
+      Trusted Types or COOP/COEP). Keep Cache-Control: no-store on this document.
+      Scripts must be external (`shell.js`) — inline script is blocked by CSP.
+    -->
+    <meta name="alchemy-web-guest-shell" content="x015e" />
+  </head>
+  <body>
+    <main>
+      <h1>Alchemy Web Guest</h1>
+      <p id="status">
+        Public edge shell (x015e). Live WebTransport join is a follow-up adapter.
+      </p>
+      <p id="diag" hidden></p>
+      <p id="reload-hint" hidden>
+        <button type="button" id="reload">Reload page</button>
+      </p>
+    </main>
+    <script src="./shell.js"></script>
+  </body>
+</html>
