@@ -14,6 +14,9 @@
 //!   bus and [`NarrowJoinBridge::replace_bus`] re-subscribes the frame key (x0161).
 //! - Application close uses [`WtCloseCode`](alchemy_protocol::wt_control::WtCloseCode) as
 //!   the WebTransport session error code when the FSM requests close.
+//! - External kick / deny (x0162): [`ConnCancelRegistry`] + internal HTTP revoke signals
+//!   cancel; [`drive_connection`] closes with [`WtCloseCode::SessionRevoked`] and drops the
+//!   RoomBus on return (1 WT = 1 mTLS).
 //!
 //! # Non-guarantees
 //! - Production JWKS / HTTP allocate (caller injects verifier + allocate).
@@ -21,9 +24,10 @@
 //! - Multi-connection SessionTable fairness under load.
 //! - TCP-style stream reassembly for post-auth control beyond a single read chunk
 //!   (narrow join frames are expected to fit one WT read for this thin B).
+//! - Sub-second global revoke reach / durable retry (world best-effort notify).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,7 +36,7 @@ use alchemy_protocol::space_transport::{
 };
 use alchemy_protocol::wt_control::{WtCloseCode, AUTH_DEADLINE_MS};
 use alchemy_protocol::wt_lease::KIND_LEASE_RENEW;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use wtransport::endpoint::SessionRequest;
 use wtransport::{Connection, RecvStream, SendStream};
 
@@ -57,6 +61,99 @@ pub struct ConnIdGen(AtomicU64);
 impl ConnIdGen {
     pub fn next(&self) -> ConnectionId {
         ConnectionId(self.0.fetch_add(1, Ordering::Relaxed).saturating_add(1))
+    }
+}
+
+/// Sticky cancel handle for one live WT (x0162).
+///
+/// [`Self::signal`] sets a latch **before** notifying, so a revoke that races with
+/// `select!` / outbound drain is not lost (unlike bare [`Notify::notify_waiters`]).
+#[derive(Debug, Default)]
+pub struct ConnCancel {
+    flagged: AtomicBool,
+    notify: Notify,
+}
+
+impl ConnCancel {
+    pub fn is_cancelled(&self) -> bool {
+        self.flagged.load(Ordering::Acquire)
+    }
+
+    pub fn signal(&self) {
+        self.flagged.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    /// Resolves when [`Self::signal`] has run (including if it already ran).
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Maps live [`ConnectionId`] → sticky cancel for world kick / deny (x0162).
+///
+/// [`AuthGateway::revoke`](crate::AuthGateway::revoke) updates the SessionTable; the
+/// orchestrator must still close the WT and drop RoomBus — this registry bridges that gap.
+#[derive(Debug, Default)]
+pub struct ConnCancelRegistry {
+    inner: std::sync::Mutex<HashMap<ConnectionId, Arc<ConnCancel>>>,
+}
+
+/// Unregisters a connection from [`ConnCancelRegistry`] on drop.
+pub struct ConnCancelGuard {
+    registry: Arc<ConnCancelRegistry>,
+    id: ConnectionId,
+}
+
+impl Drop for ConnCancelGuard {
+    fn drop(&mut self) {
+        self.registry.unregister(self.id);
+    }
+}
+
+impl ConnCancelRegistry {
+    /// Register `id` for external revoke. Drop the returned guard to unregister.
+    pub fn register(self: &Arc<Self>, id: ConnectionId) -> (Arc<ConnCancel>, ConnCancelGuard) {
+        let cancel = Arc::new(ConnCancel::default());
+        self.inner
+            .lock()
+            .expect("conn cancel registry")
+            .insert(id, Arc::clone(&cancel));
+        (
+            cancel,
+            ConnCancelGuard {
+                registry: Arc::clone(self),
+                id,
+            },
+        )
+    }
+
+    /// Sticky-signal cancel for `id` if registered. Returns whether a slot was found.
+    pub fn signal(&self, id: ConnectionId) -> bool {
+        let guard = self.inner.lock().expect("conn cancel registry");
+        if let Some(c) = guard.get(&id) {
+            c.signal();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Signal cancel for every id (idempotent for missing entries).
+    pub fn signal_many(&self, ids: impl IntoIterator<Item = ConnectionId>) {
+        for id in ids {
+            let _ = self.signal(id);
+        }
+    }
+
+    fn unregister(&self, id: ConnectionId) {
+        self.inner.lock().expect("conn cancel registry").remove(&id);
     }
 }
 
@@ -148,11 +245,15 @@ fn close_with(connection: &Connection, code: WtCloseCode) {
 }
 
 /// Drive one live WT connection through auth + narrow join until close.
+///
+/// Registers `conn_id` on `cancels` for world revoke (x0162). On cancel, closes with
+/// [`WtCloseCode::SessionRevoked`] and returns (RoomBus drops with the bridge).
 pub async fn drive_connection<V, A, B, F>(
     gateway: Arc<Mutex<AuthGateway<V, A>>>,
     conn_id: ConnectionId,
     connection: Connection,
     limits: PathLimits,
+    cancels: Arc<ConnCancelRegistry>,
     mut on_bus: F,
 ) -> Result<(), WtCloseCode>
 where
@@ -161,6 +262,7 @@ where
     B: RoomBus + Send + 'static,
     F: FnMut(BusOpenCtx<'_>) -> Result<B, crate::room_bus::BusError> + Send + 'static,
 {
+    let (cancel, _cancel_guard) = cancels.register(conn_id);
     let mut phase = LivePhase::AwaitingAuth {
         control_send: None,
         control_recv: None,
@@ -179,8 +281,14 @@ where
                 control_stream_id,
                 next_stream_id,
             } => {
+                if cancel.is_cancelled() {
+                    return fail_revoked(&gateway, conn_id, &connection).await;
+                }
                 tokio::select! {
                     biased;
+                    _ = cancel.cancelled() => {
+                        return fail_revoked(&gateway, conn_id, &connection).await;
+                    }
                     _ = tokio::time::sleep_until(auth_deadline) => {
                         let mut g = gateway.lock().await;
                         let out = g.handle(conn_id, AuthEvent::Deadline);
@@ -318,14 +426,23 @@ where
                 bridge,
                 control_buf,
             } => {
+                if cancel.is_cancelled() {
+                    return fail_revoked(&gateway, conn_id, &connection).await;
+                }
                 for out in bridge.drain_frame_outbound() {
                     if let Err(code) = apply_bridge_outbound(&connection, control_send, out).await {
                         return fail_conn(&gateway, conn_id, &connection, code).await;
                     }
                 }
+                if cancel.is_cancelled() {
+                    return fail_revoked(&gateway, conn_id, &connection).await;
+                }
 
                 tokio::select! {
                     biased;
+                    _ = cancel.cancelled() => {
+                        return fail_revoked(&gateway, conn_id, &connection).await;
+                    }
                     stream = connection.accept_bi() => {
                         let Ok((_s, mut r)) = stream else {
                             let mut g = gateway.lock().await;
@@ -381,6 +498,14 @@ where
                                     };
                                     let kind = peek_kind(&frame);
                                     if kind == Some(KIND_LEASE_RENEW) {
+                                        if cancel.is_cancelled() {
+                                            return fail_revoked(
+                                                &gateway,
+                                                conn_id,
+                                                &connection,
+                                            )
+                                            .await;
+                                        }
                                         let auth_out = {
                                             let mut g = gateway.lock().await;
                                             g.handle(
@@ -448,12 +573,30 @@ where
                                                 }
                                             }
                                             AuthOutcome::Close(code) => {
+                                                // Revoke may race ahead of sticky cancel observe:
+                                                // prefer session_revoked over auth_failed.
+                                                if cancel.is_cancelled() {
+                                                    return fail_revoked(
+                                                        &gateway,
+                                                        conn_id,
+                                                        &connection,
+                                                    )
+                                                    .await;
+                                                }
                                                 close_with(&connection, code);
                                                 return Err(code);
                                             }
                                             _ => {}
                                         }
                                     } else {
+                                        if cancel.is_cancelled() {
+                                            return fail_revoked(
+                                                &gateway,
+                                                conn_id,
+                                                &connection,
+                                            )
+                                            .await;
+                                        }
                                         let out = bridge.handle(BridgeEvent::StreamData {
                                             stream_id: *control_stream_id,
                                             data: frame,
@@ -544,6 +687,14 @@ async fn apply_bridge_outbound(
                 .map_err(|_| WtCloseCode::AuthFailed)
         }
     }
+}
+
+async fn fail_revoked<V: TicketVerifier, A: AllocateClient>(
+    gateway: &Arc<Mutex<AuthGateway<V, A>>>,
+    conn_id: ConnectionId,
+    connection: &Connection,
+) -> Result<(), WtCloseCode> {
+    fail_conn(gateway, conn_id, connection, WtCloseCode::SessionRevoked).await
 }
 
 async fn fail_conn<V: TicketVerifier, A: AllocateClient>(

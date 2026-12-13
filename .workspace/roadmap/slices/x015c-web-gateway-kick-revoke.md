@@ -15,7 +15,7 @@
 |:---|:---|
 | world が kick/deny 確定時、Gateway へ `revoke(room_id, sub)`（または同等）を届け、該当 WT を即 `close` し mTLS を破棄する | ネイティブ client の mTLS 瞬時 revoke（従来どおり TTL／再 Token） |
 | Gateway の `(sub, room_id) → session` マップが単一の切断根拠になる | サブ秒の全世界同時到達保証 |
-| 監査・メトリクスに revoke 理由を残せる | ライブ HTTP listener / `wtransport` 待受（リクエスト形は固定；プロセス結線は後続） |
+| 監査・メトリクスに revoke 理由を残せる | ライブ HTTP listener のプロセス結線は [x0162](x0162-web-guest-revoke-listener.md)（本スライスはリクエスト形＋ハーネス） |
 
 ## 完了条件
 

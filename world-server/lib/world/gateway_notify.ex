@@ -10,10 +10,10 @@ defmodule World.GatewayNotify do
   `x-alchemy-internal-token`.
 
   Non-guarantees: Gateway availability / sub-second global reach; durable outbox
-  retry (kick HTTP stays 200 if notify fails); live Gateway HTTP listener + token
-  verification (request shape matches `alchemy_wt_gateway::RevokeRequest`; wire
-  auth **before** exposing the route — unauthenticated revoke is mass WT cut);
-  native mTLS instantaneous revoke.
+  retry (kick HTTP stays 200 if notify fails); native mTLS instantaneous revoke.
+
+  Gateway listener (x0162): `live-wt` serves `POST /internal/v1/wt/revoke` on
+  loopback with `x-alchemy-internal-token` (unauthenticated revoke is mass WT cut).
 
   Token: prefer `:wt_gateway_internal_token`. If unset, falls back to
   `:auth_internal_token` (same secret as relation_changed / AuthAccess) — that

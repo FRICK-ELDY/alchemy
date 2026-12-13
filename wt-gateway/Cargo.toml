@@ -38,7 +38,7 @@ zenoh = "1.10"
 # Human-approved 2026-12-13 (x015f): MIT OR Apache-2.0; live WebTransport / HTTP3 (thin B).
 wtransport = { version = "0.7.2", optional = true, default-features = true }
 # Human-approved 2026-12-13 (x015f): MIT; async runtime required by wtransport accept loop.
-tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 
 [dev-dependencies]
 
@@ -60,6 +60,10 @@ required-features = ["vector-harness"]
 
 [[test]]
 name = "live_wt_narrow_join"
+required-features = ["vector-harness", "live-wt"]
+
+[[test]]
+name = "live_wt_revoke_listener"
 required-features = ["vector-harness", "live-wt"]
 
 [lints]

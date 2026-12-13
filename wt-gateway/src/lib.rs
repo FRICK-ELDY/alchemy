@@ -35,10 +35,13 @@
 //! - CDN edge deployment (D3d: Gateway **must** co-locate with zenohd; loopback).
 //! - Browser `navigator.locks` bindings (client [`alchemy-web-guest`] x015b owns UX).
 //! - Full Moore Interest, voice, edit bus; browser E2E against production JWKS.
-//! - Live HTTP listener for world revoke (request shape is [`revoke::RevokeRequest`];
-//!   wire when a Gateway process exists).
 //! - Live browser renew timer (harness / shell may inject events + `now_unix`).
 //! - Demo bin default path still uses [`InMemoryRoomBus`] (x0160); set env for Zenoh factory.
+//!
+//! # Live revoke (x0162, feature `live-wt`)
+//! - Loopback `POST /internal/v1/wt/revoke` + `x-alchemy-internal-token` →
+//!   [`apply_revoke`] + [`ConnCancelRegistry`] → WT `session_revoked`.
+//! - Non-guarantees: non-loopback bind, durable retry, CDN.
 
 #![forbid(unsafe_code)]
 
@@ -48,6 +51,8 @@ mod bind;
 mod bridge;
 mod csr;
 mod http_allocate;
+#[cfg(feature = "live-wt")]
+mod internal_http;
 mod join;
 mod lease;
 #[cfg(feature = "live-wt")]
@@ -69,12 +74,19 @@ pub use auth::{AuthEvent, AuthGateway, AuthOutcome, GatewayConfig, PreAuthAction
 pub use bind::{bind_zenoh_echo, open_zenoh_room_bus};
 pub use bridge::{try_put_key, BridgeEvent, BridgeOutcome, BridgeReject, EchoBridge};
 pub use http_allocate::{HttpAllocateError, HttpWtAllocate};
+#[cfg(feature = "live-wt")]
+pub use internal_http::{
+    bind_revoke_listener, ensure_loopback_addr, revoke_listen_config_from_env,
+    revoke_listen_config_from_parts, serve_revoke_listener, serve_revoke_listener_from,
+    RevokeListenConfig,
+};
 pub use join::{try_query_key, NarrowJoinBridge};
 pub use lease::LeaseOutcome;
 #[cfg(feature = "live-wt")]
 pub use live::{
     accept_if_allowed, drive_connection, memory_bus_factory, offered_protocols_from_headers,
-    origin_from_session, zenoh_bus_factory, BusOpenCtx, ConnIdGen,
+    origin_from_session, zenoh_bus_factory, BusOpenCtx, ConnCancel, ConnCancelGuard,
+    ConnCancelRegistry, ConnIdGen,
 };
 pub use metrics::AuthMetrics;
 pub use origin::OriginAllowlist;
