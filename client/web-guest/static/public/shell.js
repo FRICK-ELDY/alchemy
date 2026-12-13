@@ -181,6 +181,52 @@
     return new TextEncoder().encode(str);
   }
 
+  /**
+   * Read frames from one stream until `wantKind` or `deadlineMs`.
+   * Only one outstanding reader.read() — never race two reads on the same stream.
+   */
+  function waitForKind(reader, wantKind, deadlineMs) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (!done) {
+          done = true;
+          resolve(false);
+        }
+      }, Math.max(0, deadlineMs - Date.now()));
+
+      (async function () {
+        try {
+          while (!done) {
+            var chunk = await reader.read();
+            if (done) {
+              return;
+            }
+            if (chunk.done) {
+              done = true;
+              clearTimeout(timer);
+              resolve(false);
+              return;
+            }
+            var decoded = decodeSpaceFrame(new Uint8Array(chunk.value));
+            if (decoded.kind === wantKind) {
+              done = true;
+              clearTimeout(timer);
+              resolve(true);
+              return;
+            }
+          }
+        } catch (_) {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve(false);
+          }
+        }
+      })();
+    });
+  }
+
   async function runLiveJoin() {
     if (typeof WebTransport === "undefined") {
       showDiag("udp_unreachable");
@@ -247,34 +293,15 @@
       var snap = encodeSpaceFrame(KIND_SNAPSHOT_QUERY, new Uint8Array(0));
       await writer.write(snap);
 
-      // Do NOT Promise.race two reader.read() calls — concurrent reads on the same
-      // ReadableStream drop replies. Wait control (snapshot) then datagram (frame).
-      var sawFrame = false;
-      var sawSnap = false;
+      // Different streams may be waited in parallel; never race two .read() on one stream.
       var deadline = Date.now() + 5000;
       var dgramReader = transport.datagrams.readable.getReader();
-
-      while (!sawSnap && Date.now() < deadline) {
-        var ctrl = await reader.read();
-        if (ctrl.done) {
-          break;
-        }
-        var ctrlDecoded = decodeSpaceFrame(new Uint8Array(ctrl.value));
-        if (ctrlDecoded.kind === KIND_SNAPSHOT_QUERY) {
-          sawSnap = true;
-        }
-      }
-
-      while (!sawFrame && Date.now() < deadline) {
-        var dgram = await dgramReader.read();
-        if (dgram.done) {
-          break;
-        }
-        var dgramDecoded = decodeSpaceFrame(new Uint8Array(dgram.value));
-        if (dgramDecoded.kind === KIND_FRAME_DELTA) {
-          sawFrame = true;
-        }
-      }
+      var settled = await Promise.all([
+        waitForKind(reader, KIND_SNAPSHOT_QUERY, deadline),
+        waitForKind(dgramReader, KIND_FRAME_DELTA, deadline),
+      ]);
+      var sawSnap = settled[0];
+      var sawFrame = settled[1];
 
       if (sawFrame && sawSnap) {
         setStatus("Live join OK: intent sent; frame_delta + snapshot received.");
