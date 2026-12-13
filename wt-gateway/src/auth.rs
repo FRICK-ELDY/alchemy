@@ -88,7 +88,8 @@ pub enum AuthOutcome {
     /// Authenticated; allocate already invoked successfully.
     ///
     /// When [`AllocateResponse::identity`] is `Some`, callers open zenohd via
-    /// [`crate::bind_zenoh_echo`] (1 WT = 1 mTLS). Recording doubles leave `identity` empty
+    /// [`crate::open_zenoh_room_bus`] / [`crate::bind_zenoh_echo`] (or live-wt
+    /// `zenoh_bus_factory`; 1 WT = 1 mTLS). Recording doubles leave `identity` empty
     /// and use [`crate::InMemoryRoomBus`] in harnesses.
     Authenticated {
         ticket: Box<VerifiedTicket>,

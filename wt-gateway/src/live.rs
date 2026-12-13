@@ -8,7 +8,10 @@
 //!   offering [`WT_PROTOCOL_PIN`] only. Present-but-no-pin → [`WtCloseCode::ProtocolMismatch`].
 //! - Pre-auth Datagram / extra streams are fed to [`AuthGateway`] as discard events
 //!   (same contract as the event harness: not processed, not buffered for later).
-//! - After auth, [`NarrowJoinBridge`] runs on the caller-supplied [`RoomBus`](crate::RoomBus).
+//! - After auth, [`NarrowJoinBridge`] runs on the caller-supplied [`RoomBus`](crate::RoomBus)
+//!   via [`BusOpenCtx`] (allocate identity available for [`ZenohRoomBus`](crate::ZenohRoomBus)).
+//! - On [`AuthOutcome::LeaseRenewed`] with a new identity, the caller factory opens a fresh
+//!   bus and [`NarrowJoinBridge::replace_bus`] re-subscribes the frame key (x0161).
 //! - Application close uses [`WtCloseCode`](alchemy_protocol::wt_control::WtCloseCode) as
 //!   the WebTransport session error code when the FSM requests close.
 //!
@@ -33,13 +36,19 @@ use tokio::sync::Mutex;
 use wtransport::endpoint::SessionRequest;
 use wtransport::{Connection, RecvStream, SendStream};
 
-use crate::allocate::AllocateClient;
+use crate::allocate::{AllocateClient, AllocateResponse};
 use crate::auth::{AuthEvent, AuthGateway, AuthOutcome};
 use crate::bridge::{BridgeEvent, BridgeOutcome};
 use crate::join::NarrowJoinBridge;
 use crate::room_bus::{InMemoryRoomBus, RoomBus};
 use crate::session::ConnectionId;
 use crate::ticket::TicketVerifier;
+
+/// Arguments for the live [`RoomBus`] factory (auth and lease renew).
+pub struct BusOpenCtx<'a> {
+    pub allowed_prefix: &'a str,
+    pub allocate: &'a AllocateResponse,
+}
 
 /// Shared counter for Gateway-local [`ConnectionId`] assignment.
 #[derive(Debug, Default)]
@@ -144,13 +153,13 @@ pub async fn drive_connection<V, A, B, F>(
     conn_id: ConnectionId,
     connection: Connection,
     limits: PathLimits,
-    on_authenticated: F,
+    mut on_bus: F,
 ) -> Result<(), WtCloseCode>
 where
     V: TicketVerifier + Send + 'static,
     A: AllocateClient + Send + 'static,
     B: RoomBus + Send + 'static,
-    F: FnOnce(&str) -> B + Send + 'static,
+    F: FnMut(BusOpenCtx<'_>) -> Result<B, crate::room_bus::BusError> + Send + 'static,
 {
     let mut phase = LivePhase::AwaitingAuth {
         control_send: None,
@@ -158,7 +167,6 @@ where
         control_stream_id: None,
         next_stream_id: 1,
     };
-    let mut bus_factory = Some(on_authenticated);
     let mut read_buf = vec![0u8; 64 * 1024];
     let auth_deadline =
         tokio::time::Instant::now() + Duration::from_millis(AUTH_DEADLINE_MS.saturating_add(500));
@@ -251,16 +259,31 @@ where
                                 };
                                 match outcome {
                                     AuthOutcome::Pending => {}
-                                    AuthOutcome::Authenticated { allowed_prefix, .. } => {
-                                        let factory = bus_factory.take().expect("factory once");
-                                        let mut bridge = NarrowJoinBridge::new(
-                                            factory(&allowed_prefix),
-                                            stream_id,
-                                            limits,
-                                        );
-                                        bridge
-                                            .subscribe_room_frame()
-                                            .map_err(|_| WtCloseCode::AuthFailed)?;
+                                    AuthOutcome::Authenticated {
+                                        allowed_prefix,
+                                        allocate,
+                                        ..
+                                    } => {
+                                        let bus = match on_bus(BusOpenCtx {
+                                            allowed_prefix: &allowed_prefix,
+                                            allocate: &allocate,
+                                        }) {
+                                            Ok(b) => b,
+                                            Err(_) => {
+                                                let mut g = gateway.lock().await;
+                                                g.disconnect(conn_id);
+                                                close_with(&connection, WtCloseCode::AuthFailed);
+                                                return Err(WtCloseCode::AuthFailed);
+                                            }
+                                        };
+                                        let mut bridge =
+                                            NarrowJoinBridge::new(bus, stream_id, limits);
+                                        if bridge.subscribe_room_frame().is_err() {
+                                            let mut g = gateway.lock().await;
+                                            g.disconnect(conn_id);
+                                            close_with(&connection, WtCloseCode::AuthFailed);
+                                            return Err(WtCloseCode::AuthFailed);
+                                        }
                                         let send = control_send.take().expect("control send");
                                         let recv = control_recv.take().expect("control recv");
                                         phase = LivePhase::Joined {
@@ -296,7 +319,11 @@ where
                 control_buf,
             } => {
                 for out in bridge.drain_frame_outbound() {
-                    apply_bridge_outbound(&connection, control_send, out).await?;
+                    if let Err(code) =
+                        apply_bridge_outbound(&connection, control_send, out).await
+                    {
+                        return fail_conn(&gateway, conn_id, &connection, code).await;
+                    }
                 }
 
                 tokio::select! {
@@ -329,7 +356,11 @@ where
                         let out = bridge.handle(BridgeEvent::Datagram {
                             data: dgram.to_vec(),
                         });
-                        apply_bridge_outbound(&connection, control_send, out).await?;
+                        if let Err(code) =
+                            apply_bridge_outbound(&connection, control_send, out).await
+                        {
+                            return fail_conn(&gateway, conn_id, &connection, code).await;
+                        }
                     }
                     read = control_recv.read(&mut read_buf) => {
                         match read {
@@ -363,12 +394,60 @@ where
                                             )
                                         };
                                         match auth_out {
-                                            AuthOutcome::LeaseRenewed { ack_frame, .. }
-                                            | AuthOutcome::LeaseDeniedAck { ack_frame, .. } => {
-                                                control_send
-                                                    .write_all(&ack_frame)
-                                                    .await
-                                                    .map_err(|_| WtCloseCode::LeaseDenied)?;
+                                            AuthOutcome::LeaseRenewed {
+                                                allocate,
+                                                ack_frame,
+                                            } => {
+                                                if allocate.identity.is_some() {
+                                                    let prefix =
+                                                        bridge.bus().allowed_prefix().to_string();
+                                                    let bus = match on_bus(BusOpenCtx {
+                                                        allowed_prefix: &prefix,
+                                                        allocate: &allocate,
+                                                    }) {
+                                                        Ok(b) => b,
+                                                        Err(_) => {
+                                                            let mut g = gateway.lock().await;
+                                                            g.disconnect(conn_id);
+                                                            close_with(
+                                                                &connection,
+                                                                WtCloseCode::AuthFailed,
+                                                            );
+                                                            return Err(WtCloseCode::AuthFailed);
+                                                        }
+                                                    };
+                                                    if bridge.replace_bus(bus).is_err() {
+                                                        let mut g = gateway.lock().await;
+                                                        g.disconnect(conn_id);
+                                                        close_with(
+                                                            &connection,
+                                                            WtCloseCode::AuthFailed,
+                                                        );
+                                                        return Err(WtCloseCode::AuthFailed);
+                                                    }
+                                                }
+                                                if control_send.write_all(&ack_frame).await.is_err()
+                                                {
+                                                    let mut g = gateway.lock().await;
+                                                    g.disconnect(conn_id);
+                                                    close_with(
+                                                        &connection,
+                                                        WtCloseCode::LeaseDenied,
+                                                    );
+                                                    return Err(WtCloseCode::LeaseDenied);
+                                                }
+                                            }
+                                            AuthOutcome::LeaseDeniedAck { ack_frame, .. } => {
+                                                if control_send.write_all(&ack_frame).await.is_err()
+                                                {
+                                                    let mut g = gateway.lock().await;
+                                                    g.disconnect(conn_id);
+                                                    close_with(
+                                                        &connection,
+                                                        WtCloseCode::LeaseDenied,
+                                                    );
+                                                    return Err(WtCloseCode::LeaseDenied);
+                                                }
                                             }
                                             AuthOutcome::Close(code) => {
                                                 close_with(&connection, code);
@@ -381,8 +460,21 @@ where
                                             stream_id: *control_stream_id,
                                             data: frame,
                                         });
-                                        apply_bridge_outbound(&connection, control_send, out)
-                                            .await?;
+                                        if let Err(code) = apply_bridge_outbound(
+                                            &connection,
+                                            control_send,
+                                            out,
+                                        )
+                                        .await
+                                        {
+                                            return fail_conn(
+                                                &gateway,
+                                                conn_id,
+                                                &connection,
+                                                code,
+                                            )
+                                            .await;
+                                        }
                                     }
                                 }
                             }
@@ -456,11 +548,44 @@ async fn apply_bridge_outbound(
     }
 }
 
+async fn fail_conn<V: TicketVerifier, A: AllocateClient>(
+    gateway: &Arc<Mutex<AuthGateway<V, A>>>,
+    conn_id: ConnectionId,
+    connection: &Connection,
+    code: WtCloseCode,
+) -> Result<(), WtCloseCode> {
+    let mut g = gateway.lock().await;
+    g.disconnect(conn_id);
+    close_with(connection, code);
+    Err(code)
+}
+
 /// Convenience: shared-store factory for host injection in tests.
 pub fn memory_bus_factory(
     store: std::sync::Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>,
-) -> impl FnOnce(&str) -> InMemoryRoomBus {
-    move |prefix: &str| InMemoryRoomBus::with_shared_store(prefix.to_string(), store)
+) -> impl FnMut(BusOpenCtx<'_>) -> Result<InMemoryRoomBus, crate::room_bus::BusError> {
+    move |ctx: BusOpenCtx<'_>| {
+        Ok(InMemoryRoomBus::with_shared_store(
+            ctx.allowed_prefix.to_string(),
+            Arc::clone(&store),
+        ))
+    }
+}
+
+/// Production factory: open [`ZenohRoomBus`](crate::ZenohRoomBus) from allocate identity.
+pub fn zenoh_bus_factory(
+    zenoh_endpoint: impl Into<String>,
+) -> impl FnMut(BusOpenCtx<'_>) -> Result<crate::room_bus::ZenohRoomBus, crate::room_bus::BusError>
+{
+    let endpoint = zenoh_endpoint.into();
+    move |ctx: BusOpenCtx<'_>| {
+        let identity = ctx.allocate.identity.as_ref().ok_or_else(|| {
+            crate::room_bus::BusError::Open(
+                "zenoh_bus_factory requires allocate.identity".into(),
+            )
+        })?;
+        crate::bind::open_zenoh_room_bus(identity, ctx.allowed_prefix, &endpoint)
+    }
 }
 
 #[cfg(test)]

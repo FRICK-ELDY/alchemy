@@ -26,6 +26,8 @@
 //!   distinct; prefix-foreign puts are denied.
 //! - Narrow join ([`NarrowJoinBridge`]): `{prefix}input` put, `{prefix}frame` (or one cell)
 //!   subscribe → [`KIND_FRAME_DELTA`], `{prefix}snapshot` query via control Stream.
+//! - [`ZenohRoomBus`] push subscribe (x0161): `declare_subscriber` → bounded inbox →
+//!   [`RoomBus::poll_inbound`]; lease renew with identity swaps bus and re-subscribes.
 //! - Host generation changes do **not** close the WT session (D14).
 //!
 //! # Non-guarantees
@@ -36,6 +38,7 @@
 //! - Live HTTP listener for world revoke (request shape is [`revoke::RevokeRequest`];
 //!   wire when a Gateway process exists).
 //! - Live browser renew timer (harness / shell may inject events + `now_unix`).
+//! - Demo bin default path still uses [`InMemoryRoomBus`] (x0160); set env for Zenoh factory.
 
 #![forbid(unsafe_code)]
 
@@ -63,7 +66,7 @@ pub use allocate::{
     AllocateClient, AllocateRequest, AllocateResponse, GuestIdentity, RecordingAllocate,
 };
 pub use auth::{AuthEvent, AuthGateway, AuthOutcome, GatewayConfig, PreAuthAction};
-pub use bind::bind_zenoh_echo;
+pub use bind::{bind_zenoh_echo, open_zenoh_room_bus};
 pub use bridge::{try_put_key, BridgeEvent, BridgeOutcome, BridgeReject, EchoBridge};
 pub use http_allocate::{HttpAllocateError, HttpWtAllocate};
 pub use join::{try_query_key, NarrowJoinBridge};
@@ -71,12 +74,14 @@ pub use lease::LeaseOutcome;
 #[cfg(feature = "live-wt")]
 pub use live::{
     accept_if_allowed, drive_connection, memory_bus_factory, offered_protocols_from_headers,
-    origin_from_session, ConnIdGen,
+    origin_from_session, zenoh_bus_factory, BusOpenCtx, ConnIdGen,
 };
 pub use metrics::AuthMetrics;
 pub use origin::OriginAllowlist;
 pub use revoke::{apply_revoke, RevokeRequest};
-pub use room_bus::{BusError, InMemoryRoomBus, RoomBus, SubscriptionId, ZenohRoomBus};
+pub use room_bus::{
+    BusError, InMemoryRoomBus, RoomBus, SubscriptionId, ZenohRoomBus, ZENOH_INBOX_CAP,
+};
 pub use session::{
     ConnectionId, SessionConflict, SessionKey, SessionTable, MAX_SESSIONS_PER_SUB_ROOM,
 };

@@ -260,11 +260,11 @@ async fn main() {
                 conn_id,
                 connection,
                 PathLimits::default(),
-                move |prefix| {
-                    let bus = InMemoryRoomBus::new(prefix);
+                move |ctx| {
+                    let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
                     seed_bus(&bus);
                     *bus_slot.lock().expect("bus slot") = Some(bus.clone());
-                    bus
+                    Ok(bus)
                 },
             )
             .await;

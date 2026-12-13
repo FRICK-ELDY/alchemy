@@ -4,15 +4,15 @@
 //! - Uses [`alchemy_protocol::space_transport`] kinds / keys (no local dialect).
 //! - [`KIND_INPUT`] on Datagram → put `{prefix}input` (no Echo of Intent).
 //! - [`KIND_SNAPSHOT_QUERY`] on control Stream → query `{prefix}snapshot` → control reply.
-//! - On [`InMemoryRoomBus`](crate::InMemoryRoomBus), subscribed `{prefix}frame` or
-//!   `{prefix}frame/cell/…` samples leave as [`KIND_FRAME_DELTA`].
+//! - Subscribed `{prefix}frame` or `{prefix}frame/cell/…` samples leave as
+//!   [`KIND_FRAME_DELTA`] (InMemory or live [`ZenohRoomBus`](crate::ZenohRoomBus)).
 //! - Prefix-foreign keys are rejected by the bus gate.
 //! - [`BridgeEvent::HostGenerationChanged`] does **not** close the WT session (D14).
 //! - One [`NarrowJoinBridge`] owns one [`RoomBus`] (no pooling across WT connections).
+//! - [`replace_bus`] re-subscribes the previous frame key after lease mTLS swap (x0161).
 //!
 //! # Non-guarantees
-//! - Live `wtransport` bind; full Moore Interest; voice / edit.
-//! - [`ZenohRoomBus`](crate::ZenohRoomBus) push subscribe (poll is empty until live WT).
+//! - Live `wtransport` bind without feature `live-wt`; full Moore Interest; voice / edit.
 //! - Space-frame payloads above [`alchemy_protocol::space_transport::MAX_SPACE_PAYLOAD_BYTES`]
 //!   (64 KiB; native frame ceiling may be higher).
 
@@ -34,6 +34,8 @@ pub struct NarrowJoinBridge<B: RoomBus> {
     control_stream: u64,
     host_generation: Option<u64>,
     frame_sub: Option<SubscriptionId>,
+    /// Exact key last passed to [`RoomBus::subscribe`] (for lease [`replace_bus`]).
+    frame_key: Option<String>,
     next_frame_uni: u64,
 }
 
@@ -45,6 +47,7 @@ impl<B: RoomBus> NarrowJoinBridge<B> {
             control_stream,
             host_generation: None,
             frame_sub: None,
+            frame_key: None,
             next_frame_uni: FRAME_UNI_STREAM_BASE,
         }
     }
@@ -57,11 +60,31 @@ impl<B: RoomBus> NarrowJoinBridge<B> {
         self.host_generation
     }
 
+    /// Swap the owned [`RoomBus`] (lease mTLS rollover) and re-subscribe the prior frame key.
+    ///
+    /// Subscribes on the **new** bus before dropping the old one so a failed re-subscribe
+    /// leaves the previous Session / inbox intact.
+    pub fn replace_bus(&mut self, bus: B) -> Result<(), BusError> {
+        if let Some(ref key) = self.frame_key {
+            let id = bus.subscribe(key)?;
+            self.bus = bus;
+            self.frame_sub = Some(id);
+        } else {
+            self.bus = bus;
+            self.frame_sub = None;
+        }
+        Ok(())
+    }
+
     /// Subscribe room `…/frame` (narrow: one key, not full Moore).
     pub fn subscribe_room_frame(&mut self) -> Result<SubscriptionId, BusError> {
         let key = frame_bus_key(self.bus.allowed_prefix());
         let id = self.bus.subscribe(&key)?;
+        if let Some(old) = self.frame_sub.take() {
+            self.bus.unsubscribe(old);
+        }
         self.frame_sub = Some(id);
+        self.frame_key = Some(key);
         Ok(id)
     }
 
@@ -74,7 +97,11 @@ impl<B: RoomBus> NarrowJoinBridge<B> {
     ) -> Result<SubscriptionId, BusError> {
         let key = frame_cell_bus_key(self.bus.allowed_prefix(), cx, cy, cz);
         let id = self.bus.subscribe(&key)?;
+        if let Some(old) = self.frame_sub.take() {
+            self.bus.unsubscribe(old);
+        }
         self.frame_sub = Some(id);
+        self.frame_key = Some(key);
         Ok(id)
     }
 

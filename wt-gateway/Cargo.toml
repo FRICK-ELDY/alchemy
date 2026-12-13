@@ -3,7 +3,7 @@ name = "alchemy-wt-gateway"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join + optional live-wt (x0156 / x0158 / x015a / x015f)"
+description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join + live Zenoh push (x0156–x015f / x0161)"
 
 [lib]
 name = "alchemy_wt_gateway"
@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "alchemy-wt-gateway-demo"
 path = "src/bin/alchemy-wt-gateway-demo.rs"
 required-features = ["live-wt"]
+
+[[bin]]
+name = "alchemy-wt-zenoh-push-smoke"
+path = "src/bin/alchemy-wt-zenoh-push-smoke.rs"
 
 [features]
 default = []

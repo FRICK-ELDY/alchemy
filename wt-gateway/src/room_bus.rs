@@ -7,19 +7,25 @@
 //!   (no `allowPooling`-style share) unless constructed with [`InMemoryRoomBus::with_shared_store`]
 //!   (**KV store only**; each handle keeps its own subscribe inbox).
 //! - [`ZenohRoomBus`] wraps one `zenoh::Session` owned by this handle.
+//! - [`ZenohRoomBus::subscribe`] calls `declare_subscriber` with a callback into a **bounded**
+//!   inbox; [`poll_inbound`] drains it (x0161). Full inbox drops samples and increments
+//!   [`ZenohRoomBus::dropped_backpressure`].
 //!
 //! # Non-guarantees
 //! - zenohd ACL correctness; Room-key AEAD.
-//! - Live Zenoh push subscribe (`ZenohRoomBus::subscribe` does not call `declare_subscriber`;
-//!   `poll_inbound` returns empty until a live WT loop lands).
 //! - Filling empty Zenoh `get` replies from local put cache (query returns only remote samples).
+//! - Replaying local puts into the subscribe inbox (would duplicate frames forever).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use zenoh::Wait;
 
 use crate::zenoh_open::{open_client_mtls, ZenohOpenError};
+
+/// Bounded inbox for live Zenoh push (matches native frame fan-in order of magnitude).
+pub const ZENOH_INBOX_CAP: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubscriptionId(pub u64);
@@ -58,6 +64,8 @@ pub trait RoomBus {
     fn get_last(&self, key: &str) -> Option<Vec<u8>>;
     /// Subscribe under `allowed_prefix`. Exact-key match for the narrow-join harness.
     fn subscribe(&self, key: &str) -> Result<SubscriptionId, BusError>;
+    /// Drop a prior subscription (undeclare / stop inbox delivery for `id`).
+    fn unsubscribe(&self, id: SubscriptionId);
     /// Drain inbound samples for this handle's subscriptions (may be empty).
     fn poll_inbound(&self) -> Vec<(SubscriptionId, String, Vec<u8>)>;
     /// Query / get samples for `key` (snapshot queryable path).
@@ -166,6 +174,12 @@ impl RoomBus for InMemoryRoomBus {
         Ok(id)
     }
 
+    fn unsubscribe(&self, id: SubscriptionId) {
+        let mut st = self.subs.lock().expect("sub lock");
+        st.subs.remove(&id);
+        st.inbox.retain(|(sid, _, _)| *sid != id);
+    }
+
     fn poll_inbound(&self) -> Vec<(SubscriptionId, String, Vec<u8>)> {
         let mut st = self.subs.lock().expect("sub lock");
         std::mem::take(&mut st.inbox)
@@ -184,13 +198,20 @@ impl RoomBus for InMemoryRoomBus {
     }
 }
 
+struct ZenohSubEntry {
+    /// Kept so drop undeclares the subscriber.
+    _subscriber: zenoh::pubsub::Subscriber<()>,
+}
+
 /// Live Zenoh session bound to one guest mTLS identity (co-located zenohd).
 pub struct ZenohRoomBus {
     allowed_prefix: String,
     session: zenoh::Session,
     last: Mutex<HashMap<String, Vec<u8>>>,
-    subs: Mutex<HashMap<SubscriptionId, String>>,
+    subs: Mutex<HashMap<SubscriptionId, ZenohSubEntry>>,
     next_sub: Mutex<u64>,
+    inbox: Arc<Mutex<VecDeque<(SubscriptionId, String, Vec<u8>)>>>,
+    dropped_backpressure: Arc<AtomicU64>,
 }
 
 impl ZenohRoomBus {
@@ -209,7 +230,14 @@ impl ZenohRoomBus {
             last: Mutex::new(HashMap::new()),
             subs: Mutex::new(HashMap::new()),
             next_sub: Mutex::new(1),
+            inbox: Arc::new(Mutex::new(VecDeque::new())),
+            dropped_backpressure: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    /// Samples dropped because the bounded inbox was full.
+    pub fn dropped_backpressure(&self) -> u64 {
+        self.dropped_backpressure.load(Ordering::Relaxed)
     }
 }
 
@@ -240,14 +268,44 @@ impl RoomBus for ZenohRoomBus {
         let mut next = self.next_sub.lock().expect("next_sub");
         let id = SubscriptionId(*next);
         *next = next.saturating_add(1);
-        self.subs.lock().expect("subs").insert(id, key.to_string());
+        drop(next);
+
+        let inbox = Arc::clone(&self.inbox);
+        let dropped = Arc::clone(&self.dropped_backpressure);
+        let key_for_cb = Arc::new(key.to_string());
+        let subscriber = self
+            .session
+            .declare_subscriber(key)
+            .callback(move |sample| {
+                let payload = sample.payload().to_bytes().to_vec();
+                let mut q = inbox.lock().expect("zenoh inbox");
+                if q.len() >= ZENOH_INBOX_CAP {
+                    let _ = q.pop_front();
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                q.push_back((id, (*key_for_cb).clone(), payload));
+            })
+            .wait()
+            .map_err(|e| BusError::Subscribe(e.to_string()))?;
+
+        self.subs.lock().expect("subs").insert(
+            id,
+            ZenohSubEntry {
+                _subscriber: subscriber,
+            },
+        );
         Ok(id)
     }
 
+    fn unsubscribe(&self, id: SubscriptionId) {
+        let _ = self.subs.lock().expect("subs").remove(&id);
+        let mut q = self.inbox.lock().expect("zenoh inbox");
+        q.retain(|(sid, _, _)| *sid != id);
+    }
+
     fn poll_inbound(&self) -> Vec<(SubscriptionId, String, Vec<u8>)> {
-        // Live declare_subscriber is deferred with wtransport accept. Do not fake push
-        // by replaying local puts (that would duplicate frames forever).
-        Vec::new()
+        let mut q = self.inbox.lock().expect("zenoh inbox");
+        q.drain(..).collect()
     }
 
     fn query(&self, key: &str, _payload: &[u8]) -> Result<Vec<Vec<u8>>, BusError> {
