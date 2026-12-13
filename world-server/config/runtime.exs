@@ -62,6 +62,31 @@ if config_env() != :test do
       end
   end
 
+  # x015c: world → Gateway internal revoke base URL (HTTP control plane; not WT aud).
+  case System.get_env("WORLD_WT_GATEWAY_INTERNAL_URL") do
+    nil ->
+      :ok
+
+    raw ->
+      trimmed = String.trim(raw)
+
+      if trimmed != "" do
+        config :world, wt_gateway_internal_url: trimmed
+      end
+  end
+
+  case System.get_env("WORLD_WT_GATEWAY_INTERNAL_TOKEN") do
+    nil ->
+      :ok
+
+    raw ->
+      trimmed = String.trim(raw)
+
+      if trimmed != "" do
+        config :world, wt_gateway_internal_token: trimmed
+      end
+  end
+
   wt_ttl =
     case System.get_env("WORLD_WT_TICKET_TTL_SECONDS") do
       blank when blank in [nil, ""] ->

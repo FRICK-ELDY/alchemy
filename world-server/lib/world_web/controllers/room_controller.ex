@@ -639,6 +639,9 @@ defmodule WorldWeb.RoomController do
            room_id
            |> Rooms.kick_sub(owner_sub, target)
            |> normalize_kick_error() do
+      # x015c / D18: best-effort Gateway revoke (kick HTTP stays 200 on notify miss).
+      _ = World.GatewayNotify.revoke(room_id, target, "kick")
+
       json(conn, %{
         room_id: room_id,
         room_key_epoch: epoch,
@@ -666,6 +669,9 @@ defmodule WorldWeb.RoomController do
            room_id
            |> Rooms.set_denied_subs(sub, subs)
            |> normalize_owner_error() do
+      # x015c: revoke denied subs (idempotent no-op when Gateway has no session).
+      _ = World.GatewayNotify.revoke_many(room_id, stored_subs, "denied")
+
       json(conn, %{room_id: room_id, denied_subs: stored_subs})
     end
   end

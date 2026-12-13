@@ -3190,13 +3190,24 @@ defmodule WorldWeb.RoomControllerTest do
     assert new_key != old_key
   end
 
-  test "public kick denies new Token; takeover/accept; undeny restores (x0105)", %{
+  test "public kick notifies Gateway revoke (x015c) and denies new Token (x0105)", %{
     conn: conn,
     signer: signer
   } do
     owner = "c0c0c0c0-c0c0-c0c0-c0c0-c0c0c0c0c0c0"
     guest = "d0d0d0d0-d0d0-d0d0-d0d0-d0d0d0d0d0d0"
     room = "kick-deny-http"
+
+    previous_stub = Application.get_env(:world, :gateway_notify_stub)
+    Application.put_env(:world, :gateway_notify_stub, self())
+
+    on_exit(fn ->
+      if previous_stub == nil do
+        Application.delete_env(:world, :gateway_notify_stub)
+      else
+        Application.put_env(:world, :gateway_notify_stub, previous_stub)
+      end
+    end)
 
     assert %{"room_id" => ^room} =
              conn
@@ -3215,6 +3226,8 @@ defmodule WorldWeb.RoomControllerTest do
              |> TestAuthHelpers.put_auth(signer, owner)
              |> post("/api/v1/rooms/#{room}/kick", %{sub: guest})
              |> json_response(200)
+
+    assert_receive {:gateway_revoke, ^room, ^guest, "kick"}
 
     assert %{"error" => "sub_denied"} =
              build_conn()
@@ -3240,12 +3253,14 @@ defmodule WorldWeb.RoomControllerTest do
              |> get("/api/v1/rooms/#{room}/room_key_epoch")
              |> json_response(200)
 
-    # Re-kick already-denied: idempotent (no further epoch bump).
+    # Re-kick already-denied: idempotent (no further epoch bump) but still notifies Gateway.
     assert %{"room_key_epoch" => 1, "denied_subs" => [^guest]} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, owner)
              |> post("/api/v1/rooms/#{room}/kick", %{sub: guest})
              |> json_response(200)
+
+    assert_receive {:gateway_revoke, ^room, ^guest, "kick"}
 
     assert {:ok, _} = World.Rooms.set_eligible_host_subs(room, owner, [guest])
 
@@ -3296,12 +3311,14 @@ defmodule WorldWeb.RoomControllerTest do
 
     other = "e0e0e0e0-e0e0-e0e0-e0e0-e0e0e0e0e0e0"
 
-    # PUT that adds a new deny rotates in the same request.
+    # PUT that adds a new deny rotates in the same request and notifies Gateway (x015c).
     assert %{"denied_subs" => [^other]} =
              build_conn()
              |> TestAuthHelpers.put_auth(signer, owner)
              |> put("/api/v1/rooms/#{room}/denied", %{subs: [other]})
              |> json_response(200)
+
+    assert_receive {:gateway_revoke, ^room, ^other, "denied"}
 
     assert {:ok, %{room_key_epoch: 2}} = World.Rooms.get(room)
 

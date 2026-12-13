@@ -331,7 +331,7 @@ sequenceDiagram
 | T4 | XSS | S0 + 公開前 CSP（D15） |
 | T5 | 接続枯渇 | ticket + T1 fail-closed +（後続）レート |
 | T6 | sim put | guest のみ + ACL + prefix |
-| T7 | kick 残留 | 公開前 D18 |
+| T7 | kick 残留 | **x015c**（D18: world→Gateway `revoke` → `session_revoked`；ネイティブは TTL のまま） |
 | T8 | 二重タブ | locks + fail-closed。host 後勝ち |
 | T9 | 侵害 Gateway が任意 room の cert | **案 A′**（ticket 同梱検証） |
 

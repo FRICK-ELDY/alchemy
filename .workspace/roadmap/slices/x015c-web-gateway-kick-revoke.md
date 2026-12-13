@@ -1,7 +1,7 @@
 # x015c — Web Gateway：Kick 即時 revoke（公開前必須）
 
-> **ID:** `x015c` · **slug:** `web-gateway-kick-revoke` · **status:** `planned` · **area:** `[world, relay, docs]` · **depends_on:** `[x015a]`  
-> **旧 ID:** `x0163`（2026-12-13 renumber・出荷順でリースより前の ID に配置）
+> **ID:** `x015c` · **slug:** `web-gateway-kick-revoke` · **status:** `done` · **area:** `[world, relay, docs]` · **depends_on:** `[x015a]`  
+> **Issue:** [#664](https://github.com/FRICK-ELDY/alchemy/issues/664) · **旧 ID:** `x0163`（2026-12-13 renumber・出荷順でリースより前の ID に配置）
 
 体感 1 文: 追い出された Web Guest の接続は、TTL を待たず切れる。
 
@@ -15,13 +15,19 @@
 |:---|:---|
 | world が kick/deny 確定時、Gateway へ `revoke(room_id, sub)`（または同等）を届け、該当 WT を即 `close` し mTLS を破棄する | ネイティブ client の mTLS 瞬時 revoke（従来どおり TTL／再 Token） |
 | Gateway の `(sub, room_id) → session` マップが単一の切断根拠になる | サブ秒の全世界同時到達保証 |
-| 監査・メトリクスに revoke 理由を残せる | |
+| 監査・メトリクスに revoke 理由を残せる | ライブ HTTP listener / `wtransport` 待受（リクエスト形は固定；プロセス結線は後続） |
 
 ## 完了条件
 
-1. kick 後、対象 Web Guest の WT が短時間で閉じ、以降の put が届かないテスト。
-2. 非対象セッションが巻き込まれない。
-3. trust-boundary / 設計メモの T7 期待と一致する。
+1. [x] kick 後、対象 Web Guest の WT が短時間で閉じ、以降の put が届かないテスト。
+2. [x] 非対象セッションが巻き込まれない。
+3. [x] trust-boundary / 設計メモの T7 期待と一致する。
+
+## 実装メモ
+
+- `protocol` `WtCloseCode::SessionRevoked`（`session_revoked`）
+- `wt-gateway` `AuthGateway::revoke` / `RevokeRequest` + harness（対象 close・非対象生存・bus drop）
+- `world` `GatewayNotify`（stub / HTTP best-effort）を `POST …/kick` と `PUT …/denied` 成功後に呼ぶ
 
 ## 位置づけ
 

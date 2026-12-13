@@ -149,6 +149,77 @@ fn third_session_conflict_keeps_existing_two() {
 }
 
 #[test]
+fn revoke_closes_matching_sessions_only() {
+    let v = load_shared_vectors()
+        .into_iter()
+        .find(|v| v.id == "valid_guest")
+        .expect("valid_guest");
+
+    let mut other_claims = v.claims.clone();
+    other_claims.insert(
+        "sub".into(),
+        Value::String("aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff".into()),
+    );
+    other_claims.insert(
+        "jti".into(),
+        Value::String("bbbbbbbb-cccc-4ddd-8eee-ffffffffffff".into()),
+    );
+
+    let mut g = gateway();
+    for id in [1u64, 2, 3] {
+        accept(&mut g, id);
+    }
+    assert!(matches!(
+        g.complete_with_claims(ConnectionId(1), &v.claims),
+        AuthOutcome::Authenticated { .. }
+    ));
+    assert!(matches!(
+        g.complete_with_claims(ConnectionId(2), &v.claims),
+        AuthOutcome::Authenticated { .. }
+    ));
+    assert!(matches!(
+        g.complete_with_claims(ConnectionId(3), &other_claims),
+        AuthOutcome::Authenticated { .. }
+    ));
+
+    let room_id = v.claims.get("room_id").and_then(|x| x.as_str()).unwrap();
+    let sub = v.claims.get("sub").and_then(|x| x.as_str()).unwrap();
+    let closed = g.revoke(room_id, sub);
+    assert_eq!(closed.len(), 2);
+    for (_, out) in &closed {
+        assert_eq!(out, &AuthOutcome::Close(WtCloseCode::SessionRevoked));
+    }
+    assert!(!g.is_authenticated(ConnectionId(1)));
+    assert!(!g.is_authenticated(ConnectionId(2)));
+    assert!(
+        g.is_authenticated(ConnectionId(3)),
+        "non-target (sub, room_id) must survive revoke"
+    );
+    assert_eq!(g.metrics.get("session_revoked"), 2);
+    assert_eq!(g.metrics.get("revoke"), 1);
+    assert_eq!(g.metrics.get("revoke_no_match"), 0);
+
+    // Idempotent second revoke: no match, survivor untouched.
+    assert!(g.revoke(room_id, sub).is_empty());
+    assert_eq!(g.metrics.get("revoke_no_match"), 1);
+    assert!(g.is_authenticated(ConnectionId(3)));
+
+    // apply_revoke reason metric only after a real close.
+    let req = alchemy_wt_gateway::RevokeRequest {
+        room_id: room_id.to_string(),
+        sub: "aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff".into(),
+        reason: "denied".into(),
+    };
+    let closed = alchemy_wt_gateway::apply_revoke(&mut g, &req);
+    assert_eq!(closed.len(), 1);
+    assert_eq!(g.metrics.get("revoke_reason:denied"), 1);
+    assert!(!g.is_authenticated(ConnectionId(3)));
+    // No-match apply must not bump reason counters.
+    assert!(alchemy_wt_gateway::apply_revoke(&mut g, &req).is_empty());
+    assert_eq!(g.metrics.get("revoke_reason:denied"), 1);
+}
+
+#[test]
 fn heartbeat_miss_frees_t1_slot_without_replacing_survivor() {
     let v = load_shared_vectors()
         .into_iter()
