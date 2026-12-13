@@ -1,6 +1,6 @@
 # x0156 — WT Gateway：1-RTT 認証骨格（Zenoh なし）
 
-> **ID:** `x0156` · **slug:** `wt-gateway-auth-skeleton` · **status:** `planned` · **area:** `[relay, docs]` · **depends_on:** `[x0155]`
+> **ID:** `x0156` · **slug:** `wt-gateway-auth-skeleton` · **status:** `done` · **area:** `[relay, docs]` · **depends_on:** `[x0155]` · **issue:** [#652](https://github.com/FRICK-ELDY/alchemy/issues/652)
 
 体感 1 文: 不正な券や部屋またぎの接続は、バスに触る前に切られる。
 
@@ -26,6 +26,12 @@
 4. prefix 計算が P2（`room_id`+`wire_cap`）である単体テスト。
 5. 新規クレート依存は人承認済み（または既存のみ）。
 6. 制御 Stream の ticket フレーム解釈が設計メモ §5／protocol 定義と一致（独自方言なし）。
+
+## 実装メモ
+
+- クレート: [`wt-gateway/`](../../../wt-gateway/)（Apache-2.0）
+- 制御契約: [`protocol/src/wt_control.rs`](../../../protocol/src/wt_control.rs)（frame / close code / `protocols` / P2 prefix）
+- 共有ベクタ: [`protocol/testdata/wt_ticket/`](../../../protocol/testdata/wt_ticket/)（`load_shared_vectors`）
 
 ## 後続
 

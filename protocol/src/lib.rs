@@ -25,6 +25,8 @@
 //!   verification and issuance attribution stay on the OTP side).
 //! - [`wt_ticket`] WebTransport ticket **claim** contract + shared vectors (x0155; **does not
 //!   bump** pin — JWT claims, not peer protobuf; signature stays with world JWKS).
+//! - [`wt_control`] WebTransport Gateway control framing / close codes / P2 prefix / `protocols`
+//!   (x0156; **does not bump** pin — not peer protobuf).
 //! - [`generation_gate`] monotonic `(host_generation, revision)` (x003a).
 //! - [`decode_limits`] class-specific pre/post decode ceilings (x003b; **does not bump** pin —
 //!   local validation, wire-compatible with x003a peers).
@@ -55,7 +57,8 @@
 //!   world report intake (x0149 ships wire + crypto contract only).
 //! - Live-frame computation correctness, checkpoint delivery, or whole-conversation integrity
 //!   (checkpoints cover only spans whose frames all arrived).
-//! - WT ticket JWT signature / lease renewal / Gateway runtime (x0155 ships claim vectors only).
+//! - WT ticket JWT signature / lease renewal (x0155 ships claim vectors only).
+//! - WT Gateway live I/O / allocate / Zenoh (x0156 ships control contract; runtime is `wt-gateway/`).
 
 #![forbid(unsafe_code)]
 
@@ -79,6 +82,7 @@ pub mod vcs_object_port;
 pub mod voice_report_intake;
 pub mod wire_aead;
 pub mod wire_crypto;
+pub mod wt_control;
 pub mod wt_ticket;
 
 pub use edit_field::{

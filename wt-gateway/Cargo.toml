@@ -1,0 +1,32 @@
+[package]
+name = "alchemy-wt-gateway"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "WebTransport Gateway auth skeleton: 1-RTT ticket, T1 bounds, P2 prefix (x0156)"
+
+[lib]
+name = "alchemy_wt_gateway"
+path = "src/lib.rs"
+
+[features]
+default = []
+# Enables claim-map injection (`complete_with_claims`) for protocol shared-vector harness.
+vector-harness = []
+
+[dependencies]
+alchemy-protocol = { path = "../protocol" }
+# Human-approved 2026-12-13 (x0156): same RS256 JWT stack as relay-agent (MIT/Apache-2.0).
+jsonwebtoken = "9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Human-approved 2026-12-13 (x0156): same JWKS HTTP client as relay-agent (Apache-2.0 OR MIT).
+ureq = { version = "2", features = ["json"] }
+
+[dev-dependencies]
+
+[[test]]
+name = "auth_skeleton"
+required-features = ["vector-harness"]
+
+[lints]

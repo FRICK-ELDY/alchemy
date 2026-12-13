@@ -1,0 +1,391 @@
+//! 1-RTT auth connection state machine (design D4b / D6 / D8).
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use alchemy_protocol::wt_control::{
+    decode_auth_ticket_frame, negotiate_protocols, NegotiatedProtocols, WtCloseCode,
+    AUTH_DEADLINE_MS,
+};
+use serde_json::Value;
+
+use crate::allocate::{AllocateClient, AllocateRequest};
+use crate::metrics::AuthMetrics;
+use crate::origin::OriginAllowlist;
+use crate::session::{ConnectionId, SessionKey, SessionTable};
+use crate::ticket::{TicketVerifier, TicketVerifyError, VerifiedTicket};
+
+#[derive(Debug, Clone)]
+pub struct GatewayConfig {
+    pub wt_endpoint: String,
+    pub origin: OriginAllowlist,
+    pub auth_deadline_ms: u64,
+}
+
+impl GatewayConfig {
+    pub fn new(
+        wt_endpoint: impl Into<String>,
+        origins: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            wt_endpoint: wt_endpoint.into(),
+            origin: OriginAllowlist::new(origins),
+            auth_deadline_ms: AUTH_DEADLINE_MS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    AwaitingTicket,
+    Authenticated,
+    Closed,
+}
+
+#[derive(Debug)]
+struct ConnState {
+    phase: Phase,
+    accepted_at: Instant,
+    control_stream: Option<u64>,
+    control_buf: Vec<u8>,
+    negotiated: NegotiatedProtocols,
+    session_key: Option<SessionKey>,
+    verified: Option<VerifiedTicket>,
+}
+
+/// Inbound transport events (no live QUIC dependency in this skeleton).
+#[derive(Debug, Clone)]
+pub enum AuthEvent {
+    /// Client opened a bidirectional stream (`stream_id` Gateway-local).
+    BidiStream { stream_id: u64 },
+    /// Bytes on a bidi stream.
+    StreamData { stream_id: u64, data: Vec<u8> },
+    /// Client datagram (ignored until authenticated).
+    Datagram { data: Vec<u8> },
+    /// Uni-directional stream open (ignored until authenticated).
+    UniStream { stream_id: u64 },
+    /// Auth deadline tick.
+    Deadline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreAuthAction {
+    /// Event ignored (not processed, not buffered for later).
+    Discarded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthOutcome {
+    /// Still waiting for a complete ticket frame.
+    Pending,
+    /// Authenticated; allocate already invoked successfully.
+    Authenticated {
+        ticket: Box<VerifiedTicket>,
+        allowed_prefix: String,
+    },
+    /// Connection must close with this code.
+    Close(WtCloseCode),
+}
+
+pub struct AuthGateway<V: TicketVerifier, A: AllocateClient> {
+    pub config: GatewayConfig,
+    pub verifier: V,
+    pub allocate: A,
+    pub sessions: SessionTable,
+    pub metrics: AuthMetrics,
+    conns: BTreeMap<ConnectionId, ConnState>,
+    /// Wall-clock override for tests (unix seconds).
+    pub now_unix: Option<i64>,
+}
+
+impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
+    pub fn new(config: GatewayConfig, verifier: V, allocate: A) -> Self {
+        Self {
+            config,
+            verifier,
+            allocate,
+            sessions: SessionTable::new(),
+            metrics: AuthMetrics::new(),
+            conns: BTreeMap::new(),
+            now_unix: None,
+        }
+    }
+
+    fn now(&self) -> i64 {
+        self.now_unix.unwrap_or_else(crate::ticket::now_unix)
+    }
+
+    /// Accept a WT connection after Origin + `protocols` negotiation.
+    ///
+    /// Re-using a `ConnectionId` first clears any prior session for that id (T1 + conn map).
+    pub fn accept(
+        &mut self,
+        conn: ConnectionId,
+        origin: &str,
+        offered_protocols: &[&str],
+    ) -> Result<(), WtCloseCode> {
+        if !self.config.origin.allows(origin) {
+            self.metrics.incr_close(WtCloseCode::OriginDenied);
+            return Err(WtCloseCode::OriginDenied);
+        }
+        let negotiated = negotiate_protocols(offered_protocols).inspect_err(|c| {
+            self.metrics.incr_close(*c);
+        })?;
+        // Drop prior auth/session for this id before opening a new AwaitingTicket phase.
+        self.disconnect(conn);
+        self.conns.insert(
+            conn,
+            ConnState {
+                phase: Phase::AwaitingTicket,
+                accepted_at: Instant::now(),
+                control_stream: None,
+                control_buf: Vec::new(),
+                negotiated,
+                session_key: None,
+                verified: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Negotiated `protocols` for an accepted connection (if still open).
+    pub fn negotiated(&self, conn: ConnectionId) -> Option<NegotiatedProtocols> {
+        self.conns.get(&conn).map(|s| s.negotiated)
+    }
+
+    pub fn handle(&mut self, conn: ConnectionId, event: AuthEvent) -> AuthOutcome {
+        let Some(state) = self.conns.get(&conn) else {
+            return AuthOutcome::Close(WtCloseCode::AuthFailed);
+        };
+        if state.phase == Phase::Closed {
+            return AuthOutcome::Close(WtCloseCode::AuthFailed);
+        }
+
+        match event {
+            AuthEvent::Deadline => self.on_deadline(conn),
+            AuthEvent::Datagram { .. } | AuthEvent::UniStream { .. } => {
+                self.on_pre_auth_noise(conn, event)
+            }
+            AuthEvent::BidiStream { stream_id } => self.on_bidi(conn, stream_id),
+            AuthEvent::StreamData { stream_id, data } => self.on_stream_data(conn, stream_id, data),
+        }
+    }
+
+    /// Inject protocol shared-vector **claims** (no JWT / no control frame).
+    ///
+    /// Production path is [`AuthEvent::StreamData`] → `decode_auth_ticket_frame` →
+    /// [`TicketVerifier::verify_jwt`]. This helper exists so x0155 claim catalogs can drive
+    /// allocate-gate tests without signed JWT bytes (D19: do not copy vectors).
+    #[cfg(feature = "vector-harness")]
+    pub fn complete_with_claims(
+        &mut self,
+        conn: ConnectionId,
+        claims: &BTreeMap<String, Value>,
+    ) -> AuthOutcome {
+        let phase = self.conns.get(&conn).map(|s| s.phase);
+        match phase {
+            Some(Phase::AwaitingTicket) => {}
+            Some(Phase::Authenticated) => {
+                self.metrics.incr("already_authenticated");
+                return AuthOutcome::Pending;
+            }
+            Some(Phase::Closed) | None => {
+                return AuthOutcome::Close(WtCloseCode::AuthFailed);
+            }
+        }
+        let now = self.now();
+        let endpoint = self.config.wt_endpoint.clone();
+        match self.verifier.verify_claims(claims, &endpoint, now) {
+            Ok(ticket) => self.finish_auth(conn, ticket, String::new()),
+            Err(err) => self.fail_verify(conn, err),
+        }
+    }
+
+    fn on_deadline(&mut self, conn: ConnectionId) -> AuthOutcome {
+        let Some(state) = self.conns.get(&conn) else {
+            return AuthOutcome::Close(WtCloseCode::AuthFailed);
+        };
+        if state.phase != Phase::AwaitingTicket {
+            return AuthOutcome::Pending;
+        }
+        let elapsed = state.accepted_at.elapsed().as_millis() as u64;
+        if elapsed < self.config.auth_deadline_ms {
+            return AuthOutcome::Pending;
+        }
+        self.close_conn(conn, WtCloseCode::AuthTimeout)
+    }
+
+    fn on_pre_auth_noise(&mut self, conn: ConnectionId, event: AuthEvent) -> AuthOutcome {
+        let phase = self
+            .conns
+            .get(&conn)
+            .map(|s| s.phase)
+            .unwrap_or(Phase::Closed);
+        match phase {
+            Phase::Authenticated => {
+                // Post-auth datagram/uni handling is x0158 — not processed here.
+                let _ = event;
+                AuthOutcome::Pending
+            }
+            Phase::AwaitingTicket => {
+                // Design: do not process or buffer.
+                let _ = PreAuthAction::Discarded;
+                self.metrics.incr("pre_auth_discarded");
+                AuthOutcome::Pending
+            }
+            Phase::Closed => AuthOutcome::Close(WtCloseCode::AuthFailed),
+        }
+    }
+
+    fn on_bidi(&mut self, conn: ConnectionId, stream_id: u64) -> AuthOutcome {
+        let Some(state) = self.conns.get_mut(&conn) else {
+            return AuthOutcome::Close(WtCloseCode::AuthFailed);
+        };
+        match state.phase {
+            Phase::Authenticated => AuthOutcome::Pending,
+            Phase::Closed => AuthOutcome::Close(WtCloseCode::AuthFailed),
+            Phase::AwaitingTicket => {
+                if state.control_stream.is_none() {
+                    state.control_stream = Some(stream_id);
+                    AuthOutcome::Pending
+                } else {
+                    // Extra bidi before auth: discard (do not buffer / process).
+                    self.metrics.incr("pre_auth_discarded");
+                    AuthOutcome::Pending
+                }
+            }
+        }
+    }
+
+    fn on_stream_data(&mut self, conn: ConnectionId, stream_id: u64, data: Vec<u8>) -> AuthOutcome {
+        let Some(state) = self.conns.get_mut(&conn) else {
+            return AuthOutcome::Close(WtCloseCode::AuthFailed);
+        };
+        match state.phase {
+            Phase::Closed => return AuthOutcome::Close(WtCloseCode::AuthFailed),
+            Phase::Authenticated => return AuthOutcome::Pending,
+            Phase::AwaitingTicket => {}
+        }
+        if state.control_stream != Some(stream_id) {
+            self.metrics.incr("pre_auth_discarded");
+            return AuthOutcome::Pending;
+        }
+        state.control_buf.extend_from_slice(&data);
+        let max_frame = alchemy_protocol::wt_control::AUTH_TICKET_HEADER_BYTES
+            + alchemy_protocol::wt_control::MAX_TICKET_PAYLOAD_BYTES;
+        if state.control_buf.len() > max_frame {
+            return self.close_conn(conn, WtCloseCode::FrameTooLarge);
+        }
+        match alchemy_protocol::wt_control::auth_ticket_frame_total_len(&state.control_buf) {
+            Err(alchemy_protocol::wt_control::FrameError::Truncated) => AuthOutcome::Pending,
+            Err(e) => self.close_conn(conn, e.close_code()),
+            Ok(need) => {
+                if state.control_buf.len() > need {
+                    return self.close_conn(conn, WtCloseCode::AuthFailed);
+                }
+                let frame = std::mem::take(&mut state.control_buf);
+                match decode_auth_ticket_frame(&frame) {
+                    Ok(jwt) => {
+                        let jwt = jwt.to_string();
+                        let now = self.now();
+                        let endpoint = self.config.wt_endpoint.clone();
+                        match self.verifier.verify_jwt(&jwt, &endpoint, now) {
+                            Ok(ticket) => self.finish_auth(conn, ticket, jwt),
+                            Err(err) => self.fail_verify(conn, err),
+                        }
+                    }
+                    Err(e) => self.close_conn(conn, e.close_code()),
+                }
+            }
+        }
+    }
+
+    fn fail_verify(&mut self, conn: ConnectionId, err: TicketVerifyError) -> AuthOutcome {
+        self.metrics.incr(err.metric_label());
+        self.close_conn(conn, WtCloseCode::AuthFailed)
+    }
+
+    fn finish_auth(
+        &mut self,
+        conn: ConnectionId,
+        ticket: VerifiedTicket,
+        ticket_jwt: String,
+    ) -> AuthOutcome {
+        match self.conns.get(&conn).map(|s| s.phase) {
+            Some(Phase::AwaitingTicket) => {}
+            Some(Phase::Authenticated) => {
+                self.metrics.incr("already_authenticated");
+                return AuthOutcome::Pending;
+            }
+            Some(Phase::Closed) | None => {
+                return AuthOutcome::Close(WtCloseCode::AuthFailed);
+            }
+        }
+
+        let key = SessionKey::new(ticket.sub.clone(), ticket.room_id.clone());
+        // Defense in depth: same conn already bound must not allocate again.
+        if self.sessions.connections(&key).contains(&conn) {
+            self.metrics.incr("already_authenticated");
+            if let Some(state) = self.conns.get_mut(&conn) {
+                state.phase = Phase::Authenticated;
+                state.session_key = Some(key);
+                state.verified = Some(ticket.clone());
+            }
+            return AuthOutcome::Authenticated {
+                allowed_prefix: ticket.allowed_prefix.clone(),
+                ticket: Box::new(ticket),
+            };
+        }
+        if self.sessions.try_register(key.clone(), conn).is_err() {
+            return self.close_conn(conn, WtCloseCode::SessionConflict);
+        }
+
+        let req = AllocateRequest::from_verified(&ticket, ticket_jwt);
+        if let Err(e) = self.allocate.allocate(&req) {
+            self.sessions.unregister(&key, conn);
+            self.metrics.incr("allocate_failed");
+            let _ = e;
+            return self.close_conn(conn, WtCloseCode::AuthFailed);
+        }
+
+        if let Some(state) = self.conns.get_mut(&conn) {
+            state.phase = Phase::Authenticated;
+            state.session_key = Some(key);
+            state.verified = Some(ticket.clone());
+        }
+        self.metrics.incr("auth_ok");
+        AuthOutcome::Authenticated {
+            allowed_prefix: ticket.allowed_prefix.clone(),
+            ticket: Box::new(ticket),
+        }
+    }
+
+    fn close_conn(&mut self, conn: ConnectionId, code: WtCloseCode) -> AuthOutcome {
+        if let Some(mut state) = self.conns.remove(&conn) {
+            state.phase = Phase::Closed;
+            if let Some(key) = state.session_key.take() {
+                self.sessions.unregister(&key, conn);
+            }
+        }
+        self.metrics.incr_close(code);
+        AuthOutcome::Close(code)
+    }
+
+    pub fn disconnect(&mut self, conn: ConnectionId) {
+        if let Some(state) = self.conns.remove(&conn) {
+            if let Some(key) = state.session_key.as_ref() {
+                self.sessions.unregister(key, conn);
+            }
+        }
+    }
+
+    pub fn is_authenticated(&self, conn: ConnectionId) -> bool {
+        self.conns
+            .get(&conn)
+            .is_some_and(|s| s.phase == Phase::Authenticated)
+    }
+
+    pub fn pre_auth_discard_count(&self) -> u64 {
+        self.metrics.get("pre_auth_discarded")
+    }
+}

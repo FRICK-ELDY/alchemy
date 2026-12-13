@@ -20,7 +20,7 @@
 | 5 | [05_assets_server.md](05_assets_server.md) | `assets-server/lib` |
 | 6 | [06_world_server.md](06_world_server.md) | `world-server/lib` |
 | 7 | [07_protocol.md](07_protocol.md) | `protocol/` |
-| 8 | [08_relay.md](08_relay.md) | `relay-server/` + `relay-agent/` |
+| 8 | [08_relay.md](08_relay.md) | `relay-server/` + `relay-agent/` + `wt-gateway/` |
 | 9 | [09_client_workspace.md](09_client_workspace.md) | `client/` Cargo workspace |
 | 10 | [10_client_app.md](10_client_app.md) | `client/app/src` |
 | 11 | [11_host_server.md](11_host_server.md) | `client/host-server/src` |

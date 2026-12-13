@@ -100,8 +100,9 @@ flowchart TB
         vri["voice_report_intake<br/>通報クリップの境界検査・digest"]
     end
 
-    subgraph jwtish["JWT claim 契約（pin 非バンプ）"]
+    subgraph jwtish["JWT claim / WT control（pin 非バンプ）"]
         wt["wt_ticket<br/>WebTransport ticket claims<br/>+ testdata/wt_ticket/"]
+        wtc["wt_control<br/>auth frame · close codes · P2 prefix · protocols"]
     end
 
     lib --> wire & httpish & casish & portish & jwtish
@@ -114,6 +115,7 @@ flowchart TB
 | `audio_wire` | 音声の署名正規バイト（ドメイン接頭辞 `alchemy/audio/v1`）・チェックポイント digest・ゼロアロケーション受信経路 |
 | `voice_report_intake` + `bin/voice_report_intake` | 通報 `VoiceReportClip` の上限検査・正規バイト列と digest の生成（署名検証と帰属は world 側） |
 | `wt_ticket` + `testdata/wt_ticket/` | WebTransport ticket claim 契約（x0155・pin 非バンプ）。署名／JWKS は world；Gateway / relay-agent は同一ベクタを参照（コピー禁止） |
+| `wt_control` | WT Gateway 制御フレーム・close code・`protocols`・P2 `allowed_prefix`（x0156・pin 非バンプ） |
 | `host_ipc` | 親 client ↔ host-server IPC |
 | `vcs_object*` | Spatial VCS CBOR（content-addressed） |
 | `src/bin/` | Elixir Port エントリ |

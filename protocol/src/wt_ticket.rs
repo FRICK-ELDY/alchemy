@@ -78,7 +78,8 @@ pub fn normalize_endpoint(raw: &str) -> String {
     }
 }
 
-fn is_token_charset(s: &str) -> bool {
+/// `room_id` / `wire_cap` token charset (non-empty, ≤64, `[A-Za-z0-9_-]+`).
+pub fn is_token_charset(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= WIRE_CAP_MAX_BYTES
         && s.bytes()
@@ -178,39 +179,59 @@ struct VectorEntry {
     claims: BTreeMap<String, Value>,
 }
 
-/// Load and assert every entry in `testdata/wt_ticket/vectors.json`.
-pub fn assert_shared_vectors() {
+/// One entry from `testdata/wt_ticket/vectors.json` (Gateway / relay-agent consumers).
+#[derive(Debug, Clone)]
+pub struct SharedVector {
+    pub id: String,
+    pub expect_accept: bool,
+    pub reason: Option<String>,
+    pub wt_endpoint: String,
+    pub now_unix: i64,
+    pub claims: BTreeMap<String, Value>,
+}
+
+/// Load shared claim vectors (do **not** copy the JSON into other crates).
+pub fn load_shared_vectors() -> Vec<SharedVector> {
     let raw = include_str!("../testdata/wt_ticket/vectors.json");
     let file: VectorFile = serde_json::from_str(raw).expect("wt_ticket vectors.json parse");
     assert_eq!(file.now_unix, VECTOR_NOW_UNIX);
+    file.vectors
+        .into_iter()
+        .map(|v| {
+            let endpoint = v.wt_endpoint.unwrap_or_else(|| file.wt_endpoint.clone());
+            SharedVector {
+                id: v.id,
+                expect_accept: v.expect == "accept",
+                reason: v.reason,
+                wt_endpoint: endpoint,
+                now_unix: file.now_unix,
+                claims: v.claims,
+            }
+        })
+        .collect()
+}
 
-    for v in &file.vectors {
-        let endpoint = v
-            .wt_endpoint
-            .as_deref()
-            .unwrap_or(file.wt_endpoint.as_str());
+/// Load and assert every entry in `testdata/wt_ticket/vectors.json`.
+pub fn assert_shared_vectors() {
+    for v in load_shared_vectors() {
         let opts = ValidateOpts {
-            wt_endpoint: endpoint,
-            now_unix: file.now_unix,
+            wt_endpoint: v.wt_endpoint.as_str(),
+            now_unix: v.now_unix,
         };
         let result = validate_claims(&v.claims, &opts);
-        match v.expect.as_str() {
-            "accept" => {
-                assert!(
-                    result.is_ok(),
-                    "vector {} expected accept, got {:?}",
-                    v.id,
-                    result
-                );
+        if v.expect_accept {
+            assert!(
+                result.is_ok(),
+                "vector {} expected accept, got {:?}",
+                v.id,
+                result
+            );
+        } else {
+            let reason = v.reason.as_deref().expect("reject vector needs reason");
+            match result {
+                Err(r) => assert_eq!(r.as_str(), reason, "vector {} reason mismatch", v.id),
+                Ok(()) => panic!("vector {} expected reject({})", v.id, reason),
             }
-            "reject" => {
-                let reason = v.reason.as_deref().expect("reject vector needs reason");
-                match result {
-                    Err(r) => assert_eq!(r.as_str(), reason, "vector {} reason mismatch", v.id),
-                    Ok(()) => panic!("vector {} expected reject({})", v.id, reason),
-                }
-            }
-            other => panic!("vector {} unknown expect={other}", v.id),
         }
     }
 }
