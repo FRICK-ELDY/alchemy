@@ -12,25 +12,10 @@
 
 use alchemy_protocol::space_transport::{
     assert_inbound_carriage, decode_space_frame, echo_control_key, echo_datagram_key,
-    encode_space_frame, Carriage, CarriageError, KIND_ECHO_CONTROL, KIND_ECHO_DATAGRAM,
+    encode_space_frame, Carriage, CarriageError, PathLimits, KIND_ECHO_CONTROL, KIND_ECHO_DATAGRAM,
 };
 
 use crate::room_bus::{BusError, RoomBus};
-
-/// Negotiated max Datagram size for the path (must not be a hard-coded Gateway MTU contract).
-#[derive(Debug, Clone, Copy)]
-pub struct PathLimits {
-    pub max_datagram_size: usize,
-}
-
-impl Default for PathLimits {
-    fn default() -> Self {
-        // Test / harness default only — production must pass the negotiated value.
-        Self {
-            max_datagram_size: 1200,
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub enum BridgeEvent {

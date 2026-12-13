@@ -8,7 +8,9 @@
 //! - Live `wtransport` accept loop; CDN edge.
 
 use crate::allocate::GuestIdentity;
-use crate::bridge::{EchoBridge, PathLimits};
+use alchemy_protocol::space_transport::PathLimits;
+
+use crate::bridge::EchoBridge;
 use crate::room_bus::{BusError, ZenohRoomBus};
 
 /// Open mTLS to co-located zenohd and wrap an [`EchoBridge`] (1 WT = 1 Session).

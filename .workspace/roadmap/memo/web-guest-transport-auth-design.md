@@ -310,7 +310,7 @@ sequenceDiagram
 | 未決 | `jti` の N 回再利用規則の数値 |
 | 未決 | `renewable_until` の具体時間・lease 間隔 |
 | 固定（x0157） | CN は WAN ACL 互換で **`alchemy-guest` 固定**。`sub` は Subject `UID`、`spk_hash`（任意）は `serialNumber`。応答 JSON と監査ログ（`ticket_jti`）にも載せる |
-| 未決 | framing バイトレイアウトの**具体バイト**（正本置き場は D19 で `protocol/` に固定。レイアウト値は x0155/x0159 で決める） |
+| 固定（x0158 / x0159） | framing: `u16 BE kind` + `u32 BE payload_len` + bytes（`SPACE_FRAME_HEADER_BYTES` = 6）。正本 [`protocol/src/space_transport.rs`](../../../protocol/src/space_transport.rs) + [`testdata/space_transport/`](../../../protocol/testdata/space_transport/) |
 | 未決 | access TTL 短縮を初期から入れるか |
 | 未決 | 公式ホスト名の具体、assets CORS |
 | 未決 | `maxDatagramSize` 実測分布 |

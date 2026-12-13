@@ -61,7 +61,8 @@
 //!   (checkpoints cover only spans whose frames all arrived).
 //! - WT ticket JWT signature / lease renewal (x0155 ships claim vectors only).
 //! - Live `wtransport` bind (x0156/x0158 runtime is `wt-gateway/`; this crate is the wire SSoT).
-//! - SpaceTransport client / wasm execution (x0159); Gateway Echo I/O is `wt-gateway/` (x0158).
+//! - Live WebTransport sockets in wasm (x015a); client-core executes carriage via `wt_space` (x0159).
+//!   Gateway Echo I/O remains `wt-gateway/` (x0158).
 
 #![forbid(unsafe_code)]
 

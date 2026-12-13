@@ -93,6 +93,7 @@ flowchart LR
 |:---|:---|
 | `app/` | 窓/XR・Dash・バス購読・HostSupervisor・assets/auth HTTP |
 | `host-server/` | Room Token 検証・sim tick・Zenoh 配信・制御プレーン |
+| `client-core/` | 編集・マテリアル・Gizmo・Clock / `SpaceTransport` trait。**x0159** `wt_space`: protocol D11 carriage 実行・`protocols`・Datagram 黙殺検出（実 WT ソケットは非保証） |
 | `shared-sim/` | Scene Store / Arena / XPBD 周辺の純ロジック |
 | `zenoh-connect/` | connect 文字列・TLS/mTLS・allocate ヘルパ |
 | `trust/` | seal/attest ゲート（Discard のみ、Leave しない） |

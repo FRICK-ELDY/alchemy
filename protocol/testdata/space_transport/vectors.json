@@ -1,0 +1,231 @@
+{
+  "vectors": [
+    {
+      "id": "control_on_control_stream",
+      "kind": 16,
+      "payload_len": 8,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "echo_control_on_control_stream",
+      "kind": 224,
+      "payload_len": 4,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "control_inbound_accept",
+      "kind": 16,
+      "payload_len": 8,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "control_on_datagram_mismatch",
+      "kind": 16,
+      "payload_len": 8,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "edit_on_edit_stream",
+      "kind": 17,
+      "payload_len": 32,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "edit_stream"
+    },
+    {
+      "id": "edit_on_control_stream_mismatch",
+      "kind": 17,
+      "payload_len": 32,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "edit_on_datagram_mismatch",
+      "kind": 17,
+      "payload_len": 32,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "frame_delta_small_inbound_accept",
+      "kind": 18,
+      "payload_len": 100,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "accept",
+      "carriage": "datagram"
+    },
+    {
+      "id": "frame_delta_oversized_inbound_uni_accept",
+      "kind": 18,
+      "payload_len": 2000,
+      "max_datagram": 1200,
+      "observed": "uni_stream",
+      "expect": "accept",
+      "carriage": "uni_stream"
+    },
+    {
+      "id": "frame_delta_small_datagram",
+      "kind": 18,
+      "payload_len": 100,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "datagram"
+    },
+    {
+      "id": "frame_delta_exact_max_datagram",
+      "kind": 18,
+      "payload_len": 1194,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "datagram"
+    },
+    {
+      "id": "frame_delta_one_over_max_uni",
+      "kind": 18,
+      "payload_len": 1195,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "uni_stream"
+    },
+    {
+      "id": "frame_delta_one_over_on_datagram_mismatch",
+      "kind": 18,
+      "payload_len": 1195,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "frame_delta_oversized_uni",
+      "kind": 18,
+      "payload_len": 2000,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "uni_stream"
+    },
+    {
+      "id": "frame_delta_oversized_on_datagram_mismatch",
+      "kind": 18,
+      "payload_len": 2000,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "audio_on_datagram",
+      "kind": 19,
+      "payload_len": 200,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "datagram"
+    },
+    {
+      "id": "audio_exact_max_datagram",
+      "kind": 19,
+      "payload_len": 1194,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "datagram"
+    },
+    {
+      "id": "audio_one_over_max_reject",
+      "kind": 19,
+      "payload_len": 1195,
+      "max_datagram": 1200,
+      "expect": "reject",
+      "reason": "datagram_too_large"
+    },
+    {
+      "id": "audio_on_control_mismatch",
+      "kind": 19,
+      "payload_len": 200,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "audio_oversized_reject",
+      "kind": 19,
+      "payload_len": 2000,
+      "max_datagram": 1200,
+      "expect": "reject",
+      "reason": "datagram_too_large"
+    },
+    {
+      "id": "echo_control_on_datagram_mismatch",
+      "kind": 224,
+      "payload_len": 4,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "echo_datagram_ok",
+      "kind": 225,
+      "payload_len": 16,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "datagram"
+    },
+    {
+      "id": "echo_datagram_on_control_mismatch",
+      "kind": 225,
+      "payload_len": 16,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "echo_datagram_exact_max",
+      "kind": 225,
+      "payload_len": 1194,
+      "max_datagram": 1200,
+      "expect": "accept",
+      "carriage": "datagram"
+    },
+    {
+      "id": "echo_datagram_one_over_reject",
+      "kind": 225,
+      "payload_len": 1195,
+      "max_datagram": 1200,
+      "expect": "reject",
+      "reason": "datagram_too_large"
+    },
+    {
+      "id": "echo_datagram_oversized_reject",
+      "kind": 225,
+      "payload_len": 2000,
+      "max_datagram": 1200,
+      "expect": "reject",
+      "reason": "datagram_too_large"
+    },
+    {
+      "id": "unknown_kind_reject",
+      "kind": 1,
+      "payload_len": 0,
+      "max_datagram": 1200,
+      "expect": "reject",
+      "reason": "unknown_kind"
+    }
+  ]
+}

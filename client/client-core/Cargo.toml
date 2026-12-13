@@ -3,7 +3,7 @@ name = "alchemy-client-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Platform-independent client state, uniform packing, and Clock/SpaceTransport traits (wasm32-ready · S21)"
+description = "Platform-independent client state, uniform packing, Clock/SpaceTransport, and WT SpaceTransport execution (wasm32-ready · S21 / x0159)"
 
 [dependencies]
 # S21 wasm32-compatible foundation deps (staged migration from client/app).

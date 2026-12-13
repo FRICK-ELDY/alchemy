@@ -1,6 +1,8 @@
 # x0159 — Web SpaceTransport 契約（kind 規則・protocols）
 
-> **ID:** `x0159` · **slug:** `web-space-transport-contract` · **status:** `planned` · **area:** `[client, protocol, docs]` · **depends_on:** `[x0155]`
+> **ID:** `x0159` · **slug:** `web-space-transport-contract` · **status:** `done` · **area:** `[client, protocol, docs]` · **depends_on:** `[x0155]` · **issue:** [#658](https://github.com/FRICK-ELDY/alchemy/issues/658)
+>
+> ソフト依存: [x0158](x0158-wt-gateway-zenoh-echo.md) の `space_transport` 正本・Echo ハーネス（同一ベクタを Gateway が消費）
 
 体感 1 文: 音声と編集が同じ一本の Reliable に詰まらない契約が、コードとテストに固定される。
 
@@ -24,6 +26,12 @@
 2. wasm32 ビルドが CI で通る（既存ゲートに載せるか本スライスで追加）。
 3. 設計メモ §5.1 と実装が一致する。
 4. x0158 が参照できるよう、制御／Datagram 規則が protocol（または明示パス）から辿れる。
+
+## 実装メモ
+
+- protocol: [`space_transport`](../../../protocol/src/space_transport.rs) + [`testdata/space_transport/vectors.json`](../../../protocol/testdata/space_transport/vectors.json)
+- client-core: [`wt_space`](../../../client/client-core/src/wt_space.rs)（`PathLimits` / `protocols` / carriage 実行 / Datagram 黙殺カウンタ / `SnapshotOnGapRequest`）
+- wasm32: 既存 `rust-ci.yml` `ui-core-wasm-check` の `alchemy-client-core` ゲート
 
 ## 後続
 

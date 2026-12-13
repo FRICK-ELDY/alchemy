@@ -1,13 +1,15 @@
-//! Platform-independent client core logic (S21 / S27).
+//! Platform-independent client core logic (S21 / S27 / x0159).
 //!
 //! # Guarantees
 //! - `#![forbid(unsafe_code)]`
 //! - Compiles cleanly for `wasm32-unknown-unknown --release`
 //! - Zero OS / network / window / XR dependencies (`zenoh`, `ureq`, `openxr`, `ash`, `keyring`, `libc`)
 //! - Zero `std::thread` or `std::time::Instant` in production code
+//! - [`wt_space`] executes `alchemy_protocol` SpaceTransport / `protocols` contracts (D11 / D17 / D20)
 //!
 //! # Non-guarantees
 //! - Native transport adapters (`zenoh`, HTTP) and GPU command encoding (`wgpu`) remain in `client/app`.
+//! - Live WebTransport sockets (wasm shell — x015a).
 
 #![forbid(unsafe_code)]
 
@@ -18,6 +20,7 @@ pub mod material;
 pub mod pending_edits;
 pub mod transport;
 pub mod undo_stack;
+pub mod wt_space;
 
 pub use clock::{Clock, ManualClock};
 pub use gizmo::{
@@ -37,4 +40,11 @@ pub use transport::{SpaceTransport, SubscriptionId, TransportError};
 pub use undo_stack::{
     allocate_undo_component_id, UndoDispatchPlan, UndoFlightKind, UndoRecord, UndoStack,
     DEFAULT_MAX_DEPTH,
+};
+pub use wt_space::{
+    check_inbound, echo_control_key, echo_datagram_key, negotiate_wt_protocols, offer_protocols,
+    plan_outbound, snapshot_key, CarriageSink, DatagramDropCounter, OutboundPlan, PathLimits,
+    RecordingSink, SnapshotOnGapRequest, WtCarriage, WtSpaceError, WtSpaceSession,
+    SNAPSHOT_KEY_SUFFIX, WT_KIND_AUDIO, WT_KIND_CONTROL, WT_KIND_ECHO_CONTROL,
+    WT_KIND_ECHO_DATAGRAM, WT_KIND_EDIT, WT_KIND_FRAME_DELTA, WT_PROTO_AUTH_HDR, WT_PROTO_PIN,
 };
