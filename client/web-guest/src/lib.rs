@@ -263,10 +263,13 @@ pub fn plan_intent(sealed_intent: &[u8], limits: PathLimits) -> Result<(), JoinE
     Ok(())
 }
 
+type StubHeaders = Vec<(String, String)>;
+type StubPost = (String, StubHeaders, String);
+
 /// Test double HTTP client with scripted responses.
 #[derive(Debug, Default)]
 pub struct StubHttp {
-    pub posts: Vec<(String, Vec<(String, String)>, String)>,
+    pub posts: Vec<StubPost>,
     responses: Vec<String>,
 }
 

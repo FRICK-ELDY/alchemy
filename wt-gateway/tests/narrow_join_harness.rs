@@ -125,11 +125,7 @@ fn ticket_allocate_input_frame_snapshot_roundtrip() {
 #[test]
 fn empty_snapshot_query_is_rejected() {
     let prefix = "alchemy/dev/room/r/wirecap01abcdef/";
-    let mut bridge = NarrowJoinBridge::new(
-        InMemoryRoomBus::new(prefix),
-        7,
-        PathLimits::default(),
-    );
+    let mut bridge = NarrowJoinBridge::new(InMemoryRoomBus::new(prefix), 7, PathLimits::default());
     let req = encode_space_frame(KIND_SNAPSHOT_QUERY, b"").unwrap();
     match bridge.handle(BridgeEvent::StreamData {
         stream_id: 7,
@@ -152,10 +148,7 @@ fn oversized_frame_uses_non_zero_uni_stream_id() {
     );
     bridge.subscribe_room_frame().unwrap();
     let big = vec![b'z'; 64];
-    bridge
-        .bus()
-        .put(&frame_bus_key(prefix), &big)
-        .unwrap();
+    bridge.bus().put(&frame_bus_key(prefix), &big).unwrap();
     let outbound = bridge.drain_frame_outbound();
     match &outbound[0] {
         BridgeOutcome::UniEcho { stream_id, data } => {

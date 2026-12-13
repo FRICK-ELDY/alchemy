@@ -342,8 +342,10 @@ mod tests {
 
     #[test]
     fn silent_datagram_drop_is_counted() {
-        let mut sink = RecordingSink::default();
-        sink.silent_drop_datagram = true;
+        let sink = RecordingSink {
+            silent_drop_datagram: true,
+            ..Default::default()
+        };
         let mut session = WtSpaceSession::new(PathLimits::new(1200), sink);
         let err = session.send(KIND_AUDIO, b"opus").unwrap_err();
         assert_eq!(err, WtSpaceError::DatagramSilentDrop);
