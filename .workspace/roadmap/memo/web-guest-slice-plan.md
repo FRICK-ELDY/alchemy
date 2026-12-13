@@ -3,7 +3,7 @@
 * **種別**: `memo/` 実装分割（正本は各 [`../slices/x0155`…](../slices/)）
 * **日付**: 2026-12-13（改訂: 連合再判定・protocol 正本・出荷順・**x015a–x015e renumber**）
 * **親設計**: [`web-guest-transport-auth-design.md`](web-guest-transport-auth-design.md)
-* **状態**: x0155–x0159 `done`；**x015a** は方針 A（ハーネス縦切り・ライブ WT は後続 B）で着手。x015b–x015e は `planned`
+* **状態**: x0155–x015b `done`。x015c–x015e は `planned`
 
 ---
 
@@ -72,7 +72,7 @@ flowchart TB
 | x0158 | Gateway + zenohd 結線。**protocol 消費者ハーネス**で往復 |
 | x0159 | `client-core` / wasm adapter（**protocol 定義の実行**。描画入室は次） |
 | x015a | `client/web-guest` S0 シェル + Gateway `NarrowJoinBridge`（**狭い** Join）。ライブ WT は後続 B |
-| x015b | Browser locks + HB UX |
+| x015b | 二重タブ lock 契約（注入 API + テスト；ライブ `navigator.locks` 非保証）+ HB miss T1 掃除 |
 | x015c | world→Gateway revoke（**リースより先**） |
 | x015d | world/Gateway/Browser リース |
 | x015e | 静的ホストヘッダ・診断 UI（close code 表は protocol 参照） |

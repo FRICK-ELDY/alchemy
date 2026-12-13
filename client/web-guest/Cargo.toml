@@ -3,7 +3,7 @@ name = "alchemy-web-guest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Web Guest S0 join shell (socket-free orchestration · x015a); live WT is a follow-up"
+description = "Web Guest S0 join shell + session bounds UX (x015a/x015b); live WT / navigator.locks adapter follow-up"
 
 [lib]
 name = "alchemy_web_guest"

@@ -67,6 +67,10 @@ pub enum AuthEvent {
     UniStream { stream_id: u64 },
     /// Auth deadline tick.
     Deadline,
+    /// Authenticated-session liveness miss (design D8 HB sweep).
+    /// Same T1 cleanup as [`AuthGateway::disconnect`] — **no** application close code
+    /// (peer is already dead; do not reuse [`WtCloseCode::AuthTimeout`]).
+    HeartbeatMiss,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +164,11 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
     }
 
     pub fn handle(&mut self, conn: ConnectionId, event: AuthEvent) -> AuthOutcome {
+        // HB miss on an already-dropped id is a no-op (same as calling disconnect twice) —
+        // never invent AuthFailed / AuthTimeout close codes for liveness sweep.
+        if matches!(event, AuthEvent::HeartbeatMiss) && !self.conns.contains_key(&conn) {
+            return AuthOutcome::Pending;
+        }
         let Some(state) = self.conns.get(&conn) else {
             return AuthOutcome::Close(WtCloseCode::AuthFailed);
         };
@@ -169,6 +178,7 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
 
         match event {
             AuthEvent::Deadline => self.on_deadline(conn),
+            AuthEvent::HeartbeatMiss => self.on_heartbeat_miss(conn),
             AuthEvent::Datagram { .. } | AuthEvent::UniStream { .. } => {
                 self.on_pre_auth_noise(conn, event)
             }
@@ -390,6 +400,23 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
                 self.sessions.unregister(key, conn);
             }
         }
+    }
+
+    /// Heartbeat miss on an authenticated connection: free the T1 slot (D8).
+    /// Same path as transport drop ([`Self::disconnect`]) — does **not** invent a close
+    /// code (AuthTimeout remains pre-auth ticket deadline only). Does not replace /
+    /// steal another session — only drops the missed `conn`.
+    fn on_heartbeat_miss(&mut self, conn: ConnectionId) -> AuthOutcome {
+        let Some(state) = self.conns.get(&conn) else {
+            return AuthOutcome::Pending;
+        };
+        if state.phase != Phase::Authenticated {
+            // Pre-auth liveness is the auth deadline path, not HB.
+            return AuthOutcome::Pending;
+        }
+        self.metrics.incr("heartbeat_miss");
+        self.disconnect(conn);
+        AuthOutcome::Pending
     }
 
     pub fn is_authenticated(&self, conn: ConnectionId) -> bool {

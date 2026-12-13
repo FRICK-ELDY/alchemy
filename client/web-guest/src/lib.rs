@@ -1,4 +1,4 @@
-//! x015a Web Guest **S0** join shell (socket-free).
+//! x015a Web Guest **S0** join shell (socket-free) + x015b session bounds UX.
 //!
 //! # Guarantees
 //! - Login is S0: `remember_me` is always `false`; this crate has **no** refresh-token
@@ -9,14 +9,28 @@
 //!   included in Gateway-facing ticket material ([`WtConnectMaterial`]).
 //! - Intent / snapshot outbound framing uses [`alchemy_client_core::wt_space`] (protocol kinds).
 //! - Compiles for `wasm32-unknown-unknown` without OS network crates.
+//! - x015b: room tab lock name `alchemy-room-{roomId}`; dual-tab busy / wait UX; Gateway
+//!   `session_conflict` → user message. Lock API has **no** steal / oldest-kick path.
+//!   Callers compose [`RoomTabLock`] before join (not auto-wired into login/tokens).
 //!
 //! # Non-guarantees
-//! - Live `fetch` / WebTransport sockets (inject [`HttpClient`]; WT adapter is a follow-up).
+//! - Live `fetch` / WebTransport / `navigator.locks` bindings (inject [`HttpClient`] /
+//!   [`RoomTabLock`]; browser adapters are follow-ups).
+//! - Re-entrant room-lock `try_acquire` while already holding (release first).
 //! - UDP-unreachable diagnostics (x015e / live WT).
 //! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host.
 //! - `aud` <-> `wt_endpoint` drift UI (caller may compare strings from [`WtConnectMaterial`]).
+//! - Server T1 reimplementation (wt-gateway x0156).
 
 #![forbid(unsafe_code)]
+
+mod session_bounds;
+
+pub use session_bounds::{
+    poll_wait_acquire, reason_from_close_code, reason_from_close_code_name, room_lock_name,
+    InMemoryRoomLocks, LockAcquireMode, LockAcquireOutcome, RoomLockHolder, RoomTabLock,
+    SessionBoundReason,
+};
 
 use alchemy_client_core::{
     plan_outbound, CarriageSink, PathLimits, SnapshotOnGapRequest, WtCarriage, WtSpaceError,
