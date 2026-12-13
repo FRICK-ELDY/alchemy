@@ -2,7 +2,7 @@
 
 * **種別**: `memo/` 設計たたき台（**正本ではない**）。複数 AI / 人間レビュー用。採択後に [`../web_surface_plan.md`](../web_surface_plan.md) §4・ADR・スライスへ落とし込む
 * **日付**: 2026-12-12（改訂 2026-12-13 朝・連合再判定）
-* **状態**: 方針ドラフト（実装スライス **x0155–x015e** は `planned`）。連合前提で案 A′／protocol 正本／DAG を再固定
+* **状態**: 方針ドラフト（実装スライス **x0155–x015e** は `done` — 進捗正本は各 slices / [web-guest-slice-plan.md](web-guest-slice-plan.md)）。連合前提で案 A′／protocol 正本／DAG を再固定
 * **関連**:
   * [`web-guest-slice-plan.md`](web-guest-slice-plan.md)（実装分割の正）
   * [`../web_surface_plan.md`](../web_surface_plan.md)（Web Surface 構想・W0〜W4）

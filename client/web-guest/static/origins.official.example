@@ -1,0 +1,9 @@
+# x015e — official Web Guest Origin allowlist (design D3c).
+# Gateway `OriginAllowlist` must be configured to this closed set (or a strict subset).
+# Per-operator federation UI is out of scope; self-host operators maintain their own list
+# and must not expect the official Gateway to accept arbitrary Origins.
+#
+# Format: one Origin per line (scheme + host [+ port]). Lines starting with # are comments.
+# Replace example.tld with the production Zone before shipping.
+
+https://guest.example.tld

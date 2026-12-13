@@ -1,4 +1,4 @@
-//! x015a Web Guest **S0** join shell (socket-free) + x015b session bounds UX.
+//! x015a Web Guest **S0** join shell (socket-free) + x015b session bounds UX + x015e diagnostics.
 //!
 //! # Guarantees
 //! - Login is S0: `remember_me` is always `false`; this crate has **no** refresh-token
@@ -16,21 +16,31 @@
 //! - x015d: [`lease::build_lease_renew_frame`] signs control-stream renew with `session_sk`
 //!   (access JWT not required; Gateway mTLS rollover is independent).
 //!
+//! - x015e: [`PublicEdgeReason`] / [`diagnose_close_u32`] map protocol
+//!   [`alchemy_protocol::wt_control::WtCloseCode`] to user copy (no new close-code dialect);
+//!   `protocol_mismatch` suggests reload; UDP/443 failure is client-local
+//!   [`PublicEdgeReason::UdpUnreachable`]. Static CSP / cache / Origin list live under
+//!   [`static/public/`](../static/public/) (shell demo: `?diag=`).
+//!
 //! # Non-guarantees
 //! - Live `fetch` / WebTransport / `navigator.locks` bindings (inject [`HttpClient`] /
 //!   [`RoomTabLock`]; browser adapters are follow-ups).
 //! - Live renew timer loop (caller schedules using [`lease::RENEW_HINT_SECS`]).
 //! - Re-entrant room-lock `try_acquire` while already holding (release first).
-//! - UDP-unreachable diagnostics (x015e / live WT).
+//! - Wiring close events from a live WT stack into the shell (demo uses `?diag=`).
 //! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host.
 //! - `aud` <-> `wt_endpoint` drift UI (caller may compare strings from [`WtConnectMaterial`]).
 //! - Server T1 reimplementation (wt-gateway x0156).
 
 #![forbid(unsafe_code)]
 
+mod diagnostics;
 mod lease;
 mod session_bounds;
 
+pub use diagnostics::{
+    diagnose_close_name, diagnose_close_u32, diagnose_udp_unreachable, PublicEdgeReason,
+};
 pub use lease::{
     build_lease_renew_frame, decode_lease_renew_ack_payload, LeaseDenyReason, LeaseRenewAck,
     KIND_LEASE_RENEW, KIND_LEASE_RENEW_ACK, LEASE_ACK_DENIED, LEASE_ACK_OK, RENEW_HINT_SECS,

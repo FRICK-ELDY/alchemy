@@ -8,6 +8,7 @@ on:
       - "relay-agent/**"
       - "wt-gateway/**"
       - "protocol/**"
+      - ".scripts/check-web-guest-public-edge.sh"
       - ".github/workflows/rust-ci.yml"
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - "relay-agent/**"
       - "wt-gateway/**"
       - "protocol/**"
+      - ".scripts/check-web-guest-public-edge.sh"
       - ".github/workflows/rust-ci.yml"
 
 concurrency:
@@ -225,7 +227,7 @@ jobs:
         run: cargo build -p alchemy-shared-sim --target wasm32-unknown-unknown --release
       - name: cargo build client-core (wasm release · S21)
         run: cargo build -p alchemy-client-core --target wasm32-unknown-unknown --release
-      - name: cargo build web-guest (wasm release · x015a)
+      - name: cargo build web-guest (wasm release · x015a/x015e)
         run: cargo build -p alchemy-web-guest --target wasm32-unknown-unknown --release
       - name: Record wasm-target rlib size (budget ≤ 2 MiB ui-core)
         run: |
@@ -250,6 +252,15 @@ jobs:
             echo "ui-text rlib size ${TEXT_BYTES} exceeds budget ${TEXT_MAX}"
             exit 1
           fi
+
+  # x015e: public-edge CSP / Trusted Types / cache contract + diagnostics ↔ protocol close codes.
+  web-guest-public-edge:
+    name: "Rust — web-guest public-edge headers (x015e)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check static CSP / cache / diagnostics contract
+        run: bash .scripts/check-web-guest-public-edge.sh
 
   # Quest priority: shared-sim must compile for aarch64-linux-android (x00a6 / mvcc Phase 1).
   shared-sim-android-check:

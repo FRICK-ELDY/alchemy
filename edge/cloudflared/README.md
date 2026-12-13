@@ -163,6 +163,12 @@ bash .scripts/smoke-https-edge.sh
 
 外クライアント env 例: [`../client.env.example`](../client.env.example)
 
+## Web Guest 静的入口（x015e）
+
+ゲスト HTML / wasm の **CSP・Trusted Types・キャッシュ** は Tunnel ではなく静的ホスト側。  
+デプロイ木: [`client/web-guest/static/public/`](../../client/web-guest/static/public/)（`_headers`）。検証用: [`Caddyfile.example`](../../client/web-guest/static/Caddyfile.example)。  
+公式 Origin 雛形: [`origins.official.example`](../../client/web-guest/static/origins.official.example)（Gateway allowlist への反映は運営責任）。
+
 ## 注意
 
 - ネイティブ client（ureq）なのでブラウザ CORS は対象外
