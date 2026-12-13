@@ -42,84 +42,95 @@ defmodule World.GatewayNotify do
   @spec revoke_many(String.t(), [String.t()], String.t()) :: :ok
   def revoke_many(room_id, subs, reason)
       when is_binary(room_id) and is_list(subs) and is_binary(reason) do
-    payloads =
-      for sub <- subs, is_binary(sub) and sub != "" do
-        %{room_id: room_id, sub: sub, reason: reason}
-      end
-
-    if payloads == [] do
-      :ok
-    else
-      case Application.get_env(:world, :gateway_notify_mode, :http) do
-        :stub ->
-          Enum.each(payloads, &stub_notify/1)
-          :ok
-
-        :http ->
-          _ =
-            Task.start(fn ->
-              Enum.each(payloads, fn payload ->
-                case http_deliver(payload) do
-                  :ok ->
-                    :ok
-
-                  {:error, err} ->
-                    Logger.warning(
-                      "GatewayNotify.revoke failed room_id=#{payload.room_id} sub=#{payload.sub} err=#{format_err(err)}"
-                    )
-
-                    :ok
-                end
-              end)
-            end)
-
-          :ok
-
-        :noop ->
-          :ok
-
-        other ->
-          Logger.warning("GatewayNotify unknown mode=#{inspect(other)}")
-          :ok
-      end
-    end
+    payloads = build_payloads(room_id, subs, reason)
+    dispatch_payloads(payloads)
   end
 
   @doc false
   @spec http_deliver(map()) :: :ok | {:error, term()}
-  def http_deliver(%{room_id: room_id, sub: sub, reason: reason} = _payload)
+  def http_deliver(%{room_id: room_id, sub: sub, reason: reason})
       when is_binary(room_id) and is_binary(sub) and is_binary(reason) do
-    base = Application.get_env(:world, :wt_gateway_internal_url)
-    token = gateway_internal_token()
+    with {:ok, base} <- require_config_url(),
+         {:ok, token} <- require_config_token() do
+      post_revoke(base, token, room_id, sub, reason)
+    end
+  end
 
-    cond do
-      not is_binary(base) or base == "" ->
-        {:error, :wt_gateway_internal_url_unset}
+  defp build_payloads(room_id, subs, reason) do
+    for sub <- subs, is_binary(sub) and sub != "" do
+      %{room_id: room_id, sub: sub, reason: reason}
+    end
+  end
 
-      not is_binary(token) or token == "" ->
-        {:error, :wt_gateway_internal_token_unset}
+  defp dispatch_payloads([]), do: :ok
 
-      true ->
-        url = String.trim_trailing(base, "/") <> "/internal/v1/wt/revoke"
+  defp dispatch_payloads(payloads) do
+    case Application.get_env(:world, :gateway_notify_mode, :http) do
+      :stub -> deliver_stub(payloads)
+      :http -> deliver_http_async(payloads)
+      :noop -> :ok
+      other -> warn_unknown_mode(other)
+    end
+  end
 
-        case Req.post(url,
-               headers: [
-                 {"x-alchemy-internal-token", token},
-                 {"content-type", "application/json"}
-               ],
-               json: %{room_id: room_id, sub: sub, reason: reason},
-               receive_timeout: @http_timeout_ms,
-               connect_options: [timeout: @http_timeout_ms]
-             ) do
-          {:ok, %{status: status}} when status in 200..299 ->
-            :ok
+  defp deliver_stub(payloads) do
+    Enum.each(payloads, &stub_notify/1)
+    :ok
+  end
 
-          {:ok, %{status: status}} ->
-            {:error, {:unexpected_status, status}}
+  defp deliver_http_async(payloads) do
+    _ = Task.start(fn -> Enum.each(payloads, &deliver_one_http/1) end)
+    :ok
+  end
 
-          {:error, err} ->
-            {:error, err}
-        end
+  defp deliver_one_http(payload) do
+    case http_deliver(payload) do
+      :ok ->
+        :ok
+
+      {:error, err} ->
+        Logger.warning(
+          "GatewayNotify.revoke failed room_id=#{payload.room_id} sub=#{payload.sub} err=#{format_err(err)}"
+        )
+
+        :ok
+    end
+  end
+
+  defp warn_unknown_mode(other) do
+    Logger.warning("GatewayNotify unknown mode=#{inspect(other)}")
+    :ok
+  end
+
+  defp require_config_url do
+    case Application.get_env(:world, :wt_gateway_internal_url) do
+      base when is_binary(base) and base != "" -> {:ok, base}
+      _ -> {:error, :wt_gateway_internal_url_unset}
+    end
+  end
+
+  defp require_config_token do
+    case gateway_internal_token() do
+      token when is_binary(token) and token != "" -> {:ok, token}
+      _ -> {:error, :wt_gateway_internal_token_unset}
+    end
+  end
+
+  defp post_revoke(base, token, room_id, sub, reason) do
+    url = String.trim_trailing(base, "/") <> "/internal/v1/wt/revoke"
+
+    case Req.post(url,
+           headers: [
+             {"x-alchemy-internal-token", token},
+             {"content-type", "application/json"}
+           ],
+           json: %{room_id: room_id, sub: sub, reason: reason},
+           receive_timeout: @http_timeout_ms,
+           connect_options: [timeout: @http_timeout_ms]
+         ) do
+      {:ok, %{status: status}} when status in 200..299 -> :ok
+      {:ok, %{status: status}} -> {:error, {:unexpected_status, status}}
+      {:error, err} -> {:error, err}
     end
   end
 
@@ -134,18 +145,16 @@ defmodule World.GatewayNotify do
   end
 
   defp stub_notify(%{room_id: room_id, sub: sub, reason: reason}) do
-    fun = Application.get_env(:world, :gateway_notify_stub)
-
-    cond do
-      is_function(fun, 1) ->
+    case Application.get_env(:world, :gateway_notify_stub) do
+      fun when is_function(fun, 1) ->
         fun.(%{room_id: room_id, sub: sub, reason: reason})
         :ok
 
-      is_pid(fun) ->
-        send(fun, {:gateway_revoke, room_id, sub, reason})
+      pid when is_pid(pid) ->
+        send(pid, {:gateway_revoke, room_id, sub, reason})
         :ok
 
-      true ->
+      _ ->
         :ok
     end
   end
