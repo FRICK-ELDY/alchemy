@@ -106,7 +106,7 @@ Token **応答 JSON**（JWT 外・同梱）: `wire_cap`（ルーティング）�
 
 host-token / PlaceRead 系は x0084 で操作別 rate limit（超過は **429** + `retry-after`）。
 
-**Web Gateway revoke（x015c）:** 内部 HTTP 基点は `WORLD_WT_GATEWAY_INTERNAL_URL`（WT `aud` とは別；未設定時の compile 既定は loopback）。listener が無いと警告ログで黙失敗し kick は 200。`:noop` で無効化可。任意 `WORLD_WT_GATEWAY_INTERNAL_TOKEN`（未設定時は `AUTH_INTERNAL_TOKEN` フォールバック；prod では専用 token 推奨）。Gateway 側 listener＋token 検証の結線は別途。
+**Web Gateway revoke（x015c / x0162）:** 内部 HTTP 基点は `WORLD_WT_GATEWAY_INTERNAL_URL`（WT `aud` とは別；未設定時の compile 既定は `http://127.0.0.1:7451`）。Gateway `live-wt` が同 URL で `POST /internal/v1/wt/revoke` を loopback 待受（`WT_GATEWAY_INTERNAL_TOKEN`；token 不一致は 401）。listener が無い／到達失敗は警告ログで黙失敗し kick は 200（durable outbox なし）。`:noop` で無効化可。任意 `WORLD_WT_GATEWAY_INTERNAL_TOKEN`（未設定時は `AUTH_INTERNAL_TOKEN` フォールバック；prod では専用 token 推奨）。
 
 ## 永続（x0028）
 

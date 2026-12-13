@@ -1,6 +1,6 @@
-# alchemy-wt-gateway (x0156 / x0158 / x015a–x015f / x0161)
+# alchemy-wt-gateway (x0156 / x0158 / x015a–x015f / x0161 / x0162)
 
-WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, **narrow join** (`input` / `frame` / `snapshot`), **ZenohRoomBus push subscribe** (x0161), **T1 / HB miss** cleanup (no oldest replacement), **kick revoke** (`session_revoked`), and optional **live `wtransport` accept** (feature `live-wt`, x015f).
+WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, **narrow join** (`input` / `frame` / `snapshot`), **ZenohRoomBus push subscribe** (x0161), **T1 / HB miss** cleanup (no oldest replacement), **kick revoke** (`session_revoked`), optional **live `wtransport` accept** (feature `live-wt`, x015f), and **loopback internal HTTP revoke listener** (x0162).
 
 ## Deployment (D3d) — required
 
@@ -36,15 +36,18 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
   Access JWT not consulted.
 - `ZenohRoomBus` push (x0161): `declare_subscriber` → bounded inbox → `poll_inbound`;
   Compose CI Host put → Guest `KIND_FRAME_DELTA` (`.scripts/smoke-compose-wt-zenoh-push.sh`)
+- Internal revoke listener (x0162, `live-wt`): loopback
+  `POST /internal/v1/wt/revoke` + `x-alchemy-internal-token` → `apply_revoke` +
+  `ConnCancelRegistry` → WT `session_revoked` (401 on bad token; 200 on zero matches)
 - Origin allowlist; Cookie WT auth not implemented
 
 ## Non-guarantees
 
 - Default build without feature `live-wt` (event/harness only)
-- CDN edge / remote PoP deployment
+- CDN edge / remote PoP deployment / non-loopback revoke bind
 - Full Moore Interest, voice, edit bus
 - Live browser renew timer / production JWKS mint in the static shell
-- Live HTTP listener for world `POST …/revoke` (request shape is ready; wire with process)
+- Durable revoke retry when Gateway is down (world best-effort)
 - Demo bin default still `InMemoryRoomBus` (x0160); use `zenoh_bus_factory` for production
 
 ## Environment
@@ -56,6 +59,8 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 | `ZENOH_CONNECT` | Co-located endpoint (e.g. `tls/127.0.0.1:7447`) |
 | `ZENOH_TLS_ROOT_CA` | zenohd / client CA path |
 | `OPENSSL_BIN` | OpenSSL for CSR generation (default `openssl`) |
+| `WT_GATEWAY_INTERNAL_LISTEN` | Revoke HTTP bind (default `127.0.0.1:7451`; loopback only) |
+| `WT_GATEWAY_INTERNAL_TOKEN` | Required to enable revoke listener (fail-closed if listen set without token) |
 
 ## Test
 
@@ -66,7 +71,8 @@ cargo deny check --all-features
 ```
 
 Narrow join harness: `cargo test --features vector-harness narrow_join_harness`.  
-Live WT (x015f): `cargo test --features vector-harness,live-wt live_wt_intent`.
+Live WT (x015f): `cargo test --features vector-harness,live-wt live_wt_intent`.  
+Revoke listener (x0162): `cargo test --features vector-harness,live-wt --test live_wt_revoke_listener`.
 
 ### Browser local demo (x0160)
 

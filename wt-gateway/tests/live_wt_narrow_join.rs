@@ -12,8 +12,8 @@ use alchemy_protocol::space_transport::{
 use alchemy_protocol::wt_control::{encode_auth_ticket_frame, WT_PROTOCOL_PIN};
 use alchemy_protocol::wt_ticket::VECTOR_NOW_UNIX;
 use alchemy_wt_gateway::{
-    accept_if_allowed, drive_connection, AuthGateway, ConnIdGen, GatewayConfig, InMemoryRoomBus,
-    RecordingAllocate, RoomBus, TicketVerifier, TicketVerifyError, VerifiedTicket,
+    accept_if_allowed, drive_connection, AuthGateway, ConnCancelRegistry, ConnIdGen, GatewayConfig,
+    InMemoryRoomBus, RecordingAllocate, RoomBus, TicketVerifier, TicketVerifyError, VerifiedTicket,
 };
 use serde_json::Value;
 use wtransport::endpoint::ConnectOptions;
@@ -108,11 +108,13 @@ async fn live_wt_intent_frame_snapshot_roundtrip() {
             .expect("accept");
         drop(g);
         let slot = bus_slot_server;
+        let cancels = Arc::new(ConnCancelRegistry::default());
         drive_connection(
             gw_accept,
             conn_id,
             connection,
             PathLimits::default(),
+            cancels,
             move |ctx| {
                 let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
                 *slot.lock().expect("bus slot") = Some(bus.clone());

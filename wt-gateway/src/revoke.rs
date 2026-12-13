@@ -5,8 +5,8 @@
 //! - [`AuthGateway::revoke`] uses `(sub, room_id)` SessionTable as the sole close set.
 //!
 //! # Non-guarantees
-//! - Live HTTP listener / `wtransport` bind (callers wire `apply` when a server exists).
 //! - Durable retry / outbox when Gateway is down (world best-effort notify).
+//! - Live HTTP bind lives in [`crate::internal_http`] (`live-wt`, x0162).
 
 use serde::Deserialize;
 

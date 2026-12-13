@@ -22,8 +22,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use alchemy_protocol::space_transport::{frame_bus_key, snapshot_bus_key, PathLimits};
 use alchemy_protocol::wt_control::WT_PROTOCOL_PIN;
 use alchemy_wt_gateway::{
-    accept_if_allowed, drive_connection, AuthGateway, ConnIdGen, GatewayConfig, InMemoryRoomBus,
-    RecordingAllocate, RoomBus, TicketVerifier, TicketVerifyError, VerifiedTicket,
+    accept_if_allowed, drive_connection, revoke_listen_config_from_env, serve_revoke_listener,
+    AuthGateway, ConnCancelRegistry, ConnIdGen, GatewayConfig, InMemoryRoomBus, RecordingAllocate,
+    RoomBus, TicketVerifier, TicketVerifyError, VerifiedTicket,
 };
 use serde_json::Value;
 use wtransport::{Endpoint, Identity, ServerConfig};
@@ -186,6 +187,31 @@ async fn main() {
     gateway.now_unix = Some(now);
     let gateway = Arc::new(tokio::sync::Mutex::new(gateway));
     let ids = Arc::new(ConnIdGen::default());
+    let cancels = Arc::new(ConnCancelRegistry::default());
+
+    match revoke_listen_config_from_env() {
+        Ok(Some(cfg)) => {
+            let gw = Arc::clone(&gateway);
+            let reg = Arc::clone(&cancels);
+            eprintln!(
+                "internal revoke: http://{}{} (token from WT_GATEWAY_INTERNAL_TOKEN)",
+                cfg.bind,
+                "/internal/v1/wt/revoke"
+            );
+            tokio::spawn(async move {
+                if let Err(e) = serve_revoke_listener(gw, reg, cfg).await {
+                    eprintln!("internal revoke listener stopped: {e}");
+                }
+            });
+        }
+        Ok(None) => {
+            eprintln!("internal revoke: off (set WT_GATEWAY_INTERNAL_TOKEN to enable)");
+        }
+        Err(e) => {
+            eprintln!("internal revoke config error: {e}");
+            std::process::exit(2);
+        }
+    }
 
     let open_url =
         format!("{shell_origin}/?live=1&wt={wt_url}&ticket=demo.local.ticket&certhash={certhash}");
@@ -210,6 +236,7 @@ async fn main() {
         let incoming = server.accept().await;
         let gw = Arc::clone(&gateway);
         let ids = Arc::clone(&ids);
+        let cancels = Arc::clone(&cancels);
         tokio::spawn(async move {
             let session_request = match incoming.await {
                 Ok(r) => r,
@@ -260,6 +287,7 @@ async fn main() {
                 conn_id,
                 connection,
                 PathLimits::default(),
+                cancels,
                 move |ctx| {
                     let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
                     seed_bus(&bus);
