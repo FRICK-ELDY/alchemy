@@ -194,8 +194,8 @@ async fn main() {
             let gw = Arc::clone(&gateway);
             let reg = Arc::clone(&cancels);
             eprintln!(
-                "internal revoke: http://{}{} (token from WT_GATEWAY_INTERNAL_TOKEN)",
-                cfg.bind, "/internal/v1/wt/revoke"
+                "internal revoke: http://{}/internal/v1/wt/revoke (token from WT_GATEWAY_INTERNAL_TOKEN)",
+                cfg.bind
             );
             tokio::spawn(async move {
                 if let Err(e) = serve_revoke_listener(gw, reg, cfg).await {
