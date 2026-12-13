@@ -1,6 +1,6 @@
-# alchemy-wt-gateway (x0156 / x0158 / x015a–x015f)
+# alchemy-wt-gateway (x0156 / x0158 / x015a–x015f / x0161)
 
-WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, **narrow join** (`input` / `frame` / `snapshot`), **T1 / HB miss** cleanup (no oldest replacement), **kick revoke** (`session_revoked`), and optional **live `wtransport` accept** (feature `live-wt`, x015f).
+WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, **narrow join** (`input` / `frame` / `snapshot`), **ZenohRoomBus push subscribe** (x0161), **T1 / HB miss** cleanup (no oldest replacement), **kick revoke** (`session_revoked`), and optional **live `wtransport` accept** (feature `live-wt`, x015f).
 
 ## Deployment (D3d) — required
 
@@ -32,7 +32,10 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 - Host generation change does **not** close WT (D14)
 - Lease renew (x015d / D12): control Stream `KIND_LEASE_RENEW` + `session_sk` PoP;
   re-allocate with `lease_renew` while `now < renewable_until`; WT stays open
-  (`AuthOutcome::LeaseRenewed` → caller swaps mTLS). Access JWT not consulted.
+  (`AuthOutcome::LeaseRenewed` → caller swaps mTLS / RoomBus and re-subscribes frame).
+  Access JWT not consulted.
+- `ZenohRoomBus` push (x0161): `declare_subscriber` → bounded inbox → `poll_inbound`;
+  Compose CI Host put → Guest `KIND_FRAME_DELTA` (`.scripts/smoke-compose-wt-zenoh-push.sh`)
 - Origin allowlist; Cookie WT auth not implemented
 
 ## Non-guarantees
@@ -42,7 +45,7 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 - Full Moore Interest, voice, edit bus
 - Live browser renew timer / production JWKS mint in the static shell
 - Live HTTP listener for world `POST …/revoke` (request shape is ready; wire with process)
-- `ZenohRoomBus` push subscribe (live join CI uses `InMemoryRoomBus`)
+- Demo bin default still `InMemoryRoomBus` (x0160); use `zenoh_bus_factory` for production
 
 ## Environment
 
@@ -75,6 +78,12 @@ cargo run --features live-wt --bin alchemy-wt-gateway-demo
 
 Then serve the shell with [`../client/web-guest/static/Caddyfile.live-demo.example`](../client/web-guest/static/Caddyfile.live-demo.example) and open the printed URL. See [`../client/web-guest/static/README.md`](../client/web-guest/static/README.md).
 
-Live mTLS smoke (ignored by default): set `ZENOH_CONNECT`, `ZENOH_TLS_CONNECT_CERT`,
+Live mTLS Echo smoke (ignored by default): set `ZENOH_CONNECT`, `ZENOH_TLS_CONNECT_CERT`,
 `ZENOH_TLS_CONNECT_KEY`, `ALCHEMY_ALLOWED_PREFIX`, then
 `cargo test --features vector-harness live_zenoh_mtls_smoke -- --ignored`.
+
+Zenoh push Compose (x0161; needs Docker):
+
+```powershell
+bash .scripts/smoke-compose-wt-zenoh-push.sh
+```

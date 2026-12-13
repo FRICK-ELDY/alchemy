@@ -367,3 +367,55 @@ fn host_generation_change_does_not_close_narrow_bridge() {
     }
     assert_eq!(bridge.host_generation(), Some(3));
 }
+
+#[test]
+fn replace_bus_resubscribes_room_frame() {
+    let prefix = "alchemy/dev/room/r/wirecap01abcdef/";
+    let mut bridge = NarrowJoinBridge::new(InMemoryRoomBus::new(prefix), 7, PathLimits::default());
+    bridge.subscribe_room_frame().expect("subscribe");
+    let swapped = InMemoryRoomBus::new(prefix);
+    bridge.replace_bus(swapped).expect("replace_bus");
+    bridge
+        .bus()
+        .put(&frame_bus_key(prefix), b"after-swap")
+        .unwrap();
+    let outbound = bridge.drain_frame_outbound();
+    assert_eq!(outbound.len(), 1);
+    match &outbound[0] {
+        BridgeOutcome::DatagramEcho { data } => {
+            let (k, p) = decode_space_frame(data).unwrap();
+            assert_eq!(k, KIND_FRAME_DELTA);
+            assert_eq!(p, b"after-swap");
+        }
+        other => panic!("frame after replace_bus: {other:?}"),
+    }
+}
+
+#[test]
+fn resubscribe_clears_previous_frame_subscription() {
+    let prefix = "alchemy/dev/room/r/wirecap01abcdef/";
+    let bus = InMemoryRoomBus::new(prefix);
+    let mut bridge = NarrowJoinBridge::new(bus, 7, PathLimits::default());
+    bridge.subscribe_room_frame().expect("room");
+    bridge
+        .subscribe_frame_cell(0, 0, 0)
+        .expect("cell replaces room");
+    // Puts on the old room key must not drain (unsubscribe cleared the room sub).
+    bridge
+        .bus()
+        .put(&frame_bus_key(prefix), b"stale-room")
+        .unwrap();
+    assert!(bridge.drain_frame_outbound().is_empty());
+    let cell = frame_cell_bus_key(prefix, 0, 0, 0);
+    bridge.bus().put(&cell, b"cell-1").unwrap();
+    let outbound = bridge.drain_frame_outbound();
+    assert_eq!(outbound.len(), 1);
+    match &outbound[0] {
+        BridgeOutcome::DatagramEcho { data } => {
+            let (k, p) = decode_space_frame(data).unwrap();
+            assert_eq!(k, KIND_FRAME_DELTA);
+            assert_eq!(p, b"cell-1");
+        }
+        other => panic!("{other:?}"),
+    }
+}

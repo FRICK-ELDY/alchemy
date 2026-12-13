@@ -1,0 +1,64 @@
+name: WT Zenoh push Compose (x0161)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "wt-gateway/**"
+      - "protocol/**"
+      - "relay-server/config.wan.e2e.json5"
+      - "relay-server/config.wan.json5"
+      - "relay-server/scripts/gen-wan-dev-certs.sh"
+      - "docker-compose.e2e.yml"
+      - "docker-compose.e2e.wan.yml"
+      - ".scripts/smoke-compose-wt-zenoh-push.sh"
+      - ".github/workflows/wt-zenoh-push-compose.yml"
+  push:
+    branches: ["main"]
+    paths:
+      - "wt-gateway/**"
+      - "protocol/**"
+      - "relay-server/config.wan.e2e.json5"
+      - "relay-server/config.wan.json5"
+      - "relay-server/scripts/gen-wan-dev-certs.sh"
+      - "docker-compose.e2e.yml"
+      - "docker-compose.e2e.wan.yml"
+      - ".scripts/smoke-compose-wt-zenoh-push.sh"
+      - ".github/workflows/wt-zenoh-push-compose.yml"
+
+concurrency:
+  group: wt-zenoh-push-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zenoh-push:
+    name: "Host put → Guest ZenohRoomBus push"
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system packages
+        run: |
+          sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null \
+            | sudo xargs -r rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y curl openssl pkg-config
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wt-gateway -> target
+
+      - name: Smoke WT Zenoh push (Compose zenohd)
+        env:
+          HEALTH_WAIT_SECS: "120"
+          COMPOSE_DOWN: "1"
+        run: bash .scripts/smoke-compose-wt-zenoh-push.sh
+
+      - name: zenohd logs on failure
+        if: failure()
+        run: >
+          docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.wan.yml
+          logs --no-color --tail=120 zenohd || true

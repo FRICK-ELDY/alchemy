@@ -113,10 +113,10 @@ async fn live_wt_intent_frame_snapshot_roundtrip() {
             conn_id,
             connection,
             PathLimits::default(),
-            move |p| {
-                let bus = InMemoryRoomBus::new(p);
+            move |ctx| {
+                let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
                 *slot.lock().expect("bus slot") = Some(bus.clone());
-                bus
+                Ok(bus)
             },
         )
         .await
