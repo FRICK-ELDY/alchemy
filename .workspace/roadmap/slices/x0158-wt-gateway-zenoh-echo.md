@@ -1,6 +1,6 @@
 # x0158 — WT Gateway↔zenohd：案 A′ 結線と Stream/Datagram Echo
 
-> **ID:** `x0158` · **slug:** `wt-gateway-zenoh-echo` · **status:** `planned` · **area:** `[relay, docs]` · **depends_on:** `[x0156, x0157]`
+> **ID:** `x0158` · **slug:** `wt-gateway-zenoh-echo` · **status:** `done` · **area:** `[relay, docs]` · **depends_on:** `[x0156, x0157]` · **issue:** [#656](https://github.com/FRICK-ELDY/alchemy/issues/656)
 
 体感 1 文: ブラウザからのバイトが、正しい部屋のバスにだけ往復する。
 
@@ -24,6 +24,12 @@
 2. 別 `wire_cap` / 別 `room_id` への中継が失敗する。
 3. 配備文書に「zenohd 同居・CDN 不可」を明記。
 4. **protocol（または x0159 と同定義）の kind／フレームに従うテストクライアント／ハーネス**で、control と Datagram（または uni Stream）が区別されて往復する。
+
+## 実装メモ
+
+- protocol: [`space_transport`](../../../protocol/src/space_transport.rs)（kind→carriage + Echo キー）
+- Gateway: [`wt-gateway/`](../../../wt-gateway/) `bridge` / `room_bus` / `http_allocate` / `zenoh_open`
+- 依存: `zenoh = "1.10"`（人承認 2026-12-13）；CSR は OpenSSL CLI（`rcgen` なし）
 
 ## 後続
 

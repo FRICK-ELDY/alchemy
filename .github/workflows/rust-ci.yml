@@ -303,7 +303,7 @@ jobs:
         env:
           OPENSSL_BIN: openssl
 
-  # x0156: wt-gateway outside client workspace (auth skeleton).
+  # x0156 / x0158: wt-gateway outside client workspace (auth + zenoh Echo).
   wt-gateway-check:
     name: "WT Gateway — fmt clippy deny build test"
     runs-on: ubuntu-latest
@@ -326,3 +326,5 @@ jobs:
       - run: cargo clippy --all-targets --features vector-harness -- -D warnings
       - run: cargo build --features vector-harness
       - run: cargo test --features vector-harness
+        env:
+          OPENSSL_BIN: openssl

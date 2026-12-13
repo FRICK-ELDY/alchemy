@@ -103,6 +103,7 @@ flowchart TB
     subgraph jwtish["JWT claim / WT control（pin 非バンプ）"]
         wt["wt_ticket<br/>WebTransport ticket claims<br/>+ testdata/wt_ticket/"]
         wtc["wt_control<br/>auth frame · close codes · P2 prefix · protocols"]
+        st["space_transport<br/>D11 kind → carriage · Echo keys<br/>+ testdata/space_transport/"]
     end
 
     lib --> wire & httpish & casish & portish & jwtish
@@ -116,6 +117,7 @@ flowchart TB
 | `voice_report_intake` + `bin/voice_report_intake` | 通報 `VoiceReportClip` の上限検査・正規バイト列と digest の生成（署名検証と帰属は world 側） |
 | `wt_ticket` + `testdata/wt_ticket/` | WebTransport ticket claim 契約（x0155・pin 非バンプ）。署名／JWKS は world；Gateway / relay-agent は同一ベクタを参照（コピー禁止） |
 | `wt_control` | WT Gateway 制御フレーム・close code・`protocols`・P2 `allowed_prefix`（x0156・pin 非バンプ） |
+| `space_transport` + `testdata/space_transport/` | D11 kind→carriage と Echo ハーネスキー（x0158 / x0159・pin 非バンプ）。Gateway／wasm はここを参照（Web 専用方言禁止） |
 | `host_ipc` | 親 client ↔ host-server IPC |
 | `vcs_object*` | Spatial VCS CBOR（content-addressed） |
 | `src/bin/` | Elixir Port エントリ |

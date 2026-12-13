@@ -1,7 +1,16 @@
-# alchemy-wt-gateway (x0156)
+# alchemy-wt-gateway (x0156 / x0158)
 
-WebTransport Gateway **auth skeleton** (Apache-2.0). Zenoh / live QUIC bind are out of scope
-([x0158](../.workspace/roadmap/slices/x0158-wt-gateway-zenoh-echo.md)).
+WebTransport Gateway (Apache-2.0): **1-RTT auth** plus **co-located zenohd Echo**.
+
+## Deployment (D3d) — required
+
+| Rule | Detail |
+|:---|:---|
+| **Co-locate with zenohd** | Same host / same rack; connect over **loopback** (e.g. `tls/127.0.0.1:7447`) |
+| **Do not put on CDN edge** | Gateway holds guest mTLS keys and mid-path ciphertext; CDN / multi-tenant edge is out of scope |
+| **1 WT = 1 mTLS** | No `allowPooling`-style session sharing across browser connections |
+
+See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/08_relay.md) and [trust-boundary.md](../.workspace/0_doc/architecture/trust-boundary.md).
 
 ## Guarantees
 
@@ -11,18 +20,37 @@ WebTransport Gateway **auth skeleton** (Apache-2.0). Zenoh / live QUIC bind are 
 - Control framing / close codes / P2 prefix via [`alchemy_protocol::wt_control`](../protocol/src/wt_control.rs)
 - T1 fail-closed: `(sub, room_id)` ≤ 2; third → `session_conflict`
 - Pre-auth datagrams / extra streams discarded (not processed, not buffered)
+- After auth: `RecordingAllocate` or HTTP `POST {RELAY_WT_ALLOCATE_URL}/v1/wt/allocate` (CSR via
+  OpenSSL CLI) → optional mTLS open to zenohd
+- Echo: [`alchemy_protocol::space_transport`](../protocol/src/space_transport.rs) kinds — **control
+  Stream** and **Datagram** lanes stay distinct; foreign `room_id` / `wire_cap` keys are denied
+- Host generation change does **not** close WT (D14)
 - Origin allowlist; Cookie WT auth not implemented
 
 ## Non-guarantees
 
-- `wtransport` server binary / browser E2E
-- relay-agent allocate signing (x0157)
-- Zenoh echo (x0158)
+- Live `wtransport` server binary / browser E2E
+- CDN edge / remote PoP deployment
+- Production Intent/Frame (x015a); lease renewal (x015d)
+
+## Environment
+
+| Variable | Role |
+|:---|:---|
+| `RELAY_WT_ALLOCATE_URL` | relay-agent base (e.g. `http://127.0.0.1:7450`) |
+| `RELAY_MTLS_WORK_DIR` | Short-lived guest PEM work dir |
+| `ZENOH_CONNECT` | Co-located endpoint (e.g. `tls/127.0.0.1:7447`) |
+| `ZENOH_TLS_ROOT_CA` | zenohd / client CA path |
+| `OPENSSL_BIN` | OpenSSL for CSR generation (default `openssl`) |
 
 ## Test
 
 ```powershell
 cd wt-gateway
-cargo test
+cargo test --features vector-harness
 cargo deny check
 ```
+
+Live mTLS smoke (ignored by default): set `ZENOH_CONNECT`, `ZENOH_TLS_CONNECT_CERT`,
+`ZENOH_TLS_CONNECT_KEY`, `ALCHEMY_ALLOWED_PREFIX`, then
+`cargo test --features vector-harness live_zenoh_mtls_smoke -- --ignored`.
