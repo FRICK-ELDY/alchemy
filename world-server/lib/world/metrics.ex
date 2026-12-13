@@ -123,10 +123,10 @@ defmodule World.Metrics do
     ensure_table()
 
     [
-      "# HELP alchemy_world_token_issue_total Room+Allocation token issue successes\n",
+      "# HELP alchemy_world_token_issue_total Room+Allocation(+guest WT ticket) token issue successes\n",
       "# TYPE alchemy_world_token_issue_total counter\n",
       "alchemy_world_token_issue_total #{get(:token_issue_total)}\n",
-      "# HELP alchemy_world_token_issue_errors_total Server-side Room+Allocation issue failures (excludes client authz/validation rejects)\n",
+      "# HELP alchemy_world_token_issue_errors_total Server-side Room+Allocation+WT ticket issue failures (excludes client authz/validation rejects; includes WT endpoint misconfig)\n",
       "# TYPE alchemy_world_token_issue_errors_total counter\n",
       "alchemy_world_token_issue_errors_total #{get(:token_issue_errors_total)}\n"
     ]

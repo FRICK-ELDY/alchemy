@@ -28,6 +28,7 @@ defmodule WorldWeb.RoomController do
   alias World.RoomAccess
   alias World.Rooms
   alias World.Rooms.RoomKeyGrace
+  alias World.WtTicket
   alias World.Token
   alias World.TosVersion
   alias World.VoiceRouting
@@ -98,6 +99,10 @@ defmodule WorldWeb.RoomController do
     :sign_failed,
     :chmod_failed,
     :invalid_allocation_args,
+    :invalid_wt_ticket_args,
+    :invalid_wt_ticket_ttl,
+    :wt_endpoint_unconfigured,
+    :wt_endpoint_forbidden_aud,
     :invalid_args,
     :invalid_room_id,
     :invalid_room_key,
@@ -343,6 +348,8 @@ defmodule WorldWeb.RoomController do
   # x007e: room_key_epoch accompanies room_key (Allocation JWT still has neither).
   # x0080 / #308: host role gated by active_host_sub / owner-resume / claim;
   # Host Token issue does **not** activate lease — first host mutating API does.
+  # x0155: guest success also returns WT ticket + wt_endpoint (aud = Gateway URI).
+  # Host role / invalid wire_cap → no ticket (fail-closed); Allocation stays native path.
   defp issue_token(conn, room_id, role, sub, session_pub, csr_pem) do
     relay_id = Application.fetch_env!(:world, :default_relay_id)
 
@@ -361,6 +368,7 @@ defmodule WorldWeb.RoomController do
          {:ok, token, room_jti, ttl} <- Token.generate(room_id, role, sub, session_pub),
          {:ok, allocation_token, alloc_jti, _} <-
            AllocationToken.generate(room_id, role, sub, room.wire_cap, relay_id, room_jti),
+         {:ok, wt} <- maybe_issue_wt_ticket(role, room_id, sub, room.wire_cap, session_pub),
          {:ok, mtls} <- maybe_issue_mtls(csr_pem, role),
          # x014c: persist issuance metadata **before** any credential leaves this process.
          # A failed write returns an error body with no Token / Allocation / key material.
@@ -391,6 +399,14 @@ defmodule WorldWeb.RoomController do
         state: room.state,
         active_host_sub: room.active_host_sub
       }
+
+      # x0155: guest-only WT ticket (Browser matches aud to wt_endpoint).
+      body =
+        if wt do
+          Map.merge(body, %{wt_ticket: wt.ticket, wt_endpoint: wt.endpoint})
+        else
+          body
+        end
 
       # x007e: host Token may carry RoomKeyGrace prev for dual-open after restart / late sync.
       # Guests never receive prev (no client multi-key buffer).
@@ -481,6 +497,7 @@ defmodule WorldWeb.RoomController do
               :invalid_room_id,
               :invalid_args,
               :invalid_allocation_args,
+              :invalid_wt_ticket_args,
               :sub_denied,
               :content_rating_forbidden,
               :tos_reconsent_required
@@ -529,6 +546,23 @@ defmodule WorldWeb.RoomController do
   end
 
   defp maybe_put_room_key_prev(body, _), do: body
+
+  # x0155: WT ticket is guest-only. Host Token succeeds without ticket / wt_endpoint.
+  # Invalid / missing wire_cap fail-closed via WtTicket.generate (guest path only).
+  defp maybe_issue_wt_ticket("guest", room_id, sub, wire_cap, session_pub) do
+    case WtTicket.generate(room_id, sub, wire_cap, session_pub) do
+      {:ok, ticket, _jti, endpoint, _ttl} ->
+        {:ok, %{ticket: ticket, endpoint: endpoint}}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp maybe_issue_wt_ticket("host", _room_id, _sub, _wire_cap, _session_pub), do: {:ok, nil}
+
+  defp maybe_issue_wt_ticket(_role, _room_id, _sub, _wire_cap, _session_pub),
+    do: {:error, :invalid_role}
 
   defp maybe_issue_mtls(nil, _role), do: {:ok, nil}
   defp maybe_issue_mtls("", _role), do: {:ok, nil}

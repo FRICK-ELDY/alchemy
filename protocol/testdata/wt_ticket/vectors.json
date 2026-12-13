@@ -1,0 +1,191 @@
+{
+  "now_unix": 1700000000,
+  "wt_endpoint": "https://gateway.example/wt",
+  "vectors": [
+    {
+      "id": "valid_guest",
+      "expect": "accept",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://gateway.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "wirecap01abcdef",
+        "role": "guest",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300,
+        "renewable_until": 1700028800,
+        "spk_hash": "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925"
+      }
+    },
+    {
+      "id": "valid_guest_trailing_slash_endpoint",
+      "expect": "accept",
+      "wt_endpoint": "https://gateway.example/wt/",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://gateway.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "wirecap01abcdef",
+        "role": "guest",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300,
+        "renewable_until": 1700028800,
+        "spk_hash": "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925"
+      }
+    },
+    {
+      "id": "missing_role",
+      "expect": "reject",
+      "reason": "missing_claim",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://gateway.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "wirecap01abcdef",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300,
+        "renewable_until": 1700028800
+      }
+    },
+    {
+      "id": "missing_wire_cap",
+      "expect": "reject",
+      "reason": "missing_claim",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://gateway.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "role": "guest",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300,
+        "renewable_until": 1700028800
+      }
+    },
+    {
+      "id": "missing_renewable_until",
+      "expect": "reject",
+      "reason": "missing_claim",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://gateway.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "wirecap01abcdef",
+        "role": "guest",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300
+      }
+    },
+    {
+      "id": "false_aud",
+      "expect": "reject",
+      "reason": "aud_mismatch",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://evil.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "wirecap01abcdef",
+        "role": "guest",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300,
+        "renewable_until": 1700028800
+      }
+    },
+    {
+      "id": "fixed_string_aud",
+      "expect": "reject",
+      "reason": "aud_mismatch",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "alchemy-wt-gateway",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "wirecap01abcdef",
+        "role": "guest",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300,
+        "renewable_until": 1700028800
+      }
+    },
+    {
+      "id": "expired",
+      "expect": "reject",
+      "reason": "expired",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://gateway.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "wirecap01abcdef",
+        "role": "guest",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1699999700,
+        "exp": 1699999999,
+        "renewable_until": 1700028800
+      }
+    },
+    {
+      "id": "renewable_until_not_after_exp",
+      "expect": "reject",
+      "reason": "renewable_until_not_after_exp",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://gateway.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "wirecap01abcdef",
+        "role": "guest",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300,
+        "renewable_until": 1700000300
+      }
+    },
+    {
+      "id": "host_role",
+      "expect": "reject",
+      "reason": "role_not_guest",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://gateway.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "wirecap01abcdef",
+        "role": "host",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300,
+        "renewable_until": 1700028800
+      }
+    },
+    {
+      "id": "empty_wire_cap",
+      "expect": "reject",
+      "reason": "invalid_wire_cap",
+      "claims": {
+        "iss": "alchemy-world",
+        "aud": "https://gateway.example/wt",
+        "sub": "11111111-2222-3333-4444-555555555555",
+        "room_id": "demo-room",
+        "wire_cap": "",
+        "role": "guest",
+        "jti": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "iat": 1700000000,
+        "exp": 1700000300,
+        "renewable_until": 1700028800
+      }
+    }
+  ]
+}

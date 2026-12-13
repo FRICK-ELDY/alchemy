@@ -16,6 +16,9 @@ defmodule World.MetricsTest do
     text = Metrics.render()
     assert text =~ "alchemy_world_token_issue_total #{before + 1}"
     assert text =~ "alchemy_world_token_issue_errors_total"
+    # x0155: HELP covers WT ticket path (endpoint misconfig counts as server-side failure).
+    assert text =~ "WT ticket"
+    assert text =~ "WT endpoint misconfig"
   end
 
   test "parse_bind_addr rejects non-loopback and accepts localhost alias" do

@@ -39,6 +39,12 @@ config :world,
   allocation_token_audience: "alchemy-relay",
   # Default relay id embedded in Allocation Token until multi-relay discovery.
   default_relay_id: "alchemy-official",
+  # x0155: WebTransport ticket — `aud` / response `wt_endpoint` = Gateway URI (not a fixed aud).
+  # Local single-stack default; prod/runtime: WORLD_WT_ENDPOINT. Ticket TTL ≈ Room Token;
+  # renewable_until = now + wt_ticket_renewable_seconds (must be > TTL · design D12).
+  wt_endpoint: "https://127.0.0.1:4433/wt",
+  wt_ticket_ttl_seconds: 300,
+  wt_ticket_renewable_seconds: 28_800,
   room_token_private_key_path: "priv/room_jwt_private.pem",
   room_token_generate_key_on_startup: true,
   # Must match alchemy-protocol `PROTOCOL_PIN` (ManifestSeal hash input · x0039 / x004e).
