@@ -220,9 +220,10 @@ async fn main() {
             };
             let origin = session_request.origin().unwrap_or("<missing>");
             eprintln!(
-                "session from {} origin={origin} path={}",
+                "session from {} origin={origin} path={} headers={:?}",
                 session_request.remote_address(),
-                session_request.path()
+                session_request.path(),
+                session_request.headers()
             );
             let conn_id = ids.next();
             let connection = {

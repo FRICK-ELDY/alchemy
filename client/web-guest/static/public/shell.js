@@ -214,11 +214,17 @@
       });
       await transport.ready;
     } catch (err) {
+      var detail = String(err && err.message ? err.message : err);
       setStatus(
-        "WebTransport connect failed (UDP/443 or cert hash). See console. " +
-          String(err && err.message ? err.message : err)
+        "WebTransport connect failed (UDP/QUIC, cert hash, or Gateway rejected protocols/Origin). See console. " +
+          detail
       );
-      showDiag("udp_unreachable");
+      // Prefer protocol_mismatch copy when the message hints at it; else UDP.
+      if (/protocol|mismatch|403|forbidden/i.test(detail)) {
+        showDiag("protocol_mismatch");
+      } else {
+        showDiag("udp_unreachable");
+      }
       return;
     }
 

@@ -3,8 +3,9 @@
 //! # Guarantees
 //! - Origin from the WT session request is checked via [`AuthGateway::accept`]
 //!   (**missing Origin → [`WtCloseCode::OriginDenied`]**).
-//! - Offered `protocols` come only from `wt-available-protocols` (comma-separated).
-//!   Empty / missing → [`WtCloseCode::ProtocolMismatch`] (no silent default pin).
+//! - Offered `protocols` come from `wt-available-protocols` (comma-separated).
+//!   **Empty / missing** (common for current Chrome WebTransport) → treat as
+//!   offering [`WT_PROTOCOL_PIN`] only. Present-but-no-pin → [`WtCloseCode::ProtocolMismatch`].
 //! - Pre-auth Datagram / extra streams are fed to [`AuthGateway`] as discard events
 //!   (same contract as the event harness: not processed, not buffered for later).
 //! - After auth, [`NarrowJoinBridge`] runs on the caller-supplied [`RoomBus`](crate::RoomBus).
@@ -50,11 +51,15 @@ impl ConnIdGen {
     }
 }
 
-/// Parse `wt-available-protocols` into owned tokens.
+/// Parse `wt-available-protocols` (and common aliases) into owned tokens.
 pub fn offered_protocols_from_headers(headers: &HashMap<String, String>) -> Vec<String> {
     let raw = headers
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("wt-available-protocols"))
+        .find(|(k, _)| {
+            let k = k.as_str();
+            k.eq_ignore_ascii_case("wt-available-protocols")
+                || k.eq_ignore_ascii_case("sec-websocket-protocol")
+        })
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
     raw.split(',')
@@ -82,10 +87,11 @@ pub async fn accept_if_allowed<V: TicketVerifier, A: AllocateClient>(
         session_request.forbidden().await;
         return Err(WtCloseCode::OriginDenied);
     };
-    let offered_owned = offered_protocols_from_headers(session_request.headers());
+    let mut offered_owned = offered_protocols_from_headers(session_request.headers());
+    // Chrome often omits WT-Available-Protocols even when JS passes `protocols: […]`.
+    // Missing → pin-only offer. Explicit list without pin still fails negotiate.
     if offered_owned.is_empty() {
-        session_request.forbidden().await;
-        return Err(WtCloseCode::ProtocolMismatch);
+        offered_owned.push(alchemy_protocol::wt_control::WT_PROTOCOL_PIN.to_string());
     }
     let offered: Vec<&str> = offered_owned.iter().map(String::as_str).collect();
     if let Err(code) = gateway.accept(conn_id, &origin, &offered) {
