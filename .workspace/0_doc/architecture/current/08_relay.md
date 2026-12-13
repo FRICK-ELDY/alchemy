@@ -13,12 +13,12 @@ flowchart TB
 
     relayServer["relay-server/<br/>config*.json5<br/>zenohd プロセス用設定"]:::cfg
     relayAgent["relay-agent/<br/>Rust HTTP allocate"]:::rust
-    wtGw["wt-gateway/<br/>WT 1-RTT auth skeleton"]:::rust
+    wtGw["wt-gateway/<br/>WT auth + Zenoh Echo"]:::rust
 
     world["world-server<br/>Allocation / WT ticket"]
     clients["client/app · host-server<br/>zenoh-connect"]
     browser["Browser Guest (Web)"]
-    zenohd["zenohd バイナリ<br/>(外部)"]
+    zenohd["zenohd バイナリ<br/>(外部・Gateway と同居)"]
 
     relayServer --> zenohd
     world -->|"JWT aud=alchemy-relay"| clients
@@ -31,11 +31,20 @@ flowchart TB
     browser -->|"WT control Stream ticket"| wtGw
     wtGw -->|"verify claims / JWKS"| world
     wtGw -->|"POST /v1/wt/allocate<br/>CSR + WT ticket (x0157)"| relayAgent
+    relayAgent -->|"短命 guest mTLS"| wtGw
+    wtGw -->|"1 WT = 1 mTLS · loopback"| zenohd
 ```
 
 `relay-server/` にアプリソースはほぼ無く、**zenohd の JSON5**（`config.json5` / `config.wan.json5` 等）と scripts。  
 `relay-agent/` が Alchemy 側の allocate ゲート（ネイティブ Allocation + Web 案 A′）。  
-`wt-gateway/` は Web Guest の **1-RTT 認証骨格**（x0156）。Zenoh 中継は [x0158](../../roadmap/slices/x0158-wt-gateway-zenoh-echo.md)。
+`wt-gateway/` は Web Guest の **1-RTT 認証**（x0156）と **同居 zenohd への Echo 中継**（x0158）。
+
+### 配備制約（D3d / x0158）
+
+| 必須 | 禁止・非対象 |
+|:---|:---|
+| Gateway と zenohd を **同一ホスト／同一ラック**に置き、**loopback**（例: `tls/127.0.0.1:7447`）で結線する | **CDN エッジ**や広域 PoP への Gateway 配備 |
+| **1 WT 接続 = 1 guest mTLS Session**（接続共有なし） | `allowPooling` 相当の Session 共有 |
 
 ---
 
@@ -74,20 +83,28 @@ flowchart LR
 
 ---
 
-## `wt-gateway/` 内部（x0156）
+## `wt-gateway/` 内部（x0156 / x0158）
 
 ```
 wt-gateway/
 ├── src/
 │   ├── lib.rs
-│   ├── auth.rs      # 1-RTT 状態機械・pre-auth discard
-│   ├── session.rs   # T1 (sub, room_id) ≤ 2
-│   ├── ticket.rs    # claim / JWKS 検証
-│   ├── allocate.rs  # allocate ゲート（認証後のみ）
+│   ├── auth.rs         # 1-RTT 状態機械・pre-auth discard
+│   ├── session.rs      # T1 (sub, room_id) ≤ 2
+│   ├── ticket.rs       # claim / JWKS 検証
+│   ├── allocate.rs     # allocate ゲート（認証後のみ）
+│   ├── http_allocate.rs# POST /v1/wt/allocate + CSR (OpenSSL)
+│   ├── bind.rs         # allocate identity → Zenoh EchoBridge（1 WT = 1）
+│   ├── zenoh_open.rs   # mTLS Session open
+│   ├── room_bus.rs     # prefix ゲート + InMemory / Zenoh bus
+│   ├── bridge.rs       # control / Datagram / uni Echo（space_transport）
+│   ├── csr.rs
 │   ├── origin.rs
 │   └── metrics.rs
-└── tests/auth_skeleton.rs
+└── tests/
+    ├── auth_skeleton.rs
+    └── zenoh_echo_harness.rs
 ```
 
-**保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；Origin 許可リスト；Cookie WT 認証なし。  
-**非保証**: ライブ `wtransport` 待受、zenohd 結線（x0158）、Gateway→agent の本番 HTTP 結線、ブラウザ E2E。
+**保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；認証後は案 A′ allocate のうえ **prefix 内のみ** Echo（[`space_transport`](07_protocol.md) で control Stream と Datagram を分離；単一 Reliable 寄せなし）；他 `room_id` / `wire_cap` への中継拒否；host generation 変化で WT を切らない；Origin 許可リスト；Cookie WT 認証なし；**zenohd 同居・CDN 不可**。CI の自動検証は ticket→allocate ゲート→`InMemoryRoomBus` Echo と `HttpWtAllocate`／`bind_zenoh_echo` API；同居 zenohd への成功 open は env 付き ignored スモーク（Compose 任意）。  
+**非保証**: ライブ `wtransport` 待受、ブラウザ E2E、本番 Intent/Frame（x015a）、リース更新（x015d）。

@@ -1,8 +1,10 @@
 //! Allocate gate: **must not** run before ticket verify + T1 accept (x0156).
 //!
 //! Production HTTP: Gateway → relay-agent `POST /v1/wt/allocate` (CSR + WT ticket;
-//! [x0157](../../.workspace/roadmap/slices/x0157-relay-wt-ticket-allocate.md)). This module is
-//! the in-process gate / test double; live HTTP client wiring lands with [x0158](../../.workspace/roadmap/slices/x0158-wt-gateway-zenoh-echo.md).
+//! [x0157](../../.workspace/roadmap/slices/x0157-relay-wt-ticket-allocate.md) /
+//! [x0158](../../.workspace/roadmap/slices/x0158-wt-gateway-zenoh-echo.md)).
+
+use std::path::PathBuf;
 
 use crate::ticket::VerifiedTicket;
 
@@ -16,9 +18,35 @@ pub struct AllocateRequest {
     pub ticket_jwt: String,
 }
 
+/// Guest mTLS material after allocate (key never returned by agent).
+///
+/// `Debug` redacts `key_pem` / paths that may embed secrets (guardrails).
+#[derive(Clone, PartialEq, Eq)]
+pub struct GuestIdentity {
+    pub cert_pem: String,
+    pub key_pem: String,
+    pub ca_pem: String,
+    pub cert_path: PathBuf,
+    pub key_path: PathBuf,
+}
+
+impl std::fmt::Debug for GuestIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuestIdentity")
+            .field("cert_pem", &"<redacted>")
+            .field("key_pem", &"<redacted>")
+            .field("ca_pem", &"<redacted>")
+            .field("cert_path", &self.cert_path)
+            .field("key_path", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllocateResponse {
     pub ok: bool,
+    /// Present for HTTP allocate; absent for [`RecordingAllocate`] harness doubles.
+    pub identity: Option<GuestIdentity>,
 }
 
 pub trait AllocateClient {
@@ -48,7 +76,10 @@ impl AllocateClient for RecordingAllocate {
         if self.fail {
             Err("allocate_failed".into())
         } else {
-            Ok(AllocateResponse { ok: true })
+            Ok(AllocateResponse {
+                ok: true,
+                identity: None,
+            })
         }
     }
 }

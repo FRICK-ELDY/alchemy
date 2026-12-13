@@ -9,7 +9,7 @@ use alchemy_protocol::wt_control::{
 };
 use serde_json::Value;
 
-use crate::allocate::{AllocateClient, AllocateRequest};
+use crate::allocate::{AllocateClient, AllocateRequest, AllocateResponse};
 use crate::metrics::AuthMetrics;
 use crate::origin::OriginAllowlist;
 use crate::session::{ConnectionId, SessionKey, SessionTable};
@@ -79,9 +79,14 @@ pub enum AuthOutcome {
     /// Still waiting for a complete ticket frame.
     Pending,
     /// Authenticated; allocate already invoked successfully.
+    ///
+    /// When [`AllocateResponse::identity`] is `Some`, callers open zenohd via
+    /// [`crate::bind_zenoh_echo`] (1 WT = 1 mTLS). Recording doubles leave `identity` empty
+    /// and use [`crate::InMemoryRoomBus`] in harnesses.
     Authenticated {
         ticket: Box<VerifiedTicket>,
         allowed_prefix: String,
+        allocate: AllocateResponse,
     },
     /// Connection must close with this code.
     Close(WtCloseCode),
@@ -223,7 +228,7 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
             .unwrap_or(Phase::Closed);
         match phase {
             Phase::Authenticated => {
-                // Post-auth datagram/uni handling is x0158 — not processed here.
+                // Post-auth datagram/uni belong to EchoBridge (x0158), not AuthGateway.
                 let _ = event;
                 AuthOutcome::Pending
             }
@@ -334,6 +339,10 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
             return AuthOutcome::Authenticated {
                 allowed_prefix: ticket.allowed_prefix.clone(),
                 ticket: Box::new(ticket),
+                allocate: AllocateResponse {
+                    ok: true,
+                    identity: None,
+                },
             };
         }
         if self.sessions.try_register(key.clone(), conn).is_err() {
@@ -341,12 +350,14 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
         }
 
         let req = AllocateRequest::from_verified(&ticket, ticket_jwt);
-        if let Err(e) = self.allocate.allocate(&req) {
-            self.sessions.unregister(&key, conn);
-            self.metrics.incr("allocate_failed");
-            let _ = e;
-            return self.close_conn(conn, WtCloseCode::AuthFailed);
-        }
+        let allocate = match self.allocate.allocate(&req) {
+            Ok(resp) if resp.ok => resp,
+            Ok(_) | Err(_) => {
+                self.sessions.unregister(&key, conn);
+                self.metrics.incr("allocate_failed");
+                return self.close_conn(conn, WtCloseCode::AuthFailed);
+            }
+        };
 
         if let Some(state) = self.conns.get_mut(&conn) {
             state.phase = Phase::Authenticated;
@@ -357,6 +368,7 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
         AuthOutcome::Authenticated {
             allowed_prefix: ticket.allowed_prefix.clone(),
             ticket: Box::new(ticket),
+            allocate,
         }
     }
 
@@ -383,6 +395,16 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
         self.conns
             .get(&conn)
             .is_some_and(|s| s.phase == Phase::Authenticated)
+    }
+
+    /// Control stream id chosen during 1-RTT auth (for [`crate::bridge::EchoBridge`]).
+    pub fn control_stream(&self, conn: ConnectionId) -> Option<u64> {
+        self.conns.get(&conn).and_then(|s| s.control_stream)
+    }
+
+    /// Verified ticket after auth (prefix / room binding for the bus).
+    pub fn verified_ticket(&self, conn: ConnectionId) -> Option<&VerifiedTicket> {
+        self.conns.get(&conn).and_then(|s| s.verified.as_ref())
     }
 
     pub fn pre_auth_discard_count(&self) -> u64 {

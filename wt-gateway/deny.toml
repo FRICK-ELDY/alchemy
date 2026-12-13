@@ -1,4 +1,4 @@
-# cargo-deny for wt-gateway (x0156).
+# cargo-deny for wt-gateway (x0156 / x0158).
 # Run from `wt-gateway/`: `cargo deny check`
 #
 # Policy mirrors client/: vulnerabilities deny; unmaintained/unsound not gated yet.
@@ -15,6 +15,9 @@ ignore = [
   # curve25519-dalek 4.1.3 via ed25519-dalek (alchemy-protocol). AVX-512 backend only;
   # same documented ignore as client/deny.toml until protocol can take >=5.1.0.
   { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512-only; stable builds unaffected; held until ed25519-dalek/protocol can take >=5.1.0" },
+  # Transitive via zenoh 1.10 (same ignores as client/deny.toml; human-approved zenoh for x0158).
+  { id = "RUSTSEC-2023-0071", reason = "rsa Marvin Attack; transitive via zenoh; JWT path uses jsonwebtoken/OpenSSL CSR not this rsa" },
+  { id = "RUSTSEC-2026-0041", reason = "lz4_flex transitive via zenoh; bump when upstream allows" },
 ]
 
 [licenses]

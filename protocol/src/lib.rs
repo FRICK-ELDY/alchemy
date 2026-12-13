@@ -27,6 +27,8 @@
 //!   bump** pin — JWT claims, not peer protobuf; signature stays with world JWKS).
 //! - [`wt_control`] WebTransport Gateway control framing / close codes / P2 prefix / `protocols`
 //!   (x0156; **does not bump** pin — not peer protobuf).
+//! - [`space_transport`] SpaceTransport kind → carriage (D11) + Echo harness keys (x0158 / x0159;
+//!   **does not bump** pin — WT framing, not peer protobuf).
 //! - [`generation_gate`] monotonic `(host_generation, revision)` (x003a).
 //! - [`decode_limits`] class-specific pre/post decode ceilings (x003b; **does not bump** pin —
 //!   local validation, wire-compatible with x003a peers).
@@ -58,7 +60,8 @@
 //! - Live-frame computation correctness, checkpoint delivery, or whole-conversation integrity
 //!   (checkpoints cover only spans whose frames all arrived).
 //! - WT ticket JWT signature / lease renewal (x0155 ships claim vectors only).
-//! - WT Gateway live I/O / allocate / Zenoh (x0156 ships control contract; runtime is `wt-gateway/`).
+//! - Live `wtransport` bind (x0156/x0158 runtime is `wt-gateway/`; this crate is the wire SSoT).
+//! - SpaceTransport client / wasm execution (x0159); Gateway Echo I/O is `wt-gateway/` (x0158).
 
 #![forbid(unsafe_code)]
 
@@ -77,6 +80,7 @@ pub mod manifest_seal_json;
 pub mod port_framing;
 pub mod render_frame_compat;
 pub mod sim_capability;
+pub mod space_transport;
 pub mod vcs_object;
 pub mod vcs_object_port;
 pub mod voice_report_intake;

@@ -99,9 +99,12 @@ fn valid_vector_allocates_once_with_p2_prefix() {
         AuthOutcome::Authenticated {
             allowed_prefix: p,
             ticket,
+            allocate,
         } => {
             assert_eq!(p, "alchemy/dev/room/demo-room/wirecap01abcdef/");
             assert_eq!(ticket.allowed_prefix, p);
+            assert!(allocate.ok);
+            assert!(allocate.identity.is_none());
         }
         other => panic!("expected Authenticated, got {other:?}"),
     }
