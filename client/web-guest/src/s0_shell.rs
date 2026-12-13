@@ -8,7 +8,9 @@
 //! - Browser `fetch` / `SubtleCrypto` execution (shell.js owns that path).
 //! - wasm-bindgen packaging; Chrome CI; Remember Me (S1).
 
-use alchemy_protocol::wt_lease::{lease_pop_signing_bytes, KIND_LEASE_RENEW, LEASE_RENEW_HINT_SECS};
+use alchemy_protocol::wt_lease::{
+    lease_pop_signing_bytes, KIND_LEASE_RENEW, LEASE_RENEW_HINT_SECS,
+};
 
 /// Suggested renew cadence mirrored by `shell.js` (`RENEW_HINT_SECS`).
 pub const SHELL_RENEW_HINT_SECS: u64 = LEASE_RENEW_HINT_SECS;
