@@ -30,6 +30,9 @@ pub const ZENOH_INBOX_CAP: usize = 512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubscriptionId(pub u64);
 
+type InboundSample = (SubscriptionId, String, Vec<u8>);
+type InboundInbox = Arc<Mutex<VecDeque<InboundSample>>>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BusError {
     PrefixDenied { key: String, allowed_prefix: String },
@@ -210,7 +213,7 @@ pub struct ZenohRoomBus {
     last: Mutex<HashMap<String, Vec<u8>>>,
     subs: Mutex<HashMap<SubscriptionId, ZenohSubEntry>>,
     next_sub: Mutex<u64>,
-    inbox: Arc<Mutex<VecDeque<(SubscriptionId, String, Vec<u8>)>>>,
+    inbox: InboundInbox,
     dropped_backpressure: Arc<AtomicU64>,
 }
 

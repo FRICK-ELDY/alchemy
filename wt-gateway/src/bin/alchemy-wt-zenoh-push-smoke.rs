@@ -91,14 +91,14 @@ fn main() {
         for out in bridge.drain_frame_outbound() {
             match out {
                 alchemy_wt_gateway::BridgeOutcome::DatagramEcho { data }
-                | alchemy_wt_gateway::BridgeOutcome::UniEcho { data, .. } => {
-                    if data.len() >= 6 {
-                        let kind = u16::from_be_bytes([data[0], data[1]]);
-                        let body = &data[6..];
-                        if kind == KIND_FRAME_DELTA && body == payload {
-                            println!("ok: host put → guest KIND_FRAME_DELTA");
-                            return;
-                        }
+                | alchemy_wt_gateway::BridgeOutcome::UniEcho { data, .. }
+                    if data.len() >= 6 =>
+                {
+                    let kind = u16::from_be_bytes([data[0], data[1]]);
+                    let body = &data[6..];
+                    if kind == KIND_FRAME_DELTA && body == payload {
+                        println!("ok: host put → guest KIND_FRAME_DELTA");
+                        return;
                     }
                 }
                 _ => {}
