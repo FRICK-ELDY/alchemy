@@ -344,10 +344,7 @@ mod tests {
         );
         let past_exp = VECTOR_NOW_UNIX + 400;
         let fresh = ValidateOpts::fresh("https://gateway.example/wt", past_exp);
-        assert_eq!(
-            validate_claims(&claims, &fresh),
-            Err(RejectReason::Expired)
-        );
+        assert_eq!(validate_claims(&claims, &fresh), Err(RejectReason::Expired));
         let renew = ValidateOpts::within_renewable("https://gateway.example/wt", past_exp);
         assert!(validate_claims(&claims, &renew).is_ok());
         let after_ceiling = ValidateOpts::within_renewable(

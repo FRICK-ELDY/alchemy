@@ -341,7 +341,7 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
     /// Post-auth control Stream: lease renew (x015d). Other kinds stay Pending (HB etc.).
     fn on_authenticated_control(&mut self, conn: ConnectionId) -> AuthOutcome {
         use alchemy_protocol::space_transport::{
-            decode_space_frame, SPACE_FRAME_HEADER_BYTES, MAX_SPACE_PAYLOAD_BYTES,
+            decode_space_frame, MAX_SPACE_PAYLOAD_BYTES, SPACE_FRAME_HEADER_BYTES,
         };
         use alchemy_protocol::wt_lease::KIND_LEASE_RENEW;
 

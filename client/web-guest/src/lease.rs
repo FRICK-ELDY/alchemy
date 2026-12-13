@@ -8,11 +8,9 @@
 //! # Non-guarantees
 //! - Live WT timer / send loop (caller injects carriage); Remember Me (S1).
 
-use alchemy_protocol::wt_control::FrameError;
-use alchemy_protocol::wt_lease::{
-    encode_lease_renew_frame, sign_lease_pop, LEASE_RENEW_HINT_SECS,
-};
 use alchemy_protocol::wire_crypto::{public_key_bytes, SigningKey};
+use alchemy_protocol::wt_control::FrameError;
+use alchemy_protocol::wt_lease::{encode_lease_renew_frame, sign_lease_pop, LEASE_RENEW_HINT_SECS};
 
 pub use alchemy_protocol::wt_lease::{
     decode_lease_renew_ack_payload, LeaseDenyReason, LeaseRenewAck, KIND_LEASE_RENEW,
@@ -56,6 +54,8 @@ mod tests {
             Carriage::ControlStream
         );
         let req = alchemy_protocol::wt_lease::decode_lease_renew_payload(payload).unwrap();
-        assert!(verify_lease_pop(req.session_pub, "sub", "room", "jti", ts, nonce, req.sig).is_ok());
+        assert!(
+            verify_lease_pop(req.session_pub, "sub", "room", "jti", ts, nonce, req.sig).is_ok()
+        );
     }
 }

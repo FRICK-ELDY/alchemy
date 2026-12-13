@@ -18,9 +18,7 @@ use std::collections::BTreeMap;
 use std::net::TcpStream;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use alchemy_protocol::wt_ticket::{
-    validate_claims, ClaimTimeMode, RejectReason, ValidateOpts,
-};
+use alchemy_protocol::wt_ticket::{validate_claims, ClaimTimeMode, RejectReason, ValidateOpts};
 use anyhow::{anyhow, Result};
 use jsonwebtoken::{decode, Algorithm, Validation};
 use serde::{Deserialize, Serialize};
@@ -114,15 +112,6 @@ fn claim_str<'a>(claims: &'a BTreeMap<String, Value>, key: &str) -> Result<&'a s
         Some(Value::String(s)) => Ok(s.as_str()),
         _ => Err(RejectReason::MissingClaim),
     }
-}
-
-/// Finish claim map → [`WtTicketClaims`] after [`validate_claims`].
-pub fn finish_wt_claims(
-    claims: &BTreeMap<String, Value>,
-    wt_endpoint: &str,
-    now_unix: i64,
-) -> Result<WtTicketClaims, RejectReason> {
-    finish_wt_claims_mode(claims, wt_endpoint, now_unix, ClaimTimeMode::FreshExp)
 }
 
 /// Finish claims with an explicit time mode (initial vs lease renew).
@@ -480,7 +469,12 @@ mod tests {
     #[test]
     fn protocol_vectors_gate_claim_finish() {
         for v in load_shared_vectors() {
-            let result = finish_wt_claims(&v.claims, &v.wt_endpoint, v.now_unix);
+            let result = finish_wt_claims_mode(
+                &v.claims,
+                &v.wt_endpoint,
+                v.now_unix,
+                ClaimTimeMode::FreshExp,
+            );
             if v.expect_accept {
                 assert!(result.is_ok(), "vector {} {:?}", v.id, result);
             } else {

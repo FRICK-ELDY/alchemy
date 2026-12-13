@@ -62,13 +62,11 @@ pub use allocate::{
     AllocateClient, AllocateRequest, AllocateResponse, GuestIdentity, RecordingAllocate,
 };
 pub use auth::{AuthEvent, AuthGateway, AuthOutcome, GatewayConfig, PreAuthAction};
-pub use lease::LeaseOutcome;
-/// SHA-256 hex of `session_pub` (world `spk_hash` binding; OpenSSL CLI).
-pub use sha256_hex::sha256_hex as spk_hash_hex;
 pub use bind::bind_zenoh_echo;
 pub use bridge::{try_put_key, BridgeEvent, BridgeOutcome, BridgeReject, EchoBridge};
 pub use http_allocate::{HttpAllocateError, HttpWtAllocate};
 pub use join::{try_query_key, NarrowJoinBridge};
+pub use lease::LeaseOutcome;
 pub use metrics::AuthMetrics;
 pub use origin::OriginAllowlist;
 pub use revoke::{apply_revoke, RevokeRequest};
@@ -76,6 +74,8 @@ pub use room_bus::{BusError, InMemoryRoomBus, RoomBus, SubscriptionId, ZenohRoom
 pub use session::{
     ConnectionId, SessionConflict, SessionKey, SessionTable, MAX_SESSIONS_PER_SUB_ROOM,
 };
+/// SHA-256 hex of `session_pub` (world `spk_hash` binding; OpenSSL CLI).
+pub use sha256_hex::sha256_hex as spk_hash_hex;
 pub use ticket::{
     ClaimsTicketVerifier, JwtTicketVerifier, TicketVerifier, TicketVerifyError, VerifiedTicket,
 };

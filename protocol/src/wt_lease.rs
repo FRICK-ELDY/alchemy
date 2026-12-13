@@ -18,9 +18,7 @@
 
 use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
 
-use crate::wire_crypto::{
-    SigningKey, WireCryptoError, PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH,
-};
+use crate::wire_crypto::{SigningKey, WireCryptoError, PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH};
 use crate::wt_control::FrameError;
 
 /// Control Stream kind: lease renew **request** (browser → Gateway).
@@ -142,13 +140,19 @@ pub fn decode_lease_renew_payload(buf: &[u8]) -> Result<LeaseRenewRequest<'_>, F
         return Err(FrameError::Truncated);
     }
     let session_pub = &buf[..PUBLIC_KEY_LENGTH];
-    let ts = u64::from_be_bytes(buf[PUBLIC_KEY_LENGTH..PUBLIC_KEY_LENGTH + 8].try_into().unwrap());
+    let ts = u64::from_be_bytes(
+        buf[PUBLIC_KEY_LENGTH..PUBLIC_KEY_LENGTH + 8]
+            .try_into()
+            .unwrap(),
+    );
     let nonce_len = buf[PUBLIC_KEY_LENGTH + 8] as usize;
     if nonce_len == 0 || nonce_len > LEASE_NONCE_MAX_BYTES {
         return Err(FrameError::PayloadTooLarge { len: nonce_len });
     }
     let nonce_start = REQ_FIXED_PREFIX;
-    let nonce_end = nonce_start.checked_add(nonce_len).ok_or(FrameError::Truncated)?;
+    let nonce_end = nonce_start
+        .checked_add(nonce_len)
+        .ok_or(FrameError::Truncated)?;
     let sig_end = nonce_end
         .checked_add(SIGNATURE_LENGTH)
         .ok_or(FrameError::Truncated)?;
@@ -271,9 +275,9 @@ impl LeaseDenyReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http_pop::pop_ts_in_skew;
     use crate::space_transport::{decode_space_frame, required_carriage, Carriage};
     use crate::wire_crypto::{generate_signing_key, public_key_bytes};
-    use crate::http_pop::pop_ts_in_skew;
 
     #[test]
     fn lease_pop_roundtrip() {
@@ -282,26 +286,12 @@ mod tests {
         let ts = 1_700_000_400u64;
         let nonce = b"n-lease-1";
         let sig = sign_lease_pop(&key, "sub-a", "demo-room", "jti-1", ts, nonce);
-        assert!(verify_lease_pop(
-            &pub_bytes,
-            "sub-a",
-            "demo-room",
-            "jti-1",
-            ts,
-            nonce,
-            &sig
-        )
-        .is_ok());
-        assert!(verify_lease_pop(
-            &pub_bytes,
-            "sub-a",
-            "other-room",
-            "jti-1",
-            ts,
-            nonce,
-            &sig
-        )
-        .is_err());
+        assert!(
+            verify_lease_pop(&pub_bytes, "sub-a", "demo-room", "jti-1", ts, nonce, &sig).is_ok()
+        );
+        assert!(
+            verify_lease_pop(&pub_bytes, "sub-a", "other-room", "jti-1", ts, nonce, &sig).is_err()
+        );
     }
 
     #[test]

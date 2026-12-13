@@ -11,11 +11,11 @@
 //! - Live `wtransport` timer; access JWT lifetime (independent by design).
 
 use alchemy_protocol::http_pop::pop_ts_in_skew;
+use alchemy_protocol::wt_control::WtCloseCode;
 use alchemy_protocol::wt_lease::{
     decode_lease_renew_payload, encode_lease_renew_ack_frame, verify_lease_pop, LeaseDenyReason,
     LEASE_ACK_DENIED, LEASE_ACK_OK, LEASE_POP_TS_SKEW_SECS,
 };
-use alchemy_protocol::wt_control::WtCloseCode;
 
 use crate::allocate::{AllocateClient, AllocateRequest, AllocateResponse};
 use crate::sha256_hex::sha256_hex;
@@ -30,7 +30,10 @@ pub enum LeaseOutcome {
         ack_frame: Vec<u8>,
     },
     /// Soft deny (ack only); WT stays open.
-    DeniedAck { ack_frame: Vec<u8>, reason: &'static str },
+    DeniedAck {
+        ack_frame: Vec<u8>,
+        reason: &'static str,
+    },
     /// Hard failure; WT must close.
     Close(WtCloseCode),
 }
