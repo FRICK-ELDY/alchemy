@@ -10,14 +10,14 @@
 //! - Interest / gap → snapshot uses the same key-suffix contract as native Zenoh (`…/snapshot`).
 //!
 //! # Non-guarantees
-//! - Live WebTransport / QUIC sockets (wasm shell / Gateway — [x015a](../../../.workspace/roadmap/slices/x015a-web-guest-minimal-join.md)).
+//! - Live WebTransport / QUIC sockets (follow-up after x015a harness / browser shell B).
 //! - Native `client/app` Zenoh full cutover (D20: optional later).
 //! - Gateway reject UI copy ([x015e](../../../.workspace/roadmap/slices/x015e-web-guest-public-edge.md)).
 //! - [`DatagramDropCounter`] / [`WtSpaceSession`] are `!Sync` (`Cell`); wasm single-thread /
 //!   single-owner adapters only — do not share across threads via `Arc` without redesign.
 //! - This module is the x0159 **execution API** (D20). The older [`crate::SpaceTransport`]
-//!   pub/sub/query trait is unchanged; wasm adapters (x015a) should own both and route
-//!   gap→[`snapshot_key`] through `query`.
+//!   pub/sub/query trait is unchanged; [`alchemy-web-guest`](../../web-guest) owns S0
+//!   orchestration and routes gap→[`snapshot_key`] through `query` once a live adapter exists.
 
 use core::cell::Cell;
 use core::fmt;
@@ -31,10 +31,13 @@ use alchemy_protocol::wt_control::{
 
 // Re-export protocol kinds / PathLimits so adapters never invent Web-only numbers or MTU constants.
 pub use alchemy_protocol::space_transport::{
-    echo_control_key, echo_datagram_key, Carriage as WtCarriage, CarriageError as WtCarriageError,
-    PathLimits, KIND_AUDIO as WT_KIND_AUDIO, KIND_CONTROL as WT_KIND_CONTROL,
+    echo_control_key, echo_datagram_key, frame_bus_key, input_bus_key, snapshot_bus_key,
+    Carriage as WtCarriage, CarriageError as WtCarriageError, PathLimits,
+    KIND_AUDIO as WT_KIND_AUDIO, KIND_CONTROL as WT_KIND_CONTROL,
     KIND_ECHO_CONTROL as WT_KIND_ECHO_CONTROL, KIND_ECHO_DATAGRAM as WT_KIND_ECHO_DATAGRAM,
     KIND_EDIT as WT_KIND_EDIT, KIND_FRAME_DELTA as WT_KIND_FRAME_DELTA,
+    KIND_INPUT as WT_KIND_INPUT, KIND_SNAPSHOT_QUERY as WT_KIND_SNAPSHOT_QUERY,
+    SNAPSHOT_KEY_SUFFIX as PROTOCOL_SNAPSHOT_KEY_SUFFIX,
 };
 pub use alchemy_protocol::wt_control::{
     NegotiatedProtocols as WtNegotiatedProtocols, WtCloseCode as WtProtocolCloseCode,
@@ -90,11 +93,12 @@ pub fn negotiate_wt_protocols(offered: &[&str]) -> Result<NegotiatedProtocols, W
 ///
 /// Full key: `{allowed_prefix}snapshot` — Gateway must relay the existing queryable;
 /// do not invent a Gateway-only AoI or put live snapshot on assets-server.
-pub const SNAPSHOT_KEY_SUFFIX: &str = "snapshot";
+/// Same string as [`alchemy_protocol::space_transport::SNAPSHOT_KEY_SUFFIX`].
+pub const SNAPSHOT_KEY_SUFFIX: &str = alchemy_protocol::space_transport::SNAPSHOT_KEY_SUFFIX;
 
 /// Build `{allowed_prefix}snapshot` (prefix must already end with `/`).
 pub fn snapshot_key(allowed_prefix: &str) -> String {
-    format!("{allowed_prefix}{SNAPSHOT_KEY_SUFFIX}")
+    snapshot_bus_key(allowed_prefix)
 }
 
 /// Call-contract for gap / Interest-enter resync (same shape as native SpaceTransport `query`).
@@ -338,8 +342,10 @@ mod tests {
 
     #[test]
     fn silent_datagram_drop_is_counted() {
-        let mut sink = RecordingSink::default();
-        sink.silent_drop_datagram = true;
+        let sink = RecordingSink {
+            silent_drop_datagram: true,
+            ..Default::default()
+        };
         let mut session = WtSpaceSession::new(PathLimits::new(1200), sink);
         let err = session.send(KIND_AUDIO, b"opus").unwrap_err();
         assert_eq!(err, WtSpaceError::DatagramSilentDrop);

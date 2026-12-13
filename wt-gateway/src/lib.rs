@@ -1,4 +1,4 @@
-//! Alchemy WebTransport Gateway — auth skeleton (x0156) + Zenoh Echo bridge (x0158).
+//! Alchemy WebTransport Gateway — auth (x0156) + Echo (x0158) + narrow join (x015a).
 //!
 //! # Guarantees
 //! - After accept, default path is **1-RTT**: first client bidi control stream carries an
@@ -15,14 +15,16 @@
 //!   present, [`bind_zenoh_echo`] opens **1 WT = 1 mTLS Session** to co-located zenohd.
 //!   Echo uses [`alchemy_protocol::space_transport`] so control Stream and Datagram lanes stay
 //!   distinct; prefix-foreign puts are denied.
+//! - Narrow join ([`NarrowJoinBridge`]): `{prefix}input` put, `{prefix}frame` (or one cell)
+//!   subscribe → [`KIND_FRAME_DELTA`], `{prefix}snapshot` query via control Stream.
 //! - Host generation changes do **not** close the WT session (D14).
 //!
 //! # Non-guarantees
 //! - Live `wtransport` / QUIC bind (this crate models accept/stream/datagram **events** so
-//!   unit tests cover the auth/Echo contract without a browser).
+//!   unit tests cover the auth/Echo/narrow-join contract without a browser).
 //! - CDN edge deployment (D3d: Gateway **must** co-locate with zenohd; loopback).
 //! - Client `navigator.locks` ([x015b](../.workspace/roadmap/slices/x015b-web-guest-session-bounds.md)).
-//! - Production Intent/Frame semantics ([x015a](../.workspace/roadmap/slices/x015a-web-guest-minimal-join.md)).
+//! - Full Moore Interest, voice, edit bus; browser E2E.
 //! - Lease renewal ([x015d](../.workspace/roadmap/slices/x015d-web-guest-lease-renewal.md)).
 
 #![forbid(unsafe_code)]
@@ -33,6 +35,7 @@ mod bind;
 mod bridge;
 mod csr;
 mod http_allocate;
+mod join;
 mod metrics;
 mod origin;
 mod room_bus;
@@ -48,9 +51,10 @@ pub use auth::{AuthEvent, AuthGateway, AuthOutcome, GatewayConfig, PreAuthAction
 pub use bind::bind_zenoh_echo;
 pub use bridge::{try_put_key, BridgeEvent, BridgeOutcome, BridgeReject, EchoBridge};
 pub use http_allocate::{HttpAllocateError, HttpWtAllocate};
+pub use join::{try_query_key, NarrowJoinBridge};
 pub use metrics::AuthMetrics;
 pub use origin::OriginAllowlist;
-pub use room_bus::{BusError, InMemoryRoomBus, RoomBus, ZenohRoomBus};
+pub use room_bus::{BusError, InMemoryRoomBus, RoomBus, SubscriptionId, ZenohRoomBus};
 pub use session::{
     ConnectionId, SessionConflict, SessionKey, SessionTable, MAX_SESSIONS_PER_SUB_ROOM,
 };
@@ -61,8 +65,9 @@ pub use zenoh_open::{open_client_mtls, ZenohOpenError};
 
 pub use alchemy_protocol::space_transport::{
     assert_inbound_carriage, decode_space_frame, echo_control_key, echo_datagram_key,
-    encode_space_frame, required_carriage, Carriage, CarriageError, KIND_AUDIO, KIND_CONTROL,
-    KIND_ECHO_CONTROL, KIND_ECHO_DATAGRAM, KIND_EDIT, KIND_FRAME_DELTA,
+    encode_space_frame, frame_bus_key, input_bus_key, required_carriage, snapshot_bus_key,
+    Carriage, CarriageError, KIND_AUDIO, KIND_CONTROL, KIND_ECHO_CONTROL, KIND_ECHO_DATAGRAM,
+    KIND_EDIT, KIND_FRAME_DELTA, KIND_INPUT, KIND_SNAPSHOT_QUERY,
 };
 pub use alchemy_protocol::wt_control::{
     allowed_prefix, decode_auth_ticket_frame, encode_auth_ticket_frame, negotiate_protocols,

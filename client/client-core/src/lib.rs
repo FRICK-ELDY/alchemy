@@ -9,7 +9,7 @@
 //!
 //! # Non-guarantees
 //! - Native transport adapters (`zenoh`, HTTP) and GPU command encoding (`wgpu`) remain in `client/app`.
-//! - Live WebTransport sockets (wasm shell — x015a).
+//! - Live WebTransport sockets (browser shell — follow-up after x015a harness).
 
 #![forbid(unsafe_code)]
 
@@ -42,9 +42,10 @@ pub use undo_stack::{
     DEFAULT_MAX_DEPTH,
 };
 pub use wt_space::{
-    check_inbound, echo_control_key, echo_datagram_key, negotiate_wt_protocols, offer_protocols,
-    plan_outbound, snapshot_key, CarriageSink, DatagramDropCounter, OutboundPlan, PathLimits,
-    RecordingSink, SnapshotOnGapRequest, WtCarriage, WtSpaceError, WtSpaceSession,
-    SNAPSHOT_KEY_SUFFIX, WT_KIND_AUDIO, WT_KIND_CONTROL, WT_KIND_ECHO_CONTROL,
-    WT_KIND_ECHO_DATAGRAM, WT_KIND_EDIT, WT_KIND_FRAME_DELTA, WT_PROTO_AUTH_HDR, WT_PROTO_PIN,
+    check_inbound, echo_control_key, echo_datagram_key, frame_bus_key, input_bus_key,
+    negotiate_wt_protocols, offer_protocols, plan_outbound, snapshot_bus_key, snapshot_key,
+    CarriageSink, DatagramDropCounter, OutboundPlan, PathLimits, RecordingSink,
+    SnapshotOnGapRequest, WtCarriage, WtSpaceError, WtSpaceSession, SNAPSHOT_KEY_SUFFIX,
+    WT_KIND_AUDIO, WT_KIND_CONTROL, WT_KIND_ECHO_CONTROL, WT_KIND_ECHO_DATAGRAM, WT_KIND_EDIT,
+    WT_KIND_FRAME_DELTA, WT_KIND_INPUT, WT_KIND_SNAPSHOT_QUERY, WT_PROTO_AUTH_HDR, WT_PROTO_PIN,
 };

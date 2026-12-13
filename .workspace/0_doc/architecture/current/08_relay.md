@@ -13,7 +13,7 @@ flowchart TB
 
     relayServer["relay-server/<br/>config*.json5<br/>zenohd プロセス用設定"]:::cfg
     relayAgent["relay-agent/<br/>Rust HTTP allocate"]:::rust
-    wtGw["wt-gateway/<br/>WT auth + Zenoh Echo"]:::rust
+    wtGw["wt-gateway/<br/>WT auth + Echo + narrow join"]:::rust
 
     world["world-server<br/>Allocation / WT ticket"]
     clients["client/app · host-server<br/>zenoh-connect"]
@@ -37,7 +37,7 @@ flowchart TB
 
 `relay-server/` にアプリソースはほぼ無く、**zenohd の JSON5**（`config.json5` / `config.wan.json5` 等）と scripts。  
 `relay-agent/` が Alchemy 側の allocate ゲート（ネイティブ Allocation + Web 案 A′）。  
-`wt-gateway/` は Web Guest の **1-RTT 認証**（x0156）と **同居 zenohd への Echo 中継**（x0158）。
+`wt-gateway/` は Web Guest の **1-RTT 認証**（x0156）、**同居 zenohd への Echo 中継**（x0158）、および **狭い本番キー中継**（x015a: `input` / `frame`|`frame/cell` / `snapshot`）。
 
 ### 配備制約（D3d / x0158）
 
@@ -83,7 +83,7 @@ flowchart LR
 
 ---
 
-## `wt-gateway/` 内部（x0156 / x0158）
+## `wt-gateway/` 内部（x0156 / x0158 / x015a）
 
 ```
 wt-gateway/
@@ -96,15 +96,17 @@ wt-gateway/
 │   ├── http_allocate.rs# POST /v1/wt/allocate + CSR (OpenSSL)
 │   ├── bind.rs         # allocate identity → Zenoh EchoBridge（1 WT = 1）
 │   ├── zenoh_open.rs   # mTLS Session open
-│   ├── room_bus.rs     # prefix ゲート + InMemory / Zenoh bus
+│   ├── room_bus.rs     # prefix ゲート + put/sub/query（InMemory / Zenoh）
 │   ├── bridge.rs       # control / Datagram / uni Echo（space_transport）
+│   ├── join.rs         # narrow join: input / frame / snapshot（x015a）
 │   ├── csr.rs
 │   ├── origin.rs
 │   └── metrics.rs
 └── tests/
     ├── auth_skeleton.rs
-    └── zenoh_echo_harness.rs
+    ├── zenoh_echo_harness.rs
+    └── narrow_join_harness.rs
 ```
 
-**保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；認証後は案 A′ allocate のうえ **prefix 内のみ** Echo（[`space_transport`](07_protocol.md) で control Stream と Datagram を分離；単一 Reliable 寄せなし；kind→carriage 共有ベクタは [`testdata/space_transport/vectors.json`](../../../../protocol/testdata/space_transport/vectors.json)、コピー禁止）；`PathLimits` は protocol 正本（経路交渉値；harness Default は契約ではない）；他 `room_id` / `wire_cap` への中継拒否；host generation 変化で WT を切らない；Origin 許可リスト；Cookie WT 認証なし；**zenohd 同居・CDN 不可**。CI の自動検証は ticket→allocate ゲート→`InMemoryRoomBus` Echo と `HttpWtAllocate`／`bind_zenoh_echo` API；同居 zenohd への成功 open は env 付き ignored スモーク（Compose 任意）。  
-**非保証**: ライブ `wtransport` 待受、ブラウザ E2E、本番 Intent/Frame（x015a）、リース更新（x015d）。
+**保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；認証後は案 A′ allocate のうえ **prefix 内のみ** Echo（[`space_transport`](07_protocol.md) で control Stream と Datagram を分離；単一 Reliable 寄せなし；kind→carriage 共有ベクタは [`testdata/space_transport/vectors.json`](../../../../protocol/testdata/space_transport/vectors.json)、コピー禁止）；**狭い本番キー**（`KIND_INPUT`→`…/input` put、`…/frame` または 1 cell の sub→`KIND_FRAME_DELTA`、`KIND_SNAPSHOT_QUERY`→`…/snapshot` query）を [`NarrowJoinBridge`](../../../../wt-gateway/src/join.rs) ハーネスで往復；`PathLimits` は protocol 正本（経路交渉値；harness Default は契約ではない）；他 `room_id` / `wire_cap` への中継拒否；host generation 変化で WT を切らない；Origin 許可リスト；Cookie WT 認証なし；**zenohd 同居・CDN 不可**。CI の自動検証は ticket→allocate ゲート→`InMemoryRoomBus` Echo / narrow join と `HttpWtAllocate`／`bind_zenoh_echo` API；同居 zenohd への成功 open は env 付き ignored スモーク（Compose 任意）。  
+**非保証**: ライブ `wtransport` 待受、ブラウザ E2E、`ZenohRoomBus` の push subscribe（`poll_inbound` は空；CI 緑は `InMemoryRoomBus`）、space-frame 64 KiB 超、フル Moore / 音声 / 編集本線、リース更新（x015d）。
