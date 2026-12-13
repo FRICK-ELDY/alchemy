@@ -28,10 +28,10 @@ defmodule WorldWeb.RoomController do
   alias World.RoomAccess
   alias World.Rooms
   alias World.Rooms.RoomKeyGrace
-  alias World.WtTicket
   alias World.Token
   alias World.TosVersion
   alias World.VoiceRouting
+  alias World.WtTicket
 
   # Atoms that Room Token / host auth paths pass through to FallbackController unchanged.
   # Anything else on those paths is treated as a Room Token verify failure (logged, 401).
