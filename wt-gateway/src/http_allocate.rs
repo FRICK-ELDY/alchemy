@@ -61,8 +61,9 @@ impl HttpWtAllocate {
     }
 
     pub fn from_env() -> Result<Self, HttpAllocateError> {
-        let base = std::env::var("RELAY_WT_ALLOCATE_URL")
+        let raw = std::env::var("RELAY_WT_ALLOCATE_URL")
             .map_err(|_| HttpAllocateError::Http("RELAY_WT_ALLOCATE_URL unset".into()))?;
+        let base = parse_allocate_base(&raw)?;
         let work = std::env::var("RELAY_MTLS_WORK_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| std::env::temp_dir().join("alchemy-wt-gateway-mtls"));
@@ -184,5 +185,32 @@ impl HttpWtAllocate {
                 http.expires_in
             },
         })
+    }
+}
+
+/// Fail-closed trim of `RELAY_WT_ALLOCATE_URL` (empty / whitespace → Err).
+pub(crate) fn parse_allocate_base(raw: &str) -> Result<&str, HttpAllocateError> {
+    let base = raw.trim();
+    if base.is_empty() {
+        Err(HttpAllocateError::Http(
+            "RELAY_WT_ALLOCATE_URL empty".into(),
+        ))
+    } else {
+        Ok(base)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_allocate_base_fail_closed() {
+        assert!(parse_allocate_base("").is_err());
+        assert!(parse_allocate_base("   ").is_err());
+        assert_eq!(
+            parse_allocate_base(" http://127.0.0.1:7450 ").unwrap(),
+            "http://127.0.0.1:7450"
+        );
     }
 }

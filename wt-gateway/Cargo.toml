@@ -3,11 +3,16 @@ name = "alchemy-wt-gateway"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join + live Zenoh push (x0156–x015f / x0161)"
+description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join + live Zenoh push (x0156–x015f / x0161 / x0163)"
 
 [lib]
 name = "alchemy_wt_gateway"
 path = "src/lib.rs"
+
+[[bin]]
+name = "alchemy-wt-gateway"
+path = "src/bin/alchemy-wt-gateway.rs"
+required-features = ["live-wt"]
 
 [[bin]]
 name = "alchemy-wt-gateway-demo"
@@ -41,6 +46,8 @@ wtransport = { version = "0.7.2", optional = true, default-features = true }
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 
 [dev-dependencies]
+# Same RS256 stack as lib (tests sign fixture tickets against testdata/jwks).
+jsonwebtoken = "9"
 
 [[test]]
 name = "auth_skeleton"
@@ -64,6 +71,10 @@ required-features = ["vector-harness", "live-wt"]
 
 [[test]]
 name = "live_wt_revoke_listener"
+required-features = ["vector-harness", "live-wt"]
+
+[[test]]
+name = "live_wt_jwks_lease"
 required-features = ["vector-harness", "live-wt"]
 
 [lints]
