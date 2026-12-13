@@ -74,14 +74,14 @@ pub use auth::{AuthEvent, AuthGateway, AuthOutcome, GatewayConfig, PreAuthAction
 pub use bind::{bind_zenoh_echo, open_zenoh_room_bus};
 pub use bridge::{try_put_key, BridgeEvent, BridgeOutcome, BridgeReject, EchoBridge};
 pub use http_allocate::{HttpAllocateError, HttpWtAllocate};
-pub use join::{try_query_key, NarrowJoinBridge};
-pub use lease::LeaseOutcome;
 #[cfg(feature = "live-wt")]
 pub use internal_http::{
     bind_revoke_listener, ensure_loopback_addr, revoke_listen_config_from_env,
     revoke_listen_config_from_parts, serve_revoke_listener, serve_revoke_listener_from,
     RevokeListenConfig,
 };
+pub use join::{try_query_key, NarrowJoinBridge};
+pub use lease::LeaseOutcome;
 #[cfg(feature = "live-wt")]
 pub use live::{
     accept_if_allowed, drive_connection, memory_bus_factory, offered_protocols_from_headers,

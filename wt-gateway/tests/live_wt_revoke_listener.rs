@@ -6,15 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alchemy_protocol::space_transport::PathLimits;
-use alchemy_protocol::wt_control::{
-    encode_auth_ticket_frame, WtCloseCode, WT_PROTOCOL_PIN,
-};
+use alchemy_protocol::wt_control::{encode_auth_ticket_frame, WtCloseCode, WT_PROTOCOL_PIN};
 use alchemy_protocol::wt_ticket::VECTOR_NOW_UNIX;
 use alchemy_wt_gateway::{
     accept_if_allowed, apply_revoke, bind_revoke_listener, drive_connection, ensure_loopback_addr,
-    serve_revoke_listener_from, AuthEvent, AuthGateway, AuthOutcome, ConnCancel, ConnCancelRegistry,
-    ConnectionId, GatewayConfig, InMemoryRoomBus, RecordingAllocate, RevokeRequest, TicketVerifier,
-    TicketVerifyError, VerifiedTicket,
+    serve_revoke_listener_from, AuthEvent, AuthGateway, AuthOutcome, ConnCancel,
+    ConnCancelRegistry, ConnectionId, GatewayConfig, InMemoryRoomBus, RecordingAllocate,
+    RevokeRequest, TicketVerifier, TicketVerifyError, VerifiedTicket,
 };
 use serde_json::Value;
 use wtransport::endpoint::ConnectOptions;
@@ -153,10 +151,7 @@ async fn revoke_http_signals_target_cancel_only() {
     tokio::time::timeout(Duration::from_secs(1), n1.cancelled())
         .await
         .expect("target sticky cancel");
-    assert!(
-        !n2.is_cancelled(),
-        "survivor must not be cancelled"
-    );
+    assert!(!n2.is_cancelled(), "survivor must not be cancelled");
 
     {
         let g = gateway.lock().await;
@@ -311,10 +306,7 @@ async fn apply_revoke_plus_signal_closes_session_code() {
         },
     );
     assert_eq!(closed.len(), 1);
-    assert_eq!(
-        closed[0].1,
-        AuthOutcome::Close(WtCloseCode::SessionRevoked)
-    );
+    assert_eq!(closed[0].1, AuthOutcome::Close(WtCloseCode::SessionRevoked));
     cancels.signal_many(closed.into_iter().map(|(id, _)| id));
     tokio::time::timeout(Duration::from_secs(1), n.cancelled())
         .await

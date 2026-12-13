@@ -153,10 +153,7 @@ impl ConnCancelRegistry {
     }
 
     fn unregister(&self, id: ConnectionId) {
-        self.inner
-            .lock()
-            .expect("conn cancel registry")
-            .remove(&id);
+        self.inner.lock().expect("conn cancel registry").remove(&id);
     }
 }
 

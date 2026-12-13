@@ -349,7 +349,9 @@ mod tests {
 
     #[test]
     fn revoke_listen_config_defaults_port_and_rejects_non_loopback() {
-        assert!(revoke_listen_config_from_parts(None, None).unwrap().is_none());
+        assert!(revoke_listen_config_from_parts(None, None)
+            .unwrap()
+            .is_none());
         let cfg = revoke_listen_config_from_parts(Some("tok".into()), None)
             .unwrap()
             .expect("enabled");
