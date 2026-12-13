@@ -13,6 +13,10 @@
 //! - Kick / deny ([`AuthGateway::revoke`], x015c / D18): `(sub, room_id)` SessionTable is
 //!   the sole close set → [`WtCloseCode::SessionRevoked`]; caller drops that WT's RoomBus
 //!   / mTLS. Other keys are untouched.
+//! - Lease renew (x015d / D12): authenticated control Stream [`KIND_LEASE_RENEW`] with
+//!   `session_sk` PoP; Gateway re-allocates (`lease_renew`) while `now < renewable_until`
+//!   and returns [`AuthOutcome::LeaseRenewed`] so the caller can swap mTLS **without**
+//!   closing WT. Access JWT lifetime is independent (not consulted).
 //! - Pre-auth datagrams / non-control streams are **not processed** (discarded).
 //! - Origin allowlist + auth deadline + frame size limits close the connection.
 //! - Cookie-based WT auth is not implemented.
@@ -30,9 +34,9 @@
 //! - CDN edge deployment (D3d: Gateway **must** co-locate with zenohd; loopback).
 //! - Browser `navigator.locks` bindings (client [`alchemy-web-guest`] x015b owns UX).
 //! - Full Moore Interest, voice, edit bus; browser E2E.
-//! - Lease renewal ([x015d](../.workspace/roadmap/slices/x015d-web-guest-lease-renewal.md)).
 //! - Live HTTP listener for world revoke (request shape is [`revoke::RevokeRequest`];
 //!   wire when a Gateway process exists).
+//! - Live browser renew timer / `wtransport` (harness injects events + `now_unix`).
 
 #![forbid(unsafe_code)]
 
@@ -43,11 +47,13 @@ mod bridge;
 mod csr;
 mod http_allocate;
 mod join;
+mod lease;
 mod metrics;
 mod origin;
 mod revoke;
 mod room_bus;
 mod session;
+mod sha256_hex;
 mod ticket;
 mod zenoh_open;
 
@@ -60,6 +66,7 @@ pub use bind::bind_zenoh_echo;
 pub use bridge::{try_put_key, BridgeEvent, BridgeOutcome, BridgeReject, EchoBridge};
 pub use http_allocate::{HttpAllocateError, HttpWtAllocate};
 pub use join::{try_query_key, NarrowJoinBridge};
+pub use lease::LeaseOutcome;
 pub use metrics::AuthMetrics;
 pub use origin::OriginAllowlist;
 pub use revoke::{apply_revoke, RevokeRequest};
@@ -67,6 +74,8 @@ pub use room_bus::{BusError, InMemoryRoomBus, RoomBus, SubscriptionId, ZenohRoom
 pub use session::{
     ConnectionId, SessionConflict, SessionKey, SessionTable, MAX_SESSIONS_PER_SUB_ROOM,
 };
+/// SHA-256 hex of `session_pub` (world `spk_hash` binding; OpenSSL CLI).
+pub use sha256_hex::sha256_hex as spk_hash_hex;
 pub use ticket::{
     ClaimsTicketVerifier, JwtTicketVerifier, TicketVerifier, TicketVerifyError, VerifiedTicket,
 };
@@ -76,7 +85,8 @@ pub use alchemy_protocol::space_transport::{
     assert_inbound_carriage, decode_space_frame, echo_control_key, echo_datagram_key,
     encode_space_frame, frame_bus_key, input_bus_key, required_carriage, snapshot_bus_key,
     Carriage, CarriageError, KIND_AUDIO, KIND_CONTROL, KIND_ECHO_CONTROL, KIND_ECHO_DATAGRAM,
-    KIND_EDIT, KIND_FRAME_DELTA, KIND_INPUT, KIND_SNAPSHOT_QUERY,
+    KIND_EDIT, KIND_FRAME_DELTA, KIND_INPUT, KIND_LEASE_RENEW, KIND_LEASE_RENEW_ACK,
+    KIND_SNAPSHOT_QUERY,
 };
 pub use alchemy_protocol::wt_control::{
     allowed_prefix, decode_auth_ticket_frame, encode_auth_ticket_frame, negotiate_protocols,

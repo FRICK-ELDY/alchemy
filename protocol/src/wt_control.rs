@@ -60,6 +60,9 @@ pub enum WtCloseCode {
     /// world kick / deny → Gateway immediate revoke (x015c / D18). Caller must drop the
     /// per-connection RoomBus / mTLS Session (1 WT = 1 mTLS).
     SessionRevoked = 0x4157_0008,
+    /// Lease renew hard failure (x015d / D12): bad PoP, `renewable_until` exceeded, or
+    /// binding mismatch. Soft allocate blips may ack-deny without this close.
+    LeaseDenied = 0x4157_0009,
 }
 
 impl WtCloseCode {
@@ -77,6 +80,7 @@ impl WtCloseCode {
             Self::SessionConflict => "session_conflict",
             Self::PreAuthTraffic => "pre_auth_traffic",
             Self::SessionRevoked => "session_revoked",
+            Self::LeaseDenied => "lease_denied",
         }
     }
 
@@ -90,6 +94,7 @@ impl WtCloseCode {
             x if x == Self::SessionConflict as u32 => Some(Self::SessionConflict),
             x if x == Self::PreAuthTraffic as u32 => Some(Self::PreAuthTraffic),
             x if x == Self::SessionRevoked as u32 => Some(Self::SessionRevoked),
+            x if x == Self::LeaseDenied as u32 => Some(Self::LeaseDenied),
             _ => None,
         }
     }
@@ -285,6 +290,15 @@ mod tests {
         assert_eq!(
             WtCloseCode::from_u32(WtCloseCode::SessionRevoked.as_u32()),
             Some(WtCloseCode::SessionRevoked)
+        );
+    }
+
+    #[test]
+    fn lease_denied_close_code_name() {
+        assert_eq!(WtCloseCode::LeaseDenied.as_str(), "lease_denied");
+        assert_eq!(
+            WtCloseCode::from_u32(WtCloseCode::LeaseDenied.as_u32()),
+            Some(WtCloseCode::LeaseDenied)
         );
     }
 }

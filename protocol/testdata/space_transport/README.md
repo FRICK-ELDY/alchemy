@@ -15,6 +15,8 @@ copy into other crates.
 | `audio` | `0x0013` | Datagram only (wire ≤ maxDatagramSize; **no** uni fallback) |
 | `input` (x015a Intent) | `0x0014` | Datagram only (wire ≤ maxDatagramSize; **no** uni fallback) |
 | `snapshot_query` (x015a) | `0x0015` | Control Stream only |
+| `lease_renew` (x015d) | `0x0016` | Control Stream only (see `wt_lease`) |
+| `lease_renew_ack` (x015d) | `0x0017` | Control Stream only (see `wt_lease`) |
 | `echo_control` (harness) | `0x00E0` | Control Stream only |
 | `echo_datagram` (harness) | `0x00E1` | Datagram only (oversized → reject; **no** uni fallback) |
 

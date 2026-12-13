@@ -16,6 +16,8 @@ pub struct AllocateRequest {
     pub allowed_prefix: String,
     /// Compact JWT (when available) for agent re-verify; may be empty for claim-map tests.
     pub ticket_jwt: String,
+    /// x015d: re-allocate under the same ticket within `renewable_until`.
+    pub lease_renew: bool,
 }
 
 /// Guest mTLS material after allocate (key never returned by agent).
@@ -47,6 +49,8 @@ pub struct AllocateResponse {
     pub ok: bool,
     /// Present for HTTP allocate; absent for [`RecordingAllocate`] harness doubles.
     pub identity: Option<GuestIdentity>,
+    /// Guest cert TTL hint from agent (`expires_in`); harness defaults to 300.
+    pub expires_in: u32,
 }
 
 pub trait AllocateClient {
@@ -79,6 +83,7 @@ impl AllocateClient for RecordingAllocate {
             Ok(AllocateResponse {
                 ok: true,
                 identity: None,
+                expires_in: 300,
             })
         }
     }
@@ -92,6 +97,7 @@ impl AllocateRequest {
             wire_cap: ticket.wire_cap.clone(),
             allowed_prefix: ticket.allowed_prefix.clone(),
             ticket_jwt: ticket_jwt.into(),
+            lease_renew: false,
         }
     }
 }

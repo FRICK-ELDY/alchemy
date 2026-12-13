@@ -17,4 +17,5 @@ Implemented in Rust: `alchemy_protocol::wt_control`.
 
 Close code names (numeric in `WtCloseCode`): `auth_failed`, `origin_denied`,
 `auth_timeout`, `frame_too_large`, `protocol_mismatch`, `session_conflict`,
-`pre_auth_traffic`, `session_revoked` (x015c / D18 kick revoke).
+`pre_auth_traffic`, `session_revoked` (x015c / D18 kick revoke),
+`lease_denied` (x015d / D12 lease hard failure).

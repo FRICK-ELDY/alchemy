@@ -79,13 +79,7 @@ fn finish_claims(
     wt_endpoint: &str,
     now_unix: i64,
 ) -> Result<VerifiedTicket, RejectReason> {
-    validate_claims(
-        claims,
-        &ValidateOpts {
-            wt_endpoint,
-            now_unix,
-        },
-    )?;
+    validate_claims(claims, &ValidateOpts::fresh(wt_endpoint, now_unix))?;
     let sub = claim_str(claims, "sub")?.to_string();
     let room_id = claim_str(claims, "room_id")?.to_string();
     let wire_cap = claim_str(claims, "wire_cap")?.to_string();

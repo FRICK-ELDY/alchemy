@@ -15,6 +15,12 @@ struct WtAllocateHttpResponse {
     cert_pem: String,
     #[serde(default)]
     ca_pem: String,
+    #[serde(default = "default_expires_in")]
+    expires_in: u32,
+}
+
+fn default_expires_in() -> u32 {
+    300
 }
 
 #[derive(Debug)]
@@ -82,6 +88,7 @@ impl HttpWtAllocate {
             "csr_pem": csr_pem,
             "room_id": req.room_id,
             "wire_cap": req.wire_cap,
+            "lease_renew": req.lease_renew,
         });
         let agent = ureq::AgentBuilder::new()
             .timeout(ALLOCATE_HTTP_TIMEOUT)
@@ -171,6 +178,11 @@ impl HttpWtAllocate {
                 cert_path,
                 key_path,
             }),
+            expires_in: if http.expires_in == 0 {
+                300
+            } else {
+                http.expires_in
+            },
         })
     }
 }

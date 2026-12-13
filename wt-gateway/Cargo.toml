@@ -39,4 +39,8 @@ required-features = ["vector-harness"]
 name = "narrow_join_harness"
 required-features = ["vector-harness"]
 
+[[test]]
+name = "lease_renew_harness"
+required-features = ["vector-harness"]
+
 [lints]

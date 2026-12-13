@@ -11,7 +11,7 @@
 //! - One [`NarrowJoinBridge`] owns one [`RoomBus`] (no pooling across WT connections).
 //!
 //! # Non-guarantees
-//! - Live `wtransport` bind; full Moore Interest; voice / edit; lease renewal.
+//! - Live `wtransport` bind; full Moore Interest; voice / edit.
 //! - [`ZenohRoomBus`](crate::ZenohRoomBus) push subscribe (poll is empty until live WT).
 //! - Space-frame payloads above [`alchemy_protocol::space_transport::MAX_SPACE_PAYLOAD_BYTES`]
 //!   (64 KiB; native frame ceiling may be higher).

@@ -13,9 +13,13 @@
 //!   `session_conflict` → user message. Lock API has **no** steal / oldest-kick path.
 //!   Callers compose [`RoomTabLock`] before join (not auto-wired into login/tokens).
 //!
+//! - x015d: [`lease::build_lease_renew_frame`] signs control-stream renew with `session_sk`
+//!   (access JWT not required; Gateway mTLS rollover is independent).
+//!
 //! # Non-guarantees
 //! - Live `fetch` / WebTransport / `navigator.locks` bindings (inject [`HttpClient`] /
 //!   [`RoomTabLock`]; browser adapters are follow-ups).
+//! - Live renew timer loop (caller schedules using [`lease::RENEW_HINT_SECS`]).
 //! - Re-entrant room-lock `try_acquire` while already holding (release first).
 //! - UDP-unreachable diagnostics (x015e / live WT).
 //! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host.
@@ -24,8 +28,13 @@
 
 #![forbid(unsafe_code)]
 
+mod lease;
 mod session_bounds;
 
+pub use lease::{
+    build_lease_renew_frame, decode_lease_renew_ack_payload, LeaseDenyReason, LeaseRenewAck,
+    KIND_LEASE_RENEW, KIND_LEASE_RENEW_ACK, LEASE_ACK_DENIED, LEASE_ACK_OK, RENEW_HINT_SECS,
+};
 pub use session_bounds::{
     poll_wait_acquire, reason_from_close_code, reason_from_close_code_name, room_lock_name,
     InMemoryRoomLocks, LockAcquireMode, LockAcquireOutcome, RoomLockHolder, RoomTabLock,

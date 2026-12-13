@@ -147,6 +147,12 @@ impl JtiDedupe {
         true
     }
 
+    /// True if `jti` is currently reserved (after purge).
+    pub fn contains(&mut self, jti: &str, now: Instant) -> bool {
+        self.purge(now);
+        self.entries.iter().any(|(j, _)| j == jti)
+    }
+
     pub fn remove(&mut self, jti: &str) {
         self.entries.retain(|(j, _)| j != jti);
     }
@@ -548,6 +554,28 @@ impl AgentState {
             .lock()
             .map_err(|_| anyhow!("jti lock poisoned"))?;
         if !guard.try_insert(jti, Instant::now()) {
+            return Err(anyhow!("jti reused"));
+        }
+        Ok(())
+    }
+
+    /// Lease renew (x015d): re-sign **only** when `jti` was already reserved by a prior
+    /// (non-renew) allocate on this agent.
+    ///
+    /// Refreshes the jti TTL so renewals past the initial 300s dedupe window still work
+    /// while ticket `renewable_until` holds (claim check is separate). Unknown / already-
+    /// purged jtis are rejected so `lease_renew` cannot mint a first cert after `exp`.
+    pub fn allow_jti_lease_renew(&self, jti: &str) -> Result<()> {
+        let mut guard = self
+            .jti_seen
+            .lock()
+            .map_err(|_| anyhow!("jti lock poisoned"))?;
+        let now = Instant::now();
+        if !guard.contains(jti, now) {
+            return Err(anyhow!("jti not previously allocated"));
+        }
+        guard.remove(jti);
+        if !guard.try_insert(jti, now) {
             return Err(anyhow!("jti reused"));
         }
         Ok(())
@@ -1147,6 +1175,21 @@ mod tests {
         client.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 503"), "{resp}");
         assert!(resp.contains("too_many_requests"), "{resp}");
+    }
+
+    #[test]
+    fn jti_lease_renew_requires_prior_reserve() {
+        let state = test_state_minimal();
+        assert!(
+            state.allow_jti_lease_renew("never-seen").is_err(),
+            "lease_renew must not mint first cert"
+        );
+        state.try_reserve_jti("j-renew").unwrap();
+        state.allow_jti_lease_renew("j-renew").unwrap();
+        // Still reserved after refresh — a plain try_reserve must fail.
+        assert!(state.try_reserve_jti("j-renew").is_err());
+        // Second renew OK while still in the table.
+        state.allow_jti_lease_renew("j-renew").unwrap();
     }
 
     #[test]

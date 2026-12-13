@@ -30,13 +30,17 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 - Narrow join (x015a): `KIND_INPUT` → `{prefix}input`; subscribed `{prefix}frame` or one
   `frame/cell/…` → `KIND_FRAME_DELTA`; `KIND_SNAPSHOT_QUERY` → `{prefix}snapshot` query
 - Host generation change does **not** close WT (D14)
+- Lease renew (x015d / D12): control Stream `KIND_LEASE_RENEW` + `session_sk` PoP;
+  re-allocate with `lease_renew` while `now < renewable_until`; WT stays open
+  (`AuthOutcome::LeaseRenewed` → caller swaps mTLS). Access JWT not consulted.
 - Origin allowlist; Cookie WT auth not implemented
 
 ## Non-guarantees
 
 - Live `wtransport` server binary / browser E2E
 - CDN edge / remote PoP deployment
-- Full Moore Interest, voice, edit bus; lease renewal (x015d)
+- Full Moore Interest, voice, edit bus
+- Live browser renew timer / `wtransport` accept loop
 - Live HTTP listener for world `POST …/revoke` (request shape is ready; wire with process)
 
 ## Environment
