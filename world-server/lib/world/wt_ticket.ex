@@ -121,9 +121,7 @@ defmodule World.WtTicket do
     ttl = Application.fetch_env!(:world, :wt_ticket_ttl_seconds)
     renewable = Application.fetch_env!(:world, :wt_ticket_renewable_seconds)
 
-    if renewable <= ttl do
-      {:error, :invalid_wt_ticket_ttl}
-    else
+    with :ok <- ensure_renewable_window(ttl, renewable) do
       # Same wall-clock for iat/exp/renewable_until so a second boundary cannot make
       # Joken's default_exp drift past a separately computed renewable_until.
       now = System.system_time(:second)
@@ -146,18 +144,25 @@ defmodule World.WtTicket do
 
       case Joken.generate_and_sign(token_config(endpoint), extra, Keys.signer()) do
         {:ok, token, claims} ->
-          claim_exp = Map.fetch!(claims, "exp")
-          claim_ru = Map.fetch!(claims, "renewable_until")
-
-          if claim_exp == exp and claim_ru == renewable_until and claim_ru > claim_exp do
-            {:ok, token, jti, endpoint, ttl}
-          else
-            {:error, :invalid_wt_ticket_ttl}
-          end
+          finalize_signed_ticket(token, claims, jti, endpoint, ttl, exp, renewable_until)
 
         {:error, reason} ->
           {:error, reason}
       end
+    end
+  end
+
+  defp ensure_renewable_window(ttl, renewable) when renewable > ttl, do: :ok
+  defp ensure_renewable_window(_, _), do: {:error, :invalid_wt_ticket_ttl}
+
+  defp finalize_signed_ticket(token, claims, jti, endpoint, ttl, exp, renewable_until) do
+    claim_exp = Map.fetch!(claims, "exp")
+    claim_ru = Map.fetch!(claims, "renewable_until")
+
+    if claim_exp == exp and claim_ru == renewable_until and claim_ru > claim_exp do
+      {:ok, token, jti, endpoint, ttl}
+    else
+      {:error, :invalid_wt_ticket_ttl}
     end
   end
 
