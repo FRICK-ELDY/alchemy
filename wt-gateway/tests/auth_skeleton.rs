@@ -149,6 +149,59 @@ fn third_session_conflict_keeps_existing_two() {
 }
 
 #[test]
+fn heartbeat_miss_frees_t1_slot_without_replacing_survivor() {
+    let v = load_shared_vectors()
+        .into_iter()
+        .find(|v| v.id == "valid_guest")
+        .expect("valid_guest");
+
+    let mut g = gateway();
+    for id in [1u64, 2, 3] {
+        accept(&mut g, id);
+    }
+    assert!(matches!(
+        g.complete_with_claims(ConnectionId(1), &v.claims),
+        AuthOutcome::Authenticated { .. }
+    ));
+    assert!(matches!(
+        g.complete_with_claims(ConnectionId(2), &v.claims),
+        AuthOutcome::Authenticated { .. }
+    ));
+    // Full: third still conflict (x0156 regression).
+    assert_eq!(
+        g.complete_with_claims(ConnectionId(3), &v.claims),
+        AuthOutcome::Close(WtCloseCode::SessionConflict)
+    );
+    assert!(g.is_authenticated(ConnectionId(2)));
+
+    // HB miss on conn 1 frees one slot; conn 2 stays (no oldest-steal of survivors).
+    // No application close code — same cleanup as transport disconnect.
+    let miss = g.handle(ConnectionId(1), AuthEvent::HeartbeatMiss);
+    assert_eq!(miss, AuthOutcome::Pending);
+    assert!(!g.is_authenticated(ConnectionId(1)));
+    assert!(g.is_authenticated(ConnectionId(2)));
+    assert_eq!(g.metrics.get("heartbeat_miss"), 1);
+    assert_eq!(
+        g.metrics.get("auth_timeout"),
+        0,
+        "HB miss must not reuse AuthTimeout close metric"
+    );
+    // Late HB miss after disconnect: still no close code.
+    assert_eq!(
+        g.handle(ConnectionId(1), AuthEvent::HeartbeatMiss),
+        AuthOutcome::Pending
+    );
+
+    accept(&mut g, 3);
+    assert!(matches!(
+        g.complete_with_claims(ConnectionId(3), &v.claims),
+        AuthOutcome::Authenticated { .. }
+    ));
+    assert!(g.is_authenticated(ConnectionId(2)));
+    assert!(g.is_authenticated(ConnectionId(3)));
+}
+
+#[test]
 fn pre_auth_datagram_and_extra_stream_not_processed() {
     let mut g = gateway();
     accept(&mut g, 1);

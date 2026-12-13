@@ -94,7 +94,7 @@ flowchart LR
 | `app/` | 窓/XR・Dash・バス購読・HostSupervisor・assets/auth HTTP |
 | `host-server/` | Room Token 検証・sim tick・Zenoh 配信・制御プレーン |
 | `client-core/` | 編集・マテリアル・Gizmo・Clock / `SpaceTransport` trait。**x0159** `wt_space`: protocol D11 carriage 実行・`protocols`・Datagram 黙殺検出（実 WT ソケットは非保証） |
-| `web-guest/` | **x015a** S0 入室シェル（login / `/tokens` / Intent・snapshot 呼び方・refresh 永続化なし）。ライブ WT は非保証 |
+| `web-guest/` | **x015a/x015b** S0 入室シェル（login / `/tokens` / Intent・snapshot・refresh 永続化なし）+ 二重タブ lock / `session_conflict` UX。ライブ WT / `navigator.locks` 結線は非保証 |
 | `shared-sim/` | Scene Store / Arena / XPBD 周辺の純ロジック |
 | `zenoh-connect/` | connect 文字列・TLS/mTLS・allocate ヘルパ |
 | `trust/` | seal/attest ゲート（Discard のみ、Leave しない） |

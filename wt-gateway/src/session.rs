@@ -46,7 +46,8 @@ impl SessionTable {
         Self::default()
     }
 
-    /// Register `conn` under `key`. Fails if already at capacity (does not evict).
+    /// Register `conn` under `key`. Fails if already at capacity (**never** evicts / replaces
+    /// the oldest — D8 fail-closed; stolen access must not lock out the holder forever).
     pub fn try_register(
         &mut self,
         key: SessionKey,
@@ -96,5 +97,18 @@ mod tests {
         assert!(t.try_register(key.clone(), ConnectionId(2)).is_ok());
         assert!(t.try_register(key.clone(), ConnectionId(3)).is_err());
         assert_eq!(t.connections(&key), &[ConnectionId(1), ConnectionId(2)]);
+    }
+
+    #[test]
+    fn no_oldest_replacement_path_on_conflict() {
+        let mut t = SessionTable::new();
+        let key = SessionKey::new("sub-a", "room-1");
+        t.try_register(key.clone(), ConnectionId(10)).unwrap();
+        t.try_register(key.clone(), ConnectionId(20)).unwrap();
+        let before = t.connections(&key).to_vec();
+        assert!(t.try_register(key.clone(), ConnectionId(30)).is_err());
+        // Fail-closed: conflict must not mutate the existing pair (no steal / rotate).
+        assert_eq!(t.connections(&key), before.as_slice());
+        assert_eq!(before, vec![ConnectionId(10), ConnectionId(20)]);
     }
 }

@@ -7,7 +7,9 @@
 //! - Ticket claims validated via [`alchemy_protocol::wt_ticket`] (shared vectors; no local
 //!   copy). Signature path uses world JWKS (RS256) when a compact JWT is presented.
 //! - Bounded T1 fail-closed: same `(sub, room_id)` ≤ 2; third connection gets
-//!   [`WtCloseCode::SessionConflict`] without touching existing sessions.
+//!   [`WtCloseCode::SessionConflict`] without touching existing sessions (no oldest
+//!   replacement). Authenticated [`AuthEvent::HeartbeatMiss`] frees that connection's
+//!   T1 slot the same way as transport disconnect.
 //! - Pre-auth datagrams / non-control streams are **not processed** (discarded).
 //! - Origin allowlist + auth deadline + frame size limits close the connection.
 //! - Cookie-based WT auth is not implemented.
@@ -23,7 +25,7 @@
 //! - Live `wtransport` / QUIC bind (this crate models accept/stream/datagram **events** so
 //!   unit tests cover the auth/Echo/narrow-join contract without a browser).
 //! - CDN edge deployment (D3d: Gateway **must** co-locate with zenohd; loopback).
-//! - Client `navigator.locks` ([x015b](../.workspace/roadmap/slices/x015b-web-guest-session-bounds.md)).
+//! - Browser `navigator.locks` bindings (client [`alchemy-web-guest`] x015b owns UX).
 //! - Full Moore Interest, voice, edit bus; browser E2E.
 //! - Lease renewal ([x015d](../.workspace/roadmap/slices/x015d-web-guest-lease-renewal.md)).
 

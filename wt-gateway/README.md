@@ -1,6 +1,6 @@
-# alchemy-wt-gateway (x0156 / x0158 / x015a)
+# alchemy-wt-gateway (x0156 / x0158 / x015a / x015b)
 
-WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, and **narrow join** (`input` / `frame` / `snapshot`).
+WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, **narrow join** (`input` / `frame` / `snapshot`), and **T1 / HB miss** cleanup (no oldest replacement).
 
 ## Deployment (D3d) — required
 
@@ -18,7 +18,8 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
   called** until ticket verify + T1 registration succeed
 - Claims via [`alchemy_protocol::wt_ticket`](../protocol/testdata/wt_ticket/) (no local vector copy)
 - Control framing / close codes / P2 prefix via [`alchemy_protocol::wt_control`](../protocol/src/wt_control.rs)
-- T1 fail-closed: `(sub, room_id)` ≤ 2; third → `session_conflict`
+- T1 fail-closed: `(sub, room_id)` ≤ 2; third → `session_conflict` (existing two kept; **no** oldest replace)
+- Authenticated `HeartbeatMiss` frees that connection's T1 slot only (x015b)
 - Pre-auth datagrams / extra streams discarded (not processed, not buffered)
 - After auth: `RecordingAllocate` or HTTP `POST {RELAY_WT_ALLOCATE_URL}/v1/wt/allocate` (CSR via
   OpenSSL CLI) → optional mTLS open to zenohd
