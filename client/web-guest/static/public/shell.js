@@ -247,36 +247,32 @@
       var snap = encodeSpaceFrame(KIND_SNAPSHOT_QUERY, new Uint8Array(0));
       await writer.write(snap);
 
+      // Do NOT Promise.race two reader.read() calls — concurrent reads on the same
+      // ReadableStream drop replies. Wait control (snapshot) then datagram (frame).
       var sawFrame = false;
       var sawSnap = false;
       var deadline = Date.now() + 5000;
       var dgramReader = transport.datagrams.readable.getReader();
 
-      while (Date.now() < deadline && (!sawFrame || !sawSnap)) {
-        var dgramWait = dgramReader.read().then(function (r) {
-          return { kind: "dgram", r: r };
-        });
-        var ctrlWait = reader.read().then(function (r) {
-          return { kind: "ctrl", r: r };
-        });
-        var timed = new Promise(function (resolve) {
-          setTimeout(function () {
-            resolve({ kind: "tick" });
-          }, 50);
-        });
-        var next = await Promise.race([dgramWait, ctrlWait, timed]);
-        if (next.kind === "tick") {
-          continue;
-        }
-        if (next.r.done) {
+      while (!sawSnap && Date.now() < deadline) {
+        var ctrl = await reader.read();
+        if (ctrl.done) {
           break;
         }
-        var decoded = decodeSpaceFrame(new Uint8Array(next.r.value));
-        if (next.kind === "dgram" && decoded.kind === KIND_FRAME_DELTA) {
-          sawFrame = true;
-        }
-        if (next.kind === "ctrl" && decoded.kind === KIND_SNAPSHOT_QUERY) {
+        var ctrlDecoded = decodeSpaceFrame(new Uint8Array(ctrl.value));
+        if (ctrlDecoded.kind === KIND_SNAPSHOT_QUERY) {
           sawSnap = true;
+        }
+      }
+
+      while (!sawFrame && Date.now() < deadline) {
+        var dgram = await dgramReader.read();
+        if (dgram.done) {
+          break;
+        }
+        var dgramDecoded = decodeSpaceFrame(new Uint8Array(dgram.value));
+        if (dgramDecoded.kind === KIND_FRAME_DELTA) {
+          sawFrame = true;
         }
       }
 
