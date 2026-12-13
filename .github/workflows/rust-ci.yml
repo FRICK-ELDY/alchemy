@@ -6,12 +6,14 @@ on:
     paths:
       - "client/**"
       - "relay-agent/**"
+      - "wt-gateway/**"
       - "protocol/**"
       - ".github/workflows/rust-ci.yml"
   pull_request:
     paths:
       - "client/**"
       - "relay-agent/**"
+      - "wt-gateway/**"
       - "protocol/**"
       - ".github/workflows/rust-ci.yml"
 
@@ -123,9 +125,9 @@ jobs:
       - run: cargo test --workspace
 
   # P2-1 / W5: list-only LOC report for the Rust CI path filter (client / protocol /
-  # relay-agent). Elixir trees (auth/world/assets) are out of scope for this job.
+  # relay-agent / wt-gateway). Elixir trees (auth/world/assets) are out of scope for this job.
   oversized-source-report:
-    name: "Rust — oversized source report (client/protocol/relay-agent, >2000 lines)"
+    name: "Rust — oversized source report (client/protocol/relay-agent/wt-gateway, >2000 lines)"
     runs-on: ubuntu-latest
     # Report-only: unexpected script/env failures must not block merge (W5 / P2-1).
     continue-on-error: true
@@ -135,7 +137,7 @@ jobs:
         run: |
           set -euo pipefail
           LIMIT=2000
-          echo "Rust CI trees (client / protocol / relay-agent) with more than ${LIMIT} lines"
+          echo "Rust CI trees (client / protocol / relay-agent / wt-gateway) with more than ${LIMIT} lines"
           echo "(tests/ and benches/ excluded; report only — not a gate)"
           echo
           found=0
@@ -149,7 +151,7 @@ jobs:
               printf '%6d  %s\n' "$lines" "$f"
               found=1
             fi
-          done < <(find client protocol relay-agent -name '*.rs' -print0 2>/dev/null | sort -z)
+          done < <(find client protocol relay-agent wt-gateway -name '*.rs' -print0 2>/dev/null | sort -z)
           if [ "$found" -eq 0 ]; then
             echo "(none)"
           fi
@@ -166,6 +168,7 @@ jobs:
           # Required set (expand when new Safe Rust crates land). `client/app` excluded (OpenXR).
           files=(
             protocol/src/lib.rs
+            wt-gateway/src/lib.rs
             client/shared-sim/src/lib.rs
             client/host-server/src/lib.rs
             client/host-server/src/main.rs
@@ -299,3 +302,27 @@ jobs:
       - run: cargo test
         env:
           OPENSSL_BIN: openssl
+
+  # x0156: wt-gateway outside client workspace (auth skeleton).
+  wt-gateway-check:
+    name: "WT Gateway — fmt clippy deny build test"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wt-gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wt-gateway -> target
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: wt-gateway/Cargo.toml
+          command: check
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --features vector-harness -- -D warnings
+      - run: cargo build --features vector-harness
+      - run: cargo test --features vector-harness

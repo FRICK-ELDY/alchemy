@@ -1,10 +1,10 @@
 # x0155 WT ticket claim vectors
 
 Shared claim fixtures for world-issued **WebTransport tickets** (design §6.1 / D4 / D12 / D19).
-Consumers: `alchemy_protocol::wt_ticket`, world-server issuance tests, later Gateway / relay-agent
-([x0156](../../../.workspace/roadmap/slices/x0156-wt-gateway-auth-skeleton.md) /
-[x0157](../../../.workspace/roadmap/slices/x0157-relay-wt-ticket-allocate.md)).
-**Do not copy** these files into other crates — load from this path.
+Consumers: `alchemy_protocol::wt_ticket`, world-server issuance tests,
+[`wt-gateway/`](../../../wt-gateway/) ([x0156](../../../.workspace/roadmap/slices/x0156-wt-gateway-auth-skeleton.md)),
+relay-agent ([x0157](../../../.workspace/roadmap/slices/x0157-relay-wt-ticket-allocate.md)).
+**Do not copy** these files into other crates — use `wt_ticket::load_shared_vectors` / this path.
 
 These vectors are **claim maps** (not signed JWT bytes). Signature / JWKS verification stays with
 the issuer key (`alchemy-world` RS256). Claim shape and reject reasons are the SSoT here.

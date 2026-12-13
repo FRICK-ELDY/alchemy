@@ -11,6 +11,7 @@
 | `protocol/` | Protobuf・Rust ワイヤクレート・Port 用バイナリ | Apache-2.0 |
 | `relay-server/` | zenohd 用設定 | Apache-2.0 |
 | `relay-agent/` | Allocation Token 検証・短命 mTLS 証明書発行 | Apache-2.0 |
+| `wt-gateway/` | WebTransport Gateway 認証骨格（1-RTT ticket・T1・P2 prefix・x0156） | Apache-2.0 |
 | `auth-server/` | 認証・社交・JWKS | MPL-2.0 |
 | `assets-server/` | CAS・Drive・VCS・SpawnTicket | MPL-2.0 |
 | `world-server/` | 部屋の管理・Room Token・Verifier フック・モデレーション | MPL-2.0 |
@@ -23,9 +24,10 @@
 ```mermaid
 flowchart LR
     proto["protocol/"] -->|"Cargo path"| client["client/"]
+    proto -->|"Cargo path"| wtGw["wt-gateway/"]
     shared["shared/"] -->|"mix path"| auth["auth-server/"]
     shared -->|"mix path"| assets["assets-server/"]
     shared -->|"mix path"| world["world-server/"]
 ```
 
-個別の取り込み先は [Elixir 共通パッケージ](03_shared.md) と [クライアントのクレート依存](09_client_workspace.md) に置く。Elixir から `protocol` のバイナリを呼ぶ Port や、`relay-agent` が `world-server` の JWKS を読む接続はビルド依存ではなく、[実行時フロー](02_runtime_flows.md)を参照。
+個別の取り込み先は [Elixir 共通パッケージ](03_shared.md) と [クライアントのクレート依存](09_client_workspace.md) に置く。Elixir から `protocol` のバイナリを呼ぶ Port や、`relay-agent` / `wt-gateway` が `world-server` の JWKS を読む接続はビルド依存ではなく、[実行時フロー](02_runtime_flows.md)を参照。

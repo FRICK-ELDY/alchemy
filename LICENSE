@@ -12,7 +12,7 @@ directory or submodule for the exact terms and copyright that apply:
 
 1. Wire Contracts & Relay Specifications (`Apache-2.0`)
    - Components: `protocol/`, `relay-server/` (formerly `zenoh-router`),
-     `relay-agent/`
+     `relay-agent/`, `wt-gateway/`
    - Licensed under the Apache License, Version 2.0.
 
 2. Core Infrastructure & Client Engine (`MPL-2.0`)

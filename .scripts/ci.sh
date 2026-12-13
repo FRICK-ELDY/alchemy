@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GitHub Actions 相当のチェック（macOS / Linux / WSL / Git Bash）。
-# 使い方: ./.scripts/ci.sh [all|rust|relay|protocol|auth|world|assets|shared|prod-compose]
+# 使い方: ./.scripts/ci.sh [all|rust|relay|wt-gateway|protocol|auth|world|assets|shared|prod-compose]
 #
 # Elixir 系は既定で Docker（OS 差分・ネイティブ依存を避ける）。
 # ホストの mix で auth を回す場合: AUTH_CI_HOST=1 ./.scripts/ci.sh auth
@@ -53,6 +53,21 @@ run_relay_agent() {
   fi
   step "relay-agent cargo build" cargo build
   step "relay-agent cargo test" cargo test
+  popd >/dev/null
+}
+
+run_wt_gateway() {
+  # x0156: alchemy-wt-gateway outside client workspace (parity with rust-ci wt-gateway-check).
+  pushd wt-gateway >/dev/null
+  step "wt-gateway cargo fmt --check" cargo fmt --all -- --check
+  step "wt-gateway cargo clippy" cargo clippy --all-targets --features vector-harness -- -D warnings
+  if command -v cargo-deny >/dev/null 2>&1; then
+    step "wt-gateway cargo deny check" cargo deny check
+  else
+    echo "[SKIP] wt-gateway cargo deny check (local only; CI gates via EmbarkStudios/cargo-deny-action)"
+  fi
+  step "wt-gateway cargo build" cargo build --features vector-harness
+  step "wt-gateway cargo test" cargo test --features vector-harness
   popd >/dev/null
 }
 
@@ -280,6 +295,7 @@ echo "root: ${ROOT}"
 case "$TARGET" in
   rust) run_rust ;;
   relay|relay-agent) run_relay_agent ;;
+  wt-gateway|wt_gateway) run_wt_gateway ;;
   protocol) run_protocol ;;
   auth) run_auth ;;
   world) run_world_docker ;;
@@ -289,6 +305,7 @@ case "$TARGET" in
   all)
     run_rust
     run_relay_agent
+    run_wt_gateway
     run_protocol
     run_auth
     run_world_docker
@@ -297,7 +314,7 @@ case "$TARGET" in
     run_prod_compose_config
     ;;
   *)
-    echo "usage: $0 [all|rust|relay|protocol|auth|world|assets|shared|prod-compose]" >&2
+    echo "usage: $0 [all|rust|relay|wt-gateway|protocol|auth|world|assets|shared|prod-compose]" >&2
     exit 2
     ;;
 esac

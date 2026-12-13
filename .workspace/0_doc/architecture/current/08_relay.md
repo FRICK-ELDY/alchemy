@@ -1,10 +1,10 @@
-# L3 — `relay-server/` + `relay-agent/`
+# L3 — `relay-server/` + `relay-agent/` + `wt-gateway/`
 
 [← protocol](07_protocol.md) · [次: client workspace →](09_client_workspace.md)
 
 ---
 
-## 二箱の役割分担
+## 役割分担
 
 ```mermaid
 flowchart TB
@@ -13,9 +13,11 @@ flowchart TB
 
     relayServer["relay-server/<br/>config*.json5<br/>zenohd プロセス用設定"]:::cfg
     relayAgent["relay-agent/<br/>Rust HTTP allocate"]:::rust
+    wtGw["wt-gateway/<br/>WT 1-RTT auth skeleton"]:::rust
 
-    world["world-server<br/>Allocation Token 発行"]
+    world["world-server<br/>Allocation / WT ticket"]
     clients["client/app · host-server<br/>zenoh-connect"]
+    browser["Browser Guest (Web)"]
     zenohd["zenohd バイナリ<br/>(外部)"]
 
     relayServer --> zenohd
@@ -24,10 +26,16 @@ flowchart TB
     relayAgent -->|"JWKS 検証"| world
     relayAgent -->|"短命 mTLS 証明書"| clients
     clients -->|"TLS+mTLS で接続"| zenohd
+
+    world -->|"WT ticket + wt_endpoint"| browser
+    browser -->|"WT control Stream ticket"| wtGw
+    wtGw -->|"verify claims / JWKS"| world
+    wtGw -.->|"allocate は認証後のみ<br/>（x0157 で agent 結線）"| relayAgent
 ```
 
 `relay-server/` にアプリソースはほぼ無く、**zenohd の JSON5**（`config.json5` / `config.wan.json5` 等）と scripts。  
-`relay-agent/` が Alchemy 側の allocate ゲート。
+`relay-agent/` が Alchemy 側の allocate ゲート。  
+`wt-gateway/` は Web Guest の **1-RTT 認証骨格**（x0156）。Zenoh 中継は [x0158](../../roadmap/slices/x0158-wt-gateway-zenoh-echo.md)。
 
 ---
 
@@ -58,3 +66,23 @@ flowchart LR
 
 **保証**: Token 検証後にクライアント CSR へ短命証明書を返す（秘密鍵は返さない）。  
 **非保証**: CCU/QoS、L7 Zenoh プロキシ、マルチリレー発見。
+
+---
+
+## `wt-gateway/` 内部（x0156）
+
+```
+wt-gateway/
+├── src/
+│   ├── lib.rs
+│   ├── auth.rs      # 1-RTT 状態機械・pre-auth discard
+│   ├── session.rs   # T1 (sub, room_id) ≤ 2
+│   ├── ticket.rs    # claim / JWKS 検証
+│   ├── allocate.rs  # allocate ゲート（認証後のみ）
+│   ├── origin.rs
+│   └── metrics.rs
+└── tests/auth_skeleton.rs
+```
+
+**保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；Origin 許可リスト；Cookie WT 認証なし。  
+**非保証**: ライブ `wtransport` 待受、zenohd 結線、案 A′ の実 HTTP allocate（x0157）、ブラウザ E2E。

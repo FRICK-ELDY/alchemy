@@ -1,15 +1,16 @@
 # Entry points (macOS / Linux / WSL / Git Bash).
 # pack-windows / publish-windows: native Windows Git Bash or windows-latest only.
-.PHONY: ci ci-rust ci-relay ci-protocol ci-auth ci-world ci-assets ci-shared ci-e2e ci-prod-compose \
+.PHONY: ci ci-rust ci-relay ci-wt-gateway ci-protocol ci-auth ci-world ci-assets ci-shared ci-e2e ci-prod-compose \
 	ci-fuzz check-wan-acl-e2e \
 	smoke-assets smoke-assets-r2 smoke-compose-e2e \
 	smoke-prod-compose pack-windows publish-windows help
 
 help:
 	@echo "Targets:"
-	@echo "  make ci            # rust + relay + protocol + auth + world + assets + shared + prod-compose config"
+	@echo "  make ci            # rust + relay + wt-gateway + protocol + auth + world + assets + shared + prod-compose config"
 	@echo "  make ci-rust"
 	@echo "  make ci-relay          # x0068 alchemy-relay-agent fmt/clippy/deny/build/test"
+	@echo "  make ci-wt-gateway     # x0156 alchemy-wt-gateway fmt/clippy/deny/build/test"
 	@echo "  make ci-protocol"
 	@echo "  make ci-fuzz           # x004c cargo-fuzz smoke (Linux/macOS + nightly)"
 	@echo "  make ci-auth"
@@ -36,6 +37,9 @@ ci-rust:
 
 ci-relay:
 	./.scripts/ci.sh relay
+
+ci-wt-gateway:
+	./.scripts/ci.sh wt-gateway
 
 ci-protocol:
 	./.scripts/ci.sh protocol
