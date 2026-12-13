@@ -22,5 +22,8 @@
 /shell.js
   Cache-Control: no-store
 
+/preview.css
+  Cache-Control: no-store
+
 /assets/*
   Cache-Control: public, max-age=31536000, immutable

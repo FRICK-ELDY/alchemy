@@ -1,6 +1,6 @@
-# Web Guest 公開入口（x015e）+ ライブ WT デモ（x015f / x0160）
+# Web Guest 公開入口（x015e）+ ライブ WT デモ（x015f / x0160）+ canvas プレビュー（x0164）
 
-静的シェルと応答ヘッダのテンプレ。x015f でブラウザ `WebTransport` 契約、x0160 で**ローカル確認用デモ Gateway**を追加。
+静的シェルと応答ヘッダのテンプレ。x015f でブラウザ `WebTransport` 契約、x0160 で**ローカル確認用デモ Gateway**、x0164 で opaque frame/snapshot の **canvas 可視化**を追加。
 
 ## 保証する / しない
 
@@ -11,7 +11,7 @@
 | 本番向け [`Caddyfile.example`](Caddyfile.example) / `_headers` は COOP `same-origin` + COEP `require-corp` | 第三者 CDN の CORP 自動付与；HSTS（Cloudflare / TLS 終端の責務） |
 | 公式 Origin 集合の**雛形**を文書化（Gateway allowlist は運営が揃える） | 雛形と Gateway 設定の自動一致検査；正規化（大小・末尾 `/`・既定ポート） |
 | 診断キーは protocol `WtCloseCode::as_str`（+ クライアントローカル `udp_unreachable`）；シェルは localhost または `?demo=1` でのみ `?diag=` / `?live=` を表示 | 独自 close code 数値体系；`connect-src` の公式ホスト固定（出荷前に運営が `https:`/`wss:` を公式 Origin へ置換）；JS/Rust 文言のバイト一致（キー一致は CI） |
-| `?live=1` + デモ bin で狭い入室（Intent / frame / snapshot）をローカル確認できる | 本番 JWKS ticket・描画・フル Moore；デモ bin の公開配置 |
+| `?live=1` + デモ bin で狭い入室し、`#live-preview` canvas に `demo-frame-1` / `demo-snap-1` ラベル帯が見える | 本番 JWKS ticket・`RenderFrame`/AEAD・WebGPU・フル Moore；デモ bin の公開配置 |
 
 ## レイアウト
 
@@ -91,9 +91,9 @@ caddy run --config client/web-guest/static/Caddyfile.live-demo.example --adapter
 http://127.0.0.1:8080/?live=1&wt=https://127.0.0.1:4433/wt&ticket=demo.local.ticket&certhash=...
 ```
 
-2. ページ本文が `Live join OK: intent sent; frame_delta + snapshot received.` になれば成功。
+2. ページ本文が `Live join OK: canvas shows frame + snapshot (opaque preview).` になり、キャンバス上段に `frame: demo-frame-1`、下段に `snapshot: demo-snap-1` が見えれば成功（x0164）。
 
-**注意:** `ticket=` を URL に載せるのはローカルデモ専用。本番シェルではメモリ内 ticket のみ。
+**注意:** `ticket=` を URL に載せるのはローカルデモ専用。本番シェルではメモリ内 ticket のみ。 opaque プレビューはデモ seed 向けで、密封 `RenderFrame` は描かない。
 
 ## 自動検証（x015f 正本）
 
@@ -104,4 +104,4 @@ cargo test --features vector-harness,live-wt live_wt_intent
 
 Rust 側の正本コピーは `alchemy_web_guest::{PublicEdgeReason, diagnose_*, encode_connect_ticket_frame, …}`（`WtCloseCode::ALL` 参照）。
 
-← [x015e](../../../.workspace/roadmap/slices/x015e-web-guest-public-edge.md) · [x015f](../../../.workspace/roadmap/slices/x015f-web-guest-live-wt.md) · [x0160](../../../.workspace/roadmap/slices/x0160-web-guest-live-demo-bin.md)
+← [x015e](../../../.workspace/roadmap/slices/x015e-web-guest-public-edge.md) · [x015f](../../../.workspace/roadmap/slices/x015f-web-guest-live-wt.md) · [x0160](../../../.workspace/roadmap/slices/x0160-web-guest-live-demo-bin.md) · [x0164](../../../.workspace/roadmap/slices/x0164-web-guest-narrow-canvas-preview.md)

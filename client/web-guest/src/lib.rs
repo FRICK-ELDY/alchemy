@@ -23,23 +23,28 @@
 //!   [`PublicEdgeReason::UdpUnreachable`]. Static CSP / cache / Origin list live under
 //!   [`static/public/`](../static/public/) (shell demo: `?diag=`).
 //!
+//! - x0164: [`canvas_preview::opaque_payload_preview`] maps opaque frame/snapshot bytes to
+//!   a canvas label + RGB (no `RenderFrame` / AEAD; shell.js paints the same contract).
+//!
 //! # Non-guarantees
 //! - Native `fetch` / `navigator.locks` browser bindings (inject [`HttpClient`] /
 //!   [`RoomTabLock`]; shell.js owns the live WT demo path).
 //! - Carriage send loop / wall-clock timer (caller polls [`LeaseRenewScheduler`] with `now`).
 //! - Re-entrant room-lock `try_acquire` while already holding (release first).
 //! - Production JWKS ticket mint in the static shell (demo ticket is operator-supplied).
-//! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host.
+//! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host, WebGPU / AEAD open.
 //! - `aud` <-> `wt_endpoint` drift UI (caller may compare strings from [`WtConnectMaterial`]).
 //! - Server T1 reimplementation (wt-gateway x0156).
 
 #![forbid(unsafe_code)]
 
+mod canvas_preview;
 mod diagnostics;
 mod lease;
 mod live_join;
 mod session_bounds;
 
+pub use canvas_preview::{opaque_payload_preview, OpaquePreview, PREVIEW_LABEL_MAX_CHARS};
 pub use diagnostics::{
     diagnose_close_name, diagnose_close_u32, diagnose_udp_unreachable, PublicEdgeReason,
 };

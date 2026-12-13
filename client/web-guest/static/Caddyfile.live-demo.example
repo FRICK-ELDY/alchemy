@@ -25,7 +25,7 @@
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 	}
 
-	@html path / /index.html /shell.js
+	@html path / /index.html /shell.js /preview.css
 	header @html Cache-Control "no-store"
 
 	@hashed path /assets/*

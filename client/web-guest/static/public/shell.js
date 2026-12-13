@@ -1,21 +1,24 @@
 /**
- * x015e public-edge shell + x015f/x0160 live WebTransport demo (CSP: external script only).
+ * x015e public-edge shell + x015f/x0160 live WT + x0164 canvas preview
+ * (CSP: external script only).
  *
  * Demo query (localhost / 127.0.0.1 / ::1, or explicit ?demo=1):
  *   ?diag=protocol_mismatch  → reload CTA (completion condition 2)
  *   ?diag=udp_unreachable    → UDP/443 unavailable message (condition 3)
  *   ?diag=auth_failed        → ticket reject copy
  *
- * Live join (x015f; localhost / demo only):
+ * Live join (x015f / x0164; localhost / demo only):
  *   ?live=1&wt=https://127.0.0.1:PORT/wt&ticket=JWT&certhash=BASE64URL_SHA256
- *   Optional: &origin=https://app.example (defaults to location.origin)
+ *   On success, #live-preview canvas shows opaque frame + snapshot bands
+ *   (same label/RGB contract as alchemy_web_guest::opaque_payload_preview).
  *
  * Machine keys match protocol WtCloseCode::as_str (plus client-local udp_unreachable).
  * Keep MESSAGES keys in lockstep with alchemy_web_guest::PublicEdgeReason::as_str
  * (CI greps keys; English copy may drift until a single generator exists).
  *
  * Trusted Types: policy name reserved for future adapters that assign to HTML/
- * script sinks. This shell only uses textContent / addEventListener (no sinks).
+ * script sinks. This shell only uses textContent / addEventListener / canvas 2D
+ * (no HTML sinks).
  */
 (function () {
   "use strict";
@@ -73,6 +76,17 @@
   var KIND_INPUT = 0x0014;
   var KIND_FRAME_DELTA = 0x0012;
   var KIND_SNAPSHOT_QUERY = 0x0015;
+  /** Keep in lockstep with alchemy_web_guest::PREVIEW_LABEL_MAX_CHARS. */
+  var PREVIEW_LABEL_MAX_CHARS = 48;
+  /**
+   * Demo seed RGB golden values (alchemy_web_guest::opaque_payload_preview).
+   * CI greps these literals — do not change without updating Rust tests.
+   * demo-frame-1 → [106, 178, 166]; demo-snap-1 → [103, 134, 90]
+   */
+  var DEMO_FRAME_RGB = [106, 178, 166];
+  var DEMO_SNAP_RGB = [103, 134, 90];
+  void DEMO_FRAME_RGB;
+  void DEMO_SNAP_RGB;
 
   function param(name) {
     try {
@@ -181,8 +195,93 @@
     return new TextEncoder().encode(str);
   }
 
+  /** Mirror alchemy_web_guest::opaque_payload_preview (label + RGB). */
+  function opaquePayloadPreview(payload) {
+    var label;
+    if (!payload || payload.length === 0) {
+      label = "(empty)";
+    } else {
+      // Mirror Rust char::is_control (keep TAB/LF); iterate code points via for…of.
+      var raw = new TextDecoder("utf-8", { fatal: false }).decode(payload);
+      var printable = "";
+      var chars = Array.from(raw);
+      var i;
+      for (i = 0; i < chars.length; i++) {
+        var ch = chars[i];
+        var c = ch.codePointAt(0);
+        var isControl =
+          (c <= 0x1f && c !== 0x09 && c !== 0x0a) ||
+          c === 0x7f ||
+          (c >= 0x80 && c <= 0x9f);
+        printable += isControl ? "\uFFFD" : ch;
+      }
+      var outChars = Array.from(printable);
+      if (outChars.length > PREVIEW_LABEL_MAX_CHARS) {
+        label = outChars.slice(0, PREVIEW_LABEL_MAX_CHARS).join("") + "\u2026";
+      } else {
+        label = printable;
+      }
+    }
+    var h = 0x811c9dc5;
+    var j;
+    for (j = 0; j < (payload ? payload.length : 0); j++) {
+      h ^= payload[j];
+      h = Math.imul(h, 0x01000193);
+    }
+    h = h >>> 0;
+    return {
+      label: label,
+      fillRgb: [
+        64 + ((h & 0xff) >>> 1),
+        64 + (((h >>> 8) & 0xff) >>> 1),
+        64 + (((h >>> 16) & 0xff) >>> 1),
+      ],
+    };
+  }
+
+  function paintLivePreview(framePayload, snapPayload) {
+    var canvas = document.getElementById("live-preview");
+    if (!canvas || !canvas.getContext) {
+      return false;
+    }
+    var ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return false;
+    }
+    canvas.hidden = false;
+    var w = canvas.width;
+    var h = canvas.height;
+    var mid = (h / 2) | 0;
+    var frame = opaquePayloadPreview(framePayload);
+    var snap = opaquePayloadPreview(snapPayload);
+    ctx.fillStyle =
+      "rgb(" +
+      frame.fillRgb[0] +
+      "," +
+      frame.fillRgb[1] +
+      "," +
+      frame.fillRgb[2] +
+      ")";
+    ctx.fillRect(0, 0, w, mid);
+    ctx.fillStyle =
+      "rgb(" +
+      snap.fillRgb[0] +
+      "," +
+      snap.fillRgb[1] +
+      "," +
+      snap.fillRgb[2] +
+      ")";
+    ctx.fillRect(0, mid, w, h - mid);
+    ctx.fillStyle = "#fff";
+    ctx.font = "16px sans-serif";
+    ctx.fillText("frame: " + frame.label, 12, 28);
+    ctx.fillText("snapshot: " + snap.label, 12, mid + 28);
+    return true;
+  }
+
   /**
    * Read frames from one stream until `wantKind` or `deadlineMs`.
+   * Resolves with payload Uint8Array on match, or null on miss/timeout.
    * Only one outstanding reader.read() — never race two reads on the same stream.
    */
   function waitForKind(reader, wantKind, deadlineMs) {
@@ -191,7 +290,7 @@
       var timer = setTimeout(function () {
         if (!done) {
           done = true;
-          resolve(false);
+          resolve(null);
         }
       }, Math.max(0, deadlineMs - Date.now()));
 
@@ -205,14 +304,14 @@
             if (chunk.done) {
               done = true;
               clearTimeout(timer);
-              resolve(false);
+              resolve(null);
               return;
             }
             var decoded = decodeSpaceFrame(new Uint8Array(chunk.value));
             if (decoded.kind === wantKind) {
               done = true;
               clearTimeout(timer);
-              resolve(true);
+              resolve(decoded.payload.slice());
               return;
             }
           }
@@ -220,7 +319,7 @@
           if (!done) {
             done = true;
             clearTimeout(timer);
-            resolve(false);
+            resolve(null);
           }
         }
       })();
@@ -300,17 +399,22 @@
         waitForKind(reader, KIND_SNAPSHOT_QUERY, deadline),
         waitForKind(dgramReader, KIND_FRAME_DELTA, deadline),
       ]);
-      var sawSnap = settled[0];
-      var sawFrame = settled[1];
+      var snapPayload = settled[0];
+      var framePayload = settled[1];
 
-      if (sawFrame && sawSnap) {
-        setStatus("Live join OK: intent sent; frame_delta + snapshot received.");
+      if (framePayload && snapPayload) {
+        var painted = paintLivePreview(framePayload, snapPayload);
+        setStatus(
+          painted
+            ? "Live join OK: canvas shows frame + snapshot (opaque preview)."
+            : "Live join OK: payloads received but canvas unavailable."
+        );
       } else {
         setStatus(
           "Live join partial (frame=" +
-            sawFrame +
+            !!framePayload +
             " snapshot=" +
-            sawSnap +
+            !!snapPayload +
             "). Host must put frame/snapshot on the room bus."
         );
       }

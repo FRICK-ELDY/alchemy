@@ -8,9 +8,12 @@
       x015e: CSP / Trusted Types / COOP/COEP are enforced by the static host
       (`_headers` / Caddyfile.example), not by a meta CSP here (meta cannot set
       Trusted Types or COOP/COEP). Keep Cache-Control: no-store on this document.
-      Scripts must be external (`shell.js`) — inline script is blocked by CSP.
+      Scripts and styles must be external (shell.js / preview.css) —
+      inline script and style elements are blocked by CSP
+      (script-src / style-src 'self').
     -->
-      <meta name="alchemy-web-guest-shell" content="x015e/x015f" />
+    <meta name="alchemy-web-guest-shell" content="x015e/x015f/x0164" />
+    <link rel="stylesheet" href="./preview.css" />
   </head>
   <body>
     <main>
@@ -18,6 +21,13 @@
       <p id="status">
         Public edge shell (x015e). Live WebTransport join: ?live=1 (localhost / demo).
       </p>
+      <canvas
+        id="live-preview"
+        width="640"
+        height="180"
+        hidden
+        aria-label="Live frame and snapshot preview"
+      ></canvas>
       <p id="diag" hidden></p>
       <p id="reload-hint" hidden>
         <button type="button" id="reload">Reload page</button>
