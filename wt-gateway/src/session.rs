@@ -76,6 +76,11 @@ impl SessionTable {
         self.by_key.get(key).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
+    /// Remove every connection for `key` and return them (x015c revoke source of truth).
+    pub fn take_connections(&mut self, key: &SessionKey) -> Vec<ConnectionId> {
+        self.by_key.remove(key).unwrap_or_default()
+    }
+
     pub fn len(&self) -> usize {
         self.by_key.values().map(|v| v.len()).sum()
     }
@@ -110,5 +115,17 @@ mod tests {
         // Fail-closed: conflict must not mutate the existing pair (no steal / rotate).
         assert_eq!(t.connections(&key), before.as_slice());
         assert_eq!(before, vec![ConnectionId(10), ConnectionId(20)]);
+    }
+
+    #[test]
+    fn take_connections_clears_key() {
+        let mut t = SessionTable::new();
+        let key = SessionKey::new("sub-a", "room-1");
+        t.try_register(key.clone(), ConnectionId(1)).unwrap();
+        t.try_register(key.clone(), ConnectionId(2)).unwrap();
+        let taken = t.take_connections(&key);
+        assert_eq!(taken, vec![ConnectionId(1), ConnectionId(2)]);
+        assert!(t.connections(&key).is_empty());
+        assert!(t.take_connections(&key).is_empty());
     }
 }

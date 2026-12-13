@@ -31,6 +31,9 @@ config :world,
   auth_access_mode: :stub,
   auth_access_stub: fn _owner, _viewer, _vis -> false end,
   auth_internal_token: "dev-internal-token",
+  # x015c: Gateway revoke notify is stubbed in ExUnit (no live Gateway HTTP).
+  gateway_notify_mode: :stub,
+  wt_gateway_internal_url: "http://127.0.0.1:7451",
   trusted_proxies: [],
   # No NIF session / zenohd in ExUnit — in-memory adapter only.
   zenoh_adapter: World.Network.Zenoh.LocalStubAdapter,

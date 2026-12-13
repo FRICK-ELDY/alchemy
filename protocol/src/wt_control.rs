@@ -57,6 +57,9 @@ pub enum WtCloseCode {
     /// x0156 Gateway **discards** such traffic without closing (design §5); Kick / hardening
     /// may choose to close later.
     PreAuthTraffic = 0x4157_0007,
+    /// world kick / deny → Gateway immediate revoke (x015c / D18). Caller must drop the
+    /// per-connection RoomBus / mTLS Session (1 WT = 1 mTLS).
+    SessionRevoked = 0x4157_0008,
 }
 
 impl WtCloseCode {
@@ -73,6 +76,7 @@ impl WtCloseCode {
             Self::ProtocolMismatch => "protocol_mismatch",
             Self::SessionConflict => "session_conflict",
             Self::PreAuthTraffic => "pre_auth_traffic",
+            Self::SessionRevoked => "session_revoked",
         }
     }
 
@@ -85,6 +89,7 @@ impl WtCloseCode {
             x if x == Self::ProtocolMismatch as u32 => Some(Self::ProtocolMismatch),
             x if x == Self::SessionConflict as u32 => Some(Self::SessionConflict),
             x if x == Self::PreAuthTraffic as u32 => Some(Self::PreAuthTraffic),
+            x if x == Self::SessionRevoked as u32 => Some(Self::SessionRevoked),
             _ => None,
         }
     }
@@ -271,6 +276,15 @@ mod tests {
         assert_eq!(
             WtCloseCode::from_u32(WtCloseCode::SessionConflict.as_u32()),
             Some(WtCloseCode::SessionConflict)
+        );
+    }
+
+    #[test]
+    fn session_revoked_close_code_name() {
+        assert_eq!(WtCloseCode::SessionRevoked.as_str(), "session_revoked");
+        assert_eq!(
+            WtCloseCode::from_u32(WtCloseCode::SessionRevoked.as_u32()),
+            Some(WtCloseCode::SessionRevoked)
         );
     }
 }

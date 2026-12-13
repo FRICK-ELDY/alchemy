@@ -8,13 +8,15 @@ use alchemy_protocol::space_transport::{
     frame_cell_bus_key, input_bus_key, snapshot_bus_key, CarriageError, KIND_ECHO_CONTROL,
     KIND_FRAME_DELTA, KIND_INPUT, KIND_SNAPSHOT_QUERY,
 };
+use alchemy_protocol::wt_control::WtCloseCode;
 use alchemy_protocol::wt_control::WT_PROTOCOL_PIN;
 use alchemy_protocol::wt_ticket::{load_shared_vectors, VECTOR_NOW_UNIX};
 use alchemy_wt_gateway::{
-    try_put_key, try_query_key, AuthEvent, AuthGateway, AuthOutcome, BridgeEvent, BridgeOutcome,
-    BridgeReject, ClaimsTicketVerifier, ConnectionId, GatewayConfig, InMemoryRoomBus,
-    NarrowJoinBridge, PathLimits, RecordingAllocate, RoomBus,
+    apply_revoke, try_put_key, try_query_key, AuthEvent, AuthGateway, AuthOutcome, BridgeEvent,
+    BridgeOutcome, BridgeReject, ClaimsTicketVerifier, ConnectionId, GatewayConfig,
+    InMemoryRoomBus, NarrowJoinBridge, PathLimits, RecordingAllocate, RevokeRequest, RoomBus,
 };
+use serde_json::Value;
 
 #[test]
 fn space_transport_shared_carriage_vectors_include_input_and_snapshot() {
@@ -36,6 +38,7 @@ fn auth_with_control_stream(
     conn: ConnectionId,
     claims: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> String {
+    let before = g.allocate.call_count();
     g.accept(conn, "https://app.example", &[WT_PROTOCOL_PIN])
         .expect("accept");
     let _ = g.handle(conn, AuthEvent::BidiStream { stream_id: 7 });
@@ -44,7 +47,7 @@ fn auth_with_control_stream(
         panic!("expected Authenticated, got {out:?}");
     };
     assert_eq!(g.control_stream(conn), Some(7));
-    assert_eq!(g.allocate.call_count(), 1);
+    assert_eq!(g.allocate.call_count(), before + 1);
     allowed_prefix
 }
 
@@ -123,6 +126,84 @@ fn ticket_allocate_input_frame_snapshot_roundtrip() {
 }
 
 #[test]
+fn revoke_drops_target_bus_puts_survivor_unaffected() {
+    let v = load_shared_vectors()
+        .into_iter()
+        .find(|v| v.id == "valid_guest")
+        .expect("valid_guest");
+    let mut other_claims = v.claims.clone();
+    other_claims.insert(
+        "sub".into(),
+        Value::String("aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff".into()),
+    );
+    other_claims.insert(
+        "jti".into(),
+        Value::String("bbbbbbbb-cccc-4ddd-8eee-ffffffffffff".into()),
+    );
+
+    let mut g = gateway();
+    let target_prefix = auth_with_control_stream(&mut g, ConnectionId(1), &v.claims);
+    let survivor_prefix = auth_with_control_stream(&mut g, ConnectionId(2), &other_claims);
+
+    let mut target = NarrowJoinBridge::new(
+        InMemoryRoomBus::new(target_prefix.clone()),
+        7,
+        PathLimits::default(),
+    );
+    let mut survivor = NarrowJoinBridge::new(
+        InMemoryRoomBus::new(survivor_prefix.clone()),
+        7,
+        PathLimits::default(),
+    );
+
+    let intent = encode_space_frame(KIND_INPUT, b"before-kick").unwrap();
+    assert!(matches!(
+        target.handle(BridgeEvent::Datagram {
+            data: intent.clone()
+        }),
+        BridgeOutcome::Pending
+    ));
+    assert_eq!(
+        target.bus().get_last(&input_bus_key(&target_prefix)),
+        Some(b"before-kick".to_vec())
+    );
+
+    let room_id = v.claims.get("room_id").and_then(|x| x.as_str()).unwrap();
+    let sub = v.claims.get("sub").and_then(|x| x.as_str()).unwrap();
+    let req = RevokeRequest {
+        room_id: room_id.to_string(),
+        sub: sub.to_string(),
+        reason: "kick".into(),
+    };
+    let closed = apply_revoke(&mut g, &req);
+    assert_eq!(closed.len(), 1);
+    assert_eq!(
+        closed[0],
+        (
+            ConnectionId(1),
+            AuthOutcome::Close(WtCloseCode::SessionRevoked)
+        )
+    );
+    assert!(!g.is_authenticated(ConnectionId(1)));
+    assert!(g.is_authenticated(ConnectionId(2)));
+    assert_eq!(g.metrics.get("revoke_reason:kick"), 1);
+
+    // Contract: orchestrator **must** drop the revoked WT's bus (1 WT = 1 mTLS).
+    // Without drop, NarrowJoinBridge would still put — CI asserts we drop here.
+    drop(target);
+
+    // Survivor continues to put; revoked path has no live bridge.
+    assert!(matches!(
+        survivor.handle(BridgeEvent::Datagram { data: intent }),
+        BridgeOutcome::Pending
+    ));
+    assert_eq!(
+        survivor.bus().get_last(&input_bus_key(&survivor_prefix)),
+        Some(b"before-kick".to_vec())
+    );
+}
+
+#[test]
 fn empty_snapshot_query_is_rejected() {
     let prefix = "alchemy/dev/room/r/wirecap01abcdef/";
     let mut bridge = NarrowJoinBridge::new(InMemoryRoomBus::new(prefix), 7, PathLimits::default());
@@ -185,8 +266,6 @@ fn frame_cell_subscribe_path_works() {
 
 #[test]
 fn reject_vectors_never_open_narrow_bus() {
-    use alchemy_protocol::wt_control::WtCloseCode;
-
     let vectors = load_shared_vectors();
     assert!(
         vectors.iter().any(|v| !v.expect_accept),

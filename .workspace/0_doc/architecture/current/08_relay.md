@@ -33,6 +33,7 @@ flowchart TB
     wtGw -->|"POST /v1/wt/allocate<br/>CSR + WT ticket (x0157)"| relayAgent
     relayAgent -->|"短命 guest mTLS"| wtGw
     wtGw -->|"1 WT = 1 mTLS · loopback"| zenohd
+    world -->|"revoke(room_id,sub) x015c"| wtGw
 ```
 
 `relay-server/` にアプリソースはほぼ無く、**zenohd の JSON5**（`config.json5` / `config.wan.json5` 等）と scripts。  
@@ -83,14 +84,15 @@ flowchart LR
 
 ---
 
-## `wt-gateway/` 内部（x0156 / x0158 / x015a / x015b）
+## `wt-gateway/` 内部（x0156 / x0158 / x015a / x015b / x015c）
 
 ```
 wt-gateway/
 ├── src/
 │   ├── lib.rs
-│   ├── auth.rs         # 1-RTT 状態機械・pre-auth discard・HeartbeatMiss（x015b）
-│   ├── session.rs      # T1 (sub, room_id) ≤ 2・fail-closed（最古置換なし）
+│   ├── auth.rs         # 1-RTT 状態機械・pre-auth discard・HeartbeatMiss（x015b）・revoke（x015c）
+│   ├── session.rs      # T1 (sub, room_id) ≤ 2・fail-closed（最古置換なし）・take_connections
+│   ├── revoke.rs       # world S2S RevokeRequest / apply_revoke（x015c）
 │   ├── ticket.rs       # claim / JWKS 検証
 │   ├── allocate.rs     # allocate ゲート（認証後のみ）
 │   ├── http_allocate.rs# POST /v1/wt/allocate + CSR (OpenSSL)
@@ -108,5 +110,5 @@ wt-gateway/
     └── narrow_join_harness.rs
 ```
 
-**保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；認証後は案 A′ allocate のうえ **prefix 内のみ** Echo（[`space_transport`](07_protocol.md) で control Stream と Datagram を分離；単一 Reliable 寄せなし；kind→carriage 共有ベクタは [`testdata/space_transport/vectors.json`](../../../../protocol/testdata/space_transport/vectors.json)、コピー禁止）；**狭い本番キー**（`KIND_INPUT`→`…/input` put、`…/frame` または 1 cell の sub→`KIND_FRAME_DELTA`、`KIND_SNAPSHOT_QUERY`→`…/snapshot` query）を [`NarrowJoinBridge`](../../../../wt-gateway/src/join.rs) ハーネスで往復；`PathLimits` は protocol 正本（経路交渉値；harness Default は契約ではない）；他 `room_id` / `wire_cap` への中継拒否；host generation 変化で WT を切らない；Origin 許可リスト；Cookie WT 認証なし；**zenohd 同居・CDN 不可**；T1 は 3 本目 `session_conflict` で既存 2 本を維持し、**最古置換なし**；認証済み `HeartbeatMiss` は当該 conn のスロットのみ解放（x015b）。CI の自動検証は ticket→allocate ゲート→`InMemoryRoomBus` Echo / narrow join と `HttpWtAllocate`／`bind_zenoh_echo` API；同居 zenohd への成功 open は env 付き ignored スモーク（Compose 任意）。  
-**非保証**: ライブ `wtransport` 待受、ブラウザ E2E、`ZenohRoomBus` の push subscribe（`poll_inbound` は空；CI 緑は `InMemoryRoomBus`）、space-frame 64 KiB 超、フル Moore / 音声 / 編集本線、リース更新（x015d）。
+**保証**: 制御 Stream の ticket フレーム（[`wt_control`](07_protocol.md)）検証成功と T1 登録まで allocate を呼ばない；偽 aud / 欠落 / 期限切れは protocol 共有ベクタで否定（`vector-harness` の claim 注入はテスト専用；本番経路は Stream→JWT）；認証前 Datagram / 他 Stream は **破棄のみ**（close しない）；P2 `allowed_prefix`；認証後は案 A′ allocate のうえ **prefix 内のみ** Echo（[`space_transport`](07_protocol.md) で control Stream と Datagram を分離；単一 Reliable 寄せなし；kind→carriage 共有ベクタは [`testdata/space_transport/vectors.json`](../../../../protocol/testdata/space_transport/vectors.json)、コピー禁止）；**狭い本番キー**（`KIND_INPUT`→`…/input` put、`…/frame` または 1 cell の sub→`KIND_FRAME_DELTA`、`KIND_SNAPSHOT_QUERY`→`…/snapshot` query）を [`NarrowJoinBridge`](../../../../wt-gateway/src/join.rs) ハーネスで往復；`PathLimits` は protocol 正本（経路交渉値；harness Default は契約ではない）；他 `room_id` / `wire_cap` への中継拒否；host generation 変化で WT を切らない；Origin 許可リスト；Cookie WT 認証なし；**zenohd 同居・CDN 不可**；T1 は 3 本目 `session_conflict` で既存 2 本を維持し、**最古置換なし**；認証済み `HeartbeatMiss` は当該 conn のスロットのみ解放（x015b）；**kick/deny revoke（x015c）** は `(sub, room_id)` SessionTable のみを `session_revoked` で閉じ、呼び出し側が当該 RoomBus/mTLS を drop（非対象キーは非巻き込み；メトリクスに revoke 理由）。CI の自動検証は ticket→allocate ゲート→`InMemoryRoomBus` Echo / narrow join / revoke と `HttpWtAllocate`／`bind_zenoh_echo` API；同居 zenohd への成功 open は env 付き ignored スモーク（Compose 任意）。  
+**非保証**: ライブ `wtransport` 待受、world revoke 用 HTTP listener のプロセス結線、ブラウザ E2E、`ZenohRoomBus` の push subscribe（`poll_inbound` は空；CI 緑は `InMemoryRoomBus`）、space-frame 64 KiB 超、フル Moore / 音声 / 編集本線、リース更新（x015d）。

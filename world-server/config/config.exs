@@ -45,6 +45,13 @@ config :world,
   wt_endpoint: "https://127.0.0.1:4433/wt",
   wt_ticket_ttl_seconds: 300,
   wt_ticket_renewable_seconds: 28_800,
+  # x015c: world → WT Gateway internal revoke (separate from WT `aud` URI).
+  # Dev default is loopback (notify still fires; silent miss if no listener).
+  # Override with WORLD_WT_GATEWAY_INTERNAL_URL. Set gateway_notify_mode: :noop to
+  # disable. Token: WORLD_WT_GATEWAY_INTERNAL_TOKEN (else auth_internal_token —
+  # wider blast radius if leaked; prefer a dedicated Gateway token in prod).
+  wt_gateway_internal_url: "http://127.0.0.1:7451",
+  gateway_notify_mode: :http,
   room_token_private_key_path: "priv/room_jwt_private.pem",
   room_token_generate_key_on_startup: true,
   # Must match alchemy-protocol `PROTOCOL_PIN` (ManifestSeal hash input · x0039 / x004e).

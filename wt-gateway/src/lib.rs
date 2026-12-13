@@ -10,6 +10,9 @@
 //!   [`WtCloseCode::SessionConflict`] without touching existing sessions (no oldest
 //!   replacement). Authenticated [`AuthEvent::HeartbeatMiss`] frees that connection's
 //!   T1 slot the same way as transport disconnect.
+//! - Kick / deny ([`AuthGateway::revoke`], x015c / D18): `(sub, room_id)` SessionTable is
+//!   the sole close set → [`WtCloseCode::SessionRevoked`]; caller drops that WT's RoomBus
+//!   / mTLS. Other keys are untouched.
 //! - Pre-auth datagrams / non-control streams are **not processed** (discarded).
 //! - Origin allowlist + auth deadline + frame size limits close the connection.
 //! - Cookie-based WT auth is not implemented.
@@ -28,6 +31,8 @@
 //! - Browser `navigator.locks` bindings (client [`alchemy-web-guest`] x015b owns UX).
 //! - Full Moore Interest, voice, edit bus; browser E2E.
 //! - Lease renewal ([x015d](../.workspace/roadmap/slices/x015d-web-guest-lease-renewal.md)).
+//! - Live HTTP listener for world revoke (request shape is [`revoke::RevokeRequest`];
+//!   wire when a Gateway process exists).
 
 #![forbid(unsafe_code)]
 
@@ -40,6 +45,7 @@ mod http_allocate;
 mod join;
 mod metrics;
 mod origin;
+mod revoke;
 mod room_bus;
 mod session;
 mod ticket;
@@ -56,6 +62,7 @@ pub use http_allocate::{HttpAllocateError, HttpWtAllocate};
 pub use join::{try_query_key, NarrowJoinBridge};
 pub use metrics::AuthMetrics;
 pub use origin::OriginAllowlist;
+pub use revoke::{apply_revoke, RevokeRequest};
 pub use room_bus::{BusError, InMemoryRoomBus, RoomBus, SubscriptionId, ZenohRoomBus};
 pub use session::{
     ConnectionId, SessionConflict, SessionKey, SessionTable, MAX_SESSIONS_PER_SUB_ROOM,

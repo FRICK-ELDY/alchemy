@@ -419,6 +419,35 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
         AuthOutcome::Pending
     }
 
+    /// world kick / deny → immediate close of every WT for `(sub, room_id)` (x015c / D18).
+    ///
+    /// Single disconnect authority is [`SessionTable`]: only connections **registered** under
+    /// that key (post T1 / auth) are closed. Pre-auth WT (ticket not finished) are not in the
+    /// table and are **not** closed here. Other `(sub, room_id)` pairs are untouched.
+    ///
+    /// Returns `(ConnectionId, AuthOutcome::Close(SessionRevoked))` for each closed WT.
+    /// Callers **must** drop the per-conn RoomBus / mTLS Session for those ids (1 WT = 1 mTLS).
+    pub fn revoke(&mut self, room_id: &str, sub: &str) -> Vec<(ConnectionId, AuthOutcome)> {
+        let key = SessionKey::new(sub, room_id);
+        // Take under the key so a concurrent try_register cannot race into this set mid-loop.
+        let conns = self.sessions.take_connections(&key);
+        if conns.is_empty() {
+            self.metrics.incr("revoke_no_match");
+            return Vec::new();
+        }
+        self.metrics.incr("revoke");
+        let mut out = Vec::with_capacity(conns.len());
+        for conn in conns {
+            if !self.conns.contains_key(&conn) {
+                self.metrics.incr("revoke_orphan_slot");
+                continue;
+            }
+            // close_conn also unregister's session_key (already taken → no-op).
+            out.push((conn, self.close_conn(conn, WtCloseCode::SessionRevoked)));
+        }
+        out
+    }
+
     pub fn is_authenticated(&self, conn: ConnectionId) -> bool {
         self.conns
             .get(&conn)

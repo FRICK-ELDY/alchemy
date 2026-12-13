@@ -88,8 +88,8 @@ Token **応答 JSON**（JWT 外・同梱）: `wire_cap`（ルーティング）�
 | POST | `/api/v1/rooms/:room_id/handover` | Bearer（auth JWT） | Handover stage A（candidate 記録・prior host 維持 / null → dormant・x00a1 / #445） |
 | POST | `/api/v1/rooms/:room_id/handover/accept` | Bearer（auth JWT） | Handover stage B（candidate accept CAS → claimed dormant・x00a1 / #308 / #445） |
 | POST | `/api/v1/rooms/:room_id/takeover` | Bearer（auth JWT） | Manual Takeover CAS（dormant / lease 切れ・x0080；minor × 成人レーティングは 403 `content_rating_forbidden`・x0146） |
-| POST | `/api/v1/rooms/:room_id/kick` | Bearer（auth JWT）+ owner | 対象 sub を `denied_subs` に追加 + key epoch bump（1 CAS・既 deny は idempotent・x0105） |
-| PUT | `/api/v1/rooms/:room_id/denied` | Bearer（auth JWT）+ owner | `denied_subs` 絶対置換（追加時は同 CAS rotate・縮小は epoch-CAS・x0105） |
+| POST | `/api/v1/rooms/:room_id/kick` | Bearer（auth JWT）+ owner | 対象 sub を `denied_subs` に追加 + key epoch bump（1 CAS・既 deny は idempotent・x0105）；成功後 `GatewayNotify.revoke`（x015c・best-effort・async HTTP） |
+| PUT | `/api/v1/rooms/:room_id/denied` | Bearer（auth JWT）+ owner | `denied_subs` 絶対置換（追加時は同 CAS rotate・縮小は epoch-CAS・x0105）；成功後各 denied sub へ `GatewayNotify.revoke`（x015c） |
 | POST | `/api/v1/rooms/:room_id/room_key/rotate` | Bearer（auth JWT）+ owner | Room key epoch bump（手動 revoke・対象なし・x00a0） |
 | POST | `/internal/v1/relation_changed` | internal token | auth friendship/follow revoke → social Room ローテ（x00a0 / **x00d7**: `event_id` は **rotate 成功後** に記録・冪等 + `affected_owner_subs`；503/途中失敗は未記録のまま再送可） |
 | POST | `/api/v1/rooms/:room_id/host_keys` | Bearer（**host Room Token**）+ PoP（x0081） | HostAttestation 発行（`host_pub` base64url・`host_generation`・x0025 / x003a） |
@@ -105,6 +105,8 @@ Token **応答 JSON**（JWT 外・同梱）: `wire_cap`（ルーティング）�
 | GET | `/api/v1/rooms/:room_id/place_hashes` | Bearer（**PlaceRead**） | seal 時固定の scene blake3s（x006b） |
 
 host-token / PlaceRead 系は x0084 で操作別 rate limit（超過は **429** + `retry-after`）。
+
+**Web Gateway revoke（x015c）:** 内部 HTTP 基点は `WORLD_WT_GATEWAY_INTERNAL_URL`（WT `aud` とは別；未設定時の compile 既定は loopback）。listener が無いと警告ログで黙失敗し kick は 200。`:noop` で無効化可。任意 `WORLD_WT_GATEWAY_INTERNAL_TOKEN`（未設定時は `AUTH_INTERNAL_TOKEN` フォールバック；prod では専用 token 推奨）。Gateway 側 listener＋token 検証の結線は別途。
 
 ## 永続（x0028）
 

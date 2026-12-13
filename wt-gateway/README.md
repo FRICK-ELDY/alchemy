@@ -1,6 +1,6 @@
-# alchemy-wt-gateway (x0156 / x0158 / x015a / x015b)
+# alchemy-wt-gateway (x0156 / x0158 / x015a / x015b / x015c)
 
-WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, **narrow join** (`input` / `frame` / `snapshot`), and **T1 / HB miss** cleanup (no oldest replacement).
+WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, **narrow join** (`input` / `frame` / `snapshot`), **T1 / HB miss** cleanup (no oldest replacement), and **kick revoke** (`session_revoked`).
 
 ## Deployment (D3d) — required
 
@@ -20,6 +20,8 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 - Control framing / close codes / P2 prefix via [`alchemy_protocol::wt_control`](../protocol/src/wt_control.rs)
 - T1 fail-closed: `(sub, room_id)` ≤ 2; third → `session_conflict` (existing two kept; **no** oldest replace)
 - Authenticated `HeartbeatMiss` frees that connection's T1 slot only (x015b)
+- Kick / deny revoke (x015c): `(sub, room_id)` SessionTable → close with `session_revoked`;
+  caller drops that WT's RoomBus / mTLS; non-matching sessions untouched
 - Pre-auth datagrams / extra streams discarded (not processed, not buffered)
 - After auth: `RecordingAllocate` or HTTP `POST {RELAY_WT_ALLOCATE_URL}/v1/wt/allocate` (CSR via
   OpenSSL CLI) → optional mTLS open to zenohd
@@ -35,6 +37,7 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 - Live `wtransport` server binary / browser E2E
 - CDN edge / remote PoP deployment
 - Full Moore Interest, voice, edit bus; lease renewal (x015d)
+- Live HTTP listener for world `POST …/revoke` (request shape is ready; wire with process)
 
 ## Environment
 
