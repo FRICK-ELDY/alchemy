@@ -1,5 +1,5 @@
 /**
- * x015e public-edge shell + x015f live WebTransport demo (CSP: external script only).
+ * x015e public-edge shell + x015f/x0160 live WebTransport demo (CSP: external script only).
  *
  * Demo query (localhost / 127.0.0.1 / ::1, or explicit ?demo=1):
  *   ?diag=protocol_mismatch  → reload CTA (completion condition 2)
@@ -214,6 +214,10 @@
       });
       await transport.ready;
     } catch (err) {
+      setStatus(
+        "WebTransport connect failed (UDP/443 or cert hash). See console. " +
+          String(err && err.message ? err.message : err)
+      );
       showDiag("udp_unreachable");
       return;
     }
@@ -224,13 +228,15 @@
       var reader = stream.readable.getReader();
       var ticketFrame = encodeSpaceFrame(KIND_AUTH_TICKET, utf8Bytes(ticket));
       await writer.write(ticketFrame);
+      setStatus("Ticket sent; waiting for auth…");
       // Wait briefly for Gateway auth before Intent / snapshot (pre-auth Datagram is discarded).
       await new Promise(function (resolve) {
-        setTimeout(resolve, 100);
+        setTimeout(resolve, 200);
       });
 
       var intent = encodeSpaceFrame(KIND_INPUT, utf8Bytes("browser-intent-1"));
       await transport.datagrams.writable.getWriter().write(intent);
+      setStatus("Intent sent; requesting snapshot…");
 
       var snap = encodeSpaceFrame(KIND_SNAPSHOT_QUERY, new Uint8Array(0));
       await writer.write(snap);

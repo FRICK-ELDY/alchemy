@@ -1,0 +1,33 @@
+# x0160 — local browser live-join demo host (loopback only).
+# Same headers as Caddyfile.example except COEP is relaxed so cross-port
+# WebTransport to the demo Gateway is not blocked by require-corp.
+#
+# Repo root:
+#   caddy run --config client/web-guest/static/Caddyfile.live-demo.example --adapter caddyfile
+#
+# Pair with:
+#   cd wt-gateway && cargo run --features live-wt --bin alchemy-wt-gateway-demo
+
+{
+	admin off
+}
+
+:8080 {
+	root * ./client/web-guest/static/public
+	file_server
+
+	header {
+		Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; font-src 'self'; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https: http: wss:; worker-src 'self'; require-trusted-types-for 'script'; trusted-types alchemy-web-guest"
+		Cross-Origin-Opener-Policy same-origin
+		# Live demo: omit COEP require-corp (production public/_headers keeps it).
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+
+	@html path / /index.html /shell.js
+	header @html Cache-Control "no-store"
+
+	@hashed path /assets/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+}

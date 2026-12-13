@@ -9,6 +9,11 @@ description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join + optional 
 name = "alchemy_wt_gateway"
 path = "src/lib.rs"
 
+[[bin]]
+name = "alchemy-wt-gateway-demo"
+path = "src/bin/alchemy-wt-gateway-demo.rs"
+required-features = ["live-wt"]
+
 [features]
 default = []
 # Enables claim-map injection (`complete_with_claims`) for protocol shared-vector harness.
