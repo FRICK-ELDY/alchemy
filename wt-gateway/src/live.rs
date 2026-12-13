@@ -63,7 +63,11 @@ pub fn offered_protocols_from_headers(headers: &HashMap<String, String>) -> Vec<
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
     raw.split(',')
-        .map(|s| s.trim().to_string())
+        .map(|s| {
+            let s = s.trim();
+            // Chrome sends structured-field quoted tokens: `"alchemy-wt/1"`.
+            s.trim_matches('"').trim().to_string()
+        })
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -457,4 +461,19 @@ pub fn memory_bus_factory(
     store: std::sync::Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>,
 ) -> impl FnOnce(&str) -> InMemoryRoomBus {
     move |prefix: &str| InMemoryRoomBus::with_shared_store(prefix.to_string(), store)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alchemy_protocol::wt_control::WT_PROTOCOL_PIN;
+    use std::collections::HashMap;
+
+    #[test]
+    fn chrome_quoted_wt_available_protocols_strips_quotes() {
+        let mut h = HashMap::new();
+        h.insert("wt-available-protocols".into(), "\"alchemy-wt/1\"".into());
+        let offered = offered_protocols_from_headers(&h);
+        assert_eq!(offered, vec![WT_PROTOCOL_PIN]);
+    }
 }
