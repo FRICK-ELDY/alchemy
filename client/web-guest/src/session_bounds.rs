@@ -187,10 +187,7 @@ impl RoomTabLock for InMemoryRoomLocks {
 }
 
 /// After a Waiting outcome, poll until Granted (test / single-process wait).
-pub fn poll_wait_acquire(
-    locks: &mut InMemoryRoomLocks,
-    room_id: &str,
-) -> LockAcquireOutcome {
+pub fn poll_wait_acquire(locks: &mut InMemoryRoomLocks, room_id: &str) -> LockAcquireOutcome {
     if locks.is_held(&room_lock_name(room_id)) {
         LockAcquireOutcome::Waiting
     } else {
