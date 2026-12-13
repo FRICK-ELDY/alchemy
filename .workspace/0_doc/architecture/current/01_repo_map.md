@@ -10,7 +10,7 @@
 |:---|:---|:---|
 | `protocol/` | Protobuf・Rust ワイヤクレート・Port 用バイナリ | Apache-2.0 |
 | `relay-server/` | zenohd 用設定 | Apache-2.0 |
-| `relay-agent/` | Allocation Token 検証・短命 mTLS 証明書発行 | Apache-2.0 |
+| `relay-agent/` | Allocation Token / WT ticket（案 A′・x0157）検証・短命 mTLS 証明書発行 | Apache-2.0 |
 | `wt-gateway/` | WebTransport Gateway 認証骨格（1-RTT ticket・T1・P2 prefix・x0156） | Apache-2.0 |
 | `auth-server/` | 認証・社交・JWKS | MPL-2.0 |
 | `assets-server/` | CAS・Drive・VCS・SpawnTicket | MPL-2.0 |
@@ -25,6 +25,7 @@
 flowchart LR
     proto["protocol/"] -->|"Cargo path"| client["client/"]
     proto -->|"Cargo path"| wtGw["wt-gateway/"]
+    proto -->|"Cargo path"| relayAgent["relay-agent/"]
     shared["shared/"] -->|"mix path"| auth["auth-server/"]
     shared -->|"mix path"| assets["assets-server/"]
     shared -->|"mix path"| world["world-server/"]

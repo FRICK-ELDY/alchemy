@@ -1,6 +1,8 @@
 //! Allocate gate: **must not** run before ticket verify + T1 accept (x0156).
 //!
-//! Real CSR + ticket → relay-agent signing is [x0157](../../.workspace/roadmap/slices/x0157-relay-wt-ticket-allocate.md).
+//! Production HTTP: Gateway → relay-agent `POST /v1/wt/allocate` (CSR + WT ticket;
+//! [x0157](../../.workspace/roadmap/slices/x0157-relay-wt-ticket-allocate.md)). This module is
+//! the in-process gate / test double; live HTTP client wiring lands with [x0158](../../.workspace/roadmap/slices/x0158-wt-gateway-zenoh-echo.md).
 
 use crate::ticket::VerifiedTicket;
 

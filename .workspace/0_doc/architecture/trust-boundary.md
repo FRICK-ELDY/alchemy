@@ -51,7 +51,7 @@ flowchart TB
 
 ## Web Guest / WebTransport Gateway（設計方針）
 
-> **実装状態**: **x0155** で world が guest `/tokens` に WT ticket（`aud` = Gateway URI）+ `wt_endpoint` を発行。claim ベクタは [`protocol/testdata/wt_ticket/`](../../../protocol/testdata/wt_ticket/)。**x0156** で [`wt-gateway/`](../../../wt-gateway/) が 1-RTT 認証骨格（制御フレーム [`wt_control`](../../../protocol/src/wt_control.rs)・T1・P2 prefix・認証前 discard・allocate ゲート）。relay-agent 案 A′ allocate（x0157）と Zenoh Echo（x0158）は未実装。方針メモ: [`../../roadmap/memo/web-guest-transport-auth-design.md`](../../roadmap/memo/web-guest-transport-auth-design.md)。分割: [`../../roadmap/memo/web-guest-slice-plan.md`](../../roadmap/memo/web-guest-slice-plan.md)。
+> **実装状態**: **x0155** で world が guest `/tokens` に WT ticket（`aud` = Gateway URI）+ `wt_endpoint` を発行。claim ベクタは [`protocol/testdata/wt_ticket/`](../../../protocol/testdata/wt_ticket/)。**x0156** で [`wt-gateway/`](../../../wt-gateway/) が 1-RTT 認証骨格（制御フレーム [`wt_control`](../../../protocol/src/wt_control.rs)・T1・P2 prefix・認証前 discard・allocate ゲート）。**x0157** で [`relay-agent/`](../../../relay-agent/) が案 A′ `POST /v1/wt/allocate`（CSR + WT ticket → world JWKS + protocol claim 検証 → 拠点 CA 署名；無 ticket 拒否；CN=`alchemy-guest` + Subject `UID`/`serialNumber`）。Zenoh Echo（x0158）は未実装。方針メモ: [`../../roadmap/memo/web-guest-transport-auth-design.md`](../../roadmap/memo/web-guest-transport-auth-design.md)。分割: [`../../roadmap/memo/web-guest-slice-plan.md`](../../roadmap/memo/web-guest-slice-plan.md)。
 
 ブラウザ Guest は zenohd へ直接 mTLS しない。代わりに **WebTransport Gateway**（当面は公式またはワールド運営者の**強信頼**ノードのみ。**zenohd と同居**し CDN エッジには置かない）が第1壁を代行する。
 
@@ -66,7 +66,7 @@ flowchart TB
 | 層 | Web Guest 経路での役割 |
 |:---|:---|
 | **Gateway（準信頼エッジ）** | world 発行 WT ticket（`aud` = 当該 Gateway URI）を **1-RTT（制御 Stream）既定**で検証し、guest mTLS 秘密鍵をプロセス内で保持して zenohd へ接続する。**1 WT = 1 mTLS = 1 部屋 `allowed_prefix`**。ciphertext 中継。User JWT / Room Token / `room_key` / session 秘密鍵は扱わない |
-| **relay-agent（allocate・案 A′）** | Gateway は **CSR と WT ticket を同梱**して渡す。relay-agent が world JWKS で ticket を検証し `room_id` / `wire_cap` / `role` / `aud` を確認してから **拠点 CA** で短命 guest cert を署名する。**無 ticket の CSR には署名しない** → Gateway の allocate 特権は「有効な ticket 1 枚分」に閉じる。**Web の署名実行点は agent** |
+| **relay-agent（allocate・案 A′）** | Gateway は **`POST /v1/wt/allocate`** に CSR と WT ticket（＋ binding `room_id`/`wire_cap`）を同梱して渡す。relay-agent が world JWKS で ticket を検証し protocol claim（`room_id` / `wire_cap` / `role` / `aud`）と要求の一致を確認してから **拠点 CA** で短命 guest cert を署名する。**無 ticket / 改ざん / 他 `room_id` では署名しない**。role CN は WAN ACL 互換の `alchemy-guest`；`sub`（とあれば `spk_hash`）は Subject `UID` / `serialNumber` と応答・監査ログ（`ticket_jti`）へ。ネイティブ Allocation `POST /v1/allocate` は別維持（Web 経路の抜け穴にしない）。**Web の署名実行点は agent**（D4d: 部屋権威≠輸送 CA） |
 | **第1壁（zenohd）** | 従来どおり JWT 非解釈。Gateway が出した guest CN + ACL |
 | **第2壁（wasm）** | Room AEAD + session / host 署名。平文と鍵はブラウザ側 |
 | **ワイヤ正本** | WT ticket claim・制御フレーム・kind／`protocols` の定義とテストベクタは **`protocol/`**（Web 専用方言禁止） |

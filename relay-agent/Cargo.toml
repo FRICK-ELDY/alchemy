@@ -3,7 +3,7 @@ name = "alchemy-relay-agent"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Relay Agent: Allocation Token → short-lived mTLS client certs (x004e / x0068 / x0088)"
+description = "Relay Agent: Allocation / WT ticket → short-lived mTLS client certs (x004e / x0068 / x0088 / x0157)"
 
 [lib]
 name = "alchemy_relay_agent"
@@ -14,6 +14,8 @@ name = "alchemy-relay-agent"
 path = "src/main.rs"
 
 [dependencies]
+# Monorepo path (same pattern as wt-gateway x0156): WT claim contract + shared vectors.
+alchemy-protocol = { path = "../protocol" }
 anyhow = "1"
 env_logger = "0.11"
 jsonwebtoken = "9"

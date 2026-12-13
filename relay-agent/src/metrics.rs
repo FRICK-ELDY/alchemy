@@ -23,6 +23,8 @@ pub struct RelayMetrics {
     allocate_errors_total: AtomicU64,
     allocate_throttled_sub: AtomicU64,
     allocate_throttled_ip: AtomicU64,
+    wt_allocate_total: AtomicU64,
+    wt_allocate_errors_total: AtomicU64,
 }
 
 impl RelayMetrics {
@@ -32,6 +34,15 @@ impl RelayMetrics {
 
     pub fn inc_allocate_err(&self) {
         self.allocate_errors_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_wt_allocate_ok(&self) {
+        self.wt_allocate_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_wt_allocate_err(&self) {
+        self.wt_allocate_errors_total
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn inc_allocate_throttled(&self, axis: ThroughputAxis) {
@@ -46,7 +57,7 @@ impl RelayMetrics {
     }
 
     pub fn render_prometheus(&self) -> String {
-        let mut out = String::with_capacity(512);
+        let mut out = String::with_capacity(768);
         out.push_str("# HELP alchemy_relay_allocate_total Allocate successes\n");
         out.push_str("# TYPE alchemy_relay_allocate_total counter\n");
         out.push_str(&format!(
@@ -72,6 +83,22 @@ impl RelayMetrics {
         out.push_str(&format!(
             "alchemy_relay_allocate_throttled_total{{axis=\"ip\"}} {}\n",
             self.allocate_throttled_ip.load(Ordering::Relaxed)
+        ));
+        out.push_str(
+            "# HELP alchemy_relay_wt_allocate_total WT ticket allocate successes (x0157; ticket_jti only in logs)\n",
+        );
+        out.push_str("# TYPE alchemy_relay_wt_allocate_total counter\n");
+        out.push_str(&format!(
+            "alchemy_relay_wt_allocate_total {}\n",
+            self.wt_allocate_total.load(Ordering::Relaxed)
+        ));
+        out.push_str(
+            "# HELP alchemy_relay_wt_allocate_errors_total WT ticket allocate semantic failures (x0157)\n",
+        );
+        out.push_str("# TYPE alchemy_relay_wt_allocate_errors_total counter\n");
+        out.push_str(&format!(
+            "alchemy_relay_wt_allocate_errors_total {}\n",
+            self.wt_allocate_errors_total.load(Ordering::Relaxed)
         ));
         out
     }
@@ -196,11 +223,15 @@ mod tests {
         m.inc_allocate_err();
         m.inc_allocate_throttled(ThroughputAxis::Sub);
         m.inc_allocate_throttled(ThroughputAxis::Ip);
+        m.inc_wt_allocate_ok();
+        m.inc_wt_allocate_err();
         let text = m.render_prometheus();
         assert!(text.contains("alchemy_relay_allocate_total 1"));
         assert!(text.contains("alchemy_relay_allocate_errors_total 1"));
         assert!(text.contains("alchemy_relay_allocate_throttled_total{axis=\"sub\"} 1"));
         assert!(text.contains("alchemy_relay_allocate_throttled_total{axis=\"ip\"} 1"));
+        assert!(text.contains("alchemy_relay_wt_allocate_total 1"));
+        assert!(text.contains("alchemy_relay_wt_allocate_errors_total 1"));
     }
 
     #[test]
