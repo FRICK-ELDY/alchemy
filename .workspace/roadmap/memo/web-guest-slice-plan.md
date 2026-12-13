@@ -3,7 +3,7 @@
 * **種別**: `memo/` 実装分割（正本は各 [`../slices/x0155`…](../slices/)）
 * **日付**: 2026-12-13（改訂: 連合再判定・protocol 正本・出荷順・**x015a–x015e renumber**）
 * **親設計**: [`web-guest-transport-auth-design.md`](web-guest-transport-auth-design.md)
-* **状態**: x0155–x015e `done` · **x015f（薄い B）** `done` · **x0161（Zenoh push）** `done` · **x0162（revoke listener）** `done` · **x0163（JWKS ライブ + リースタイマー）** `done` · **x0164（canvas 描画入室）** `done`
+* **状態**: x0155–x015e `done` · **x015f（薄い B）** `done` · **x0161（Zenoh push）** `done` · **x0162（revoke listener）** `done` · **x0163（JWKS ライブ + リースタイマー）** `done` · **x0164（canvas 描画入室）** `done` · **x0165（shell S0 結線）** `done`
 
 ---
 
@@ -62,6 +62,10 @@ flowchart TB
   x015f --> x0160demo["x0160 live demo bin"]
   x015f --> x0164["x0164 canvas<br/>opaque preview"]
   x0160demo --> x0164
+  x015a --> x0165["x0165 shell S0<br/>login/tokens/lease"]
+  x015d --> x0165
+  x0163 --> x0165
+  x0164 --> x0165
 ```
 
 | 波 | スライス | 目的 | 公開前必須 |
@@ -76,6 +80,7 @@ flowchart TB
 | **G プロセス結線** | [x0162](../slices/x0162-web-guest-revoke-listener.md) | world→Gateway revoke **HTTP listener** | Kick 公開前の残結線 |
 | **H 本番 JWKS** | [x0163](../slices/x0163-web-guest-jwks-live-lease-timer.md) | 本番 bin + JWKS ライブ E2E + リースタイマー API | 本番経路の CI 正本 |
 | **I 描画入室** | [x0164](../slices/x0164-web-guest-narrow-canvas-preview.md) | opaque frame/snapshot → `<canvas>` | デモ体感 |
+| **J S0 シェル結線** | [x0165](../slices/x0165-web-guest-shell-s0-wiring.md) | login → `/tokens` → `session_sk` → lease | デモ資格経路 |
 
 ---
 
@@ -98,6 +103,7 @@ flowchart TB
 | x0162 | `wt-gateway` `live-wt` internal HTTP revoke listener + Conn cancel → `session_revoked` |
 | x0163 | 本番 `alchemy-wt-gateway` bin（JWKS+HTTP allocate+zenoh）+ `live_wt_jwks_lease` + `LeaseRenewScheduler` |
 | x0164 | `web-guest` opaque preview + `shell.js` canvas bands（demo-frame-1 / demo-snap-1） |
+| x0165 | `shell.js` S0 login/`/tokens`/`session_sk`/lease + stub 契約（wasm 化はしない） |
 
 新規依存（`wtransport` 等）は **着手前に人承認**（guardrails）。**x015f: `wtransport` 人承認 2026-12-13**（runtime `tokio` 同梱注記）。
 

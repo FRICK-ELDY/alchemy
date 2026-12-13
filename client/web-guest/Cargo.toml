@@ -3,7 +3,7 @@ name = "alchemy-web-guest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Web Guest S0 join shell, session bounds, public-edge diagnostics, live WT framing helpers (x015a/b/e/f)"
+description = "Web Guest S0 join shell, session bounds, public-edge diagnostics, live WT framing helpers (x015a/b/e/f/x0165)"
 
 [lib]
 name = "alchemy_web_guest"

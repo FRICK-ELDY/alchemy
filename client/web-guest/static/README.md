@@ -1,6 +1,6 @@
-# Web Guest 公開入口（x015e）+ ライブ WT デモ（x015f / x0160）+ canvas プレビュー（x0164）
+# Web Guest 公開入口（x015e）+ ライブ WT デモ（x015f / x0160）+ canvas（x0164）+ S0 結線（x0165）
 
-静的シェルと応答ヘッダのテンプレ。x015f でブラウザ `WebTransport` 契約、x0160 で**ローカル確認用デモ Gateway**、x0164 で opaque frame/snapshot の **canvas 可視化**を追加。
+静的シェルと応答ヘッダのテンプレ。x015f でブラウザ `WebTransport` 契約、x0160 で**ローカル確認用デモ Gateway**、x0164 で opaque frame/snapshot の **canvas 可視化**、x0165 で **S0 login → `/tokens` → `session_sk` → lease** を結線。
 
 ## 保証する / しない
 
@@ -12,6 +12,7 @@
 | 公式 Origin 集合の**雛形**を文書化（Gateway allowlist は運営が揃える） | 雛形と Gateway 設定の自動一致検査；正規化（大小・末尾 `/`・既定ポート） |
 | 診断キーは protocol `WtCloseCode::as_str`（+ クライアントローカル `udp_unreachable`）；シェルは localhost または `?demo=1` でのみ `?diag=` / `?live=` を表示 | 独自 close code 数値体系；`connect-src` の公式ホスト固定（出荷前に運営が `https:`/`wss:` を公式 Origin へ置換）；JS/Rust 文言のバイト一致（キー一致は CI） |
 | `?live=1` + デモ bin で狭い入室し、`#live-preview` canvas に `demo-frame-1` / `demo-snap-1` ラベル帯が見える | 本番 JWKS ticket・`RenderFrame`/AEAD・WebGPU・フル Moore；デモ bin の公開配置 |
+| `?s0=1` で login（`remember_me:false`）→ `/tokens`（`session_pub`）→ RAM `session_sk` → WT → `KIND_LEASE_RENEW`；`?s0=1&stub=1` はネットワーク無しでフレーム生成まで | wasm パッケージ化；Chrome CI；デモ bin の lease ACK（`spk_hash` 無し）；Remember Me (S1)；パスワードを URL に載せる運用 |
 
 ## レイアウト
 
@@ -52,7 +53,26 @@ curl -sI http://127.0.0.1:8080/index.html | tr -d '\r' | grep -i cache-control
 | `/?diag=udp_unreachable` | UDP/443・Web 入室不可系の文言 |
 | `/?diag=auth_failed&demo=1` | 非 localhost でも ticket 拒否文言（demo フラグ必須） |
 
-本番ホスト名では `?diag=` / `?live=` alone は無視（偽診断リンクの摩擦）。
+本番ホスト名では `?diag=` / `?live=` / `?s0=` alone は無視（偽診断リンクの摩擦）。
+
+## S0 結線を確認する（x0165）
+
+### stub（ネットワーク不要）
+
+```
+http://127.0.0.1:8080/?s0=1&stub=1
+```
+
+期待: 本文が `S0 stub OK: session_sk in RAM; lease renew frame built … refresh dropped.`  
+
+CI / オフライン用。`localStorage` には何も書かない。
+
+### 実 auth / world（手動）
+
+1. シェルを `Caddyfile.live-demo.example` で起動。
+2. `/?s0=1&auth=http://127.0.0.1:AUTH&world=http://127.0.0.1:WORLD&room=ROOM&certhash=…` を開く（必要なら `&wt=` で Gateway 上書き）。
+3. フォームに identifier / password を入れ **S0 join**（パスワードは URL に載せない）。
+4. canvas 入室後、リースは `RENEW_HINT_SECS=240`（短縮確認は `&lease_hint=5`）。ACK 成功は **spk_hash 付き ticket** の本番 Gateway 経路が必要（デモ bin は deny になり得る）。
 
 ## ブラウザでライブ入室を確認する（x0160・推奨）
 
@@ -104,4 +124,4 @@ cargo test --features vector-harness,live-wt live_wt_intent
 
 Rust 側の正本コピーは `alchemy_web_guest::{PublicEdgeReason, diagnose_*, encode_connect_ticket_frame, …}`（`WtCloseCode::ALL` 参照）。
 
-← [x015e](../../../.workspace/roadmap/slices/x015e-web-guest-public-edge.md) · [x015f](../../../.workspace/roadmap/slices/x015f-web-guest-live-wt.md) · [x0160](../../../.workspace/roadmap/slices/x0160-web-guest-live-demo-bin.md) · [x0164](../../../.workspace/roadmap/slices/x0164-web-guest-narrow-canvas-preview.md)
+← [x015e](../../../.workspace/roadmap/slices/x015e-web-guest-public-edge.md) · [x015f](../../../.workspace/roadmap/slices/x015f-web-guest-live-wt.md) · [x0160](../../../.workspace/roadmap/slices/x0160-web-guest-live-demo-bin.md) · [x0164](../../../.workspace/roadmap/slices/x0164-web-guest-narrow-canvas-preview.md) · [x0165](../../../.workspace/roadmap/slices/x0165-web-guest-shell-s0-wiring.md)

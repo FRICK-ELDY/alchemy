@@ -12,14 +12,14 @@
       inline script and style elements are blocked by CSP
       (script-src / style-src 'self').
     -->
-    <meta name="alchemy-web-guest-shell" content="x015e/x015f/x0164" />
+    <meta name="alchemy-web-guest-shell" content="x015e/x015f/x0164/x0165" />
     <link rel="stylesheet" href="./preview.css" />
   </head>
   <body>
     <main>
       <h1>Alchemy Web Guest</h1>
       <p id="status">
-        Public edge shell (x015e). Live WebTransport join: ?live=1 (localhost / demo).
+        Public edge shell (x015e). Live: ?live=1 · S0: ?s0=1 (localhost / demo).
       </p>
       <canvas
         id="live-preview"
@@ -28,6 +28,33 @@
         hidden
         aria-label="Live frame and snapshot preview"
       ></canvas>
+      <section id="s0-panel" hidden>
+        <h2>S0 join</h2>
+        <p class="s0-hint">
+          Password stays in the form only (not in the URL). Secrets stay in RAM.
+        </p>
+        <label>
+          Auth base
+          <input id="s0-auth" type="url" autocomplete="off" spellcheck="false" />
+        </label>
+        <label>
+          World base
+          <input id="s0-world" type="url" autocomplete="off" spellcheck="false" />
+        </label>
+        <label>
+          Room id
+          <input id="s0-room" type="text" autocomplete="off" spellcheck="false" />
+        </label>
+        <label>
+          Identifier
+          <input id="s0-id" type="text" autocomplete="username" />
+        </label>
+        <label>
+          Password
+          <input id="s0-pw" type="password" autocomplete="current-password" />
+        </label>
+        <button type="button" id="s0-join">S0 join</button>
+      </section>
       <p id="diag" hidden></p>
       <p id="reload-hint" hidden>
         <button type="button" id="reload">Reload page</button>

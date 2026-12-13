@@ -8,7 +8,7 @@
 //!
 //! # Non-guarantees
 //! - Carriage / WT send loop (caller writes the frame); Remember Me (S1).
-//! - Static `shell.js` session_sk / login wiring.
+//! - Browser `SubtleCrypto` / `fetch` (static `shell.js` x0165 owns that wiring).
 
 use alchemy_protocol::wire_crypto::{public_key_bytes, SigningKey};
 use alchemy_protocol::wt_control::FrameError;

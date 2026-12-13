@@ -11,3 +11,40 @@
 #live-preview[hidden] {
   display: none;
 }
+
+/* x0165: S0 join panel (demo only; shown by shell.js). */
+#s0-panel {
+  margin: 1rem 0;
+  max-width: 28rem;
+}
+
+#s0-panel[hidden] {
+  display: none;
+}
+
+#s0-panel h2 {
+  font-size: 1.1rem;
+  margin: 0 0 0.5rem;
+}
+
+#s0-panel .s0-hint {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+}
+
+#s0-panel label {
+  display: block;
+  margin: 0.4rem 0;
+  font-size: 0.9rem;
+}
+
+#s0-panel input {
+  display: block;
+  width: 100%;
+  margin-top: 0.2rem;
+  box-sizing: border-box;
+}
+
+#s0-join {
+  margin-top: 0.75rem;
+}
