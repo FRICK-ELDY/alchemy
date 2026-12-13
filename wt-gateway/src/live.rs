@@ -319,9 +319,7 @@ where
                 control_buf,
             } => {
                 for out in bridge.drain_frame_outbound() {
-                    if let Err(code) =
-                        apply_bridge_outbound(&connection, control_send, out).await
-                    {
+                    if let Err(code) = apply_bridge_outbound(&connection, control_send, out).await {
                         return fail_conn(&gateway, conn_id, &connection, code).await;
                     }
                 }
@@ -580,9 +578,7 @@ pub fn zenoh_bus_factory(
     let endpoint = zenoh_endpoint.into();
     move |ctx: BusOpenCtx<'_>| {
         let identity = ctx.allocate.identity.as_ref().ok_or_else(|| {
-            crate::room_bus::BusError::Open(
-                "zenoh_bus_factory requires allocate.identity".into(),
-            )
+            crate::room_bus::BusError::Open("zenoh_bus_factory requires allocate.identity".into())
         })?;
         crate::bind::open_zenoh_room_bus(identity, ctx.allowed_prefix, &endpoint)
     }
