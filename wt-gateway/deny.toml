@@ -4,7 +4,8 @@
 # Policy mirrors client/: vulnerabilities deny; unmaintained/unsound not gated yet.
 
 [graph]
-all-features = false
+# Include optional `live-wt` (wtransport / tokio) in advisory + license graph (x015f).
+all-features = true
 no-default-features = false
 
 [advisories]

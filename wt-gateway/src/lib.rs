@@ -29,14 +29,13 @@
 //! - Host generation changes do **not** close the WT session (D14).
 //!
 //! # Non-guarantees
-//! - Live `wtransport` / QUIC bind (this crate models accept/stream/datagram **events** so
-//!   unit tests cover the auth/Echo/narrow-join contract without a browser).
+//! - Live `wtransport` / QUIC bind without feature `live-wt` (default builds stay event/harness).
 //! - CDN edge deployment (D3d: Gateway **must** co-locate with zenohd; loopback).
 //! - Browser `navigator.locks` bindings (client [`alchemy-web-guest`] x015b owns UX).
-//! - Full Moore Interest, voice, edit bus; browser E2E.
+//! - Full Moore Interest, voice, edit bus; browser E2E against production JWKS.
 //! - Live HTTP listener for world revoke (request shape is [`revoke::RevokeRequest`];
 //!   wire when a Gateway process exists).
-//! - Live browser renew timer / `wtransport` (harness injects events + `now_unix`).
+//! - Live browser renew timer (harness / shell may inject events + `now_unix`).
 
 #![forbid(unsafe_code)]
 
@@ -48,6 +47,8 @@ mod csr;
 mod http_allocate;
 mod join;
 mod lease;
+#[cfg(feature = "live-wt")]
+mod live;
 mod metrics;
 mod origin;
 mod revoke;
@@ -67,6 +68,11 @@ pub use bridge::{try_put_key, BridgeEvent, BridgeOutcome, BridgeReject, EchoBrid
 pub use http_allocate::{HttpAllocateError, HttpWtAllocate};
 pub use join::{try_query_key, NarrowJoinBridge};
 pub use lease::LeaseOutcome;
+#[cfg(feature = "live-wt")]
+pub use live::{
+    accept_if_allowed, drive_connection, memory_bus_factory, offered_protocols_from_headers,
+    origin_from_session, ConnIdGen,
+};
 pub use metrics::AuthMetrics;
 pub use origin::OriginAllowlist;
 pub use revoke::{apply_revoke, RevokeRequest};

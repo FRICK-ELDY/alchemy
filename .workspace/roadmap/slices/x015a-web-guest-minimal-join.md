@@ -57,7 +57,7 @@ cargo build -p alchemy-web-guest --target wasm32-unknown-unknown --release
 
 ## 後続
 
-- **薄い B**: ライブ `wtransport` + ブラウザ WebTransport 入室
+- **薄い B**: [x015f](x015f-web-guest-live-wt.md) ライブ `wtransport` + ブラウザ WebTransport 入室（`done`）
 - [x015b](x015b-web-guest-session-bounds.md) · [x015c](x015c-web-gateway-kick-revoke.md) → [x015d](x015d-web-guest-lease-renewal.md) · [x015e](x015e-web-guest-public-edge.md)
 
 ← [分割計画](../memo/web-guest-slice-plan.md)

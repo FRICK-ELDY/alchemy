@@ -3,7 +3,7 @@ name = "alchemy-wt-gateway"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join (x0156 / x0158 / x015a)"
+description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join + optional live-wt (x0156 / x0158 / x015a / x015f)"
 
 [lib]
 name = "alchemy_wt_gateway"
@@ -13,6 +13,8 @@ path = "src/lib.rs"
 default = []
 # Enables claim-map injection (`complete_with_claims`) for protocol shared-vector harness.
 vector-harness = []
+# x015f thin B: live WebTransport accept loop (wtransport + tokio).
+live-wt = ["dep:wtransport", "dep:tokio"]
 
 [dependencies]
 alchemy-protocol = { path = "../protocol" }
@@ -24,6 +26,10 @@ serde_json = "1"
 ureq = { version = "2", features = ["json"] }
 # Human-approved 2026-12-13 (x0158): same zenoh major as client workspace (Apache-2.0).
 zenoh = "1.10"
+# Human-approved 2026-12-13 (x015f): MIT OR Apache-2.0; live WebTransport / HTTP3 (thin B).
+wtransport = { version = "0.7.2", optional = true, default-features = true }
+# Human-approved 2026-12-13 (x015f): MIT; async runtime required by wtransport accept loop.
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 
 [dev-dependencies]
 
@@ -42,5 +48,9 @@ required-features = ["vector-harness"]
 [[test]]
 name = "lease_renew_harness"
 required-features = ["vector-harness"]
+
+[[test]]
+name = "live_wt_narrow_join"
+required-features = ["vector-harness", "live-wt"]
 
 [lints]
