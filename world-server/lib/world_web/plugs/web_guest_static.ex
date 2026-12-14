@@ -53,7 +53,8 @@ defmodule WorldWeb.Plugs.WebGuestStatic do
     end
   end
 
-  defp maybe_rewrite_index(%Plug.Conn{method: "GET", path_info: []} = conn) do
+  defp maybe_rewrite_index(%Plug.Conn{method: method, path_info: []} = conn)
+       when method in ["GET", "HEAD"] do
     %{conn | path_info: ["index.html"]}
   end
 
@@ -63,22 +64,20 @@ defmodule WorldWeb.Plugs.WebGuestStatic do
        when method in ["GET", "HEAD"] do
     segments = conn.path_info
 
-    cond do
-      Enum.any?(segments, &(&1 in [".", ".."])) ->
+    if Enum.any?(segments, &(&1 in [".", ".."])) do
+      conn
+    else
+      path = Path.join([root | segments])
+
+      if safe_under_root?(root, path) and File.regular?(path) do
         conn
-
-      true ->
-        path = Path.join([root | segments])
-
-        if safe_under_root?(root, path) and File.regular?(path) do
-          conn
-          |> put_edge_headers()
-          |> put_resp_content_type(MIME.from_path(path))
-          |> send_file(200, path)
-          |> halt()
-        else
-          conn
-        end
+        |> put_edge_headers()
+        |> put_resp_content_type(MIME.from_path(path))
+        |> send_file(200, path)
+        |> halt()
+      else
+        conn
+      end
     end
   end
 

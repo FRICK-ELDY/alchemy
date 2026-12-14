@@ -19,12 +19,8 @@ use alchemy_protocol::space_transport::{
     decode_space_frame, encode_space_frame, frame_bus_key, KIND_FRAME_DELTA, KIND_INPUT,
 };
 use alchemy_protocol::wire_crypto::{generate_signing_key, public_key_bytes};
-use alchemy_protocol::wt_control::{
-    encode_auth_ticket_frame, WtCloseCode, WT_PROTOCOL_PIN,
-};
-use alchemy_wt_gateway::{
-    base64url_decode_nopad, base64url_nopad, open_client_mtls, spk_hash_hex,
-};
+use alchemy_protocol::wt_control::{encode_auth_ticket_frame, WtCloseCode, WT_PROTOCOL_PIN};
+use alchemy_wt_gateway::{base64url_decode_nopad, base64url_nopad, open_client_mtls, spk_hash_hex};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::{json, Value};
 use wtransport::endpoint::ConnectOptions;
@@ -58,10 +54,7 @@ fn is_auth_failed_close(err: &ConnectionError) -> bool {
 }
 
 fn login(auth_url: &str, user: &str, password: &str) -> String {
-    let url = format!(
-        "{}/api/v1/auth/login",
-        auth_url.trim_end_matches('/')
-    );
+    let url = format!("{}/api/v1/auth/login", auth_url.trim_end_matches('/'));
     let body = json!({
         "identifier": user,
         "password": password,
@@ -238,13 +231,10 @@ async fn main() {
         .add_header("origin", origin)
         .add_header("wt-available-protocols", WT_PROTOCOL_PIN)
         .build();
-    let conn = client
-        .connect(connect_opts)
-        .await
-        .unwrap_or_else(|e| {
-            eprintln!("connect failed: {e}");
-            std::process::exit(1);
-        });
+    let conn = client.connect(connect_opts).await.unwrap_or_else(|e| {
+        eprintln!("connect failed: {e}");
+        std::process::exit(1);
+    });
 
     let (mut send, _recv) = conn
         .open_bi()

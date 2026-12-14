@@ -1,6 +1,8 @@
 defmodule WorldWeb.Plugs.WebGuestStaticTest do
   use WorldWeb.ConnCase, async: false
 
+  alias WorldWeb.Plugs.WebGuestStatic
+
   @moduletag :web_guest_static
 
   setup do
@@ -23,13 +25,22 @@ defmodule WorldWeb.Plugs.WebGuestStaticTest do
     assert conn.status == 200
 
     assert get_resp_header(conn, "content-security-policy") == [
-             WorldWeb.Plugs.WebGuestStatic.csp_value()
+             WebGuestStatic.csp_value()
            ]
 
     assert get_resp_header(conn, "cross-origin-opener-policy") == ["same-origin"]
     assert get_resp_header(conn, "cross-origin-embedder-policy") == ["require-corp"]
     assert get_resp_header(conn, "cache-control") == ["no-store"]
     assert conn.resp_body =~ "shell.js" or conn.resp_body =~ "alchemy"
+  end
+
+  test "HEAD / serves index headers for curl -sI smoke", %{conn: conn} do
+    conn = head(conn, "/")
+    assert conn.status == 200
+
+    assert get_resp_header(conn, "content-security-policy") == [
+             WebGuestStatic.csp_value()
+           ]
   end
 
   test "CSP lockstep with _headers file", %{root: root} do
@@ -41,7 +52,7 @@ defmodule WorldWeb.Plugs.WebGuestStaticTest do
                headers
              )
 
-    assert String.trim(csp_file) == WorldWeb.Plugs.WebGuestStatic.csp_value()
+    assert String.trim(csp_file) == WebGuestStatic.csp_value()
   end
 
   test "reserved API paths are not served as static", %{conn: conn} do
@@ -50,7 +61,7 @@ defmodule WorldWeb.Plugs.WebGuestStaticTest do
     assert conn.status in [200, 503]
 
     refute get_resp_header(conn, "content-security-policy") == [
-             WorldWeb.Plugs.WebGuestStatic.csp_value()
+             WebGuestStatic.csp_value()
            ]
   end
 
