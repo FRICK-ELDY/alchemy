@@ -1258,10 +1258,13 @@ impl SharedState {
     /// Like [`Self::display_pose_for`], plus whether the pose is a local-prediction
     /// override (draw must use `model_override` in the same decision).
     ///
-    /// Priority: owned Grab prediction (x00ab) → PendingLocalOps (x00e6) → Epoch display.
+    /// Priority: owned Grab prediction (x00ab) → Scale override (held/released / pending_edits
+    /// SCALE_* · s-696) → PendingLocalOps (x00e6) → Epoch display.
     pub fn display_pose_for_draw(&self, entity_id: u32, wire: EntityPose) -> (EntityPose, bool) {
+        let scale_override = self.draw_scale_override(entity_id, [wire.sx, wire.sy, wire.sz]);
         if let Ok(owned) = self.owned_prediction.lock() {
             if let Some(p) = owned.display_override(entity_id) {
+                let (sx, sy, sz) = scale_override.unwrap_or((wire.sx, wire.sy, wire.sz));
                 return (
                     EntityPose {
                         x: p.x,
@@ -1271,9 +1274,9 @@ impl SharedState {
                         qy: p.qy,
                         qz: p.qz,
                         qw: p.qw,
-                        sx: wire.sx,
-                        sy: wire.sy,
-                        sz: wire.sz,
+                        sx,
+                        sy,
+                        sz,
                         r: wire.r,
                         g: wire.g,
                         b: wire.b,
@@ -1282,6 +1285,10 @@ impl SharedState {
                     true,
                 );
             }
+        }
+        if let Some((sx, sy, sz)) = scale_override {
+            // Post-Grab Scale Commit preview (released_scale / pending_edits · s-696).
+            return (EntityPose { sx, sy, sz, ..wire }, true);
         }
         if self.pending_local.any_pending() {
             if let Some(p) = self.pending_local.display_override(entity_id) {
@@ -1316,6 +1323,39 @@ impl SharedState {
             })
             .unwrap_or(wire);
         (pose, false)
+    }
+
+    /// Scale for draw: held/released prediction, else in-flight `pending_edits` SCALE_* (s-696).
+    fn draw_scale_override(&self, entity_id: u32, wire: [f32; 3]) -> Option<(f32, f32, f32)> {
+        if let Ok(owned) = self.owned_prediction.lock() {
+            if let Some(s) = owned.held_scale_for(entity_id) {
+                return Some((s[0], s[1], s[2]));
+            }
+        }
+        let Ok(pending) = self.pending_edits.lock() else {
+            return None;
+        };
+        use alchemy_protocol::edit_field_id::{SCALE_X, SCALE_Y, SCALE_Z};
+        use alchemy_shared_sim::PropValue;
+        let px = pending.node_field(entity_id, SCALE_X);
+        let py = pending.node_field(entity_id, SCALE_Y);
+        let pz = pending.node_field(entity_id, SCALE_Z);
+        if px.is_none() && py.is_none() && pz.is_none() {
+            return None;
+        }
+        let sx = match px {
+            Some(PropValue::F32(v)) => *v,
+            _ => wire[0],
+        };
+        let sy = match py {
+            Some(PropValue::F32(v)) => *v,
+            _ => wire[1],
+        };
+        let sz = match pz {
+            Some(PropValue::F32(v)) => *v,
+            _ => wire[2],
+        };
+        Some((sx, sy, sz))
     }
 
     /// Begin local Grab hold in the prediction tracker (Desktop Grab start).
@@ -1368,6 +1408,7 @@ impl SharedState {
     pub fn clear_held_grab_prediction(&self) {
         let cleared_id = self.owned_prediction.lock().ok().and_then(|mut owned| {
             let id = owned.held_entity;
+            owned.clear_released_scale();
             owned.set_held(None);
             self.has_held_grab.store(false, Ordering::Release);
             id

@@ -177,8 +177,8 @@ impl PhysicsWorld {
     /// has any live descendant currently grabbed by any slot (S14).
     ///
     /// Zero-allocation `O(depth + slots * depth)` check used by `ScrubOverlayTable` so
-    /// peer `…/scrub` cannot overwrite descendants of a grabbed parent OR move a parent
-    /// above a peer-grabbed descendant.
+    /// peer `…/scrub` POS/ROT cannot overwrite a grabbed subtree (parent or descendant).
+    /// SCALE-only scrub may still apply while grabbed (Desktop Shift+wheel preview · s-696).
     pub fn is_grabbed_or_has_grabbed_relative(&self, entity_id: u32) -> bool {
         if self.is_in_grabbed_subtree(entity_id) {
             return true;

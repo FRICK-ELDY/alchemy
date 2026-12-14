@@ -1,8 +1,8 @@
 //! Inspector POS volatile scrub ingest → Frame overlay (x012a).
 //!
 //! Guarantees: `…/scrub` AEAD + session Ed25519 + Session-bound; latest-per-entity
-//! overlay into wire poses; TTL expiry; Grab-held entity discard; never touches
-//! SoftLease / CRDT / sparse / `…/edit`.
+//! overlay into wire poses; TTL expiry; Grab-held POS/ROT discard (SCALE-only may
+//! still apply · s-696); never touches SoftLease / CRDT / sparse / `…/edit`.
 //! Non-guarantees: trajectory completeness; SoftLease gating; XR scrub.
 
 #![forbid(unsafe_code)]
@@ -106,8 +106,16 @@ impl ScrubOverlayTable {
             return;
         }
         let mut doomed = Vec::new();
+        const SCALE_ONLY: u32 = scrub_dirty::SCALE_X | scrub_dirty::SCALE_Y | scrub_dirty::SCALE_Z;
         for (&entity_id, overlay) in &self.by_entity {
-            if world.is_grabbed_or_has_grabbed_relative(entity_id) {
+            // Grab owns pose (POS/ROT). SCALE-only overlays still apply so peers see
+            // Desktop Shift+wheel preview while the holder keeps the object (s-696).
+            let grabbed = world.is_grabbed_or_has_grabbed_relative(entity_id);
+            if grabbed && (overlay.dirty_mask & !SCALE_ONLY) != 0 {
+                doomed.push(entity_id);
+                continue;
+            }
+            if grabbed && (overlay.dirty_mask & SCALE_ONLY) == 0 {
                 doomed.push(entity_id);
                 continue;
             }
@@ -604,11 +612,11 @@ mod tests {
         );
         let mut poses = vec![(10, pose_at(0.0, 1.0, 0.0)), (11, pose_at(1.0, 1.0, 0.0))];
         table.apply_to_poses(Instant::now(), &world, &mut poses);
-        // Descendant scrub must be discarded so parent Grab authority always wins.
+        // Descendant POS scrub must be discarded so parent Grab authority always wins.
         assert!((poses[1].1.x - 1.0).abs() < 1e-6);
         assert!(!table.by_entity.contains_key(&11));
 
-        // Reverse direction: release parent, grab child 11 -> parent 10 scrub must also be dropped.
+        // Reverse direction: release parent, grab child 11 -> parent 10 POS scrub must also be dropped.
         world.apply_grab(0, false, 10, (0.0, 1.0, 0.0));
         world.apply_grab(0, true, 11, (1.0, 1.0, 0.0));
         assert!(world.is_grabbed_or_has_grabbed_relative(10));
@@ -628,5 +636,54 @@ mod tests {
         table.apply_to_poses(Instant::now(), &world, &mut poses);
         assert!((poses[0].1.x - 0.0).abs() < 1e-6);
         assert!(!table.by_entity.contains_key(&10));
+    }
+
+    #[test]
+    fn scale_only_scrub_applies_while_grabbed() {
+        use crate::sim::LocoMode;
+        use alchemy_protocol::{SceneEntry, SCENE_FLAG_GRABBABLE, USER_ROOT_ENTITY_FIRST};
+        let entries = vec![
+            SceneEntry {
+                entity_id: USER_ROOT_ENTITY_FIRST,
+                ..Default::default()
+            },
+            SceneEntry {
+                entity_id: 10,
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+                half_extent: 0.5,
+                flags: SCENE_FLAG_GRABBABLE,
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+                parent_entity_id: 0,
+                ..Default::default()
+            },
+        ];
+        let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, 5.0);
+        world.apply_grab(0, true, 10, (0.0, 1.0, 0.0));
+        assert!(world.is_grabbed_or_has_grabbed_relative(10));
+
+        let mut table = ScrubOverlayTable::default();
+        let mut overlay = make_overlay(
+            0.0,
+            1.0,
+            0.0,
+            scrub_dirty::SCALE_X | scrub_dirty::SCALE_Y | scrub_dirty::SCALE_Z,
+            1,
+            vec![0; 32],
+            Instant::now(),
+        );
+        overlay.sx = 2.5;
+        overlay.sy = 2.5;
+        overlay.sz = 2.5;
+        table.note(10, overlay);
+        let mut poses = vec![(10, pose_at(0.0, 1.0, 0.0))];
+        table.apply_to_poses(Instant::now(), &world, &mut poses);
+        assert!((poses[0].1.sx - 2.5).abs() < 1e-6);
+        assert!((poses[0].1.x - 0.0).abs() < 1e-6);
+        assert!(table.by_entity.contains_key(&10));
     }
 }
