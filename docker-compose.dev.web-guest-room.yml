@@ -1,0 +1,212 @@
+# Issue #692: opt-in real-room development on Windows Docker Desktop or Linux.
+# Start with .scripts/web-guest-room.ps1. This is a standalone project, not an
+# overlay on the Desktop or Linux/WSL demo stack. Do not start it alongside
+# another E2E stack already using these loopback ports.
+name: alchemy-web-guest-room
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: alchemy_auth
+      POSTGRES_PASSWORD: alchemy_auth
+      POSTGRES_DB: alchemy_auth_dev
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "alchemy_auth", "-d", "alchemy_auth_dev"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  auth:
+    build:
+      context: .
+      dockerfile: auth-server/Dockerfile
+      target: dev
+    ports: ["127.0.0.1:4102:4002"]
+    environment:
+      MIX_ENV: dev
+      BIND_ALL: "true"
+      DATABASE_URL: ecto://alchemy_auth:alchemy_auth@postgres:5432/alchemy_auth_dev
+      WORLD_INTERNAL_URL: http://world:4003
+      AUTH_DEV_GUEST_ROOM: "true"
+      AUTH_CORS_ORIGINS: ""
+    volumes:
+      - auth_data:/var/lib/alchemy
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - sh
+      - -ec
+      - |
+        mix ash.setup
+        mix ecto.create
+        mix ecto.migrate
+        mix run priv/repo/seeds.exs >/dev/null
+        exec mix phx.server
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:4002/ready"]
+      interval: 3s
+      timeout: 3s
+      start_period: 60s
+      retries: 20
+
+  assets:
+    build:
+      context: .
+      dockerfile: assets-server/Dockerfile
+      target: dev
+    ports: ["127.0.0.1:4104:4004"]
+    environment:
+      MIX_ENV: dev
+      BIND_ALL: "true"
+      DATABASE_PATH: /var/lib/alchemy/assets.sqlite3
+      ASSETS_CAS_PATH: /var/lib/alchemy/cas
+      ASSETS_CAS_BACKEND: local
+      SPAWN_TICKET_PRIVATE_KEY_PATH: /var/lib/alchemy/spawn_ticket_private.pem
+      SPAWN_TICKET_GENERATE_KEY: "true"
+      AUTH_JWKS_URL: http://auth:4002/.well-known/jwks.json
+      WORLD_JWKS_URL: http://world:4003/.well-known/jwks.json
+      WORLD_BASE_URL: http://world:4003
+    volumes:
+      - assets_data:/var/lib/alchemy
+    depends_on:
+      auth:
+        condition: service_healthy
+    command: ["sh", "-ec", "mix ecto.create && mix ecto.migrate && exec mix phx.server"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:4004/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  world:
+    build:
+      context: .
+      dockerfile: world-server/Dockerfile
+      target: dev
+    ports: ["127.0.0.1:4103:4003"]
+    environment:
+      MIX_ENV: dev
+      BIND_ALL: "true"
+      WORLD_DATABASE_PATH: /var/lib/alchemy/world.db
+      ROOM_TOKEN_PRIVATE_KEY_PATH: /var/lib/alchemy/room_jwt_private.pem
+      ROOM_TOKEN_GENERATE_KEY: "true"
+      WORLD_ALLOW_ANON_TOKENS: "false"
+      AUTH_INTERNAL_URL: http://auth:4002
+      AUTH_JWKS_URL: http://auth:4002/.well-known/jwks.json
+      ASSETS_JWKS_URL: http://assets:4004/.well-known/jwks.json
+      WORLD_DEV_GUEST_LOGIN: "true"
+      WEB_GUEST_STATIC_DIR: /web-guest-public
+      WORLD_WT_ENDPOINT: &wt_endpoint https://127.0.0.1:24433/wt
+      MTLS_CA_CERT_PATH: /e2e-tls/client-ca-cert.pem
+      MTLS_CA_KEY_PATH: /e2e-tls/client-ca-key.pem
+    volumes:
+      - world_data:/var/lib/alchemy
+      - ./client/web-guest/static/public:/web-guest-public:ro
+      - &client_ca_cert
+        type: bind
+        source: ./.run/web-guest-room/tls/client-ca-cert.pem
+        target: /e2e-tls/client-ca-cert.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - &client_ca_key
+        type: bind
+        source: ./.run/web-guest-room/tls/client-ca-key.pem
+        target: /e2e-tls/client-ca-key.pem
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on:
+      assets:
+        condition: service_healthy
+    command: ["sh", "-ec", "mix ash.setup && exec mix phx.server"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:4003/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  zenohd:
+    image: eclipse/zenoh:1.10.1
+    ports: ["127.0.0.1:7547:7447"]
+    volumes:
+      - ./relay-server/config.wan.e2e.json5:/config.json5:ro
+      - *client_ca_cert
+      - type: bind
+        source: ./.run/web-guest-room/tls/server-cert.pem
+        target: /e2e-tls/server-cert.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.run/web-guest-room/tls/server-key.pem
+        target: /e2e-tls/server-key.pem
+        read_only: true
+        bind: {create_host_path: false}
+    command: ["--config", "/config.json5"]
+
+  wt-gateway:
+    build:
+      context: .
+      dockerfile: wt-gateway/Dockerfile
+      target: runtime
+    # Docker's forwards target the container interface, not its loopback.
+    # Only loopback UDP is published on the host; allocate stays unexposed.
+    ports: ["127.0.0.1:24433:24433/udp"]
+    environment:
+      WORLD_JWKS_URL: &world_jwks http://world:4003/.well-known/jwks.json
+      RELAY_WT_ALLOCATE_URL: http://127.0.0.1:27450
+      ZENOH_CONNECT: tls/zenohd:7447
+      ZENOH_TLS_ROOT_CA: /e2e-tls/ca-cert.pem
+      WT_GATEWAY_BIND: 0.0.0.0:24433
+      WT_GATEWAY_ENDPOINT: *wt_endpoint
+      WT_GATEWAY_ORIGINS: http://127.0.0.1:4103
+      RELAY_MTLS_WORK_DIR: /var/lib/alchemy/gw-mtls
+      ALCHEMY_WT_CERTHASH_FILE: /var/lib/alchemy/certhash.txt
+      ALCHEMY_WT_CERT_FILE: /var/lib/alchemy/wt-public.pem
+    volumes:
+      - type: bind
+        source: ./.run/web-guest-room/tls/ca-cert.pem
+        target: /e2e-tls/ca-cert.pem
+        read_only: true
+        bind: {create_host_path: false}
+    tmpfs: ["/var/lib/alchemy"]
+    depends_on:
+      zenohd:
+        condition: service_started
+      world:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - test -s /var/lib/alchemy/certhash.txt && openssl x509 -in /var/lib/alchemy/wt-public.pem -checkend 0 -noout && curl -fsS --max-time 2 http://127.0.0.1:27450/health >/dev/null
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  relay-agent:
+    build:
+      context: .
+      dockerfile: relay-agent/Dockerfile
+      target: runtime
+    network_mode: "service:wt-gateway"
+    environment:
+      WORLD_JWKS_URL: *world_jwks
+      RELAY_AGENT_LISTEN: 127.0.0.1:27450
+      RELAY_TLS_DIR: /e2e-tls
+      RELAY_AGENT_WT_ENDPOINT: *wt_endpoint
+      RELAY_AGENT_WORK_DIR: /var/lib/alchemy/agent-work
+    volumes:
+      - *client_ca_cert
+      - *client_ca_key
+    tmpfs: ["/var/lib/alchemy"]
+    depends_on:
+      wt-gateway:
+        condition: service_started
+
+volumes:
+  postgres_data:
+  auth_data:
+  assets_data:
+  world_data:

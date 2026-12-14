@@ -7,10 +7,12 @@ HEADERS="${ROOT}/client/web-guest/static/public/_headers"
 CADDY="${ROOT}/client/web-guest/static/Caddyfile.example"
 INDEX="${ROOT}/client/web-guest/static/public/index.html"
 SHELL_JS="${ROOT}/client/web-guest/static/public/shell.js"
+ROOM_JS="${ROOT}/client/web-guest/static/public/room-guest.mjs"
+WT_JS="${ROOT}/client/web-guest/static/public/wt-room-transport.mjs"
 DIAG="${ROOT}/client/web-guest/src/diagnostics.rs"
 WT_CONTROL="${ROOT}/protocol/src/wt_control.rs"
 
-for f in "$HEADERS" "$CADDY" "$INDEX" "$SHELL_JS" "$DIAG" "$WT_CONTROL"; do
+for f in "$HEADERS" "$CADDY" "$INDEX" "$SHELL_JS" "$ROOM_JS" "$WT_JS" "$DIAG" "$WT_CONTROL"; do
   if [[ ! -f "$f" ]]; then
     echo "missing $f" >&2
     exit 1
@@ -206,20 +208,16 @@ grep -Fq 'id="s0-join"' "$INDEX" || {
   exit 1
 }
 # Secrets must not be written to web storage APIs (any localStorage/sessionStorage use).
-if grep -Eq 'localStorage' "$SHELL_JS"; then
-  echo "shell.js must not reference localStorage (S0 RAM-only)" >&2
-  exit 1
-fi
-if grep -Eq 'sessionStorage' "$SHELL_JS"; then
-  echo "shell.js must not reference sessionStorage (S0 RAM-only)" >&2
+if grep -Eq 'localStorage|sessionStorage' "$SHELL_JS" "$ROOM_JS" "$WT_JS"; then
+  echo "the Guest shell and adapters must not reference web storage (S0 RAM-only)" >&2
   exit 1
 fi
 grep -Fq 'createFramePump' "$SHELL_JS" || {
   echo "shell.js missing createFramePump (single-reader control stream)" >&2
   exit 1
 }
-grep -Fq 'controlPump = createFramePump(reader)' "$SHELL_JS" || {
-  echo "shell.js must bind control stream to a single createFramePump" >&2
+grep -Fq 'controlPump = createFramePump(framing.streamFrameReader(reader), true)' "$SHELL_JS" || {
+  echo "shell.js must reassemble one Control Stream before dispatching frames" >&2
   exit 1
 }
 grep -Fq 'dgramPump.abort()' "$SHELL_JS" || {

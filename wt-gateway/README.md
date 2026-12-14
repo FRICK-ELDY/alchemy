@@ -27,15 +27,25 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
   OpenSSL CLI) → optional mTLS open to zenohd
 - Echo: [`alchemy_protocol::space_transport`](../protocol/src/space_transport.rs) kinds — **control
   Stream** and **Datagram** lanes stay distinct; foreign `room_id` / `wire_cap` keys are denied
-- Narrow join (x015a): `KIND_INPUT` → `{prefix}input`; subscribed `{prefix}frame` or one
-  `frame/cell/…` → `KIND_FRAME_DELTA`; `KIND_SNAPSHOT_QUERY` → `{prefix}snapshot` query
+- Room join: the first Gateway control reply is the empty `KIND_JOIN_READY` after ticket
+  verification, allocate, RoomBus open and frame subscribe. Send the auth ticket alone; wait
+  for readiness before sending room traffic. Clients reading subsequent replies must consume
+  readiness or skip it by kind.
+- Reliable `KIND_INPUT_BIND` and Datagram `KIND_INPUT` put the unchanged sealed bytes on
+  `{prefix}input`. The Host, not the Gateway, decides bind acceptance. `KIND_MANIFEST_QUERY`
+  and `KIND_SNAPSHOT_QUERY` get the matching queryable under that prefix and return the sealed
+  bytes under the same kind. If no sample is available, no reply is sent.
+- Subscribed `{prefix}frame` or one `frame/cell/…` → `KIND_FRAME_DELTA`, on Datagram only if
+  the whole frame fits the live connection limit, otherwise on one uni Stream. Payload
+  ceilings are defined in [`space_transport`](../protocol/testdata/space_transport/).
 - Host generation change does **not** close WT (D14)
 - Lease renew (x015d / D12): control Stream `KIND_LEASE_RENEW` + `session_sk` PoP;
   re-allocate with `lease_renew` while `now < renewable_until`; WT stays open
   (`AuthOutcome::LeaseRenewed` → caller swaps mTLS / RoomBus and re-subscribes frame).
   Access JWT not consulted.
-- `ZenohRoomBus` push (x0161): `declare_subscriber` → bounded inbox → `poll_inbound`;
-  Compose CI Host put → Guest `KIND_FRAME_DELTA` (`.scripts/smoke-compose-wt-zenoh-push.sh`)
+- `ZenohRoomBus` push (x0161): `declare_subscriber` → bounded inbox → `poll_inbound`.
+  Compose CI verifies Host frame delivery and the Guest–Host Manifest query/reply through
+  the WAN ACL (`.scripts/smoke-compose-wt-zenoh-push.sh`).
 - Internal revoke listener (x0162, `live-wt`): loopback
   `POST /internal/v1/wt/revoke` + `x-alchemy-internal-token` → `apply_revoke` +
   `ConnCancelRegistry` → WT `session_revoked` (401 on bad token; 200 on zero matches)
@@ -85,6 +95,7 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 | `WT_GATEWAY_INTERNAL_LISTEN` | Revoke HTTP bind (default `127.0.0.1:7451`; loopback only) |
 | `WT_GATEWAY_INTERNAL_TOKEN` | Required to enable revoke listener (fail-closed if listen set without token) |
 | `ALCHEMY_WT_CERTHASH_FILE` | Optional: write base64url cert hash on startup (smoke / ops) |
+| `ALCHEMY_WT_CERT_FILE` | Optional: write the public certificate (no key) on startup for expiration checks |
 
 ## Test
 

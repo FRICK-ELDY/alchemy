@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use alchemy_protocol::space_transport::{
     decode_space_frame, encode_space_frame, frame_bus_key, KIND_FRAME_DELTA, KIND_INPUT,
+    KIND_JOIN_READY,
 };
 use alchemy_protocol::wire_crypto::{generate_signing_key, public_key_bytes};
 use alchemy_protocol::wt_control::{encode_auth_ticket_frame, WtCloseCode, WT_PROTOCOL_PIN};
@@ -236,7 +237,7 @@ async fn main() {
         std::process::exit(1);
     });
 
-    let (mut send, _recv) = conn
+    let (mut send, mut recv) = conn
         .open_bi()
         .await
         .expect("open bi")
@@ -263,7 +264,17 @@ async fn main() {
         }
     }
 
-    let _ = conn.send_datagram(encode_space_frame(KIND_INPUT, b"x0167-intent").unwrap());
+    let ready = tokio::time::timeout(
+        Duration::from_secs(8),
+        alchemy_wt_gateway::read_space_frame(&mut recv),
+    )
+    .await
+    .expect("join-ready timeout")
+    .expect("join-ready read");
+    assert_eq!(ready, (KIND_JOIN_READY, Vec::new()));
+
+    conn.send_datagram(encode_space_frame(KIND_INPUT, b"x0167-intent").unwrap())
+        .expect("intent datagram");
 
     let zenoh = require("ZENOH_CONNECT");
     let _ca = require("ZENOH_TLS_ROOT_CA");

@@ -2,12 +2,13 @@
 //!
 //! # Guarantees
 //! - Kind numbers and required carriage live here (no Web-only dialect in Gateway/wasm).
-//! - `control` / harness control-echo / [`KIND_SNAPSHOT_QUERY`] travel on a **dedicated Reliable
-//!   Stream** (not Datagram).
+//! - Control, lease, room queries, input bind and join-ready travel on the dedicated reliable
+//!   control Stream (not Datagram). The auth ticket must be sent alone; new guests wait for
+//!   [`KIND_JOIN_READY`] before sending post-auth traffic.
 //! - Datagram-lane kinds (`audio`, [`KIND_INPUT`], harness datagram-echo) travel as **Datagram**
 //!   when **wire** size (`payload_len + SPACE_FRAME_HEADER_BYTES`) ≤ path `maxDatagramSize`;
 //!   oversized signed `frame_delta` uses **one uni Stream** (never split across Datagrams).
-//! - Narrow-join Zenoh key suffixes (`input` / `frame` / `snapshot`) and Echo harness suffixes
+//! - Narrow-join Zenoh key suffixes (`input` / `frame` / `snapshot` / `manifest`) and Echo suffixes
 //!   under a P2 `allowed_prefix` are fixed here.
 //! - Shared vectors under `testdata/space_transport/` (accept / mismatch / oversized) — consumers
 //!   must **reference** them (no crate-local copy).
@@ -23,6 +24,7 @@
 
 use serde::Deserialize;
 
+use crate::wire_aead::{max_aead_envelope_bytes, AeadKind};
 use crate::wt_control::FrameError;
 
 /// Post-auth control kind (HB / leave / version). Dedicated control Stream only.
@@ -41,6 +43,13 @@ pub const KIND_SNAPSHOT_QUERY: u16 = 0x0015;
 pub const KIND_LEASE_RENEW: u16 = crate::wt_lease::KIND_LEASE_RENEW;
 /// Lease renew ack (x015d / D12). Dedicated control Stream only; see [`crate::wt_lease`].
 pub const KIND_LEASE_RENEW_ACK: u16 = crate::wt_lease::KIND_LEASE_RENEW_ACK;
+/// Empty Guest request for `…/manifest`; successful Gateway reply carries the sealed manifest.
+pub const KIND_MANIFEST_QUERY: u16 = 0x0018;
+/// Guest → Gateway reliable put of a sealed InputEvent to `…/input`; no control reply.
+pub const KIND_INPUT_BIND: u16 = 0x0019;
+/// Empty Gateway → Guest notification after ticket verification, allocate, bus and frame subscribe.
+/// Does not acknowledge Host-side InputEvent bind or assert that a manifest is available.
+pub const KIND_JOIN_READY: u16 = 0x001A;
 
 /// Harness-only: Echo payload that **must** ride the control Stream (x0158).
 pub const KIND_ECHO_CONTROL: u16 = 0x00E0;
@@ -61,12 +70,36 @@ pub const INPUT_KEY_SUFFIX: &str = "input";
 pub const FRAME_KEY_SUFFIX: &str = "frame";
 /// Narrow-join Zenoh key suffix: snapshot queryable (x015a / D13).
 pub const SNAPSHOT_KEY_SUFFIX: &str = "snapshot";
+/// Narrow-join Zenoh key suffix: native Host's cold-join manifest queryable.
+pub const MANIFEST_KEY_SUFFIX: &str = "manifest";
 
 /// Header: kind (2) + payload_len (4) — same layout family as [`crate::wt_control`].
 pub const SPACE_FRAME_HEADER_BYTES: usize = 6;
 
-/// Max harness / control payload for Gateway Echo tests (not a wire MTU).
+/// Legacy ceiling for kinds without a more specific envelope limit (not a wire MTU).
 pub const MAX_SPACE_PAYLOAD_BYTES: usize = 65_536;
+
+/// Inclusive, per-kind space-frame payload limits, excluding the six-byte WT header.
+/// Native room samples include AEAD overhead in addition to the plaintext decode limits.
+pub const fn space_payload_limit(kind: u16) -> usize {
+    match kind {
+        KIND_FRAME_DELTA => max_aead_envelope_bytes(AeadKind::Frame),
+        KIND_SNAPSHOT_QUERY => max_aead_envelope_bytes(AeadKind::Snapshot),
+        KIND_MANIFEST_QUERY => max_aead_envelope_bytes(AeadKind::Manifest),
+        KIND_INPUT_BIND => max_aead_envelope_bytes(AeadKind::Input),
+        KIND_JOIN_READY => 0,
+        _ => MAX_SPACE_PAYLOAD_BYTES,
+    }
+}
+
+/// Guest control requests cannot allocate buffers sized for Gateway-only replies.
+const fn guest_control_payload_limit(kind: u16) -> usize {
+    match kind {
+        KIND_MANIFEST_QUERY | KIND_JOIN_READY => 0,
+        KIND_INPUT_BIND => space_payload_limit(kind),
+        _ => MAX_SPACE_PAYLOAD_BYTES,
+    }
+}
 
 /// Path-negotiated Datagram ceiling (D11). Shared by Gateway and client-core.
 ///
@@ -96,7 +129,7 @@ impl Default for PathLimits {
 /// How a kind must be carried on WebTransport (D11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Carriage {
-    /// Dedicated Reliable bidi/control Stream (`control`, `snapshot_query`, `echo/control`).
+    /// Dedicated reliable bidi/control Stream.
     ControlStream,
     /// Separate Reliable Stream for edits (not control).
     EditStream,
@@ -152,7 +185,9 @@ pub fn required_carriage(
 ) -> Result<Carriage, CarriageError> {
     match kind {
         KIND_CONTROL | KIND_SNAPSHOT_QUERY | KIND_LEASE_RENEW | KIND_LEASE_RENEW_ACK
-        | KIND_ECHO_CONTROL => Ok(Carriage::ControlStream),
+        | KIND_MANIFEST_QUERY | KIND_INPUT_BIND | KIND_JOIN_READY | KIND_ECHO_CONTROL => {
+            Ok(Carriage::ControlStream)
+        }
         KIND_EDIT => Ok(Carriage::EditStream),
         KIND_AUDIO | KIND_INPUT | KIND_ECHO_DATAGRAM => {
             let wire = space_frame_wire_len(payload_len).unwrap_or(usize::MAX);
@@ -232,9 +267,14 @@ pub fn snapshot_bus_key(allowed_prefix: &str) -> String {
     format!("{allowed_prefix}{SNAPSHOT_KEY_SUFFIX}")
 }
 
+/// `{allowed_prefix}manifest`, the same key as [`crate::manifest_key`] under the P2 prefix.
+pub fn manifest_bus_key(allowed_prefix: &str) -> String {
+    format!("{allowed_prefix}{MANIFEST_KEY_SUFFIX}")
+}
+
 /// Encode `kind` + payload (u16 BE + u32 BE + bytes).
 pub fn encode_space_frame(kind: u16, payload: &[u8]) -> Result<Vec<u8>, FrameError> {
-    if payload.len() > MAX_SPACE_PAYLOAD_BYTES {
+    if payload.len() > space_payload_limit(kind) {
         return Err(FrameError::PayloadTooLarge { len: payload.len() });
     }
     let mut out = Vec::with_capacity(SPACE_FRAME_HEADER_BYTES + payload.len());
@@ -246,22 +286,56 @@ pub fn encode_space_frame(kind: u16, payload: &[u8]) -> Result<Vec<u8>, FrameErr
 
 /// Decode a complete space frame; returns `(kind, payload)`.
 pub fn decode_space_frame(buf: &[u8]) -> Result<(u16, &[u8]), FrameError> {
+    let (kind, len) = space_frame_header(buf)?;
+    let frame = bounded_frame_prefix(buf, len, space_payload_limit(kind))?;
+    if buf.len() > frame.len() {
+        return Err(FrameError::TrailingBytes);
+    }
+    Ok((kind, &frame[SPACE_FRAME_HEADER_BYTES..]))
+}
+
+/// Read a space-frame header and validate its declared length without waiting for the payload.
+///
+/// # Errors
+/// Returns [`FrameError::Truncated`] until the header is complete, or
+/// [`FrameError::PayloadTooLarge`] if the declared length exceeds its kind's ceiling.
+pub fn decode_space_frame_header(buf: &[u8]) -> Result<(u16, usize), FrameError> {
+    let (kind, len) = space_frame_header(buf)?;
+    check_len(len, space_payload_limit(kind))?;
+    Ok((kind, len))
+}
+
+/// Find the first complete frame on a post-auth Guest → Gateway control Stream, leaving any
+/// following bytes untouched. The caller must still check carriage and kind/direction.
+///
+/// # Errors
+/// Returns [`FrameError::Truncated`] when more bytes are needed, or
+/// [`FrameError::PayloadTooLarge`] as soon as the header exceeds the request ceiling.
+pub fn guest_control_frame_prefix(buf: &[u8]) -> Result<&[u8], FrameError> {
+    let (kind, len) = space_frame_header(buf)?;
+    bounded_frame_prefix(buf, len, guest_control_payload_limit(kind))
+}
+
+fn space_frame_header(buf: &[u8]) -> Result<(u16, usize), FrameError> {
     if buf.len() < SPACE_FRAME_HEADER_BYTES {
         return Err(FrameError::Truncated);
     }
     let kind = u16::from_be_bytes([buf[0], buf[1]]);
     let len = u32::from_be_bytes([buf[2], buf[3], buf[4], buf[5]]) as usize;
-    if len > MAX_SPACE_PAYLOAD_BYTES {
+    Ok((kind, len))
+}
+
+fn check_len(len: usize, limit: usize) -> Result<(), FrameError> {
+    if len > limit {
         return Err(FrameError::PayloadTooLarge { len });
     }
-    let total = SPACE_FRAME_HEADER_BYTES + len;
-    if buf.len() < total {
-        return Err(FrameError::Truncated);
-    }
-    if buf.len() > total {
-        return Err(FrameError::TrailingBytes);
-    }
-    Ok((kind, &buf[SPACE_FRAME_HEADER_BYTES..total]))
+    Ok(())
+}
+
+fn bounded_frame_prefix(buf: &[u8], len: usize, limit: usize) -> Result<&[u8], FrameError> {
+    check_len(len, limit)?;
+    buf.get(..SPACE_FRAME_HEADER_BYTES + len)
+        .ok_or(FrameError::Truncated)
 }
 
 fn carriage_from_name(name: &str) -> Option<Carriage> {
@@ -475,6 +549,7 @@ mod tests {
             crate::frame_cell_key(room, cap, 0, 0, 0)
         );
         assert_eq!(snapshot_bus_key(&p), crate::snapshot_key(room, cap));
+        assert_eq!(manifest_bus_key(&p), crate::manifest_key(room, cap));
     }
 
     #[test]
@@ -510,6 +585,131 @@ mod tests {
     }
 
     #[test]
+    fn guest_control_prefix_accepts_split_and_coalesced_frames() {
+        let frame = encode_space_frame(KIND_INPUT_BIND, &vec![7; 1600]).unwrap();
+        for split in 0..frame.len() {
+            assert_eq!(
+                guest_control_frame_prefix(&frame[..split]),
+                Err(FrameError::Truncated)
+            );
+        }
+        let query = encode_space_frame(KIND_MANIFEST_QUERY, b"").unwrap();
+        let mut combined = frame.clone();
+        combined.extend_from_slice(&query);
+        assert_eq!(guest_control_frame_prefix(&combined), Ok(frame.as_slice()));
+        assert_eq!(
+            guest_control_frame_prefix(&combined[frame.len()..]),
+            Ok(query.as_slice())
+        );
+        assert_eq!(
+            decode_space_frame(&combined),
+            Err(FrameError::TrailingBytes)
+        );
+
+        // A near-limit legacy request and its successor can share a read. The ceiling
+        // applies to each payload rather than the aggregate chunk.
+        let snapshot =
+            encode_space_frame(KIND_SNAPSHOT_QUERY, &vec![0; MAX_SPACE_PAYLOAD_BYTES]).unwrap();
+        let mut combined = snapshot.clone();
+        combined.extend_from_slice(&query);
+        assert_eq!(
+            guest_control_frame_prefix(&combined),
+            Ok(snapshot.as_slice())
+        );
+    }
+
+    #[test]
+    fn per_kind_limits_are_checked_before_waiting_for_a_body() {
+        for (kind, max) in [
+            (KIND_ECHO_CONTROL, MAX_SPACE_PAYLOAD_BYTES),
+            (KIND_FRAME_DELTA, 262_184),
+            (KIND_SNAPSHOT_QUERY, 262_184),
+            (KIND_MANIFEST_QUERY, 1_048_616),
+            (KIND_INPUT_BIND, 32_808),
+            (KIND_JOIN_READY, 0),
+        ] {
+            let payload = vec![0; max];
+            let encoded = encode_space_frame(kind, &payload).expect("inclusive limit");
+            assert_eq!(
+                decode_space_frame(&encoded).unwrap(),
+                (kind, payload.as_slice())
+            );
+            let too_large = max + 1;
+            let mut header = encoded[..SPACE_FRAME_HEADER_BYTES].to_vec();
+            header[2..].copy_from_slice(&(too_large as u32).to_be_bytes());
+            assert_eq!(
+                decode_space_frame_header(&header),
+                Err(FrameError::PayloadTooLarge { len: too_large })
+            );
+            assert_eq!(
+                encode_space_frame(kind, &vec![0; too_large]),
+                Err(FrameError::PayloadTooLarge { len: too_large })
+            );
+        }
+        // These sizes are allowed on Gateway replies but must not enlarge the Guest parser.
+        for (kind, len) in [(KIND_MANIFEST_QUERY, 1u32), (KIND_SNAPSHOT_QUERY, 65_537)] {
+            let header = [kind.to_be_bytes().as_slice(), &len.to_be_bytes()].concat();
+            assert!(decode_space_frame_header(&header).is_ok());
+            assert_eq!(
+                guest_control_frame_prefix(&header),
+                Err(FrameError::PayloadTooLarge { len: len as usize })
+            );
+        }
+    }
+
+    #[test]
+    fn native_messages_larger_than_legacy_cap_fit_room_envelopes() {
+        use prost::Message as _;
+
+        let frame = crate::RenderFrame {
+            upserts: (1..=1400)
+                .map(|id| crate::Entity {
+                    id,
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                    qw: 1.0,
+                    sx: 1.0,
+                    sy: 1.0,
+                    sz: 1.0,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let manifest = crate::SceneManifest {
+            entries: (1..=1400)
+                .map(|entity_id| crate::SceneEntry {
+                    entity_id,
+                    blake3: "1".repeat(64),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let frame = frame.encode_to_vec();
+        let manifest = manifest.encode_to_vec();
+        assert!(crate::decode_limits::decode_frame_checked(&frame).is_ok());
+        assert!(crate::decode_limits::decode_manifest_checked(&manifest).is_ok());
+        for (kind, aead, plaintext) in [
+            (KIND_FRAME_DELTA, AeadKind::Frame, &frame),
+            (KIND_SNAPSHOT_QUERY, AeadKind::Snapshot, &frame),
+            (KIND_MANIFEST_QUERY, AeadKind::Manifest, &manifest),
+        ] {
+            let sealed = crate::wire_aead::seal(&[1; 32], "room", 1, aead, plaintext).unwrap();
+            assert!(
+                sealed.len() > MAX_SPACE_PAYLOAD_BYTES,
+                "fixture kind {kind} below legacy cap"
+            );
+            let encoded = encode_space_frame(kind, &sealed).unwrap();
+            assert_eq!(
+                decode_space_frame(&encoded).unwrap(),
+                (kind, sealed.as_slice())
+            );
+        }
+    }
+
+    #[test]
     fn kind_constants_match_design_hex() {
         assert_eq!(KIND_CONTROL, 0x0010);
         assert_eq!(KIND_EDIT, 0x0011);
@@ -517,6 +717,9 @@ mod tests {
         assert_eq!(KIND_AUDIO, 0x0013);
         assert_eq!(KIND_INPUT, 0x0014);
         assert_eq!(KIND_SNAPSHOT_QUERY, 0x0015);
+        assert_eq!(KIND_MANIFEST_QUERY, 0x0018);
+        assert_eq!(KIND_INPUT_BIND, 0x0019);
+        assert_eq!(KIND_JOIN_READY, 0x001A);
         assert_eq!(KIND_ECHO_CONTROL, 0x00E0);
         assert_eq!(KIND_ECHO_DATAGRAM, 0x00E1);
         assert_eq!(SPACE_FRAME_HEADER_BYTES, 6);

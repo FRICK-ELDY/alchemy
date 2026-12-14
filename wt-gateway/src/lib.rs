@@ -85,8 +85,8 @@ pub use lease::LeaseOutcome;
 #[cfg(feature = "live-wt")]
 pub use live::{
     accept_if_allowed, drive_connection, memory_bus_factory, offered_protocols_from_headers,
-    origin_from_session, zenoh_bus_factory, BusOpenCtx, ConnCancel, ConnCancelGuard,
-    ConnCancelRegistry, ConnIdGen,
+    origin_from_session, read_space_frame, zenoh_bus_factory, BusOpenCtx, ConnCancel,
+    ConnCancelGuard, ConnCancelRegistry, ConnIdGen,
 };
 pub use metrics::AuthMetrics;
 pub use origin::OriginAllowlist;
@@ -108,10 +108,10 @@ pub use zenoh_open::{open_client_mtls, ZenohOpenError};
 
 pub use alchemy_protocol::space_transport::{
     assert_inbound_carriage, decode_space_frame, echo_control_key, echo_datagram_key,
-    encode_space_frame, frame_bus_key, input_bus_key, required_carriage, snapshot_bus_key,
-    Carriage, CarriageError, KIND_AUDIO, KIND_CONTROL, KIND_ECHO_CONTROL, KIND_ECHO_DATAGRAM,
-    KIND_EDIT, KIND_FRAME_DELTA, KIND_INPUT, KIND_LEASE_RENEW, KIND_LEASE_RENEW_ACK,
-    KIND_SNAPSHOT_QUERY,
+    encode_space_frame, frame_bus_key, input_bus_key, manifest_bus_key, required_carriage,
+    snapshot_bus_key, Carriage, CarriageError, KIND_AUDIO, KIND_CONTROL, KIND_ECHO_CONTROL,
+    KIND_ECHO_DATAGRAM, KIND_EDIT, KIND_FRAME_DELTA, KIND_INPUT, KIND_INPUT_BIND, KIND_JOIN_READY,
+    KIND_LEASE_RENEW, KIND_LEASE_RENEW_ACK, KIND_MANIFEST_QUERY, KIND_SNAPSHOT_QUERY,
 };
 pub use alchemy_protocol::wt_control::{
     allowed_prefix, decode_auth_ticket_frame, encode_auth_ticket_frame, negotiate_protocols,

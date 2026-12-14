@@ -10,6 +10,9 @@
 //!   (same contract as the event harness: not processed, not buffered for later).
 //! - After auth, [`NarrowJoinBridge`] runs on the caller-supplied [`RoomBus`](crate::RoomBus)
 //!   via [`BusOpenCtx`] (allocate identity available for [`ZenohRoomBus`](crate::ZenohRoomBus)).
+//! - [`KIND_JOIN_READY`] is the first Gateway control frame, sent after frame subscribe.
+//! - Control frames can cross arbitrary WT read boundaries. Outbound frames use the
+//!   connection's current Datagram size, with a unidirectional Stream fallback.
 //! - On [`AuthOutcome::LeaseRenewed`] with a new identity, the caller factory opens a fresh
 //!   bus and [`NarrowJoinBridge::replace_bus`] re-subscribes the frame key (x0161).
 //! - Application close uses [`WtCloseCode`](alchemy_protocol::wt_control::WtCloseCode) as
@@ -22,8 +25,6 @@
 //! - Production JWKS / HTTP allocate (caller injects verifier + allocate).
 //! - Browser cert-hash UX (documented in web-guest static README).
 //! - Multi-connection SessionTable fairness under load.
-//! - TCP-style stream reassembly for post-auth control beyond a single read chunk
-//!   (narrow join frames are expected to fit one WT read for this thin B).
 //! - Sub-second global revoke reach / durable retry (world best-effort notify).
 
 use std::collections::HashMap;
@@ -32,17 +33,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use alchemy_protocol::space_transport::{
-    PathLimits, MAX_SPACE_PAYLOAD_BYTES, SPACE_FRAME_HEADER_BYTES,
+    decode_space_frame_header, encode_space_frame, guest_control_frame_prefix, PathLimits,
+    KIND_JOIN_READY, SPACE_FRAME_HEADER_BYTES,
 };
-use alchemy_protocol::wt_control::{WtCloseCode, AUTH_DEADLINE_MS};
+use alchemy_protocol::wt_control::{FrameError, WtCloseCode, AUTH_DEADLINE_MS};
 use alchemy_protocol::wt_lease::KIND_LEASE_RENEW;
 use tokio::sync::{Mutex, Notify};
 use wtransport::endpoint::SessionRequest;
+use wtransport::error::SendDatagramError;
 use wtransport::{Connection, RecvStream, SendStream};
 
 use crate::allocate::{AllocateClient, AllocateResponse};
 use crate::auth::{AuthEvent, AuthGateway, AuthOutcome};
-use crate::bridge::{BridgeEvent, BridgeOutcome};
+use crate::bridge::BridgeOutcome;
 use crate::join::NarrowJoinBridge;
 use crate::room_bus::{InMemoryRoomBus, RoomBus};
 use crate::session::ConnectionId;
@@ -232,7 +235,7 @@ enum LivePhase<B: RoomBus> {
         control_recv: RecvStream,
         control_stream_id: u64,
         bridge: NarrowJoinBridge<B>,
-        /// Reassembly buffer for post-auth control (snapshot / lease).
+        /// A single incomplete control frame plus at most one socket-read chunk.
         control_buf: Vec<u8>,
     },
 }
@@ -252,14 +255,13 @@ pub async fn drive_connection<V, A, B, F>(
     gateway: Arc<Mutex<AuthGateway<V, A>>>,
     conn_id: ConnectionId,
     connection: Connection,
-    limits: PathLimits,
     cancels: Arc<ConnCancelRegistry>,
     mut on_bus: F,
 ) -> Result<(), WtCloseCode>
 where
     V: TicketVerifier + Send + 'static,
     A: AllocateClient + Send + 'static,
-    B: RoomBus + Send + 'static,
+    B: RoomBus + Send + Sync + 'static,
     F: FnMut(BusOpenCtx<'_>) -> Result<B, crate::room_bus::BusError> + Send + 'static,
 {
     let (cancel, _cancel_guard) = cancels.register(conn_id);
@@ -269,7 +271,7 @@ where
         control_stream_id: None,
         next_stream_id: 1,
     };
-    let mut read_buf = vec![0u8; 64 * 1024];
+    let mut read_buf = vec![0u8; 8 * 1024];
     let auth_deadline =
         tokio::time::Instant::now() + Duration::from_millis(AUTH_DEADLINE_MS.saturating_add(500));
 
@@ -316,25 +318,23 @@ where
                         *control_stream_id = Some(stream_id);
                     }
                     stream = connection.accept_bi(), if control_recv.is_some() => {
-                        // Extra bidi before auth: notify AuthGateway (discard metric) and drain.
-                        let Ok((_s, mut r)) = stream else { continue; };
+                        // Drop extra bidi without waiting for its sender.
+                        let Ok((_s, _r)) = stream else { continue; };
                         let stream_id = *next_stream_id;
                         *next_stream_id = next_stream_id.saturating_add(1);
                         {
                             let mut g = gateway.lock().await;
                             let _ = g.handle(conn_id, AuthEvent::BidiStream { stream_id });
                         }
-                        let _ = r.read(&mut read_buf).await;
                     }
                     stream = connection.accept_uni() => {
-                        let Ok(mut r) = stream else { continue; };
+                        let Ok(_r) = stream else { continue; };
                         let stream_id = *next_stream_id;
                         *next_stream_id = next_stream_id.saturating_add(1);
                         {
                             let mut g = gateway.lock().await;
                             let _ = g.handle(conn_id, AuthEvent::UniStream { stream_id });
                         }
-                        let _ = r.read(&mut read_buf).await;
                     }
                     dgram = connection.receive_datagram() => {
                         let Ok(dgram) = dgram else {
@@ -384,16 +384,28 @@ where
                                                 return Err(WtCloseCode::AuthFailed);
                                             }
                                         };
-                                        let mut bridge =
-                                            NarrowJoinBridge::new(bus, stream_id, limits);
+                                        let limits = PathLimits::new(
+                                            connection.max_datagram_size().unwrap_or(0),
+                                        );
+                                        let mut bridge = NarrowJoinBridge::new(bus, stream_id, limits);
                                         if bridge.subscribe_room_frame().is_err() {
                                             let mut g = gateway.lock().await;
                                             g.disconnect(conn_id);
                                             close_with(&connection, WtCloseCode::AuthFailed);
                                             return Err(WtCloseCode::AuthFailed);
                                         }
-                                        let send = control_send.take().expect("control send");
+                                        let mut send = control_send.take().expect("control send");
                                         let recv = control_recv.take().expect("control recv");
+                                        let ready = encode_space_frame(KIND_JOIN_READY, b"")
+                                            .expect("empty join-ready payload");
+                                        if let Err(code) = write_control(
+                                            &mut send,
+                                            &ready,
+                                            &cancel,
+                                            WtCloseCode::AuthFailed,
+                                        ).await {
+                                            return fail_conn(&gateway, conn_id, &connection, code).await;
+                                        }
                                         phase = LivePhase::Joined {
                                             control_send: send,
                                             control_recv: recv,
@@ -429,8 +441,13 @@ where
                 if cancel.is_cancelled() {
                     return fail_revoked(&gateway, conn_id, &connection).await;
                 }
+                bridge.update_path_limits(PathLimits::new(
+                    connection.max_datagram_size().unwrap_or(0),
+                ));
                 for out in bridge.drain_frame_outbound() {
-                    if let Err(code) = apply_bridge_outbound(&connection, control_send, out).await {
+                    if let Err(code) =
+                        apply_bridge_outbound(&connection, control_send, &cancel, out).await
+                    {
                         return fail_conn(&gateway, conn_id, &connection, code).await;
                     }
                 }
@@ -444,23 +461,18 @@ where
                         return fail_revoked(&gateway, conn_id, &connection).await;
                     }
                     stream = connection.accept_bi() => {
-                        let Ok((_s, mut r)) = stream else {
+                        let Ok((_s, _r)) = stream else {
                             let mut g = gateway.lock().await;
                             g.disconnect(conn_id);
                             return Ok(());
                         };
-                        let _ = r.read(&mut read_buf).await;
                     }
                     stream = connection.accept_uni() => {
-                        let Ok(mut r) = stream else {
+                        let Ok(_r) = stream else {
                             let mut g = gateway.lock().await;
                             g.disconnect(conn_id);
                             return Ok(());
                         };
-                        if let Ok(Some(n)) = r.read(&mut read_buf).await {
-                            let data = read_buf[..n].to_vec();
-                            let _ = bridge.handle(BridgeEvent::UniData { stream_id: 0, data });
-                        }
                     }
                     dgram = connection.receive_datagram() => {
                         let Ok(dgram) = dgram else {
@@ -468,11 +480,9 @@ where
                             g.disconnect(conn_id);
                             return Ok(());
                         };
-                        let out = bridge.handle(BridgeEvent::Datagram {
-                            data: dgram.to_vec(),
-                        });
+                        let out = bridge.on_live_datagram(&dgram);
                         if let Err(code) =
-                            apply_bridge_outbound(&connection, control_send, out).await
+                            apply_bridge_outbound(&connection, control_send, &cancel, out).await
                         {
                             return fail_conn(&gateway, conn_id, &connection, code).await;
                         }
@@ -481,23 +491,19 @@ where
                         match read {
                             Ok(Some(n)) => {
                                 control_buf.extend_from_slice(&read_buf[..n]);
-                                if control_buf.len()
-                                    > SPACE_FRAME_HEADER_BYTES + MAX_SPACE_PAYLOAD_BYTES
-                                {
-                                    close_with(&connection, WtCloseCode::FrameTooLarge);
-                                    return Err(WtCloseCode::FrameTooLarge);
-                                }
+                                let mut remaining = control_buf.as_slice();
                                 loop {
-                                    let frame = match take_complete_space_frame(control_buf) {
-                                        Ok(Some(f)) => f,
-                                        Ok(None) => break,
+                                    let frame = match guest_control_frame_prefix(remaining) {
+                                        Ok(frame) => frame,
+                                        Err(FrameError::Truncated) => break,
                                         Err(code) => {
-                                            close_with(&connection, code);
-                                            return Err(code);
+                                            return fail_conn(
+                                                &gateway, conn_id, &connection, code.close_code(),
+                                            ).await;
                                         }
                                     };
-                                    let kind = peek_kind(&frame);
-                                    if kind == Some(KIND_LEASE_RENEW) {
+                                    remaining = &remaining[frame.len()..];
+                                    if u16::from_be_bytes([frame[0], frame[1]]) == KIND_LEASE_RENEW {
                                         if cancel.is_cancelled() {
                                             return fail_revoked(
                                                 &gateway,
@@ -512,7 +518,7 @@ where
                                                 conn_id,
                                                 AuthEvent::StreamData {
                                                     stream_id: *control_stream_id,
-                                                    data: frame,
+                                                    data: frame.to_vec(),
                                                 },
                                             )
                                         };
@@ -549,27 +555,19 @@ where
                                                         return Err(WtCloseCode::AuthFailed);
                                                     }
                                                 }
-                                                if control_send.write_all(&ack_frame).await.is_err()
-                                                {
-                                                    let mut g = gateway.lock().await;
-                                                    g.disconnect(conn_id);
-                                                    close_with(
-                                                        &connection,
-                                                        WtCloseCode::LeaseDenied,
-                                                    );
-                                                    return Err(WtCloseCode::LeaseDenied);
+                                                if let Err(code) = write_control(
+                                                    control_send, &ack_frame, &cancel,
+                                                    WtCloseCode::LeaseDenied,
+                                                ).await {
+                                                    return fail_conn(&gateway, conn_id, &connection, code).await;
                                                 }
                                             }
                                             AuthOutcome::LeaseDeniedAck { ack_frame, .. } => {
-                                                if control_send.write_all(&ack_frame).await.is_err()
-                                                {
-                                                    let mut g = gateway.lock().await;
-                                                    g.disconnect(conn_id);
-                                                    close_with(
-                                                        &connection,
-                                                        WtCloseCode::LeaseDenied,
-                                                    );
-                                                    return Err(WtCloseCode::LeaseDenied);
+                                                if let Err(code) = write_control(
+                                                    control_send, &ack_frame, &cancel,
+                                                    WtCloseCode::LeaseDenied,
+                                                ).await {
+                                                    return fail_conn(&gateway, conn_id, &connection, code).await;
                                                 }
                                             }
                                             AuthOutcome::Close(code) => {
@@ -589,21 +587,17 @@ where
                                             _ => {}
                                         }
                                     } else {
-                                        if cancel.is_cancelled() {
-                                            return fail_revoked(
-                                                &gateway,
-                                                conn_id,
-                                                &connection,
-                                            )
-                                            .await;
-                                        }
-                                        let out = bridge.handle(BridgeEvent::StreamData {
-                                            stream_id: *control_stream_id,
-                                            data: frame,
-                                        });
+                                        let out = tokio::select! {
+                                            biased;
+                                            _ = cancel.cancelled() => {
+                                                return fail_revoked(&gateway, conn_id, &connection).await;
+                                            }
+                                            out = bridge.on_live_control(*control_stream_id, frame) => out,
+                                        };
                                         if let Err(code) = apply_bridge_outbound(
                                             &connection,
                                             control_send,
+                                            &cancel,
                                             out,
                                         )
                                         .await
@@ -618,6 +612,8 @@ where
                                         }
                                     }
                                 }
+                                let consumed = control_buf.len() - remaining.len();
+                                control_buf.drain(..consumed);
                             }
                             Ok(None) | Err(_) => {
                                 let mut g = gateway.lock().await;
@@ -633,59 +629,70 @@ where
     }
 }
 
-fn peek_kind(frame: &[u8]) -> Option<u16> {
-    if frame.len() < 2 {
-        return None;
-    }
-    Some(u16::from_be_bytes([frame[0], frame[1]]))
-}
-
-/// Returns `Ok(Some(frame))` when a full frame is ready, `Ok(None)` if truncated,
-/// `Err(FrameTooLarge)` when the declared length exceeds the space-frame ceiling
-/// (same bound as [`AuthGateway`](crate::AuthGateway) post-auth control).
-fn take_complete_space_frame(buf: &mut Vec<u8>) -> Result<Option<Vec<u8>>, WtCloseCode> {
-    if buf.len() < SPACE_FRAME_HEADER_BYTES {
-        return Ok(None);
-    }
-    let len = u32::from_be_bytes([buf[2], buf[3], buf[4], buf[5]]) as usize;
-    if len > MAX_SPACE_PAYLOAD_BYTES {
-        buf.clear();
-        return Err(WtCloseCode::FrameTooLarge);
-    }
-    let total = SPACE_FRAME_HEADER_BYTES.saturating_add(len);
-    if buf.len() < total {
-        return Ok(None);
-    }
-    Ok(Some(buf.drain(..total).collect()))
+/// Read exactly one bounded space frame for the live smoke clients and harnesses.
+///
+/// # Errors
+/// Returns an error on I/O failure, unexpected EOF or oversized declared payload.
+pub async fn read_space_frame(recv: &mut RecvStream) -> std::io::Result<(u16, Vec<u8>)> {
+    let mut header = [0; SPACE_FRAME_HEADER_BYTES];
+    recv.read_exact(&mut header)
+        .await
+        .map_err(std::io::Error::other)?;
+    let (kind, len) = decode_space_frame_header(&header)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let mut data = vec![0; len];
+    recv.read_exact(&mut data)
+        .await
+        .map_err(std::io::Error::other)?;
+    Ok((kind, data))
 }
 
 async fn apply_bridge_outbound(
     connection: &Connection,
     control_send: &mut SendStream,
+    cancel: &ConnCancel,
     out: BridgeOutcome,
 ) -> Result<(), WtCloseCode> {
-    match out {
-        BridgeOutcome::Pending
-        | BridgeOutcome::HostGenerationIgnored { .. }
-        | BridgeOutcome::Rejected(_) => Ok(()),
-        BridgeOutcome::ControlEcho { data } => control_send
-            .write_all(&data)
-            .await
-            .map_err(|_| WtCloseCode::AuthFailed),
-        BridgeOutcome::DatagramEcho { data } => connection
-            .send_datagram(data)
-            .map_err(|_| WtCloseCode::AuthFailed),
-        BridgeOutcome::UniEcho { data, .. } => {
-            let mut send = connection
-                .open_uni()
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(WtCloseCode::SessionRevoked),
+        result = async {
+            let data = match out {
+                BridgeOutcome::Pending
+                | BridgeOutcome::HostGenerationIgnored { .. }
+                | BridgeOutcome::Rejected(_) => return Ok(()),
+                BridgeOutcome::ControlEcho { data } => return control_send
+                    .write_all(&data)
+                    .await
+                    .map_err(|_| WtCloseCode::AuthFailed),
+                BridgeOutcome::DatagramEcho { data } => match connection.send_datagram(&data) {
+                    Ok(()) => return Ok(()),
+                    // The live path MTU may change after the batch was classified.
+                    Err(SendDatagramError::TooLarge | SendDatagramError::UnsupportedByPeer) => data,
+                    Err(SendDatagramError::NotConnected) => return Err(WtCloseCode::AuthFailed),
+                },
+                BridgeOutcome::UniEcho { data, .. } => data,
+            };
+            let mut send = connection.open_uni()
                 .await
                 .map_err(|_| WtCloseCode::AuthFailed)?
                 .await
                 .map_err(|_| WtCloseCode::AuthFailed)?;
-            send.write_all(&data)
-                .await
-                .map_err(|_| WtCloseCode::AuthFailed)
-        }
+            send.write_all(&data).await.map_err(|_| WtCloseCode::AuthFailed)
+        } => result,
+    }
+}
+
+async fn write_control(
+    send: &mut SendStream,
+    data: &[u8],
+    cancel: &ConnCancel,
+    error_code: WtCloseCode,
+) -> Result<(), WtCloseCode> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(WtCloseCode::SessionRevoked),
+        result = send.write_all(data) => result.map_err(|_| error_code),
     }
 }
 

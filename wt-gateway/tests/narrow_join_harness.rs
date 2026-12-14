@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use alchemy_protocol::space_transport::{
     assert_shared_carriage_vectors, decode_space_frame, encode_space_frame, frame_bus_key,
     frame_cell_bus_key, input_bus_key, snapshot_bus_key, CarriageError, KIND_ECHO_CONTROL,
-    KIND_FRAME_DELTA, KIND_INPUT, KIND_SNAPSHOT_QUERY,
+    KIND_FRAME_DELTA, KIND_INPUT, KIND_INPUT_BIND, KIND_JOIN_READY, KIND_SNAPSHOT_QUERY,
 };
 use alchemy_protocol::wt_control::WtCloseCode;
 use alchemy_protocol::wt_control::WT_PROTOCOL_PIN;
@@ -355,6 +355,39 @@ fn echo_control_on_narrow_join_control_is_rejected() {
         BridgeOutcome::Rejected(BridgeReject::Frame(_)) => {}
         other => panic!("expected frame reject, got {other:?}"),
     }
+}
+
+#[test]
+fn bind_requires_control_and_ready_is_gateway_only() {
+    let prefix = "alchemy/dev/room/r/wirecap01abcdef/";
+    let bus = InMemoryRoomBus::new(prefix);
+    let mut bridge = NarrowJoinBridge::new(bus, 7, PathLimits::default());
+    let bind = encode_space_frame(KIND_INPUT_BIND, b"sealed-bind").unwrap();
+    assert!(matches!(
+        bridge.handle(BridgeEvent::Datagram { data: bind.clone() }),
+        BridgeOutcome::Rejected(BridgeReject::Carriage(CarriageError::CarriageMismatch))
+    ));
+    let ready = encode_space_frame(KIND_JOIN_READY, b"").unwrap();
+    assert!(matches!(
+        bridge.handle(BridgeEvent::StreamData {
+            stream_id: 7,
+            data: ready
+        }),
+        BridgeOutcome::Rejected(BridgeReject::Frame(_))
+    ));
+    let key = input_bus_key(prefix);
+    assert!(bridge.bus().get_last(&key).is_none());
+    assert!(matches!(
+        bridge.handle(BridgeEvent::StreamData {
+            stream_id: 7,
+            data: bind
+        }),
+        BridgeOutcome::Pending
+    ));
+    assert_eq!(
+        bridge.bus().get_last(&key).as_deref(),
+        Some(b"sealed-bind".as_slice())
+    );
 }
 
 #[test]

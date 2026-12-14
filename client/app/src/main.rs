@@ -47,6 +47,7 @@ mod pending_edits;
 mod pending_local_ops;
 mod personal_space;
 mod place_read;
+mod prefs_path;
 mod refresh_vault;
 mod render_wgpu;
 mod room;

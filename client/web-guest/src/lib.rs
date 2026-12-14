@@ -28,30 +28,39 @@
 //!
 //! - x0165: static `shell.js` wires S0 login → `/tokens` → RAM `session_sk` → WT → lease
 //!   ([`s0_shell`] constants keep JS lockstep). Operator `?live=1&ticket=` path remains.
+//! - #692: [`GuestWireSession`] and its WASM wrapper use the shared Host wire contracts
+//!   for signed Intents, Manifest trust, and Canvas poses. JS verifies World RS256
+//!   signatures with same-origin JWKS and keeps the private session key in WebCrypto.
 //!
 //! # Non-guarantees
 //! - Native `fetch` / `navigator.locks` browser bindings (inject [`HttpClient`] /
 //!   [`RoomTabLock`]; shell.js owns the live WT / S0 demo path).
 //! - Carriage send loop / wall-clock timer (caller polls [`LeaseRenewScheduler`] with `now`).
 //! - Re-entrant room-lock `try_acquire` while already holding (release first).
-//! - wasm-bindgen packaging; Chrome / Playwright CI; demo-bin lease ACK (`spk_hash` absent).
-//! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host, WebGPU / AEAD open.
+//! - Chrome / Playwright CI; demo-bin lease ACK (`spk_hash` absent).
+//! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host, WebGPU.
 //! - `aud` <-> `wt_endpoint` drift UI (caller may compare strings from [`WtConnectMaterial`]).
 //! - Server T1 reimplementation (wt-gateway x0156).
 
 #![forbid(unsafe_code)]
 
+mod canvas_pose_json;
 mod canvas_preview;
 mod diagnostics;
+mod guest_session;
 mod lease;
 mod live_join;
+mod manifest_gate;
 mod s0_shell;
 mod session_bounds;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
 pub use canvas_preview::{opaque_payload_preview, OpaquePreview, PREVIEW_LABEL_MAX_CHARS};
 pub use diagnostics::{
     diagnose_close_name, diagnose_close_u32, diagnose_udp_unreachable, PublicEdgeReason,
 };
+pub use guest_session::{GuestWireError, GuestWireSession};
 pub use lease::{
     build_lease_renew_frame, decode_lease_renew_ack_payload, LeaseDenyReason, LeaseRenewAck,
     LeaseRenewScheduler, KIND_LEASE_RENEW, KIND_LEASE_RENEW_ACK, LEASE_ACK_DENIED, LEASE_ACK_OK,

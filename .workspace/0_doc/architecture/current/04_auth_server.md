@@ -43,7 +43,9 @@ flowchart TB
 
 ## HTTP 面（`auth_web/`）
 
-**x0167**: `AuthWeb.Plugs.Cors` — `AUTH_CORS_ORIGINS`（カンマ区切り・完全一致）。未設定は CORS ヘッダなし（fail-closed）。ブラウザ Guest シェル（world Origin）向け。login プロキシはしない。
+**x0167**: `AuthWeb.Plugs.Cors` — `AUTH_CORS_ORIGINS`（カンマ区切り・完全一致）。未設定は CORS ヘッダなし（fail-closed）。ブラウザ Guest シェル（World Origin）向け。
+
+**s-692**: 専用の Windows 開発 Compose は CORS を有効化せず、[World の固定ログイン中継](06_world_server.md#httpworld_webrouterex)から既存 Auth ログインを使う。この Compose の dev Auth 署名鍵は専用 volume 内に分離し、ログイン本文・SQL パラメータをログへ出さない。
 
 ```mermaid
 flowchart LR

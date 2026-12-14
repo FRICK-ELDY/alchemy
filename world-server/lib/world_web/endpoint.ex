@@ -2,6 +2,10 @@ defmodule WorldWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :world
 
   plug Plug.RequestId
+
+  # Read the dev-only login body here, before telemetry and generic parsers.
+  plug WorldWeb.Plugs.DevGuestLogin
+
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
   # x0167: optional Guest public shell (WEB_GUEST_STATIC_DIR); no-op when unset.

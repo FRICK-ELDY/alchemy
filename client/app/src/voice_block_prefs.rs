@@ -69,18 +69,7 @@ pub fn prefs_path() -> PathBuf {
             return path;
         }
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata)
-            .join("Alchemy")
-            .join("voice_blocks.json");
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home)
-            .join(".config")
-            .join("alchemy")
-            .join("voice_blocks.json");
-    }
-    PathBuf::from("alchemy_voice_blocks.json")
+    crate::prefs_path::file("voice_blocks.json", "alchemy_voice_blocks.json")
 }
 
 enum LoadOutcome {

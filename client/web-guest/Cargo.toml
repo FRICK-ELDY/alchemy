@@ -3,17 +3,24 @@ name = "alchemy-web-guest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Web Guest S0 join shell, session bounds, public-edge diagnostics, live WT framing helpers (x015a/b/e/f/x0165)"
+description = "Web Guest S0 join shell, live WT framing and native Host wire validation"
 
 [lib]
 name = "alchemy_web_guest"
 path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 alchemy-client-core = { workspace = true }
 alchemy-protocol = { workspace = true }
+base64 = "0.22"
+prost = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Already approved via protocol's wasm entropy; keep CLI and Cargo.lock in sync.
+wasm-bindgen = "=0.2.129"
 
 [lints]
 workspace = true

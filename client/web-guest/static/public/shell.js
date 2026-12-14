@@ -123,6 +123,12 @@
     return param("demo") === "1";
   }
 
+  function realRoomEnabled() {
+    // The local real-room URL is printed by the dedicated Compose profile.
+    // Never direct real credentials using URL-supplied Auth/World origins.
+    return location.origin === "http://127.0.0.1:4103" && param("real") === "1";
+  }
+
   function setStatus(text) {
     var status = document.getElementById("status");
     if (status) {
@@ -335,7 +341,7 @@
    * Single-reader frame pump: at most one outstanding `reader.read()`.
    * Timeouts never orphan a second read on the same stream (x0165 🔴 fix).
    */
-  function createFramePump(reader) {
+  function createFramePump(reader, alreadyFramed) {
     var queue = [];
     var waiters = [];
     var looping = false;
@@ -376,7 +382,7 @@
               closed = true;
               break;
             }
-            queue.push(decodeSpaceFrame(new Uint8Array(chunk.value)));
+            queue.push(alreadyFramed ? chunk.value : decodeSpaceFrame(new Uint8Array(chunk.value)));
             deliver();
           }
         } catch (e) {
@@ -618,6 +624,7 @@
     return {
       roomToken: json.token,
       roomKey: json.room_key,
+      roomKeyEpoch: json.room_key_epoch,
       wtTicket: json.wt_ticket,
       wtEndpoint: json.wt_endpoint,
       roomId: rid,
@@ -708,6 +715,7 @@
       secrets: {
         roomToken: tokens.roomToken,
         roomKey: tokens.roomKey,
+        roomKeyEpoch: tokens.roomKeyEpoch,
       },
       wt: {
         wtTicket: tokens.wtTicket,
@@ -853,14 +861,15 @@
       var stream = await transport.createBidirectionalStream();
       var writer = stream.writable.getWriter();
       var reader = stream.readable.getReader();
+      var framing = await import("./wt-room-transport.mjs");
       // One control-stream pump for snapshot + lease (never race two .read()).
-      var controlPump = createFramePump(reader);
+      var controlPump = createFramePump(framing.streamFrameReader(reader), true);
       var ticketFrame = encodeSpaceFrame(KIND_AUTH_TICKET, utf8Bytes(ticket));
       await writer.write(ticketFrame);
       setStatus("Ticket sent; waiting for auth…");
-      await new Promise(function (resolve) {
-        setTimeout(resolve, 200);
-      });
+      if (!(await controlPump.waitForKind(framing.kind.ready, Date.now() + 12000))) {
+        throw new Error("Gateway join timeout");
+      }
 
       var intent = encodeSpaceFrame(KIND_INPUT, utf8Bytes("browser-intent-1"));
       await transport.datagrams.writable.getWriter().write(intent);
@@ -1021,6 +1030,52 @@
     });
   }
 
+  async function runRealRoomJoin(roomId, identifier, password) {
+    var certhash = param("certhash");
+    if (!certhash) throw new Error("起動スクリプトが印字した URL を開いてください");
+    setStatus("実 Auth にログインしています…");
+    var session = await materializeS0Session({
+      authBase: location.origin,
+      worldBase: location.origin,
+      roomId: roomId,
+      identifier: identifier,
+      password: password,
+      fetchImpl: function (url, opts) {
+        return fetch(url, Object.assign({}, opts, {
+          credentials: "same-origin", redirect: "error", cache: "no-store",
+        }));
+      },
+    });
+    if (!Number.isSafeInteger(session.secrets.roomKeyEpoch) || session.secrets.roomKeyEpoch < 0 ||
+        typeof session.claims.sub !== "string" || !session.claims.sub ||
+        typeof session.claims.jti !== "string" || !session.claims.jti) {
+      throw new Error("World のルーム資格情報が不完全です");
+    }
+    // The browser keeps the private key in WebCrypto and hands only detached
+    // signatures to the wire adapter. The Gateway sees only ticket/opaque bytes.
+    var browser = await import("./room-guest.mjs");
+    var canvas = document.getElementById("room-view");
+    document.getElementById("room-controls").hidden = false;
+    activeS0 = await browser.connectRoom({
+      session: session,
+      certhash: certhash,
+      expectedEndpoint: param("wt"),
+      canvas: canvas,
+      status: setStatus,
+      renew: {
+        intervalMs: RENEW_HINT_SECS * 1000,
+        payload: async function () {
+          var frame = await buildLeaseRenewFrame(
+            session.sessionSk, session.claims.sub, roomId, session.claims.jti,
+            Math.floor(Date.now() / 1000), crypto.getRandomValues(new Uint8Array(8))
+          );
+          return frame.subarray(6);
+        },
+        accepts: function (ack) { return decodeLeaseRenewAck(ack).status === LEASE_ACK_OK; },
+      },
+    });
+  }
+
   function showS0Panel() {
     var panel = document.getElementById("s0-panel");
     if (panel) {
@@ -1029,11 +1084,16 @@
     var authInput = document.getElementById("s0-auth");
     var worldInput = document.getElementById("s0-world");
     var roomInput = document.getElementById("s0-room");
-    if (authInput && param("auth")) {
-      authInput.value = param("auth");
-    }
-    if (worldInput && param("world")) {
-      worldInput.value = param("world");
+    if (realRoomEnabled()) {
+      authInput.parentElement.hidden = true;
+      worldInput.parentElement.hidden = true;
+    } else {
+      if (authInput && param("auth")) {
+        authInput.value = param("auth");
+      }
+      if (worldInput && param("world")) {
+        worldInput.value = param("world");
+      }
     }
     if (roomInput && param("room")) {
       roomInput.value = param("room");
@@ -1048,6 +1108,9 @@
       return;
     }
     try {
+      if (typeof activeS0.stop === "function") {
+        activeS0.stop();
+      }
       if (typeof activeS0.stopLease === "function") {
         activeS0.stopLease();
       }
@@ -1078,25 +1141,34 @@
       var worldBase = (document.getElementById("s0-world") || {}).value || param("world");
       var roomId = (document.getElementById("s0-room") || {}).value || param("room");
       var identifier = (document.getElementById("s0-id") || {}).value || "";
-      var password = (document.getElementById("s0-pw") || {}).value || "";
-      if (!authBase || !worldBase || !roomId || !identifier || !password) {
-        setStatus("S0 needs auth, world, room, identifier, and password.");
+      var passwordInput = document.getElementById("s0-pw");
+      var password = passwordInput ? passwordInput.value : "";
+      var real = realRoomEnabled();
+      if ((!real && (!authBase || !worldBase)) || !roomId || !identifier || !password) {
+        setStatus(real ? "ルーム ID とログイン情報を入力してください。" :
+          "S0 needs auth, world, room, identifier, and password.");
         return;
       }
       joining = true;
       btn.disabled = true;
       teardownActiveS0();
-      runS0Join({
+      var join = real ? runRealRoomJoin(roomId, identifier, password) : runS0Join({
         authBase: authBase,
         worldBase: worldBase,
         roomId: roomId,
         identifier: identifier,
         password: password,
         fetchImpl: fetch,
-      })
+      });
+      passwordInput.value = "";
+      join
         .catch(function (err) {
-          setStatus("S0 failed: " + String(err && err.message ? err.message : err));
-          showDiag("auth_failed");
+          if (real) {
+            setStatus("実ルーム: " + String(err && err.message ? err.message : err));
+          } else {
+            setStatus("S0 failed: " + String(err && err.message ? err.message : err));
+            showDiag("auth_failed");
+          }
         })
         .finally(function () {
           joining = false;
@@ -1106,6 +1178,7 @@
   }
 
   var reloadBtn = document.getElementById("reload");
+  window.addEventListener("pagehide", teardownActiveS0);
   if (reloadBtn) {
     reloadBtn.addEventListener("click", function () {
       location.reload();
@@ -1122,7 +1195,7 @@
   }
   if (param("s0") === "1") {
     bindS0Form();
-    if (param("stub") === "1") {
+    if (!realRoomEnabled() && param("stub") === "1") {
       runS0StubOnly()
         .then(function (session) {
           if (!(param("certhash") && (param("wt") || (session && session.wt)))) {
@@ -1163,9 +1236,9 @@
       return;
     }
     showS0Panel();
-    setStatus(
-      "S0 panel ready. Fill identifier/password (never put password in the URL), then Join."
-    );
+    setStatus(realRoomEnabled() ?
+      "Windows Client で立てたルーム ID と Guest のログイン情報を入力してください。" :
+      "S0 panel ready. Fill identifier/password (never put password in the URL), then Join.");
     return;
   }
   if (param("live") === "1") {

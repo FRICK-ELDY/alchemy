@@ -227,14 +227,21 @@ jobs:
         run: cargo build -p alchemy-shared-sim --target wasm32-unknown-unknown --release
       - name: cargo build client-core (wasm release · S21)
         run: cargo build -p alchemy-client-core --target wasm32-unknown-unknown --release
-      - name: cargo build web-guest (wasm release · x015a/x015e)
-        run: cargo build -p alchemy-web-guest --target wasm32-unknown-unknown --release
+      - name: Build Web Guest Wasm and check the bindgen input
+        run: |
+          cargo build --locked -p alchemy-web-guest --target wasm32-unknown-unknown --release
+          test -s target/wasm32-unknown-unknown/release/alchemy_web_guest.wasm
+      - name: Package Web Guest Wasm and smoke-test the browser export
+        run: |
+          cargo install wasm-bindgen-cli --version 0.2.129 --locked
+          wasm-bindgen --target web --no-typescript --out-name web_guest_room \
+            --out-dir web-guest/static/public/room-runtime \
+            target/wasm32-unknown-unknown/release/alchemy_web_guest.wasm
+          node --test web-guest/static/room-guest-wasm.test.mjs
       - name: Record wasm-target rlib size (budget ≤ 2 MiB ui-core)
         run: |
           set -euo pipefail
-          # Lib crates emit `.rlib` (not `.wasm`) without cdylib/`#[no_mangle]` —
-          # both conflict with `forbid(unsafe_code)`. Record rlib as the F1 budget.
-          # F2+ should revisit once a real wasm surface (W0) exists.
+          # Measure the UI libraries here; Web Guest's bindgen input is checked above.
           RLIB=target/wasm32-unknown-unknown/release/libalchemy_ui_core.rlib
           BYTES=$(wc -c < "$RLIB")
           echo "libalchemy_ui_core.rlib (wasm32 release) size=${BYTES} bytes"
@@ -261,6 +268,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check static CSP / cache / diagnostics contract
         run: bash .scripts/check-web-guest-public-edge.sh
+      - name: Test Web Guest stream and World JWKS handling
+        run: node --test client/web-guest/static/room-guest.test.mjs
 
   # Quest priority: shared-sim must compile for aarch64-linux-android (x00a6 / mvcc Phase 1).
   shared-sim-android-check:

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use alchemy_protocol::space_transport::{decode_space_frame, PathLimits, KIND_LEASE_RENEW_ACK};
+use alchemy_protocol::space_transport::{KIND_JOIN_READY, KIND_LEASE_RENEW_ACK};
 use alchemy_protocol::wire_crypto::{generate_signing_key, public_key_bytes};
 use alchemy_protocol::wt_control::{encode_auth_ticket_frame, WT_PROTOCOL_PIN};
 use alchemy_protocol::wt_lease::{
@@ -162,18 +162,11 @@ async fn live_wt_jwks_ticket_accepted_and_lease_renew_ack() {
             .expect("accept");
         drop(g);
         let cancels = Arc::new(ConnCancelRegistry::default());
-        drive_connection(
-            gw_accept,
-            conn_id,
-            connection,
-            PathLimits::default(),
-            cancels,
-            move |ctx| {
-                let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
-                *bus_slot_server.lock().expect("bus slot") = Some(bus.clone());
-                Ok(bus)
-            },
-        )
+        drive_connection(gw_accept, conn_id, connection, cancels, move |ctx| {
+            let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
+            *bus_slot_server.lock().expect("bus slot") = Some(bus.clone());
+            Ok(bus)
+        })
         .await
     });
 
@@ -199,6 +192,15 @@ async fn live_wt_jwks_ticket_accepted_and_lease_renew_ack() {
     let frame = encode_auth_ticket_frame(&jwt).expect("ticket frame");
     send.write_all(&frame).await.expect("write ticket");
 
+    let ready = tokio::time::timeout(
+        Duration::from_secs(3),
+        alchemy_wt_gateway::read_space_frame(&mut recv),
+    )
+    .await
+    .expect("ready timeout")
+    .expect("ready frame");
+    assert_eq!(ready, (KIND_JOIN_READY, Vec::new()));
+
     let _bus = wait_bus(&bus_slot).await;
     {
         let g = gateway.lock().await;
@@ -223,15 +225,15 @@ async fn live_wt_jwks_ticket_accepted_and_lease_renew_ack() {
         encode_lease_renew_frame(&session_pub, renew_now as u64, b"x0163-lease-1", &sig).unwrap();
     send.write_all(&renew).await.expect("write renew");
 
-    let mut buf = vec![0u8; 4096];
-    let n = tokio::time::timeout(Duration::from_secs(3), recv.read(&mut buf))
-        .await
-        .expect("ack timeout")
-        .expect("ack read")
-        .expect("ack eof");
-    let (kind, payload) = decode_space_frame(&buf[..n]).expect("ack decode");
+    let (kind, payload) = tokio::time::timeout(
+        Duration::from_secs(3),
+        alchemy_wt_gateway::read_space_frame(&mut recv),
+    )
+    .await
+    .expect("ack timeout")
+    .expect("ack frame");
     assert_eq!(kind, KIND_LEASE_RENEW_ACK);
-    let ack = decode_lease_renew_ack_payload(payload).expect("ack payload");
+    let ack = decode_lease_renew_ack_payload(&payload).expect("ack payload");
     assert_eq!(ack.status, LEASE_ACK_OK);
 
     {
@@ -284,18 +286,11 @@ async fn live_wt_jwks_forged_ticket_rejected() {
             .expect("accept");
         drop(g);
         let cancels = Arc::new(ConnCancelRegistry::default());
-        drive_connection(
-            gw_accept,
-            conn_id,
-            connection,
-            PathLimits::default(),
-            cancels,
-            move |ctx| {
-                let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
-                *bus_slot_server.lock().expect("bus slot") = Some(bus.clone());
-                Ok(bus)
-            },
-        )
+        drive_connection(gw_accept, conn_id, connection, cancels, move |ctx| {
+            let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
+            *bus_slot_server.lock().expect("bus slot") = Some(bus.clone());
+            Ok(bus)
+        })
         .await
     });
 

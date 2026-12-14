@@ -5,7 +5,6 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use alchemy_protocol::space_transport::PathLimits;
 use alchemy_protocol::wt_control::{encode_auth_ticket_frame, WtCloseCode, WT_PROTOCOL_PIN};
 use alchemy_protocol::wt_ticket::VECTOR_NOW_UNIX;
 use alchemy_wt_gateway::{
@@ -214,18 +213,11 @@ async fn live_drive_connection_ends_session_revoked_on_http_revoke() {
                 .await
                 .expect("accept")
         };
-        drive_connection(
-            gw_accept,
-            conn_id,
-            connection,
-            PathLimits::default(),
-            cancels_drive,
-            move |ctx| {
-                let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
-                *slot.lock().expect("bus") = Some(bus.clone());
-                Ok(bus)
-            },
-        )
+        drive_connection(gw_accept, conn_id, connection, cancels_drive, move |ctx| {
+            let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
+            *slot.lock().expect("bus") = Some(bus.clone());
+            Ok(bus)
+        })
         .await
     });
 
