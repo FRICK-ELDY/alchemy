@@ -1,0 +1,74 @@
+# x0168: zenohd + relay-agent + alchemy-wt-gateway as Compose site services.
+# Usage (with WAN TLS overlay; E2E_TLS_DIR must exist):
+#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.wan.yml \
+#     -f docker-compose.e2e.relay-site.yml up -d --build zenohd wt-gateway relay-agent
+#
+# Guarantees: Linux CI uses host network so gateway reaches zenohd as
+# tls/127.0.0.1:7547 (WAN cert SAN = IP:127.0.0.1) and agent stays on loopback
+# cleartext allocate (P0-4). Images are the permanent runtime (not host cargo).
+# Non-guarantees: auth/world co-bundle; CDN / multi-relay; Docker Desktop
+# non-Linux host networking.
+#
+# Required env (set by smoke scripts):
+#   E2E_TLS_DIR, WORLD_JWKS_URL, RELAY_SITE_WORK_DIR (optional; default ./.tmp/relay-site)
+
+name: alchemy-e2e
+
+services:
+  wt-jwks:
+    profiles: ["fixture-jwks"]
+    build:
+      context: .
+      dockerfile: wt-gateway/Dockerfile
+      target: runtime
+    command: ["alchemy-wt-jwks-serve"]
+    network_mode: host
+    environment:
+      ALCHEMY_JWKS_BIND: "127.0.0.1:8099"
+      ALCHEMY_JWKS_PUBLIC_URL: http://127.0.0.1:8099/.well-known/jwks.json
+
+  wt-gateway:
+    build:
+      context: .
+      dockerfile: wt-gateway/Dockerfile
+      target: runtime
+    network_mode: host
+    environment:
+      # Host-reachable JWKS (fixture :8099 or world :4103) — required.
+      WORLD_JWKS_URL: ${WORLD_JWKS_URL:?WORLD_JWKS_URL is required}
+      RELAY_WT_ALLOCATE_URL: http://127.0.0.1:27450
+      # Host-published zenohd (compose maps 7547:7447); matches WAN cert SAN.
+      ZENOH_CONNECT: ${ZENOH_CONNECT_DOCKER:-tls/127.0.0.1:7547}
+      ZENOH_TLS_ROOT_CA: /e2e-tls/ca-cert.pem
+      WT_GATEWAY_ORIGINS: ${WT_GATEWAY_ORIGINS:-https://app.example}
+      WT_GATEWAY_BIND: 127.0.0.1:24433
+      WT_GATEWAY_ENDPOINT: ${WT_GATEWAY_ENDPOINT:-https://127.0.0.1:24433/wt}
+      RELAY_MTLS_WORK_DIR: /var/lib/alchemy/gw-mtls
+      ALCHEMY_WT_CERTHASH_FILE: /var/lib/alchemy/certhash.txt
+    volumes:
+      - ${E2E_TLS_DIR}:/e2e-tls:ro
+      - ${RELAY_SITE_WORK_DIR:-./.tmp/relay-site}:/var/lib/alchemy
+    depends_on:
+      zenohd:
+        condition: service_started
+    # QUIC/UDP on host :24433; smoke waits on certhash + agent /health.
+
+  relay-agent:
+    build:
+      context: .
+      dockerfile: relay-agent/Dockerfile
+      target: runtime
+    # Share gateway netns (host) so allocate stays on 127.0.0.1 (P0-4).
+    network_mode: "service:wt-gateway"
+    environment:
+      WORLD_JWKS_URL: ${WORLD_JWKS_URL:?WORLD_JWKS_URL is required}
+      RELAY_AGENT_LISTEN: 127.0.0.1:27450
+      RELAY_TLS_DIR: /e2e-tls
+      RELAY_AGENT_WT_ENDPOINT: ${WT_GATEWAY_ENDPOINT:-https://127.0.0.1:24433/wt}
+      RELAY_AGENT_WORK_DIR: /var/lib/alchemy/agent-work
+    volumes:
+      - ${E2E_TLS_DIR}:/e2e-tls:ro
+      - ${RELAY_SITE_WORK_DIR:-./.tmp/relay-site}:/var/lib/alchemy
+    depends_on:
+      wt-gateway:
+        condition: service_started

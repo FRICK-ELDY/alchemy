@@ -1,4 +1,4 @@
-name: WT prod gateway Compose (x0166)
+name: WT prod gateway Compose (x0168)
 
 on:
   workflow_dispatch:
@@ -13,6 +13,7 @@ on:
       - "relay-server/scripts/gen-wan-dev-certs.sh"
       - "docker-compose.e2e.yml"
       - "docker-compose.e2e.wan.yml"
+      - "docker-compose.e2e.relay-site.yml"
       - ".scripts/smoke-compose-wt-prod-gateway.sh"
       - ".github/workflows/wt-prod-gateway-compose.yml"
   push:
@@ -27,6 +28,7 @@ on:
       - "relay-server/scripts/gen-wan-dev-certs.sh"
       - "docker-compose.e2e.yml"
       - "docker-compose.e2e.wan.yml"
+      - "docker-compose.e2e.relay-site.yml"
       - ".scripts/smoke-compose-wt-prod-gateway.sh"
       - ".github/workflows/wt-prod-gateway-compose.yml"
 
@@ -38,7 +40,7 @@ jobs:
   prod-gateway:
     name: "agent + prod gateway + zenohd allocate smoke"
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -55,21 +57,20 @@ jobs:
         with:
           workspaces: |
             wt-gateway -> target
-            relay-agent -> target
 
-      - name: Smoke WT prod gateway (Compose zenohd + host agent/gateway)
+      - name: Smoke WT prod gateway (Compose site images)
         env:
-          HEALTH_WAIT_SECS: "180"
+          HEALTH_WAIT_SECS: "240"
           COMPOSE_DOWN: "1"
         run: bash .scripts/smoke-compose-wt-prod-gateway.sh
 
       - name: logs on failure
         if: failure()
+        env:
+          E2E_TLS_DIR: /tmp/alchemy-e2e-wt-prod-gateway-tls
+          WORLD_JWKS_URL: http://127.0.0.1:8099/.well-known/jwks.json
+          RELAY_SITE_WORK_DIR: /tmp/alchemy-e2e-wt-prod-gateway-work/site
         run: |
           docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.wan.yml \
-            logs --no-color --tail=120 zenohd || true
-          WORK="${TMPDIR:-/tmp}/alchemy-e2e-wt-prod-gateway-work"
-          for f in agent.log gateway.log jwks.log; do
-            echo "===== ${f} ====="
-            tail -n 120 "${WORK}/${f}" 2>/dev/null || true
-          done
+            -f docker-compose.e2e.relay-site.yml --profile fixture-jwks \
+            logs --no-color --tail=160 zenohd wt-jwks wt-gateway relay-agent || true

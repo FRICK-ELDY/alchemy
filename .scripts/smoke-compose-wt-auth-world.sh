@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# x0167: Compose auth+world+zenohd + host relay-agent + alchemy-wt-gateway + auth/world mint smoke.
+# x0167/x0168: Compose auth+world+zenohd + Docker relay-agent/gateway + auth/world mint smoke.
 # Requires: docker, openssl, cargo, curl.
 set -euo pipefail
 
@@ -9,29 +9,27 @@ cd "$ROOT"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.e2e.yml}"
 COMPOSE_WAN="${COMPOSE_WAN:-docker-compose.e2e.wan.yml}"
 COMPOSE_WG="${COMPOSE_WG:-docker-compose.e2e.web-guest.yml}"
+COMPOSE_SITE="${COMPOSE_SITE:-docker-compose.e2e.relay-site.yml}"
 E2E_TLS_DIR="${E2E_TLS_DIR:-${TMPDIR:-/tmp}/alchemy-e2e-wt-auth-world-tls}"
 export E2E_TLS_DIR
 WORK_DIR="${WORK_DIR:-${TMPDIR:-/tmp}/alchemy-e2e-wt-auth-world-work}"
 mkdir -p "${WORK_DIR}"
-ZENOH_CONNECT="${ZENOH_CONNECT:-tls/127.0.0.1:7547}"
+export RELAY_SITE_WORK_DIR="${RELAY_SITE_WORK_DIR:-${WORK_DIR}/site}"
+mkdir -p "${RELAY_SITE_WORK_DIR}/gw-mtls" "${RELAY_SITE_WORK_DIR}/agent-work"
 AUTH_URL="${AUTH_URL:-http://127.0.0.1:4102}"
 WORLD_URL="${WORLD_URL:-http://127.0.0.1:4103}"
 ROOM_ID="${ROOM_ID:-x0167-room}"
 HEALTH_WAIT_SECS="${HEALTH_WAIT_SECS:-300}"
-WT_BIND="${WT_BIND:-127.0.0.1:24433}"
 WT_ENDPOINT="${WT_ENDPOINT:-https://127.0.0.1:24433/wt}"
-AGENT_LISTEN="${AGENT_LISTEN:-127.0.0.1:27450}"
-AGENT_PORT="${AGENT_LISTEN##*:}"
 ORIGIN="${ORIGIN:-https://app.example}"
 export WORLD_WT_ENDPOINT="${WORLD_WT_ENDPOINT:-${WT_ENDPOINT}}"
+export WT_GATEWAY_ENDPOINT="${WT_ENDPOINT}"
+export WT_GATEWAY_ORIGINS="${ORIGIN}"
+ZENOH_CONNECT_HOST="${ZENOH_CONNECT:-tls/127.0.0.1:7547}"
 
-CERTHASH_FILE="${WORK_DIR}/certhash.txt"
-AGENT_LOG="${WORK_DIR}/agent.log"
-GATEWAY_LOG="${WORK_DIR}/gateway.log"
-AGENT_PID=""
-GATEWAY_PID=""
+CERTHASH_FILE="${RELAY_SITE_WORK_DIR}/certhash.txt"
 
-COMPOSE=(docker compose -f "${COMPOSE_FILE}" -f "${COMPOSE_WAN}" -f "${COMPOSE_WG}")
+COMPOSE=(docker compose -f "${COMPOSE_FILE}" -f "${COMPOSE_WAN}" -f "${COMPOSE_WG}" -f "${COMPOSE_SITE}")
 
 openssl_subj() {
   if [[ -n "${MSYSTEM:-}" || "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
@@ -54,20 +52,12 @@ issue_client_cert() {
   chmod 600 "${out_prefix}-key.pem"
 }
 
-kill_pid() {
-  local pid="$1"
-  if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
-    kill "${pid}" 2>/dev/null || true
-    wait "${pid}" 2>/dev/null || true
-  fi
-}
-
 cleanup() {
-  kill_pid "${GATEWAY_PID}"
-  kill_pid "${AGENT_PID}"
   if [[ "${COMPOSE_DOWN:-1}" == "1" ]] && [[ "${KEEP_COMPOSE:-0}" != "1" ]]; then
-    "${COMPOSE[@]}" stop auth world zenohd >/dev/null 2>&1 || true
-    "${COMPOSE[@]}" rm -f -v auth world zenohd >/dev/null 2>&1 || true
+    "${COMPOSE[@]}" stop \
+      relay-agent wt-gateway auth world zenohd >/dev/null 2>&1 || true
+    "${COMPOSE[@]}" rm -f -v \
+      relay-agent wt-gateway auth world zenohd >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
@@ -87,10 +77,14 @@ fi
 
 rm -rf "${E2E_TLS_DIR}" "${WORK_DIR}"
 mkdir -p "${E2E_TLS_DIR}" "${WORK_DIR}"
+mkdir -p "${RELAY_SITE_WORK_DIR}/gw-mtls" "${RELAY_SITE_WORK_DIR}/agent-work"
 echo "smoke-compose-wt-auth-world: generating WAN certs in ${E2E_TLS_DIR} …"
 bash "${ROOT}/relay-server/scripts/gen-wan-dev-certs.sh" "127.0.0.1" "${E2E_TLS_DIR}"
 issue_client_cert "alchemy-host" "${E2E_TLS_DIR}/host"
 issue_client_cert "alchemy-guest" "${E2E_TLS_DIR}/guest"
+
+# Host-network site: world JWKS via published host port (not docker DNS).
+export WORLD_JWKS_URL="http://127.0.0.1:4103/.well-known/jwks.json"
 
 echo "smoke-compose-wt-auth-world: starting auth + world + zenohd …"
 "${COMPOSE[@]}" up -d postgres mailpit
@@ -136,7 +130,6 @@ wait_http "${AUTH_URL}/health" "auth"
 wait_http "${WORLD_URL}/health" "world"
 wait_tcp "127.0.0.1" "7547"
 
-# Shell headers via world Plug
 SHELL_HDRS="$(curl -sI "${WORLD_URL}/" || true)"
 echo "${SHELL_HDRS}" | grep -qi 'content-security-policy:' || {
   echo "smoke-compose-wt-auth-world: FAILED — world shell missing CSP" >&2
@@ -149,7 +142,6 @@ echo "${SHELL_HDRS}" | grep -qi 'cross-origin-embedder-policy:.*require-corp' ||
 }
 echo "smoke-compose-wt-auth-world: world shell headers ok"
 
-# CORS preflight from shell Origin
 CORS_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS \
   "${AUTH_URL}/api/v1/auth/login" \
   -H "Origin: http://127.0.0.1:4103" \
@@ -161,16 +153,37 @@ if [[ "${CORS_CODE}" != "204" ]]; then
 fi
 echo "smoke-compose-wt-auth-world: auth CORS preflight ok"
 
-echo "smoke-compose-wt-auth-world: prebuilding bins …"
+site_running() {
+  local svc="$1"
+  [[ -n "$("${COMPOSE[@]}" ps -q --status running "${svc}" 2>/dev/null)" ]]
+}
+
+wait_agent_health() {
+  local deadline=$((SECONDS + HEALTH_WAIT_SECS))
+  echo "smoke-compose-wt-auth-world: waiting for relay-agent /health (via wt-gateway netns) …"
+  while (( SECONDS < deadline )); do
+    if site_running wt-gateway && site_running relay-agent \
+      && "${COMPOSE[@]}" exec -T wt-gateway \
+        curl -sf --max-time 2 "http://127.0.0.1:27450/health" >/dev/null 2>&1; then
+      echo "smoke-compose-wt-auth-world: relay-agent health ok"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "smoke-compose-wt-auth-world: FAILED — relay-agent /health timeout" >&2
+  "${COMPOSE[@]}" logs --no-color --tail=120 wt-gateway relay-agent >&2 || true
+  return 1
+}
+
+# Agent requires initial JWKS fetch at listen — start site only after world is healthy.
+echo "smoke-compose-wt-auth-world: starting gateway + agent …"
+"${COMPOSE[@]}" up -d --build wt-gateway relay-agent
+wait_agent_health
+
+echo "smoke-compose-wt-auth-world: prebuilding host smoke bin …"
 (
   cd "${ROOT}/wt-gateway"
-  cargo build -q --features live-wt \
-    --bin alchemy-wt-gateway \
-    --bin alchemy-wt-auth-world-smoke
-)
-(
-  cd "${ROOT}/relay-agent"
-  cargo build -q --bin alchemy-relay-agent
+  cargo build -q --features live-wt --bin alchemy-wt-auth-world-smoke
 )
 
 cargo_target_dir() {
@@ -201,74 +214,31 @@ cargo_debug_bin() {
   printf '%s\n' "${exe}"
 }
 
-GATEWAY_BIN="$(cargo_debug_bin "${ROOT}/wt-gateway" alchemy-wt-gateway)"
 SMOKE_BIN="$(cargo_debug_bin "${ROOT}/wt-gateway" alchemy-wt-auth-world-smoke)"
-AGENT_BIN="$(cargo_debug_bin "${ROOT}/relay-agent" alchemy-relay-agent)"
 
-WORLD_JWKS_URL="${WORLD_URL}/.well-known/jwks.json"
-
-echo "smoke-compose-wt-auth-world: starting relay-agent …"
-(
-  export WORLD_JWKS_URL
-  export RELAY_AGENT_LISTEN="${AGENT_LISTEN}"
-  export RELAY_TLS_DIR="${E2E_TLS_DIR}"
-  export RELAY_AGENT_WT_ENDPOINT="${WT_ENDPOINT}"
-  export RELAY_AGENT_WORK_DIR="${WORK_DIR}/agent-work"
-  mkdir -p "${RELAY_AGENT_WORK_DIR}"
-  exec "${AGENT_BIN}"
-) >"${AGENT_LOG}" 2>&1 &
-AGENT_PID=$!
-wait_tcp "127.0.0.1" "${AGENT_PORT}"
-if ! kill -0 "${AGENT_PID}" 2>/dev/null; then
-  echo "smoke-compose-wt-auth-world: FAILED — relay-agent exited" >&2
-  cat "${AGENT_LOG}" >&2 || true
-  exit 1
-fi
-
-echo "smoke-compose-wt-auth-world: starting alchemy-wt-gateway …"
-rm -f "${CERTHASH_FILE}"
-(
-  export WORLD_JWKS_URL
-  export RELAY_WT_ALLOCATE_URL="http://${AGENT_LISTEN}"
-  export ZENOH_CONNECT
-  export ZENOH_TLS_ROOT_CA="${E2E_TLS_DIR}/ca-cert.pem"
-  export WT_GATEWAY_ORIGINS="${ORIGIN}"
-  export WT_GATEWAY_BIND="${WT_BIND}"
-  export WT_GATEWAY_ENDPOINT="${WT_ENDPOINT}"
-  export RELAY_MTLS_WORK_DIR="${WORK_DIR}/gw-mtls"
-  export ALCHEMY_WT_CERTHASH_FILE="${CERTHASH_FILE}"
-  mkdir -p "${RELAY_MTLS_WORK_DIR}"
-  exec "${GATEWAY_BIN}"
-) >"${GATEWAY_LOG}" 2>&1 &
-GATEWAY_PID=$!
-
-for _ in $(seq 1 "${HEALTH_WAIT_SECS}"); do
+# Certhash is written once at gateway startup — do not delete after `up`.
+certhash_deadline=$((SECONDS + HEALTH_WAIT_SECS))
+while (( SECONDS < certhash_deadline )); do
   if [[ -s "${CERTHASH_FILE}" ]]; then
     break
   fi
-  if ! kill -0 "${GATEWAY_PID}" 2>/dev/null; then
-    echo "smoke-compose-wt-auth-world: FAILED — gateway exited early" >&2
-    cat "${GATEWAY_LOG}" >&2 || true
-    cat "${AGENT_LOG}" >&2 || true
+  if ! site_running wt-gateway; then
+    echo "smoke-compose-wt-auth-world: FAILED — wt-gateway not running while waiting certhash" >&2
+    "${COMPOSE[@]}" logs --no-color --tail=120 wt-gateway relay-agent >&2 || true
     exit 1
   fi
   sleep 0.5
 done
 if [[ ! -s "${CERTHASH_FILE}" ]]; then
   echo "smoke-compose-wt-auth-world: FAILED — certhash missing" >&2
-  cat "${GATEWAY_LOG}" >&2 || true
-  exit 1
-fi
-if ! kill -0 "${GATEWAY_PID}" 2>/dev/null; then
-  echo "smoke-compose-wt-auth-world: FAILED — gateway exited after certhash" >&2
-  cat "${GATEWAY_LOG}" >&2 || true
+  "${COMPOSE[@]}" logs --no-color --tail=120 wt-gateway relay-agent >&2 || true
   exit 1
 fi
 CERTHASH="$(tr -d '\r\n' < "${CERTHASH_FILE}")"
 echo "smoke-compose-wt-auth-world: certhash ${CERTHASH}"
 
 export AUTH_URL WORLD_URL ROOM_ID
-export ZENOH_CONNECT
+export ZENOH_CONNECT="${ZENOH_CONNECT_HOST}"
 export ZENOH_TLS_ROOT_CA="${E2E_TLS_DIR}/ca-cert.pem"
 export ZENOH_HOST_CERT="${E2E_TLS_DIR}/host-cert.pem"
 export ZENOH_HOST_KEY="${E2E_TLS_DIR}/host-key.pem"
@@ -276,22 +246,28 @@ export WT_GATEWAY_URL="${WT_ENDPOINT}"
 export WT_GATEWAY_CERTHASH="${CERTHASH}"
 export WT_GATEWAY_ORIGIN="${ORIGIN}"
 
+AGENT_LOG="${WORK_DIR}/agent.log"
+"${COMPOSE[@]}" logs --no-color relay-agent >"${AGENT_LOG}" 2>/dev/null || true
 FORGED_MARK_BYTES="$(wc -c < "${AGENT_LOG}" | tr -d ' ')"
 
 echo "smoke-compose-wt-auth-world: forged ticket reject …"
 SMOKE_MODE=forged "${SMOKE_BIN}"
 
+"${COMPOSE[@]}" logs --no-color relay-agent >"${AGENT_LOG}" 2>/dev/null || true
 if tail -c +"$((FORGED_MARK_BYTES + 1))" "${AGENT_LOG}" 2>/dev/null | grep -q "wt allocate ok"; then
   echo "smoke-compose-wt-auth-world: FAILED — forged path hit wt allocate ok" >&2
+  tail -n 120 "${AGENT_LOG}" >&2 || true
+  "${COMPOSE[@]}" logs --no-color --tail=80 wt-gateway >&2 || true
   exit 1
 fi
 
 echo "smoke-compose-wt-auth-world: happy path …"
 SMOKE_MODE=ok "${SMOKE_BIN}"
 
+"${COMPOSE[@]}" logs --no-color relay-agent >"${AGENT_LOG}" 2>/dev/null || true
 if ! grep -q "wt allocate ok" "${AGENT_LOG}"; then
   echo "smoke-compose-wt-auth-world: FAILED — missing wt allocate ok" >&2
-  cat "${AGENT_LOG}" >&2 || true
+  "${COMPOSE[@]}" logs --no-color --tail=120 relay-agent wt-gateway >&2 || true
   exit 1
 fi
 
