@@ -2854,9 +2854,15 @@ mod tests {
         world.step();
         let (x1, y1, z1) = world.user_root_translation(0);
         let dx = (x1 - x0).abs();
+        // s-694: host clamps move_* to MAX_MOVE_MAGNITUDE (2.0), then * move_speed * dt.
+        let max_step = DEFAULT_MOVE_SPEED * crate::finite::MAX_MOVE_MAGNITUDE * dt;
         assert!(
-            dx < DEFAULT_MOVE_SPEED * dt * 1.1,
-            "expected clamped step, dx={dx} from ({x0},{y0},{z0}) to ({x1},{y1},{z1})"
+            dx < max_step * 1.1,
+            "expected clamped step, dx={dx} max≈{max_step} from ({x0},{y0},{z0}) to ({x1},{y1},{z1})"
+        );
+        assert!(
+            dx > max_step * 0.9,
+            "huge intent should still apply full clamped speed, dx={dx} max≈{max_step}"
         );
     }
 
