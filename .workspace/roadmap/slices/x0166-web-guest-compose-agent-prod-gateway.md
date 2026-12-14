@@ -22,7 +22,7 @@
 
 1. [x] `.scripts/smoke-compose-wt-prod-gateway.sh` が zenohd + JWKS + agent + prod gateway + smoke を結線する。
 2. [x] スモーク bin が実 `HttpWtAllocate` 経路で frame_delta を観測し、偽署名を拒否する。
-3. [ ] CI workflow が緑。
+3. [x] CI workflow が緑。
 4. [x] architecture / README / slice-plan を更新。
 
 ## 実装メモ
