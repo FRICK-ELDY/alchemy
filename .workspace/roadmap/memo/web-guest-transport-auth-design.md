@@ -65,7 +65,7 @@
 | **D12** | セッション寿命 | ticket に **`renewable_until`**（例: 発行+8h）。バス継続は access TTL と**独立**に `session_sk` PoP で制御 Stream から更新。**実装は公開／長時間の前に必須**（最初の PR には入れなくてよい）。現行 mTLS TTL は **≈300s** |
 | **D13** | 購読範囲 | Gateway 独自 AoI エンジンは作らない。**ネイティブと同じ Spatial Interest／Moore 購読**を踏襲。gap → **既存 Zenoh `…/snapshot` queryable**（assets に載せない） |
 | **D14** | host 交代 | Gateway は **host generation 変化で WT を切らない**（部屋の出来事であり接続の出来事ではない） |
-| **D15** | 公開入口 | **CSP / Trusted Types**（および適切な COOP/COEP）は **W3 を公に出す入口条件**。Echo 実証には必須ではない |
+| **D15** | 公開入口 | **CSP / Trusted Types**（および適切な COOP/COEP）は **W3 を公に出す入口条件**。Echo 実証には必須ではない。**配信主体（x0167）**: `world-server` Phoenix（`WEB_GUEST_STATIC_DIR`）。Caddy は必須ではない |
 | **D16** | UDP | UDP/443 非疎通では Web Guest は接続できないと**明記**し診断 UI。半端な WS フォールバックは初期に作らない |
 | **D17** | 版交渉 | `protocols` で protocol pin／認証モードを交渉。不一致は close + 再読込案内 |
 | **D18** | Kick | Web は Gateway マップから **即時 `close` 可能**。**公開前に実装必須**（ネイティブ TTL 待ちより早く蹴れる）。出荷順は **Kick → リース → CSP**（[web-guest-slice-plan.md](web-guest-slice-plan.md)） |

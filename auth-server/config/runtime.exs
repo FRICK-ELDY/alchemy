@@ -42,6 +42,21 @@ if System.get_env("PHX_SERVER") do
   config :auth, AuthWeb.Endpoint, server: true
 end
 
+# x0167: comma-separated exact Origins (e.g. http://127.0.0.1:4103). Empty = CORS off.
+case System.get_env("AUTH_CORS_ORIGINS") do
+  nil ->
+    :ok
+
+  raw ->
+    origins =
+      raw
+      |> String.split(",", trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    config :auth, cors_origins: origins
+end
+
 # Non-prod: optional override of config/*.exs defaults. Prod: required below.
 if config_env() != :prod do
   if token = System.get_env("AUTH_INTERNAL_TOKEN") do

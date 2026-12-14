@@ -4,6 +4,9 @@ defmodule WorldWeb.Endpoint do
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
+  # x0167: optional Guest public shell (WEB_GUEST_STATIC_DIR); no-op when unset.
+  plug WorldWeb.Plugs.WebGuestStatic
+
   # x0153: voice-report bodies are read later, bounded, after auth / rate limit — never by the
   # generic parser below or the PoP raw-body cache.
   plug WorldWeb.Plugs.DeferVoiceReportBody

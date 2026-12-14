@@ -32,6 +32,11 @@ name = "alchemy-wt-prod-gateway-smoke"
 path = "src/bin/alchemy-wt-prod-gateway-smoke.rs"
 required-features = ["live-wt"]
 
+[[bin]]
+name = "alchemy-wt-auth-world-smoke"
+path = "src/bin/alchemy-wt-auth-world-smoke.rs"
+required-features = ["live-wt"]
+
 [features]
 default = []
 # Enables claim-map injection (`complete_with_claims`) for protocol shared-vector harness.

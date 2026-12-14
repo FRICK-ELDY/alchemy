@@ -132,3 +132,9 @@ Agent + prod gateway Compose (x0166; needs Docker + openssl):
 ```powershell
 bash .scripts/smoke-compose-wt-prod-gateway.sh
 ```
+
+Auth + world mint Compose (x0167; needs Docker + openssl):
+
+```powershell
+bash .scripts/smoke-compose-wt-auth-world.sh
+```

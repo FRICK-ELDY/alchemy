@@ -1,0 +1,16 @@
+# x0167: overlay for auth+world Guest shell + WT endpoint alignment with host gateway.
+# Usage (with WAN zenohd):
+#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.wan.yml \
+#     -f docker-compose.e2e.web-guest.yml up -d auth world zenohd postgres mailpit
+services:
+  auth:
+    environment:
+      # Browser S0 from world-served shell Origin (host-mapped :4103).
+      AUTH_CORS_ORIGINS: ${AUTH_CORS_ORIGINS:-http://127.0.0.1:4103,http://localhost:4103}
+
+  world:
+    environment:
+      WORLD_WT_ENDPOINT: ${WORLD_WT_ENDPOINT:-https://127.0.0.1:24433/wt}
+      WEB_GUEST_STATIC_DIR: /web-guest-public
+    volumes:
+      - ./client/web-guest/static/public:/web-guest-public:ro
