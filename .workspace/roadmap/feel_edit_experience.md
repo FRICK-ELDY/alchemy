@@ -365,7 +365,7 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | スライス | 要約 | status |
 |:---|:---|:---|
 | [s-694](slices/world-editing/s-694-desktop-gaze-locomotion-modifiers.md) | 視線 WASD + Shift 加速 + Z 半速 | done |
-| [s-695](slices/world-editing/s-695-desktop-rmb-only-grab.md) | Desktop Grab = RMB のみ | planned |
+| [s-695](slices/world-editing/s-695-desktop-rmb-only-grab.md) | Desktop Grab = RMB のみ | done |
 | [s-696](slices/world-editing/s-696-desktop-shift-scroll-item-scale.md) | Shift+scroll アイテム Scale | planned |
 | [s-697](slices/world-editing/s-697-xr-bimanual-grab-scale.md) | VR 両手 Grab Scale | planned |
 | [s-698](slices/world-editing/s-698-context-scale-mode-toggle.md) | Context Scale トグル | planned |
@@ -455,3 +455,4 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |
 | 2026-12-14 | Desktop/VR 操作感をスライス化（[desktop-vr-controls-slice-plan.md](memo/desktop-vr-controls-slice-plan.md) · [s-694](slices/world-editing/s-694-desktop-gaze-locomotion-modifiers.md)–[s-701](slices/world-editing/s-701-dev-tool-tip-open-inspector.md)） |
 | 2026-12-14 | [s-694](slices/world-editing/s-694-desktop-gaze-locomotion-modifiers.md) Desktop 視線 WASD + Shift 加速 + Z 半速 **done** |
+| 2026-12-14 | [s-695](slices/world-editing/s-695-desktop-rmb-only-grab.md) Desktop Grab = RMB のみ **done** |

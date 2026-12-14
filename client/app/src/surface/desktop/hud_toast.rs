@@ -27,7 +27,7 @@ pub(super) const GRAB_HOST_REJECT_MSG: &str =
 
 /// Shown when the user presses Grab without aiming at a grabbable box (issue #407).
 pub(super) const GRAB_MISS_HINT_MSG: &str =
-    "Aim at a floor box until it brightens, then hold LMB/RMB to grab";
+    "Aim at a floor box until it brightens, then hold RMB to grab";
 
 pub(super) const GRAB_HOST_REJECT_DURATION: Duration = Duration::from_millis(3500);
 pub(super) const GRAB_MISS_HINT_DURATION: Duration = Duration::from_millis(2500);

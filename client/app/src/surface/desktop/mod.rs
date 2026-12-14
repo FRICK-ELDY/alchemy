@@ -6,7 +6,7 @@
 //! dash-closed LMB → cursor grab (`Confined` then `Locked`); mouse Δ → client-local
 //! `CameraLook`; WASD along look (W/S include pitch, A/D horizontal; s-694);
 //! Shift sprints (×2), Z toggles half-speed (×½ after sprint); look-capture + aim-down then
-//! LMB/RMB hold → Grab via look-forward ray (x0013 / #307 / #562); wheel adjusts distance,
+//! RMB hold → Grab via look-forward ray (x0013 / #307 / #562 / s-695); wheel adjusts distance,
 //! `E` + mouse rotates held object. Floor boxes need pitch down.
 //! Look yaw/pitch stay client-local (never on Zenoh); Desktop maps them into world
 //! `aim_*` so held objects follow gaze like XR controller aim.
@@ -575,10 +575,8 @@ struct App {
     held_grab: Option<DesktopHeldGrab>,
     /// After host reject: block new Grab until the grab button is fully released.
     grab_needs_release: bool,
-    /// RMB held.
+    /// RMB held (world Grab · s-695; LMB is look-capture / UI / Lens only).
     grab_down: bool,
-    /// After look capture, require one LMB release before LMB can Grab (avoid capture-click grab).
-    lmb_grab_armed: bool,
     /// Resonite-style Context radial (x00ce); independent of Dash.
     context_radial: ContextRadialState,
     context_view: AdaptedLayout,
@@ -1417,19 +1415,17 @@ impl App {
             };
             self.apply_hidden_cursor(&window);
             self.look_captured = true;
-            self.lmb_grab_armed = false;
             self.device_look_active = false;
             self.pending_cursor_look = (0.0, 0.0);
             self.skip_cursor_warp = false;
             self.warp_cursor_center(true);
             log::info!(
-                "mouse look capture on ({mode:?}); aim at a box then hold LMB/RMB to Grab (wheel: distance, E+mouse: rotate)"
+                "mouse look capture on ({mode:?}); aim at a box then hold RMB to Grab (wheel: distance, E+mouse: rotate)"
             );
         } else if self.look_captured {
             let _ = window.set_cursor_grab(CursorGrabMode::None);
             self.apply_cursor_after_look_release(&window);
             self.look_captured = false;
-            self.lmb_grab_armed = false;
             self.device_look_active = false;
             self.pending_cursor_look = (0.0, 0.0);
             self.skip_cursor_warp = false;
@@ -1439,10 +1435,10 @@ impl App {
     }
 
     fn grab_button_held(&self) -> bool {
-        if self.lens.is_visible() && self.lens.gizmo.captures_pointer() {
-            return false;
-        }
-        self.grab_down || (self.primary_down && self.lmb_grab_armed)
+        desktop_world_grab_button_held(
+            self.grab_down,
+            self.lens.is_visible() && self.lens.gizmo.captures_pointer(),
+        )
     }
 
     /// Returns `(highlight_entity, world_hit_distance)` in a single grabbable-box pass.
@@ -1987,8 +1983,18 @@ pub(crate) fn desktop_grab_may_start(
     button_held && !*needs_release
 }
 
+/// World Grab hold gate (s-695): **RMB only**. LMB never counts as Grab.
+///
+/// `gizmo_captures` suppresses Grab while a Lens gizmo owns the pointer.
+pub(crate) fn desktop_world_grab_button_held(rmb_down: bool, gizmo_captures: bool) -> bool {
+    if gizmo_captures {
+        return false;
+    }
+    rmb_down
+}
+
 impl App {
-    /// Update held Grab from LMB/RMB + look-forward pick (x0013 / #562).
+    /// Update held Grab from RMB + look-forward pick (x0013 / #562 / s-695).
     ///
     /// Spec (x00ab): after host reject, **re-Grab is forbidden until the grab button
     /// is released** (no press-and-hold retry loop / Intent spam).
@@ -2028,7 +2034,7 @@ impl App {
             }
             return;
         }
-        // Context radial owns LMB as Primary — freeze Grab begin/release while open (x00ce review).
+        // Context radial owns Primary (LMB) — freeze Grab begin/release while open (x00ce).
         if self.context_radial.open {
             return;
         }
@@ -2109,7 +2115,7 @@ impl App {
                             now,
                         );
                         log::info!(
-                            "desktop grab miss — aim at a grabbable box until it brightens, then hold LMB/RMB"
+                            "desktop grab miss — aim at a grabbable box until it brightens, then hold RMB"
                         );
                     }
                 }
@@ -2430,7 +2436,7 @@ impl ApplicationHandler for App {
         self.sync_hotswitch_ui();
         self.ui.rebuild();
         log::info!(
-            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab LMB/RMB (wheel: distance, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
+            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab RMB (wheel: distance, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
         );
     }
 
@@ -2670,8 +2676,7 @@ impl ApplicationHandler for App {
                     && !self.lens.gizmo.captures_pointer()
                 {
                     // S15: LMB on a 3D world entity while reference-bind mode is active binds
-                    // the targeted EntityRef / ComponentRef without triggering a physical Grab.
-                    self.lmb_grab_armed = false;
+                    // the targeted EntityRef / ComponentRef (world Grab is RMB-only · s-695).
                     if let (Some(eid), _) = self.aim_highlight_and_hit() {
                         let frame = crate::spatial_lens::FrameViewPair::new(
                             self.shared.epoch.display_frame_snapshot(),
@@ -2689,15 +2694,10 @@ impl ApplicationHandler for App {
                     && self.lens.hit_t().is_none()
                     && !self.lens.gizmo.captures_pointer()
                 {
-                    // S14: Shift+LMB on a world entity toggles multi-selection membership
-                    // without simultaneously triggering a physical Grab on the same frame.
-                    self.lmb_grab_armed = false;
+                    // S14: Shift+LMB toggles multi-selection (world Grab is RMB-only · s-695).
                     if let (Some(eid), _) = self.aim_highlight_and_hit() {
                         self.lens.state.toggle_multi_select(eid, &self.shared.epoch);
                     }
-                } else if !pressed && self.look_captured {
-                    // Arm Grab on LMB only after the capture click is released.
-                    self.lmb_grab_armed = true;
                 }
                 self.rebuild_intent();
             }
@@ -3583,7 +3583,6 @@ pub fn run(
         held_grab: None,
         grab_needs_release: false,
         grab_down: false,
-        lmb_grab_armed: false,
         context_radial: ContextRadialState::default(),
         context_view: AdaptedLayout::default(),
         context_board: None,
@@ -3667,6 +3666,17 @@ mod tests {
         assert!(!desktop_grab_may_start(&mut needs, false, false));
         assert!(!needs);
         assert!(desktop_grab_may_start(&mut needs, true, false));
+    }
+
+    #[test]
+    fn desktop_world_grab_is_rmb_only() {
+        // s-695: LMB must never open world Grab; only RMB (unless a gizmo captures).
+        assert!(!desktop_world_grab_button_held(false, false));
+        assert!(desktop_world_grab_button_held(true, false));
+        assert!(
+            !desktop_world_grab_button_held(true, true),
+            "gizmo capture must suppress RMB Grab"
+        );
     }
 
     #[test]
