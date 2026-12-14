@@ -17,7 +17,8 @@
 //! mesh/box/remote draws skip non-finite or runaway display TRS / scale_mul (#314).
 //! Non-guarantees: draw slots beyond [`MAX_DRAW_UNIFORM_CAPACITY`]; GET failure auto-retry for the same blake3
 //! within a session (sticky until Leave / re-Join); color on tape (height gradient uses display Y
-//! when mirrored); healing the underlying sticky pose (skip only); TPS / Live camera modes;
+//! when mirrored); healing the underlying sticky pose (skip only); Live/cinematic camera modes;
+//! XR POV redefinition (Desktop F5 third-person is s-700);
 //! XR swapchain ownership, system_ui layout, avatar GLB.
 //! Abolished: Curr-only `EntityPose` as authority for on-screen draw/Grab/eye TRS.
 //! Leave / liveliness token ownership lives here; put/undeclare is `room::leave_room` (re-exported as `crate::leave_room`).
@@ -312,6 +313,36 @@ fn scale_mul_draw_safe(scale_mul: Vec3) -> bool {
 pub struct CameraLook {
     pub yaw: f32,
     pub pitch: f32,
+}
+
+/// Desktop render POV (s-700). Grab / WASD Intent stay on the feet-pivoted display eye;
+/// only the view matrix camera moves in [`DesktopPov::ThirdPerson`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DesktopPov {
+    #[default]
+    FirstPerson,
+    ThirdPerson,
+}
+
+/// Third-person camera: meters behind the eye along horizontal look yaw (s-700).
+pub const DESKTOP_THIRD_PERSON_BACK: f32 = 2.5;
+/// Third-person camera: meters above the eye (s-700).
+pub const DESKTOP_THIRD_PERSON_UP: f32 = 0.75;
+
+/// World-space Desktop camera origin for [`DesktopPov`] (s-700).
+///
+/// `anchor` is the first-person display eye. ThirdPerson backs along horizontal yaw and
+/// raises by [`DESKTOP_THIRD_PERSON_UP`]. Non-guarantees: collision pull-in; VR HMD POV.
+#[inline]
+pub fn desktop_camera_position(anchor: Vec3, look: CameraLook, pov: DesktopPov) -> Vec3 {
+    match pov {
+        DesktopPov::FirstPerson => anchor,
+        DesktopPov::ThirdPerson => {
+            let yaw = look.yaw;
+            let forward_h = Vec3::new(yaw.sin(), 0.0, -yaw.cos());
+            anchor - forward_h * DESKTOP_THIRD_PERSON_BACK + Vec3::Y * DESKTOP_THIRD_PERSON_UP
+        }
+    }
 }
 
 impl Default for CameraLook {
@@ -1595,7 +1626,8 @@ impl SharedState {
 
     /// FPS / loco / XR-floor **eye** TRS from the frozen display snap (x0092).
     ///
-    /// Viewpoint anchor remains `local_user_root` (FPS). TPS / Live camera are out of scope.
+    /// Viewpoint anchor remains `local_user_root` (FPS eye). Desktop render POV is local
+    /// [`DesktopPov`] (s-700); Live/cinematic cameras are out of scope.
     /// Prefer after [`Self::begin_display_frame`] (fills cache). Mid-frame callers reuse that
     /// cache when the cached id still matches, else recompute.
     pub fn user_root_pose(&self) -> EntityPose {

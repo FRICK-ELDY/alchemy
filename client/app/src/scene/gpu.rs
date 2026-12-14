@@ -674,11 +674,16 @@ impl SceneGpu {
         }
     }
 
-    /// Desktop FPS camera at display eye with client-local yaw/pitch.
+    /// Desktop camera at display eye (or third-person offset) with client-local yaw/pitch.
     ///
     /// `eye` must already be feet-pivoted via [`crate::scene::desktop_display_eye`] (s-699).
-    /// Eye-centered `S(1/s)*view` is intentionally absent — that preserved angular size.
-    pub fn desktop_view_proj(eye: EntityPose, look: CameraLook, aspect: f32) -> (Mat4, Mat4) {
+    /// [`DesktopPov::ThirdPerson`] moves only the render camera (s-700); Grab/Intent stay on `eye`.
+    pub fn desktop_view_proj(
+        eye: EntityPose,
+        look: CameraLook,
+        aspect: f32,
+        pov: DesktopPov,
+    ) -> (Mat4, Mat4) {
         let yaw = look.yaw;
         let pitch = look.pitch.clamp(-1.54, 1.54);
         let forward = Vec3::new(
@@ -687,8 +692,9 @@ impl SceneGpu {
             -yaw.cos() * pitch.cos(),
         )
         .normalize();
-        let eye_pos = Vec3::new(eye.x, eye.y, eye.z);
-        let view = Mat4::look_at_rh(eye_pos, eye_pos + forward, Vec3::Y);
+        let anchor = Vec3::new(eye.x, eye.y, eye.z);
+        let cam = desktop_camera_position(anchor, look, pov);
+        let view = Mat4::look_at_rh(cam, cam + forward, Vec3::Y);
         // Standard-Z depth (near=0.05, far=10_000.0). Non-guarantee: Reversed-Z is not yet
         // adopted, so adjacent distant geometry (>1 km) may exhibit depth quantization / Z-fighting.
         let proj = Mat4::perspective_rh(70.0_f32.to_radians(), aspect, 0.05, 10_000.0);

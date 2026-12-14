@@ -5,10 +5,11 @@
 //! system_ui `on_pointer` / click; winit IME Preedit/Commit receive hook;
 //! dash-closed LMB → cursor grab (`Confined` then `Locked`); mouse Δ → client-local
 //! `CameraLook`; WASD along look (W/S include pitch, A/D horizontal; s-694);
-//! Shift sprints (×2), Z toggles half-speed (×½ after sprint); look-capture + aim-down then
-//! RMB hold → Grab via look-forward ray (x0013 / #307 / #562 / s-695); wheel adjusts distance,
-//! Shift+wheel uniform Scale (s-696); Ctrl+wheel self Scale (s-699); `E` + mouse rotates held
-//! object. Floor boxes need pitch down.
+//! Shift sprints (×2), Z toggles half-speed (×½ after sprint); F5 toggles render POV
+//! (first ↔ third person offset · s-700; Grab/WASD stay on display eye); look-capture +
+//! aim-down then RMB hold → Grab via look-forward ray (x0013 / #307 / #562 / s-695); wheel
+//! adjusts distance, Shift+wheel uniform Scale (s-696); Ctrl+wheel self Scale (s-699); `E` +
+//! mouse rotates held object. Floor boxes need pitch down.
 //! Look yaw/pitch stay client-local (never on Zenoh); Desktop maps them into world
 //! `aim_*` so held objects follow gaze like XR controller aim.
 //! Auth login/register/logout and room start/join HTTP run on a worker thread; the UI
@@ -63,8 +64,8 @@ use crate::host_supervisor;
 use crate::mesh::CpuMesh;
 use crate::operator_prefs;
 use crate::scene::{
-    create_depth_view, create_wgpu_for_window, desktop_display_eye, CameraLook, EntityPose,
-    MoveIntent, SceneGpu, SharedState,
+    create_depth_view, create_wgpu_for_window, desktop_camera_position, desktop_display_eye,
+    CameraLook, DesktopPov, EntityPose, MoveIntent, SceneGpu, SharedState,
 };
 use crate::spatial_lens::inspector_edit::{
     publish_inspector_pos_commit, publish_inspector_pos_volatile,
@@ -302,6 +303,7 @@ impl DesktopGpu {
         upload_prims: &mut Vec<crate::spatial_lens::GpuUiPrim>,
         laser_draw: Option<LaserBeamDraw>,
         gizmo_mesh: Option<&crate::gizmo::GizmoMeshData>,
+        desktop_pov: DesktopPov,
         #[cfg(feature = "xr-emulator")] emu_sbs: Option<&wgpu::TextureView>,
     ) -> Result<()> {
         let frame = self
@@ -330,7 +332,7 @@ impl DesktopGpu {
         let eye = desktop_display_eye(self.scene.user_root_pose(), shared.user_scale_uniform());
         let look = self.scene.look();
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
-        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
+        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect, desktop_pov);
 
         if ui.state.open {
             ui.prepare_dash_frame();
@@ -457,7 +459,8 @@ impl DesktopGpu {
         // Official default nameplates (x0152 Phase 2): world-space boards, Dash-independent.
         {
             let anchors = shared.remote_nameplate_anchors();
-            let eye_pos = eye.position();
+            // Face boards toward the render camera (TPS offset when s-700 ThirdPerson).
+            let eye_pos = desktop_camera_position(eye.position(), look, desktop_pov);
             let _ = self.nameplate_cache.pack_from_shared(
                 shared,
                 dash_pack,
@@ -616,6 +619,8 @@ struct App {
     modifiers: ModifiersState,
     /// Z-edge toggle: Intent speed ×½ after Shift sprint (s-694).
     half_speed: bool,
+    /// F5-edge Desktop render POV (s-700). Grab / WASD stay first-person eye.
+    desktop_pov: DesktopPov,
     /// True while cursor grab is active.
     look_captured: bool,
     /// Once raw device motion arrives, skip CursorMoved look (avoid double sensitivity).
@@ -1045,7 +1050,7 @@ impl App {
         }
         let gpu = self.gpu.as_ref()?;
         let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
-        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
+        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect, self.desktop_pov);
         Some(screen_cursor_ray(
             self.cursor.0 as f32,
             self.cursor.1 as f32,
@@ -1633,7 +1638,8 @@ impl App {
     fn eye_and_look(&self) -> (EntityPose, CameraLook) {
         // Display snap (x0092): Redraw path uses begin_display_frame cache; mid-frame
         // rebuild_intent reuses that cache (or ensure freeze if cache was cleared).
-        // s-699: feet-pivot display eye so Grab/look/Lens match desktop_view_proj.
+        // s-699: feet-pivot display eye for Grab/look/Lens. s-700: render camera may
+        // offset via DesktopPov; this helper stays on the first-person anchor.
         let eye = desktop_display_eye(
             self.shared.user_root_pose(),
             self.shared.user_scale_uniform(),
@@ -2841,7 +2847,7 @@ impl ApplicationHandler for App {
         self.sync_hotswitch_ui();
         self.ui.rebuild();
         log::info!(
-            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab RMB (wheel: distance, Shift+wheel: scale, Ctrl+wheel: self scale, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
+            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F5 POV; F8 hotswitch (XR companion); click to look; Grab RMB (wheel: distance, Shift+wheel: scale, Ctrl+wheel: self scale, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
         );
     }
 
@@ -3211,6 +3217,26 @@ impl ApplicationHandler for App {
                         log::info!(
                             "desktop half-speed {}",
                             if self.half_speed { "ON" } else { "OFF" }
+                        );
+                    }
+                    // POV toggle (s-700): F5 edge; Grab/WASD stay first-person eye.
+                    if pressed
+                        && !event.repeat
+                        && !is_synthetic
+                        && code == KeyCode::F5
+                        && self.owns_input()
+                        && !shortcut_chord
+                    {
+                        self.desktop_pov = match self.desktop_pov {
+                            DesktopPov::FirstPerson => DesktopPov::ThirdPerson,
+                            DesktopPov::ThirdPerson => DesktopPov::FirstPerson,
+                        };
+                        log::info!(
+                            "desktop POV {}",
+                            match self.desktop_pov {
+                                DesktopPov::FirstPerson => "first-person",
+                                DesktopPov::ThirdPerson => "third-person",
+                            }
                         );
                     }
                     // Talk binding (x0152): V while Dash is not accepting text (paste keeps V).
@@ -3615,6 +3641,7 @@ impl ApplicationHandler for App {
                         self.gizmo_mesh_visible
                             .then(|| self.lens.gizmo.cached_mesh())
                             .flatten(),
+                        self.desktop_pov,
                         #[cfg(feature = "xr-emulator")]
                         emu_sbs,
                     ) {
@@ -3986,6 +4013,7 @@ pub fn run(
         keys_down: HashSet::new(),
         modifiers: ModifiersState::default(),
         half_speed: false,
+        desktop_pov: DesktopPov::FirstPerson,
         look_captured: false,
         device_look_active: false,
         pending_cursor_look: (0.0, 0.0),

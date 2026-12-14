@@ -1,7 +1,7 @@
 ---
 id: s-699
 slug: desktop-ctrl-scroll-self-scale
-status: in_progress
+status: done
 area: [client]
 surface: [desktop]
 depends_on: [s-698]

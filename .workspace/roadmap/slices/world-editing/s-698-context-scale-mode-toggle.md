@@ -1,7 +1,7 @@
 ---
 id: s-698
 slug: context-scale-mode-toggle
-status: in_progress
+status: done
 area: [client]
 surface: [desktop, vr]
 depends_on: []
