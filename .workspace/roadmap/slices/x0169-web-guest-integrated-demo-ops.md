@@ -1,7 +1,7 @@
 # x0169 — Web Guest 一体デモ運用（Compose KEEP + Chrome 手順）
 
-> **ID:** `x0169` · **slug:** `web-guest-integrated-demo-ops` · **status:** `active` · **area:** `[relay, docs]` · **surface:** `[web]` · **depends_on:** `[x0168]`  
-> **Issue:** [#690](https://github.com/FRICK-ELDY/alchemy/issues/690)
+> **ID:** `x0169` · **slug:** `web-guest-integrated-demo-ops` · **status:** `done` · **area:** `[relay, docs]` · **surface:** `[web]` · **depends_on:** `[x0168]`  
+> **Issue:** [#690](https://github.com/FRICK-ELDY/alchemy/issues/690) · **PR:** [#691](https://github.com/FRICK-ELDY/alchemy/pull/691)
 
 体感 1 文: `make web-guest-demo-up` で本番経路スタックが残り、Chrome 用 URL が印字される。
 

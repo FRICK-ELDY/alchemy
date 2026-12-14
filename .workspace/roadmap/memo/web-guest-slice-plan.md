@@ -3,7 +3,7 @@
 * **種別**: `memo/` 実装分割（正本は各 [`../slices/x0155`…](../slices/)）
 * **日付**: 2026-12-13（改訂: 連合再判定・protocol 正本・出荷順・**x015a–x015e renumber**）
 * **親設計**: [`web-guest-transport-auth-design.md`](web-guest-transport-auth-design.md)
-* **状態**: x0155–x015e `done` · **x015f（薄い B）** `done` · **x0161–x0168** `done` · **x0169（一体デモ運用）** `active`
+* **状態**: x0155–x015e `done` · **x015f（薄い B）** `done` · **x0161–x0169** `done`
 
 ---
 
