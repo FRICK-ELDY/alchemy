@@ -1,0 +1,75 @@
+name: WT prod gateway Compose (x0166)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "wt-gateway/**"
+      - "wt-gateway/testdata/jwks/**"
+      - "relay-agent/**"
+      - "protocol/**"
+      - "relay-server/config.wan.e2e.json5"
+      - "relay-server/config.wan.json5"
+      - "relay-server/scripts/gen-wan-dev-certs.sh"
+      - "docker-compose.e2e.yml"
+      - "docker-compose.e2e.wan.yml"
+      - ".scripts/smoke-compose-wt-prod-gateway.sh"
+      - ".github/workflows/wt-prod-gateway-compose.yml"
+  push:
+    branches: ["main"]
+    paths:
+      - "wt-gateway/**"
+      - "wt-gateway/testdata/jwks/**"
+      - "relay-agent/**"
+      - "protocol/**"
+      - "relay-server/config.wan.e2e.json5"
+      - "relay-server/config.wan.json5"
+      - "relay-server/scripts/gen-wan-dev-certs.sh"
+      - "docker-compose.e2e.yml"
+      - "docker-compose.e2e.wan.yml"
+      - ".scripts/smoke-compose-wt-prod-gateway.sh"
+      - ".github/workflows/wt-prod-gateway-compose.yml"
+
+concurrency:
+  group: wt-prod-gateway-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prod-gateway:
+    name: "agent + prod gateway + zenohd allocate smoke"
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system packages
+        run: |
+          sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null \
+            | sudo xargs -r rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y curl openssl pkg-config
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            wt-gateway -> target
+            relay-agent -> target
+
+      - name: Smoke WT prod gateway (Compose zenohd + host agent/gateway)
+        env:
+          HEALTH_WAIT_SECS: "180"
+          COMPOSE_DOWN: "1"
+        run: bash .scripts/smoke-compose-wt-prod-gateway.sh
+
+      - name: logs on failure
+        if: failure()
+        run: |
+          docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.wan.yml \
+            logs --no-color --tail=120 zenohd || true
+          WORK="${TMPDIR:-/tmp}/alchemy-e2e-wt-prod-gateway-work"
+          for f in agent.log gateway.log jwks.log; do
+            echo "===== ${f} ====="
+            tail -n 120 "${WORK}/${f}" 2>/dev/null || true
+          done

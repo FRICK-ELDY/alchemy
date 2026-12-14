@@ -1,6 +1,6 @@
-# alchemy-wt-gateway (x0156 / x0158 / x015a–x015f / x0161 / x0162 / x0163)
+# alchemy-wt-gateway (x0156 / x0158 / x015a–x015f / x0161 / x0162 / x0163 / x0166)
 
-WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, **narrow join** (`input` / `frame` / `snapshot`), **ZenohRoomBus push subscribe** (x0161), **T1 / HB miss** cleanup (no oldest replacement), **kick revoke** (`session_revoked`), optional **live `wtransport` accept** (feature `live-wt`, x015f), **loopback internal HTTP revoke listener** (x0162), and **production JWKS live bin + lease renew CI** (x0163).
+WebTransport Gateway (Apache-2.0): **1-RTT auth**, **co-located zenohd Echo**, **narrow join** (`input` / `frame` / `snapshot`), **ZenohRoomBus push subscribe** (x0161), **T1 / HB miss** cleanup (no oldest replacement), **kick revoke** (`session_revoked`), optional **live `wtransport` accept** (feature `live-wt`, x015f), **loopback internal HTTP revoke listener** (x0162), **production JWKS live bin + lease renew CI** (x0163), and **Compose zenohd + host agent/prod gateway allocate smoke** (x0166).
 
 ## Deployment (D3d) — required
 
@@ -43,6 +43,9 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
   `HttpWtAllocate` + `zenoh_bus_factory`; CI `live_wt_jwks_lease` proves JWKS HTTP ticket accept /
   forge reject / live lease ACK. Client [`LeaseRenewScheduler`](../client/web-guest/src/lease.rs)
   schedules `RENEW_HINT_SECS` renew frames from injected `now`.
+- Compose agent + prod gateway (x0166): `.scripts/smoke-compose-wt-prod-gateway.sh` starts
+  Compose zenohd only, fixture JWKS, host `relay-agent`, production `alchemy-wt-gateway`, then
+  live WT smoke (`HttpWtAllocate` → Host put → `KIND_FRAME_DELTA`; forged ticket rejected)
 - Origin allowlist; Cookie WT auth not implemented
 
 ## Non-guarantees
@@ -52,7 +55,7 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 - Full Moore Interest, voice, edit bus
 - Chrome CI; static shell login / `/tokens` / `session_sk` (demo still Fixed JWT)
 - Durable revoke retry when Gateway is down (world best-effort)
-- Compose always-on relay-agent / gateway services (later)
+- Docker images for relay-agent / gateway (host cargo in CI only); auth+world Compose always-on
 
 ## Binaries
 
@@ -61,6 +64,8 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 | `alchemy-wt-gateway` | **Production** (x0163): JWKS + HTTP allocate + Zenoh factory |
 | `alchemy-wt-gateway-demo` | **Local demo only** (x0160): Fixed JWT + InMemory |
 | `alchemy-wt-zenoh-push-smoke` | Compose Host→Guest frame smoke (x0161) |
+| `alchemy-wt-jwks-serve` | Fixture JWKS HTTP for smoke (x0166) |
+| `alchemy-wt-prod-gateway-smoke` | Live WT vs prod gateway + agent (x0166) |
 
 ## Environment
 
@@ -77,6 +82,7 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
 | `OPENSSL_BIN` | OpenSSL for CSR generation (default `openssl`) |
 | `WT_GATEWAY_INTERNAL_LISTEN` | Revoke HTTP bind (default `127.0.0.1:7451`; loopback only) |
 | `WT_GATEWAY_INTERNAL_TOKEN` | Required to enable revoke listener (fail-closed if listen set without token) |
+| `ALCHEMY_WT_CERTHASH_FILE` | Optional: write base64url cert hash on startup (smoke / ops) |
 
 ## Test
 
@@ -119,4 +125,10 @@ Zenoh push Compose (x0161; needs Docker):
 
 ```powershell
 bash .scripts/smoke-compose-wt-zenoh-push.sh
+```
+
+Agent + prod gateway Compose (x0166; needs Docker + openssl):
+
+```powershell
+bash .scripts/smoke-compose-wt-prod-gateway.sh
 ```
