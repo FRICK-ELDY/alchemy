@@ -358,7 +358,20 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | [x0104](slices/x0104-ui-lod1-bake-f5.md) | F5.2 | LOD1 ベイク |
 | [x012a](slices/x012a-inspector-net-volatile-scrub.md) | F1-3 後続 | Desktop `…/scrub` → Frame overlay |
 
-後続候補: Grab 離し姿勢 Commit、または F2 AvatarRig の host 配線。
+後続候補: F2 AvatarRig の host 配線。
+
+**操作感（Desktop / VR）** — 分割正本 [memo/desktop-vr-controls-slice-plan.md](memo/desktop-vr-controls-slice-plan.md):
+
+| スライス | 要約 | status |
+|:---|:---|:---|
+| [s-694](slices/world-editing/s-694-desktop-gaze-locomotion-modifiers.md) | 視線 WASD + Shift 加速 + Z 半速 | planned |
+| [s-695](slices/world-editing/s-695-desktop-rmb-only-grab.md) | Desktop Grab = RMB のみ | planned |
+| [s-696](slices/world-editing/s-696-desktop-shift-scroll-item-scale.md) | Shift+scroll アイテム Scale | planned |
+| [s-697](slices/world-editing/s-697-xr-bimanual-grab-scale.md) | VR 両手 Grab Scale | planned |
+| [s-698](slices/world-editing/s-698-context-scale-mode-toggle.md) | Context Scale トグル | planned |
+| [s-699](slices/world-editing/s-699-desktop-ctrl-scroll-self-scale.md) | Ctrl+scroll 自身 Scale | planned |
+| [s-700](slices/world-editing/s-700-desktop-pov-f5-toggle.md) | F5 POV 切替 | planned |
+| [s-701](slices/world-editing/s-701-dev-tool-tip-open-inspector.md) | Dev Tool tip → Inspector | planned |
 
 ---
 
@@ -440,3 +453,4 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-12-05 | [x012a](slices/x012a-inspector-net-volatile-scrub.md) Inspector ネット揮発スクラブ **done**: `…/scrub` → host Frame overlay・離しは x00f4 Commit |
 | 2026-12-09 | [#556](https://github.com/FRICK-ELDY/alchemy/issues/556) L3 仕上げ **done**: XR Dash/Context Stickiness・Press-Lock 本配線（吸着点へベジェしなり）、コンテキスト別先端カーソル倍率（Grab/Interaction/Text/Slider）、Desktop `show_lasers_in_desktop_mode` 3D ビームオーバーレイ描画 |
 | 2026-11-28 | x00f6 レビュー追随: Desktop は fullscreen ディム維持（板非載）・XR のみ `plate_chrome`・タブ MSDF 正／CPU ラベル抑制・Close 装飾撤去・`QUAD_*=DASH_*` |
+| 2026-12-14 | Desktop/VR 操作感をスライス化（[desktop-vr-controls-slice-plan.md](memo/desktop-vr-controls-slice-plan.md) · [s-694](slices/world-editing/s-694-desktop-gaze-locomotion-modifiers.md)–[s-701](slices/world-editing/s-701-dev-tool-tip-open-inspector.md) planned） |
