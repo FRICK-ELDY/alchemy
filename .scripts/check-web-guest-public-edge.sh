@@ -160,6 +160,82 @@ test -f "$PREVIEW_CSS" || {
   exit 1
 }
 
+# x0165 — S0 wiring contract (login → tokens → session_sk → lease).
+grep -Fq 'remember_me: false' "$SHELL_JS" || {
+  echo "shell.js must force remember_me: false (S0)" >&2
+  exit 1
+}
+grep -Fq 'function loginS0' "$SHELL_JS" || {
+  echo "shell.js missing loginS0 (x0165)" >&2
+  exit 1
+}
+grep -Fq 'function fetchGuestTokens' "$SHELL_JS" || {
+  echo "shell.js missing fetchGuestTokens (x0165)" >&2
+  exit 1
+}
+grep -Fq 'function buildLeaseRenewFrame' "$SHELL_JS" || {
+  echo "shell.js missing buildLeaseRenewFrame (x0165)" >&2
+  exit 1
+}
+grep -Fq 'KIND_LEASE_RENEW = 0x0016' "$SHELL_JS" || {
+  echo "shell.js KIND_LEASE_RENEW must be 0x0016" >&2
+  exit 1
+}
+grep -Fq 'RENEW_HINT_SECS = 240' "$SHELL_JS" || {
+  echo "shell.js RENEW_HINT_SECS must stay 240 (Rust lockstep)" >&2
+  exit 1
+}
+grep -Fq 'LEASE_POP_PREFIX = "alchemy/wt-lease/v1|"' "$SHELL_JS" || {
+  echo "shell.js LEASE_POP_PREFIX must match protocol" >&2
+  exit 1
+}
+grep -Fq 'AUTH_LOGIN_PATH = "/api/v1/auth/login"' "$SHELL_JS" || {
+  echo "shell.js AUTH_LOGIN_PATH must match login_s0" >&2
+  exit 1
+}
+grep -Fq 'stubFetchFactory' "$SHELL_JS" || {
+  echo "shell.js missing stubFetchFactory (x0165 stub path)" >&2
+  exit 1
+}
+grep -Fq 'id="s0-panel"' "$INDEX" || {
+  echo "index.html missing #s0-panel (x0165)" >&2
+  exit 1
+}
+grep -Fq 'id="s0-join"' "$INDEX" || {
+  echo "index.html missing #s0-join (x0165)" >&2
+  exit 1
+}
+# Secrets must not be written to web storage APIs (any localStorage/sessionStorage use).
+if grep -Eq 'localStorage' "$SHELL_JS"; then
+  echo "shell.js must not reference localStorage (S0 RAM-only)" >&2
+  exit 1
+fi
+if grep -Eq 'sessionStorage' "$SHELL_JS"; then
+  echo "shell.js must not reference sessionStorage (S0 RAM-only)" >&2
+  exit 1
+fi
+grep -Fq 'createFramePump' "$SHELL_JS" || {
+  echo "shell.js missing createFramePump (single-reader control stream)" >&2
+  exit 1
+}
+grep -Fq 'controlPump = createFramePump(reader)' "$SHELL_JS" || {
+  echo "shell.js must bind control stream to a single createFramePump" >&2
+  exit 1
+}
+grep -Fq 'dgramPump.abort()' "$SHELL_JS" || {
+  echo "shell.js must abort datagram pump after frame wait (S0 long-lived WT)" >&2
+  exit 1
+}
+S0_RS="${ROOT}/client/web-guest/src/s0_shell.rs"
+test -f "$S0_RS" || {
+  echo "missing s0_shell.rs (x0165)" >&2
+  exit 1
+}
+grep -Fq 'alchemy/wt-lease/v1|' "$S0_RS" || {
+  echo "s0_shell.rs missing LEASE_POP_PREFIX" >&2
+  exit 1
+}
+
 grep -Fq 'protocol_mismatch' "$SHELL_JS" || {
   echo "shell.js missing protocol_mismatch demo" >&2
   exit 1

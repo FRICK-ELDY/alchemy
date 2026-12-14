@@ -26,12 +26,15 @@
 //! - x0164: [`canvas_preview::opaque_payload_preview`] maps opaque frame/snapshot bytes to
 //!   a canvas label + RGB (no `RenderFrame` / AEAD; shell.js paints the same contract).
 //!
+//! - x0165: static `shell.js` wires S0 login → `/tokens` → RAM `session_sk` → WT → lease
+//!   ([`s0_shell`] constants keep JS lockstep). Operator `?live=1&ticket=` path remains.
+//!
 //! # Non-guarantees
 //! - Native `fetch` / `navigator.locks` browser bindings (inject [`HttpClient`] /
-//!   [`RoomTabLock`]; shell.js owns the live WT demo path).
+//!   [`RoomTabLock`]; shell.js owns the live WT / S0 demo path).
 //! - Carriage send loop / wall-clock timer (caller polls [`LeaseRenewScheduler`] with `now`).
 //! - Re-entrant room-lock `try_acquire` while already holding (release first).
-//! - Production JWKS ticket mint in the static shell (demo ticket is operator-supplied).
+//! - wasm-bindgen packaging; Chrome / Playwright CI; demo-bin lease ACK (`spk_hash` absent).
 //! - Full Moore Interest, voice, edit, Remember Me (S1), browser Host, WebGPU / AEAD open.
 //! - `aud` <-> `wt_endpoint` drift UI (caller may compare strings from [`WtConnectMaterial`]).
 //! - Server T1 reimplementation (wt-gateway x0156).
@@ -42,6 +45,7 @@ mod canvas_preview;
 mod diagnostics;
 mod lease;
 mod live_join;
+mod s0_shell;
 mod session_bounds;
 
 pub use canvas_preview::{opaque_payload_preview, OpaquePreview, PREVIEW_LABEL_MAX_CHARS};
@@ -56,6 +60,10 @@ pub use lease::{
 pub use live_join::{
     decode_inbound_space_frame, encode_connect_ticket_frame, encode_intent_datagram,
     encode_snapshot_query, is_frame_delta, is_snapshot_reply, live_protocol_offer,
+};
+pub use s0_shell::{
+    AUTH_LOGIN_PATH, LEASE_POP_PREFIX, SHELL_KIND_LEASE_RENEW, SHELL_RENEW_HINT_SECS,
+    WORLD_TOKENS_PATH_SUFFIX,
 };
 pub use session_bounds::{
     poll_wait_acquire, reason_from_close_code, reason_from_close_code_name, room_lock_name,
