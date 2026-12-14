@@ -36,6 +36,49 @@ pub fn base64url_nopad(bytes: &[u8]) -> String {
     out
 }
 
+/// Decode base64url without padding (inverse of [`base64url_nopad`]).
+pub fn base64url_decode_nopad(s: &str) -> Result<Vec<u8>, String> {
+    fn val(c: u8) -> Result<u8, String> {
+        match c {
+            b'A'..=b'Z' => Ok(c - b'A'),
+            b'a'..=b'z' => Ok(c - b'a' + 26),
+            b'0'..=b'9' => Ok(c - b'0' + 52),
+            b'-' => Ok(62),
+            b'_' => Ok(63),
+            other => Err(format!("invalid base64url byte {other}")),
+        }
+    }
+    let clean: Vec<u8> = s.bytes().filter(|b| *b != b'=').collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    let mut i = 0;
+    while i + 4 <= clean.len() {
+        let n = ((val(clean[i])? as u32) << 18)
+            | ((val(clean[i + 1])? as u32) << 12)
+            | ((val(clean[i + 2])? as u32) << 6)
+            | (val(clean[i + 3])? as u32);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+        i += 4;
+    }
+    match clean.len() - i {
+        0 => {}
+        2 => {
+            let n = ((val(clean[i])? as u32) << 18) | ((val(clean[i + 1])? as u32) << 12);
+            out.push(((n >> 16) & 0xff) as u8);
+        }
+        3 => {
+            let n = ((val(clean[i])? as u32) << 18)
+                | ((val(clean[i + 1])? as u32) << 12)
+                | ((val(clean[i + 2])? as u32) << 6);
+            out.push(((n >> 16) & 0xff) as u8);
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        _ => return Err("invalid base64url length".into()),
+    }
+    Ok(out)
+}
+
 /// Lowercase hex SHA-256 of `data` (matches world `WtTicket.spk_hash/1`).
 pub fn sha256_hex(data: &[u8]) -> Result<String, String> {
     let bin = openssl_bin_for_hash();
@@ -97,5 +140,15 @@ mod tests {
         assert_eq!(base64url_nopad(b""), "");
         assert_eq!(base64url_nopad(&[0xff, 0xee]), "_-4");
         assert!(!base64url_nopad(&[1, 2, 3, 4]).contains('='));
+    }
+
+    #[test]
+    fn base64url_roundtrip() {
+        let raw = [1u8, 2, 3, 4, 5];
+        let enc = base64url_nopad(&raw);
+        assert_eq!(base64url_decode_nopad(&enc).unwrap(), raw);
+        let digest = [0xabu8; 32];
+        let enc32 = base64url_nopad(&digest);
+        assert_eq!(base64url_decode_nopad(&enc32).unwrap(), digest);
     }
 }

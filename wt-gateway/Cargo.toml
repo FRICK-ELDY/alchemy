@@ -3,7 +3,7 @@ name = "alchemy-wt-gateway"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join + live Zenoh push (x0156–x015f / x0161 / x0163)"
+description = "WebTransport Gateway: 1-RTT auth + Echo + narrow join + live Zenoh push (x0156–x015f / x0161 / x0163 / x0166)"
 
 [lib]
 name = "alchemy_wt_gateway"
@@ -22,6 +22,15 @@ required-features = ["live-wt"]
 [[bin]]
 name = "alchemy-wt-zenoh-push-smoke"
 path = "src/bin/alchemy-wt-zenoh-push-smoke.rs"
+
+[[bin]]
+name = "alchemy-wt-jwks-serve"
+path = "src/bin/alchemy-wt-jwks-serve.rs"
+
+[[bin]]
+name = "alchemy-wt-prod-gateway-smoke"
+path = "src/bin/alchemy-wt-prod-gateway-smoke.rs"
+required-features = ["live-wt"]
 
 [features]
 default = []

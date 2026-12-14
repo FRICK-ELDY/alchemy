@@ -141,6 +141,11 @@ async fn main() {
     eprintln!("origins:       {origins_raw}");
     eprintln!("protocols:     {WT_PROTOCOL_PIN}");
     eprintln!("certhash:      {certhash}");
+    if let Ok(path) = std::env::var("ALCHEMY_WT_CERTHASH_FILE") {
+        if let Err(e) = std::fs::write(&path, &certhash) {
+            fail(format!("write ALCHEMY_WT_CERTHASH_FILE: {e}"));
+        }
+    }
     eprintln!("(self-signed; replace Identity for production TLS)");
     eprintln!("waiting for WebTransport sessions…");
 

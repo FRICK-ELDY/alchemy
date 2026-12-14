@@ -97,10 +97,10 @@ pub use room_bus::{
 pub use session::{
     ConnectionId, SessionConflict, SessionKey, SessionTable, MAX_SESSIONS_PER_SUB_ROOM,
 };
-/// Base64url without padding (WT cert hashes).
-pub use sha256_hex::base64url_nopad;
 /// SHA-256 hex of `session_pub` (world `spk_hash` binding; OpenSSL CLI).
 pub use sha256_hex::sha256_hex as spk_hash_hex;
+/// Base64url without padding (WT cert hashes).
+pub use sha256_hex::{base64url_decode_nopad, base64url_nopad};
 pub use ticket::{
     ClaimsTicketVerifier, JwtTicketVerifier, TicketVerifier, TicketVerifyError, VerifiedTicket,
 };
