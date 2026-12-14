@@ -173,8 +173,27 @@ pub fn is_user_root_entity(id: u32) -> bool {
 }
 /// Half-extent of Desktop floor (meters). Larger so loco is obvious.
 const FLOOR_EXTENT: f32 = 20.0;
-/// Default eye height if user_root not yet received.
-const DEFAULT_EYE_Y: f32 = 1.6;
+/// Default standing eye height above virtual feet (meters).
+///
+/// Desktop self-scale (s-699) pivots about feet: `display_eye.y = root.y + DEFAULT_EYE_Y * (s - 1)`.
+pub const DEFAULT_EYE_Y: f32 = 1.6;
+
+/// Desktop FPS eye under client-local user scale (s-699 feet-pivot).
+///
+/// `root` is the unscaled standing eye (`user_root`). Virtual feet sit `DEFAULT_EYE_Y` below;
+/// scale `s` raises/lowers the display eye about those feet. Non-finite / non-positive `s` → 1.
+/// Guarantees: Y-only elevation; other TRS fields copied. Non-guarantees: XR floor compression.
+#[inline]
+pub fn desktop_display_eye(root: EntityPose, user_scale: f32) -> EntityPose {
+    let s = if user_scale.is_finite() && user_scale > 0.0 {
+        user_scale
+    } else {
+        1.0
+    };
+    let mut eye = root;
+    eye.y = root.y + DEFAULT_EYE_Y * (s - 1.0);
+    eye
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EntityPose {
@@ -1590,8 +1609,9 @@ impl SharedState {
     }
 
     fn compute_user_root_pose_for(&self, id: u32) -> EntityPose {
-        // s-698: `user_scale_uniform` → floor_model / desktop_view_proj / locomotion only
-        // (not baked into sx — avoids double-apply with view compression).
+        // s-698 / s-699: `user_scale_uniform` → XR floor_model / Desktop
+        // `desktop_display_eye` / locomotion only (not baked into sx — avoids
+        // double-apply with XR floor scale).
         let wire = self.user_root_wire_pose_for(id);
         self.epoch
             .with_display_frame(std::time::Instant::now(), |frame| {

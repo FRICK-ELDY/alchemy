@@ -25,7 +25,7 @@ depends_on: []
 | トグル **ON** かつ **Grab 無し**のとき、XR 両手距離で **UserRoot（自身）** uniform Scale | Desktop Ctrl+ホイール本体（[s-699](s-699-desktop-ctrl-scroll-self-scale.md)） |
 | **オブジェクト両手 Scale**（[s-697](s-697-xr-bimanual-grab-scale.md)）中はユーザースケールを止め、物の拡縮を優先 | ON 時以外の代替スケール UI（スライダー必須化） |
 | トグル **OFF** では空両手距離で自身 Scale しない | 他者視点のフルアバタースキニング再計算 |
-| 視点圧縮（XR floor / Desktop view）に `user_scale` を結線 | 移動 Intent が host `MAX_MOVE_MAGNITUDE=2` を超えること（視覚スケール比との完全一致） |
+| `user_scale` を XR `floor_model`／Desktop **足ピボット眼高**（[s-699](s-699-desktop-ctrl-scroll-self-scale.md)）／移動 Intent 倍率に結線 | 移動 Intent が host `MAX_MOVE_MAGNITUDE=2` を超えること（視覚スケール比との完全一致）；Desktop の眼中心 `S(1/s)*view`（廃止） |
 
 ## 完了条件
 

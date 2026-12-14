@@ -63,8 +63,8 @@ use crate::host_supervisor;
 use crate::mesh::CpuMesh;
 use crate::operator_prefs;
 use crate::scene::{
-    create_depth_view, create_wgpu_for_window, CameraLook, EntityPose, MoveIntent, SceneGpu,
-    SharedState,
+    create_depth_view, create_wgpu_for_window, desktop_display_eye, CameraLook, EntityPose,
+    MoveIntent, SceneGpu, SharedState,
 };
 use crate::spatial_lens::inspector_edit::{
     publish_inspector_pos_commit, publish_inspector_pos_volatile,
@@ -325,11 +325,10 @@ impl DesktopGpu {
         }
 
         self.scene.maybe_log_pose();
-        let eye = self.scene.user_root_pose();
+        let eye = desktop_display_eye(self.scene.user_root_pose(), shared.user_scale_uniform());
         let look = self.scene.look();
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
-        let (view, proj) =
-            SceneGpu::desktop_view_proj(eye, look, aspect, shared.user_scale_uniform());
+        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
 
         if ui.state.open {
             ui.prepare_dash_frame();
@@ -1044,8 +1043,7 @@ impl App {
         }
         let gpu = self.gpu.as_ref()?;
         let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
-        let (view, proj) =
-            SceneGpu::desktop_view_proj(eye, look, aspect, self.shared.user_scale_uniform());
+        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
         Some(screen_cursor_ray(
             self.cursor.0 as f32,
             self.cursor.1 as f32,
@@ -1633,7 +1631,11 @@ impl App {
     fn eye_and_look(&self) -> (EntityPose, CameraLook) {
         // Display snap (x0092): Redraw path uses begin_display_frame cache; mid-frame
         // rebuild_intent reuses that cache (or ensure freeze if cache was cleared).
-        let eye = self.shared.user_root_pose();
+        // s-699: feet-pivot display eye so Grab/look/Lens match desktop_view_proj.
+        let eye = desktop_display_eye(
+            self.shared.user_root_pose(),
+            self.shared.user_scale_uniform(),
+        );
         let look = self.shared.look.lock().ok().map(|g| *g).unwrap_or_default();
         (eye, look)
     }

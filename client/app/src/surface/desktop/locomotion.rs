@@ -91,8 +91,8 @@ pub(super) fn desktop_move_vector(
     } else {
         1.0
     };
-    // s-698 / s-699: match view compression — larger user → larger world Intent deltas.
-    // Cap matches host `MAX_MOVE_MAGNITUDE`; visual scale may exceed this ratio.
+    // s-698 / s-699: larger user → larger world Intent deltas (Desktop feet-pivot eye;
+    // XR floor compression). Cap matches host `MAX_MOVE_MAGNITUDE`; visual ratio may exceed.
     speed = (speed * scale).min(DESKTOP_USER_SCALE_MOVE_CAP);
     dir *= speed;
     let len = dir.length();
