@@ -34,7 +34,7 @@ depends_on: [s-695, s-562]
 
 ## 実装メモ
 
-- Desktop Grab 中のホイール: plain → 距離（#562）、Shift → uniform Scale、Ctrl → Reserved（s-699）
+- Desktop Grab 中のホイール: plain → 距離（#562）、Shift → uniform Scale、Ctrl → self Scale（[s-699](s-699-desktop-ctrl-scroll-self-scale.md)；Ctrl 優先）
 - 保持中: `OwnedPrediction::held_scale` でローカル描画プレビュー + `publish_inspector_transform_volatile`（SCALE dirty・`GIZMO_SCRUB_PUT_MIN_MS` スロットル）
 - 離し時（host 確認済み）: `publish_set_node_scale` で `SCALE_{X,Y,Z}` EditProposal（POS の `queue_grab_release_commit` とは別経路・フィールド単位 SoftLease。原子 POS+Scale batch は非保証）
 - Grab 開始 Scale baseline: Epoch curr TRS（`world_trs_for_entities`）→ 欠落時は display `sx/sy/sz`（`start_xyz` と同型フォールバック）
