@@ -1,9 +1,9 @@
-//! Lightweight Desktop screen-space idle controls hint HUD (issue #361).
+//! Lightweight Desktop screen-space idle controls hint HUD (issue #361 / s-700).
 //!
 //! Guarantees:
-//! - Shows a compact top-left keycap badge (`[Esc] Menu`) only when `eligible` is true
-//!   (Dash closed, non-XR Desktop input ownership, Settings toggle ON, no keys held) and
-//!   at least [`IDLE_SHOW_DELAY`] (3 seconds) has elapsed since the last user input or
+//! - Shows compact top-left keycap badges (`[Esc] Menu` · `[F5] POV`) only when `eligible`
+//!   is true (Dash closed, non-XR Desktop input ownership, Settings toggle ON, no keys held)
+//!   and at least [`IDLE_SHOW_DELAY`] (3 seconds) has elapsed since the last user input or
 //!   eligibility transition.
 //! - Any user activity (`note_activity`) immediately hides the hint and restarts the
 //!   3-second idle timer.
@@ -40,7 +40,7 @@ impl HudHelpState {
         self.last_activity = Some(now);
     }
 
-    /// Return a cached top-left `[Esc] Menu` [`AdaptedLayout`] when `eligible` and idle
+    /// Return a cached top-left hint [`AdaptedLayout`] when `eligible` and idle
     /// for at least [`IDLE_SHOW_DELAY`] at `now`.
     pub(super) fn layout_at(
         &mut self,
@@ -78,26 +78,24 @@ impl HudHelpState {
     }
 }
 
-fn build_help_layout_into(layout: &mut AdaptedLayout, canvas_w: f32, canvas_h: f32) {
-    if !(canvas_w.is_finite() && canvas_h.is_finite()) {
-        return;
-    }
-    const PAD_X: f32 = 16.0;
-    const PAD_Y: f32 = 16.0;
-    const BADGE_W: f32 = 120.0;
+fn push_key_badge(
+    p: &mut AdaptedViewBuilder<'_>,
+    x: f32,
+    y: f32,
+    key_label: &str,
+    action: &str,
+    key_w: f32,
+) {
     const BADGE_H: f32 = 36.0;
-    if canvas_w < PAD_X * 2.0 + BADGE_W || canvas_h < PAD_Y * 2.0 + BADGE_H {
-        return;
-    }
-
-    let badge = Rect::new(PAD_X, PAD_Y, BADGE_W, BADGE_H);
-    let keycap = Rect::new(PAD_X + 8.0, PAD_Y + 6.0, 42.0, 24.0);
+    let action_w = 52.0;
+    let badge_w = 8.0 + key_w + 10.0 + action_w + 8.0;
+    let badge = Rect::new(x, y, badge_w, BADGE_H);
+    let keycap = Rect::new(x + 8.0, y + 6.0, key_w, 24.0);
     let bg = Color::rgba(0.07, 0.09, 0.13, 0.86);
     let keycap_bg = Color::rgba(0.18, 0.22, 0.29, 0.96);
     let text_color = Color::rgba(0.92, 0.95, 1.0, 1.0);
     let keycap_text = Color::rgba(0.98, 0.99, 1.0, 1.0);
 
-    let mut p = AdaptedViewBuilder::new(layout);
     p.push_rect_styled(
         badge,
         bg,
@@ -112,20 +110,51 @@ fn build_help_layout_into(layout: &mut AdaptedLayout, canvas_w: f32, canvas_h: f
     );
     p.with_clip(keycap, |p| {
         p.push_label(
-            Rect::new(keycap.x + 8.0, keycap.y + 4.0, keycap.w - 16.0, 16.0),
-            "Esc",
+            Rect::new(keycap.x + 4.0, keycap.y + 4.0, keycap.w - 8.0, 16.0),
+            key_label,
             keycap_text,
             1.0,
         );
     });
     p.with_clip(badge, |p| {
         p.push_label(
-            Rect::new(keycap.x + keycap.w + 10.0, badge.y + 10.0, 52.0, 16.0),
-            "Menu",
+            Rect::new(keycap.x + keycap.w + 10.0, badge.y + 10.0, action_w, 16.0),
+            action,
             text_color,
             1.05,
         );
     });
+}
+
+fn build_help_layout_into(layout: &mut AdaptedLayout, canvas_w: f32, canvas_h: f32) {
+    if !(canvas_w.is_finite() && canvas_h.is_finite()) {
+        return;
+    }
+    const PAD_X: f32 = 16.0;
+    const PAD_Y: f32 = 16.0;
+    const GAP: f32 = 8.0;
+    const ACTION_W: f32 = 52.0;
+    const BADGE_H: f32 = 36.0;
+    // badge_w = 8 + key_w + 10 + ACTION_W + 8
+    let esc_key_w = 42.0_f32;
+    let f5_key_w = 36.0_f32;
+    let esc_badge_w = 8.0 + esc_key_w + 10.0 + ACTION_W + 8.0;
+    let f5_badge_w = 8.0 + f5_key_w + 10.0 + ACTION_W + 8.0;
+    let row_w = esc_badge_w + GAP + f5_badge_w;
+    if canvas_w < PAD_X * 2.0 + row_w || canvas_h < PAD_Y * 2.0 + BADGE_H {
+        return;
+    }
+
+    let mut p = AdaptedViewBuilder::new(layout);
+    push_key_badge(&mut p, PAD_X, PAD_Y, "Esc", "Menu", esc_key_w);
+    push_key_badge(
+        &mut p,
+        PAD_X + esc_badge_w + GAP,
+        PAD_Y,
+        "F5",
+        "POV",
+        f5_key_w,
+    );
 }
 
 #[cfg(test)]
@@ -146,7 +175,8 @@ mod tests {
         let shown = help
             .layout_at(true, t0 + IDLE_SHOW_DELAY, 960.0, 540.0)
             .expect("hint must appear after 3s idle");
-        assert_eq!(shown.paint.prims.len(), 4);
+        // Two badges × (bg + keycap + 2 labels) = 8 prims.
+        assert_eq!(shown.paint.prims.len(), 8);
 
         // Any input immediately hides the hint and restarts the 3s timer.
         let t_act = t0 + Duration::from_secs(4);
@@ -206,5 +236,23 @@ mod tests {
         assert!(help
             .layout_at(true, t0 + IDLE_SHOW_DELAY, 960.0, f32::NAN)
             .is_none());
+    }
+
+    #[test]
+    fn idle_hint_includes_f5_pov_badge() {
+        let t0 = Instant::now();
+        let mut help = HudHelpState::default();
+        assert!(help.layout_at(true, t0, 960.0, 540.0).is_none());
+        let layout = help
+            .layout_at(true, t0 + IDLE_SHOW_DELAY, 960.0, 540.0)
+            .expect("badge layout");
+        assert_eq!(layout.paint.prims.len(), 8);
+        // Esc badge_w = 8+42+10+52+8 = 120; F5 starts at 16+120+8 = 144.
+        let second_bg = layout.paint.prims[4].rect;
+        assert!(
+            (second_bg[0] - 144.0).abs() < 1.0,
+            "F5 badge x={}",
+            second_bg[0]
+        );
     }
 }

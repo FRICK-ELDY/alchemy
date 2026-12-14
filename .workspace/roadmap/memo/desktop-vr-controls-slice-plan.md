@@ -3,7 +3,7 @@
 * **種別**: `memo/` 実装分割（正本は各 [`../slices/world-editing/s-*`](../slices/world-editing/)）
 * **日付**: 2026-12-14
 * **親本線**: [`../feel_edit_experience.md`](../feel_edit_experience.md)（Feel / Edit）
-* **状態**: スライス発行済み（[#694](https://github.com/FRICK-ELDY/alchemy/issues/694)–[#701](https://github.com/FRICK-ELDY/alchemy/issues/701)）· 実装未着手
+* **状態**: スライス発行済み（[#694](https://github.com/FRICK-ELDY/alchemy/issues/694)–[#701](https://github.com/FRICK-ELDY/alchemy/issues/701)）· s-694–s-699 done · 次は s-700
 * **参考**: [Resonite Dev Tool](https://wiki.resonite.com/Dev_Tool)
 
 ---
@@ -47,7 +47,7 @@
 | Grab 中ホイールは **距離**調整（`#562`） | Shift+スクロールの **Scale** は別ジェスチャ |
 | XR `tick_two_hand` は **Gizmo** 経路 | ワールド両手 Grab アイテム拡縮は未配線／未保証 |
 | Context 項目に Scale トグル無し | Undo/Redo/Inspector/Duplicate/Save のみ |
-| F5 POV・装備 Dev Tool 無し | カメラ切替・ツールチップ未着手 |
+| F5 POV は s-700；装備 Dev Tool 無し | ツールチップ（s-701）未着手 |
 
 ---
 

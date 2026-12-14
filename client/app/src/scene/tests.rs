@@ -292,11 +292,13 @@ mod eye_display_tests {
     use alchemy_shared_sim::{EpochSheet, WorldTransformf64};
 
     use super::{
-        default_eye_pose, desktop_display_eye, eye_cache_hit, resolve_user_root_display_pose,
-        CameraLook, EntityPose, SceneGpu, DEFAULT_EYE_Y, LOCAL_USER_ROOT_UNSET,
+        default_eye_pose, desktop_camera_position, desktop_display_eye, eye_cache_hit,
+        resolve_user_root_display_pose, CameraLook, DesktopPov, EntityPose, SceneGpu,
+        DEFAULT_EYE_Y, DESKTOP_THIRD_PERSON_BACK, DESKTOP_THIRD_PERSON_UP, LOCAL_USER_ROOT_UNSET,
     };
     use crate::epoch_mirror::{published_instant, EPOCH_FRAME_PERIOD};
     use crate::epoch_view::build_display_frame;
+    use glam::Vec3;
 
     fn mid_alpha_frame(entity_id: u32) -> Arc<crate::epoch_view::DisplayFrame> {
         let mut prev = EpochSheet::with_capacity(1);
@@ -519,8 +521,6 @@ mod eye_display_tests {
     /// s-699: view camera follows display_eye height (no eye-centered S(1/s)*view).
     #[test]
     fn desktop_view_proj_follows_feet_pivot_eye_height() {
-        use glam::Vec3;
-
         let root = EntityPose {
             x: 0.0,
             y: DEFAULT_EYE_Y,
@@ -533,8 +533,8 @@ mod eye_display_tests {
         };
         let eye1 = desktop_display_eye(root, 1.0);
         let eye2 = desktop_display_eye(root, 2.0);
-        let (view1, _) = SceneGpu::desktop_view_proj(eye1, look, 1.0);
-        let (view2, _) = SceneGpu::desktop_view_proj(eye2, look, 1.0);
+        let (view1, _) = SceneGpu::desktop_view_proj(eye1, look, 1.0, DesktopPov::FirstPerson);
+        let (view2, _) = SceneGpu::desktop_view_proj(eye2, look, 1.0, DesktopPov::FirstPerson);
         let cam1 = view1.inverse().transform_point3(Vec3::ZERO);
         let cam2 = view2.inverse().transform_point3(Vec3::ZERO);
         assert!(
@@ -549,6 +549,51 @@ mod eye_display_tests {
         );
         // Old eye-centered scale kept cam Y fixed; feet-pivot must raise it by DEFAULT_EYE_Y.
         assert!((cam2.y - cam1.y - DEFAULT_EYE_Y).abs() < 1e-4);
+    }
+
+    /// s-700: ThirdPerson backs along yaw and raises by documented constants.
+    #[test]
+    fn desktop_camera_position_third_person_offset_is_documented() {
+        let anchor = Vec3::new(0.0, DEFAULT_EYE_Y, 0.0);
+        let look = CameraLook {
+            yaw: 0.0,
+            pitch: 0.4,
+        };
+        let fp = desktop_camera_position(anchor, look, DesktopPov::FirstPerson);
+        assert_eq!(fp, anchor);
+
+        let tp = desktop_camera_position(anchor, look, DesktopPov::ThirdPerson);
+        // yaw=0 → horizontal forward (0,0,-1); camera = anchor + (0, UP, BACK)
+        assert!((tp.x - anchor.x).abs() < 1e-5);
+        assert!((tp.y - (anchor.y + DESKTOP_THIRD_PERSON_UP)).abs() < 1e-5);
+        assert!((tp.z - (anchor.z + DESKTOP_THIRD_PERSON_BACK)).abs() < 1e-5);
+
+        let look_yaw = CameraLook {
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: 0.0,
+        };
+        let tp_yaw = desktop_camera_position(anchor, look_yaw, DesktopPov::ThirdPerson);
+        // yaw=+90° → forward (+1,0,0); camera = anchor + (-BACK, UP, 0)
+        assert!((tp_yaw.x - (anchor.x - DESKTOP_THIRD_PERSON_BACK)).abs() < 1e-5);
+        assert!((tp_yaw.y - (anchor.y + DESKTOP_THIRD_PERSON_UP)).abs() < 1e-5);
+        assert!((tp_yaw.z - anchor.z).abs() < 1e-5);
+
+        let (view, _) = SceneGpu::desktop_view_proj(
+            EntityPose {
+                x: anchor.x,
+                y: anchor.y,
+                z: anchor.z,
+                ..Default::default()
+            },
+            look,
+            1.0,
+            DesktopPov::ThirdPerson,
+        );
+        let cam = view.inverse().transform_point3(Vec3::ZERO);
+        assert!(
+            (cam - tp).length() < 1e-4,
+            "view cam={cam:?} expected={tp:?}"
+        );
     }
 
     /// Wiring: Desktop `eye_and_look` must route through `desktop_display_eye`.
