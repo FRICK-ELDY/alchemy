@@ -7,7 +7,7 @@
 //! `CameraLook`; WASD along look (W/S include pitch, A/D horizontal; s-694);
 //! Shift sprints (×2), Z toggles half-speed (×½ after sprint); look-capture + aim-down then
 //! RMB hold → Grab via look-forward ray (x0013 / #307 / #562 / s-695); wheel adjusts distance,
-//! `E` + mouse rotates held object. Floor boxes need pitch down.
+//! Shift+wheel uniform Scale (s-696); `E` + mouse rotates held object. Floor boxes need pitch down.
 //! Look yaw/pitch stay client-local (never on Zenoh); Desktop maps them into world
 //! `aim_*` so held objects follow gaze like XR controller aim.
 //! Auth login/register/logout and room start/join HTTP run on a worker thread; the UI
@@ -104,6 +104,8 @@ const PITCH_LIMIT: f32 = 1.54;
 const DESKTOP_MIN_GRAB_DISTANCE: f32 = 0.25;
 /// Exponential distance multiplier per mouse wheel notch (`exp(0.15) ≈ 1.16x`; #562).
 const DESKTOP_GRAB_SCROLL_LOG_STEP: f32 = 0.15;
+/// Exponential uniform Scale multiplier per wheel notch while Shift is held (s-696).
+const DESKTOP_GRAB_SCALE_SCROLL_LOG_STEP: f32 = 0.15;
 /// Object rotation sensitivity (radians per pixel) for `E` + mouse while grabbing (#562).
 const DESKTOP_GRAB_ROT_SENS: f32 = 0.005;
 
@@ -120,6 +122,31 @@ struct DesktopHeldGrab {
     world_rot: [f32; 4],
     /// Entity display position at Grab begin (Scene Store release Commit baseline · #565).
     start_xyz: [f64; 3],
+    /// World scale at Grab begin (Scene Store Scale Commit baseline · s-696).
+    start_scale: [f64; 3],
+    /// Live uniform/axis scale while held (Shift+wheel · s-696).
+    current_scale: [f32; 3],
+}
+
+/// Grab wheel gesture while holding an object (s-696).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesktopGrabWheelMode {
+    /// Plain wheel: distance (#562).
+    Distance,
+    /// Shift+wheel: uniform Scale (s-696).
+    Scale,
+    /// Ctrl reserved for self Scale (s-699); ignore for item gestures.
+    Reserved,
+}
+
+fn desktop_grab_wheel_mode(shift: bool, ctrl: bool) -> DesktopGrabWheelMode {
+    if ctrl {
+        DesktopGrabWheelMode::Reserved
+    } else if shift {
+        DesktopGrabWheelMode::Scale
+    } else {
+        DesktopGrabWheelMode::Distance
+    }
 }
 
 /// Field order = drop order (Rust: struct fields drop **first → last**, not reverse).
@@ -593,6 +620,8 @@ struct App {
     ui_upload_prims: Vec<crate::spatial_lens::GpuUiPrim>,
     /// Rate-limit "grab miss" logs.
     last_grab_miss_log: Option<std::time::Instant>,
+    /// Throttle Grab Shift+wheel Scale scrub puts (same floor as Gizmo · s-696).
+    last_grab_scale_scrub: Option<std::time::Instant>,
     /// Transient in-world HUD toast (Grab host reject / miss hint · #407).
     hud_toast: hud_toast::HudToastState,
     /// Desktop 3D idle controls hint HUD (`[Esc] Menu` after 3s idle · #361).
@@ -1576,6 +1605,16 @@ impl App {
         let prev = self.held_grab.take();
         if let Some(held) = prev {
             if commit_release {
+                let scale_entries =
+                    grab_release_scale_commit_entries(held.start_scale, held.current_scale);
+                // Stash Scale preview only when we will Commit Scale (not cancel / !confirmed).
+                if !scale_entries.is_empty() {
+                    if let Ok(mut owned) = self.shared.owned_prediction.lock() {
+                        if owned.is_host_confirmed_for(held.entity_id) {
+                            owned.stash_released_scale(held.entity_id, held.current_scale);
+                        }
+                    }
+                }
                 let confirmed = self.shared.take_held_grab_host_confirmed(held.entity_id);
                 if confirmed {
                     // Use host-authoritative live Epoch position (never uncollided client prediction)
@@ -1590,12 +1629,146 @@ impl App {
                             end_xyz,
                         );
                     }
+                    // s-696: Commit uniform Scale when Shift+wheel changed it during the hold.
+                    self.commit_grab_release_scale(&held);
+                } else if let Ok(mut owned) = self.shared.owned_prediction.lock() {
+                    owned.clear_released_scale();
                 }
                 return;
             }
         }
         // Drop prediction override immediately (do not wait for next predict_held_grab(None)).
         self.shared.clear_held_grab_prediction();
+    }
+
+    /// Shift+wheel while Grabbing: update local Scale, prediction preview, and volatile scrub (s-696).
+    fn apply_held_grab_scale_scroll(&mut self, scroll_steps: f32) {
+        let Some(held) = self.held_grab.as_mut() else {
+            return;
+        };
+        let next = adjust_desktop_grab_uniform_scale(held.current_scale, scroll_steps);
+        if next == held.current_scale {
+            return;
+        }
+        let entity_id = held.entity_id;
+        let world_rot = held.world_rot;
+        let preview_ok = self
+            .shared
+            .owned_prediction
+            .lock()
+            .ok()
+            .is_some_and(|mut owned| owned.set_held_scale(entity_id, next));
+        if !preview_ok {
+            // Reject / entity mismatch: do not advance Commit baseline without draw preview.
+            return;
+        }
+        held.current_scale = next;
+        let scale = next;
+        let Some(zenoh) = self.zenoh.as_ref() else {
+            return;
+        };
+        // Match Gizmo scrub floor (`GIZMO_SCRUB_PUT_MIN_MS`) so PixelDelta cannot flood `…/scrub`.
+        let min = std::time::Duration::from_millis(crate::gizmo::GIZMO_SCRUB_PUT_MIN_MS);
+        let due = self
+            .last_grab_scale_scrub
+            .is_none_or(|t| t.elapsed() >= min);
+        if !due {
+            return;
+        }
+        // SCALE-only dirty: pos/rot are payload fillers. Prefer Grab prediction when present.
+        let pos = self
+            .shared
+            .owned_prediction
+            .lock()
+            .ok()
+            .and_then(|owned| {
+                if owned.held_entity == Some(entity_id) {
+                    owned
+                        .held_pose
+                        .map(|p| [f64::from(p.x), f64::from(p.y), f64::from(p.z)])
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                crate::spatial_lens::extract::world_pos_xyz_for_entity(
+                    &self.shared.epoch,
+                    entity_id,
+                )
+            })
+            .unwrap_or([0.0, 0.0, 0.0]);
+        let rot = [
+            f64::from(world_rot[0]),
+            f64::from(world_rot[1]),
+            f64::from(world_rot[2]),
+            f64::from(world_rot[3]),
+        ];
+        let scale_f64 = [
+            f64::from(scale[0]),
+            f64::from(scale[1]),
+            f64::from(scale[2]),
+        ];
+        let dirty = alchemy_protocol::scrub_dirty::SCALE_X
+            | alchemy_protocol::scrub_dirty::SCALE_Y
+            | alchemy_protocol::scrub_dirty::SCALE_Z;
+        match crate::spatial_lens::inspector_edit::publish_inspector_transform_volatile(
+            &self.shared,
+            zenoh,
+            entity_id,
+            pos,
+            rot,
+            scale_f64,
+            dirty,
+        ) {
+            Ok(()) => {
+                self.last_grab_scale_scrub = Some(std::time::Instant::now());
+            }
+            Err(err) => {
+                log::debug!("grab Scale scrub volatile skipped: {err:#}");
+            }
+        }
+    }
+
+    /// Publish `SCALE_{X,Y,Z}` EditProposal when Grab-held Scale differs from begin (s-696).
+    ///
+    /// Intentional dual path vs POS: Grab release POS stays on `queue_grab_release_commit`
+    /// (Epoch CAS); Scale uses immediate `publish_set_node_scale` (same SoftLease field CAS
+    /// as Inspector). Not one atomic EditBatch with POS — SoftLease is per-field.
+    fn commit_grab_release_scale(&mut self, held: &DesktopHeldGrab) {
+        let entries = grab_release_scale_commit_entries(held.start_scale, held.current_scale);
+        if entries.is_empty() {
+            return;
+        }
+        let clear_sticky = |shared: &crate::scene::SharedState| {
+            if let Ok(mut owned) = shared.owned_prediction.lock() {
+                owned.clear_released_scale();
+            }
+        };
+        let Some(zenoh) = self.zenoh.as_ref() else {
+            log::warn!("grab-release Scale commit skipped: no zenoh");
+            // No pending_edits — do not keep uncommitted sticky Scale.
+            clear_sticky(&self.shared);
+            return;
+        };
+        match crate::spatial_lens::inspector_edit::publish_set_node_scale(
+            &self.shared,
+            zenoh,
+            held.entity_id,
+            &entries,
+        ) {
+            Ok(_) => {
+                // pending_edits now owns draw preview — drop sticky released_scale.
+                clear_sticky(&self.shared);
+            }
+            Err(err) => {
+                log::warn!(
+                    "grab-release Scale commit failed entity={}: {err:#}",
+                    held.entity_id
+                );
+                // Put failed / pending rolled back — drop sticky so draw matches peers.
+                clear_sticky(&self.shared);
+            }
+        }
     }
 
     /// Toggle Personal Spatial Lens in front of the Desktop eye via shared [`SpatialLensController`] (S10).
@@ -2075,12 +2248,35 @@ impl App {
                             display.y as f64,
                             display.z as f64,
                         ]);
+                        // Prefer Epoch curr TRS (same source as release CAS baseline); fall back to display.
+                        let scale_f32 = crate::spatial_lens::extract::world_trs_for_entities(
+                            &self.shared.epoch,
+                            &[hit.entity_id],
+                        )
+                        .into_iter()
+                        .next()
+                        .map(|p| p.scale)
+                        .filter(|s| s.iter().all(|v| v.is_finite() && *v > 0.0))
+                        .unwrap_or([display.sx, display.sy, display.sz]);
+                        let scale_f32 = if scale_f32.iter().all(|v| v.is_finite() && *v > 0.0) {
+                            scale_f32
+                        } else {
+                            [1.0, 1.0, 1.0]
+                        };
+                        let start_scale = [
+                            f64::from(scale_f32[0]),
+                            f64::from(scale_f32[1]),
+                            f64::from(scale_f32[2]),
+                        ];
                         self.held_grab = Some(DesktopHeldGrab {
                             entity_id: hit.entity_id,
                             look_local: local,
                             world_rot: rot,
                             start_xyz,
+                            start_scale,
+                            current_scale: scale_f32,
                         });
+                        self.last_grab_scale_scrub = None;
                         self.hud_toast.clear();
                         log::info!("desktop grab begin entity={}", hit.entity_id);
                     } else if self
@@ -2249,6 +2445,71 @@ fn adjust_desktop_grab_local_distance(local: [f32; 3], scroll_steps: f32) -> [f3
         out.to_array()
     } else {
         local
+    }
+}
+
+/// Build `SCALE_{X,Y,Z}` `(field_id, before, after)` entries for Grab-release Commit (s-696).
+fn grab_release_scale_commit_entries(
+    start_scale: [f64; 3],
+    current_scale: [f32; 3],
+) -> Vec<(u32, f64, f64)> {
+    use crate::gizmo::GIZMO_SCALE_COMMIT_EPS;
+    [
+        alchemy_protocol::edit_field_id::SCALE_X,
+        alchemy_protocol::edit_field_id::SCALE_Y,
+        alchemy_protocol::edit_field_id::SCALE_Z,
+    ]
+    .into_iter()
+    .enumerate()
+    .filter_map(|(axis, field_id)| {
+        let before = start_scale[axis];
+        let after = f64::from(current_scale[axis]);
+        if !before.is_finite()
+            || !after.is_finite()
+            || before <= 0.0
+            || after <= 0.0
+            || (after - before).abs() <= f64::from(GIZMO_SCALE_COMMIT_EPS)
+        {
+            None
+        } else {
+            Some((field_id, before, after))
+        }
+    })
+    .collect()
+}
+
+/// Uniform Scale adjust on Shift+wheel while Grabbing (s-696).
+///
+/// Positive scroll grows; negative shrinks. Clamped to [`crate::gizmo::GIZMO_SCALE_MIN`]
+/// .. [`crate::gizmo::GIZMO_SCALE_MAX`] (same as 3D Gizmo / host edit).
+fn adjust_desktop_grab_uniform_scale(scale: [f32; 3], scroll_steps: f32) -> [f32; 3] {
+    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    if !scroll_steps.is_finite() || scroll_steps == 0.0 {
+        return scale;
+    }
+    if !scale.iter().all(|v| v.is_finite() && *v > 0.0) {
+        return scale;
+    }
+    let steps_clamped = scroll_steps.clamp(-20.0, 20.0);
+    let mut mul = (steps_clamped * DESKTOP_GRAB_SCALE_SCROLL_LOG_STEP).exp();
+    // Keep axis ratios via a shared multiplier clamped so every axis stays in range.
+    let max_mul = scale
+        .iter()
+        .map(|v| GIZMO_SCALE_MAX / v)
+        .fold(f32::INFINITY, f32::min);
+    let min_mul = scale
+        .iter()
+        .map(|v| GIZMO_SCALE_MIN / v)
+        .fold(f32::NEG_INFINITY, f32::max);
+    if min_mul > max_mul {
+        return scale;
+    }
+    mul = mul.clamp(min_mul, max_mul);
+    let out = [scale[0] * mul, scale[1] * mul, scale[2] * mul];
+    if out.iter().all(|v| v.is_finite() && *v > 0.0) {
+        out
+    } else {
+        scale
     }
 }
 
@@ -2436,7 +2697,7 @@ impl ApplicationHandler for App {
         self.sync_hotswitch_ui();
         self.ui.rebuild();
         log::info!(
-            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab RMB (wheel: distance, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
+            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab RMB (wheel: distance, Shift+wheel: scale, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
         );
     }
 
@@ -2583,11 +2844,27 @@ impl ApplicationHandler for App {
                         // Same 48 px/line conversion as Dash UI scroll above.
                         MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 48.0,
                     };
-                    if let Some(held) = self.held_grab.as_mut() {
-                        held.look_local =
-                            adjust_desktop_grab_local_distance(held.look_local, scroll_steps);
+                    let shift = self.keys_down.contains(&KeyCode::ShiftLeft)
+                        || self.keys_down.contains(&KeyCode::ShiftRight)
+                        || self.modifiers.shift_key();
+                    let ctrl = self.keys_down.contains(&KeyCode::ControlLeft)
+                        || self.keys_down.contains(&KeyCode::ControlRight)
+                        || self.modifiers.control_key();
+                    match desktop_grab_wheel_mode(shift, ctrl) {
+                        DesktopGrabWheelMode::Distance => {
+                            if let Some(held) = self.held_grab.as_mut() {
+                                held.look_local = adjust_desktop_grab_local_distance(
+                                    held.look_local,
+                                    scroll_steps,
+                                );
+                            }
+                            self.rebuild_intent();
+                        }
+                        DesktopGrabWheelMode::Scale => {
+                            self.apply_held_grab_scale_scroll(scroll_steps);
+                        }
+                        DesktopGrabWheelMode::Reserved => {}
                     }
-                    self.rebuild_intent();
                 } else if self.lens.is_visible() {
                     let steps = match delta {
                         MouseScrollDelta::LineDelta(_, y) => {
@@ -3592,6 +3869,7 @@ pub fn run(
         ui_upload_headers: Vec::new(),
         ui_upload_prims: Vec::new(),
         last_grab_miss_log: None,
+        last_grab_scale_scrub: None,
         hud_toast: hud_toast::HudToastState::default(),
         hud_help: hud_help::HudHelpState::default(),
         auth_job: None,
@@ -3794,6 +4072,75 @@ mod tests {
 
         // Non-finite scroll leaves offset unchanged.
         assert_eq!(adjust_desktop_grab_local_distance(start, f32::NAN), start);
+    }
+
+    #[test]
+    fn desktop_grab_wheel_mode_shift_scales_ctrl_reserves() {
+        assert_eq!(
+            desktop_grab_wheel_mode(false, false),
+            DesktopGrabWheelMode::Distance
+        );
+        assert_eq!(
+            desktop_grab_wheel_mode(true, false),
+            DesktopGrabWheelMode::Scale
+        );
+        // Ctrl wins over Shift so s-699 self-scale does not collide with item Scale.
+        assert_eq!(
+            desktop_grab_wheel_mode(true, true),
+            DesktopGrabWheelMode::Reserved
+        );
+        assert_eq!(
+            desktop_grab_wheel_mode(false, true),
+            DesktopGrabWheelMode::Reserved
+        );
+    }
+
+    #[test]
+    fn desktop_grab_shift_scroll_uniform_scale_grows_shrinks_and_clamps() {
+        use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+
+        let start = [1.0, 1.0, 1.0];
+        let grown = adjust_desktop_grab_uniform_scale(start, 1.0);
+        assert!(grown[0] > 1.0 && grown[0] < 2.0, "grown={grown:?}");
+        assert_eq!(grown[0], grown[1]);
+        assert_eq!(grown[1], grown[2]);
+        let back = adjust_desktop_grab_uniform_scale(grown, -1.0);
+        assert!((back[0] - 1.0).abs() < 1e-4, "back={back:?}");
+
+        let shrunk = adjust_desktop_grab_uniform_scale(start, -2.0);
+        assert!(shrunk[0] < 1.0 && shrunk[0] > 0.0, "shrunk={shrunk:?}");
+
+        let maxed = adjust_desktop_grab_uniform_scale([90.0, 90.0, 90.0], 100.0);
+        assert!((maxed[0] - GIZMO_SCALE_MAX).abs() < 1e-4);
+        let mined = adjust_desktop_grab_uniform_scale([0.02, 0.02, 0.02], -100.0);
+        assert!((mined[0] - GIZMO_SCALE_MIN).abs() < 1e-5);
+
+        // Non-uniform start: shared mul keeps axis ratios when hitting MAX.
+        let non_uni = adjust_desktop_grab_uniform_scale([50.0, 25.0, 25.0], 100.0);
+        assert!((non_uni[0] - GIZMO_SCALE_MAX).abs() < 1e-3);
+        assert!((non_uni[1] * 2.0 - non_uni[0]).abs() < 1e-2);
+        assert!((non_uni[2] * 2.0 - non_uni[0]).abs() < 1e-2);
+
+        assert_eq!(adjust_desktop_grab_uniform_scale(start, 0.0), start);
+        assert_eq!(adjust_desktop_grab_uniform_scale(start, f32::NAN), start);
+        assert_eq!(
+            adjust_desktop_grab_uniform_scale([-1.0, 1.0, 1.0], 1.0),
+            [-1.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn grab_release_scale_commit_entries_skip_unchanged_and_emit_deltas() {
+        assert!(grab_release_scale_commit_entries([1.0; 3], [1.0; 3]).is_empty());
+        assert!(grab_release_scale_commit_entries([1.0; 3], [1.0005; 3]).is_empty());
+        let entries = grab_release_scale_commit_entries([1.0, 2.0, 3.0], [1.5, 2.0, 4.0]);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, alchemy_protocol::edit_field_id::SCALE_X);
+        assert!((entries[0].1 - 1.0).abs() < 1e-9);
+        assert!((entries[0].2 - 1.5).abs() < 1e-9);
+        assert_eq!(entries[1].0, alchemy_protocol::edit_field_id::SCALE_Z);
+        assert!(grab_release_scale_commit_entries([0.0; 3], [2.0; 3]).is_empty());
+        assert!(grab_release_scale_commit_entries([1.0; 3], [-1.0; 3]).is_empty());
     }
 
     #[test]

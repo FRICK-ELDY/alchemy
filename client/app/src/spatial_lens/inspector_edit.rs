@@ -1040,10 +1040,27 @@ pub fn publish_set_node_scale(
     if fields.is_empty() {
         return Ok(0);
     }
+    // Pending overlay bridges draw/Inspector until EditCommit (Grab-release Scale · s-696).
+    let pending_ops: Vec<PendingEditOp> = entries
+        .iter()
+        .filter(|&&(field_id, before, after)| {
+            alchemy_protocol::is_scale_field_id(field_id)
+                && before.is_finite()
+                && after.is_finite()
+                && before > 0.0
+                && after > 0.0
+                && before != after
+        })
+        .map(|&(field_id, _, after)| PendingEditOp::SetNodeField {
+            entity_id,
+            field_id,
+            value: alchemy_shared_sim::PropValue::F32(after as f32),
+        })
+        .collect();
     let op_id = publish_signed_edit_inner(
         shared,
         zenoh,
-        Vec::new(),
+        pending_ops,
         None,
         |intent, room_id, base_rev| intent.sign_edit_set_fields(room_id, base_rev, fields),
     )?;

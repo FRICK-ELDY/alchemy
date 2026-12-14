@@ -118,6 +118,11 @@ pub fn grab_accepted_by_holder(
 pub struct OwnedPrediction {
     pub held_entity: Option<u32>,
     pub held_pose: Option<PredictionPose>,
+    /// Optional uniform/axis scale preview while held (Desktop Shift+scroll · s-696).
+    /// When set, [`crate::scene::SharedState::display_pose_for_draw`] prefers these over wire scale.
+    pub held_scale: Option<[f32; 3]>,
+    /// Sticky scale after Grab release until wire catches up (avoids flash to old Scale · s-696).
+    released_scale: Option<(u32, [f32; 3])>,
     /// Distinct Applied Frame tick count while the current hold has been active.
     pub held_auth_frames: u32,
     /// Last reconciled wire `RenderFrame.tick` for the current hold (dedups same-tick
@@ -158,6 +163,8 @@ impl OwnedPrediction {
         Self {
             held_entity: None,
             held_pose: None,
+            held_scale: None,
+            released_scale: None,
             held_auth_frames: 0,
             last_reconciled_tick: None,
             held_host_confirmed: false,
@@ -180,7 +187,13 @@ impl OwnedPrediction {
             return;
         }
         if self.held_entity != id {
+            // Never auto-promote held_scale → released_scale here. Callers that Commit
+            // Scale must call [`Self::stash_released_scale`] before clearing the hold.
             self.held_pose = None;
+            self.held_scale = None;
+            if id.is_some() {
+                self.released_scale = None;
+            }
             self.held_auth_frames = 0;
             self.last_reconciled_tick = None;
             self.held_host_confirmed = false;
@@ -190,6 +203,18 @@ impl OwnedPrediction {
             self.last_stale_ack_tick = None;
         }
         self.held_entity = id;
+    }
+
+    /// Keep Scale preview after a confirmed Grab-release Commit (s-696).
+    pub fn stash_released_scale(&mut self, entity_id: u32, scale: [f32; 3]) {
+        if entity_id != 0 && scale.iter().all(|v| v.is_finite() && *v > 0.0) {
+            self.released_scale = Some((entity_id, scale));
+        }
+    }
+
+    /// Drop sticky post-release Scale (cancel / pending overlay now owns preview).
+    pub fn clear_released_scale(&mut self) {
+        self.released_scale = None;
     }
 
     /// Whether the host has confirmed our ownership of `entity_id` (#565).
@@ -227,6 +252,8 @@ impl OwnedPrediction {
         }
         self.held_entity = Some(entity_id);
         self.held_pose = Some(pose);
+        self.held_scale = None;
+        self.released_scale = None;
         self.held_auth_frames = 0;
         self.last_reconciled_tick = None;
         self.held_host_confirmed = false;
@@ -235,6 +262,30 @@ impl OwnedPrediction {
         self.stale_ack_frames = 0;
         self.last_stale_ack_tick = None;
         true
+    }
+
+    /// Local scale preview for the active hold (s-696). Cleared on begin / release / reject.
+    pub fn set_held_scale(&mut self, entity_id: u32, scale: [f32; 3]) -> bool {
+        if self.grab_rejected || self.held_entity != Some(entity_id) {
+            return false;
+        }
+        if !scale.iter().all(|v| v.is_finite() && *v > 0.0) {
+            return false;
+        }
+        self.held_scale = Some(scale);
+        self.released_scale = None;
+        true
+    }
+
+    /// Scale override for `entity_id` while held, or sticky post-release preview (s-696).
+    pub fn held_scale_for(&self, entity_id: u32) -> Option<[f32; 3]> {
+        if self.held_entity == Some(entity_id) {
+            self.held_scale
+        } else if let Some((id, s)) = self.released_scale {
+            (id == entity_id).then_some(s)
+        } else {
+            None
+        }
     }
 
     /// Record the first published `InputEvent.intent_seq` for the currently held entity (#565).
@@ -259,6 +310,8 @@ impl OwnedPrediction {
         self.grab_rejected = true;
         self.held_entity = None;
         self.held_pose = None;
+        self.held_scale = None;
+        self.released_scale = None;
         self.held_auth_frames = 0;
         self.last_reconciled_tick = None;
         self.held_host_confirmed = false;
@@ -515,6 +568,29 @@ mod tests {
         owned.begin_held(42, PredictionPose::xyz(1.0, 2.0, 3.0));
         owned.predict_held(42, PredictionPose::xyz(1.0, 2.0, 3.0));
         assert_eq!(owned.display_override(42).unwrap().x, 1.0);
+    }
+
+    #[test]
+    fn held_scale_preview_sets_for_active_hold_and_optional_release_stash() {
+        let mut owned = OwnedPrediction::new();
+        assert!(!owned.set_held_scale(42, [2.0, 2.0, 2.0]));
+        assert!(owned.begin_held(42, PredictionPose::xyz(1.0, 2.0, 3.0)));
+        assert!(owned.set_held_scale(42, [2.0, 2.0, 2.0]));
+        assert_eq!(owned.held_scale_for(42), Some([2.0, 2.0, 2.0]));
+        assert_eq!(owned.held_scale_for(99), None);
+        assert!(!owned.set_held_scale(99, [3.0, 3.0, 3.0]));
+        assert!(!owned.set_held_scale(42, [f32::NAN, 1.0, 1.0]));
+        // Cancel / unconfirmed release: no sticky.
+        owned.set_held(None);
+        assert_eq!(owned.held_scale_for(42), None);
+        // Confirmed Scale Commit path stashes explicitly.
+        assert!(owned.begin_held(42, PredictionPose::xyz(1.0, 2.0, 3.0)));
+        assert!(owned.set_held_scale(42, [2.0, 2.0, 2.0]));
+        owned.stash_released_scale(42, [2.0, 2.0, 2.0]);
+        owned.set_held(None);
+        assert_eq!(owned.held_scale_for(42), Some([2.0, 2.0, 2.0]));
+        owned.clear_released_scale();
+        assert_eq!(owned.held_scale_for(42), None);
     }
 
     #[test]
