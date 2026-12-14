@@ -35,7 +35,9 @@ config :auth,
   mail_from: {"Alchemy Auth", "noreply@alchemy.frick-eldy.com"},
   # Lifecycle emails: async via Auth.TaskSupervisor so register/reset APIs
   # do not wait on SMTP/HTTP (issue #452). Overridden to false in test.
-  mail_async: true
+  mail_async: true,
+  # x0167: exact Origin allowlist for browser Guest (AUTH_CORS_ORIGINS). [] = CORS off.
+  cors_origins: []
 
 # internal_token: set in dev/test only; prod requires AUTH_INTERNAL_TOKEN (runtime.exs).
 config :auth, :trusted_proxies, []

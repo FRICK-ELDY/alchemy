@@ -60,6 +60,8 @@ flowchart TB
 
 ## HTTP（`world_web/router.ex`）
 
+**x0167**: `WorldWeb.Plugs.WebGuestStatic` — `WEB_GUEST_STATIC_DIR` が指す Guest `public/` を x015e 相当ヘッダで配信（公開入口の正本）。`/api`・`/health`・`/.well-known` 等は予約で静的に取られない。S0 秘密はサーバに置かない。
+
 ```mermaid
 flowchart TB
     subgraph userJwt["Bearer User JWT"]

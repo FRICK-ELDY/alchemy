@@ -1,6 +1,6 @@
-# Web Guest 公開入口（x015e）+ ライブ WT デモ（x015f / x0160）+ canvas（x0164）+ S0 結線（x0165）
+# Web Guest 公開入口（x015e / **x0167 Phoenix**）+ ライブ WT デモ + canvas + S0
 
-静的シェルと応答ヘッダのテンプレ。x015f でブラウザ `WebTransport` 契約、x0160 で**ローカル確認用デモ Gateway**、x0164 で opaque frame/snapshot の **canvas 可視化**、x0165 で **S0 login → `/tokens` → `session_sk` → lease** を結線。
+静的シェルと応答ヘッダのテンプレ。**配信の正本は world-server Phoenix**（`WEB_GUEST_STATIC_DIR` → x015e 相当ヘッダ）。`_headers` はパリティ参照。Caddy 例は非推奨（ローカル互換のみ）。
 
 ## 保証する / しない
 
@@ -8,19 +8,19 @@
 |:---|:---|
 | デプロイ木 `public/` に CSP（`wasm-unsafe-eval`）+ Trusted Types 方針名 `alchemy-web-guest`（**`default` 無し**；シェルは createHTML/Script/ScriptURL をすべて deny・sink 未使用で CSP が主防御） | 全 UGC / XSS の根絶；アダプタ実装後の TT ポリシー強度 |
 | HTML / `shell.js` は `Cache-Control: no-store`、ハッシュ付き成果物は **`/assets/*` のみ** immutable | `/assets/` 外に置いた wasm/JS のキャッシュ方針（ビルドは `/assets/<hash>.*` を出すこと） |
-| 本番向け [`Caddyfile.example`](Caddyfile.example) / `_headers` は COOP `same-origin` + COEP `require-corp` | 第三者 CDN の CORP 自動付与；HSTS（Cloudflare / TLS 終端の責務） |
+| **world Plug**（およびパリティ用 `_headers`）が COOP `same-origin` + COEP `require-corp` | Caddy 必須運用；第三者 CDN の CORP 自動付与；HSTS（TLS 終端の責務） |
 | 公式 Origin 集合の**雛形**を文書化（Gateway allowlist は運営が揃える） | 雛形と Gateway 設定の自動一致検査；正規化（大小・末尾 `/`・既定ポート） |
 | 診断キーは protocol `WtCloseCode::as_str`（+ クライアントローカル `udp_unreachable`）；シェルは localhost または `?demo=1` でのみ `?diag=` / `?live=` を表示 | 独自 close code 数値体系；`connect-src` の公式ホスト固定（出荷前に運営が `https:`/`wss:` を公式 Origin へ置換）；JS/Rust 文言のバイト一致（キー一致は CI） |
 | `?live=1` + デモ bin で狭い入室し、`#live-preview` canvas に `demo-frame-1` / `demo-snap-1` ラベル帯が見える | 本番 JWKS ticket・`RenderFrame`/AEAD・WebGPU・フル Moore；デモ bin の公開配置 |
-| `?s0=1` で login（`remember_me:false`）→ `/tokens`（`session_pub`）→ RAM `session_sk` → WT → `KIND_LEASE_RENEW`；`?s0=1&stub=1` はネットワーク無しでフレーム生成まで | wasm パッケージ化；Chrome CI；デモ bin の lease ACK（`spk_hash` 無し）；Remember Me (S1)；パスワードを URL に載せる運用 |
+| `?s0=1` で login（`remember_me:false`）→ `/tokens`（`session_pub`）→ RAM `session_sk` → WT → `KIND_LEASE_RENEW`；`?s0=1&stub=1` はネットワーク無しでフレーム生成まで | wasm パッケージ化；Chrome CI；デモ bin の lease ACK（`spk_hash` 無し）；Remember Me (S1)；パスワードを URL に載せる運用；agent/gateway Docker（x0168） |
 
 ## レイアウト
 
 | パス | デプロイ対象 | 役割 |
 |:---|:---|:---|
 | [`public/`](public/) | **はい** | `index.html` / `shell.js` / `_headers` / `assets/` |
-| [`Caddyfile.example`](Caddyfile.example) | いいえ | 本番相当ヘッダ検証 |
-| [`Caddyfile.live-demo.example`](Caddyfile.live-demo.example) | いいえ | **ローカルライブ確認**（COEP 緩和） |
+| [`Caddyfile.example`](Caddyfile.example) | いいえ | **非推奨**・ヘッダ互換参照 |
+| [`Caddyfile.live-demo.example`](Caddyfile.live-demo.example) | いいえ | **非推奨**・ローカル互換（COEP 緩和） |
 | [`origins.official.example`](origins.official.example) | いいえ | 公式 Origin 雛形 |
 | 本 README | いいえ | 手順 |
 
@@ -35,13 +35,12 @@
 
 CI: [`.scripts/check-web-guest-public-edge.sh`](../../../.scripts/check-web-guest-public-edge.sh)
 
-手動（Caddy・リポジトリ根）:
+手動（**world Phoenix**・`WEB_GUEST_STATIC_DIR` を `public/` に）:
 
 ```bash
-caddy run --config client/web-guest/static/Caddyfile.example --adapter caddyfile
-curl -sI http://127.0.0.1:8080/ | tr -d '\r' | grep -i content-security-policy
+curl -sI http://127.0.0.1:4003/ | tr -d '\r' | grep -i content-security-policy
 # 期待: wasm-unsafe-eval と require-trusted-types-for、trusted-types alchemy-web-guest（default 無し）
-curl -sI http://127.0.0.1:8080/index.html | tr -d '\r' | grep -i cache-control
+curl -sI http://127.0.0.1:4003/ | tr -d '\r' | grep -i cache-control
 # 期待: no-store
 ```
 
@@ -67,12 +66,13 @@ http://127.0.0.1:8080/?s0=1&stub=1
 
 CI / オフライン用。`localStorage` には何も書かない。
 
-### 実 auth / world（手動）
+### 実 auth / world（手動・x0167）
 
-1. シェルを `Caddyfile.live-demo.example` で起動。
-2. `/?s0=1&auth=http://127.0.0.1:AUTH&world=http://127.0.0.1:WORLD&room=ROOM&certhash=…` を開く（必要なら `&wt=` で Gateway 上書き）。
+1. auth + world（`WEB_GUEST_STATIC_DIR`）+ 本番 gateway / agent / zenohd を起動。auth に `AUTH_CORS_ORIGINS`（例: world Origin）。
+2. world Origin で `/?s0=1&auth=http://127.0.0.1:AUTH&room=ROOM&certhash=…` を開く（`world` クエリは同一 Origin なら省略可；必要なら `&wt=`）。
 3. フォームに identifier / password を入れ **S0 join**（パスワードは URL に載せない）。
 4. canvas 入室後、リースは `RENEW_HINT_SECS=240`（短縮確認は `&lease_hint=5`）。ACK 成功は **spk_hash 付き ticket** の本番 Gateway 経路が必要（デモ bin は deny になり得る）。
+5. CI 一体: `bash .scripts/smoke-compose-wt-auth-world.sh`（Chrome なし）。
 
 ## ブラウザでライブ入室を確認する（x0160・推奨）
 

@@ -43,6 +43,8 @@ flowchart TB
 
 ## HTTP 面（`auth_web/`）
 
+**x0167**: `AuthWeb.Plugs.Cors` — `AUTH_CORS_ORIGINS`（カンマ区切り・完全一致）。未設定は CORS ヘッダなし（fail-closed）。ブラウザ Guest シェル（world Origin）向け。login プロキシはしない。
+
 ```mermaid
 flowchart LR
     subgraph routes["router scopes"]
@@ -53,6 +55,7 @@ flowchart LR
     end
 
     subgraph plugs["plugs/"]
+        cors["Cors (x0167)"]
         rl["RateLimit"]
         authn["Authenticate"]
         intl["InternalToken"]

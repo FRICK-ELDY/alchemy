@@ -45,6 +45,8 @@ config :world,
   wt_endpoint: "https://127.0.0.1:4433/wt",
   wt_ticket_ttl_seconds: 300,
   wt_ticket_renewable_seconds: 28_800,
+  # x0167: Guest public shell root (WEB_GUEST_STATIC_DIR). nil = API-only.
+  web_guest_static_dir: nil,
   # x015c: world → WT Gateway internal revoke (separate from WT `aud` URI).
   # Dev default is loopback (notify still fires; silent miss if no listener).
   # Override with WORLD_WT_GATEWAY_INTERNAL_URL. Set gateway_notify_mode: :noop to

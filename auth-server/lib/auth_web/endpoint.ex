@@ -41,6 +41,9 @@ defmodule AuthWeb.Endpoint do
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
+  # x0167: official Guest Origin CORS (AUTH_CORS_ORIGINS); off when unset.
+  plug AuthWeb.Plugs.Cors
+
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],
     pass: ["*/*"],

@@ -46,6 +46,19 @@ if System.get_env("ROOM_TOKEN_GENERATE_KEY") in ~w(true 1) do
   config :world, room_token_generate_key_on_startup: true
 end
 
+# x0167: absolute path to client/web-guest/static/public (Compose volume or release).
+case System.get_env("WEB_GUEST_STATIC_DIR") do
+  nil ->
+    :ok
+
+  raw ->
+    trimmed = String.trim(raw)
+
+    if trimmed != "" do
+      config :world, web_guest_static_dir: trimmed
+    end
+end
+
 # x0155: WebTransport Gateway URI (`aud` / `wt_endpoint`). test ignores shell leftovers.
 # Track TTL/renewable locally — `config/2` is applied after this file, so Application.get_env
 # would still see compile-time defaults mid-file.

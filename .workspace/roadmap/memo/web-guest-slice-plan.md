@@ -3,7 +3,7 @@
 * **種別**: `memo/` 実装分割（正本は各 [`../slices/x0155`…](../slices/)）
 * **日付**: 2026-12-13（改訂: 連合再判定・protocol 正本・出荷順・**x015a–x015e renumber**）
 * **親設計**: [`web-guest-transport-auth-design.md`](web-guest-transport-auth-design.md)
-* **状態**: x0155–x015e `done` · **x015f（薄い B）** `done` · **x0161（Zenoh push）** `done` · **x0162（revoke listener）** `done` · **x0163（JWKS ライブ + リースタイマー）** `done` · **x0164（canvas 描画入室）** `done` · **x0165（shell S0 結線）** `done` · **x0166（Compose agent+prod GW）** `done`
+* **状態**: x0155–x015e `done` · **x015f（薄い B）** `done` · **x0161–x0166** `done` · **x0167（auth+world + Phoenix 入口）** `active` · **x0168（relay Docker 常設）** `planned`
 
 ---
 
@@ -68,6 +68,9 @@ flowchart TB
   x0164 --> x0165
   x0161 --> x0166["x0166 Compose agent<br/>+ prod gateway"]
   x0163 --> x0166
+  x0165 --> x0167["x0167 auth+world mint<br/>+ Phoenix 入口"]
+  x0166 --> x0167
+  x0167 --> x0168["x0168 relay site<br/>Docker 常設"]
 ```
 
 | 波 | スライス | 目的 | 公開前必須 |
@@ -84,6 +87,8 @@ flowchart TB
 | **I 描画入室** | [x0164](../slices/x0164-web-guest-narrow-canvas-preview.md) | opaque frame/snapshot → `<canvas>` | デモ体感 |
 | **J S0 シェル結線** | [x0165](../slices/x0165-web-guest-shell-s0-wiring.md) | login → `/tokens` → `session_sk` → lease | デモ資格経路 |
 | **K Compose 本番結線** | [x0166](../slices/x0166-web-guest-compose-agent-prod-gateway.md) | zenohd + agent + prod gateway スモーク | デモ再現性 |
+| **L auth+world + 入口** | [x0167](../slices/x0167-web-guest-auth-world-phoenix-edge.md) | Phoenix 配信 + 実 mint CI | デモ／公開入口 |
+| **M 拠点 Docker** | [x0168](../slices/x0168-web-guest-relay-site-docker.md) | agent/gateway イメージ常設 | 運用再現性 |
 
 ---
 
@@ -108,6 +113,8 @@ flowchart TB
 | x0164 | `web-guest` opaque preview + `shell.js` canvas bands（demo-frame-1 / demo-snap-1） |
 | x0165 | `shell.js` S0 login/`/tokens`/`session_sk`/lease + stub 契約（wasm 化はしない） |
 | x0166 | Compose zenohd + ホスト cargo の relay-agent / `alchemy-wt-gateway` + 実 allocate スモーク（Docker イメージは作らない） |
+| x0167 | world Phoenix で公開入口配信 + auth CORS + auth/world mint CI（S0/WT は JS のまま） |
+| x0168 | relay-agent / wt-gateway Dockerfile + zenohd 同居 Compose（ホスト cargo 常設を置換） |
 
 新規依存（`wtransport` 等）は **着手前に人承認**（guardrails）。**x015f: `wtransport` 人承認 2026-12-13**（runtime `tokio` 同梱注記）。
 
