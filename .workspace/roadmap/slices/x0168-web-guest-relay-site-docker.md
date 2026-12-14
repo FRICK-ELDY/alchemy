@@ -1,6 +1,6 @@
 # x0168 — relay-agent / wt-gateway Docker 常設（拠点 Compose）
 
-> **ID:** `x0168` · **slug:** `web-guest-relay-site-docker` · **status:** `active` · **area:** `[relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x0167]`  
+> **ID:** `x0168` · **slug:** `web-guest-relay-site-docker` · **status:** `done` · **area:** `[relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x0167]`  
 > **Issue:** [#687](https://github.com/FRICK-ELDY/alchemy/issues/687)
 
 体感 1 文: 拠点（zenohd + agent + gateway）を Compose 一式で起こし、ホスト cargo 常設をやめる。
@@ -20,7 +20,7 @@
 ## 完了条件
 
 1. [x] Dockerfile + Compose オーバーレイ。
-2. [ ] CI スモークがイメージ経路。
+2. [x] CI スモークがイメージ経路。
 3. [x] architecture の host-cargo 常設非保証を更新。
 
 ## 実装メモ
