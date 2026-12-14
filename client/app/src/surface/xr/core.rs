@@ -24,7 +24,8 @@ use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialStat
 use crate::scene::{EntityPose, MoveIntent, SharedState, BOX_HALF_EXTENT};
 use crate::spatial_lens::{
     canvas_uv_to_world_pos, FrameViewPair, GpuPanelHeader, HandLaserState, InteractionLaserConfig,
-    LaserCursorKind, QuadraticBezier3, SpatialLensController, SpatialLensPointerInput,
+    LaserCursorKind, QuadraticBezier3, SpatialLensCommand, SpatialLensController,
+    SpatialLensPointerInput,
 };
 use crate::system_ui::dash_panel::{
     context_board_world_matrix, DashPanelPack, QUAD_HEIGHT, QUAD_WIDTH,
@@ -274,7 +275,7 @@ const GRAB_STICK_DISTANCE_LOG_RATE: f32 = 1.2;
 const GRAB_STICK_ROT_RAD_PER_SEC: f32 = 2.0;
 
 /// Active XR world grab state: target entity, owning hand, laser distance, unscaled local anchor,
-/// desired world rotation, and frozen world aim (s-554 / #562).
+/// desired world rotation, and frozen world aim (s-554 / #562 / s-697).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeldGrabState {
     pub entity_id: u32,
@@ -289,6 +290,166 @@ pub struct HeldGrabState {
     pub last_world_aim: Vec3,
     /// Entity display position at Grab begin (Scene Store release Commit baseline · #565).
     pub start_xyz: [f64; 3],
+    /// World scale at Grab begin (Scale Commit baseline · s-697).
+    pub start_scale: [f64; 3],
+    /// Live uniform/axis scale while held (bimanual hand-distance · s-697).
+    pub current_scale: [f32; 3],
+    /// Hand-to-hand distance when bimanual Scale began; `None` when not scaling.
+    pub bimanual_start_dist: Option<f32>,
+    /// Scale snapshot at bimanual begin (ratio base · s-697).
+    pub bimanual_base_scale: [f32; 3],
+    /// Opposite grip latched onto the same entity (survives brief ray misses · s-697).
+    pub bimanual_latched: bool,
+}
+
+/// Minimum hand separation to start XR world-grab bimanual Scale (same floor as Gizmo · s-697).
+const XR_BIMANUAL_MIN_HAND_DIST: f32 = 0.03;
+
+fn opposite_hand(hand: HandSide) -> HandSide {
+    match hand {
+        HandSide::Left => HandSide::Right,
+        HandSide::Right => HandSide::Left,
+    }
+}
+
+/// True when both grips are held and the opposite hand hits the same grabbable (s-697).
+pub fn xr_bimanual_grab_scale_active(
+    held_entity: u32,
+    both_grips: bool,
+    opposite_hit_entity: Option<u32>,
+) -> bool {
+    both_grips && opposite_hit_entity == Some(held_entity) && held_entity != 0
+}
+
+/// Update bimanual Scale latch: arm on same-entity opposite hit; hold while both grips
+/// (tolerate brief ray misses); clear start distance when unlatched (s-697).
+pub fn xr_bimanual_latch_update(
+    latched: bool,
+    both_grips: bool,
+    held_entity: u32,
+    opposite_hit: Option<u32>,
+) -> (bool, bool) {
+    let keep = both_grips && (latched || opposite_hit == Some(held_entity));
+    if keep {
+        let next = latched || opposite_hit == Some(held_entity);
+        (next, false)
+    } else {
+        (false, true)
+    }
+}
+
+/// Uniform Scale from hand-distance ratio while both hands grab the same entity (s-697).
+///
+/// `current_dist / start_dist` grows/shrinks `base_scale`, clamped to
+/// [`crate::gizmo::GIZMO_SCALE_MIN`]..[`crate::gizmo::GIZMO_SCALE_MAX`] with shared mul
+/// so axis ratios stay uniform.
+pub fn xr_bimanual_uniform_scale_from_hand_dist(
+    base_scale: [f32; 3],
+    start_dist: f32,
+    current_dist: f32,
+) -> [f32; 3] {
+    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    if !start_dist.is_finite()
+        || !current_dist.is_finite()
+        || start_dist < XR_BIMANUAL_MIN_HAND_DIST
+        || current_dist <= 0.0
+        || !base_scale.iter().all(|v| v.is_finite() && *v > 0.0)
+    {
+        return base_scale;
+    }
+    let mut mul = (current_dist / start_dist).clamp(0.05, 20.0);
+    let max_mul = base_scale
+        .iter()
+        .map(|v| GIZMO_SCALE_MAX / v)
+        .fold(f32::INFINITY, f32::min);
+    let min_mul = base_scale
+        .iter()
+        .map(|v| GIZMO_SCALE_MIN / v)
+        .fold(f32::NEG_INFINITY, f32::max);
+    if min_mul > max_mul {
+        return base_scale;
+    }
+    mul = mul.clamp(min_mul, max_mul);
+    let out = [
+        base_scale[0] * mul,
+        base_scale[1] * mul,
+        base_scale[2] * mul,
+    ];
+    if out.iter().all(|v| v.is_finite() && *v > 0.0) {
+        out
+    } else {
+        base_scale
+    }
+}
+
+/// Build `SCALE_*` commit entries for XR Grab release (mirrors Desktop s-696).
+fn xr_grab_release_scale_commit_entries(
+    start_scale: [f64; 3],
+    current_scale: [f32; 3],
+) -> Vec<(u32, f64, f64)> {
+    use crate::gizmo::GIZMO_SCALE_COMMIT_EPS;
+    [
+        alchemy_protocol::edit_field_id::SCALE_X,
+        alchemy_protocol::edit_field_id::SCALE_Y,
+        alchemy_protocol::edit_field_id::SCALE_Z,
+    ]
+    .into_iter()
+    .enumerate()
+    .filter_map(|(axis, field_id)| {
+        let before = start_scale[axis];
+        let after = f64::from(current_scale[axis]);
+        if !before.is_finite()
+            || !after.is_finite()
+            || before <= 0.0
+            || after <= 0.0
+            || (after - before).abs() <= f64::from(GIZMO_SCALE_COMMIT_EPS)
+        {
+            None
+        } else {
+            Some((field_id, before, after))
+        }
+    })
+    .collect()
+}
+
+/// Scale-only [`SpatialLensCommand::CommitGizmoEntries`] for XR Grab release (s-697).
+fn xr_grab_release_scale_command(held: &HeldGrabState) -> Option<SpatialLensCommand> {
+    let entries = xr_grab_release_scale_commit_entries(held.start_scale, held.current_scale);
+    if entries.is_empty() {
+        return None;
+    }
+    let before_scale = [
+        held.start_scale[0] as f32,
+        held.start_scale[1] as f32,
+        held.start_scale[2] as f32,
+    ];
+    let rot = [
+        held.world_rot.x,
+        held.world_rot.y,
+        held.world_rot.z,
+        held.world_rot.w,
+    ];
+    let pos = [held.start_xyz[0], held.start_xyz[1], held.start_xyz[2]];
+    Some(SpatialLensCommand::CommitGizmoEntries(vec![
+        crate::gizmo::GizmoCommitEntry {
+            entity_id: held.entity_id,
+            before: crate::gizmo::GizmoTargetPose {
+                entity_id: held.entity_id,
+                pos,
+                rot,
+                scale: before_scale,
+            },
+            after: crate::gizmo::GizmoTargetPose {
+                entity_id: held.entity_id,
+                pos,
+                rot,
+                scale: held.current_scale,
+            },
+            pos_dirty: false,
+            rot_dirty: false,
+            scale_dirty: true,
+        },
+    ]))
 }
 
 fn clamp_grab_distance(distance: f32) -> f32 {
@@ -418,6 +579,18 @@ fn build_held_grab_state(
     let start_xyz = matched_pose
         .map(|pose| [pose.x as f64, pose.y as f64, pose.z as f64])
         .unwrap_or([hit_world.x as f64, hit_world.y as f64, hit_world.z as f64]);
+    let scale_f32 = matched_pose
+        .map(|pose| {
+            let s = pose.scale();
+            [s.x, s.y, s.z]
+        })
+        .filter(|s| s.iter().all(|v| v.is_finite() && *v > 0.0))
+        .unwrap_or([1.0, 1.0, 1.0]);
+    let start_scale = [
+        f64::from(scale_f32[0]),
+        f64::from(scale_f32[1]),
+        f64::from(scale_f32[2]),
+    ];
     HeldGrabState {
         entity_id: hit.entity_id,
         hand,
@@ -426,6 +599,11 @@ fn build_held_grab_state(
         world_rot,
         last_world_aim: hit_world,
         start_xyz,
+        start_scale,
+        current_scale: scale_f32,
+        bimanual_start_dist: None,
+        bimanual_base_scale: scale_f32,
+        bimanual_latched: false,
     }
 }
 
@@ -677,6 +855,8 @@ pub struct XrFrameCore {
     lens_kb_primary_was_down: bool,
     /// True when the active hand ray hit the XR Lens Virtual Keyboard on the previous frame (blocks world Grab).
     lens_kb_hit_active: bool,
+    /// Throttle XR world-grab bimanual Scale scrub puts (same floor as Gizmo · s-697).
+    last_grab_scale_scrub: Option<Instant>,
     /// Set when Exit UiAction fires; outer session should request_exit.
     pub exit_requested: bool,
 }
@@ -752,6 +932,7 @@ impl XrFrameCore {
             lens_keyboard_view: AdaptedLayout::default(),
             lens_kb_primary_was_down: false,
             lens_kb_hit_active: false,
+            last_grab_scale_scrub: None,
             exit_requested: false,
         }
     }
@@ -794,6 +975,8 @@ impl XrFrameCore {
                     self.context_save_started_at = None;
                     if ok {
                         self.held_grab = None;
+                        self.last_grab_scale_scrub = None;
+                        shared.clear_held_grab_prediction();
                         self.context_radial.close();
                         self.context_board = None;
                         self.context_leave_miss = 0;
@@ -846,6 +1029,8 @@ impl XrFrameCore {
         if self.was_vr_active && !vr_active {
             self.held_grab = None;
             self.grip_held = [false; 2];
+            self.last_grab_scale_scrub = None;
+            shared.clear_held_grab_prediction();
             shared.clear_move_intent();
             self.laser.clear_had();
             self.laser.empty_streak = 0;
@@ -1291,17 +1476,18 @@ impl XrFrameCore {
             self.apply_grab_from_sample(input, grab_candidates, resuming_from_yield)
         };
         let grab_released_this_frame = grab_release.is_some();
+        let mut grab_scale_cmds: Vec<SpatialLensCommand> = Vec::new();
         if let Some(released) = grab_release {
+            self.last_grab_scale_scrub = None;
             if !resuming_from_yield {
-                let host_confirmed = shared.local_entity_holder().is_some_and(|mine| {
-                    shared
-                        .world
-                        .lock()
-                        .ok()
-                        .and_then(|w| w.entity_holders.get(&released.entity_id).copied())
-                        == Some(mine)
-                });
+                let scale_cmd = xr_grab_release_scale_command(&released);
+                let host_confirmed = shared.take_held_grab_host_confirmed(released.entity_id);
                 if host_confirmed {
+                    if scale_cmd.is_some() {
+                        if let Ok(mut owned) = shared.owned_prediction.lock() {
+                            owned.stash_released_scale(released.entity_id, released.current_scale);
+                        }
+                    }
                     if let Some(end_xyz) = crate::spatial_lens::extract::world_pos_xyz_for_entity(
                         &shared.epoch,
                         released.entity_id,
@@ -1312,7 +1498,12 @@ impl XrFrameCore {
                             end_xyz,
                         );
                     }
+                    if let Some(cmd) = scale_cmd {
+                        grab_scale_cmds.push(cmd);
+                    }
                 }
+            } else {
+                shared.clear_held_grab_prediction();
             }
         } else if prev_held_id.is_none() {
             if let Some(started) = self.held_grab.as_mut() {
@@ -1322,6 +1513,40 @@ impl XrFrameCore {
                 ) {
                     started.start_xyz = epoch_xyz;
                 }
+                if let Some(trs) = crate::spatial_lens::extract::world_trs_for_entities(
+                    &shared.epoch,
+                    &[started.entity_id],
+                )
+                .into_iter()
+                .next()
+                {
+                    if trs.scale.iter().all(|v| v.is_finite() && *v > 0.0) {
+                        started.start_scale = [
+                            f64::from(trs.scale[0]),
+                            f64::from(trs.scale[1]),
+                            f64::from(trs.scale[2]),
+                        ];
+                        started.current_scale = trs.scale;
+                        started.bimanual_base_scale = trs.scale;
+                    }
+                }
+                let aim = started.last_world_aim;
+                let rot = started.world_rot;
+                let pred = crate::owned_prediction::PredictionPose::xyz_quat(
+                    aim.x, aim.y, aim.z, rot.x, rot.y, rot.z, rot.w,
+                );
+                let entity_id = started.entity_id;
+                if !shared.begin_held_grab(entity_id, pred) {
+                    // Keep physical grip_held: no rising edge until the user releases.
+                    // Swallow reject latch so Intent does not resurrect GRAB.
+                    let _ = shared
+                        .owned_prediction
+                        .lock()
+                        .ok()
+                        .map(|mut o| o.take_grab_rejected());
+                    self.held_grab = None;
+                }
+                self.last_grab_scale_scrub = None;
             }
         }
         if !self.ui.state.open && !self.context_radial.open && !resuming_from_yield {
@@ -1348,6 +1573,7 @@ impl XrFrameCore {
                 pick_hand_world_hit(HandSide::Right, smooth_right, floor_model),
             ];
         }
+        let held_before_aim = self.held_grab.map(|h| h.entity_id);
         let held_intent = resolve_held_grab_world_aim(
             &mut self.held_grab,
             self.context_radial.open,
@@ -1355,8 +1581,131 @@ impl XrFrameCore {
             smooth_right,
             floor_model,
         );
+        // Tracking loss clears `held_grab` inside resolve without the grip-release path.
+        if held_before_aim.is_some() && self.held_grab.is_none() && grab_release.is_none() {
+            shared.clear_held_grab_prediction();
+        }
+        // s-697: world Grab bimanual Scale (same entity + both grips → hand-distance ratio).
+        // Independent of Lens Gizmo `tick_two_hand` (blocked while `held_grab` is Some).
+        if !self.ui.state.open
+            && !self.context_radial.open
+            && !resuming_from_yield
+            && !suppress_world_grab
+            && !lens_blocks_world
+        {
+            if let Some(held) = self.held_grab.as_mut() {
+                let both = self.grip_held[0] && self.grip_held[1];
+                let opp = opposite_hand(held.hand);
+                let opp_smooth = match opp {
+                    HandSide::Left => smooth_left,
+                    HandSide::Right => smooth_right,
+                };
+                let opp_hit = if both {
+                    pick_hand_world_hit(opp, opp_smooth, floor_model).map(|(hit, _)| hit.entity_id)
+                } else {
+                    None
+                };
+                // Latch on rising same-entity hit; keep while both grips held (tolerate brief ray misses).
+                let (next_latched, clear_start) =
+                    xr_bimanual_latch_update(held.bimanual_latched, both, held.entity_id, opp_hit);
+                held.bimanual_latched = next_latched;
+                if clear_start {
+                    held.bimanual_start_dist = None;
+                }
+                let active = xr_bimanual_grab_scale_active(
+                    held.entity_id,
+                    both,
+                    if held.bimanual_latched {
+                        Some(held.entity_id)
+                    } else {
+                        opp_hit
+                    },
+                );
+                if active {
+                    let inv_floor = floor_model.inverse();
+                    // Smoothed aim origins: same space as opposite-hand hit gate.
+                    let left_w = smooth_left.map(|(p, _)| inv_floor.transform_point3(p));
+                    let right_w = smooth_right.map(|(p, _)| inv_floor.transform_point3(p));
+                    if let (Some(lp), Some(rp)) = (left_w, right_w) {
+                        let dist = (lp - rp).length();
+                        if held.bimanual_start_dist.is_none()
+                            && dist.is_finite()
+                            && dist >= XR_BIMANUAL_MIN_HAND_DIST
+                        {
+                            held.bimanual_start_dist = Some(dist);
+                            held.bimanual_base_scale = held.current_scale;
+                        }
+                        if let Some(start_dist) = held.bimanual_start_dist {
+                            let next = xr_bimanual_uniform_scale_from_hand_dist(
+                                held.bimanual_base_scale,
+                                start_dist,
+                                dist,
+                            );
+                            if next != held.current_scale {
+                                let preview_ok =
+                                    shared
+                                        .owned_prediction
+                                        .lock()
+                                        .ok()
+                                        .is_some_and(|mut owned| {
+                                            owned.set_held_scale(held.entity_id, next)
+                                        });
+                                if preview_ok {
+                                    held.current_scale = next;
+                                    let min =
+                                        Duration::from_millis(crate::gizmo::GIZMO_SCRUB_PUT_MIN_MS);
+                                    let due = self
+                                        .last_grab_scale_scrub
+                                        .is_none_or(|t| t.elapsed() >= min);
+                                    if due {
+                                        let aim = held.last_world_aim;
+                                        let rot = held.world_rot;
+                                        grab_scale_cmds.push(
+                                            SpatialLensCommand::VolatileTransformScrub {
+                                                entity_id: held.entity_id,
+                                                pos: [
+                                                    f64::from(aim.x),
+                                                    f64::from(aim.y),
+                                                    f64::from(aim.z),
+                                                ],
+                                                rot: [
+                                                    f64::from(rot.x),
+                                                    f64::from(rot.y),
+                                                    f64::from(rot.z),
+                                                    f64::from(rot.w),
+                                                ],
+                                                scale: [
+                                                    f64::from(next[0]),
+                                                    f64::from(next[1]),
+                                                    f64::from(next[2]),
+                                                ],
+                                                dirty_mask: alchemy_protocol::scrub_dirty::SCALE_X
+                                                    | alchemy_protocol::scrub_dirty::SCALE_Y
+                                                    | alchemy_protocol::scrub_dirty::SCALE_Z,
+                                            },
+                                        );
+                                        self.last_grab_scale_scrub = Some(Instant::now());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((entity_id, tip, rot)) = held_intent {
+            let pred = crate::owned_prediction::PredictionPose::xyz_quat(
+                tip.x, tip.y, tip.z, rot.x, rot.y, rot.z, rot.w,
+            );
+            shared.predict_held_grab(Some(entity_id), Some(pred));
+        }
         if let Ok(mut slot) = shared.intent.lock() {
             write_grab_intent(&mut slot, held_intent);
+        }
+        if !grab_scale_cmds.is_empty() {
+            if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                q.extend(grab_scale_cmds);
+            }
         }
 
         let spatial_laser_cfg = self.ui.state.laser;
@@ -2754,6 +3103,7 @@ mod tests {
             lens_keyboard_view: AdaptedLayout::default(),
             lens_kb_primary_was_down: false,
             lens_kb_hit_active: false,
+            last_grab_scale_scrub: None,
             exit_requested: false,
         }
     }
@@ -2783,6 +3133,84 @@ mod tests {
             world_rot: Quat::IDENTITY,
             last_world_aim: Vec3::new(0.0, 1.0, -2.0),
             start_xyz: [0.0, 1.0, -2.0],
+            start_scale: [1.0, 1.0, 1.0],
+            current_scale: [1.0, 1.0, 1.0],
+            bimanual_start_dist: None,
+            bimanual_base_scale: [1.0, 1.0, 1.0],
+            bimanual_latched: false,
+        }
+    }
+
+    #[test]
+    fn xr_bimanual_grab_scale_active_requires_same_entity_and_both_grips() {
+        assert!(!xr_bimanual_grab_scale_active(10, false, Some(10)));
+        assert!(!xr_bimanual_grab_scale_active(10, true, None));
+        assert!(!xr_bimanual_grab_scale_active(10, true, Some(11)));
+        assert!(!xr_bimanual_grab_scale_active(0, true, Some(0)));
+        assert!(xr_bimanual_grab_scale_active(10, true, Some(10)));
+    }
+
+    #[test]
+    fn xr_bimanual_latch_survives_brief_ray_miss_while_both_grips() {
+        assert_eq!(
+            xr_bimanual_latch_update(false, true, 10, Some(10)),
+            (true, false)
+        );
+        assert_eq!(
+            xr_bimanual_latch_update(true, true, 10, None),
+            (true, false)
+        );
+        assert_eq!(
+            xr_bimanual_latch_update(true, false, 10, None),
+            (false, true)
+        );
+        assert_eq!(
+            xr_bimanual_latch_update(false, true, 10, Some(11)),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn xr_bimanual_uniform_scale_grows_shrinks_and_clamps() {
+        use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+        let base = [1.0, 1.0, 1.0];
+        let grown = xr_bimanual_uniform_scale_from_hand_dist(base, 0.2, 0.4);
+        assert!((grown[0] - 2.0).abs() < 1e-4, "grown={grown:?}");
+        assert_eq!(grown[0], grown[1]);
+        let shrunk = xr_bimanual_uniform_scale_from_hand_dist(base, 0.4, 0.2);
+        assert!((shrunk[0] - 0.5).abs() < 1e-4, "shrunk={shrunk:?}");
+        let maxed = xr_bimanual_uniform_scale_from_hand_dist([50.0, 50.0, 50.0], 0.1, 10.0);
+        assert!((maxed[0] - GIZMO_SCALE_MAX).abs() < 1e-3);
+        let mined = xr_bimanual_uniform_scale_from_hand_dist([0.05, 0.05, 0.05], 1.0, 0.01);
+        assert!(mined[0] >= GIZMO_SCALE_MIN - 1e-5);
+        // One-handed / invalid distances leave scale unchanged.
+        assert_eq!(
+            xr_bimanual_uniform_scale_from_hand_dist(base, 0.01, 0.5),
+            base
+        );
+        assert_eq!(
+            xr_bimanual_uniform_scale_from_hand_dist(base, 0.2, f32::NAN),
+            base
+        );
+    }
+
+    #[test]
+    fn xr_grab_release_scale_commit_entries_skip_unchanged() {
+        assert!(xr_grab_release_scale_commit_entries([1.0; 3], [1.0; 3]).is_empty());
+        let entries = xr_grab_release_scale_commit_entries([1.0, 1.0, 1.0], [2.0, 2.0, 2.0]);
+        assert_eq!(entries.len(), 3);
+        assert!(xr_grab_release_scale_command(&sample_grab(7)).is_none());
+        let mut held = sample_grab(7);
+        held.current_scale = [2.0, 2.0, 2.0];
+        let cmd = xr_grab_release_scale_command(&held).expect("scale dirty");
+        match cmd {
+            SpatialLensCommand::CommitGizmoEntries(entries) => {
+                assert_eq!(entries.len(), 1);
+                assert!(entries[0].scale_dirty);
+                assert!(!entries[0].pos_dirty);
+                assert!(!entries[0].rot_dirty);
+            }
+            other => panic!("unexpected {other:?}"),
         }
     }
 
@@ -3269,6 +3697,11 @@ mod tests {
             world_rot: Quat::IDENTITY,
             last_world_aim: Vec3::new(0.0, 1.0, -4.0),
             start_xyz: [0.0, 1.0, -4.0],
+            start_scale: [1.0, 1.0, 1.0],
+            current_scale: [1.0, 1.0, 1.0],
+            bimanual_start_dist: None,
+            bimanual_base_scale: [1.0, 1.0, 1.0],
+            bimanual_latched: false,
         };
         let input = XrInputSample {
             grab: [0.0, 1.0],
