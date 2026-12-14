@@ -3,7 +3,9 @@
 .PHONY: ci ci-rust ci-relay ci-wt-gateway ci-protocol ci-auth ci-world ci-assets ci-shared ci-e2e ci-prod-compose \
 	ci-fuzz check-wan-acl-e2e \
 	smoke-assets smoke-assets-r2 smoke-compose-e2e \
-	smoke-prod-compose pack-windows publish-windows help
+	smoke-prod-compose \
+	web-guest-demo-up web-guest-demo-url web-guest-demo-down \
+	pack-windows publish-windows help
 
 help:
 	@echo "Targets:"
@@ -24,6 +26,9 @@ help:
 	@echo "  make smoke-assets-r2   # x001c/x001d R2 CAS + 302 presign smoke (BACKEND=s3)"
 	@echo "  make smoke-compose-e2e # alias of ci-e2e"
 	@echo "  make smoke-prod-compose # x003b config; SMOKE_PROD_UP=1 for auth/world /health"
+	@echo "  make web-guest-demo-up # x0169 KEEP Compose + print Chrome S0 URL (Linux/WSL2)"
+	@echo "  make web-guest-demo-url"
+	@echo "  make web-guest-demo-down"
 	@echo "  make pack-windows      # Windows x64 tester ZIP → dist/ (PowerShell; native Windows / CI)"
 	@echo "  make publish-windows   # tag + push; CI creates Pre-release (CREATE_TAG=1 PUSH_TAG=1)"
 	@echo ""
@@ -79,6 +84,16 @@ check-wan-acl-e2e:
 
 smoke-prod-compose:
 	./.scripts/smoke-prod-compose.sh
+
+# x0169: KEEP auth+world+zenohd+relay-site; print Chrome S0 URL (no teardown).
+web-guest-demo-up:
+	./.scripts/web-guest-demo-up.sh
+
+web-guest-demo-url:
+	./.scripts/web-guest-demo-url.sh
+
+web-guest-demo-down:
+	./.scripts/web-guest-demo-down.sh
 
 # PowerShell is the pack/publish entry on Windows (no Python / make required).
 # VERSION=v0.0.0-dev.YYYYMMDDHHMM  or  make pack-windows ARGS='-SkipBuild'
