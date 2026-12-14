@@ -1,6 +1,6 @@
 # x0167 — auth+world mint CI + world Phoenix 公開入口配信
 
-> **ID:** `x0167` · **slug:** `web-guest-auth-world-phoenix-edge` · **status:** `active` · **area:** `[world, auth, relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x0165, x0166]`  
+> **ID:** `x0167` · **slug:** `web-guest-auth-world-phoenix-edge` · **status:** `done` · **area:** `[world, auth, relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x0165, x0166]`  
 > **Issue:** [#686](https://github.com/FRICK-ELDY/alchemy/issues/686)
 
 体感 1 文: 公開シェルは world が配り、CI は本物の auth/world ticket で本番 gateway 入室まで通る。

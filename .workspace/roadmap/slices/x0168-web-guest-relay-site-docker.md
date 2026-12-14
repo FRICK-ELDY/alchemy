@@ -1,6 +1,6 @@
 # x0168 — relay-agent / wt-gateway Docker 常設（拠点 Compose）
 
-> **ID:** `x0168` · **slug:** `web-guest-relay-site-docker` · **status:** `planned` · **area:** `[relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x0167]`  
+> **ID:** `x0168` · **slug:** `web-guest-relay-site-docker` · **status:** `active` · **area:** `[relay, docs, ci]` · **surface:** `[web]` · **depends_on:** `[x0167]`  
 > **Issue:** [#687](https://github.com/FRICK-ELDY/alchemy/issues/687)
 
 体感 1 文: 拠点（zenohd + agent + gateway）を Compose 一式で起こし、ホスト cargo 常設をやめる。
@@ -19,8 +19,14 @@
 
 ## 完了条件
 
-1. [ ] Dockerfile + Compose オーバーレイ。
+1. [x] Dockerfile + Compose オーバーレイ。
 2. [ ] CI スモークがイメージ経路。
-3. [ ] architecture の host-cargo 常設非保証を更新。
+3. [x] architecture の host-cargo 常設非保証を更新。
+
+## 実装メモ
+
+- agent は `network_mode: service:wt-gateway` で P0-4 loopback cleartext を維持。
+- フィクスチャ JWKS は profile `fixture-jwks`（`wt-jwks`）。auth+world 経路は `http://world:4003/...`。
+- ホスト `cargo` はスモーク client bin のみ。
 
 ← [分割計画](../memo/web-guest-slice-plan.md) · [x0167](x0167-web-guest-auth-world-phoenix-edge.md)

@@ -1,4 +1,4 @@
-name: WT auth+world Compose (x0167)
+name: WT auth+world Compose (x0167/x0168)
 
 on:
   workflow_dispatch:
@@ -16,6 +16,7 @@ on:
       - "docker-compose.e2e.yml"
       - "docker-compose.e2e.wan.yml"
       - "docker-compose.e2e.web-guest.yml"
+      - "docker-compose.e2e.relay-site.yml"
       - ".scripts/smoke-compose-wt-auth-world.sh"
       - ".github/workflows/wt-auth-world-compose.yml"
   push:
@@ -33,6 +34,7 @@ on:
       - "docker-compose.e2e.yml"
       - "docker-compose.e2e.wan.yml"
       - "docker-compose.e2e.web-guest.yml"
+      - "docker-compose.e2e.relay-site.yml"
       - ".scripts/smoke-compose-wt-auth-world.sh"
       - ".github/workflows/wt-auth-world-compose.yml"
 
@@ -44,7 +46,7 @@ jobs:
   auth-world:
     name: "auth+world mint + prod gateway smoke"
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -61,9 +63,8 @@ jobs:
         with:
           workspaces: |
             wt-gateway -> target
-            relay-agent -> target
 
-      - name: Smoke WT auth+world (Compose + host agent/gateway)
+      - name: Smoke WT auth+world (Compose site images)
         env:
           HEALTH_WAIT_SECS: "360"
           COMPOSE_DOWN: "1"
@@ -73,10 +74,5 @@ jobs:
         if: failure()
         run: |
           docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.wan.yml \
-            -f docker-compose.e2e.web-guest.yml logs --no-color --tail=120 \
-            auth world zenohd || true
-          WORK="${TMPDIR:-/tmp}/alchemy-e2e-wt-auth-world-work"
-          for f in agent.log gateway.log; do
-            echo "===== ${f} ====="
-            tail -n 120 "${WORK}/${f}" 2>/dev/null || true
-          done
+            -f docker-compose.e2e.web-guest.yml -f docker-compose.e2e.relay-site.yml \
+            logs --no-color --tail=160 auth world zenohd wt-gateway relay-agent || true

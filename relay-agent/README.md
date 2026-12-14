@@ -77,6 +77,16 @@ host / client: `RELAY_ALLOCATE_URL=http://127.0.0.1:7450`（Zenoh open 前に al
 
 Web Gateway（x0158 以降）は **`POST /v1/wt/allocate`** のみを使う（Allocation allocate を Web の抜け穴にしない）。
 
+## Docker（x0168）
+
+リポジトリルートを build context に:
+
+```bash
+docker build -f relay-agent/Dockerfile -t alchemy-relay-agent:local .
+```
+
+Compose 拠点は [`docker-compose.e2e.relay-site.yml`](../docker-compose.e2e.relay-site.yml)（`network_mode: service:wt-gateway` で loopback allocate を維持）。
+
 ## CI
 
 ```bash

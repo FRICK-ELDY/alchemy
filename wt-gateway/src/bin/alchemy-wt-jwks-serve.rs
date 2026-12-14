@@ -1,7 +1,9 @@
-//! x0166: serve `testdata/jwks/jwks.json` on loopback for Compose prod-gateway smoke.
+//! x0166 / x0168: serve fixture JWKS for Compose prod-gateway smoke.
 //!
 //! Env:
-//! - `ALCHEMY_JWKS_URL_FILE` — write `http://127.0.0.1:PORT/.well-known/jwks.json` then serve
+//! - `ALCHEMY_JWKS_BIND` — listen addr (default `127.0.0.1:0`)
+//! - `ALCHEMY_JWKS_PUBLIC_URL` — advertised URL (default `http://{bind}/.well-known/jwks.json`)
+//! - `ALCHEMY_JWKS_URL_FILE` — write the advertised URL then serve
 //!
 //! ```text
 //! cargo run -p alchemy-wt-gateway --bin alchemy-wt-jwks-serve
@@ -11,27 +13,28 @@ use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 
+const JWKS_BODY: &str = include_str!("../../testdata/jwks/jwks.json");
+
 fn main() {
-    let body = Arc::new(
-        fs::read_to_string(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/jwks/jwks.json"),
-        )
-        .expect("testdata/jwks/jwks.json"),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind jwks");
+    let body = Arc::new(JWKS_BODY.to_string());
+    let bind = env::var("ALCHEMY_JWKS_BIND").unwrap_or_else(|_| "127.0.0.1:0".into());
+    let listener = TcpListener::bind(&bind).unwrap_or_else(|e| {
+        eprintln!("bind {bind}: {e}");
+        std::process::exit(1);
+    });
     let addr = listener.local_addr().expect("addr");
-    let url = format!("http://{addr}/.well-known/jwks.json");
+    let url = env::var("ALCHEMY_JWKS_PUBLIC_URL")
+        .unwrap_or_else(|_| format!("http://{addr}/.well-known/jwks.json"));
     if let Ok(path) = env::var("ALCHEMY_JWKS_URL_FILE") {
         fs::write(&path, &url).unwrap_or_else(|e| {
             eprintln!("write ALCHEMY_JWKS_URL_FILE: {e}");
             std::process::exit(2);
         });
     }
-    eprintln!("alchemy-wt-jwks-serve: {url}");
+    eprintln!("alchemy-wt-jwks-serve: {url} (listen {addr})");
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
             continue;
