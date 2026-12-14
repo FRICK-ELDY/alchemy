@@ -1866,8 +1866,70 @@ impl App {
                 }
             }
             SpatialLensCommand::CommitGizmoEntries(entries) => {
+                // Drop Grab Scale sticky whether put succeeds or not (XR s-697 / Gizmo S14).
+                let clear_sticky = || {
+                    if let Ok(mut owned) = self.shared.owned_prediction.lock() {
+                        owned.clear_released_scale();
+                    }
+                };
+                // Scale-only single-entity commit (XR Grab release · s-697): same pending bridge
+                // as Desktop `commit_grab_release_scale` / `publish_set_node_scale` (s-696).
+                let scale_only = entries.len() == 1
+                    && entries[0].scale_dirty
+                    && !entries[0].pos_dirty
+                    && !entries[0].rot_dirty;
+                if scale_only {
+                    let entry = &entries[0];
+                    let scale_entries = [
+                        (
+                            alchemy_protocol::edit_field_id::SCALE_X,
+                            f64::from(entry.before.scale[0]),
+                            f64::from(entry.after.scale[0]),
+                        ),
+                        (
+                            alchemy_protocol::edit_field_id::SCALE_Y,
+                            f64::from(entry.before.scale[1]),
+                            f64::from(entry.after.scale[1]),
+                        ),
+                        (
+                            alchemy_protocol::edit_field_id::SCALE_Z,
+                            f64::from(entry.before.scale[2]),
+                            f64::from(entry.after.scale[2]),
+                        ),
+                    ]
+                    .into_iter()
+                    .filter(|&(_, before, after)| {
+                        before.is_finite()
+                            && after.is_finite()
+                            && before > 0.0
+                            && after > 0.0
+                            && (after - before).abs()
+                                > f64::from(crate::gizmo::GIZMO_SCALE_COMMIT_EPS)
+                    })
+                    .collect::<Vec<_>>();
+                    if scale_entries.is_empty() {
+                        clear_sticky();
+                        return;
+                    }
+                    let Some(zenoh) = self.zenoh.as_ref() else {
+                        log::warn!("gizmo scale-only commit skipped: no zenoh");
+                        clear_sticky();
+                        return;
+                    };
+                    if let Err(err) = crate::spatial_lens::inspector_edit::publish_set_node_scale(
+                        &self.shared,
+                        zenoh,
+                        entry.entity_id,
+                        &scale_entries,
+                    ) {
+                        log::warn!("gizmo scale-only commit failed: {err:#}");
+                    }
+                    clear_sticky();
+                    return;
+                }
                 let Some(zenoh) = self.zenoh.as_ref() else {
                     log::warn!("gizmo commit skipped: no zenoh");
+                    clear_sticky();
                     return;
                 };
                 if let Err(err) = crate::spatial_lens::inspector_edit::publish_gizmo_commit(
@@ -1877,6 +1939,7 @@ impl App {
                 ) {
                     log::warn!("gizmo commit failed: {err:#}");
                 }
+                clear_sticky();
             }
         }
     }
