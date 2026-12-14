@@ -4,7 +4,8 @@
 //! world board; cursor → panel UV (Dash = screen rect divide; Context = ray) →
 //! system_ui `on_pointer` / click; winit IME Preedit/Commit receive hook;
 //! dash-closed LMB → cursor grab (`Confined` then `Locked`); mouse Δ → client-local
-//! `CameraLook`; WASD projected from current yaw; look-capture + aim-down then
+//! `CameraLook`; WASD along look (W/S include pitch, A/D horizontal; s-694);
+//! Shift sprints (×2), Z toggles half-speed (×½ after sprint); look-capture + aim-down then
 //! LMB/RMB hold → Grab via look-forward ray (x0013 / #307 / #562); wheel adjusts distance,
 //! `E` + mouse rotates held object. Floor boxes need pitch down.
 //! Look yaw/pitch stay client-local (never on Zenoh); Desktop maps them into world
@@ -38,6 +39,7 @@ mod ime_bridge_win;
 mod ime_flow;
 mod inventory_flow;
 mod job;
+mod locomotion;
 mod session_flow;
 mod support;
 mod tos_flow;
@@ -556,6 +558,8 @@ struct App {
     keys_down: HashSet<KeyCode>,
     /// Latest `ModifiersChanged` (Ctrl/Cmd+A and shortcut gating · #362).
     modifiers: ModifiersState,
+    /// Z-edge toggle: Intent speed ×½ after Shift sprint (s-694).
+    half_speed: bool,
     /// True while cursor grab is active.
     look_captured: bool,
     /// Once raw device motion arrives, skip CursorMoved look (avoid double sensitivity).
@@ -707,7 +711,7 @@ impl App {
             return;
         }
         // Context pointer comes from board ray in `tick_context_radial` (XR-aligned).
-        // Look still updates so WASD yaw stays live while the menu is open (x00ce).
+        // Look still updates so gaze-relative WASD (s-694) stays live while the menu is open (x00ce).
         if !self.look_captured {
             return;
         }
@@ -2133,11 +2137,6 @@ impl App {
         let held_world_aim = self
             .held_grab
             .map(|held| (held, desktop_grab_world_aim(eye, look, held.look_local)));
-        let yaw = look.yaw;
-        let forward_x = yaw.sin();
-        let forward_z = -yaw.cos();
-        let right_x = yaw.cos();
-        let right_z = yaw.sin();
 
         let mut intent = MoveIntent {
             suppress: dash_open,
@@ -2145,38 +2144,25 @@ impl App {
         };
 
         if !dash_open {
-            let mut local_x = 0.0_f32;
-            let mut local_z = 0.0_f32;
-            let mut local_y = 0.0_f32;
-
-            if self.keys_down.contains(&KeyCode::KeyW) {
-                local_z += 1.0;
-            }
-            if self.keys_down.contains(&KeyCode::KeyS) {
-                local_z -= 1.0;
-            }
-            if self.keys_down.contains(&KeyCode::KeyD) {
-                local_x += 1.0;
-            }
-            if self.keys_down.contains(&KeyCode::KeyA) {
-                local_x -= 1.0;
-            }
-            if self.keys_down.contains(&KeyCode::Space) {
-                local_y += 1.0;
-            }
-            if self.keys_down.contains(&KeyCode::KeyC) {
-                local_y -= 1.0;
-            }
-
-            intent.move_x = local_x * right_x + local_z * forward_x;
-            intent.move_z = local_x * right_z + local_z * forward_z;
-            intent.move_y = local_y;
-
-            let horiz = (intent.move_x * intent.move_x + intent.move_z * intent.move_z).sqrt();
-            if horiz > 1.0 {
-                intent.move_x /= horiz;
-                intent.move_z /= horiz;
-            }
+            let sprint = self.keys_down.contains(&KeyCode::ShiftLeft)
+                || self.keys_down.contains(&KeyCode::ShiftRight)
+                || self.modifiers.shift_key();
+            let move_v = locomotion::desktop_move_vector(
+                look,
+                locomotion::DesktopMoveKeys {
+                    forward: self.keys_down.contains(&KeyCode::KeyW),
+                    back: self.keys_down.contains(&KeyCode::KeyS),
+                    left: self.keys_down.contains(&KeyCode::KeyA),
+                    right: self.keys_down.contains(&KeyCode::KeyD),
+                    up: self.keys_down.contains(&KeyCode::Space),
+                    down: self.keys_down.contains(&KeyCode::KeyC),
+                },
+                sprint,
+                self.half_speed,
+            );
+            intent.move_x = move_v.x;
+            intent.move_y = move_v.y;
+            intent.move_z = move_v.z;
 
             let mut buttons = 0u32;
             if self.keys_down.contains(&KeyCode::KeyY) {
@@ -2444,7 +2430,7 @@ impl ApplicationHandler for App {
         self.sync_hotswitch_ui();
         self.ui.rebuild();
         log::info!(
-            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab LMB/RMB (wheel: distance, E+mouse: rotate); WASD+Space+C"
+            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab LMB/RMB (wheel: distance, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
         );
     }
 
@@ -2797,6 +2783,22 @@ impl ApplicationHandler for App {
                             &self.shared.voice.control,
                             VoiceUiOp::ToggleSafeMode,
                             None,
+                        );
+                    }
+                    // Half-speed toggle (s-694): Z edge; ignore while typing / synthetic / chords.
+                    if pressed
+                        && !event.repeat
+                        && !is_synthetic
+                        && code == KeyCode::KeyZ
+                        && self.owns_input()
+                        && !shortcut_chord
+                        && !self.ui.accepts_text_input()
+                        && !self.lens.is_editing_text()
+                    {
+                        self.half_speed = !self.half_speed;
+                        log::info!(
+                            "desktop half-speed {}",
+                            if self.half_speed { "ON" } else { "OFF" }
                         );
                     }
                     // Talk binding (x0152): V while Dash is not accepting text (paste keeps V).
@@ -3571,6 +3573,7 @@ pub fn run(
         primary_down: false,
         keys_down: HashSet::new(),
         modifiers: ModifiersState::default(),
+        half_speed: false,
         look_captured: false,
         device_look_active: false,
         pending_cursor_look: (0.0, 0.0),

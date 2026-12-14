@@ -39,7 +39,7 @@
 | 音声通報（[x0153](../../roadmap/slices/x0153-world-voice-report-api.md) / [x0154](../../roadmap/slices/x0154-client-voice-report-ui-and-wan-e2e.md) Phase 1–2c）: Voice パネルの `Report...` と Settings の Safety 欄から、対象・理由を選び **2 段階確認** を経て、音声なし、または対象の最大 60 秒（本人音声は別の明示選択・既定 OFF）を添えて非同期に送る。確定前の送信ゼロ（`ReportFlow` が `Confirm`、または再試行可能な `Failed` 以外の送信を拒否）；Confirm で本文と `request_id` を凍結し再試行は同一内容で重複受付しない；退出後は直近の参加者メタデータ（≤ 64・同ログイン内のメモリのみ）から音声なし通報、「通報用に保持して退出」を明示した場合のみ RAM 下書き（≤ 5 分）が残る。クリップは `voice-clip` の RAM リングから切り出し、world の `POST /api/v1/moderation/voice_reports` へ Bearer で送る（トークン・クエリは表示・ログに出さない）。Hermetic Compose: 5 シナリオ（中継・なりすまし破棄・minor `allow_p2p == false`＋監査・通報成功と偽造拒否・ミュートすり抜け破棄）＋ Relay 切断／鍵世代／ToS 版切替（再同意待ちでも空ボディ通報可）＋負荷記録（[Phase 2c](../../roadmap/slices/x0154-client-voice-report-ui-and-wan-e2e.md#phase-2c)）。`voice-e2e-probe` は本番と同じ `voice-bus` を通すが、Presence 経由の本番 `session_pub` 配送は通さず Token の鍵を自前投入する | **現行の範囲外**: 在室・聴取の証明（サーバは発行区間の重なりを見るだけ）；ディスク保存・自動録音延長；同席した第三者全員の一括添付；OS のスワップ・クラッシュダンプなど、OS が作ったバッファの複製の消去（凍結本文のゼロ埋めはベストエフォート）；通報審査結果の通知；送信中にダイアログを閉じた後の失敗表示；実マイク・実 HMD・実 WAN での挙動（E2E は合成／ヘッドレス）；Presence 本番鍵配送の完全性；[§6.4](../../roadmap/Protection_of_Minors_in_Calling_Services.md#64-公開音声の判定条件) 公開判定 |
 | Zenoh sample: class 別 **decode byte/count 上限**超過は drop（x003b） | router 側 max payload |
 | Manifest entries → mesh blake3 / box=`half_extent` 描画 / Grab=`SCENE_FLAG_GRABBABLE`（x0027）。分類は `alchemy-shared-sim` `ManifestIndex` / `EntityKind`（x0030）。entity 表 upsert/remove。late join / **tick gap** は snapshot 置換（クールダウン 500ms・x0024） | loco の client 解釈・boot 後の mesh blake3 再取得 |
-| Desktop: WASD/Space/C → Intent（look yaw 相対）。クリックで Confined（失敗時 Locked）→ マウスルック。look 中 LMB/RMB → Grab（遠距離 10km・ホイールで距離操作・`E`+マウスで回転）。`show_lasers_in_desktop_mode` ON 時は 3D ベジェビーム＋コンテキスト別先端カーソルを描画（Dash 閉時）（x0013 / s-562 / #556） | 感度 UI / クロスヘア必須 / Reversed-Z 深度バッファ（標準 Z `near=0.05..far=10km` のため 1km+ 近接面で Z ファイティングし得る） |
+| Desktop: WASD/Space/C → Intent（W/S は視線 yaw+pitch、A/D は水平 strafe · s-694）。Shift 加速（Intent 倍率 2・host `MAX_MOVE_MAGNITUDE=2`）、Z 半速トグル（加速後に ×½）。クリックで Confined（失敗時 Locked）→ マウスルック。look 中 LMB/RMB → Grab（遠距離 10km・ホイールで距離操作・`E`+マウスで回転）。`show_lasers_in_desktop_mode` ON 時は 3D ベジェビーム＋コンテキスト別先端カーソルを描画（Dash 閉時）（x0013 / s-562 / #556 / s-694） | 感度 UI / クロスヘア必須 / Sprint・半速の Settings 永続 / Reversed-Z 深度バッファ（標準 Z `near=0.05..far=10km` のため 1km+ 近接面で Z ファイティングし得る） |
 | Presence で自 entity 解決→カメラ；他 root は色付きボックス（x0015 / x009b）。欠落で unset（x0016）。Home タブ login/register/logout（x0018）。logout は Leave + liveliness undeclare（x0019）。`AUTH_USER` / `ALCHEMY_AUTH_TOKEN` はサイレント **login のみ**（部屋は MainHub Participation / Organizing）。`ZENOH_CONNECT` LAN | `USER_ROOT_SLOTS_MAX`(=32) 超・アバター GLB・XR 文字入力 |
 | OpenXR: 左右 thumbstick（aim 相対・倒し量・加算）→ Intent | Vive トラックパッド専用 / ホバー |
 | OpenXR: `XR_EXT_render_model` 時に実機コントローラ GLB（ルート pose + 埋め込み baseColor + animatable node） | SteamVR パス直読み／PBR（MR/normal 等）／手トラ |
@@ -80,8 +80,10 @@
 |:---|:---|
 | Esc | ダッシュ開閉（開いている間は移動 Intent = 0）。Context ラジアル開中はラジアルのみ閉じる |
 | F8 | XR companion 時: VR↔Desktop present 切替（x0053。Resonite 相当） |
-| WASD | 前/左/後/右（固定 look・yaw=0 相対）※Desktop が入力所有のときのみ |
+| WASD | 前/左/後/右（W/S=視線方向・ピッチ込み、A/D=水平 · s-694）※Desktop が入力所有のときのみ |
 | Space / C | 上昇 / 下降（Noclip・Fly） |
+| Shift | 移動加速（Intent 倍率 2 · s-694） |
+| Z | 半速トグル（加速後に ×½ · s-694；テキスト入力中は無効） |
 | T / 中ボタン | Context ラジアル開閉（x00ce）。Y / R は Primary / Secondary キーのみスタブ |
 | マウス | ダッシュ開: UI（移動 Intent suppress）。閉: LMB で look capture、移動で yaw/pitch（x0012）；look 中は箱を照準（明るい）＋ LMB/RMB 長押しで Grab（x0013 / s-562；最大 10km）。Grab 中はホイール下（−）で引き寄せ・上（＋）で押し出し、`E` 押下中のマウス移動で視点固定のままオブジェクト回転。ラジアル開中も WASD/look は継続；Save はボタン上で Primary **離す**と発火（Grab の LMB 押しっぱなし対応）；mesh blake3 付きのみ Drive 保存可。Grab 非保持時はリング外へ継続すると閉じる。VR present 中は look/Grab を Desktop 側で出さない |
 
