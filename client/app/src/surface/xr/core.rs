@@ -19,7 +19,7 @@ use super::input::{
 };
 use super::loco::{combine_turn_axes, intent_from_sticks, stage_move_to_world, STICK_DEADZONE};
 use super::sample::XrInputSample;
-use super::wgpu_overlays::LaserBeamDraw;
+use super::wgpu_overlays::{LaserBeamDraw, LASER_BEAM_SLOTS};
 use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialState, HandSide};
 use crate::scene::{EntityPose, MoveIntent, SharedState, BOX_HALF_EXTENT};
 use crate::spatial_lens::{
@@ -804,7 +804,10 @@ fn write_grab_intent(slot: &mut MoveIntent, held_intent: Option<(u32, Vec3, Quat
     }
 }
 
-/// Selects the active hand whose laser should be drawn this frame.
+/// Selects the **primary** interaction hand (Dash / Lens / hover / highlight).
+///
+/// Drawing can include a second hand via [`xr_laser_draw_hands`] when that hand's
+/// Primary trigger meets `laser_show_primary_min` (right still wins for primary).
 fn select_laser_hand(
     context_open: bool,
     context_owner: Option<HandSide>,
@@ -850,12 +853,70 @@ fn select_laser_hand(
     }
 }
 
+/// Inputs for [`xr_laser_draw_hands`] (keeps the helper under clippy arity limits).
+#[derive(Clone, Copy, Debug)]
+pub struct XrLaserDrawHandsInput<'a> {
+    pub context_open: bool,
+    pub context_owner: Option<HandSide>,
+    pub held_hand: Option<HandSide>,
+    pub lens_active: bool,
+    pub primary_hand: Option<HandSide>,
+    pub smooth_left: bool,
+    pub smooth_right: bool,
+    pub trigger: [f32; 2],
+    pub cfg: &'a InteractionLaserConfig,
+}
+
+/// Hands that should render an interaction laser this frame (`[left, right]` slots).
+///
+/// Dual beams are **Primary-trigger gated** ([`InteractionLaserConfig::beam_visible`]).
+/// Grab hold / Lens / Context keep drawing the owning hand without requiring trigger.
+pub fn xr_laser_draw_hands(input: XrLaserDrawHandsInput<'_>) -> [Option<HandSide>; 2] {
+    let mut out = [None, None];
+    let pose_ok = |hand: HandSide| match hand {
+        HandSide::Left => input.smooth_left,
+        HandSide::Right => input.smooth_right,
+    };
+    let mut push = |hand: HandSide| {
+        if !pose_ok(hand) {
+            return;
+        }
+        let idx = hand_index(hand);
+        if out[idx].is_none() {
+            out[idx] = Some(hand);
+        }
+    };
+    if input.context_open {
+        if let Some(owner) = input.context_owner {
+            push(owner);
+        }
+        return out;
+    }
+    for hand in [HandSide::Left, HandSide::Right] {
+        let analog = input.trigger[hand_index(hand)];
+        if analog.is_finite() && input.cfg.beam_visible(analog) {
+            push(hand);
+        }
+    }
+    if let Some(hand) = input.held_hand {
+        push(hand);
+    }
+    if input.lens_active {
+        if let Some(hand) = input.primary_hand {
+            push(hand);
+        }
+    }
+    out
+}
+
 /// CPU-side draw instructions for the OpenXR / emu submit path.
 #[derive(Clone, Debug)]
 pub struct XrFrameDraw {
     pub floor_model: Mat4,
     pub highlight: Option<u32>,
-    pub laser_beam: Option<LaserBeamDraw>,
+    /// Densely packed stage-space lasers (not hand-indexed; ≤ [`LASER_BEAM_SLOTS`]).
+    /// Primary trigger on each hand · Grab/Lens exceptions.
+    pub laser_beams: [Option<LaserBeamDraw>; LASER_BEAM_SLOTS],
     /// Optional 3D Direct-Manipulation Gizmo mesh in world space (S14 · `Arc` zero-copy share).
     pub gizmo_mesh: Option<std::sync::Arc<crate::gizmo::GizmoMeshData>>,
     pub draw_ui_panels: bool,
@@ -2219,31 +2280,56 @@ impl XrFrameCore {
             self.lens_kb_primary_was_down = lens_primary_down;
         }
 
-        let laser_draw = laser_hand.and_then(|hand| {
-            let (aim_pos, aim_orient) = match hand {
-                HandSide::Left => smooth_left?,
-                HandSide::Right => smooth_right?,
+        let draw_hands = if context_closed_this_frame {
+            [None, None]
+        } else {
+            xr_laser_draw_hands(XrLaserDrawHandsInput {
+                context_open: self.context_radial.open,
+                context_owner: self.context_radial.owner,
+                held_hand: self.held_grab.map(|g| g.hand),
+                lens_active,
+                primary_hand: laser_hand,
+                smooth_left: smooth_left.is_some(),
+                smooth_right: smooth_right.is_some(),
+                trigger: input.trigger,
+                cfg: &spatial_laser_cfg,
+            })
+        };
+        // Dense pack into GPU prepare slots (index ≠ HandSide).
+        let mut laser_beams: [Option<LaserBeamDraw>; LASER_BEAM_SLOTS] = [None; LASER_BEAM_SLOTS];
+        let mut beam_i = 0usize;
+        for hand in [HandSide::Left, HandSide::Right] {
+            if draw_hands[hand_index(hand)].is_none() || beam_i >= LASER_BEAM_SLOTS {
+                continue;
+            }
+            let Some((aim_pos, aim_orient)) = (match hand {
+                HandSide::Left => smooth_left,
+                HandSide::Right => smooth_right,
+            }) else {
+                continue;
             };
             let raw_orient = match hand {
                 HandSide::Left => aim_left_pose.map(|(_, o)| o).unwrap_or(aim_orient),
                 HandSide::Right => aim_right_pose.map(|(_, o)| o).unwrap_or(aim_orient),
             };
-            let laser_primary = match hand {
-                HandSide::Left => trigger_l,
-                HandSide::Right => trigger_r,
-            };
-            let show_beam = (!self.context_radial.open && self.held_grab.is_some())
-                || lens_active
-                || spatial_laser_cfg.beam_visible(laser_primary);
-            if !show_beam {
-                return None;
-            }
             let stage_ray = pose_to_ray(aim_pos, aim_orient);
             let raw_dir = pose_to_ray(aim_pos, raw_orient).dir;
+            let is_primary = laser_hand == Some(hand);
+            let hand_hit = world_hit_pairs[hand_index(hand)];
+            let hand_hit_raw = hand_hit.map(|(hit, _)| hit);
+            let hand_hit_id = hand_hit.map(|(_, state)| state.entity_id);
             let (target_stage, cursor) = if self.ui.state.open {
-                let tip = dash_tip_stage
-                    .unwrap_or_else(|| stage_ray.origin + stage_ray.dir * OPEN_AIR_LASER_LENGTH);
-                (tip, dash_cursor_kind)
+                if is_primary {
+                    let tip = dash_tip_stage.unwrap_or_else(|| {
+                        stage_ray.origin + stage_ray.dir * OPEN_AIR_LASER_LENGTH
+                    });
+                    (tip, dash_cursor_kind)
+                } else {
+                    (
+                        stage_ray.origin + stage_ray.dir * OPEN_AIR_LASER_LENGTH,
+                        LaserCursorKind::Default,
+                    )
+                }
             } else if let (true, Some((c, o))) = (self.context_radial.open, self.context_board) {
                 if let Some((vis_uv, hovered)) = context_sticky_tip {
                     let (bw, bh) =
@@ -2270,22 +2356,37 @@ impl XrFrameCore {
                         LaserCursorKind::Default,
                     )
                 }
-            } else if let Some(held) = self.held_grab {
+            } else if let Some(held) = self.held_grab.filter(|h| h.hand == hand) {
                 (
                     grab_anchor_stage_pos(held, &grabbable_boxes, floor_model, stage_ray),
                     LaserCursorKind::Grab,
                 )
-            } else if let Some((kb_tip, kb_kind)) = lens_kb_tip_stage {
-                (kb_tip, kb_kind)
-            } else if let Some(lens_t) = lens_active.then(|| self.lens.hit_t()).flatten() {
-                let len = (lens_t - LASER_TIP_GAP).max(0.01);
-                (
-                    stage_ray.origin + stage_ray.dir * len,
-                    self.lens.cursor_kind(),
-                )
+            } else if is_primary {
+                if let Some((kb_tip, kb_kind)) = lens_kb_tip_stage {
+                    (kb_tip, kb_kind)
+                } else if let Some(lens_t) = lens_active.then(|| self.lens.hit_t()).flatten() {
+                    let len = (lens_t - LASER_TIP_GAP).max(0.01);
+                    (
+                        stage_ray.origin + stage_ray.dir * len,
+                        self.lens.cursor_kind(),
+                    )
+                } else {
+                    let len = laser_length_from_world_hit(hand_hit_raw.or(world_hit_raw));
+                    let eid = hand_hit_id.or(world_hit_id);
+                    let kind = if let Some(eid) = eid {
+                        if shared.is_peer_soft_leased(eid) {
+                            LaserCursorKind::PeerLocked
+                        } else {
+                            LaserCursorKind::Grab
+                        }
+                    } else {
+                        LaserCursorKind::Default
+                    };
+                    (stage_ray.origin + stage_ray.dir * len, kind)
+                }
             } else {
-                let len = laser_length_from_world_hit(world_hit_raw);
-                let kind = if let Some(eid) = world_hit_id {
+                let len = laser_length_from_world_hit(hand_hit_raw);
+                let kind = if let Some(eid) = hand_hit_id {
                     if shared.is_peer_soft_leased(eid) {
                         LaserCursorKind::PeerLocked
                     } else {
@@ -2296,15 +2397,16 @@ impl XrFrameCore {
                 };
                 (stage_ray.origin + stage_ray.dir * len, kind)
             };
-            Some(LaserBeamDraw {
+            laser_beams[beam_i] = Some(LaserBeamDraw {
                 curve: QuadraticBezier3::from_raw_aim(
                     aim_pos.to_array(),
                     raw_dir.to_array(),
                     target_stage.to_array(),
                 ),
                 cursor,
-            })
-        });
+            });
+            beam_i += 1;
+        }
 
         self.ui_upload_headers.clear();
         self.ui_upload_prims.clear();
@@ -2533,7 +2635,7 @@ impl XrFrameCore {
         XrFrameDraw {
             floor_model,
             highlight,
-            laser_beam: laser_draw,
+            laser_beams,
             gizmo_mesh,
             draw_ui_panels,
             head: (head_pos, head_orient),
@@ -3760,6 +3862,64 @@ mod tests {
         assert_eq!(
             select_laser_hand(true, Some(HandSide::Left), None, None, p, [0.0, 1.0], 0.1),
             None
+        );
+    }
+
+    #[test]
+    fn xr_laser_draw_hands_shows_both_when_both_triggers_and_keeps_grab_hand() {
+        let cfg = InteractionLaserConfig {
+            laser_show_primary_min: 0.1,
+            ..InteractionLaserConfig::default()
+        };
+        let base = XrLaserDrawHandsInput {
+            context_open: false,
+            context_owner: None,
+            held_hand: None,
+            lens_active: false,
+            primary_hand: None,
+            smooth_left: true,
+            smooth_right: true,
+            trigger: [0.0, 0.0],
+            cfg: &cfg,
+        };
+        // Idle: no beams.
+        assert_eq!(xr_laser_draw_hands(base), [None, None]);
+        // Both triggers: both beams (draw is not right-exclusive).
+        assert_eq!(
+            xr_laser_draw_hands(XrLaserDrawHandsInput {
+                trigger: [0.5, 0.5],
+                ..base
+            }),
+            [Some(HandSide::Left), Some(HandSide::Right)]
+        );
+        // Left grab without triggers: only Left.
+        assert_eq!(
+            xr_laser_draw_hands(XrLaserDrawHandsInput {
+                held_hand: Some(HandSide::Left),
+                primary_hand: Some(HandSide::Left),
+                ..base
+            }),
+            [Some(HandSide::Left), None]
+        );
+        // Left grab + Right trigger: both (Grab UX + opposite aim laser).
+        assert_eq!(
+            xr_laser_draw_hands(XrLaserDrawHandsInput {
+                held_hand: Some(HandSide::Left),
+                primary_hand: Some(HandSide::Left),
+                trigger: [0.0, 0.8],
+                ..base
+            }),
+            [Some(HandSide::Left), Some(HandSide::Right)]
+        );
+        // Context: owner only even if both triggers.
+        assert_eq!(
+            xr_laser_draw_hands(XrLaserDrawHandsInput {
+                context_open: true,
+                context_owner: Some(HandSide::Right),
+                trigger: [1.0, 1.0],
+                ..base
+            }),
+            [None, Some(HandSide::Right)]
         );
     }
 

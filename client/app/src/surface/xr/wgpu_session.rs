@@ -419,13 +419,11 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
 
         let floor_model = draw.floor_model;
         let highlight = draw.highlight;
-        let prepared_laser = draw
-            .laser_beam
-            .and_then(|beam| overlays.prepare_laser(beam, LASER_RADIUS));
         let has_gizmo = draw
             .gizmo_mesh
             .as_ref()
             .is_some_and(|m| overlays.prepare_gizmo(m));
+        let prepared_lasers = overlays.prepare_lasers(&draw.laser_beams, LASER_RADIUS);
 
         for eye in 0..VIEW_COUNT as usize {
             let view_stage = view_from_pose(views[eye].pose);
@@ -480,7 +478,7 @@ pub fn run_session(mesh: CpuMesh, shared: Arc<SharedState>) -> Result<()> {
                     proj,
                 );
             }
-            if let Some(prepared) = prepared_laser {
+            for prepared in prepared_lasers.iter().copied().flatten() {
                 overlays.draw_prepared_laser(
                     &mut encoder,
                     &eyes[eye],
