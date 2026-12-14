@@ -292,8 +292,8 @@ mod eye_display_tests {
     use alchemy_shared_sim::{EpochSheet, WorldTransformf64};
 
     use super::{
-        default_eye_pose, eye_cache_hit, resolve_user_root_display_pose, EntityPose,
-        LOCAL_USER_ROOT_UNSET,
+        default_eye_pose, desktop_display_eye, eye_cache_hit, resolve_user_root_display_pose,
+        CameraLook, EntityPose, SceneGpu, DEFAULT_EYE_Y, LOCAL_USER_ROOT_UNSET,
     };
     use crate::epoch_mirror::{published_instant, EPOCH_FRAME_PERIOD};
     use crate::epoch_view::build_display_frame;
@@ -486,6 +486,83 @@ mod eye_display_tests {
         assert!(
             manifest.contains("host_rotation_in_flight"),
             "Manifest apply must raise host_rotation_in_flight on a generation change (x0151)"
+        );
+    }
+
+    /// s-699: feet-pivot elevates Y; s=1 is identity; bad scale falls back to 1.
+    #[test]
+    fn desktop_display_eye_feet_pivot_elevates_y() {
+        let root = EntityPose {
+            x: 1.0,
+            y: DEFAULT_EYE_Y,
+            z: -2.0,
+            r: 0.5,
+            ..Default::default()
+        };
+        let s1 = desktop_display_eye(root, 1.0);
+        assert!((s1.y - root.y).abs() < 1e-6);
+        assert_eq!(s1.x, root.x);
+        assert_eq!(s1.z, root.z);
+        assert_eq!(s1.r, root.r);
+
+        let s2 = desktop_display_eye(root, 2.0);
+        assert!((s2.y - (root.y + DEFAULT_EYE_Y)).abs() < 1e-5);
+
+        let half = desktop_display_eye(root, 0.5);
+        assert!((half.y - (root.y - 0.5 * DEFAULT_EYE_Y)).abs() < 1e-5);
+
+        assert!((desktop_display_eye(root, f32::NAN).y - root.y).abs() < 1e-6);
+        assert!((desktop_display_eye(root, 0.0).y - root.y).abs() < 1e-6);
+        assert!((desktop_display_eye(root, -1.0).y - root.y).abs() < 1e-6);
+    }
+
+    /// s-699: view camera follows display_eye height (no eye-centered S(1/s)*view).
+    #[test]
+    fn desktop_view_proj_follows_feet_pivot_eye_height() {
+        use glam::Vec3;
+
+        let root = EntityPose {
+            x: 0.0,
+            y: DEFAULT_EYE_Y,
+            z: 0.0,
+            ..Default::default()
+        };
+        let look = CameraLook {
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let eye1 = desktop_display_eye(root, 1.0);
+        let eye2 = desktop_display_eye(root, 2.0);
+        let (view1, _) = SceneGpu::desktop_view_proj(eye1, look, 1.0);
+        let (view2, _) = SceneGpu::desktop_view_proj(eye2, look, 1.0);
+        let cam1 = view1.inverse().transform_point3(Vec3::ZERO);
+        let cam2 = view2.inverse().transform_point3(Vec3::ZERO);
+        assert!(
+            (cam1.y - DEFAULT_EYE_Y).abs() < 1e-4,
+            "s=1 cam y={}",
+            cam1.y
+        );
+        assert!(
+            (cam2.y - 2.0 * DEFAULT_EYE_Y).abs() < 1e-4,
+            "s=2 cam y={}",
+            cam2.y
+        );
+        // Old eye-centered scale kept cam Y fixed; feet-pivot must raise it by DEFAULT_EYE_Y.
+        assert!((cam2.y - cam1.y - DEFAULT_EYE_Y).abs() < 1e-4);
+    }
+
+    /// Wiring: Desktop `eye_and_look` must route through `desktop_display_eye`.
+    #[test]
+    fn desktop_session_wires_feet_pivot_display_eye() {
+        let src = include_str!("../surface/desktop/mod.rs");
+        let eye_fn = src.find("fn eye_and_look(").expect("eye_and_look");
+        let call_in_eye = src[eye_fn..]
+            .find("desktop_display_eye(")
+            .expect("eye_and_look must call desktop_display_eye");
+        let next_fn = src[eye_fn + 1..].find("\n    fn ").unwrap_or(usize::MAX);
+        assert!(
+            call_in_eye < next_fn,
+            "eye_and_look must call desktop_display_eye (s-699 feet-pivot)"
         );
     }
 }

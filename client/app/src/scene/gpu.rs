@@ -674,13 +674,11 @@ impl SceneGpu {
         }
     }
 
-    /// Desktop FPS camera at user_root with client-local yaw/pitch.
-    pub fn desktop_view_proj(
-        eye: EntityPose,
-        look: CameraLook,
-        aspect: f32,
-        user_scale: f32,
-    ) -> (Mat4, Mat4) {
+    /// Desktop FPS camera at display eye with client-local yaw/pitch.
+    ///
+    /// `eye` must already be feet-pivoted via [`crate::scene::desktop_display_eye`] (s-699).
+    /// Eye-centered `S(1/s)*view` is intentionally absent — that preserved angular size.
+    pub fn desktop_view_proj(eye: EntityPose, look: CameraLook, aspect: f32) -> (Mat4, Mat4) {
         let yaw = look.yaw;
         let pitch = look.pitch.clamp(-1.54, 1.54);
         let forward = Vec3::new(
@@ -691,17 +689,6 @@ impl SceneGpu {
         .normalize();
         let eye_pos = Vec3::new(eye.x, eye.y, eye.z);
         let view = Mat4::look_at_rh(eye_pos, eye_pos + forward, Vec3::Y);
-        // s-698 / s-699: client-local user scale (not wire `eye.sx`) shrinks world when larger.
-        let s = if user_scale.is_finite() && user_scale > 0.0 {
-            user_scale
-        } else {
-            1.0
-        };
-        let view = if (s - 1.0).abs() > f32::EPSILON {
-            Mat4::from_scale(Vec3::splat(1.0 / s)) * view
-        } else {
-            view
-        };
         // Standard-Z depth (near=0.05, far=10_000.0). Non-guarantee: Reversed-Z is not yet
         // adopted, so adjacent distant geometry (>1 km) may exhibit depth quantization / Z-fighting.
         let proj = Mat4::perspective_rh(70.0_f32.to_radians(), aspect, 0.05, 10_000.0);

@@ -22,10 +22,11 @@ depends_on: []
 | 保証する | 保証しない |
 |:---|:---|
 | Context radial に **Scale** トグルがある（ON/OFF が見える） | Create New / Destroy / Gizmo Options など Dev Tool 全項目 |
-| トグル **ON** かつ **Grab 無し**のとき、XR 両手距離で **UserRoot（自身）** uniform Scale | Desktop Ctrl+ホイール本体（[s-699](s-699-desktop-ctrl-scroll-self-scale.md)） |
-| **オブジェクト両手 Scale**（[s-697](s-697-xr-bimanual-grab-scale.md)）中はユーザースケールを止め、物の拡縮を優先 | ON 時以外の代替スケール UI（スライダー必須化） |
-| トグル **OFF** では空両手距離で自身 Scale しない | 他者視点のフルアバタースキニング再計算 |
-| 視点圧縮（XR floor / Desktop view）に `user_scale` を結線 | 移動 Intent が host `MAX_MOVE_MAGNITUDE=2` を超えること（視覚スケール比との完全一致） |
+| トグル **ON** かつ **Grab 無し**のとき、XR 両手距離で **UserRoot（自身）** uniform Scale | Desktop Ctrl+ホイールの入力本体詳細は [s-699](s-699-desktop-ctrl-scroll-self-scale.md) |
+| トグル **ON** のとき Desktop Ctrl+ホイールで自身 Scale 可／**OFF** では不可（[s-699](s-699-desktop-ctrl-scroll-self-scale.md) と同一 `scale_mode`） | ON 時以外の代替スケール UI（スライダー必須化） |
+| **オブジェクト両手 Scale**（[s-697](s-697-xr-bimanual-grab-scale.md)）中はユーザースケールを止め、物の拡縮を優先 | 両手距離のデッドゾーン／ヒステリシス数値のピン止め |
+| トグル **OFF** では XR 空両手距離でも自身 Scale しない | 他者視点のフルアバタースキニング再計算 |
+| `user_scale` を XR `floor_model`／Desktop **足ピボット眼高**（[s-699](s-699-desktop-ctrl-scroll-self-scale.md)）／移動 Intent 倍率に結線 | 移動 Intent が host `MAX_MOVE_MAGNITUDE=2` を超えること（視覚スケール比との完全一致）；Desktop の眼中心 `S(1/s)*view`（廃止） |
 
 ## 完了条件
 
@@ -36,8 +37,8 @@ depends_on: []
 
 ## 実装メモ
 
-- 共有 `scale_mode: bool`（Desktop / XR、UI 閉じても維持）
+- 共有 `scale_mode: bool`（Desktop / XR、UI 閉じても維持）— Desktop Ctrl 自身 Scale と XR 空両手の共通ゲート
 - オブジェクト Scale（s-697）はゲートしない（並存）。排他は「Grab 中は user scale 抑止」のみ
-- Desktop 実ジェスチャは s-699；本スライスはトグル＋ XR 空両手
+- Desktop Ctrl+ホイール本体は [s-699](s-699-desktop-ctrl-scroll-self-scale.md)；本スライスはトグル＋ゲート契約＋ XR 空両手
 
 ← [分割計画](../../memo/desktop-vr-controls-slice-plan.md) · [s-699](s-699-desktop-ctrl-scroll-self-scale.md)

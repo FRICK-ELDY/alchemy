@@ -7,7 +7,8 @@
 //! `CameraLook`; WASD along look (W/S include pitch, A/D horizontal; s-694);
 //! Shift sprints (×2), Z toggles half-speed (×½ after sprint); look-capture + aim-down then
 //! RMB hold → Grab via look-forward ray (x0013 / #307 / #562 / s-695); wheel adjusts distance,
-//! Shift+wheel uniform Scale (s-696); `E` + mouse rotates held object. Floor boxes need pitch down.
+//! Shift+wheel uniform Scale (s-696); Ctrl+wheel self Scale (s-699); `E` + mouse rotates held
+//! object. Floor boxes need pitch down.
 //! Look yaw/pitch stay client-local (never on Zenoh); Desktop maps them into world
 //! `aim_*` so held objects follow gaze like XR controller aim.
 //! Auth login/register/logout and room start/join HTTP run on a worker thread; the UI
@@ -62,8 +63,8 @@ use crate::host_supervisor;
 use crate::mesh::CpuMesh;
 use crate::operator_prefs;
 use crate::scene::{
-    create_depth_view, create_wgpu_for_window, CameraLook, EntityPose, MoveIntent, SceneGpu,
-    SharedState,
+    create_depth_view, create_wgpu_for_window, desktop_display_eye, CameraLook, EntityPose,
+    MoveIntent, SceneGpu, SharedState,
 };
 use crate::spatial_lens::inspector_edit::{
     publish_inspector_pos_commit, publish_inspector_pos_volatile,
@@ -106,6 +107,8 @@ const DESKTOP_MIN_GRAB_DISTANCE: f32 = 0.25;
 const DESKTOP_GRAB_SCROLL_LOG_STEP: f32 = 0.15;
 /// Exponential uniform Scale multiplier per wheel notch while Shift is held (s-696).
 const DESKTOP_GRAB_SCALE_SCROLL_LOG_STEP: f32 = 0.15;
+/// Exponential self Scale multiplier per wheel notch while Ctrl is held (s-699).
+const DESKTOP_USER_SCALE_SCROLL_LOG_STEP: f32 = 0.15;
 /// Object rotation sensitivity (radians per pixel) for `E` + mouse while grabbing (#562).
 const DESKTOP_GRAB_ROT_SENS: f32 = 0.005;
 
@@ -128,24 +131,50 @@ struct DesktopHeldGrab {
     current_scale: [f32; 3],
 }
 
-/// Grab wheel gesture while holding an object (s-696).
+/// look-captured mouse-wheel gesture (Grab distance / item Scale / self Scale · s-696 / s-699).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DesktopGrabWheelMode {
-    /// Plain wheel: distance (#562).
+enum DesktopWheelMode {
+    /// Plain wheel while Grabbing: distance (#562).
     Distance,
-    /// Shift+wheel: uniform Scale (s-696).
+    /// Shift+wheel while Grabbing: uniform item Scale (s-696).
     Scale,
-    /// Ctrl reserved for self Scale (s-699); ignore for item gestures.
-    Reserved,
+    /// Ctrl+wheel while Context Scale ON: client-local self Scale (s-699); wins over Shift / Lens.
+    SelfScale,
 }
 
-fn desktop_grab_wheel_mode(shift: bool, ctrl: bool) -> DesktopGrabWheelMode {
-    if ctrl {
-        DesktopGrabWheelMode::Reserved
+/// Resolve Grab/look wheel intent. Self Scale only when Context `scale_mode` is ON (s-698 / s-699).
+fn desktop_wheel_mode(shift: bool, ctrl: bool, scale_mode: bool) -> DesktopWheelMode {
+    if ctrl && scale_mode {
+        DesktopWheelMode::SelfScale
     } else if shift {
-        DesktopGrabWheelMode::Scale
+        DesktopWheelMode::Scale
     } else {
-        DesktopGrabWheelMode::Distance
+        // scale_mode OFF + Ctrl alone → Distance (Grab) / Lens path (no Grab), not self Scale.
+        DesktopWheelMode::Distance
+    }
+}
+
+/// Convert a winit wheel delta into Spatial Lens scroll steps (I-1).
+fn desktop_lens_scroll_steps(delta: MouseScrollDelta) -> isize {
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => {
+            if y > 0.0 {
+                -1
+            } else if y < 0.0 {
+                1
+            } else {
+                0
+            }
+        }
+        MouseScrollDelta::PixelDelta(p) => {
+            if p.y > 0.0 {
+                -1
+            } else if p.y < 0.0 {
+                1
+            } else {
+                0
+            }
+        }
     }
 }
 
@@ -298,11 +327,10 @@ impl DesktopGpu {
         }
 
         self.scene.maybe_log_pose();
-        let eye = self.scene.user_root_pose();
+        let eye = desktop_display_eye(self.scene.user_root_pose(), shared.user_scale_uniform());
         let look = self.scene.look();
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
-        let (view, proj) =
-            SceneGpu::desktop_view_proj(eye, look, aspect, shared.user_scale_uniform());
+        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
 
         if ui.state.open {
             ui.prepare_dash_frame();
@@ -1017,8 +1045,7 @@ impl App {
         }
         let gpu = self.gpu.as_ref()?;
         let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
-        let (view, proj) =
-            SceneGpu::desktop_view_proj(eye, look, aspect, self.shared.user_scale_uniform());
+        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
         Some(screen_cursor_ray(
             self.cursor.0 as f32,
             self.cursor.1 as f32,
@@ -1469,7 +1496,7 @@ impl App {
             self.skip_cursor_warp = false;
             self.warp_cursor_center(true);
             log::info!(
-                "mouse look capture on ({mode:?}); aim at a box then hold RMB to Grab (wheel: distance, E+mouse: rotate)"
+                "mouse look capture on ({mode:?}); aim at a box then hold RMB to Grab (wheel: distance, Shift+wheel: scale, Ctrl+wheel: self scale, E+mouse: rotate)"
             );
         } else if self.look_captured {
             let _ = window.set_cursor_grab(CursorGrabMode::None);
@@ -1606,7 +1633,11 @@ impl App {
     fn eye_and_look(&self) -> (EntityPose, CameraLook) {
         // Display snap (x0092): Redraw path uses begin_display_frame cache; mid-frame
         // rebuild_intent reuses that cache (or ensure freeze if cache was cleared).
-        let eye = self.shared.user_root_pose();
+        // s-699: feet-pivot display eye so Grab/look/Lens match desktop_view_proj.
+        let eye = desktop_display_eye(
+            self.shared.user_root_pose(),
+            self.shared.user_scale_uniform(),
+        );
         let look = self.shared.look.lock().ok().map(|g| *g).unwrap_or_default();
         (eye, look)
     }
@@ -1659,6 +1690,21 @@ impl App {
         }
         // Drop prediction override immediately (do not wait for next predict_held_grab(None)).
         self.shared.clear_held_grab_prediction();
+    }
+
+    /// Ctrl+wheel while look-captured and Context Scale ON: UserRoot uniform Scale (s-699).
+    ///
+    /// Defense in depth: callers already select [`DesktopWheelMode::SelfScale`] only when
+    /// `scale_mode` is ON; keep the guard so a future direct call cannot bypass the gate.
+    fn apply_user_scale_scroll(&mut self, scroll_steps: f32) {
+        if !self.shared.scale_mode() {
+            return;
+        }
+        let cur = self.shared.user_scale_uniform();
+        let next = adjust_desktop_user_scale_uniform(cur, scroll_steps);
+        if (next - cur).abs() > f32::EPSILON {
+            self.shared.set_user_scale_uniform(next);
+        }
     }
 
     /// Shift+wheel while Grabbing: update local Scale, prediction preview, and volatile scrub (s-696).
@@ -2562,6 +2608,20 @@ fn grab_release_scale_commit_entries(
     .collect()
 }
 
+/// Client-local UserRoot uniform on Ctrl+wheel (s-699).
+///
+/// Positive scroll grows; negative shrinks. Clamped to [`crate::gizmo::GIZMO_SCALE_MIN`]
+/// .. [`crate::gizmo::GIZMO_SCALE_MAX`] (same floor as XR empty-hand self Scale · s-698).
+fn adjust_desktop_user_scale_uniform(uniform: f32, scroll_steps: f32) -> f32 {
+    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    if !uniform.is_finite() || uniform <= 0.0 || !scroll_steps.is_finite() || scroll_steps == 0.0 {
+        return uniform.clamp(GIZMO_SCALE_MIN, GIZMO_SCALE_MAX);
+    }
+    let steps_clamped = scroll_steps.clamp(-20.0, 20.0);
+    let mul = (steps_clamped * DESKTOP_USER_SCALE_SCROLL_LOG_STEP).exp();
+    (uniform * mul).clamp(GIZMO_SCALE_MIN, GIZMO_SCALE_MAX)
+}
+
 /// Uniform Scale adjust on Shift+wheel while Grabbing (s-696).
 ///
 /// Positive scroll grows; negative shrinks. Clamped to [`crate::gizmo::GIZMO_SCALE_MIN`]
@@ -2781,7 +2841,7 @@ impl ApplicationHandler for App {
         self.sync_hotswitch_ui();
         self.ui.rebuild();
         log::info!(
-            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab RMB (wheel: distance, Shift+wheel: scale, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
+            "system_ui ready — Esc dash (spatial plate); MMB/T context radial; F8 hotswitch (XR companion); click to look; Grab RMB (wheel: distance, Shift+wheel: scale, Ctrl+wheel: self scale, E+mouse: rotate); WASD look-relative + Space/C; Shift sprint; Z half-speed toggle"
         );
     }
 
@@ -2918,11 +2978,7 @@ impl ApplicationHandler for App {
                     if let Some((px, py)) = self.dash_pointer_from_cursor() {
                         self.ui.on_scroll(px, py, dy);
                     }
-                } else if !self.context_radial.open
-                    && self.look_captured
-                    && self.owns_input()
-                    && self.held_grab.is_some()
-                {
+                } else if !self.context_radial.open && self.look_captured && self.owns_input() {
                     let scroll_steps = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y,
                         // Same 48 px/line conversion as Dash UI scroll above.
@@ -2934,42 +2990,37 @@ impl ApplicationHandler for App {
                     let ctrl = self.keys_down.contains(&KeyCode::ControlLeft)
                         || self.keys_down.contains(&KeyCode::ControlRight)
                         || self.modifiers.control_key();
-                    match desktop_grab_wheel_mode(shift, ctrl) {
-                        DesktopGrabWheelMode::Distance => {
-                            if let Some(held) = self.held_grab.as_mut() {
-                                held.look_local = adjust_desktop_grab_local_distance(
-                                    held.look_local,
-                                    scroll_steps,
-                                );
+                    let mode = desktop_wheel_mode(shift, ctrl, self.shared.scale_mode());
+                    if self.held_grab.is_some() {
+                        match mode {
+                            DesktopWheelMode::Distance => {
+                                if let Some(held) = self.held_grab.as_mut() {
+                                    held.look_local = adjust_desktop_grab_local_distance(
+                                        held.look_local,
+                                        scroll_steps,
+                                    );
+                                }
+                                self.rebuild_intent();
                             }
-                            self.rebuild_intent();
+                            DesktopWheelMode::Scale => {
+                                self.apply_held_grab_scale_scroll(scroll_steps);
+                            }
+                            DesktopWheelMode::SelfScale => {
+                                self.apply_user_scale_scroll(scroll_steps);
+                            }
                         }
-                        DesktopGrabWheelMode::Scale => {
-                            self.apply_held_grab_scale_scroll(scroll_steps);
+                    } else if mode == DesktopWheelMode::SelfScale {
+                        // look-captured, no Grab, Context Scale ON: Ctrl+wheel self-scales (s-699).
+                        // Wins over Spatial Lens scroll while look-captured.
+                        self.apply_user_scale_scroll(scroll_steps);
+                    } else if self.lens.is_visible() {
+                        let steps = desktop_lens_scroll_steps(delta);
+                        if steps != 0 {
+                            self.lens.scroll_at_hover(steps);
                         }
-                        DesktopGrabWheelMode::Reserved => {}
                     }
                 } else if self.lens.is_visible() {
-                    let steps = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => {
-                            if y > 0.0 {
-                                -1isize
-                            } else if y < 0.0 {
-                                1
-                            } else {
-                                0
-                            }
-                        }
-                        MouseScrollDelta::PixelDelta(p) => {
-                            if p.y > 0.0 {
-                                -1
-                            } else if p.y < 0.0 {
-                                1
-                            } else {
-                                0
-                            }
-                        }
-                    };
+                    let steps = desktop_lens_scroll_steps(delta);
                     if steps != 0 {
                         // Route to left (Hierarchy) or right (Inspector) pane based on hover UV (I-1).
                         self.lens.scroll_at_hover(steps);
@@ -4159,24 +4210,60 @@ mod tests {
     }
 
     #[test]
-    fn desktop_grab_wheel_mode_shift_scales_ctrl_reserves() {
+    fn desktop_wheel_mode_self_scale_requires_context_scale_on() {
+        // Context Scale OFF: Ctrl never selects SelfScale (falls to Distance / Shift→Scale).
         assert_eq!(
-            desktop_grab_wheel_mode(false, false),
-            DesktopGrabWheelMode::Distance
+            desktop_wheel_mode(false, false, false),
+            DesktopWheelMode::Distance
         );
         assert_eq!(
-            desktop_grab_wheel_mode(true, false),
-            DesktopGrabWheelMode::Scale
-        );
-        // Ctrl wins over Shift so s-699 self-scale does not collide with item Scale.
-        assert_eq!(
-            desktop_grab_wheel_mode(true, true),
-            DesktopGrabWheelMode::Reserved
+            desktop_wheel_mode(true, false, false),
+            DesktopWheelMode::Scale
         );
         assert_eq!(
-            desktop_grab_wheel_mode(false, true),
-            DesktopGrabWheelMode::Reserved
+            desktop_wheel_mode(false, true, false),
+            DesktopWheelMode::Distance
         );
+        assert_eq!(
+            desktop_wheel_mode(true, true, false),
+            DesktopWheelMode::Scale
+        );
+
+        // Context Scale ON: Ctrl wins over Shift so self-scale does not collide with item Scale.
+        assert_eq!(
+            desktop_wheel_mode(false, false, true),
+            DesktopWheelMode::Distance
+        );
+        assert_eq!(
+            desktop_wheel_mode(true, false, true),
+            DesktopWheelMode::Scale
+        );
+        assert_eq!(
+            desktop_wheel_mode(true, true, true),
+            DesktopWheelMode::SelfScale
+        );
+        assert_eq!(
+            desktop_wheel_mode(false, true, true),
+            DesktopWheelMode::SelfScale
+        );
+    }
+
+    #[test]
+    fn desktop_ctrl_scroll_user_scale_grows_shrinks_and_clamps() {
+        use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+
+        let grown = adjust_desktop_user_scale_uniform(1.0, 1.0);
+        assert!(grown > 1.0 && grown < 2.0, "grown={grown}");
+        let back = adjust_desktop_user_scale_uniform(grown, -1.0);
+        assert!((back - 1.0).abs() < 1e-4, "back={back}");
+
+        let shrunk = adjust_desktop_user_scale_uniform(1.0, -2.0);
+        assert!(shrunk < 1.0 && shrunk > 0.0, "shrunk={shrunk}");
+
+        assert!((adjust_desktop_user_scale_uniform(90.0, 100.0) - GIZMO_SCALE_MAX).abs() < 1e-4);
+        assert!((adjust_desktop_user_scale_uniform(0.02, -100.0) - GIZMO_SCALE_MIN).abs() < 1e-5);
+        assert_eq!(adjust_desktop_user_scale_uniform(1.0, 0.0), 1.0);
+        assert_eq!(adjust_desktop_user_scale_uniform(1.0, f32::NAN), 1.0);
     }
 
     #[test]
