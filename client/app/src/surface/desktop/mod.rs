@@ -301,7 +301,8 @@ impl DesktopGpu {
         let eye = self.scene.user_root_pose();
         let look = self.scene.look();
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
-        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
+        let (view, proj) =
+            SceneGpu::desktop_view_proj(eye, look, aspect, shared.user_scale_uniform());
 
         if ui.state.open {
             ui.prepare_dash_frame();
@@ -777,12 +778,17 @@ impl App {
             .lock()
             .map(|s| (s.can_undo(), s.can_redo()))
             .unwrap_or((false, false));
+        let scale_mode = self
+            .shared
+            .scale_mode
+            .load(std::sync::atomic::Ordering::Relaxed);
         self.context_radial
             .set_items(context_radial::build_items_with_history(
                 grab_save,
                 grab_duplicate,
                 can_undo,
                 can_redo,
+                scale_mode,
             ));
         if let Ok(mut st) = self.shared.undo_status.lock() {
             if let Some(msg) = st.take() {
@@ -934,6 +940,19 @@ impl App {
                 self.toggle_spatial_lens();
                 None
             }
+            ContextEvent::Fired(ContextItemId::Scale) => {
+                let next = self.shared.toggle_scale_mode();
+                self.context_radial.set_status(if next {
+                    "Scale mode ON (self)"
+                } else {
+                    "Scale mode OFF"
+                });
+                // Same-frame ON/OFF label (sync_items ran before tick_interaction).
+                self.sync_context_radial_items();
+                context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+                self.context_radial.dirty = false;
+                None
+            }
             ContextEvent::None => None,
         }
     }
@@ -998,7 +1017,8 @@ impl App {
         }
         let gpu = self.gpu.as_ref()?;
         let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
-        let (view, proj) = SceneGpu::desktop_view_proj(eye, look, aspect);
+        let (view, proj) =
+            SceneGpu::desktop_view_proj(eye, look, aspect, self.shared.user_scale_uniform());
         Some(screen_cursor_ray(
             self.cursor.0 as f32,
             self.cursor.1 as f32,
@@ -2424,6 +2444,7 @@ impl App {
                 },
                 sprint,
                 self.half_speed,
+                self.shared.user_scale_uniform(),
             );
             intent.move_x = move_v.x;
             intent.move_y = move_v.y;

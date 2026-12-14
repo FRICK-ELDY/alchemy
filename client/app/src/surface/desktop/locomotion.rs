@@ -20,6 +20,10 @@ pub(super) const DESKTOP_MOVE_SPRINT_MUL: f32 = 2.0;
 /// Half-speed toggle ON: applied after sprint (`sprint * 0.5`, s-694).
 pub(super) const DESKTOP_MOVE_HALF_MUL: f32 = 0.5;
 
+/// Host `MAX_MOVE_MAGNITUDE` ceiling for user-scale-scaled Intent (s-698 / s-699).
+/// Keep equal to XR `MAX_MOVE_FROM_HANDS` / host-server `MAX_MOVE_MAGNITUDE`.
+pub(super) const DESKTOP_USER_SCALE_MOVE_CAP: f32 = 2.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct DesktopMoveKeys {
     pub forward: bool,
@@ -43,6 +47,7 @@ pub(super) fn desktop_move_vector(
     keys: DesktopMoveKeys,
     sprint: bool,
     half_speed: bool,
+    user_scale: f32,
 ) -> Vec3 {
     let forward = desktop_look_forward(look);
     let right = Vec3::new(look.yaw.cos(), 0.0, look.yaw.sin());
@@ -81,6 +86,14 @@ pub(super) fn desktop_move_vector(
     if half_speed {
         speed *= DESKTOP_MOVE_HALF_MUL;
     }
+    let scale = if user_scale.is_finite() && user_scale > 0.0 {
+        user_scale
+    } else {
+        1.0
+    };
+    // s-698 / s-699: match view compression — larger user → larger world Intent deltas.
+    // Cap matches host `MAX_MOVE_MAGNITUDE`; visual scale may exceed this ratio.
+    speed = (speed * scale).min(DESKTOP_USER_SCALE_MOVE_CAP);
     dir *= speed;
     let len = dir.length();
     if len > speed && speed > 0.0 {
@@ -114,6 +127,7 @@ mod tests {
             wasd(true, false, false, false),
             false,
             false,
+            1.0,
         );
         assert!(v.y > 0.4, "W with pitch-up must move up, got {v:?}");
         assert!(
@@ -132,6 +146,7 @@ mod tests {
             wasd(false, true, false, false),
             false,
             false,
+            1.0,
         );
         assert!(v.dot(fwd) < -0.9, "S must oppose look forward, got {v:?}");
     }
@@ -144,6 +159,7 @@ mod tests {
             wasd(false, false, false, true),
             false,
             false,
+            1.0,
         );
         assert!(
             right.y.abs() < 1e-5,
@@ -154,6 +170,7 @@ mod tests {
             wasd(false, false, true, false),
             false,
             false,
+            1.0,
         );
         assert!(left.y.abs() < 1e-5);
         assert!(right.dot(left) < -0.9);
@@ -162,10 +179,10 @@ mod tests {
     #[test]
     fn sprint_then_half_speed_rule() {
         let keys = wasd(true, false, false, false);
-        let base = desktop_move_vector(look(0.0, 0.0), keys, false, false);
-        let sprint = desktop_move_vector(look(0.0, 0.0), keys, true, false);
-        let half = desktop_move_vector(look(0.0, 0.0), keys, false, true);
-        let both = desktop_move_vector(look(0.0, 0.0), keys, true, true);
+        let base = desktop_move_vector(look(0.0, 0.0), keys, false, false, 1.0);
+        let sprint = desktop_move_vector(look(0.0, 0.0), keys, true, false, 1.0);
+        let half = desktop_move_vector(look(0.0, 0.0), keys, false, true, 1.0);
+        let both = desktop_move_vector(look(0.0, 0.0), keys, true, true, 1.0);
 
         assert!((base.length() - 1.0).abs() < 1e-4);
         assert!((sprint.length() - DESKTOP_MOVE_SPRINT_MUL).abs() < 1e-4);
@@ -179,7 +196,13 @@ mod tests {
 
     #[test]
     fn diagonal_normalized_before_sprint() {
-        let v = desktop_move_vector(look(0.0, 0.0), wasd(true, false, false, true), true, false);
+        let v = desktop_move_vector(
+            look(0.0, 0.0),
+            wasd(true, false, false, true),
+            true,
+            false,
+            1.0,
+        );
         assert!(
             (v.length() - DESKTOP_MOVE_SPRINT_MUL).abs() < 1e-4,
             "diagonal+sprint must be sprint mul after normalize, got {}",
@@ -194,7 +217,7 @@ mod tests {
             up: true,
             ..DesktopMoveKeys::default()
         };
-        let base = desktop_move_vector(look(0.0, 0.0), keys, false, false);
+        let base = desktop_move_vector(look(0.0, 0.0), keys, false, false, 1.0);
         assert!(
             (base.length() - 1.0).abs() < 1e-4,
             "non-sprint W+Space must stay ≤1 (pre-s-694 host unit clamp), got {}",
@@ -202,11 +225,22 @@ mod tests {
         );
         assert!(base.y > 0.5, "vertical component must remain, got {base:?}");
 
-        let sprint = desktop_move_vector(look(0.0, 0.0), keys, true, false);
+        let sprint = desktop_move_vector(look(0.0, 0.0), keys, true, false, 1.0);
         assert!(
             (sprint.length() - DESKTOP_MOVE_SPRINT_MUL).abs() < 1e-4,
             "sprint W+Space must cap at sprint mul, got {}",
             sprint.length()
         );
+    }
+
+    #[test]
+    fn user_scale_scales_move_intent() {
+        let keys = wasd(true, false, false, false);
+        let base = desktop_move_vector(look(0.0, 0.0), keys, false, false, 1.0);
+        let scaled = desktop_move_vector(look(0.0, 0.0), keys, false, false, 2.0);
+        let capped = desktop_move_vector(look(0.0, 0.0), keys, false, false, 10.0);
+        assert!((base.length() - 1.0).abs() < 1e-4);
+        assert!((scaled.length() - 2.0).abs() < 1e-4);
+        assert!((capped.length() - DESKTOP_USER_SCALE_MOVE_CAP).abs() < 1e-4);
     }
 }

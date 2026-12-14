@@ -368,7 +368,7 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | [s-695](slices/world-editing/s-695-desktop-rmb-only-grab.md) | Desktop Grab = RMB のみ | done |
 | [s-696](slices/world-editing/s-696-desktop-shift-scroll-item-scale.md) | Shift+scroll アイテム Scale | done |
 | [s-697](slices/world-editing/s-697-xr-bimanual-grab-scale.md) | VR 両手 Grab Scale | done |
-| [s-698](slices/world-editing/s-698-context-scale-mode-toggle.md) | Context Scale トグル | planned |
+| [s-698](slices/world-editing/s-698-context-scale-mode-toggle.md) | Context Scale＝ユーザースケール | in_progress |
 | [s-699](slices/world-editing/s-699-desktop-ctrl-scroll-self-scale.md) | Ctrl+scroll 自身 Scale | planned |
 | [s-700](slices/world-editing/s-700-desktop-pov-f5-toggle.md) | F5 POV 切替 | planned |
 | [s-701](slices/world-editing/s-701-dev-tool-tip-open-inspector.md) | Dev Tool tip → Inspector | planned |

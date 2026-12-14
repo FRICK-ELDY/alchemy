@@ -292,6 +292,8 @@ fn main() -> Result<()> {
         epoch: crate::epoch_view::EpochViewState::new(),
         owned_prediction: Mutex::new(crate::owned_prediction::OwnedPrediction::new()),
         has_held_grab: AtomicBool::new(false),
+        scale_mode: AtomicBool::new(false),
+        user_scale_uniform: Mutex::new(1.0),
         pending_local: crate::pending_local_ops::PendingLocalGate::new(),
         scene_store: alchemy_shared_sim::SceneStoreSnapshot::default(),
         pending_edits: Mutex::new(crate::pending_edits::PendingEditOverlay::default()),

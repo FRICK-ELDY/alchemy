@@ -1,19 +1,19 @@
 ---
 id: s-698
 slug: context-scale-mode-toggle
-status: planned
+status: in_progress
 area: [client]
 surface: [desktop, vr]
-depends_on: [s-697]
+depends_on: []
 ---
 
-# s-698 — Context の Scale モードトグル（ON 時両手拡縮）
+# s-698 — Context Scale＝ユーザースケールモード（Resonite 風）
 
 > 対応 Issue: [#698](https://github.com/FRICK-ELDY/alchemy/issues/698)
 
-**届ける結果（体感 1 文）:** コンテキストの Scale を ON にすると両手 Grab の広げ／縮めで大きさが変わり、OFF だと拡縮しない。
+**届ける結果（体感 1 文）:** Context の Scale を ON にすると、何も掴んでいない両手で自分の大きさを変えられる。オブジェクトを両手で掴んでいるときは自分ではなく物が拡縮する。
 
-根拠: [desktop-vr-controls-slice-plan.md](../../memo/desktop-vr-controls-slice-plan.md) · [s-697](s-697-xr-bimanual-grab-scale.md)
+根拠: [desktop-vr-controls-slice-plan.md](../../memo/desktop-vr-controls-slice-plan.md) · Resonite Scale tool
 
 ---
 
@@ -21,14 +21,23 @@ depends_on: [s-697]
 
 | 保証する | 保証しない |
 |:---|:---|
-| Context radial に **Scale** トグル項目がある（状態が見える） | Create New / Destroy / Gizmo Options など Dev Tool 全項目 |
-| トグル **ON** のときだけ [s-697](s-697-xr-bimanual-grab-scale.md) の両手拡縮が有効 | ON 時以外の代替スケール UI（スライダー必須化） |
-| トグル **OFF** では両手距離変化で Scale しない（通常 Grab 維持） | マルチ選択一括 Scale |
+| Context radial に **Scale** トグルがある（ON/OFF が見える） | Create New / Destroy / Gizmo Options など Dev Tool 全項目 |
+| トグル **ON** かつ **Grab 無し**のとき、XR 両手距離で **UserRoot（自身）** uniform Scale | Desktop Ctrl+ホイール本体（[s-699](s-699-desktop-ctrl-scroll-self-scale.md)） |
+| **オブジェクト両手 Scale**（[s-697](s-697-xr-bimanual-grab-scale.md)）中はユーザースケールを止め、物の拡縮を優先 | ON 時以外の代替スケール UI（スライダー必須化） |
+| トグル **OFF** では空両手距離で自身 Scale しない | 他者視点のフルアバタースキニング再計算 |
+| 視点圧縮（XR floor / Desktop view）に `user_scale` を結線 | 移動 Intent が host `MAX_MOVE_MAGNITUDE=2` を超えること（視覚スケール比との完全一致） |
 
 ## 完了条件
 
-- [ ] Context 項目の追加とトグル状態の単体テストがある
-- [ ] XR 両手 Scale がトグルでゲートされる
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] Context 項目の追加とトグル状態の単体テストがある
+- [x] XR: scale_mode ON + 非 Grab + 両手距離 → UserRoot Scale のゲート／計算テストがある
+- [x] held_grab 中はユーザースケールが発火しないテストがある
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
-← [分割計画](../../memo/desktop-vr-controls-slice-plan.md) · [s-697](s-697-xr-bimanual-grab-scale.md)
+## 実装メモ
+
+- 共有 `scale_mode: bool`（Desktop / XR、UI 閉じても維持）
+- オブジェクト Scale（s-697）はゲートしない（並存）。排他は「Grab 中は user scale 抑止」のみ
+- Desktop 実ジェスチャは s-699；本スライスはトグル＋ XR 空両手
+
+← [分割計画](../../memo/desktop-vr-controls-slice-plan.md) · [s-699](s-699-desktop-ctrl-scroll-self-scale.md)
