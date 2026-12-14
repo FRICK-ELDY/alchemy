@@ -22,7 +22,7 @@
 
 1. [x] world `WEB_GUEST_STATIC_DIR` Plug + ヘッダパリティ検証。
 2. [x] auth `AUTH_CORS_ORIGINS`（未設定は CORS オフ）。
-3. [ ] `.scripts/smoke-compose-wt-auth-world.sh` + CI 緑。
+3. [x] `.scripts/smoke-compose-wt-auth-world.sh` + CI 緑。
 4. [x] architecture / README / slice-plan 更新。
 
 ## 実装メモ
