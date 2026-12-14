@@ -138,16 +138,18 @@ enum DesktopWheelMode {
     Distance,
     /// Shift+wheel while Grabbing: uniform item Scale (s-696).
     Scale,
-    /// Ctrl+wheel: client-local self Scale (s-699); wins over Shift (and Lens scroll).
+    /// Ctrl+wheel while Context Scale ON: client-local self Scale (s-699); wins over Shift / Lens.
     SelfScale,
 }
 
-fn desktop_wheel_mode(shift: bool, ctrl: bool) -> DesktopWheelMode {
-    if ctrl {
+/// Resolve Grab/look wheel intent. Self Scale only when Context `scale_mode` is ON (s-698 / s-699).
+fn desktop_wheel_mode(shift: bool, ctrl: bool, scale_mode: bool) -> DesktopWheelMode {
+    if ctrl && scale_mode {
         DesktopWheelMode::SelfScale
     } else if shift {
         DesktopWheelMode::Scale
     } else {
+        // scale_mode OFF + Ctrl alone → Distance (Grab) / Lens path (no Grab), not self Scale.
         DesktopWheelMode::Distance
     }
 }
@@ -1690,8 +1692,14 @@ impl App {
         self.shared.clear_held_grab_prediction();
     }
 
-    /// Ctrl+wheel while look-captured: client-local UserRoot uniform Scale (s-699).
+    /// Ctrl+wheel while look-captured and Context Scale ON: UserRoot uniform Scale (s-699).
+    ///
+    /// Defense in depth: callers already select [`DesktopWheelMode::SelfScale`] only when
+    /// `scale_mode` is ON; keep the guard so a future direct call cannot bypass the gate.
     fn apply_user_scale_scroll(&mut self, scroll_steps: f32) {
+        if !self.shared.scale_mode() {
+            return;
+        }
         let cur = self.shared.user_scale_uniform();
         let next = adjust_desktop_user_scale_uniform(cur, scroll_steps);
         if (next - cur).abs() > f32::EPSILON {
@@ -2982,7 +2990,7 @@ impl ApplicationHandler for App {
                     let ctrl = self.keys_down.contains(&KeyCode::ControlLeft)
                         || self.keys_down.contains(&KeyCode::ControlRight)
                         || self.modifiers.control_key();
-                    let mode = desktop_wheel_mode(shift, ctrl);
+                    let mode = desktop_wheel_mode(shift, ctrl, self.shared.scale_mode());
                     if self.held_grab.is_some() {
                         match mode {
                             DesktopWheelMode::Distance => {
@@ -3002,8 +3010,8 @@ impl ApplicationHandler for App {
                             }
                         }
                     } else if mode == DesktopWheelMode::SelfScale {
-                        // look-captured, no Grab: Ctrl+wheel still self-scales (s-699).
-                        // Ctrl also wins over Spatial Lens scroll while look-captured.
+                        // look-captured, no Grab, Context Scale ON: Ctrl+wheel self-scales (s-699).
+                        // Wins over Spatial Lens scroll while look-captured.
                         self.apply_user_scale_scroll(scroll_steps);
                     } else if self.lens.is_visible() {
                         let steps = desktop_lens_scroll_steps(delta);
@@ -4202,12 +4210,42 @@ mod tests {
     }
 
     #[test]
-    fn desktop_wheel_mode_shift_scales_ctrl_self_scales() {
-        assert_eq!(desktop_wheel_mode(false, false), DesktopWheelMode::Distance);
-        assert_eq!(desktop_wheel_mode(true, false), DesktopWheelMode::Scale);
-        // Ctrl wins over Shift so s-699 self-scale does not collide with item Scale.
-        assert_eq!(desktop_wheel_mode(true, true), DesktopWheelMode::SelfScale);
-        assert_eq!(desktop_wheel_mode(false, true), DesktopWheelMode::SelfScale);
+    fn desktop_wheel_mode_self_scale_requires_context_scale_on() {
+        // Context Scale OFF: Ctrl never selects SelfScale (falls to Distance / Shift→Scale).
+        assert_eq!(
+            desktop_wheel_mode(false, false, false),
+            DesktopWheelMode::Distance
+        );
+        assert_eq!(
+            desktop_wheel_mode(true, false, false),
+            DesktopWheelMode::Scale
+        );
+        assert_eq!(
+            desktop_wheel_mode(false, true, false),
+            DesktopWheelMode::Distance
+        );
+        assert_eq!(
+            desktop_wheel_mode(true, true, false),
+            DesktopWheelMode::Scale
+        );
+
+        // Context Scale ON: Ctrl wins over Shift so self-scale does not collide with item Scale.
+        assert_eq!(
+            desktop_wheel_mode(false, false, true),
+            DesktopWheelMode::Distance
+        );
+        assert_eq!(
+            desktop_wheel_mode(true, false, true),
+            DesktopWheelMode::Scale
+        );
+        assert_eq!(
+            desktop_wheel_mode(true, true, true),
+            DesktopWheelMode::SelfScale
+        );
+        assert_eq!(
+            desktop_wheel_mode(false, true, true),
+            DesktopWheelMode::SelfScale
+        );
     }
 
     #[test]
