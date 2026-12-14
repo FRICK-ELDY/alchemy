@@ -83,7 +83,7 @@ client workspace からは `path = "../protocol"` で依存する（`client` の
 - **Steady**: `room_token` 空。同じ `session_pub` + 進んだ `seq` + 有効 sig のみ受理（バスで拾った JWT だけではなりすませない）
 - **再 bind**: host 世代交代 → 新鍵は pending に保持し、旧鍵+旧 Token で Intent 継続 → Token 到着後に鍵+Token を一括 swap（x003e）；Presence reclaim → 同じ鍵で Token 付き Intent を再開
 - `leave=true`: セッション検証後に即 `reclaim_sub`（`INTENT_LEAVE` が無い caps では無視）
-- `move_*` は正規化 Intent（~-1..1）。host が `move_speed` でスケール
+- `move_*` は正規化 Intent（典型 ~-1..1；Desktop Shift sprint は最大 2.0 · s-694）。host が magnitude clamp 後に `move_speed` でスケール
 - `DEFAULT_MOVE_SPEED = 4.0`
 
 ### Role → capability（x002a・proto 外）

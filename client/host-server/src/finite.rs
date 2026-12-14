@@ -1,7 +1,9 @@
 //! Input sanitization (Slice D / x0011 / x0021 / x0030 / x0041 / x00af).
 //!
 //! Guarantees: non-finite move_* / aim_* / release_* never reach physics; move magnitude
-//! capped to unit ball; Grab start requires player↔entity within [`MAX_GRAB_START_DISTANCE`];
+//! capped to [`MAX_MOVE_MAGNITUDE`] (Desktop Shift sprint · s-694 and XR dual-stick
+//! stack may send up to 2.0; values above are projected onto the sphere);
+//! Grab start requires player↔entity within [`MAX_GRAB_START_DISTANCE`];
 //! hold aim / hold offset use **the same** radius (not a separate budget);
 //! release velocities are clamped (`sanitize_release_velocity`) before overlay store.
 //! Non-guarantees: Intent Hz (see `intent_rate` / x0040); Steal; automatic controller
@@ -13,8 +15,9 @@ use alchemy_protocol::{
     clamp_release_velocity, InputEvent, RELEASE_ANGULAR_SPEED_MAX, RELEASE_LINEAR_SPEED_MAX,
 };
 
-/// Protocol contract: move_* are ~-1..1; host clamps to this sphere.
-pub const MAX_MOVE_MAGNITUDE: f32 = 1.0;
+/// Protocol contract: move_* are typically ~-1..1; Desktop Shift sprint may reach 2.0 (s-694).
+/// Host clamps to this sphere (values above are projected onto it).
+pub const MAX_MOVE_MAGNITUDE: f32 = 2.0;
 
 /// Grab start gate, hold aim, and hold offset share this one SSoT (x0030 / x0041).
 /// Name keeps x0021 call sites; value is always [`alchemy_shared_sim::MAX_GRAB_HIT_DISTANCE`].
@@ -100,7 +103,7 @@ fn clamp_vec_length(x: f32, y: f32, z: f32, max: f32) -> (f32, f32, f32) {
     }
 }
 
-/// Project move onto the unit ball (identity when already inside).
+/// Project move onto the [`MAX_MOVE_MAGNITUDE`] ball (identity when already inside).
 ///
 /// Length is computed in `f64` so values like `1e30` do not overflow `f32` squares to Inf.
 pub fn clamp_move_vector(mx: f32, my: f32, mz: f32) -> (f32, f32, f32) {
@@ -205,10 +208,20 @@ mod tests {
     }
 
     #[test]
+    fn clamp_move_leaves_desktop_sprint_magnitude() {
+        // s-694: Shift sprint Intent may be magnitude 2.0 and must not be normalized away.
+        let (x, y, z) = clamp_move_vector(MAX_MOVE_MAGNITUDE, 0.0, 0.0);
+        assert!((x - MAX_MOVE_MAGNITUDE).abs() < 1e-6 && y == 0.0 && z == 0.0);
+    }
+
+    #[test]
     fn clamp_move_normalizes_huge_magnitude() {
         let (x, y, z) = clamp_move_vector(1e30, 0.0, 0.0);
         let len = (x * x + y * y + z * z).sqrt();
-        assert!((len - 1.0).abs() < 1e-5, "len={len} ({x},{y},{z})");
+        assert!(
+            (len - MAX_MOVE_MAGNITUDE).abs() < 1e-5,
+            "len={len} ({x},{y},{z})"
+        );
         assert!(x.is_finite() && y.is_finite() && z.is_finite());
     }
 
