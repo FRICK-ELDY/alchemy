@@ -2,6 +2,31 @@
 
 静的シェルと応答ヘッダのテンプレ。**配信の正本は world-server Phoenix**（`WEB_GUEST_STATIC_DIR` → x015e 相当ヘッダ）。`_headers` はパリティ参照。Caddy 例は非推奨（ローカル互換のみ）。
 
+## 一体デモ（x0169・推奨）
+
+本番経路（auth + world Phoenix シェル + zenohd + Docker relay-agent / gateway）を **KEEP 起動**し、Chrome 用 URL を印字する。
+
+**前提:** Linux または WSL2（relay-site は host network）。Docker / openssl / curl / python3。
+
+```bash
+# リポジトリ根
+make web-guest-demo-up
+# → Open Chrome: の URL をコピー（up が seeds で room を ensure）
+make web-guest-demo-url    # 再印字
+make web-guest-demo-down   # 片付け（コンテナ stop/rm。named volume e2e_postgres_data と world SQLite は残り得る）
+# TLS 作業ディレクトリまで消す: DEMO_PURGE_DATA=1 make web-guest-demo-down
+# 次回 up は seeds + room ensure（既存 room は 409 再利用）
+```
+
+| 項目 | 値 |
+|:---|:---|
+| ログイン | seeds `alice` / `Password1` |
+| シェル Origin | `http://127.0.0.1:4103`（`WT_GATEWAY_ORIGINS` に含む） |
+| 部屋 | 既定 `web-guest-demo`（up が login→`POST /api/v1/rooms` で作成；409 は再利用） |
+| 手順 | 印字 URL（`auth`/`world`/`room`/`certhash`/`wt` 付き）を Chrome で開く → identifier/password → **S0 join** |
+
+保証: 入室・lease 経路まで。canvas の frame ラベル帯は Host put が無いと空のまま（任意で Host / CI smoke）。**Chrome CI はしない。**
+
 ## 保証する / しない
 
 | 保証する | 保証しない |
@@ -12,7 +37,8 @@
 | 公式 Origin 集合の**雛形**を文書化（Gateway allowlist は運営が揃える） | 雛形と Gateway 設定の自動一致検査；正規化（大小・末尾 `/`・既定ポート） |
 | 診断キーは protocol `WtCloseCode::as_str`（+ クライアントローカル `udp_unreachable`）；シェルは localhost または `?demo=1` でのみ `?diag=` / `?live=` を表示 | 独自 close code 数値体系；`connect-src` の公式ホスト固定（出荷前に運営が `https:`/`wss:` を公式 Origin へ置換）；JS/Rust 文言のバイト一致（キー一致は CI） |
 | `?live=1` + デモ bin で狭い入室し、`#live-preview` canvas に `demo-frame-1` / `demo-snap-1` ラベル帯が見える | 本番 JWKS ticket・`RenderFrame`/AEAD・WebGPU・フル Moore；デモ bin の公開配置 |
-| `?s0=1` で login（`remember_me:false`）→ `/tokens`（`session_pub`）→ RAM `session_sk` → WT → `KIND_LEASE_RENEW`；`?s0=1&stub=1` はネットワーク無しでフレーム生成まで | wasm パッケージ化；Chrome CI；デモ bin の lease ACK（`spk_hash` 無し）；Remember Me (S1)；パスワードを URL に載せる運用；agent/gateway Docker（x0168） |
+| `?s0=1` で login（`remember_me:false`）→ `/tokens`（`session_pub`）→ RAM `session_sk` → WT → `KIND_LEASE_RENEW`；`?s0=1&stub=1` はネットワーク無しでフレーム生成まで | wasm パッケージ化；Chrome CI；デモ bin の lease ACK（`spk_hash` 無し）；Remember Me (S1)；パスワードを URL に載せる運用；Windows Docker Desktop host network |
+| x0169 `make web-guest-demo-up` で KEEP スタック + certhash URL 印字（Linux/WSL2） | Host put なしの canvas ラベル帯；CDN Gateway |
 
 ## レイアウト
 
@@ -66,15 +92,12 @@ http://127.0.0.1:8080/?s0=1&stub=1
 
 CI / オフライン用。`localStorage` には何も書かない。
 
-### 実 auth / world（手動・x0167）
+### 実 auth / world（手動）
 
-1. auth + world（`WEB_GUEST_STATIC_DIR`）+ 本番 gateway / agent / zenohd を起動。auth に `AUTH_CORS_ORIGINS`（例: world Origin）。
-2. world Origin で `/?s0=1&auth=http://127.0.0.1:AUTH&room=ROOM&certhash=…` を開く（`world` クエリは同一 Origin なら省略可；必要なら `&wt=`）。
-3. フォームに identifier / password を入れ **S0 join**（パスワードは URL に載せない）。
-4. canvas 入室後、リースは `RENEW_HINT_SECS=240`（短縮確認は `&lease_hint=5`）。ACK 成功は **spk_hash 付き ticket** の本番 Gateway 経路が必要（デモ bin は deny になり得る）。
-5. CI 一体: `bash .scripts/smoke-compose-wt-auth-world.sh`（Chrome なし）。
+**正本は上記「一体デモ（x0169）」**（`make web-guest-demo-up`）。  
+CI 自動（teardown あり・Chrome なし）: `bash .scripts/smoke-compose-wt-auth-world.sh`。
 
-## ブラウザでライブ入室を確認する（x0160・推奨）
+## ブラウザでライブ入室を確認する（x0160・軽量ローカル）
 
 **前提:** Chrome / Chromium。デモ Gateway は **Fixed JWT（任意 ticket）・InMemoryRoomBus・loopback のみ**。本番には出さない。
 
@@ -124,4 +147,4 @@ cargo test --features vector-harness,live-wt live_wt_intent
 
 Rust 側の正本コピーは `alchemy_web_guest::{PublicEdgeReason, diagnose_*, encode_connect_ticket_frame, …}`（`WtCloseCode::ALL` 参照）。
 
-← [x015e](../../../.workspace/roadmap/slices/x015e-web-guest-public-edge.md) · [x015f](../../../.workspace/roadmap/slices/x015f-web-guest-live-wt.md) · [x0160](../../../.workspace/roadmap/slices/x0160-web-guest-live-demo-bin.md) · [x0164](../../../.workspace/roadmap/slices/x0164-web-guest-narrow-canvas-preview.md) · [x0165](../../../.workspace/roadmap/slices/x0165-web-guest-shell-s0-wiring.md)
+← [x015e](../../../.workspace/roadmap/slices/x015e-web-guest-public-edge.md) · [x015f](../../../.workspace/roadmap/slices/x015f-web-guest-live-wt.md) · [x0160](../../../.workspace/roadmap/slices/x0160-web-guest-live-demo-bin.md) · [x0164](../../../.workspace/roadmap/slices/x0164-web-guest-narrow-canvas-preview.md) · [x0165](../../../.workspace/roadmap/slices/x0165-web-guest-shell-s0-wiring.md) · [x0169](../../../.workspace/roadmap/slices/x0169-web-guest-integrated-demo-ops.md)

@@ -3,7 +3,7 @@
 * **種別**: `memo/` 実装分割（正本は各 [`../slices/x0155`…](../slices/)）
 * **日付**: 2026-12-13（改訂: 連合再判定・protocol 正本・出荷順・**x015a–x015e renumber**）
 * **親設計**: [`web-guest-transport-auth-design.md`](web-guest-transport-auth-design.md)
-* **状態**: x0155–x015e `done` · **x015f（薄い B）** `done` · **x0161–x0168** `done`
+* **状態**: x0155–x015e `done` · **x015f（薄い B）** `done` · **x0161–x0169** `done`
 
 ---
 
@@ -71,6 +71,7 @@ flowchart TB
   x0165 --> x0167["x0167 auth+world mint<br/>+ Phoenix 入口"]
   x0166 --> x0167
   x0167 --> x0168["x0168 relay site<br/>Docker 常設"]
+  x0168 --> x0169["x0169 一体デモ運用<br/>KEEP + Chrome URL"]
 ```
 
 | 波 | スライス | 目的 | 公開前必須 |
@@ -89,6 +90,7 @@ flowchart TB
 | **K Compose 本番結線** | [x0166](../slices/x0166-web-guest-compose-agent-prod-gateway.md) | zenohd + agent + prod gateway スモーク | デモ再現性 |
 | **L auth+world + 入口** | [x0167](../slices/x0167-web-guest-auth-world-phoenix-edge.md) | Phoenix 配信 + 実 mint CI | デモ／公開入口 |
 | **M 拠点 Docker** | [x0168](../slices/x0168-web-guest-relay-site-docker.md) | agent/gateway イメージ常設 | 運用再現性 |
+| **N 一体デモ** | [x0169](../slices/x0169-web-guest-integrated-demo-ops.md) | KEEP 起動 + Chrome URL 印字 | 人手再現性 |
 
 ---
 
@@ -115,6 +117,7 @@ flowchart TB
 | x0166 | Compose zenohd + ホスト cargo の relay-agent / `alchemy-wt-gateway` + 実 allocate スモーク（Docker イメージは作らない） |
 | x0167 | world Phoenix で公開入口配信 + auth CORS + auth/world mint CI（S0/WT は JS のまま） |
 | x0168 | relay-agent / wt-gateway Dockerfile + zenohd 同居 Compose（ホスト cargo 常設を置換） |
+| x0169 | KEEP デモ up/url/down スクリプト + make + static README 正本（Chrome CI なし） |
 
 新規依存（`wtransport` 等）は **着手前に人承認**（guardrails）。**x015f: `wtransport` 人承認 2026-12-13**（runtime `tokio` 同梱注記）。
 
