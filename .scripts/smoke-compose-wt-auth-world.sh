@@ -83,8 +83,8 @@ bash "${ROOT}/relay-server/scripts/gen-wan-dev-certs.sh" "127.0.0.1" "${E2E_TLS_
 issue_client_cert "alchemy-host" "${E2E_TLS_DIR}/host"
 issue_client_cert "alchemy-guest" "${E2E_TLS_DIR}/guest"
 
-# Agent/gateway (Docker network) fetch world JWKS by service DNS; smoke client uses host ports.
-export WORLD_JWKS_URL="http://world:4003/.well-known/jwks.json"
+# Host-network site: world JWKS via published host port (not docker DNS).
+export WORLD_JWKS_URL="http://127.0.0.1:4103/.well-known/jwks.json"
 
 echo "smoke-compose-wt-auth-world: starting auth + world + zenohd …"
 "${COMPOSE[@]}" up -d postgres mailpit

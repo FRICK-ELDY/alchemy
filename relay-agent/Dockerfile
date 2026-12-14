@@ -15,8 +15,9 @@ COPY protocol /src/protocol
 COPY relay-agent /src/relay-agent
 
 WORKDIR /src/relay-agent
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+# sharing=locked: parallel image builds must not race unpacking the same crate cache.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/relay-agent/target \
     cargo build --release --locked --bin alchemy-relay-agent \
     && cp target/release/alchemy-relay-agent /tmp/alchemy-relay-agent

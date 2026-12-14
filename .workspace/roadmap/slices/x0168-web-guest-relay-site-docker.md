@@ -25,8 +25,9 @@
 
 ## 実装メモ
 
+- CI Linux: gateway/agent（と fixture JWKS）は **host network**（WAN 証 SAN=`127.0.0.1` のまま `tls/127.0.0.1:7547`）。
 - agent は `network_mode: service:wt-gateway` で P0-4 loopback cleartext を維持。
-- フィクスチャ JWKS は profile `fixture-jwks`（`wt-jwks`）。auth+world 経路は `http://world:4003/...`。
+- フィクスチャ JWKS は profile `fixture-jwks`（`http://127.0.0.1:8099/...`）。auth+world は `http://127.0.0.1:4103/...`。
 - ホスト `cargo` はスモーク client bin のみ。
 
 ← [分割計画](../memo/web-guest-slice-plan.md) · [x0167](x0167-web-guest-auth-world-phoenix-edge.md)

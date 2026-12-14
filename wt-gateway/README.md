@@ -45,8 +45,9 @@ See also [architecture `08_relay.md`](../.workspace/0_doc/architecture/current/0
   schedules `RENEW_HINT_SECS` renew frames from injected `now`.
 - Compose agent + prod gateway (x0166 / x0168): `.scripts/smoke-compose-wt-prod-gateway.sh`
   starts Compose zenohd + `docker-compose.e2e.relay-site.yml` images (fixture JWKS profile,
-  `relay-agent` + `alchemy-wt-gateway`), then live WT smoke (`HttpWtAllocate` → Host put →
-  `KIND_FRAME_DELTA`; forged ticket rejected). Host `cargo` builds the smoke client only.
+  `relay-agent` + `alchemy-wt-gateway` on Linux host network for WAN cert SAN), then live WT
+  smoke (`HttpWtAllocate` → Host put → `KIND_FRAME_DELTA`; forged ticket rejected). Host
+  `cargo` builds the smoke client only.
 - Origin allowlist; Cookie WT auth not implemented
 
 ## Non-guarantees

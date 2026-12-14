@@ -66,6 +66,10 @@ jobs:
 
       - name: logs on failure
         if: failure()
+        env:
+          E2E_TLS_DIR: /tmp/alchemy-e2e-wt-prod-gateway-tls
+          WORLD_JWKS_URL: http://127.0.0.1:8099/.well-known/jwks.json
+          RELAY_SITE_WORK_DIR: /tmp/alchemy-e2e-wt-prod-gateway-work/site
         run: |
           docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.wan.yml \
             -f docker-compose.e2e.relay-site.yml --profile fixture-jwks \

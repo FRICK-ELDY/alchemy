@@ -83,7 +83,8 @@ bash "${ROOT}/relay-server/scripts/gen-wan-dev-certs.sh" "127.0.0.1" "${E2E_TLS_
 issue_client_cert "alchemy-host" "${E2E_TLS_DIR}/host"
 issue_client_cert "alchemy-guest" "${E2E_TLS_DIR}/guest"
 
-export WORLD_JWKS_URL="http://wt-jwks:8099/.well-known/jwks.json"
+# Host-network site: fixture JWKS on loopback (wt-jwks also host net).
+export WORLD_JWKS_URL="http://127.0.0.1:8099/.well-known/jwks.json"
 
 wait_tcp() {
   local host="$1"

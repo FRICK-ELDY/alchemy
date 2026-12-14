@@ -15,8 +15,9 @@ COPY protocol /src/protocol
 COPY wt-gateway /src/wt-gateway
 
 WORKDIR /src/wt-gateway
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+# sharing=locked: parallel image builds must not race unpacking the same crate cache.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/wt-gateway/target \
     cargo build --release --locked --features live-wt \
       --bin alchemy-wt-gateway \
