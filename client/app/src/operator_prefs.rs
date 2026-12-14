@@ -922,18 +922,7 @@ pub fn now_unix_secs() -> u64 {
 }
 
 pub fn prefs_path() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata)
-            .join("Alchemy")
-            .join("onboarding.json");
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home)
-            .join(".config")
-            .join("alchemy")
-            .join("onboarding.json");
-    }
-    PathBuf::from("alchemy_onboarding.json")
+    crate::prefs_path::file("onboarding.json", "alchemy_onboarding.json")
 }
 
 fn load_unlocked() -> OnboardingPrefs {

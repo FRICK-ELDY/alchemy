@@ -168,9 +168,9 @@ switch ($Action) {
         $env:ZENOH_TLS_ROOT_CA = $ca
         $env:RELAY_MTLS_WORK_DIR = Join-Path $state 'native-mtls'
         $env:WORLD_MTLS = '1'
-        # APPDATA selects Client's prefs root; the OS vault needs a separate
-        # service too because its keys otherwise collide for the same username.
-        $env:APPDATA = Join-Path $state 'native-appdata'
+        # Scope settings to Alchemy; leave APPDATA for other programs untouched.
+        # The OS vault also needs a separate service for the same username.
+        $env:ALCHEMY_CLIENT_PREFS_DIR = Join-Path $state 'native-appdata/Alchemy'
         $env:ALCHEMY_REFRESH_VAULT_PROFILE = 'web-guest-room'
         foreach ($name in @('AUTH_USER', 'AUTH_PASSWORD', 'ALCHEMY_AUTH_TOKEN', 'RELAY_ALLOCATE_URL',
                             'ZENOH_TLS_CONNECT_CERT', 'ZENOH_TLS_CONNECT_KEY')) {

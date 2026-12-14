@@ -8,6 +8,8 @@ defmodule WorldWeb.Plugs.DevGuestLogin do
   @behaviour Plug
   import Plug.Conn
 
+  alias Plug.Conn.Utils
+
   @path "/api/v1/auth/login"
   @origin "http://127.0.0.1:4103"
   @upstream "http://auth:4002" <> @path
@@ -118,7 +120,7 @@ defmodule WorldWeb.Plugs.DevGuestLogin do
   end
 
   defp json?([type]),
-    do: match?({:ok, "application", "json", _}, Plug.Conn.Utils.media_type(type))
+    do: match?({:ok, "application", "json", _}, Utils.media_type(type))
 
   defp json?(_), do: false
 
