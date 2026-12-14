@@ -17,8 +17,10 @@
 //! - Replaying local puts into the subscribe inbox (would duplicate frames forever).
 
 use std::collections::{HashMap, VecDeque};
+use std::future::{self, Future};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use zenoh::Wait;
 
@@ -26,6 +28,8 @@ use crate::zenoh_open::{open_client_mtls, ZenohOpenError};
 
 /// Bounded inbox for live Zenoh push (matches native frame fan-in order of magnitude).
 pub const ZENOH_INBOX_CAP: usize = 512;
+// Match the native snapshot client's bounded query wait; unready hosts are retried by guests.
+const ROOM_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubscriptionId(pub u64);
@@ -67,12 +71,44 @@ pub trait RoomBus {
     fn get_last(&self, key: &str) -> Option<Vec<u8>>;
     /// Subscribe under `allowed_prefix`. Exact-key match for the narrow-join harness.
     fn subscribe(&self, key: &str) -> Result<SubscriptionId, BusError>;
+    /// Subscribe with an optional pre-copy sample limit for transports that own the inbox.
+    fn subscribe_bounded(&self, key: &str, _max_bytes: usize) -> Result<SubscriptionId, BusError> {
+        self.subscribe(key)
+    }
     /// Drop a prior subscription (undeclare / stop inbox delivery for `id`).
     fn unsubscribe(&self, id: SubscriptionId);
     /// Drain inbound samples for this handle's subscriptions (may be empty).
     fn poll_inbound(&self) -> Vec<(SubscriptionId, String, Vec<u8>)>;
     /// Query / get samples for `key` (snapshot queryable path).
     fn query(&self, key: &str, payload: &[u8]) -> Result<Vec<Vec<u8>>, BusError>;
+    /// Wait for one successful query reply; live implementations should avoid blocking the WT loop.
+    fn query_first(
+        &self,
+        key: &str,
+        payload: &[u8],
+        max_bytes: usize,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, BusError>> + Send
+    where
+        Self: Sized,
+    {
+        future::ready(self.query(key, payload).and_then(|samples| {
+            let first = samples.into_iter().next();
+            if let Some(ref sample) = first {
+                check_query_reply_len(sample.len(), max_bytes)?;
+            }
+            Ok(first)
+        }))
+    }
+}
+
+fn check_query_reply_len(len: usize, max_bytes: usize) -> Result<(), BusError> {
+    if len > max_bytes {
+        Err(BusError::Query(format!(
+            "reply too large: {len} > {max_bytes}"
+        )))
+    } else {
+        Ok(())
+    }
 }
 
 fn ensure_prefix(allowed_prefix: &str, key: &str) -> Result<(), BusError> {
@@ -267,6 +303,10 @@ impl RoomBus for ZenohRoomBus {
     }
 
     fn subscribe(&self, key: &str) -> Result<SubscriptionId, BusError> {
+        self.subscribe_bounded(key, usize::MAX)
+    }
+
+    fn subscribe_bounded(&self, key: &str, max_bytes: usize) -> Result<SubscriptionId, BusError> {
         ensure_prefix(&self.allowed_prefix, key)?;
         let mut next = self.next_sub.lock().expect("next_sub");
         let id = SubscriptionId(*next);
@@ -280,7 +320,10 @@ impl RoomBus for ZenohRoomBus {
             .session
             .declare_subscriber(key)
             .callback(move |sample| {
-                let payload = sample.payload().to_bytes().to_vec();
+                if sample.payload().len() > max_bytes {
+                    return;
+                }
+                let payload = sample.payload().to_bytes().into_owned();
                 let mut q = inbox.lock().expect("zenoh inbox");
                 if q.len() >= ZENOH_INBOX_CAP {
                     let _ = q.pop_front();
@@ -311,20 +354,45 @@ impl RoomBus for ZenohRoomBus {
         q.drain(..).collect()
     }
 
-    fn query(&self, key: &str, _payload: &[u8]) -> Result<Vec<Vec<u8>>, BusError> {
+    fn query(&self, key: &str, payload: &[u8]) -> Result<Vec<Vec<u8>>, BusError> {
         ensure_prefix(&self.allowed_prefix, key)?;
-        let replies = self
-            .session
-            .get(key)
-            .wait()
-            .map_err(|e| BusError::Query(e.to_string()))?;
+        let query = self.session.get(key).timeout(ROOM_QUERY_TIMEOUT);
+        let query = if payload.is_empty() {
+            query
+        } else {
+            query.payload(payload.to_vec())
+        };
+        let replies = query.wait().map_err(|e| BusError::Query(e.to_string()))?;
         let mut samples = Vec::new();
         while let Ok(reply) = replies.recv() {
             if let Ok(sample) = reply.result() {
-                samples.push(sample.payload().to_bytes().to_vec());
+                samples.push(sample.payload().to_bytes().into_owned());
             }
         }
         Ok(samples)
+    }
+
+    async fn query_first(
+        &self,
+        key: &str,
+        payload: &[u8],
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, BusError> {
+        ensure_prefix(&self.allowed_prefix, key)?;
+        let query = self.session.get(key).timeout(ROOM_QUERY_TIMEOUT);
+        let query = if payload.is_empty() {
+            query
+        } else {
+            query.payload(payload.to_vec())
+        };
+        let replies = query.await.map_err(|e| BusError::Query(e.to_string()))?;
+        while let Ok(reply) = replies.recv_async().await {
+            if let Ok(sample) = reply.result() {
+                check_query_reply_len(sample.payload().len(), max_bytes)?;
+                return Ok(Some(sample.payload().to_bytes().into_owned()));
+            }
+        }
+        Ok(None)
     }
 }
 

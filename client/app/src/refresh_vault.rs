@@ -1,7 +1,7 @@
 //! Refresh-token OS vault (x00cf / P1-6).
 //!
-//! Guarantees: `(service=alchemy.refresh, key_id)` set/get/delete via OS credential
-//! store (keyring); failures are explicit `Result`s for session-only fallback.
+//! Guarantees: set/get/delete in the default or explicitly named profile's
+//! OS credential service; failures are explicit `Result`s for session-only fallback.
 //! Non-guarantees: vault strength / sync / cross-process isolation; in-process memory
 //! secrecy after load; availability on headless CI without a Secret Service.
 
@@ -39,15 +39,41 @@ pub trait RefreshVault: Send + Sync {
 /// Production backend: Windows Credential Manager / macOS Keychain / Secret Service.
 pub struct OsRefreshVault;
 
+fn os_entry(key_id: &str) -> Result<keyring::Entry, VaultError> {
+    let profile = std::env::var("ALCHEMY_REFRESH_VAULT_PROFILE");
+    let service = match &profile {
+        Ok(name) => Some(profile_service(name)?),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => return Err(invalid_profile()),
+    };
+    keyring::Entry::new(service.as_deref().unwrap_or(SERVICE), key_id).map_err(map_keyring_err)
+}
+
+fn profile_service(name: &str) -> Result<String, VaultError> {
+    if name.is_empty()
+        || name.len() > 48
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(invalid_profile());
+    }
+    Ok(format!("{SERVICE}.{name}"))
+}
+
+fn invalid_profile() -> VaultError {
+    VaultError::Unavailable("invalid ALCHEMY_REFRESH_VAULT_PROFILE".into())
+}
+
 impl RefreshVault for OsRefreshVault {
     fn store(&self, key_id: &str, secret: &str) -> Result<(), VaultError> {
-        let entry = keyring::Entry::new(SERVICE, key_id).map_err(map_keyring_err)?;
-        entry.set_password(secret).map_err(map_keyring_err)
+        os_entry(key_id)?
+            .set_password(secret)
+            .map_err(map_keyring_err)
     }
 
     fn load(&self, key_id: &str) -> Result<Option<String>, VaultError> {
-        let entry = keyring::Entry::new(SERVICE, key_id).map_err(map_keyring_err)?;
-        match entry.get_password() {
+        match os_entry(key_id)?.get_password() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(err) => Err(map_keyring_err(err)),
@@ -55,8 +81,7 @@ impl RefreshVault for OsRefreshVault {
     }
 
     fn delete(&self, key_id: &str) -> Result<(), VaultError> {
-        let entry = keyring::Entry::new(SERVICE, key_id).map_err(map_keyring_err)?;
-        match entry.delete_credential() {
+        match os_entry(key_id)?.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(map_keyring_err(err)),
@@ -142,6 +167,18 @@ impl RefreshVault for UnavailableRefreshVault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_uses_distinct_service_and_invalid_names_do_not_fall_back() {
+        assert_eq!(SERVICE, "alchemy.refresh");
+        assert_eq!(
+            profile_service("web-guest-room").unwrap(),
+            "alchemy.refresh.web-guest-room"
+        );
+        for invalid in ["", "Web-Guest", "..", "a:b", "a/b"] {
+            assert!(profile_service(invalid).is_err());
+        }
+    }
 
     #[test]
     fn memory_roundtrip_and_delete() {

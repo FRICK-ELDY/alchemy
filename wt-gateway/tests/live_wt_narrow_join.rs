@@ -1,4 +1,4 @@
-//! x015f: live wtransport server ↔ client narrow join (Intent / frame / snapshot).
+//! Live wtransport server ↔ client room join on reliable and Datagram lanes.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -6,14 +6,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alchemy_protocol::space_transport::{
-    decode_space_frame, encode_space_frame, frame_bus_key, input_bus_key, snapshot_bus_key,
-    PathLimits, KIND_FRAME_DELTA, KIND_INPUT, KIND_SNAPSHOT_QUERY,
+    decode_space_frame, encode_space_frame, frame_bus_key, input_bus_key, manifest_bus_key,
+    snapshot_bus_key, KIND_FRAME_DELTA, KIND_INPUT, KIND_INPUT_BIND, KIND_JOIN_READY,
+    KIND_MANIFEST_QUERY, KIND_SNAPSHOT_QUERY,
 };
 use alchemy_protocol::wt_control::{encode_auth_ticket_frame, WT_PROTOCOL_PIN};
 use alchemy_protocol::wt_ticket::VECTOR_NOW_UNIX;
 use alchemy_wt_gateway::{
-    accept_if_allowed, drive_connection, AuthGateway, ConnCancelRegistry, ConnIdGen, GatewayConfig,
-    InMemoryRoomBus, RecordingAllocate, RoomBus, TicketVerifier, TicketVerifyError, VerifiedTicket,
+    accept_if_allowed, drive_connection, read_space_frame, AuthGateway, ConnCancelRegistry,
+    ConnIdGen, GatewayConfig, InMemoryRoomBus, RecordingAllocate, RoomBus, TicketVerifier,
+    TicketVerifyError, VerifiedTicket,
 };
 use serde_json::Value;
 use wtransport::endpoint::ConnectOptions;
@@ -67,7 +69,7 @@ async fn wait_bus(slot: &Arc<Mutex<Option<InMemoryRoomBus>>>) -> InMemoryRoomBus
 }
 
 #[tokio::test]
-async fn live_wt_intent_frame_snapshot_roundtrip() {
+async fn live_wt_join_manifest_bind_intent_and_frames() {
     let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).expect("identity");
     let digest = identity.certificate_chain().as_slice()[0].hash();
 
@@ -109,18 +111,11 @@ async fn live_wt_intent_frame_snapshot_roundtrip() {
         drop(g);
         let slot = bus_slot_server;
         let cancels = Arc::new(ConnCancelRegistry::default());
-        drive_connection(
-            gw_accept,
-            conn_id,
-            connection,
-            PathLimits::default(),
-            cancels,
-            move |ctx| {
-                let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
-                *slot.lock().expect("bus slot") = Some(bus.clone());
-                Ok(bus)
-            },
-        )
+        drive_connection(gw_accept, conn_id, connection, cancels, move |ctx| {
+            let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
+            *slot.lock().expect("bus slot") = Some(bus.clone());
+            Ok(bus)
+        })
         .await
     });
 
@@ -144,15 +139,58 @@ async fn live_wt_intent_frame_snapshot_roundtrip() {
         .await
         .expect("bi ready");
     let frame = encode_auth_ticket_frame("header.payload.sig").expect("ticket frame");
-    send.write_all(&frame).await.expect("write ticket");
+    send.write_all(&frame[..3]).await.expect("partial ticket");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), recv.read(&mut [0u8; 1]))
+            .await
+            .is_err(),
+        "no control bytes may arrive before ticket completion"
+    );
+    send.write_all(&frame[3..]).await.expect("complete ticket");
+    let ready = tokio::time::timeout(Duration::from_secs(2), read_space_frame(&mut recv))
+        .await
+        .expect("ready timeout")
+        .expect("ready frame");
+    assert_eq!(ready, (KIND_JOIN_READY, Vec::new()));
 
     let bus = wait_bus(&bus_slot).await;
 
-    // 1) Intent / input put
+    // A bind is larger than the live Datagram size. Split the WT header, then combine the
+    // remaining bind bytes with the two following requests in one stream write.
+    let manifest = vec![0x31; 96 * 1024];
+    let snapshot = vec![0x32; 72 * 1024];
+    bus.put(&manifest_bus_key(&prefix), &manifest)
+        .expect("host manifest");
+    bus.put(&snapshot_bus_key(&prefix), &snapshot)
+        .expect("host snapshot");
+    let max_datagram = conn.max_datagram_size().expect("datagrams enabled");
+    let bind = vec![0x40; max_datagram + 1];
+    let bind_frame = encode_space_frame(KIND_INPUT_BIND, &bind).expect("bind frame");
+    let mut tail = bind_frame[3..].to_vec();
+    tail.extend(encode_space_frame(KIND_MANIFEST_QUERY, b"").unwrap());
+    tail.extend(encode_space_frame(KIND_SNAPSHOT_QUERY, b"").unwrap());
+    send.write_all(&bind_frame[..3])
+        .await
+        .expect("bind header part");
+    send.write_all(&tail).await.expect("bind and queries");
+
+    for (want_kind, want_body) in [
+        (KIND_MANIFEST_QUERY, manifest),
+        (KIND_SNAPSHOT_QUERY, snapshot),
+    ] {
+        let reply = tokio::time::timeout(Duration::from_secs(2), read_space_frame(&mut recv))
+            .await
+            .expect("query timeout")
+            .expect("query reply");
+        assert_eq!(reply, (want_kind, want_body));
+    }
+    assert_eq!(bus.get_last(&input_bus_key(&prefix)), Some(bind));
+
+    // Ordinary Intent continues to use a Datagram.
     let intent = encode_space_frame(KIND_INPUT, b"sealed-intent-live").unwrap();
     conn.send_datagram(intent).expect("intent datagram");
     for _ in 0..50 {
-        if bus.get_last(&input_bus_key(&prefix)).is_some() {
+        if bus.get_last(&input_bus_key(&prefix)).as_deref() == Some(b"sealed-intent-live") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -162,7 +200,7 @@ async fn live_wt_intent_frame_snapshot_roundtrip() {
         Some(b"sealed-intent-live".to_vec())
     );
 
-    // 2) Host frame → client frame_delta datagram
+    // Small host frame → Datagram.
     bus.put(&frame_bus_key(&prefix), b"frame-live-1")
         .expect("host frame put");
     let mut got_frame = false;
@@ -180,20 +218,20 @@ async fn live_wt_intent_frame_snapshot_roundtrip() {
     }
     assert!(got_frame, "expected KIND_FRAME_DELTA datagram");
 
-    // 3) Snapshot query on control stream
-    bus.put(&snapshot_bus_key(&prefix), b"snap-live-1")
-        .expect("snapshot put");
-    let req = encode_space_frame(KIND_SNAPSHOT_QUERY, b"").unwrap();
-    send.write_all(&req).await.expect("snapshot query");
-    let mut buf = vec![0u8; 4096];
-    let n = tokio::time::timeout(Duration::from_secs(2), recv.read(&mut buf))
-        .await
-        .expect("snapshot timeout")
-        .expect("snapshot read")
-        .expect("snapshot eof");
-    let (k, p) = decode_space_frame(&buf[..n]).expect("snapshot decode");
-    assert_eq!(k, KIND_SNAPSHOT_QUERY);
-    assert_eq!(p, b"snap-live-1");
+    // A RenderFrame-sized room sample exceeding the old 64 KiB limit uses one uni stream.
+    let large_frame = vec![0x86; 128 * 1024];
+    bus.put(&frame_bus_key(&prefix), &large_frame)
+        .expect("large host frame");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let mut uni = conn.accept_uni().await.expect("frame uni");
+        let received = read_space_frame(&mut uni)
+            .await
+            .expect("whole frame on uni");
+        assert_eq!(received, (KIND_FRAME_DELTA, large_frame));
+        assert_eq!(uni.read(&mut [0u8; 1]).await.expect("uni FIN"), None);
+    })
+    .await
+    .expect("uni frame timeout");
 
     conn.close(VarInt::from_u32(0), b"done");
     let server_result = tokio::time::timeout(Duration::from_secs(2), server_task)

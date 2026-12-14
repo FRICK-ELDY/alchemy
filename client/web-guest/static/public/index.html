@@ -55,6 +55,11 @@
         </label>
         <button type="button" id="s0-join">S0 join</button>
       </section>
+      <section id="room-controls" hidden>
+        <p>キャンバスを選択し、WASD または方向キーで移動します。緑は自分の位置です。</p>
+        <canvas id="room-view" width="640" height="360"
+                tabindex="0" aria-label="実 Host のルーム・見下ろし表示"></canvas>
+      </section>
       <p id="diag" hidden></p>
       <p id="reload-hint" hidden>
         <button type="button" id="reload">Reload page</button>

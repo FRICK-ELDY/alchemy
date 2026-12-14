@@ -43,6 +43,10 @@ P3 軽量衛生 **[x0073](.workspace/roadmap/slices/x0073-p3-hygiene-easy.md)** 
 
 PowerShell から `make` / `bash .scripts/*.sh` を使う場合は Git Bash 等の bash が必要。Elixir 系 CI は Docker 既定のためホストの `mix` は不要。
 
+### Client の実ルームを Windows の Chrome で確認する
+
+Docker Desktop の専用スタックを起動し、Windows Client の **Start session** が立てる `host-server` に Chrome から別ユーザーで参加できる。[準備・起動・入室・移動の確認手順](client/web-guest/static/README.md#windows-client-が立てた実ルームに-chrome-で入るs-692)。日常スタックとは別プロジェクトで、WSL シェルや証明書の手動インストールは不要。
+
 ### 任意: WSL2（Ubuntu 26.04 LTS）
 
 Linux 寄りのシェル／CI 再現が欲しいときの代替。主軸ではない。

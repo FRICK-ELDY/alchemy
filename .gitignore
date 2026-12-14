@@ -58,6 +58,9 @@ assets-server/.env.prod
 /dist/
 /.run/
 
+# Web Guest room runtime (wasm-bindgen --target web)
+/client/web-guest/static/public/room-runtime/
+
 # Ad-hoc local debug captures (never commit)
 /*.log
 

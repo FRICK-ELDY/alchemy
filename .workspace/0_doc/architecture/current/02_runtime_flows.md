@@ -92,6 +92,14 @@ flowchart TB
 
 ---
 
+## Windows ローカルの実 Host ↔ Web Guest（s-692）
+
+Client は既存の HostSupervisor で Windows 上の `host-server` を起動する。専用起動では Client の設定ディレクトリと OS 資格情報ストアのサービス名を日常用から分離する。Client と Host は専用 Compose の World/Auth 等の HTTP API と Zenoh mTLS に接続する。ブラウザは World の同一 Origin でシェル・開発用ログイン・Guest `/tokens`・JWKS を使い、発行された WT endpoint に接続する。
+
+Gateway は ticket を検証し、Relay Agent 発行の guest mTLS で同じ Zenoh に入る。ブラウザの Manifest/Snapshot query と入力は実 Host に届く。戻る Snapshot/Frame をブラウザが検証し、Host が返した入力 sequence の ACK とポーズを描画に使う。処理の権威は Host のまま。詳細は [relay](08_relay.md) と [信頼境界](../trust-boundary.md#web-guest--webtransport-gateway設計方針)。
+
+---
+
 ## 音声パス（x0149〜x0154）
 
 クライアント間の音声は Relay 経由、通報はクライアントから world への HTTPS。[音声通話・当事者通報の実行時経路](flows/voice-safety.md)に詳細を置く。

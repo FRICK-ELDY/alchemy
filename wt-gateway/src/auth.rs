@@ -341,9 +341,8 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
 
     /// Post-auth control Stream: lease renew (x015d). Other kinds stay Pending (HB etc.).
     fn on_authenticated_control(&mut self, conn: ConnectionId) -> AuthOutcome {
-        use alchemy_protocol::space_transport::{
-            decode_space_frame, MAX_SPACE_PAYLOAD_BYTES, SPACE_FRAME_HEADER_BYTES,
-        };
+        use alchemy_protocol::space_transport::{decode_space_frame, guest_control_frame_prefix};
+        use alchemy_protocol::wt_control::FrameError;
         use alchemy_protocol::wt_lease::KIND_LEASE_RENEW;
 
         loop {
@@ -353,33 +352,15 @@ impl<V: TicketVerifier, A: AllocateClient> AuthGateway<V, A> {
             if state.phase != Phase::Authenticated {
                 return AuthOutcome::Close(WtCloseCode::AuthFailed);
             }
-            if state.control_buf.len() > SPACE_FRAME_HEADER_BYTES + MAX_SPACE_PAYLOAD_BYTES {
-                return self.close_conn(conn, WtCloseCode::FrameTooLarge);
-            }
-            if state.control_buf.len() < SPACE_FRAME_HEADER_BYTES {
-                return AuthOutcome::Pending;
-            }
-            let kind = u16::from_be_bytes([state.control_buf[0], state.control_buf[1]]);
-            let len = u32::from_be_bytes([
-                state.control_buf[2],
-                state.control_buf[3],
-                state.control_buf[4],
-                state.control_buf[5],
-            ]) as usize;
-            if len > MAX_SPACE_PAYLOAD_BYTES {
-                return self.close_conn(conn, WtCloseCode::FrameTooLarge);
-            }
-            let total = SPACE_FRAME_HEADER_BYTES + len;
-            if state.control_buf.len() < total {
-                return AuthOutcome::Pending;
-            }
+            let total = match guest_control_frame_prefix(&state.control_buf) {
+                Ok(frame) => frame.len(),
+                Err(FrameError::Truncated) => return AuthOutcome::Pending,
+                Err(e) => return self.close_conn(conn, e.close_code()),
+            };
             let frame: Vec<u8> = state.control_buf.drain(..total).collect();
-            let Ok((frame_kind, payload)) = decode_space_frame(&frame) else {
+            let Ok((kind, payload)) = decode_space_frame(&frame) else {
                 return self.close_conn(conn, WtCloseCode::LeaseDenied);
             };
-            if frame_kind != kind {
-                return self.close_conn(conn, WtCloseCode::LeaseDenied);
-            }
             if kind != KIND_LEASE_RENEW {
                 // HB / leave / version — not handled here; consume and continue.
                 self.metrics.incr("control_ignored");

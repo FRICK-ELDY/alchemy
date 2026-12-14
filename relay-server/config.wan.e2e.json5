@@ -105,6 +105,15 @@
           "alchemy/dev/room/*/*/sim_state",
         ],
       },
+      // Guest ingress query and egress reply are already in the guest sim rules.
+      // Allow only the matching router → Host query on the exact manifest key family.
+      {
+        id: "host-egress-manifest-query",
+        permission: "allow",
+        flows: ["egress"],
+        messages: ["query"],
+        key_exprs: ["alchemy/dev/room/*/*/manifest"],
+      },
       // Router → host: subscriber interest (x0067 exp C). Trace showed
       // alchemy-host unauthorized to Declare Subscriber (egress) on …/manifest.
       {
@@ -232,6 +241,7 @@
           "host-put-sim",
           "host-sub-input",
           "host-egress-input",
+          "host-egress-manifest-query",
           "host-egress-declare",
           "audio-peer",
         ],

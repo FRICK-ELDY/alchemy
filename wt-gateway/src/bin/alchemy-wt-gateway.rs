@@ -25,7 +25,6 @@ fn is_loopback(addr: SocketAddr) -> bool {
     }
 }
 
-use alchemy_protocol::space_transport::PathLimits;
 use alchemy_protocol::wt_control::WT_PROTOCOL_PIN;
 use alchemy_wt_gateway::{
     accept_if_allowed, base64url_nopad, drive_connection, revoke_listen_config_from_env,
@@ -80,8 +79,10 @@ async fn main() {
 
     let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"])
         .unwrap_or_else(|e| fail(format!("self-signed identity: {e}")));
-    let digest = identity.certificate_chain().as_slice()[0].hash();
+    let cert = &identity.certificate_chain().as_slice()[0];
+    let digest = cert.hash();
     let certhash = base64url_nopad(digest.as_ref());
+    let health_cert = std::env::var_os("ALCHEMY_WT_CERT_FILE").map(|path| (path, cert.to_pem()));
 
     let server_config = ServerConfig::builder()
         .with_bind_address(bind)
@@ -141,6 +142,10 @@ async fn main() {
     eprintln!("origins:       {origins_raw}");
     eprintln!("protocols:     {WT_PROTOCOL_PIN}");
     eprintln!("certhash:      {certhash}");
+    if let Some((path, pem)) = health_cert {
+        std::fs::write(path, pem)
+            .unwrap_or_else(|e| fail(format!("write ALCHEMY_WT_CERT_FILE: {e}")));
+    }
     if let Ok(path) = std::env::var("ALCHEMY_WT_CERTHASH_FILE") {
         if let Err(e) = std::fs::write(&path, &certhash) {
             fail(format!("write ALCHEMY_WT_CERTHASH_FILE: {e}"));
@@ -175,15 +180,8 @@ async fn main() {
                 }
             };
             let on_bus = zenoh_bus_factory(zenoh);
-            let result = drive_connection(
-                Arc::clone(&gw),
-                conn_id,
-                connection,
-                PathLimits::default(),
-                cancels,
-                on_bus,
-            )
-            .await;
+            let result =
+                drive_connection(Arc::clone(&gw), conn_id, connection, cancels, on_bus).await;
             eprintln!("session {conn_id:?} ended: {result:?}");
         });
     }

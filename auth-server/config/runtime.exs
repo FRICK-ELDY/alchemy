@@ -119,6 +119,14 @@ if config_env() != :test and System.get_env("DATABASE_URL") do
          )
 end
 
+# Issue #692: isolate the dev Auth signer from keys copied into the image and
+# keep submitted login values out of the dev route/SQL parameter logs.
+if config_env() == :dev and System.get_env("AUTH_DEV_GUEST_ROOM") == "true" do
+  config :auth, jwt_private_key_path: "/var/lib/alchemy/jwt_private.pem"
+  config :auth, Auth.Repo, log: false
+  config :phoenix, :filter_parameters, ~w(identifier password token secret)
+end
+
 if config_env() != :test and System.get_env("BIND_ALL") in ~w(true 1) do
   config :auth, AuthWeb.Endpoint,
     http: [

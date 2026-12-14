@@ -1,4 +1,4 @@
-//! x0161: Host frame put → Guest [`ZenohRoomBus`] subscribe → [`NarrowJoinBridge`] drain.
+//! WAN ACL smoke: Host frame push and Guest cold-join Manifest query.
 //!
 //! Env (all required):
 //! - `ZENOH_CONNECT` — e.g. `tls/127.0.0.1:7547`
@@ -15,8 +15,13 @@ use std::env;
 use std::thread;
 use std::time::Duration;
 
-use alchemy_protocol::space_transport::{frame_bus_key, PathLimits};
-use alchemy_wt_gateway::{open_client_mtls, NarrowJoinBridge, ZenohRoomBus, KIND_FRAME_DELTA};
+use alchemy_protocol::space_transport::{
+    decode_space_frame, encode_space_frame, frame_bus_key, manifest_bus_key, PathLimits,
+    KIND_FRAME_DELTA, KIND_MANIFEST_QUERY,
+};
+use alchemy_wt_gateway::{
+    open_client_mtls, BridgeEvent, BridgeOutcome, NarrowJoinBridge, ZenohRoomBus,
+};
 use zenoh::Wait;
 
 fn require(name: &str) -> String {
@@ -42,6 +47,8 @@ fn main() {
 
     let frame_key = frame_bus_key(&prefix);
     let payload = b"x0161-zenoh-push-frame";
+    let manifest_key = manifest_bus_key(&prefix);
+    let manifest_payload = b"s692-host-manifest";
 
     let open_deadline = std::time::Instant::now() + Duration::from_secs(30);
     let guest = loop {
@@ -79,6 +86,18 @@ fn main() {
             }
         }
     };
+    let _manifest_queryable = host
+        .declare_queryable(&manifest_key)
+        .callback({
+            let key = manifest_key.clone();
+            move |query| {
+                if let Err(e) = query.reply(&key, manifest_payload.as_slice()).wait() {
+                    eprintln!("host manifest reply failed: {e}");
+                }
+            }
+        })
+        .wait()
+        .expect("host manifest queryable");
     host.put(&frame_key, payload.to_vec())
         .wait()
         .unwrap_or_else(|e| {
@@ -87,7 +106,7 @@ fn main() {
         });
 
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
+    'wait_frame: loop {
         for out in bridge.drain_frame_outbound() {
             match out {
                 alchemy_wt_gateway::BridgeOutcome::DatagramEcho { data }
@@ -98,7 +117,7 @@ fn main() {
                     let body = &data[6..];
                     if kind == KIND_FRAME_DELTA && body == payload {
                         println!("ok: host put → guest KIND_FRAME_DELTA");
-                        return;
+                        break 'wait_frame;
                     }
                 }
                 _ => {}
@@ -109,5 +128,19 @@ fn main() {
             std::process::exit(1);
         }
         thread::sleep(Duration::from_millis(20));
+    }
+
+    let data = encode_space_frame(KIND_MANIFEST_QUERY, b"").expect("empty manifest request");
+    let outcome = bridge.handle(BridgeEvent::StreamData { stream_id: 1, data });
+    match outcome {
+        BridgeOutcome::ControlEcho { data }
+            if decode_space_frame(&data) == Ok((KIND_MANIFEST_QUERY, manifest_payload)) =>
+        {
+            println!("ok: guest manifest query → host reply → guest KIND_MANIFEST_QUERY");
+        }
+        other => {
+            eprintln!("manifest query did not round-trip via WAN ACL: {other:?}");
+            std::process::exit(1);
+        }
     }
 }

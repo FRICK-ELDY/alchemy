@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alchemy_protocol::space_transport::{
     decode_space_frame, encode_space_frame, frame_bus_key, KIND_FRAME_DELTA, KIND_INPUT,
+    KIND_JOIN_READY,
 };
 use alchemy_protocol::wire_crypto::{generate_signing_key, public_key_bytes};
 use alchemy_protocol::wt_control::{encode_auth_ticket_frame, WtCloseCode, WT_PROTOCOL_PIN};
@@ -158,7 +159,7 @@ async fn main() {
         }
     };
 
-    let (mut send, _recv) = match conn.open_bi().await {
+    let (mut send, mut recv) = match conn.open_bi().await {
         Ok(f) => match f.await {
             Ok(pair) => pair,
             Err(e) => {
@@ -195,6 +196,15 @@ async fn main() {
             }
         }
     }
+
+    let ready = tokio::time::timeout(
+        Duration::from_secs(8),
+        alchemy_wt_gateway::read_space_frame(&mut recv),
+    )
+    .await
+    .expect("join-ready timeout")
+    .expect("join-ready read");
+    assert_eq!(ready, (KIND_JOIN_READY, Vec::new()));
 
     let intent = encode_space_frame(KIND_INPUT, b"x0166-intent").unwrap();
     if let Err(e) = conn.send_datagram(intent) {

@@ -19,7 +19,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use alchemy_protocol::space_transport::{frame_bus_key, snapshot_bus_key, PathLimits};
+use alchemy_protocol::space_transport::{frame_bus_key, snapshot_bus_key};
 use alchemy_protocol::wt_control::WT_PROTOCOL_PIN;
 use alchemy_wt_gateway::{
     accept_if_allowed, base64url_nopad, drive_connection, revoke_listen_config_from_env,
@@ -252,20 +252,14 @@ async fn main() {
                 }
             });
 
-            let result = drive_connection(
-                Arc::clone(&gw),
-                conn_id,
-                connection,
-                PathLimits::default(),
-                cancels,
-                move |ctx| {
+            let result =
+                drive_connection(Arc::clone(&gw), conn_id, connection, cancels, move |ctx| {
                     let bus = InMemoryRoomBus::new(ctx.allowed_prefix);
                     seed_bus(&bus);
                     *bus_slot.lock().expect("bus slot") = Some(bus.clone());
                     Ok(bus)
-                },
-            )
-            .await;
+                })
+                .await;
             eprintln!("session {conn_id:?} ended: {result:?}");
         });
     }

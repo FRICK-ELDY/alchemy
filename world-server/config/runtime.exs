@@ -59,6 +59,10 @@ case System.get_env("WEB_GUEST_STATIC_DIR") do
     end
 end
 
+# Issue #692: opt in only in Mix dev; the destination is fixed in the plug.
+config :world,
+  dev_guest_login: config_env() == :dev and System.get_env("WORLD_DEV_GUEST_LOGIN") == "true"
+
 # x0155: WebTransport Gateway URI (`aud` / `wt_endpoint`). test ignores shell leftovers.
 # Track TTL/renewable locally — `config/2` is applied after this file, so Application.get_env
 # would still see compile-time defaults mid-file.

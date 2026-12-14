@@ -38,6 +38,10 @@
   font-size: 0.9rem;
 }
 
+#s0-panel label[hidden] {
+  display: none;
+}
+
 #s0-panel input {
   display: block;
   width: 100%;
@@ -47,4 +51,11 @@
 
 #s0-join {
   margin-top: 0.75rem;
+}
+
+#room-view {
+  display: block;
+  width: min(100%, 640px);
+  height: auto;
+  border: 1px solid #444;
 }

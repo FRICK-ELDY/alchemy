@@ -318,6 +318,87 @@
       "observed": "datagram",
       "expect": "reject",
       "reason": "carriage_mismatch"
+    },
+    {
+      "id": "manifest_query_on_control",
+      "kind": 24,
+      "payload_len": 0,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "manifest_reply_above_legacy_ceiling",
+      "kind": 24,
+      "payload_len": 1048616,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "manifest_query_rejected_on_datagram",
+      "kind": 24,
+      "payload_len": 0,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "input_bind_above_datagram_ceiling",
+      "kind": 25,
+      "payload_len": 32808,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "input_bind_rejected_on_datagram",
+      "kind": 25,
+      "payload_len": 60,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "join_ready_on_control",
+      "kind": 26,
+      "payload_len": 0,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "accept",
+      "carriage": "control_stream"
+    },
+    {
+      "id": "join_ready_rejected_on_datagram",
+      "kind": 26,
+      "payload_len": 0,
+      "max_datagram": 1200,
+      "observed": "datagram",
+      "expect": "reject",
+      "reason": "carriage_mismatch"
+    },
+    {
+      "id": "sealed_frame_at_native_ceiling_on_uni",
+      "kind": 18,
+      "payload_len": 262184,
+      "max_datagram": 1200,
+      "observed": "uni_stream",
+      "expect": "accept",
+      "carriage": "uni_stream"
+    },
+    {
+      "id": "sealed_snapshot_at_native_ceiling_on_control",
+      "kind": 21,
+      "payload_len": 262184,
+      "max_datagram": 1200,
+      "observed": "control_stream",
+      "expect": "accept",
+      "carriage": "control_stream"
     }
   ]
 }
