@@ -21,7 +21,7 @@
 | 5 | Shift + スクロールで掴み／照準アイテムの大きさ変更 | [s-696](../slices/world-editing/s-696-desktop-shift-scroll-item-scale.md) |
 | 6 | VR 両手 Grab で広げると大きく・縮めると小さく | [s-697](../slices/world-editing/s-697-xr-bimanual-grab-scale.md) |
 | 7 | Ctrl + スクロールで自身の大きさ変更 | [s-699](../slices/world-editing/s-699-desktop-ctrl-scroll-self-scale.md) |
-| 8 | Context に Scale トグル。ON 中は両手 Grab で拡縮 | [s-698](../slices/world-editing/s-698-context-scale-mode-toggle.md) |
+| 8 | Context に Scale トグル。ON かつ空両手で自身拡縮（Resonite 風） | [s-698](../slices/world-editing/s-698-context-scale-mode-toggle.md) |
 | 9 | F5 で POV 切替 | [s-700](../slices/world-editing/s-700-desktop-pov-f5-toggle.md) |
 | 10 | Resonite 風ツールチップ。Dev から Inspector | [s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md) |
 
@@ -59,13 +59,14 @@ flowchart TB
   feel --> A["s-694 Desktop locomotion<br/>視線 WASD + Sprint + ½"]
   feel --> B["s-695 Desktop Grab<br/>RMB のみ"]
   feel --> C["s-696 Desktop item Scale<br/>Shift+scroll"]
-  feel --> D["s-697 VR bimanual<br/>Grab Scale"]
-  D --> E["s-698 Context Scale<br/>mode トグル"]
+  feel --> D["s-697 VR bimanual<br/>object Grab Scale"]
+  feel --> E["s-698 Context Scale<br/>user mode Resonite"]
   feel --> F["s-699 Self Scale<br/>Ctrl+scroll"]
   feel --> G["s-700 POV F5"]
   feel --> H["s-701 Dev Tool tip<br/>+ Open Inspector"]
   B -.->|"Grab 保持契約を共有"| C
-  D -.->|"両手権威"| E
+  E -.->|"Desktop 実ジェスチャ"| F
+  D -.->|"Grab 中は user scale 抑止"| E
 ```
 
 | 波 | スライス | 目的 | 依存 |
@@ -74,8 +75,8 @@ flowchart TB
 | **B 掴み** | [s-695](../slices/world-editing/s-695-desktop-rmb-only-grab.md) | 誤掴み・LMB 競合の解消 | —（A と並行可） |
 | **C 物の大きさ** | [s-696](../slices/world-editing/s-696-desktop-shift-scroll-item-scale.md) | 掴み中のアイテム拡縮 | s-695 推奨 |
 | **D VR 拡縮** | [s-697](../slices/world-editing/s-697-xr-bimanual-grab-scale.md) | VR で物を伸ばして大きく | 既存 `two_hand` / Grab 権威 |
-| **E モード** | [s-698](../slices/world-editing/s-698-context-scale-mode-toggle.md) | ON のときだけ両手拡縮 | **s-697** |
-| **F 自身** | [s-699](../slices/world-editing/s-699-desktop-ctrl-scroll-self-scale.md) | 自分の大きさ | —（C と並行可） |
+| **E モード** | [s-698](../slices/world-editing/s-698-context-scale-mode-toggle.md) | Context Scale＝自身（空両手） | —（s-697 と並存・Grab 中排他） |
+| **F 自身** | [s-699](../slices/world-editing/s-699-desktop-ctrl-scroll-self-scale.md) | Desktop Ctrl+ホイール | —（C と並行可） |
 | **G 視点** | [s-700](../slices/world-editing/s-700-desktop-pov-f5-toggle.md) | 一人称 ↔ 三人称相当 | — |
 | **H ツール** | [s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md) | 先端選択 → Inspector | 既存 Spatial Lens Inspector |
 
@@ -89,7 +90,7 @@ flowchart TB
 | [s-695](../slices/world-editing/s-695-desktop-rmb-only-grab.md) | `desktop-rmb-only-grab` | `desktop` Grab 武装・HUD／README |
 | [s-696](../slices/world-editing/s-696-desktop-shift-scroll-item-scale.md) | `desktop-shift-scroll-item-scale` | Desktop ホイール分岐・Scale scrub/Commit |
 | [s-697](../slices/world-editing/s-697-xr-bimanual-grab-scale.md) | `xr-bimanual-grab-scale` | XR Grab 両手距離 → Scale・host 権威 |
-| [s-698](../slices/world-editing/s-698-context-scale-mode-toggle.md) | `context-scale-mode-toggle` | `context_radial` + XR 両手 Scale ゲート |
+| [s-698](../slices/world-editing/s-698-context-scale-mode-toggle.md) | `context-scale-mode-toggle` | `context_radial` Scale トグル + XR 空両手 UserRoot Scale |
 | [s-699](../slices/world-editing/s-699-desktop-ctrl-scroll-self-scale.md) | `desktop-ctrl-scroll-self-scale` | UserRoot／自身 Scale 入力 |
 | [s-700](../slices/world-editing/s-700-desktop-pov-f5-toggle.md) | `desktop-pov-f5-toggle` | カメラ POV 切替 |
 | [s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md) | `dev-tool-tip-open-inspector` | ツール装備・先端ヒット・Inspector 起動 |

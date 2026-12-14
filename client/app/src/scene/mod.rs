@@ -811,6 +811,10 @@ pub struct SharedState {
     /// Lock-free Release/Acquire hint for whether a local Grab hold is active (#558; skips
     /// `WorldView::entity_holders` clone and `owned_prediction` lock on non-grab frames).
     pub has_held_grab: AtomicBool,
+    /// Context Scale mode: empty-hand XR two-hand → UserRoot self scale (s-698 · Resonite-style).
+    pub scale_mode: AtomicBool,
+    /// Client-local UserRoot uniform scale multiplier (default 1.0 · s-698). Display / eye only.
+    pub user_scale_uniform: Mutex<f32>,
     /// Grab-agnostic pending local ops + Release/Acquire emptiness gate (x00e6).
     /// Display only; never mutates Published / EpochSnapshotPair.
     /// Sole mutation API: [`crate::pending_local_ops::PendingLocalGate`] methods.
@@ -1586,12 +1590,46 @@ impl SharedState {
     }
 
     fn compute_user_root_pose_for(&self, id: u32) -> EntityPose {
+        // s-698: `user_scale_uniform` → floor_model / desktop_view_proj / locomotion only
+        // (not baked into sx — avoids double-apply with view compression).
         let wire = self.user_root_wire_pose_for(id);
         self.epoch
             .with_display_frame(std::time::Instant::now(), |frame| {
                 resolve_user_root_display_pose(id, wire, Some(frame))
             })
             .unwrap_or_else(|| resolve_user_root_display_pose(id, wire, None))
+    }
+
+    /// Read Context Scale mode (s-698).
+    #[inline]
+    pub fn scale_mode(&self) -> bool {
+        self.scale_mode.load(Ordering::Relaxed)
+    }
+
+    /// Toggle Context Scale mode; returns the new value (s-698).
+    pub fn toggle_scale_mode(&self) -> bool {
+        // `fetch_xor(true)` flips; return value is the previous bit → invert for "new".
+        !self.scale_mode.fetch_xor(true, Ordering::Relaxed)
+    }
+
+    /// Set client-local UserRoot uniform scale (s-698). View/floor/loco read this directly.
+    pub fn set_user_scale_uniform(&self, uniform: f32) {
+        if !uniform.is_finite() || uniform <= 0.0 {
+            return;
+        }
+        let clamped = uniform.clamp(crate::gizmo::GIZMO_SCALE_MIN, crate::gizmo::GIZMO_SCALE_MAX);
+        if let Ok(mut slot) = self.user_scale_uniform.lock() {
+            *slot = clamped;
+        }
+    }
+
+    /// Current client-local UserRoot uniform scale (s-698).
+    pub fn user_scale_uniform(&self) -> f32 {
+        self.user_scale_uniform
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(1.0)
+            .clamp(crate::gizmo::GIZMO_SCALE_MIN, crate::gizmo::GIZMO_SCALE_MAX)
     }
 
     /// Grabbable boxes with display TRS (hit aligned to draw; owned Grab uses prediction).
@@ -2308,6 +2346,10 @@ impl SharedState {
 
     pub fn leave_room_local(&self) {
         self.set_local_user_root(LOCAL_USER_ROOT_UNSET);
+        self.scale_mode.store(false, Ordering::Relaxed);
+        if let Ok(mut u) = self.user_scale_uniform.lock() {
+            *u = 1.0;
+        }
         self.last_intent_seq.store(0, Ordering::Release);
         self.last_acked_intent_seq
             .store(ACKED_INTENT_SEQ_UNSET, Ordering::Release);

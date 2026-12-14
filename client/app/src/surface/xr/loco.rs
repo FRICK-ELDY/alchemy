@@ -79,10 +79,21 @@ pub fn intent_from_sticks(
     apply_max_speed_scale(combine_hands(l, r), max_speed, default_speed)
 }
 
-/// Floor is drawn as `R(yaw) * (world - user_root)`. Intent must use the inverse so that
-/// pushing the stick along the controller in the headset moves that way on the floor.
-pub fn stage_move_to_world(stage_move: Vec3, view_yaw_rad: f32) -> Vec3 {
-    Quat::from_rotation_y(-view_yaw_rad) * stage_move
+/// Host / client move Intent magnitude ceiling after user-scale (same ball as
+/// [`MAX_MOVE_FROM_HANDS`] / host-server `MAX_MOVE_MAGNITUDE`).
+pub const USER_SCALE_MOVE_CAP: f32 = MAX_MOVE_FROM_HANDS;
+
+/// Floor is `S(1/user_scale) * R(yaw) * (world - user_root)` (s-698). Intent uses the
+/// inverse linear map so stick motion matches laser/`floor_model.inverse()` world deltas,
+/// then clamps to [`USER_SCALE_MOVE_CAP`] (visual scale may exceed this ratio).
+pub fn stage_move_to_world(stage_move: Vec3, view_yaw_rad: f32, user_scale: f32) -> Vec3 {
+    let s = if user_scale.is_finite() && user_scale > 0.0 {
+        user_scale
+    } else {
+        1.0
+    };
+    let v = Quat::from_rotation_y(-view_yaw_rad) * stage_move * s;
+    clamp_len(v, USER_SCALE_MOVE_CAP)
 }
 
 #[cfg(test)]
@@ -208,15 +219,25 @@ mod tests {
     #[test]
     fn stage_to_world_inverse_matches_floor_yaw() {
         let stage = Vec3::NEG_Z;
-        let world = stage_move_to_world(stage, std::f32::consts::PI);
+        let world = stage_move_to_world(stage, std::f32::consts::PI, 1.0);
         assert!(
             (world.z - 1.0).abs() < 1e-4 && world.x.abs() < 1e-4,
             "expected +Z after 180°, got {world:?}"
         );
-        let world90 = stage_move_to_world(stage, std::f32::consts::FRAC_PI_2);
+        let world90 = stage_move_to_world(stage, std::f32::consts::FRAC_PI_2, 1.0);
         assert!(
             (world90.x - 1.0).abs() < 1e-4 && world90.z.abs() < 1e-4,
             "expected +X after +90° yaw, got {world90:?}"
+        );
+        let world_scaled = stage_move_to_world(stage, 0.0, 2.0);
+        assert!(
+            (world_scaled.z + 2.0).abs() < 1e-4,
+            "user_scale 2× must double world stick delta, got {world_scaled:?}"
+        );
+        let capped = stage_move_to_world(stage, 0.0, 10.0);
+        assert!(
+            (capped.length() - USER_SCALE_MOVE_CAP).abs() < 1e-4,
+            "Intent must saturate at host move cap, got {capped:?}"
         );
     }
 }

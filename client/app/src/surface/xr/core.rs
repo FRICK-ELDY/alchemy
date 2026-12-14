@@ -382,6 +382,55 @@ pub fn xr_bimanual_uniform_scale_from_hand_dist(
     }
 }
 
+/// True when Context Scale mode may drive empty-hand UserRoot self scale (s-698).
+/// Object Grab (`held_grab`) wins: s-697 bimanual object Scale takes priority.
+#[inline]
+pub fn xr_user_scale_gate(scale_mode: bool, held_grab_active: bool, both_grips: bool) -> bool {
+    scale_mode && !held_grab_active && both_grips
+}
+
+/// Client-local UserRoot uniform from hand-distance ratio (s-698 · Resonite-style).
+///
+/// Same distance floor / mul clamp family as [`xr_bimanual_uniform_scale_from_hand_dist`],
+/// but a single scalar clamped to [`crate::gizmo::GIZMO_SCALE_MIN`]..[`GIZMO_SCALE_MAX`].
+pub fn xr_user_scale_uniform_from_hand_dist(
+    base_uniform: f32,
+    start_dist: f32,
+    current_dist: f32,
+) -> f32 {
+    use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+    if !base_uniform.is_finite()
+        || base_uniform <= 0.0
+        || !start_dist.is_finite()
+        || !current_dist.is_finite()
+        || start_dist < XR_BIMANUAL_MIN_HAND_DIST
+        || current_dist <= 0.0
+    {
+        return base_uniform.clamp(GIZMO_SCALE_MIN, GIZMO_SCALE_MAX);
+    }
+    let mul = (current_dist / start_dist).clamp(0.05, 20.0);
+    (base_uniform * mul).clamp(GIZMO_SCALE_MIN, GIZMO_SCALE_MAX)
+}
+
+/// World→stage floor model with client-local user scale (s-698).
+///
+/// `user_scale > 1` (user larger) compresses world into stage so the environment
+/// appears smaller; physical hand motion maps to larger world deltas via inverse.
+pub fn xr_floor_model_from_user_root(user_root_xyz: Vec3, view_yaw: f32, user_scale: f32) -> Mat4 {
+    let yaw_q = Quat::from_rotation_y(view_yaw);
+    let s = if user_scale.is_finite() && user_scale > 0.0 {
+        user_scale
+    } else {
+        1.0
+    };
+    let inv_s = 1.0 / s;
+    Mat4::from_scale_rotation_translation(
+        Vec3::splat(inv_s),
+        yaw_q,
+        yaw_q * (-user_root_xyz) * inv_s,
+    )
+}
+
 /// Build `SCALE_*` commit entries for XR Grab release (mirrors Desktop s-696).
 fn xr_grab_release_scale_commit_entries(
     start_scale: [f64; 3],
@@ -857,6 +906,10 @@ pub struct XrFrameCore {
     lens_kb_hit_active: bool,
     /// Throttle XR world-grab bimanual Scale scrub puts (same floor as Gizmo · s-697).
     last_grab_scale_scrub: Option<Instant>,
+    /// Empty-hand user scale: hand distance when gesture began (s-698).
+    user_scale_start_dist: Option<f32>,
+    /// UserRoot uniform at user-scale gesture begin (s-698).
+    user_scale_base: f32,
     /// Set when Exit UiAction fires; outer session should request_exit.
     pub exit_requested: bool,
 }
@@ -933,6 +986,8 @@ impl XrFrameCore {
             lens_kb_primary_was_down: false,
             lens_kb_hit_active: false,
             last_grab_scale_scrub: None,
+            user_scale_start_dist: None,
+            user_scale_base: 1.0,
             exit_requested: false,
         }
     }
@@ -1053,7 +1108,12 @@ impl XrFrameCore {
 
     /// Computes this frame's locomotion `MoveIntent` and advances `self.view_yaw`
     /// using the already-resolved `ui.state.open`, `held_grab`, and `context_radial.open`.
-    fn compute_locomotion_intent(&mut self, input: &XrInputSample, dt: f32) -> MoveIntent {
+    fn compute_locomotion_intent(
+        &mut self,
+        input: &XrInputSample,
+        dt: f32,
+        user_scale: f32,
+    ) -> MoveIntent {
         let left_ori = input.aim[0].map(|(_, o)| o).unwrap_or(Quat::IDENTITY);
         let right_ori = input.aim[1].map(|(_, o)| o).unwrap_or(Quat::IDENTITY);
         let dash_open = self.ui.state.open;
@@ -1087,7 +1147,7 @@ impl XrFrameCore {
                 DEFAULT_MOVE_SPEED,
                 STICK_DEADZONE,
             );
-            let v = stage_move_to_world(stage_move, self.view_yaw);
+            let v = stage_move_to_world(stage_move, self.view_yaw, user_scale);
             intent.move_x = v.x;
             intent.move_y = v.y;
             intent.move_z = v.z;
@@ -1097,7 +1157,7 @@ impl XrFrameCore {
 
     /// Writes `MoveIntent` from thumbsticks + aim pose (or suppresses when Dash is open).
     pub fn apply_locomotion(&mut self, input: &XrInputSample, dt: f32, shared: &SharedState) {
-        let intent = self.compute_locomotion_intent(input, dt);
+        let intent = self.compute_locomotion_intent(input, dt, shared.user_scale_uniform());
         if let Ok(mut slot) = shared.intent.lock() {
             *slot = intent;
         }
@@ -1230,12 +1290,9 @@ impl XrFrameCore {
         let box_defs = shared.box_defs_snapshot();
         shared.begin_display_frame();
         let user_root = shared.user_root_pose();
+        let user_root_xyz = Vec3::new(user_root.x, user_root.y, user_root.z);
         let make_floor_model = |view_yaw: f32| {
-            let yaw_q = Quat::from_rotation_y(view_yaw);
-            Mat4::from_rotation_translation(
-                yaw_q,
-                yaw_q * Vec3::new(-user_root.x, -user_root.y, -user_root.z),
-            )
+            xr_floor_model_from_user_root(user_root_xyz, view_yaw, shared.user_scale_uniform())
         };
         let pick_floor_model = make_floor_model(self.view_yaw);
         let (grabbable_boxes, _) = shared.grabbable_display_poses();
@@ -1558,7 +1615,7 @@ impl XrFrameCore {
         // masking matches the current frame with zero 1-frame lag or dual-action conflict (#562).
         let pre_loco_yaw = self.view_yaw;
         self.apply_locomotion(input, dt, shared);
-        let floor_model = make_floor_model(self.view_yaw);
+        let mut floor_model = make_floor_model(self.view_yaw);
         if self.view_yaw.to_bits() != pre_loco_yaw.to_bits()
             && !self.ui.state.open
             && !self.context_radial.open
@@ -1693,6 +1750,44 @@ impl XrFrameCore {
                 }
             }
         }
+        // s-698: Context Scale ON + empty hands + both grips → UserRoot self scale.
+        // Yields to s-697 whenever `held_grab` is active (object bimanual wins).
+        // Hand distance is measured in stage space so the ratio is independent of floor scale.
+        let both_grips = self.grip_held[0] && self.grip_held[1];
+        let user_scale_ok =
+            xr_user_scale_gate(shared.scale_mode(), self.held_grab.is_some(), both_grips);
+        if user_scale_ok
+            && !self.ui.state.open
+            && !self.context_radial.open
+            && !resuming_from_yield
+            && !suppress_world_grab
+            && !lens_blocks_world
+        {
+            if let (Some((lp, _)), Some((rp, _))) = (smooth_left, smooth_right) {
+                let dist = (lp - rp).length();
+                if self.user_scale_start_dist.is_none()
+                    && dist.is_finite()
+                    && dist >= XR_BIMANUAL_MIN_HAND_DIST
+                {
+                    self.user_scale_start_dist = Some(dist);
+                    self.user_scale_base = shared.user_scale_uniform();
+                }
+                if let Some(start_dist) = self.user_scale_start_dist {
+                    let next = xr_user_scale_uniform_from_hand_dist(
+                        self.user_scale_base,
+                        start_dist,
+                        dist,
+                    );
+                    if (next - shared.user_scale_uniform()).abs() > f32::EPSILON {
+                        shared.set_user_scale_uniform(next);
+                        // Same-frame draw uses refreshed floor; early-frame pick converges next tick.
+                        floor_model = make_floor_model(self.view_yaw);
+                    }
+                }
+            }
+        } else {
+            self.user_scale_start_dist = None;
+        }
         if let Some((entity_id, tip, rot)) = held_intent {
             let pred = crate::owned_prediction::PredictionPose::xyz_quat(
                 tip.x, tip.y, tip.z, rot.x, rot.y, rot.z, rot.w,
@@ -1758,12 +1853,14 @@ impl XrFrameCore {
                 .lock()
                 .map(|s| (s.can_undo(), s.can_redo()))
                 .unwrap_or((false, false));
+            let scale_mode = shared.scale_mode.load(std::sync::atomic::Ordering::Relaxed);
             self.context_radial
                 .set_items(context_radial::build_items_with_history(
                     grab_save,
                     grab_duplicate,
                     can_undo,
                     can_redo,
+                    scale_mode,
                 ));
             if let Ok(mut st) = shared.undo_status.lock() {
                 if let Some(msg) = st.take() {
@@ -1848,6 +1945,23 @@ impl XrFrameCore {
                             q.push(crate::spatial_lens::undo_stack::UndoFlightKind::Redo);
                         }
                         self.context_radial.set_status("Redo queued");
+                    }
+                    ContextEvent::Fired(ContextItemId::Scale) => {
+                        let next = shared.toggle_scale_mode();
+                        self.context_radial.set_status(if next {
+                            "Scale mode ON (self)"
+                        } else {
+                            "Scale mode OFF"
+                        });
+                        // Same-frame ON/OFF label (set_items ran before tick_interaction).
+                        self.context_radial
+                            .set_items(context_radial::build_items_with_history(
+                                grab_save,
+                                grab_duplicate,
+                                can_undo,
+                                can_redo,
+                                next,
+                            ));
                     }
                     ContextEvent::Fired(ContextItemId::Inspector) => {
                         let frame = FrameViewPair::new(
@@ -3104,6 +3218,8 @@ mod tests {
             lens_kb_primary_was_down: false,
             lens_kb_hit_active: false,
             last_grab_scale_scrub: None,
+            user_scale_start_dist: None,
+            user_scale_base: 1.0,
             exit_requested: false,
         }
     }
@@ -3168,6 +3284,45 @@ mod tests {
             xr_bimanual_latch_update(false, true, 10, Some(11)),
             (false, true)
         );
+    }
+
+    #[test]
+    fn xr_user_scale_gate_requires_mode_empty_hands_both_grips() {
+        assert!(!xr_user_scale_gate(false, false, true));
+        assert!(!xr_user_scale_gate(true, true, true));
+        assert!(!xr_user_scale_gate(true, false, false));
+        assert!(xr_user_scale_gate(true, false, true));
+    }
+
+    #[test]
+    fn xr_user_scale_uniform_grows_shrinks_and_clamps() {
+        use crate::gizmo::{GIZMO_SCALE_MAX, GIZMO_SCALE_MIN};
+        assert!((xr_user_scale_uniform_from_hand_dist(1.0, 0.2, 0.4) - 2.0).abs() < 1e-5);
+        assert!((xr_user_scale_uniform_from_hand_dist(2.0, 0.4, 0.2) - 1.0).abs() < 1e-5);
+        assert!(
+            (xr_user_scale_uniform_from_hand_dist(50.0, 0.1, 10.0) - GIZMO_SCALE_MAX).abs() < 1e-5
+        );
+        assert!(
+            (xr_user_scale_uniform_from_hand_dist(0.05, 1.0, 0.01) - GIZMO_SCALE_MIN).abs() < 1e-5
+        );
+        assert!((xr_user_scale_uniform_from_hand_dist(1.0, 0.01, 0.5) - 1.0).abs() < 1e-5);
+        assert!((xr_user_scale_uniform_from_hand_dist(1.0, 0.2, f32::NAN) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn xr_floor_model_user_scale_compresses_world_into_stage() {
+        let root = Vec3::new(2.0, 0.0, -4.0);
+        let unscaled = xr_floor_model_from_user_root(root, 0.0, 1.0);
+        let scaled = xr_floor_model_from_user_root(root, 0.0, 2.0);
+        let world_pt = root + Vec3::new(0.0, 0.0, -2.0);
+        let stage_1 = unscaled.transform_point3(world_pt);
+        let stage_2 = scaled.transform_point3(world_pt);
+        assert!((stage_1 - Vec3::new(0.0, 0.0, -2.0)).length() < 1e-4);
+        // User 2× larger → same world offset is half as far in stage (world looks smaller).
+        assert!((stage_2 - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-4);
+        let inv = scaled.inverse();
+        let back = inv.transform_point3(Vec3::new(0.0, 0.0, -1.0));
+        assert!((back - world_pt).length() < 1e-4);
     }
 
     #[test]
@@ -3646,7 +3801,7 @@ mod tests {
                 DEFAULT_MOVE_SPEED,
                 STICK_DEADZONE,
             );
-            let v = stage_move_to_world(stage_move, core.view_yaw);
+            let v = stage_move_to_world(stage_move, core.view_yaw, 1.0);
             intent.move_x = v.x;
             intent.move_y = v.y;
             intent.move_z = v.z;
@@ -3677,7 +3832,7 @@ mod tests {
             DEFAULT_MOVE_SPEED,
             STICK_DEADZONE,
         );
-        let v = stage_move_to_world(stage_move, core.view_yaw);
+        let v = stage_move_to_world(stage_move, core.view_yaw, 1.0);
         assert!(
             v.length_squared() > 0.0,
             "forward stick should produce non-zero stage move"
@@ -3715,7 +3870,7 @@ mod tests {
         // Mirrors XrFrameCore::step order: grab state resolves before apply_locomotion.
         core.apply_grab_from_sample(&input, [None, Some(candidate)], false);
         assert!(core.held_grab.is_some());
-        let intent = core.compute_locomotion_intent(&input, 1.0 / 60.0);
+        let intent = core.compute_locomotion_intent(&input, 1.0 / 60.0, 1.0);
 
         assert_eq!(
             core.view_yaw, initial_yaw,

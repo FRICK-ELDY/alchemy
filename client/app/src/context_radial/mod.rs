@@ -45,6 +45,8 @@ pub enum ContextItemId {
     Undo,
     Redo,
     Inspector,
+    /// User-scale mode toggle (Resonite-style · s-698). Not object Scale.
+    Scale,
 }
 
 #[derive(Clone, Debug)]
@@ -248,6 +250,7 @@ impl ContextRadialState {
                         ContextItemId::Undo => "Nothing to Undo",
                         ContextItemId::Redo => "Nothing to Redo",
                         ContextItemId::Inspector => "Inspector unavailable",
+                        ContextItemId::Scale => "Scale mode unavailable",
                     };
                     self.set_status(msg);
                 }
@@ -300,8 +303,9 @@ pub fn build_items_with_history(
     grab_duplicate_enabled: Option<bool>,
     can_undo: bool,
     can_redo: bool,
+    scale_mode: bool,
 ) -> Vec<ContextItem> {
-    let mut items = Vec::with_capacity(5);
+    let mut items = Vec::with_capacity(6);
     if let Some(save_enabled) = grab_save_enabled {
         items.push(ContextItem {
             id: ContextItemId::Save,
@@ -335,6 +339,12 @@ pub fn build_items_with_history(
         label: "Inspector",
         enabled: true,
         close_on_press: true,
+    });
+    items.push(ContextItem {
+        id: ContextItemId::Scale,
+        label: if scale_mode { "Scale ON" } else { "Scale OFF" },
+        enabled: true,
+        close_on_press: false,
     });
     items
 }
@@ -736,9 +746,9 @@ mod tests {
         s.canvas_w = 960.0;
         s.canvas_h = 540.0;
         s.open = true;
-        // Not grabbing: 3 sectors (Save and Duplicate hidden; Undo = 0, Redo = 1, Inspector = 2).
-        s.set_items(build_items_with_history(None, None, true, false));
-        assert_eq!(s.items.len(), 3);
+        // Not grabbing: 4 sectors (Save/Duplicate hidden; Undo, Redo, Inspector, Scale).
+        s.set_items(build_items_with_history(None, None, true, false, false));
+        assert_eq!(s.items.len(), 4);
         assert!(s.items.iter().all(|it| it.id != ContextItemId::Save));
         assert!(s.items.iter().all(|it| it.id != ContextItemId::Duplicate));
         assert_eq!(s.items[0].id, ContextItemId::Undo);
@@ -747,9 +757,16 @@ mod tests {
         assert!(!s.items[1].enabled);
         assert_eq!(s.items[2].id, ContextItemId::Inspector);
         assert!(s.items[2].enabled);
+        assert_eq!(s.items[3].id, ContextItemId::Scale);
+        assert_eq!(s.items[3].label, "Scale OFF");
 
         // Press & release on sector 0 (Undo) fires Undo and keeps radial open for repeated steps.
-        s.set_pointer(480.0 + 120.0, 270.0);
+        // With 4 items: sector 0 center ≈ -45° (top-right); pure +X is sector 1 (Redo).
+        let undo_angle = (-45.0_f32).to_radians();
+        s.set_pointer(
+            480.0 + 120.0 * undo_angle.cos(),
+            270.0 + 120.0 * undo_angle.sin(),
+        );
         s.primary_down = true;
         assert_eq!(s.tick_interaction(), ContextEvent::None);
         s.primary_down = false;
@@ -759,8 +776,10 @@ mod tests {
         );
         assert!(s.open, "Undo must keep context radial open");
 
-        // Press & release on sector 2 (Inspector, left = 180°) fires Inspector and closes radial.
-        s.set_pointer(480.0 - 120.0, 270.0);
+        // Press & release on sector 2 (Inspector) fires Inspector and closes radial.
+        // With 4 items: sector 2 center ≈ 135° (bottom-left); left (-X) is sector 3 (Scale).
+        let angle = 135.0_f32.to_radians();
+        s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
         s.primary_down = true;
         assert_eq!(s.tick_interaction(), ContextEvent::None);
         s.primary_down = false;
@@ -772,28 +791,59 @@ mod tests {
     }
 
     #[test]
+    fn radial_menu_scale_toggle_label_reflects_mode() {
+        let off = build_items_with_history(None, None, false, false, false);
+        let on = build_items_with_history(None, None, false, false, true);
+        let scale_off = off.iter().find(|it| it.id == ContextItemId::Scale).unwrap();
+        let scale_on = on.iter().find(|it| it.id == ContextItemId::Scale).unwrap();
+        assert_eq!(scale_off.label, "Scale OFF");
+        assert_eq!(scale_on.label, "Scale ON");
+        assert!(!scale_off.close_on_press);
+    }
+
+    #[test]
+    fn radial_menu_scale_fires_toggle_and_stays_open() {
+        let mut s = ContextRadialState::default();
+        s.canvas_w = 960.0;
+        s.canvas_h = 540.0;
+        s.open = true;
+        s.set_items(build_items_with_history(None, None, false, false, false));
+        assert_eq!(s.items[3].id, ContextItemId::Scale);
+        // Sector 3 of 4: left (-X) → Scale; close_on_press false keeps radial open.
+        s.set_pointer(480.0 - 120.0, 270.0);
+        s.primary_down = true;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        s.primary_down = false;
+        assert_eq!(
+            s.tick_interaction(),
+            ContextEvent::Fired(ContextItemId::Scale)
+        );
+        assert!(s.open, "Scale toggle must keep context radial open");
+    }
+
+    #[test]
     fn radial_menu_shows_duplicate_only_while_grabbing_and_fires_when_enabled() {
         let mut s = ContextRadialState::default();
         s.canvas_w = 960.0;
         s.canvas_h = 540.0;
         s.open = true;
 
-        // While grabbing a box in Live: Save is disabled, Duplicate is enabled (5 sectors total).
+        // While grabbing a box in Live: Save disabled, Duplicate enabled (+ Scale · 6 sectors).
         s.set_items(build_items_with_history(
             Some(false),
             Some(true),
             false,
             false,
+            false,
         ));
-        assert_eq!(s.items.len(), 5);
+        assert_eq!(s.items.len(), 6);
         assert_eq!(s.items[0].id, ContextItemId::Save);
         assert!(!s.items[0].enabled);
         assert_eq!(s.items[1].id, ContextItemId::Duplicate);
         assert!(s.items[1].enabled);
 
-        // Sector 1 of 5 starts at -90° + 72° = -18° (center +18°, slightly below right).
-        let angle = 18.0_f32.to_radians();
-        s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
+        // Sector 1 of 6: center at 0° (right of ring).
+        s.set_pointer(480.0 + 120.0, 270.0);
         s.primary_down = true;
         assert_eq!(s.tick_interaction(), ContextEvent::None);
         s.primary_down = false;

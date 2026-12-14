@@ -21,7 +21,7 @@ depends_on: [s-560, s-562]
 
 | 保証する | 保証しない |
 |:---|:---|
-| 左右が **同一 grabbable entity** を Grab 中、両手距離の比で **uniform Scale** する | Context Scale トグル（[s-698](s-698-context-scale-mode-toggle.md)）— 本スライスは能力本体 |
+| 左右が **同一 grabbable entity** を Grab 中、両手距離の比で **uniform Scale** する | Context Scale＝**ユーザースケール**モード（[s-698](s-698-context-scale-mode-toggle.md)）— 本スライスはオブジェクト能力本体 |
 | 片手のみ、または左右が別 entity のときは両手 Scale を発火しない | Desktop 両手、Gizmo Options 一式、投げ物理との高度な合成 |
 | 物理 Grab 権威（`holder_slot`）と SoftLease 編集契約を二重化しない | プロトコル必須フィールドの無断追加（必要なら別 Issue） |
 
