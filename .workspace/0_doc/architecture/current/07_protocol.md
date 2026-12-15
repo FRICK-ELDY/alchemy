@@ -113,6 +113,7 @@ flowchart TB
 | フォルダ/ファイル | 役割 |
 |:---|:---|
 | `proto/` | ピア間スキーマ（pin 対象） |
+| `edit_field` / `edit_field_id` | SetField 値域・既知 `field_id`。**s-714:** procedural box 系（`GRABBABLE_SCALABLE` / `BOX_MESH_*` / `MESH_RENDERER_*` / `BOX_COLLIDER_SIZE`）と `encode_f32x3` を追加（pin 非バンプ・未知 id は fail-closed） |
 | `wire_aead` / `wire_crypto` | Room-key AEAD・Intent/Frame 署名 |
 | `audio_wire` | 音声の署名正規バイト（ドメイン接頭辞 `alchemy/audio/v1`）・チェックポイント digest・ゼロアロケーション受信経路 |
 | `voice_report_intake` + `bin/voice_report_intake` | 通報 `VoiceReportClip` の上限検査・正規バイト列と digest の生成（署名検証と帰属は world 側） |

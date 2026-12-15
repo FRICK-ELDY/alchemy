@@ -163,12 +163,8 @@ pub enum InspectorAction {
 }
 
 #[inline]
-const fn component_kind_title(kind: ComponentKind) -> &'static str {
-    match kind {
-        ComponentKind::Material => "Material",
-        ComponentKind::Light => "Light",
-        ComponentKind::Logic => "Logic",
-    }
+fn component_kind_title(kind: ComponentKind) -> &'static str {
+    alchemy_shared_sim::ComponentSpec::lookup(kind).title
 }
 
 /// Active laser / Hierarchy / Component-row reference bind request (S15).

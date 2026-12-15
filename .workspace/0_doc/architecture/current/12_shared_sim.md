@@ -78,7 +78,7 @@ flowchart LR
 
 | サブフォルダ | 保証の要点 | 非保証（現状） |
 |:---|:---|:---|
-| `scene_store/` | SparseSet・LWW・cycle reject・SoftLease・Trash・`op_chain_hash` 畳み込み・`SimPatch`→Arena | ワイヤへのフル StableUuid 移行 |
+| `scene_store/` | SparseSet・LWW・cycle reject・SoftLease・Trash・`op_chain_hash` 畳み込み・`SimPatch`→Arena。**s-714:** 単一レジストリに `ComponentKind`（Material / Light / Logic / ObjectRoot / Grabbable / BoxMesh / MeshRenderer / BoxCollider）・`ComponentCategory`・MVP `FieldSpec`。未知 Kind は `from_u16` fail-closed。Material 表示名は PBS Metallic（discriminant 維持）。W0 では新 Kind の `arena_summary_bit` は `None`（描画／Collider／Grab 投影は [s-715](../../roadmap/slices/world-editing/s-715-procedural-box-runtime-projection.md)） | ワイヤへのフル StableUuid 移行；MeshRenderer 基準の描画 SSoT・BoxCollider/Grabbable の Arena 投影（s-715） |
 | `ids` / `WireToLocal` | 3 層 ID（StableUuid / WireSlot / Local）と dense/sparse 骨格（x00e4 / S26） | host/SceneStore 本番経路での `WireToLocal` 保持・PROTOCOL_PIN の uuid 切替 |
 | `dual_ast/` | `ComponentKind::Logic` sandbox・Ring1/Ring2 分離・tick 予算・handover state export/import（S15–S28） | 接触/視線イベントトリガー；VR ワイヤー可視化；client 側予測評価 |
 | `sim_arena/` / `sim_pages/` | 3-face・Carry-Over・MVCC gate | クロスアーキ決定論 |

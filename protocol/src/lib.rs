@@ -93,15 +93,15 @@ pub mod wt_ticket;
 
 pub use edit_field::{
     blake3_hash_32, decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref,
-    decode_f32, decode_f64, decode_flags, decode_node_name, decode_quat_f64, encode_bool_u8,
-    encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32, encode_f64,
-    encode_flags, encode_node_name, encode_quat_f64, field_value_hash, hash_blake3_hex,
-    hash_color_rgba, hash_component_ref, hash_entity_ref, hash_f32, hash_f64, hash_flags,
-    hash_quat_f64, is_logic_field_id, is_material_or_light_field_id, is_pos_field_id,
-    is_rot_field_id, is_scale_field_id, is_transform_field_id, is_valid_node_name, known_field_id,
-    pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS, MAX_NODE_NAME_BYTES,
-    MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES, MAX_PREFAB_SPAWN_PROPS_PER_ITEM,
-    UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
+    decode_f32, decode_f32x3, decode_f64, decode_flags, decode_node_name, decode_quat_f64,
+    encode_bool_u8, encode_color_rgba, encode_component_ref, encode_entity_ref, encode_f32,
+    encode_f32x3, encode_f64, encode_flags, encode_node_name, encode_quat_f64, field_value_hash,
+    hash_blake3_hex, hash_color_rgba, hash_component_ref, hash_entity_ref, hash_f32, hash_f64,
+    hash_flags, hash_quat_f64, is_logic_field_id, is_material_or_light_field_id, is_pos_field_id,
+    is_procedural_box_field_id, is_rot_field_id, is_scale_field_id, is_transform_field_id,
+    is_valid_node_name, known_field_id, pos_field_axis, scale_field_axis, MAX_EDIT_BATCH_OPS,
+    MAX_NODE_NAME_BYTES, MAX_PREFAB_SPAWN_COMPONENTS, MAX_PREFAB_SPAWN_NODES,
+    MAX_PREFAB_SPAWN_PROPS_PER_ITEM, UNSET_FIELD_HASH, UNSET_FIELD_HASH_DOMAIN,
 };
 
 /// Bump when `proto/` has an incompatible wire change.
@@ -234,6 +234,20 @@ pub mod edit_field_id {
     pub const LOGIC_PULSE: u32 = 49;
     /// Optional subtree edit-scope owner subject (`UTF-8` string; empty = inherit parent · S22).
     pub const EDIT_SCOPE_OWNER_SUB: u32 = 50;
+
+    // --- Procedural box / Resonite-like component fields (s-714 registry; projection = s-715) ---
+    /// Grabbable scalable toggle (`u8` bool; default `true`).
+    pub const GRABBABLE_SCALABLE: u32 = 60;
+    /// BoxMesh local half-extent Size (`3×f32` LE meters, each `> 0`).
+    pub const BOX_MESH_SIZE: u32 = 61;
+    /// BoxMesh UV scale (`3×f32` LE, each `> 0`; default `[1,1,1]`).
+    pub const BOX_MESH_UV_SCALE: u32 = 62;
+    /// MeshRenderer mesh `ComponentRef` (`u64` LE; `0` = same-entity implicit resolve · s-715).
+    pub const MESH_RENDERER_MESH: u32 = 63;
+    /// MeshRenderer material `ComponentRef` (`u64` LE; `0` = same-entity implicit resolve · s-715).
+    pub const MESH_RENDERER_MATERIAL: u32 = 64;
+    /// BoxCollider local half-extent Size (`3×f32` LE meters, each `> 0`).
+    pub const BOX_COLLIDER_SIZE: u32 = 65;
 }
 
 /// `EditCreateNode.primitive_kind` / `edit_field_id::PRIMITIVE_KIND` values (S13).

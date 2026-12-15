@@ -81,11 +81,13 @@ pub use op_chain::{
 };
 pub use patch::SimPatch;
 pub use registry::{
-    decode_component_ref_prop, decode_entity_ref_prop, encode_component_ref_prop,
-    encode_entity_ref_prop, lookup_field_spec, ComponentKind, ComponentSpec, FieldSpec,
-    FieldValueKind, ALL_COMPONENT_SPECS, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS,
-    LOGIC_COMPONENT_SPEC, LOGIC_FIELD_SPECS, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS,
-    NODE_FIELD_SPECS,
+    categories_with_component_specs, component_specs_in_category, decode_component_ref_prop,
+    decode_entity_ref_prop, encode_component_ref_prop, encode_entity_ref_prop, lookup_field_spec,
+    ComponentCategory, ComponentKind, ComponentSpec, FieldSpec, FieldValueKind,
+    ALL_COMPONENT_SPECS, BOX_COLLIDER_COMPONENT_SPEC, BOX_MESH_COMPONENT_SPEC,
+    GRABBABLE_COMPONENT_SPEC, LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, LOGIC_COMPONENT_SPEC,
+    LOGIC_FIELD_SPECS, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS, MESH_RENDERER_COMPONENT_SPEC,
+    NODE_FIELD_SPECS, OBJECT_ROOT_COMPONENT_SPEC,
 };
 pub use room_snapshot::{RoomSnapshot, RoomSnapshotComponent, RoomSnapshotNode, RoomSnapshotPose};
 pub use snapshot::SceneStoreSnapshot;
