@@ -50,6 +50,10 @@ flowchart TB
     room --> hostSup & bus & wApi
 ```
 
+| モジュール | 保証の要点 | 非保証 |
+|:---|:---|:---|
+| `spatial_lens/` | Hierarchy / Inspector；**s-716:** 右ペイン「コンポーネントを追加」はレジストリ駆動のカテゴリ→Kind ブラウザ（空カテゴリ非表示）。選択は既存 `InspectorAction::AttachComponent`（Zero-String `binding_id`）。Kind 行は `ChromeAction.field_idx ≥ 64` 予約；非空カテゴリ表示は最大 16 | Resonite 全カテゴリ・Hidden／プラグイン；Web Guest パリティ；親／子作成 UI（[s-717](../../roadmap/slices/world-editing/s-717-entity-create-context-inspector.md)）；非空カテゴリ 16 超・ブラウザ行のスクロール |
+
 ---
 
 ## `bus/`（Zenoh 購読・送信）

@@ -671,7 +671,7 @@ impl SpatialLensController {
             if let Some(act) = self.state.finish_name_edit() {
                 commands.push(SpatialLensCommand::Action(act));
             }
-            self.state.attach_menu_open = false;
+            self.state.close_attach_browser();
         }
 
         // S7: discrete UI clicks (Home / Clear / Hierarchy / Name / Attach / Component Header / Enum)

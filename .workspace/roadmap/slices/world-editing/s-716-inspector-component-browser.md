@@ -1,7 +1,7 @@
 ---
 id: s-716
 slug: inspector-component-browser
-status: planned
+status: done
 area: [client]
 surface: [desktop, vr]
 depends_on: [s-714]
@@ -28,9 +28,9 @@ depends_on: [s-714]
 
 ## 完了条件
 
-- [ ] extract テスト: ブラウザから各 MVP Kind の AttachAction が発火
-- [ ] 空カテゴリを表示しない
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] extract テスト: ブラウザから各 MVP Kind の AttachAction が発火
+- [x] 空カテゴリを表示しない
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ## 主変更境界
 

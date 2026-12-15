@@ -16,6 +16,9 @@
 //!
 //! Non-guarantees:
 //! - More than 4096 components per entity or more than 4096 fields per component.
+//! - Attach browser (s-716): more than 16 non-empty listed categories (`sub_slot` 4-bit);
+//!   ChromeAction `field_idx` values `>= ACTION_ATTACH_KIND_BASE` (64) are reserved for
+//!   `ComponentKind` discriminants — do not allocate new ACTION_* IDs in that range.
 
 #![forbid(unsafe_code)]
 
@@ -109,7 +112,10 @@ pub const ACTION_CLEAR_HIERARCHY: u16 = 1;
 pub const ACTION_OPEN_ROOT: u16 = 2;
 pub const ACTION_CLEAR_SELECTION: u16 = 3;
 pub const ACTION_TOGGLE_ATTACH_MENU: u16 = 4;
+/// Legacy fixed Attach buttons (s-716 replaces with registry browser · keep IDs unused).
+#[allow(dead_code)]
 pub const ACTION_ATTACH_MATERIAL: u16 = 5;
+#[allow(dead_code)]
 pub const ACTION_ATTACH_LIGHT: u16 = 6;
 pub const ACTION_ATTACH_MENU_BG: u16 = 7;
 /// Node CRUD & subtree Prefab actions (S13).
@@ -130,10 +136,57 @@ pub const ACTION_GIZMO_SNAP: u16 = 20;
 pub const ACTION_MULTI_SELECT_TOGGLE: u16 = 21;
 pub const ACTION_MULTI_DUPLICATE: u16 = 22;
 pub const ACTION_MULTI_DELETE: u16 = 23;
-/// Dual-AST Logic component attach action (S15).
+/// Dual-AST Logic component attach action (S15 · unused after s-716 browser).
+#[allow(dead_code)]
 pub const ACTION_ATTACH_LOGIC: u16 = 24;
 /// Hierarchy search filter field focus (S28 / P2-2).
 pub const ACTION_HIERARCHY_FILTER: u16 = 25;
+/// Attach browser: select category (`sub_slot` = index into non-empty listed categories · s-716).
+pub const ACTION_ATTACH_SELECT_CATEGORY: u16 = 26;
+/// Attach browser: return to category list (s-716).
+pub const ACTION_ATTACH_BROWSER_BACK: u16 = 27;
+/// Attach browser kind click: `field_idx = BASE + ComponentKind::as_u16()` (s-716).
+pub const ACTION_ATTACH_KIND_BASE: u16 = 64;
+
+/// Encode Attach-browser category row (`listed_index` into non-empty `ComponentCategory::ALL` order).
+#[inline]
+pub const fn attach_category_binding(listed_index: u16) -> u32 {
+    encode_inspector_binding(
+        InspectorSection::ChromeAction,
+        0,
+        ACTION_ATTACH_SELECT_CATEGORY,
+        (listed_index & 0x0F) as u8,
+    )
+}
+
+/// Encode Attach-browser kind row for `kind`.
+/// `kind_disc` should keep `BASE.wrapping_add(disc)` meaningful before the 12-bit `field_idx` mask;
+/// oversized discs fold via `u16` wrap then `encode_inspector_binding`'s `& 0x0FFF`.
+#[inline]
+pub const fn attach_kind_binding(kind_disc: u16) -> u32 {
+    encode_inspector_binding(
+        InspectorSection::ChromeAction,
+        0,
+        ACTION_ATTACH_KIND_BASE.wrapping_add(kind_disc),
+        0,
+    )
+}
+
+/// Decode Attach-browser kind binding → wire discriminant, if in kind range.
+/// `field_idx == ACTION_ATTACH_KIND_BASE` maps to discriminant `0`.
+#[inline]
+pub const fn decode_attach_kind_disc(binding: u32) -> Option<u16> {
+    let Some(dec) = decode_inspector_binding(binding) else {
+        return None;
+    };
+    if !matches!(dec.section, InspectorSection::ChromeAction) {
+        return None;
+    }
+    if dec.field_idx < ACTION_ATTACH_KIND_BASE {
+        return None;
+    }
+    Some(dec.field_idx - ACTION_ATTACH_KIND_BASE)
+}
 
 /// Slot attribute IDs for [`InspectorSection::SlotAttr`].
 pub const SLOT_ATTR_POS: u16 = 0;
@@ -213,6 +266,27 @@ mod tests {
         assert_eq!(d0.sub_slot, 0);
         assert_eq!(d1.comp_slot, 1);
         assert_eq!(d1.field_idx, 1);
+    }
+
+    #[test]
+    fn attach_browser_category_and_kind_bindings_roundtrip() {
+        let cat = attach_category_binding(3);
+        let dec = decode_inspector_binding(cat).expect("cat");
+        assert_eq!(dec.section, InspectorSection::ChromeAction);
+        assert_eq!(dec.field_idx, ACTION_ATTACH_SELECT_CATEGORY);
+        assert_eq!(dec.sub_slot, 3);
+
+        let kind = attach_kind_binding(7);
+        assert_eq!(decode_attach_kind_disc(kind), Some(7));
+        assert_eq!(
+            decode_attach_kind_disc(action_binding(ACTION_TOGGLE_ATTACH_MENU)),
+            None
+        );
+        assert_eq!(
+            decode_attach_kind_disc(action_binding(ACTION_ATTACH_KIND_BASE)),
+            Some(0)
+        );
+        assert_eq!(decode_attach_kind_disc(attach_kind_binding(0)), Some(0));
     }
 
     #[test]
