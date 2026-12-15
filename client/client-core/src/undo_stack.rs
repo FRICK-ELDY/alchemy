@@ -550,6 +550,11 @@ impl UndoStack {
             .insert(op_id, PendingOriginOp::CreateNode(spec));
     }
 
+    /// Drop a pending origin op if Zenoh put failed after `note_pending_*` (pre-put registration).
+    pub fn discard_pending_origin(&mut self, op_id: u64) -> bool {
+        self.pending_origin.remove(&op_id).is_some()
+    }
+
     /// Register a newly published Duplicate `op_id` so host's assigned `entity_remap` is
     /// automatically recorded on the Undo stack when `EditCommit` arrives (S13).
     pub fn note_pending_duplicate(

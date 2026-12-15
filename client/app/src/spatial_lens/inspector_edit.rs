@@ -894,18 +894,113 @@ pub fn publish_create_node(
     zenoh: &zenoh::Session,
     op: alchemy_protocol::EditCreateNode,
 ) -> Result<u64> {
-    let spec_clone = op.clone();
-    let op_id = publish_signed_edit_inner(
-        shared,
-        zenoh,
-        Vec::new(),
-        None,
-        |intent, room_id, base_rev| intent.sign_edit_create_node(room_id, base_rev, op),
-    )?;
-    if let Ok(mut stack) = shared.undo_stack.lock() {
-        stack.note_pending_create_node(op_id, spec_clone);
+    publish_create_node_inner(shared, zenoh, op, None, false)
+}
+
+/// CreateNode for s-717 parent create: register `reparent_child` **before** Zenoh put so the
+/// Commit hook cannot race ahead of `pending_parent_create_ops` insertion.
+pub fn publish_create_node_then_reparent(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    op: alchemy_protocol::EditCreateNode,
+    reparent_child: u32,
+    attach_light: bool,
+) -> Result<u64> {
+    if reparent_child == 0 {
+        return Err(anyhow!("reparent_child must be non-zero"));
     }
-    Ok(op_id)
+    publish_create_node_inner(shared, zenoh, op, Some(reparent_child), attach_light)
+}
+
+/// CreateNode with optional Light auto-attach pending (S13 `+L`).
+pub fn publish_create_node_with_light(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    op: alchemy_protocol::EditCreateNode,
+) -> Result<u64> {
+    publish_create_node_inner(shared, zenoh, op, None, true)
+}
+
+fn publish_create_node_inner(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    op: alchemy_protocol::EditCreateNode,
+    reparent_child: Option<u32>,
+    attach_light: bool,
+) -> Result<u64> {
+    let spec_clone = op.clone();
+    let proposal = {
+        let Some(wire_cap) = shared.wire_cap() else {
+            return Err(anyhow!("no wire_cap"));
+        };
+        let Some((room_key, room_key_epoch)) = shared.live_room_aead() else {
+            return Err(anyhow!("room_key missing"));
+        };
+        let room_id = shared.get_room_id();
+        let proposal = {
+            let Ok(mut gate) = shared.intent_session.lock() else {
+                return Err(anyhow!("intent_session lock failed"));
+            };
+            let Some(intent) = gate.as_mut() else {
+                return Err(anyhow!("Intent session required"));
+            };
+            let base_scene_rev = shared
+                .last_edit_scene_rev
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .unwrap_or(0);
+            intent.sign_edit_create_node(room_id.as_ref(), base_scene_rev, op)
+        };
+        let op_id = proposal.op_id;
+        // Register Commit hooks before put so localhost Zenoh cannot deliver Accept first.
+        if attach_light {
+            shared
+                .pending_light_attach_ops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(op_id);
+        }
+        if let Some(child) = reparent_child {
+            shared
+                .pending_parent_create_ops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(op_id, child);
+        }
+        if let Ok(mut stack) = shared.undo_stack.lock() {
+            stack.note_pending_create_node(op_id, spec_clone);
+        }
+        if let Err(err) = publish_edit_proposal(
+            zenoh,
+            room_id.as_ref(),
+            wire_cap.as_ref(),
+            room_key.as_ref(),
+            room_key_epoch,
+            &proposal,
+        ) {
+            if attach_light {
+                let _ = shared
+                    .pending_light_attach_ops
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&op_id);
+            }
+            if reparent_child.is_some() {
+                let _ = shared
+                    .pending_parent_create_ops
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&op_id);
+            }
+            if let Ok(mut stack) = shared.undo_stack.lock() {
+                let _ = stack.discard_pending_origin(op_id);
+            }
+            return Err(err);
+        }
+        proposal
+    };
+    Ok(proposal.op_id)
 }
 
 /// Sign + put `EditDespawn` (Trash move) and record Undo step (S13).
@@ -958,6 +1053,33 @@ pub fn publish_reparent_node(
     child_entity_id: u32,
     new_parent_entity_id: u32,
 ) -> Result<u64> {
+    publish_reparent_node_inner(shared, zenoh, child_entity_id, new_parent_entity_id, None)
+}
+
+/// Parent-create follow-up Reparent: register `pending_parent_reparent_ops` **before** put (s-717).
+pub fn publish_reparent_node_for_parent_create(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    child_entity_id: u32,
+    new_parent_entity_id: u32,
+    already_retried: bool,
+) -> Result<u64> {
+    publish_reparent_node_inner(
+        shared,
+        zenoh,
+        child_entity_id,
+        new_parent_entity_id,
+        Some(already_retried),
+    )
+}
+
+fn publish_reparent_node_inner(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    child_entity_id: u32,
+    new_parent_entity_id: u32,
+    parent_create_track: Option<bool>,
+) -> Result<u64> {
     if child_entity_id == 0 || child_entity_id == new_parent_entity_id {
         return Err(anyhow!("invalid reparent ids"));
     }
@@ -969,23 +1091,67 @@ pub fn publish_reparent_node(
     if expected_parent == new_parent_entity_id {
         return Ok(0);
     }
-    let op_id = publish_signed_edit_inner(
-        shared,
-        zenoh,
-        Vec::new(),
-        None,
-        |intent, room_id, base_rev| {
-            intent.sign_edit_reparent(
-                room_id,
-                base_rev,
-                child_entity_id,
-                new_parent_entity_id,
-                expected_parent,
-            )
-        },
-    )?;
+    let Some(wire_cap) = shared.wire_cap() else {
+        return Err(anyhow!("no wire_cap"));
+    };
+    let Some((room_key, room_key_epoch)) = shared.live_room_aead() else {
+        return Err(anyhow!("room_key missing"));
+    };
+    let room_id = shared.get_room_id();
+    let proposal = {
+        let Ok(mut gate) = shared.intent_session.lock() else {
+            return Err(anyhow!("intent_session lock failed"));
+        };
+        let Some(intent) = gate.as_mut() else {
+            return Err(anyhow!("Intent session required"));
+        };
+        let base_scene_rev = shared
+            .last_edit_scene_rev
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or(0);
+        intent.sign_edit_reparent(
+            room_id.as_ref(),
+            base_scene_rev,
+            child_entity_id,
+            new_parent_entity_id,
+            expected_parent,
+        )
+    };
+    let op_id = proposal.op_id;
+    if let Some(already_retried) = parent_create_track {
+        shared
+            .pending_parent_reparent_ops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                op_id,
+                (new_parent_entity_id, child_entity_id, already_retried),
+            );
+    }
     if let Ok(mut stack) = shared.undo_stack.lock() {
         stack.record_reparent(child_entity_id, expected_parent, new_parent_entity_id);
+    }
+    if let Err(err) = publish_edit_proposal(
+        zenoh,
+        room_id.as_ref(),
+        wire_cap.as_ref(),
+        room_key.as_ref(),
+        room_key_epoch,
+        &proposal,
+    ) {
+        if parent_create_track.is_some() {
+            let _ = shared
+                .pending_parent_reparent_ops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&op_id);
+        }
+        if let Ok(mut stack) = shared.undo_stack.lock() {
+            let _ = stack.discard_reparent_record(child_entity_id, new_parent_entity_id);
+        }
+        return Err(err);
     }
     Ok(op_id)
 }

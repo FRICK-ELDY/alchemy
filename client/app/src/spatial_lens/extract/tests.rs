@@ -1110,7 +1110,7 @@ fn s717_inspector_child_and_parent_create_actions() {
             reparent_child_after_create: Some(42),
         })
     );
-    // Selection stays on the original node (DoD: 新親または元ノード).
+    // Click 直後は選択が元ノードのまま（Reparent 成功後に bus が新親へ切替）。
     assert_eq!(state.selected_entity_id, Some(42));
 }
 

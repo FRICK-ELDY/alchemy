@@ -1332,6 +1332,15 @@ impl App {
         for cmd in pending_lens_cmds {
             self.dispatch_spatial_lens_command(cmd);
         }
+        // s-717: after parent-create Reparent accepts, select the new Empty parent.
+        if let Ok(mut slot) = self.shared.pending_hierarchy_select.lock() {
+            if let Some(eid) = slot.take() {
+                if eid != 0 {
+                    self.lens.state.select_entity(eid, &self.shared.epoch);
+                    self.lens.state.hierarchy_root_open = true;
+                }
+            }
+        }
         let pending = match self.shared.inventory_peer_actions.lock() {
             Ok(mut q) => std::mem::take(&mut *q),
             Err(_) => {
@@ -2152,7 +2161,7 @@ impl App {
                     } else {
                         (0.25_f32, alchemy_protocol::SCENE_FLAG_GRABBABLE)
                     };
-                let spawn_pos = self
+                let eye_spawn = self
                     .shared
                     .eye_pose_cache
                     .lock()
@@ -2162,6 +2171,16 @@ impl App {
                             .map(|(_, p)| [p.x as f64, (p.y as f64).max(0.8), (p.z as f64) - 1.5])
                     })
                     .unwrap_or([0.0, 1.2, -1.5]);
+                // Parent-create: spawn Empty at the selected child's world pose so the new
+                // parent sits where the selection is (Reparent preserves world of the child).
+                let spawn_pos = reparent_child_after_create
+                    .and_then(|child| {
+                        crate::spatial_lens::extract::world_pos_xyz_for_entity(
+                            &self.shared.epoch,
+                            child,
+                        )
+                    })
+                    .unwrap_or(eye_spawn);
                 // Host assigns `new_entity_id` (fail-closed if non-zero). Peer-band
                 // `make_peer_entity_id` stays out of scope until wire/host accept client IDs (P2-2).
                 let op = alchemy_protocol::EditCreateNode {
@@ -2182,24 +2201,30 @@ impl App {
                     primitive_kind,
                     new_entity_id: 0,
                 };
-                let res = crate::spatial_lens::inspector_edit::publish_create_node(
-                    &self.shared,
-                    zenoh,
-                    op,
-                );
-                if let Ok(op_id) = res {
-                    if attach_light {
-                        if let Ok(mut pending) = self.shared.pending_light_attach_ops.lock() {
-                            pending.insert(op_id);
-                        }
+                // Register Commit hooks before Zenoh put (parent-reparent / +L Light attach).
+                match (reparent_child_after_create, attach_light) {
+                    (Some(child), light) => {
+                        crate::spatial_lens::inspector_edit::publish_create_node_then_reparent(
+                            &self.shared,
+                            zenoh,
+                            op,
+                            child,
+                            light,
+                        )
                     }
-                    if let Some(child) = reparent_child_after_create {
-                        if let Ok(mut pending) = self.shared.pending_parent_create_ops.lock() {
-                            pending.insert(op_id, child);
-                        }
+                    (None, true) => {
+                        crate::spatial_lens::inspector_edit::publish_create_node_with_light(
+                            &self.shared,
+                            zenoh,
+                            op,
+                        )
                     }
+                    (None, false) => crate::spatial_lens::inspector_edit::publish_create_node(
+                        &self.shared,
+                        zenoh,
+                        op,
+                    ),
                 }
-                res
             }
             InspectorAction::DeleteNode { entity_id } => {
                 crate::spatial_lens::inspector_edit::publish_despawn_node(

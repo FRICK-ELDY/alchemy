@@ -31,7 +31,7 @@ depends_on: []
 - [x] Context → ルートに Empty が増える（Live 等、既存 CreateNode と同条件）
 - [x] 子作成・親作成（2 Commit）の extract / undo テスト
 - [x] Reparent 失敗時に孤児 Empty が Despawn され Undo 履歴に蘇らないテスト（stack discard ヘルパ）
-- [x] 親作成後も Hierarchy 選択が意図どおり（新親または元ノード）
+- [x] 親作成後も Hierarchy 選択が意図どおり（Reparent 成功後は新親を選択）
 - [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ## 主変更境界

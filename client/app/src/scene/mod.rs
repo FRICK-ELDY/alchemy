@@ -891,9 +891,11 @@ pub struct SharedState {
     /// CreateNode op_ids that should Reparent `child` under the new entity after Commit (s-717).
     /// Value = child entity id to move; Reparent failure → orphan Despawn cleanup.
     pub pending_parent_create_ops: Mutex<HashMap<u64, u32>>,
-    /// Reparent op_id → (new_parent, child) for parent-create follow-up (s-717).
-    /// Commit reject → discard matching Reparent undo + Despawn orphan Empty.
-    pub pending_parent_reparent_ops: Mutex<HashMap<u64, (u32, u32)>>,
+    /// Reparent op_id → (new_parent, child, already_retried) for parent-create follow-up (s-717).
+    /// SoftLease/RATE は `already_retried=false` のときだけ 1 回リトライ。それ以外の reject → Despawn。
+    pub pending_parent_reparent_ops: Mutex<HashMap<u64, (u32, u32, bool)>>,
+    /// Hierarchy selection request after parent-create Reparent accepts (new Empty parent · s-717).
+    pub pending_hierarchy_select: Mutex<Option<u32>>,
     /// Dual-AST Ring 2 volatile visual overrides (light intensity / material emissive · S24).
     pub volatile_visual_overrides: Mutex<VolatileVisualOverrides>,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
@@ -1892,6 +1894,9 @@ impl SharedState {
         }
         if let Ok(mut ops) = self.pending_parent_reparent_ops.lock() {
             ops.clear();
+        }
+        if let Ok(mut sel) = self.pending_hierarchy_select.lock() {
+            *sel = None;
         }
     }
 
