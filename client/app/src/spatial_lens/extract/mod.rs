@@ -33,15 +33,15 @@ use super::binding::{
     comp_header_binding, decode_attach_kind_disc, decode_inspector_binding,
     encode_hierarchy_binding, slot_attr_binding, InspectorSection, ACTION_ATTACH_BROWSER_BACK,
     ACTION_ATTACH_MENU_BG, ACTION_ATTACH_SELECT_CATEGORY, ACTION_CLEAR_HIERARCHY,
-    ACTION_CLEAR_SELECTION, ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_EMPTY,
-    ACTION_CREATE_LIGHT, ACTION_CREATE_SPHERE, ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE,
-    ACTION_GIZMO_SCALE, ACTION_GIZMO_SNAP, ACTION_GIZMO_SPACE, ACTION_GIZMO_TRANSLATE,
-    ACTION_HIERARCHY_FILTER, ACTION_MULTI_DELETE, ACTION_MULTI_DUPLICATE,
-    ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE, ACTION_REPARENT_ROOT,
-    ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_FIELD_SUB_CLEAR, COMP_FIELD_SUB_PRIMARY,
-    COMP_HEADER_COLLAPSE, COMP_HEADER_ENABLED, COMP_HEADER_PICK_REF, COMP_HEADER_REMOVE,
-    SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS, SLOT_ATTR_READY, SLOT_ATTR_ROT,
-    SLOT_ATTR_SCALE,
+    ACTION_CLEAR_SELECTION, ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_CHILD_ENTITY,
+    ACTION_CREATE_EMPTY, ACTION_CREATE_LIGHT, ACTION_CREATE_PARENT_ENTITY, ACTION_CREATE_SPHERE,
+    ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE, ACTION_GIZMO_SCALE, ACTION_GIZMO_SNAP,
+    ACTION_GIZMO_SPACE, ACTION_GIZMO_TRANSLATE, ACTION_HIERARCHY_FILTER, ACTION_MULTI_DELETE,
+    ACTION_MULTI_DUPLICATE, ACTION_MULTI_SELECT_TOGGLE, ACTION_OPEN_ROOT, ACTION_REPARENT_MODE,
+    ACTION_REPARENT_ROOT, ACTION_SAVE_PREFAB, ACTION_TOGGLE_ATTACH_MENU, COMP_FIELD_SUB_CLEAR,
+    COMP_FIELD_SUB_PRIMARY, COMP_HEADER_COLLAPSE, COMP_HEADER_ENABLED, COMP_HEADER_PICK_REF,
+    COMP_HEADER_REMOVE, SLOT_ATTR_ACTIVE, SLOT_ATTR_NAME, SLOT_ATTR_POS, SLOT_ATTR_READY,
+    SLOT_ATTR_ROT, SLOT_ATTR_SCALE,
 };
 use super::frame_view::{
     flatten_scene_hierarchy, resolve_component_field, resolve_node_active, resolve_node_name,
@@ -125,11 +125,14 @@ pub enum InspectorAction {
         value: PropValue,
     },
     /// Create a new Empty / Primitive (Box / Sphere / Light) node (S13).
+    /// When `reparent_child_after_create` is set (s-717 parent create), Commit hooks
+    /// Reparent that child under the new entity (failure → orphan Despawn cleanup).
     CreateNode {
         parent_entity_id: u32,
         name: String,
         primitive_kind: u32,
         attach_light: bool,
+        reparent_child_after_create: Option<u32>,
     },
     /// Delete (Trash-move) a node (S13).
     DeleteNode {
@@ -1164,6 +1167,7 @@ impl SpatialLensState {
                         name: "Empty".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
                         attach_light: false,
+                        reparent_child_after_create: None,
                     }),
                 );
             }
@@ -1178,6 +1182,7 @@ impl SpatialLensState {
                         name: "Box".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::BOX,
                         attach_light: false,
+                        reparent_child_after_create: None,
                     }),
                 );
             }
@@ -1192,6 +1197,7 @@ impl SpatialLensState {
                         name: "Sphere".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::SPHERE,
                         attach_light: false,
+                        reparent_child_after_create: None,
                     }),
                 );
             }
@@ -1206,6 +1212,46 @@ impl SpatialLensState {
                         name: "Light".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
                         attach_light: true,
+                        reparent_child_after_create: None,
+                    }),
+                );
+            }
+            INSPECT_ACTION_CREATE_CHILD_ENTITY => {
+                let Some(parent) = selected_entity else {
+                    return (false, None);
+                };
+                self.hierarchy_root_open = true;
+                self.reparent_pending_child = None;
+                self.ref_bind_pending = None;
+                self.close_attach_browser();
+                return (
+                    true,
+                    Some(InspectorAction::CreateNode {
+                        parent_entity_id: parent,
+                        name: "Empty".to_string(),
+                        primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+                        attach_light: false,
+                        reparent_child_after_create: None,
+                    }),
+                );
+            }
+            INSPECT_ACTION_CREATE_PARENT_ENTITY => {
+                let Some(child) = selected_entity else {
+                    return (false, None);
+                };
+                let old_parent = frame.scene.parent(child).unwrap_or(0);
+                self.hierarchy_root_open = true;
+                self.reparent_pending_child = None;
+                self.ref_bind_pending = None;
+                self.close_attach_browser();
+                return (
+                    true,
+                    Some(InspectorAction::CreateNode {
+                        parent_entity_id: old_parent,
+                        name: "Empty".to_string(),
+                        primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+                        attach_light: false,
+                        reparent_child_after_create: Some(child),
                     }),
                 );
             }
@@ -1621,6 +1667,20 @@ fn attach_browser_back_label() -> Arc<str> {
     LABEL.get_or_init(|| Arc::from("← 戻る")).clone()
 }
 
+fn create_child_entity_label() -> Arc<str> {
+    static LABEL: OnceLock<Arc<str>> = OnceLock::new();
+    LABEL
+        .get_or_init(|| Arc::from("子にエンティティを作成"))
+        .clone()
+}
+
+fn create_parent_entity_label() -> Arc<str> {
+    static LABEL: OnceLock<Arc<str>> = OnceLock::new();
+    LABEL
+        .get_or_init(|| Arc::from("親にエンティティを作成"))
+        .clone()
+}
+
 /// Walk non-empty categories in registry order (max 16 · binding `sub_slot`).
 fn for_each_attach_browser_category(mut f: impl FnMut(u16, ComponentCategory)) {
     let mut listed_i = 0u16;
@@ -1682,6 +1742,8 @@ pub const INSPECT_ACTION_CREATE_EMPTY: u32 = action_binding(ACTION_CREATE_EMPTY)
 pub const INSPECT_ACTION_CREATE_BOX: u32 = action_binding(ACTION_CREATE_BOX);
 pub const INSPECT_ACTION_CREATE_SPHERE: u32 = action_binding(ACTION_CREATE_SPHERE);
 pub const INSPECT_ACTION_CREATE_LIGHT: u32 = action_binding(ACTION_CREATE_LIGHT);
+pub const INSPECT_ACTION_CREATE_CHILD_ENTITY: u32 = action_binding(ACTION_CREATE_CHILD_ENTITY);
+pub const INSPECT_ACTION_CREATE_PARENT_ENTITY: u32 = action_binding(ACTION_CREATE_PARENT_ENTITY);
 pub const INSPECT_ACTION_DELETE_NODE: u32 = action_binding(ACTION_DELETE_NODE);
 pub const INSPECT_ACTION_REPARENT_MODE: u32 = action_binding(ACTION_REPARENT_MODE);
 pub const INSPECT_ACTION_REPARENT_ROOT: u32 = action_binding(ACTION_REPARENT_ROOT);
@@ -3115,6 +3177,44 @@ fn push_inspector_fields(
         advance_scale: MSDF_ADVANCE_SCALE,
     };
     y = emit_schema_rows(view, &slot_rows, base_metrics) + 8.0;
+
+    // 2b. Child / Parent entity create (s-717 · CJK Shared)
+    let create_row_h = 26.0;
+    for (binding, label) in [
+        (
+            INSPECT_ACTION_CREATE_CHILD_ENTITY,
+            create_child_entity_label(),
+        ),
+        (
+            INSPECT_ACTION_CREATE_PARENT_ENTITY,
+            create_parent_entity_label(),
+        ),
+    ] {
+        if y + create_row_h > clip_top && y < clip_bottom {
+            let fill = if hovered_binding == binding {
+                CONTROL_HOT
+            } else {
+                CONTROL_IDLE
+            };
+            view.push_rect_bound(
+                binding,
+                LayoutRect::new(label_x, y, pane_w - 2.0 * pad, create_row_h - 2.0),
+                layout_color(fill),
+                Some(control_payload()),
+                Some(border),
+            );
+            view.push_label_bound(
+                0,
+                LayoutRect::new(label_x + 8.0, y + 4.0, pane_w - 2.0 * pad - 16.0, 16.0),
+                LabelText::Shared(label),
+                layout_color(TEXT),
+                label_scale(14.0),
+                Some(MSDF_ADVANCE_SCALE),
+            );
+        }
+        y += create_row_h;
+    }
+    y += 4.0;
 
     // 3. Components header
     if y + 20.0 > clip_top && y < clip_bottom {

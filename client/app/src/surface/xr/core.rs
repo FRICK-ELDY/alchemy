@@ -1915,6 +1915,7 @@ impl XrFrameCore {
                 .map(|s| (s.can_undo(), s.can_redo()))
                 .unwrap_or((false, false));
             let scale_mode = shared.scale_mode.load(std::sync::atomic::Ordering::Relaxed);
+            let create_entity_enabled = self.ui.state.room_save_live();
             self.context_radial
                 .set_items(context_radial::build_items_with_history(
                     grab_save,
@@ -1922,6 +1923,7 @@ impl XrFrameCore {
                     can_undo,
                     can_redo,
                     scale_mode,
+                    create_entity_enabled,
                 ));
             if let Ok(mut st) = shared.undo_status.lock() {
                 if let Some(msg) = st.take() {
@@ -1995,6 +1997,26 @@ impl XrFrameCore {
                             self.context_radial.set_status("Duplicate queued");
                         }
                     }
+                    ContextEvent::Fired(ContextItemId::CreateEntity) => {
+                        // Live + Zenoh drain on Desktop; queue only when Live (parity with Desktop gate).
+                        if self.ui.state.room_save_live() {
+                            if let Ok(mut q) = shared.spatial_lens_commands.lock() {
+                                q.push(crate::spatial_lens::SpatialLensCommand::Action(
+                                    crate::spatial_lens::InspectorAction::CreateNode {
+                                        parent_entity_id: 0,
+                                        name: "Empty".to_string(),
+                                        primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+                                        attach_light: false,
+                                        reparent_child_after_create: None,
+                                    },
+                                ));
+                            }
+                            self.context_radial.set_status("New Entity queued");
+                        } else {
+                            self.context_radial
+                                .set_status("New Entity needs Live session");
+                        }
+                    }
                     ContextEvent::Fired(ContextItemId::Undo) => {
                         if let Ok(mut q) = shared.undo_requests.lock() {
                             q.push(crate::spatial_lens::undo_stack::UndoFlightKind::Undo);
@@ -2022,6 +2044,7 @@ impl XrFrameCore {
                                 can_undo,
                                 can_redo,
                                 next,
+                                self.ui.state.room_save_live(),
                             ));
                     }
                     ContextEvent::Fired(ContextItemId::Inspector) => {

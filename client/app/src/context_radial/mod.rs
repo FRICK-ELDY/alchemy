@@ -47,6 +47,8 @@ pub enum ContextItemId {
     Inspector,
     /// User-scale mode toggle (Resonite-style · s-698). Not object Scale.
     Scale,
+    /// Root Empty create (`CreateNode` parent=0 · s-717). Future Dev Tool handoff keeps this id.
+    CreateEntity,
 }
 
 #[derive(Clone, Debug)]
@@ -251,6 +253,7 @@ impl ContextRadialState {
                         ContextItemId::Redo => "Nothing to Redo",
                         ContextItemId::Inspector => "Inspector unavailable",
                         ContextItemId::Scale => "Scale mode unavailable",
+                        ContextItemId::CreateEntity => "New Entity needs Live session",
                     };
                     self.set_status(msg);
                 }
@@ -291,11 +294,12 @@ pub fn pointer_left_menu(px: f32, py: f32, canvas_w: f32, canvas_h: f32) -> bool
     r > outer * MENU_LEAVE_PAD
 }
 
-/// Build context radial items from grab state + collaborative Undo / Redo + Inspector toggle (S9 / S10 / S11).
+/// Build context radial items from grab state + collaborative Undo / Redo + Inspector toggle (S9 / S10 / S11 / s-717).
 ///
 /// - `Undo` / `Redo` are always present on the ring (`close_on_press: false` for repeated steps).
 /// - `Inspector` toggles the device-agnostic Spatial Lens (`close_on_press: true` so the user
 ///   immediately interacts with the floating Inspector board without an extra close click).
+/// - `CreateEntity` is always present; `enabled` follows Live (`create_entity_enabled` · s-717).
 /// - `Save` is included only while grabbing (`Some(save_enabled)` · #408).
 /// - `Duplicate` is included only while grabbing (`Some(dup_enabled)` · S11), hidden when not grabbing.
 pub fn build_items_with_history(
@@ -304,8 +308,9 @@ pub fn build_items_with_history(
     can_undo: bool,
     can_redo: bool,
     scale_mode: bool,
+    create_entity_enabled: bool,
 ) -> Vec<ContextItem> {
-    let mut items = Vec::with_capacity(6);
+    let mut items = Vec::with_capacity(7);
     if let Some(save_enabled) = grab_save_enabled {
         items.push(ContextItem {
             id: ContextItemId::Save,
@@ -322,6 +327,13 @@ pub fn build_items_with_history(
             close_on_press: true,
         });
     }
+    items.push(ContextItem {
+        id: ContextItemId::CreateEntity,
+        // ASCII radial Tier-1; Japanese copy lives on Inspector Shared labels (s-717).
+        label: "New Entity",
+        enabled: create_entity_enabled,
+        close_on_press: true,
+    });
     items.push(ContextItem {
         id: ContextItemId::Undo,
         label: "Undo",
@@ -746,23 +758,27 @@ mod tests {
         s.canvas_w = 960.0;
         s.canvas_h = 540.0;
         s.open = true;
-        // Not grabbing: 4 sectors (Save/Duplicate hidden; Undo, Redo, Inspector, Scale).
-        s.set_items(build_items_with_history(None, None, true, false, false));
-        assert_eq!(s.items.len(), 4);
+        // Not grabbing: 5 sectors (Save/Duplicate hidden; New Entity, Undo, Redo, Inspector, Scale).
+        s.set_items(build_items_with_history(
+            None, None, true, false, false, true,
+        ));
+        assert_eq!(s.items.len(), 5);
         assert!(s.items.iter().all(|it| it.id != ContextItemId::Save));
         assert!(s.items.iter().all(|it| it.id != ContextItemId::Duplicate));
-        assert_eq!(s.items[0].id, ContextItemId::Undo);
+        assert_eq!(s.items[0].id, ContextItemId::CreateEntity);
         assert!(s.items[0].enabled);
-        assert_eq!(s.items[1].id, ContextItemId::Redo);
-        assert!(!s.items[1].enabled);
-        assert_eq!(s.items[2].id, ContextItemId::Inspector);
-        assert!(s.items[2].enabled);
-        assert_eq!(s.items[3].id, ContextItemId::Scale);
-        assert_eq!(s.items[3].label, "Scale OFF");
+        assert_eq!(s.items[1].id, ContextItemId::Undo);
+        assert!(s.items[1].enabled);
+        assert_eq!(s.items[2].id, ContextItemId::Redo);
+        assert!(!s.items[2].enabled);
+        assert_eq!(s.items[3].id, ContextItemId::Inspector);
+        assert!(s.items[3].enabled);
+        assert_eq!(s.items[4].id, ContextItemId::Scale);
+        assert_eq!(s.items[4].label, "Scale OFF");
 
-        // Press & release on sector 0 (Undo) fires Undo and keeps radial open for repeated steps.
-        // With 4 items: sector 0 center ≈ -45° (top-right); pure +X is sector 1 (Redo).
-        let undo_angle = (-45.0_f32).to_radians();
+        // Press & release on sector 1 (Undo) fires Undo and keeps radial open for repeated steps.
+        // With 5 items: sector i center ≈ -90° + i*72° + 36°.
+        let undo_angle = (-90.0_f32 + 1.0 * 72.0 + 36.0).to_radians();
         s.set_pointer(
             480.0 + 120.0 * undo_angle.cos(),
             270.0 + 120.0 * undo_angle.sin(),
@@ -776,9 +792,8 @@ mod tests {
         );
         assert!(s.open, "Undo must keep context radial open");
 
-        // Press & release on sector 2 (Inspector) fires Inspector and closes radial.
-        // With 4 items: sector 2 center ≈ 135° (bottom-left); left (-X) is sector 3 (Scale).
-        let angle = 135.0_f32.to_radians();
+        // Press & release on sector 3 (Inspector) fires Inspector and closes radial.
+        let angle = (-90.0_f32 + 3.0 * 72.0 + 36.0).to_radians();
         s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
         s.primary_down = true;
         assert_eq!(s.tick_interaction(), ContextEvent::None);
@@ -792,8 +807,8 @@ mod tests {
 
     #[test]
     fn radial_menu_scale_toggle_label_reflects_mode() {
-        let off = build_items_with_history(None, None, false, false, false);
-        let on = build_items_with_history(None, None, false, false, true);
+        let off = build_items_with_history(None, None, false, false, false, true);
+        let on = build_items_with_history(None, None, false, false, true, true);
         let scale_off = off.iter().find(|it| it.id == ContextItemId::Scale).unwrap();
         let scale_on = on.iter().find(|it| it.id == ContextItemId::Scale).unwrap();
         assert_eq!(scale_off.label, "Scale OFF");
@@ -802,15 +817,51 @@ mod tests {
     }
 
     #[test]
+    fn radial_menu_create_entity_fires_when_enabled() {
+        let mut s = ContextRadialState::default();
+        s.canvas_w = 960.0;
+        s.canvas_h = 540.0;
+        s.open = true;
+        s.set_items(build_items_with_history(
+            None, None, false, false, false, true,
+        ));
+        assert_eq!(s.items[0].id, ContextItemId::CreateEntity);
+        // Sector 0 of 5: center ≈ -54°.
+        let angle = (-90.0_f32 + 36.0).to_radians();
+        s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
+        s.primary_down = true;
+        assert_eq!(s.tick_interaction(), ContextEvent::None);
+        s.primary_down = false;
+        assert_eq!(
+            s.tick_interaction(),
+            ContextEvent::Fired(ContextItemId::CreateEntity)
+        );
+        assert!(!s.open, "CreateEntity closes radial (close_on_press)");
+    }
+
+    #[test]
+    fn radial_menu_create_entity_disabled_when_not_live() {
+        let items = build_items_with_history(None, None, false, false, false, false);
+        let create = items
+            .iter()
+            .find(|it| it.id == ContextItemId::CreateEntity)
+            .expect("CreateEntity always listed");
+        assert!(!create.enabled);
+    }
+
+    #[test]
     fn radial_menu_scale_fires_toggle_and_stays_open() {
         let mut s = ContextRadialState::default();
         s.canvas_w = 960.0;
         s.canvas_h = 540.0;
         s.open = true;
-        s.set_items(build_items_with_history(None, None, false, false, false));
-        assert_eq!(s.items[3].id, ContextItemId::Scale);
-        // Sector 3 of 4: left (-X) → Scale; close_on_press false keeps radial open.
-        s.set_pointer(480.0 - 120.0, 270.0);
+        s.set_items(build_items_with_history(
+            None, None, false, false, false, true,
+        ));
+        assert_eq!(s.items[4].id, ContextItemId::Scale);
+        // Sector 4 of 5: center ≈ -90 + 4*72 + 36 = 234°.
+        let angle = (-90.0_f32 + 4.0 * 72.0 + 36.0).to_radians();
+        s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
         s.primary_down = true;
         assert_eq!(s.tick_interaction(), ContextEvent::None);
         s.primary_down = false;
@@ -828,22 +879,26 @@ mod tests {
         s.canvas_h = 540.0;
         s.open = true;
 
-        // While grabbing a box in Live: Save disabled, Duplicate enabled (+ Scale · 6 sectors).
+        // While grabbing a box in Live: Save disabled, Duplicate enabled (+ New Entity · 7 sectors).
         s.set_items(build_items_with_history(
             Some(false),
             Some(true),
             false,
             false,
             false,
+            true,
         ));
-        assert_eq!(s.items.len(), 6);
+        assert_eq!(s.items.len(), 7);
         assert_eq!(s.items[0].id, ContextItemId::Save);
         assert!(!s.items[0].enabled);
         assert_eq!(s.items[1].id, ContextItemId::Duplicate);
         assert!(s.items[1].enabled);
+        assert_eq!(s.items[2].id, ContextItemId::CreateEntity);
 
-        // Sector 1 of 6: center at 0° (right of ring).
-        s.set_pointer(480.0 + 120.0, 270.0);
+        // Sector 1 of 7: center ≈ -90 + step + half_step.
+        let step = 360.0_f32 / 7.0;
+        let angle = (-90.0 + step + step * 0.5).to_radians();
+        s.set_pointer(480.0 + 120.0 * angle.cos(), 270.0 + 120.0 * angle.sin());
         s.primary_down = true;
         assert_eq!(s.tick_interaction(), ContextEvent::None);
         s.primary_down = false;

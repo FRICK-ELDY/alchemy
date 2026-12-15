@@ -815,6 +815,7 @@ impl App {
             .shared
             .scale_mode
             .load(std::sync::atomic::Ordering::Relaxed);
+        let create_entity_enabled = self.ui.state.room_save_live();
         self.context_radial
             .set_items(context_radial::build_items_with_history(
                 grab_save,
@@ -822,6 +823,7 @@ impl App {
                 can_undo,
                 can_redo,
                 scale_mode,
+                create_entity_enabled,
             ));
         if let Ok(mut st) = self.shared.undo_status.lock() {
             if let Some(msg) = st.take() {
@@ -961,6 +963,10 @@ impl App {
                 let eid = self.held_grab?.entity_id;
                 Some(UiAction::GrabRadialDuplicate(eid))
             }
+            ContextEvent::Fired(ContextItemId::CreateEntity) => {
+                self.handle_context_create_entity();
+                None
+            }
             ContextEvent::Fired(ContextItemId::Undo) => {
                 self.handle_context_undo_redo(true);
                 None
@@ -988,6 +994,28 @@ impl App {
             }
             ContextEvent::None => None,
         }
+    }
+
+    /// Create a root Empty entity from Context Radial (s-717 · Live only).
+    fn handle_context_create_entity(&mut self) {
+        if !self.ui.state.room_save_live() || self.zenoh.is_none() {
+            self.context_radial
+                .set_status("New Entity needs Live session");
+            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+            self.context_radial.dirty = false;
+            return;
+        }
+        self.dispatch_inspector_action(InspectorAction::CreateNode {
+            parent_entity_id: 0,
+            name: "Empty".to_string(),
+            primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+            attach_light: false,
+            reparent_child_after_create: None,
+        });
+        self.context_radial.set_status("New Entity sent");
+        self.sync_context_radial_items();
+        context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+        self.context_radial.dirty = false;
     }
 
     /// Execute collaborative Undo / Redo from the Context Radial menu (S9 · 32B CAS).
@@ -1303,6 +1331,15 @@ impl App {
             .unwrap_or_default();
         for cmd in pending_lens_cmds {
             self.dispatch_spatial_lens_command(cmd);
+        }
+        // s-717: after parent-create Reparent accepts, select the new Empty parent.
+        if let Ok(mut slot) = self.shared.pending_hierarchy_select.lock() {
+            if let Some(eid) = slot.take() {
+                if eid != 0 {
+                    self.lens.state.select_entity(eid, &self.shared.epoch);
+                    self.lens.state.hierarchy_root_open = true;
+                }
+            }
         }
         let pending = match self.shared.inventory_peer_actions.lock() {
             Ok(mut q) => std::mem::take(&mut *q),
@@ -2116,6 +2153,7 @@ impl App {
                 name,
                 primitive_kind,
                 attach_light,
+                reparent_child_after_create,
             } => {
                 let (half_extent, flags) =
                     if primitive_kind == alchemy_protocol::primitive_kind::EMPTY {
@@ -2123,7 +2161,7 @@ impl App {
                     } else {
                         (0.25_f32, alchemy_protocol::SCENE_FLAG_GRABBABLE)
                     };
-                let spawn_pos = self
+                let eye_spawn = self
                     .shared
                     .eye_pose_cache
                     .lock()
@@ -2133,6 +2171,16 @@ impl App {
                             .map(|(_, p)| [p.x as f64, (p.y as f64).max(0.8), (p.z as f64) - 1.5])
                     })
                     .unwrap_or([0.0, 1.2, -1.5]);
+                // Parent-create: spawn Empty at the selected child's world pose so the new
+                // parent sits where the selection is (Reparent preserves world of the child).
+                let spawn_pos = reparent_child_after_create
+                    .and_then(|child| {
+                        crate::spatial_lens::extract::world_pos_xyz_for_entity(
+                            &self.shared.epoch,
+                            child,
+                        )
+                    })
+                    .unwrap_or(eye_spawn);
                 // Host assigns `new_entity_id` (fail-closed if non-zero). Peer-band
                 // `make_peer_entity_id` stays out of scope until wire/host accept client IDs (P2-2).
                 let op = alchemy_protocol::EditCreateNode {
@@ -2153,19 +2201,30 @@ impl App {
                     primitive_kind,
                     new_entity_id: 0,
                 };
-                let res = crate::spatial_lens::inspector_edit::publish_create_node(
-                    &self.shared,
-                    zenoh,
-                    op,
-                );
-                if let Ok(op_id) = res {
-                    if attach_light {
-                        if let Ok(mut pending) = self.shared.pending_light_attach_ops.lock() {
-                            pending.insert(op_id);
-                        }
+                // Register Commit hooks before Zenoh put (parent-reparent / +L Light attach).
+                match (reparent_child_after_create, attach_light) {
+                    (Some(child), light) => {
+                        crate::spatial_lens::inspector_edit::publish_create_node_then_reparent(
+                            &self.shared,
+                            zenoh,
+                            op,
+                            child,
+                            light,
+                        )
                     }
+                    (None, true) => {
+                        crate::spatial_lens::inspector_edit::publish_create_node_with_light(
+                            &self.shared,
+                            zenoh,
+                            op,
+                        )
+                    }
+                    (None, false) => crate::spatial_lens::inspector_edit::publish_create_node(
+                        &self.shared,
+                        zenoh,
+                        op,
+                    ),
                 }
-                res
             }
             InspectorAction::DeleteNode { entity_id } => {
                 crate::spatial_lens::inspector_edit::publish_despawn_node(

@@ -30,7 +30,8 @@ const MAX_EDIT_CATCHUP_COMMITS: usize = 256;
 /// True only when `commit.author_session_pub` matches this client's bound Intent session key.
 ///
 /// Prevents another peer's commit with the same per-client `op_id` (`control_seq`) from
-/// accidentally consuming our local `undo_stack` or `pending_light_attach_ops` entries.
+/// accidentally consuming our local `undo_stack`, `pending_light_attach_ops`, or
+/// `pending_parent_create_ops` entries.
 fn is_local_commit_author(shared: &SharedState, commit: &EditCommit) -> bool {
     if commit.author_session_pub.len() != 32 {
         return false;
@@ -125,6 +126,190 @@ fn note_pending_light_attach(shared: &SharedState, session: &zenoh::Session, com
             }
         }
     }
+}
+
+/// After parent-create CreateNode Commit: Reparent child under new entity;
+/// on Reparent failure Despawn the orphan Empty (s-717).
+fn note_pending_parent_create(shared: &SharedState, session: &zenoh::Session, commit: &EditCommit) {
+    if !is_local_commit_author(shared, commit) {
+        return;
+    }
+    let Some(child_entity_id) = shared
+        .pending_parent_create_ops
+        .lock()
+        .ok()
+        .and_then(|mut ops| ops.remove(&commit.op_id))
+    else {
+        return;
+    };
+    if !commit.accepted {
+        return;
+    }
+    let Some(alchemy_protocol::edit_op::Op::CreateNode(c)) =
+        commit.ops.first().and_then(|o| o.op.as_ref())
+    else {
+        log::warn!(
+            "parent-create Commit missing CreateNode op op_id={}",
+            commit.op_id
+        );
+        return;
+    };
+    if c.new_entity_id == 0 {
+        log::warn!(
+            "parent-create Commit missing new_entity_id op_id={}",
+            commit.op_id
+        );
+        return;
+    }
+    let new_parent = c.new_entity_id;
+    match crate::spatial_lens::inspector_edit::publish_reparent_node_for_parent_create(
+        shared,
+        session,
+        child_entity_id,
+        new_parent,
+        false,
+    ) {
+        Ok(0) => {
+            // Already-parented is unexpected for a fresh Empty → treat as failure.
+            log::warn!(
+                "parent-create Reparent no-op child={} new_parent={}; cleanup orphan",
+                child_entity_id,
+                new_parent
+            );
+            cleanup_orphan_parent_create(shared, session, new_parent, child_entity_id);
+        }
+        Ok(_) => {}
+        Err(err) => {
+            log::warn!(
+                "parent-create Reparent failed child={} new_parent={}: {err:#}; cleanup orphan",
+                child_entity_id,
+                new_parent
+            );
+            cleanup_orphan_parent_create(shared, session, new_parent, child_entity_id);
+        }
+    }
+}
+
+/// Remove orphan Empty from a failed parent-create (s-717).
+///
+/// Order: strip failed Reparent undo → Despawn without undo record → on success strip Create
+/// undo. If Despawn publish fails, Create stays undoable so the user can still remove the Empty.
+fn cleanup_orphan_parent_create(
+    shared: &SharedState,
+    session: &zenoh::Session,
+    new_parent_entity_id: u32,
+    child_entity_id: u32,
+) {
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        let _ = stack.discard_reparent_record(child_entity_id, new_parent_entity_id);
+    }
+    match crate::spatial_lens::inspector_edit::publish_despawn_node_no_undo(
+        shared,
+        session,
+        new_parent_entity_id,
+    ) {
+        Ok(_) => {
+            if let Ok(mut stack) = shared.undo_stack.lock() {
+                let _ = stack.discard_create_node_record(new_parent_entity_id);
+            }
+        }
+        Err(err) => {
+            log::warn!(
+                "parent-create orphan despawn failed entity={new_parent_entity_id}: {err:#} (Create undo kept)"
+            );
+        }
+    }
+}
+
+/// Parent-create Reparent accepted → select the new Empty parent in Hierarchy (s-717).
+fn note_pending_parent_reparent_accept(shared: &SharedState, commit: &EditCommit) {
+    if !commit.accepted || !is_local_commit_author(shared, commit) {
+        return;
+    }
+    let Some((new_parent, _child, _retried)) = shared
+        .pending_parent_reparent_ops
+        .lock()
+        .ok()
+        .and_then(|mut ops| ops.remove(&commit.op_id))
+    else {
+        return;
+    };
+    if new_parent != 0 {
+        if let Ok(mut sel) = shared.pending_hierarchy_select.lock() {
+            *sel = Some(new_parent);
+        }
+    }
+}
+
+/// SoftLease/RATE かつ未リトライのときだけ true（2 回目以降は孤児 Despawn · s-717）。
+fn parent_reparent_reject_should_retry(already_retried: bool, reject_reason: u32) -> bool {
+    !already_retried
+        && matches!(
+            reject_reason,
+            alchemy_protocol::edit_reject::SOFT_LEASE | alchemy_protocol::edit_reject::RATE
+        )
+}
+
+/// If a parent-create follow-up Reparent is rejected, retry SoftLease/RATE once, else cleanup.
+fn note_pending_parent_reparent_reject(
+    shared: &SharedState,
+    session: &zenoh::Session,
+    commit: &EditCommit,
+) {
+    if commit.accepted || !is_local_commit_author(shared, commit) {
+        return;
+    }
+    let Some((new_parent, child, already_retried)) = shared
+        .pending_parent_reparent_ops
+        .lock()
+        .ok()
+        .and_then(|mut ops| ops.remove(&commit.op_id))
+    else {
+        return;
+    };
+    let retryable = parent_reparent_reject_should_retry(already_retried, commit.reject_reason);
+    if retryable {
+        // Drop the failed attempt's Undo so a successful retry does not double-stack.
+        if let Ok(mut stack) = shared.undo_stack.lock() {
+            let _ = stack.discard_reparent_record(child, new_parent);
+        }
+        match crate::spatial_lens::inspector_edit::publish_reparent_node_for_parent_create(
+            shared, session, child, new_parent, true,
+        ) {
+            Ok(0) => {
+                log::warn!(
+                    "parent-create Reparent retry no-op child={} new_parent={}; cleanup orphan",
+                    child,
+                    new_parent
+                );
+                cleanup_orphan_parent_create(shared, session, new_parent, child);
+            }
+            Ok(reparent_op_id) => {
+                log::info!(
+                    "parent-create Reparent retry op_id={} child={} new_parent={}",
+                    reparent_op_id,
+                    child,
+                    new_parent
+                );
+            }
+            Err(err) => {
+                log::warn!(
+                    "parent-create Reparent retry failed child={} new_parent={}: {err:#}; cleanup orphan",
+                    child,
+                    new_parent
+                );
+                cleanup_orphan_parent_create(shared, session, new_parent, child);
+            }
+        }
+        return;
+    }
+    log::warn!(
+        "parent-create Reparent rejected op_id={} reason={} new_parent={}; cleanup orphan",
+        commit.op_id,
+        commit.reject_reason,
+        new_parent
+    );
+    cleanup_orphan_parent_create(shared, session, new_parent, child);
 }
 
 /// Subscribe to `…/edit` and decode host `EditCommit` envelopes (proposals ignored via AEAD kind).
@@ -376,6 +561,8 @@ pub fn spawn_edit_commit_subscriber(
                     note_spawn_commit(&shared, &commit, true);
                     note_undo_commit(&shared, &commit, true);
                     note_pending_light_attach(&shared, &session, &commit);
+                    note_pending_parent_create(&shared, &session, &commit);
+                    note_pending_parent_reparent_accept(&shared, &commit);
                     if is_new_rev && applied {
                         mirror_commit_render_defs(&shared, &commit);
                     }
@@ -404,7 +591,11 @@ pub fn spawn_edit_commit_subscriber(
                         if let Ok(mut ops) = shared.pending_light_attach_ops.lock() {
                             ops.remove(&commit.op_id);
                         }
+                        if let Ok(mut ops) = shared.pending_parent_create_ops.lock() {
+                            ops.remove(&commit.op_id);
+                        }
                     }
+                    note_pending_parent_reparent_reject(&shared, &session, &commit);
                     apply_edit_commit_to_mirror(
                         &shared.scene_store,
                         &shared.pending_edits,
@@ -595,6 +786,8 @@ pub(crate) fn apply_verified_catchup_commits(
         note_spawn_commit(shared, commit, true);
         note_undo_commit(shared, commit, true);
         note_pending_light_attach(shared, session, commit);
+        note_pending_parent_create(shared, session, commit);
+        note_pending_parent_reparent_accept(shared, commit);
         note_soft_lease_hint(shared, commit);
     }
     true
@@ -1006,14 +1199,45 @@ pub(crate) fn apply_edit_commit_to_mirror(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_edit_commit_to_mirror, edit_scene_rev_gap_from_prev, spawn_reject_status};
+    use super::{
+        apply_edit_commit_to_mirror, edit_scene_rev_gap_from_prev,
+        parent_reparent_reject_should_retry, spawn_reject_status,
+    };
     use crate::pending_edits::{PendingEditOp, PendingEditOverlay};
     use alchemy_protocol::edit_op::Op;
     use alchemy_protocol::{
-        edit_field_id, encode_f32, encode_flags, EditCommit, EditOp, EditSetField,
+        edit_field_id, edit_reject, encode_f32, encode_flags, EditCommit, EditOp, EditSetField,
     };
     use alchemy_shared_sim::{CrdtOp, OpTimestamp, PropValue, SceneStore, SceneStoreSnapshot};
     use std::sync::Mutex;
+
+    #[test]
+    fn s717_parent_reparent_retry_only_once_on_soft_lease_or_rate() {
+        assert!(parent_reparent_reject_should_retry(
+            false,
+            edit_reject::SOFT_LEASE
+        ));
+        assert!(parent_reparent_reject_should_retry(
+            false,
+            edit_reject::RATE
+        ));
+        assert!(!parent_reparent_reject_should_retry(
+            true,
+            edit_reject::SOFT_LEASE
+        ));
+        assert!(!parent_reparent_reject_should_retry(
+            true,
+            edit_reject::RATE
+        ));
+        assert!(!parent_reparent_reject_should_retry(
+            false,
+            edit_reject::STALE_PRECONDITION
+        ));
+        assert!(!parent_reparent_reject_should_retry(
+            false,
+            edit_reject::APPLY
+        ));
+    }
 
     #[test]
     fn scene_rev_gap_triggers_when_skipping() {

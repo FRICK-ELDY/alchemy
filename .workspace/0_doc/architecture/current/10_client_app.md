@@ -52,7 +52,8 @@ flowchart TB
 
 | モジュール | 保証の要点 | 非保証 |
 |:---|:---|:---|
-| `spatial_lens/` | Hierarchy / Inspector；**s-716:** 右ペイン「コンポーネントを追加」はレジストリ駆動のカテゴリ→Kind ブラウザ（空カテゴリ非表示）。選択は既存 `InspectorAction::AttachComponent`（Zero-String `binding_id`）。Kind 行は `ChromeAction.field_idx ≥ 64` 予約；非空カテゴリ表示は最大 16 | Resonite 全カテゴリ・Hidden／プラグイン；Web Guest パリティ；親／子作成 UI（[s-717](../../roadmap/slices/world-editing/s-717-entity-create-context-inspector.md)）；非空カテゴリ 16 超・ブラウザ行のスクロール |
+| `spatial_lens/` | Hierarchy / Inspector；**s-716:** 右ペイン「コンポーネントを追加」はレジストリ駆動のカテゴリ→Kind ブラウザ。**s-717:** 右ペイン「子／親にエンティティを作成」。親作成は Create→Commit→Reparent（Create／follow-up Reparent の pending は put 前登録；SoftLease/RATE のみ 1 回リトライ・APPLY 等は即 Despawn；失敗時は Despawn で孤児除去＋関連 Undo レコード除去；Reparent 成功後は新親を Hierarchy 選択）。Kind 行は `ChromeAction.field_idx ≥ 64` 予約；非空カテゴリ表示は最大 16 | Resonite 全カテゴリ・Hidden／プラグイン；Web Guest パリティ；同一 Proposal 原子バッチ；Despawn 自体の host reject；非空カテゴリ 16 超・ブラウザ行のスクロール |
+| `context_radial/` | **s-717:** `ContextItemId::CreateEntity`（ルート Empty・Live 時 enabled；将来 Dev Tool 移譲で ID 維持） | Dev Tool 先端 Create（[s-720](../../roadmap/slices/world-editing/s-720-dev-tool-create-entity.md)）；CJK radial ラベル |
 
 ---
 
