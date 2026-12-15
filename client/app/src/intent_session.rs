@@ -24,6 +24,26 @@ use base64::Engine;
 /// Covers put failure retries and brief host reject windows without an ack channel.
 const BIND_PUTS_REQUIRED: u32 = 3;
 
+/// Wire ids for [`IntentSession::sign_edit_reparent`] (named fields prevent CAS/destination swap).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditReparentSpec {
+    pub child_entity_id: u32,
+    /// Current parent CAS (`0` = world root).
+    pub expected_parent_entity_id: u32,
+    /// Destination parent (`0` = world root).
+    pub new_parent_entity_id: u32,
+}
+
+impl EditReparentSpec {
+    pub fn into_wire(self) -> alchemy_protocol::EditReparent {
+        alchemy_protocol::EditReparent {
+            child_entity_id: self.child_entity_id,
+            expected_parent_entity_id: self.expected_parent_entity_id,
+            new_parent_entity_id: self.new_parent_entity_id,
+        }
+    }
+}
+
 /// Non-auth fields for a signed Intent (keeps `signed_intent` under clippy arg limits).
 #[derive(Clone, Copy, Default)]
 pub struct IntentBody {
@@ -278,13 +298,14 @@ impl IntentSession {
     }
 
     /// Build a signed `EditProposal` Reparent (x00b3; advances `control_seq`).
+    ///
+    /// Use [`EditReparentSpec`] named fields so `expected_parent` / `new_parent` cannot be
+    /// silently swapped (positional swap → host `STALE_PRECONDITION` · s-717).
     pub fn sign_edit_reparent(
         &mut self,
         room_id: &str,
         base_scene_rev: u64,
-        child_entity_id: u32,
-        expected_parent_entity_id: u32,
-        new_parent_entity_id: u32,
+        spec: EditReparentSpec,
     ) -> EditProposal {
         self.control_seq = self.control_seq.saturating_add(1);
         let mut proposal = EditProposal {
@@ -293,11 +314,7 @@ impl IntentSession {
             base_scene_rev,
             op_id: self.control_seq,
             ops: vec![EditOp {
-                op: Some(Op::Reparent(alchemy_protocol::EditReparent {
-                    child_entity_id,
-                    expected_parent_entity_id,
-                    new_parent_entity_id,
-                })),
+                op: Some(Op::Reparent(spec.into_wire())),
             }],
             sig: vec![],
             room_id: room_id.to_string(),
@@ -680,6 +697,7 @@ impl Default for IntentSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alchemy_protocol::edit_op::Op;
 
     #[test]
     fn bind_clears_only_after_note_put_ok() {
@@ -695,5 +713,31 @@ mod tests {
         assert!(!s.bind_pending());
         let steady = s.signed_intent(Some("jwt"), IntentBody::default());
         assert!(steady.room_token.is_empty());
+    }
+
+    /// Regression: positional `expected`/`new` swap → host STALE and orphan Empty (s-717).
+    #[test]
+    fn sign_edit_reparent_maps_named_expected_and_new_parent() {
+        let spec = EditReparentSpec {
+            child_entity_id: 42,
+            expected_parent_entity_id: 0,
+            new_parent_entity_id: 99,
+        };
+        assert_eq!(
+            spec.into_wire(),
+            alchemy_protocol::EditReparent {
+                child_entity_id: 42,
+                expected_parent_entity_id: 0,
+                new_parent_entity_id: 99,
+            }
+        );
+        let mut s = IntentSession::new();
+        let proposal = s.sign_edit_reparent("room", 7, spec);
+        let Some(Op::Reparent(r)) = proposal.ops.first().and_then(|o| o.op.as_ref()) else {
+            panic!("expected Reparent op");
+        };
+        assert_eq!(r.child_entity_id, 42);
+        assert_eq!(r.expected_parent_entity_id, 0);
+        assert_eq!(r.new_parent_entity_id, 99);
     }
 }

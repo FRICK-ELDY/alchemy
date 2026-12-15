@@ -657,9 +657,11 @@ fn publish_undo_or_redo_step(
                 intent.sign_edit_reparent(
                     room_id,
                     base_rev,
-                    child_entity_id,
-                    new_parent_entity_id,
-                    expected_parent_entity_id,
+                    crate::intent_session::EditReparentSpec {
+                        child_entity_id,
+                        expected_parent_entity_id,
+                        new_parent_entity_id,
+                    },
                 )
             },
         )
@@ -1111,12 +1113,16 @@ fn publish_reparent_node_inner(
             .ok()
             .and_then(|g| *g)
             .unwrap_or(0);
+        // Named fields: positional swap used to send expected=new Empty → host STALE and
+        // orphan Empty at the prior parent / root (s-717 parent-create).
         intent.sign_edit_reparent(
             room_id.as_ref(),
             base_scene_rev,
-            child_entity_id,
-            new_parent_entity_id,
-            expected_parent,
+            crate::intent_session::EditReparentSpec {
+                child_entity_id,
+                expected_parent_entity_id: expected_parent,
+                new_parent_entity_id,
+            },
         )
     };
     let op_id = proposal.op_id;
