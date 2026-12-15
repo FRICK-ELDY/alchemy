@@ -2094,6 +2094,63 @@ mod tests {
         assert!(!world.boxes.entity_ids.contains(&eid));
     }
 
+    /// s-718: Create Empty → Attach 6 種フル積み上げで CuboidBoxes へ昇格し掴める。
+    #[test]
+    fn s718_sync_full_six_component_procedural_box() {
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+        let mut world = test_world();
+        let eid = 8718u32;
+        world
+            .spawn_created_node(
+                eid,
+                0,
+                [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .expect("spawn empty");
+        assert!(world.empty_node_entity_ids().contains(&eid));
+
+        let mut store = SceneStore::new();
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 0),
+                node: eid,
+                parent: None,
+            })
+            .is_success());
+        for (cid, kind) in [
+            (1u64, ComponentKind::ObjectRoot),
+            (2, ComponentKind::Grabbable),
+            (3, ComponentKind::BoxMesh),
+            (4, ComponentKind::Material),
+            (5, ComponentKind::MeshRenderer),
+            (6, ComponentKind::BoxCollider),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(cid + 1, 0),
+                    component_id: cid,
+                    owner: eid,
+                    kind,
+                })
+                .is_success());
+        }
+
+        world.sync_procedural_box_projection(&store);
+        assert!(!world.empty_node_entity_ids().contains(&eid));
+        let idx = world
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == eid)
+            .expect("promoted into boxes");
+        assert!(world.boxes.grabbable[idx]);
+        assert!((world.boxes.half_extents[idx] - 0.5).abs() < 1e-5);
+    }
+
     #[test]
     fn center_box_spawns_with_manifest_trs() {
         let world = test_world();

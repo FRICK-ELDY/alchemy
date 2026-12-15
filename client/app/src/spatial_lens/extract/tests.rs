@@ -1063,6 +1063,66 @@ fn s716_attach_browser_emits_attach_for_each_mvp_kind_and_skips_empty_categories
     }
 }
 
+/// s-718: Context → New Entity 後の選択 Empty に対し、Attach browser が設計 6 Kind を発火する。
+///
+/// Create 本体（ルート Empty）は `context_radial` の `CreateEntity` と SceneStore `SpawnNode`
+/// テストが固定。ここではホスト採番後の選択 Entity への Attach UI のみを固定する。
+#[test]
+fn s718_authoring_ui_attach_six_kinds_on_selected_empty() {
+    use alchemy_shared_sim::ComponentKind;
+
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    // 718 = Context New Entity 後にホストが採番したルート Empty（選択対象）。
+    let created = 718u32;
+    let frame = frame_with_entity(created);
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(created),
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+
+    // Feel 手順どおりの 6 Kind（表示名は PBS Metallic = Material）。
+    let authoring_kinds = [
+        ComponentKind::ObjectRoot,
+        ComponentKind::Grabbable,
+        ComponentKind::BoxMesh,
+        ComponentKind::Material,
+        ComponentKind::MeshRenderer,
+        ComponentKind::BoxCollider,
+    ];
+    for kind in authoring_kinds {
+        let spec = ALL_COMPONENT_SPECS
+            .iter()
+            .find(|s| s.kind == kind)
+            .unwrap_or_else(|| panic!("missing registry spec for {kind:?}"));
+        state.attach_menu_open = true;
+        state.attach_browser_category = Some(spec.category);
+        state.selected_entity_id = Some(created);
+        let (consumed, act) = state.handle_click_with_frame(
+            attach_kind_binding(spec.kind.as_u16()),
+            &frame,
+            &pending,
+            &epoch,
+        );
+        assert!(consumed, "kind {kind:?}");
+        match act {
+            Some(InspectorAction::AttachComponent {
+                entity_id,
+                component_id,
+                kind: got,
+            }) => {
+                assert_eq!(entity_id, created);
+                assert_ne!(component_id, 0);
+                assert_eq!(got, kind);
+            }
+            other => panic!("expected AttachComponent({kind:?}), got {other:?}"),
+        }
+        assert!(!state.attach_menu_open);
+    }
+}
+
 #[test]
 fn s717_inspector_child_and_parent_create_actions() {
     let epoch = epoch_with_one_row();

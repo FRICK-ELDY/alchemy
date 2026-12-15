@@ -1,7 +1,7 @@
 ---
 id: s-718
 slug: procedural-box-authoring-e2e
-status: planned
+status: done
 area: [client, shared-sim, host]
 surface: [desktop, vr]
 depends_on: [s-715, s-716, s-717]
@@ -27,8 +27,8 @@ depends_on: [s-715, s-716, s-717]
 
 ## 完了条件
 
-- [ ] 手順どおりの Box が Desktop またはヘッドレス相当で検証可能（セッション内）
-- [ ] 自動テストが積み上げ経路（Create → Attach 6 種 → 描画・Grab）を固定する
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] 手順どおりの Box が Desktop またはヘッドレス相当で検証可能（セッション内）
+- [x] 自動テストが積み上げ経路（Create → Attach 6 種 → 描画・Grab）を固定する
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ← [分割計画](../../memo/resonite-like-procedural-box-plan.md) · [s-715](s-715-procedural-box-runtime-projection.md) · [s-716](s-716-inspector-component-browser.md) · [s-717](s-717-entity-create-context-inspector.md)

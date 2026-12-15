@@ -2,7 +2,7 @@
 //!
 //! Guarantees: same-entity ComponentRef resolve (explicit wins; `0` → min enabled
 //! `ComponentId`); MeshRenderer draw gate; BoxCollider+Grabbable grab gate;
-//! Material-only legacy half-extent fallback until s-718.
+//! Material-only legacy half-extent fallback (removal deferred; see const).
 //! Non-guarantees: multi-Material lists; cross-entity asset slots; BakeMesh;
 //! anisotropic host CuboidBoxes (uniform max-axis half-extent mirror).
 
@@ -13,11 +13,14 @@ use super::registry::ComponentKind;
 use super::store::SceneStore;
 use super::{ComponentId, EntityId};
 
-/// Deadline for Material-only (`HALF_EXTENT`) draw fallback (design §5.4 / §8).
+/// Marker for Material-only (`HALF_EXTENT`) draw fallback retention (design §5.4 / §8).
 ///
-/// Remove the fallback after [s-718](../../../../.workspace/roadmap/slices/world-editing/s-718-procedural-box-authoring-e2e.md)
-/// confirms the MeshRenderer attach path end-to-end; new Attach authoring must not rely on it.
-pub const MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE: &str = "s-718";
+/// [s-718](../../../../.workspace/roadmap/slices/world-editing/s-718-procedural-box-authoring-e2e.md)
+/// confirmed the MeshRenderer attach authoring path end-to-end. Fallback **removal** is
+/// deferred (not in s-718 DoD); new Attach authoring must not rely on it.
+///
+/// Value `"deferred"` means open-ended retention (not a finite slice deadline).
+pub const MATERIAL_ONLY_DRAW_FALLBACK_RETENTION: &str = "deferred";
 
 /// Resolve `ComponentRef` on `owner`: explicit id when non-zero; else min enabled
 /// attached `ComponentId` of `kind` on the same entity (design §5.2).
@@ -129,7 +132,7 @@ pub fn entity_mesh_renderer_draw_half_extent(store: &SceneStore, owner: EntityId
 /// (even disabled suppresses fallback so W1 entities stay fail-closed when renderer is off),
 /// positive `HALF_EXTENT`.
 ///
-/// Deadline: [`MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE`].
+/// Retention marker: [`MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`] (`"deferred"`).
 pub fn entity_material_only_fallback_half_extent(
     store: &SceneStore,
     owner: EntityId,
@@ -275,8 +278,8 @@ mod tests {
     }
 
     #[test]
-    fn material_only_fallback_uses_half_extent_until_deadline_const() {
-        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE, "s-718");
+    fn material_only_fallback_uses_half_extent_while_deferred() {
+        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_RETENTION, "deferred");
         let mut store = SceneStore::new();
         spawn(&mut store, 10, 1);
         attach(&mut store, 2, 1, 10, ComponentKind::Material);
@@ -319,5 +322,29 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    /// s-718: SpawnNode + Attach 6 種で描画・Grab ゲートが同時に立つ（手順の SceneStore 正道）。
+    #[test]
+    fn s718_spawn_attach_six_kinds_projects_draw_and_grab() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 718, 1);
+        attach(&mut store, 2, 1, 718, ComponentKind::ObjectRoot);
+        attach(&mut store, 3, 2, 718, ComponentKind::Grabbable);
+        attach(&mut store, 4, 3, 718, ComponentKind::BoxMesh);
+        attach(&mut store, 5, 4, 718, ComponentKind::Material);
+        attach(&mut store, 6, 5, 718, ComponentKind::MeshRenderer);
+        attach(&mut store, 7, 6, 718, ComponentKind::BoxCollider);
+        assert_eq!(entity_projected_draw_half_extent(&store, 718), Some(0.5));
+        assert!(entity_component_grabbable(&store, 718));
+        assert_eq!(
+            store.summary_enabled_bits(718)
+                & (crate::sim_arena::COMP_MESH_RENDER
+                    | crate::sim_arena::COMP_COLLIDER
+                    | crate::sim_arena::COMP_GRABBABLE),
+            crate::sim_arena::COMP_MESH_RENDER
+                | crate::sim_arena::COMP_COLLIDER
+                | crate::sim_arena::COMP_GRABBABLE
+        );
     }
 }

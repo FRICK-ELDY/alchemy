@@ -373,6 +373,15 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | [s-700](slices/world-editing/s-700-desktop-pov-f5-toggle.md) | F5 POV 切替 | in_progress |
 | [s-701](slices/world-editing/s-701-dev-tool-tip-open-inspector.md) | Dev Tool tip → Inspector | planned |
 
+**プロシージャル Box 積み上げ（手動手順 · [s-718](slices/world-editing/s-718-procedural-box-authoring-e2e.md)）** — 設計正本 [memo/resonite-like-procedural-box-design.md](memo/resonite-like-procedural-box-design.md):
+
+1. Desktop Live セッションで Context → **New Entity**（ルート Empty）
+2. Hierarchy で選択 → Inspector 右ペイン **コンポーネントを追加**
+3. カテゴリから順に Attach: Data/`ObjectRoot` → Interaction/`Grabbable` → Assets/`BoxMesh` → Assets/`PBS Metallic` → Rendering/`MeshRenderer` → Physics/`BoxCollider`
+4. 見える（既定 half-extent `0.5`）・掴める（Desktop は RMB Grab）ことを確認
+
+非保証: Room Save／再シード後の永続（S12）、Web Guest パリティ、Create Box マクロ置換（[s-719](slices/world-editing/s-719-create-box-macro.md)）。自動テストは Create→Attach 6 種→Late Join 投影を SceneStore 操作として固定する。
+
 ---
 
 ## 6. 他本線との境界

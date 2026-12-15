@@ -45,16 +45,18 @@
 
 ---
 
-## 3. 現状ギャップ（コード根拠）
+## 3. 着陸後スナップショット（s-714〜s-718 · 2026-12-15）
 
-| 領域 | 現状 | ギャップ |
+*実装前ギャップ表の後継。残ギャップのみ未着手。*
+
+| 領域 | 現状 | 残ギャップ |
 |:---|:---|:---|
-| `ComponentKind` | `Material` / `Light` / `Logic` のみ（`registry.rs`） | ObjectRoot / Grabbable / BoxMesh / MeshRenderer / BoxCollider が無い。PBS は `Material` に畳み込み |
-| SimArena ビット | `COMP_MESH_RENDER` / `COMP_COLLIDER` / `COMP_GRABBABLE` 定数は存在。現行は **`Material` → `COMP_MESH_RENDER`** | `MeshRenderer` 導入後はサマリの持ち主を Renderer 側へ移す必要がある（§8） |
-| procedural box | `SimArena::procedural_box` カラムあり。ノード `HALF_EXTENT` / `PRIMITIVE_KIND`・`box_defs` ミラーが併存しうる | 正道は `BoxMesh`（SceneStore）。旧経路は期限付き互換（§5.4） |
-| Inspector Attach | `+ Material` / `+ Light` 固定ボタン | カテゴリ付きコンポーネントブラウザが無い |
-| CreateNode | Empty / Box / Sphere / Light ショートカットあり（選択下に子作成） | 「Resonite 流のコンポーネント積み上げ」ではない。**親作成**・Context のルート作成が無い |
-| Context radial | Undo / Redo / Inspector / Scale /（Grab 時）Save / Duplicate | **新規エンティティ（ルート）**ボタン無し。将来 Dev Tool 移譲を見据えた仮置きが必要 |
+| `ComponentKind` | ObjectRoot / Grabbable / BoxMesh / MeshRenderer / BoxCollider 追加済み。PBS は `Material` 表示名（discriminant 維持 · s-714） | Resonite 全 Kind・Hidden・プラグイン |
+| SimArena ビット | **s-715:** `COMP_MESH_RENDER` は MeshRenderer 集約のみ（`Material.arena_summary_bit = None`） | — |
+| procedural box | 正道は `BoxMesh`＋`MeshRenderer`（SceneStore）。旧 Material 単独は互換フォールバック（削除 deferred · §5.4 · s-718） | Save／再シード永続（S12） |
+| Inspector Attach | カテゴリ付きコンポーネントブラウザ（s-716） | — |
+| CreateNode | Context **New Entity**（ルート）＋ Inspector 子／親作成（s-717）。積み上げ手順は feel / s-718 | Create Box マクロ置換（s-719）；親作成の同一 Proposal 原子化 |
+| Context radial | **New Entity** 常設（Live ゲート · s-717） | Dev Tool 移譲（s-720；前提 s-701） |
 
 ---
 
@@ -157,7 +159,7 @@ Resonite ではしばしば **1 Slot に ObjectRoot + Grabbable + Collider + Mes
 |:---|:---|
 | **正道** | `BoxMesh.Size` → SimPatch / procedural メッシュ。描画は `MeshRenderer` 解決結果 |
 | **読むことを禁止する（正道ノード）** | Manifest 専用 `box_defs`、ノード `HALF_EXTENT` / `PRIMITIVE_KIND` を新作成ノードの形状正本にしない |
-| **期限付き互換** | 旧ワールドで Material のみ・または primitive shortcut 由来のノードは、W1 でフォールバック描画を **明示期限（次々回スライスまで等）**付きで残してよい。新 Attach 経路では使わない |
+| **互換（削除 deferred）** | 旧ワールドで Material のみ・または primitive shortcut 由来のノードは、W1 でフォールバック描画を残す。s-718 で MeshRenderer 正道を確認済み；**削除は open-ended `deferred`**（定数 `MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`）。新 Attach 経路では使わない |
 
 ---
 
@@ -268,14 +270,13 @@ flowchart TB
 
 ### 8.1 サマリビット移行（自己矛盾の解消）
 
-現行: `Material.arena_summary_bit = COMP_MESH_RENDER`。  
-目標: **描画の有無は `MeshRenderer` がサマリを持つ**（有効な MeshRenderer が 1 つ以上 → `COMP_MESH_RENDER`）。
+**着陸後（W1 / s-715 完了）:** `Material.arena_summary_bit = None`。描画の有無は **`MeshRenderer` がサマリを持つ**（有効な MeshRenderer が 1 つ以上 → `COMP_MESH_RENDER`）。
 
 | 段階 | `Material` の `arena_summary_bit` | `MeshRenderer` | 描画条件 |
 |:---|:---|:---|:---|
-| **W0** | 当面 `COMP_MESH_RENDER` のまま（破壊しない） | Kind・FieldSpec・カテゴリのみ追加。`arena_summary_bit` メタデータは付けてよいが **実行投影・描画パスは切替えない**（SSoT は旧どおり Material） | レジストリのみ。描画挙動変更なし |
-| **W1（切替本丸）** | **`None` に変更**（Material 単独では MESH_RENDER を立てない） | `Some(COMP_MESH_RENDER)`；**ここで初めて**投影・描画を Renderer 基準へ切替 | **有効 MeshRenderer + 解決済み mesh/material** のときだけドロー |
-| **互換** | — | — | Material のみの旧ノードは **期限付きフォールバック描画**（暗黙 MeshRenderer 相当）。新作成・新 Attach 経路ではフォールバックを使わない |
+| **W0（完了）** | 当面 `COMP_MESH_RENDER` のまま（破壊しない） | Kind・FieldSpec・カテゴリのみ。実行投影は切替えない | レジストリのみ |
+| **W1（完了 · s-715）** | **`None`**（Material 単独では MESH_RENDER を立てない） | `Some(COMP_MESH_RENDER)`；投影・描画を Renderer 基準へ切替 | **有効 MeshRenderer + 解決済み mesh/material** のときだけドロー |
+| **互換（削除 deferred）** | — | — | Material のみの旧ノードは **フォールバック描画**（暗黙 MeshRenderer 相当）。新作成・新 Attach 経路では使わない（s-718 で正道確認済み） |
 
 二重点灯禁止: 同一 Entity に Material と MeshRenderer が両方あっても、`COMP_MESH_RENDER` は Renderer 側の集約結果のみ。Material の Enabled はマテリアル有効性に使い、サマリビットは動かさない（W1 以降）。
 

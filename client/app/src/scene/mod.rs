@@ -3174,7 +3174,7 @@ struct GpuWorldMesh {
 ///
 /// Priority: valid 64-hex `BLAKE3` mesh wins over procedural box. Procedural draw uses
 /// MeshRenderer + resolved BoxMesh/Material; Material-only `HALF_EXTENT` remains a
-/// deadline-bounded fallback ([`alchemy_shared_sim::MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE`]).
+/// deferred compatibility fallback ([`alchemy_shared_sim::MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`]).
 /// Grab: enabled Grabbable + BoxCollider, else legacy `SCENE_FLAG_GRABBABLE` on HALF_EXTENT nodes.
 /// When `store` is non-empty, trashed / missing entities are removed from both projections.
 /// Returns the first live mesh entity id if any.

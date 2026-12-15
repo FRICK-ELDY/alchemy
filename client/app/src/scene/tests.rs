@@ -1083,10 +1083,10 @@ mod refresh_aead_tests {
         use super::{project_render_defs_from_scene_store, BoxDefs};
         use alchemy_shared_sim::{
             ComponentKind, CrdtOp, OpTimestamp, RoomSnapshot, SceneStore,
-            MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE,
+            MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
         };
 
-        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE, "s-718");
+        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_RETENTION, "deferred");
 
         let mut host_store = SceneStore::new();
         assert!(host_store.seed_node(42, None));
@@ -1122,6 +1122,74 @@ mod refresh_aead_tests {
         let _ = project_render_defs_from_scene_store(&late_store, &mut box_defs, &mut scene_meshes);
         assert_eq!(box_defs.half_extents.get(&42), Some(&0.5));
         assert!(box_defs.grabbable.contains(&42));
+        assert!(scene_meshes.is_empty());
+    }
+
+    /// s-718: Context Create（SpawnNode ルート Empty）→ Attach 6 種 → Late Join → 見える・掴める。
+    /// Manual procedure twin: feel_edit_experience.md 「プロシージャル Box 積み上げ」.
+    #[test]
+    fn s718_create_attach_six_late_join_projects_visible_grabbable_box() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_shared_sim::{
+            entity_component_grabbable, entity_projected_draw_half_extent, ComponentKind, CrdtOp,
+            OpTimestamp, RoomSnapshot, SceneStore,
+        };
+
+        let entity = 718u32;
+        let mut host_store = SceneStore::new();
+        // Context → New Entity (root Empty) equivalent.
+        assert!(host_store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 0),
+                node: entity,
+                parent: None,
+            })
+            .is_success());
+
+        // Design §1 attach order (UI category / display name).
+        let mut lamport = 2u64;
+        let mut next_ts = || {
+            let ts = OpTimestamp::new(lamport, 0);
+            lamport += 1;
+            ts
+        };
+        for (cid, kind) in [
+            (1u64, ComponentKind::ObjectRoot), // Data / ObjectRoot
+            (2, ComponentKind::Grabbable),     // Interaction / Grabbable
+            (3, ComponentKind::BoxMesh),       // Assets / BoxMesh
+            (4, ComponentKind::Material),      // Assets / PBS Metallic
+            (5, ComponentKind::MeshRenderer),  // Rendering / MeshRenderer
+            (6, ComponentKind::BoxCollider),   // Physics / BoxCollider
+        ] {
+            assert!(host_store
+                .apply(CrdtOp::AttachComponent {
+                    ts: next_ts(),
+                    component_id: cid,
+                    owner: entity,
+                    kind,
+                })
+                .is_success());
+        }
+
+        assert_eq!(
+            entity_projected_draw_half_extent(&host_store, entity),
+            Some(0.5)
+        );
+        assert!(entity_component_grabbable(&host_store, entity));
+
+        let proto = RoomSnapshot::from_scene_store(&host_store, 0, 9, [0u8; 32]).to_proto();
+        let late_store = RoomSnapshot::from_proto(&proto).to_scene_store();
+        assert_eq!(
+            entity_projected_draw_half_extent(&late_store, entity),
+            Some(0.5)
+        );
+        assert!(entity_component_grabbable(&late_store, entity));
+
+        let mut box_defs = BoxDefs::default();
+        let mut scene_meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&late_store, &mut box_defs, &mut scene_meshes);
+        assert_eq!(box_defs.half_extents.get(&entity), Some(&0.5));
+        assert!(box_defs.grabbable.contains(&entity));
         assert!(scene_meshes.is_empty());
     }
 
