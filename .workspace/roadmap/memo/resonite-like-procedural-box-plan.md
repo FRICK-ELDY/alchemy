@@ -1,10 +1,10 @@
 # Alchemy メモ — Resonite 風プロシージャル Box 創作：実施計画書
 
-* **種別**: `memo/` 実装分割（正本は着手時に [`../slices/world-editing/`](../slices/world-editing/) へ切り出す）
+* **種別**: `memo/` 実装分割（正本は各 [`../slices/world-editing/s-*`](../slices/world-editing/)）
 * **日付**: 2026-12-15
 * **設計図**: [`resonite-like-procedural-box-design.md`](resonite-like-procedural-box-design.md)
 * **親本線**: [`../feel_edit_experience.md`](../feel_edit_experience.md) · [`inspector-scene-store-sim-arena.md`](inspector-scene-store-sim-arena.md) · [`co-creation-platform-next-gaps.md`](co-creation-platform-next-gaps.md)（S12 形状 SSoT）
-* **状態**: 計画のみ（Issue / スライス未発行）
+* **状態**: スライス発行済み（[#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#720](https://github.com/FRICK-ELDY/alchemy/issues/720)）
 * **参考**: [Resonite Components](https://wiki.resonite.com/Category:Components/ja) · [Dev Tool](https://wiki.resonite.com/Dev_Tool)
 
 ---
@@ -39,7 +39,7 @@ Resonite のような創作体験の **最低限**として、プリミティブ
 | **レジストリ単一化** | 新 Kind・カテゴリは `client/shared-sim/src/scene_store/registry.rs` のみ |
 | **ワイヤ** | 既存 `EditCreateNode` / `EditReparent` / `EditAttachComponent` を優先。**親作成・新規 Empty への直後 Attach はホスト採番 ID 待ちの Commit 連鎖**（同一 Proposal 原子化／SpawnPrefab 式 remap は本鎖外の別スライス） |
 | **Material** | discriminant `Material=1` 維持。UI 表示名を PBS Metallic 相当に（破壊的リネームはしない） |
-| **Dev Tool** | 本鎖では Context に仮置き。移譲は s-701 完了後の別スライス |
+| **Dev Tool** | 本鎖では Context に仮置き。移譲は [s-720](../slices/world-editing/s-720-dev-tool-create-entity.md)（前提 [s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md)） |
 | **Guardrails** | 検証スキップ禁止。新規依存は人承認。テスト削除で緑にしない |
 
 ---
@@ -49,178 +49,102 @@ Resonite のような創作体験の **最低限**として、プリミティブ
 ```mermaid
 flowchart TB
   design["設計図 memo"]
-  design --> W0["W0 レジストリ<br/>Kind + Category + FieldSpec"]
-  W0 --> W1["W1 実行投影<br/>SimPatch / 描画 / Grab"]
-  W0 --> W2["W2 Component Browser UI"]
-  W0 --> W3["W3 Hierarchy 作成 UI<br/>Context ルート / 子 / 親"]
-  W1 --> W4["W4 積み上げ E2E<br/>手動 Box 再現"]
+  design --> W0["s-714 レジストリ<br/>Kind + Category + FieldSpec"]
+  design --> W3["s-717 Hierarchy 作成 UI<br/>Context ルート / 子 / 親"]
+  W0 --> W1["s-715 実行投影<br/>SimPatch / 描画 / Grab"]
+  W0 --> W2["s-716 Component Browser UI"]
+  W0 -.->|"推奨順のみ"| W3
+  W1 --> W4["s-718 積み上げ E2E<br/>手動 Box 再現"]
   W2 --> W4
   W3 --> W4
-  W4 --> W5["W5 任意: Create Box マクロ置換"]
-  W3 -.->|"移譲"| W6["W6 Dev Tool へ Create 移譲<br/>s-701 後"]
+  W4 --> W5["s-719 任意: Create Box マクロ置換"]
+  W3 -.->|"移譲"| W6["s-720 Dev Tool へ Create 移譲<br/>s-701 後"]
 ```
 
-| 波 | 仮 ID | 目的 | 依存 |
+| 波 | スライス | 目的 | 依存 |
 |:---|:---|:---|:---|
-| **W0** | `procedural-box-component-registry` | Kind / Category / 最小 FieldSpec | — |
-| **W1** | `procedural-box-runtime-projection` | Attach → 描画・Collider・Grab | W0 |
-| **W2** | `inspector-component-browser` | 「コンポーネントを追加」一覧 | W0（描画は W1 と並行可だが E2E は W1 後） |
-| **W3** | `entity-create-context-inspector` | Context ルート作成 + 右ペイン子/親 | 既存 CreateNode；親作成は **2 Commit 連鎖**（原子バッチ非保証） |
-| **W4** | `procedural-box-authoring-e2e` | 手順書＋結合テストで積み上げ保証 | W1–W3 |
-| **W5** | `create-box-macro`（任意） | 旧 Create Box を Empty+Attach 連鎖に | W4 |
-| **W6** | `dev-tool-create-entity`（任意） | Context ボタンを Dev Tool 項目へ | W3 + [s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md) |
+| **W0** | [s-714](../slices/world-editing/s-714-procedural-box-component-registry.md) | Kind / Category / 最小 FieldSpec | — |
+| **W1** | [s-715](../slices/world-editing/s-715-procedural-box-runtime-projection.md) | Attach → 描画・Collider・Grab | s-714 |
+| **W2** | [s-716](../slices/world-editing/s-716-inspector-component-browser.md) | 「コンポーネントを追加」一覧 | s-714（描画は s-715 と並行可だが E2E は s-715 後） |
+| **W3** | [s-717](../slices/world-editing/s-717-entity-create-context-inspector.md) | Context ルート作成 + 右ペイン子/親 | 既存 CreateNode；親作成は **2 Commit 連鎖**（原子バッチ非保証） |
+| **W4** | [s-718](../slices/world-editing/s-718-procedural-box-authoring-e2e.md) | 手順書＋結合テストで積み上げ保証 | s-715–s-717 |
+| **W5** | [s-719](../slices/world-editing/s-719-create-box-macro.md)（任意） | 旧 Create Box を Empty+Attach 連鎖に | s-718 |
+| **W6** | [s-720](../slices/world-editing/s-720-dev-tool-create-entity.md)（任意） | Context ボタンを Dev Tool 項目へ | s-717 + [s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md) |
 
 ---
 
 ## 4. 各波の詳細
 
-### W0 — コンポーネントレジストリ
+### W0 — [s-714](../slices/world-editing/s-714-procedural-box-component-registry.md) コンポーネントレジストリ
 
-**やること**
+詳細・DoD はスライス正本。要約:
 
-1. `ComponentKind` に `ObjectRoot`, `Grabbable`, `BoxMesh`, `MeshRenderer`, `BoxCollider` を追加（`COUNT` / `from_u16` / `arena_summary_bit` 更新）
-2. `ComponentCategory` と `ComponentSpec.category` を追加。既存 `Light`→World、`Logic`→Uncategorized、`Material`→Assets（表示名 PBS Metallic）を固定
-3. MVP フィールドのみ FieldSpec 登録（設計図 §5.3）
-4. Host 検疫が未知 Kind を fail-closed のまま、新 Kind を通すことを単体テストで固定
-5. W0 時点では `Material.arena_summary_bit = COMP_MESH_RENDER` を維持し、**W1 で `None` へ移す**ことをレジストリコメント／設計図 §8.1 にリンク
-
-**DoD**
-
-- [ ] レジストリからカテゴリ→Kind 一覧を列挙できる純関数テスト（Light / Logic / Material 含む）
-- [ ] Attach / SetField の値域テスト（Size・Metallic 等）
-- [ ] **出荷時の文書正本（W0 範囲）**: Kind／Category 追加を `.workspace/0_doc/architecture/current/`（該当保証表）へ追記。**描画 SSoT の Renderer 移管は書かない**（それは W1）。feel 追記は任意であり architecture の代替にしない
-
-**主変更境界**: `client/shared-sim/src/scene_store/registry.rs`（必要なら protocol の kind 定数のみ）
+1. `ComponentKind` に `ObjectRoot`, `Grabbable`, `BoxMesh`, `MeshRenderer`, `BoxCollider` を追加
+2. `ComponentCategory` と既存 Kind のカテゴリ固定（Material 表示名 PBS Metallic）
+3. MVP FieldSpec（設計図 §5.3）；Host 検疫は fail-closed 維持
+4. W0 では `Material.arena_summary_bit = COMP_MESH_RENDER` 維持 → **s-715 で `None` へ**
 
 ---
 
-### W1 — 実行面投影（見える・当たる・掴める）
+### W1 — [s-715](../slices/world-editing/s-715-procedural-box-runtime-projection.md) 実行面投影
 
-**やること**
-
-1. `BoxMesh` → procedural メッシュパラメータ（既存 `procedural_box` 列または同等）へ SimPatch。正道ノードは `HALF_EXTENT` / `box_defs` を形状正本にしない（設計図 §5.4）
-2. `MeshRenderer` + 解決済み Mesh/`Material` → クライアント描画。**`Material.arena_summary_bit` を `None` にし、`COMP_MESH_RENDER` は MeshRenderer 集約のみ**（§8.1）
-3. `BoxCollider.Size`（Ring 1）→ `COMP_COLLIDER` / 物理形状
-4. `Grabbable` → `COMP_GRABBABLE`；**同一 Entity** に Collider 無しはヒット対象外
-5. `ObjectRoot` はマーカー（実行コストゼロ）。将来 Hierarchy 操作のフックのみ
-6. Material のみ旧ノードの期限付きフォールバック描画を実装するか、テストワールド移行するかをこの PR で二者択一し文書化
-
-**DoD**
-
-- [ ] SceneStore に 6 種相当を Attach したノードが、**同一セッションの Late Join（`…/snapshot` ミラー収束）後**も描画・Grab 可能（結合またはホスト＋クライアントテスト）
-- [ ] **非保証（明示）**: Room Save／再シード後の永続復元は S12（`session_*` 除外解消）側。本波はセッション内ミラーまで
-- [ ] Material 単独の旧互換方針（フォールバック有無と期限）をテストまたは文書で固定
-- [ ] architecture 保証表に「描画は MeshRenderer サマリ」を反映
-
-**主変更境界**: `shared-sim` SimPatch、`host-server` live_edit、`client/app` material/scene/grab
+`BoxMesh` / `MeshRenderer` / `BoxCollider` / `Grabbable` / `ObjectRoot` の SimPatch・描画・Grab。セッション内 Late Join まで。Save 永続は非保証（S12）。
 
 ---
 
-### W2 — Inspector コンポーネントブラウザ
+### W2 — [s-716](../slices/world-editing/s-716-inspector-component-browser.md) Inspector コンポーネントブラウザ
 
-**やること**
-
-1. 右ペイン下部を **「コンポーネントを追加」** に統一（`+ Material` / `+ Light` 直置きはブラウザ経由へ）
-2. 押下でカテゴリ → Kind 一覧（レジストリ駆動。World/Light・Uncategorized/Logic・Assets/Material 表示名 PBS Metallic を含む）
-3. 選択で既存 `InspectorAction::AttachComponent` 経路へ
-4. Zero-String / binding_id 規約を維持
-
-**DoD**
-
-- [ ] extract テスト: ブラウザから各 MVP Kind の AttachAction が発火
-- [ ] 空カテゴリを表示しない
-
-**主変更境界**: `client/app/src/spatial_lens/`
+「コンポーネントを追加」→ カテゴリ → Kind → `AttachComponent`。空カテゴリ非表示。
 
 ---
 
-### W3 — エンティティ作成 UI（Context / 子 / 親）
+### W3 — [s-717](../slices/world-editing/s-717-entity-create-context-inspector.md) エンティティ作成 UI
 
-**やること**
-
-1. `ContextItemId` に **新規エンティティ**を追加し、ルート `CreateNode(EMPTY, parent=0)` を発火
-2. コメント／モジュール文書に「**将来 Dev Tool へ移譲**」を明記（実装は移さない）
-3. Inspector 右ペインに **子にエンティティを作成** / **親にエンティティを作成**
-4. 親作成: **2 Commit 連鎖**（`CreateNode` → Commit の `new_entity_id` → `Reparent`）。同一 Proposal 原子バッチは非保証（ホスト採番 ID）
-5. **失敗補償（自動）**: Reparent が Reject／送信失敗したら、直前の Create を **Undo 1 段**（Despawn/Trash 相当の逆操作）で消し、孤児 Empty を残さない。ユーザー手動 Undo に依存しない
-6. 有効条件: 既存の **Live セッション**および当該操作の SoftLease／権限ゲートに従う（ルート Create は親 SoftLease 対象外になり得る点を実装時に既存 `CreateNode` と揃える）。Save（保持メッシュ blake3）条件とは混同しない
-
-**DoD**
-
-- [ ] Context → ルートに Empty が増える（Live 等、既存 CreateNode と同条件）
-- [ ] 子作成・親作成（2 Commit）の extract / undo テスト
-- [ ] Reparent 失敗時に Create が自動 Undo され孤児が残らないテスト
-- [ ] 親作成後も Hierarchy 選択が意図どおり（新親または元ノード）
-
-**主変更境界**: `context_radial/`、`spatial_lens/extract`、`inspector_edit`
+Context ルート Empty；Inspector 子／親。親は 2 Commit＋Reparent 失敗時自動 Undo。Dev Tool 移譲は s-720。
 
 ---
 
-### W4 — 積み上げ E2E
+### W4 — [s-718](../slices/world-editing/s-718-procedural-box-authoring-e2e.md) 積み上げ E2E
 
-**やること**
-
-1. 手動手順を feel または client README に短く記載（Context 作成 → Attach 6 種 → 見える・掴める）
-2. 自動テストで同手順を SceneStore 操作として再現
-3. 設計図の「保証する／しない」をスライス YAML に落とす
-
-**DoD**
-
-- [ ] 手順どおりの Box が Desktop またはヘッドレス相当で検証可能（セッション内）
-- [ ] Issue / `slices/world-editing/s-NNN-*.md` 発行済みなら status 更新
+手動手順＋自動テストで 6 種積み上げをセッション内保証。
 
 ---
 
-### W5 — Create Box マクロ（任意）
+### W5 — [s-719](../slices/world-editing/s-719-create-box-macro.md) Create Box マクロ（任意）
 
-旧 `INSPECT_ACTION_CREATE_BOX` を Resonite 正道（Empty + 6 Kind Attach）へ置換する。  
-**同一 Entity への直後 Attach**は、親作成と同じく **Create Commit の `new_entity_id` 待ち → Attach 連鎖**とする（同一 Proposal で未採番 ID へ Attach しない）。SpawnPrefab 式 local remap 原子化が欲しくなったら別スライス。
+旧 Create Box を Empty + 6 Kind Attach 連鎖へ。ホスト採番 ID 待ち。原子 remap は別スライス。
 
-### W6 — Dev Tool 移譲（任意）
+### W6 — [s-720](../slices/world-editing/s-720-dev-tool-create-entity.md) Dev Tool 移譲（任意）
 
-s-701（先端選択 → Open Inspector）の後、Context の「新規エンティティ」を Dev Tool 項目へ移し、Context から外す。
+[s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md) 後、Context の「新規エンティティ」を Dev Tool へ移す。
 
 ---
 
 ## 5. 推奨実施順序（最短で体感）
 
-1. **W0 → W3**（作成導線を先に出し、空の階層操作を触れる）
-2. **W2**（ブラウザで Light/Material 既存 Kind からでも一覧体験）
-3. **W1**（新 Kind が効いて Box が実体化）
-4. **W4** で閉じて出荷
-5. W5 / W6 は体感が安定してから
+1. **s-714 → s-717**（作成導線を先に出し、空の階層操作を触れる）
+2. **s-716**（ブラウザで Light/Material 既存 Kind からでも一覧体験）
+3. **s-715**（新 Kind が効いて Box が実体化）
+4. **s-718** で閉じて出荷
+5. s-719 / s-720 は体感が安定してから
 
-並行可能: W2 ∥ W3（W0 後）、W1 は W0 必須。
+並行可能: s-716 ∥ s-717（s-714 後）、s-715 は s-714 必須。
 
 ---
 
-## 6. スライス発行時のテンプレ（1 本分）
+## 6. 発行済みスライス（1 PR ≈ 1 スライス）
 
-`.workspace/roadmap/slices/world-editing/s-NNN-<slug>.md` に切り出すときの欄:
+| ID | slug | 主変更境界 |
+|:---|:---|:---|
+| [s-714](../slices/world-editing/s-714-procedural-box-component-registry.md) | `procedural-box-component-registry` | `shared-sim` registry（必要なら protocol） |
+| [s-715](../slices/world-editing/s-715-procedural-box-runtime-projection.md) | `procedural-box-runtime-projection` | SimPatch / live_edit / material·grab |
+| [s-716](../slices/world-editing/s-716-inspector-component-browser.md) | `inspector-component-browser` | `spatial_lens/` |
+| [s-717](../slices/world-editing/s-717-entity-create-context-inspector.md) | `entity-create-context-inspector` | `context_radial` / extract / inspector_edit |
+| [s-718](../slices/world-editing/s-718-procedural-box-authoring-e2e.md) | `procedural-box-authoring-e2e` | 手順＋結合テスト |
+| [s-719](../slices/world-editing/s-719-create-box-macro.md) | `create-box-macro`（任意） | Create Box → Attach 連鎖 |
+| [s-720](../slices/world-editing/s-720-dev-tool-create-entity.md) | `dev-tool-create-entity`（任意） | Dev Tool へ Create 移譲 |
 
-```markdown
----
-id: s-NNN
-slug: …
-status: planned
-area: [client, shared-sim]  # 必要に応じ host / protocol
-surface: [desktop, vr]
-depends_on: […]
----
-
-# s-NNN — …
-
-**届ける結果（体感 1 文）:** …
-
-## 保証する / しない
-| 保証する | 保証しない |
-| … | … |
-
-## 完了条件
-- [ ] …
-```
-
-Issue 化・PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-feature`](../../../.cursor/skills/ship-feature/SKILL.md) に従う。`architecture/` 更新要否は設計図 §9 と Kind 追加の有無で判断。
+PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-feature`](../../../.cursor/skills/ship-feature/SKILL.md) に従う。`architecture/` 更新要否は設計図 §9 と Kind 追加の有無で判断。進捗は各スライスの `status` のみ更新する。
 
 ---
 
@@ -252,8 +176,8 @@ Issue 化・PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc
 
 ## 9. 次アクション（人間／エージェント）
 
-1. 本 memo（計画 + [設計図](resonite-like-procedural-box-design.md)）の方針合意
-2. W0 から Issue + `slices/world-editing/s-*` を発行
-3. 実装は W0 →（W2∥W3）→ W1 → W4
+1. ~~Issue + `slices/world-editing/s-*` を発行~~（[#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#720](https://github.com/FRICK-ELDY/alchemy/issues/720) 済み）
+2. 実装は **s-714 →（s-716∥s-717）→ s-715 → s-718**
+3. s-719 / s-720 は体感安定後（任意）
 
 ← [設計図](resonite-like-procedural-box-design.md) · [Feel/Edit](../feel_edit_experience.md)
