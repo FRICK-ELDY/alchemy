@@ -1193,6 +1193,26 @@ impl HostLoop {
         };
         if !sim_patches.is_empty() {
             let _ = self.physics.apply_sim_patches(&sim_patches);
+            // s-715: empty→CuboidBoxes / grab mirror after Arena summary + procedural box patches.
+            let needs_box_sync = sim_patches.iter().any(|p| {
+                matches!(
+                    p,
+                    alchemy_shared_sim::SimPatch::SetAttachedBits { .. }
+                        | alchemy_shared_sim::SimPatch::SetEnabledBits { .. }
+                        | alchemy_shared_sim::SimPatch::SetProceduralBox { .. }
+                )
+            });
+            if needs_box_sync {
+                match self.live_edit.lock() {
+                    Ok(led) => self.physics.sync_procedural_box_projection(led.store()),
+                    Err(_) => {
+                        log::error!(
+                            "LiveEditLedger poisoned before procedural box sync; aborting host"
+                        );
+                        std::process::exit(78);
+                    }
+                }
+            }
         }
         let barrier_ok = self.physics.step_dt(self.dt).is_ok();
         let awaiting = std::mem::take(&mut self.live_awaiting_barrier);

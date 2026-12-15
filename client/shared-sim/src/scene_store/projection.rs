@@ -1,0 +1,323 @@
+//! Procedural Box runtime projection helpers (s-715 / design §5 / §8).
+//!
+//! Guarantees: same-entity ComponentRef resolve (explicit wins; `0` → min enabled
+//! `ComponentId`); MeshRenderer draw gate; BoxCollider+Grabbable grab gate;
+//! Material-only legacy half-extent fallback until s-718.
+//! Non-guarantees: multi-Material lists; cross-entity asset slots; BakeMesh;
+//! anisotropic host CuboidBoxes (uniform max-axis half-extent mirror).
+
+use alchemy_protocol::edit_field_id;
+
+use super::op::PropValue;
+use super::registry::ComponentKind;
+use super::store::SceneStore;
+use super::{ComponentId, EntityId};
+
+/// Deadline for Material-only (`HALF_EXTENT`) draw fallback (design §5.4 / §8).
+///
+/// Remove the fallback after [s-718](../../../../.workspace/roadmap/slices/world-editing/s-718-procedural-box-authoring-e2e.md)
+/// confirms the MeshRenderer attach path end-to-end; new Attach authoring must not rely on it.
+pub const MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE: &str = "s-718";
+
+/// Resolve `ComponentRef` on `owner`: explicit id when non-zero; else min enabled
+/// attached `ComponentId` of `kind` on the same entity (design §5.2).
+///
+/// Explicit ref that is missing, detached, disabled, wrong owner, or wrong kind → `None`
+/// (fail-closed; no silent fallback to implicit).
+pub fn resolve_same_entity_component_ref(
+    store: &SceneStore,
+    owner: EntityId,
+    kind: ComponentKind,
+    explicit_ref: u64,
+) -> Option<ComponentId> {
+    if explicit_ref != 0 {
+        let rec = store.component(explicit_ref)?;
+        return (rec.attached && rec.enabled && rec.owner == owner && rec.kind == kind)
+            .then_some(explicit_ref);
+    }
+    store
+        .entity_components(owner)
+        .filter(|c| c.attached && c.enabled && c.kind == kind)
+        .map(|c| c.id)
+        .min()
+}
+
+/// True when `owner` has at least one attached & enabled component of `kind`.
+#[inline]
+pub fn entity_has_enabled_kind(store: &SceneStore, owner: EntityId, kind: ComponentKind) -> bool {
+    store
+        .entity_components(owner)
+        .any(|c| c.attached && c.enabled && c.kind == kind)
+}
+
+fn f32x3_size_or_default(value: Option<&PropValue>, default: [f32; 3]) -> Option<[f32; 3]> {
+    match value {
+        Some(PropValue::F32x3(a)) if a.iter().all(|&x| x.is_finite() && x > 0.0) => Some(*a),
+        None => {
+            if default.iter().all(|&x| x.is_finite() && x > 0.0) {
+                Some(default)
+            } else {
+                None
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+/// Local half-extents from an enabled `BoxMesh` on `owner` (FieldSpec default when unset).
+pub fn entity_box_mesh_half_extents(store: &SceneStore, owner: EntityId) -> Option<[f32; 3]> {
+    let cid = resolve_same_entity_component_ref(store, owner, ComponentKind::BoxMesh, 0)?;
+    f32x3_size_or_default(
+        store.component_property(cid, edit_field_id::BOX_MESH_SIZE),
+        [0.5, 0.5, 0.5],
+    )
+}
+
+/// Local half-extents from an enabled `BoxCollider` on `owner` (FieldSpec default when unset).
+pub fn entity_box_collider_half_extents(store: &SceneStore, owner: EntityId) -> Option<[f32; 3]> {
+    let cid = resolve_same_entity_component_ref(store, owner, ComponentKind::BoxCollider, 0)?;
+    f32x3_size_or_default(
+        store.component_property(cid, edit_field_id::BOX_COLLIDER_SIZE),
+        [0.5, 0.5, 0.5],
+    )
+}
+
+/// Prefer BoxCollider Size, else BoxMesh Size (SimPatch / host cuboid mirror).
+pub fn entity_procedural_box_half_extents(store: &SceneStore, owner: EntityId) -> Option<[f32; 3]> {
+    entity_box_collider_half_extents(store, owner)
+        .or_else(|| entity_box_mesh_half_extents(store, owner))
+}
+
+/// Uniform half-extent mirror for legacy `BoxDefs` / host `CuboidBoxes` (max axis).
+#[inline]
+pub fn uniform_half_extent(half_extents: [f32; 3]) -> f32 {
+    half_extents[0].max(half_extents[1]).max(half_extents[2])
+}
+
+fn mesh_renderer_refs(store: &SceneStore, renderer_id: ComponentId) -> (u64, u64) {
+    let mesh = match store.component_property(renderer_id, edit_field_id::MESH_RENDERER_MESH) {
+        Some(PropValue::ComponentRef(r)) => *r,
+        _ => 0,
+    };
+    let material =
+        match store.component_property(renderer_id, edit_field_id::MESH_RENDERER_MATERIAL) {
+            Some(PropValue::ComponentRef(r)) => *r,
+            _ => 0,
+        };
+    (mesh, material)
+}
+
+/// Canonical draw half-extent when an enabled MeshRenderer resolves BoxMesh + Material.
+///
+/// Returns `None` when MeshRenderer is present but unresolved (no Material-only fallback).
+pub fn entity_mesh_renderer_draw_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
+    let renderer_id =
+        resolve_same_entity_component_ref(store, owner, ComponentKind::MeshRenderer, 0)?;
+    let (mesh_ref, mat_ref) = mesh_renderer_refs(store, renderer_id);
+    let mesh_id =
+        resolve_same_entity_component_ref(store, owner, ComponentKind::BoxMesh, mesh_ref)?;
+    let _mat_id =
+        resolve_same_entity_component_ref(store, owner, ComponentKind::Material, mat_ref)?;
+    let size = f32x3_size_or_default(
+        store.component_property(mesh_id, edit_field_id::BOX_MESH_SIZE),
+        [0.5, 0.5, 0.5],
+    )?;
+    Some(uniform_half_extent(size))
+}
+
+/// Material-only legacy draw path: enabled Material, **no attached MeshRenderer**
+/// (even disabled suppresses fallback so W1 entities stay fail-closed when renderer is off),
+/// positive `HALF_EXTENT`.
+///
+/// Deadline: [`MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE`].
+pub fn entity_material_only_fallback_half_extent(
+    store: &SceneStore,
+    owner: EntityId,
+) -> Option<f32> {
+    // Any attached MeshRenderer (enabled or not) means the entity is on the W1 path.
+    if store
+        .entity_components(owner)
+        .any(|c| c.attached && c.kind == ComponentKind::MeshRenderer)
+    {
+        return None;
+    }
+    if !entity_has_enabled_kind(store, owner, ComponentKind::Material) {
+        return None;
+    }
+    store.node_half_extent(owner)
+}
+
+/// Draw half-extent: MeshRenderer path first, else Material-only fallback, else node `HALF_EXTENT`
+/// when neither Material nor MeshRenderer is attached (primitive shortcut legacy).
+pub fn entity_projected_draw_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
+    if entity_has_enabled_kind(store, owner, ComponentKind::MeshRenderer) {
+        return entity_mesh_renderer_draw_half_extent(store, owner);
+    }
+    if let Some(he) = entity_material_only_fallback_half_extent(store, owner) {
+        return Some(he);
+    }
+    // Primitive CreateNode path: no Material / MeshRenderer; still project HALF_EXTENT.
+    if !entity_has_enabled_kind(store, owner, ComponentKind::Material) {
+        return store.node_half_extent(owner);
+    }
+    None
+}
+
+/// Grab when enabled Grabbable **and** enabled BoxCollider coexist on `owner` (design §5).
+pub fn entity_component_grabbable(store: &SceneStore, owner: EntityId) -> bool {
+    entity_has_enabled_kind(store, owner, ComponentKind::Grabbable)
+        && entity_has_enabled_kind(store, owner, ComponentKind::BoxCollider)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene_store::{CrdtOp, OpTimestamp, PropValue};
+
+    fn ts(l: u64) -> OpTimestamp {
+        OpTimestamp::new(l, 0)
+    }
+
+    fn spawn(store: &mut SceneStore, id: EntityId, lamport: u64) {
+        assert_eq!(
+            store.apply(CrdtOp::SpawnNode {
+                ts: ts(lamport),
+                node: id,
+                parent: None,
+            }),
+            crate::scene_store::ApplyOutcome::Applied
+        );
+    }
+
+    fn attach(
+        store: &mut SceneStore,
+        lamport: u64,
+        cid: ComponentId,
+        owner: EntityId,
+        kind: ComponentKind,
+    ) {
+        assert_eq!(
+            store.apply(CrdtOp::AttachComponent {
+                ts: ts(lamport),
+                component_id: cid,
+                owner,
+                kind,
+            }),
+            crate::scene_store::ApplyOutcome::Applied
+        );
+    }
+
+    #[test]
+    fn implicit_ref_picks_min_enabled_component_id() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        attach(&mut store, 2, 200, 10, ComponentKind::BoxMesh);
+        attach(&mut store, 3, 100, 10, ComponentKind::BoxMesh);
+        assert_eq!(
+            resolve_same_entity_component_ref(&store, 10, ComponentKind::BoxMesh, 0),
+            Some(100)
+        );
+    }
+
+    #[test]
+    fn explicit_invalid_ref_does_not_fall_back() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        attach(&mut store, 2, 100, 10, ComponentKind::BoxMesh);
+        assert_eq!(
+            resolve_same_entity_component_ref(&store, 10, ComponentKind::BoxMesh, 999),
+            None
+        );
+    }
+
+    #[test]
+    fn mesh_renderer_draw_requires_resolved_mesh_and_material() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        attach(&mut store, 2, 1, 10, ComponentKind::BoxMesh);
+        attach(&mut store, 3, 2, 10, ComponentKind::Material);
+        attach(&mut store, 4, 3, 10, ComponentKind::MeshRenderer);
+        assert_eq!(entity_mesh_renderer_draw_half_extent(&store, 10), Some(0.5));
+        assert_eq!(
+            store.summary_enabled_bits(10) & crate::sim_arena::COMP_MESH_RENDER,
+            crate::sim_arena::COMP_MESH_RENDER
+        );
+        assert_eq!(
+            store.summary_enabled_bits(10) & crate::sim_arena::COMP_COLLIDER,
+            0
+        );
+    }
+
+    #[test]
+    fn material_alone_does_not_set_mesh_render_bit() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        attach(&mut store, 2, 1, 10, ComponentKind::Material);
+        assert_eq!(
+            store.summary_enabled_bits(10) & crate::sim_arena::COMP_MESH_RENDER,
+            0
+        );
+    }
+
+    #[test]
+    fn grab_requires_collider_and_grabbable() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        attach(&mut store, 2, 1, 10, ComponentKind::Grabbable);
+        assert!(!entity_component_grabbable(&store, 10));
+        attach(&mut store, 3, 2, 10, ComponentKind::BoxCollider);
+        assert!(entity_component_grabbable(&store, 10));
+        assert_eq!(
+            store.summary_enabled_bits(10)
+                & (crate::sim_arena::COMP_COLLIDER | crate::sim_arena::COMP_GRABBABLE),
+            crate::sim_arena::COMP_COLLIDER | crate::sim_arena::COMP_GRABBABLE
+        );
+    }
+
+    #[test]
+    fn material_only_fallback_uses_half_extent_until_deadline_const() {
+        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE, "s-718");
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        attach(&mut store, 2, 1, 10, ComponentKind::Material);
+        let _ = store.apply(CrdtOp::SetProperty {
+            ts: ts(3),
+            node: 10,
+            prop_key: edit_field_id::HALF_EXTENT,
+            value: PropValue::F32(0.4),
+        });
+        assert_eq!(
+            entity_material_only_fallback_half_extent(&store, 10),
+            Some(0.4)
+        );
+        attach(&mut store, 4, 2, 10, ComponentKind::MeshRenderer);
+        // Attached MeshRenderer (even unresolved / later disabled) suppresses Material-only.
+        assert_eq!(entity_material_only_fallback_half_extent(&store, 10), None);
+        assert_eq!(entity_projected_draw_half_extent(&store, 10), None);
+        assert!(store
+            .apply(CrdtOp::SetComponentEnabled {
+                ts: ts(5),
+                component_id: 2,
+                enabled: false,
+            })
+            .is_success());
+        assert_eq!(entity_material_only_fallback_half_extent(&store, 10), None);
+    }
+
+    #[test]
+    fn attach_box_mesh_enqueues_set_procedural_box() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        let _ = store.drain_patches();
+        attach(&mut store, 2, 1, 10, ComponentKind::BoxMesh);
+        let patches = store.drain_patches();
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            crate::scene_store::SimPatch::SetProceduralBox {
+                slot: 10,
+                half_extents: [0.5, 0.5, 0.5],
+                ..
+            }
+        )));
+    }
+}

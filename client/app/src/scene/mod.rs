@@ -3153,10 +3153,13 @@ struct GpuWorldMesh {
     has_source_base_color: bool,
 }
 
-/// Merge sparse SceneStore shape/mesh/grab definitions into box_defs and scene_meshes (S12).
-/// Follows the same priority as `ManifestIndex` (valid 64-hex `BLAKE3` wins over `HALF_EXTENT`).
-/// When `store` is non-empty, entities that are trashed or no longer present in `store`
-/// (e.g., `SessionRecycled` on a fresh `RoomSnapshot`) are removed from both projections.
+/// Merge sparse SceneStore shape/mesh/grab definitions into box_defs and scene_meshes (S12 / s-715).
+///
+/// Priority: valid 64-hex `BLAKE3` mesh wins over procedural box. Procedural draw uses
+/// MeshRenderer + resolved BoxMesh/Material; Material-only `HALF_EXTENT` remains a
+/// deadline-bounded fallback ([`alchemy_shared_sim::MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE`]).
+/// Grab: enabled Grabbable + BoxCollider, else legacy `SCENE_FLAG_GRABBABLE` on HALF_EXTENT nodes.
+/// When `store` is non-empty, trashed / missing entities are removed from both projections.
 /// Returns the first live mesh entity id if any.
 pub(crate) fn project_render_defs_from_scene_store(
     store: &alchemy_shared_sim::SceneStore,
@@ -3190,13 +3193,36 @@ pub(crate) fn project_render_defs_from_scene_store(
             } else {
                 scene_meshes.push((eid, hex));
             }
-        } else if let Some(he) = store.node_half_extent(eid) {
+            continue;
+        }
+
+        if let Some(he) = alchemy_shared_sim::entity_projected_draw_half_extent(store, eid) {
             box_defs.half_extents.insert(eid, he);
-            if alchemy_protocol::scene_entry_grabbable(store.node_flags(eid)) {
-                box_defs.grabbable.insert(eid);
-            } else {
-                box_defs.grabbable.remove(&eid);
-            }
+        } else {
+            box_defs.half_extents.remove(&eid);
+        }
+
+        // Canonical grab: Grabbable + BoxCollider. Legacy FLAGS only for primitive /
+        // Material-only HALF_EXTENT nodes (never MeshRenderer path).
+        let component_grab = alchemy_shared_sim::entity_component_grabbable(store, eid);
+        let on_mesh_renderer_path = alchemy_shared_sim::entity_has_enabled_kind(
+            store,
+            eid,
+            alchemy_shared_sim::ComponentKind::MeshRenderer,
+        );
+        let legacy_grab = !component_grab
+            && !on_mesh_renderer_path
+            && box_defs.half_extents.contains_key(&eid)
+            && alchemy_protocol::scene_entry_grabbable(store.node_flags(eid))
+            && !alchemy_shared_sim::entity_has_enabled_kind(
+                store,
+                eid,
+                alchemy_shared_sim::ComponentKind::BoxCollider,
+            );
+        if component_grab || legacy_grab {
+            box_defs.grabbable.insert(eid);
+        } else {
+            box_defs.grabbable.remove(&eid);
         }
     }
 

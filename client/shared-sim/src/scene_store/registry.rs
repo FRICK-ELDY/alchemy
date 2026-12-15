@@ -125,21 +125,18 @@ impl ComponentKind {
 
     /// Ring 2 [`crate::sim_arena`] summary bit mapped to this component kind (S4 · §5.3 / S15).
     ///
-    /// s-714 (W0): new kinds return `None` so Attach does **not** change SimArena projection.
-    /// s-715 will move `COMP_MESH_RENDER` from [`Self::Material`] to [`Self::MeshRenderer`] and
-    /// wire `COMP_COLLIDER` / `COMP_GRABBABLE` (design §8.1).
+    /// s-715 (W1): draw summary is owned by [`Self::MeshRenderer`] only (`COMP_MESH_RENDER`).
+    /// [`Self::Material`] no longer projects that bit (design §8.1). Collider / Grab follow
+    /// [`Self::BoxCollider`] / [`Self::Grabbable`].
     #[inline]
     pub const fn arena_summary_bit(self) -> Option<u64> {
         match self {
-            // W0: keep Material → COMP_MESH_RENDER (do not switch draw SSoT yet · s-715).
-            Self::Material => Some(crate::sim_arena::COMP_MESH_RENDER),
+            Self::Material | Self::ObjectRoot | Self::BoxMesh => None,
+            Self::MeshRenderer => Some(crate::sim_arena::COMP_MESH_RENDER),
+            Self::BoxCollider => Some(crate::sim_arena::COMP_COLLIDER),
+            Self::Grabbable => Some(crate::sim_arena::COMP_GRABBABLE),
             Self::Light => Some(crate::sim_arena::COMP_LIGHT),
             Self::Logic => Some(crate::sim_arena::COMP_LOGIC),
-            Self::ObjectRoot
-            | Self::Grabbable
-            | Self::BoxMesh
-            | Self::MeshRenderer
-            | Self::BoxCollider => None,
         }
     }
 }
@@ -747,8 +744,8 @@ pub static MATERIAL_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     // Wire discriminant stays `Material`; browser display name is PBS Metallic (s-714).
     title: "PBS Metallic",
     category: ComponentCategory::Assets,
-    // W0: keep COMP_MESH_RENDER on Material; s-715 moves ownership to MeshRenderer (design §8.1).
-    arena_summary_bit: Some(crate::sim_arena::COMP_MESH_RENDER),
+    // s-715: Material no longer owns COMP_MESH_RENDER (MeshRenderer does).
+    arena_summary_bit: None,
     fields: MATERIAL_FIELD_SPECS,
 };
 
@@ -793,8 +790,7 @@ pub static GRABBABLE_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Grabbable,
     title: "Grabbable",
     category: ComponentCategory::Interaction,
-    // Projection COMP_GRABBABLE lands in s-715.
-    arena_summary_bit: None,
+    arena_summary_bit: Some(crate::sim_arena::COMP_GRABBABLE),
     fields: GRABBABLE_FIELD_SPECS,
 };
 
@@ -852,8 +848,7 @@ pub static MESH_RENDERER_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::MeshRenderer,
     title: "MeshRenderer",
     category: ComponentCategory::Rendering,
-    // s-715: Some(COMP_MESH_RENDER); W0 keeps None so Attach does not change draw bits.
-    arena_summary_bit: None,
+    arena_summary_bit: Some(crate::sim_arena::COMP_MESH_RENDER),
     fields: MESH_RENDERER_FIELD_SPECS,
 };
 
@@ -871,8 +866,7 @@ pub static BOX_COLLIDER_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::BoxCollider,
     title: "BoxCollider",
     category: ComponentCategory::Physics,
-    // Projection COMP_COLLIDER lands in s-715.
-    arena_summary_bit: None,
+    arena_summary_bit: Some(crate::sim_arena::COMP_COLLIDER),
     fields: BOX_COLLIDER_FIELD_SPECS,
 };
 
@@ -944,21 +938,38 @@ mod tests {
     }
 
     #[test]
-    fn w0_new_kinds_do_not_project_arena_summary_bits() {
+    fn w1_mesh_renderer_owns_mesh_render_summary_bits() {
+        assert_eq!(ComponentKind::Material.arena_summary_bit(), None);
         assert_eq!(
-            ComponentKind::Material.arena_summary_bit(),
+            ComponentSpec::lookup(ComponentKind::Material).arena_summary_bit,
+            None
+        );
+        assert_eq!(
+            ComponentKind::MeshRenderer.arena_summary_bit(),
             Some(crate::sim_arena::COMP_MESH_RENDER)
         );
-        for kind in [
-            ComponentKind::ObjectRoot,
-            ComponentKind::Grabbable,
-            ComponentKind::BoxMesh,
-            ComponentKind::MeshRenderer,
-            ComponentKind::BoxCollider,
-        ] {
-            assert_eq!(kind.arena_summary_bit(), None);
-            assert_eq!(ComponentSpec::lookup(kind).arena_summary_bit, None);
-        }
+        assert_eq!(
+            ComponentKind::BoxCollider.arena_summary_bit(),
+            Some(crate::sim_arena::COMP_COLLIDER)
+        );
+        assert_eq!(
+            ComponentKind::Grabbable.arena_summary_bit(),
+            Some(crate::sim_arena::COMP_GRABBABLE)
+        );
+        assert_eq!(ComponentKind::ObjectRoot.arena_summary_bit(), None);
+        assert_eq!(ComponentKind::BoxMesh.arena_summary_bit(), None);
+        assert_eq!(
+            ComponentSpec::lookup(ComponentKind::MeshRenderer).arena_summary_bit,
+            Some(crate::sim_arena::COMP_MESH_RENDER)
+        );
+        assert_eq!(
+            ComponentSpec::lookup(ComponentKind::BoxCollider).arena_summary_bit,
+            Some(crate::sim_arena::COMP_COLLIDER)
+        );
+        assert_eq!(
+            ComponentSpec::lookup(ComponentKind::Grabbable).arena_summary_bit,
+            Some(crate::sim_arena::COMP_GRABBABLE)
+        );
     }
 
     #[test]

@@ -878,7 +878,13 @@ impl SceneStore {
                     .get(&component_id)
                     .is_some_and(|c| c.kind == ComponentKind::Logic);
                 (
-                    self.apply_set_component_property(ts, component_id, prop_key, value),
+                    self.apply_set_component_property(
+                        ts,
+                        component_id,
+                        prop_key,
+                        value,
+                        enqueue_patches,
+                    ),
                     is_logic,
                 )
             }
@@ -1143,6 +1149,9 @@ impl SceneStore {
         }
         if enqueue_patches {
             self.enqueue_summary_bit_diff(owner, before_att, before_en);
+            if matches!(kind, ComponentKind::BoxMesh | ComponentKind::BoxCollider) {
+                self.enqueue_procedural_box_projection(owner);
+            }
         }
         self.note_lamport(ts);
         ApplyOutcome::Applied
@@ -1184,6 +1193,9 @@ impl SceneStore {
         self.kind_index_remove(kind, component_id);
         if enqueue_patches {
             self.enqueue_summary_bit_diff(owner, before_att, before_en);
+            if matches!(kind, ComponentKind::BoxMesh | ComponentKind::BoxCollider) {
+                self.enqueue_procedural_box_projection(owner);
+            }
         }
         self.note_lamport(ts);
         ApplyOutcome::Applied
@@ -1219,12 +1231,19 @@ impl SceneStore {
         } else {
             (0, 0)
         };
+        let kind = self.components.get(&component_id).map(|c| c.kind);
         if let Some(record) = self.components.get_mut(&component_id) {
             record.enabled = enabled;
             record.enabled_ts = ts;
         }
         if enqueue_patches {
             self.enqueue_summary_bit_diff(owner, before_att, before_en);
+            if matches!(
+                kind,
+                Some(ComponentKind::BoxMesh | ComponentKind::BoxCollider)
+            ) {
+                self.enqueue_procedural_box_projection(owner);
+            }
         }
         self.note_lamport(ts);
         ApplyOutcome::Applied
@@ -1236,11 +1255,12 @@ impl SceneStore {
         component_id: ComponentId,
         prop_key: u32,
         value: PropValue,
+        enqueue_patches: bool,
     ) -> ApplyOutcome {
         if component_id == 0 {
             return ApplyOutcome::RejectedInvalidId;
         }
-        {
+        let (owner, kind) = {
             let Some(record) = self.components.get(&component_id) else {
                 return ApplyOutcome::RejectedMissing;
             };
@@ -1252,12 +1272,40 @@ impl SceneStore {
                     return ApplyOutcome::RejectedStale;
                 }
             }
-        }
+            (record.owner, record.kind)
+        };
         if let Some(record) = self.components.get_mut(&component_id) {
             record.props.insert(prop_key, LwwValue { ts, value });
         }
+        if enqueue_patches
+            && matches!(
+                (kind, prop_key),
+                (
+                    ComponentKind::BoxMesh,
+                    alchemy_protocol::edit_field_id::BOX_MESH_SIZE
+                ) | (
+                    ComponentKind::BoxCollider,
+                    alchemy_protocol::edit_field_id::BOX_COLLIDER_SIZE
+                )
+            )
+        {
+            self.enqueue_procedural_box_projection(owner);
+        }
         self.note_lamport(ts);
         ApplyOutcome::Applied
+    }
+
+    /// Enqueue [`SimPatch::SetProceduralBox`] from enabled BoxCollider / BoxMesh Size (s-715).
+    ///
+    /// When both size sources are absent, clears Arena procedural columns to zero.
+    fn enqueue_procedural_box_projection(&mut self, owner: EntityId) {
+        let half_extents = super::projection::entity_procedural_box_half_extents(self, owner)
+            .unwrap_or([0.0, 0.0, 0.0]);
+        self.patches.push(SimPatch::SetProceduralBox {
+            slot: owner,
+            half_extents,
+            corner_radius: 0.0,
+        });
     }
 
     /// Cycle iff `new_parent == node` or `node` is an ancestor of `new_parent`.
