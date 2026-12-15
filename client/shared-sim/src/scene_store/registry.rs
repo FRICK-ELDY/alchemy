@@ -13,12 +13,54 @@
 
 use alchemy_protocol::{
     decode_bool_u8, decode_color_rgba, decode_component_ref, decode_entity_ref, decode_f32,
-    decode_flags, decode_node_name, edit_field_id, encode_bool_u8, encode_color_rgba,
-    encode_component_ref, encode_entity_ref, encode_f32, encode_flags, is_valid_node_name,
-    primitive_kind,
+    decode_f32x3, decode_flags, decode_node_name, edit_field_id, encode_bool_u8, encode_color_rgba,
+    encode_component_ref, encode_entity_ref, encode_f32, encode_f32x3, encode_flags,
+    is_valid_node_name, primitive_kind,
 };
 
 use super::PropValue;
+
+/// Inspector / browser category for [`ComponentSpec`] (s-714 · Resonite-inspired).
+///
+/// Guarantees: browser UI lists kinds via [`ComponentSpec::category`] only (no hardcoded kind lists).
+/// Non-guarantees: full Resonite category tree, Hidden components, plugins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ComponentCategory {
+    Assets,
+    Rendering,
+    Physics,
+    Interaction,
+    Data,
+    World,
+    Uncategorized,
+}
+
+impl ComponentCategory {
+    /// Categories that currently have at least one registered kind (deterministic order).
+    pub const ALL: &'static [ComponentCategory] = &[
+        Self::Assets,
+        Self::Rendering,
+        Self::Physics,
+        Self::Interaction,
+        Self::Data,
+        Self::World,
+        Self::Uncategorized,
+    ];
+
+    /// Stable UI / docs label for this category.
+    #[inline]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Assets => "Assets",
+            Self::Rendering => "Rendering",
+            Self::Physics => "Physics",
+            Self::Interaction => "Interaction",
+            Self::Data => "Data",
+            Self::World => "World",
+            Self::Uncategorized => "Uncategorized",
+        }
+    }
+}
 
 /// Fixed component kind registry (Ring 1 Scene Store).
 #[repr(u16)]
@@ -28,11 +70,21 @@ pub enum ComponentKind {
     Light = 2,
     /// Sandboxed Dual-AST reactive logic node (S15).
     Logic = 3,
+    /// Object boundary marker (Resonite ObjectRoot · s-714). Fields: none (Enabled via SetComponentEnabled).
+    ObjectRoot = 4,
+    /// Grab capability marker (execution projection · s-715).
+    Grabbable = 5,
+    /// Procedural box mesh params (shape SSoT · s-714 / s-715).
+    BoxMesh = 6,
+    /// Draw binding Mesh Ref + Material Ref (summary ownership moves here in s-715).
+    MeshRenderer = 7,
+    /// Box collider half-extent (execution projection · s-715).
+    BoxCollider = 8,
 }
 
 impl ComponentKind {
     /// Total number of registered component kinds (for fixed-size kind-indexed tables · S17).
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = 8;
 
     /// Dense 0-based index into kind-indexed tables (`0..Self::COUNT`).
     #[inline]
@@ -41,6 +93,11 @@ impl ComponentKind {
             Self::Material => 0,
             Self::Light => 1,
             Self::Logic => 2,
+            Self::ObjectRoot => 3,
+            Self::Grabbable => 4,
+            Self::BoxMesh => 5,
+            Self::MeshRenderer => 6,
+            Self::BoxCollider => 7,
         }
     }
 
@@ -50,24 +107,39 @@ impl ComponentKind {
         self as u16
     }
 
-    /// Parse from wire/digest `u16` discriminant.
+    /// Parse from wire/digest `u16` discriminant (unknown → `None` · host quarantine fail-closed).
     #[inline]
     pub const fn from_u16(v: u16) -> Option<Self> {
         match v {
             1 => Some(Self::Material),
             2 => Some(Self::Light),
             3 => Some(Self::Logic),
+            4 => Some(Self::ObjectRoot),
+            5 => Some(Self::Grabbable),
+            6 => Some(Self::BoxMesh),
+            7 => Some(Self::MeshRenderer),
+            8 => Some(Self::BoxCollider),
             _ => None,
         }
     }
 
     /// Ring 2 [`crate::sim_arena`] summary bit mapped to this component kind (S4 · §5.3 / S15).
+    ///
+    /// s-714 (W0): new kinds return `None` so Attach does **not** change SimArena projection.
+    /// s-715 will move `COMP_MESH_RENDER` from [`Self::Material`] to [`Self::MeshRenderer`] and
+    /// wire `COMP_COLLIDER` / `COMP_GRABBABLE` (design §8.1).
     #[inline]
     pub const fn arena_summary_bit(self) -> Option<u64> {
         match self {
+            // W0: keep Material → COMP_MESH_RENDER (do not switch draw SSoT yet · s-715).
             Self::Material => Some(crate::sim_arena::COMP_MESH_RENDER),
             Self::Light => Some(crate::sim_arena::COMP_LIGHT),
             Self::Logic => Some(crate::sim_arena::COMP_LOGIC),
+            Self::ObjectRoot
+            | Self::Grabbable
+            | Self::BoxMesh
+            | Self::MeshRenderer
+            | Self::BoxCollider => None,
         }
     }
 }
@@ -86,6 +158,8 @@ pub enum FieldValueKind {
         max: f32,
     },
     F32Positive,
+    /// `3×f32` LE vector (BoxMesh / BoxCollider Size · s-714).
+    F32x3,
     ColorRgba,
     SpotAngles,
     Blake3Hex,
@@ -134,7 +208,11 @@ impl FieldSpec {
 pub struct ComponentSpec {
     pub kind: ComponentKind,
     pub title: &'static str,
+    pub category: ComponentCategory,
     /// Optional Ring 2 (`SimArena`) summary bitmask (`COMP_*`) projected on attach/enable changes.
+    ///
+    /// Must match [`ComponentKind::arena_summary_bit`] for kinds that already project.
+    /// New s-714 kinds keep `None` until s-715 switches draw/collider/grab projection.
     pub arena_summary_bit: Option<u64>,
     pub fields: &'static [FieldSpec],
 }
@@ -147,6 +225,11 @@ impl ComponentSpec {
             ComponentKind::Material => &MATERIAL_COMPONENT_SPEC,
             ComponentKind::Light => &LIGHT_COMPONENT_SPEC,
             ComponentKind::Logic => &LOGIC_COMPONENT_SPEC,
+            ComponentKind::ObjectRoot => &OBJECT_ROOT_COMPONENT_SPEC,
+            ComponentKind::Grabbable => &GRABBABLE_COMPONENT_SPEC,
+            ComponentKind::BoxMesh => &BOX_MESH_COMPONENT_SPEC,
+            ComponentKind::MeshRenderer => &MESH_RENDERER_COMPONENT_SPEC,
+            ComponentKind::BoxCollider => &BOX_COLLIDER_COMPONENT_SPEC,
         }
     }
 
@@ -154,6 +237,29 @@ impl ComponentSpec {
     pub fn field(&self, field_id: u32) -> Option<&'static FieldSpec> {
         self.fields.iter().find(|f| f.field_id == field_id)
     }
+}
+
+/// Specs in `category` (deterministic `ALL_COMPONENT_SPECS` order). Empty categories yield empty.
+#[inline]
+pub fn component_specs_in_category(category: ComponentCategory) -> Vec<&'static ComponentSpec> {
+    ALL_COMPONENT_SPECS
+        .iter()
+        .copied()
+        .filter(|spec| spec.category == category)
+        .collect()
+}
+
+/// Non-empty categories with their kinds (for component browser · s-716).
+#[inline]
+pub fn categories_with_component_specs() -> Vec<(ComponentCategory, Vec<&'static ComponentSpec>)> {
+    ComponentCategory::ALL
+        .iter()
+        .copied()
+        .filter_map(|category| {
+            let specs = component_specs_in_category(category);
+            (!specs.is_empty()).then_some((category, specs))
+        })
+        .collect()
 }
 
 // --- Shared codecs & validators ---
@@ -204,6 +310,17 @@ pub fn encode_component_ref_prop(v: &PropValue) -> Option<Vec<u8>> {
 /// Decode 8-byte LE wire bytes into [`PropValue::ComponentRef`] (S11).
 pub fn decode_component_ref_prop(bytes: &[u8]) -> Option<PropValue> {
     decode_component_ref(bytes).map(PropValue::ComponentRef)
+}
+
+fn encode_f32x3_prop(v: &PropValue) -> Option<Vec<u8>> {
+    match *v {
+        PropValue::F32x3(a) => Some(encode_f32x3(a).to_vec()),
+        _ => None,
+    }
+}
+
+fn decode_f32x3_prop(bytes: &[u8]) -> Option<PropValue> {
+    decode_f32x3(bytes).map(PropValue::F32x3)
 }
 
 fn encode_f32x4_prop(v: &PropValue) -> Option<Vec<u8>> {
@@ -335,6 +452,10 @@ fn validate_entity_ref(v: &PropValue) -> bool {
 
 fn validate_component_ref(v: &PropValue) -> bool {
     matches!(v, PropValue::ComponentRef(_))
+}
+
+fn validate_positive_f32x3(v: &PropValue) -> bool {
+    matches!(v, PropValue::F32x3(a) if a.iter().all(|&x| x.is_finite() && x > 0.0))
 }
 
 // --- Node-level sparse fields ---
@@ -623,7 +744,10 @@ pub static LOGIC_FIELD_SPECS: &[FieldSpec] = &[
 
 pub static MATERIAL_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Material,
-    title: "Material",
+    // Wire discriminant stays `Material`; browser display name is PBS Metallic (s-714).
+    title: "PBS Metallic",
+    category: ComponentCategory::Assets,
+    // W0: keep COMP_MESH_RENDER on Material; s-715 moves ownership to MeshRenderer (design §8.1).
     arena_summary_bit: Some(crate::sim_arena::COMP_MESH_RENDER),
     fields: MATERIAL_FIELD_SPECS,
 };
@@ -631,6 +755,7 @@ pub static MATERIAL_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
 pub static LIGHT_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Light,
     title: "Light",
+    category: ComponentCategory::World,
     arena_summary_bit: Some(crate::sim_arena::COMP_LIGHT),
     fields: LIGHT_FIELD_SPECS,
 };
@@ -638,8 +763,117 @@ pub static LIGHT_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
 pub static LOGIC_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     kind: ComponentKind::Logic,
     title: "Logic",
+    category: ComponentCategory::Uncategorized,
     arena_summary_bit: Some(crate::sim_arena::COMP_LOGIC),
     fields: LOGIC_FIELD_SPECS,
+};
+
+/// ObjectRoot: marker only (Enabled via `SetComponentEnabled`; no sparse fields · s-714).
+pub static OBJECT_ROOT_FIELD_SPECS: &[FieldSpec] = &[];
+
+pub static OBJECT_ROOT_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
+    kind: ComponentKind::ObjectRoot,
+    title: "ObjectRoot",
+    category: ComponentCategory::Data,
+    arena_summary_bit: None,
+    fields: OBJECT_ROOT_FIELD_SPECS,
+};
+
+pub static GRABBABLE_FIELD_SPECS: &[FieldSpec] = &[FieldSpec {
+    field_id: edit_field_id::GRABBABLE_SCALABLE,
+    label: "Scalable",
+    kind: FieldValueKind::Bool,
+    default_value: || PropValue::Bool(true),
+    validate: validate_any_bool,
+    wire_encode: encode_bool_prop,
+    wire_decode: decode_bool_prop,
+}];
+
+pub static GRABBABLE_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
+    kind: ComponentKind::Grabbable,
+    title: "Grabbable",
+    category: ComponentCategory::Interaction,
+    // Projection COMP_GRABBABLE lands in s-715.
+    arena_summary_bit: None,
+    fields: GRABBABLE_FIELD_SPECS,
+};
+
+pub static BOX_MESH_FIELD_SPECS: &[FieldSpec] = &[
+    FieldSpec {
+        field_id: edit_field_id::BOX_MESH_SIZE,
+        label: "Size",
+        kind: FieldValueKind::F32x3,
+        default_value: || PropValue::F32x3([0.5, 0.5, 0.5]),
+        validate: validate_positive_f32x3,
+        wire_encode: encode_f32x3_prop,
+        wire_decode: decode_f32x3_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::BOX_MESH_UV_SCALE,
+        label: "UV Scale",
+        kind: FieldValueKind::F32x3,
+        default_value: || PropValue::F32x3([1.0, 1.0, 1.0]),
+        validate: validate_positive_f32x3,
+        wire_encode: encode_f32x3_prop,
+        wire_decode: decode_f32x3_prop,
+    },
+];
+
+pub static BOX_MESH_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
+    kind: ComponentKind::BoxMesh,
+    title: "BoxMesh",
+    category: ComponentCategory::Assets,
+    arena_summary_bit: None,
+    fields: BOX_MESH_FIELD_SPECS,
+};
+
+pub static MESH_RENDERER_FIELD_SPECS: &[FieldSpec] = &[
+    FieldSpec {
+        field_id: edit_field_id::MESH_RENDERER_MESH,
+        label: "Mesh",
+        kind: FieldValueKind::ComponentRef,
+        default_value: || PropValue::ComponentRef(0),
+        validate: validate_component_ref,
+        wire_encode: encode_component_ref_prop,
+        wire_decode: decode_component_ref_prop,
+    },
+    FieldSpec {
+        field_id: edit_field_id::MESH_RENDERER_MATERIAL,
+        label: "Material",
+        kind: FieldValueKind::ComponentRef,
+        default_value: || PropValue::ComponentRef(0),
+        validate: validate_component_ref,
+        wire_encode: encode_component_ref_prop,
+        wire_decode: decode_component_ref_prop,
+    },
+];
+
+pub static MESH_RENDERER_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
+    kind: ComponentKind::MeshRenderer,
+    title: "MeshRenderer",
+    category: ComponentCategory::Rendering,
+    // s-715: Some(COMP_MESH_RENDER); W0 keeps None so Attach does not change draw bits.
+    arena_summary_bit: None,
+    fields: MESH_RENDERER_FIELD_SPECS,
+};
+
+pub static BOX_COLLIDER_FIELD_SPECS: &[FieldSpec] = &[FieldSpec {
+    field_id: edit_field_id::BOX_COLLIDER_SIZE,
+    label: "Size",
+    kind: FieldValueKind::F32x3,
+    default_value: || PropValue::F32x3([0.5, 0.5, 0.5]),
+    validate: validate_positive_f32x3,
+    wire_encode: encode_f32x3_prop,
+    wire_decode: decode_f32x3_prop,
+}];
+
+pub static BOX_COLLIDER_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
+    kind: ComponentKind::BoxCollider,
+    title: "BoxCollider",
+    category: ComponentCategory::Physics,
+    // Projection COMP_COLLIDER lands in s-715.
+    arena_summary_bit: None,
+    fields: BOX_COLLIDER_FIELD_SPECS,
 };
 
 /// All registered component specifications in deterministic order.
@@ -647,6 +881,11 @@ pub static ALL_COMPONENT_SPECS: &[&ComponentSpec] = &[
     &MATERIAL_COMPONENT_SPEC,
     &LIGHT_COMPONENT_SPEC,
     &LOGIC_COMPONENT_SPEC,
+    &OBJECT_ROOT_COMPONENT_SPEC,
+    &GRABBABLE_COMPONENT_SPEC,
+    &BOX_MESH_COMPONENT_SPEC,
+    &MESH_RENDERER_COMPONENT_SPEC,
+    &BOX_COLLIDER_COMPONENT_SPEC,
 ];
 
 /// Look up any sparse [`FieldSpec`] (node-level or component-level) by wire `field_id`.
@@ -668,20 +907,113 @@ mod tests {
 
     #[test]
     fn component_kind_u16_roundtrip() {
-        assert_eq!(
-            ComponentKind::from_u16(ComponentKind::Material.as_u16()),
-            Some(ComponentKind::Material)
-        );
-        assert_eq!(
-            ComponentKind::from_u16(ComponentKind::Light.as_u16()),
-            Some(ComponentKind::Light)
-        );
-        assert_eq!(
-            ComponentKind::from_u16(ComponentKind::Logic.as_u16()),
-            Some(ComponentKind::Logic)
-        );
+        let kinds = [
+            ComponentKind::Material,
+            ComponentKind::Light,
+            ComponentKind::Logic,
+            ComponentKind::ObjectRoot,
+            ComponentKind::Grabbable,
+            ComponentKind::BoxMesh,
+            ComponentKind::MeshRenderer,
+            ComponentKind::BoxCollider,
+        ];
+        assert_eq!(kinds.len(), ComponentKind::COUNT);
+        for kind in kinds {
+            assert_eq!(ComponentKind::from_u16(kind.as_u16()), Some(kind));
+            assert!(kind.index() < ComponentKind::COUNT);
+        }
         assert_eq!(ComponentKind::from_u16(0), None);
+        assert_eq!(ComponentKind::from_u16(9), None);
         assert_eq!(ComponentKind::from_u16(99), None);
+    }
+
+    #[test]
+    fn host_quarantine_accepts_new_kinds_rejects_unknown() {
+        // Mirrors host `ComponentKind::from_u16` fail-closed gate (edit AttachComponent).
+        for kind in [
+            ComponentKind::ObjectRoot,
+            ComponentKind::Grabbable,
+            ComponentKind::BoxMesh,
+            ComponentKind::MeshRenderer,
+            ComponentKind::BoxCollider,
+        ] {
+            assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
+        }
+        assert!(ComponentKind::from_u16(0).is_none());
+        assert!(ComponentKind::from_u16(u16::MAX).is_none());
+    }
+
+    #[test]
+    fn w0_new_kinds_do_not_project_arena_summary_bits() {
+        assert_eq!(
+            ComponentKind::Material.arena_summary_bit(),
+            Some(crate::sim_arena::COMP_MESH_RENDER)
+        );
+        for kind in [
+            ComponentKind::ObjectRoot,
+            ComponentKind::Grabbable,
+            ComponentKind::BoxMesh,
+            ComponentKind::MeshRenderer,
+            ComponentKind::BoxCollider,
+        ] {
+            assert_eq!(kind.arena_summary_bit(), None);
+            assert_eq!(ComponentSpec::lookup(kind).arena_summary_bit, None);
+        }
+    }
+
+    #[test]
+    fn category_lists_kinds_including_legacy() {
+        let listed = categories_with_component_specs();
+        let titles: Vec<&str> = listed.iter().map(|(c, _)| c.title()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Assets",
+                "Rendering",
+                "Physics",
+                "Interaction",
+                "Data",
+                "World",
+                "Uncategorized",
+            ]
+        );
+
+        let assets: Vec<_> = component_specs_in_category(ComponentCategory::Assets)
+            .iter()
+            .map(|s| (s.kind, s.title))
+            .collect();
+        assert_eq!(
+            assets,
+            vec![
+                (ComponentKind::Material, "PBS Metallic"),
+                (ComponentKind::BoxMesh, "BoxMesh"),
+            ]
+        );
+        assert_eq!(
+            component_specs_in_category(ComponentCategory::World)[0].kind,
+            ComponentKind::Light
+        );
+        assert_eq!(
+            component_specs_in_category(ComponentCategory::Uncategorized)[0].kind,
+            ComponentKind::Logic
+        );
+        assert_eq!(
+            component_specs_in_category(ComponentCategory::Rendering)[0].kind,
+            ComponentKind::MeshRenderer
+        );
+        assert_eq!(
+            component_specs_in_category(ComponentCategory::Physics)[0].kind,
+            ComponentKind::BoxCollider
+        );
+        assert_eq!(
+            component_specs_in_category(ComponentCategory::Interaction)[0].kind,
+            ComponentKind::Grabbable
+        );
+        assert_eq!(
+            component_specs_in_category(ComponentCategory::Data)[0].kind,
+            ComponentKind::ObjectRoot
+        );
+        assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
     }
 
     #[test]
@@ -707,6 +1039,12 @@ mod tests {
             edit_field_id::LOGIC_VALUE_A,
             edit_field_id::LOGIC_VALUE_B,
             edit_field_id::LOGIC_PULSE,
+            edit_field_id::GRABBABLE_SCALABLE,
+            edit_field_id::BOX_MESH_SIZE,
+            edit_field_id::BOX_MESH_UV_SCALE,
+            edit_field_id::MESH_RENDERER_MESH,
+            edit_field_id::MESH_RENDERER_MATERIAL,
+            edit_field_id::BOX_COLLIDER_SIZE,
         ];
         for id in ids {
             let spec = lookup_field_spec(id).unwrap_or_else(|| panic!("missing FieldSpec {id}"));
@@ -765,6 +1103,25 @@ mod tests {
             .is_some());
         assert!(spot
             .decode_and_validate(&encode_color_rgba([0.7, 0.8, 0.0, 0.0]))
+            .is_none());
+
+        let size = lookup_field_spec(edit_field_id::BOX_MESH_SIZE).unwrap();
+        assert!(size
+            .decode_and_validate(&encode_f32x3([0.5, 0.5, 0.5]))
+            .is_some());
+        assert!(size
+            .decode_and_validate(&encode_f32x3([0.0, 0.5, 0.5]))
+            .is_none());
+        assert!(size
+            .decode_and_validate(&encode_f32x3([-1.0, 0.5, 0.5]))
+            .is_none());
+
+        let collider = lookup_field_spec(edit_field_id::BOX_COLLIDER_SIZE).unwrap();
+        assert!(collider
+            .decode_and_validate(&encode_f32x3([1.0, 2.0, 3.0]))
+            .is_some());
+        assert!(collider
+            .decode_and_validate(&encode_f32x3([1.0, 0.0, 3.0]))
             .is_none());
     }
 }

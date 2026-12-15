@@ -117,6 +117,32 @@ pub fn decode_f32(value: &[u8]) -> Option<f32> {
     v.is_finite().then_some(v)
 }
 
+/// Encode `3×f32` LE (BoxMesh / BoxCollider Size · s-714).
+pub fn encode_f32x3(v: [f32; 3]) -> [u8; 12] {
+    let mut out = [0u8; 12];
+    for (i, c) in v.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&c.to_le_bytes());
+    }
+    out
+}
+
+/// Decode `3×f32` LE; `None` if length ≠ 12 or any component non-finite.
+pub fn decode_f32x3(value: &[u8]) -> Option<[f32; 3]> {
+    if value.len() != 12 {
+        return None;
+    }
+    let mut out = [0f32; 3];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let b: [u8; 4] = value[i * 4..i * 4 + 4].try_into().ok()?;
+        let v = f32::from_le_bytes(b);
+        if !v.is_finite() {
+            return None;
+        }
+        *slot = v;
+    }
+    Some(out)
+}
+
 /// Encode POS axis (`f64` LE) — Inspector world position (x00f2).
 pub fn encode_f64(v: f64) -> [u8; 8] {
     v.to_le_bytes()
@@ -227,7 +253,21 @@ pub fn is_logic_field_id(field_id: u32) -> bool {
     )
 }
 
-/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active + S15 Logic).
+/// True when `field_id` is a procedural-box / Resonite-like sparse property (s-714).
+#[inline]
+pub fn is_procedural_box_field_id(field_id: u32) -> bool {
+    matches!(
+        field_id,
+        edit_field_id::GRABBABLE_SCALABLE
+            | edit_field_id::BOX_MESH_SIZE
+            | edit_field_id::BOX_MESH_UV_SCALE
+            | edit_field_id::MESH_RENDERER_MESH
+            | edit_field_id::MESH_RENDERER_MATERIAL
+            | edit_field_id::BOX_COLLIDER_SIZE
+    )
+}
+
+/// True when `field_id` is a known SetField id (x00b3 + x00f2 POS + S8 ROT/SCALE + R1-4 Material/Light + S13 Node Name/Active + S15 Logic + s-714 procedural box).
 pub fn known_field_id(field_id: u32) -> bool {
     matches!(
         field_id,
@@ -245,6 +285,7 @@ pub fn known_field_id(field_id: u32) -> bool {
             | edit_field_id::SCALE_Z
     ) || is_material_or_light_field_id(field_id)
         || is_logic_field_id(field_id)
+        || is_procedural_box_field_id(field_id)
 }
 
 /// Encode a unit quaternion `[qx, qy, qz, qw]` as 32-byte little-endian `f64` (S8).

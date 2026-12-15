@@ -1,7 +1,7 @@
 ---
 id: s-714
 slug: procedural-box-component-registry
-status: planned
+status: done
 area: [shared-sim, protocol]
 surface: [desktop, vr]
 depends_on: []
@@ -28,10 +28,10 @@ depends_on: []
 
 ## 完了条件
 
-- [ ] レジストリからカテゴリ→Kind 一覧を列挙できる純関数テスト（Light / Logic / Material 含む）
-- [ ] Attach / SetField の値域テスト（Size・Metallic 等）
-- [ ] Kind／Category 追加を `.workspace/0_doc/architecture/current/`（該当保証表）へ追記。**描画 SSoT の Renderer 移管は書かない**
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] レジストリからカテゴリ→Kind 一覧を列挙できる純関数テスト（Light / Logic / Material 含む）
+- [x] Attach / SetField の値域テスト（Size・Metallic 等）
+- [x] Kind／Category 追加を `.workspace/0_doc/architecture/current/`（該当保証表）へ追記。**描画 SSoT の Renderer 移管は書かない**
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ## 主変更境界
 
