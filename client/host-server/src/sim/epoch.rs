@@ -382,6 +382,7 @@ impl PhysicsWorld {
             entity_rows,
             meshes,
             empty_nodes: HashSet::new(),
+            component_projected_boxes: HashSet::new(),
             trashed_backups: HashMap::new(),
             user_root_rows,
             user_root_spawns,

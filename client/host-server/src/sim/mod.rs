@@ -201,6 +201,9 @@ pub struct PhysicsWorld {
     meshes: Vec<u32>,
     /// Empty / non-collider transform nodes created via `EditCreateNode` / `EditSpawnPrefab` (S13).
     empty_nodes: HashSet<u32>,
+    /// Entities promoted empty→[`CuboidBoxes`] solely by s-715 BoxCollider projection (demote on loss).
+    /// Session-local only (not restored across PhysicsWorld rebuild / resume · S12 adjacent).
+    component_projected_boxes: HashSet<u32>,
     /// Physics backups for canonical entities moved to Trash (for Despawn Undo; S13).
     trashed_backups: HashMap<u32, TrashedPhysicsEntry>,
     user_root_rows: [Option<NodeHandle>; USER_ROOT_SLOTS_MAX],
@@ -792,6 +795,7 @@ impl PhysicsWorld {
             self.boxes.entity_ids.remove(pos);
             self.boxes.grabbable.remove(pos);
             self.boxes.half_extents.remove(pos);
+            self.component_projected_boxes.remove(&entity_id);
             for slot_grab in &mut self.grabs {
                 if let Some(g) = slot_grab.as_mut() {
                     if g.index > pos {
@@ -819,6 +823,190 @@ impl PhysicsWorld {
             return true;
         }
         false
+    }
+
+    /// Promote empty transform nodes / refresh cuboid grab+size from SceneStore components (s-715).
+    ///
+    /// When an enabled `BoxCollider` appears on a live empty node, move it into [`CuboidBoxes`]
+    /// so host Grab / Frame box poses work. Size prefers BoxCollider, else BoxMesh (uniform max).
+    /// Grabbable requires enabled `Grabbable` + `BoxCollider` on the same entity.
+    /// Losing `BoxCollider` demotes entities tracked in [`Self::component_projected_boxes`] back to empty.
+    pub fn sync_procedural_box_projection(&mut self, store: &alchemy_shared_sim::SceneStore) {
+        let mut ids: Vec<u32> = store.entity_ids().to_vec();
+        ids.sort_unstable();
+
+        // Pass 1: demote before index-based updates so remove() cannot stale a map.
+        let mut demote: Vec<u32> = Vec::new();
+        for &eid in &ids {
+            if eid == 0
+                || alchemy_protocol::scene_entry_is_user_root(eid)
+                || !store.is_live(eid)
+                || !self.entity_rows.contains_key(&eid)
+                || self.meshes.contains(&eid)
+            {
+                continue;
+            }
+            let has_collider = alchemy_shared_sim::entity_has_enabled_kind(
+                store,
+                eid,
+                alchemy_shared_sim::ComponentKind::BoxCollider,
+            );
+            let size_ok = alchemy_shared_sim::entity_procedural_box_half_extents(store, eid)
+                .map(alchemy_shared_sim::uniform_half_extent)
+                .is_some_and(|he| he.is_finite() && he > 0.0);
+            if self.component_projected_boxes.contains(&eid) && (!has_collider || !size_ok) {
+                demote.push(eid);
+            }
+        }
+        for eid in demote {
+            self.demote_component_projected_box(eid);
+        }
+
+        // Pass 2: promote / refresh with a fresh index after demotions.
+        let box_index: HashMap<u32, usize> = self
+            .boxes
+            .entity_ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (id, i))
+            .collect();
+        for eid in ids {
+            if eid == 0
+                || alchemy_protocol::scene_entry_is_user_root(eid)
+                || !store.is_live(eid)
+                || !self.entity_rows.contains_key(&eid)
+            {
+                continue;
+            }
+            if self.meshes.contains(&eid) {
+                continue;
+            }
+            let has_collider = alchemy_shared_sim::entity_has_enabled_kind(
+                store,
+                eid,
+                alchemy_shared_sim::ComponentKind::BoxCollider,
+            );
+            if !has_collider {
+                continue;
+            }
+            let Some(half_extents) =
+                alchemy_shared_sim::entity_procedural_box_half_extents(store, eid)
+            else {
+                continue;
+            };
+            let he = alchemy_shared_sim::uniform_half_extent(half_extents);
+            if !(he.is_finite() && he > 0.0) {
+                continue;
+            }
+            let can_grab = alchemy_shared_sim::entity_component_grabbable(store, eid);
+
+            if self.empty_nodes.contains(&eid) {
+                let Some(&handle) = self.entity_rows.get(&eid) else {
+                    continue;
+                };
+                let row = handle.row_id as usize;
+                if row >= self.world.curr.len() {
+                    continue;
+                }
+                self.empty_nodes.remove(&eid);
+                self.world.curr.colliders[row] = ColliderShape {
+                    shape_type: ColliderShape::BOX,
+                    extents: [he, he, he],
+                };
+                let mut mask = ReadinessMask(
+                    ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM | ReadinessMask::COLLIDER,
+                );
+                if can_grab {
+                    mask = mask.with_bits(ReadinessMask::DYNAMIC);
+                    self.world.curr.world_transforms[row].inv_mass = 1.0;
+                } else {
+                    self.world.curr.world_transforms[row].inv_mass = 0.0;
+                }
+                self.world.curr.readiness[row] = mask;
+                self.boxes.entity_ids.push(eid);
+                self.boxes.grabbable.push(can_grab);
+                self.boxes.half_extents.push(he);
+                self.component_projected_boxes.insert(eid);
+                self.write_component_grab_flags(eid, can_grab);
+                self.publish_dirty = true;
+                continue;
+            }
+
+            if let Some(&idx) = box_index.get(&eid) {
+                self.boxes.half_extents[idx] = he;
+                self.boxes.grabbable[idx] = can_grab;
+                if let Some(&handle) = self.entity_rows.get(&eid) {
+                    let row = handle.row_id as usize;
+                    if row < self.world.curr.len() {
+                        self.world.curr.colliders[row].extents = [he, he, he];
+                        if can_grab {
+                            self.world.curr.readiness[row] =
+                                self.world.curr.readiness[row].with_bits(ReadinessMask::DYNAMIC);
+                            if self.world.curr.world_transforms[row].inv_mass <= 0.0 {
+                                self.world.curr.world_transforms[row].inv_mass = 1.0;
+                            }
+                        } else {
+                            self.world.curr.readiness[row] =
+                                self.world.curr.readiness[row].without_bits(ReadinessMask::DYNAMIC);
+                            self.world.curr.world_transforms[row].inv_mass = 0.0;
+                        }
+                    }
+                }
+                self.write_component_grab_flags(eid, can_grab);
+                self.publish_dirty = true;
+            }
+        }
+    }
+
+    fn write_component_grab_flags(&mut self, eid: u32, can_grab: bool) {
+        let mut flags = self.scene_flags.get(&eid).copied().unwrap_or(0);
+        if can_grab {
+            flags |= alchemy_protocol::SCENE_FLAG_GRABBABLE;
+        } else {
+            flags &= !alchemy_protocol::SCENE_FLAG_GRABBABLE;
+        }
+        self.scene_flags.insert(eid, flags);
+    }
+
+    /// Undo empty→box promote when the projecting `BoxCollider` is gone (s-715).
+    fn demote_component_projected_box(&mut self, entity_id: u32) {
+        if !self.component_projected_boxes.remove(&entity_id) {
+            return;
+        }
+        let Some(pos) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) else {
+            return;
+        };
+        for slot in 0..self.slot_count {
+            if let Some(g) = self.grabs[slot] {
+                if g.index == pos {
+                    self.release_grab(slot);
+                }
+            }
+        }
+        self.boxes.entity_ids.remove(pos);
+        self.boxes.grabbable.remove(pos);
+        self.boxes.half_extents.remove(pos);
+        for slot_grab in &mut self.grabs {
+            if let Some(g) = slot_grab.as_mut() {
+                if g.index > pos {
+                    g.index -= 1;
+                }
+            }
+        }
+        if let Some(&handle) = self.entity_rows.get(&entity_id) {
+            let row = handle.row_id as usize;
+            if row < self.world.curr.len() {
+                self.world.curr.colliders[row] = ColliderShape::default();
+                self.world.curr.readiness[row] =
+                    ReadinessMask(ReadinessMask::ALLOCATED | ReadinessMask::TRANSFORM);
+                self.world.curr.world_transforms[row].inv_mass = 0.0;
+            }
+        }
+        self.empty_nodes.insert(entity_id);
+        let mut flags = self.scene_flags.get(&entity_id).copied().unwrap_or(0);
+        flags &= !alchemy_protocol::SCENE_FLAG_GRABBABLE;
+        self.scene_flags.insert(entity_id, flags);
+        self.publish_dirty = true;
     }
 
     /// Snapshot current wire-format pose for `entity_id` (used at Duplicate barrier Ok; S12).
@@ -1369,9 +1557,7 @@ mod tests {
         );
         // Empty active set → poses cannot differ / no grab / no ground → idle skip.
         world.world.curr.clear_dirty();
-        for r in &mut world.world.curr.readiness {
-            *r = ReadinessMask(0);
-        }
+        world.world.curr.readiness.fill(ReadinessMask(0));
         world.publish_dirty = false;
         let _ = world.step_dt(DEFAULT_DT as f32);
         assert!(
@@ -1851,6 +2037,64 @@ mod tests {
     }
 
     #[test]
+    fn s715_sync_promotes_empty_node_to_grabbable_box() {
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+        let mut world = test_world();
+        let eid = 9001u32;
+        world
+            .spawn_created_node(
+                eid,
+                0,
+                [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .expect("spawn empty");
+        assert!(world.empty_node_entity_ids().contains(&eid));
+
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(eid, None));
+        for (cid, kind) in [
+            (1u64, ComponentKind::BoxCollider),
+            (2, ComponentKind::Grabbable),
+            (3, ComponentKind::BoxMesh),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(cid, 0),
+                    component_id: cid,
+                    owner: eid,
+                    kind,
+                })
+                .is_success());
+        }
+
+        world.sync_procedural_box_projection(&store);
+        assert!(!world.empty_node_entity_ids().contains(&eid));
+        let idx = world
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == eid)
+            .expect("promoted into boxes");
+        assert!(world.boxes.grabbable[idx]);
+        assert!((world.boxes.half_extents[idx] - 0.5).abs() < 1e-5);
+
+        // Detach BoxCollider → demote back to empty (hit/grab must not linger).
+        assert!(store
+            .apply(CrdtOp::DetachComponent {
+                ts: OpTimestamp::new(10, 0),
+                component_id: 1,
+            })
+            .is_success());
+        world.sync_procedural_box_projection(&store);
+        assert!(world.empty_node_entity_ids().contains(&eid));
+        assert!(!world.boxes.entity_ids.contains(&eid));
+    }
+
+    #[test]
     fn center_box_spawns_with_manifest_trs() {
         let world = test_world();
         let id = world.boxes.entity_ids[4];
@@ -2177,11 +2421,11 @@ mod tests {
         // Queued but not yet applied until step barrier.
         assert!(
             world.topo.parent_of.is_empty()
-                || world
-                    .entity_rows
-                    .get(&child)
-                    .map(|h| world.topo.parent_of.get(h.row_id as usize).copied())
-                    .flatten()
+                || world.entity_rows.get(&child).and_then(|h| world
+                    .topo
+                    .parent_of
+                    .get(h.row_id as usize)
+                    .copied())
                     != Some(
                         world
                             .entity_rows

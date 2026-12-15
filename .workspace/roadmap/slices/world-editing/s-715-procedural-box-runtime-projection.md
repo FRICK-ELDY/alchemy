@@ -1,7 +1,7 @@
 ---
 id: s-715
 slug: procedural-box-runtime-projection
-status: planned
+status: done
 area: [shared-sim, host, client]
 surface: [desktop, vr]
 depends_on: [s-714]
@@ -29,10 +29,10 @@ depends_on: [s-714]
 
 ## 完了条件
 
-- [ ] SceneStore に 6 種相当を Attach したノードが、**同一セッションの Late Join（`…/snapshot` ミラー収束）後**も描画・Grab 可能（結合またはホスト＋クライアントテスト）
-- [ ] Material 単独の旧互換方針（フォールバック有無と期限）をテストまたは文書で固定
-- [ ] architecture 保証表に「描画は MeshRenderer サマリ」を反映
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] SceneStore に 6 種相当を Attach したノードが、**同一セッションの Late Join（`…/snapshot` ミラー収束）後**も描画・Grab 可能（結合またはホスト＋クライアントテスト）
+- [x] Material 単独の旧互換方針（フォールバック有無と期限）をテストまたは文書で固定（`MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE = "s-718"`）
+- [x] architecture 保証表に「描画は MeshRenderer サマリ」を反映
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ## 主変更境界
 

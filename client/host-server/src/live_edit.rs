@@ -33,22 +33,24 @@
 //!
 //! ## SimPatch / Arena（S26）
 //!
-//! Facade structural ops still use [`SceneStore::apply_sparse`] (no `SimPatch`
-//! enqueue): FrameBridge owns dense Reparent/SetField until a sparse→dense
-//! cutover. Separately, [`Self::drain_sim_patches`] is **wired in production**:
-//! `host_loop` → [`crate::sim::PhysicsWorld::apply_sim_patches`] (tick-前
-//! remap/enqueue) → `step_dt` 内で Carry-Over + Sheet sync の**後**に
-//! `SimArena::apply_patches`。Callers that `SceneStore::apply` /
-//! `enqueue_patch` feed that path. Same-tick conflict rules (Sheet sync loses
-//! to SimPatch) live in `sim/epoch.rs` module docs. Barrier / queue failure
-//! rolls back **LIFO** (reverse apply order).
+//! Facade structural node ops (Spawn / Move / node SetProperty) still use
+//! [`SceneStore::apply_sparse`] (no `SimPatch` enqueue): FrameBridge owns dense
+//! Reparent/SetField until a sparse→dense cutover. **s-715:** component
+//! Attach / Detach / Enabled / component SetField use [`SceneStore::apply`] so
+//! summary bits and `SetProceduralBox` enqueue. [`Self::drain_sim_patches`] is
+//! **wired in production**: `host_loop` →
+//! [`crate::sim::PhysicsWorld::apply_sim_patches`] (tick-前 remap/enqueue) →
+//! optional `sync_procedural_box_projection` → `step_dt` 内で Carry-Over + Sheet
+//! sync の**後**に `SimArena::apply_patches`。Same-tick conflict rules (Sheet
+//! sync loses to SimPatch) live in `sim/epoch.rs` module docs. Barrier / queue
+//! failure rolls back **LIFO** (reverse apply order).
 //!
 //! Non-guarantees: crash durability of unsaved pending; Spatial VCS flush;
 //! Undo Intent / tip bump / EditCommit path; **production despawn does not call
 //! [`Self::note_despawn_undo`]** (test peel only until Intent wires operator +
 //! `from_parent`); leave-time `undo_stacks` eviction; SoftLease ↔ physical grab
-//! integration; StableUuid full wire path; facade `apply_sparse` emitting
-//! SimPatches (drain is live; enqueue from this facade is not).
+//! integration; StableUuid full wire path; node-level facade `apply_sparse`
+//! emitting SimPatches.
 //!
 //! Despawn SSoT (x0110): [`Self::preflight_live_despawn`] before overlay HTTP /
 //! XPBD side effects; HostLoop on [`NoteLiveDespawn::Failed`] after a physics
@@ -1120,7 +1122,10 @@ impl LiveEditLedger {
         (rec.attached && self.store.is_live(rec.owner)).then_some((rec.owner, rec.kind))
     }
 
-    /// Apply quarantined AttachComponent into scene_store (S5).
+    /// Apply quarantined AttachComponent into scene_store (S5 / s-715).
+    ///
+    /// Uses [`SceneStore::apply`] so summary-bit kinds enqueue `SimPatch::SetAttachedBits`
+    /// / `SetEnabledBits` / `SetProceduralBox` for Arena + host cuboid sync.
     pub fn apply_attach_component(
         &mut self,
         entity_id: u32,
@@ -1130,7 +1135,7 @@ impl LiveEditLedger {
         if component_id == 0 || is_trash_entity_id(entity_id) || !self.store.is_live(entity_id) {
             return ApplyOutcome::RejectedMissing;
         }
-        let out = self.store.apply_sparse(CrdtOp::AttachComponent {
+        let out = self.store.apply(CrdtOp::AttachComponent {
             ts: self.next_ts(),
             component_id,
             owner: entity_id,
@@ -1515,18 +1520,18 @@ impl LiveEditLedger {
         Some(plan)
     }
 
-    /// Apply quarantined DetachComponent into scene_store (S5).
+    /// Apply quarantined DetachComponent into scene_store (S5 / s-715).
     pub fn apply_detach_component(&mut self, component_id: u64) -> ApplyOutcome {
         if component_id == 0 {
             return ApplyOutcome::RejectedInvalidId;
         }
-        self.store.apply_sparse(CrdtOp::DetachComponent {
+        self.store.apply(CrdtOp::DetachComponent {
             ts: self.next_ts(),
             component_id,
         })
     }
 
-    /// Apply quarantined SetComponentEnabled into scene_store (S5).
+    /// Apply quarantined SetComponentEnabled into scene_store (S5 / s-715).
     pub fn apply_set_component_enabled(
         &mut self,
         component_id: u64,
@@ -1535,14 +1540,14 @@ impl LiveEditLedger {
         if component_id == 0 {
             return ApplyOutcome::RejectedInvalidId;
         }
-        self.store.apply_sparse(CrdtOp::SetComponentEnabled {
+        self.store.apply(CrdtOp::SetComponentEnabled {
             ts: self.next_ts(),
             component_id,
             enabled,
         })
     }
 
-    /// Apply quarantined component-level SetField into scene_store (S6).
+    /// Apply quarantined component-level SetField into scene_store (S6 / s-715).
     pub fn apply_set_component_field(
         &mut self,
         component_id: u64,
@@ -1552,7 +1557,7 @@ impl LiveEditLedger {
         if component_id == 0 {
             return ApplyOutcome::RejectedInvalidId;
         }
-        self.store.apply_sparse(CrdtOp::SetComponentProperty {
+        self.store.apply(CrdtOp::SetComponentProperty {
             ts: self.next_ts(),
             component_id,
             prop_key: field_id,
@@ -3471,8 +3476,10 @@ mod tests {
     #[test]
     fn s16_commit_log_incremental_catchup_and_ring_buffer_eviction() {
         let host_key = generate_signing_key();
-        let mut led = LiveEditLedger::default();
-        led.host_epoch = 7;
+        let mut led = LiveEditLedger {
+            host_epoch: 7,
+            ..Default::default()
+        };
 
         let mut expected_hash = [0u8; 32];
         for seq in 1..=5u64 {

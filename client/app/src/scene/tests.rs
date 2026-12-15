@@ -1079,6 +1079,84 @@ mod refresh_aead_tests {
     }
 
     #[test]
+    fn s715_late_join_projects_six_component_procedural_box() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_shared_sim::{
+            ComponentKind, CrdtOp, OpTimestamp, RoomSnapshot, SceneStore,
+            MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE,
+        };
+
+        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE, "s-718");
+
+        let mut host_store = SceneStore::new();
+        assert!(host_store.seed_node(42, None));
+        let mut lamport = 1u64;
+        let mut next_ts = || {
+            let ts = OpTimestamp::new(lamport, 0);
+            lamport += 1;
+            ts
+        };
+        for (cid, kind) in [
+            (1u64, ComponentKind::ObjectRoot),
+            (2, ComponentKind::Grabbable),
+            (3, ComponentKind::BoxMesh),
+            (4, ComponentKind::Material),
+            (5, ComponentKind::MeshRenderer),
+            (6, ComponentKind::BoxCollider),
+        ] {
+            assert!(host_store
+                .apply(CrdtOp::AttachComponent {
+                    ts: next_ts(),
+                    component_id: cid,
+                    owner: 42,
+                    kind,
+                })
+                .is_success());
+        }
+
+        let proto = RoomSnapshot::from_scene_store(&host_store, 0, 9, [0u8; 32]).to_proto();
+        let late_store = RoomSnapshot::from_proto(&proto).to_scene_store();
+
+        let mut box_defs = BoxDefs::default();
+        let mut scene_meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&late_store, &mut box_defs, &mut scene_meshes);
+        assert_eq!(box_defs.half_extents.get(&42), Some(&0.5));
+        assert!(box_defs.grabbable.contains(&42));
+        assert!(scene_meshes.is_empty());
+    }
+
+    #[test]
+    fn s715_material_only_fallback_still_projects_half_extent() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+        let mut store = SceneStore::new();
+        assert!(store.seed_node(7, None));
+        assert!(store
+            .apply(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(1, 0),
+                component_id: 1,
+                owner: 7,
+                kind: ComponentKind::Material,
+            })
+            .is_success());
+        assert!(store
+            .apply_sparse(CrdtOp::SetProperty {
+                ts: OpTimestamp::new(2, 0),
+                node: 7,
+                prop_key: edit_field_id::HALF_EXTENT,
+                value: PropValue::F32(0.33),
+            })
+            .is_success());
+
+        let mut box_defs = BoxDefs::default();
+        let mut scene_meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&store, &mut box_defs, &mut scene_meshes);
+        assert_eq!(box_defs.half_extents.get(&7), Some(&0.33));
+    }
+
+    #[test]
     fn s23_draw_uniform_staging_handles_256_plus_entities_without_cap() {
         use super::{DrawUniformStaging, Uniforms, INITIAL_DRAW_UNIFORM_CAPACITY};
         use glam::{Mat4, Vec3};

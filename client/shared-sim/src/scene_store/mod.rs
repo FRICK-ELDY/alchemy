@@ -10,7 +10,9 @@
 //! [`SimPatch`] queue (Spawn/Move auto-enqueue; dense transform via
 //! [`SceneStore::enqueue_patch`]) for Arena Step 0 Drain;
 //! host boot / physics-ok seed via [`SceneStore::seed_node`] (no patch);
-//! host facade live ops via [`SceneStore::apply_sparse`] (LWW, no patch enqueue);
+//! host facade node ops via [`SceneStore::apply_sparse`] (LWW, no patch enqueue);
+//! s-715 component Attach/Detach/Enabled/SetField via [`SceneStore::apply`] (summary +
+//! [`SimPatch::SetProceduralBox`] enqueue);
 //! [`SceneStore::remove_node`] clears orphan parents + enqueues [`SimPatch::FreeSlot`];
 //! logical delete = [`CrdtOp::MoveNode`] to [`TRASH_ENTITY_ID`] + [`TrashStore`]
 //! count/TTL GC (hard remove via [`SceneStore::remove_node_sparse`]; host Save
@@ -57,6 +59,7 @@ mod duplicate;
 mod op;
 mod op_chain;
 mod patch;
+mod projection;
 mod registry;
 mod room_snapshot;
 mod snapshot;
@@ -80,6 +83,13 @@ pub use op_chain::{
     fold_op_chain_hash, fold_op_chain_into, SequencedOp, OP_CHAIN_DOMAIN,
 };
 pub use patch::SimPatch;
+pub use projection::{
+    entity_box_collider_half_extents, entity_box_mesh_half_extents, entity_component_grabbable,
+    entity_has_enabled_kind, entity_material_only_fallback_half_extent,
+    entity_mesh_renderer_draw_half_extent, entity_procedural_box_half_extents,
+    entity_projected_draw_half_extent, resolve_same_entity_component_ref, uniform_half_extent,
+    MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE,
+};
 pub use registry::{
     categories_with_component_specs, component_specs_in_category, decode_component_ref_prop,
     decode_entity_ref_prop, encode_component_ref_prop, encode_entity_ref_prop, lookup_field_spec,
