@@ -5,6 +5,7 @@
 //! Hierarchy search filter (name / decimal EntityId substring · S28) via left-pane field;
 //! viewport-window extract only; DirectNumber pose fields without String;
 //! short ASCII MsdfGlyph labels (Tier-1 Static MSDF) + Tier-1 MSDF icons;
+//! Attach browser footer / Back use CJK `LabelText::Shared` (Tier-2 when available · s-716);
 //! selected_entity_id scrub when entity is not live; scroll clamp; Inspector POS scrub draft preview (x00f2);
 //! SoftLease chrome (`LK` + holder; mine/other color · x00f3);
 //! multi-axis draft_xyz + 2D scrub (x00f4); paint keys carry `binding_id` for [`pick_panel`] (x0103);
@@ -19,15 +20,19 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use alchemy_shared_sim::{ComponentKind, ComponentSpec, FieldSpec, FieldValueKind, PropValue};
+use alchemy_shared_sim::{
+    ComponentCategory, ComponentKind, ComponentSpec, FieldSpec, FieldValueKind, PropValue,
+    ALL_COMPONENT_SPECS,
+};
 use glam::{Mat4, Vec3};
 
 use super::binding::{
-    action_binding, comp_field_binding, comp_header_binding, decode_inspector_binding,
-    encode_hierarchy_binding, slot_attr_binding, InspectorSection, ACTION_ATTACH_LIGHT,
-    ACTION_ATTACH_LOGIC, ACTION_ATTACH_MATERIAL, ACTION_ATTACH_MENU_BG, ACTION_CLEAR_HIERARCHY,
+    action_binding, attach_category_binding, attach_kind_binding, comp_field_binding,
+    comp_header_binding, decode_attach_kind_disc, decode_inspector_binding,
+    encode_hierarchy_binding, slot_attr_binding, InspectorSection, ACTION_ATTACH_BROWSER_BACK,
+    ACTION_ATTACH_MENU_BG, ACTION_ATTACH_SELECT_CATEGORY, ACTION_CLEAR_HIERARCHY,
     ACTION_CLEAR_SELECTION, ACTION_CLOSE_PANEL, ACTION_CREATE_BOX, ACTION_CREATE_EMPTY,
     ACTION_CREATE_LIGHT, ACTION_CREATE_SPHERE, ACTION_DELETE_NODE, ACTION_GIZMO_ROTATE,
     ACTION_GIZMO_SCALE, ACTION_GIZMO_SNAP, ACTION_GIZMO_SPACE, ACTION_GIZMO_TRANSLATE,
@@ -301,8 +306,10 @@ pub struct SpatialLensState {
     pub name_editing: bool,
     /// True while the Hierarchy search field has keyboard focus (S28 / P2-2).
     pub hierarchy_filter_editing: bool,
-    /// True while the `+ Attach Component` picker menu is open (I-1).
+    /// True while the attach component browser is open (I-1 / s-716).
     pub attach_menu_open: bool,
+    /// When `Some`, attach browser shows kinds in that category; `None` = category list (s-716).
+    pub attach_browser_category: Option<ComponentCategory>,
     /// When `Some(child_id)`, the next Hierarchy click reparents `child_id` onto the clicked target (S13).
     pub reparent_pending_child: Option<u32>,
     /// When `Some(pending)`, the next 3D laser click, Hierarchy click, or Component `[Pick]`
@@ -373,6 +380,7 @@ impl Default for SpatialLensState {
             name_editing: false,
             hierarchy_filter_editing: false,
             attach_menu_open: false,
+            attach_browser_category: None,
             reparent_pending_child: None,
             ref_bind_pending: None,
             scrub: None,
@@ -551,12 +559,19 @@ impl SpatialLensState {
         }
     }
 
+    /// Close attach component browser and reset category drill-down (s-716).
+    #[inline]
+    pub fn close_attach_browser(&mut self) {
+        self.attach_menu_open = false;
+        self.attach_browser_category = None;
+    }
+
     /// Begin Hierarchy search field focus (opens Root so filtered rows are visible · S28 / P2-2).
     pub fn begin_hierarchy_filter_edit(&mut self) {
         let _ = self.finish_name_edit();
         self.hierarchy_filter_editing = true;
         self.hierarchy_root_open = true;
-        self.attach_menu_open = false;
+        self.close_attach_browser();
     }
 
     /// Keep the current filter and release keyboard focus (Enter / focus loss · S28 / P2-2).
@@ -962,7 +977,7 @@ impl SpatialLensState {
     pub fn reset_transient_ui(&mut self) {
         self.name_editing = false;
         self.finish_hierarchy_filter_edit();
-        self.attach_menu_open = false;
+        self.close_attach_browser();
         self.reparent_pending_child = None;
         self.ref_bind_pending = None;
         self.scalar_scrub = None;
@@ -1041,14 +1056,14 @@ impl SpatialLensState {
         if binding == 0 {
             let name_act = self.finish_name_edit();
             self.finish_hierarchy_filter_edit();
-            self.attach_menu_open = false;
+            self.close_attach_browser();
             return (false, name_act);
         }
         if binding != INSPECT_FIELD_NAME {
             if let Some(name_act) = self.finish_name_edit() {
                 // Commit an in-progress name edit on focus loss so clicking another
                 // toolbar button never silently discards the typed rename.
-                self.attach_menu_open = false;
+                self.close_attach_browser();
                 // One-click focus transfer: Name → Hierarchy search (P2-2 review).
                 if binding == INSPECT_ACTION_HIERARCHY_FILTER {
                     self.begin_hierarchy_filter_edit();
@@ -1059,15 +1074,8 @@ impl SpatialLensState {
         if binding != INSPECT_ACTION_HIERARCHY_FILTER {
             self.finish_hierarchy_filter_edit();
         }
-        if !matches!(
-            binding,
-            INSPECT_ACTION_TOGGLE_ATTACH_MENU
-                | INSPECT_ACTION_ATTACH_MENU_BG
-                | INSPECT_ACTION_ATTACH_MATERIAL
-                | INSPECT_ACTION_ATTACH_LIGHT
-                | INSPECT_ACTION_ATTACH_LOGIC
-        ) {
-            self.attach_menu_open = false;
+        if !is_attach_browser_binding(binding) {
+            self.close_attach_browser();
         }
 
         if let Some(vis_idx) = decode_hierarchy_binding(binding) {
@@ -1138,6 +1146,13 @@ impl SpatialLensState {
                 return (true, None);
             }
             INSPECT_ACTION_ATTACH_MENU_BG => return (true, None),
+            INSPECT_ACTION_ATTACH_BROWSER_BACK => {
+                if self.attach_menu_open {
+                    self.attach_browser_category = None;
+                    return (true, None);
+                }
+                return (false, None);
+            }
             INSPECT_ACTION_CREATE_EMPTY => {
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
@@ -1314,64 +1329,58 @@ impl SpatialLensState {
                         text: cur,
                     });
                     self.name_editing = true;
-                    self.attach_menu_open = false;
+                    self.close_attach_browser();
                     return (true, None);
                 }
                 return (false, None);
             }
             INSPECT_ACTION_TOGGLE_ATTACH_MENU => {
                 if selected_entity.is_some() {
-                    self.attach_menu_open = !self.attach_menu_open;
+                    if self.attach_menu_open {
+                        self.close_attach_browser();
+                    } else {
+                        self.attach_menu_open = true;
+                        self.attach_browser_category = None;
+                    }
                     return (true, None);
                 }
                 return (false, None);
             }
-            INSPECT_ACTION_ATTACH_MATERIAL => {
-                self.attach_menu_open = false;
-                if let Some(eid) = selected_entity {
-                    let cid = self.alloc_component_id(frame);
-                    return (
-                        true,
-                        Some(InspectorAction::AttachComponent {
-                            entity_id: eid,
-                            component_id: cid,
-                            kind: ComponentKind::Material,
-                        }),
-                    );
-                }
-                return (false, None);
-            }
-            INSPECT_ACTION_ATTACH_LIGHT => {
-                self.attach_menu_open = false;
-                if let Some(eid) = selected_entity {
-                    let cid = self.alloc_component_id(frame);
-                    return (
-                        true,
-                        Some(InspectorAction::AttachComponent {
-                            entity_id: eid,
-                            component_id: cid,
-                            kind: ComponentKind::Light,
-                        }),
-                    );
-                }
-                return (false, None);
-            }
-            INSPECT_ACTION_ATTACH_LOGIC => {
-                self.attach_menu_open = false;
-                if let Some(eid) = selected_entity {
-                    let cid = self.alloc_component_id(frame);
-                    return (
-                        true,
-                        Some(InspectorAction::AttachComponent {
-                            entity_id: eid,
-                            component_id: cid,
-                            kind: ComponentKind::Logic,
-                        }),
-                    );
-                }
-                return (false, None);
-            }
             _ => {}
+        }
+
+        // s-716: category drill-down / kind Attach from registry-driven browser bindings.
+        if let Some(dec) = decode_inspector_binding(binding) {
+            if matches!(dec.section, InspectorSection::ChromeAction)
+                && dec.field_idx == ACTION_ATTACH_SELECT_CATEGORY
+            {
+                if selected_entity.is_none() || !self.attach_menu_open {
+                    return (false, None);
+                }
+                if let Some(cat) = attach_browser_listed_category(dec.sub_slot) {
+                    self.attach_browser_category = Some(cat);
+                }
+                return (true, None);
+            }
+        }
+        if let Some(disc) = decode_attach_kind_disc(binding) {
+            let Some(eid) = selected_entity.filter(|_| self.attach_menu_open) else {
+                return (false, None);
+            };
+            let Some(kind) = ComponentKind::from_u16(disc) else {
+                // Unknown discriminant: consume, keep browser open (fail-closed · matches category).
+                return (true, None);
+            };
+            self.close_attach_browser();
+            let cid = self.alloc_component_id(frame);
+            return (
+                true,
+                Some(InspectorAction::AttachComponent {
+                    entity_id: eid,
+                    component_id: cid,
+                    kind,
+                }),
+            );
         }
 
         let Some(eid) = selected_entity else {
@@ -1596,11 +1605,78 @@ pub const INSPECT_ACTION_OPEN_ROOT: u32 = action_binding(ACTION_OPEN_ROOT);
 pub const INSPECT_ACTION_HIERARCHY_FILTER: u32 = action_binding(ACTION_HIERARCHY_FILTER);
 pub const INSPECT_ACTION_CLEAR_SELECTION: u32 = action_binding(ACTION_CLEAR_SELECTION);
 pub const INSPECT_ACTION_TOGGLE_ATTACH_MENU: u32 = action_binding(ACTION_TOGGLE_ATTACH_MENU);
-pub const INSPECT_ACTION_ATTACH_MATERIAL: u32 = action_binding(ACTION_ATTACH_MATERIAL);
-pub const INSPECT_ACTION_ATTACH_LIGHT: u32 = action_binding(ACTION_ATTACH_LIGHT);
-pub const INSPECT_ACTION_ATTACH_LOGIC: u32 = action_binding(ACTION_ATTACH_LOGIC);
+pub const INSPECT_ACTION_ATTACH_BROWSER_BACK: u32 = action_binding(ACTION_ATTACH_BROWSER_BACK);
 /// Attach popup background (non-zero so clicks do not fall through to controls behind it).
 pub const INSPECT_ACTION_ATTACH_MENU_BG: u32 = action_binding(ACTION_ATTACH_MENU_BG);
+
+fn attach_component_footer_label() -> Arc<str> {
+    static LABEL: OnceLock<Arc<str>> = OnceLock::new();
+    LABEL
+        .get_or_init(|| Arc::from("コンポーネントを追加"))
+        .clone()
+}
+
+fn attach_browser_back_label() -> Arc<str> {
+    static LABEL: OnceLock<Arc<str>> = OnceLock::new();
+    LABEL.get_or_init(|| Arc::from("← 戻る")).clone()
+}
+
+/// Walk non-empty categories in registry order (max 16 · binding `sub_slot`).
+fn for_each_attach_browser_category(mut f: impl FnMut(u16, ComponentCategory)) {
+    let mut listed_i = 0u16;
+    for &cat in ComponentCategory::ALL {
+        if listed_i >= 16 {
+            break;
+        }
+        if !ALL_COMPONENT_SPECS.iter().any(|spec| spec.category == cat) {
+            continue;
+        }
+        f(listed_i, cat);
+        listed_i += 1;
+    }
+}
+
+fn attach_browser_listed_category(listed_index: u8) -> Option<ComponentCategory> {
+    let mut found = None;
+    for_each_attach_browser_category(|i, cat| {
+        if i == u16::from(listed_index) {
+            found = Some(cat);
+        }
+    });
+    found
+}
+
+fn attach_browser_category_row_count() -> usize {
+    let mut n = 0usize;
+    for_each_attach_browser_category(|_, _| n += 1);
+    n
+}
+
+fn attach_browser_kind_row_count(cat: ComponentCategory) -> usize {
+    1 + ALL_COMPONENT_SPECS
+        .iter()
+        .filter(|spec| spec.category == cat)
+        .count()
+}
+
+/// True when `binding` belongs to the open attach browser (keep menu open · s-716).
+fn is_attach_browser_binding(binding: u32) -> bool {
+    if binding == INSPECT_ACTION_TOGGLE_ATTACH_MENU
+        || binding == INSPECT_ACTION_ATTACH_MENU_BG
+        || binding == INSPECT_ACTION_ATTACH_BROWSER_BACK
+    {
+        return true;
+    }
+    if let Some(dec) = decode_inspector_binding(binding) {
+        if matches!(dec.section, InspectorSection::ChromeAction)
+            && dec.field_idx == ACTION_ATTACH_SELECT_CATEGORY
+        {
+            return true;
+        }
+    }
+    decode_attach_kind_disc(binding).is_some()
+}
+
 /// Node CRUD & subtree Prefab action bindings (S13).
 pub const INSPECT_ACTION_CREATE_EMPTY: u32 = action_binding(ACTION_CREATE_EMPTY);
 pub const INSPECT_ACTION_CREATE_BOX: u32 = action_binding(ACTION_CREATE_BOX);
@@ -2749,50 +2825,7 @@ pub fn build_lens_view(
         .inspector_scroll
         .clamp(0.0, inspector_max_scroll(inspector_content_h, right_body_h));
 
-    // Attach Component popup menu (above footer)
-    if state.attach_menu_open && selected_entity.is_some() {
-        let menu_h = 92.0;
-        let menu_w = 220.0_f32.min(right_w - 16.0);
-        let menu_x = right_x + 8.0;
-        let menu_y = (footer_y - menu_h - 4.0).max(right_body_y);
-        view.push_rect_bound(
-            INSPECT_ACTION_ATTACH_MENU_BG,
-            LayoutRect::new(menu_x, menu_y, menu_w, menu_h),
-            layout_color(CHROME_FILL),
-            Some(card_payload()),
-            Some(ACCENT.packed()),
-        );
-        let items = [
-            (INSPECT_ACTION_ATTACH_MATERIAL, "+ Material"),
-            (INSPECT_ACTION_ATTACH_LIGHT, "+ Light"),
-            (INSPECT_ACTION_ATTACH_LOGIC, "+ Logic"),
-        ];
-        for (i, (binding, label)) in items.iter().enumerate() {
-            let iy = menu_y + 4.0 + (i as f32) * 28.0;
-            let fill = if state.hovered_binding == *binding {
-                CONTROL_HOT
-            } else {
-                CONTROL_IDLE
-            };
-            view.push_rect_bound(
-                *binding,
-                LayoutRect::new(menu_x + 4.0, iy, menu_w - 8.0, 24.0),
-                layout_color(fill),
-                Some(control_payload()),
-                Some(border),
-            );
-            view.push_label_bound(
-                0,
-                LayoutRect::new(menu_x + 12.0, iy + 4.0, menu_w - 24.0, 16.0),
-                LabelText::Static(label),
-                layout_color(TEXT),
-                label_scale(15.0),
-                Some(MSDF_ADVANCE_SCALE),
-            );
-        }
-    }
-
-    // Right footer: `+ Attach Component` button
+    // Right footer: open attach browser (drawn before menu so open-menu hits win · s-716).
     let attach_fill = if selected_entity.is_none() {
         FIELD_IDLE
     } else if state.hovered_binding == INSPECT_ACTION_TOGGLE_ATTACH_MENU || state.attach_menu_open {
@@ -2807,10 +2840,11 @@ pub fn build_lens_view(
         Some(control_payload()),
         Some(border),
     );
+    // Shared (not Static): CJK footer needs Tier-2 atlas when available (s-716).
     view.push_label_bound(
         0,
         LayoutRect::new(right_x + 16.0, footer_y + 7.0, right_w - 32.0, 16.0),
-        LabelText::Static("+ Attach Component"),
+        LabelText::Shared(attach_component_footer_label()),
         layout_color(if selected_entity.is_some() {
             TEXT
         } else {
@@ -2819,6 +2853,78 @@ pub fn build_lens_view(
         label_scale(15.0),
         Some(MSDF_ADVANCE_SCALE),
     );
+
+    // Attach component browser (category → Kind · s-716). After footer so pick is last-wins.
+    if state.attach_menu_open && selected_entity.is_some() {
+        let row_h = 28.0;
+        let n_rows = if let Some(cat) = state.attach_browser_category {
+            attach_browser_kind_row_count(cat)
+        } else {
+            attach_browser_category_row_count()
+        };
+        // Size to all rows (no silent truncation); short panels may overlap inspector body.
+        let menu_h = 4.0 + n_rows as f32 * row_h + 4.0;
+        let menu_w = 220.0_f32.min(right_w - 16.0);
+        let menu_x = right_x + 8.0;
+        let menu_y = (footer_y - menu_h - 4.0).max(right_body_y);
+        view.push_rect_bound(
+            INSPECT_ACTION_ATTACH_MENU_BG,
+            LayoutRect::new(menu_x, menu_y, menu_w, menu_h),
+            layout_color(CHROME_FILL),
+            Some(card_payload()),
+            Some(ACCENT.packed()),
+        );
+        let mut push_row = |row_i: usize, binding: u32, label: LabelText| {
+            let iy = menu_y + 4.0 + (row_i as f32) * row_h;
+            let fill = if state.hovered_binding == binding {
+                CONTROL_HOT
+            } else {
+                CONTROL_IDLE
+            };
+            view.push_rect_bound(
+                binding,
+                LayoutRect::new(menu_x + 4.0, iy, menu_w - 8.0, 24.0),
+                layout_color(fill),
+                Some(control_payload()),
+                Some(border),
+            );
+            view.push_label_bound(
+                0,
+                LayoutRect::new(menu_x + 12.0, iy + 4.0, menu_w - 24.0, 16.0),
+                label,
+                layout_color(TEXT),
+                label_scale(15.0),
+                Some(MSDF_ADVANCE_SCALE),
+            );
+        };
+        if let Some(cat) = state.attach_browser_category {
+            push_row(
+                0,
+                INSPECT_ACTION_ATTACH_BROWSER_BACK,
+                LabelText::Shared(attach_browser_back_label()),
+            );
+            for (row_i, spec) in (1usize..).zip(
+                ALL_COMPONENT_SPECS
+                    .iter()
+                    .copied()
+                    .filter(|spec| spec.category == cat),
+            ) {
+                push_row(
+                    row_i,
+                    attach_kind_binding(spec.kind.as_u16()),
+                    LabelText::Static(spec.title),
+                );
+            }
+        } else {
+            for_each_attach_browser_category(|listed_i, cat| {
+                push_row(
+                    listed_i as usize,
+                    attach_category_binding(listed_i),
+                    LabelText::Static(cat.title()),
+                );
+            });
+        }
+    }
 
     row_count
 }

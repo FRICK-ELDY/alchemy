@@ -1,9 +1,10 @@
 use super::*;
 use crate::epoch_view::sync_topology_flat_roots;
 use crate::lighting::FrameLightsPacker;
+use crate::spatial_lens::binding::{attach_category_binding, attach_kind_binding};
 use alchemy_protocol::edit_field_id;
 use alchemy_shared_sim::tape::{EpochSheet, WorldTransformf64};
-use alchemy_shared_sim::{CrdtOp, OpTimestamp, SceneStore};
+use alchemy_shared_sim::{ComponentCategory, CrdtOp, OpTimestamp, SceneStore, ALL_COMPONENT_SPECS};
 
 fn epoch_with_one_row() -> EpochViewState {
     let state = EpochViewState::new();
@@ -128,9 +129,14 @@ fn component_attach_detach_collapse_and_enum_click_emit_actions() {
         ..Default::default()
     };
 
-    // Attach Light emits AttachComponent with a non-colliding component_id.
-    let (consumed, act) =
-        state.handle_click_with_frame(INSPECT_ACTION_ATTACH_LIGHT, &frame, &pending, &epoch);
+    // Attach Light via browser kind binding emits AttachComponent with a non-colliding id.
+    state.attach_menu_open = true;
+    let (consumed, act) = state.handle_click_with_frame(
+        attach_kind_binding(ComponentKind::Light.as_u16()),
+        &frame,
+        &pending,
+        &epoch,
+    );
     assert!(consumed);
     assert!(matches!(
         act,
@@ -140,6 +146,7 @@ fn component_attach_detach_collapse_and_enum_click_emit_actions() {
             kind: ComponentKind::Light,
         }) if component_id != 0 && component_id != 1001 && component_id != 1002
     ));
+    assert!(!state.attach_menu_open);
 
     // Collapse component 0 (1001) toggles collapsed_components locally (no network action).
     let (consumed, act) =
@@ -577,10 +584,15 @@ fn s15_dod_ui_ref_bind_and_duplicate_independent_switch_light() {
         ..Default::default()
     };
 
-    // 1) Attach Logic component to Switch(11) via Inspector `+ Logic` menu action.
+    // 1) Attach Logic component to Switch(11) via attach browser kind binding.
     let frame0 = FrameViewPair::new(None, Arc::new(store.clone()));
-    let (_, act_attach) =
-        state.handle_click_with_frame(INSPECT_ACTION_ATTACH_LOGIC, &frame0, &pending, &epoch);
+    state.attach_menu_open = true;
+    let (_, act_attach) = state.handle_click_with_frame(
+        attach_kind_binding(ComponentKind::Logic.as_u16()),
+        &frame0,
+        &pending,
+        &epoch,
+    );
     let switch_cid = match act_attach {
         Some(InspectorAction::AttachComponent {
             entity_id: 11,
@@ -971,4 +983,82 @@ fn p2_2_hierarchy_filter_field_accepts_keyboard_and_filters_rows() {
     assert!(!state.is_editing_hierarchy_filter());
     assert_eq!(state.hierarchy_filter(), "");
     assert_eq!(state.ensure_hierarchy_cache(&frame).len(), 2);
+}
+
+#[test]
+fn s716_attach_browser_emits_attach_for_each_mvp_kind_and_skips_empty_categories() {
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let frame = frame_with_entity(42);
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(42),
+        attach_menu_open: true,
+        ..Default::default()
+    };
+
+    // UI listing path (same helper as paint / click · DoD: empty categories hidden).
+    let mut listed = Vec::new();
+    for i in 0u8..16 {
+        match super::attach_browser_listed_category(i) {
+            Some(cat) => {
+                assert!(
+                    ALL_COMPONENT_SPECS.iter().any(|spec| spec.category == cat),
+                    "listed category {cat:?} must have at least one spec"
+                );
+                listed.push(cat);
+            }
+            None => break,
+        }
+    }
+    assert!(
+        !listed.is_empty(),
+        "browser must list at least one category"
+    );
+    for &cat in ComponentCategory::ALL {
+        let nonempty = ALL_COMPONENT_SPECS.iter().any(|spec| spec.category == cat);
+        assert_eq!(
+            listed.contains(&cat),
+            nonempty,
+            "empty categories must not appear in browser listing ({cat:?})"
+        );
+    }
+
+    // Category drill-down → Back returns to category list.
+    let (consumed, act) =
+        state.handle_click_with_frame(attach_category_binding(0), &frame, &pending, &epoch);
+    assert!(consumed && act.is_none());
+    assert_eq!(state.attach_browser_category, Some(listed[0]));
+    assert!(state.attach_menu_open);
+    let (consumed, act) =
+        state.handle_click_with_frame(INSPECT_ACTION_ATTACH_BROWSER_BACK, &frame, &pending, &epoch);
+    assert!(consumed && act.is_none());
+    assert_eq!(state.attach_browser_category, None);
+    assert!(state.attach_menu_open);
+
+    // Every registered MVP kind fires AttachComponent through the browser binding.
+    for spec in ALL_COMPONENT_SPECS {
+        state.attach_menu_open = true;
+        state.attach_browser_category = Some(spec.category);
+        let (consumed, act) = state.handle_click_with_frame(
+            attach_kind_binding(spec.kind.as_u16()),
+            &frame,
+            &pending,
+            &epoch,
+        );
+        assert!(consumed, "kind {:?}", spec.kind);
+        match act {
+            Some(InspectorAction::AttachComponent {
+                entity_id: 42,
+                component_id,
+                kind,
+            }) => {
+                assert_ne!(component_id, 0);
+                assert_eq!(kind, spec.kind);
+            }
+            other => panic!("expected AttachComponent({:?}), got {other:?}", spec.kind),
+        }
+        assert!(!state.attach_menu_open);
+        assert_eq!(state.attach_browser_category, None);
+    }
 }
