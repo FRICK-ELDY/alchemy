@@ -401,6 +401,41 @@ impl UndoStack {
         true
     }
 
+    /// Drop a Reparent that moves `child` under `new_parent` (any depth · s-717).
+    pub fn discard_reparent_record(
+        &mut self,
+        child_entity_id: u32,
+        new_parent_entity_id: u32,
+    ) -> bool {
+        if let Some(idx) = self.undo.iter().rposition(|r| {
+            matches!(
+                r,
+                UndoRecord::Reparent {
+                    child_entity_id: c,
+                    new_parent_entity_id: p,
+                    ..
+                } if *c == child_entity_id && *p == new_parent_entity_id
+            )
+        }) {
+            self.undo.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remove a CreateNode record for `entity_id` from the undo stack (any depth · s-717).
+    pub fn discard_create_node_record(&mut self, entity_id: u32) -> bool {
+        if let Some(idx) = self.undo.iter().rposition(
+            |r| matches!(r, UndoRecord::CreateNode { entity_id: e, .. } if *e == entity_id),
+        ) {
+            self.undo.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Record a structural AttachComponent (S13).
     pub fn record_attach_component(
         &mut self,
@@ -1092,6 +1127,9 @@ mod tests {
 
         // 3) Reparent carries expected_parent CAS in both directions.
         assert!(stack.record_reparent(11, 0, 10));
+        assert!(stack.discard_reparent_record(11, 10));
+        assert!(!stack.can_undo());
+        assert!(stack.record_reparent(11, 0, 10));
         let (r, plan) = stack.pop_undo().unwrap();
         assert_eq!(
             plan,
@@ -1184,6 +1222,16 @@ mod tests {
                 ..Default::default()
             }
         ));
+        assert!(stack.discard_create_node_record(30));
+        assert!(!stack.can_undo());
+        assert!(stack.record_create_node(
+            30,
+            EditCreateNode {
+                parent_entity_id: 10,
+                name: "Node30".into(),
+                ..Default::default()
+            }
+        ));
         let (r, plan) = stack.pop_undo().unwrap();
         assert_eq!(plan, UndoDispatchPlan::DespawnMany(vec![30]));
         stack.push_redo(r);
@@ -1247,5 +1295,25 @@ mod tests {
         stack.push_redo(r);
         let (_, redo_plan) = stack.pop_redo().unwrap();
         assert_eq!(redo_plan, UndoDispatchPlan::DespawnMany(vec![10, 40]));
+    }
+
+    #[test]
+    fn s717_parent_create_orphan_cleanup_strips_create_reparent_despawn_records() {
+        let mut stack = UndoStack::with_max_depth(16);
+        assert!(stack.record_create_node(
+            99,
+            EditCreateNode {
+                parent_entity_id: 0,
+                name: "Empty".into(),
+                ..Default::default()
+            }
+        ));
+        assert!(stack.record_reparent(42, 0, 99));
+        assert!(stack.record_reparent(7, 0, 1));
+        // Matching Reparent can be buried; discard by identity, not only top.
+        assert!(stack.discard_reparent_record(42, 99));
+        assert!(stack.discard_reparent_record(7, 1));
+        assert!(stack.discard_create_node_record(99));
+        assert!(!stack.can_undo());
     }
 }

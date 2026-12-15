@@ -914,6 +914,24 @@ pub fn publish_despawn_node(
     zenoh: &zenoh::Session,
     entity_id: u32,
 ) -> Result<u64> {
+    publish_despawn_node_inner(shared, zenoh, entity_id, true)
+}
+
+/// Despawn without recording Undo (parent-create orphan cleanup · s-717).
+pub fn publish_despawn_node_no_undo(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_id: u32,
+) -> Result<u64> {
+    publish_despawn_node_inner(shared, zenoh, entity_id, false)
+}
+
+fn publish_despawn_node_inner(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    entity_id: u32,
+    record_undo: bool,
+) -> Result<u64> {
     if entity_id == 0 {
         return Err(anyhow!("entity_id must be non-zero"));
     }
@@ -925,8 +943,10 @@ pub fn publish_despawn_node(
         None,
         |intent, room_id, base_rev| intent.sign_edit_despawn(room_id, base_rev, entity_id),
     )?;
-    if let Ok(mut stack) = shared.undo_stack.lock() {
-        stack.record_despawn(entity_id, prev_parent);
+    if record_undo {
+        if let Ok(mut stack) = shared.undo_stack.lock() {
+            stack.record_despawn(entity_id, prev_parent);
+        }
     }
     Ok(op_id)
 }

@@ -1062,3 +1062,78 @@ fn s716_attach_browser_emits_attach_for_each_mvp_kind_and_skips_empty_categories
         assert_eq!(state.attach_browser_category, None);
     }
 }
+
+#[test]
+fn s717_inspector_child_and_parent_create_actions() {
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    // entity 42 under parent 7
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(7, None));
+    assert!(store.seed_node(42, Some(7)));
+    let frame = FrameViewPair::new(None, Arc::new(store));
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: Some(42),
+        hierarchy_root_open: true,
+        ..Default::default()
+    };
+
+    let (consumed, act) =
+        state.handle_click_with_frame(INSPECT_ACTION_CREATE_CHILD_ENTITY, &frame, &pending, &epoch);
+    assert!(consumed);
+    assert_eq!(
+        act,
+        Some(InspectorAction::CreateNode {
+            parent_entity_id: 42,
+            name: "Empty".to_string(),
+            primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+            attach_light: false,
+            reparent_child_after_create: None,
+        })
+    );
+
+    let (consumed, act) = state.handle_click_with_frame(
+        INSPECT_ACTION_CREATE_PARENT_ENTITY,
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(consumed);
+    assert_eq!(
+        act,
+        Some(InspectorAction::CreateNode {
+            parent_entity_id: 7,
+            name: "Empty".to_string(),
+            primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+            attach_light: false,
+            reparent_child_after_create: Some(42),
+        })
+    );
+    // Selection stays on the original node (DoD: 新親または元ノード).
+    assert_eq!(state.selected_entity_id, Some(42));
+}
+
+#[test]
+fn s717_parent_create_requires_selection() {
+    let epoch = epoch_with_one_row();
+    let pending = PendingEditOverlay::default();
+    let frame = frame_with_entity(42);
+    let mut state = SpatialLensState {
+        visible: true,
+        selected_entity_id: None,
+        ..Default::default()
+    };
+    let (consumed, act) = state.handle_click_with_frame(
+        INSPECT_ACTION_CREATE_PARENT_ENTITY,
+        &frame,
+        &pending,
+        &epoch,
+    );
+    assert!(!consumed);
+    assert!(act.is_none());
+    let (consumed, act) =
+        state.handle_click_with_frame(INSPECT_ACTION_CREATE_CHILD_ENTITY, &frame, &pending, &epoch);
+    assert!(!consumed);
+    assert!(act.is_none());
+}

@@ -888,6 +888,12 @@ pub struct SharedState {
     pub spatial_lens_commands: Mutex<Vec<crate::spatial_lens::SpatialLensCommand>>,
     /// CreateNode op_ids that should auto-attach a Light component upon host EditCommit (S13).
     pub pending_light_attach_ops: Mutex<HashSet<u64>>,
+    /// CreateNode op_ids that should Reparent `child` under the new entity after Commit (s-717).
+    /// Value = child entity id to move; Reparent failure → orphan Despawn cleanup.
+    pub pending_parent_create_ops: Mutex<HashMap<u64, u32>>,
+    /// Reparent op_id → (new_parent, child) for parent-create follow-up (s-717).
+    /// Commit reject → discard matching Reparent undo + Despawn orphan Empty.
+    pub pending_parent_reparent_ops: Mutex<HashMap<u64, (u32, u32)>>,
     /// Dual-AST Ring 2 volatile visual overrides (light intensity / material emissive · S24).
     pub volatile_visual_overrides: Mutex<VolatileVisualOverrides>,
     /// FPS eye TRS frozen with [`Self::begin_display_frame`] (x0092; avoid N× lock per frame).
@@ -1879,6 +1885,12 @@ impl SharedState {
             ov.clear();
         }
         if let Ok(mut ops) = self.pending_light_attach_ops.lock() {
+            ops.clear();
+        }
+        if let Ok(mut ops) = self.pending_parent_create_ops.lock() {
+            ops.clear();
+        }
+        if let Ok(mut ops) = self.pending_parent_reparent_ops.lock() {
             ops.clear();
         }
     }

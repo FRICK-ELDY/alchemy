@@ -30,7 +30,8 @@ const MAX_EDIT_CATCHUP_COMMITS: usize = 256;
 /// True only when `commit.author_session_pub` matches this client's bound Intent session key.
 ///
 /// Prevents another peer's commit with the same per-client `op_id` (`control_seq`) from
-/// accidentally consuming our local `undo_stack` or `pending_light_attach_ops` entries.
+/// accidentally consuming our local `undo_stack`, `pending_light_attach_ops`, or
+/// `pending_parent_create_ops` entries.
 fn is_local_commit_author(shared: &SharedState, commit: &EditCommit) -> bool {
     if commit.author_session_pub.len() != 32 {
         return false;
@@ -125,6 +126,127 @@ fn note_pending_light_attach(shared: &SharedState, session: &zenoh::Session, com
             }
         }
     }
+}
+
+/// After parent-create CreateNode Commit: Reparent child under new entity;
+/// on Reparent failure Despawn the orphan Empty (s-717).
+fn note_pending_parent_create(shared: &SharedState, session: &zenoh::Session, commit: &EditCommit) {
+    if !is_local_commit_author(shared, commit) {
+        return;
+    }
+    let Some(child_entity_id) = shared
+        .pending_parent_create_ops
+        .lock()
+        .ok()
+        .and_then(|mut ops| ops.remove(&commit.op_id))
+    else {
+        return;
+    };
+    if !commit.accepted {
+        return;
+    }
+    let Some(alchemy_protocol::edit_op::Op::CreateNode(c)) =
+        commit.ops.first().and_then(|o| o.op.as_ref())
+    else {
+        log::warn!(
+            "parent-create Commit missing CreateNode op op_id={}",
+            commit.op_id
+        );
+        return;
+    };
+    if c.new_entity_id == 0 {
+        log::warn!(
+            "parent-create Commit missing new_entity_id op_id={}",
+            commit.op_id
+        );
+        return;
+    }
+    let new_parent = c.new_entity_id;
+    match crate::spatial_lens::inspector_edit::publish_reparent_node(
+        shared,
+        session,
+        child_entity_id,
+        new_parent,
+    ) {
+        Ok(0) => {
+            // Already-parented is unexpected for a fresh Empty → treat as failure.
+            log::warn!(
+                "parent-create Reparent no-op child={} new_parent={}; cleanup orphan",
+                child_entity_id,
+                new_parent
+            );
+            cleanup_orphan_parent_create(shared, session, new_parent, child_entity_id);
+        }
+        Ok(reparent_op_id) => {
+            if let Ok(mut pending) = shared.pending_parent_reparent_ops.lock() {
+                pending.insert(reparent_op_id, (new_parent, child_entity_id));
+            }
+        }
+        Err(err) => {
+            log::warn!(
+                "parent-create Reparent failed child={} new_parent={}: {err:#}; cleanup orphan",
+                child_entity_id,
+                new_parent
+            );
+            cleanup_orphan_parent_create(shared, session, new_parent, child_entity_id);
+        }
+    }
+}
+
+/// Remove orphan Empty from a failed parent-create (s-717).
+///
+/// Order: strip failed Reparent undo → Despawn without undo record → on success strip Create
+/// undo. If Despawn publish fails, Create stays undoable so the user can still remove the Empty.
+fn cleanup_orphan_parent_create(
+    shared: &SharedState,
+    session: &zenoh::Session,
+    new_parent_entity_id: u32,
+    child_entity_id: u32,
+) {
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        let _ = stack.discard_reparent_record(child_entity_id, new_parent_entity_id);
+    }
+    match crate::spatial_lens::inspector_edit::publish_despawn_node_no_undo(
+        shared,
+        session,
+        new_parent_entity_id,
+    ) {
+        Ok(_) => {
+            if let Ok(mut stack) = shared.undo_stack.lock() {
+                let _ = stack.discard_create_node_record(new_parent_entity_id);
+            }
+        }
+        Err(err) => {
+            log::warn!(
+                "parent-create orphan despawn failed entity={new_parent_entity_id}: {err:#} (Create undo kept)"
+            );
+        }
+    }
+}
+
+/// If a parent-create follow-up Reparent is rejected, cleanup the Create orphan Empty.
+fn note_pending_parent_reparent_reject(
+    shared: &SharedState,
+    session: &zenoh::Session,
+    commit: &EditCommit,
+) {
+    if commit.accepted || !is_local_commit_author(shared, commit) {
+        return;
+    }
+    let Some((new_parent, child)) = shared
+        .pending_parent_reparent_ops
+        .lock()
+        .ok()
+        .and_then(|mut ops| ops.remove(&commit.op_id))
+    else {
+        return;
+    };
+    log::warn!(
+        "parent-create Reparent rejected op_id={} new_parent={}; cleanup orphan",
+        commit.op_id,
+        new_parent
+    );
+    cleanup_orphan_parent_create(shared, session, new_parent, child);
 }
 
 /// Subscribe to `…/edit` and decode host `EditCommit` envelopes (proposals ignored via AEAD kind).
@@ -376,6 +498,12 @@ pub fn spawn_edit_commit_subscriber(
                     note_spawn_commit(&shared, &commit, true);
                     note_undo_commit(&shared, &commit, true);
                     note_pending_light_attach(&shared, &session, &commit);
+                    note_pending_parent_create(&shared, &session, &commit);
+                    if is_local_commit_author(&shared, &commit) {
+                        if let Ok(mut ops) = shared.pending_parent_reparent_ops.lock() {
+                            ops.remove(&commit.op_id);
+                        }
+                    }
                     if is_new_rev && applied {
                         mirror_commit_render_defs(&shared, &commit);
                     }
@@ -404,7 +532,11 @@ pub fn spawn_edit_commit_subscriber(
                         if let Ok(mut ops) = shared.pending_light_attach_ops.lock() {
                             ops.remove(&commit.op_id);
                         }
+                        if let Ok(mut ops) = shared.pending_parent_create_ops.lock() {
+                            ops.remove(&commit.op_id);
+                        }
                     }
+                    note_pending_parent_reparent_reject(&shared, &session, &commit);
                     apply_edit_commit_to_mirror(
                         &shared.scene_store,
                         &shared.pending_edits,
@@ -595,6 +727,12 @@ pub(crate) fn apply_verified_catchup_commits(
         note_spawn_commit(shared, commit, true);
         note_undo_commit(shared, commit, true);
         note_pending_light_attach(shared, session, commit);
+        note_pending_parent_create(shared, session, commit);
+        if is_local_commit_author(shared, commit) {
+            if let Ok(mut ops) = shared.pending_parent_reparent_ops.lock() {
+                ops.remove(&commit.op_id);
+            }
+        }
         note_soft_lease_hint(shared, commit);
     }
     true

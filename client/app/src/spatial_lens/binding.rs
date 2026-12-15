@@ -145,6 +145,10 @@ pub const ACTION_HIERARCHY_FILTER: u16 = 25;
 pub const ACTION_ATTACH_SELECT_CATEGORY: u16 = 26;
 /// Attach browser: return to category list (s-716).
 pub const ACTION_ATTACH_BROWSER_BACK: u16 = 27;
+/// Inspector: create Empty child under selection (s-717).
+pub const ACTION_CREATE_CHILD_ENTITY: u16 = 28;
+/// Inspector: create Empty parent then Reparent selection under it (s-717).
+pub const ACTION_CREATE_PARENT_ENTITY: u16 = 29;
 /// Attach browser kind click: `field_idx = BASE + ComponentKind::as_u16()` (s-716).
 pub const ACTION_ATTACH_KIND_BASE: u16 = 64;
 

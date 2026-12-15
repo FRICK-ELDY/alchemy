@@ -815,6 +815,7 @@ impl App {
             .shared
             .scale_mode
             .load(std::sync::atomic::Ordering::Relaxed);
+        let create_entity_enabled = self.ui.state.room_save_live();
         self.context_radial
             .set_items(context_radial::build_items_with_history(
                 grab_save,
@@ -822,6 +823,7 @@ impl App {
                 can_undo,
                 can_redo,
                 scale_mode,
+                create_entity_enabled,
             ));
         if let Ok(mut st) = self.shared.undo_status.lock() {
             if let Some(msg) = st.take() {
@@ -961,6 +963,10 @@ impl App {
                 let eid = self.held_grab?.entity_id;
                 Some(UiAction::GrabRadialDuplicate(eid))
             }
+            ContextEvent::Fired(ContextItemId::CreateEntity) => {
+                self.handle_context_create_entity();
+                None
+            }
             ContextEvent::Fired(ContextItemId::Undo) => {
                 self.handle_context_undo_redo(true);
                 None
@@ -988,6 +994,28 @@ impl App {
             }
             ContextEvent::None => None,
         }
+    }
+
+    /// Create a root Empty entity from Context Radial (s-717 · Live only).
+    fn handle_context_create_entity(&mut self) {
+        if !self.ui.state.room_save_live() || self.zenoh.is_none() {
+            self.context_radial
+                .set_status("New Entity needs Live session");
+            context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+            self.context_radial.dirty = false;
+            return;
+        }
+        self.dispatch_inspector_action(InspectorAction::CreateNode {
+            parent_entity_id: 0,
+            name: "Empty".to_string(),
+            primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
+            attach_light: false,
+            reparent_child_after_create: None,
+        });
+        self.context_radial.set_status("New Entity sent");
+        self.sync_context_radial_items();
+        context_radial::build_context_view(&mut self.context_view, &self.context_radial);
+        self.context_radial.dirty = false;
     }
 
     /// Execute collaborative Undo / Redo from the Context Radial menu (S9 · 32B CAS).
@@ -2116,6 +2144,7 @@ impl App {
                 name,
                 primitive_kind,
                 attach_light,
+                reparent_child_after_create,
             } => {
                 let (half_extent, flags) =
                     if primitive_kind == alchemy_protocol::primitive_kind::EMPTY {
@@ -2162,6 +2191,11 @@ impl App {
                     if attach_light {
                         if let Ok(mut pending) = self.shared.pending_light_attach_ops.lock() {
                             pending.insert(op_id);
+                        }
+                    }
+                    if let Some(child) = reparent_child_after_create {
+                        if let Ok(mut pending) = self.shared.pending_parent_create_ops.lock() {
+                            pending.insert(op_id, child);
                         }
                     }
                 }
