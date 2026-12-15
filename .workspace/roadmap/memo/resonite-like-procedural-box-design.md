@@ -1,8 +1,8 @@
 # Alchemy メモ — Resonite 風プロシージャル Box 創作：設計図
 
-* **種別**: `memo/` 設計提案（正本ではない。実装着手時に縦スライスへ切り出す）
+* **種別**: `memo/` 設計提案（保証・完了条件の正本は [`../slices/world-editing/s-714`](../slices/world-editing/s-714-procedural-box-component-registry.md)–[`s-720`](../slices/world-editing/s-720-dev-tool-create-entity.md)）
 * **日付**: 2026-12-15
-* **関連**: [`resonite-like-procedural-box-plan.md`](resonite-like-procedural-box-plan.md)（実施計画） · [`inspector-scene-store-sim-arena.md`](inspector-scene-store-sim-arena.md) · [`../scene_store_sim_arena.md`](../scene_store_sim_arena.md) · [`../feel_edit_experience.md`](../feel_edit_experience.md) · [`desktop-vr-controls-slice-plan.md`](desktop-vr-controls-slice-plan.md)（s-701 Dev Tool） · [Resonite Components](https://wiki.resonite.com/Category:Components/ja)
+* **関連**: [`resonite-like-procedural-box-plan.md`](resonite-like-procedural-box-plan.md)（実施計画 · [#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#720](https://github.com/FRICK-ELDY/alchemy/issues/720)） · [`inspector-scene-store-sim-arena.md`](inspector-scene-store-sim-arena.md) · [`../scene_store_sim_arena.md`](../scene_store_sim_arena.md) · [`../feel_edit_experience.md`](../feel_edit_experience.md) · [`desktop-vr-controls-slice-plan.md`](desktop-vr-controls-slice-plan.md)（s-701 Dev Tool） · [Resonite Components](https://wiki.resonite.com/Category:Components/ja)
 * **目的**: Resonite 相当の「空エンティティ → コンポーネント積み上げ → プロシージャル Box が掴めて見える」最小創作ループを、既存の Scene Store × Sim Arena × Spatial Lens 契約を壊さずに定義する。
 
 ---
@@ -169,7 +169,7 @@ Resonite ではしばしば **1 Slot に ObjectRoot + Grabbable + Collider + Mes
 flowchart LR
   Ctx["Context Radial"] -->|"今"| NewRoot["新規エンティティ<br/>（ルートに Empty）"]
   NewRoot -->|"EditCreateNode<br/>parent=0"| Store["SceneStore"]
-  Dev["Dev Tool 項目<br/>（s-701 以降）"] -.->|"将来移譲"| NewRoot
+  Dev["Dev Tool 項目<br/>（s-720 · 前提 s-701）"] -.->|"将来移譲"| NewRoot
 ```
 
 | 項目 | 動作 | 備考 |
@@ -285,7 +285,7 @@ flowchart TB
 
 | 保証する | 保証しない |
 |:---|:---|
-| Context からルート Empty 作成（後で Dev Tool へ移せる ID 分離） | Dev Tool への移譲実装そのもの（s-701 系の後続） |
+| Context からルート Empty 作成（後で Dev Tool へ移せる ID 分離） | Dev Tool への移譲実装そのもの（[s-720](../slices/world-editing/s-720-dev-tool-create-entity.md)；前提 [s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md)） |
 | Inspector 右ペインの子作成・親作成（親は 2 Commit） | 同一 Proposal 原子バッチ、複雑な階層ウィザード |
 | カテゴリ付きコンポーネント追加 UI（レジストリ駆動） | Resonite 全カテゴリ・Hidden・プラグイン |
 | 6 種相当の積み上げでセッション内 Late Join 後も見える・掴める Box | BakeMesh、複数 Material、資産 Slot 分離、Save 永続（S12） |
