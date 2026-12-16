@@ -25,12 +25,12 @@ depends_on: [s-714]
 | `MeshRenderer` + 解決済み Mesh/`Material` → 描画。`Material.arena_summary_bit` を `None`、`COMP_MESH_RENDER` は MeshRenderer 集約のみ | 祖先 Collider による Grab、資産 Slot 分離、BakeMesh、複数 Material |
 | `BoxCollider.Size` → `COMP_COLLIDER`；`Grabbable` → `COMP_GRABBABLE`（同一 Entity に Collider 無しはヒット対象外） | Web Guest 表面での創作パリティ |
 | `ObjectRoot` はマーカー（実行コストゼロ） | ProtoFlux / ユーザー任意スクリプト |
-| Material のみ旧ノードの互換方針（フォールバック有無と期限）をテストまたは文書で固定 | 新規外部クレート無断追加 |
+| Material のみ旧ノードの互換方針（フォールバック有無と削除 deferred）をテストまたは文書で固定 | 新規外部クレート無断追加 |
 
 ## 完了条件
 
 - [x] SceneStore に 6 種相当を Attach したノードが、**同一セッションの Late Join（`…/snapshot` ミラー収束）後**も描画・Grab 可能（結合またはホスト＋クライアントテスト）
-- [x] Material 単独の旧互換方針（フォールバック有無と期限）をテストまたは文書で固定（`MATERIAL_ONLY_DRAW_FALLBACK_UNTIL_SLICE = "s-718"`）
+- [x] Material 単独の旧互換方針（フォールバック有無と削除 deferred）をテストまたは文書で固定（当初 `UNTIL_SLICE="s-718"`；s-718 後は `RETENTION="deferred"`）
 - [x] architecture 保証表に「描画は MeshRenderer サマリ」を反映
 - [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 

@@ -152,7 +152,7 @@ PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-f
 
 | リスク | 緩和 |
 |:---|:---|
-| `Material` と `MeshRenderer` 二重化で旧ワールドが消える | W1 で互換フォールバック期限を明示 |
+| `Material` と `MeshRenderer` 二重化で旧ワールドが消える | W1 で互換フォールバックを残し、s-718 で正道確認後は削除を deferred と明示 |
 | 親作成が 2 Commit のため途中失敗で中途半端 | 失敗時 Undo。原子化は SpawnPrefab 式 remap の別スライス |
 | Context 項目過多で Radial が詰まる | ラベル短縮。移譲予定を UI コピーに出さない（文書のみ） |
 | Resonite カテゴリ名の揺れ（Physics の Wiki 位置など） | Alchemy 表示名を設計図表で固定し、Wiki は参考と明記 |
