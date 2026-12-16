@@ -905,8 +905,9 @@ pub struct SharedState {
     pub spatial_lens_commands: Mutex<Vec<crate::spatial_lens::SpatialLensCommand>>,
     /// CreateNode op_ids that should auto-attach a Light component upon host EditCommit (S13).
     pub pending_light_attach_ops: Mutex<HashSet<u64>>,
-    /// CreateNode op_ids that should Attach procedural Box 6 Kind after Commit (s-719 `+B`).
-    pub pending_procedural_box_attach_ops: Mutex<HashSet<u64>>,
+    /// CreateNode op_id → next s-736 +B hierarchy step after Commit (`box`…`render` chain).
+    pub pending_procedural_box_macro_ops:
+        Mutex<HashMap<u64, crate::spatial_lens::inspector_edit::ProceduralBoxMacroAwait>>,
     /// CreateNode op_ids that should Reparent `child` under the new entity after Commit (s-717).
     /// Value = child entity id to move; Reparent failure → orphan Despawn cleanup.
     pub pending_parent_create_ops: Mutex<HashMap<u64, u32>>,
@@ -1910,7 +1911,7 @@ impl SharedState {
         if let Ok(mut ops) = self.pending_light_attach_ops.lock() {
             ops.clear();
         }
-        if let Ok(mut ops) = self.pending_procedural_box_attach_ops.lock() {
+        if let Ok(mut ops) = self.pending_procedural_box_macro_ops.lock() {
             ops.clear();
         }
         if let Ok(mut ops) = self.pending_parent_create_ops.lock() {

@@ -1,7 +1,7 @@
 ---
 id: s-736
 slug: create-box-slot-hierarchy-macro
-status: planned
+status: done
 area: [client, shared-sim, host]
 surface: [desktop, vr]
 depends_on: [s-734, s-735, s-719]
@@ -27,18 +27,33 @@ depends_on: [s-734, s-735, s-719]
 
 ## 完了条件
 
-- [ ] `PROCEDURAL_BOX_*` マクロ定数／連鎖が階層＋明示 Ref を表現するテストまたは文書
-- [ ] Desktop Live（または同等）で +B → 見える・掴めるスモーク手順がスライス／Feel に書かれている
-- [ ] ホスト採番 ID 待ちの連鎖契約が文書化されている
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] `PROCEDURAL_BOX_*` マクロ定数／連鎖が階層＋明示 Ref を表現するテストまたは文書
+- [x] Desktop Live（または同等）で +B → 見える・掴めるスモーク手順がスライス／Feel に書かれている
+- [x] ホスト採番 ID 待ちの連鎖契約が文書化されている
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
-## ホスト採番 ID 待ち（連鎖契約・概念）
+## ホスト採番 ID 待ち（連鎖契約）
 
-1. `box` Empty Create → Commit で ID 取得
-2. 子 `assets` / `view` Create（parent=`box`）→ 各 Commit
-3. `mesh` / `material`（parent=`assets`）、`render`（parent=`view`）Create → Commit
-4. 各 Slot へ Kind Attach；`render` の MeshRenderer に mesh／material の ComponentId を明示 Set
-5. host 投影が **ObjectRoot（`box`）を Cuboid／Grab 対象**にし、Size は `render` の BoxCollider から読んで収束
+1. Client は `EditCreateNode { name: "box", new_entity_id: 0, primitive_kind: EMPTY, … }` を put（`pending_procedural_box_macro_ops` に `BoxRoot` を **put 前**登録）
+2. Host Accept Commit が `new_entity_id` を埋めて返す
+3. Client `bus/edit` がローカル author の Commit を見て連鎖:
+   - `box` → Attach ObjectRoot＋Grabbable → Create `assets`
+   - `assets` → Create `view`
+   - `view` → Create `mesh`（parent=`assets`）
+   - `mesh` → Attach BoxMesh → Create `material`
+   - `material` → Attach Material → Create `render`（parent=`view`）
+   - `render` → Attach MeshRenderer＋BoxCollider → MeshRenderer に mesh／material の ComponentId を明示 Set
+4. Host `sync_procedural_box_projection`（s-735）が **ObjectRoot（`box`）を Cuboid／Grab 対象**にし、Size は `render` の BoxCollider から読んで収束
+
+各 Create／Attach／SetField は別 Proposal（非原子）。途中失敗／RATE 時の孤児掃除は非保証。
+
+## Desktop Live スモーク
+
+1. Desktop Live セッションで Inspector 左ツールバー **+B**
+2. Hierarchy に `box`／`assets`／`view`／`mesh`／`material`／`render` が並ぶこと
+3. 見える（既定 half-extent `0.5`）・掴める（Desktop は RMB Grab；ObjectRoot が動く）ことを確認
+
+← Feel: [feel_edit_experience.md](../../feel_edit_experience.md) 「プロシージャル Box」
 
 ## 主変更境界
 

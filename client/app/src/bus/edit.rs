@@ -31,7 +31,7 @@ const MAX_EDIT_CATCHUP_COMMITS: usize = 256;
 ///
 /// Prevents another peer's commit with the same per-client `op_id` (`control_seq`) from
 /// accidentally consuming our local `undo_stack`, `pending_light_attach_ops`,
-/// `pending_procedural_box_attach_ops`, or `pending_parent_create_ops` entries.
+/// `pending_procedural_box_macro_ops`, or `pending_parent_create_ops` entries.
 fn is_local_commit_author(shared: &SharedState, commit: &EditCommit) -> bool {
     if commit.author_session_pub.len() != 32 {
         return false;
@@ -130,22 +130,39 @@ fn create_commit_new_entity_id(commit: &EditCommit) -> Option<u32> {
     }
 }
 
-/// s-719 + s-734: after Create Box Commit, Attach 6 Kind then explicit MeshRenderer refs
-/// (host `new_entity_id`; each put is its own Proposal — non-atomic).
-fn note_pending_procedural_box_attach(
+/// s-736: advance the +B assets/view hierarchy after each Create Commit
+/// (host `new_entity_id`; each Create/Attach/SetField is its own Proposal — non-atomic).
+fn note_pending_procedural_box_macro(
     shared: &SharedState,
     session: &zenoh::Session,
     commit: &EditCommit,
 ) {
+    use crate::spatial_lens::inspector_edit::{
+        procedural_box_empty_child, procedural_box_macro_next_child, publish_attach_component,
+        publish_create_node_procedural_box_step, publish_set_component_field,
+        ProceduralBoxMacroAwait, PROCEDURAL_BOX_ATTACH_KINDS, PROCEDURAL_BOX_HIERARCHY_SLOT_NAMES,
+        PROCEDURAL_BOX_MATERIAL_KINDS, PROCEDURAL_BOX_MESH_KINDS, PROCEDURAL_BOX_RENDER_KINDS,
+        PROCEDURAL_BOX_ROOT_KINDS,
+    };
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{ComponentKind, PropValue};
+
+    // Keep flattened Kind list / slot table wired into the hot path (clippy dead_code).
+    debug_assert_eq!(PROCEDURAL_BOX_HIERARCHY_SLOT_NAMES.len(), 6);
+    debug_assert_eq!(PROCEDURAL_BOX_ATTACH_KINDS.len(), 6);
+
     if !is_local_commit_author(shared, commit) {
         return;
     }
-    let should_attach = shared
-        .pending_procedural_box_attach_ops
+    let Some(step) = shared
+        .pending_procedural_box_macro_ops
         .lock()
         .ok()
-        .is_some_and(|mut ops| ops.remove(&commit.op_id));
-    if !should_attach || !commit.accepted {
+        .and_then(|mut ops| ops.remove(&commit.op_id))
+    else {
+        return;
+    };
+    if !commit.accepted {
         return;
     }
     let Some(eid) = create_commit_new_entity_id(commit) else {
@@ -155,60 +172,173 @@ fn note_pending_procedural_box_attach(
         );
         return;
     };
+    let spawn_xyz = match commit.ops.first().and_then(|o| o.op.as_ref()) {
+        Some(alchemy_protocol::edit_op::Op::CreateNode(c)) => [c.x, c.y, c.z],
+        _ => [0.0, 1.2, -1.5],
+    };
     let actor = shared.local_actor_id();
-    // Track asset ComponentIds so MeshRenderer can get explicit refs as soon as it Attaches.
-    let mut box_mesh_cid = 0u64;
-    let mut material_cid = 0u64;
-    for &kind in crate::spatial_lens::inspector_edit::PROCEDURAL_BOX_ATTACH_KINDS {
-        let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(actor);
-        if let Err(err) = crate::spatial_lens::inspector_edit::publish_attach_component(
-            shared, session, eid, cid, kind,
-        ) {
-            // Stop: further Attaches would deepen a half-box and burn rate budget.
-            // Orphan Empty cleanup is non-guarantee (same as non-atomic macro scope).
-            log::warn!(
-                "auto-attach {:?} failed for entity {eid}: {err:#}; stopping procedural-box chain",
-                kind
-            );
-            return;
+
+    let attach_kinds = |owner: u32, kinds: &[ComponentKind]| -> Result<Vec<u64>, anyhow::Error> {
+        let mut cids = Vec::with_capacity(kinds.len());
+        for &kind in kinds {
+            let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(actor);
+            publish_attach_component(shared, session, owner, cid, kind)?;
+            cids.push(cid);
         }
-        match kind {
-            alchemy_shared_sim::ComponentKind::BoxMesh => box_mesh_cid = cid,
-            alchemy_shared_sim::ComponentKind::Material => material_cid = cid,
-            alchemy_shared_sim::ComponentKind::MeshRenderer => {
-                // s-734: wire refs immediately so a later BoxCollider failure still leaves draw.
-                // Non-atomic vs MeshRenderer Attach Commit (same class as Attach burst).
-                if box_mesh_cid == 0 || material_cid == 0 {
-                    log::warn!(
-                        "procedural-box missing mesh/material ids before MeshRenderer for entity {eid}; skip SetField"
-                    );
-                    continue;
+        Ok(cids)
+    };
+
+    let chain_create = |parent: u32, name: &str, xyz: [f64; 3], next: ProceduralBoxMacroAwait| {
+        let op = procedural_box_empty_child(parent, name, xyz);
+        if let Err(err) = publish_create_node_procedural_box_step(shared, session, op, next) {
+            log::warn!("procedural-box Create `{name}` failed: {err:#}; stopping chain");
+        }
+    };
+    let chain_from =
+        |step: &ProceduralBoxMacroAwait, xyz: [f64; 3], next: ProceduralBoxMacroAwait| {
+            let Some((parent, name)) = procedural_box_macro_next_child(step, eid) else {
+                log::warn!("procedural-box unexpected next_child for {step:?}; stopping");
+                return;
+            };
+            chain_create(parent, name, xyz, next);
+        };
+
+    match step {
+        ProceduralBoxMacroAwait::BoxRoot => {
+            if let Err(err) = attach_kinds(eid, PROCEDURAL_BOX_ROOT_KINDS) {
+                log::warn!("procedural-box root Attach failed for {eid}: {err:#}; stopping");
+                return;
+            }
+            chain_from(
+                &step,
+                spawn_xyz,
+                ProceduralBoxMacroAwait::Assets {
+                    box_eid: eid,
+                    spawn_xyz,
+                },
+            );
+        }
+        ProceduralBoxMacroAwait::Assets { box_eid, spawn_xyz } => {
+            chain_from(
+                &step,
+                spawn_xyz,
+                ProceduralBoxMacroAwait::View {
+                    box_eid,
+                    assets_eid: eid,
+                    spawn_xyz,
+                },
+            );
+        }
+        ProceduralBoxMacroAwait::View {
+            box_eid,
+            assets_eid,
+            spawn_xyz,
+        } => {
+            chain_from(
+                &step,
+                spawn_xyz,
+                ProceduralBoxMacroAwait::Mesh {
+                    box_eid,
+                    assets_eid,
+                    view_eid: eid,
+                    spawn_xyz,
+                },
+            );
+        }
+        ProceduralBoxMacroAwait::Mesh {
+            box_eid,
+            assets_eid,
+            view_eid,
+            spawn_xyz,
+        } => {
+            let cids = match attach_kinds(eid, PROCEDURAL_BOX_MESH_KINDS) {
+                Ok(c) => c,
+                Err(err) => {
+                    log::warn!("procedural-box BoxMesh Attach failed for {eid}: {err:#}; stopping");
+                    return;
                 }
-                use alchemy_protocol::edit_field_id;
-                use alchemy_shared_sim::PropValue;
-                for (field_id, target) in [
-                    (edit_field_id::MESH_RENDERER_MESH, box_mesh_cid),
-                    (edit_field_id::MESH_RENDERER_MATERIAL, material_cid),
-                ] {
-                    if let Err(err) =
-                        crate::spatial_lens::inspector_edit::publish_set_component_field(
-                            shared,
-                            session,
-                            eid,
-                            cid,
-                            field_id,
-                            PropValue::ComponentRef(target),
-                            Vec::new(),
-                        )
-                    {
-                        log::warn!(
-                            "procedural-box SetField field={field_id} failed for entity {eid}: {err:#}"
-                        );
-                        return;
-                    }
+            };
+            let mesh_cid = cids[0];
+            chain_from(
+                &step,
+                spawn_xyz,
+                ProceduralBoxMacroAwait::Material {
+                    box_eid,
+                    assets_eid,
+                    view_eid,
+                    mesh_eid: eid,
+                    mesh_cid,
+                    spawn_xyz,
+                },
+            );
+        }
+        ProceduralBoxMacroAwait::Material {
+            box_eid,
+            view_eid,
+            mesh_cid,
+            spawn_xyz,
+            ..
+        } => {
+            let cids = match attach_kinds(eid, PROCEDURAL_BOX_MATERIAL_KINDS) {
+                Ok(c) => c,
+                Err(err) => {
+                    log::warn!(
+                        "procedural-box Material Attach failed for {eid}: {err:#}; stopping"
+                    );
+                    return;
+                }
+            };
+            let material_cid = cids[0];
+            chain_from(
+                &step,
+                spawn_xyz,
+                ProceduralBoxMacroAwait::Render {
+                    box_eid,
+                    view_eid,
+                    mesh_cid,
+                    material_cid,
+                    spawn_xyz,
+                },
+            );
+        }
+        ProceduralBoxMacroAwait::Render {
+            mesh_cid,
+            material_cid,
+            ..
+        } => {
+            let cids = match attach_kinds(eid, PROCEDURAL_BOX_RENDER_KINDS) {
+                Ok(c) => c,
+                Err(err) => {
+                    log::warn!("procedural-box render Attach failed for {eid}: {err:#}; stopping");
+                    return;
+                }
+            };
+            let renderer_cid = cids[0];
+            if mesh_cid == 0 || material_cid == 0 {
+                log::warn!(
+                    "procedural-box missing mesh/material ids before MeshRenderer SetField on {eid}"
+                );
+                return;
+            }
+            for (field_id, target) in [
+                (edit_field_id::MESH_RENDERER_MESH, mesh_cid),
+                (edit_field_id::MESH_RENDERER_MATERIAL, material_cid),
+            ] {
+                if let Err(err) = publish_set_component_field(
+                    shared,
+                    session,
+                    eid,
+                    renderer_cid,
+                    field_id,
+                    PropValue::ComponentRef(target),
+                    Vec::new(),
+                ) {
+                    log::warn!(
+                        "procedural-box SetField field={field_id} failed for {eid}: {err:#}"
+                    );
+                    return;
                 }
             }
-            _ => {}
         }
     }
 }
@@ -646,7 +776,7 @@ pub fn spawn_edit_commit_subscriber(
                     note_spawn_commit(&shared, &commit, true);
                     note_undo_commit(&shared, &commit, true);
                     note_pending_light_attach(&shared, &session, &commit);
-                    note_pending_procedural_box_attach(&shared, &session, &commit);
+                    note_pending_procedural_box_macro(&shared, &session, &commit);
                     note_pending_parent_create(&shared, &session, &commit);
                     note_pending_parent_reparent_accept(&shared, &commit);
                     if is_new_rev && applied {
@@ -677,7 +807,7 @@ pub fn spawn_edit_commit_subscriber(
                         if let Ok(mut ops) = shared.pending_light_attach_ops.lock() {
                             ops.remove(&commit.op_id);
                         }
-                        if let Ok(mut ops) = shared.pending_procedural_box_attach_ops.lock() {
+                        if let Ok(mut ops) = shared.pending_procedural_box_macro_ops.lock() {
                             ops.remove(&commit.op_id);
                         }
                         if let Ok(mut ops) = shared.pending_parent_create_ops.lock() {
@@ -875,7 +1005,7 @@ pub(crate) fn apply_verified_catchup_commits(
         note_spawn_commit(shared, commit, true);
         note_undo_commit(shared, commit, true);
         note_pending_light_attach(shared, session, commit);
-        note_pending_procedural_box_attach(shared, session, commit);
+        note_pending_procedural_box_macro(shared, session, commit);
         note_pending_parent_create(shared, session, commit);
         note_pending_parent_reparent_accept(shared, commit);
         note_soft_lease_hint(shared, commit);
@@ -1919,9 +2049,10 @@ mod tests {
         );
     }
 
-    /// s-719: Create Commit must expose host `new_entity_id` before Attach chain runs.
+    /// s-719 / s-736: Create Commit must expose host `new_entity_id` before the chain runs.
     #[test]
     fn s719_create_commit_new_entity_id_gates_procedural_box_follow_up() {
+        use crate::spatial_lens::inspector_edit::ProceduralBoxMacroAwait;
         use alchemy_protocol::edit_op::Op;
         use alchemy_protocol::EditOp;
 
@@ -1930,7 +2061,7 @@ mod tests {
             accepted: true,
             ops: vec![EditOp {
                 op: Some(Op::CreateNode(alchemy_protocol::EditCreateNode {
-                    name: "Box".into(),
+                    name: "box".into(),
                     new_entity_id: 0,
                     ..Default::default()
                 })),
@@ -1944,7 +2075,7 @@ mod tests {
             accepted: true,
             ops: vec![EditOp {
                 op: Some(Op::CreateNode(alchemy_protocol::EditCreateNode {
-                    name: "Box".into(),
+                    name: "box".into(),
                     new_entity_id: 42,
                     ..Default::default()
                 })),
@@ -1953,10 +2084,17 @@ mod tests {
         };
         assert_eq!(super::create_commit_new_entity_id(&ok), Some(42));
 
-        let mut pending = std::collections::HashSet::new();
-        pending.insert(719u64);
-        assert!(pending.remove(&ok.op_id));
-        assert!(!pending.contains(&ok.op_id));
+        let mut pending = std::collections::HashMap::new();
+        pending.insert(719u64, ProceduralBoxMacroAwait::BoxRoot);
+        assert!(matches!(
+            pending.remove(&ok.op_id),
+            Some(ProceduralBoxMacroAwait::BoxRoot)
+        ));
+        assert!(!pending.contains_key(&ok.op_id));
+        assert_eq!(
+            crate::spatial_lens::inspector_edit::PROCEDURAL_BOX_HIERARCHY_SLOT_NAMES.len(),
+            6
+        );
         assert_eq!(
             crate::spatial_lens::inspector_edit::PROCEDURAL_BOX_ATTACH_KINDS.len(),
             6

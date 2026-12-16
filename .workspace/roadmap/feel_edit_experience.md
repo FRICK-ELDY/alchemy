@@ -382,7 +382,7 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 3. カテゴリから順に Attach: Data/`ObjectRoot` → Interaction/`Grabbable` → Assets/`BoxMesh` → Assets/`PBS Metallic` → Rendering/`MeshRenderer` → Physics/`BoxCollider`
 4. 見える（既定 half-extent `0.5`）・掴める（Desktop は RMB Grab）ことを確認
 
-Phase1 着陸: Live Grab [s-728](slices/world-editing/s-728-procedural-box-live-grab-host-sync.md)、+B 同一 Entity マクロ [s-719](slices/world-editing/s-719-create-box-macro.md)。非保証（s-718）: Room Save／再シード後の永続（S12）、Web Guest パリティ。
+Phase1 着陸: Live Grab [s-728](slices/world-editing/s-728-procedural-box-live-grab-host-sync.md)、旧 +B 同一 Entity マクロ [s-719](slices/world-editing/s-719-create-box-macro.md)。非保証（s-718）: Room Save／再シード後の永続（S12）、Web Guest パリティ。
 **第2波（資産 Slot 階層 · 計画 [memo/resonite-like-slot-hierarchy-plan.md](memo/resonite-like-slot-hierarchy-plan.md)）** — [#733](https://github.com/FRICK-ELDY/alchemy/issues/733)–[#738](https://github.com/FRICK-ELDY/alchemy/issues/738):
 
 | スライス | 内容 |
@@ -394,7 +394,13 @@ Phase1 着陸: Live Grab [s-728](slices/world-editing/s-728-procedural-box-live-
 | [s-737](slices/world-editing/s-737-procedural-box-legacy-path-removal.md) | 旧経路分解 |
 | [s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md) | 階層 E2E + architecture |
 
-目標階層: `box(ObjectRoot+Grabbable)` / `assets/{mesh,material}` / `view/render(MeshRenderer+BoxCollider)`。起手は s-733。
+**+B 階層マクロ（[s-736](slices/world-editing/s-736-create-box-slot-hierarchy-macro.md) · Desktop Live スモーク）**
+
+1. Desktop Live で Inspector 左 **+B**
+2. Hierarchy に `box`／`assets`／`view`／`mesh`／`material`／`render` が出ること
+3. 見える（半寸法 `0.5`）・掴める（RMB；**ObjectRoot=`box` が動く**）こと
+
+目標階層: `box(ObjectRoot+Grabbable)` / `assets/{mesh,material}` / `view/render(MeshRenderer+BoxCollider)`。
 
 ---
 
