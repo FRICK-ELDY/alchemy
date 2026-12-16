@@ -1,15 +1,15 @@
-//! Procedural Box runtime projection helpers (s-715 / s-733 / s-735 / design §5 / §8).
+//! Procedural Box runtime projection helpers (s-715 / s-733 / s-735 / s-737 / design §5 / §8).
 //!
 //! Guarantees: ComponentRef resolve — explicit wins across entities when
 //! attached/enabled/correct kind/live owner (s-733); MeshRenderer mesh/material
 //! require **non-zero** explicit refs (s-734; `0`/unset = unresolved = no draw);
 //! other kinds keep `0` → min enabled same-entity id; ObjectRoot-subtree
 //! Grabbable+BoxCollider grab gate (s-735; Cuboid/Grab move target =
-//! enclosing ObjectRoot); Material-only legacy half-extent fallback (removal
-//! deferred; see const).
+//! enclosing ObjectRoot); Material-only `HALF_EXTENT` draw fallback **removed**
+//! (s-737; see [`MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`]).
 //! Non-guarantees: multi-Material lists; BakeMesh; anisotropic host CuboidBoxes
 //! (uniform max-axis half-extent mirror); unlimited ancestor Collider scan
-//! outside ObjectRoot.
+//! outside ObjectRoot; auto-upgrade of Manifest-only cuboids to MeshRenderer.
 
 use alchemy_protocol::edit_field_id;
 
@@ -18,14 +18,12 @@ use super::registry::ComponentKind;
 use super::store::SceneStore;
 use super::{ComponentId, EntityId};
 
-/// Marker for Material-only (`HALF_EXTENT`) draw fallback retention (design §5.4 / §8).
+/// Marker for Material-only (`HALF_EXTENT`) draw fallback retention (design §5.4 / §8 / s-737).
 ///
-/// [s-718](../../../../.workspace/roadmap/slices/world-editing/s-718-procedural-box-authoring-e2e.md)
-/// confirmed the MeshRenderer attach authoring path end-to-end. Fallback **removal** is
-/// deferred (not in s-718 DoD); new Attach authoring must not rely on it.
-///
-/// Value `"deferred"` means open-ended retention (not a finite slice deadline).
-pub const MATERIAL_ONLY_DRAW_FALLBACK_RETENTION: &str = "deferred";
+/// Value `"removed"`: Material-only entities never project draw half-extent from node
+/// `HALF_EXTENT`. Component-less Manifest / primitive nodes may still read
+/// `HALF_EXTENT` via [`entity_projected_draw_half_extent`] (not this fallback).
+pub const MATERIAL_ONLY_DRAW_FALLBACK_RETENTION: &str = "removed";
 
 /// Resolve `ComponentRef` for Mesh／Material style asset links (s-733 / design §5.2).
 ///
@@ -165,42 +163,34 @@ pub fn entity_mesh_renderer_draw_half_extent(store: &SceneStore, owner: EntityId
     Some(uniform_half_extent(size))
 }
 
-/// Material-only legacy draw path: enabled Material, **no attached MeshRenderer**
-/// (even disabled suppresses fallback so W1 entities stay fail-closed when renderer is off),
-/// positive `HALF_EXTENT`.
+/// Material-only legacy draw path — **removed** (s-737).
 ///
-/// Retention marker: [`MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`] (`"deferred"`).
+/// Always returns `None`. Kept as a named API so retention tests can pin
+/// [`MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`] without resurrecting the shortcut.
 pub fn entity_material_only_fallback_half_extent(
-    store: &SceneStore,
-    owner: EntityId,
+    _store: &SceneStore,
+    _owner: EntityId,
 ) -> Option<f32> {
-    // Any attached MeshRenderer (enabled or not) means the entity is on the W1 path.
-    if store
-        .entity_components(owner)
-        .any(|c| c.attached && c.kind == ComponentKind::MeshRenderer)
-    {
-        return None;
-    }
-    if !entity_has_enabled_kind(store, owner, ComponentKind::Material) {
-        return None;
-    }
-    store.node_half_extent(owner)
+    None
 }
 
-/// Draw half-extent: MeshRenderer path first, else Material-only fallback, else node `HALF_EXTENT`
-/// when neither Material nor MeshRenderer is attached (primitive shortcut legacy).
+/// Draw half-extent: MeshRenderer path first; else node `HALF_EXTENT` when
+/// MeshRenderer is not enabled **and** Material is not enabled (Manifest /
+/// primitive nodes, including intermediate BoxMesh-only slots).
+///
+/// s-737 removes **Material-only** draw from `HALF_EXTENT`. Other enabled kinds
+/// (BoxMesh / ObjectRoot / …) do **not** by themselves suppress node
+/// `HALF_EXTENT` draw — Grab FLAGS suppression is a separate, wider gate in
+/// the client `project_render_defs_from_scene_store`.
 pub fn entity_projected_draw_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
     if entity_has_enabled_kind(store, owner, ComponentKind::MeshRenderer) {
         return entity_mesh_renderer_draw_half_extent(store, owner);
     }
-    if let Some(he) = entity_material_only_fallback_half_extent(store, owner) {
-        return Some(he);
+    // s-737: Material without MeshRenderer is fail-closed (no HALF_EXTENT draw).
+    if entity_has_enabled_kind(store, owner, ComponentKind::Material) {
+        return None;
     }
-    // Primitive CreateNode path: no Material / MeshRenderer; still project HALF_EXTENT.
-    if !entity_has_enabled_kind(store, owner, ComponentKind::Material) {
-        return store.node_half_extent(owner);
-    }
-    None
+    store.node_half_extent(owner)
 }
 
 /// Nearest live ancestor-or-self that has an enabled `ObjectRoot` (s-735).
@@ -583,9 +573,10 @@ mod tests {
         );
     }
 
+    /// s-737: Material-only `HALF_EXTENT` draw fallback is removed (always `None`).
     #[test]
-    fn material_only_fallback_uses_half_extent_while_deferred() {
-        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_RETENTION, "deferred");
+    fn material_only_fallback_removed_never_projects_half_extent() {
+        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_RETENTION, "removed");
         let mut store = SceneStore::new();
         spawn(&mut store, 10, 1);
         attach(&mut store, 2, 1, 10, ComponentKind::Material);
@@ -595,22 +586,54 @@ mod tests {
             prop_key: edit_field_id::HALF_EXTENT,
             value: PropValue::F32(0.4),
         });
+        assert_eq!(entity_material_only_fallback_half_extent(&store, 10), None);
         assert_eq!(
-            entity_material_only_fallback_half_extent(&store, 10),
-            Some(0.4)
+            entity_projected_draw_half_extent(&store, 10),
+            None,
+            "Material-only must not draw from node HALF_EXTENT"
         );
         attach(&mut store, 4, 2, 10, ComponentKind::MeshRenderer);
-        // Attached MeshRenderer (even unresolved / later disabled) suppresses Material-only.
-        assert_eq!(entity_material_only_fallback_half_extent(&store, 10), None);
         assert_eq!(entity_projected_draw_half_extent(&store, 10), None);
-        assert!(store
-            .apply(CrdtOp::SetComponentEnabled {
-                ts: ts(5),
-                component_id: 2,
-                enabled: false,
-            })
-            .is_success());
-        assert_eq!(entity_material_only_fallback_half_extent(&store, 10), None);
+    }
+
+    /// s-737: component-less Manifest / primitive nodes still project node HALF_EXTENT.
+    #[test]
+    fn component_less_node_half_extent_still_projects() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        let _ = store.apply(CrdtOp::SetProperty {
+            ts: ts(2),
+            node: 10,
+            prop_key: edit_field_id::HALF_EXTENT,
+            value: PropValue::F32(0.35),
+        });
+        assert_eq!(entity_projected_draw_half_extent(&store, 10), Some(0.35));
+    }
+
+    /// s-737: +B / hierarchy path draws and grabs without node HALF_EXTENT / FLAGS.
+    #[test]
+    fn s737_hierarchy_projects_draw_and_grab_without_half_extent_or_flags() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 100, 1); // box ObjectRoot
+        spawn_under(&mut store, 101, 100, 2); // assets
+        spawn_under(&mut store, 102, 100, 3); // view
+        spawn_under(&mut store, 103, 101, 4); // mesh
+        spawn_under(&mut store, 104, 101, 5); // material
+        spawn_under(&mut store, 105, 102, 6); // render
+        attach(&mut store, 10, 1, 100, ComponentKind::ObjectRoot);
+        attach(&mut store, 11, 2, 100, ComponentKind::Grabbable);
+        attach(&mut store, 12, 3, 103, ComponentKind::BoxMesh);
+        attach(&mut store, 13, 4, 104, ComponentKind::Material);
+        attach(&mut store, 14, 5, 105, ComponentKind::MeshRenderer);
+        attach(&mut store, 15, 6, 105, ComponentKind::BoxCollider);
+        set_component_ref(&mut store, 16, 5, edit_field_id::MESH_RENDERER_MESH, 3);
+        set_component_ref(&mut store, 17, 5, edit_field_id::MESH_RENDERER_MATERIAL, 4);
+        assert!(store.node_half_extent(100).is_none());
+        assert!(store.node_half_extent(105).is_none());
+        assert_eq!(entity_projected_draw_half_extent(&store, 105), Some(0.5));
+        assert!(entity_component_grabbable(&store, 100));
+        assert!(!entity_component_grabbable(&store, 105));
+        assert_eq!(entity_grab_hit_half_extent(&store, 100), Some(0.5));
     }
 
     #[test]
