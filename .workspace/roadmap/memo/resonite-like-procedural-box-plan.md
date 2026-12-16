@@ -1,10 +1,10 @@
 # Alchemy メモ — Resonite 風プロシージャル Box 創作：実施計画書
 
 * **種別**: `memo/` 実装分割（正本は各 [`../slices/world-editing/s-*`](../slices/world-editing/)）
-* **日付**: 2026-12-15
+* **日付**: 2026-12-15（追記 2026-12-16: W4.5／W5.5 切り分け）
 * **設計図**: [`resonite-like-procedural-box-design.md`](resonite-like-procedural-box-design.md)
 * **親本線**: [`../feel_edit_experience.md`](../feel_edit_experience.md) · [`inspector-scene-store-sim-arena.md`](inspector-scene-store-sim-arena.md) · [`co-creation-platform-next-gaps.md`](co-creation-platform-next-gaps.md)（S12 形状 SSoT）
-* **状態**: スライス発行済み（[#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#720](https://github.com/FRICK-ELDY/alchemy/issues/720)）
+* **状態**: W0–W4 done（[#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#718](https://github.com/FRICK-ELDY/alchemy/issues/718)）。後続 [#719](https://github.com/FRICK-ELDY/alchemy/issues/719)–[#720](https://github.com/FRICK-ELDY/alchemy/issues/720)＋[#728](https://github.com/FRICK-ELDY/alchemy/issues/728)–[#729](https://github.com/FRICK-ELDY/alchemy/issues/729)
 * **参考**: [Resonite Components](https://wiki.resonite.com/Category:Components/ja) · [Dev Tool](https://wiki.resonite.com/Dev_Tool)
 
 ---
@@ -21,7 +21,8 @@ Resonite のような創作体験の **最低限**として、プリミティブ
 
 | ユーザー要望 | 本計画での扱い |
 |:---|:---|
-| プロシージャル Box | コンポーネント積み上げを正道。クイック Create Box の内部置換は後続 |
+| プロシージャル Box | コンポーネント積み上げを正道。Live Grab を閉じてから Create Box マクロ置換（W4.5→W5） |
+| 物理のコンポーネント化 | 最小は Collider／Grabbable の host ミラー（W4.5）。深い Rigidbody 等は W5.5 |
 | Inspector からコンポーネント追加 | カテゴリブラウザ必須 |
 | 仕分けは Resonite 参考 | Assets / Rendering / Physics / Interaction / Data … |
 | Context にルート新規エンティティ | 常設ボタン。**将来 Dev Tool へ移譲**前提で ID 分離 |
@@ -54,21 +55,25 @@ flowchart TB
   W0 --> W1["s-715 実行投影<br/>SimPatch / 描画 / Grab"]
   W0 --> W2["s-716 Component Browser UI"]
   W0 -.->|"推奨順のみ"| W3
-  W1 --> W4["s-718 積み上げ E2E<br/>手動 Box 再現"]
+  W1 --> W4["s-718 積み上げ E2E<br/>手順＋単体固定"]
   W2 --> W4
   W3 --> W4
-  W4 --> W5["s-719 任意: Create Box マクロ置換"]
+  W4 --> W45["s-728 Live Grab<br/>host Cuboid 昇格"]
+  W45 --> W5["s-719 Create Box<br/>マクロ置換"]
+  W5 --> W55["s-729 任意: 物理<br/>コンポーネント SSoT"]
   W3 -.->|"移譲"| W6["s-720 Dev Tool へ Create 移譲<br/>s-701 後"]
 ```
 
 | 波 | スライス | 目的 | 依存 |
 |:---|:---|:---|:---|
-| **W0** | [s-714](../slices/world-editing/s-714-procedural-box-component-registry.md) | Kind / Category / 最小 FieldSpec | — |
-| **W1** | [s-715](../slices/world-editing/s-715-procedural-box-runtime-projection.md) | Attach → 描画・Collider・Grab | s-714 |
-| **W2** | [s-716](../slices/world-editing/s-716-inspector-component-browser.md) | 「コンポーネントを追加」一覧 | s-714（描画は s-715 と並行可だが E2E は s-715 後） |
-| **W3** | [s-717](../slices/world-editing/s-717-entity-create-context-inspector.md) | Context ルート作成 + 右ペイン子/親 | 既存 CreateNode；親作成は **2 Commit 連鎖**（原子バッチ非保証） |
-| **W4** | [s-718](../slices/world-editing/s-718-procedural-box-authoring-e2e.md) | 手順書＋結合テストで積み上げ保証 | s-715–s-717 |
-| **W5** | [s-719](../slices/world-editing/s-719-create-box-macro.md)（任意） | 旧 Create Box を Empty+Attach 連鎖に | s-718 |
+| **W0** | [s-714](../slices/world-editing/s-714-procedural-box-component-registry.md) **done** | Kind / Category / 最小 FieldSpec | — |
+| **W1** | [s-715](../slices/world-editing/s-715-procedural-box-runtime-projection.md) **done** | Attach → 描画・Collider・Grab | s-714 |
+| **W2** | [s-716](../slices/world-editing/s-716-inspector-component-browser.md) **done** | 「コンポーネントを追加」一覧 | s-714 |
+| **W3** | [s-717](../slices/world-editing/s-717-entity-create-context-inspector.md) **done** | Context ルート作成 + 右ペイン子/親 | 既存 CreateNode；親は **2 Commit** |
+| **W4** | [s-718](../slices/world-editing/s-718-procedural-box-authoring-e2e.md) **done** | 手順書＋SceneStore 結合テスト | s-715–s-717 |
+| **W4.5** | [s-728](../slices/world-editing/s-728-procedural-box-live-grab-host-sync.md) | Live で見える箱を掴める（host 昇格） | s-718 |
+| **W5** | [s-719](../slices/world-editing/s-719-create-box-macro.md) | 旧 Create Box を Empty+Attach 連鎖に | s-718 + **s-728** |
+| **W5.5** | [s-729](../slices/world-editing/s-729-physics-component-ssot.md)（任意） | 物理／Grab のコンポーネント正本化 | s-728 + s-719 |
 | **W6** | [s-720](../slices/world-editing/s-720-dev-tool-create-entity.md)（任意） | Context ボタンを Dev Tool 項目へ | s-717 + [s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md) |
 
 ---
@@ -104,31 +109,44 @@ Context ルート Empty；Inspector 子／親。親は 2 Commit＋Reparent 失�
 
 ---
 
-### W4 — [s-718](../slices/world-editing/s-718-procedural-box-authoring-e2e.md) 積み上げ E2E
+### W4 — [s-718](../slices/world-editing/s-718-procedural-box-authoring-e2e.md) 積み上げ E2E **done**
 
-手動手順＋自動テストで 6 種積み上げをセッション内保証。
+手動手順＋ SceneStore／Late Join 自動テスト。**Live host_loop Grab は非保証**（→ W4.5）。
 
 ---
 
-### W5 — [s-719](../slices/world-editing/s-719-create-box-macro.md) Create Box マクロ（任意）
+### W4.5 — [s-728](../slices/world-editing/s-728-procedural-box-live-grab-host-sync.md) Live Grab／host 昇格
 
-旧 Create Box を Empty + 6 Kind Attach 連鎖へ。ホスト採番 ID 待ち。原子 remap は別スライス。
+**次の着手。** Create Empty → Attach 後に `sync_procedural_box_projection` が Live で確実に走り、Desktop RMB Grab が旧 Create Box と同水準になる。host_loop 結合テストを正とする。Inspector Position／Epoch 即時保証は本波に含めない。
+
+---
+
+### W5 — [s-719](../slices/world-editing/s-719-create-box-macro.md) Create Box マクロ
+
+旧 Create Box を Empty + 6 Kind Attach 連鎖へ。ホスト採番 ID 待ち。原子 remap は別スライス。**s-728 完了が前提**（先に置換すると動く旧 shortcut を壊す）。
+
+---
+
+### W5.5 — [s-729](../slices/world-editing/s-729-physics-component-ssot.md) 物理コンポーネント SSoT（任意）
+
+新規作成の物理／Grab を Collider／Grabbable 投影のみ正本に。FLAGS／`half_extent` 特例を新規から排除。Rigidbody 質量・摩擦・複合コライダは非保証（さらに後続）。
+
+---
 
 ### W6 — [s-720](../slices/world-editing/s-720-dev-tool-create-entity.md) Dev Tool 移譲（任意）
 
-[s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md) 後、Context の「新規エンティティ」を Dev Tool へ移す。
+[s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md) 後、Context の「新規エンティティ」を Dev Tool へ移す。W4.5–W5 と独立に進められるが、体感優先は Grab／マクロ側。
 
 ---
 
 ## 5. 推奨実施順序（最短で体感）
 
-1. **s-714 → s-717**（作成導線を先に出し、空の階層操作を触れる）
-2. **s-716**（ブラウザで Light/Material 既存 Kind からでも一覧体験）
-3. **s-715**（新 Kind が効いて Box が実体化）
-4. **s-718** で閉じて出荷
-5. s-719 / s-720 は体感が安定してから
+1. ~~s-714 → s-718~~ **done**
+2. **s-728**（Live Grab／host Cuboid 昇格）← **今ここ**
+3. **s-719**（Create Box を正道マクロに）
+4. s-729（任意・物理 SSoT 深化）／s-720（任意・Dev Tool 移譲）
 
-並行可能: s-716 ∥ s-717（s-714 後）、s-715 は s-714 必須。
+並行可能: s-720 ∥ s-728 以降（体験優先は s-728→s-719）。
 
 ---
 
@@ -136,12 +154,14 @@ Context ルート Empty；Inspector 子／親。親は 2 Commit＋Reparent 失�
 
 | ID | slug | 主変更境界 |
 |:---|:---|:---|
-| [s-714](../slices/world-editing/s-714-procedural-box-component-registry.md) | `procedural-box-component-registry` | `shared-sim` registry（必要なら protocol） |
+| [s-714](../slices/world-editing/s-714-procedural-box-component-registry.md) | `procedural-box-component-registry` | `shared-sim` registry |
 | [s-715](../slices/world-editing/s-715-procedural-box-runtime-projection.md) | `procedural-box-runtime-projection` | SimPatch / live_edit / material·grab |
 | [s-716](../slices/world-editing/s-716-inspector-component-browser.md) | `inspector-component-browser` | `spatial_lens/` |
 | [s-717](../slices/world-editing/s-717-entity-create-context-inspector.md) | `entity-create-context-inspector` | `context_radial` / extract / inspector_edit |
-| [s-718](../slices/world-editing/s-718-procedural-box-authoring-e2e.md) | `procedural-box-authoring-e2e` | 手順＋結合テスト |
-| [s-719](../slices/world-editing/s-719-create-box-macro.md) | `create-box-macro`（任意） | Create Box → Attach 連鎖 |
+| [s-718](../slices/world-editing/s-718-procedural-box-authoring-e2e.md) | `procedural-box-authoring-e2e` | 手順＋SceneStore 結合テスト |
+| [s-728](../slices/world-editing/s-728-procedural-box-live-grab-host-sync.md) | `procedural-box-live-grab-host-sync` | `host_loop`／Cuboid 昇格／Live Grab |
+| [s-719](../slices/world-editing/s-719-create-box-macro.md) | `create-box-macro` | Create Box → Attach 連鎖 |
+| [s-729](../slices/world-editing/s-729-physics-component-ssot.md) | `physics-component-ssot`（任意） | 物理／Grab のコンポーネント正本 |
 | [s-720](../slices/world-editing/s-720-dev-tool-create-entity.md) | `dev-tool-create-entity`（任意） | Dev Tool へ Create 移譲 |
 
 PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-feature`](../../../.cursor/skills/ship-feature/SKILL.md) に従う。`architecture/` 更新要否は設計図 §9 と Kind 追加の有無で判断。進捗は各スライスの `status` のみ更新する。
@@ -152,12 +172,15 @@ PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-f
 
 | リスク | 緩和 |
 |:---|:---|
-| `Material` と `MeshRenderer` 二重化で旧ワールドが消える | W1 で互換フォールバックを残し、s-718 で正道確認後は削除を deferred と明示 |
+| `Material` と `MeshRenderer` 二重化で旧ワールドが消える | W1 で互換フォールバックを残し、s-718 後は削除 deferred |
+| Live で見えるが掴めない | **W4.5（s-728）** で host_loop 昇格を固定してから W5 |
+| マクロ置換が先走ると旧 shortcut が壊れる | s-719 は **depends_on: s-728** |
 | 親作成が 2 Commit のため途中失敗で中途半端 | 失敗時 Undo。原子化は SpawnPrefab 式 remap の別スライス |
 | Context 項目過多で Radial が詰まる | ラベル短縮。移譲予定を UI コピーに出さない（文書のみ） |
 | Resonite カテゴリ名の揺れ（Physics の Wiki 位置など） | Alchemy 表示名を設計図表で固定し、Wiki は参考と明記 |
-| S12「形状の Manifest 二重管理」と衝突 | W1 は SceneStore/`BoxMesh` を SSoT にする方向で S12 と整合。Manifest/`box_defs` へ戻さない |
+| S12「形状の Manifest 二重管理」と衝突 | W1 は SceneStore/`BoxMesh` を SSoT にする方向で S12 と整合 |
 | Save 後に消える／見えない | W1/W4 の保証はセッション内 Late Join まで。永続は S12 |
+| Inspector Position が Create 直後に触れない | Epoch 行待ち。本鎖の外（別スライス候補） |
 
 ---
 
@@ -170,14 +193,17 @@ PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-f
 - 親作成の同一 Proposal 原子バッチ（ホスト採番 ID 制約）
 - Room Save／再シード後の永続復元（S12）
 - Web Guest 表面での創作パリティ
+- Rigidbody 質量・摩擦・複合コライダ・祖先 Collider Grab（W5.5 でも非保証のまま拡張可）
+- Create 直後の Inspector Position／Epoch 即時保証
 - 新規クレート追加なしでの実装（必要なら人に回す）
 
 ---
 
 ## 9. 次アクション（人間／エージェント）
 
-1. ~~Issue + `slices/world-editing/s-*` を発行~~（[#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#720](https://github.com/FRICK-ELDY/alchemy/issues/720) 済み）
-2. 実装は **s-714 →（s-716∥s-717）→ s-715 → s-718**
-3. s-719 / s-720 は体感安定後（任意）
+1. ~~Issue + `slices/world-editing/s-*`（714–720）~~ 済み
+2. ~~W0–W4 実装~~ 済み
+3. ~~W4.5 / W5.5 切り分け~~（[#728](https://github.com/FRICK-ELDY/alchemy/issues/728)／[#729](https://github.com/FRICK-ELDY/alchemy/issues/729)）
+4. **次実装: s-728 → s-719**（s-729／s-720 は任意）
 
 ← [設計図](resonite-like-procedural-box-design.md) · [Feel/Edit](../feel_edit_experience.md)
