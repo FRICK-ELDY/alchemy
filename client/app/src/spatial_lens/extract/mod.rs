@@ -124,14 +124,17 @@ pub enum InspectorAction {
         field_id: u32,
         value: PropValue,
     },
-    /// Create a new Empty / Primitive (Box / Sphere / Light) node (S13).
+    /// Create a new Empty / Primitive (Sphere / Light) or procedural Box macro (S13 / s-719).
     /// When `reparent_child_after_create` is set (s-717 parent create), Commit hooks
     /// Reparent that child under the new entity (failure → orphan Despawn cleanup).
+    /// `attach_procedural_box` (s-719): Create Empty → wait host `new_entity_id` → Attach 6 Kind.
     CreateNode {
         parent_entity_id: u32,
         name: String,
         primitive_kind: u32,
         attach_light: bool,
+        /// s-719: after Create Commit, Attach ObjectRoot…BoxCollider (not same Proposal).
+        attach_procedural_box: bool,
         reparent_child_after_create: Option<u32>,
     },
     /// Delete (Trash-move) a node (S13).
@@ -1167,11 +1170,13 @@ impl SpatialLensState {
                         name: "Empty".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
                         attach_light: false,
+                        attach_procedural_box: false,
                         reparent_child_after_create: None,
                     }),
                 );
             }
             INSPECT_ACTION_CREATE_BOX => {
+                // s-719: Empty + 6 Kind macro (host new_entity_id → Attach). Not BOX primitive.
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
                 self.ref_bind_pending = None;
@@ -1180,8 +1185,9 @@ impl SpatialLensState {
                     Some(InspectorAction::CreateNode {
                         parent_entity_id: selected_entity.unwrap_or(0),
                         name: "Box".to_string(),
-                        primitive_kind: alchemy_protocol::primitive_kind::BOX,
+                        primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
                         attach_light: false,
+                        attach_procedural_box: true,
                         reparent_child_after_create: None,
                     }),
                 );
@@ -1197,6 +1203,7 @@ impl SpatialLensState {
                         name: "Sphere".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::SPHERE,
                         attach_light: false,
+                        attach_procedural_box: false,
                         reparent_child_after_create: None,
                     }),
                 );
@@ -1212,6 +1219,7 @@ impl SpatialLensState {
                         name: "Light".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
                         attach_light: true,
+                        attach_procedural_box: false,
                         reparent_child_after_create: None,
                     }),
                 );
@@ -1231,6 +1239,7 @@ impl SpatialLensState {
                         name: "Empty".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
                         attach_light: false,
+                        attach_procedural_box: false,
                         reparent_child_after_create: None,
                     }),
                 );
@@ -1251,6 +1260,7 @@ impl SpatialLensState {
                         name: "Empty".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
                         attach_light: false,
+                        attach_procedural_box: false,
                         reparent_child_after_create: Some(child),
                     }),
                 );
