@@ -49,6 +49,7 @@ depends_on: [x0154]
 - [ローカル CI](ci.md) · [リポジトリ入口・起動手順](../../README.md)
 - [品質本線（Scene Store × Sim Arena）](scene_store_sim_arena.md) · [規模本線（Spatial Interest）](spatial_interest.md)
 - [体験本線（体感・編集）](feel_edit_experience.md) · [Dash 単一空間板](dash_single_board_plan.md) · [Dash UI 土台](dash_ui_foundation.md)
+- [Resonite 風 Box Phase1](memo/resonite-like-procedural-box-plan.md) · [第2波（資産 Slot 階層）](memo/resonite-like-slot-hierarchy-plan.md) · [設計図](memo/resonite-like-procedural-box-design.md)
 - [ユーザーフォント](user_font_plan.md) · [Web Surface](web_surface_plan.md)
 - [音声通話・未成年保護](Protection_of_Minors_in_Calling_Services.md) · [インベントリ](inventory-ladder.md) · [assets VCS 設計たたき台](../0_doc/architecture/assets-vcs-draft.md)
 - [目標アーキテクチャ](../0_doc/architecture/overview.md) · [現行コード地図](../0_doc/architecture/current/README.md)
