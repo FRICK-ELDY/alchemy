@@ -380,7 +380,7 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 3. カテゴリから順に Attach: Data/`ObjectRoot` → Interaction/`Grabbable` → Assets/`BoxMesh` → Assets/`PBS Metallic` → Rendering/`MeshRenderer` → Physics/`BoxCollider`
 4. 見える（既定 half-extent `0.5`）・掴める（Desktop は RMB Grab）ことを確認
 
-非保証: Room Save／再シード後の永続（S12）、Web Guest パリティ、Create Box マクロ置換（[s-719](slices/world-editing/s-719-create-box-macro.md)）。自動テストは Create→Attach 6 種→Late Join 投影を SceneStore 操作として固定する。
+非保証（s-718）: Room Save／再シード後の永続（S12）、Web Guest パリティ。Live host Grab の穴は [s-728](slices/world-editing/s-728-procedural-box-live-grab-host-sync.md)。Create Box マクロは [s-719](slices/world-editing/s-719-create-box-macro.md)（s-728 後）。自動テストは Create→Attach 6 種→Late Join 投影を SceneStore 操作として固定する。
 
 ---
 
