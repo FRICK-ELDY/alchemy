@@ -88,9 +88,10 @@ flowchart TB
 
 ### W7 — [s-733](../slices/world-editing/s-733-cross-entity-component-ref.md) クロス Entity ComponentRef
 
-`resolve_same_entity_component_ref` の owner 制約を緩め、明示 Ref が他 Entity の BoxMesh／Material を解決できるようにする。暗黙 `0` の意味は変えない（W8）。
+`resolve_component_ref` を新設し、明示 Ref が他 Entity の BoxMesh／Material を解決できるようにする（attached・enabled・正しい Kind・**live owner**）。`resolve_same_entity_component_ref` は同一 owner 制約を維持し、MeshRenderer 自身などローカル Kind 向けに残す。暗黙 `0` の意味は変えない（W8）。
 
 主境界: `client/shared-sim/src/scene_store/projection.rs`。**W7–W11 では `architecture/current` を更新しない**（確定更新は W12 のみ）。
+
 ---
 
 ### W8 — [s-734](../slices/world-editing/s-734-explicit-mesh-renderer-refs.md) 明示 Ref 必須

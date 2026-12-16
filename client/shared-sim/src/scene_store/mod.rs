@@ -87,8 +87,8 @@ pub use projection::{
     entity_box_collider_half_extents, entity_box_mesh_half_extents, entity_component_grabbable,
     entity_has_enabled_kind, entity_material_only_fallback_half_extent,
     entity_mesh_renderer_draw_half_extent, entity_procedural_box_half_extents,
-    entity_projected_draw_half_extent, resolve_same_entity_component_ref, uniform_half_extent,
-    MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
+    entity_projected_draw_half_extent, resolve_component_ref, resolve_same_entity_component_ref,
+    uniform_half_extent, MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
 };
 pub use registry::{
     categories_with_component_specs, component_specs_in_category, decode_component_ref_prop,

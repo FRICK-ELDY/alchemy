@@ -1,10 +1,11 @@
-//! Procedural Box runtime projection helpers (s-715 / design §5 / §8).
+//! Procedural Box runtime projection helpers (s-715 / s-733 / design §5 / §8).
 //!
-//! Guarantees: same-entity ComponentRef resolve (explicit wins; `0` → min enabled
-//! `ComponentId`); MeshRenderer draw gate; BoxCollider+Grabbable grab gate;
+//! Guarantees: ComponentRef resolve — explicit wins across entities when
+//! attached/enabled/correct kind (s-733); `0` → min enabled `ComponentId` on
+//! the same entity; MeshRenderer draw gate; BoxCollider+Grabbable grab gate;
 //! Material-only legacy half-extent fallback (removal deferred; see const).
-//! Non-guarantees: multi-Material lists; cross-entity asset slots; BakeMesh;
-//! anisotropic host CuboidBoxes (uniform max-axis half-extent mirror).
+//! Non-guarantees: multi-Material lists; BakeMesh; anisotropic host CuboidBoxes
+//! (uniform max-axis half-extent mirror); `0` meaning change (s-734).
 
 use alchemy_protocol::edit_field_id;
 
@@ -22,12 +23,16 @@ use super::{ComponentId, EntityId};
 /// Value `"deferred"` means open-ended retention (not a finite slice deadline).
 pub const MATERIAL_ONLY_DRAW_FALLBACK_RETENTION: &str = "deferred";
 
-/// Resolve `ComponentRef` on `owner`: explicit id when non-zero; else min enabled
-/// attached `ComponentId` of `kind` on the same entity (design §5.2).
+/// Resolve `ComponentRef` for Mesh／Material style asset links (s-733 / design §5.2).
 ///
-/// Explicit ref that is missing, detached, disabled, wrong owner, or wrong kind → `None`
-/// (fail-closed; no silent fallback to implicit).
-pub fn resolve_same_entity_component_ref(
+/// - Non-zero explicit id: attached + enabled + correct `kind` + **live owner** →
+///   resolve even when `rec.owner != owner` (cross-entity asset slots).
+/// - `0`: min enabled attached `ComponentId` of `kind` on **`owner` only** (Phase1
+///   implicit; meaning change deferred to s-734).
+///
+/// Missing / detached / disabled / wrong kind / trashed asset owner → `None`
+/// (fail-closed; no silent fallback from a bad explicit id to implicit).
+pub fn resolve_component_ref(
     store: &SceneStore,
     owner: EntityId,
     kind: ComponentKind,
@@ -35,7 +40,7 @@ pub fn resolve_same_entity_component_ref(
 ) -> Option<ComponentId> {
     if explicit_ref != 0 {
         let rec = store.component(explicit_ref)?;
-        return (rec.attached && rec.enabled && rec.owner == owner && rec.kind == kind)
+        return (rec.attached && rec.enabled && rec.kind == kind && store.is_live(rec.owner))
             .then_some(explicit_ref);
     }
     store
@@ -43,6 +48,27 @@ pub fn resolve_same_entity_component_ref(
         .filter(|c| c.attached && c.enabled && c.kind == kind)
         .map(|c| c.id)
         .min()
+}
+
+/// Resolve `ComponentRef` restricted to the same `owner` (Phase1 / local kinds).
+///
+/// Explicit ref that is missing, detached, disabled, **wrong owner**, or wrong kind
+/// → `None` (fail-closed; no silent fallback to implicit).
+///
+/// Prefer [`resolve_component_ref`] for MeshRenderer mesh/material links that may
+/// point at child asset slots.
+pub fn resolve_same_entity_component_ref(
+    store: &SceneStore,
+    owner: EntityId,
+    kind: ComponentKind,
+    explicit_ref: u64,
+) -> Option<ComponentId> {
+    let id = resolve_component_ref(store, owner, kind, explicit_ref)?;
+    if explicit_ref == 0 {
+        return Some(id);
+    }
+    let rec = store.component(id)?;
+    (rec.owner == owner).then_some(id)
 }
 
 /// True when `owner` has at least one attached & enabled component of `kind`.
@@ -112,15 +138,14 @@ fn mesh_renderer_refs(store: &SceneStore, renderer_id: ComponentId) -> (u64, u64
 
 /// Canonical draw half-extent when an enabled MeshRenderer resolves BoxMesh + Material.
 ///
+/// Mesh／Material refs use [`resolve_component_ref`] (cross-entity explicit ids; s-733).
 /// Returns `None` when MeshRenderer is present but unresolved (no Material-only fallback).
 pub fn entity_mesh_renderer_draw_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
     let renderer_id =
         resolve_same_entity_component_ref(store, owner, ComponentKind::MeshRenderer, 0)?;
     let (mesh_ref, mat_ref) = mesh_renderer_refs(store, renderer_id);
-    let mesh_id =
-        resolve_same_entity_component_ref(store, owner, ComponentKind::BoxMesh, mesh_ref)?;
-    let _mat_id =
-        resolve_same_entity_component_ref(store, owner, ComponentKind::Material, mat_ref)?;
+    let mesh_id = resolve_component_ref(store, owner, ComponentKind::BoxMesh, mesh_ref)?;
+    let _mat_id = resolve_component_ref(store, owner, ComponentKind::Material, mat_ref)?;
     let size = f32x3_size_or_default(
         store.component_property(mesh_id, edit_field_id::BOX_MESH_SIZE),
         [0.5, 0.5, 0.5],
@@ -210,6 +235,24 @@ mod tests {
         );
     }
 
+    fn set_component_ref(
+        store: &mut SceneStore,
+        lamport: u64,
+        component_id: ComponentId,
+        prop_key: u32,
+        target: ComponentId,
+    ) {
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentProperty {
+                ts: ts(lamport),
+                component_id,
+                prop_key,
+                value: PropValue::ComponentRef(target),
+            }),
+            crate::scene_store::ApplyOutcome::Applied
+        );
+    }
+
     #[test]
     fn implicit_ref_picks_min_enabled_component_id() {
         let mut store = SceneStore::new();
@@ -231,6 +274,126 @@ mod tests {
             resolve_same_entity_component_ref(&store, 10, ComponentKind::BoxMesh, 999),
             None
         );
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 999),
+            None
+        );
+    }
+
+    /// s-733: explicit ComponentRef resolves across entity owners.
+    #[test]
+    fn resolve_component_ref_allows_cross_entity_explicit() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        spawn(&mut store, 20, 2);
+        attach(&mut store, 3, 100, 20, ComponentKind::BoxMesh);
+        assert_eq!(
+            resolve_same_entity_component_ref(&store, 10, ComponentKind::BoxMesh, 100),
+            None,
+            "same-entity resolver must reject other owner"
+        );
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 100),
+            Some(100)
+        );
+    }
+
+    /// s-733: missing / disabled / wrong kind stay fail-closed (no implicit fallback).
+    #[test]
+    fn resolve_component_ref_explicit_fail_closed() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1);
+        spawn(&mut store, 20, 2);
+        attach(&mut store, 3, 100, 20, ComponentKind::BoxMesh);
+        attach(&mut store, 4, 200, 20, ComponentKind::Material);
+        assert!(store
+            .apply(CrdtOp::SetComponentEnabled {
+                ts: ts(5),
+                component_id: 100,
+                enabled: false,
+            })
+            .is_success());
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 100),
+            None,
+            "disabled"
+        );
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 200),
+            None,
+            "wrong kind"
+        );
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 999),
+            None,
+            "missing"
+        );
+        // Local BoxMesh exists but must not rescue a bad explicit id.
+        attach(&mut store, 6, 300, 10, ComponentKind::BoxMesh);
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 100),
+            None
+        );
+        // Detached explicit ref stays fail-closed.
+        attach(&mut store, 7, 400, 20, ComponentKind::BoxMesh);
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 400),
+            Some(400)
+        );
+        assert!(store
+            .apply(CrdtOp::DetachComponent {
+                ts: ts(8),
+                component_id: 400,
+            })
+            .is_success());
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 400),
+            None,
+            "detached"
+        );
+        // Trashed asset owner stays fail-closed (component row may remain).
+        attach(&mut store, 9, 500, 20, ComponentKind::BoxMesh);
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 500),
+            Some(500)
+        );
+        store
+            .move_to_trash_sparse(20, ts(10))
+            .expect("trash asset entity");
+        assert!(!store.is_live(20));
+        assert_eq!(
+            resolve_component_ref(&store, 10, ComponentKind::BoxMesh, 500),
+            None,
+            "trashed owner"
+        );
+    }
+
+    /// s-733: MeshRenderer on draw entity + assets on sibling entity → draw half-extent.
+    #[test]
+    fn mesh_renderer_draw_reads_cross_entity_mesh_and_material() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 10, 1); // render (MeshRenderer)
+        spawn(&mut store, 20, 2); // mesh asset
+        spawn(&mut store, 30, 3); // material asset
+        attach(&mut store, 4, 1, 20, ComponentKind::BoxMesh);
+        attach(&mut store, 5, 2, 30, ComponentKind::Material);
+        attach(&mut store, 6, 3, 10, ComponentKind::MeshRenderer);
+        // Without explicit refs, Phase1 implicit looks only on owner 10 → unresolved.
+        assert_eq!(entity_mesh_renderer_draw_half_extent(&store, 10), None);
+        set_component_ref(&mut store, 7, 3, edit_field_id::MESH_RENDERER_MESH, 1);
+        set_component_ref(&mut store, 8, 3, edit_field_id::MESH_RENDERER_MATERIAL, 2);
+        assert_eq!(entity_mesh_renderer_draw_half_extent(&store, 10), Some(0.5));
+        // Custom BoxMesh size on the asset entity feeds draw half-extent.
+        assert_eq!(
+            store.apply(CrdtOp::SetComponentProperty {
+                ts: ts(9),
+                component_id: 1,
+                prop_key: edit_field_id::BOX_MESH_SIZE,
+                value: PropValue::F32x3([0.25, 0.4, 0.1]),
+            }),
+            crate::scene_store::ApplyOutcome::Applied
+        );
+        assert_eq!(entity_mesh_renderer_draw_half_extent(&store, 10), Some(0.4));
     }
 
     #[test]
