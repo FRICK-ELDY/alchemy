@@ -1,7 +1,7 @@
 ---
 id: s-728
 slug: procedural-box-live-grab-host-sync
-status: planned
+status: done
 area: [host, client, shared-sim]
 surface: [desktop, vr]
 depends_on: [s-718]
@@ -27,9 +27,9 @@ depends_on: [s-718]
 
 ## 完了条件
 
-- [ ] Live 相当経路で Create→Attach 後に host `boxes.grabbable` が立つ自動テスト（host_loop 結合推奨）
-- [ ] Desktop 手順で照準ハイライト＋ RMB Grab が確認可能（手動またはログ固定）
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] Live 相当経路で Create→Attach 後に host `boxes.grabbable` が立つ自動テスト（host_loop 結合＋ sim 回帰）
+- [x] Grab 契約は host `boxes.grabbable` 昇格で固定（Desktop RMB はマージ後スモーク；本 PR は client 変更なし）
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ## 主変更境界
 

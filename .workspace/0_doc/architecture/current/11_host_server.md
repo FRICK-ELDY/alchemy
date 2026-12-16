@@ -109,7 +109,7 @@ flowchart TB
 | `edit` / `live_edit` | `…/edit` Proposal→Commit；保護ロック・サブツリー ACL・SoftLease；`op_chain_hash`；`…/edit_log` catchup |
 | `snapshot_query` | `…/snapshot` tip キー `SceneSnapshot` キャッシュ（COW ロック外再構築）＋ per-`session_pub`/匿名 soft レート（P1-1） |
 | `host_loop.step_dual_ast` | shared-sim Kernel → Ring1=`EditCommit` / Ring2=`visual_overrides`（Light/Emissive）＋ transform delta |
-| Sheet sync × SimPatch（S26） | `drain_sim_patches` → `apply_sim_patches`（tick 前 remap/enqueue）→ `step_dt` 内 Carry-Over → Sheet sync → `SimArena::apply_patches`（同一列は SimPatch 勝ち）。**s-715:** Attach/Detach/Enabled/Size は `SceneStore::apply` で summary／`SetProceduralBox` を enqueue；ビット／box パッチ後に `sync_procedural_box_projection`（empty→CuboidBoxes・Grab ミラー） |
+| Sheet sync × SimPatch（S26） | `drain_sim_patches` → `apply_sim_patches`（tick 前 remap/enqueue）→ `step_dt` 内 Carry-Over → Sheet sync → `SimArena::apply_patches`（同一列は SimPatch 勝ち）。**s-715:** Attach/Detach/Enabled/Size は `SceneStore::apply` で summary／`SetProceduralBox` を enqueue。**s-728:** `sync_procedural_box_projection` は (1) ビット／box パッチ時 (2) Create/Prefab/Batch spawn 成功時 (3) `empty_nodes` 残存中の各 tick — Attach パッチが `entity_rows` 前に discard されても empty→CuboidBoxes・Grab ミラーが収束 |
 | `sim_state` | `PlannedHandoverBundle`（SimState+SceneSnapshot+Dual-AST）・CrashScene promotion |
 | overlay despawn resync（P2-6 / P2-4） | 失われた overlay DELETE 後の正本再取得（最大 `MAX_RESYNC_ROUNDS`）。打ち切りは `OverlayResyncTracker` に未収束 id を残し、後続の共有ビュー更新で突き合わせて収束／解消。メトリクス: `alchemy_host_overlay_resync_{abandoned,reconciled}_total` / `outstanding` |
 

@@ -592,6 +592,12 @@ impl PhysicsWorld {
         ids
     }
 
+    /// True when any live Empty node awaits Collider→Cuboid promotion (s-728).
+    #[inline]
+    pub fn has_empty_nodes(&self) -> bool {
+        !self.empty_nodes.is_empty()
+    }
+
     /// Spawn a full subtree Prefab (Empty / Primitive / Mesh nodes + hierarchy) atomically (S13).
     pub fn spawn_prefab_subtree(
         &mut self,
@@ -2092,6 +2098,67 @@ mod tests {
         world.sync_procedural_box_projection(&store);
         assert!(world.empty_node_entity_ids().contains(&eid));
         assert!(!world.boxes.entity_ids.contains(&eid));
+    }
+
+    /// s-728: Attach SimPatches drained while physics unmapped, then Create spawn — resync promotes.
+    #[test]
+    fn s728_attach_patches_before_spawn_then_resync_promotes() {
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+        let mut world = test_world();
+        let eid = 8728u32;
+        let mut store = SceneStore::new();
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 0),
+                node: eid,
+                parent: None,
+            })
+            .is_success());
+        for (cid, kind) in [
+            (1u64, ComponentKind::BoxCollider),
+            (2, ComponentKind::Grabbable),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(cid + 1, 0),
+                    component_id: cid,
+                    owner: eid,
+                    kind,
+                })
+                .is_success());
+        }
+        let patches = store.drain_patches();
+        assert!(!patches.is_empty());
+        // Live race: patches apply while entity_rows missing → discarded.
+        let _ = world.apply_sim_patches(&patches);
+        world.sync_procedural_box_projection(&store);
+        assert!(!world.has_empty_nodes(), "physics not spawned yet");
+        assert!(!world.boxes.entity_ids.contains(&eid));
+
+        world
+            .spawn_created_node(
+                eid,
+                0,
+                [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .expect("spawn empty");
+        assert!(world.empty_node_entity_ids().contains(&eid));
+
+        // host_loop s-728: resync after Create (and while empties remain).
+        world.sync_procedural_box_projection(&store);
+        assert!(!world.empty_node_entity_ids().contains(&eid));
+        let idx = world
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == eid)
+            .expect("promoted into boxes");
+        assert!(world.boxes.grabbable[idx]);
+        assert!((world.boxes.half_extents[idx] - 0.5).abs() < 1e-5);
     }
 
     /// s-718: Create Empty → Attach 6 種フル積み上げで CuboidBoxes へ昇格し掴める。

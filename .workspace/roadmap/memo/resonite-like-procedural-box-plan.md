@@ -142,11 +142,11 @@ Context ルート Empty；Inspector 子／親。親は 2 Commit＋Reparent 失�
 ## 5. 推奨実施順序（最短で体感）
 
 1. ~~s-714 → s-718~~ **done**
-2. **s-728**（Live Grab／host Cuboid 昇格）← **今ここ**
-3. **s-719**（Create Box を正道マクロに）
+2. ~~**s-728**（Live Grab／host Cuboid 昇格）~~
+3. **s-719**（Create Box を正道マクロに）← **今ここ**
 4. s-729（任意・物理 SSoT 深化）／s-720（任意・Dev Tool 移譲）
 
-並行可能: s-720 ∥ s-728 以降（体験優先は s-728→s-719）。
+並行可能: s-720 ∥ s-719 以降（体験優先は s-719）。
 
 ---
 
