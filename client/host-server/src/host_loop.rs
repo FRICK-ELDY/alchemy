@@ -836,6 +836,9 @@ impl HostLoop {
         self.live_awaiting_barrier.clear();
         let mut batch = self.live_inbox.try_recv_n(LIVE_EDIT_DRAIN_MAX);
         let mut fail_at: Option<(usize, String, u32)> = None;
+        // s-728: Create/Prefab/Batch may materialize empties after Attach SimPatches were
+        // already drained (unmapped discard). Resync after successful spawn this tick.
+        let mut procedural_box_resync = false;
         for (i, ready) in batch.iter().enumerate() {
             let queue_ok = match ready {
                 crate::live_edit::ReadyLiveEdit::Reparent { op, .. } => self
@@ -893,6 +896,21 @@ impl HostLoop {
                 };
                 fail_at = Some((i, e.to_string(), reason));
                 break;
+            }
+            match ready {
+                crate::live_edit::ReadyLiveEdit::CreateNode { .. }
+                | crate::live_edit::ReadyLiveEdit::SpawnPrefab { .. } => {
+                    procedural_box_resync = true;
+                }
+                // Only CreateNode materializes empties; Reparent/SetField-only batches skip.
+                crate::live_edit::ReadyLiveEdit::Batch { physics_ops, .. }
+                    if physics_ops.iter().any(|op| {
+                        matches!(op, crate::live_edit::BatchPhysicsOp::CreateNode { .. })
+                    }) =>
+                {
+                    procedural_box_resync = true;
+                }
+                _ => {}
             }
         }
         if let Some((fail_idx, err, reject_reason)) = fail_at {
@@ -1191,10 +1209,11 @@ impl HostLoop {
                 std::process::exit(78);
             }
         };
+        let mut needs_box_sync = false;
         if !sim_patches.is_empty() {
             let _ = self.physics.apply_sim_patches(&sim_patches);
             // s-715: empty→CuboidBoxes / grab mirror after Arena summary + procedural box patches.
-            let needs_box_sync = sim_patches.iter().any(|p| {
+            needs_box_sync = sim_patches.iter().any(|p| {
                 matches!(
                     p,
                     alchemy_shared_sim::SimPatch::SetAttachedBits { .. }
@@ -1202,15 +1221,19 @@ impl HostLoop {
                         | alchemy_shared_sim::SimPatch::SetProceduralBox { .. }
                 )
             });
-            if needs_box_sync {
-                match self.live_edit.lock() {
-                    Ok(led) => self.physics.sync_procedural_box_projection(led.store()),
-                    Err(_) => {
-                        log::error!(
-                            "LiveEditLedger poisoned before procedural box sync; aborting host"
-                        );
-                        std::process::exit(78);
-                    }
+        }
+        // s-728: also resync after Create/Prefab spawn this tick, and while empties remain
+        // (Attach patches drained before entity_rows are discarded with no retry).
+        // Empty polling is intentional: Collider-less Empties stay until Attach; cost is
+        // O(scene) only while `empty_nodes` is non-empty (not every Live session forever).
+        if needs_box_sync || procedural_box_resync || self.physics.has_empty_nodes() {
+            match self.live_edit.lock() {
+                Ok(led) => self.physics.sync_procedural_box_projection(led.store()),
+                Err(_) => {
+                    log::error!(
+                        "LiveEditLedger poisoned before procedural box sync; aborting host"
+                    );
+                    std::process::exit(78);
                 }
             }
         }
@@ -2047,6 +2070,18 @@ mod tests {
         publish_allowed: bool,
         despawn_inbox: DespawnInbox,
     ) -> HostLoop {
+        test_loop_with_inboxes(
+            publish_allowed,
+            despawn_inbox,
+            crate::live_edit::LiveEditInbox::empty_for_test(),
+        )
+    }
+
+    fn test_loop_with_inboxes(
+        publish_allowed: bool,
+        despawn_inbox: DespawnInbox,
+        live_inbox: crate::live_edit::LiveEditInbox,
+    ) -> HostLoop {
         let entries = demo_entries_for_test();
         let physics = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, DEFAULT_MOVE_SPEED);
         let slots = physics.user_root_slot_count();
@@ -2071,7 +2106,7 @@ mod tests {
             despawn_inbox,
             despawn_resync_tx: std::sync::mpsc::channel().0,
             overlay_resync: None,
-            live_inbox: crate::live_edit::LiveEditInbox::empty_for_test(),
+            live_inbox,
             live_edit: crate::live_edit::new_shared_live_edit(),
             live_commit: None,
             shared_scene: Arc::new(RwLock::new(RoomScene {
@@ -2684,5 +2719,149 @@ mod tests {
             (opened_y - (door_initial_y + 2.5)).abs() < 0.05,
             "door should lift +2.5m: initial={door_initial_y}, opened={opened_y}"
         );
+    }
+
+    /// s-728: Attach patches drain before physics spawn; next tick with empty present must promote.
+    ///
+    /// Spawns via `physics.spawn_created_node` (not ReadyLiveEdit inbox) so unit tests stay
+    /// free of Zenoh `LiveCommitPublisher` wiring required by the barrier-accept path.
+    #[test]
+    fn s728_host_loop_create_after_attach_promotes_grabbable_box() {
+        use alchemy_shared_sim::ComponentKind;
+
+        let mut host = test_loop(true);
+        let t0 = Instant::now();
+        // Content ids only — demo also has user-root rows above USER_ROOT_ENTITY_FIRST.
+        let max_eid = demo_entries_for_test()
+            .iter()
+            .map(|e| e.entity_id)
+            .filter(|&id| id < alchemy_protocol::USER_ROOT_ENTITY_FIRST)
+            .max()
+            .unwrap_or(0);
+
+        let eid = {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            led.prepare_create_node(
+                0,
+                "Empty",
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+                max_eid,
+            )
+            .expect("prepare create")
+        };
+
+        // Attach while Create still only in SceneStore (physics not spawned).
+        {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            assert!(led
+                .apply_attach_component(eid, 9001, ComponentKind::BoxCollider)
+                .is_success());
+            assert!(led
+                .apply_attach_component(eid, 9002, ComponentKind::Grabbable)
+                .is_success());
+        }
+        // Drain patches with no entity_rows → discard (pre-s-728 stuck forever without resync).
+        host.tick(t0);
+        assert!(
+            !host.physics_for_test().boxes.entity_ids.contains(&eid),
+            "must not be in CuboidBoxes before Create spawn"
+        );
+
+        host.physics_for_test()
+            .spawn_created_node(
+                eid,
+                0,
+                [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .expect("spawn empty");
+        assert!(host
+            .physics_for_test()
+            .empty_node_entity_ids()
+            .contains(&eid));
+
+        // s-728: empties remaining → host_loop resyncs even without fresh SimPatches.
+        host.tick(t0 + Duration::from_millis(16));
+        let phys = host.physics_for_test();
+        assert!(
+            !phys.empty_node_entity_ids().contains(&eid),
+            "empty must promote after Create+resync"
+        );
+        let idx = phys
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == eid)
+            .expect("promoted into boxes");
+        assert!(phys.boxes.grabbable[idx]);
+        assert!((phys.boxes.half_extents[idx] - 0.5).abs() < 1e-5);
+    }
+
+    /// s-728 happy path: Create spawn first, then Attach → patch sync (or empty resync) promotes.
+    #[test]
+    fn s728_host_loop_create_then_attach_promotes_grabbable_box() {
+        use alchemy_shared_sim::ComponentKind;
+
+        let mut host = test_loop(true);
+        let t0 = Instant::now();
+        let max_eid = demo_entries_for_test()
+            .iter()
+            .map(|e| e.entity_id)
+            .filter(|&id| id < alchemy_protocol::USER_ROOT_ENTITY_FIRST)
+            .max()
+            .unwrap_or(0);
+
+        let eid = {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            led.prepare_create_node(
+                0,
+                "Empty",
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+                max_eid,
+            )
+            .expect("prepare create")
+        };
+
+        host.physics_for_test()
+            .spawn_created_node(
+                eid,
+                0,
+                [1.0, 1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .expect("spawn empty");
+        host.tick(t0);
+        assert!(host
+            .physics_for_test()
+            .empty_node_entity_ids()
+            .contains(&eid));
+
+        {
+            let mut led = host.live_edit_for_test().lock().unwrap();
+            assert!(led
+                .apply_attach_component(eid, 9101, ComponentKind::BoxCollider)
+                .is_success());
+            assert!(led
+                .apply_attach_component(eid, 9102, ComponentKind::Grabbable)
+                .is_success());
+        }
+        host.tick(t0 + Duration::from_millis(16));
+        let phys = host.physics_for_test();
+        assert!(!phys.empty_node_entity_ids().contains(&eid));
+        let idx = phys
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == eid)
+            .expect("promoted into boxes");
+        assert!(phys.boxes.grabbable[idx]);
     }
 }
