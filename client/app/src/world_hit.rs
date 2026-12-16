@@ -10,11 +10,11 @@
 //! host Rapier / grab-distance use `half_extent` only (client OBB may disagree when Frame scale ≠ 1 — x002c);
 //! eye origin (callers supply display eye via x0092 `user_root_pose`).
 
-use std::collections::HashMap;
-
 use glam::{Mat4, Quat, Vec3};
 
-use crate::scene::{EntityPose, BOX_HALF_EXTENT};
+use crate::scene::EntityPose;
+#[cfg(test)]
+use crate::scene::BOX_HALF_EXTENT;
 
 /// Max ray length for world pointer / Grab pick (meters).
 /// XR open-air beam length stays separate (`OPEN_AIR_LASER_LENGTH`).
@@ -217,10 +217,10 @@ pub const DESKTOP_PICK_HALF_PAD: f32 = 0.12;
 pub fn pick_grabbable_desktop(
     ray: Ray,
     boxes: &[(u32, EntityPose)],
-    half_extents: &HashMap<u32, f32>,
+    box_defs: &crate::scene::BoxDefs,
 ) -> Option<BoxHit> {
     ray_hit_grabbable_boxes_with_extents(ray, boxes, |id| {
-        half_extents.get(&id).copied().unwrap_or(BOX_HALF_EXTENT) + DESKTOP_PICK_HALF_PAD
+        box_defs.grab_half_extent(id) + DESKTOP_PICK_HALF_PAD
     })
 }
 
@@ -497,8 +497,8 @@ mod tests {
                 ..Default::default()
             },
         )];
-        let hit =
-            pick_grabbable_desktop(ray, &boxes, &HashMap::new()).expect("look-down should hit");
+        let hit = pick_grabbable_desktop(ray, &boxes, &crate::scene::BoxDefs::default())
+            .expect("look-down should hit");
         assert_eq!(hit.entity_id, 14);
     }
 }

@@ -1221,8 +1221,78 @@ mod refresh_aead_tests {
         let mut scene_meshes = Vec::new();
         let _ = project_render_defs_from_scene_store(&late_store, &mut box_defs, &mut scene_meshes);
         assert_eq!(box_defs.half_extents.get(&entity), Some(&0.5));
+        assert_eq!(box_defs.grab_half_extent(entity), 0.5);
         assert!(box_defs.grabbable.contains(&entity));
         assert!(scene_meshes.is_empty());
+    }
+
+    /// s-735: ObjectRoot + Grabbable / child BoxCollider → Grab hit Size on ObjectRoot, no draw box there.
+    #[test]
+    fn s735_object_root_grab_hit_size_without_draw_on_root() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+        let mut store = SceneStore::new();
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 0),
+                node: 100,
+                parent: None,
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(2, 0),
+                node: 101,
+                parent: Some(100),
+            })
+            .is_success());
+        for (cid, owner, kind) in [
+            (1u64, 100, ComponentKind::ObjectRoot),
+            (2, 100, ComponentKind::Grabbable),
+            (3, 101, ComponentKind::BoxCollider),
+            (4, 101, ComponentKind::BoxMesh),
+            (5, 101, ComponentKind::Material),
+            (6, 101, ComponentKind::MeshRenderer),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(cid + 2, 0),
+                    component_id: cid,
+                    owner,
+                    kind,
+                })
+                .is_success());
+        }
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(20, 0),
+                component_id: 6,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(4),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(21, 0),
+                component_id: 6,
+                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
+                value: PropValue::ComponentRef(5),
+            })
+            .is_success());
+
+        let mut box_defs = BoxDefs::default();
+        let mut scene_meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&store, &mut box_defs, &mut scene_meshes);
+        assert!(box_defs.grabbable.contains(&100));
+        assert!(!box_defs.grabbable.contains(&101));
+        assert!(
+            !box_defs.half_extents.contains_key(&100),
+            "ObjectRoot must not get a draw box solely from Grab Size"
+        );
+        assert_eq!(box_defs.grab_half_extent(100), 0.5);
+        assert_eq!(box_defs.half_extents.get(&101), Some(&0.5));
     }
 
     #[test]

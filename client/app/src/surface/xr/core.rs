@@ -21,7 +21,7 @@ use super::loco::{combine_turn_axes, intent_from_sticks, stage_move_to_world, ST
 use super::sample::XrInputSample;
 use super::wgpu_overlays::{LaserBeamDraw, LASER_BEAM_SLOTS};
 use crate::context_radial::{self, ContextEvent, ContextItemId, ContextRadialState, HandSide};
-use crate::scene::{EntityPose, MoveIntent, SharedState, BOX_HALF_EXTENT};
+use crate::scene::{EntityPose, MoveIntent, SharedState};
 use crate::spatial_lens::{
     canvas_uv_to_world_pos, FrameViewPair, GpuPanelHeader, HandLaserState, InteractionLaserConfig,
     LaserCursorKind, QuadraticBezier3, SpatialLensCommand, SpatialLensController,
@@ -1517,11 +1517,7 @@ impl XrFrameCore {
             let stage_ray = pose_to_ray(aim_pos, aim_orient);
             let world_ray = ray_to_world(stage_ray, fm);
             ray_hit_grabbable_boxes_with_extents(world_ray, &grabbable_boxes, |id| {
-                box_defs
-                    .half_extents
-                    .get(&id)
-                    .copied()
-                    .unwrap_or(BOX_HALF_EXTENT)
+                box_defs.grab_half_extent(id)
             })
             .map(|hit| {
                 (

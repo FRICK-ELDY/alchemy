@@ -32,7 +32,24 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Default)]
 pub struct BoxDefs {
     pub grabbable: HashSet<u32>,
+    /// Procedural **draw** half-extents (MeshRenderer / Material-only / primitive).
     pub half_extents: HashMap<u32, f32>,
+    /// Grab / client-hit half-extents when the move target lacks draw projection
+    /// (s-735 ObjectRoot; Size from subtree BoxCollider). Prefer over
+    /// [`Self::half_extents`] for pick; does **not** feed GPU box draws.
+    pub grab_half_extents: HashMap<u32, f32>,
+}
+
+impl BoxDefs {
+    /// Half-extent used for Desktop/XR Grab pick (grab map → draw map → default).
+    #[inline]
+    pub fn grab_half_extent(&self, id: u32) -> f32 {
+        self.grab_half_extents
+            .get(&id)
+            .or_else(|| self.half_extents.get(&id))
+            .copied()
+            .unwrap_or(BOX_HALF_EXTENT)
+    }
 }
 
 use winit::window::Window;
@@ -1731,6 +1748,7 @@ impl SharedState {
             *slot = Arc::new(BoxDefs {
                 grabbable,
                 half_extents,
+                grab_half_extents: HashMap::new(),
             });
         }
         self.mesh_entity_id.store(mesh_id, Ordering::Relaxed);
@@ -1816,6 +1834,7 @@ impl SharedState {
         let mut next_defs = BoxDefs {
             grabbable,
             half_extents,
+            grab_half_extents: HashMap::new(),
         };
         let mut next_meshes = scene_meshes;
         // Lock order: `box_defs` -> `scene_meshes` (consistent with `sync_render_defs_from_scene_store`).
@@ -1958,6 +1977,10 @@ impl SharedState {
                 }
                 if let Some(&he) = next.half_extents.get(&old_id) {
                     next.half_extents.insert(new_id, he);
+                    changed = true;
+                }
+                if let Some(&he) = next.grab_half_extents.get(&old_id) {
+                    next.grab_half_extents.insert(new_id, he);
                     changed = true;
                 }
                 if next.grabbable.contains(&old_id) {
@@ -3175,12 +3198,15 @@ struct GpuWorldMesh {
     has_source_base_color: bool,
 }
 
-/// Merge sparse SceneStore shape/mesh/grab definitions into box_defs and scene_meshes (S12 / s-715).
+/// Merge sparse SceneStore shape/mesh/grab definitions into box_defs and scene_meshes (S12 / s-715 / s-735).
 ///
 /// Priority: valid 64-hex `BLAKE3` mesh wins over procedural box. Procedural draw uses
 /// MeshRenderer + resolved BoxMesh/Material; Material-only `HALF_EXTENT` remains a
 /// deferred compatibility fallback ([`alchemy_shared_sim::MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`]).
-/// Grab: enabled Grabbable + BoxCollider, else legacy `SCENE_FLAG_GRABBABLE` on HALF_EXTENT nodes.
+/// Grab: ObjectRoot-subtree (or Phase1 same-entity) Grabbable + BoxCollider; hit Size from
+/// BoxCollider via [`alchemy_shared_sim::entity_grab_hit_half_extent`] (kept out of draw map
+/// so ObjectRoot is not double-drawn). Legacy `SCENE_FLAG_GRABBABLE` on HALF_EXTENT nodes
+/// remains for primitive / Material-only paths.
 /// When `store` is non-empty, trashed / missing entities are removed from both projections.
 /// Returns the first live mesh entity id if any.
 pub(crate) fn project_render_defs_from_scene_store(
@@ -3190,6 +3216,9 @@ pub(crate) fn project_render_defs_from_scene_store(
 ) -> Option<u32> {
     if !store.is_empty() {
         box_defs.half_extents.retain(|&eid, _| store.is_live(eid));
+        box_defs
+            .grab_half_extents
+            .retain(|&eid, _| store.is_live(eid));
         box_defs.grabbable.retain(|&eid| store.is_live(eid));
         scene_meshes.retain(|(eid, _)| store.is_live(*eid));
     }
@@ -3203,12 +3232,14 @@ pub(crate) fn project_render_defs_from_scene_store(
         }
         if store.is_trashed(eid) || !store.is_live(eid) {
             box_defs.half_extents.remove(&eid);
+            box_defs.grab_half_extents.remove(&eid);
             box_defs.grabbable.remove(&eid);
             scene_meshes.retain(|(id, _)| *id != eid);
             continue;
         }
         if let Some(hex) = store.node_blake3_hex(eid) {
             box_defs.half_extents.remove(&eid);
+            box_defs.grab_half_extents.remove(&eid);
             box_defs.grabbable.remove(&eid);
             if let Some((_, existing)) = scene_meshes.iter_mut().find(|(id, _)| *id == eid) {
                 *existing = hex;
@@ -3224,8 +3255,8 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.half_extents.remove(&eid);
         }
 
-        // Canonical grab: Grabbable + BoxCollider. Legacy FLAGS only for primitive /
-        // Material-only HALF_EXTENT nodes (never MeshRenderer path).
+        // Canonical grab: ObjectRoot subtree (or Phase1 same-entity) Grabbable + BoxCollider.
+        // Legacy FLAGS only for primitive / Material-only HALF_EXTENT nodes (never MeshRenderer).
         let component_grab = alchemy_shared_sim::entity_component_grabbable(store, eid);
         let on_mesh_renderer_path = alchemy_shared_sim::entity_has_enabled_kind(
             store,
@@ -3245,6 +3276,11 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.grabbable.insert(eid);
         } else {
             box_defs.grabbable.remove(&eid);
+        }
+        if let Some(he) = alchemy_shared_sim::entity_grab_hit_half_extent(store, eid) {
+            box_defs.grab_half_extents.insert(eid, he);
+        } else {
+            box_defs.grab_half_extents.remove(&eid);
         }
     }
 

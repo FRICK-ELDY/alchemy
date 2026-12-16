@@ -1571,7 +1571,7 @@ impl App {
         let (eye, look) = self.eye_and_look();
         let ray = desktop_look_ray(eye, look);
         let (boxes, defs) = self.grabbable_boxes();
-        match pick_grabbable_desktop(ray, &boxes, &defs.half_extents) {
+        match pick_grabbable_desktop(ray, &boxes, &defs) {
             Some(hit) => (Some(hit.entity_id), Some(hit.t)),
             None => (None, None),
         }
@@ -2449,7 +2449,7 @@ impl App {
                 let (eye, look) = self.eye_and_look();
                 let ray = desktop_look_ray(eye, look);
                 let (boxes, defs) = self.grabbable_boxes();
-                if let Some(hit) = pick_grabbable_desktop(ray, &boxes, &defs.half_extents) {
+                if let Some(hit) = pick_grabbable_desktop(ray, &boxes, &defs) {
                     // Same `boxes` as pick — missing id is a logic bug; do not invent origin attach.
                     let Some((_, display)) =
                         boxes.iter().find(|(id, _)| *id == hit.entity_id).copied()

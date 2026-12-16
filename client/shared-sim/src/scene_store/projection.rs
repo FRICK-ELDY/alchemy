@@ -1,12 +1,15 @@
-//! Procedural Box runtime projection helpers (s-715 / s-733 / design §5 / §8).
+//! Procedural Box runtime projection helpers (s-715 / s-733 / s-735 / design §5 / §8).
 //!
 //! Guarantees: ComponentRef resolve — explicit wins across entities when
 //! attached/enabled/correct kind/live owner (s-733); MeshRenderer mesh/material
 //! require **non-zero** explicit refs (s-734; `0`/unset = unresolved = no draw);
-//! other kinds keep `0` → min enabled same-entity id; BoxCollider+Grabbable grab
-//! gate; Material-only legacy half-extent fallback (removal deferred; see const).
+//! other kinds keep `0` → min enabled same-entity id; ObjectRoot-subtree
+//! Grabbable+BoxCollider grab gate (s-735; Cuboid/Grab move target =
+//! enclosing ObjectRoot); Material-only legacy half-extent fallback (removal
+//! deferred; see const).
 //! Non-guarantees: multi-Material lists; BakeMesh; anisotropic host CuboidBoxes
-//! (uniform max-axis half-extent mirror).
+//! (uniform max-axis half-extent mirror); unlimited ancestor Collider scan
+//! outside ObjectRoot.
 
 use alchemy_protocol::edit_field_id;
 
@@ -200,10 +203,121 @@ pub fn entity_projected_draw_half_extent(store: &SceneStore, owner: EntityId) ->
     None
 }
 
-/// Grab when enabled Grabbable **and** enabled BoxCollider coexist on `owner` (design §5).
+/// Nearest live ancestor-or-self that has an enabled `ObjectRoot` (s-735).
+///
+/// Walks parents up to [`super::MAX_PARENT_HOPS`]. Returns `None` when no ObjectRoot
+/// is found (Phase1 same-entity Grab fallback applies).
+pub fn entity_enclosing_object_root(store: &SceneStore, owner: EntityId) -> Option<EntityId> {
+    if owner == 0 || !store.is_live(owner) {
+        return None;
+    }
+    let mut cur = owner;
+    for _ in 0..=super::MAX_PARENT_HOPS {
+        if entity_has_enabled_kind(store, cur, ComponentKind::ObjectRoot) {
+            return Some(cur);
+        }
+        match store.parent(cur) {
+            Some(p) if p != 0 && store.is_live(p) => cur = p,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Live entities in `root`'s **exclusive** ObjectRoot scope (BFS; s-735).
+///
+/// Includes `root`. Does **not** descend into a child that itself has enabled
+/// `ObjectRoot` (nested object boundary). Used so Grab / Size / promote stay
+/// aligned with nearest-enclosing-root rules.
+fn object_root_exclusive_entity_ids(store: &SceneStore, root: EntityId) -> Vec<EntityId> {
+    if root == 0 || !store.is_live(root) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(root);
+    while let Some(eid) = queue.pop_front() {
+        out.push(eid);
+        for &child in store.children_of(Some(eid)) {
+            if !store.is_live(child) {
+                continue;
+            }
+            if entity_has_enabled_kind(store, child, ComponentKind::ObjectRoot) {
+                continue;
+            }
+            queue.push_back(child);
+        }
+    }
+    out
+}
+
+/// Uniform half-extent from the first sized `BoxCollider` in an ObjectRoot exclusive
+/// scope (or on `owner` for Phase1). Shared by client hit and host Cuboid Size.
+pub fn entity_object_root_collider_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
+    let scope_root = entity_enclosing_object_root(store, owner).unwrap_or(owner);
+    object_root_exclusive_entity_ids(store, scope_root)
+        .into_iter()
+        .find_map(|eid| {
+            if !entity_has_enabled_kind(store, eid, ComponentKind::BoxCollider) {
+                return None;
+            }
+            entity_procedural_box_half_extents(store, eid)
+                .map(uniform_half_extent)
+                .filter(|he| he.is_finite() && *he > 0.0)
+        })
+}
+
+/// Grab gate (s-735 / design §5.2).
+///
+/// - With an enclosing `ObjectRoot`: **only the ObjectRoot entity** is grabbable, and
+///   only when its **exclusive** ObjectRoot scope has both enabled `Grabbable` and
+///   enabled `BoxCollider` (nested child ObjectRoots are separate objects).
+/// - Without ObjectRoot (Phase1): same-entity `Grabbable` + `BoxCollider`.
 pub fn entity_component_grabbable(store: &SceneStore, owner: EntityId) -> bool {
+    if let Some(root) = entity_enclosing_object_root(store, owner) {
+        if owner != root {
+            return false;
+        }
+        let mut has_grabbable = false;
+        let mut has_collider = false;
+        for eid in object_root_exclusive_entity_ids(store, root) {
+            if !has_grabbable && entity_has_enabled_kind(store, eid, ComponentKind::Grabbable) {
+                has_grabbable = true;
+            }
+            if !has_collider && entity_has_enabled_kind(store, eid, ComponentKind::BoxCollider) {
+                has_collider = true;
+            }
+            if has_grabbable && has_collider {
+                return true;
+            }
+        }
+        return false;
+    }
     entity_has_enabled_kind(store, owner, ComponentKind::Grabbable)
         && entity_has_enabled_kind(store, owner, ComponentKind::BoxCollider)
+}
+
+/// Cuboid / Grab **move** target for a collider-bearing entity (s-735).
+///
+/// Prefers enclosing ObjectRoot; otherwise the collider owner (Phase1).
+#[inline]
+pub fn entity_procedural_box_promote_target(
+    store: &SceneStore,
+    collider_owner: EntityId,
+) -> EntityId {
+    entity_enclosing_object_root(store, collider_owner).unwrap_or(collider_owner)
+}
+
+/// Uniform half-extent for Grab / client hit when `owner` is the Grab move target (s-735).
+///
+/// Reads Size from an enabled `BoxCollider` in the exclusive ObjectRoot scope (or on
+/// `owner` for Phase1). Independent of MeshRenderer draw projection so ObjectRoot
+/// can carry hit size without a local MeshRenderer.
+pub fn entity_grab_hit_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
+    if !entity_component_grabbable(store, owner) {
+        return None;
+    }
+    entity_object_root_collider_half_extent(store, owner)
 }
 
 #[cfg(test)]
@@ -221,6 +335,17 @@ mod tests {
                 ts: ts(lamport),
                 node: id,
                 parent: None,
+            }),
+            crate::scene_store::ApplyOutcome::Applied
+        );
+    }
+
+    fn spawn_under(store: &mut SceneStore, id: EntityId, parent: EntityId, lamport: u64) {
+        assert_eq!(
+            store.apply(CrdtOp::SpawnNode {
+                ts: ts(lamport),
+                node: id,
+                parent: Some(parent),
             }),
             crate::scene_store::ApplyOutcome::Applied
         );
@@ -534,5 +659,79 @@ mod tests {
                 | crate::sim_arena::COMP_COLLIDER
                 | crate::sim_arena::COMP_GRABBABLE
         );
+    }
+
+    /// s-735: Grabbable on ObjectRoot + BoxCollider on descendant → only ObjectRoot is grabbable.
+    #[test]
+    fn s735_object_root_subtree_separates_grabbable_and_collider() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 100, 1);
+        spawn_under(&mut store, 101, 100, 2);
+        attach(&mut store, 10, 3, 100, ComponentKind::ObjectRoot);
+        attach(&mut store, 11, 4, 100, ComponentKind::Grabbable);
+        attach(&mut store, 12, 5, 101, ComponentKind::BoxCollider);
+        assert_eq!(entity_enclosing_object_root(&store, 101), Some(100));
+        assert_eq!(entity_procedural_box_promote_target(&store, 101), 100);
+        assert!(entity_component_grabbable(&store, 100));
+        assert!(
+            !entity_component_grabbable(&store, 101),
+            "collider child must not be the Grab move target"
+        );
+    }
+
+    /// s-735: components outside the ObjectRoot boundary do not unlock Grab.
+    #[test]
+    fn s735_grabbable_outside_object_root_is_fail_closed() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 200, 1);
+        spawn_under(&mut store, 201, 200, 2);
+        spawn_under(&mut store, 202, 201, 3);
+        // ObjectRoot only on mid node; Grabbable on ancestor outside that boundary.
+        attach(&mut store, 20, 4, 201, ComponentKind::ObjectRoot);
+        attach(&mut store, 21, 5, 200, ComponentKind::Grabbable);
+        attach(&mut store, 22, 6, 202, ComponentKind::BoxCollider);
+        assert_eq!(entity_enclosing_object_root(&store, 202), Some(201));
+        assert!(!entity_component_grabbable(&store, 201));
+        assert!(!entity_component_grabbable(&store, 202));
+        assert!(!entity_component_grabbable(&store, 200));
+    }
+
+    /// s-735: Grabbable and BoxCollider on different descendants under ObjectRoot.
+    #[test]
+    fn s735_grabbable_and_collider_on_separate_descendants() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 300, 1);
+        spawn_under(&mut store, 301, 300, 2);
+        spawn_under(&mut store, 302, 300, 3);
+        attach(&mut store, 30, 4, 300, ComponentKind::ObjectRoot);
+        attach(&mut store, 31, 5, 301, ComponentKind::Grabbable);
+        attach(&mut store, 32, 6, 302, ComponentKind::BoxCollider);
+        assert!(entity_component_grabbable(&store, 300));
+        assert!(!entity_component_grabbable(&store, 301));
+        assert!(!entity_component_grabbable(&store, 302));
+        assert_eq!(entity_procedural_box_promote_target(&store, 302), 300);
+        assert_eq!(entity_grab_hit_half_extent(&store, 300), Some(0.5));
+        assert_eq!(entity_grab_hit_half_extent(&store, 301), None);
+    }
+
+    /// s-735: nested ObjectRoot — outer must not inherit inner Grab; promote stays nearest.
+    #[test]
+    fn s735_nested_object_root_scopes_do_not_cross() {
+        let mut store = SceneStore::new();
+        spawn(&mut store, 400, 1); // outer ObjectRoot
+        spawn_under(&mut store, 401, 400, 2); // inner ObjectRoot + Grabbable + Collider
+        attach(&mut store, 40, 1, 400, ComponentKind::ObjectRoot);
+        attach(&mut store, 41, 2, 401, ComponentKind::ObjectRoot);
+        attach(&mut store, 42, 3, 401, ComponentKind::Grabbable);
+        attach(&mut store, 43, 4, 401, ComponentKind::BoxCollider);
+        assert_eq!(entity_enclosing_object_root(&store, 401), Some(401));
+        assert_eq!(entity_procedural_box_promote_target(&store, 401), 401);
+        assert!(entity_component_grabbable(&store, 401));
+        assert!(
+            !entity_component_grabbable(&store, 400),
+            "outer ObjectRoot must not grab via nested ObjectRoot components"
+        );
+        assert_eq!(entity_grab_hit_half_extent(&store, 401), Some(0.5));
+        assert_eq!(entity_grab_hit_half_extent(&store, 400), None);
     }
 }

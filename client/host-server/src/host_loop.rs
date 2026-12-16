@@ -1213,25 +1213,44 @@ impl HostLoop {
         if !sim_patches.is_empty() {
             let _ = self.physics.apply_sim_patches(&sim_patches);
             // s-715: empty→CuboidBoxes / grab mirror after Arena summary + procedural box patches.
+            // s-735: SetParent / FreeSlot change exclusive ObjectRoot scope → demote/Size.
             needs_box_sync = sim_patches.iter().any(|p| {
                 matches!(
                     p,
                     alchemy_shared_sim::SimPatch::SetAttachedBits { .. }
                         | alchemy_shared_sim::SimPatch::SetEnabledBits { .. }
                         | alchemy_shared_sim::SimPatch::SetProceduralBox { .. }
+                        | alchemy_shared_sim::SimPatch::SetParent { .. }
+                        | alchemy_shared_sim::SimPatch::FreeSlot { .. }
                 )
             });
         }
-        // s-728: also resync after Create/Prefab spawn this tick, and while empties remain
-        // (Attach patches drained before entity_rows are discarded with no retry).
-        // Empty polling is intentional: Collider-less Empties stay until Attach; cost is
-        // O(scene) only while `empty_nodes` is non-empty (not every Live session forever).
-        if needs_box_sync || procedural_box_resync || self.physics.has_empty_nodes() {
+        // s-728 / s-735: also resync after Create/Prefab spawn this tick, and while
+        // Empties still await promote (Attach patches drained before entity_rows are
+        // discarded with no retry). Polling uses `has_pending_procedural_box_empties`
+        // so transform-only children under a projected ObjectRoot do not force O(scene)
+        // every Live tick forever. Hierarchy edits still sync via SetParent/FreeSlot above.
+        if needs_box_sync || procedural_box_resync {
             match self.live_edit.lock() {
                 Ok(led) => self.physics.sync_procedural_box_projection(led.store()),
                 Err(_) => {
                     log::error!(
                         "LiveEditLedger poisoned before procedural box sync; aborting host"
+                    );
+                    std::process::exit(78);
+                }
+            }
+        } else if self.physics.has_empty_nodes() {
+            // Cheap short-circuit: no Empties ⇒ no store-backed pending poll / lock.
+            match self.live_edit.lock() {
+                Ok(led) => {
+                    if self.physics.has_pending_procedural_box_empties(led.store()) {
+                        self.physics.sync_procedural_box_projection(led.store());
+                    }
+                }
+                Err(_) => {
+                    log::error!(
+                        "LiveEditLedger poisoned before procedural empty poll; aborting host"
                     );
                     std::process::exit(78);
                 }
