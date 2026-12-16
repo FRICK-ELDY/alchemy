@@ -377,16 +377,17 @@ fn s13_crud_ui_create_rename_active_reparent_delete_and_save_prefab() {
     ));
     let (_, act_b) =
         state.handle_click_with_frame(INSPECT_ACTION_CREATE_BOX, &frame, &pending, &epoch);
-    // s-719: Create Box = Empty seed + procedural attach flag (not BOX primitive).
+    // s-736: +B = Empty `box` seed + hierarchy macro flag (not BOX primitive).
     assert!(matches!(
         act_b,
         Some(InspectorAction::CreateNode {
             parent_entity_id: 10,
+            name,
             primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
             attach_light: false,
             attach_procedural_box: true,
             ..
-        })
+        }) if name == "box"
     ));
     let (_, act_s) =
         state.handle_click_with_frame(INSPECT_ACTION_CREATE_SPHERE, &frame, &pending, &epoch);

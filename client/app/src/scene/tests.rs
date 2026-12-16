@@ -1295,6 +1295,114 @@ mod refresh_aead_tests {
         assert_eq!(box_defs.half_extents.get(&101), Some(&0.5));
     }
 
+    /// s-736: assets/view 階層 — Grab は ObjectRoot、描画 half-extent は render。
+    #[test]
+    fn s736_slot_hierarchy_projects_grab_on_root_draw_on_render() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+        let mut store = SceneStore::new();
+        // box / assets / view / mesh / material / render
+        let (box_e, assets, view, mesh, material, render) = (100u32, 101, 102, 103, 104, 105);
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 0),
+                node: box_e,
+                parent: None,
+            })
+            .is_success());
+        for (eid, parent, lamport) in [
+            (assets, box_e, 2u64),
+            (view, box_e, 3),
+            (mesh, assets, 4),
+            (material, assets, 5),
+            (render, view, 6),
+        ] {
+            assert!(store
+                .apply(CrdtOp::SpawnNode {
+                    ts: OpTimestamp::new(lamport, 0),
+                    node: eid,
+                    parent: Some(parent),
+                })
+                .is_success());
+        }
+        for (cid, owner, kind) in [
+            (1u64, box_e, ComponentKind::ObjectRoot),
+            (2, box_e, ComponentKind::Grabbable),
+            (3, mesh, ComponentKind::BoxMesh),
+            (4, material, ComponentKind::Material),
+            (5, render, ComponentKind::MeshRenderer),
+            (6, render, ComponentKind::BoxCollider),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(cid + 10, 0),
+                    component_id: cid,
+                    owner,
+                    kind,
+                })
+                .is_success());
+        }
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(30, 0),
+                component_id: 5,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(3),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(31, 0),
+                component_id: 5,
+                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
+                value: PropValue::ComponentRef(4),
+            })
+            .is_success());
+
+        let mut box_defs = BoxDefs::default();
+        let mut scene_meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&store, &mut box_defs, &mut scene_meshes);
+        assert!(box_defs.grabbable.contains(&box_e));
+        assert!(!box_defs.grabbable.contains(&render));
+        assert!(
+            !box_defs.half_extents.contains_key(&box_e),
+            "ObjectRoot must not draw"
+        );
+        assert_eq!(box_defs.half_extents.get(&render), Some(&0.5));
+        assert_eq!(box_defs.grab_half_extent(box_e), 0.5);
+        assert_eq!(
+            alchemy_shared_sim::entity_enclosing_object_root(&store, render),
+            Some(box_e)
+        );
+    }
+
+    /// s-736: render の wire は ObjectRoot 予測に相対 TRS を保ったまま追従する。
+    #[test]
+    fn s736_inherit_grab_prediction_keeps_child_relative_offset() {
+        use super::super::{inherit_grab_prediction_under_parent, EntityPose};
+        use crate::owned_prediction::PredictionPose;
+
+        let parent_wire = EntityPose {
+            x: 0.0,
+            y: 1.0,
+            z: -2.0,
+            ..EntityPose::default()
+        };
+        let child_wire = EntityPose {
+            x: 0.5,
+            y: 1.0,
+            z: -2.0,
+            ..EntityPose::default()
+        };
+        let parent_pred = PredictionPose::xyz_quat(2.0, 1.0, -2.0, 0.0, 0.0, 0.0, 1.0);
+        let inherited = inherit_grab_prediction_under_parent(child_wire, parent_wire, parent_pred);
+        assert!((inherited.x - 2.5).abs() < 1e-4, "x={}", inherited.x);
+        assert!((inherited.y - 1.0).abs() < 1e-4);
+        assert!((inherited.z - (-2.0)).abs() < 1e-4);
+    }
+
     #[test]
     fn s715_material_only_fallback_still_projects_half_extent() {
         use super::{project_render_defs_from_scene_store, BoxDefs};

@@ -576,6 +576,8 @@ impl PhysicsWorld {
                 return Err(err);
             }
         }
+        // Empty hierarchy slots must hit the dirty wire (s-736 ObjectRoot Frame gap).
+        self.world.curr.mark_dirty(handle.row_id);
         self.publish_dirty = true;
         Ok(())
     }
@@ -991,6 +993,9 @@ impl PhysicsWorld {
                     self.world.curr.world_transforms[row].inv_mass = 0.0;
                 }
                 self.world.curr.readiness[row] = mask;
+                // Ensure ObjectRoot Cuboid is re-emitted on the wire even if the client
+                // missed the earlier Empty upsert (s-736 Grab needs move-target Frame pose).
+                self.world.curr.mark_dirty(handle.row_id);
                 let new_idx = self.boxes.entity_ids.len();
                 self.boxes.entity_ids.push(promote_eid);
                 self.boxes.grabbable.push(can_grab);
@@ -1361,6 +1366,19 @@ impl PhysicsWorld {
         Some(self.pose_from_row(handle.row_id))
     }
 
+    /// World pose for an Empty / transform-only node (s-736 hierarchy slots).
+    ///
+    /// Full-scan Frame publish must not reuse [`Self::mesh_pose_for`] — that gate requires
+    /// `meshes` membership and silently drops every Empty (ObjectRoot before Cuboid promote,
+    /// `view`/`render` slots, etc.).
+    pub fn empty_pose_for(&self, entity_id: u32) -> Option<((f32, f32, f32), [f32; 4])> {
+        if !self.empty_nodes.contains(&entity_id) {
+            return None;
+        }
+        let handle = self.entity_rows.get(&entity_id)?;
+        Some(self.pose_from_row(handle.row_id))
+    }
+
     pub fn color_for(&self, entity_id: u32) -> (f32, f32, f32, f32) {
         self.colors
             .get(&entity_id)
@@ -1380,6 +1398,11 @@ impl PhysicsWorld {
     }
 
     fn entity_index(&self, entity_id: u32) -> Option<usize> {
+        self.entity_index_for_grab_diag(entity_id)
+    }
+
+    /// Public for host_loop pre-grab promote (s-736); same filter as Grab start.
+    pub fn entity_index_for_grab_diag(&self, entity_id: u32) -> Option<usize> {
         self.boxes
             .entity_ids
             .iter()
@@ -2328,6 +2351,111 @@ mod tests {
             world.has_pending_procedural_box_empties(&store),
             "demoted ObjectRoot Empty resumes promote polling"
         );
+    }
+
+    /// s-736: box→view→render の深い階層でも ObjectRoot が Cuboid/Grab になる。
+    #[test]
+    fn s736_sync_promotes_object_root_across_view_render_slots() {
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+        let mut world = test_world();
+        let (box_e, view, render) = (8836u32, 8837u32, 8838u32);
+        for (eid, parent) in [(box_e, 0u32), (view, box_e), (render, view)] {
+            world
+                .spawn_created_node(
+                    eid,
+                    parent,
+                    [0.0, 1.2, -1.5, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    0,
+                    0.0,
+                    alchemy_protocol::primitive_kind::EMPTY,
+                )
+                .expect("spawn hierarchy empty");
+        }
+
+        let mut store = SceneStore::new();
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 0),
+                node: box_e,
+                parent: None,
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(2, 0),
+                node: view,
+                parent: Some(box_e),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(3, 0),
+                node: render,
+                parent: Some(view),
+            })
+            .is_success());
+        for (cid, owner, kind) in [
+            (1u64, box_e, ComponentKind::ObjectRoot),
+            (2, box_e, ComponentKind::Grabbable),
+            (3, render, ComponentKind::BoxCollider),
+            (4, render, ComponentKind::MeshRenderer),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(cid + 3, 0),
+                    component_id: cid,
+                    owner,
+                    kind,
+                })
+                .is_success());
+        }
+
+        world.sync_procedural_box_projection(&store);
+        assert!(
+            !world.empty_node_entity_ids().contains(&box_e),
+            "ObjectRoot must leave empty set"
+        );
+        assert!(world.empty_node_entity_ids().contains(&render));
+        assert!(!world.boxes.entity_ids.contains(&render));
+        let idx = world
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == box_e)
+            .expect("ObjectRoot promoted");
+        assert!(world.boxes.grabbable[idx]);
+        assert!((world.boxes.half_extents[idx] - 0.5).abs() < 1e-5);
+        // Remaining Empty slots must be readable for full-scan Frame (not mesh_pose_for).
+        assert!(
+            world.empty_pose_for(render).is_some(),
+            "Empty render pose must publish"
+        );
+        assert!(
+            world.mesh_pose_for(render).is_none(),
+            "mesh_pose_for must not pretend Empties are meshes"
+        );
+    }
+
+    /// s-736: Empty ワイヤは mesh_pose_for ではなく empty_pose_for（full-scan 欠落回帰止め）。
+    #[test]
+    fn s736_empty_pose_for_works_without_mesh_membership() {
+        let mut world = test_world();
+        let eid = 8901u32;
+        world
+            .spawn_created_node(
+                eid,
+                0,
+                [1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .expect("spawn empty");
+        assert!(world.empty_nodes.contains(&eid));
+        let (t, _) = world.empty_pose_for(eid).expect("empty_pose_for");
+        assert!((t.0 - 1.0).abs() < 1e-5 && (t.1 - 2.0).abs() < 1e-5 && (t.2 - 3.0).abs() < 1e-5);
+        assert!(world.mesh_pose_for(eid).is_none());
     }
 
     /// s-735: Phase1 昇格後に祖先へ ObjectRoot を付けても Cuboid は二重化せず ObjectRoot へ移る。

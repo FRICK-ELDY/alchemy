@@ -190,7 +190,9 @@ fn append_mesh_poses_from_sim(world: &PhysicsWorld, out: &mut Vec<(u32, Pose)>) 
 
 fn append_empty_node_poses_from_sim(world: &PhysicsWorld, out: &mut Vec<(u32, Pose)>) {
     for id in world.empty_node_entity_ids() {
-        let Some((t, q)) = world.mesh_pose_for(id) else {
+        // Must use empty_pose_for — mesh_pose_for requires meshes[] and dropped all Empties
+        // (s-736: ObjectRoot / view / render never reached client Frame on full-scan).
+        let Some((t, q)) = world.empty_pose_for(id) else {
             continue;
         };
         let pose = pose_with_trs(t, q, world.scale_for(id), world.color_for(id));
@@ -1126,6 +1128,18 @@ impl HostLoop {
                 };
                 let actor_id = alchemy_shared_sim::actor_id_from_sub(sub);
                 let prev_held = self.physics.grab_entity_id(slot);
+                // s-736: +B ObjectRoot may still be Empty until Collider attach sync — promote now
+                // so Intent GRAB is not silently dropped (client then Snap/host-reject).
+                if overlay.grab
+                    && prev_held.is_none()
+                    && overlay.grab_entity_id != 0
+                    && self
+                        .physics
+                        .entity_index_for_grab_diag(overlay.grab_entity_id)
+                        .is_none()
+                {
+                    self.physics.sync_procedural_box_projection(led.store());
+                }
                 let allow_start = if overlay.grab
                     && prev_held.is_none()
                     && overlay.grab_entity_id != 0

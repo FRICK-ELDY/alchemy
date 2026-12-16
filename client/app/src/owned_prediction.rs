@@ -6,8 +6,11 @@
 //! `acked_intent_seq` gating prevents pre-regrab frames from confirming or prematurely Snapping
 //! a fresh hold (bounded by `DEFAULT_STALE_ACK_MAX_FRAMES`); Grab reject forces Snap;
 //! under Keep the display pose stays within `keep_threshold_m` of the predicted pose;
-//! [`display_override`] is consumed by hit ([`crate::scene::SharedState::grabbable_display_poses`])
-//! and draw (`model_override` when pack would otherwise ignore CPU TRS).
+//! [`display_override`] is consumed by Grab **move-target** display
+//! ([`crate::scene::SharedState::grab_move_display_pose`] / `display_pose_for` on ObjectRoot)
+//! and draw (`model_override` when pack would otherwise ignore CPU TRS). s-736: MeshRenderer
+//! descendants inherit ObjectRoot prediction via relative TRS in `display_pose_for_draw`;
+//! hit AABBs from [`crate::scene::SharedState::grabbable_display_poses`] therefore follow too.
 //! Non-guarantees: user_root loco prediction (Epoch eye path); rewriting Epoch GPU storage rows
 //! (when holder metadata is unavailable, falls back to authority-distance heuristic after grace).
 //!
@@ -285,6 +288,23 @@ impl OwnedPrediction {
             (id == entity_id).then_some(s)
         } else {
             None
+        }
+    }
+
+    /// Scale preview owned by an ObjectRoot move target that `descendant` should inherit (s-736).
+    ///
+    /// Returns `(object_root_id, scale)` when `descendant` is not itself the scale owner but a
+    /// held / released-sticky scale is active on another entity (callers check enclosing root).
+    pub fn object_root_scale_inherit_source(&self, descendant: u32) -> Option<(u32, [f32; 3])> {
+        if let Some(held) = self.held_entity {
+            if held != descendant {
+                return self.held_scale.map(|s| (held, s));
+            }
+            return None;
+        }
+        match self.released_scale {
+            Some((root, s)) if root != descendant => Some((root, s)),
+            _ => None,
         }
     }
 

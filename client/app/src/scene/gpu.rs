@@ -1013,7 +1013,10 @@ impl SceneGpu {
                 continue;
             }
             let mut color = wire.color();
-            if highlight_entity == Some(id) {
+            // s-736: Grab aim highlights ObjectRoot; MeshRenderer draw is often a descendant.
+            let highlighted =
+                highlight_entity.is_some_and(|h| self.shared.grab_highlight_matches_drawn(h, id));
+            if highlighted {
                 color = [
                     (color[0] * 0.35 + 0.65).min(1.0),
                     (color[1] * 0.35 + 0.65).min(1.0),

@@ -573,20 +573,19 @@ fn mask_locomotion_sticks(
     out
 }
 
-/// Builds [`HeldGrabState`] from a world-space ray hit and the displayed grabbable poses.
+/// Builds [`HeldGrabState`] from a world-space ray hit and the Grab **move-target** pose.
+///
+/// `move_pose` must be the ObjectRoot / Phase1 owner display pose (not a drawn-descendant
+/// hit pose). s-736 hit AABBs may use `view/render` while prediction attaches to ObjectRoot.
 fn build_held_grab_state(
     hit: BoxHit,
     hand: HandSide,
     world_ray: Ray,
-    grabbable_boxes: &[(u32, EntityPose)],
+    move_pose: Option<EntityPose>,
 ) -> HeldGrabState {
     let distance = clamp_grab_distance(hit.t);
     let hit_world = point_along_ray_clamped(world_ray, distance);
-    let matched_pose = grabbable_boxes
-        .iter()
-        .find(|(id, _)| *id == hit.entity_id)
-        .map(|(_, pose)| *pose);
-    let world_rot = matched_pose
+    let world_rot = move_pose
         .map(|pose| {
             let q = pose.rotation();
             if q.is_finite() && q.length_squared() > 1e-8 {
@@ -596,7 +595,7 @@ fn build_held_grab_state(
             }
         })
         .unwrap_or(Quat::IDENTITY);
-    let local_anchor = matched_pose
+    let local_anchor = move_pose
         .map(|pose| {
             let center = Vec3::new(pose.x, pose.y, pose.z);
             let rotated = world_rot.inverse() * (hit_world - center);
@@ -625,10 +624,10 @@ fn build_held_grab_state(
             }
         })
         .unwrap_or(Vec3::ZERO);
-    let start_xyz = matched_pose
+    let start_xyz = move_pose
         .map(|pose| [pose.x as f64, pose.y as f64, pose.z as f64])
         .unwrap_or([hit_world.x as f64, hit_world.y as f64, hit_world.z as f64]);
-    let scale_f32 = matched_pose
+    let scale_f32 = move_pose
         .map(|pose| {
             let s = pose.scale();
             [s.x, s.y, s.z]
@@ -670,14 +669,17 @@ fn point_along_ray_clamped(ray: Ray, distance: f32) -> Vec3 {
     }
 }
 
-/// Resolves the stage-space locked laser tip on the held entity's current display pose (s-554).
+/// Resolves the stage-space locked laser tip on the held entity's **move-target** pose (s-554).
+///
+/// `move_pose` must be the ObjectRoot / Phase1 owner display (prediction-aware), not a
+/// drawn-descendant hit pose from [`crate::scene::SharedState::grabbable_display_poses`].
 fn grab_anchor_stage_pos(
     held: HeldGrabState,
-    grabbable_boxes: &[(u32, EntityPose)],
+    move_pose: Option<EntityPose>,
     floor_model: Mat4,
     fallback_stage_ray: Ray,
 ) -> Vec3 {
-    if let Some((_, pose)) = grabbable_boxes.iter().find(|(id, _)| *id == held.entity_id) {
+    if let Some(pose) = move_pose {
         let center = Vec3::new(pose.x, pose.y, pose.z);
         let anchor_world = center + pose.rotation() * (held.local_anchor * pose.scale());
         let anchor_stage = floor_model.transform_point3(anchor_world);
@@ -1519,11 +1521,13 @@ impl XrFrameCore {
             ray_hit_grabbable_boxes_with_extents(world_ray, &grabbable_boxes, |id| {
                 box_defs.grab_half_extent(id)
             })
-            .map(|hit| {
-                (
+            .and_then(|hit| {
+                // Prefer ObjectRoot Frame pose; seed from hit when Frame lacks the move target.
+                let move_pose = shared.grab_begin_display_pose(hit.entity_id, &grabbable_boxes)?;
+                Some((
                     hit,
-                    build_held_grab_state(hit, hand, world_ray, &grabbable_boxes),
-                )
+                    build_held_grab_state(hit, hand, world_ray, Some(move_pose)),
+                ))
             })
         };
         let lens_blocks_world =
@@ -2378,7 +2382,12 @@ impl XrFrameCore {
                 }
             } else if let Some(held) = self.held_grab.filter(|h| h.hand == hand) {
                 (
-                    grab_anchor_stage_pos(held, &grabbable_boxes, floor_model, stage_ray),
+                    grab_anchor_stage_pos(
+                        held,
+                        shared.grab_move_display_pose(held.entity_id),
+                        floor_model,
+                        stage_ray,
+                    ),
                     LaserCursorKind::Grab,
                 )
             } else if is_primary {
@@ -3786,7 +3795,7 @@ mod tests {
             entity_id: 11,
             t: 1.75,
         };
-        let held = build_held_grab_state(hit, HandSide::Right, world_ray, &[(11, initial_pose)]);
+        let held = build_held_grab_state(hit, HandSide::Right, world_ray, Some(initial_pose));
         assert!((held.distance - 1.75).abs() < 1e-5);
         assert!((held.local_anchor - Vec3::new(0.0, 0.0, 0.25)).length() < 1e-5);
 
@@ -3805,8 +3814,7 @@ mod tests {
             origin: Vec3::new(0.0, 1.0, 1.0),
             dir: Vec3::X,
         };
-        let locked_stage =
-            grab_anchor_stage_pos(held, &[(11, moved_pose)], floor_model, fallback_ray);
+        let locked_stage = grab_anchor_stage_pos(held, Some(moved_pose), floor_model, fallback_ray);
         let expected_stage = floor_model.transform_point3(Vec3::new(0.8, 1.0, -1.4));
         assert!(
             (locked_stage - expected_stage).length() < 1e-5,

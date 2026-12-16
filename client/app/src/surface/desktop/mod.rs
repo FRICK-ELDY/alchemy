@@ -2157,7 +2157,7 @@ impl App {
                 attach_procedural_box,
                 reparent_child_after_create,
             } => {
-                // s-719 procedural Box: always Empty seed (size/grab from components).
+                // s-736 procedural Box: always Empty `box` seed (size/grab from hierarchy).
                 let (half_extent, flags, primitive_kind) = if attach_procedural_box {
                     (0.0_f32, 0u32, alchemy_protocol::primitive_kind::EMPTY)
                 } else if primitive_kind == alchemy_protocol::primitive_kind::EMPTY {
@@ -2209,7 +2209,7 @@ impl App {
                     primitive_kind,
                     new_entity_id: 0,
                 };
-                // Register Commit hooks before Zenoh put (parent-reparent / +L / s-719 Box).
+                // Register Commit hooks before Zenoh put (parent-reparent / +L / s-736 Box).
                 match (
                     reparent_child_after_create,
                     attach_light,
@@ -2450,12 +2450,11 @@ impl App {
                 let ray = desktop_look_ray(eye, look);
                 let (boxes, defs) = self.grabbable_boxes();
                 if let Some(hit) = pick_grabbable_desktop(ray, &boxes, &defs) {
-                    // Same `boxes` as pick — missing id is a logic bug; do not invent origin attach.
-                    let Some((_, display)) =
-                        boxes.iter().find(|(id, _)| *id == hit.entity_id).copied()
+                    // Prefer ObjectRoot Frame pose; if missing (Empty upsert gap), seed from hit.
+                    let Some(display) = self.shared.grab_begin_display_pose(hit.entity_id, &boxes)
                     else {
                         log::warn!(
-                            "desktop grab: pick entity={} missing from display pose list",
+                            "desktop grab: pick entity={} missing move-target and hit pose",
                             hit.entity_id
                         );
                         return;

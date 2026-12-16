@@ -124,16 +124,17 @@ pub enum InspectorAction {
         field_id: u32,
         value: PropValue,
     },
-    /// Create a new Empty / Primitive (Sphere / Light) or procedural Box macro (S13 / s-719).
+    /// Create a new Empty / Primitive (Sphere / Light) or procedural Box macro (S13 / s-736).
     /// When `reparent_child_after_create` is set (s-717 parent create), Commit hooks
     /// Reparent that child under the new entity (failure → orphan Despawn cleanup).
-    /// `attach_procedural_box` (s-719): Create Empty → wait host `new_entity_id` → Attach 6 Kind.
+    /// `attach_procedural_box` (s-736): Create Empty `box` → host-ID chain for
+    /// assets/view/mesh/material/render + Kind Attach + MeshRenderer explicit refs.
     CreateNode {
         parent_entity_id: u32,
         name: String,
         primitive_kind: u32,
         attach_light: bool,
-        /// s-719: after Create Commit, Attach ObjectRoot…BoxCollider (not same Proposal).
+        /// s-736: after Create Commit, run assets/view hierarchy macro (not same Proposal).
         attach_procedural_box: bool,
         reparent_child_after_create: Option<u32>,
     },
@@ -1176,7 +1177,7 @@ impl SpatialLensState {
                 );
             }
             INSPECT_ACTION_CREATE_BOX => {
-                // s-719: Empty + 6 Kind macro (host new_entity_id → Attach). Not BOX primitive.
+                // s-736: Empty `box` + assets/view hierarchy macro (host-ID chain). Not BOX primitive.
                 self.hierarchy_root_open = true;
                 self.reparent_pending_child = None;
                 self.ref_bind_pending = None;
@@ -1184,7 +1185,7 @@ impl SpatialLensState {
                     true,
                     Some(InspectorAction::CreateNode {
                         parent_entity_id: selected_entity.unwrap_or(0),
-                        name: "Box".to_string(),
+                        name: "box".to_string(),
                         primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
                         attach_light: false,
                         attach_procedural_box: true,
