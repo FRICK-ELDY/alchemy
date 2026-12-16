@@ -92,7 +92,7 @@ pub use scene_store::{
     export_subtree_prefab_document, fold_edit_ops_chain, fold_op_chain, fold_op_chain_hash,
     fold_op_chain_into, is_trash_entity_id, lookup_field_spec, prop_value_from_spawn_proto,
     prop_value_to_spawn_proto, remap_prop_value, remap_subtree_prefab,
-    remap_subtree_with_fixed_map, resolve_same_entity_component_ref,
+    remap_subtree_with_fixed_map, resolve_component_ref, resolve_same_entity_component_ref,
     subtree_prefab_from_edit_spawn_prefab, uniform_half_extent, ApplyOutcome, ComponentCategory,
     ComponentId, ComponentKind, ComponentRecord, ComponentSpec, CrdtOp, DuplicateIdRemap,
     DuplicatePlan, EntityId, ExternalRefPolicy, FieldSpec, FieldValueKind, OpTimestamp,

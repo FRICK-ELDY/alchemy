@@ -1,7 +1,7 @@
 ---
 id: s-733
 slug: cross-entity-component-ref
-status: planned
+status: done
 area: [shared-sim, client, host]
 surface: [desktop, vr]
 depends_on: [s-715]
@@ -27,10 +27,10 @@ depends_on: [s-715]
 
 ## 完了条件
 
-- [ ] `resolve_*`（または後継 API）がクロス Entity 明示 Ref を解決する単体テスト
-- [ ] 明示 Ref の欠落・disabled・wrong kind・detached は fail-closed（未解決＝非描画）
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
-- [ ] 本スライス PR では `architecture/current` を更新しない（確定は [s-738](s-738-slot-hierarchy-e2e-architecture.md)）
+- [x] `resolve_*`（または後継 API）がクロス Entity 明示 Ref を解決する単体テスト
+- [x] 明示 Ref の欠落・disabled・wrong kind・detached は fail-closed（未解決＝非描画）
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] 本スライス PR では `architecture/current` を更新しない（確定は [s-738](s-738-slot-hierarchy-e2e-architecture.md)）
 
 ## 主変更境界
 
