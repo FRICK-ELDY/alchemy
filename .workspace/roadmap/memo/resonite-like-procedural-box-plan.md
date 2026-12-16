@@ -5,7 +5,7 @@
 * **設計図**: [`resonite-like-procedural-box-design.md`](resonite-like-procedural-box-design.md)
 * **第2波**: [`resonite-like-slot-hierarchy-plan.md`](resonite-like-slot-hierarchy-plan.md)（資産 Slot・明示 Ref・旧経路分解 · [#733](https://github.com/FRICK-ELDY/alchemy/issues/733)–[#738](https://github.com/FRICK-ELDY/alchemy/issues/738)）
 * **親本線**: [`../feel_edit_experience.md`](../feel_edit_experience.md) · [`inspector-scene-store-sim-arena.md`](inspector-scene-store-sim-arena.md) · [`co-creation-platform-next-gaps.md`](co-creation-platform-next-gaps.md)（S12 形状 SSoT）
-* **状態**: Phase1 W0–W5 着陸（[#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#719](https://github.com/FRICK-ELDY/alchemy/issues/719)／[#728](https://github.com/FRICK-ELDY/alchemy/issues/728)）。任意 [#720](https://github.com/FRICK-ELDY/alchemy/issues/720)／[#729](https://github.com/FRICK-ELDY/alchemy/issues/729)。創作自由度の本線は **第2波** へ
+* **状態**: Phase1 W0–W5 着陸（[#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#719](https://github.com/FRICK-ELDY/alchemy/issues/719)／[#728](https://github.com/FRICK-ELDY/alchemy/issues/728)）。任意 [#720](https://github.com/FRICK-ELDY/alchemy/issues/720)／[#729](https://github.com/FRICK-ELDY/alchemy/issues/729)。第2波（s-733–s-738）**着陸済み**
 * **参考**: [Resonite Components](https://wiki.resonite.com/Category:Components/ja) · [Dev Tool](https://wiki.resonite.com/Dev_Tool)
 
 ---
@@ -146,9 +146,9 @@ Context ルート Empty；Inspector 子／親。親は 2 Commit＋Reparent 失�
 2. ~~**s-728**（Live Grab／host Cuboid 昇格）~~
 3. ~~**s-719**（Create Box を正道マクロに）~~
 4. s-729（任意・物理 SSoT 深化）／s-720（任意・Dev Tool 移譲）
-5. **創作本線の次**: [第2波計画](resonite-like-slot-hierarchy-plan.md)（s-733 → … → s-738）
+5. **創作本線の第2波**: [第2波計画](resonite-like-slot-hierarchy-plan.md)（s-733–s-738）**着陸済み** — Feel／architecture は [s-738](../slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md)
 
-並行可能: s-720 ∥ s-729；第2波 W11 と s-729。
+並行可能: s-720 ∥ s-729（第2波 W11／s-737 は完了済み）。
 ---
 
 ## 6. 発行済みスライス（1 PR ≈ 1 スライス）
@@ -173,7 +173,7 @@ PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-f
 
 | リスク | 緩和 |
 |:---|:---|
-| `Material` と `MeshRenderer` 二重化で旧ワールドが消える | W1 で互換フォールバックを残し、s-718 後は削除 deferred |
+| `Material` と `MeshRenderer` 二重化で旧ワールドが消える | W1 で互換フォールバックを残し、W11／[s-737](../slices/world-editing/s-737-procedural-box-legacy-path-removal.md) で Material-only 描画を **removed** |
 | Live で見えるが掴めない | **W4.5（s-728）** で host_loop 昇格を固定してから W5 |
 | マクロ置換が先走ると旧 shortcut が壊れる | s-719 は **depends_on: s-728** |
 | 親作成が 2 Commit のため途中失敗で中途半端 | 失敗時 Undo。原子化は SpawnPrefab 式 remap の別スライス |
@@ -190,7 +190,7 @@ PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-f
 - ProtoFlux / 実行可能ユーザーコード
 - Resonite 全コンポーネント・Hidden・プラグイン
 - BakeMesh、複数 Material スロット
-- **完全な資産 Slot 分離・明示 Ref 必須・ObjectRoot 内 Grab** → Phase1 では非保証。**第2波で保証対象へ移行**（[第2波計画](resonite-like-slot-hierarchy-plan.md)）
+- ~~**完全な資産 Slot 分離・明示 Ref 必須・ObjectRoot 内 Grab**~~ → Phase1 では非保証だったが、**第2波（s-733–s-738）で保証へ移行済み**（[第2波計画](resonite-like-slot-hierarchy-plan.md)）
 - Dev Tool への Create 移譲（W6 まで非保証）
 - 親作成の同一 Proposal 原子バッチ（ホスト採番 ID 制約）
 - Room Save／再シード後の永続復元（S12）
@@ -207,6 +207,6 @@ PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-f
 2. ~~W0–W5（s-719）／W4.5（s-728）~~ 済み
 3. ~~W4.5 / W5.5 切り分け~~（[#728](https://github.com/FRICK-ELDY/alchemy/issues/728)／[#729](https://github.com/FRICK-ELDY/alchemy/issues/729)）
 4. s-729／s-720 は任意のまま
-5. **創作本線の次実装**: [第2波](resonite-like-slot-hierarchy-plan.md) **s-733 起手**
+5. **創作本線の第2波**: [第2波](resonite-like-slot-hierarchy-plan.md) **s-733–s-738 着陸済み**（残ギャップは第2波計画 §8）
 
 ← [設計図](resonite-like-procedural-box-design.md) · [第2波計画](resonite-like-slot-hierarchy-plan.md) · [Feel/Edit](../feel_edit_experience.md)
