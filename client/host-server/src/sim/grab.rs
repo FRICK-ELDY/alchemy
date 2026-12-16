@@ -111,7 +111,7 @@ impl PhysicsWorld {
             return;
         }
         let Some(index) = self.entity_index(entity_id) else {
-            let in_boxes = self.boxes.entity_ids.iter().any(|&id| id == entity_id);
+            let in_boxes = self.boxes.entity_ids.contains(&entity_id);
             let is_empty = self.empty_nodes.contains(&entity_id);
             log::warn!(
                 "grab start refused: slot={slot} entity={entity_id} not grabbable Cuboid \
