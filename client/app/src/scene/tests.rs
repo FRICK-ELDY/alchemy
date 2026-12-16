@@ -1086,7 +1086,7 @@ mod refresh_aead_tests {
             MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
         };
 
-        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_RETENTION, "deferred");
+        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_RETENTION, "removed");
 
         let mut host_store = SceneStore::new();
         assert!(host_store.seed_node(42, None));
@@ -1403,11 +1403,17 @@ mod refresh_aead_tests {
         assert!((inherited.z - (-2.0)).abs() < 1e-4);
     }
 
+    /// s-737: Material-only + node HALF_EXTENT / FLAGS must not project draw or legacy Grab.
     #[test]
-    fn s715_material_only_fallback_still_projects_half_extent() {
+    fn s737_material_only_no_longer_projects_half_extent() {
         use super::{project_render_defs_from_scene_store, BoxDefs};
-        use alchemy_protocol::edit_field_id;
-        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+        use alchemy_protocol::{edit_field_id, SCENE_FLAG_GRABBABLE};
+        use alchemy_shared_sim::{
+            ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore,
+            MATERIAL_ONLY_DRAW_FALLBACK_RETENTION,
+        };
+
+        assert_eq!(MATERIAL_ONLY_DRAW_FALLBACK_RETENTION, "removed");
 
         let mut store = SceneStore::new();
         assert!(store.seed_node(7, None));
@@ -1427,11 +1433,160 @@ mod refresh_aead_tests {
                 value: PropValue::F32(0.33),
             })
             .is_success());
+        assert!(store
+            .apply_sparse(CrdtOp::SetProperty {
+                ts: OpTimestamp::new(3, 0),
+                node: 7,
+                prop_key: edit_field_id::FLAGS,
+                value: PropValue::U32(SCENE_FLAG_GRABBABLE),
+            })
+            .is_success());
+
+        let mut box_defs = BoxDefs::default();
+        // Seed a stale Manifest-style entry; projection must clear it for Material-only.
+        box_defs.half_extents.insert(7, 0.33);
+        box_defs.grabbable.insert(7);
+        let mut scene_meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&store, &mut box_defs, &mut scene_meshes);
+        assert!(
+            !box_defs.half_extents.contains_key(&7),
+            "Material-only HALF_EXTENT fallback removed"
+        );
+        assert!(
+            !box_defs.grabbable.contains(&7),
+            "FLAGS must not restore legacy Grab on Material authoring path"
+        );
+    }
+
+    /// s-737: ObjectRoot / BoxMesh / Grabbable alone + FLAGS must not restore legacy Grab
+    /// (draw may still use node HALF_EXTENT — draw gate is Material/MeshRenderer only).
+    #[test]
+    fn s737_component_authoring_kinds_suppress_legacy_flags_grab() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_protocol::{edit_field_id, SCENE_FLAG_GRABBABLE};
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+        for (eid, kind) in [
+            (20u32, ComponentKind::ObjectRoot),
+            (21, ComponentKind::BoxMesh),
+            (22, ComponentKind::Grabbable),
+            (23, ComponentKind::BoxCollider),
+        ] {
+            let mut store = SceneStore::new();
+            assert!(store.seed_node(eid, None));
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(1, 0),
+                    component_id: 1,
+                    owner: eid,
+                    kind,
+                })
+                .is_success());
+            assert!(store
+                .apply_sparse(CrdtOp::SetProperty {
+                    ts: OpTimestamp::new(2, 0),
+                    node: eid,
+                    prop_key: edit_field_id::HALF_EXTENT,
+                    value: PropValue::F32(0.4),
+                })
+                .is_success());
+            assert!(store
+                .apply_sparse(CrdtOp::SetProperty {
+                    ts: OpTimestamp::new(3, 0),
+                    node: eid,
+                    prop_key: edit_field_id::FLAGS,
+                    value: PropValue::U32(SCENE_FLAG_GRABBABLE),
+                })
+                .is_success());
+
+            let mut box_defs = BoxDefs::default();
+            let mut scene_meshes = Vec::new();
+            let _ = project_render_defs_from_scene_store(&store, &mut box_defs, &mut scene_meshes);
+            assert!(
+                !box_defs.grabbable.contains(&eid),
+                "{kind:?}: FLAGS must not restore legacy Grab on component authoring"
+            );
+            // Draw gate is Material/MeshRenderer only — HALF_EXTENT may still project.
+            assert_eq!(box_defs.half_extents.get(&eid), Some(&0.4));
+        }
+    }
+
+    /// s-737: hierarchy path projects draw/Grab without node HALF_EXTENT or FLAGS.
+    #[test]
+    fn s737_hierarchy_projects_without_node_half_extent_or_flags() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, SceneStore};
+
+        let mut store = SceneStore::new();
+        let (box_e, assets, view, mesh, material, render) = (100u32, 101, 102, 103, 104, 105);
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 0),
+                node: box_e,
+                parent: None,
+            })
+            .is_success());
+        for (eid, parent, lamport) in [
+            (assets, box_e, 2u64),
+            (view, box_e, 3),
+            (mesh, assets, 4),
+            (material, assets, 5),
+            (render, view, 6),
+        ] {
+            assert!(store
+                .apply(CrdtOp::SpawnNode {
+                    ts: OpTimestamp::new(lamport, 0),
+                    node: eid,
+                    parent: Some(parent),
+                })
+                .is_success());
+        }
+        for (cid, owner, kind) in [
+            (1u64, box_e, ComponentKind::ObjectRoot),
+            (2, box_e, ComponentKind::Grabbable),
+            (3, mesh, ComponentKind::BoxMesh),
+            (4, material, ComponentKind::Material),
+            (5, render, ComponentKind::MeshRenderer),
+            (6, render, ComponentKind::BoxCollider),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(cid + 10, 0),
+                    component_id: cid,
+                    owner,
+                    kind,
+                })
+                .is_success());
+        }
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(30, 0),
+                component_id: 5,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(3),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(31, 0),
+                component_id: 5,
+                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
+                value: PropValue::ComponentRef(4),
+            })
+            .is_success());
+
+        assert!(store.node_half_extent(box_e).is_none());
+        assert!(store.node_half_extent(render).is_none());
 
         let mut box_defs = BoxDefs::default();
         let mut scene_meshes = Vec::new();
         let _ = project_render_defs_from_scene_store(&store, &mut box_defs, &mut scene_meshes);
-        assert_eq!(box_defs.half_extents.get(&7), Some(&0.33));
+        assert!(box_defs.grabbable.contains(&box_e));
+        assert!(!box_defs.grabbable.contains(&render));
+        assert!(!box_defs.half_extents.contains_key(&box_e));
+        assert_eq!(box_defs.half_extents.get(&render), Some(&0.5));
+        assert_eq!(box_defs.grab_half_extent(box_e), 0.5);
     }
 
     #[test]

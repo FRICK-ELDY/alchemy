@@ -1,7 +1,7 @@
 ---
 id: s-737
 slug: procedural-box-legacy-path-removal
-status: planned
+status: in_progress
 area: [shared-sim, client, host]
 surface: [desktop, vr]
 depends_on: [s-736]
@@ -27,10 +27,10 @@ depends_on: [s-736]
 
 ## 完了条件
 
-- [ ] `entity_material_only_fallback_half_extent`（または同等）経路が削除／常時 `None` でテスト固定
-- [ ] 新 +B／階層経路がフォールバック無しで描画・Grab するテスト
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
-- [ ] architecture への反映は [s-738](s-738-slot-hierarchy-e2e-architecture.md) と同一または先行 PR で整合
+- [x] `entity_material_only_fallback_half_extent`（または同等）経路が削除／常時 `None` でテスト固定
+- [x] 新 +B／階層経路がフォールバック無しで描画・Grab するテスト
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] architecture への反映は [s-738](s-738-slot-hierarchy-e2e-architecture.md) と同一または先行 PR で整合
 
 ## 主変更境界
 

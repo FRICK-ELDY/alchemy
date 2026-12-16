@@ -32,7 +32,10 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Default)]
 pub struct BoxDefs {
     pub grabbable: HashSet<u32>,
-    /// Procedural **draw** half-extents (MeshRenderer / Material-only / primitive).
+    /// Procedural **draw** half-extents: MeshRenderer projection, or node
+    /// `HALF_EXTENT` when Material／MeshRenderer are not enabled (Manifest /
+    /// primitive, and intermediate kinds like BoxMesh-only). Material-only
+    /// draw from `HALF_EXTENT` was removed in s-737.
     pub half_extents: HashMap<u32, f32>,
     /// Grab / client-hit half-extents when the move target lacks draw projection
     /// (s-735 ObjectRoot; Size from subtree BoxCollider). Prefer over
@@ -3414,15 +3417,20 @@ struct GpuWorldMesh {
     has_source_base_color: bool,
 }
 
-/// Merge sparse SceneStore shape/mesh/grab definitions into box_defs and scene_meshes (S12 / s-715 / s-735).
+/// Merge sparse SceneStore shape/mesh/grab definitions into box_defs and scene_meshes
+/// (S12 / s-715 / s-735 / s-737).
 ///
 /// Priority: valid 64-hex `BLAKE3` mesh wins over procedural box. Procedural draw uses
-/// MeshRenderer + resolved BoxMesh/Material; Material-only `HALF_EXTENT` remains a
-/// deferred compatibility fallback ([`alchemy_shared_sim::MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`]).
+/// MeshRenderer + resolved BoxMesh/Material. Material-only `HALF_EXTENT` draw is
+/// **removed** ([`alchemy_shared_sim::MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`] = `"removed"`).
+/// Manifest / primitive nodes without enabled Material or MeshRenderer may still
+/// project node `HALF_EXTENT` (draw gate is narrower than Grab FLAGS gate; s-737
+/// only removes Material-only draw).
 /// Grab: ObjectRoot-subtree (or Phase1 same-entity) Grabbable + BoxCollider; hit Size from
 /// BoxCollider via [`alchemy_shared_sim::entity_grab_hit_half_extent`] (kept out of draw map
-/// so ObjectRoot is not double-drawn). Legacy `SCENE_FLAG_GRABBABLE` on HALF_EXTENT nodes
-/// remains for primitive / Material-only paths.
+/// so ObjectRoot is not double-drawn). Legacy `SCENE_FLAG_GRABBABLE` is suppressed when any
+/// of Material / MeshRenderer / BoxMesh / BoxCollider / ObjectRoot / Grabbable is enabled
+/// (component authoring path; FLAGS are not Grab SSoT there).
 /// When `store` is non-empty, trashed / missing entities are removed from both projections.
 /// Returns the first live mesh entity id if any.
 pub(crate) fn project_render_defs_from_scene_store(
@@ -3472,22 +3480,38 @@ pub(crate) fn project_render_defs_from_scene_store(
         }
 
         // Canonical grab: ObjectRoot subtree (or Phase1 same-entity) Grabbable + BoxCollider.
-        // Legacy FLAGS only for primitive / Material-only HALF_EXTENT nodes (never MeshRenderer).
+        // Legacy FLAGS only when none of the procedural-box authoring kinds below are
+        // enabled (wider than the Material/MeshRenderer draw gate; s-737).
         let component_grab = alchemy_shared_sim::entity_component_grabbable(store, eid);
-        let on_mesh_renderer_path = alchemy_shared_sim::entity_has_enabled_kind(
+        let on_component_authoring = alchemy_shared_sim::entity_has_enabled_kind(
             store,
             eid,
             alchemy_shared_sim::ComponentKind::MeshRenderer,
+        ) || alchemy_shared_sim::entity_has_enabled_kind(
+            store,
+            eid,
+            alchemy_shared_sim::ComponentKind::Material,
+        ) || alchemy_shared_sim::entity_has_enabled_kind(
+            store,
+            eid,
+            alchemy_shared_sim::ComponentKind::BoxCollider,
+        ) || alchemy_shared_sim::entity_has_enabled_kind(
+            store,
+            eid,
+            alchemy_shared_sim::ComponentKind::BoxMesh,
+        ) || alchemy_shared_sim::entity_has_enabled_kind(
+            store,
+            eid,
+            alchemy_shared_sim::ComponentKind::ObjectRoot,
+        ) || alchemy_shared_sim::entity_has_enabled_kind(
+            store,
+            eid,
+            alchemy_shared_sim::ComponentKind::Grabbable,
         );
         let legacy_grab = !component_grab
-            && !on_mesh_renderer_path
+            && !on_component_authoring
             && box_defs.half_extents.contains_key(&eid)
-            && alchemy_protocol::scene_entry_grabbable(store.node_flags(eid))
-            && !alchemy_shared_sim::entity_has_enabled_kind(
-                store,
-                eid,
-                alchemy_shared_sim::ComponentKind::BoxCollider,
-            );
+            && alchemy_protocol::scene_entry_grabbable(store.node_flags(eid));
         if component_grab || legacy_grab {
             box_defs.grabbable.insert(eid);
         } else {
