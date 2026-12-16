@@ -105,16 +105,31 @@ impl PhysicsWorld {
             return;
         }
         if !allow_start {
+            log::warn!(
+                "grab start refused: slot={slot} entity={entity_id} SoftLease/allow_start=false"
+            );
             return;
         }
         let Some(index) = self.entity_index(entity_id) else {
+            let in_boxes = self.boxes.entity_ids.iter().any(|&id| id == entity_id);
+            let is_empty = self.empty_nodes.contains(&entity_id);
+            log::warn!(
+                "grab start refused: slot={slot} entity={entity_id} not grabbable Cuboid \
+                 (in_boxes={in_boxes} empty={is_empty} boxes={})",
+                self.boxes.entity_ids.len()
+            );
             return;
         };
         if self.box_held_by_other(slot, index) {
+            log::warn!("grab start refused: slot={slot} entity={entity_id} held by another slot");
             return;
         }
         let (tx, ty, tz) = self.box_pose(index).0;
         if !crate::finite::within_grab_start_distance((ux, uy, uz), (tx, ty, tz)) {
+            log::warn!(
+                "grab start refused: slot={slot} entity={entity_id} too far \
+                 user=({ux:.2},{uy:.2},{uz:.2}) box=({tx:.2},{ty:.2},{tz:.2})"
+            );
             return;
         }
         let raw = [tx - ax, ty - ay, tz - az];
@@ -122,6 +137,9 @@ impl PhysicsWorld {
         let held_id = self.boxes.entity_ids[index];
         let holder = Self::user_root_entity_id(slot);
         if self.slots.attach_held(holder, held_id).is_err() {
+            log::warn!(
+                "grab start refused: slot={slot} entity={held_id} SlotGraph attach_held failed"
+            );
             return;
         }
         self.grabs[slot] = Some(ActiveGrab {

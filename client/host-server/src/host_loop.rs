@@ -1128,6 +1128,18 @@ impl HostLoop {
                 };
                 let actor_id = alchemy_shared_sim::actor_id_from_sub(sub);
                 let prev_held = self.physics.grab_entity_id(slot);
+                // s-736: +B ObjectRoot may still be Empty until Collider attach sync — promote now
+                // so Intent GRAB is not silently dropped (client then Snap/host-reject).
+                if overlay.grab
+                    && prev_held.is_none()
+                    && overlay.grab_entity_id != 0
+                    && self
+                        .physics
+                        .entity_index_for_grab_diag(overlay.grab_entity_id)
+                        .is_none()
+                {
+                    self.physics.sync_procedural_box_projection(led.store());
+                }
                 let allow_start = if overlay.grab
                     && prev_held.is_none()
                     && overlay.grab_entity_id != 0

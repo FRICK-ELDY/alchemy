@@ -576,6 +576,8 @@ impl PhysicsWorld {
                 return Err(err);
             }
         }
+        // Empty hierarchy slots must hit the dirty wire (s-736 ObjectRoot Frame gap).
+        self.world.curr.mark_dirty(handle.row_id);
         self.publish_dirty = true;
         Ok(())
     }
@@ -1396,6 +1398,11 @@ impl PhysicsWorld {
     }
 
     fn entity_index(&self, entity_id: u32) -> Option<usize> {
+        self.entity_index_for_grab_diag(entity_id)
+    }
+
+    /// Public for host_loop pre-grab promote (s-736); same filter as Grab start.
+    pub fn entity_index_for_grab_diag(&self, entity_id: u32) -> Option<usize> {
         self.boxes
             .entity_ids
             .iter()
