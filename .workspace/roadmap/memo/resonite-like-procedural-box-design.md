@@ -1,9 +1,9 @@
 # Alchemy メモ — Resonite 風プロシージャル Box 創作：設計図
 
-* **種別**: `memo/` 設計提案（保証・完了条件の正本は [`../slices/world-editing/s-714`](../slices/world-editing/s-714-procedural-box-component-registry.md)–[`s-720`](../slices/world-editing/s-720-dev-tool-create-entity.md)）
-* **日付**: 2026-12-15
-* **関連**: [`resonite-like-procedural-box-plan.md`](resonite-like-procedural-box-plan.md)（実施計画 · [#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#720](https://github.com/FRICK-ELDY/alchemy/issues/720)） · [`inspector-scene-store-sim-arena.md`](inspector-scene-store-sim-arena.md) · [`../scene_store_sim_arena.md`](../scene_store_sim_arena.md) · [`../feel_edit_experience.md`](../feel_edit_experience.md) · [`desktop-vr-controls-slice-plan.md`](desktop-vr-controls-slice-plan.md)（s-701 Dev Tool） · [Resonite Components](https://wiki.resonite.com/Category:Components/ja)
-* **目的**: Resonite 相当の「空エンティティ → コンポーネント積み上げ → プロシージャル Box が掴めて見える」最小創作ループを、既存の Scene Store × Sim Arena × Spatial Lens 契約を壊さずに定義する。
+* **種別**: `memo/` 設計提案（保証・完了条件の正本は Phase1 [`../slices/world-editing/s-714`](../slices/world-editing/s-714-procedural-box-component-registry.md)–[`s-720`](../slices/world-editing/s-720-dev-tool-create-entity.md)／第2波は [`resonite-like-slot-hierarchy-plan.md`](resonite-like-slot-hierarchy-plan.md)）
+* **日付**: 2026-12-15（追記 2026-12-16: 第2波 — 資産 Slot 分離・明示 Ref・ObjectRoot 内 Grab）
+* **関連**: [`resonite-like-procedural-box-plan.md`](resonite-like-procedural-box-plan.md)（Phase1 · [#714](https://github.com/FRICK-ELDY/alchemy/issues/714)–[#720](https://github.com/FRICK-ELDY/alchemy/issues/720)） · [`resonite-like-slot-hierarchy-plan.md`](resonite-like-slot-hierarchy-plan.md)（第2波 · [#733](https://github.com/FRICK-ELDY/alchemy/issues/733)–[#738](https://github.com/FRICK-ELDY/alchemy/issues/738)） · [`inspector-scene-store-sim-arena.md`](inspector-scene-store-sim-arena.md) · [`../scene_store_sim_arena.md`](../scene_store_sim_arena.md) · [`../feel_edit_experience.md`](../feel_edit_experience.md) · [`desktop-vr-controls-slice-plan.md`](desktop-vr-controls-slice-plan.md)（s-701 Dev Tool） · [Resonite Components](https://wiki.resonite.com/Category:Components/ja)
+* **目的**: Resonite 相当の「空エンティティ → コンポーネント積み上げ → プロシージャル Box が掴めて見える」創作ループを、Scene Store × Sim Arena × Spatial Lens 契約の上で定義する。Phase1 で同一 Entity MVP を着陸させ、第2波で資産 Slot 分離と明示参照へ寄せる。
 
 ---
 
@@ -14,19 +14,19 @@
 1. Context（将来は Dev Tool）から **ルート階層に空エンティティ**を作る
 2. Inspector 右ペインで **子エンティティ**／**親エンティティ**を作る
 3. 右ペイン下部の **コンポーネントを追加**から、Resonite 風カテゴリ一覧を開き、必要コンポーネントを Attach する
-4. 次のセットを付けたルートが、見た目付き・掴めるプロシージャル Box になる
+4. 資産を子 Slot に置き、`MeshRenderer` が明示参照で結んだルートが、見た目付き・掴めるプロシージャル Box になる
 
 | Resonite コンポーネント | 役割（本設計での保証） | Alchemy 側の置き場 |
 |:---|:---|:---|
 | [ObjectRoot](https://wiki.resonite.com/Component:ObjectRoot) | 「この Slot 以下が 1 オブジェクト」のマーク。Inspector の「オブジェクトルートへ」等の基準 | Ring 1 `ComponentKind::ObjectRoot`（マーカー。フィールドほぼ無し） |
-| [Grabbable](https://wiki.resonite.com/Component:Grabbable) | Collider がある Slot を掴める | Ring 1 + Ring 2 `COMP_GRABBABLE` サマリ |
-| [BoxMesh](https://wiki.resonite.com/Component:BoxMesh) | プロシージャル立方体メッシュ資産を生成 | Ring 1（Size 等）→ クライアント／host がメッシュ資産ビューを解決 |
-| [PBS_Metallic](https://wiki.resonite.com/Component:PBS_Metallic) | Metallic-Roughness 系マテリアル | 既存 `Material` を **PBS Metallic 相当として再ラベル／分割**（MVP は現行 PBS フィールドサブセット） |
-| [MeshRenderer](https://wiki.resonite.com/Component:MeshRenderer) | Mesh 参照 + Material 参照で描画 | Ring 1 + Ring 2 `COMP_MESH_RENDER` |
-| [BoxCollider](https://wiki.resonite.com/Component:BoxCollider) | 箱当たり | Ring 1 + Ring 2 `COMP_COLLIDER` |
+| [Grabbable](https://wiki.resonite.com/Component:Grabbable) | 同一 ObjectRoot 配下に Collider があれば掴める | Ring 1 + Ring 2 `COMP_GRABBABLE` サマリ |
+| [BoxMesh](https://wiki.resonite.com/Component:BoxMesh) | プロシージャル立方体メッシュ資産を生成 | Ring 1（Size 等）→ クライアント／host がメッシュ資産ビューを解決。子 Slot 配置可 |
+| [PBS_Metallic](https://wiki.resonite.com/Component:PBS_Metallic) | Metallic-Roughness 系マテリアル | 既存 `Material` を **PBS Metallic 相当として再ラベル／分割**（MVP は現行 PBS フィールドサブセット）。子 Slot 配置可 |
+| [MeshRenderer](https://wiki.resonite.com/Component:MeshRenderer) | Mesh 参照 + Material 参照で描画（明示 Ref 必須） | Ring 1 + Ring 2 `COMP_MESH_RENDER` |
+| [BoxCollider](https://wiki.resonite.com/Component:BoxCollider) | 箱当たり | Ring 1 + Ring 2 `COMP_COLLIDER`。MeshRenderer と同 Slot でも、ObjectRoot 配下の別 Slot でも可 |
 
-> **Resonite との差分（意図的）**: Resonite は Mesh／Material を「資産コンポーネント」として Slot に置き、`MeshRenderer` が参照で結ぶ。Alchemy MVP は **同一 Entity 上の ComponentRef／同一 Slot 既定解決**で足りる。アセット Slot 分離・BakeMesh・Material リスト複数は非保証。
-
+> **Phase1（着陸済み）**: 同一 Entity 上の ComponentRef／`0` 暗黙解決で足りる最小ループ。  
+> **第2波（正道へ寄せる）**: Resonite 同様に Mesh／Material を資産 Slot に置き、`MeshRenderer` が明示参照で結ぶ。BakeMesh・Material リスト複数は引き続き非保証。
 ---
 
 ## 2. 非交渉ルール（既存契約との整合）
@@ -45,7 +45,7 @@
 
 ---
 
-## 3. 着陸後スナップショット（s-714〜s-718 · 2026-12-15）
+## 3. 着陸後スナップショット（Phase1 · 2026-12-15／第2波ギャップ 2026-12-16）
 
 *実装前ギャップ表の後継。残ギャップのみ未着手。*
 
@@ -53,10 +53,12 @@
 |:---|:---|:---|
 | `ComponentKind` | ObjectRoot / Grabbable / BoxMesh / MeshRenderer / BoxCollider 追加済み。PBS は `Material` 表示名（discriminant 維持 · s-714） | Resonite 全 Kind・Hidden・プラグイン |
 | SimArena ビット | **s-715:** `COMP_MESH_RENDER` は MeshRenderer 集約のみ（`Material.arena_summary_bit = None`） | — |
-| procedural box | 正道は `BoxMesh`＋`MeshRenderer`（SceneStore）。旧 Material 単独は互換フォールバック（削除 deferred · §5.4 · s-718） | Save／再シード永続（S12） |
+| procedural box | Phase1 正道は同一 Entity に `BoxMesh`＋`MeshRenderer`。旧 Material 単独は互換フォールバック（削除は第2波 W11） | 資産 Slot 分離・明示 Ref（第2波）；Save／再シード永続（S12） |
 | Inspector Attach | カテゴリ付きコンポーネントブラウザ（s-716） | — |
-| CreateNode | Context **New Entity**（ルート）＋ Inspector 子／親作成（s-717）。積み上げ手順は feel / s-718 | Create Box マクロ置換（s-719）；親作成の同一 Proposal 原子化 |
+| CreateNode | Context **New Entity**＋ Inspector 子／親（s-717）。+B は Empty＋6 Kind 同一 Entity（s-719） | +B を assets/view 階層マクロへ（第2波 W10）；親作成の同一 Proposal 原子化 |
 | Context radial | **New Entity** 常設（Live ゲート · s-717） | Dev Tool 移譲（s-720；前提 s-701） |
+| ComponentRef | 同一 Entity のみ。`0`＝暗黙 min ComponentId | クロス Entity 明示 Ref；`0`＝未解決（第2波 W7–W8） |
+| Grab | 同一 Entity に Grabbable＋BoxCollider | ObjectRoot 配下スコープ（第2波 W9） |
 
 ---
 
@@ -72,7 +74,7 @@ MVP で **ブラウザに出すカテゴリ**と、その中の Kind。未実装
 | **Assets** | Assets | `BoxMesh`, **`Material`（=1 維持）** | BoxMesh / **PBS Metallic** | ワイヤ Kind は `Material`。UI だけ PBS Metallic。新 discriminant `PBS_Metallic` は作らない |
 | **Rendering** | Rendering | `MeshRenderer` | MeshRenderer | Mesh / Material 参照 |
 | **Physics** | Physics（Wiki 上 Permissions/Physics 近傍） | `BoxCollider` | BoxCollider | MVP は Box のみ |
-| **Interaction** | Interaction / Tools 近傍 | `Grabbable` | Grabbable | Collider 必須は実行時保証（無いと Grab 無効） |
+| **Interaction** | Interaction / Tools 近傍 | `Grabbable` | Grabbable | 同一 ObjectRoot 配下に有効 Collider が無ければ Grab 無効（第2波） |
 | **Data** | Data | `ObjectRoot` | ObjectRoot | マーカー／メタ。Resonite では Uncategorized 寄りだが「オブジェクト境界」として Data に置く |
 | **World** | World | `Light`（既存） | Light | 既存 Kind をブラウザへ載せるためカテゴリを固定 |
 | **Uncategorized** | Uncategorized | `Logic`（既存） | Logic | 明確な親カテゴリが無いもの |
@@ -116,31 +118,38 @@ pub struct ComponentSpec {
 
 ### 5.1 推奨エンティティ構成（Resonite 学習用の正道）
 
-Resonite ではしばしば **1 Slot に ObjectRoot + Grabbable + Collider + MeshRenderer** を載せ、Mesh／Material 資産は同 Slot または子に置く。Alchemy MVP の推奨:
+**第2波の正道（+B 目標階層）:**
 
 ```text
-[Box] Entity  ← ObjectRoot, Grabbable, BoxCollider, MeshRenderer
-  （同一 Entity 上） BoxMesh, Material（表示名: PBS Metallic）
+box          ← ObjectRoot + Grabbable
+├ assets
+│ ├ mesh     ← BoxMesh
+│ └ material ← Material（表示名: PBS Metallic）
+└ view
+  └ render   ← MeshRenderer + BoxCollider
 ```
 
-または学習しやすさ優先で資産を子に分離（将来）:
-
-```text
-[Box] Entity          ← ObjectRoot, Grabbable, BoxCollider, MeshRenderer
-  └─ [Mesh]           ← BoxMesh
-  └─ [Mat]            ← Material（表示名: PBS Metallic）
-```
-
-**MVP 既定は同一 Entity 載せ**（Create／Attach 手順が短く、参照解決が単純）。子分離は非保証。
-
-### 5.2 参照の解き方（MVP）
-
-| 参照 | MVP 規則 |
+| owner | 役割 |
 |:---|:---|
-| `MeshRenderer.mesh` | `ComponentRef`。未設定（0）時は同一 Entity 上の **attached かつ enabled な `BoxMesh` のうち、`ComponentId` 昇順で最小**を暗黙解決。明示 Ref があればそれを優先（無効・他 Entity なら未解決＝非描画） |
-| `MeshRenderer.material` | 同上規則で同一 Entity 上の **`Material`（表示名 PBS Metallic）** |
-| `Grabbable` | **MVP は同一 Entity 上**に有効 `BoxCollider` が無ければ Grab ヒット対象にしない。祖先 Collider 参照は非保証 |
-| `ObjectRoot` | マーカーのみ。Hierarchy「オブジェクト単位」操作の基準（後続 UI） |
+| `box` | オブジェクト境界。**Grab で動かす Transform の正本**（ObjectRoot + Grabbable）。子孫 Slot は親子 Transform で追随する |
+| `assets/mesh`・`assets/material` | 資産コンポーネントのみ（描画・物理の実行面を持たない） |
+| `view/render` | 描画（MeshRenderer；**描画 half-extent の正本は解決済み BoxMesh.Size**）と当たり形状（BoxCollider；**ヒット／Cuboid Size の正本は BoxCollider.Size**）。host は当たり Size を Collider から読み、**Cuboid／Grab の移動対象 Entity は ObjectRoot（`box`）に結合**する（Collider 載体だけを動かして ObjectRoot を取り残さない） |
+**Phase1 着陸形（互換・学習用の短い積み上げ）** — 第2波完了後も手作業で再現可能だが、+B マクロの出力ではない:
+
+```text
+[Box] Entity  ← ObjectRoot, Grabbable, BoxCollider, MeshRenderer, BoxMesh, Material
+```
+
+### 5.2 参照の解き方（第2波正本）
+
+| 参照 | 規則 |
+|:---|:---|
+| `MeshRenderer.mesh` | 明示 `ComponentRef` 必須。`0`／未設定＝未解決＝**非描画**。解決条件: attached・enabled・Kind=`BoxMesh`（**owner は異なってよい**） |
+| `MeshRenderer.material` | 同上規則で Kind=`Material`（表示名 PBS Metallic） |
+| `Grabbable` | **Grabbable が属する ObjectRoot 部分木**（ObjectRoot 載体自身＋その子孫 Entity）に有効 `BoxCollider` が無ければ Grab ヒット対象にしない。解釈は「ObjectRoot 部分木」で固定（Grabbable 載体の子孫だけ、ではない）。ObjectRoot 外の祖先無制限スキャンは非保証 |
+| `ObjectRoot` | マーカー。オブジェクト境界・Grab スコープの上端・**Grab 移動の Transform owner**。Hierarchy「オブジェクト単位」操作の基準（後続 UI） |
+
+**Phase1 互換メモ（削除対象）:** `0` → 同一 Entity の min enabled ComponentId 暗黙解決、および同一 Entity 限定の Grab。第2波 W8／W9 で廃止。
 
 ### 5.3 フィールド MVP（Resonite から削る）
 
@@ -153,14 +162,15 @@ Resonite ではしばしば **1 Slot に ObjectRoot + Grabbable + Collider + Mes
 | MeshRenderer | Mesh Ref, Material Ref, Enabled | Material リスト複数、ShadowCast 詳細、Submesh split |
 | BoxCollider | **Size (f32x3)＝ローカル半寸法**を Ring 1 正本（`BoxMesh.Size` と同単位。未設定時のみ Entity の Ring 2 Scale を一様スケールとしてフォールバック）。`Size` と Transform Scale の二重駆動はしない | 複合コライダ、トリガー詳細の全オプション |
 
+**Size 二重:** `BoxMesh.Size` と `BoxCollider.Size` は別正本のまま。同期 UI は本設計の非保証。
+
 ### 5.4 形状 SSoT と旧経路（S12 整合）
 
-| 経路 | MVP での扱い |
+| 経路 | 扱い |
 |:---|:---|
-| **正道** | `BoxMesh.Size` → SimPatch / procedural メッシュ。描画は `MeshRenderer` 解決結果 |
+| **正道** | `BoxMesh.Size` → SimPatch / procedural メッシュ。描画は `MeshRenderer`＋明示解決済み mesh/material。物理は `BoxCollider` owner |
 | **読むことを禁止する（正道ノード）** | Manifest 専用 `box_defs`、ノード `HALF_EXTENT` / `PRIMITIVE_KIND` を新作成ノードの形状正本にしない |
-| **互換（削除 deferred）** | 旧ワールドで Material のみ・または primitive shortcut 由来のノードは、W1 でフォールバック描画を残す。s-718 で MeshRenderer 正道を確認済み；**削除は open-ended `deferred`**（定数 `MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`）。新 Attach 経路では使わない |
-
+| **互換（第2波 W11 で削除）** | Material のみ／primitive shortcut 由来の `HALF_EXTENT` フォールバック（定数 `MATERIAL_ONLY_DRAW_FALLBACK_RETENTION`）。Phase1 では deferred；第2波で削除を完了条件にする |
 ---
 
 ## 6. UI 設計図
@@ -213,12 +223,12 @@ flowchart LR
 | **親にエンティティを作成** | 新しい Empty を作り、選択 Entity をその子へ Reparent（選択の旧親が新ノードの親） | **MVP 正本は 2 Commit 連鎖**: (1) `CreateNode` → `EditCommit.new_entity_id` 待ち (2) その ID で `Reparent`。**Reparent 失敗時は Create を自動 Undo 1 段**し孤児 Empty を残さない（手動 Undo 依存にしない）。**同一 `EditProposal` 内の原子バッチは非保証**（`EditCreateNode.new_entity_id` は提案時 0・ホスト採番のため、後続 `Reparent` が同一バッチで新 ID を参照できない。`SpawnPrefab` 式 local remap 拡張は本鎖の外＝要別スライス） |
 | **コンポーネントを追加** | ブラウザを開き、Kind 選択で Attach | `AttachComponent` |
 
-既存の Create Box / Sphere / Light ショートカットは:
+Create Box（+B）:
 
-- **残す場合**: 「クイック作成（非 Resonite 正道）」として別グループに隔離し、本線のコンポーネント積み上げと混同しない
-- **寄せる場合**: Create Box = 上記 6 Kind をバッチ Attach するマクロ（後続スライス）
+- **Phase1（s-719）**: Empty + 6 Kind を同一 Entity に Attach（着陸済み）
+- **第2波（W10）**: §5.1 階層マクロ（assets / view / 明示 Ref）へ置換。手作業のコンポーネントブラウザ経路も同等の階層を組めること
 
-本設計の **最低限完了**はコンポーネントブラウザ経路。クイック Create Box の内部をコンポーネント積みに置換するのは計画書の後続波。
+Sphere 等の他プリミティブマクロは本設計の非保証（別スライス候補）。
 
 ### 6.3 Spatial Lens 制約
 
@@ -243,8 +253,8 @@ flowchart TB
   SS["SceneStore Ring1"]:::store
   Patch["SimPatch bits / procedural params"]:::arena
   Arena["SimArena Ring2"]:::arena
-  Resolve["Mesh/Material 解決<br/>同一 Entity 暗黙 Ref"]:::gpu
-  Draw["GPU draw + Grab hit"]:::gpu
+  Resolve["Mesh/Material 解決<br/>明示 ComponentRef<br/>（クロス Entity 可）"]:::gpu
+  Draw["GPU draw + Grab hit<br/>（ObjectRoot 内）"]:::gpu
 
   UI --> Edit --> Host --> SS
   SS --> Patch --> Arena
@@ -254,11 +264,11 @@ flowchart TB
 ```
 
 1. UI が `InspectorAction` / `ContextItemId` を発火
-2. 既存 `inspector_edit` / bus が署名付き `EditOp` を put
+2. 既存 `inspector_edit` / bus が署名付き `EditOp` を put（階層マクロは Create／Attach／SetField の Commit 連鎖）
 3. Host がレジストリ検証 → `SceneStore` 適用 → `EditCommit`
-4. `BoxMesh` / `BoxCollider` / `Grabbable` / `MeshRenderer` の Attach・Enabled 変化がサマリビットと procedural パラメータへ投影
-5. クライアント描画が `MeshRenderer` + 解決済みメッシュ／PBS でドロー；Grab が Collider+Grabbable を見る
-
+4. `BoxMesh` / `BoxCollider` / `Grabbable` / `MeshRenderer` の Attach・Enabled・Ref 変化がサマリビットと procedural パラメータへ投影
+5. クライアント描画が `MeshRenderer` + **明示解決済み** mesh／PBS でドロー；Grab が同一 ObjectRoot 部分木の Collider+Grabbable を見る
+6. 描画 half-extent は MeshRenderer owner。当たり Size は BoxCollider。**Grab／host Cuboid の移動対象は ObjectRoot**（Size は子孫 Collider から読む）
 ---
 
 ## 8. Kind 導入と既存 `Material` / `COMP_MESH_RENDER` の扱い
@@ -275,8 +285,9 @@ flowchart TB
 | 段階 | `Material` の `arena_summary_bit` | `MeshRenderer` | 描画条件 |
 |:---|:---|:---|:---|
 | **W0（完了）** | 当面 `COMP_MESH_RENDER` のまま（破壊しない） | Kind・FieldSpec・カテゴリのみ。実行投影は切替えない | レジストリのみ |
-| **W1（完了 · s-715）** | **`None`**（Material 単独では MESH_RENDER を立てない） | `Some(COMP_MESH_RENDER)`；投影・描画を Renderer 基準へ切替 | **有効 MeshRenderer + 解決済み mesh/material** のときだけドロー |
-| **互換（削除 deferred）** | — | — | Material のみの旧ノードは **フォールバック描画**（暗黙 MeshRenderer 相当）。新作成・新 Attach 経路では使わない（s-718 で正道確認済み） |
+| **W1（完了 · s-715）** | **`None`**（Material 単独では MESH_RENDER を立てない） | `Some(COMP_MESH_RENDER)`；投影・描画を Renderer 基準へ切替 | **有効 MeshRenderer + 解決済み mesh/material**（Phase1 は `0` 暗黙可） |
+| **第2波 W8** | — | 明示 Ref 必須（`0`＝未解決） | 有効 MeshRenderer + **明示**解決済み mesh/material のみ |
+| **第2波 W11** | — | — | Material-only `HALF_EXTENT` フォールバック **削除** |
 
 二重点灯禁止: 同一 Entity に Material と MeshRenderer が両方あっても、`COMP_MESH_RENDER` は Renderer 側の集約結果のみ。Material の Enabled はマテリアル有効性に使い、サマリビットは動かさない（W1 以降）。
 
@@ -287,12 +298,12 @@ flowchart TB
 | 保証する | 保証しない |
 |:---|:---|
 | Context からルート Empty 作成（後で Dev Tool へ移せる ID 分離） | Dev Tool への移譲実装そのもの（[s-720](../slices/world-editing/s-720-dev-tool-create-entity.md)；前提 [s-701](../slices/world-editing/s-701-dev-tool-tip-open-inspector.md)） |
-| Inspector 右ペインの子作成・親作成（親は 2 Commit） | 同一 Proposal 原子バッチ、複雑な階層ウィザード |
+| Inspector 右ペインの子作成・親作成（親は 2 Commit） | 同一 Proposal 原子バッチ、複雑な階層ウィザード、SpawnPrefab 式 remap |
 | カテゴリ付きコンポーネント追加 UI（レジストリ駆動） | Resonite 全カテゴリ・Hidden・プラグイン |
-| 6 種相当の積み上げでセッション内 Late Join 後も見える・掴める Box | BakeMesh、複数 Material、資産 Slot 分離、Save 永続（S12） |
+| Phase1（着陸済み）: 同一 Entity 6 種積み上げでセッション内 Late Join 後も見える・掴める | BakeMesh、複数 Material、Save 永続（S12） |
+| 第2波（**目標保証** — 各スライス完了後に発効）: 資産 Slot 分離＋明示 ComponentRef＋ObjectRoot 部分木 Grab（移動は ObjectRoot）；+B が §5.1 階層を生成 | ObjectRoot 外の祖先無制限 Collider Grab；BoxMesh/Collider Size 同期 UI；Sphere マクロ；スライス `planned` の間は未保証 |
 | SoftLease / 検疫を通した共同編集 | ProtoFlux、ユーザー任意スクリプト |
-| 単一レジストリへの Kind/Field 追加；W1 で MESH_RENDER サマリを MeshRenderer へ移管 | 新規外部クレート無断追加；祖先 Collider による Grab |
-
+| 単一レジストリへの Kind/Field 追加；W1 で MESH_RENDER サマリを MeshRenderer へ移管 | 新規外部クレート無断追加 |
 ---
 
 ## 10. 関連リンク（Resonite）

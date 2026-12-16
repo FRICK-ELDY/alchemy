@@ -375,12 +375,26 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 
 **プロシージャル Box 積み上げ（手動手順 · [s-718](slices/world-editing/s-718-procedural-box-authoring-e2e.md)）** — 設計正本 [memo/resonite-like-procedural-box-design.md](memo/resonite-like-procedural-box-design.md):
 
+> **有効期限（Phase1）:** 下記手順は同一 Entity＋`ComponentRef(0)` 暗黙解決が有効な間の正本。**[s-734](slices/world-editing/s-734-explicit-mesh-renderer-refs.md) 着陸後**は MeshRenderer に明示 Ref Set が必要。階層正道の手順更新担当は **[s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md)**。
+
 1. Desktop Live セッションで Context → **New Entity**（ルート Empty）
 2. Hierarchy で選択 → Inspector 右ペイン **コンポーネントを追加**
 3. カテゴリから順に Attach: Data/`ObjectRoot` → Interaction/`Grabbable` → Assets/`BoxMesh` → Assets/`PBS Metallic` → Rendering/`MeshRenderer` → Physics/`BoxCollider`
 4. 見える（既定 half-extent `0.5`）・掴める（Desktop は RMB Grab）ことを確認
 
-非保証（s-718）: Room Save／再シード後の永続（S12）、Web Guest パリティ。Live host Grab の穴は [s-728](slices/world-editing/s-728-procedural-box-live-grab-host-sync.md)。Create Box マクロは [s-719](slices/world-editing/s-719-create-box-macro.md)（s-728 後）。自動テストは Create→Attach 6 種→Late Join 投影を SceneStore 操作として固定する。
+Phase1 着陸: Live Grab [s-728](slices/world-editing/s-728-procedural-box-live-grab-host-sync.md)、+B 同一 Entity マクロ [s-719](slices/world-editing/s-719-create-box-macro.md)。非保証（s-718）: Room Save／再シード後の永続（S12）、Web Guest パリティ。
+**第2波（資産 Slot 階層 · 計画 [memo/resonite-like-slot-hierarchy-plan.md](memo/resonite-like-slot-hierarchy-plan.md)）** — [#733](https://github.com/FRICK-ELDY/alchemy/issues/733)–[#738](https://github.com/FRICK-ELDY/alchemy/issues/738):
+
+| スライス | 内容 |
+|:---|:---|
+| [s-733](slices/world-editing/s-733-cross-entity-component-ref.md) | クロス Entity ComponentRef |
+| [s-734](slices/world-editing/s-734-explicit-mesh-renderer-refs.md) | MeshRenderer 明示 Ref 必須 |
+| [s-735](slices/world-editing/s-735-object-root-scoped-grab.md) | ObjectRoot スコープ Grab |
+| [s-736](slices/world-editing/s-736-create-box-slot-hierarchy-macro.md) | +B → assets/view 階層マクロ |
+| [s-737](slices/world-editing/s-737-procedural-box-legacy-path-removal.md) | 旧経路分解 |
+| [s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md) | 階層 E2E + architecture |
+
+目標階層: `box(ObjectRoot+Grabbable)` / `assets/{mesh,material}` / `view/render(MeshRenderer+BoxCollider)`。起手は s-733。
 
 ---
 
@@ -467,3 +481,4 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | 2026-12-14 | [s-695](slices/world-editing/s-695-desktop-rmb-only-grab.md) Desktop Grab = RMB のみ **done** |
 | 2026-12-14 | [s-696](slices/world-editing/s-696-desktop-shift-scroll-item-scale.md) Desktop Shift+scroll アイテム Scale **done** |
 | 2026-12-14 | [s-697](slices/world-editing/s-697-xr-bimanual-grab-scale.md) VR 両手 Grab Scale **done** |
+| 2026-12-16 | Resonite 風 Box **第2波** 計画・スライス発行（[resonite-like-slot-hierarchy-plan.md](memo/resonite-like-slot-hierarchy-plan.md) · [s-733](slices/world-editing/s-733-cross-entity-component-ref.md)–[s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md)） |

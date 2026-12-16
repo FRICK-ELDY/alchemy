@@ -35,4 +35,4 @@ depends_on: [s-728, s-719]
 
 `host-server` sim／Frame flags、`shared-sim` 投影、必要なら Manifest シード互換の境界明示
 
-← [分割計画](../../memo/resonite-like-procedural-box-plan.md) · [s-728](s-728-procedural-box-live-grab-host-sync.md) · [s-719](s-719-create-box-macro.md)
+← [分割計画](../../memo/resonite-like-procedural-box-plan.md) · [第2波 W11](s-737-procedural-box-legacy-path-removal.md)（並行可） · [s-728](s-728-procedural-box-live-grab-host-sync.md) · [s-719](s-719-create-box-macro.md)
