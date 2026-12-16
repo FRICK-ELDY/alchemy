@@ -130,7 +130,8 @@ fn create_commit_new_entity_id(commit: &EditCommit) -> Option<u32> {
     }
 }
 
-/// s-719: after Create Box Commit, Attach 6 Kind using host `new_entity_id` (not same Proposal).
+/// s-719 + s-734: after Create Box Commit, Attach 6 Kind then explicit MeshRenderer refs
+/// (host `new_entity_id`; each put is its own Proposal — non-atomic).
 fn note_pending_procedural_box_attach(
     shared: &SharedState,
     session: &zenoh::Session,
@@ -155,6 +156,9 @@ fn note_pending_procedural_box_attach(
         return;
     };
     let actor = shared.local_actor_id();
+    // Track asset ComponentIds so MeshRenderer can get explicit refs as soon as it Attaches.
+    let mut box_mesh_cid = 0u64;
+    let mut material_cid = 0u64;
     for &kind in crate::spatial_lens::inspector_edit::PROCEDURAL_BOX_ATTACH_KINDS {
         let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(actor);
         if let Err(err) = crate::spatial_lens::inspector_edit::publish_attach_component(
@@ -167,6 +171,44 @@ fn note_pending_procedural_box_attach(
                 kind
             );
             return;
+        }
+        match kind {
+            alchemy_shared_sim::ComponentKind::BoxMesh => box_mesh_cid = cid,
+            alchemy_shared_sim::ComponentKind::Material => material_cid = cid,
+            alchemy_shared_sim::ComponentKind::MeshRenderer => {
+                // s-734: wire refs immediately so a later BoxCollider failure still leaves draw.
+                // Non-atomic vs MeshRenderer Attach Commit (same class as Attach burst).
+                if box_mesh_cid == 0 || material_cid == 0 {
+                    log::warn!(
+                        "procedural-box missing mesh/material ids before MeshRenderer for entity {eid}; skip SetField"
+                    );
+                    continue;
+                }
+                use alchemy_protocol::edit_field_id;
+                use alchemy_shared_sim::PropValue;
+                for (field_id, target) in [
+                    (edit_field_id::MESH_RENDERER_MESH, box_mesh_cid),
+                    (edit_field_id::MESH_RENDERER_MATERIAL, material_cid),
+                ] {
+                    if let Err(err) =
+                        crate::spatial_lens::inspector_edit::publish_set_component_field(
+                            shared,
+                            session,
+                            eid,
+                            cid,
+                            field_id,
+                            PropValue::ComponentRef(target),
+                            Vec::new(),
+                        )
+                    {
+                        log::warn!(
+                            "procedural-box SetField field={field_id} failed for entity {eid}: {err:#}"
+                        );
+                        return;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

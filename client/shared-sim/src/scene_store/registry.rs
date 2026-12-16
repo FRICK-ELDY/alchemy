@@ -823,11 +823,14 @@ pub static BOX_MESH_COMPONENT_SPEC: ComponentSpec = ComponentSpec {
     fields: BOX_MESH_FIELD_SPECS,
 };
 
+/// Mesh／Material FieldSpec defaults use `ComponentRef(0)` as the **unset** sentinel
+/// (s-734). Draw projection treats `0` as unresolved — never as same-entity implicit.
 pub static MESH_RENDERER_FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         field_id: edit_field_id::MESH_RENDERER_MESH,
         label: "Mesh",
         kind: FieldValueKind::ComponentRef,
+        // Unset sentinel (not an implicit same-entity pick).
         default_value: || PropValue::ComponentRef(0),
         validate: validate_component_ref,
         wire_encode: encode_component_ref_prop,
@@ -837,6 +840,7 @@ pub static MESH_RENDERER_FIELD_SPECS: &[FieldSpec] = &[
         field_id: edit_field_id::MESH_RENDERER_MATERIAL,
         label: "Material",
         kind: FieldValueKind::ComponentRef,
+        // Unset sentinel (not an implicit same-entity pick).
         default_value: || PropValue::ComponentRef(0),
         validate: validate_component_ref,
         wire_encode: encode_component_ref_prop,

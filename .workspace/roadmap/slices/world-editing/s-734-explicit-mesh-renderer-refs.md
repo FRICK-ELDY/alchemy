@@ -1,7 +1,7 @@
 ---
 id: s-734
 slug: explicit-mesh-renderer-refs
-status: planned
+status: done
 area: [shared-sim, client]
 surface: [desktop, vr]
 depends_on: [s-733]
@@ -27,10 +27,10 @@ depends_on: [s-733]
 
 ## 完了条件
 
-- [ ] MeshRenderer のみ（Ref 未設定）で `entity_mesh_renderer_draw_half_extent` が `None`
-- [ ] 明示 Ref 設定後に描画 half-extent が立つテスト
-- [ ] Phase1 相当の同一 Entity テストが明示 SetField 付きで通る
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] MeshRenderer のみ（Ref 未設定）で `entity_mesh_renderer_draw_half_extent` が `None`
+- [x] 明示 Ref 設定後に描画 half-extent が立つテスト
+- [x] Phase1 相当の同一 Entity テストが明示 SetField 付きで通る
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ## 主変更境界
 

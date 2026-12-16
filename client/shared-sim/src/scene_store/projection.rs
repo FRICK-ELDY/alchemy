@@ -1,11 +1,12 @@
 //! Procedural Box runtime projection helpers (s-715 / s-733 / design §5 / §8).
 //!
 //! Guarantees: ComponentRef resolve — explicit wins across entities when
-//! attached/enabled/correct kind (s-733); `0` → min enabled `ComponentId` on
-//! the same entity; MeshRenderer draw gate; BoxCollider+Grabbable grab gate;
-//! Material-only legacy half-extent fallback (removal deferred; see const).
+//! attached/enabled/correct kind/live owner (s-733); MeshRenderer mesh/material
+//! require **non-zero** explicit refs (s-734; `0`/unset = unresolved = no draw);
+//! other kinds keep `0` → min enabled same-entity id; BoxCollider+Grabbable grab
+//! gate; Material-only legacy half-extent fallback (removal deferred; see const).
 //! Non-guarantees: multi-Material lists; BakeMesh; anisotropic host CuboidBoxes
-//! (uniform max-axis half-extent mirror); `0` meaning change (s-734).
+//! (uniform max-axis half-extent mirror).
 
 use alchemy_protocol::edit_field_id;
 
@@ -27,8 +28,10 @@ pub const MATERIAL_ONLY_DRAW_FALLBACK_RETENTION: &str = "deferred";
 ///
 /// - Non-zero explicit id: attached + enabled + correct `kind` + **live owner** →
 ///   resolve even when `rec.owner != owner` (cross-entity asset slots).
-/// - `0`: min enabled attached `ComponentId` of `kind` on **`owner` only** (Phase1
-///   implicit; meaning change deferred to s-734).
+/// - `0`: min enabled attached `ComponentId` of `kind` on **`owner` only**
+///   (still used by BoxMesh／BoxCollider／MeshRenderer-self lookups).
+///   **MeshRenderer mesh／material draw** rejects `0` before calling this
+///   ([`entity_mesh_renderer_draw_half_extent`], s-734).
 ///
 /// Missing / detached / disabled / wrong kind / trashed asset owner → `None`
 /// (fail-closed; no silent fallback from a bad explicit id to implicit).
@@ -138,12 +141,18 @@ fn mesh_renderer_refs(store: &SceneStore, renderer_id: ComponentId) -> (u64, u64
 
 /// Canonical draw half-extent when an enabled MeshRenderer resolves BoxMesh + Material.
 ///
-/// Mesh／Material refs use [`resolve_component_ref`] (cross-entity explicit ids; s-733).
+/// Mesh／Material must be **explicit** non-zero `ComponentRef`s (s-734). `0` / unset is
+/// unresolved (= no draw); no same-entity implicit fill. Resolved ids may live on other
+/// entities ([`resolve_component_ref`], s-733).
+///
 /// Returns `None` when MeshRenderer is present but unresolved (no Material-only fallback).
 pub fn entity_mesh_renderer_draw_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
     let renderer_id =
         resolve_same_entity_component_ref(store, owner, ComponentKind::MeshRenderer, 0)?;
     let (mesh_ref, mat_ref) = mesh_renderer_refs(store, renderer_id);
+    if mesh_ref == 0 || mat_ref == 0 {
+        return None;
+    }
     let mesh_id = resolve_component_ref(store, owner, ComponentKind::BoxMesh, mesh_ref)?;
     let _mat_id = resolve_component_ref(store, owner, ComponentKind::Material, mat_ref)?;
     let size = f32x3_size_or_default(
@@ -378,7 +387,7 @@ mod tests {
         attach(&mut store, 4, 1, 20, ComponentKind::BoxMesh);
         attach(&mut store, 5, 2, 30, ComponentKind::Material);
         attach(&mut store, 6, 3, 10, ComponentKind::MeshRenderer);
-        // Without explicit refs, Phase1 implicit looks only on owner 10 → unresolved.
+        // s-734: unset (0) refs → no draw even before cross-entity resolve runs.
         assert_eq!(entity_mesh_renderer_draw_half_extent(&store, 10), None);
         set_component_ref(&mut store, 7, 3, edit_field_id::MESH_RENDERER_MESH, 1);
         set_component_ref(&mut store, 8, 3, edit_field_id::MESH_RENDERER_MATERIAL, 2);
@@ -396,13 +405,22 @@ mod tests {
         assert_eq!(entity_mesh_renderer_draw_half_extent(&store, 10), Some(0.4));
     }
 
+    /// s-734: unset (`0`) mesh/material refs do not draw even when assets share the entity.
     #[test]
-    fn mesh_renderer_draw_requires_resolved_mesh_and_material() {
+    fn mesh_renderer_draw_requires_explicit_refs_not_implicit_zero() {
         let mut store = SceneStore::new();
         spawn(&mut store, 10, 1);
         attach(&mut store, 2, 1, 10, ComponentKind::BoxMesh);
         attach(&mut store, 3, 2, 10, ComponentKind::Material);
         attach(&mut store, 4, 3, 10, ComponentKind::MeshRenderer);
+        assert_eq!(entity_mesh_renderer_draw_half_extent(&store, 10), None);
+        set_component_ref(&mut store, 5, 3, edit_field_id::MESH_RENDERER_MESH, 1);
+        assert_eq!(
+            entity_mesh_renderer_draw_half_extent(&store, 10),
+            None,
+            "material still unset"
+        );
+        set_component_ref(&mut store, 6, 3, edit_field_id::MESH_RENDERER_MATERIAL, 2);
         assert_eq!(entity_mesh_renderer_draw_half_extent(&store, 10), Some(0.5));
         assert_eq!(
             store.summary_enabled_bits(10) & crate::sim_arena::COMP_MESH_RENDER,
@@ -487,7 +505,7 @@ mod tests {
         )));
     }
 
-    /// s-718: SpawnNode + Attach 6 種で描画・Grab ゲートが同時に立つ（手順の SceneStore 正道）。
+    /// s-718 + s-734: SpawnNode + Attach 6 種 + 明示 Mesh/Material Ref で描画・Grab。
     #[test]
     fn s718_spawn_attach_six_kinds_projects_draw_and_grab() {
         let mut store = SceneStore::new();
@@ -498,6 +516,13 @@ mod tests {
         attach(&mut store, 5, 4, 718, ComponentKind::Material);
         attach(&mut store, 6, 5, 718, ComponentKind::MeshRenderer);
         attach(&mut store, 7, 6, 718, ComponentKind::BoxCollider);
+        assert_eq!(
+            entity_projected_draw_half_extent(&store, 718),
+            None,
+            "s-734: attach alone is not enough"
+        );
+        set_component_ref(&mut store, 8, 5, edit_field_id::MESH_RENDERER_MESH, 3);
+        set_component_ref(&mut store, 9, 5, edit_field_id::MESH_RENDERER_MATERIAL, 4);
         assert_eq!(entity_projected_draw_half_extent(&store, 718), Some(0.5));
         assert!(entity_component_grabbable(&store, 718));
         assert_eq!(
