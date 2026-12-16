@@ -592,10 +592,35 @@ impl PhysicsWorld {
         ids
     }
 
-    /// True when any live Empty node awaits Collider→Cuboid promotion (s-728).
+    /// True when any Empty node is registered (cheap gate before store-backed pending poll).
     #[inline]
     pub fn has_empty_nodes(&self) -> bool {
         !self.empty_nodes.is_empty()
+    }
+
+    /// True when some Empty still needs Collider→Cuboid / ObjectRoot promote polling (s-728 / s-735).
+    ///
+    /// Empties under an **already projected** ObjectRoot are idle (transform-only / asset
+    /// slots) and must **not** keep `sync_procedural_box_projection` on every tick.
+    pub fn has_pending_procedural_box_empties(
+        &self,
+        store: &alchemy_shared_sim::SceneStore,
+    ) -> bool {
+        for &eid in &self.empty_nodes {
+            if eid == 0 || alchemy_protocol::scene_entry_is_user_root(eid) || !store.is_live(eid) {
+                continue;
+            }
+            if let Some(root) = alchemy_shared_sim::entity_enclosing_object_root(store, eid) {
+                if self.component_projected_boxes.contains(&root) {
+                    continue;
+                }
+                // ObjectRoot scope exists but Cuboid not projected yet — keep polling.
+                return true;
+            }
+            // Phase1 (no ObjectRoot): any Empty may still receive Attach → promote.
+            return true;
+        }
+        false
     }
 
     /// Spawn a full subtree Prefab (Empty / Primitive / Mesh nodes + hierarchy) atomically (S13).
@@ -2280,6 +2305,14 @@ mod tests {
             .expect("ObjectRoot promoted into boxes");
         assert!(world.boxes.grabbable[idx]);
         assert!((world.boxes.half_extents[idx] - 0.5).abs() < 1e-5);
+        assert!(
+            world.empty_node_entity_ids().contains(&child),
+            "collider child may remain empty for transform"
+        );
+        assert!(
+            !world.has_pending_procedural_box_empties(&store),
+            "projected ObjectRoot must stop empty-poll forever (s-735)"
+        );
 
         // Detach child collider → demote ObjectRoot back to empty.
         assert!(store
@@ -2291,6 +2324,10 @@ mod tests {
         world.sync_procedural_box_projection(&store);
         assert!(world.empty_node_entity_ids().contains(&root));
         assert!(!world.boxes.entity_ids.contains(&root));
+        assert!(
+            world.has_pending_procedural_box_empties(&store),
+            "demoted ObjectRoot Empty resumes promote polling"
+        );
     }
 
     /// s-735: Phase1 昇格後に祖先へ ObjectRoot を付けても Cuboid は二重化せず ObjectRoot へ移る。
