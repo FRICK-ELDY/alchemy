@@ -254,6 +254,76 @@ impl Default for EntityPose {
     }
 }
 
+/// Re-express `child_wire` under a Grab-predicted parent (ObjectRoot / Grabbable 載体).
+///
+/// Preserves the child↔parent relative TRS from wire, then applies the parent's predicted
+/// world pose — so MeshRenderer on `view/render` follows ObjectRoot prediction (s-736).
+fn inherit_grab_prediction_under_parent(
+    child_wire: EntityPose,
+    parent_wire: EntityPose,
+    parent_pred: crate::owned_prediction::PredictionPose,
+) -> EntityPose {
+    let parent_q = parent_wire.rotation();
+    let parent_s = parent_wire.scale();
+    let child_q = child_wire.rotation();
+    let child_p = child_wire.position();
+    let parent_p = parent_wire.position();
+
+    let inv_s = Vec3::new(
+        if parent_s.x.abs() > 1e-6 {
+            1.0 / parent_s.x
+        } else {
+            0.0
+        },
+        if parent_s.y.abs() > 1e-6 {
+            1.0 / parent_s.y
+        } else {
+            0.0
+        },
+        if parent_s.z.abs() > 1e-6 {
+            1.0 / parent_s.z
+        } else {
+            0.0
+        },
+    );
+    let rel = parent_q.inverse() * (child_p - parent_p) * inv_s;
+    let rel_q = (parent_q.inverse() * child_q).normalize();
+
+    let pred_q = {
+        let q = glam::Quat::from_xyzw(
+            parent_pred.qx,
+            parent_pred.qy,
+            parent_pred.qz,
+            parent_pred.qw,
+        );
+        if q.length_squared() < 1e-12 {
+            glam::Quat::IDENTITY
+        } else {
+            q.normalize()
+        }
+    };
+    let pred_p = Vec3::new(parent_pred.x, parent_pred.y, parent_pred.z);
+    // Parent predicted scale is not tracked separately here; keep wire parent scale for relative.
+    let world_p = pred_p + pred_q * (rel * parent_s);
+    let world_q = (pred_q * rel_q).normalize();
+    EntityPose {
+        x: world_p.x,
+        y: world_p.y,
+        z: world_p.z,
+        qx: world_q.x,
+        qy: world_q.y,
+        qz: world_q.z,
+        qw: world_q.w,
+        sx: child_wire.sx,
+        sy: child_wire.sy,
+        sz: child_wire.sz,
+        r: child_wire.r,
+        g: child_wire.g,
+        b: child_wire.b,
+        a: child_wire.a,
+    }
+}
+
 impl EntityPose {
     pub fn position(self) -> Vec3 {
         Vec3::new(self.x, self.y, self.z)
@@ -1342,30 +1412,64 @@ impl SharedState {
     ///
     /// Priority: owned Grab prediction (x00ab) → Scale override (held/released / pending_edits
     /// SCALE_* · s-696) → PendingLocalOps (x00e6) → Epoch display.
+    ///
+    /// s-736: when Grab holds an ObjectRoot (Grabbable 載体), MeshRenderer descendants inherit
+    /// that prediction so the drawn Slot follows the move target (host topo follows on Frame;
+    /// local prediction must not leave `view/render` behind).
     pub fn display_pose_for_draw(&self, entity_id: u32, wire: EntityPose) -> (EntityPose, bool) {
         let scale_override = self.draw_scale_override(entity_id, [wire.sx, wire.sy, wire.sz]);
-        if let Ok(owned) = self.owned_prediction.lock() {
-            if let Some(p) = owned.display_override(entity_id) {
-                let (sx, sy, sz) = scale_override.unwrap_or((wire.sx, wire.sy, wire.sz));
-                return (
-                    EntityPose {
-                        x: p.x,
-                        y: p.y,
-                        z: p.z,
-                        qx: p.qx,
-                        qy: p.qy,
-                        qz: p.qz,
-                        qw: p.qw,
-                        sx,
-                        sy,
-                        sz,
-                        r: wire.r,
-                        g: wire.g,
-                        b: wire.b,
-                        a: wire.a,
-                    },
-                    true,
-                );
+        // Snapshot prediction without holding the lock across `world` / `scene_store`.
+        let (direct_pred, inherit_held) = if let Ok(owned) = self.owned_prediction.lock() {
+            let direct = owned.display_override(entity_id);
+            let inherit = match (direct, owned.held_entity, owned.held_pose) {
+                (None, Some(held), Some(pose)) if held != entity_id => Some((held, pose)),
+                _ => None,
+            };
+            (direct, inherit)
+        } else {
+            (None, None)
+        };
+        if let Some(p) = direct_pred {
+            let (sx, sy, sz) = scale_override.unwrap_or((wire.sx, wire.sy, wire.sz));
+            return (
+                EntityPose {
+                    x: p.x,
+                    y: p.y,
+                    z: p.z,
+                    qx: p.qx,
+                    qy: p.qy,
+                    qz: p.qz,
+                    qw: p.qw,
+                    sx,
+                    sy,
+                    sz,
+                    r: wire.r,
+                    g: wire.g,
+                    b: wire.b,
+                    a: wire.a,
+                },
+                true,
+            );
+        }
+        if let Some((held_id, parent_pred)) = inherit_held {
+            let store = self.scene_store.load();
+            if alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), entity_id)
+                == Some(held_id)
+            {
+                if let Some(parent_wire) = self
+                    .world
+                    .lock()
+                    .ok()
+                    .and_then(|w| w.entities.get(&held_id).copied())
+                {
+                    let (sx, sy, sz) = scale_override.unwrap_or((wire.sx, wire.sy, wire.sz));
+                    let mut inherited =
+                        inherit_grab_prediction_under_parent(wire, parent_wire, parent_pred);
+                    inherited.sx = sx;
+                    inherited.sy = sy;
+                    inherited.sz = sz;
+                    return (inherited, true);
+                }
             }
         }
         if let Some((sx, sy, sz)) = scale_override {
@@ -1413,31 +1517,51 @@ impl SharedState {
             if let Some(s) = owned.held_scale_for(entity_id) {
                 return Some((s[0], s[1], s[2]));
             }
+            // s-736: ObjectRoot scale preview (held or released sticky) covers MeshRenderer descendants.
+            if let Some((root, s)) = owned.object_root_scale_inherit_source(entity_id) {
+                drop(owned);
+                let store = self.scene_store.load();
+                if alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), entity_id)
+                    == Some(root)
+                {
+                    return Some((s[0], s[1], s[2]));
+                }
+            }
         }
+        use alchemy_protocol::edit_field_id::{SCALE_X, SCALE_Y, SCALE_Z};
+        use alchemy_shared_sim::PropValue;
+        let root = {
+            let store = self.scene_store.load();
+            alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), entity_id)
+                .filter(|&r| r != entity_id)
+        };
         let Ok(pending) = self.pending_edits.lock() else {
             return None;
         };
-        use alchemy_protocol::edit_field_id::{SCALE_X, SCALE_Y, SCALE_Z};
-        use alchemy_shared_sim::PropValue;
-        let px = pending.node_field(entity_id, SCALE_X);
-        let py = pending.node_field(entity_id, SCALE_Y);
-        let pz = pending.node_field(entity_id, SCALE_Z);
-        if px.is_none() && py.is_none() && pz.is_none() {
-            return None;
+        // Prefer this eid's pending SCALE_*; else ObjectRoot (s-736 MeshRenderer descendants).
+        for eid in [Some(entity_id), root].into_iter().flatten() {
+            let px = pending.node_field(eid, SCALE_X);
+            let py = pending.node_field(eid, SCALE_Y);
+            let pz = pending.node_field(eid, SCALE_Z);
+            if px.is_none() && py.is_none() && pz.is_none() {
+                continue;
+            }
+            return Some((
+                match px {
+                    Some(PropValue::F32(v)) => *v,
+                    _ => wire[0],
+                },
+                match py {
+                    Some(PropValue::F32(v)) => *v,
+                    _ => wire[1],
+                },
+                match pz {
+                    Some(PropValue::F32(v)) => *v,
+                    _ => wire[2],
+                },
+            ));
         }
-        let sx = match px {
-            Some(PropValue::F32(v)) => *v,
-            _ => wire[0],
-        };
-        let sy = match py {
-            Some(PropValue::F32(v)) => *v,
-            _ => wire[1],
-        };
-        let sz = match pz {
-            Some(PropValue::F32(v)) => *v,
-            _ => wire[2],
-        };
-        Some((sx, sy, sz))
+        None
     }
 
     /// Begin local Grab hold in the prediction tracker (Desktop Grab start).

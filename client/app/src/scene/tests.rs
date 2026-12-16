@@ -1378,6 +1378,31 @@ mod refresh_aead_tests {
         );
     }
 
+    /// s-736: render の wire は ObjectRoot 予測に相対 TRS を保ったまま追従する。
+    #[test]
+    fn s736_inherit_grab_prediction_keeps_child_relative_offset() {
+        use super::super::{inherit_grab_prediction_under_parent, EntityPose};
+        use crate::owned_prediction::PredictionPose;
+
+        let parent_wire = EntityPose {
+            x: 0.0,
+            y: 1.0,
+            z: -2.0,
+            ..EntityPose::default()
+        };
+        let child_wire = EntityPose {
+            x: 0.5,
+            y: 1.0,
+            z: -2.0,
+            ..EntityPose::default()
+        };
+        let parent_pred = PredictionPose::xyz_quat(2.0, 1.0, -2.0, 0.0, 0.0, 0.0, 1.0);
+        let inherited = inherit_grab_prediction_under_parent(child_wire, parent_wire, parent_pred);
+        assert!((inherited.x - 2.5).abs() < 1e-4, "x={}", inherited.x);
+        assert!((inherited.y - 1.0).abs() < 1e-4);
+        assert!((inherited.z - (-2.0)).abs() < 1e-4);
+    }
+
     #[test]
     fn s715_material_only_fallback_still_projects_half_extent() {
         use super::{project_render_defs_from_scene_store, BoxDefs};
