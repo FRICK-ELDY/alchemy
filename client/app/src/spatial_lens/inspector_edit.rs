@@ -900,21 +900,21 @@ pub fn publish_duplicate_entity(
 pub const PROCEDURAL_BOX_HIERARCHY_SLOT_NAMES: &[&str] =
     &["box", "assets", "view", "mesh", "material", "render"];
 
-/// Kinds attached on the `box` root after its Create Commit (s-736).
+/// Kinds attached on the `box` root in the finalize EditBatch (s-736).
 pub const PROCEDURAL_BOX_ROOT_KINDS: &[alchemy_shared_sim::ComponentKind] = &[
     alchemy_shared_sim::ComponentKind::ObjectRoot,
     alchemy_shared_sim::ComponentKind::Grabbable,
 ];
 
-/// Kinds attached on the `mesh` asset slot (s-736).
+/// Kinds attached on the `mesh` asset slot in the finalize EditBatch (s-736).
 pub const PROCEDURAL_BOX_MESH_KINDS: &[alchemy_shared_sim::ComponentKind] =
     &[alchemy_shared_sim::ComponentKind::BoxMesh];
 
-/// Kinds attached on the `material` asset slot (s-736).
+/// Kinds attached on the `material` asset slot in the finalize EditBatch (s-736).
 pub const PROCEDURAL_BOX_MATERIAL_KINDS: &[alchemy_shared_sim::ComponentKind] =
     &[alchemy_shared_sim::ComponentKind::Material];
 
-/// Kinds attached on the `render` view slot (s-736; MeshRenderer refs set after Attach).
+/// Kinds attached on the `render` slot in the finalize EditBatch (s-736; MeshRenderer first).
 pub const PROCEDURAL_BOX_RENDER_KINDS: &[alchemy_shared_sim::ComponentKind] = &[
     alchemy_shared_sim::ComponentKind::MeshRenderer,
     alchemy_shared_sim::ComponentKind::BoxCollider,
@@ -957,21 +957,21 @@ pub enum ProceduralBoxMacroAwait {
         assets_eid: u32,
         view_eid: u32,
         mesh_eid: u32,
-        mesh_cid: u64,
         spawn_xyz: [f64; 3],
     },
+    /// `render` Create Commit: attach all kinds + MeshRenderer refs in one EditBatch
+    /// (host control rate is 8/10s — intermediate per-Kind Attaches blow the budget).
     Render {
         box_eid: u32,
-        view_eid: u32,
-        mesh_cid: u64,
-        material_cid: u64,
+        mesh_eid: u32,
+        material_eid: u32,
         spawn_xyz: [f64; 3],
     },
 }
 
 /// Parent + child slot name for the Create that follows Commit of `eid` at `step` (s-736).
 ///
-/// `None` on [`ProceduralBoxMacroAwait::Render`] (Attach + MeshRenderer refs only).
+/// `None` on [`ProceduralBoxMacroAwait::Render`] (final Attach/Ref batch only).
 pub fn procedural_box_macro_next_child(
     step: &ProceduralBoxMacroAwait,
     eid: u32,
@@ -1079,6 +1079,145 @@ pub fn procedural_box_empty_child(
         primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
         new_entity_id: 0,
     }
+}
+
+/// One Attach planned for the +B finalize EditBatch (s-736).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProceduralBoxFinalizeAttach {
+    pub owner: u32,
+    pub component_id: u64,
+    pub kind: ComponentKind,
+}
+
+/// Build finalize Attach list + MeshRenderer ComponentRef SetFields (no Zenoh put).
+///
+/// `alloc_cid` must return non-zero peer-partitioned component ids (same as Attach put path).
+pub fn procedural_box_finalize_plan(
+    box_eid: u32,
+    mesh_eid: u32,
+    material_eid: u32,
+    render_eid: u32,
+    mut alloc_cid: impl FnMut() -> Result<u64>,
+) -> Result<(
+    Vec<ProceduralBoxFinalizeAttach>,
+    Vec<alchemy_protocol::EditOp>,
+)> {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_protocol::edit_op::Op;
+    use alchemy_protocol::{EditAttachComponent, EditOp, EditSetField};
+
+    if box_eid == 0 || mesh_eid == 0 || material_eid == 0 || render_eid == 0 {
+        return Err(anyhow!(
+            "procedural-box finalize requires non-zero entity ids"
+        ));
+    }
+
+    let mut attaches: Vec<ProceduralBoxFinalizeAttach> = Vec::with_capacity(6);
+    let mut push_attach = |owner: u32, kind: ComponentKind| -> Result<u64> {
+        let cid = alloc_cid()?;
+        if cid == 0 {
+            return Err(anyhow!("allocated component_id must be non-zero"));
+        }
+        attaches.push(ProceduralBoxFinalizeAttach {
+            owner,
+            component_id: cid,
+            kind,
+        });
+        Ok(cid)
+    };
+
+    for &kind in PROCEDURAL_BOX_ROOT_KINDS {
+        let _ = push_attach(box_eid, kind)?;
+    }
+    let mut mesh_cid = 0u64;
+    for &kind in PROCEDURAL_BOX_MESH_KINDS {
+        let cid = push_attach(mesh_eid, kind)?;
+        if mesh_cid == 0 {
+            mesh_cid = cid;
+        }
+    }
+    let mut material_cid = 0u64;
+    for &kind in PROCEDURAL_BOX_MATERIAL_KINDS {
+        let cid = push_attach(material_eid, kind)?;
+        if material_cid == 0 {
+            material_cid = cid;
+        }
+    }
+    let mut renderer_cid = 0u64;
+    for &kind in PROCEDURAL_BOX_RENDER_KINDS {
+        let cid = push_attach(render_eid, kind)?;
+        if kind == ComponentKind::MeshRenderer {
+            renderer_cid = cid;
+        }
+    }
+    if mesh_cid == 0 || material_cid == 0 || renderer_cid == 0 {
+        return Err(anyhow!(
+            "procedural-box finalize missing mesh/material/renderer component id"
+        ));
+    }
+
+    let mut ops: Vec<EditOp> = Vec::with_capacity(attaches.len() + 2);
+    for a in &attaches {
+        ops.push(EditOp {
+            op: Some(Op::AttachComponent(EditAttachComponent {
+                entity_id: a.owner,
+                component_id: a.component_id,
+                component_kind: u32::from(a.kind.as_u16()),
+            })),
+        });
+    }
+    for (field_id, target) in [
+        (edit_field_id::MESH_RENDERER_MESH, mesh_cid),
+        (edit_field_id::MESH_RENDERER_MATERIAL, material_cid),
+    ] {
+        let bytes =
+            validate_and_encode_client_field(field_id, &PropValue::ComponentRef(target), &[])?;
+        ops.push(EditOp {
+            op: Some(Op::SetField(EditSetField {
+                entity_id: render_eid,
+                field_id,
+                value: bytes,
+                expected_value_hash: Vec::new(),
+                component_id: renderer_cid,
+            })),
+        });
+    }
+    debug_assert!(ops.len() <= alchemy_protocol::MAX_EDIT_BATCH_OPS);
+    Ok((attaches, ops))
+}
+
+/// Final +B step: one EditBatch for all Kind Attaches + MeshRenderer ComponentRefs (s-736).
+///
+/// Keeps the host-ID Create chain at 6 proposals + this 1 batch (=7), under the shared
+/// control rate of 8/10s. Intermediate per-Kind Attaches previously exhausted the budget
+/// before `render` could be created.
+pub fn publish_procedural_box_finalize_batch(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    box_eid: u32,
+    mesh_eid: u32,
+    material_eid: u32,
+    render_eid: u32,
+) -> Result<u64> {
+    let actor = shared.local_actor_id();
+    let (attaches, ops) =
+        procedural_box_finalize_plan(box_eid, mesh_eid, material_eid, render_eid, || {
+            let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(actor);
+            if cid == 0 {
+                Err(anyhow!("allocated component_id must be non-zero"))
+            } else {
+                Ok(cid)
+            }
+        })?;
+    // One SoftLease EditBatch: Attaches + MeshRenderer Ref sets. Undo records Attaches only;
+    // Ref fields reverse via host authority / Despawn of the macro subtree (not field-level Undo).
+    let op_id = publish_edit_batch(shared, zenoh, ops)?;
+    if let Ok(mut stack) = shared.undo_stack.lock() {
+        for a in attaches {
+            stack.record_attach_component(a.owner, a.component_id, a.kind);
+        }
+    }
+    Ok(op_id)
 }
 
 fn publish_create_node_inner(
@@ -2458,36 +2597,32 @@ mod tests {
         assert_eq!(material.parent_entity_id, 20);
         let render = procedural_box_empty_child(30, "render", xyz);
         assert_eq!(render.parent_entity_id, 30);
-        // Await state carries root through Material → Render.
+        // Await state carries mesh entity through Material → Render finalize.
         let await_mat = ProceduralBoxMacroAwait::Material {
             box_eid: 10,
             assets_eid: 20,
             view_eid: 30,
             mesh_eid: 40,
-            mesh_cid: 100,
             spawn_xyz: xyz,
         };
         if let ProceduralBoxMacroAwait::Material {
             box_eid,
-            view_eid,
-            mesh_cid,
+            mesh_eid,
             spawn_xyz,
             ..
         } = await_mat
         {
             let await_render = ProceduralBoxMacroAwait::Render {
                 box_eid,
-                view_eid,
-                mesh_cid,
-                material_cid: 200,
+                mesh_eid,
+                material_eid: 50,
                 spawn_xyz,
             };
             match await_render {
                 ProceduralBoxMacroAwait::Render {
                     box_eid: 10,
-                    view_eid: 30,
-                    mesh_cid: 100,
-                    material_cid: 200,
+                    mesh_eid: 40,
+                    material_eid: 50,
                     ..
                 } => {}
                 other => panic!("unexpected await: {other:?}"),
@@ -2545,7 +2680,6 @@ mod tests {
                     assets_eid: 20,
                     view_eid: 30,
                     mesh_eid: 40,
-                    mesh_cid: 100,
                     spawn_xyz: xyz,
                 },
                 50
@@ -2556,14 +2690,87 @@ mod tests {
             procedural_box_macro_next_child(
                 &ProceduralBoxMacroAwait::Render {
                     box_eid: 10,
-                    view_eid: 30,
-                    mesh_cid: 100,
-                    material_cid: 200,
+                    mesh_eid: 40,
+                    material_eid: 50,
                     spawn_xyz: xyz,
                 },
                 60
             ),
             None
         );
+    }
+
+    /// s-736: finalize plan wires owners + MeshRenderer refs and stays under rate/batch caps.
+    #[test]
+    fn s736_procedural_box_finalize_op_budget() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_protocol::edit_op::Op;
+        let mut next_cid = 100u64;
+        let (attaches, ops) = procedural_box_finalize_plan(10, 40, 50, 60, || {
+            next_cid += 1;
+            Ok(next_cid)
+        })
+        .expect("finalize plan");
+        assert_eq!(attaches.len(), 6);
+        assert_eq!(
+            attaches
+                .iter()
+                .map(|a| (a.owner, a.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                (10, ComponentKind::ObjectRoot),
+                (10, ComponentKind::Grabbable),
+                (40, ComponentKind::BoxMesh),
+                (50, ComponentKind::Material),
+                (60, ComponentKind::MeshRenderer),
+                (60, ComponentKind::BoxCollider),
+            ]
+        );
+        assert_eq!(ops.len(), 8);
+        assert!(ops.len() <= alchemy_protocol::MAX_EDIT_BATCH_OPS);
+        let mesh_cid = attaches
+            .iter()
+            .find(|a| a.kind == ComponentKind::BoxMesh)
+            .map(|a| a.component_id)
+            .unwrap();
+        let mat_cid = attaches
+            .iter()
+            .find(|a| a.kind == ComponentKind::Material)
+            .map(|a| a.component_id)
+            .unwrap();
+        let renderer_cid = attaches
+            .iter()
+            .find(|a| a.kind == ComponentKind::MeshRenderer)
+            .map(|a| a.component_id)
+            .unwrap();
+        let setfields: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op.op.as_ref() {
+                Some(Op::SetField(f)) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(setfields.len(), 2);
+        assert!(setfields
+            .iter()
+            .all(|f| f.entity_id == 60 && f.component_id == renderer_cid));
+        assert_eq!(setfields[0].field_id, edit_field_id::MESH_RENDERER_MESH);
+        assert_eq!(setfields[1].field_id, edit_field_id::MESH_RENDERER_MATERIAL);
+        let mesh_bytes = validate_and_encode_client_field(
+            edit_field_id::MESH_RENDERER_MESH,
+            &PropValue::ComponentRef(mesh_cid),
+            &[],
+        )
+        .unwrap();
+        let mat_bytes = validate_and_encode_client_field(
+            edit_field_id::MESH_RENDERER_MATERIAL,
+            &PropValue::ComponentRef(mat_cid),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(setfields[0].value, mesh_bytes);
+        assert_eq!(setfields[1].value, mat_bytes);
+        // Create chain (6) + finalize batch (1) stays under SharedControlRate 8/10s.
+        assert!(PROCEDURAL_BOX_HIERARCHY_SLOT_NAMES.len() + 1 <= 8);
     }
 }

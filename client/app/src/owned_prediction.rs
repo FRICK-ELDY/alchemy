@@ -6,8 +6,11 @@
 //! `acked_intent_seq` gating prevents pre-regrab frames from confirming or prematurely Snapping
 //! a fresh hold (bounded by `DEFAULT_STALE_ACK_MAX_FRAMES`); Grab reject forces Snap;
 //! under Keep the display pose stays within `keep_threshold_m` of the predicted pose;
-//! [`display_override`] is consumed by hit ([`crate::scene::SharedState::grabbable_display_poses`])
-//! and draw (`model_override` when pack would otherwise ignore CPU TRS).
+//! [`display_override`] is consumed by Grab **move-target** display
+//! ([`crate::scene::SharedState::grab_move_display_pose`] / `display_pose_for` on ObjectRoot)
+//! and draw (`model_override` when pack would otherwise ignore CPU TRS). s-736 hit AABBs may
+//! use a drawn descendant pose from [`crate::scene::SharedState::grabbable_display_poses`]
+//! without applying ObjectRoot prediction there.
 //! Non-guarantees: user_root loco prediction (Epoch eye path); rewriting Epoch GPU storage rows
 //! (when holder metadata is unavailable, falls back to authority-distance heuristic after grace).
 //!

@@ -36,16 +36,16 @@ depends_on: [s-734, s-735, s-719]
 
 1. Client は `EditCreateNode { name: "box", new_entity_id: 0, primitive_kind: EMPTY, … }` を put（`pending_procedural_box_macro_ops` に `BoxRoot` を **put 前**登録）
 2. Host Accept Commit が `new_entity_id` を埋めて返す
-3. Client `bus/edit` がローカル author の Commit を見て連鎖:
-   - `box` → Attach ObjectRoot＋Grabbable → Create `assets`
+3. Client `bus/edit` がローカル author の Commit を見て連鎖（**Create のみ** 6 提案 — 中間 Attach はしない。SharedControlRate 8/10s を超えないため）:
+   - `box` → Create `assets`
    - `assets` → Create `view`
    - `view` → Create `mesh`（parent=`assets`）
-   - `mesh` → Attach BoxMesh → Create `material`
-   - `material` → Attach Material → Create `render`（parent=`view`）
-   - `render` → Attach MeshRenderer＋BoxCollider → MeshRenderer に mesh／material の ComponentId を明示 Set
+   - `mesh` → Create `material`（parent=`assets`）
+   - `material` → Create `render`（parent=`view`）
+   - `render` → **1 EditBatch**: ObjectRoot＋Grabbable（`box`）／BoxMesh（`mesh`）／Material（`material`）／MeshRenderer＋BoxCollider（`render`）＋MeshRenderer 明示 ComponentRef
 4. Host `sync_procedural_box_projection`（s-735）が **ObjectRoot（`box`）を Cuboid／Grab 対象**にし、Size は `render` の BoxCollider から読んで収束
 
-各 Create／Attach／SetField は別 Proposal（非原子）。途中失敗／RATE 時の孤児掃除は非保証。
+Create 連鎖と最終バッチは別 Proposal（非原子）。途中失敗／RATE 時の孤児掃除は非保証。
 
 ## Desktop Live スモーク
 

@@ -131,21 +131,18 @@ fn create_commit_new_entity_id(commit: &EditCommit) -> Option<u32> {
 }
 
 /// s-736: advance the +B assets/view hierarchy after each Create Commit
-/// (host `new_entity_id`; each Create/Attach/SetField is its own Proposal — non-atomic).
+/// (host `new_entity_id`; Create chain is separate proposals; Attaches/Refs are one
+/// final EditBatch covering `box`/`mesh`/`material`/`render` — overall macro is non-atomic).
 fn note_pending_procedural_box_macro(
     shared: &SharedState,
     session: &zenoh::Session,
     commit: &EditCommit,
 ) {
     use crate::spatial_lens::inspector_edit::{
-        procedural_box_empty_child, procedural_box_macro_next_child, publish_attach_component,
-        publish_create_node_procedural_box_step, publish_set_component_field,
+        procedural_box_empty_child, procedural_box_macro_next_child,
+        publish_create_node_procedural_box_step, publish_procedural_box_finalize_batch,
         ProceduralBoxMacroAwait, PROCEDURAL_BOX_ATTACH_KINDS, PROCEDURAL_BOX_HIERARCHY_SLOT_NAMES,
-        PROCEDURAL_BOX_MATERIAL_KINDS, PROCEDURAL_BOX_MESH_KINDS, PROCEDURAL_BOX_RENDER_KINDS,
-        PROCEDURAL_BOX_ROOT_KINDS,
     };
-    use alchemy_protocol::edit_field_id;
-    use alchemy_shared_sim::{ComponentKind, PropValue};
 
     // Keep flattened Kind list / slot table wired into the hot path (clippy dead_code).
     debug_assert_eq!(PROCEDURAL_BOX_HIERARCHY_SLOT_NAMES.len(), 6);
@@ -176,18 +173,10 @@ fn note_pending_procedural_box_macro(
         Some(alchemy_protocol::edit_op::Op::CreateNode(c)) => [c.x, c.y, c.z],
         _ => [0.0, 1.2, -1.5],
     };
-    let actor = shared.local_actor_id();
 
-    let attach_kinds = |owner: u32, kinds: &[ComponentKind]| -> Result<Vec<u64>, anyhow::Error> {
-        let mut cids = Vec::with_capacity(kinds.len());
-        for &kind in kinds {
-            let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(actor);
-            publish_attach_component(shared, session, owner, cid, kind)?;
-            cids.push(cid);
-        }
-        Ok(cids)
-    };
-
+    // Creates only until `render` — Attaches/SetFields are one final EditBatch so the
+    // chain stays under SharedControlRate (8/10s). Prior per-step Attaches RATE-rejected
+    // before `render` existed.
     let chain_create = |parent: u32, name: &str, xyz: [f64; 3], next: ProceduralBoxMacroAwait| {
         let op = procedural_box_empty_child(parent, name, xyz);
         if let Err(err) = publish_create_node_procedural_box_step(shared, session, op, next) {
@@ -205,10 +194,6 @@ fn note_pending_procedural_box_macro(
 
     match step {
         ProceduralBoxMacroAwait::BoxRoot => {
-            if let Err(err) = attach_kinds(eid, PROCEDURAL_BOX_ROOT_KINDS) {
-                log::warn!("procedural-box root Attach failed for {eid}: {err:#}; stopping");
-                return;
-            }
             chain_from(
                 &step,
                 spawn_xyz,
@@ -251,14 +236,6 @@ fn note_pending_procedural_box_macro(
             view_eid,
             spawn_xyz,
         } => {
-            let cids = match attach_kinds(eid, PROCEDURAL_BOX_MESH_KINDS) {
-                Ok(c) => c,
-                Err(err) => {
-                    log::warn!("procedural-box BoxMesh Attach failed for {eid}: {err:#}; stopping");
-                    return;
-                }
-            };
-            let mesh_cid = cids[0];
             chain_from(
                 &step,
                 spawn_xyz,
@@ -267,77 +244,44 @@ fn note_pending_procedural_box_macro(
                     assets_eid,
                     view_eid,
                     mesh_eid: eid,
-                    mesh_cid,
                     spawn_xyz,
                 },
             );
         }
         ProceduralBoxMacroAwait::Material {
             box_eid,
-            view_eid,
-            mesh_cid,
+            mesh_eid,
             spawn_xyz,
             ..
         } => {
-            let cids = match attach_kinds(eid, PROCEDURAL_BOX_MATERIAL_KINDS) {
-                Ok(c) => c,
-                Err(err) => {
-                    log::warn!(
-                        "procedural-box Material Attach failed for {eid}: {err:#}; stopping"
-                    );
-                    return;
-                }
-            };
-            let material_cid = cids[0];
             chain_from(
                 &step,
                 spawn_xyz,
                 ProceduralBoxMacroAwait::Render {
                     box_eid,
-                    view_eid,
-                    mesh_cid,
-                    material_cid,
+                    mesh_eid,
+                    material_eid: eid,
                     spawn_xyz,
                 },
             );
         }
         ProceduralBoxMacroAwait::Render {
-            mesh_cid,
-            material_cid,
+            box_eid,
+            mesh_eid,
+            material_eid,
             ..
         } => {
-            let cids = match attach_kinds(eid, PROCEDURAL_BOX_RENDER_KINDS) {
-                Ok(c) => c,
-                Err(err) => {
-                    log::warn!("procedural-box render Attach failed for {eid}: {err:#}; stopping");
-                    return;
-                }
-            };
-            let renderer_cid = cids[0];
-            if mesh_cid == 0 || material_cid == 0 {
+            if let Err(err) = publish_procedural_box_finalize_batch(
+                shared,
+                session,
+                box_eid,
+                mesh_eid,
+                material_eid,
+                eid,
+            ) {
                 log::warn!(
-                    "procedural-box missing mesh/material ids before MeshRenderer SetField on {eid}"
+                    "procedural-box finalize batch failed render={eid} box={box_eid}: {err:#}"
                 );
-                return;
-            }
-            for (field_id, target) in [
-                (edit_field_id::MESH_RENDERER_MESH, mesh_cid),
-                (edit_field_id::MESH_RENDERER_MATERIAL, material_cid),
-            ] {
-                if let Err(err) = publish_set_component_field(
-                    shared,
-                    session,
-                    eid,
-                    renderer_cid,
-                    field_id,
-                    PropValue::ComponentRef(target),
-                    Vec::new(),
-                ) {
-                    log::warn!(
-                        "procedural-box SetField field={field_id} failed for {eid}: {err:#}"
-                    );
-                    return;
-                }
             }
         }
     }

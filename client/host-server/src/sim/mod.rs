@@ -2330,6 +2330,81 @@ mod tests {
         );
     }
 
+    /// s-736: box→view→render の深い階層でも ObjectRoot が Cuboid/Grab になる。
+    #[test]
+    fn s736_sync_promotes_object_root_across_view_render_slots() {
+        use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+        let mut world = test_world();
+        let (box_e, view, render) = (8836u32, 8837u32, 8838u32);
+        for (eid, parent) in [(box_e, 0u32), (view, box_e), (render, view)] {
+            world
+                .spawn_created_node(
+                    eid,
+                    parent,
+                    [0.0, 1.2, -1.5, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    0,
+                    0.0,
+                    alchemy_protocol::primitive_kind::EMPTY,
+                )
+                .expect("spawn hierarchy empty");
+        }
+
+        let mut store = SceneStore::new();
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 0),
+                node: box_e,
+                parent: None,
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(2, 0),
+                node: view,
+                parent: Some(box_e),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(3, 0),
+                node: render,
+                parent: Some(view),
+            })
+            .is_success());
+        for (cid, owner, kind) in [
+            (1u64, box_e, ComponentKind::ObjectRoot),
+            (2, box_e, ComponentKind::Grabbable),
+            (3, render, ComponentKind::BoxCollider),
+            (4, render, ComponentKind::MeshRenderer),
+        ] {
+            assert!(store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(cid + 3, 0),
+                    component_id: cid,
+                    owner,
+                    kind,
+                })
+                .is_success());
+        }
+
+        world.sync_procedural_box_projection(&store);
+        assert!(
+            !world.empty_node_entity_ids().contains(&box_e),
+            "ObjectRoot must leave empty set"
+        );
+        assert!(world.empty_node_entity_ids().contains(&render));
+        assert!(!world.boxes.entity_ids.contains(&render));
+        let idx = world
+            .boxes
+            .entity_ids
+            .iter()
+            .position(|&id| id == box_e)
+            .expect("ObjectRoot promoted");
+        assert!(world.boxes.grabbable[idx]);
+        assert!((world.boxes.half_extents[idx] - 0.5).abs() < 1e-5);
+    }
+
     /// s-735: Phase1 昇格後に祖先へ ObjectRoot を付けても Cuboid は二重化せず ObjectRoot へ移る。
     #[test]
     fn s735_late_object_root_reattaches_without_dual_cuboid() {

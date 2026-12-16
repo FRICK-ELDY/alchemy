@@ -1712,27 +1712,77 @@ impl SharedState {
             .clamp(crate::gizmo::GIZMO_SCALE_MIN, crate::gizmo::GIZMO_SCALE_MAX)
     }
 
-    /// Grabbable boxes with display TRS (hit aligned to draw; owned Grab uses prediction).
+    /// Grabbable pick targets: `(grab_entity_id, hit_pose)`.
+    ///
+    /// s-736: MeshRenderer draw often lives on a descendant (`view/render`) while Grab moves
+    /// the enclosing `ObjectRoot`. Hit AABBs prefer a drawn descendant pose (aim at what you
+    /// see); the returned id is always the grabbable move target. Callers must initialize
+    /// prediction / attach from [`Self::grab_move_display_pose`], not from `hit_pose`, when
+    /// those can diverge (relative Slot offset).
     pub fn grabbable_display_poses(&self) -> (Vec<(u32, EntityPose)>, Arc<BoxDefs>) {
         let defs = self.box_defs_snapshot();
-        // Snapshot wires under `world`, then resolve display without holding `world`.
-        let wires: Vec<(u32, EntityPose)> = self
+        let store = self.scene_store.load();
+        // Snapshot wires then drop `world` before `display_pose_for` (may take `owned_prediction`).
+        let wires: std::collections::HashMap<u32, EntityPose> = self
             .world
             .lock()
             .ok()
-            .map(|w| {
-                w.entities
-                    .iter()
-                    .filter(|(id, _)| defs.grabbable.contains(*id))
-                    .map(|(&id, &wire)| (id, wire))
-                    .collect()
-            })
+            .map(|w| w.entities.iter().map(|(&id, &wire)| (id, wire)).collect())
             .unwrap_or_default();
-        let boxes = wires
-            .into_iter()
-            .map(|(id, wire)| (id, self.display_pose_for(id, wire)))
-            .collect();
+
+        // One hit pose per grab id (lowest draw eid wins for stable pick center; else ObjectRoot).
+        let mut hit_by_grab: std::collections::HashMap<u32, EntityPose> =
+            std::collections::HashMap::new();
+        let mut draw_ids: Vec<u32> = defs.half_extents.keys().copied().collect();
+        draw_ids.sort_unstable();
+
+        for draw_eid in draw_ids {
+            let Some(&wire) = wires.get(&draw_eid) else {
+                continue;
+            };
+            let grab_eid =
+                alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), draw_eid)
+                    .filter(|root| defs.grabbable.contains(root))
+                    .or_else(|| defs.grabbable.contains(&draw_eid).then_some(draw_eid));
+            let Some(grab_eid) = grab_eid else {
+                continue;
+            };
+            hit_by_grab
+                .entry(grab_eid)
+                .or_insert_with(|| self.display_pose_for(draw_eid, wire));
+        }
+
+        for &grab_eid in &defs.grabbable {
+            if hit_by_grab.contains_key(&grab_eid) {
+                continue;
+            }
+            let Some(&wire) = wires.get(&grab_eid) else {
+                continue;
+            };
+            hit_by_grab.insert(grab_eid, self.display_pose_for(grab_eid, wire));
+        }
+
+        let mut boxes: Vec<(u32, EntityPose)> = hit_by_grab.into_iter().collect();
+        boxes.sort_unstable_by_key(|(grab_eid, _)| *grab_eid);
         (boxes, defs)
+    }
+
+    /// Display pose of the Grab **move target** (ObjectRoot / Phase1 owner) for prediction.
+    pub fn grab_move_display_pose(&self, grab_eid: u32) -> Option<EntityPose> {
+        let wire = self.world.lock().ok()?.entities.get(&grab_eid).copied()?;
+        Some(self.display_pose_for(grab_eid, wire))
+    }
+
+    /// True when `drawn_eid` should receive Desktop Grab aim highlight for `highlight_eid` (s-736).
+    ///
+    /// ObjectRoot grab targets often have no draw half-extent; brighten MeshRenderer descendants.
+    pub fn grab_highlight_matches_drawn(&self, highlight_eid: u32, drawn_eid: u32) -> bool {
+        if highlight_eid == drawn_eid {
+            return true;
+        }
+        let store = self.scene_store.load();
+        alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), drawn_eid)
+            == Some(highlight_eid)
     }
 
     pub fn mesh_entity_id(&self) -> u32 {

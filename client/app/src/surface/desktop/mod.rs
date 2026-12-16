@@ -2450,12 +2450,11 @@ impl App {
                 let ray = desktop_look_ray(eye, look);
                 let (boxes, defs) = self.grabbable_boxes();
                 if let Some(hit) = pick_grabbable_desktop(ray, &boxes, &defs) {
-                    // Same `boxes` as pick — missing id is a logic bug; do not invent origin attach.
-                    let Some((_, display)) =
-                        boxes.iter().find(|(id, _)| *id == hit.entity_id).copied()
-                    else {
+                    // Hit AABB may use a drawn descendant pose (s-736); prediction / attach
+                    // must follow the Grab move target (ObjectRoot) pose — never hit_pose.
+                    let Some(display) = self.shared.grab_move_display_pose(hit.entity_id) else {
                         log::warn!(
-                            "desktop grab: pick entity={} missing from display pose list",
+                            "desktop grab: pick entity={} missing move-target pose",
                             hit.entity_id
                         );
                         return;
