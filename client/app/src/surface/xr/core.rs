@@ -1522,9 +1522,8 @@ impl XrFrameCore {
                 box_defs.grab_half_extent(id)
             })
             .and_then(|hit| {
-                // Hit AABB may use a drawn descendant pose; attach uses ObjectRoot pose (s-736).
-                // Do not fall back to hit_pose — that would re-init prediction on the draw node.
-                let move_pose = shared.grab_move_display_pose(hit.entity_id)?;
+                // Prefer ObjectRoot Frame pose; seed from hit when Frame lacks the move target.
+                let move_pose = shared.grab_begin_display_pose(hit.entity_id, &grabbable_boxes)?;
                 Some((
                     hit,
                     build_held_grab_state(hit, hand, world_ray, Some(move_pose)),

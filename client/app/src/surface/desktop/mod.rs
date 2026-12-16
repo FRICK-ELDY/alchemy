@@ -2450,11 +2450,11 @@ impl App {
                 let ray = desktop_look_ray(eye, look);
                 let (boxes, defs) = self.grabbable_boxes();
                 if let Some(hit) = pick_grabbable_desktop(ray, &boxes, &defs) {
-                    // Hit AABB may use a drawn descendant pose (s-736); prediction / attach
-                    // must follow the Grab move target (ObjectRoot) pose — never hit_pose.
-                    let Some(display) = self.shared.grab_move_display_pose(hit.entity_id) else {
+                    // Prefer ObjectRoot Frame pose; if missing (Empty upsert gap), seed from hit.
+                    let Some(display) = self.shared.grab_begin_display_pose(hit.entity_id, &boxes)
+                    else {
                         log::warn!(
-                            "desktop grab: pick entity={} missing move-target pose",
+                            "desktop grab: pick entity={} missing move-target and hit pose",
                             hit.entity_id
                         );
                         return;

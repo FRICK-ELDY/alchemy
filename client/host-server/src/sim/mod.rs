@@ -991,6 +991,9 @@ impl PhysicsWorld {
                     self.world.curr.world_transforms[row].inv_mass = 0.0;
                 }
                 self.world.curr.readiness[row] = mask;
+                // Ensure ObjectRoot Cuboid is re-emitted on the wire even if the client
+                // missed the earlier Empty upsert (s-736 Grab needs move-target Frame pose).
+                self.world.curr.mark_dirty(handle.row_id);
                 let new_idx = self.boxes.entity_ids.len();
                 self.boxes.entity_ids.push(promote_eid);
                 self.boxes.grabbable.push(can_grab);
@@ -1355,6 +1358,19 @@ impl PhysicsWorld {
 
     pub fn mesh_pose_for(&self, entity_id: u32) -> Option<((f32, f32, f32), [f32; 4])> {
         if !self.meshes.contains(&entity_id) {
+            return None;
+        }
+        let handle = self.entity_rows.get(&entity_id)?;
+        Some(self.pose_from_row(handle.row_id))
+    }
+
+    /// World pose for an Empty / transform-only node (s-736 hierarchy slots).
+    ///
+    /// Full-scan Frame publish must not reuse [`Self::mesh_pose_for`] — that gate requires
+    /// `meshes` membership and silently drops every Empty (ObjectRoot before Cuboid promote,
+    /// `view`/`render` slots, etc.).
+    pub fn empty_pose_for(&self, entity_id: u32) -> Option<((f32, f32, f32), [f32; 4])> {
+        if !self.empty_nodes.contains(&entity_id) {
             return None;
         }
         let handle = self.entity_rows.get(&entity_id)?;
@@ -2403,6 +2419,36 @@ mod tests {
             .expect("ObjectRoot promoted");
         assert!(world.boxes.grabbable[idx]);
         assert!((world.boxes.half_extents[idx] - 0.5).abs() < 1e-5);
+        // Remaining Empty slots must be readable for full-scan Frame (not mesh_pose_for).
+        assert!(
+            world.empty_pose_for(render).is_some(),
+            "Empty render pose must publish"
+        );
+        assert!(
+            world.mesh_pose_for(render).is_none(),
+            "mesh_pose_for must not pretend Empties are meshes"
+        );
+    }
+
+    /// s-736: Empty ワイヤは mesh_pose_for ではなく empty_pose_for（full-scan 欠落回帰止め）。
+    #[test]
+    fn s736_empty_pose_for_works_without_mesh_membership() {
+        let mut world = test_world();
+        let eid = 8901u32;
+        world
+            .spawn_created_node(
+                eid,
+                0,
+                [1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .expect("spawn empty");
+        assert!(world.empty_nodes.contains(&eid));
+        let (t, _) = world.empty_pose_for(eid).expect("empty_pose_for");
+        assert!((t.0 - 1.0).abs() < 1e-5 && (t.1 - 2.0).abs() < 1e-5 && (t.2 - 3.0).abs() < 1e-5);
+        assert!(world.mesh_pose_for(eid).is_none());
     }
 
     /// s-735: Phase1 昇格後に祖先へ ObjectRoot を付けても Cuboid は二重化せず ObjectRoot へ移る。

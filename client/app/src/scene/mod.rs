@@ -1456,13 +1456,13 @@ impl SharedState {
             if alchemy_shared_sim::entity_enclosing_object_root(store.as_ref(), entity_id)
                 == Some(held_id)
             {
+                let (sx, sy, sz) = scale_override.unwrap_or((wire.sx, wire.sy, wire.sz));
                 if let Some(parent_wire) = self
                     .world
                     .lock()
                     .ok()
                     .and_then(|w| w.entities.get(&held_id).copied())
                 {
-                    let (sx, sy, sz) = scale_override.unwrap_or((wire.sx, wire.sy, wire.sz));
                     let mut inherited =
                         inherit_grab_prediction_under_parent(wire, parent_wire, parent_pred);
                     inherited.sx = sx;
@@ -1470,6 +1470,26 @@ impl SharedState {
                     inherited.sz = sz;
                     return (inherited, true);
                 }
+                // ObjectRoot not in Frame yet: +B co-located seed — drive child with pred pose.
+                return (
+                    EntityPose {
+                        x: parent_pred.x,
+                        y: parent_pred.y,
+                        z: parent_pred.z,
+                        qx: parent_pred.qx,
+                        qy: parent_pred.qy,
+                        qz: parent_pred.qz,
+                        qw: parent_pred.qw,
+                        sx,
+                        sy,
+                        sz,
+                        r: wire.r,
+                        g: wire.g,
+                        b: wire.b,
+                        a: wire.a,
+                    },
+                    true,
+                );
             }
         }
         if let Some((sx, sy, sz)) = scale_override {
@@ -1891,10 +1911,31 @@ impl SharedState {
         (boxes, defs)
     }
 
-    /// Display pose of the Grab **move target** (ObjectRoot / Phase1 owner) for prediction.
+    /// Display pose of the Grab **move target** (ObjectRoot / Grabbable 載体) for prediction.
     pub fn grab_move_display_pose(&self, grab_eid: u32) -> Option<EntityPose> {
         let wire = self.world.lock().ok()?.entities.get(&grab_eid).copied()?;
         Some(self.display_pose_for(grab_eid, wire))
+    }
+
+    /// Resolve Grab begin pose: Frame move-target first; if absent (Empty wire gap), seed from
+    /// pick `hit_pose` for the same grab id (+B co-located; relative-offset hierarchies may
+    /// pop when Frame arrives — host Empty publish fix is the durable path).
+    pub fn grab_begin_display_pose(
+        &self,
+        grab_eid: u32,
+        hit_boxes: &[(u32, EntityPose)],
+    ) -> Option<EntityPose> {
+        if let Some(p) = self.grab_move_display_pose(grab_eid) {
+            return Some(p);
+        }
+        let hit = hit_boxes
+            .iter()
+            .find(|(id, _)| *id == grab_eid)
+            .map(|(_, p)| *p)?;
+        log::warn!(
+            "grab begin: entity={grab_eid} missing Frame pose; using drawn hit pose as move-target seed"
+        );
+        Some(hit)
     }
 
     /// True when `drawn_eid` should receive Desktop Grab aim highlight for `highlight_eid` (s-736).
