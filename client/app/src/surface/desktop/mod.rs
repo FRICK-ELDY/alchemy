@@ -1010,6 +1010,7 @@ impl App {
             name: "Empty".to_string(),
             primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
             attach_light: false,
+            attach_procedural_box: false,
             reparent_child_after_create: None,
         });
         self.context_radial.set_status("New Entity sent");
@@ -2153,14 +2154,21 @@ impl App {
                 name,
                 primitive_kind,
                 attach_light,
+                attach_procedural_box,
                 reparent_child_after_create,
             } => {
-                let (half_extent, flags) =
-                    if primitive_kind == alchemy_protocol::primitive_kind::EMPTY {
-                        (0.0_f32, 0u32)
-                    } else {
-                        (0.25_f32, alchemy_protocol::SCENE_FLAG_GRABBABLE)
-                    };
+                // s-719 procedural Box: always Empty seed (size/grab from components).
+                let (half_extent, flags, primitive_kind) = if attach_procedural_box {
+                    (0.0_f32, 0u32, alchemy_protocol::primitive_kind::EMPTY)
+                } else if primitive_kind == alchemy_protocol::primitive_kind::EMPTY {
+                    (0.0_f32, 0u32, primitive_kind)
+                } else {
+                    (
+                        0.25_f32,
+                        alchemy_protocol::SCENE_FLAG_GRABBABLE,
+                        primitive_kind,
+                    )
+                };
                 let eye_spawn = self
                     .shared
                     .eye_pose_cache
@@ -2201,9 +2209,21 @@ impl App {
                     primitive_kind,
                     new_entity_id: 0,
                 };
-                // Register Commit hooks before Zenoh put (parent-reparent / +L Light attach).
-                match (reparent_child_after_create, attach_light) {
-                    (Some(child), light) => {
+                // Register Commit hooks before Zenoh put (parent-reparent / +L / s-719 Box).
+                match (
+                    reparent_child_after_create,
+                    attach_light,
+                    attach_procedural_box,
+                ) {
+                    (Some(_), _, true) => {
+                        log::warn!(
+                            "CreateNode reparent_child_after_create+attach_procedural_box; rejecting"
+                        );
+                        Err(anyhow::anyhow!(
+                            "reparent_child_after_create and attach_procedural_box are mutually exclusive"
+                        ))
+                    }
+                    (Some(child), light, false) => {
                         crate::spatial_lens::inspector_edit::publish_create_node_then_reparent(
                             &self.shared,
                             zenoh,
@@ -2212,18 +2232,36 @@ impl App {
                             light,
                         )
                     }
-                    (None, true) => {
+                    (None, true, false) => {
                         crate::spatial_lens::inspector_edit::publish_create_node_with_light(
                             &self.shared,
                             zenoh,
                             op,
                         )
                     }
-                    (None, false) => crate::spatial_lens::inspector_edit::publish_create_node(
-                        &self.shared,
-                        zenoh,
-                        op,
-                    ),
+                    (None, false, true) => {
+                        crate::spatial_lens::inspector_edit::publish_create_node_with_procedural_box(
+                            &self.shared,
+                            zenoh,
+                            op,
+                        )
+                    }
+                    (None, false, false) => {
+                        crate::spatial_lens::inspector_edit::publish_create_node(
+                            &self.shared,
+                            zenoh,
+                            op,
+                        )
+                    }
+                    (None, true, true) => {
+                        // UI never sets both; fail closed rather than silent Light-only.
+                        log::warn!(
+                            "CreateNode attach_light+attach_procedural_box both set; rejecting"
+                        );
+                        Err(anyhow::anyhow!(
+                            "attach_light and attach_procedural_box are mutually exclusive"
+                        ))
+                    }
                 }
             }
             InspectorAction::DeleteNode { entity_id } => {

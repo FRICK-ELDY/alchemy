@@ -371,17 +371,20 @@ fn s13_crud_ui_create_rename_active_reparent_delete_and_save_prefab() {
             parent_entity_id: 10,
             primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
             attach_light: false,
+            attach_procedural_box: false,
             ..
         })
     ));
     let (_, act_b) =
         state.handle_click_with_frame(INSPECT_ACTION_CREATE_BOX, &frame, &pending, &epoch);
+    // s-719: Create Box = Empty seed + procedural attach flag (not BOX primitive).
     assert!(matches!(
         act_b,
         Some(InspectorAction::CreateNode {
             parent_entity_id: 10,
-            primitive_kind: alchemy_protocol::primitive_kind::BOX,
+            primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
             attach_light: false,
+            attach_procedural_box: true,
             ..
         })
     ));
@@ -393,6 +396,7 @@ fn s13_crud_ui_create_rename_active_reparent_delete_and_save_prefab() {
             parent_entity_id: 10,
             primitive_kind: alchemy_protocol::primitive_kind::SPHERE,
             attach_light: false,
+            attach_procedural_box: false,
             ..
         })
     ));
@@ -404,6 +408,7 @@ fn s13_crud_ui_create_rename_active_reparent_delete_and_save_prefab() {
             parent_entity_id: 10,
             primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
             attach_light: true,
+            attach_procedural_box: false,
             ..
         })
     ));
@@ -1149,6 +1154,7 @@ fn s717_inspector_child_and_parent_create_actions() {
             name: "Empty".to_string(),
             primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
             attach_light: false,
+            attach_procedural_box: false,
             reparent_child_after_create: None,
         })
     );
@@ -1167,6 +1173,7 @@ fn s717_inspector_child_and_parent_create_actions() {
             name: "Empty".to_string(),
             primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
             attach_light: false,
+            attach_procedural_box: false,
             reparent_child_after_create: Some(42),
         })
     );

@@ -30,8 +30,8 @@ const MAX_EDIT_CATCHUP_COMMITS: usize = 256;
 /// True only when `commit.author_session_pub` matches this client's bound Intent session key.
 ///
 /// Prevents another peer's commit with the same per-client `op_id` (`control_seq`) from
-/// accidentally consuming our local `undo_stack`, `pending_light_attach_ops`, or
-/// `pending_parent_create_ops` entries.
+/// accidentally consuming our local `undo_stack`, `pending_light_attach_ops`,
+/// `pending_procedural_box_attach_ops`, or `pending_parent_create_ops` entries.
 fn is_local_commit_author(shared: &SharedState, commit: &EditCommit) -> bool {
     if commit.author_session_pub.len() != 32 {
         return false;
@@ -105,25 +105,68 @@ fn note_pending_light_attach(shared: &SharedState, session: &zenoh::Session, com
     if !should_attach || !commit.accepted {
         return;
     }
-    if let Some(alchemy_protocol::edit_op::Op::CreateNode(c)) =
-        commit.ops.first().and_then(|o| o.op.as_ref())
-    {
-        if c.new_entity_id != 0 {
-            let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(
-                shared.local_actor_id(),
+    let Some(eid) = create_commit_new_entity_id(commit) else {
+        return;
+    };
+    let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(shared.local_actor_id());
+    if let Err(err) = crate::spatial_lens::inspector_edit::publish_attach_component(
+        shared,
+        session,
+        eid,
+        cid,
+        alchemy_shared_sim::ComponentKind::Light,
+    ) {
+        log::warn!("auto-attach Light failed for entity {eid}: {err:#}");
+    }
+}
+
+/// Host-assigned entity id from an accepted CreateNode Commit (s-719 / +L follow-ups).
+fn create_commit_new_entity_id(commit: &EditCommit) -> Option<u32> {
+    match commit.ops.first().and_then(|o| o.op.as_ref()) {
+        Some(alchemy_protocol::edit_op::Op::CreateNode(c)) if c.new_entity_id != 0 => {
+            Some(c.new_entity_id)
+        }
+        _ => None,
+    }
+}
+
+/// s-719: after Create Box Commit, Attach 6 Kind using host `new_entity_id` (not same Proposal).
+fn note_pending_procedural_box_attach(
+    shared: &SharedState,
+    session: &zenoh::Session,
+    commit: &EditCommit,
+) {
+    if !is_local_commit_author(shared, commit) {
+        return;
+    }
+    let should_attach = shared
+        .pending_procedural_box_attach_ops
+        .lock()
+        .ok()
+        .is_some_and(|mut ops| ops.remove(&commit.op_id));
+    if !should_attach || !commit.accepted {
+        return;
+    }
+    let Some(eid) = create_commit_new_entity_id(commit) else {
+        log::warn!(
+            "procedural-box Create Commit missing usable new_entity_id op_id={}",
+            commit.op_id
+        );
+        return;
+    };
+    let actor = shared.local_actor_id();
+    for &kind in crate::spatial_lens::inspector_edit::PROCEDURAL_BOX_ATTACH_KINDS {
+        let cid = crate::spatial_lens::undo_stack::allocate_undo_component_id(actor);
+        if let Err(err) = crate::spatial_lens::inspector_edit::publish_attach_component(
+            shared, session, eid, cid, kind,
+        ) {
+            // Stop: further Attaches would deepen a half-box and burn rate budget.
+            // Orphan Empty cleanup is non-guarantee (same as non-atomic macro scope).
+            log::warn!(
+                "auto-attach {:?} failed for entity {eid}: {err:#}; stopping procedural-box chain",
+                kind
             );
-            if let Err(err) = crate::spatial_lens::inspector_edit::publish_attach_component(
-                shared,
-                session,
-                c.new_entity_id,
-                cid,
-                alchemy_shared_sim::ComponentKind::Light,
-            ) {
-                log::warn!(
-                    "auto-attach Light failed for entity {}: {err:#}",
-                    c.new_entity_id
-                );
-            }
+            return;
         }
     }
 }
@@ -561,6 +604,7 @@ pub fn spawn_edit_commit_subscriber(
                     note_spawn_commit(&shared, &commit, true);
                     note_undo_commit(&shared, &commit, true);
                     note_pending_light_attach(&shared, &session, &commit);
+                    note_pending_procedural_box_attach(&shared, &session, &commit);
                     note_pending_parent_create(&shared, &session, &commit);
                     note_pending_parent_reparent_accept(&shared, &commit);
                     if is_new_rev && applied {
@@ -589,6 +633,9 @@ pub fn spawn_edit_commit_subscriber(
                     note_undo_commit(&shared, &commit, false);
                     if is_local_commit_author(&shared, &commit) {
                         if let Ok(mut ops) = shared.pending_light_attach_ops.lock() {
+                            ops.remove(&commit.op_id);
+                        }
+                        if let Ok(mut ops) = shared.pending_procedural_box_attach_ops.lock() {
                             ops.remove(&commit.op_id);
                         }
                         if let Ok(mut ops) = shared.pending_parent_create_ops.lock() {
@@ -786,6 +833,7 @@ pub(crate) fn apply_verified_catchup_commits(
         note_spawn_commit(shared, commit, true);
         note_undo_commit(shared, commit, true);
         note_pending_light_attach(shared, session, commit);
+        note_pending_procedural_box_attach(shared, session, commit);
         note_pending_parent_create(shared, session, commit);
         note_pending_parent_reparent_accept(shared, commit);
         note_soft_lease_hint(shared, commit);
@@ -1826,6 +1874,50 @@ mod tests {
         assert_eq!(
             scene_store.load().property(77, edit_field_id::NODE_NAME),
             Some(&PropValue::Bytes(b"NodeRev5".to_vec()))
+        );
+    }
+
+    /// s-719: Create Commit must expose host `new_entity_id` before Attach chain runs.
+    #[test]
+    fn s719_create_commit_new_entity_id_gates_procedural_box_follow_up() {
+        use alchemy_protocol::edit_op::Op;
+        use alchemy_protocol::EditOp;
+
+        let missing = EditCommit {
+            op_id: 719,
+            accepted: true,
+            ops: vec![EditOp {
+                op: Some(Op::CreateNode(alchemy_protocol::EditCreateNode {
+                    name: "Box".into(),
+                    new_entity_id: 0,
+                    ..Default::default()
+                })),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(super::create_commit_new_entity_id(&missing), None);
+
+        let ok = EditCommit {
+            op_id: 719,
+            accepted: true,
+            ops: vec![EditOp {
+                op: Some(Op::CreateNode(alchemy_protocol::EditCreateNode {
+                    name: "Box".into(),
+                    new_entity_id: 42,
+                    ..Default::default()
+                })),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(super::create_commit_new_entity_id(&ok), Some(42));
+
+        let mut pending = std::collections::HashSet::new();
+        pending.insert(719u64);
+        assert!(pending.remove(&ok.op_id));
+        assert!(!pending.contains(&ok.op_id));
+        assert_eq!(
+            crate::spatial_lens::inspector_edit::PROCEDURAL_BOX_ATTACH_KINDS.len(),
+            6
         );
     }
 }

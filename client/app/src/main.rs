@@ -303,6 +303,7 @@ fn main() -> Result<()> {
         duplicate_requests: Mutex::new(Vec::new()),
         spatial_lens_commands: Mutex::new(Vec::new()),
         pending_light_attach_ops: Mutex::new(std::collections::HashSet::new()),
+        pending_procedural_box_attach_ops: Mutex::new(std::collections::HashSet::new()),
         pending_parent_create_ops: Mutex::new(std::collections::HashMap::new()),
         pending_parent_reparent_ops: Mutex::new(std::collections::HashMap::new()),
         pending_hierarchy_select: Mutex::new(None),

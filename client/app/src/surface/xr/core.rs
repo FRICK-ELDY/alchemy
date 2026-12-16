@@ -2007,6 +2007,7 @@ impl XrFrameCore {
                                         name: "Empty".to_string(),
                                         primitive_kind: alchemy_protocol::primitive_kind::EMPTY,
                                         attach_light: false,
+                                        attach_procedural_box: false,
                                         reparent_child_after_create: None,
                                     },
                                 ));

@@ -890,13 +890,26 @@ pub fn publish_duplicate_entity(
     Ok(op_id)
 }
 
+/// s-719 Create Box macro: kinds attached after host assigns `new_entity_id`.
+///
+/// Order matches Feel / s-718 stacking (ObjectRoot → … → BoxCollider). Not atomic —
+/// each Attach is its own Proposal after Create Commit (same as +L Light).
+pub const PROCEDURAL_BOX_ATTACH_KINDS: &[alchemy_shared_sim::ComponentKind] = &[
+    alchemy_shared_sim::ComponentKind::ObjectRoot,
+    alchemy_shared_sim::ComponentKind::Grabbable,
+    alchemy_shared_sim::ComponentKind::BoxMesh,
+    alchemy_shared_sim::ComponentKind::Material,
+    alchemy_shared_sim::ComponentKind::MeshRenderer,
+    alchemy_shared_sim::ComponentKind::BoxCollider,
+];
+
 /// Sign + put `EditCreateNode` on `…/edit` and register pending Undo tracking (S13).
 pub fn publish_create_node(
     shared: &SharedState,
     zenoh: &zenoh::Session,
     op: alchemy_protocol::EditCreateNode,
 ) -> Result<u64> {
-    publish_create_node_inner(shared, zenoh, op, None, false)
+    publish_create_node_inner(shared, zenoh, op, None, false, false)
 }
 
 /// CreateNode for s-717 parent create: register `reparent_child` **before** Zenoh put so the
@@ -911,7 +924,7 @@ pub fn publish_create_node_then_reparent(
     if reparent_child == 0 {
         return Err(anyhow!("reparent_child must be non-zero"));
     }
-    publish_create_node_inner(shared, zenoh, op, Some(reparent_child), attach_light)
+    publish_create_node_inner(shared, zenoh, op, Some(reparent_child), attach_light, false)
 }
 
 /// CreateNode with optional Light auto-attach pending (S13 `+L`).
@@ -920,7 +933,16 @@ pub fn publish_create_node_with_light(
     zenoh: &zenoh::Session,
     op: alchemy_protocol::EditCreateNode,
 ) -> Result<u64> {
-    publish_create_node_inner(shared, zenoh, op, None, true)
+    publish_create_node_inner(shared, zenoh, op, None, true, false)
+}
+
+/// CreateNode then Attach procedural Box 6 Kind after Commit (s-719 `+B`).
+pub fn publish_create_node_with_procedural_box(
+    shared: &SharedState,
+    zenoh: &zenoh::Session,
+    op: alchemy_protocol::EditCreateNode,
+) -> Result<u64> {
+    publish_create_node_inner(shared, zenoh, op, None, false, true)
 }
 
 fn publish_create_node_inner(
@@ -929,7 +951,13 @@ fn publish_create_node_inner(
     op: alchemy_protocol::EditCreateNode,
     reparent_child: Option<u32>,
     attach_light: bool,
+    attach_procedural_box: bool,
 ) -> Result<u64> {
+    if attach_light && attach_procedural_box {
+        return Err(anyhow!(
+            "attach_light and attach_procedural_box are mutually exclusive"
+        ));
+    }
     let spec_clone = op.clone();
     let proposal = {
         let Some(wire_cap) = shared.wire_cap() else {
@@ -963,6 +991,13 @@ fn publish_create_node_inner(
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(op_id);
         }
+        if attach_procedural_box {
+            shared
+                .pending_procedural_box_attach_ops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(op_id);
+        }
         if let Some(child) = reparent_child {
             shared
                 .pending_parent_create_ops
@@ -984,6 +1019,13 @@ fn publish_create_node_inner(
             if attach_light {
                 let _ = shared
                     .pending_light_attach_ops
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&op_id);
+            }
+            if attach_procedural_box {
+                let _ = shared
+                    .pending_procedural_box_attach_ops
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&op_id);
@@ -2214,6 +2256,25 @@ mod tests {
         assert_eq!(
             filter_topmost_selected(&scene, &[20, 10, 30, 40, 10]),
             vec![10, 40]
+        );
+    }
+
+    /// s-719: Create Box macro attaches the same 6 kinds as Feel / s-718 stacking
+    /// (`host-server` `s718_sync_full_six_component_procedural_box` order).
+    #[test]
+    fn s719_procedural_box_attach_kinds_match_stacking_order() {
+        use alchemy_shared_sim::ComponentKind;
+        assert_eq!(PROCEDURAL_BOX_ATTACH_KINDS.len(), 6);
+        assert_eq!(
+            PROCEDURAL_BOX_ATTACH_KINDS,
+            &[
+                ComponentKind::ObjectRoot,
+                ComponentKind::Grabbable,
+                ComponentKind::BoxMesh,
+                ComponentKind::Material,
+                ComponentKind::MeshRenderer,
+                ComponentKind::BoxCollider,
+            ]
         );
     }
 }
