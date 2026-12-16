@@ -373,34 +373,34 @@ DashGlassTokens → RoundedBox pack → instanced_prim.wgsl
 | [s-700](slices/world-editing/s-700-desktop-pov-f5-toggle.md) | F5 POV 切替 | in_progress |
 | [s-701](slices/world-editing/s-701-dev-tool-tip-open-inspector.md) | Dev Tool tip → Inspector | planned |
 
-**プロシージャル Box 積み上げ（手動手順 · [s-718](slices/world-editing/s-718-procedural-box-authoring-e2e.md)）** — 設計正本 [memo/resonite-like-procedural-box-design.md](memo/resonite-like-procedural-box-design.md):
+**プロシージャル Box（第2波正道 · [s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md)）** — 設計正本 [memo/resonite-like-procedural-box-design.md](memo/resonite-like-procedural-box-design.md) §5.1 · 計画 [memo/resonite-like-slot-hierarchy-plan.md](memo/resonite-like-slot-hierarchy-plan.md):
 
-> **有効期限（Phase1）:** 下記手順は同一 Entity＋`ComponentRef(0)` 暗黙解決が有効な間の正本。**[s-734](slices/world-editing/s-734-explicit-mesh-renderer-refs.md) 着陸後**は MeshRenderer に明示 Ref Set が必要。階層正道の手順更新担当は **[s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md)**。
+> **本線:** 資産 Slot 分離（`assets/{mesh,material}`）＋ MeshRenderer **明示** ComponentRef ＋ ObjectRoot スコープ Grab。Material-only `HALF_EXTENT` 描画フォールバックは削除済み（[s-737](slices/world-editing/s-737-procedural-box-legacy-path-removal.md)）。
 
-1. Desktop Live セッションで Context → **New Entity**（ルート Empty）
-2. Hierarchy で選択 → Inspector 右ペイン **コンポーネントを追加**
-3. カテゴリから順に Attach: Data/`ObjectRoot` → Interaction/`Grabbable` → Assets/`BoxMesh` → Assets/`PBS Metallic` → Rendering/`MeshRenderer` → Physics/`BoxCollider`
-4. 見える（既定 half-extent `0.5`）・掴める（Desktop は RMB Grab）ことを確認
-
-Phase1 着陸: Live Grab [s-728](slices/world-editing/s-728-procedural-box-live-grab-host-sync.md)、旧 +B 同一 Entity マクロ [s-719](slices/world-editing/s-719-create-box-macro.md)。非保証（s-718）: Room Save／再シード後の永続（S12）、Web Guest パリティ。
-**第2波（資産 Slot 階層 · 計画 [memo/resonite-like-slot-hierarchy-plan.md](memo/resonite-like-slot-hierarchy-plan.md)）** — [#733](https://github.com/FRICK-ELDY/alchemy/issues/733)–[#738](https://github.com/FRICK-ELDY/alchemy/issues/738):
-
-| スライス | 内容 |
-|:---|:---|
-| [s-733](slices/world-editing/s-733-cross-entity-component-ref.md) | クロス Entity ComponentRef |
-| [s-734](slices/world-editing/s-734-explicit-mesh-renderer-refs.md) | MeshRenderer 明示 Ref 必須 |
-| [s-735](slices/world-editing/s-735-object-root-scoped-grab.md) | ObjectRoot スコープ Grab |
-| [s-736](slices/world-editing/s-736-create-box-slot-hierarchy-macro.md) | +B → assets/view 階層マクロ |
-| [s-737](slices/world-editing/s-737-procedural-box-legacy-path-removal.md) | 旧経路分解 |
-| [s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md) | 階層 E2E + architecture |
-
-**+B 階層マクロ（[s-736](slices/world-editing/s-736-create-box-slot-hierarchy-macro.md) · Desktop Live スモーク）**
+**本線 A — +B 階層マクロ（推奨 · [s-736](slices/world-editing/s-736-create-box-slot-hierarchy-macro.md)）**
 
 1. Desktop Live で Inspector 左 **+B**
 2. Hierarchy に `box`／`assets`／`view`／`mesh`／`material`／`render` が出ること
 3. 見える（半寸法 `0.5`）・掴める（RMB；**ObjectRoot=`box` が動く**）こと
 
 目標階層: `box(ObjectRoot+Grabbable)` / `assets/{mesh,material}` / `view/render(MeshRenderer+BoxCollider)`。
+
+**本線 B — 手作業で §5.1 階層を積み上げ**
+
+1. Desktop Live で Context → **New Entity**（ルート Empty＝`box`）
+2. Inspector 右ペインで子を作り、親子を次のとおり組む: `box` → `assets` → `{mesh, material}`、および `box` → `view` → `render`
+3. Attach: `box`← Data/`ObjectRoot`＋Interaction/`Grabbable`；`mesh`← Assets/`BoxMesh`；`material`← Assets/`PBS Metallic`；`render`← Rendering/`MeshRenderer`＋Physics/`BoxCollider`
+4. `MeshRenderer` の mesh／material に **明示** ComponentRef を Set（`0`／未設定＝非描画）
+5. 見える（半寸法 `0.5`）・掴める（RMB；**ObjectRoot=`box` が動く**）こと
+
+非保証（第2波）: Room Save／再シード後の永続（S12）、Web Guest パリティ、BakeMesh、複数 Material、SpawnPrefab 原子化。
+
+**Phase1 互換（同一 Entity 6 種 · 学習用 · [s-718](slices/world-editing/s-718-procedural-box-authoring-e2e.md)）** — +B の出力ではないが手作業で再現可。MeshRenderer は明示 Ref 必須（[s-734](slices/world-editing/s-734-explicit-mesh-renderer-refs.md)）。
+
+1. Context → **New Entity** → 同一 Entity に ObjectRoot／Grabbable／BoxMesh／PBS Metallic／MeshRenderer／BoxCollider を Attach
+2. MeshRenderer に明示 Ref → 見える・掴める（同一 Entity Grab）
+
+着陸スライス: [s-733](slices/world-editing/s-733-cross-entity-component-ref.md)–[s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md)（[#733](https://github.com/FRICK-ELDY/alchemy/issues/733)–[#738](https://github.com/FRICK-ELDY/alchemy/issues/738)）。
 
 ---
 
@@ -488,3 +488,4 @@ Phase1 着陸: Live Grab [s-728](slices/world-editing/s-728-procedural-box-live-
 | 2026-12-14 | [s-696](slices/world-editing/s-696-desktop-shift-scroll-item-scale.md) Desktop Shift+scroll アイテム Scale **done** |
 | 2026-12-14 | [s-697](slices/world-editing/s-697-xr-bimanual-grab-scale.md) VR 両手 Grab Scale **done** |
 | 2026-12-16 | Resonite 風 Box **第2波** 計画・スライス発行（[resonite-like-slot-hierarchy-plan.md](memo/resonite-like-slot-hierarchy-plan.md) · [s-733](slices/world-editing/s-733-cross-entity-component-ref.md)–[s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md)） |
+| 2026-12-16 | [s-738](slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md) 階層 E2E + architecture: Feel 本線を §5.1／+B に更新。資産 Slot 分離・明示 Ref・ObjectRoot Grab を保証表へ反映 |

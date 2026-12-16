@@ -1142,7 +1142,7 @@ mod refresh_aead_tests {
     }
 
     /// s-718 + s-734: Context Create → Attach 6 種 → 明示 Mesh/Material Ref → Late Join → 見える・掴める。
-    /// Manual procedure twin: feel_edit_experience.md 「プロシージャル Box 積み上げ」(Phase1; s-734 以降は明示 Ref 必須).
+    /// Manual procedure twin: feel_edit_experience.md 「Phase1 互換（同一 Entity 6 種）」（明示 Ref 必須）.
     #[test]
     fn s718_create_attach_six_late_join_projects_visible_grabbable_box() {
         use super::{project_render_defs_from_scene_store, BoxDefs};
@@ -1376,6 +1376,112 @@ mod refresh_aead_tests {
             alchemy_shared_sim::entity_enclosing_object_root(&store, render),
             Some(box_e)
         );
+    }
+
+    /// s-738: §5.1 階層 → RoomSnapshot Late Join → 見える・掴める（ObjectRoot Grab／render 描画）。
+    #[test]
+    fn s738_slot_hierarchy_late_join_projects_visible_grabbable() {
+        use super::{project_render_defs_from_scene_store, BoxDefs};
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{
+            entity_component_grabbable, entity_projected_draw_half_extent, ComponentKind, CrdtOp,
+            OpTimestamp, PropValue, RoomSnapshot, SceneStore,
+        };
+
+        let mut host_store = SceneStore::new();
+        let (box_e, assets, view, mesh, material, render) = (100u32, 101, 102, 103, 104, 105);
+        assert!(host_store
+            .apply(CrdtOp::SpawnNode {
+                ts: OpTimestamp::new(1, 0),
+                node: box_e,
+                parent: None,
+            })
+            .is_success());
+        for (eid, parent, lamport) in [
+            (assets, box_e, 2u64),
+            (view, box_e, 3),
+            (mesh, assets, 4),
+            (material, assets, 5),
+            (render, view, 6),
+        ] {
+            assert!(host_store
+                .apply(CrdtOp::SpawnNode {
+                    ts: OpTimestamp::new(lamport, 0),
+                    node: eid,
+                    parent: Some(parent),
+                })
+                .is_success());
+        }
+        for (cid, owner, kind) in [
+            (1u64, box_e, ComponentKind::ObjectRoot),
+            (2, box_e, ComponentKind::Grabbable),
+            (3, mesh, ComponentKind::BoxMesh),
+            (4, material, ComponentKind::Material),
+            (5, render, ComponentKind::MeshRenderer),
+            (6, render, ComponentKind::BoxCollider),
+        ] {
+            assert!(host_store
+                .apply(CrdtOp::AttachComponent {
+                    ts: OpTimestamp::new(cid + 10, 0),
+                    component_id: cid,
+                    owner,
+                    kind,
+                })
+                .is_success());
+        }
+        assert!(host_store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(30, 0),
+                component_id: 5,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(3),
+            })
+            .is_success());
+        assert!(host_store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: OpTimestamp::new(31, 0),
+                component_id: 5,
+                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
+                value: PropValue::ComponentRef(4),
+            })
+            .is_success());
+
+        assert_eq!(
+            entity_projected_draw_half_extent(&host_store, render),
+            Some(0.5)
+        );
+        assert!(entity_component_grabbable(&host_store, box_e));
+        assert!(!entity_component_grabbable(&host_store, render));
+
+        let proto = RoomSnapshot::from_scene_store(&host_store, 0, 9, [0u8; 32]).to_proto();
+        let late_store = RoomSnapshot::from_proto(&proto).to_scene_store();
+        assert_eq!(
+            entity_projected_draw_half_extent(&late_store, render),
+            Some(0.5)
+        );
+        assert!(entity_component_grabbable(&late_store, box_e));
+        assert!(
+            !entity_component_grabbable(&late_store, render),
+            "Late Join must not make render the Grab move target"
+        );
+        assert_eq!(
+            alchemy_shared_sim::entity_enclosing_object_root(&late_store, render),
+            Some(box_e)
+        );
+
+        let mut box_defs = BoxDefs::default();
+        let mut scene_meshes = Vec::new();
+        let _ = project_render_defs_from_scene_store(&late_store, &mut box_defs, &mut scene_meshes);
+        assert!(box_defs.grabbable.contains(&box_e));
+        assert!(!box_defs.grabbable.contains(&render));
+        assert!(!box_defs.half_extents.contains_key(&box_e));
+        assert_eq!(box_defs.half_extents.get(&render), Some(&0.5));
+        assert_eq!(
+            box_defs.grab_half_extents.get(&box_e),
+            Some(&0.5),
+            "Grab Size must project onto ObjectRoot (not default fallback)"
+        );
+        assert!(scene_meshes.is_empty());
     }
 
     /// s-736: render の wire は ObjectRoot 予測に相対 TRS を保ったまま追従する。

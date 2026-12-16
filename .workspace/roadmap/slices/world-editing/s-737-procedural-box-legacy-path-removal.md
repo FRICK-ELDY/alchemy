@@ -1,7 +1,7 @@
 ---
 id: s-737
 slug: procedural-box-legacy-path-removal
-status: in_progress
+status: done
 area: [shared-sim, client, host]
 surface: [desktop, vr]
 depends_on: [s-736]

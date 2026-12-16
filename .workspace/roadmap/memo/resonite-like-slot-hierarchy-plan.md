@@ -5,7 +5,7 @@
 * **設計図**: [`resonite-like-procedural-box-design.md`](resonite-like-procedural-box-design.md)（§5 第2波正本）
 * **先行波**: [`resonite-like-procedural-box-plan.md`](resonite-like-procedural-box-plan.md)（Phase1 · s-714–s-719／s-728–s-729）
 * **親本線**: [`../feel_edit_experience.md`](../feel_edit_experience.md) · [`inspector-scene-store-sim-arena.md`](inspector-scene-store-sim-arena.md) · [`co-creation-platform-next-gaps.md`](co-creation-platform-next-gaps.md)（S12）
-* **状態**: 計画発行（[#733](https://github.com/FRICK-ELDY/alchemy/issues/733)–[#738](https://github.com/FRICK-ELDY/alchemy/issues/738)）
+* **状態**: W7–W12 着陸済み（[#733](https://github.com/FRICK-ELDY/alchemy/issues/733)–[#738](https://github.com/FRICK-ELDY/alchemy/issues/738) · Feel／architecture は [s-738](../slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md)）
 * **参考**: [Resonite Components](https://wiki.resonite.com/Category:Components/ja) · [MeshRenderer](https://wiki.resonite.com/Component:MeshRenderer) · [ObjectRoot](https://wiki.resonite.com/Component:ObjectRoot)
 
 ---
@@ -14,7 +14,7 @@
 
 Phase1 は「同一 Entity に 6 Kind を載せる」最小ループで見える・掴める Box を着陸させた。創作の自由度としては Resonite の資産 Slot／明示参照に足りない。
 
-第2波で次を届ける:
+第2波で次を届けた（W7–W12 着陸済み）:
 
 1. Mesh／Material を子 Slot に置き、`MeshRenderer` が **明示 ComponentRef** で結ぶ
 2. `Grabbable` と `BoxCollider` を同一 ObjectRoot 配下で分離配置できる
@@ -90,7 +90,7 @@ flowchart TB
 
 `resolve_component_ref` を新設し、明示 Ref が他 Entity の BoxMesh／Material を解決できるようにする（attached・enabled・正しい Kind・**live owner**）。`resolve_same_entity_component_ref` は同一 owner 制約を維持し、MeshRenderer 自身などローカル Kind 向けに残す。暗黙 `0` の意味は変えない（W8）。
 
-主境界: `client/shared-sim/src/scene_store/projection.rs`。**W7–W11 では `architecture/current` を更新しない**（確定更新は W12 のみ）。
+主境界: `client/shared-sim/src/scene_store/projection.rs`。**W7–W11 では `architecture/current` を更新しなかった**（確定更新は W12／[s-738](../slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md) で実施済み）。
 
 ---
 
@@ -181,7 +181,7 @@ PR 時は [`pr-workflow.mdc`](../../../.cursor/rules/pr-workflow.mdc) / [`ship-f
 ## 9. 次アクション（人間／エージェント）
 
 1. ~~Issue + `slices/world-editing/s-733`–`s-738`~~ 本計画と同時発行
-2. **次実装:（s-733 ∥ s-735）→ s-734 → s-736 → s-737 → s-738**
-3. s-729 は W11 前後で並行可
+2. ~~実装:（s-733 ∥ s-735）→ s-734 → s-736 → s-737 → s-738~~ **第2波 W7–W12 着陸済み**（Feel 本線・architecture 保証表は [s-738](../slices/world-editing/s-738-slot-hierarchy-e2e-architecture.md)）
+3. 残ギャップは本計画 §8（Save 永続・BakeMesh・複数 Material・Web Guest 等）。s-729 物理 SSoT は並行可
 
 ← [設計図](resonite-like-procedural-box-design.md) · [Phase1 計画](resonite-like-procedural-box-plan.md) · [Feel/Edit](../feel_edit_experience.md)

@@ -1,7 +1,7 @@
 ---
 id: s-738
 slug: slot-hierarchy-e2e-architecture
-status: planned
+status: done
 area: [client, shared-sim, host]
 surface: [desktop, vr]
 depends_on: [s-737]
@@ -27,10 +27,10 @@ depends_on: [s-737]
 
 ## 完了条件
 
-- [ ] Feel 本線または同等手順が第2波階層を指す
-- [ ] 階層経路の自動テスト（Late Join 投影まで）が緑
-- [ ] architecture 保証表がコードと同じ PR で更新されている
-- [ ] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
+- [x] Feel 本線または同等手順が第2波階層を指す
+- [x] 階層経路の自動テスト（Late Join 投影まで）が緑
+- [x] architecture 保証表がコードと同じ PR で更新されている
+- [x] 関連 `cargo fmt` / `clippy -D warnings` / 単体テストが通る
 
 ## 主変更境界
 
