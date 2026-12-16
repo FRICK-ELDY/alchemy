@@ -1113,6 +1113,22 @@ mod refresh_aead_tests {
                 })
                 .is_success());
         }
+        // s-734: explicit MeshRenderer refs (0 = unset).
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::PropValue;
+        for (field_id, target) in [
+            (edit_field_id::MESH_RENDERER_MESH, 3u64),
+            (edit_field_id::MESH_RENDERER_MATERIAL, 4u64),
+        ] {
+            assert!(host_store
+                .apply(CrdtOp::SetComponentProperty {
+                    ts: next_ts(),
+                    component_id: 5,
+                    prop_key: field_id,
+                    value: PropValue::ComponentRef(target),
+                })
+                .is_success());
+        }
 
         let proto = RoomSnapshot::from_scene_store(&host_store, 0, 9, [0u8; 32]).to_proto();
         let late_store = RoomSnapshot::from_proto(&proto).to_scene_store();
@@ -1125,8 +1141,8 @@ mod refresh_aead_tests {
         assert!(scene_meshes.is_empty());
     }
 
-    /// s-718: Context Create（SpawnNode ルート Empty）→ Attach 6 種 → Late Join → 見える・掴める。
-    /// Manual procedure twin: feel_edit_experience.md 「プロシージャル Box 積み上げ」.
+    /// s-718 + s-734: Context Create → Attach 6 種 → 明示 Mesh/Material Ref → Late Join → 見える・掴める。
+    /// Manual procedure twin: feel_edit_experience.md 「プロシージャル Box 積み上げ」(Phase1; s-734 以降は明示 Ref 必須).
     #[test]
     fn s718_create_attach_six_late_join_projects_visible_grabbable_box() {
         use super::{project_render_defs_from_scene_store, BoxDefs};
@@ -1167,6 +1183,22 @@ mod refresh_aead_tests {
                     component_id: cid,
                     owner: entity,
                     kind,
+                })
+                .is_success());
+        }
+        // s-734: explicit MeshRenderer refs required for draw.
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::PropValue;
+        for (field_id, target) in [
+            (edit_field_id::MESH_RENDERER_MESH, 3u64),
+            (edit_field_id::MESH_RENDERER_MATERIAL, 4u64),
+        ] {
+            assert!(host_store
+                .apply(CrdtOp::SetComponentProperty {
+                    ts: next_ts(),
+                    component_id: 5,
+                    prop_key: field_id,
+                    value: PropValue::ComponentRef(target),
                 })
                 .is_success());
         }

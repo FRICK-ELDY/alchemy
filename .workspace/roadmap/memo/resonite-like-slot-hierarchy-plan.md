@@ -96,7 +96,7 @@ flowchart TB
 
 ### W8 — [s-734](../slices/world-editing/s-734-explicit-mesh-renderer-refs.md) 明示 Ref 必須
 
-FieldSpec 既定と投影で `ComponentRef(0)`＝未解決。既存同一 Entity テストは Attach 後の明示 `SetComponentField` で緑を維持。
+`entity_mesh_renderer_draw_half_extent` は mesh／material の **非ゼロ** 明示 Ref のみ描画。FieldSpec 既定の `ComponentRef(0)` は未設定センチネル。既存同一 Entity 積み上げテストと +B（s-719）連鎖は明示 `SetComponentField` で緑維持（階層マクロは s-736）。
 
 ---
 
