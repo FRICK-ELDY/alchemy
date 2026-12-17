@@ -77,7 +77,7 @@
 
 | 状態 | ファイル | 行数 | 分割の切り口 |
 |:---:|:---|---:|---|
-| [ ] | `world-server/lib/world/rooms/scene.ex` | 1,658 | **パイロット**：ファサード維持のまま `Revision` / `Compose` / `Overlay` / `Save` / `Canonical` へ分割 |
+| [x] | `world-server/lib/world/rooms/scene.ex` | 1,658 | **パイロット完了**：ファサード維持のまま `Scene.Storage` (373) / `Scene.Save` (273) / `Scene.SavePatches` (767) へ分割（`scene.ex` 453 行） |
 | [ ] | `world-server/lib/world_web/controllers/room_controller.ex` | 1,421 | 基本 CRUD・Token / モデレーション / ホスト移行 / シーン・Seal / PlaceRead・Hashes でコントローラ分割 |
 | [ ] | `world-server/lib/world/rooms/lease.ex` | 1,067 | ホストリース取得・更新・移行・失効処理の責務単位で分割 |
 | [ ] | `world-server/lib/world/rooms/room_key.ex` | 991 | 鍵生成・ローテーション / エポック管理 / 配布の責務単位で分割 |
@@ -141,7 +141,7 @@ flowchart LR
 - Phase 0 は棚卸しのみとし、Rust の警告修正は Phase 1 以降の各 PR で扱う。
 
 ### Phase 1：パイロット分割（Elixir / Rust 1 本ずつ並行）
-- [ ] **Elixir パイロット**: `world-server/lib/world/rooms/scene.ex` をファサード維持のまま分割＋`@moduledoc` / `@doc` 整備＋`mix docs` HTML の見栄え確認
+- [x] **Elixir パイロット**: `world-server/lib/world/rooms/scene.ex` をファサード維持のまま `Scene.Storage` / `Scene.Save` / `Scene.SavePatches` へ分割＋`@moduledoc` / `@doc` 整備＋`mix docs --warnings-as-errors`・`mix test` 481 件通過
 - [ ] **Rust パイロット**: `client/host-server/src/sim/mod.rs` の `tests.rs` 外出し＋サブモジュール化＋`//!` doc 整備＋`cargo doc --no-deps` 確認
 - [ ] パイロットの HTML 生成物を確認し、サイドバー分類・粒度・doc 記述テンプレートを確定
 
