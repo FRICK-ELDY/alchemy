@@ -18,6 +18,8 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         ComponentKind::BoxMesh,
         ComponentKind::MeshRenderer,
         ComponentKind::BoxCollider,
+        ComponentKind::SphereMesh,
+        ComponentKind::SphereCollider,
     ];
     assert_eq!(kinds.len(), ComponentKind::COUNT);
     assert_eq!(ALL_COMPONENT_SPECS.len(), ComponentKind::COUNT);
@@ -49,7 +51,7 @@ fn component_kind_u16_roundtrip_and_unique_dense_indices() {
         assert!(seen_discs.contains(&kind.as_u16()));
     }
     assert_eq!(ComponentKind::from_u16(0), None);
-    assert_eq!(ComponentKind::from_u16(9), None);
+    assert_eq!(ComponentKind::from_u16(11), None);
     assert_eq!(ComponentKind::from_u16(99), None);
 }
 
@@ -62,6 +64,8 @@ fn host_quarantine_accepts_new_kinds_rejects_unknown() {
         ComponentKind::BoxMesh,
         ComponentKind::MeshRenderer,
         ComponentKind::BoxCollider,
+        ComponentKind::SphereMesh,
+        ComponentKind::SphereCollider,
     ] {
         assert!(ComponentKind::from_u16(kind.as_u16()).is_some());
     }
@@ -90,6 +94,11 @@ fn w1_mesh_renderer_owns_mesh_render_summary_bits() {
     );
     assert_eq!(ComponentKind::ObjectRoot.arena_summary_bit(), None);
     assert_eq!(ComponentKind::BoxMesh.arena_summary_bit(), None);
+    assert_eq!(ComponentKind::SphereMesh.arena_summary_bit(), None);
+    assert_eq!(
+        ComponentKind::SphereCollider.arena_summary_bit(),
+        Some(crate::sim_arena::COMP_COLLIDER)
+    );
     assert_eq!(
         ComponentSpec::lookup(ComponentKind::MeshRenderer).arena_summary_bit,
         Some(crate::sim_arena::COMP_MESH_RENDER)
@@ -130,6 +139,7 @@ fn category_lists_kinds_including_legacy() {
         vec![
             (ComponentKind::Material, "PBS Metallic"),
             (ComponentKind::BoxMesh, "BoxMesh"),
+            (ComponentKind::SphereMesh, "SphereMesh"),
         ]
     );
     assert_eq!(
@@ -144,9 +154,13 @@ fn category_lists_kinds_including_legacy() {
         component_specs_in_category(ComponentCategory::Rendering)[0].kind,
         ComponentKind::MeshRenderer
     );
+    let physics: Vec<_> = component_specs_in_category(ComponentCategory::Physics)
+        .iter()
+        .map(|s| s.kind)
+        .collect();
     assert_eq!(
-        component_specs_in_category(ComponentCategory::Physics)[0].kind,
-        ComponentKind::BoxCollider
+        physics,
+        vec![ComponentKind::BoxCollider, ComponentKind::SphereCollider]
     );
     assert_eq!(
         component_specs_in_category(ComponentCategory::Interaction)[0].kind,
@@ -190,9 +204,17 @@ fn category_paths_are_non_empty_and_aligned_with_legacy_category() {
         BOX_MESH_COMPONENT_SPEC.category_path,
         &["Assets", "Procedural Meshes"]
     );
+    assert_eq!(
+        SPHERE_MESH_COMPONENT_SPEC.category_path,
+        &["Assets", "Procedural Meshes"]
+    );
     assert_eq!(MESH_RENDERER_COMPONENT_SPEC.category_path, &["Rendering"]);
     assert_eq!(
         BOX_COLLIDER_COMPONENT_SPEC.category_path,
+        &["Physics", "Colliders"]
+    );
+    assert_eq!(
+        SPHERE_COLLIDER_COMPONENT_SPEC.category_path,
         &["Physics", "Colliders"]
     );
     assert_eq!(GRABBABLE_COMPONENT_SPEC.category_path, &["Interaction"]);
@@ -292,6 +314,9 @@ fn all_sparse_fields_are_registered_and_roundtrip_defaults() {
         edit_field_id::MESH_RENDERER_MESH,
         edit_field_id::MESH_RENDERER_MATERIAL,
         edit_field_id::BOX_COLLIDER_SIZE,
+        edit_field_id::SPHERE_MESH_RADIUS,
+        edit_field_id::SPHERE_MESH_SEGMENTS,
+        edit_field_id::SPHERE_COLLIDER_RADIUS,
     ];
     for id in ids {
         let spec = lookup_field_spec(id).unwrap_or_else(|| panic!("missing FieldSpec {id}"));
@@ -370,15 +395,51 @@ fn range_validation_rejects_out_of_bounds() {
     assert!(collider
         .decode_and_validate(&encode_f32x3([1.0, 0.0, 3.0]))
         .is_none());
+
+    // s-772: SphereMesh & SphereCollider field validation (fail-closed on <= 0, non-finite, out-of-range enum).
+    for fid in [
+        edit_field_id::SPHERE_MESH_RADIUS,
+        edit_field_id::SPHERE_COLLIDER_RADIUS,
+    ] {
+        let radius = lookup_field_spec(fid).unwrap();
+        assert_eq!(
+            radius.decode_and_validate(&encode_f32(0.75)),
+            Some(PropValue::F32(0.75))
+        );
+        assert!(radius.decode_and_validate(&encode_f32(0.0)).is_none());
+        assert!(radius.decode_and_validate(&encode_f32(-0.5)).is_none());
+        assert!(radius.decode_and_validate(&encode_f32(f32::NAN)).is_none());
+        assert!(radius
+            .decode_and_validate(&encode_f32(f32::INFINITY))
+            .is_none());
+        assert!(radius
+            .decode_and_validate(&encode_f32(f32::NEG_INFINITY))
+            .is_none());
+        assert!(radius.decode_and_validate(&[0u8; 3]).is_none());
+    }
+    let segments = lookup_field_spec(edit_field_id::SPHERE_MESH_SEGMENTS).unwrap();
+    for valid_preset in 0..=2u32 {
+        assert_eq!(
+            segments.decode_and_validate(&encode_flags(valid_preset)),
+            Some(PropValue::U32(valid_preset))
+        );
+    }
+    assert!(segments.decode_and_validate(&encode_flags(3)).is_none());
+    assert!(segments
+        .decode_and_validate(&encode_flags(u32::MAX))
+        .is_none());
+    assert!(segments.decode_and_validate(&[0u8; 2]).is_none());
 }
 
 #[test]
 fn component_roles_cover_all_registered_kinds_and_ref_filters() {
     let expected = [
         (ComponentKind::BoxMesh, ComponentRole::Mesh),
+        (ComponentKind::SphereMesh, ComponentRole::Mesh),
         (ComponentKind::Material, ComponentRole::Material),
         (ComponentKind::MeshRenderer, ComponentRole::Renderer),
         (ComponentKind::BoxCollider, ComponentRole::Collider),
+        (ComponentKind::SphereCollider, ComponentRole::Collider),
         (ComponentKind::Grabbable, ComponentRole::Grab),
         (ComponentKind::Light, ComponentRole::Light),
         (ComponentKind::Logic, ComponentRole::Logic),
@@ -503,6 +564,58 @@ fn collider_asset_view_converts_to_tape_collider_shape() {
     };
     assert!(!bad_uv.is_valid());
     assert_eq!(bad_uv.uniform_half_extent(), 0.0);
+
+    // s-772: Sphere ColliderAssetView & MeshAssetView conversions + fail-closed bounds.
+    let sphere_col = ColliderAssetView::Sphere { radius: 0.75 };
+    assert!(sphere_col.is_valid());
+    assert_eq!(sphere_col.bounding_half_extents(), [0.75, 0.75, 0.75]);
+    assert_eq!(sphere_col.uniform_half_extent(), 0.75);
+    assert_eq!(sphere_col.corner_radius(), 0.75);
+    let exact_sphere: ColliderShape = sphere_col.into();
+    assert_eq!(
+        exact_sphere,
+        ColliderShape {
+            shape_type: ColliderShape::SPHERE,
+            extents: [0.75, 0.0, 0.0],
+        }
+    );
+    assert_eq!(sphere_col.to_uniform_tape_collider_shape(), exact_sphere);
+
+    let sphere_mesh = MeshAssetView::Sphere {
+        radius: 1.25,
+        segments: 24,
+    };
+    assert!(sphere_mesh.is_valid());
+    assert_eq!(sphere_mesh.bounding_half_extents(), [1.25, 1.25, 1.25]);
+    assert_eq!(sphere_mesh.uniform_half_extent(), 1.25);
+    assert_eq!(sphere_mesh.corner_radius(), 1.25);
+
+    for bad_r in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let bad_sc = ColliderAssetView::Sphere { radius: bad_r };
+        assert!(!bad_sc.is_valid());
+        assert_eq!(bad_sc.uniform_half_extent(), 0.0);
+        assert_eq!(bad_sc.to_tape_collider_shape(), ColliderShape::default());
+        assert_eq!(
+            bad_sc.to_uniform_tape_collider_shape(),
+            ColliderShape::default()
+        );
+
+        let bad_sm = MeshAssetView::Sphere {
+            radius: bad_r,
+            segments: 24,
+        };
+        assert!(!bad_sm.is_valid());
+        assert_eq!(bad_sm.uniform_half_extent(), 0.0);
+    }
+
+    for bad_segs in [0, 1, 11, 13, 23, 25, 35, 37, u32::MAX] {
+        let bad_sm = MeshAssetView::Sphere {
+            radius: 0.5,
+            segments: bad_segs,
+        };
+        assert!(!bad_sm.is_valid());
+        assert_eq!(bad_sm.uniform_half_extent(), 0.0);
+    }
 }
 
 #[test]
@@ -570,13 +683,15 @@ fn category_path_children_traverses_all_registered_specs_and_enforces_sub_slot_c
 
     let proc_meshes = category_path_children(&["Assets", "Procedural Meshes"]);
     assert!(proc_meshes.subcategories.is_empty());
-    assert_eq!(proc_meshes.components.len(), 1);
+    assert_eq!(proc_meshes.components.len(), 2);
     assert_eq!(proc_meshes.components[0].kind, ComponentKind::BoxMesh);
+    assert_eq!(proc_meshes.components[1].kind, ComponentKind::SphereMesh);
 
     let colliders = category_path_children(&["Physics", "Colliders"]);
     assert!(colliders.subcategories.is_empty());
-    assert_eq!(colliders.components.len(), 1);
+    assert_eq!(colliders.components.len(), 2);
     assert_eq!(colliders.components[0].kind, ComponentKind::BoxCollider);
+    assert_eq!(colliders.components[1].kind, ComponentKind::SphereCollider);
 
     // Unknown prefix & empty-segment prefix fail closed to empty.
     assert!(category_path_children(&["NoSuchCategory"]).is_empty());

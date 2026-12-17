@@ -18,6 +18,18 @@ struct MeshLodCache {
     entries: HashMap<u32, (crate::asset_decode_budget::MeshLodLevel, u64)>,
 }
 
+struct GpuPrimitiveMesh {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrimitiveMeshSlot {
+    Cube,
+    Sphere(usize),
+}
+
 pub struct SceneGpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -36,6 +48,8 @@ pub struct SceneGpu {
     box_vertex_buffer: wgpu::Buffer,
     box_index_buffer: wgpu::Buffer,
     box_index_count: u32,
+    /// Pre-uploaded unit UV spheres (`radius = 0.5`) indexed by `SPHERE_MESH_SEGMENT_COUNTS` preset (s-772).
+    sphere_meshes: [GpuPrimitiveMesh; alchemy_shared_sim::SPHERE_MESH_SEGMENT_COUNTS.len()],
     /// Dynamic-offset uniform slot pool shared by floor, meshes, boxes, and remotes (S23).
     draw_uniforms: DrawUniformPool,
     /// Reusable per-frame pose & draw-list cache populated once per frame in `sync_epoch_gpu` (S23).
@@ -535,6 +549,25 @@ impl SceneGpu {
             usage: wgpu::BufferUsages::INDEX,
         });
 
+        let sphere_meshes = alchemy_shared_sim::SPHERE_MESH_SEGMENT_COUNTS.map(|segments| {
+            let (verts, indices) = unit_sphere_mesh(segments);
+            let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sphere-vertices"),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sphere-indices"),
+                contents: bytemuck::cast_slice(&indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            GpuPrimitiveMesh {
+                vertex_buffer,
+                index_buffer,
+                index_count: indices.len() as u32,
+            }
+        });
+
         let draw_uniforms = DrawUniformPool::new(
             &device,
             &bind_group_layout,
@@ -556,6 +589,7 @@ impl SceneGpu {
             box_vertex_buffer,
             box_index_buffer,
             box_index_count: box_indices.len() as u32,
+            sphere_meshes,
             draw_uniforms,
             draw_cache: DrawFrameCache::default(),
             shared,
@@ -790,8 +824,8 @@ impl SceneGpu {
             }
 
             for (&id, &pose) in &w.entities {
-                if let Some(&he) = box_defs.half_extents.get(&id) {
-                    self.draw_cache.box_poses.push((id, pose, he));
+                if let Some(shape) = box_defs.draw_shape(id) {
+                    self.draw_cache.box_poses.push((id, pose, shape));
                 }
                 if is_user_root_entity(id)
                     && (local_root == LOCAL_USER_ROOT_UNSET || id != local_root)
@@ -1018,8 +1052,28 @@ impl SceneGpu {
         };
 
         let identity_rot = glam::Quat::IDENTITY;
-        for &(id, wire, he) in &self.draw_cache.box_poses {
-            let scale_mul = Vec3::splat(he * 2.0);
+        for &(id, wire, shape) in &self.draw_cache.box_poses {
+            let (scale_mul, mesh_slot) = match shape {
+                ProceduralDrawShape::Box { half_extents } => (
+                    Vec3::new(
+                        half_extents[0] * 2.0,
+                        half_extents[1] * 2.0,
+                        half_extents[2] * 2.0,
+                    ),
+                    PrimitiveMeshSlot::Cube,
+                ),
+                ProceduralDrawShape::Sphere { radius, segments } => {
+                    let Some(preset_idx) =
+                        alchemy_shared_sim::sphere_preset_index_for_segments(segments)
+                    else {
+                        continue;
+                    };
+                    (
+                        Vec3::splat(radius * 2.0),
+                        PrimitiveMeshSlot::Sphere(preset_idx),
+                    )
+                }
+            };
             let (display, pred_override) = self.shared.display_pose_for_draw(id, wire);
             if !display.is_draw_safe() || !scale_mul_draw_safe(scale_mul) {
                 continue;
@@ -1054,13 +1108,19 @@ impl SceneGpu {
             };
             let (entity_is_toon, mat_offset) = self.material_table.resolve_entity_offset(id);
             if entity_is_toon {
-                self.draw_cache
-                    .toon_box_draws
-                    .push((uniform_offset, mat_offset, presence_mode));
+                self.draw_cache.toon_box_draws.push((
+                    uniform_offset,
+                    mat_offset,
+                    presence_mode,
+                    mesh_slot,
+                ));
             } else {
-                self.draw_cache
-                    .pbs_box_draws
-                    .push((uniform_offset, mat_offset, presence_mode));
+                self.draw_cache.pbs_box_draws.push((
+                    uniform_offset,
+                    mat_offset,
+                    presence_mode,
+                    mesh_slot,
+                ));
             }
         }
 
@@ -1191,48 +1251,84 @@ impl SceneGpu {
                 }
             }
 
-            pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
-            pass.set_index_buffer(self.box_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            let bind_primitive = |pass: &mut wgpu::RenderPass<'_>,
+                                  bound: &mut Option<PrimitiveMeshSlot>,
+                                  slot: PrimitiveMeshSlot|
+             -> u32 {
+                let index_count = match slot {
+                    PrimitiveMeshSlot::Cube => self.box_index_count,
+                    PrimitiveMeshSlot::Sphere(idx) => self.sphere_meshes[idx].index_count,
+                };
+                if *bound != Some(slot) {
+                    match slot {
+                        PrimitiveMeshSlot::Cube => {
+                            pass.set_vertex_buffer(0, self.box_vertex_buffer.slice(..));
+                            pass.set_index_buffer(
+                                self.box_index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                        }
+                        PrimitiveMeshSlot::Sphere(idx) => {
+                            let mesh = &self.sphere_meshes[idx];
+                            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                            pass.set_index_buffer(
+                                mesh.index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                        }
+                    }
+                    *bound = Some(slot);
+                }
+                index_count
+            };
+            let mut bound_primitive: Option<PrimitiveMeshSlot> = None;
+
             if !self.draw_cache.pbs_box_draws.is_empty() {
                 pass.set_pipeline(&self.pipeline);
-                for &(uniform_offset, mat_offset, _) in &self.draw_cache.pbs_box_draws {
+                for &(uniform_offset, mat_offset, _, slot) in &self.draw_cache.pbs_box_draws {
+                    let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
                     pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
                     pass.set_bind_group(1, &self.default_white_bg, &[mat_offset]);
-                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                    pass.draw_indexed(0..index_count, 0, 0..1);
                 }
                 let mut outline_bound = false;
-                for &(uniform_offset, _, presence_mode) in &self.draw_cache.pbs_box_draws {
+                for &(uniform_offset, _, presence_mode, slot) in &self.draw_cache.pbs_box_draws {
                     if presence_mode > 0.5 {
                         if !outline_bound {
                             pass.set_pipeline(&self.toon_outline_pipeline);
                             pass.set_bind_group(1, &self.toon_default_bg, &[0]);
                             outline_bound = true;
                         }
+                        let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
                         pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
-                        pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                        pass.draw_indexed(0..index_count, 0, 0..1);
                     }
                 }
             }
             if !self.draw_cache.toon_box_draws.is_empty() {
                 pass.set_pipeline(&self.toon_pipeline);
-                for &(uniform_offset, mat_offset, _) in &self.draw_cache.toon_box_draws {
+                for &(uniform_offset, mat_offset, _, slot) in &self.draw_cache.toon_box_draws {
+                    let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
                     pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
                     pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
-                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                    pass.draw_indexed(0..index_count, 0, 0..1);
                 }
                 pass.set_pipeline(&self.toon_outline_pipeline);
-                for &(uniform_offset, mat_offset, _) in &self.draw_cache.toon_box_draws {
+                for &(uniform_offset, mat_offset, _, slot) in &self.draw_cache.toon_box_draws {
+                    let index_count = bind_primitive(&mut pass, &mut bound_primitive, slot);
                     pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
                     pass.set_bind_group(1, &self.toon_default_bg, &[mat_offset]);
-                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                    pass.draw_indexed(0..index_count, 0, 0..1);
                 }
             }
             if !self.draw_cache.remote_draws.is_empty() {
+                let index_count =
+                    bind_primitive(&mut pass, &mut bound_primitive, PrimitiveMeshSlot::Cube);
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(1, &self.default_white_bg, &[0]);
                 for &uniform_offset in &self.draw_cache.remote_draws {
                     pass.set_bind_group(0, &self.draw_uniforms.bind_group, &[uniform_offset]);
-                    pass.draw_indexed(0..self.box_index_count, 0, 0..1);
+                    pass.draw_indexed(0..index_count, 0, 0..1);
                 }
             }
         }
@@ -1636,11 +1732,11 @@ struct PreparedMeshDraw {
 #[derive(Default)]
 struct DrawFrameCache {
     mesh_poses: Vec<(u32, String, EntityPose)>,
-    box_poses: Vec<(u32, EntityPose, f32)>,
+    box_poses: Vec<(u32, EntityPose, ProceduralDrawShape)>,
     remote_poses: Vec<(u32, EntityPose)>,
     mesh_draws: Vec<PreparedMeshDraw>,
-    pbs_box_draws: Vec<(u32, u32, f32)>,
-    toon_box_draws: Vec<(u32, u32, f32)>,
+    pbs_box_draws: Vec<(u32, u32, f32, PrimitiveMeshSlot)>,
+    toon_box_draws: Vec<(u32, u32, f32, PrimitiveMeshSlot)>,
     remote_draws: Vec<u32>,
 }
 
@@ -1686,6 +1782,23 @@ pub(super) fn unit_cube_mesh() -> (Vec<MeshVertex>, Vec<u32>) {
         })
         .collect();
     (vertices, cube.indices)
+}
+
+/// UV sphere centered at origin (radius 0.5 → scale uniformly by `2 * radius`; s-772).
+pub(super) fn unit_sphere_mesh(segments: u32) -> (Vec<MeshVertex>, Vec<u32>) {
+    let sphere = crate::mesh::unit_sphere_cpu_mesh(segments);
+    let vertices = sphere
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, &position)| MeshVertex {
+            position,
+            normal: sphere.normals[i],
+            tangent: sphere.tangents[i],
+            uv0: sphere.uv0[i],
+        })
+        .collect();
+    (vertices, sphere.indices)
 }
 
 pub fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {

@@ -2242,3 +2242,365 @@ fn subtree_partial_acl_allows_own_zone_and_blocks_foreign_zone_s22() {
     assert!(subtree_acl_allows(led.store(), 11, "host_owner", true));
     assert!(subtree_acl_allows(led.store(), 21, "host_owner", true));
 }
+
+#[test]
+fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_segments() {
+    use alchemy_protocol::{
+        edit_field_id, encode_f32, encode_flags, EditAttachComponent, EditSetField,
+    };
+    use alchemy_shared_sim::{ComponentKind, PropValue};
+
+    let key = generate_signing_key();
+    let live = crate::live_edit::new_shared_live_edit();
+    {
+        let mut led = live.lock().unwrap();
+        assert!(led.note_spawn_with_parent(10, 0, 0, [1.0, 1.0, 1.0, 1.0], String::new()));
+    }
+
+    let mk_attach = |op_id: u64, component_id: u64, kind: u32| {
+        let mut p = EditProposal {
+            session_pub: public_key_bytes(&key),
+            control_seq: op_id,
+            base_scene_rev: 0,
+            op_id,
+            ops: vec![EditOp {
+                op: Some(Op::AttachComponent(EditAttachComponent {
+                    entity_id: 10,
+                    component_id,
+                    component_kind: kind,
+                })),
+            }],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(&key, &mut p);
+        p
+    };
+    let mk_set = |op_id: u64, component_id: u64, field_id: u32, value: Vec<u8>| {
+        let mut p = EditProposal {
+            session_pub: public_key_bytes(&key),
+            control_seq: op_id,
+            base_scene_rev: 0,
+            op_id,
+            ops: vec![EditOp {
+                op: Some(Op::SetField(EditSetField {
+                    entity_id: 10,
+                    field_id,
+                    value,
+                    expected_value_hash: vec![],
+                    component_id,
+                })),
+            }],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        sign_edit_proposal(&key, &mut p);
+        p
+    };
+
+    // 1) Attach SphereMesh (9) and SphereCollider (10) -> accepted; unknown kind (11) -> rejected.
+    let p_sm = mk_attach(1, 501, ComponentKind::SphereMesh.as_u16() as u32);
+    let (commit, ready) = apply_attach_component(
+        &p_sm,
+        match &p_sm.ops[0].op {
+            Some(Op::AttachComponent(a)) => *a,
+            _ => unreachable!(),
+        },
+        &live,
+        1,
+    )
+    .unwrap();
+    assert!(commit.expect("attach commit").accepted);
+    assert!(ready.is_none());
+
+    let p_sc = mk_attach(2, 502, ComponentKind::SphereCollider.as_u16() as u32);
+    let (commit, ready) = apply_attach_component(
+        &p_sc,
+        match &p_sc.ops[0].op {
+            Some(Op::AttachComponent(a)) => *a,
+            _ => unreachable!(),
+        },
+        &live,
+        1,
+    )
+    .unwrap();
+    assert!(commit.expect("attach commit").accepted);
+    assert!(ready.is_none());
+
+    let p_bad_kind = mk_attach(3, 503, 11);
+    let (commit, ready) = apply_attach_component(
+        &p_bad_kind,
+        match &p_bad_kind.ops[0].op {
+            Some(Op::AttachComponent(a)) => *a,
+            _ => unreachable!(),
+        },
+        &live,
+        1,
+    )
+    .unwrap();
+    let bad_commit = commit.expect("reject commit for unknown kind 11");
+    assert!(
+        !bad_commit.accepted,
+        "unknown ComponentKind 11 must be rejected"
+    );
+    assert_eq!(
+        bad_commit.reject_reason,
+        alchemy_protocol::edit_reject::PAYLOAD
+    );
+    assert!(ready.is_none());
+
+    // 2) Valid SphereMesh Radius (900), Segments (901), and SphereCollider Radius (1000) -> accepted.
+    for (op_id, cid, fid, bytes) in [
+        (
+            4,
+            501u64,
+            edit_field_id::SPHERE_MESH_RADIUS,
+            encode_f32(1.5).to_vec(),
+        ),
+        (
+            5,
+            501,
+            edit_field_id::SPHERE_MESH_SEGMENTS,
+            encode_flags(2).to_vec(),
+        ),
+        (
+            6,
+            502,
+            edit_field_id::SPHERE_COLLIDER_RADIUS,
+            encode_f32(1.25).to_vec(),
+        ),
+    ] {
+        let p = mk_set(op_id, cid, fid, bytes);
+        let (commit, ready) = apply_set_field(
+            &p,
+            match &p.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        let commit = commit.expect("component SetField must return commit");
+        assert!(commit.accepted, "valid field {fid} must commit");
+        assert!(ready.is_none());
+    }
+
+    // 2b) Cross-kind field write (SphereMesh field 900 targeting SphereCollider 502) -> OP_UNSUPPORTED.
+    {
+        let p_cross = mk_set(
+            7,
+            502,
+            edit_field_id::SPHERE_MESH_RADIUS,
+            encode_f32(1.0).to_vec(),
+        );
+        let (commit, ready) = apply_set_field(
+            &p_cross,
+            match &p_cross.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        let cross = commit.expect("cross-kind write must return reject commit");
+        assert!(!cross.accepted);
+        assert_eq!(
+            cross.reject_reason,
+            alchemy_protocol::edit_reject::OP_UNSUPPORTED
+        );
+        assert!(ready.is_none());
+    }
+
+    {
+        let led = live.lock().unwrap();
+        assert_eq!(
+            led.store()
+                .component_property(501, edit_field_id::SPHERE_MESH_RADIUS),
+            Some(&PropValue::F32(1.5))
+        );
+        assert_eq!(
+            led.store()
+                .component_property(501, edit_field_id::SPHERE_MESH_SEGMENTS),
+            Some(&PropValue::U32(2))
+        );
+        assert_eq!(
+            led.store()
+                .component_property(502, edit_field_id::SPHERE_COLLIDER_RADIUS),
+            Some(&PropValue::F32(1.25))
+        );
+    }
+
+    // 3) Invalid payloads (NaN / Inf / <= 0 radius, out-of-range segments, bad byte length) -> fail-closed reject.
+    let bad_cases = [
+        (
+            10,
+            501u64,
+            edit_field_id::SPHERE_MESH_RADIUS,
+            encode_f32(0.0).to_vec(),
+        ),
+        (
+            11,
+            501,
+            edit_field_id::SPHERE_MESH_RADIUS,
+            encode_f32(-0.25).to_vec(),
+        ),
+        (
+            12,
+            501,
+            edit_field_id::SPHERE_MESH_RADIUS,
+            encode_f32(f32::NAN).to_vec(),
+        ),
+        (
+            13,
+            501,
+            edit_field_id::SPHERE_MESH_RADIUS,
+            encode_f32(f32::INFINITY).to_vec(),
+        ),
+        (
+            14,
+            501,
+            edit_field_id::SPHERE_MESH_SEGMENTS,
+            encode_flags(3).to_vec(),
+        ),
+        (
+            15,
+            501,
+            edit_field_id::SPHERE_MESH_SEGMENTS,
+            encode_flags(u32::MAX).to_vec(),
+        ),
+        (
+            16,
+            502,
+            edit_field_id::SPHERE_COLLIDER_RADIUS,
+            encode_f32(0.0).to_vec(),
+        ),
+        (
+            17,
+            502,
+            edit_field_id::SPHERE_COLLIDER_RADIUS,
+            encode_f32(-1.0).to_vec(),
+        ),
+        (
+            18,
+            502,
+            edit_field_id::SPHERE_COLLIDER_RADIUS,
+            encode_f32(f32::NAN).to_vec(),
+        ),
+        (19, 502, edit_field_id::SPHERE_COLLIDER_RADIUS, vec![0u8; 2]),
+    ];
+    for (op_id, cid, fid, bytes) in bad_cases {
+        let p = mk_set(op_id, cid, fid, bytes);
+        let (rej, ready) = apply_set_field(
+            &p,
+            match &p.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        let bad_set = rej.expect("invalid payload must return reject commit");
+        assert!(
+            !bad_set.accepted,
+            "invalid payload for field {fid} (op {op_id}) must be rejected"
+        );
+        assert_eq!(
+            bad_set.reject_reason,
+            alchemy_protocol::edit_reject::PAYLOAD
+        );
+        assert!(ready.is_none());
+    }
+
+    // 4) Node-level write (`component_id == 0`) targeting post-s-769 component-band fields
+    //    (900 / 901 / 1000) must fail closed with OP_UNSUPPORTED on both single SetField and EditBatch.
+    let shared_scene = Arc::new(RwLock::new(RoomScene {
+        revision: 1,
+        entries: vec![],
+        components: vec![],
+        owner_sub: None,
+        locomotion: None,
+    }));
+    for (op_id, fid, bytes) in [
+        (
+            30,
+            edit_field_id::SPHERE_MESH_RADIUS,
+            encode_f32(0.75).to_vec(),
+        ),
+        (
+            31,
+            edit_field_id::SPHERE_MESH_SEGMENTS,
+            encode_flags(1).to_vec(),
+        ),
+        (
+            32,
+            edit_field_id::SPHERE_COLLIDER_RADIUS,
+            encode_f32(0.75).to_vec(),
+        ),
+    ] {
+        let p_node = mk_set(op_id, 0, fid, bytes.clone());
+        let (commit, ready) = apply_set_field(
+            &p_node,
+            match &p_node.ops[0].op {
+                Some(Op::SetField(f)) => f.clone(),
+                _ => unreachable!(),
+            },
+            &live,
+            1,
+        )
+        .unwrap();
+        let node_rej = commit.expect("node-level component-band write must be rejected");
+        assert!(!node_rej.accepted);
+        assert_eq!(
+            node_rej.reject_reason,
+            alchemy_protocol::edit_reject::OP_UNSUPPORTED
+        );
+        assert!(ready.is_none());
+
+        let batch_prop = EditProposal {
+            session_pub: public_key_bytes(&key),
+            control_seq: op_id + 100,
+            base_scene_rev: 0,
+            op_id: op_id + 100,
+            ops: vec![],
+            sig: vec![],
+            room_id: "local".into(),
+        };
+        let (batch_commit, batch_ready) = apply_batch(
+            &batch_prop,
+            vec![BatchSubOp::SetField(EditSetField {
+                entity_id: 10,
+                field_id: fid,
+                value: bytes,
+                expected_value_hash: vec![],
+                component_id: 0,
+            })],
+            &shared_scene,
+            &live,
+            1,
+        )
+        .unwrap();
+        let batch_rej =
+            batch_commit.expect("batch node-level component-band write must be rejected");
+        assert!(!batch_rej.accepted);
+        assert_eq!(
+            batch_rej.reject_reason,
+            alchemy_protocol::edit_reject::OP_UNSUPPORTED
+        );
+        assert!(batch_ready.is_none());
+    }
+    {
+        let led = live.lock().unwrap();
+        assert_eq!(led.property_of(10, edit_field_id::SPHERE_MESH_RADIUS), None);
+        assert_eq!(
+            led.property_of(10, edit_field_id::SPHERE_MESH_SEGMENTS),
+            None
+        );
+        assert_eq!(
+            led.property_of(10, edit_field_id::SPHERE_COLLIDER_RADIUS),
+            None
+        );
+    }
+}

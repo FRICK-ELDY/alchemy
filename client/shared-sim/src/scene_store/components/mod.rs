@@ -21,7 +21,12 @@ mod world;
 #[cfg(test)]
 mod tests;
 
-pub use assets::{BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS};
+pub use assets::{
+    sphere_preset_index_for_segments, sphere_segment_count_for_preset, BOX_MESH_COMPONENT_SPEC,
+    MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS, SPHERE_MESH_COMPONENT_SPEC,
+    SPHERE_MESH_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_SEGMENTS_PRESET, SPHERE_MESH_SEGMENT_COUNTS,
+    SPHERE_MESH_SEGMENT_PRESET_LABELS,
+};
 pub use catalog::{
     categories_with_component_specs, category_path_children, category_path_children_from,
     component_specs_in_category, component_specs_with_role, lookup_field_spec,
@@ -30,7 +35,9 @@ pub use catalog::{
 pub use data::OBJECT_ROOT_COMPONENT_SPEC;
 pub use interaction::GRABBABLE_COMPONENT_SPEC;
 pub use node_fields::NODE_FIELD_SPECS;
-pub use physics::BOX_COLLIDER_COMPONENT_SPEC;
+pub use physics::{
+    BOX_COLLIDER_COMPONENT_SPEC, SPHERE_COLLIDER_COMPONENT_SPEC, SPHERE_COLLIDER_DEFAULT_RADIUS,
+};
 pub use rendering::MESH_RENDERER_COMPONENT_SPEC;
 pub use roles::{
     ColliderAssetView, ComponentRole, MaterialAssetView, MeshAssetView, ResolvedRendererView,

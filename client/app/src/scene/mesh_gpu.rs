@@ -8,7 +8,7 @@ use wgpu::util::DeviceExt;
 
 use crate::mesh::CpuMesh;
 
-use super::pose_uniforms::{BoxDefs, MeshVertex};
+use super::pose_uniforms::{BoxDefs, MeshVertex, ProceduralDrawShape};
 
 /// Build world mesh GPU buffers. Empty shell uses a 1-vert dummy + `index_count=0` (x007d).
 pub(super) fn world_mesh_buffers(
@@ -192,6 +192,7 @@ pub(crate) fn project_render_defs_from_scene_store(
 ) -> Option<u32> {
     if !store.is_empty() {
         box_defs.half_extents.retain(|&eid, _| store.is_live(eid));
+        box_defs.draw_shapes.retain(|&eid, _| store.is_live(eid));
         box_defs
             .grab_half_extents
             .retain(|&eid, _| store.is_live(eid));
@@ -208,6 +209,7 @@ pub(crate) fn project_render_defs_from_scene_store(
         }
         if store.is_trashed(eid) || !store.is_live(eid) {
             box_defs.half_extents.remove(&eid);
+            box_defs.draw_shapes.remove(&eid);
             box_defs.grab_half_extents.remove(&eid);
             box_defs.grabbable.remove(&eid);
             scene_meshes.retain(|(id, _)| *id != eid);
@@ -215,6 +217,7 @@ pub(crate) fn project_render_defs_from_scene_store(
         }
         if let Some(hex) = store.node_blake3_hex(eid) {
             box_defs.half_extents.remove(&eid);
+            box_defs.draw_shapes.remove(&eid);
             box_defs.grab_half_extents.remove(&eid);
             box_defs.grabbable.remove(&eid);
             if let Some((_, existing)) = scene_meshes.iter_mut().find(|(id, _)| *id == eid) {
@@ -229,6 +232,22 @@ pub(crate) fn project_render_defs_from_scene_store(
             box_defs.half_extents.insert(eid, he);
         } else {
             box_defs.half_extents.remove(&eid);
+        }
+
+        match alchemy_shared_sim::entity_projected_draw_mesh(store, eid) {
+            Some(alchemy_shared_sim::MeshAssetView::Box { half_extents, .. }) => {
+                box_defs
+                    .draw_shapes
+                    .insert(eid, ProceduralDrawShape::Box { half_extents });
+            }
+            Some(alchemy_shared_sim::MeshAssetView::Sphere { radius, segments }) => {
+                box_defs
+                    .draw_shapes
+                    .insert(eid, ProceduralDrawShape::Sphere { radius, segments });
+            }
+            None => {
+                box_defs.draw_shapes.remove(&eid);
+            }
         }
 
         // Canonical grab: ObjectRoot subtree (or Phase1 same-entity) Grab + Collider roles.

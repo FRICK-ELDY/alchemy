@@ -12,6 +12,7 @@
 //! Non-guarantees:
 //! - Dynamic plugin roles, trait-object component dispatch, multi-Material lists, or `BakeMesh`.
 
+use super::assets::sphere_preset_index_for_segments;
 use crate::scene_store::ComponentId;
 use crate::tape::ColliderShape;
 
@@ -117,7 +118,7 @@ fn all_finite_positive_3(v: [f32; 3]) -> bool {
         && v[2] > 0.0
 }
 
-/// Ring 1 value-type view over any enabled [`ComponentRole::Mesh`] component (s-770).
+/// Ring 1 value-type view over any enabled [`ComponentRole::Mesh`] component (s-770 / s-772).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MeshAssetView {
     /// Axis-aligned procedural box (`BoxMesh`).
@@ -125,10 +126,12 @@ pub enum MeshAssetView {
         half_extents: [f32; 3],
         uv_scale: [f32; 3],
     },
+    /// Procedural UV sphere (`SphereMesh`; `segments` is the canonical longitude count).
+    Sphere { radius: f32, segments: u32 },
 }
 
 impl MeshAssetView {
-    /// True iff all geometric parameters are finite and strictly positive.
+    /// True iff all geometric parameters are finite, strictly positive, and within supported bounds.
     #[inline]
     pub fn is_valid(self) -> bool {
         match self {
@@ -136,6 +139,11 @@ impl MeshAssetView {
                 half_extents,
                 uv_scale,
             } => all_finite_positive_3(half_extents) && all_finite_positive_3(uv_scale),
+            Self::Sphere { radius, segments } => {
+                radius.is_finite()
+                    && radius > 0.0
+                    && sphere_preset_index_for_segments(segments).is_some()
+            }
         }
     }
 
@@ -144,6 +152,7 @@ impl MeshAssetView {
     pub const fn bounding_half_extents(self) -> [f32; 3] {
         match self {
             Self::Box { half_extents, .. } => half_extents,
+            Self::Sphere { radius, .. } => [radius, radius, radius],
         }
     }
 
@@ -160,22 +169,25 @@ impl MeshAssetView {
         he[0].max(he[1]).max(he[2])
     }
 
-    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes).
+    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes, `radius` for spheres).
     #[inline]
     pub const fn corner_radius(self) -> f32 {
         match self {
             Self::Box { .. } => 0.0,
+            Self::Sphere { radius, .. } => radius,
         }
     }
 }
 
-/// Ring 1 value-type view over any enabled [`ComponentRole::Collider`] component (s-770).
+/// Ring 1 value-type view over any enabled [`ComponentRole::Collider`] component (s-770 / s-772).
 ///
 /// Intentionally distinct from [`ColliderShape`] (`#[repr(C, align(16))]` Pod Ring 2 tape).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ColliderAssetView {
     /// Axis-aligned box collider (`BoxCollider`).
     Box { half_extents: [f32; 3] },
+    /// Sphere collider (`SphereCollider`).
+    Sphere { radius: f32 },
 }
 
 impl ColliderAssetView {
@@ -184,6 +196,7 @@ impl ColliderAssetView {
     pub fn is_valid(self) -> bool {
         match self {
             Self::Box { half_extents } => all_finite_positive_3(half_extents),
+            Self::Sphere { radius } => radius.is_finite() && radius > 0.0,
         }
     }
 
@@ -192,6 +205,7 @@ impl ColliderAssetView {
     pub const fn bounding_half_extents(self) -> [f32; 3] {
         match self {
             Self::Box { half_extents } => half_extents,
+            Self::Sphere { radius } => [radius, radius, radius],
         }
     }
 
@@ -207,11 +221,12 @@ impl ColliderAssetView {
         he[0].max(he[1]).max(he[2])
     }
 
-    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes).
+    /// Optional corner radius for rounded bounds projection (`0.0` for sharp boxes, `radius` for spheres).
     #[inline]
     pub const fn corner_radius(self) -> f32 {
         match self {
             Self::Box { .. } => 0.0,
+            Self::Sphere { radius } => radius,
         }
     }
 
@@ -228,11 +243,15 @@ impl ColliderAssetView {
                 shape_type: ColliderShape::BOX,
                 extents: half_extents,
             },
+            Self::Sphere { radius } => ColliderShape {
+                shape_type: ColliderShape::SPHERE,
+                extents: [radius, 0.0, 0.0],
+            },
         }
     }
 
-    /// Convert into Ring 2 [`ColliderShape`] using the uniform max-axis cuboid mirror
-    /// required by host `CuboidBoxes` (non-guarantee: anisotropic host CuboidBoxes).
+    /// Convert into Ring 2 [`ColliderShape`] using the uniform max-axis mirror
+    /// required by host `CuboidBoxes` (boxes collapse to uniform cube; spheres preserve `SPHERE`).
     ///
     /// Fails closed to [`ColliderShape::default`] (`NONE`) when [`Self::is_valid`] is false.
     #[inline]
@@ -248,6 +267,10 @@ impl ColliderAssetView {
                     extents: [he, he, he],
                 }
             }
+            Self::Sphere { radius } => ColliderShape {
+                shape_type: ColliderShape::SPHERE,
+                extents: [radius, 0.0, 0.0],
+            },
         }
     }
 }

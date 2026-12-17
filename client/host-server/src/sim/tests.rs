@@ -3200,3 +3200,148 @@ fn s14_grab_gated_refuses_fresh_start_when_disallowed_and_keeps_active_hold() {
     world.release_grab_for_slot(0);
     assert_eq!(world.grab_entity_id(0), None);
 }
+
+/// s-772: ObjectRoot + Grabbable + SphereCollider promotes to Ring 2 `ColliderShape::SPHERE`,
+/// tracks Radius edits, supports Grab movement, demotes cleanly on Detach, and survives
+/// RoomSnapshot Late Join roundtrip.
+#[test]
+fn s772_sphere_collider_promotes_sphere_shape_supports_radius_edit_grab_detach_and_snapshot() {
+    use alchemy_protocol::edit_field_id;
+    use alchemy_shared_sim::{
+        ColliderShape, ComponentKind, CrdtOp, OpTimestamp, PropValue, RoomSnapshot, SceneStore,
+    };
+
+    let mut world = test_world();
+    let root = 9772u32;
+    let col_node = 9773u32;
+    for (eid, parent) in [(root, 0u32), (col_node, root)] {
+        world
+            .spawn_created_node(
+                eid,
+                parent,
+                [0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .expect("spawn empty node");
+    }
+
+    let mut store = SceneStore::new();
+    assert!(store.seed_node(root, None));
+    assert!(store.seed_node(col_node, Some(root)));
+    for (lamport, cid, owner, kind) in [
+        (1, 101u64, root, ComponentKind::ObjectRoot),
+        (2, 102, root, ComponentKind::Grabbable),
+        (3, 103, col_node, ComponentKind::SphereCollider),
+        (4, 104, col_node, ComponentKind::SphereMesh),
+    ] {
+        assert!(store
+            .apply(CrdtOp::AttachComponent {
+                ts: OpTimestamp::new(lamport, 0),
+                component_id: cid,
+                owner,
+                kind,
+            })
+            .is_success());
+    }
+
+    // Initial promote: ObjectRoot becomes grabbable with Ring 2 ColliderShape::SPHERE (r = 0.5).
+    world.sync_procedural_box_projection(&store);
+    assert!(!world.empty_node_entity_ids().contains(&root));
+    let root_row = world.entity_row(root).expect("root row").row_id as usize;
+    assert_eq!(
+        world.world.curr.colliders[root_row],
+        ColliderShape {
+            shape_type: ColliderShape::SPHERE,
+            extents: [0.5, 0.0, 0.0],
+        }
+    );
+    let box_idx = world
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == root)
+        .expect("ObjectRoot promoted");
+    assert!(world.boxes.grabbable[box_idx]);
+    assert!((world.boxes.half_extents[box_idx] - 0.5).abs() < 1e-6);
+
+    // Edit SphereCollider Radius -> updates Ring 2 SPHERE radius, boxes.half_extents, and SimArena procedural_bounds.
+    let _ = store.drain_patches();
+    assert!(store
+        .apply(CrdtOp::SetComponentProperty {
+            ts: OpTimestamp::new(5, 0),
+            component_id: 103,
+            prop_key: edit_field_id::SPHERE_COLLIDER_RADIUS,
+            value: PropValue::F32(1.2),
+        })
+        .is_success());
+    let patches = store.drain_patches();
+    let applied = world.apply_sim_patches(&patches);
+    assert!(
+        applied >= 1,
+        "SetProceduralBounds patch must apply to SimArena"
+    );
+    world.sync_procedural_box_projection(&store);
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    assert_eq!(
+        world.world.curr.colliders[root_row],
+        ColliderShape {
+            shape_type: ColliderShape::SPHERE,
+            extents: [1.2, 0.0, 0.0],
+        }
+    );
+    assert!((world.boxes.half_extents[box_idx] - 1.2).abs() < 1e-6);
+    let col_slot = world.entity_row(col_node).expect("col_node row").row_id;
+    let (arena_he, arena_cr) = world.arena.procedural_bounds(col_slot);
+    assert_eq!(arena_he, [1.2, 1.2, 1.2]);
+    assert!((arena_cr - 1.2).abs() < 1e-6);
+
+    // Grab actually moves ObjectRoot across simulation ticks.
+    let (rx, ry, rz) = world.box_pose(box_idx).0;
+    world.apply_grab_with_rot_gated(0, true, root, (rx, ry, rz), [0.0; 4], true);
+    assert_eq!(world.grab_entity_id(0), Some(root));
+    let target = (rx + 2.0, ry + 0.5, rz - 1.0);
+    for _ in 0..10 {
+        world.apply_grab_with_rot_gated(0, true, root, target, [0.0; 4], true);
+        let _ = world.step_dt(DEFAULT_DT as f32);
+    }
+    let (nx, ny, nz) = world.box_pose(box_idx).0;
+    assert!(
+        (nx - rx) > 0.5 && (nz - rz) < -0.25,
+        "Grab hold must move ObjectRoot toward target ({target:?}); before=({rx},{ry},{rz}) after=({nx},{ny},{nz})"
+    );
+    world.release_grab_for_slot(0);
+
+    // RoomSnapshot roundtrip (Late Join) preserves SphereMesh + SphereCollider + Radius.
+    let snap = RoomSnapshot::from_scene_store(&store, 1, 1, [0u8; 32]);
+    let wire = snap.to_proto();
+    let decoded = RoomSnapshot::from_proto(&wire);
+    let late_store = decoded.to_scene_store();
+    assert_eq!(
+        alchemy_shared_sim::entity_object_root_collider_view(&late_store, root),
+        Some(alchemy_shared_sim::ColliderAssetView::Sphere { radius: 1.2 })
+    );
+    assert_eq!(
+        alchemy_shared_sim::mesh_asset_view(&late_store, 104),
+        Some(alchemy_shared_sim::MeshAssetView::Sphere {
+            radius: 0.5,
+            segments: 24,
+        })
+    );
+
+    // Detach SphereCollider -> demotes ObjectRoot back to Empty and clears Ring 2 collider.
+    assert!(store
+        .apply(CrdtOp::DetachComponent {
+            ts: OpTimestamp::new(6, 0),
+            component_id: 103,
+        })
+        .is_success());
+    world.sync_procedural_box_projection(&store);
+    assert!(world.empty_node_entity_ids().contains(&root));
+    assert!(!world.boxes.entity_ids.contains(&root));
+    assert_eq!(
+        world.world.curr.colliders[root_row],
+        ColliderShape::default()
+    );
+}

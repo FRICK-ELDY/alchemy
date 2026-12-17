@@ -20,8 +20,9 @@ use alchemy_protocol::edit_field_id;
 
 use super::op::PropValue;
 use super::registry::{
-    ColliderAssetView, ComponentKind, ComponentRole, MaterialAssetView, MeshAssetView,
-    ResolvedRendererView,
+    sphere_segment_count_for_preset, ColliderAssetView, ComponentKind, ComponentRole,
+    MaterialAssetView, MeshAssetView, ResolvedRendererView, SPHERE_COLLIDER_DEFAULT_RADIUS,
+    SPHERE_MESH_DEFAULT_RADIUS, SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
 };
 use super::store::SceneStore;
 use super::{ComponentId, EntityId};
@@ -194,11 +195,28 @@ pub fn mesh_asset_view(store: &SceneStore, component_id: ComponentId) -> Option<
                 uv_scale,
             })
         }
+        ComponentKind::SphereMesh => {
+            let radius =
+                match store.component_property(component_id, edit_field_id::SPHERE_MESH_RADIUS) {
+                    Some(PropValue::F32(r)) => *r,
+                    None => SPHERE_MESH_DEFAULT_RADIUS,
+                    Some(_) => return None,
+                };
+            let preset =
+                match store.component_property(component_id, edit_field_id::SPHERE_MESH_SEGMENTS) {
+                    Some(PropValue::U32(p)) => *p,
+                    None => SPHERE_MESH_DEFAULT_SEGMENTS_PRESET,
+                    Some(_) => return None,
+                };
+            let segments = sphere_segment_count_for_preset(preset)?;
+            let view = MeshAssetView::Sphere { radius, segments };
+            view.is_valid().then_some(view)
+        }
         _ => None,
     }
 }
 
-/// Extract a [`ColliderAssetView`] from a live, enabled [`ComponentRole::Collider`] component (s-770).
+/// Extract a [`ColliderAssetView`] from a live, enabled [`ComponentRole::Collider`] component (s-770 / s-772).
 pub fn collider_asset_view(
     store: &SceneStore,
     component_id: ComponentId,
@@ -218,6 +236,17 @@ pub fn collider_asset_view(
                 [0.5, 0.5, 0.5],
             )?;
             Some(ColliderAssetView::Box { half_extents })
+        }
+        ComponentKind::SphereCollider => {
+            let radius = match store
+                .component_property(component_id, edit_field_id::SPHERE_COLLIDER_RADIUS)
+            {
+                Some(PropValue::F32(r)) => *r,
+                None => SPHERE_COLLIDER_DEFAULT_RADIUS,
+                Some(_) => return None,
+            };
+            let view = ColliderAssetView::Sphere { radius };
+            view.is_valid().then_some(view)
         }
         _ => None,
     }
@@ -407,6 +436,16 @@ pub fn entity_material_only_fallback_half_extent(
     _owner: EntityId,
 ) -> Option<f32> {
     None
+}
+
+/// Draw geometry from an enabled `Renderer` (`Some(MeshAssetView)`), or `None` when
+/// no resolved `Renderer` draws this entity (s-772).
+///
+/// Callers rendering procedural shapes pair this with [`entity_projected_draw_half_extent`] so
+/// resolved `Renderer` entities select their exact [`MeshAssetView`] (`Box` / `Sphere`) while
+/// legacy Manifest / primitive nodes continue to draw via node `HALF_EXTENT`.
+pub fn entity_projected_draw_mesh(store: &SceneStore, owner: EntityId) -> Option<MeshAssetView> {
+    entity_renderer_view(store, owner).map(|view| view.mesh)
 }
 
 /// Draw half-extent: `Renderer` role path first; else node `HALF_EXTENT` when
@@ -1414,5 +1453,225 @@ mod tests {
                 ..
             } if *half_extents == [0.0, 0.0, 0.0] && *corner_radius == 0.0
         )));
+    }
+
+    /// s-772: SphereMesh + SphereCollider role views, cross-entity MeshRenderer Box↔Sphere swap,
+    /// SetProceduralBounds corner_radius projection (with no churn on Segments edit), and fail-closed
+    /// quarantine against corrupted LWW properties.
+    #[test]
+    fn s772_sphere_mesh_and_collider_views_role_swap_bounds_and_fail_closed() {
+        use crate::scene_store::SimPatch;
+
+        let mut store = SceneStore::new();
+        for (lamport, node, parent) in [(1u64, 10u32, None), (2, 20, Some(10)), (3, 30, Some(10))] {
+            assert!(store
+                .apply(CrdtOp::SpawnNode {
+                    ts: ts(lamport),
+                    node,
+                    parent,
+                })
+                .is_success());
+        }
+
+        attach(&mut store, 4, 1, 10, ComponentKind::ObjectRoot);
+        attach(&mut store, 5, 2, 10, ComponentKind::Grabbable);
+        attach(&mut store, 6, 3, 20, ComponentKind::MeshRenderer);
+        attach(&mut store, 7, 4, 20, ComponentKind::Material);
+        attach(&mut store, 8, 5, 30, ComponentKind::SphereMesh);
+        let _ = store.drain_patches();
+
+        // SphereMesh default values: radius = 0.5, segments = Medium (24).
+        assert_eq!(
+            mesh_asset_view(&store, 5),
+            Some(MeshAssetView::Sphere {
+                radius: 0.5,
+                segments: 24,
+            })
+        );
+        assert_eq!(
+            entity_procedural_bounds_projection(&store, 30),
+            Some(([0.5, 0.5, 0.5], 0.5))
+        );
+
+        // Editing SphereMesh Radius updates bounds & corner_radius.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(9),
+                component_id: 5,
+                prop_key: edit_field_id::SPHERE_MESH_RADIUS,
+                value: PropValue::F32(1.25),
+            })
+            .is_success());
+        let patches = store.drain_patches();
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            SimPatch::SetProceduralBounds {
+                slot: 30,
+                half_extents,
+                corner_radius,
+            } if *half_extents == [1.25, 1.25, 1.25] && *corner_radius == 1.25
+        )));
+
+        // Editing SphereMesh Segments (High = 2 -> 36) updates view without churning SetProceduralBounds.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(10),
+                component_id: 5,
+                prop_key: edit_field_id::SPHERE_MESH_SEGMENTS,
+                value: PropValue::U32(2),
+            })
+            .is_success());
+        assert!(
+            store
+                .drain_patches()
+                .iter()
+                .all(|p| !matches!(p, SimPatch::SetProceduralBounds { .. })),
+            "Segments preset edit must not churn SetProceduralBounds"
+        );
+        assert_eq!(
+            mesh_asset_view(&store, 5),
+            Some(MeshAssetView::Sphere {
+                radius: 1.25,
+                segments: 36,
+            })
+        );
+
+        // Cross-entity MeshRenderer -> SphereMesh + Material resolves ResolvedRendererView.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(11),
+                component_id: 3,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(5),
+            })
+            .is_success());
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(12),
+                component_id: 3,
+                prop_key: edit_field_id::MESH_RENDERER_MATERIAL,
+                value: PropValue::ComponentRef(4),
+            })
+            .is_success());
+        let resolved = entity_renderer_view(&store, 20).expect("resolved sphere renderer");
+        assert_eq!(resolved.mesh_id, 5);
+        assert_eq!(
+            resolved.mesh,
+            MeshAssetView::Sphere {
+                radius: 1.25,
+                segments: 36,
+            }
+        );
+        assert_eq!(entity_projected_draw_mesh(&store, 20), Some(resolved.mesh));
+        assert_eq!(entity_projected_draw_half_extent(&store, 20), Some(1.25));
+
+        // Swap MeshRenderer.MESH to BoxMesh (same ComponentRole::Mesh) -> view flips to Box.
+        attach(&mut store, 13, 6, 30, ComponentKind::BoxMesh);
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(14),
+                component_id: 3,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(6),
+            })
+            .is_success());
+        assert!(matches!(
+            entity_projected_draw_mesh(&store, 20),
+            Some(MeshAssetView::Box { .. })
+        ));
+        // Swap back to SphereMesh.
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(15),
+                component_id: 3,
+                prop_key: edit_field_id::MESH_RENDERER_MESH,
+                value: PropValue::ComponentRef(5),
+            })
+            .is_success());
+        assert!(matches!(
+            entity_projected_draw_mesh(&store, 20),
+            Some(MeshAssetView::Sphere {
+                radius,
+                segments: 36,
+            }) if (radius - 1.25).abs() < 1e-6
+        ));
+
+        // No collider yet -> ObjectRoot not grabbable.
+        assert!(!entity_component_grabbable(&store, 10));
+
+        // Attach SphereCollider under ObjectRoot -> grabbable + SPHERE tape shape.
+        attach(&mut store, 16, 7, 30, ComponentKind::SphereCollider);
+        assert!(store
+            .apply(CrdtOp::SetComponentProperty {
+                ts: ts(17),
+                component_id: 7,
+                prop_key: edit_field_id::SPHERE_COLLIDER_RADIUS,
+                value: PropValue::F32(0.85),
+            })
+            .is_success());
+        assert!(entity_component_grabbable(&store, 10));
+        assert!(!entity_component_grabbable(&store, 30));
+        assert_eq!(entity_collider_promote_target(&store, 30), 10);
+        let col_view =
+            entity_object_root_collider_view(&store, 10).expect("ObjectRoot sphere collider");
+        assert_eq!(col_view, ColliderAssetView::Sphere { radius: 0.85 });
+        assert_eq!(
+            col_view.to_tape_collider_shape(),
+            crate::tape::ColliderShape {
+                shape_type: crate::tape::ColliderShape::SPHERE,
+                extents: [0.85, 0.0, 0.0],
+            }
+        );
+        assert_eq!(entity_grab_hit_half_extent(&store, 10), Some(0.85));
+
+        // Fail-closed: corrupt SphereCollider radius -> ColliderAssetView & Grabbable reject.
+        for (lamport, bad) in [
+            (20, PropValue::F32(0.0)),
+            (21, PropValue::F32(-1.0)),
+            (22, PropValue::F32(f32::NAN)),
+            (23, PropValue::F32(f32::INFINITY)),
+            (24, PropValue::U32(1)),
+        ] {
+            assert!(store
+                .apply(CrdtOp::SetComponentProperty {
+                    ts: ts(lamport),
+                    component_id: 7,
+                    prop_key: edit_field_id::SPHERE_COLLIDER_RADIUS,
+                    value: bad,
+                })
+                .is_success());
+            assert_eq!(collider_asset_view(&store, 7), None);
+            assert!(!entity_component_grabbable(&store, 10));
+        }
+
+        // Fail-closed: corrupt SphereMesh radius or segments -> MeshAssetView & Renderer reject.
+        for (lamport, key, bad) in [
+            (30, edit_field_id::SPHERE_MESH_RADIUS, PropValue::F32(0.0)),
+            (31, edit_field_id::SPHERE_MESH_RADIUS, PropValue::F32(-0.5)),
+            (
+                32,
+                edit_field_id::SPHERE_MESH_RADIUS,
+                PropValue::F32(f32::NAN),
+            ),
+            (33, edit_field_id::SPHERE_MESH_RADIUS, PropValue::F32(0.5)),
+            (34, edit_field_id::SPHERE_MESH_SEGMENTS, PropValue::U32(99)),
+            (35, edit_field_id::SPHERE_MESH_SEGMENTS, PropValue::F32(1.0)),
+        ] {
+            assert!(store
+                .apply(CrdtOp::SetComponentProperty {
+                    ts: ts(lamport),
+                    component_id: 5,
+                    prop_key: key,
+                    value: bad,
+                })
+                .is_success());
+            if lamport == 33 {
+                assert!(mesh_asset_view(&store, 5).is_some());
+                assert!(entity_renderer_view(&store, 20).is_some());
+            } else {
+                assert_eq!(mesh_asset_view(&store, 5), None);
+                assert_eq!(entity_renderer_view(&store, 20), None);
+            }
+        }
     }
 }

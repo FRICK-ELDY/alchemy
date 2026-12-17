@@ -1321,4 +1321,110 @@ mod tests {
         assert!(stack.discard_create_node_record(99));
         assert!(!stack.can_undo());
     }
+
+    #[test]
+    fn s772_sphere_mesh_and_collider_attach_edit_detach_undo_redo() {
+        use alchemy_protocol::edit_field_id;
+        use alchemy_shared_sim::{ComponentKind, PropValue};
+
+        let mut stack = UndoStack::with_max_depth(16);
+        stack.set_local_actor_id(42);
+
+        // 1) Attach SphereMesh -> Undo detaches, Redo re-attaches.
+        assert!(stack.record_attach_component(10, 501, ComponentKind::SphereMesh));
+        let (rec, plan) = stack.pop_undo().expect("undo attach SphereMesh");
+        assert_eq!(
+            plan,
+            UndoDispatchPlan::DetachComponent { component_id: 501 }
+        );
+        stack.push_redo(rec);
+        let (_, redo_plan) = stack.pop_redo().expect("redo attach SphereMesh");
+        assert!(matches!(
+            redo_plan,
+            UndoDispatchPlan::AttachComponentWithState {
+                entity_id: 10,
+                kind: ComponentKind::SphereMesh,
+                enabled: true,
+                ref properties,
+                ..
+            } if properties.is_empty()
+        ));
+
+        // 2) Edit SphereMesh Radius (900), Segments (901), SphereCollider Radius (1000) -> CAS Undo/Redo.
+        for (cid, fid, before, after) in [
+            (
+                501u64,
+                edit_field_id::SPHERE_MESH_RADIUS,
+                Some(PropValue::F32(0.5)),
+                PropValue::F32(1.25),
+            ),
+            (
+                501,
+                edit_field_id::SPHERE_MESH_SEGMENTS,
+                Some(PropValue::U32(1)),
+                PropValue::U32(2),
+            ),
+            (
+                502,
+                edit_field_id::SPHERE_COLLIDER_RADIUS,
+                Some(PropValue::F32(0.5)),
+                PropValue::F32(0.9),
+            ),
+        ] {
+            assert!(stack.record(10, cid, fid, before.clone(), after.clone()));
+            let (rec, undo_plan) = stack.pop_undo().expect("undo sphere field");
+            match &undo_plan {
+                UndoDispatchPlan::SetFields(ops) => {
+                    assert_eq!(ops.len(), 1);
+                    assert_eq!(ops[0].entity_id, 10);
+                    assert_eq!(ops[0].component_id, cid);
+                    assert_eq!(ops[0].field_id, fid);
+                    assert_eq!(ops[0].value, UndoStepValue::Prop(before.clone().unwrap()));
+                }
+                other => panic!("unexpected undo plan: {other:?}"),
+            }
+            stack.push_redo(rec);
+            let (_, redo_plan) = stack.pop_redo().expect("redo sphere field");
+            match redo_plan {
+                UndoDispatchPlan::SetFields(ops) => {
+                    assert_eq!(ops.len(), 1);
+                    assert_eq!(ops[0].component_id, cid);
+                    assert_eq!(ops[0].field_id, fid);
+                    assert_eq!(ops[0].value, UndoStepValue::Prop(after));
+                }
+                other => panic!("unexpected redo plan: {other:?}"),
+            }
+        }
+
+        // 3) Detach SphereCollider with saved Radius -> Undo restores SphereCollider + Radius, Redo detaches.
+        assert!(stack.record_detach_component(
+            10,
+            502,
+            ComponentKind::SphereCollider,
+            true,
+            vec![(edit_field_id::SPHERE_COLLIDER_RADIUS, PropValue::F32(0.9))],
+        ));
+        let (rec, undo_plan) = stack.pop_undo().expect("undo detach SphereCollider");
+        match &undo_plan {
+            UndoDispatchPlan::AttachComponentWithState {
+                entity_id: 10,
+                kind: ComponentKind::SphereCollider,
+                enabled: true,
+                properties,
+                ..
+            } => {
+                assert_eq!(
+                    properties.as_slice(),
+                    &[(edit_field_id::SPHERE_COLLIDER_RADIUS, PropValue::F32(0.9))]
+                );
+            }
+            other => panic!("unexpected detach undo plan: {other:?}"),
+        }
+        stack.push_redo(rec);
+        let (_, redo_plan) = stack.pop_redo().expect("redo detach SphereCollider");
+        assert!(matches!(
+            redo_plan,
+            UndoDispatchPlan::DetachComponent { .. }
+        ));
+    }
 }

@@ -10,11 +10,11 @@
 //! Non-guarantees:
 //! - Dynamic/runtime registration of untrusted third-party component kinds.
 
-use super::assets::{BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC};
+use super::assets::{BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, SPHERE_MESH_COMPONENT_SPEC};
 use super::data::OBJECT_ROOT_COMPONENT_SPEC;
 use super::interaction::GRABBABLE_COMPONENT_SPEC;
 use super::node_fields::NODE_FIELD_SPECS;
-use super::physics::BOX_COLLIDER_COMPONENT_SPEC;
+use super::physics::{BOX_COLLIDER_COMPONENT_SPEC, SPHERE_COLLIDER_COMPONENT_SPEC};
 use super::rendering::MESH_RENDERER_COMPONENT_SPEC;
 use super::roles::ComponentRole;
 use super::spec::{ComponentCategory, ComponentSpec, FieldSpec};
@@ -128,6 +128,10 @@ define_component_registry! {
     MeshRenderer = 7 => MESH_RENDERER_COMPONENT_SPEC,
     /// Box collider half-extent (execution projection · s-715).
     BoxCollider = 8 => BOX_COLLIDER_COMPONENT_SPEC,
+    /// Procedural UV sphere mesh params (radius + segments preset · s-772).
+    SphereMesh = 9 => SPHERE_MESH_COMPONENT_SPEC,
+    /// Sphere collider radius (Ring 2 `ColliderShape::SPHERE` · s-772).
+    SphereCollider = 10 => SPHERE_COLLIDER_COMPONENT_SPEC,
 }
 
 /// Maximum number of direct child categories per level in the Spatial Lens Attach browser
