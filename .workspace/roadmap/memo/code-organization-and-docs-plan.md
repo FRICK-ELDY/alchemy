@@ -1,0 +1,193 @@
+# Alchemy メモ — Elixir / Rust コード整理（肥大化ファイル分割）＆ ドキュメント化実施計画
+
+* **種別**: `memo/` 作業計画（一時メモ）
+* **日付**: 2026-12-17
+* **関連ルール**: [`.cursor/rules/implementation.mdc`](../../../.cursor/rules/implementation.mdc) · [`.cursor/skills/rust-best-practices/SKILL.md`](../../../.cursor/skills/rust-best-practices/SKILL.md)
+* **関連ドキュメント**: [`.workspace/0_doc/architecture/current/README.md`](../../0_doc/architecture/current/README.md)
+* **完了条件**: 本メモ記載の作業をすべて終えた後、**本ファイル（`code-organization-and-docs-plan.md`）を削除することをもって完了とする**
+
+---
+
+## 1. 目的と方針
+
+1. **肥大化した Rust / Elixir ファイルを保証・責務単位で分割する**
+   - 変更影響範囲の局所化・レビュー性向上・認知負荷の軽減。
+2. **ExDoc（HexDocs 形式 HTML）および rustdoc による開発者向けドキュメントを整備する**
+   - 用途はローカル閲覧および GitHub Pages 等の開発者向け静的 HTML 公開（Hex.pm 公開は現時点で目的としない）。
+3. **既存アーキテクチャ文書との役割分担**
+   - `.workspace/0_doc/architecture/`：システム全体の地図・プロセス間接続・信頼境界・保証表（俯瞰の正本）
+   - `ExDoc` / `rustdoc`：モジュール・関数・型レベルのコード直結リファレンス（コード変更と同時に最新化）
+
+---
+
+## 2. 分割・ドキュメント化の共通ルール
+
+詳細規約は [`.cursor/rules/implementation.mdc`](../../../.cursor/rules/implementation.mdc) に反映済み。本作業では以下を徹底する。
+
+### 共通の PR 運用ルール
+- **1 PR ＝ 1 モジュール群の分割＋doc 整備**とし、機能追加・仕様変更を混ぜない。
+- **公開 API を原則維持**する（Elixir はファサード維持、Rust は `mod.rs` から個別 `pub use`）。
+- **既存テストのケース・アサーションを改変・削除せず全通過**させることを各 PR の完了条件とする（テスト削除や緩和は禁止。ファイル移動に伴う import / 参照の追従は許容）。
+- **各 PR で `.workspace/0_doc/architecture/current/` の該当地図を確認**し、構成・接続が変わる場合は同じ PR で更新する（[現行コード地図の更新先](../../0_doc/architecture/current/README.md#この地図を更新するとき)に従う）。分割のみで構成・接続が変わらない PR は「architecture/ 更新: 不要（理由: 構成・接続・保証に変化なし）」と明記する。
+- **新規依存追加（`:ex_doc` 等）** は `guardrails.mdc` に従い人間承認を経て追加する。
+
+### Rust 分割の基準
+- 保証・ユースケース別で分ける（`utils.rs` / `helpers.rs` / `types.rs` / `errors.rs` 禁止）。
+- 非リーフの `mod.rs` / `lib.rs` は `mod` 宣言・個別 `pub use`・`//!` doc の配線専用にする。
+- ディレクトリ形式は `foo/mod.rs` で統一する。
+- 肥大化した `#[cfg(test)] mod tests` は `tests.rs` に外出しする（公開 API テストは `tests/`）。
+- 巨大な `impl` ブロックは振る舞いごとにサブモジュールへ分散する。
+
+### Elixir 分割の基準
+- コンテキスト／ドメイン層は既存モジュールをファサードとして維持し、サブモジュールへ委譲（`defdelegate` 等）。
+- Controller は `router.ex` のエンドポイント URL を維持したままドメイン／リソース単位で分割する。
+- `@moduledoc` に保証・非保証を明記し、公開関数に `@doc` / `@spec` を揃える。
+
+---
+
+## 3. 肥大化ファイルの棚卸し（2026-12-17 時点の実測）
+
+### 3.1 Rust（主な対象：2,000 行超）
+
+| 状態 | ファイル | 総行数 | 内訳目安（本体 / テスト） | 分割の切り口 |
+|:---:|:---|---:|---|---|
+| [ ] | `client/host-server/src/sim/mod.rs` | 4,790 | 本体 ~1,568 / tests ~3,220 | **パイロット**：まず `tests.rs` 外出し＋残りの実装をサブモジュール化し `mod.rs` を配線専用へ |
+| [ ] | `client/host-server/src/edit.rs` | 5,215 | 本体 ~2,960 / tests ~2,255 | `edit/` 化（ACL・lock / op 別 apply / save / batch / `tests.rs`） |
+| [ ] | `client/host-server/src/live_edit.rs` | 3,551 | 本体 ~2,650 / tests ~900 | 台帳状態 / パッチ生成 / lock・lease / `tests.rs` |
+| [ ] | `client/host-server/src/host_loop.rs` | 2,900 | 本体 ~2,000 / tests ~900 | ループ制御 / 入出力・ディスパッチ / `tests.rs` |
+| [ ] | `client/app/src/surface/xr/core.rs` | 4,888 | 本体 ~3,305 / tests ~1,580 | グラブ・スケール計算 / レーザー選択 / `XrFrameCore` / UI 同期 / `tests.rs` |
+| [ ] | `client/app/src/surface/desktop/mod.rs` | 4,615 | 本体 ~4,154 / tests ~460 | `DesktopGpu` および `App` の `impl` 群を責務別サブモジュールへ分散し `mod.rs` を配線専用へ |
+| [ ] | `client/app/src/spatial_lens/extract/mod.rs` | 3,752 | ほぼ本体（`tests.rs` 別 1,207） | 抽出対象カテゴリごとのサブモジュール化（`mod.rs` 配線専用） |
+| [ ] | `client/app/src/scene/mod.rs` | 3,534 | ほぼ本体（`tests.rs` 別 1,770） | シーン構築・更新・描画準備の責務分離（`mod.rs` 配線専用） |
+
+※ 次点（2,000〜2,800 行台・余力または関連変更時に順次整理）：
+- [ ] `client/app/src/surface/desktop/session_flow.rs` (2,833)
+- [ ] `client/app/src/spatial_lens/inspector_edit.rs` (2,776)
+- [ ] `client/app/src/spatial_lens/gpu.rs` (2,675)
+- [ ] `client/ui-core/src/builder.rs` (2,523)
+- [ ] `client/shared-sim/src/scene_store/store.rs` (2,505)
+- [ ] `client/app/src/bus/frame/mod.rs` (2,420)
+- [ ] `client/app/src/system_ui/dash/state.rs` (2,395)
+- [ ] `client/app/src/bus/edit.rs` (2,047)
+- [ ] `protocol/src/lib.rs` (2,037)
+- [ ] `client/app/src/operator_prefs.rs` (2,032)
+- [ ] `client/app/src/voice_report.rs` (2,011)
+
+### 3.2 Elixir（主な対象：650 行超）
+
+| 状態 | ファイル | 行数 | 分割の切り口 |
+|:---:|:---|---:|---|
+| [ ] | `world-server/lib/world/rooms/scene.ex` | 1,658 | **パイロット**：ファサード維持のまま `Revision` / `Compose` / `Overlay` / `Save` / `Canonical` へ分割 |
+| [ ] | `world-server/lib/world_web/controllers/room_controller.ex` | 1,421 | 基本 CRUD・Token / モデレーション / ホスト移行 / シーン・Seal / PlaceRead・Hashes でコントローラ分割 |
+| [ ] | `world-server/lib/world/rooms/lease.ex` | 1,067 | ホストリース取得・更新・移行・失効処理の責務単位で分割 |
+| [ ] | `world-server/lib/world/rooms/room_key.ex` | 991 | 鍵生成・ローテーション / エポック管理 / 配布の責務単位で分割 |
+| [ ] | `assets-server/lib/assets/vcs/push.ex` | 962 | 検証 / オブジェクト取り込み / ref 更新へ分割 |
+| [ ] | `assets-server/lib/assets/vcs/cert.ex` | 914 | 証明書パース / 署名検証 / チェーン検証へ分割 |
+| [ ] | `world-server/lib/world/moderation/voice_reports.ex` | 783 | 受付 / 保存 / 照会・クローズへ分割 |
+
+※ 次点（650〜750 行台・必要に応じて整理）：
+- [ ] `assets-server/lib/assets/vcs.ex` (750)
+- [ ] `world-server/lib/world/rooms.ex` (742)
+- [ ] `assets-server/lib/assets/blobs.ex` (735)
+- [ ] `auth-server/lib/auth/accounts.ex` (688)
+- [ ] `assets-server/lib/assets/prefab/payload.ex` (675)
+
+---
+
+## 4. Elixir × Rust 並行実施手順
+
+Elixir と Rust はビルド・テスト・CI ワークフローが独立しているため、Phase 0 の足場作り以降は **2 レーン並行**（別ブランチ／必要に応じて `git worktree`）で進める。
+
+```mermaid
+flowchart LR
+  P0["Phase 0: ルール改定<br/>& ExDoc/rustdoc 足場"]
+  P0 --> P1E["Phase 1 (Elixir パイロット)<br/>World.Rooms.Scene"]
+  P0 --> P1R["Phase 1 (Rust パイロット)<br/>host-server sim/mod.rs"]
+  P1E --> P2W1E["Wave 1 (Elixir)<br/>RoomController"]
+  P1R --> P2W1R["Wave 1 (Rust)<br/>host-server edit.rs"]
+  P2W1E --> P2W2E["Wave 2 (Elixir)<br/>lease.ex / room_key.ex"]
+  P2W1R --> P2W2R["Wave 2 (Rust)<br/>live_edit.rs / host_loop.rs"]
+  P2W2E --> P2W3E["Wave 3 (Elixir)<br/>assets vcs/* / voice_reports"]
+  P2W2R --> P2W3R["Wave 3 (Rust)<br/>xr/core / desktop / extract / scene"]
+  P2W3E --> P3["Phase 3: 全アプリ ExDoc 横展開<br/>& GitHub Pages 自動公開"]
+  P2W3R --> P3
+```
+
+### Phase 0：足場とルール整備（直列・最初に実施）
+- [x] `.cursor/rules/implementation.mdc` に Rust / Elixir のモジュール分割・ドキュメント規約を反映
+- [ ] 人間承認のもと `world-server/mix.exs` に `{:ex_doc, "~> 0.34", only: :dev, runtime: false}` を導入し、`docs/0`（`groups_for_modules` / `extras` / `nest_modules_by_prefix`）の最小構成で `mix docs` が通ることを確認
+- [ ] Rust 対象（`client/` ワークスペース、および単独クレートの `protocol/`, `relay-agent/`, `wt-gateway/`）で `cargo doc --no-deps` の現状警告を棚卸し
+
+### Phase 1：パイロット分割（Elixir / Rust 1 本ずつ並行）
+- [ ] **Elixir パイロット**: `world-server/lib/world/rooms/scene.ex` をファサード維持のまま分割＋`@moduledoc` / `@doc` 整備＋`mix docs` HTML の見栄え確認
+- [ ] **Rust パイロット**: `client/host-server/src/sim/mod.rs` の `tests.rs` 外出し＋サブモジュール化＋`//!` doc 整備＋`cargo doc --no-deps` 確認
+- [ ] パイロットの HTML 生成物を確認し、サイドバー分類・粒度・doc 記述テンプレートを確定
+
+### Phase 2：ドメインのペアで本丸を並行分割
+- [ ] **Wave 1（シーン編集・ルーム API）**
+  - Elixir: `world-server/lib/world_web/controllers/room_controller.ex`
+  - Rust: `client/host-server/src/edit.rs`
+- [ ] **Wave 2（リース・鍵・ライブ編集・ホストループ）**
+  - Elixir: `world-server/lib/world/rooms/lease.ex`, `room_key.ex`
+  - Rust: `client/host-server/src/live_edit.rs`, `host_loop.rs`
+- [ ] **Wave 3（VCS・モデレーション / クライアント XR・Desktop・描画）**
+  - Elixir: `assets-server/lib/assets/vcs/push.ex`, `cert.ex`, `world-server/lib/world/moderation/voice_reports.ex`
+  - Rust: `client/app/src/surface/xr/core.rs`, `surface/desktop/mod.rs`, `spatial_lens/extract/mod.rs`, `scene/mod.rs`
+- [ ] （任意）次点リストのファイルのうち引き続き肥大化しているものを整理
+
+### Phase 3：ExDoc 全プロジェクト横展開 ＆ GitHub Pages 自動公開
+- [ ] 残り 5 つの Mix プロジェクトへ `:ex_doc` と `docs/0` 設定を横展開
+  - `auth-server/mix.exs`
+  - `assets-server/mix.exs`
+  - `shared/alchemy_auth_client/mix.exs`
+  - `shared/alchemy_client_ip/mix.exs`
+  - `shared/alchemy_rate_limit/mix.exs`
+- [ ] GitHub Pages 向けビルド＆公開ワークフロー（`.github/workflows/`）を作成
+  - Elixir 6 プロジェクトの `mix docs` と Rust 各対象（`client/` ワークスペース、`protocol/`、`relay-agent/`、`wt-gateway/`）の `cargo doc --no-deps` をビルド
+  - 静的ポータル `index.html` から `/elixir/{world,auth,assets,shared/...}/` および `/rust/{client,protocol,relay-agent,wt-gateway}/` へリンク
+- [ ] CI でドキュメント品質ゲートを有効化（`mix docs --warnings-as-errors`、`cargo doc` の `broken_intra_doc_links` 検知など）
+- [ ] 構造変更があったモジュールについて `.workspace/0_doc/architecture/current/` の該当地図との整合を確認
+
+---
+
+## 5. ExDoc 設定テンプレート（参考）
+
+各 `mix.exs` に入れる `docs/0` の基本形（プロジェクトごとの責務・保証単位に合わせて `groups_for_modules` を調整する）：
+
+```elixir
+def project do
+  [
+    # ...
+    docs: docs()
+  ]
+end
+
+defp deps do
+  [
+    # ...
+    {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+  ]
+end
+
+defp docs do
+  [
+    main: "readme",
+    extras: ["README.md"],
+    nest_modules_by_prefix: [World.Rooms, World.Moderation, World.Verifier],
+    groups_for_modules: [
+      Rooms: [~r/^World\.Rooms/],
+      Verifier: [~r/^World\.Verifier/],
+      Moderation: [~r/^World\.Moderation/],
+      "Web / Controllers": [~r/^WorldWeb\.[A-Za-z]+Controller$/],
+      "Web / Plugs": [~r/^WorldWeb\.Plugs/]
+    ]
+  ]
+end
+```
+
+---
+
+## 6. 完了条件
+
+- [ ] Phase 0〜3 の必須チェック項目が完了し、ローカルおよび GitHub Pages で Elixir（ExDoc）・Rust（rustdoc）の HTML ドキュメントが閲覧できる状態になっていること
+- [ ] **本ファイル `.workspace/roadmap/memo/code-organization-and-docs-plan.md` を削除し、そのコミット／PR をもって本取り組みを完了とする**
