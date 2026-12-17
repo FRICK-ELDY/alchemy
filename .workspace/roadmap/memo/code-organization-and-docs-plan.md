@@ -52,7 +52,7 @@
 | 状態 | ファイル | 総行数 | 内訳目安（本体 / テスト） | 分割の切り口 |
 |:---:|:---|---:|---|---|
 | [x] | `client/host-server/src/sim/mod.rs` | 4,790 | 本体 ~1,568 / tests ~3,220 | **パイロット完了**：`tests.rs` (3,202) 外出し＋`lifecycle.rs` (743) / `projection.rs` (274) / `query.rs` (217) へ分割（`mod.rs` 367 行） |
-| [ ] | `client/host-server/src/edit.rs` | 5,215 | 本体 ~2,960 / tests ~2,255 | `edit/` 化（ACL・lock / op 別 apply / save / batch / `tests.rs`） |
+| [x] | `client/host-server/src/edit.rs` | 5,215 | 本体 ~2,960 / tests ~2,255 | **Wave 1 完了**：`edit/` 化（`mod.rs` 703 / `acl.rs` 225 / `ops.rs` 972 / `prefab_batch.rs` 753 / `save.rs` 367 / `tests.rs` 2,244） |
 | [ ] | `client/host-server/src/live_edit.rs` | 3,551 | 本体 ~2,650 / tests ~900 | 台帳状態 / パッチ生成 / lock・lease / `tests.rs` |
 | [ ] | `client/host-server/src/host_loop.rs` | 2,900 | 本体 ~2,000 / tests ~900 | ループ制御 / 入出力・ディスパッチ / `tests.rs` |
 | [ ] | `client/app/src/surface/xr/core.rs` | 4,888 | 本体 ~3,305 / tests ~1,580 | グラブ・スケール計算 / レーザー選択 / `XrFrameCore` / UI 同期 / `tests.rs` |
@@ -146,9 +146,9 @@ flowchart LR
 - [ ] パイロットの HTML 生成物を確認し、サイドバー分類・粒度・doc 記述テンプレートを確定
 
 ### Phase 2：ドメインのペアで本丸を並行分割
-- [ ] **Wave 1（シーン編集・ルーム API）**
+- [x] **Wave 1（シーン編集・ルーム API）**
   - [x] Elixir: `world-server/lib/world_web/controllers/room_controller.ex`（5 ファイルへドメイン別分割＋`mix docs`・`mix test` 481 件通過）
-  - [ ] Rust: `client/host-server/src/edit.rs`
+  - [x] Rust: `client/host-server/src/edit.rs`（`edit/` 6 ファイルへ分割＋`cargo clippy`・`cargo test` 294 件通過）
 - [ ] **Wave 2（リース・鍵・ライブ編集・ホストループ）**
   - Elixir: `world-server/lib/world/rooms/lease.ex`, `room_key.ex`
   - Rust: `client/host-server/src/live_edit.rs`, `host_loop.rs`
