@@ -145,13 +145,18 @@ wait_agent_health() {
   return 1
 }
 
+COMPOSE_BUILD_FLAG="--build"
+if [[ "${COMPOSE_BUILD:-1}" == "0" ]]; then
+  COMPOSE_BUILD_FLAG="--no-build"
+fi
+
 echo "smoke-compose-wt-prod-gateway: building / starting zenohd + fixture JWKS …"
-"${COMPOSE[@]}" --profile fixture-jwks up -d --build zenohd wt-jwks
+"${COMPOSE[@]}" --profile fixture-jwks up -d "${COMPOSE_BUILD_FLAG}" zenohd wt-jwks
 wait_tcp "127.0.0.1" "7547"
 wait_jwks
 
 echo "smoke-compose-wt-prod-gateway: starting gateway + agent …"
-"${COMPOSE[@]}" --profile fixture-jwks up -d --build wt-gateway relay-agent
+"${COMPOSE[@]}" --profile fixture-jwks up -d "${COMPOSE_BUILD_FLAG}" wt-gateway relay-agent
 wait_agent_health
 
 echo "smoke-compose-wt-prod-gateway: prebuilding host smoke bin …"

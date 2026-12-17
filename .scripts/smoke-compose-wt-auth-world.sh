@@ -86,9 +86,14 @@ issue_client_cert "alchemy-guest" "${E2E_TLS_DIR}/guest"
 # Host-network site: world JWKS via published host port (not docker DNS).
 export WORLD_JWKS_URL="http://127.0.0.1:4103/.well-known/jwks.json"
 
+COMPOSE_BUILD_FLAG="--build"
+if [[ "${COMPOSE_BUILD:-1}" == "0" ]]; then
+  COMPOSE_BUILD_FLAG="--no-build"
+fi
+
 echo "smoke-compose-wt-auth-world: starting auth + world + zenohd …"
 "${COMPOSE[@]}" up -d postgres mailpit
-"${COMPOSE[@]}" up -d --build auth world zenohd
+"${COMPOSE[@]}" up -d "${COMPOSE_BUILD_FLAG}" auth world zenohd
 
 wait_http() {
   local url="$1"
@@ -126,7 +131,7 @@ wait_tcp() {
   return 1
 }
 
-wait_http "${AUTH_URL}/health" "auth"
+wait_http "${AUTH_URL}/ready" "auth"
 wait_http "${WORLD_URL}/health" "world"
 wait_tcp "127.0.0.1" "7547"
 
@@ -142,13 +147,14 @@ echo "${SHELL_HDRS}" | grep -qi 'cross-origin-embedder-policy:.*require-corp' ||
 }
 echo "smoke-compose-wt-auth-world: world shell headers ok"
 
-CORS_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS \
+CORS_CODE="$(curl -s --max-time 5 --retry 3 --retry-all-errors --retry-delay 1 -o /dev/null -w '%{http_code}' -X OPTIONS \
   "${AUTH_URL}/api/v1/auth/login" \
   -H "Origin: http://127.0.0.1:4103" \
   -H "Access-Control-Request-Method: POST" \
-  -H "Access-Control-Request-Headers: content-type")"
+  -H "Access-Control-Request-Headers: content-type" || true)"
 if [[ "${CORS_CODE}" != "204" ]]; then
   echo "smoke-compose-wt-auth-world: FAILED — auth CORS preflight HTTP ${CORS_CODE}" >&2
+  "${COMPOSE[@]}" logs --no-color --tail=120 auth world >&2 || true
   exit 1
 fi
 echo "smoke-compose-wt-auth-world: auth CORS preflight ok"
@@ -177,7 +183,7 @@ wait_agent_health() {
 
 # Agent requires initial JWKS fetch at listen — start site only after world is healthy.
 echo "smoke-compose-wt-auth-world: starting gateway + agent …"
-"${COMPOSE[@]}" up -d --build wt-gateway relay-agent
+"${COMPOSE[@]}" up -d "${COMPOSE_BUILD_FLAG}" wt-gateway relay-agent
 wait_agent_health
 
 echo "smoke-compose-wt-auth-world: prebuilding host smoke bin …"

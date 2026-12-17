@@ -64,10 +64,54 @@ jobs:
           workspaces: |
             wt-gateway -> target
 
+      - uses: docker/setup-buildx-action@v3
+
+      # Read-only cache-from to avoid concurrent write races with e2e-compose / wt-prod-gateway-compose.
+      - name: Build auth dev image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: auth-server/Dockerfile
+          target: dev
+          tags: alchemy-e2e-auth:dev
+          load: true
+          cache-from: type=gha,scope=e2e-auth-dev
+
+      - name: Build world dev image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: world-server/Dockerfile
+          target: dev
+          tags: alchemy-e2e-world:dev
+          load: true
+          cache-from: type=gha,scope=e2e-world-dev
+
+      - name: Build wt-gateway runtime image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: wt-gateway/Dockerfile
+          target: runtime
+          tags: alchemy-e2e-wt-gateway:runtime
+          load: true
+          cache-from: type=gha,scope=e2e-wt-gateway-runtime
+
+      - name: Build relay-agent runtime image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: relay-agent/Dockerfile
+          target: runtime
+          tags: alchemy-e2e-relay-agent:runtime
+          load: true
+          cache-from: type=gha,scope=e2e-relay-agent-runtime
+
       - name: Smoke WT auth+world (Compose site images)
         env:
           HEALTH_WAIT_SECS: "360"
           COMPOSE_DOWN: "1"
+          COMPOSE_BUILD: "0"
         run: bash .scripts/smoke-compose-wt-auth-world.sh
 
       - name: logs on failure
