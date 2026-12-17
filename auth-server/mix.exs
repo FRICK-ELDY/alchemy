@@ -11,6 +11,7 @@ defmodule Auth.MixProject do
       releases: releases(),
       aliases: aliases(),
       deps: deps(),
+      docs: docs(),
       package: [
         licenses: ["MPL-2.0"]
       ],
@@ -67,7 +68,26 @@ defmodule Auth.MixProject do
       {:argon2_elixir, "~> 4.0"},
       {:joken, "~> 2.6"},
       {:jose, "~> 1.11.13"},
-      {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      extras: ["README.md"],
+      source_url: "https://github.com/FRICK-ELDY/alchemy",
+      source_url_pattern:
+        "https://github.com/FRICK-ELDY/alchemy/blob/main/auth-server/%{path}#L%{line}",
+      nest_modules_by_prefix: [Auth.Accounts, Auth.Social, Auth.Token, AuthWeb],
+      groups_for_modules: [
+        Accounts: [~r/^Auth\.Accounts/],
+        Social: [~r/^Auth\.Social/],
+        Tokens: [~r/^Auth\.Token/],
+        "Web / Controllers": [~r/^AuthWeb\.[A-Za-z]+Controller$/],
+        "Web / Plugs": [~r/^AuthWeb\.Plugs/]
+      ]
     ]
   end
 

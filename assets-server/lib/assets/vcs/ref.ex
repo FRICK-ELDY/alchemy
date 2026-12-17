@@ -15,6 +15,8 @@ defmodule Assets.Vcs.Ref do
   use Ecto.Schema
   import Ecto.Changeset
 
+  @type t :: %__MODULE__{}
+
   @kind_values ~w(branch tag)
   @name_max 255
 

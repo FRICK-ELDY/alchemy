@@ -9,6 +9,7 @@ defmodule AlchemyRateLimit.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
+      docs: docs(),
       package: package(),
       description: "ETS fixed-window rate limiter for Alchemy auth/world (x0071)"
     ]
@@ -24,7 +25,18 @@ defmodule AlchemyRateLimit.MixProject do
 
   defp deps do
     [
-      {:telemetry, "~> 1.0"}
+      {:telemetry, "~> 1.0"},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      extras: ["README.md"],
+      source_url: "https://github.com/FRICK-ELDY/alchemy",
+      source_url_pattern:
+        "https://github.com/FRICK-ELDY/alchemy/blob/main/shared/alchemy_rate_limit/%{path}#L%{line}"
     ]
   end
 

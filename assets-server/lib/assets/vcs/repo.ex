@@ -10,6 +10,8 @@ defmodule Assets.Vcs.Repo do
   use Ecto.Schema
   import Ecto.Changeset
 
+  @type t :: %__MODULE__{}
+
   @primary_key {:repo_id, :string, autogenerate: false}
   @foreign_key_type :string
 

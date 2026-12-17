@@ -13,6 +13,8 @@ defmodule Assets.Drive.Node do
   use Ecto.Schema
   import Ecto.Changeset
 
+  @type t :: %__MODULE__{}
+
   @kind_values ~w(folder blob prefab vcs_repo)
 
   @primary_key {:node_id, :string, autogenerate: false}
