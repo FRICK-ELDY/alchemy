@@ -11,7 +11,7 @@ host-server/src/
 ├── network_worker/      # Zenoh 配信
 │   └── publish/         # room · cell · lod
 ├── sim/                 # epoch · mvcc · grab · resume · lifecycle · projection · query
-├── live_edit.rs · edit/ # 12種 EditOp（acl · ops · prefab_batch · save）· RBAC · SoftLease · edit_log
+├── live_edit/ · edit/   # 12種 EditOp（acl · ops · prefab_batch · save）· RBAC · SoftLease · edit_log（commit_log · leases · snapshot · ops · mirrors · transport）
 ├── inventory_* · kick_evict …
 ├── sim_backend.rs · sim_state.rs  # PlannedHandoverBundle · CrashPromote
 └── wire_tick.rs …
