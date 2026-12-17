@@ -1,0 +1,158 @@
+//! Single declarative registry table for [`ComponentKind`], [`ALL_COMPONENT_SPECS`],
+//! category queries, and [`lookup_field_spec`] (s-769).
+//!
+//! Guarantees:
+//! - Adding a new component kind requires one entry in `define_component_registry!`;
+//!   `COUNT`, dense `index()`, `as_u16()`, `from_u16()`, `arena_summary_bit()`,
+//!   `ComponentSpec::lookup()`, and `ALL_COMPONENT_SPECS` are generated from that single table.
+//! - Unknown wire discriminants fail closed (`from_u16(_) -> None`).
+//!
+//! Non-guarantees:
+//! - Dynamic/runtime registration of untrusted third-party component kinds.
+
+use super::assets::{BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC};
+use super::data::OBJECT_ROOT_COMPONENT_SPEC;
+use super::interaction::GRABBABLE_COMPONENT_SPEC;
+use super::node_fields::NODE_FIELD_SPECS;
+use super::physics::BOX_COLLIDER_COMPONENT_SPEC;
+use super::rendering::MESH_RENDERER_COMPONENT_SPEC;
+use super::spec::{ComponentCategory, ComponentSpec, FieldSpec};
+use super::world::{LIGHT_COMPONENT_SPEC, LOGIC_COMPONENT_SPEC};
+
+macro_rules! define_component_registry {
+    (
+        $(
+            $(#[$meta:meta])*
+            $variant:ident = $disc:literal => $spec:path
+        ),+ $(,)?
+    ) => {
+        /// Fixed component kind registry (Ring 1 Scene Store).
+        #[repr(u16)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum ComponentKind {
+            $(
+                $(#[$meta])*
+                $variant = $disc,
+            )+
+        }
+
+        impl ComponentKind {
+            /// Total number of registered component kinds (for fixed-size kind-indexed tables · S17).
+            pub const COUNT: usize = 0usize $(+ { let _ = Self::$variant; 1usize })+;
+
+            /// Dense 0-based index into kind-indexed tables (`0..Self::COUNT`).
+            #[inline]
+            pub const fn index(self) -> usize {
+                #[repr(usize)]
+                enum DenseIndex {
+                    $($variant,)+
+                }
+                match self {
+                    $(Self::$variant => DenseIndex::$variant as usize,)+
+                }
+            }
+
+            /// Convert to wire/digest `u16` discriminant.
+            #[inline]
+            pub const fn as_u16(self) -> u16 {
+                self as u16
+            }
+
+            /// Parse from wire/digest `u16` discriminant (unknown → `None` · host quarantine fail-closed).
+            #[inline]
+            pub const fn from_u16(v: u16) -> Option<Self> {
+                match v {
+                    $($disc => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            /// Ring 2 [`crate::sim_arena`] summary bit mapped to this component kind (S4 · §5.3 / S15).
+            ///
+            /// Single source of truth: delegates directly to [`ComponentSpec::arena_summary_bit`].
+            #[inline]
+            pub const fn arena_summary_bit(self) -> Option<u64> {
+                ComponentSpec::lookup(self).arena_summary_bit
+            }
+        }
+
+        impl ComponentSpec {
+            /// Look up the static [`ComponentSpec`] for `kind`.
+            #[inline]
+            pub const fn lookup(kind: ComponentKind) -> &'static ComponentSpec {
+                match kind {
+                    $(ComponentKind::$variant => &$spec,)+
+                }
+            }
+        }
+
+        /// All registered component specifications in deterministic order.
+        pub static ALL_COMPONENT_SPECS: &[&ComponentSpec] = &[$(&$spec),+];
+
+        // Compile-time invariants:
+        // - discriminant 0 is reserved / fail-closed rejected by `from_u16` and `component_field_id`.
+        // - every registered `ComponentSpec::kind` matches its table entry discriminant.
+        const _: () = {
+            $(
+                assert!($disc >= 1, "ComponentKind wire discriminant must be >= 1");
+                assert!(
+                    $spec.kind as u16 == $disc,
+                    "ComponentSpec::kind must match registered discriminant"
+                );
+            )+
+        };
+    };
+}
+
+define_component_registry! {
+    Material = 1 => MATERIAL_COMPONENT_SPEC,
+    Light = 2 => LIGHT_COMPONENT_SPEC,
+    /// Sandboxed Dual-AST reactive logic node (S15).
+    Logic = 3 => LOGIC_COMPONENT_SPEC,
+    /// Object boundary marker (Resonite ObjectRoot · s-714). Fields: none (Enabled via SetComponentEnabled).
+    ObjectRoot = 4 => OBJECT_ROOT_COMPONENT_SPEC,
+    /// Grab capability marker (execution projection · s-715).
+    Grabbable = 5 => GRABBABLE_COMPONENT_SPEC,
+    /// Procedural box mesh params (shape SSoT · s-714 / s-715).
+    BoxMesh = 6 => BOX_MESH_COMPONENT_SPEC,
+    /// Draw binding Mesh Ref + Material Ref (summary ownership moves here in s-715).
+    MeshRenderer = 7 => MESH_RENDERER_COMPONENT_SPEC,
+    /// Box collider half-extent (execution projection · s-715).
+    BoxCollider = 8 => BOX_COLLIDER_COMPONENT_SPEC,
+}
+
+/// Specs in `category` (deterministic [`ALL_COMPONENT_SPECS`] order). Empty categories yield empty.
+#[inline]
+pub fn component_specs_in_category(category: ComponentCategory) -> Vec<&'static ComponentSpec> {
+    ALL_COMPONENT_SPECS
+        .iter()
+        .copied()
+        .filter(|spec| spec.category == category)
+        .collect()
+}
+
+/// Non-empty categories with their kinds (for component browser · s-716).
+#[inline]
+pub fn categories_with_component_specs() -> Vec<(ComponentCategory, Vec<&'static ComponentSpec>)> {
+    ComponentCategory::ALL
+        .iter()
+        .copied()
+        .filter_map(|category| {
+            let specs = component_specs_in_category(category);
+            (!specs.is_empty()).then_some((category, specs))
+        })
+        .collect()
+}
+
+/// Look up any sparse [`FieldSpec`] (node-level or component-level) by wire `field_id`.
+pub fn lookup_field_spec(field_id: u32) -> Option<&'static FieldSpec> {
+    if let Some(spec) = NODE_FIELD_SPECS.iter().find(|f| f.field_id == field_id) {
+        return Some(spec);
+    }
+    for comp in ALL_COMPONENT_SPECS {
+        if let Some(spec) = comp.field(field_id) {
+            return Some(spec);
+        }
+    }
+    None
+}

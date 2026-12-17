@@ -156,8 +156,55 @@ pub mod edit_reject {
     pub const SOFT_LEASE: u32 = 14;
 }
 
-/// `EditSetField.field_id` (x00b3 / x00f2). Value encodings are little-endian / UTF-8 as noted.
+/// `EditSetField.field_id` (x00b3 / x00f2 / s-769). Value encodings are little-endian / UTF-8 as noted.
+///
+/// ## Field ID numbering bands (s-769)
+///
+/// - `1..=99` (`LEGACY_FROZEN_MIN..=LEGACY_FROZEN_MAX`): frozen legacy band for existing node fields
+///   and the initial 8 component kinds (`discriminant 1..=8`). Do not allocate new IDs here.
+/// - `k * 100 ..= k * 100 + 99` (`k >= 1`, `local_idx in 0..=99`): component-scoped band for all
+///   new component fields (both new fields on existing kinds `k = 1..=8` and new kinds `k >= 9`).
+///   Use [`component_field_id`] / [`is_in_component_band`] so `k == 0` is rejected fail-closed.
 pub mod edit_field_id {
+    /// Minimum ID in the frozen legacy `edit_field_id` band (`1..=99`, inclusive · s-769).
+    pub const LEGACY_FROZEN_MIN: u32 = 1;
+    /// Maximum ID in the frozen legacy `edit_field_id` band (`1..=99`, inclusive · s-769).
+    pub const LEGACY_FROZEN_MAX: u32 = 99;
+    /// Stride allocated to each `ComponentKind` discriminant `k >= 1` (`k * 100 ..= k * 100 + 99` · s-769).
+    pub const COMPONENT_FIELD_STRIDE: u32 = 100;
+    /// Maximum local field offset within a component band (`0..=99`, inclusive · s-769).
+    pub const COMPONENT_FIELD_LOCAL_MAX: u32 = 99;
+
+    /// True when `field_id` lies in the frozen legacy band (`1..=99`, inclusive · s-769).
+    #[inline]
+    pub const fn is_legacy_frozen(field_id: u32) -> bool {
+        field_id >= LEGACY_FROZEN_MIN && field_id <= LEGACY_FROZEN_MAX
+    }
+
+    /// Compute a component-scoped `edit_field_id` for `kind_discriminant >= 1` and `local_idx <= 99` (s-769).
+    ///
+    /// Returns `None` fail-closed when `kind_discriminant == 0` (would collide with `1..=99`)
+    /// or when `local_idx > COMPONENT_FIELD_LOCAL_MAX`.
+    #[inline]
+    pub const fn component_field_id(kind_discriminant: u16, local_idx: u32) -> Option<u32> {
+        if kind_discriminant == 0 || local_idx > COMPONENT_FIELD_LOCAL_MAX {
+            return None;
+        }
+        Some((kind_discriminant as u32) * COMPONENT_FIELD_STRIDE + local_idx)
+    }
+
+    /// True when `field_id` lies in the closed band `k * 100 ..= k * 100 + 99` for `k >= 1` (s-769).
+    ///
+    /// Always returns `false` for `kind_discriminant == 0`.
+    #[inline]
+    pub const fn is_in_component_band(kind_discriminant: u16, field_id: u32) -> bool {
+        if kind_discriminant == 0 {
+            return false;
+        }
+        let start = (kind_discriminant as u32) * COMPONENT_FIELD_STRIDE;
+        field_id >= start && field_id <= start + COMPONENT_FIELD_LOCAL_MAX
+    }
+
     /// `u32` LE flags (`SceneEntry.flags` / live mirror).
     pub const FLAGS: u32 = 1;
     /// 4×`f32` LE = RGBA.

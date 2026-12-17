@@ -1,0 +1,37 @@
+//! Modular Ring 1 component registry organized by Resonite-aligned categories (s-769).
+//!
+//! Guarantees:
+//! - Non-leaf wiring module only (no implementation bodies; no glob re-exports).
+//! - Single source of truth for `ComponentKind`, `ComponentSpec`, `FieldSpec`, and `NODE_FIELD_SPECS`.
+//!
+//! Non-guarantees:
+//! - Dynamic/untrusted runtime component registration or Ring 2 dense transforms.
+
+mod assets;
+mod catalog;
+mod data;
+mod interaction;
+mod node_fields;
+mod physics;
+mod rendering;
+mod spec;
+mod world;
+
+#[cfg(test)]
+mod tests;
+
+pub use assets::{BOX_MESH_COMPONENT_SPEC, MATERIAL_COMPONENT_SPEC, MATERIAL_FIELD_SPECS};
+pub use catalog::{
+    categories_with_component_specs, component_specs_in_category, lookup_field_spec, ComponentKind,
+    ALL_COMPONENT_SPECS,
+};
+pub use data::OBJECT_ROOT_COMPONENT_SPEC;
+pub use interaction::GRABBABLE_COMPONENT_SPEC;
+pub use node_fields::NODE_FIELD_SPECS;
+pub use physics::BOX_COLLIDER_COMPONENT_SPEC;
+pub use rendering::MESH_RENDERER_COMPONENT_SPEC;
+pub use spec::{
+    decode_component_ref_prop, decode_entity_ref_prop, encode_component_ref_prop,
+    encode_entity_ref_prop, ComponentCategory, ComponentSpec, FieldSpec, FieldValueKind,
+};
+pub use world::{LIGHT_COMPONENT_SPEC, LIGHT_FIELD_SPECS, LOGIC_COMPONENT_SPEC, LOGIC_FIELD_SPECS};

@@ -445,4 +445,106 @@ mod tests {
         assert_eq!(hash_component_ref(9001), field_value_hash(&c));
         assert!(decode_component_ref(&[0u8; 7]).is_none());
     }
+
+    #[test]
+    fn edit_field_id_numbering_bands_and_known_field_id_frozen_range() {
+        // Every existing constant lies in the closed legacy frozen band 1..=99 (s-769).
+        let all_legacy_constants = [
+            edit_field_id::FLAGS,
+            edit_field_id::COLOR_RGBA,
+            edit_field_id::BLAKE3,
+            edit_field_id::POS_X,
+            edit_field_id::POS_Y,
+            edit_field_id::POS_Z,
+            edit_field_id::HALF_EXTENT,
+            edit_field_id::NODE_NAME,
+            edit_field_id::NODE_ACTIVE,
+            edit_field_id::MATERIAL_SHADER,
+            edit_field_id::MATERIAL_METALLIC,
+            edit_field_id::MATERIAL_ROUGHNESS,
+            edit_field_id::MATERIAL_EMISSIVE_RGBA,
+            edit_field_id::PRIMITIVE_KIND,
+            edit_field_id::LIGHT_KIND,
+            edit_field_id::LIGHT_COLOR_RGBA,
+            edit_field_id::LIGHT_RANGE,
+            edit_field_id::LIGHT_SPOT_ANGLES,
+            edit_field_id::ROT_QUAT,
+            edit_field_id::SCALE_X,
+            edit_field_id::SCALE_Y,
+            edit_field_id::SCALE_Z,
+            edit_field_id::LOGIC_KIND,
+            edit_field_id::LOGIC_SOURCE_ENTITY,
+            edit_field_id::LOGIC_SOURCE_COMPONENT,
+            edit_field_id::LOGIC_TARGET_ENTITY,
+            edit_field_id::LOGIC_TARGET_COMPONENT,
+            edit_field_id::LOGIC_TARGET_OP,
+            edit_field_id::LOGIC_COMPARE_OP,
+            edit_field_id::LOGIC_VALUE_A,
+            edit_field_id::LOGIC_VALUE_B,
+            edit_field_id::LOGIC_PULSE,
+            edit_field_id::EDIT_SCOPE_OWNER_SUB,
+            edit_field_id::GRABBABLE_SCALABLE,
+            edit_field_id::BOX_MESH_SIZE,
+            edit_field_id::BOX_MESH_UV_SCALE,
+            edit_field_id::MESH_RENDERER_MESH,
+            edit_field_id::MESH_RENDERER_MATERIAL,
+            edit_field_id::BOX_COLLIDER_SIZE,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for id in all_legacy_constants {
+            assert!(
+                seen.insert(id),
+                "duplicate legacy edit_field_id constant {id}"
+            );
+            assert!(
+                edit_field_id::is_legacy_frozen(id),
+                "legacy constant {id} must be in 1..=99"
+            );
+        }
+
+        // All currently known_field_id entries stay in 1..=99; 0 and >=100 are not yet known.
+        assert!(!known_field_id(0));
+        for id in 1..=1000 {
+            if known_field_id(id) {
+                assert!(
+                    edit_field_id::is_legacy_frozen(id),
+                    "known_field_id({id}) outside frozen 1..=99 before W16"
+                );
+            }
+        }
+
+        // Legacy frozen band boundaries (closed 1..=99).
+        assert!(!edit_field_id::is_legacy_frozen(0));
+        assert!(edit_field_id::is_legacy_frozen(1));
+        assert!(edit_field_id::is_legacy_frozen(99));
+        assert!(!edit_field_id::is_legacy_frozen(100));
+
+        // Component band helper: k == 0 and local_idx >= 100 are rejected fail-closed.
+        assert_eq!(edit_field_id::component_field_id(0, 0), None);
+        assert_eq!(edit_field_id::component_field_id(0, 1), None);
+        assert_eq!(edit_field_id::component_field_id(0, 99), None);
+        assert_eq!(edit_field_id::component_field_id(1, 0), Some(100));
+        assert_eq!(edit_field_id::component_field_id(1, 99), Some(199));
+        assert_eq!(edit_field_id::component_field_id(1, 100), None);
+        assert_eq!(edit_field_id::component_field_id(8, 0), Some(800));
+        assert_eq!(edit_field_id::component_field_id(9, 0), Some(900));
+        assert_eq!(edit_field_id::component_field_id(9, 99), Some(999));
+        assert_eq!(edit_field_id::component_field_id(9, 100), None);
+        assert_eq!(
+            edit_field_id::component_field_id(u16::MAX, 99),
+            Some((u16::MAX as u32) * 100 + 99)
+        );
+
+        // Component band membership (closed k*100..=k*100+99, k >= 1).
+        assert!(!edit_field_id::is_in_component_band(0, 0));
+        assert!(!edit_field_id::is_in_component_band(0, 1));
+        assert!(!edit_field_id::is_in_component_band(0, 99));
+        assert!(!edit_field_id::is_in_component_band(1, 99));
+        assert!(edit_field_id::is_in_component_band(1, 100));
+        assert!(edit_field_id::is_in_component_band(1, 199));
+        assert!(!edit_field_id::is_in_component_band(1, 200));
+        assert!(edit_field_id::is_in_component_band(9, 900));
+        assert!(edit_field_id::is_in_component_band(9, 999));
+        assert!(!edit_field_id::is_in_component_band(9, 1000));
+    }
 }
