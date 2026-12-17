@@ -187,23 +187,15 @@ impl LiveEditLedger {
                 .apply_set_field(new_eid, edit_field_id::FLAGS, PropValue::U32(flags))
                 .is_success();
         }
-        if half_extent > 0.0 && half_extent.is_finite() {
-            ok &= self
-                .apply_set_field(
-                    new_eid,
-                    edit_field_id::HALF_EXTENT,
-                    PropValue::F32(half_extent),
-                )
-                .is_success();
+        if let Some((prop_key, value)) =
+            alchemy_shared_sim::legacy_compat::legacy_half_extent_prop(half_extent)
+        {
+            ok &= self.apply_set_field(new_eid, prop_key, value).is_success();
         }
         if primitive_kind != alchemy_protocol::primitive_kind::EMPTY {
-            ok &= self
-                .apply_set_field(
-                    new_eid,
-                    edit_field_id::PRIMITIVE_KIND,
-                    PropValue::U32(primitive_kind),
-                )
-                .is_success();
+            let (prop_key, value) =
+                alchemy_shared_sim::legacy_compat::legacy_primitive_kind_prop(primitive_kind);
+            ok &= self.apply_set_field(new_eid, prop_key, value).is_success();
         }
         if !ok {
             let _ = self.store.remove_node_sparse(new_eid);

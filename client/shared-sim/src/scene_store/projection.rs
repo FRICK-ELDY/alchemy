@@ -448,23 +448,22 @@ pub fn entity_projected_draw_mesh(store: &SceneStore, owner: EntityId) -> Option
     entity_renderer_view(store, owner).map(|view| view.mesh)
 }
 
-/// Draw half-extent: `Renderer` role path first; else node `HALF_EXTENT` when
-/// no `Renderer` is enabled **and** no `Material` is enabled (Manifest /
-/// primitive nodes, including intermediate Mesh-only slots).
+/// Draw half-extent: `Renderer` role path first; else delegates to the legacy
+/// compatibility boundary ([`super::legacy_compat::legacy_node_half_extent`]) when
+/// no `Renderer` is enabled **and** no `Material` is enabled (component-less Manifest /
+/// primitive seeds).
 ///
-/// s-737 removes **Material-only** draw from `HALF_EXTENT`. Other enabled roles
-/// (Mesh / Marker / …) do **not** by themselves suppress node
-/// `HALF_EXTENT` draw — Grab FLAGS suppression is a separate, wider gate in
-/// the client `project_render_defs_from_scene_store`.
+/// s-737 removes **Material-only** draw from the legacy node property. s-773 isolates
+/// the legacy read itself into [`super::legacy_compat`].
 pub fn entity_projected_draw_half_extent(store: &SceneStore, owner: EntityId) -> Option<f32> {
     if entity_has_enabled_role(store, owner, ComponentRole::Renderer) {
         return entity_mesh_renderer_draw_half_extent(store, owner);
     }
-    // s-737: Material without Renderer is fail-closed (no HALF_EXTENT draw).
+    // s-737: Material without Renderer is fail-closed (no legacy half-extent draw).
     if entity_has_enabled_role(store, owner, ComponentRole::Material) {
         return None;
     }
-    store.node_half_extent(owner)
+    super::legacy_compat::legacy_node_half_extent(store, owner)
 }
 
 /// Nearest live ancestor-or-self that has an enabled `ObjectRoot` (s-735).

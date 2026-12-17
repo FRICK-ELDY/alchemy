@@ -362,10 +362,11 @@ impl LiveEditLedger {
         self.session_duplicates.get(&entity_id).copied()
     }
 
-    /// Cuboid half-extent (meters) stored on `entity_id`, or `0.0` if non-box (S12).
+    /// Legacy cuboid half-extent (meters) stored on `entity_id`, or `0.0` if non-box (S12 / s-773).
     #[inline]
     pub fn half_extent_of(&self, entity_id: u32) -> f32 {
-        self.store.node_half_extent(entity_id).unwrap_or(0.0)
+        alchemy_shared_sim::legacy_compat::legacy_node_half_extent(&self.store, entity_id)
+            .unwrap_or(0.0)
     }
 
     /// Export deterministic `SimDuplicateOrigin` entries for `…/sim_state` / `…/snapshot` (S12).

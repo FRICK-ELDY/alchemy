@@ -3345,3 +3345,643 @@ fn s772_sphere_collider_promotes_sphere_shape_supports_radius_edit_grab_detach_a
         ColliderShape::default()
     );
 }
+
+#[test]
+fn s773_component_grab_ignores_legacy_flags_and_preserves_locked_acl_wire_compat() {
+    use alchemy_protocol::{
+        edit_field_id, encode_flags, scene_entry_locked, SCENE_FLAG_GRABBABLE, SCENE_FLAG_LOCKED,
+    };
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, SceneStore};
+
+    let mut world = PhysicsWorld::from_entries(&demo_entries_for_test(), LocoMode::Noclip, 5.0);
+    let mut store = SceneStore::new();
+    let root = 910u32;
+    let col_node = 911u32;
+    assert!(world
+        .spawn_created_node(
+            root,
+            0,
+            [0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            0,
+            0.0,
+            alchemy_protocol::primitive_kind::EMPTY,
+        )
+        .is_ok());
+    assert!(world
+        .spawn_created_node(
+            col_node,
+            root,
+            [0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            0,
+            0.0,
+            alchemy_protocol::primitive_kind::EMPTY,
+        )
+        .is_ok());
+    for (seq, op) in [
+        CrdtOp::SpawnNode {
+            ts: OpTimestamp::new(1, 0),
+            node: root,
+            parent: None,
+        },
+        CrdtOp::SpawnNode {
+            ts: OpTimestamp::new(2, 0),
+            node: col_node,
+            parent: Some(root),
+        },
+        CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(3, 0),
+            owner: root,
+            component_id: 901,
+            kind: ComponentKind::ObjectRoot,
+        },
+        CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(4, 0),
+            owner: root,
+            component_id: 902,
+            kind: ComponentKind::Grabbable,
+        },
+        CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(5, 0),
+            owner: col_node,
+            component_id: 903,
+            kind: ComponentKind::SphereCollider,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(store.apply(op).is_success(), "op {seq} failed");
+    }
+
+    world.sync_procedural_box_projection(&store);
+    let box_idx = world
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == root)
+        .expect("ObjectRoot promoted");
+    assert!(world.boxes.grabbable[box_idx]);
+    assert_eq!(
+        world.scene_flags.get(&root).copied(),
+        Some(SCENE_FLAG_GRABBABLE)
+    );
+
+    // 1) Writing FLAGS = SCENE_FLAG_LOCKED (SCENE_FLAG_GRABBABLE cleared) must NOT clear
+    //    component-canonical `boxes.grabbable` or break Grab, while preserving SCENE_FLAG_LOCKED
+    //    and keeping wire-compat SCENE_FLAG_GRABBABLE mirrored.
+    assert!(world
+        .queue_live_set_field(
+            root,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    assert!(
+        world.boxes.grabbable[box_idx],
+        "legacy FLAGS write must not revoke Grabbable-component authority"
+    );
+    let flags_after_lock = world.scene_flags.get(&root).copied().unwrap_or(0);
+    assert!(scene_entry_locked(flags_after_lock));
+    assert!(alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(flags_after_lock));
+    let (rx, ry, rz) = world.box_pose(box_idx).0;
+    world.apply_grab_with_rot_gated(0, true, root, (rx, ry, rz), [0.0; 4], true);
+    assert_eq!(world.grab_entity_id(0), Some(root));
+    world.release_grab_for_slot(0);
+
+    // 2) Detaching Grabbable revokes grab authority (keeping SCENE_FLAG_LOCKED intact), and
+    //    writing legacy FLAGS = SCENE_FLAG_GRABBABLE | SCENE_FLAG_LOCKED cannot re-enable Grab.
+    assert!(store
+        .apply(CrdtOp::DetachComponent {
+            ts: OpTimestamp::new(6, 0),
+            component_id: 902,
+        })
+        .is_success());
+    world.sync_procedural_box_projection(&store);
+    assert!(!world.boxes.grabbable[box_idx]);
+    assert_eq!(
+        world.scene_flags.get(&root).copied(),
+        Some(SCENE_FLAG_LOCKED)
+    );
+
+    assert!(world
+        .queue_live_set_field(
+            root,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_GRABBABLE | SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    assert!(
+        !world.boxes.grabbable[box_idx],
+        "legacy SCENE_FLAG_GRABBABLE must not grant Grab without Grabbable component"
+    );
+    assert_eq!(
+        world.scene_flags.get(&root).copied(),
+        Some(SCENE_FLAG_LOCKED)
+    );
+    world.apply_grab_with_rot_gated(0, true, root, (rx, ry, rz), [0.0; 4], true);
+    assert_eq!(world.grab_entity_id(0), None);
+
+    // 3) Demoting back to Empty preserves SCENE_FLAG_LOCKED while clearing compat grabbable bit.
+    assert!(store
+        .apply(CrdtOp::DetachComponent {
+            ts: OpTimestamp::new(7, 0),
+            component_id: 903,
+        })
+        .is_success());
+    world.sync_procedural_box_projection(&store);
+    assert_eq!(
+        world.scene_flags.get(&root).copied(),
+        Some(SCENE_FLAG_LOCKED)
+    );
+}
+
+#[test]
+fn s773_edge_cases_unpromoted_object_root_legacy_box_upgrade_trash_restore_and_duplicate() {
+    use alchemy_protocol::{edit_field_id, encode_flags, SCENE_FLAG_GRABBABLE, SCENE_FLAG_LOCKED};
+    use alchemy_shared_sim::{
+        export_subtree_prefab, remap_subtree_prefab, ComponentKind, CrdtOp, ExternalRefPolicy,
+        OpTimestamp, SceneStore,
+    };
+
+    let entries = demo_entries_for_test();
+    let mut world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, 5.0);
+    let mut store = SceneStore::new();
+
+    // Seed legacy Manifest box 10 (initially grabbable via SCENE_FLAG_GRABBABLE) into SceneStore.
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            ts: OpTimestamp::new(1, 0),
+            node: 10,
+            parent: None,
+        })
+        .is_success());
+
+    // 1) Pre-promotion ObjectRoot (Empty without Collider): writing legacy FLAGS must not
+    //    leave SCENE_FLAG_GRABBABLE behind, while preserving SCENE_FLAG_LOCKED.
+    let pre_root = 920u32;
+    assert!(world
+        .spawn_created_node(
+            pre_root,
+            0,
+            [1.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            0,
+            0.0,
+            alchemy_protocol::primitive_kind::EMPTY,
+        )
+        .is_ok());
+    assert!(store
+        .apply(CrdtOp::SpawnNode {
+            ts: OpTimestamp::new(2, 0),
+            node: pre_root,
+            parent: None,
+        })
+        .is_success());
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(3, 0),
+            owner: pre_root,
+            component_id: 9201,
+            kind: ComponentKind::ObjectRoot,
+        })
+        .is_success());
+    world.sync_procedural_box_projection(&store);
+    assert!(world
+        .queue_live_set_field(
+            pre_root,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_GRABBABLE | SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    assert_eq!(
+        world.scene_flags.get(&pre_root).copied(),
+        Some(SCENE_FLAG_LOCKED),
+        "unpromoted ObjectRoot must strip legacy SCENE_FLAG_GRABBABLE while keeping SCENE_FLAG_LOCKED"
+    );
+
+    // 2) Existing legacy Manifest Box (10) gains Material (no Grabbable/Collider):
+    //    sync drops boxes.grabbable to false and subsequent legacy FLAGS cannot re-enable Grab.
+    assert!(store
+        .apply(CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(4, 0),
+            owner: 10,
+            component_id: 9202,
+            kind: ComponentKind::Material,
+        })
+        .is_success());
+    world.sync_procedural_box_projection(&store);
+    let box10_idx = world
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == 10)
+        .expect("box 10 present");
+    assert!(
+        !world.boxes.grabbable[box10_idx],
+        "attaching Material to legacy Box must revoke legacy FLAGS grab"
+    );
+    assert!(world
+        .queue_live_set_field(
+            10,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_GRABBABLE | SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    assert!(
+        !world.boxes.grabbable[box10_idx],
+        "legacy FLAGS write must not re-enable Grab on component-authored Box"
+    );
+    assert_eq!(world.scene_flags.get(&10).copied(), Some(SCENE_FLAG_LOCKED));
+
+    // 3) Trash Despawn -> Restore and Duplicate of a component-projected ObjectRoot (SphereCollider + Grabbable):
+    //    both restored and duplicated entities retain component_projected + component_authored isolation.
+    let root = 930u32;
+    let col = 931u32;
+    assert!(world
+        .spawn_created_node(
+            root,
+            0,
+            [2.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            0,
+            0.0,
+            alchemy_protocol::primitive_kind::EMPTY,
+        )
+        .is_ok());
+    assert!(world
+        .spawn_created_node(
+            col,
+            root,
+            [2.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            0,
+            0.0,
+            alchemy_protocol::primitive_kind::EMPTY,
+        )
+        .is_ok());
+    for (seq, op) in [
+        CrdtOp::SpawnNode {
+            ts: OpTimestamp::new(10, 0),
+            node: root,
+            parent: None,
+        },
+        CrdtOp::SpawnNode {
+            ts: OpTimestamp::new(11, 0),
+            node: col,
+            parent: Some(root),
+        },
+        CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(12, 0),
+            owner: root,
+            component_id: 9301,
+            kind: ComponentKind::ObjectRoot,
+        },
+        CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(13, 0),
+            owner: root,
+            component_id: 9302,
+            kind: ComponentKind::Grabbable,
+        },
+        CrdtOp::AttachComponent {
+            ts: OpTimestamp::new(14, 0),
+            owner: col,
+            component_id: 9303,
+            kind: ComponentKind::SphereCollider,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(store.apply(op).is_success(), "setup op {seq} failed");
+    }
+    world.sync_procedural_box_projection(&store);
+
+    // 3a) Trash Despawn + Restore preserves component_projected + component_authored even before next sync.
+    assert!(world.despawn_entity_to_trash(root));
+    assert!(world.restore_trashed_entity(root, 0).is_ok());
+    assert!(world
+        .queue_live_set_field(
+            root,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    let restored_idx = world
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == root)
+        .expect("restored ObjectRoot in boxes");
+    assert!(
+        world.boxes.grabbable[restored_idx],
+        "restored component-projected ObjectRoot must ignore legacy FLAGS grab clear"
+    );
+    assert_eq!(
+        world.scene_flags.get(&root).copied(),
+        Some(SCENE_FLAG_LOCKED | SCENE_FLAG_GRABBABLE)
+    );
+
+    // 3b) Duplicate inherits Sphere collider + component_projected + component_authored,
+    //     so FLAGS isolation and subsequent Collider Detach demote both work on the clone.
+    let mut next_eid = 940u32;
+    let mut next_cid = 9400u64;
+    let prefab = export_subtree_prefab(&store, root).expect("export subtree prefab");
+    let plan = remap_subtree_prefab(
+        &prefab,
+        None,
+        || {
+            let id = next_eid;
+            next_eid += 1;
+            Some(id)
+        },
+        || {
+            let id = next_cid;
+            next_cid += 1;
+            Some(id)
+        },
+        ExternalRefPolicy::Keep,
+        OpTimestamp::new(20, 0),
+    )
+    .expect("duplicate plan");
+    let dup_root = plan.remap.root_entity_id;
+    let dup_col_cid = plan
+        .remap
+        .component_map
+        .iter()
+        .find_map(|&(old_c, new_c)| (old_c == 9303).then_some(new_c))
+        .expect("duplicated SphereCollider component id");
+    assert!(alchemy_shared_sim::apply_duplicate_plan_sparse(
+        &mut store, &plan,
+    ));
+    assert!(world
+        .spawn_duplicate_subtree(&plan, [1.0, 0.0, 0.0])
+        .is_ok());
+    let dup_row = world.entity_row(dup_root).expect("dup_root row").row_id as usize;
+    assert_eq!(
+        world.world.curr.colliders[dup_row].shape_type,
+        ColliderShape::SPHERE
+    );
+    // Even before calling sync_procedural_box_projection, legacy FLAGS write on dup_root must be isolated.
+    assert!(world
+        .queue_live_set_field(
+            dup_root,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    let _ = world.step_dt(DEFAULT_DT as f32);
+    let dup_idx = world
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == dup_root)
+        .expect("dup_root in boxes");
+    assert!(world.boxes.grabbable[dup_idx]);
+    assert_eq!(
+        world.scene_flags.get(&dup_root).copied(),
+        Some(SCENE_FLAG_LOCKED | SCENE_FLAG_GRABBABLE)
+    );
+    // Detaching the duplicated SphereCollider demotes dup_root back to Empty while preserving SCENE_FLAG_LOCKED.
+    assert!(store
+        .apply(CrdtOp::DetachComponent {
+            ts: OpTimestamp::new(21, 0),
+            component_id: dup_col_cid,
+        })
+        .is_success());
+    world.sync_procedural_box_projection(&store);
+    assert!(world.empty_node_entity_ids().contains(&dup_root));
+    assert!(!world.boxes.entity_ids.contains(&dup_root));
+    assert_eq!(
+        world.scene_flags.get(&dup_root).copied(),
+        Some(SCENE_FLAG_LOCKED)
+    );
+
+    // 3c) rollback_duplicate_entities cleans up component_projected_boxes and component_authored_entities.
+    let mut rb_eid = 945u32;
+    let mut rb_cid = 9450u64;
+    let rb_plan = remap_subtree_prefab(
+        &prefab,
+        None,
+        || {
+            let id = rb_eid;
+            rb_eid += 1;
+            Some(id)
+        },
+        || {
+            let id = rb_cid;
+            rb_cid += 1;
+            Some(id)
+        },
+        ExternalRefPolicy::Keep,
+        OpTimestamp::new(22, 0),
+    )
+    .expect("rollback duplicate plan");
+    let rb_root = rb_plan.remap.root_entity_id;
+    assert!(world
+        .spawn_duplicate_subtree(&rb_plan, [2.0, 0.0, 0.0])
+        .is_ok());
+    assert!(world.component_projected_boxes.contains(&rb_root));
+    assert!(world.component_authored_entities.contains(&rb_root));
+    world.rollback_duplicate_entities(&rb_plan.remap.entity_map);
+    assert!(!world.component_projected_boxes.contains(&rb_root));
+    assert!(!world.component_authored_entities.contains(&rb_root));
+    assert!(world.entity_row(rb_root).is_none());
+}
+
+#[test]
+fn s773_handover_resume_projects_components_restores_grab_and_isolates_legacy_flags() {
+    use alchemy_protocol::{edit_field_id, encode_flags, SCENE_FLAG_GRABBABLE, SCENE_FLAG_LOCKED};
+    use alchemy_shared_sim::{ComponentKind, CrdtOp, OpTimestamp, PropValue, RoomSnapshot};
+
+    let entries = demo_entries_for_test();
+    let mut old_world = PhysicsWorld::from_entries(&entries, LocoMode::Noclip, 5.0);
+    let mut old_led = crate::live_edit::LiveEditLedger::default();
+    for entry in &entries {
+        assert!(old_led.note_spawn_entry(entry));
+    }
+
+    // 1) Component-authored ObjectRoot (950) + SphereCollider child (951), FLAGS unset (0) on 950,
+    //    plus a second locked ObjectRoot (960) + SphereCollider child (961) with FLAGS = SCENE_FLAG_LOCKED.
+    for (root, col, flags, base_cid, x) in [
+        (950u32, 951u32, 0u32, 9500u64, 0.0f64),
+        (960u32, 961u32, SCENE_FLAG_LOCKED, 9600u64, 1.5f64),
+    ] {
+        assert!(old_world
+            .spawn_created_node(
+                root,
+                0,
+                [x, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                flags,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .is_ok());
+        assert!(old_world
+            .spawn_created_node(
+                col,
+                root,
+                [x, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                0,
+                0.0,
+                alchemy_protocol::primitive_kind::EMPTY,
+            )
+            .is_ok());
+        assert!(old_led.note_spawn_with_parent(
+            root,
+            0,
+            flags,
+            [0.85, 0.85, 0.9, 1.0],
+            String::new()
+        ));
+        assert!(old_led.note_spawn_with_parent(
+            col,
+            root,
+            0,
+            [0.85, 0.85, 0.9, 1.0],
+            String::new()
+        ));
+        assert!(old_led
+            .apply_attach_component(root, base_cid, ComponentKind::ObjectRoot)
+            .is_success());
+        assert!(old_led
+            .apply_attach_component(root, base_cid + 1, ComponentKind::Grabbable)
+            .is_success());
+        assert!(old_led
+            .apply_attach_component(col, base_cid + 2, ComponentKind::SphereCollider)
+            .is_success());
+    }
+
+    // 2) Legacy Manifest Box 10 (originally SCENE_FLAG_GRABBABLE) upgraded with Material only (no Grabbable)
+    //    and protected with SCENE_FLAG_LOCKED.
+    assert!(old_led
+        .apply_set_field(
+            10,
+            edit_field_id::FLAGS,
+            PropValue::U32(SCENE_FLAG_GRABBABLE | SCENE_FLAG_LOCKED),
+        )
+        .is_success());
+    assert!(old_led
+        .apply_attach_component(10, 9700, ComponentKind::Material)
+        .is_success());
+    // Box 11 remains a pure component-less legacy Manifest box (SCENE_FLAG_GRABBABLE).
+
+    old_world.sync_procedural_box_projection(old_led.store());
+    // Actively grab component ObjectRoot 950 before Handover export.
+    let idx_950 = old_world
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == 950)
+        .expect("950 promoted");
+    let (rx, ry, rz) = old_world.box_pose(idx_950).0;
+    old_world.apply_grab_with_rot_gated(0, true, 950, (rx, ry, rz), [0.0; 4], true);
+    assert_eq!(old_world.grab_entity_id(0), Some(950));
+    old_world.step();
+
+    // Ensure SceneStore on 950 truly has no FLAGS property when flags==0 (mirroring CreateNode).
+    let mut exported_store = old_led.store().clone();
+    assert!(
+        exported_store.remove_property(950, edit_field_id::FLAGS)
+            || exported_store.property(950, edit_field_id::FLAGS).is_none()
+    );
+    assert!(exported_store
+        .apply_sparse(CrdtOp::SetProperty {
+            ts: OpTimestamp::new(999, 0),
+            node: 960,
+            prop_key: edit_field_id::FLAGS,
+            value: PropValue::U32(SCENE_FLAG_LOCKED),
+        })
+        .is_success());
+
+    let mut exported = old_world.export_sim_state("local", 1, old_led.tip, 1, 1);
+    exported.scene_snapshot =
+        Some(RoomSnapshot::from_scene_store(&exported_store, old_led.tip, 1, [0u8; 32]).to_proto());
+
+    let mut resumed = PhysicsWorld::from_sim_state_with_backend(
+        &entries,
+        LocoMode::Noclip,
+        5.0,
+        SimBackendKind::default(),
+        &exported,
+        crate::sim_state::SimStateImportKind::Planned,
+    )
+    .expect("handover resume with component-authored entities");
+
+    // 950 (FLAGS unset) must be promoted to SPHERE collider, grabbable, and retain active grab holder!
+    let r_idx_950 = resumed
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == 950)
+        .expect("950 promoted on handover resume");
+    assert!(resumed.boxes.grabbable[r_idx_950]);
+    assert_eq!(resumed.grab_entity_id(0), Some(950));
+    let r_row_950 = resumed.entity_row(950).unwrap().row_id as usize;
+    assert_eq!(
+        resumed.world.curr.colliders[r_row_950].shape_type,
+        ColliderShape::SPHERE
+    );
+    assert_eq!(
+        resumed.scene_flags.get(&950).copied(),
+        Some(SCENE_FLAG_GRABBABLE)
+    );
+
+    // 960 (SCENE_FLAG_LOCKED only on SceneStore) must remain grabbable + keep SCENE_FLAG_LOCKED,
+    // and immediate EditSetField(FLAGS) must not clear boxes.grabbable.
+    let r_idx_960 = resumed
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == 960)
+        .expect("960 promoted on handover resume");
+    assert!(resumed.boxes.grabbable[r_idx_960]);
+    assert_eq!(
+        resumed.scene_flags.get(&960).copied(),
+        Some(SCENE_FLAG_LOCKED | SCENE_FLAG_GRABBABLE)
+    );
+    assert!(resumed
+        .queue_live_set_field(
+            960,
+            edit_field_id::FLAGS,
+            &encode_flags(SCENE_FLAG_LOCKED),
+            &[],
+        )
+        .is_ok());
+    let _ = resumed.step_dt(DEFAULT_DT as f32);
+    assert!(resumed.boxes.grabbable[r_idx_960]);
+
+    // Legacy Manifest Box 10 (upgraded with Material + SCENE_FLAG_LOCKED, no Grabbable)
+    // must NOT leak SCENE_FLAG_GRABBABLE while preserving SCENE_FLAG_LOCKED!
+    let r_idx_10 = resumed
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == 10)
+        .expect("box 10 present");
+    assert!(
+        !resumed.boxes.grabbable[r_idx_10],
+        "component-authored box 10 must not inherit legacy Manifest SCENE_FLAG_GRABBABLE across handover"
+    );
+    assert_eq!(
+        resumed.scene_flags.get(&10).copied(),
+        Some(SCENE_FLAG_LOCKED),
+        "box 10 must preserve SCENE_FLAG_LOCKED while stripping legacy SCENE_FLAG_GRABBABLE"
+    );
+
+    // Pure legacy component-less Manifest Box 11 remains grabbable across handover.
+    let r_idx_11 = resumed
+        .boxes
+        .entity_ids
+        .iter()
+        .position(|&id| id == 11)
+        .expect("box 11 present");
+    assert!(resumed.boxes.grabbable[r_idx_11]);
+}

@@ -57,6 +57,7 @@
 mod components;
 mod cow_tables;
 mod duplicate;
+pub mod legacy_compat;
 mod op;
 mod op_chain;
 mod patch;

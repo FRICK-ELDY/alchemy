@@ -207,34 +207,8 @@ pub(super) fn apply_spawn_prefab(
                         })
                 })
                 .unwrap_or(0);
-            let half_extent = node
-                .props
-                .iter()
-                .find_map(|(k, v)| {
-                    (*k == alchemy_protocol::edit_field_id::HALF_EXTENT)
-                        .then_some(v)
-                        .and_then(|v| match *v {
-                            PropValue::F32(he) => Some(he),
-                            _ => None,
-                        })
-                })
-                .unwrap_or(0.0);
-            let pk = node
-                .props
-                .iter()
-                .find_map(|(k, v)| {
-                    (*k == alchemy_protocol::edit_field_id::PRIMITIVE_KIND)
-                        .then_some(v)
-                        .and_then(|v| match *v {
-                            PropValue::U32(k) => Some(k),
-                            _ => None,
-                        })
-                })
-                .unwrap_or(if half_extent > 0.0 {
-                    primitive_kind::BOX
-                } else {
-                    primitive_kind::EMPTY
-                });
+            let (half_extent, pk) =
+                alchemy_shared_sim::legacy_compat::legacy_prefab_node_shape_from_props(&node.props);
             let is_mesh = node
                 .props
                 .iter()

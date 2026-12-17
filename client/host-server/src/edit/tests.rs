@@ -2604,3 +2604,90 @@ fn s772_host_quarantine_accepts_sphere_components_and_rejects_invalid_radius_or_
         );
     }
 }
+
+#[test]
+fn s773_scene_flag_locked_acl_intact_on_component_entities_and_subtrees() {
+    use alchemy_protocol::{
+        edit_field_id, encode_f32, encode_flags, EditAttachComponent, EditDetachComponent,
+        EditDuplicate, EditSetComponentEnabled, EditSetField, SCENE_FLAG_GRABBABLE,
+        SCENE_FLAG_LOCKED,
+    };
+    use alchemy_shared_sim::ComponentKind;
+
+    let live = crate::live_edit::new_shared_live_edit();
+    {
+        let mut led = live.lock().unwrap();
+        // Locked component root (100) + unlocked child (101) under locked root.
+        assert!(led.note_spawn_with_parent(
+            100,
+            0,
+            SCENE_FLAG_LOCKED | SCENE_FLAG_GRABBABLE,
+            [1.0; 4],
+            String::new(),
+        ));
+        assert!(led.note_spawn_with_parent(101, 100, 0, [1.0; 4], String::new()));
+        assert!(led
+            .apply_attach_component(100, 801, ComponentKind::SphereMesh)
+            .is_success());
+        assert!(led
+            .apply_attach_component(100, 802, ComponentKind::SphereCollider)
+            .is_success());
+        assert!(led.subtree_has_locked(100));
+    }
+
+    // Co-Editor component edits on a SCENE_FLAG_LOCKED entity remain blocked.
+    let ops = [
+        OpKind::AttachComponent(EditAttachComponent {
+            entity_id: 100,
+            component_id: 803,
+            component_kind: ComponentKind::Grabbable.as_u16() as u32,
+        }),
+        OpKind::SetField(EditSetField {
+            entity_id: 100,
+            field_id: edit_field_id::SPHERE_MESH_RADIUS,
+            value: encode_f32(1.5).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 801,
+        }),
+        OpKind::SetComponentEnabled(EditSetComponentEnabled {
+            component_id: 802,
+            enabled: false,
+        }),
+        OpKind::DetachComponent(EditDetachComponent { component_id: 802 }),
+        OpKind::Duplicate(EditDuplicate {
+            source_entity_id: 100,
+            offset_x: 0.5,
+            offset_y: 0.0,
+            offset_z: 0.0,
+            new_root_entity_id: 0,
+            entity_remap: vec![],
+            component_remap: vec![],
+        }),
+        // Even toggling only SCENE_FLAG_GRABBABLE via FLAGS on a locked node stays blocked for Co-Editor.
+        OpKind::SetField(EditSetField {
+            entity_id: 100,
+            field_id: edit_field_id::FLAGS,
+            value: encode_flags(SCENE_FLAG_LOCKED).to_vec(),
+            expected_value_hash: vec![],
+            component_id: 0,
+        }),
+    ];
+    for (idx, op) in ops.iter().enumerate() {
+        assert!(
+            op_blocked_by_protection_lock(op, &live).unwrap(),
+            "op {idx} must be blocked by SCENE_FLAG_LOCKED protection lock"
+        );
+    }
+
+    // Child under a locked parent is also blocked from Duplicate.
+    let dup_child = OpKind::Duplicate(EditDuplicate {
+        source_entity_id: 101,
+        offset_x: 0.5,
+        offset_y: 0.0,
+        offset_z: 0.0,
+        new_root_entity_id: 0,
+        entity_remap: vec![],
+        component_remap: vec![],
+    });
+    assert!(op_blocked_by_protection_lock(&dup_child, &live).unwrap());
+}

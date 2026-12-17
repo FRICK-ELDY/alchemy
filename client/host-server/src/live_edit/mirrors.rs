@@ -89,20 +89,18 @@ impl LiveEditLedger {
         ) {
             return false;
         }
-        if entry.half_extent.is_finite()
-            && entry.half_extent > 0.0
-            && !self
-                .apply_set_field(
-                    entry.entity_id,
-                    edit_field_id::HALF_EXTENT,
-                    PropValue::F32(entry.half_extent),
-                )
-                .is_success()
+        if let Some((prop_key, value)) =
+            alchemy_shared_sim::legacy_compat::legacy_half_extent_prop(entry.half_extent)
         {
-            if !was_live {
-                let _ = self.store.remove_node_sparse(entry.entity_id);
+            if !self
+                .apply_set_field(entry.entity_id, prop_key, value)
+                .is_success()
+            {
+                if !was_live {
+                    let _ = self.store.remove_node_sparse(entry.entity_id);
+                }
+                return false;
             }
-            return false;
         }
         true
     }

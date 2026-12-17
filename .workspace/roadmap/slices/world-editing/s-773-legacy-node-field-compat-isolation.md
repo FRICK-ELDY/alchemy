@@ -1,7 +1,7 @@
 ---
 id: s-773
 slug: legacy-node-field-compat-isolation
-status: planned
+status: done
 area: [shared-sim, client, host]
 surface: [desktop, vr]
 depends_on: [s-772]
@@ -28,12 +28,12 @@ depends_on: [s-772]
 
 ## 完了条件
 
-- [ ] `client/shared-sim`・`client/host-server`・`client/app` の本線モジュール（`projection` / `scene` / `spatial_lens` / `sim` / `surface/desktop/app_frame.rs` の旧経路および `demo.rs` のシード生成を含む）から `HALF_EXTENT` / `PRIMITIVE_KIND` / `SCENE_FLAG_GRABBABLE` の散在参照が消え、互換境界モジュールへ集約されている
-- [ ] `host-server` の `SCENE_FLAG_GRABBABLE` ミラーがワイヤ出力互換アダプタに閉じられ、物理・Grab 判定が `Grabbable` / `Collider` コンポーネント正本のみで完結するテストがある
-- [ ] `SCENE_FLAG_LOCKED` による編集保護 ACL（`host-server/src/edit/acl.rs`・`live_edit/snapshot.rs`・`scene_store/store.rs` 等）が回帰テストを含めて完全に維持されている
-- [ ] 旧 Manifest シードおよびコンポーネント正本（Box / Sphere 階層）の双方が既存テスト・Late Join テストで緑
-- [ ] [client.md](../../../0_doc/architecture/client.md) および [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) がコードと同じ PR で最終整合されている
-- [ ] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
+- [x] `client/shared-sim`・`client/host-server`・`client/app` の本線モジュール（`projection` / `scene` / `spatial_lens` / `sim` / `surface/desktop/app_frame.rs` の旧経路および `demo.rs` のシード生成を含む）から `HALF_EXTENT` / `PRIMITIVE_KIND` / `SCENE_FLAG_GRABBABLE` の散在参照が消え、互換境界モジュールへ集約されている
+- [x] `host-server` の `SCENE_FLAG_GRABBABLE` ミラーがワイヤ出力互換アダプタに閉じられ、物理・Grab 判定が `Grabbable` / `Collider` コンポーネント正本のみで完結するテストがある
+- [x] `SCENE_FLAG_LOCKED` による編集保護 ACL（`host-server/src/edit/acl.rs`・`live_edit/snapshot.rs`・`scene_store/store.rs` 等）が回帰テストを含めて完全に維持されている
+- [x] 旧 Manifest シードおよびコンポーネント正本（Box / Sphere 階層）の双方が既存テスト・Late Join テストで緑
+- [x] [client.md](../../../0_doc/architecture/client.md) および [07_protocol.md](../../../0_doc/architecture/current/07_protocol.md)・[10_client_app.md](../../../0_doc/architecture/current/10_client_app.md)・[11_host_server.md](../../../0_doc/architecture/current/11_host_server.md)・[12_shared_sim.md](../../../0_doc/architecture/current/12_shared_sim.md) がコードと同じ PR で最終整合されている
+- [x] 関連 `cargo fmt` / `cargo clippy -- -D warnings` / `cargo test` が緑
 
 ## 主変更境界
 

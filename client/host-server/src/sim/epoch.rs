@@ -275,7 +275,9 @@ impl PhysicsWorld {
                 }
                 EntityKind::Box => {
                     let he = entry.half_extent;
-                    let can_grab = scene_entry_grabbable(entry.flags);
+                    let can_grab = alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(
+                        entry.flags,
+                    );
                     let handle = world.curr.alloc_row();
                     let inv_mass = if can_grab { 1.0 } else { 0.0 };
                     let xf = xf_at(pos, rot, scale, inv_mass);
@@ -383,6 +385,7 @@ impl PhysicsWorld {
             meshes,
             empty_nodes: HashSet::new(),
             component_projected_boxes: HashSet::new(),
+            component_authored_entities: HashSet::new(),
             trashed_backups: HashMap::new(),
             user_root_rows,
             user_root_spawns,
@@ -943,10 +946,32 @@ impl PhysicsWorld {
             touched = true;
         }
         for (entity_id, flags) in flags {
-            self.scene_flags.insert(entity_id, flags);
-            if let Some(idx) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
-                if let Some(slot) = self.boxes.grabbable.get_mut(idx) {
-                    *slot = scene_entry_grabbable(flags);
+            if self.component_projected_boxes.contains(&entity_id)
+                || self.component_authored_entities.contains(&entity_id)
+            {
+                // s-773: Component-authored / component-projected entities derive physics/Grab
+                // strictly from Grabbable + Collider roles. Preserve non-grab bits (e.g.
+                // SCENE_FLAG_LOCKED) and keep the wire-compat grabbable bit aligned with
+                // component authority (false when not promoted into `boxes`).
+                let can_grab = self
+                    .boxes
+                    .entity_ids
+                    .iter()
+                    .position(|&id| id == entity_id)
+                    .and_then(|idx| self.boxes.grabbable.get(idx).copied())
+                    .unwrap_or(false);
+                let compat_flags =
+                    alchemy_shared_sim::legacy_compat::wire_flags_with_grabbable_compat(
+                        flags, can_grab,
+                    );
+                self.scene_flags.insert(entity_id, compat_flags);
+            } else {
+                self.scene_flags.insert(entity_id, flags);
+                if let Some(idx) = self.boxes.entity_ids.iter().position(|&id| id == entity_id) {
+                    if let Some(slot) = self.boxes.grabbable.get_mut(idx) {
+                        *slot =
+                            alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(flags);
+                    }
                 }
             }
         }

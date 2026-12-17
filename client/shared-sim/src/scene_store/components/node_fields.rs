@@ -1,9 +1,12 @@
-//! Node-level sparse field specifications (`NODE_FIELD_SPECS`, S1 / S12 / S13 / s-769).
+//! Node-level sparse field specifications (`NODE_FIELD_SPECS`, S1 / S12 / S13 / s-769 / s-773).
 //!
 //! Guarantees:
 //! - Single source of truth for sparse node properties (`FLAGS`, `COLOR_RGBA`, `BLAKE3`,
 //!   `HALF_EXTENT`, `NODE_NAME`, `NODE_ACTIVE`, `PRIMITIVE_KIND`).
 //! - All IDs remain in the frozen legacy `edit_field_id` band (`1..=99`).
+//! - `FLAGS` retains `SCENE_FLAG_LOCKED` as the canonical edit-protection ACL bit; deprecated
+//!   node-level shape/grab runtime handling (`HALF_EXTENT`, `PRIMITIVE_KIND`,
+//!   `SCENE_FLAG_GRABBABLE`) is isolated behind [`super::super::legacy_compat`] (s-773).
 //!
 //! Non-guarantees:
 //! - Dense Transform (`POS_*` / `ROT_QUAT` / `SCALE_*`) — those live in Ring 2 (`SimArena`).

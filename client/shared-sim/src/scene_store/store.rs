@@ -136,6 +136,10 @@ pub struct SceneStore {
     /// Monotonic counter bumped only on changes that can alter the Dual-AST Logic graph
     /// (Logic component CRUD/props/enabled or entity live/trash topology changes · S15).
     logic_mutation_rev: u64,
+    /// Monotonic counter bumped on any change that can alter spatial component projection
+    /// (`is_spatial_authoring()` component Attach/Detach/Enabled, Mesh/Collider property
+    /// updates, or live/trash parent topology changes · s-773).
+    component_projection_rev: u64,
     /// Dense diffs for Sim Arena Step 0 Drain (tick-boundary Lost Update barrier).
     patches: Vec<SimPatch>,
 }
@@ -150,6 +154,7 @@ impl Default for SceneStore {
             max_lamport: 0,
             mutation_rev: 0,
             logic_mutation_rev: 0,
+            component_projection_rev: 0,
             patches: Vec::new(),
         }
     }
@@ -190,6 +195,13 @@ impl SceneStore {
     #[inline]
     pub fn logic_mutation_rev(&self) -> u64 {
         self.logic_mutation_rev
+    }
+
+    /// Monotonic counter bumped on mutations that can affect spatial component projection
+    /// (including `Material` / `ObjectRoot` Attach/Detach/Enabled that emit no `SimPatch` · s-773).
+    #[inline]
+    pub fn component_projection_rev(&self) -> u64 {
+        self.component_projection_rev
     }
 
     /// Parent of `entity_id` (`None` if missing or world-rooted).
@@ -331,12 +343,12 @@ impl SceneStore {
             .and_then(|n| n.props.get(&prop_key).map(|p| &p.value))
     }
 
-    /// Positive finite cuboid half-extent (meters) stored on `entity_id`, if any (S12).
+    /// Legacy compatibility alias for [`super::legacy_compat::legacy_node_half_extent`] (S12 / s-773).
+    ///
+    /// Prefer calling [`super::legacy_compat::legacy_node_half_extent`] directly from
+    /// compatibility-boundary code so mainline callers do not depend on legacy node shape fields.
     pub fn node_half_extent(&self, entity_id: EntityId) -> Option<f32> {
-        match self.property(entity_id, alchemy_protocol::edit_field_id::HALF_EXTENT) {
-            Some(PropValue::F32(he)) if he.is_finite() && *he > 0.0 => Some(*he),
-            _ => None,
-        }
+        super::legacy_compat::legacy_node_half_extent(self, entity_id)
     }
 
     /// Validated 64-char ASCII hex BLAKE3 mesh ref stored on `entity_id`, if any (S12).
@@ -350,6 +362,9 @@ impl SceneStore {
     }
 
     /// Scene flags (`SCENE_FLAG_*`) stored on `entity_id`, or `0` if unset (S12).
+    ///
+    /// Contains the canonical `SCENE_FLAG_LOCKED` edit-protection ACL bit (preserved across
+    /// s-773). Legacy `SCENE_FLAG_GRABBABLE` interpretation lives in [`super::legacy_compat`].
     pub fn node_flags(&self, entity_id: EntityId) -> u32 {
         match self.property(entity_id, alchemy_protocol::edit_field_id::FLAGS) {
             Some(PropValue::U32(flags)) => *flags,
@@ -674,6 +689,7 @@ impl SceneStore {
         match self.apply_move(ts, entity_id, Some(TRASH_ENTITY_ID), false) {
             ApplyOutcome::Applied => {
                 self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
+                self.component_projection_rev = self.component_projection_rev.wrapping_add(1);
                 Ok(restore_parent)
             }
             other => {
@@ -730,6 +746,7 @@ impl SceneStore {
             }
             self.note_lamport(ts);
             self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
+            self.component_projection_rev = self.component_projection_rev.wrapping_add(1);
             ApplyOutcome::Applied
         } else {
             ApplyOutcome::RejectedMissing
@@ -784,6 +801,7 @@ impl SceneStore {
         }
         self.mutation_rev = self.mutation_rev.wrapping_add(1);
         self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
+        self.component_projection_rev = self.component_projection_rev.wrapping_add(1);
         true
     }
 
@@ -821,19 +839,29 @@ impl SceneStore {
         if !ts.within_drift(self.max_lamport) {
             return ApplyOutcome::RejectedClockDrift;
         }
-        let (out, affects_logic) = match op {
-            CrdtOp::SpawnNode { node, parent, .. } => {
-                (self.apply_spawn(ts, node, parent, enqueue_patches), true)
-            }
+        let (out, affects_logic, affects_projection) = match op {
+            CrdtOp::SpawnNode { node, parent, .. } => (
+                self.apply_spawn(ts, node, parent, enqueue_patches),
+                true,
+                false,
+            ),
             CrdtOp::MoveNode {
                 node, new_parent, ..
-            } => (self.apply_move(ts, node, new_parent, enqueue_patches), true),
+            } => (
+                self.apply_move(ts, node, new_parent, enqueue_patches),
+                true,
+                true,
+            ),
             CrdtOp::SetProperty {
                 node,
                 prop_key,
                 value,
                 ..
-            } => (self.apply_set_property(ts, node, prop_key, value), false),
+            } => (
+                self.apply_set_property(ts, node, prop_key, value),
+                false,
+                false,
+            ),
             CrdtOp::AttachComponent {
                 component_id,
                 owner,
@@ -842,15 +870,14 @@ impl SceneStore {
             } => (
                 self.apply_attach_component(ts, component_id, owner, kind, enqueue_patches),
                 kind == ComponentKind::Logic,
+                kind.role().is_spatial_authoring(),
             ),
             CrdtOp::DetachComponent { component_id, .. } => {
-                let is_logic = self
-                    .components
-                    .get(&component_id)
-                    .is_some_and(|c| c.kind == ComponentKind::Logic);
+                let kind = self.components.get(&component_id).map(|c| c.kind);
                 (
                     self.apply_detach_component(ts, component_id, enqueue_patches),
-                    is_logic,
+                    kind == Some(ComponentKind::Logic),
+                    kind.is_some_and(|k| k.role().is_spatial_authoring()),
                 )
             }
             CrdtOp::SetComponentEnabled {
@@ -858,13 +885,11 @@ impl SceneStore {
                 enabled,
                 ..
             } => {
-                let is_logic = self
-                    .components
-                    .get(&component_id)
-                    .is_some_and(|c| c.kind == ComponentKind::Logic);
+                let kind = self.components.get(&component_id).map(|c| c.kind);
                 (
                     self.apply_set_component_enabled(ts, component_id, enabled, enqueue_patches),
-                    is_logic,
+                    kind == Some(ComponentKind::Logic),
+                    kind.is_some_and(|k| k.role().is_spatial_authoring()),
                 )
             }
             CrdtOp::SetComponentProperty {
@@ -873,10 +898,7 @@ impl SceneStore {
                 value,
                 ..
             } => {
-                let is_logic = self
-                    .components
-                    .get(&component_id)
-                    .is_some_and(|c| c.kind == ComponentKind::Logic);
+                let kind = self.components.get(&component_id).map(|c| c.kind);
                 (
                     self.apply_set_component_property(
                         ts,
@@ -885,12 +907,20 @@ impl SceneStore {
                         value,
                         enqueue_patches,
                     ),
-                    is_logic,
+                    kind == Some(ComponentKind::Logic),
+                    kind.is_some_and(|k| {
+                        matches!(k.role(), ComponentRole::Mesh | ComponentRole::Collider)
+                    }),
                 )
             }
         };
-        if affects_logic && out.is_success() {
-            self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
+        if out.is_success() {
+            if affects_logic {
+                self.logic_mutation_rev = self.logic_mutation_rev.wrapping_add(1);
+            }
+            if affects_projection {
+                self.component_projection_rev = self.component_projection_rev.wrapping_add(1);
+            }
         }
         out
     }

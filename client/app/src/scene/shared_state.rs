@@ -1259,12 +1259,14 @@ impl SharedState {
                         value,
                     });
                 }
-                if e.half_extent.is_finite() && e.half_extent > 0.0 {
+                if let Some((prop_key, value)) =
+                    alchemy_shared_sim::legacy_compat::legacy_half_extent_prop(e.half_extent)
+                {
                     let _ = store.apply_sparse(CrdtOp::SetProperty {
                         ts,
                         node: e.entity_id,
-                        prop_key: edit_field_id::HALF_EXTENT,
-                        value: PropValue::F32(e.half_extent),
+                        prop_key,
+                        value,
                     });
                 }
             }
@@ -1477,7 +1479,7 @@ impl SharedState {
             let mut next = (**slot).clone();
             next.half_extents.insert(entity_id, half_extent);
             next.draw_shapes.remove(&entity_id);
-            if alchemy_protocol::scene_entry_grabbable(flags) {
+            if alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(flags) {
                 next.grabbable.insert(entity_id);
             }
             *slot = Arc::new(next);
@@ -1504,25 +1506,14 @@ impl SharedState {
                 if new_id == 0 || !n.blake3.is_empty() {
                     continue;
                 }
-                let mut he = 0.0f32;
-                let mut flags = 0u32;
-                for prop in &n.props {
-                    match (prop.prop_key, prop.value.as_ref()) {
-                        (
-                            alchemy_protocol::edit_field_id::HALF_EXTENT,
-                            Some(alchemy_protocol::prefab_spawn_prop::Value::F32Val(v)),
-                        ) => he = *v,
-                        (
-                            alchemy_protocol::edit_field_id::FLAGS,
-                            Some(alchemy_protocol::prefab_spawn_prop::Value::U32Val(v)),
-                        ) => flags = *v,
-                        _ => {}
-                    }
-                }
-                if he.is_finite() && he > 0.0 {
+                let (he, is_grabbable) =
+                    alchemy_shared_sim::legacy_compat::legacy_spawn_prefab_half_extent_and_grabbable(
+                        &n.props,
+                    );
+                if he > 0.0 {
                     next.half_extents.insert(new_id, he);
                     next.draw_shapes.remove(&new_id);
-                    if alchemy_protocol::scene_entry_grabbable(flags) {
+                    if is_grabbable {
                         next.grabbable.insert(new_id);
                     }
                     changed = true;

@@ -1271,11 +1271,15 @@ pub(crate) fn apply_edit_commit_to_mirror(
                                     prop_key: alchemy_protocol::edit_field_id::FLAGS,
                                     value: alchemy_shared_sim::PropValue::U32(c.flags),
                                 });
+                                let (pk_key, pk_val) =
+                                    alchemy_shared_sim::legacy_compat::legacy_primitive_kind_prop(
+                                        c.primitive_kind,
+                                    );
                                 let _ = store.apply_sparse(CrdtOp::SetProperty {
                                     ts,
                                     node: c.new_entity_id,
-                                    prop_key: alchemy_protocol::edit_field_id::PRIMITIVE_KIND,
-                                    value: alchemy_shared_sim::PropValue::U32(c.primitive_kind),
+                                    prop_key: pk_key,
+                                    value: pk_val,
                                 });
                                 let _ = store.apply_sparse(CrdtOp::SetProperty {
                                     ts,
@@ -1283,12 +1287,16 @@ pub(crate) fn apply_edit_commit_to_mirror(
                                     prop_key: alchemy_protocol::edit_field_id::NODE_ACTIVE,
                                     value: alchemy_shared_sim::PropValue::Bool(true),
                                 });
-                                if c.half_extent > 0.0 && c.half_extent.is_finite() {
+                                if let Some((he_key, he_val)) =
+                                    alchemy_shared_sim::legacy_compat::legacy_half_extent_prop(
+                                        c.half_extent,
+                                    )
+                                {
                                     let _ = store.apply_sparse(CrdtOp::SetProperty {
                                         ts,
                                         node: c.new_entity_id,
-                                        prop_key: alchemy_protocol::edit_field_id::HALF_EXTENT,
-                                        value: alchemy_shared_sim::PropValue::F32(c.half_extent),
+                                        prop_key: he_key,
+                                        value: he_val,
                                     });
                                 }
                                 if !c.name.is_empty() {

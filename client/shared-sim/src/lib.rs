@@ -35,7 +35,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use alchemy_protocol::{scene_entry_grabbable, scene_entry_is_user_root, SceneEntry};
+use alchemy_protocol::{scene_entry_is_user_root, SceneEntry};
 
 pub mod avatar_rig;
 pub mod bridge;
@@ -98,7 +98,7 @@ pub use scene_store::{
     entity_procedural_box_promote_target, entity_projected_draw_half_extent,
     entity_projected_draw_mesh, entity_renderer_view, export_subtree_prefab,
     export_subtree_prefab_document, fold_edit_ops_chain, fold_op_chain, fold_op_chain_hash,
-    fold_op_chain_into, is_trash_entity_id, lookup_field_spec, material_asset_view,
+    fold_op_chain_into, is_trash_entity_id, legacy_compat, lookup_field_spec, material_asset_view,
     mesh_asset_view, prop_value_from_spawn_proto, prop_value_to_spawn_proto, remap_prop_value,
     remap_subtree_prefab, remap_subtree_with_fixed_map, resolve_component_ref,
     resolve_component_ref_by_role, resolve_same_entity_component_ref,
@@ -185,7 +185,7 @@ impl ManifestIndex {
                 }
                 EntityKind::Box => {
                     half_extents.insert(entry.entity_id, entry.half_extent);
-                    if scene_entry_grabbable(entry.flags) {
+                    if legacy_compat::legacy_node_is_grabbable_flag(entry.flags) {
                         grabbable.insert(entry.entity_id);
                     }
                 }

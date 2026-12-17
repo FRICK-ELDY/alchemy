@@ -228,11 +228,14 @@ pub(crate) fn project_render_defs_from_scene_store(
             continue;
         }
 
-        if let Some(he) = alchemy_shared_sim::entity_projected_draw_half_extent(store, eid) {
-            box_defs.half_extents.insert(eid, he);
-        } else {
-            box_defs.half_extents.remove(&eid);
-        }
+        let has_draw_extent =
+            if let Some(he) = alchemy_shared_sim::entity_projected_draw_half_extent(store, eid) {
+                box_defs.half_extents.insert(eid, he);
+                true
+            } else {
+                box_defs.half_extents.remove(&eid);
+                false
+            };
 
         match alchemy_shared_sim::entity_projected_draw_mesh(store, eid) {
             Some(alchemy_shared_sim::MeshAssetView::Box { half_extents, .. }) => {
@@ -251,15 +254,14 @@ pub(crate) fn project_render_defs_from_scene_store(
         }
 
         // Canonical grab: ObjectRoot subtree (or Phase1 same-entity) Grab + Collider roles.
-        // Legacy FLAGS only when no spatial object-authoring role is enabled (wider than the
-        // Renderer/Material draw gate; s-737 / s-770).
+        // Legacy component-less node grab is isolated in `alchemy_shared_sim::legacy_compat` (s-773).
         let component_grab = alchemy_shared_sim::entity_component_grabbable(store, eid);
-        let on_component_authoring =
-            alchemy_shared_sim::entity_has_component_authoring_role(store, eid);
         let legacy_grab = !component_grab
-            && !on_component_authoring
-            && box_defs.half_extents.contains_key(&eid)
-            && alchemy_protocol::scene_entry_grabbable(store.node_flags(eid));
+            && alchemy_shared_sim::legacy_compat::legacy_node_grab_eligible(
+                store,
+                eid,
+                has_draw_extent,
+            );
         if component_grab || legacy_grab {
             box_defs.grabbable.insert(eid);
         } else {

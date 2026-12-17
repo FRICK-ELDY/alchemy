@@ -110,8 +110,9 @@ impl PhysicsWorld {
         };
         let mut host =
             Self::from_entries_with_backend(seed_entries, loco_mode, move_speed, backend)?;
-        // S12: materialize live entities carried in `scene_snapshot` that are absent from
-        // canonical Manifest entries (e.g., unsaved in-room Duplicate clones) and sync
+        // S12 / s-773: materialize live entities carried in `scene_snapshot` that are absent
+        // from canonical Manifest entries (e.g., unsaved in-room Duplicate clones), project
+        // component-authored Collider / Grab / ObjectRoot hierarchies into physics, and sync
         // live-edited attributes before applying SimState poses, grabs, and readiness.
         if let Some(ref store) = snapshot_store {
             host.materialize_snapshot_only_entities(store, &state.entities)?;
@@ -121,6 +122,7 @@ impl PhysicsWorld {
                     host.world.curr.len()
                 ));
             }
+            host.sync_procedural_box_projection(store);
             host.apply_snapshot_node_attributes(store);
         }
         // Clear seed deltas before applying exported SimState (authoritative resume).
@@ -185,7 +187,8 @@ impl PhysicsWorld {
             let flags = store.node_flags(eid);
             let color = store.node_color_rgba(eid).unwrap_or([0.85, 0.85, 0.9, 1.0]);
             let blake3 = store.node_blake3_hex(eid);
-            let half_extent = store.node_half_extent(eid);
+            let half_extent =
+                alchemy_shared_sim::legacy_compat::legacy_node_half_extent(store, eid);
 
             let handle = if blake3.is_some() {
                 let h = alloc_dynamic_sphere(
@@ -200,18 +203,14 @@ impl PhysicsWorld {
                 self.meshes.push(eid);
                 h
             } else if let Some(he) = half_extent {
-                let can_grab = alchemy_protocol::scene_entry_grabbable(flags);
+                let can_grab =
+                    alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(flags);
                 let h = self.world.curr.alloc_row();
                 let inv_mass = if can_grab { 1.0 } else { 0.0 };
                 let xf = xf_at(pos, rot, scale, inv_mass);
                 let _ = self.world.curr.set_transform(h.row_id, xf);
-                let is_sphere = store
-                    .property(eid, alchemy_protocol::edit_field_id::PRIMITIVE_KIND)
-                    .is_some_and(|v| {
-                        *v == alchemy_shared_sim::PropValue::U32(
-                            alchemy_protocol::primitive_kind::SPHERE,
-                        )
-                    });
+                let is_sphere =
+                    alchemy_shared_sim::legacy_compat::legacy_node_is_sphere_primitive(store, eid);
                 self.world.curr.colliders[h.row_id as usize] = if is_sphere {
                     ColliderShape {
                         shape_type: ColliderShape::SPHERE,
@@ -280,14 +279,34 @@ impl PhysicsWorld {
             if let Some(color) = store.node_color_rgba(eid) {
                 self.colors.insert(eid, color.into());
             }
-            if let Some(alchemy_shared_sim::PropValue::U32(flags)) =
+            // s-773: Component-authored / component-projected entities derive grab authority
+            // strictly from Grabbable + Collider roles (even when `FLAGS` is unset / 0).
+            // Preserve non-grab bits (notably SCENE_FLAG_LOCKED) and enforce component-driven
+            // `boxes.grabbable` so legacy Manifest `SCENE_FLAG_GRABBABLE` never leaks across
+            // Handover resume.
+            if self.component_projected_boxes.contains(&eid)
+                || self.component_authored_entities.contains(&eid)
+                || alchemy_shared_sim::entity_has_component_authoring_role(store, eid)
+            {
+                let node_flags = store.node_flags(eid);
+                let can_grab = alchemy_shared_sim::entity_component_grabbable(store, eid);
+                if let Some(box_idx) = self.boxes.entity_ids.iter().position(|&id| id == eid) {
+                    self.boxes.grabbable[box_idx] = can_grab;
+                }
+                let compat_flags =
+                    alchemy_shared_sim::legacy_compat::wire_flags_with_grabbable_compat(
+                        node_flags, can_grab,
+                    );
+                self.scene_flags.insert(eid, compat_flags);
+            } else if let Some(alchemy_shared_sim::PropValue::U32(flags)) =
                 store.property(eid, alchemy_protocol::edit_field_id::FLAGS)
             {
-                // Match live `EditSetField(FLAGS)` semantics (`sim/epoch.rs`): update
-                // `scene_flags` + cuboid `boxes.grabbable` only; do not alter `inv_mass`
-                // or `ReadinessMask` (which Planned `SimState` restores authoritatively).
+                // Legacy component-less Manifest/primitive node: update `scene_flags` +
+                // cuboid `boxes.grabbable` only; do not alter `inv_mass` or `ReadinessMask`
+                // (which Planned `SimState` restores authoritatively).
                 self.scene_flags.insert(eid, *flags);
-                let can_grab = alchemy_protocol::scene_entry_grabbable(*flags);
+                let can_grab =
+                    alchemy_shared_sim::legacy_compat::legacy_node_is_grabbable_flag(*flags);
                 if let Some(box_idx) = self.boxes.entity_ids.iter().position(|&id| id == eid) {
                     self.boxes.grabbable[box_idx] = can_grab;
                 }
