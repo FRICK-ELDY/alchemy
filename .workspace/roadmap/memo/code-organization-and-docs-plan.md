@@ -54,7 +54,7 @@
 | [x] | `client/host-server/src/sim/mod.rs` | 4,790 | 本体 ~1,568 / tests ~3,220 | **パイロット完了**：`tests.rs` (3,202) 外出し＋`lifecycle.rs` (743) / `projection.rs` (274) / `query.rs` (217) へ分割（`mod.rs` 367 行） |
 | [x] | `client/host-server/src/edit.rs` | 5,215 | 本体 ~2,960 / tests ~2,255 | **Wave 1 完了**：`edit/` 化（`mod.rs` 703 / `acl.rs` 225 / `ops.rs` 972 / `prefab_batch.rs` 753 / `save.rs` 367 / `tests.rs` 2,244） |
 | [x] | `client/host-server/src/live_edit.rs` | 3,551 | 本体 ~2,650 / tests ~900 | **Wave 2 完了**：`live_edit/` 化（`mod.rs` 431 / `commit_log.rs` 173 / `leases.rs` 228 / `snapshot.rs` 471 / `ops.rs` 520 / `mirrors.rs` 780 / `transport.rs` 155 / `tests.rs` 900） |
-| [ ] | `client/host-server/src/host_loop.rs` | 2,900 | 本体 ~2,000 / tests ~900 | ループ制御 / 入出力・ディスパッチ / `tests.rs` |
+| [x] | `client/host-server/src/host_loop.rs` | 2,900 | 本体 ~2,000 / tests ~900 | **Wave 2 完了**：`host_loop/` 化（`mod.rs` 285 / `gate_pose.rs` 251 / `tick.rs` 1,127 / `edit_apply.rs` 453 / `tests.rs` 846） |
 | [ ] | `client/app/src/surface/xr/core.rs` | 4,888 | 本体 ~3,305 / tests ~1,580 | グラブ・スケール計算 / レーザー選択 / `XrFrameCore` / UI 同期 / `tests.rs` |
 | [ ] | `client/app/src/surface/desktop/mod.rs` | 4,615 | 本体 ~4,154 / tests ~460 | `DesktopGpu` および `App` の `impl` 群を責務別サブモジュールへ分散し `mod.rs` を配線専用へ |
 | [ ] | `client/app/src/spatial_lens/extract/mod.rs` | 3,752 | ほぼ本体（`tests.rs` 別 1,207） | 抽出対象カテゴリごとのサブモジュール化（`mod.rs` 配線専用） |
@@ -149,9 +149,9 @@ flowchart LR
 - [x] **Wave 1（シーン編集・ルーム API）**
   - [x] Elixir: `world-server/lib/world_web/controllers/room_controller.ex`（5 ファイルへドメイン別分割＋`mix docs`・`mix test` 481 件通過）
   - [x] Rust: `client/host-server/src/edit.rs`（`edit/` 6 ファイルへ分割＋`cargo clippy`・`cargo test` 294 件通過）
-- [ ] **Wave 2（リース・鍵・ライブ編集・ホストループ）**
+- [x] **Wave 2（リース・鍵・ライブ編集・ホストループ）**
   - [x] Elixir: `world-server/lib/world/rooms/lease.ex`（3 ファイルへ分割）, `room_key.ex`（3 ファイルへ分割）＋`mix docs`・`mix test` 481 件通過
-  - [ ] Rust: `client/host-server/src/live_edit.rs`（[x] `live_edit/` 8 ファイルへ分割＋`cargo clippy`・`cargo test` 294 件通過）, `host_loop.rs`（次 PR）
+  - [x] Rust: `client/host-server/src/live_edit.rs`（`live_edit/` 8 ファイルへ分割）, `host_loop.rs`（`host_loop/` 5 ファイルへ分割）＋`cargo clippy`・`cargo test` 294 件通過
 - [ ] **Wave 3（VCS・モデレーション / クライアント XR・Desktop・描画）**
   - Elixir: `assets-server/lib/assets/vcs/push.ex`, `cert.ex`, `world-server/lib/world/moderation/voice_reports.ex`
   - Rust: `client/app/src/surface/xr/core.rs`, `surface/desktop/mod.rs`, `spatial_lens/extract/mod.rs`, `scene/mod.rs`
