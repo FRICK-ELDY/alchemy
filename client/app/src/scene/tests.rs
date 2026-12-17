@@ -397,7 +397,7 @@ mod eye_display_tests {
     /// x0120: display freeze lives in `XrFrameCore::step` (not OpenXR I/O).
     #[test]
     fn xr_session_freezes_before_user_root_pose() {
-        let src = include_str!("../surface/xr/core.rs");
+        let src = include_str!("../surface/xr/core/frame.rs");
         let freeze = src
             .find("shared.begin_display_frame();")
             .expect("begin_display_frame call");
